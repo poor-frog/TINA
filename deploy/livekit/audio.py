@@ -153,8 +153,10 @@ class NoiseStreams:
         row=self.rows.get(channel);output=[]
         def emit(identifier,clean):output.append({'seq':identifier,'audio':base64.b64encode(clean.astype('<f4').tobytes()).decode()})
         if row:row['stream'].emit=emit
-        if row and (abs(stamp-row['end'])>2 or sample is not None and row['sample'] is not None and sample!=row['sample']
-                    or participant and row['participant'] and participant!=row['participant']):
+        if row and (
+            abs(stamp - row['end']) > 80
+            or (sample is not None and row['sample'] is not None and abs(sample - row['sample']) > 160)
+        ):
             row['stream'].close();del self.rows[channel];row=None
         if row is None:
             if len(self.rows)>=16:
@@ -254,27 +256,39 @@ def build_audio_router(http,core):
     async def noise(socket:WebSocket,mid:int,session:str):
         protocols=socket.scope.get('subprotocols',[])
         token=next((v.strip()[4:] for v in protocols if v.strip().startswith('cap.')),'')
-        states=NoiseStreams();slot=object()
-        try:
+        states=NoiseStreams();slot=object();permit_task=None;revoked=False
+        async def check_permit():
             _,policy=await authorize(mid,session,token)
             if policy.get('noise_suppression') is not True:raise HTTPException(409,'Noise suppression disabled')
+        async def watch_permit():
+            nonlocal revoked
+            try:
+                while True:
+                    await asyncio.sleep(5)
+                    await check_permit()
+            except asyncio.CancelledError:
+                raise
+            except (HTTPException,RuntimeError,OSError):
+                revoked=True
+                try:await socket.close(code=1008)
+                except RuntimeError:pass
+        try:
+            await check_permit()
             if len(noise_connections)>=8:raise HTTPException(503,'Noise bridge is busy')
             noise_connections.add(slot)
             await socket.accept(subprotocol='tina-audio-v1')
             info=await native(noise_ready)
-            await socket.send_json({'ready':True,'filter':info['id']});checked=time.monotonic()
+            await socket.send_json({'ready':True,'filter':info['id']})
+            permit_task=asyncio.create_task(watch_permit())
             while True:
+                if revoked:raise HTTPException(409,'Noise suppression disabled')
                 try:line=await asyncio.wait_for(socket.receive_text(),15)
                 except TimeoutError:
-                    _,policy=await authorize(mid,session,token)
-                    if policy.get('noise_suppression') is not True:raise HTTPException(409,'Noise suppression disabled')
-                    checked=time.monotonic()
+                    await check_permit()
                     continue
+                if revoked:raise HTTPException(409,'Noise suppression disabled')
                 if len(line)>100000:raise ValueError()
                 value=json.loads(line)
-                if time.monotonic()-checked>=1:
-                    _,policy=await authorize(mid,session,token);checked=time.monotonic()
-                    if policy.get('noise_suppression') is not True:raise HTTPException(409,'Noise suppression disabled')
                 if value.get('type')=='flush':
                     for result in await native(states.flush):await socket.send_json(result)
                     break
@@ -284,11 +298,17 @@ def build_audio_router(http,core):
         except (WebSocketDisconnect,TimeoutError,HTTPException,ValueError,KeyError,TypeError,RuntimeError,OSError):
             pass
         finally:
+            if permit_task is not None:
+                permit_task.cancel()
+            noise_connections.discard(slot)
             try:await native(states.close)
             except Exception:pass
-            noise_connections.discard(slot)
-            try:await socket.close()
-            except RuntimeError:pass
+            try:
+                if permit_task is not None:
+                    await asyncio.gather(permit_task,return_exceptions=True)
+            finally:
+                try:await socket.close()
+                except RuntimeError:pass
     return router
 
 

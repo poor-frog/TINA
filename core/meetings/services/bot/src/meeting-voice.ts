@@ -857,15 +857,18 @@ export class MeetingVoice {
       nextSample: startSample === undefined ? undefined : startSample + pcm.length});
     const frame = {type: 'audio', channel, participant, stamp, start_sample: startSample,
       audio: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength).toString('base64')};
-    this.vadShadow?.feed(frame);
+    const sendVad = !['THINKING', 'SPEAKING'].includes(this.state) || this.turnCaller?.channel === channel;
+    if (sendVad) this.vadShadow?.feed(frame);
     if(['LISTENING','CAPTURING'].includes(this.state))this.turnShadow?.feed(channel,pcm,stamp,participant,startSample);
     if (this.state === 'LISTENING') {
       try { if (this.kws?.send(frame) === false) this.closeKws(true); }
       catch { this.closeKws(true); }
     }
-    try {
-      if (!this.worker.send(frame)) throw new Error('Voice worker unavailable');
-    } catch { this.worker?.close(); this.worker = undefined; this.generation++; this.abort.abort(); this.setState('ERROR'); this.diagnose('worker_failed'); }
+    if (sendVad) {
+      try {
+        if (!this.worker.send(frame)) throw new Error('Voice worker unavailable');
+      } catch { this.worker?.close(); this.worker = undefined; this.generation++; this.abort.abort(); this.setState('ERROR'); this.diagnose('worker_failed'); }
+    }
   }
   private async answer(question: string, id: string, generation: number, speakerKey?: string, acknowledged = false,
     caller?: {channel: number; participant?: string | null}) {

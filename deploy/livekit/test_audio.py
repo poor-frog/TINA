@@ -342,3 +342,52 @@ def test_noise_streams_close_uses_stream_close_not_private_native(monkeypatch):
     states.close()
     assert closed == ['stream.close']
     assert not states.rows
+
+
+def test_noise_streams_tolerates_clock_sample_jitter_and_glow_flips_without_resetting(monkeypatch):
+    created = []
+    class Stream:
+        def __init__(self, emit):
+            self.emit = emit; self.frames = []; self.closed = False
+            created.append(self)
+        def feed(self, seq, pcm): self.frames.append((seq, pcm))
+        def close(self):
+            self.closed = True
+            for seq, pcm in self.frames: self.emit(seq, pcm)
+            self.frames.clear()
+    monkeypatch.setitem(sys.modules, 'tina_ns', SimpleNamespace(NsStream=Stream))
+    states = NoiseStreams()
+    audio = base64.b64encode(np.zeros(1024, dtype='<f4').tobytes()).decode()
+    # Frame 1: stamp=1000 -> end=1064, sample=0 -> next=1024
+    assert states.feed({'channel': 0, 'seq': 1, 'stamp': 1000, 'startSample': 0, 'participant': 'alice', 'audio': audio}) == []
+    # Frame 2: +25ms clock jitter, +64 sample jitter, speaker glow flipped to bob -> MUST NOT reset stream
+    assert states.feed({'channel': 0, 'seq': 2, 'stamp': 1089, 'startSample': 1088, 'participant': 'bob', 'audio': audio}) == []
+    assert len(created) == 1 and not created[0].closed
+    # Frame 3: >80ms gap -> MUST flush & recreate
+    flushed = states.feed({'channel': 0, 'seq': 3, 'stamp': 1300, 'startSample': 2112, 'participant': 'bob', 'audio': audio})
+    assert [x['seq'] for x in flushed] == [1, 2]
+    assert len(created) == 2 and created[0].closed
+    states.close()
+
+
+def test_active_noise_hot_path_does_not_block_inline_on_permit_checks(monkeypatch):
+    monkeypatch.setenv('LIVEKIT_API_SECRET', 'synthetic-livekit-secret')
+    permit_calls = []
+    async def upstream(request):
+        permit_calls.append(request)
+        return httpx.Response(200, json={'current': True, 'noise_suppression': True})
+    class Filter:
+        def feed(self, value): return [{'seq': value['seq'], 'audio': value['audio']}]
+        def close(self): pass
+    import audio as audio_mod
+    monkeypatch.setattr(audio_mod, 'NoiseStreams', Filter)
+    monkeypatch.setattr(audio_mod, 'noise_ready', lambda: {'id': 'webrtc'})
+    app = FastAPI(); app.include_router(build_audio_router(httpx.AsyncClient(transport=httpx.MockTransport(upstream)), 'http://core'))
+    with TestClient(app) as client:
+        with client.websocket_connect('/audio/1/session-a/noise', subprotocols=['tina-audio-v1', 'cap.' + token()]) as ws:
+            assert ws.receive_json()['ready'] is True
+            # Send 10 active frames -> zero inline permit checks during frame processing (only initial handshake check)
+            for seq in range(1, 11):
+                ws.send_json({'type': 'audio', 'seq': seq, 'audio': 'AAAAAA=='})
+                assert ws.receive_json()['seq'] == seq
+            assert len(permit_calls) == 1

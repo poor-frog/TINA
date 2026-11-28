@@ -9,16 +9,21 @@ from .wakeword import SAMPLE_RATE
 
 
 class SileroVad:
-    def __init__(self, directory):
+    def __init__(self, directory, model_path=None):
         import sherpa_onnx as sherpa
         config = sherpa.VadModelConfig()
         config.sample_rate = SAMPLE_RATE
         config.num_threads = 1
-        config.silero_vad.model = str(verify_vad(directory))
+        config.silero_vad.model = str(model_path if model_path is not None else verify_vad(directory))
         config.silero_vad.min_silence_duration = .8
         config.silero_vad.min_speech_duration = .15
         config.silero_vad.max_speech_duration = 22
         self.vad = sherpa.VoiceActivityDetector(config, buffer_size_in_seconds=24)
+        self.pending = np.array([], dtype=np.float32)
+        self.last_end_sample = None
+
+    def reset(self):
+        self.vad.reset()
         self.pending = np.array([], dtype=np.float32)
         self.last_end_sample = None
 

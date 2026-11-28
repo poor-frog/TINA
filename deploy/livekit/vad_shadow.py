@@ -81,10 +81,22 @@ def add_vad_route(router,authorize,native):
     @router.websocket('/audio/{mid}/{session}/vad')
     async def observe(socket:WebSocket,mid:int,session:str):
         token=next((p.strip()[4:] for p in socket.scope.get('subprotocols',[]) if p.strip().startswith('cap.')),'')
-        observer=None;slot=object()
+        observer=None;slot=object();permit_task=None;revoked=False
         async def permit():
             _,policy=await authorize(mid,session,token)
             if policy.get('voice_enabled') is not True:raise HTTPException(409,'Voice observation disabled')
+        async def watch_permit():
+            nonlocal revoked
+            try:
+                while True:
+                    await asyncio.sleep(5)
+                    await permit()
+            except asyncio.CancelledError:
+                raise
+            except (HTTPException,RuntimeError,OSError):
+                revoked=True
+                try:await socket.close(code=1008)
+                except RuntimeError:pass
         try:
             if os.getenv('TINA_LIVEKIT_VAD_SHADOW')!='1':raise HTTPException(409,'Voice observation disabled')
             await permit()
@@ -92,18 +104,26 @@ def add_vad_route(router,authorize,native):
             connections.add(slot)
             await socket.accept(subprotocol='tina-audio-v1')
             observer=await native(VadObserver,Path('/models/meeting-voice'))
-            await socket.send_json({'event':'vad-ready'});checked=time.monotonic()
+            await socket.send_json({'event':'vad-ready'})
+            permit_task=asyncio.create_task(watch_permit())
             while True:
+                if revoked:raise HTTPException(409,'Voice observation disabled')
                 try:line=await asyncio.wait_for(socket.receive_text(),15)
                 except TimeoutError:
-                    await permit();checked=time.monotonic();continue
+                    await permit();continue
+                if revoked:raise HTTPException(409,'Voice observation disabled')
                 if len(line)>100000:raise ValueError()
-                if time.monotonic()-checked>=1:await permit();checked=time.monotonic()
                 events=await native(observer.handle,json.loads(line))
                 for event in events:await socket.send_json(event)
         except (WebSocketDisconnect,HTTPException,ValueError,KeyError,TypeError,TimeoutError,RuntimeError,OSError):pass
         finally:
+            if permit_task is not None:
+                permit_task.cancel()
             if observer:observer.close()
             connections.discard(slot)
-            try:await socket.close()
-            except RuntimeError:pass
+            try:
+                if permit_task is not None:
+                    await asyncio.gather(permit_task,return_exceptions=True)
+            finally:
+                try:await socket.close()
+                except RuntimeError:pass

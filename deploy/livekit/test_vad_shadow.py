@@ -85,3 +85,34 @@ def test_vad_socket_requires_enabled_voice_and_cleans_up_on_disconnect(monkeypat
             ws.send_json({'type':'endpoint','id':'request-a','channel':1,'generation':1,'end_ms':1064,'asr_end_ms':1064,'local_ready':True})
             assert ws.receive_json()['ready'] is True
     assert created[0].engine.closed
+
+
+def test_vad_socket_runs_permit_checks_off_hot_path_and_revokes_in_background(monkeypatch):
+    import asyncio
+    monkeypatch.setenv('TINA_LIVEKIT_VAD_SHADOW','1');monkeypatch.setenv('LIVEKIT_API_SECRET','synthetic-vad-test')
+    payload=base64.urlsafe_b64encode(json.dumps({'meeting':1,'session':'s','url':'http://backend','token':'','model':''}).encode()).decode().rstrip('=')
+    token=payload+'.'+hmac.new(b'synthetic-vad-test',b'tina-audio.v1:'+payload.encode(),'sha256').hexdigest()
+    state={'current':True,'voice_enabled':True};checks=[]
+    async def upstream(request):
+        checks.append(request)
+        return httpx.Response(200,json=state)
+    monkeypatch.setattr('vad_shadow.VadObserver',lambda directory:VadObserver(directory,factory=Monitor))
+    orig_sleep=asyncio.sleep
+    async def fast_sleep(delay):
+        return await orig_sleep(.05 if delay==5 else delay)
+    monkeypatch.setattr(asyncio,'sleep',fast_sleep)
+    app=FastAPI();http=httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+    app.include_router(build_audio_router(http,'http://core'))
+    with TestClient(app) as client:
+        with client.websocket_connect('/audio/1/s/vad',subprotocols=['tina-audio-v1','cap.'+token]) as ws:
+            assert ws.receive_json()=={'event':'vad-ready'}
+            ws.send_json({'type':'control','state':'CAPTURING','generation':1})
+            assert ws.receive_json()['generation']==1
+            for i in range(5):
+                ws.send_json(frame(stamp=1000+i*64))
+                assert ws.receive_json()['event']=='activity'
+            # Revoke in background -> watch_permit closes the socket cleanly.
+            state['voice_enabled']=False
+            with pytest.raises(WebSocketDisconnect):
+                ws.receive_json()
+    assert len(checks)>=2

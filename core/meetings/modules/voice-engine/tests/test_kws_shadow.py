@@ -60,11 +60,16 @@ def test_wakes_are_content_free_cooldown_bounded_and_blocked_through_quiet(monke
 def test_identity_sample_gap_backwards_clock_and_idle_expiry_clear_history(monkeypatch):
     engine, streams, _, now = fixture(monkeypatch)
     engine.feed(1, 'a', np.ones(1024), 1000, 0)
+    # Speaker-glow switch on continuous audio preserves the streaming buffer (no mid-word reset).
     engine.feed(1, 'b', np.zeros(1024), 1064, 1024)
-    engine.feed(1, 'b', np.zeros(1024), 1128, 4096)
+    # Small sample jitter (<= 160 samples = 10ms) also preserves the stream.
+    engine.feed(1, 'b', np.zeros(1024), 1128, 2048 + 64)
+    assert len(streams) == 1
+    # Genuine acoustic discontinuities (>160-sample jump, backwards clock, >1s gap) reset the stream.
+    engine.feed(1, 'b', np.zeros(1024), 1192, 4096)
     engine.feed(1, 'b', np.zeros(1024), 900, 5120)
     engine.feed(1, 'b', np.zeros(1024), 2001, 6144)
-    assert len(streams) == 5 and all(not s.steps for s in streams)
+    assert len(streams) == 4 and all(not s.steps for s in streams[1:])
     engine.control('CAPTURING'); assert not engine.channels
     engine.control('LISTENING'); engine.feed(1, 'b', np.zeros(1024), 2065, 7168)
     now[0] = 21; engine.tick(); assert not engine.channels
@@ -115,22 +120,24 @@ def test_score_metrics_survive_stream_resets_and_never_include_identity_or_audio
     engine, streams, events, now = fixture(monkeypatch)
     streams[0].score = .4
     engine.feed(1, 'private-person', np.zeros(1280), 1000)
-    now[0] = 1; engine.feed(1, 'another-private-person', np.zeros(1280), 1080)
-    now[0] = 3.1; engine.feed(1, 'private-person', np.zeros(1280), 1160)
+    now[0] = 1; engine.feed(1, 'another-private-person', np.zeros(1280), 2500)
+    now[0] = 3.1; engine.feed(1, 'private-person', np.zeros(1280), 4000)
     metrics = [e for e in events if e['status'] == 'metrics']
-    assert len(metrics) == 1 and metrics[0]['identity_resets'] == 2
+    assert len(metrics) == 1 and metrics[0]['source_resets'] == 2 and metrics[0]['identity_resets'] == 0
     assert metrics[0]['frames'] == 3 and metrics[0]['peak_scores']['tina_oi'] == .4
     assert 'private-person' not in json.dumps(metrics) and 'audio' not in json.dumps(metrics)
 
 
-def test_intermittent_identity_metadata_keeps_the_same_audio_stream_until_a_known_conflict(monkeypatch):
-    engine, streams, _, _ = fixture(monkeypatch)
-    for i, participant in enumerate([None, 'a', None, 'a']):
+def test_intermittent_identity_metadata_and_glow_flips_preserve_continuous_audio_stream(monkeypatch):
+    engine, streams, events, _ = fixture(monkeypatch)
+    for i, participant in enumerate([None, 'a', None, 'a', 'b']):
         engine.feed(1, participant, np.zeros(1024), 1000+i*64, i*1024)
-    assert len(streams) == 1 and len(streams[0].steps) == 3
-    assert engine.health[1]['identity_resets'] == 0
-    engine.feed(1, 'b', np.zeros(1024), 1256, 4096)
-    assert len(streams) == 2 and engine.health[1]['identity_resets'] == 1
+    assert len(streams) == 1 and len(streams[0].steps) == 4
+    assert engine.health[1]['identity_resets'] == 0 and engine.health[1]['source_resets'] == 0
+    # Latest confirmed participant is attributed on wake without having dropped mel context.
+    streams[0].score = .9
+    engine.feed(1, 'b', np.zeros(1280), 1320, 5*1024)
+    assert [e for e in events if e['status'] == 'wake'][-1]['participant'] == 'b'
 
 
 def test_wake_keeps_only_recent_continuous_transport_identity(monkeypatch):

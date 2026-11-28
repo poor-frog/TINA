@@ -14,10 +14,12 @@ COPY core/meetings/modules/gmeet-capture/src /app/core/meetings/modules/gmeet-ca
 COPY core/meetings/modules/record-chunker/src /app/core/meetings/modules/record-chunker/src
 COPY core/meetings/modules/remote-browser/src /app/core/meetings/modules/remote-browser/src
 COPY core/meetings/modules/join/src /app/core/meetings/modules/join/src
+COPY core/meetings/modules/voice-engine/tina_meeting_voice /tmp/tina_meeting_voice_patch
 COPY core/meetings/services/bot/src /app/core/meetings/services/bot/src
 COPY core/meetings/services/bot/entrypoint.sh /app/entrypoint.sh
 
 RUN set -eu; \
+    /opt/tina-voice/bin/python -c 'import shutil, tina_meeting_voice; from pathlib import Path; dst = Path(tina_meeting_voice.__file__).parent; shutil.copytree("/tmp/tina_meeting_voice_patch", dst, dirs_exist_ok=True)' && rm -rf /tmp/tina_meeting_voice_patch; \
     sed -i 's/\r$//' /app/entrypoint.sh && chmod +x /app/entrypoint.sh; \
     cd /app/core/meetings/modules/gmeet-capture && ./node_modules/.bin/tsc; \
     cd /app/core/meetings/modules/record-chunker && ./node_modules/.bin/tsc; \
@@ -28,7 +30,7 @@ RUN set -eu; \
     test -f /app/core/meetings/services/bot/dist/index.js; \
     test -f /app/core/meetings/services/bot/dist/meeting-voice.js; \
     test -s /app/browser-utils.global.js; \
-    /opt/tina-voice/bin/python -c 'from pathlib import Path; from tina_meeting_voice.assets import verify_vad; from tina_meeting_voice.kws_shadow import verify; root = Path("/models/meeting-voice"); verify_vad(root); verify(root / "livekit-tina-v1")'
+    /opt/tina-voice/bin/python -c 'from pathlib import Path; from tina_meeting_voice.assets import verify_vad; from tina_meeting_voice.capture import SileroVad; from tina_meeting_voice.kws_shadow import verify; assert hasattr(SileroVad, "reset"); root = Path("/models/meeting-voice"); verify_vad(root); verify(root / "livekit-tina-v1")'
 
 # Prune verified unused bloat BEFORE repacking into scratch so removed bytes disappear completely.
 RUN set -eu; \

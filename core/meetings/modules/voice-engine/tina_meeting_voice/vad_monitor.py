@@ -2,19 +2,43 @@
 import math
 from collections import deque
 import numpy as np
+from .assets import verify_vad
 from .capture import SileroVad
 
 
 class VadMonitor:
     def __init__(self, directory, emit, clock, factory=None):
         self.directory, self.emit, self.clock = directory, emit, clock
-        self.factory = factory or (lambda: SileroVad(directory))
+        if factory is None:
+            model_path = verify_vad(directory)
+            self.factory = lambda: SileroVad(directory, model_path=model_path)
+        else:
+            self.factory = factory
         self.channels = {}
+        self._pool = []
         self.state = 'LISTENING'
         self.last_loud = clock()
         # Check model readiness once before announcing LISTENING.
         self.spare = self.factory()
         emit({'event': 'state', 'state': self.state})
+
+    def _release(self, vad):
+        if vad is None or not hasattr(vad, 'reset'):
+            return
+        vad.reset()
+        if len(self._pool) < 32:
+            self._pool.append(vad)
+
+    def _acquire(self):
+        if self._pool:
+            return self._pool.pop()
+        vad, self.spare = self.spare, None
+        return vad or self.factory()
+
+    def _clear_channels(self):
+        for row in self.channels.values():
+            self._release(row.get('vad'))
+        self.channels.clear()
 
     def tick(self):
         pass  # Rearm requires actual received quiet frames, never a disconnected source.
@@ -23,7 +47,7 @@ class VadMonitor:
         if state not in ('THINKING', 'SPEAKING', 'QUIET', 'ERROR'):
             return
         self.state = state
-        self.channels.clear()
+        self._clear_channels()
         self.last_loud = self.clock()
         self.emit({'event': 'state', 'state': state})
 
@@ -45,17 +69,18 @@ class VadMonitor:
             # Continue tracking endpoints while wake acceptance stays gated by room quiet.
         for key, row in list(self.channels.items()):
             if now - row['seen'] > 20:
+                self._release(row.get('vad'))
                 del self.channels[key]
         row = self.channels.get(channel)
         if row and (stamp < row['stamp'] or stamp - row['stamp'] > 1000
                     or (participant and row['participant'] and participant != row['participant'])):
+            self._release(row.get('vad'))
             del self.channels[channel]
             row = None
         if row is None:
             if len(self.channels) >= 32:
                 return
-            vad, self.spare = self.spare, None
-            row = {'vad': vad or self.factory(), 'active': False, 'last_speech': None, 'samples': 0, 'frames': deque(maxlen=2000), 'reported': -math.inf}
+            row = {'vad': self._acquire(), 'active': False, 'last_speech': None, 'samples': 0, 'frames': deque(maxlen=2000), 'reported': -math.inf}
             self.channels[channel] = row
         row.update(stamp=stamp, participant=participant, seen=now)
         row['frames'].append((row['samples'], len(samples), stamp))
@@ -77,4 +102,5 @@ class VadMonitor:
 
     def close(self):
         self.channels.clear()
+        self._pool.clear()
         self.spare = None

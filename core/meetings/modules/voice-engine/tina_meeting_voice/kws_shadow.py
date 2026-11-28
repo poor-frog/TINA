@@ -77,10 +77,16 @@ class KwsMonitor:
         self.tick()
         row = self.channels.get(channel)
         reset = None
-        identity_changed = row and row['participant'] is not None and participant is not None and row['participant'] != participant
-        if row and (identity_changed or stamp < row['stamp'] or stamp - row['stamp'] > 1000
-                    or start_sample is not None and row['next_sample'] is not None and start_sample != row['next_sample']):
-            reset = 'identity' if identity_changed else 'source'
+        # Do not destroy the streaming acoustic buffer on Meet DOM speaker-glow switches alone;
+        # only genuine acoustic discontinuities (backwards clock, >1s gap, or >10ms sample jump) reset KWS.
+        sample_jump = (
+            start_sample is not None
+            and row is not None
+            and row['next_sample'] is not None
+            and abs(start_sample - row['next_sample']) > 160
+        )
+        if row and (stamp < row['stamp'] or stamp - row['stamp'] > 1000 or sample_jump):
+            reset = 'source'
             del self.channels[channel]
             row = None
         if row is None:

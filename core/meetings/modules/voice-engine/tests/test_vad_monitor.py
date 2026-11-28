@@ -82,3 +82,56 @@ def test_busy_vad_reports_endpoints_for_explicit_interruption_without_rearming_w
     engine.feed(2,'p',np.zeros(320),1020)
     assert events[-1]['endMs']==1020 and engine.state=='SPEAKING'
     assert not any(e.get('state')=='LISTENING' for e in events[1:])
+
+
+def test_vad_monitor_pools_and_resets_reusable_vads_without_recreating_sessions(monkeypatch):
+    class ResettableVad:
+        def __init__(self):
+            self.last_end_sample = None
+            self.resets = 0
+        def reset(self):
+            self.resets += 1
+            self.last_end_sample = None
+        def feed(self, samples):
+            return False, False
+
+    now, events, created = [0.0], [], []
+    def factory():
+        v = ResettableVad(); created.append(v); return v
+
+    engine = VadMonitor(None, events.append, lambda: now[0], factory)
+    assert len(created) == 1
+    # Repeated speaker-glow flips and control transitions must reuse the single pooled VAD via reset().
+    for i in range(10):
+        engine.feed(0, f'speaker-{i}', np.zeros(320), 1000 + i * 64)
+    engine.control('QUIET')
+    engine.feed(0, 'speaker-after-quiet', np.zeros(320), 2000)
+    now[0] = 25.0
+    engine.feed(1, 'speaker-new-ch', np.zeros(320), 3000)
+    assert len(created) == 1
+    assert created[0].resets >= 11
+    engine.close()
+    assert not engine.channels and not engine._pool
+
+
+def test_vad_monitor_verifies_model_path_once_on_init(monkeypatch, tmp_path):
+    from tina_meeting_voice import vad_monitor
+    verify_calls = []
+    init_paths = []
+    def fake_verify(directory):
+        verify_calls.append(directory)
+        return tmp_path / 'silero_vad.onnx'
+    class FakeSilero:
+        def __init__(self, directory, model_path=None):
+            init_paths.append(model_path)
+            self.last_end_sample = None
+        def reset(self): pass
+        def feed(self, samples): return False, False
+    monkeypatch.setattr(vad_monitor, 'verify_vad', fake_verify)
+    monkeypatch.setattr(vad_monitor, 'SileroVad', FakeSilero)
+    engine = VadMonitor(tmp_path, lambda _: None, lambda: 0.0)
+    engine.feed(0, 'a', np.zeros(320), 1000)
+    engine.feed(1, 'b', np.zeros(320), 1000)
+    assert len(verify_calls) == 1
+    assert init_paths == [tmp_path / 'silero_vad.onnx', tmp_path / 'silero_vad.onnx']
+    engine.close()

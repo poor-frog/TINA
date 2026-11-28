@@ -173,24 +173,25 @@ def main():
             if not chunk:
                 break
             pending.extend(chunk)
-            while b'\n' in pending:
-                line, _, tail = pending.partition(b'\n')
-                pending = bytearray(tail)
-                if len(line) >= 100000:
-                    raise ValueError('IPC frame exceeds bound')
-                message = json.loads(line)
-                if message.get('type') == 'control':
-                    generation = message.get('generation', generation)
-                    engine.control(message.get('state'))
-                elif message.get('type') == 'audio':
-                    raw = base64.b64decode(message['audio'], validate=True)
-                    args = (message['channel'], message.get('participant'), np.frombuffer(raw, dtype='<f4'), message['stamp'])
-                    if kws_only:
-                        engine.feed(*args, start_sample=message.get('start_sample'))
+            if b'\n' in pending:
+                lines = bytes(pending).split(b'\n')
+                pending = bytearray(lines.pop())
+                for line in lines:
+                    if len(line) >= 100000:
+                        raise ValueError('IPC frame exceeds bound')
+                    message = json.loads(line)
+                    if message.get('type') == 'control':
+                        generation = message.get('generation', generation)
+                        engine.control(message.get('state'))
+                    elif message.get('type') == 'audio':
+                        raw = base64.b64decode(message['audio'], validate=True)
+                        args = (message['channel'], message.get('participant'), np.frombuffer(raw, dtype='<f4'), message['stamp'])
+                        if kws_only:
+                            engine.feed(*args, start_sample=message.get('start_sample'))
+                        else:
+                            engine.feed(*args)
                     else:
-                        engine.feed(*args)
-                else:
-                    raise ValueError('Unknown IPC message')
+                        raise ValueError('Unknown IPC message')
             if len(pending) >= 100000:
                 raise ValueError('IPC frame exceeds bound')
     finally:

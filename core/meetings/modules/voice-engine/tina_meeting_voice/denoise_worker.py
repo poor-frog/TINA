@@ -23,8 +23,10 @@ def main():
             pcm = np.frombuffer(base64.b64decode(value['audio'],validate=True),dtype='<f4')
             sample = value.get('startSample'); participant = value.get('participant')
             row = states.get(channel)
-            discontinuous = row and (abs(stamp-row['end']) > 2 or (sample is not None and row['sample'] is not None and sample != row['sample'])
-                                    or (participant and row['participant'] and participant != row['participant']))
+            discontinuous = row and (
+                abs(stamp - row['end']) > 80
+                or (sample is not None and row['sample'] is not None and abs(sample - row['sample']) > 160)
+            )
             if discontinuous: row['stream'].close(); del states[channel]; row = None
             if row is None:
                 if len(states) >= 16:
