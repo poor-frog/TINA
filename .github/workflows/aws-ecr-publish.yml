@@ -176,7 +176,7 @@ jobs:
                   "dockerfile": "deploy/aws/vieneu-patch.Dockerfile",
                   "build_args": "VIENEU_BASE=${ECR_REGISTRY}/tina-staging/vieneu@sha256:3125f2585de0f63376e814719a8f7f98f5312042a1965ea245a8007880d58eb5",
                   "paths": ("deploy/tts/", "deploy/aws/vieneu-patch.Dockerfile"),
-                  "smoke_cmd": "python -B -c 'from pathlib import Path; import engine, server, speech_text, voice_profile; engine.verify_assets(Path(\"/models\")); assert hasattr(engine, \"_custom_fixed_override\") and hasattr(server.SpeechServer, \"acquire_synthesis\")'",
+                  "smoke_cmd": "python -B -c 'from pathlib import Path; import engine, server, speech_text, voice_profile; engine.verify_assets(Path(\"/models\")); assert hasattr(engine.Engine, \"_custom_fixed_override\") and hasattr(server.SpeechServer, \"acquire_synthesis\")'",
               },
           }
 
