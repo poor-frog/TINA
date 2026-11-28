@@ -546,15 +546,18 @@ describe("WebShell production UI (Option A & Option B)", () => {
         return new Response(admin ? JSON.stringify({ ok: true }) : "{}", { status: admin ? 200 : 404 });
       }
       if (url.includes("/api/sessions/") && url.includes("/history")) {
-        return new Response(
-          JSON.stringify({
-            turns: [
-              { role: "user", text: "Earlier checklist question" },
-              { role: "agent", text: "Earlier checklist answer" },
-            ],
-          }),
-          { status: 200 },
-        );
+        if (url.includes("/api/sessions/sess-alpha/") || url.includes("/api/sessions/sess-beta/")) {
+          return new Response(
+            JSON.stringify({
+              turns: [
+                { role: "user", text: "Earlier checklist question" },
+                { role: "agent", text: "Earlier checklist answer" },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ turns: [] }), { status: 200 });
       }
       if (url.includes("/api/sessions")) {
         return new Response(
@@ -2043,5 +2046,124 @@ describe("WebShell production UI (Option A & Option B)", () => {
       expect(new URLSearchParams(window.location.search).get("session")).toBeNull();
     });
     expect(screen.getByRole("heading", { name: "Ask Tina" })).toBeTruthy();
+  });
+
+  it("keeps Meeting Ask Tina alive across fullscreen notes and resumes in-flight SSE after switching tabs or F5", async () => {
+    window.history.replaceState({}, "", "/meetings/102");
+    mockEnvironment({ admin: false });
+
+    let firstOpts: MockChatStreamOpts | undefined;
+    let resolveFirst!: () => void;
+    mockStreamChatTurn.mockImplementationOnce(async (_req, cb, opts) => {
+      firstOpts = opts;
+      cb.onTurnStart?.("turn-m102-1");
+      cb.onStarting();
+      cb.onCursor?.("4-0");
+      cb.onDelta("Decision 1: ");
+      await new Promise<void>((res) => {
+        resolveFirst = res;
+      });
+      return { sawVisibleOutput: true, terminal: false, aborted: true };
+    });
+
+    render(<WebShell initialMeetingId="102" />);
+    expect(await screen.findByRole("heading", { name: "Design Review" })).toBeTruthy();
+
+    const composer = screen.getByLabelText("Ask Tina about this meeting") as HTMLTextAreaElement;
+    fireEvent.change(composer, { target: { value: "What decisions were made?" } });
+    fireEvent.submit(composer.closest("form")!);
+
+    expect(await screen.findByText("Decision 1:")).toBeTruthy();
+    expect(firstOpts?.signal?.aborted).toBe(false);
+
+    // Expanding Notes to fullscreen hides MeetingSidePanel without unmounting or aborting the active stream
+    fireEvent.click(screen.getByRole("button", { name: "Fullscreen notes" }));
+    expect(firstOpts?.signal?.aborted).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Exit fullscreen notes" }));
+    expect(firstOpts?.signal?.aborted).toBe(false);
+
+    // Switch away to Knowledge while still streaming -> unmounts MeetingDetailView, preserving sessionStorage in-flight turn
+    fireEvent.click(screen.getByRole("button", { name: "Knowledge" }));
+    resolveFirst();
+    expect(sessionStorage.getItem("tina.ask.scopedInflight.v1.meeting:102")).toContain("turn-m102-1");
+
+    // Return to Meeting 102 -> MeetingSidePanel resumes SSE with exact turnId & Last-Event-ID without losing text
+    let resumedOpts: MockChatStreamOpts | undefined;
+    mockStreamChatTurn.mockImplementationOnce(async (_req, cb, opts) => {
+      resumedOpts = opts;
+      cb.onTurnStart?.(opts?.turnId || "unexpected");
+      cb.onCursor?.("5-0");
+      cb.onDelta("Ship Friday.");
+      return { sawVisibleOutput: true, terminal: true, aborted: false };
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Meetings" }));
+    fireEvent.click(await screen.findByText("Design Review"));
+
+    await waitFor(() => {
+      expect(resumedOpts?.turnId).toBe("turn-m102-1");
+      expect(resumedOpts?.initialLastEventId).toBe("4-0");
+    });
+    expect(await screen.findByText("What decisions were made?")).toBeTruthy();
+    expect(await screen.findByText("Decision 1: Ship Friday.")).toBeTruthy();
+    await waitFor(() => {
+      expect(sessionStorage.getItem("tina.ask.scopedInflight.v1.meeting:102")).toBeNull();
+    });
+
+    // Clicking "Start a new chat" resets cleanly to blank Ask Tina with a fresh scoped session ID
+    fireEvent.click(screen.getByRole("button", { name: "Start a new chat" }));
+    expect(await screen.findByText("Ask anything about this meeting")).toBeTruthy();
+    expect(sessionStorage.getItem("tina.ask.scopedSession.v1.meeting:102")).toMatch(/^meeting-102-/);
+  });
+
+  it("keeps Knowledge Copilot Drawer open and resumes in-flight SSE across tab switches", async () => {
+    window.history.replaceState({}, "", "/?nav=knowledge");
+    mockEnvironment({ admin: false });
+
+    let resolveFirst!: () => void;
+    mockStreamChatTurn.mockImplementationOnce(async (_req, cb) => {
+      cb.onTurnStart?.("turn-kb-7");
+      cb.onStarting();
+      cb.onCursor?.("7-0");
+      cb.onDelta("Part A ");
+      await new Promise<void>((res) => {
+        resolveFirst = res;
+      });
+      return { sawVisibleOutput: true, terminal: false, aborted: true };
+    });
+
+    render(<WebShell />);
+    const openCopilotBtn = await screen.findByRole("button", { name: /^Ask Tina$/i, pressed: false });
+    fireEvent.click(openCopilotBtn);
+
+    const copilotInput = await screen.findByLabelText("Ask Tina a question");
+    fireEvent.change(copilotInput, { target: { value: "Summarize Personal Wiki" } });
+    fireEvent.submit(copilotInput.closest("form")!);
+
+    expect(await screen.findByText("Part A")).toBeTruthy();
+
+    // Switch away to Meetings while Knowledge Copilot is streaming
+    fireEvent.click(screen.getByRole("button", { name: "Meetings" }));
+    resolveFirst();
+    expect(sessionStorage.getItem("tina.knowledge.copilotOpen.v1")).toBe("1");
+
+    // Return to Knowledge -> Copilot drawer auto-reopens and resumes SSE seamlessly
+    let resumedOpts: MockChatStreamOpts | undefined;
+    mockStreamChatTurn.mockImplementationOnce(async (_req, cb, opts) => {
+      resumedOpts = opts;
+      cb.onTurnStart?.(opts?.turnId || "unexpected");
+      cb.onCursor?.("8-0");
+      cb.onDelta("Part B.");
+      return { sawVisibleOutput: true, terminal: true, aborted: false };
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Knowledge" }));
+
+    await waitFor(() => {
+      expect(resumedOpts?.turnId).toBe("turn-kb-7");
+      expect(resumedOpts?.initialLastEventId).toBe("7-0");
+    });
+    expect(await screen.findByText("Summarize Personal Wiki")).toBeTruthy();
+    expect(await screen.findByText("Part A Part B.")).toBeTruthy();
   });
 });

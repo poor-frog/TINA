@@ -55,6 +55,7 @@ import { DURABLE_REFETCH_ATTEMPTS, DURABLE_REFETCH_DELAY_MS, pinSubscriptionUid 
 import { useMeetingTranslation, type TranscriptLanguage } from "../canvas/MeetingTranslation";
 import type { MeetingAudioFragment, MeetingAudioPosition } from "../canvas/MeetingAudioPlayer";
 import { streamChatTurn } from "../surfaces/chatStream";
+import { meetingAskScope, readScopedInflightTurn } from "./askSessionPersistence";
 import { presentError, readApiFailure } from "../surfaces/apiClient";
 import { canSetMeetingWorkspace, MeetingWorkspaceDialog } from "./MeetingWorkspaceDialog";
 import { terminalMeetingPath } from "../app/meetingRoute";
@@ -320,7 +321,10 @@ export function MeetingDetailView({
 
   // ── Layout & tab state ──
   const [docTab, setDocTab] = useState<"notes" | "skills" | "tasks" | "live-assist">("notes");
-  const [sideTab, setSideTab] = useState<"ask" | "transcript">(isLive ? "transcript" : "ask");
+  const [sideTab, setSideTab] = useState<"ask" | "transcript">(() => {
+    if (!meetingsOnly && readScopedInflightTurn(meetingAskScope(resolvedId))) return "ask";
+    return isLive ? "transcript" : "ask";
+  });
   const [smartSearchOpen, setSmartSearchOpen] = useState(false);
   const [fullscreenDoc, setFullscreenDoc] = useState(false);
   const [fullscreenSide, setFullscreenSide] = useState(false);
@@ -2379,43 +2383,42 @@ export function MeetingDetailView({
             </section>
             )}
 
-            {/* Zone 3: Right Ask Tina & Transcript Panel */}
-            {!fullscreenDoc && (
-              <MeetingSidePanel
-                meetingId={resolvedId}
-                meeting={m}
-                firstName={user?.firstName || "there"}
-                meetingsOnly={meetingsOnly}
-                sideTab={sideTab}
-                onSideTabChange={setSideTab}
-                lines={allLines}
-                processedNotes={durableNotes}
-                voiceReplies={voiceReplies}
-                meetingStartMs={m?.start_time ? Date.parse(m.start_time) : undefined}
-                isLive={isLive}
-                language={language}
-                translationSnapshot={translation.snapshot}
-                translationError={translation.error}
-                onRetryTranslation={translation.retry}
-                speakerFilter={speakerFilter}
-                questionsOnly={questionsOnly}
-                trackerFilter={trackerFilter}
-                onClearSpeaker={() => setSpeakerFilter("")}
-                onClearQuestions={() => setQuestionsOnly(false)}
-                onClearTracker={() => setTrackerFilter("")}
-                playableSegmentIds={playableSegmentIds}
-                activeSegmentId={activeSegmentId}
-                audioVirtualSec={playbackActive ? playbackPosition?.virtualTime : undefined}
-                onSegmentClick={canPlayMeetingAudio && audioFragments.length ? seekSegment : undefined}
-                pendingPrompt={pendingAskPrompt}
-                onConsumePendingPrompt={() => setPendingAskPrompt(null)}
-                expanded={fullscreenSide}
-                onToggleExpand={() => {
-                  setFullscreenDoc(false);
-                  setFullscreenSide((v) => !v);
-                }}
-              />
-            )}
+            {/* Zone 3: Right Ask Tina & Transcript Panel — keep mounted when fullscreenDoc hides it so Ask Tina streams survive */}
+            <MeetingSidePanel
+              meetingId={resolvedId}
+              meeting={m}
+              firstName={user?.firstName || "there"}
+              meetingsOnly={meetingsOnly}
+              sideTab={sideTab}
+              onSideTabChange={setSideTab}
+              lines={allLines}
+              processedNotes={durableNotes}
+              voiceReplies={voiceReplies}
+              meetingStartMs={m?.start_time ? Date.parse(m.start_time) : undefined}
+              isLive={isLive}
+              language={language}
+              translationSnapshot={translation.snapshot}
+              translationError={translation.error}
+              onRetryTranslation={translation.retry}
+              speakerFilter={speakerFilter}
+              questionsOnly={questionsOnly}
+              trackerFilter={trackerFilter}
+              onClearSpeaker={() => setSpeakerFilter("")}
+              onClearQuestions={() => setQuestionsOnly(false)}
+              onClearTracker={() => setTrackerFilter("")}
+              playableSegmentIds={playableSegmentIds}
+              activeSegmentId={activeSegmentId}
+              audioVirtualSec={playbackActive ? playbackPosition?.virtualTime : undefined}
+              onSegmentClick={canPlayMeetingAudio && audioFragments.length ? seekSegment : undefined}
+              pendingPrompt={pendingAskPrompt}
+              onConsumePendingPrompt={() => setPendingAskPrompt(null)}
+              hidden={fullscreenDoc}
+              expanded={fullscreenSide}
+              onToggleExpand={() => {
+                setFullscreenDoc(false);
+                setFullscreenSide((v) => !v);
+              }}
+            />
           </div>
 
           {/* Zone 4: Bottom Docked Studio Audio Player */}

@@ -320,6 +320,7 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+    sessionStorage.clear();
   });
 
   it("opens on the clean Library Overview hiding technical paths, and switches spaces via the Space Picker", async () => {

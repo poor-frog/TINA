@@ -114,6 +114,7 @@ describe("MeetingPrepWorkspace & Brief status badges", () => {
 
   afterEach(() => {
     cleanup();
+    sessionStorage.clear();
   });
 
   it("renders private No brief yet state, starts canonical meetingPrep brief chat, and renders live brief after commit", async () => {
@@ -289,5 +290,89 @@ describe("MeetingPrepWorkspace & Brief status badges", () => {
 
     expect(await screen.findByText("No brief yet")).toBeTruthy();
     expect(await screen.findByText("Brief ready")).toBeTruthy();
+  });
+
+  it("hydrates { turns } Brief Assistant history and resumes in-flight SSE after unmount/F5", async () => {
+    // 1. Hydrates real SessionHistory object ({ turns }) cleanly on mount
+    mockSessionHistory.mockResolvedValueOnce({
+      turns: [
+        { role: "user", text: "Earlier prep question" },
+        { role: "agent", text: "Earlier prep answer" },
+      ],
+    });
+
+    let resolveFirst!: () => void;
+    mockStreamChatTurn.mockImplementationOnce(async (_req: unknown, cb: ChatStreamCallbacks) => {
+      cb.onTurnStart?.("turn-prep-501");
+      cb.onStarting();
+      cb.onCursor?.("11-0");
+      cb.onDelta("Drafting agenda: ");
+      await new Promise<void>((res) => {
+        resolveFirst = res;
+      });
+      return { sawVisibleOutput: true, terminal: false, aborted: true };
+    });
+
+    const first = render(
+      <MeetingPrepWorkspace
+        meeting={UPCOMING_MEETING}
+        meetingsOnly={false}
+        firstName="Quang"
+        onBack={vi.fn()}
+        onUpdated={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("Earlier prep question")).toBeTruthy();
+    expect(screen.getByText("Earlier prep answer")).toBeTruthy();
+
+    const composer = screen.getByLabelText("Reply to Brief Assistant");
+    fireEvent.change(composer, { target: { value: "Add Q4 budget goals" } });
+    fireEvent.submit(composer.closest("form")!);
+
+    expect(await screen.findByText("Drafting agenda:")).toBeTruthy();
+
+    // 2. Unmount mid-stream (tab switch / F5) -> preserves in-flight turn in sessionStorage
+    first.unmount();
+    resolveFirst();
+    expect(sessionStorage.getItem("tina.ask.scopedInflight.v1.prep:501")).toContain("turn-prep-501");
+
+    // 3. Remount -> hydrates prior history & resumes SSE with turnId + Last-Event-ID
+    mockSessionHistory.mockResolvedValueOnce({
+      turns: [
+        { role: "user", text: "Earlier prep question" },
+        { role: "agent", text: "Earlier prep answer" },
+      ],
+    });
+    let resumedOpts: { turnId?: string; initialLastEventId?: string | null } | undefined;
+    mockStreamChatTurn.mockImplementationOnce(
+      async (_req: unknown, cb: ChatStreamCallbacks, opts?: { turnId?: string; initialLastEventId?: string | null }) => {
+        resumedOpts = opts;
+        cb.onTurnStart?.(opts?.turnId || "unexpected");
+        cb.onCursor?.("12-0");
+        cb.onDelta("Q4 budget ready.");
+        return { sawVisibleOutput: true, terminal: true, aborted: false };
+      },
+    );
+
+    render(
+      <MeetingPrepWorkspace
+        meeting={UPCOMING_MEETING}
+        meetingsOnly={false}
+        firstName="Quang"
+        onBack={vi.fn()}
+        onUpdated={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(resumedOpts?.turnId).toBe("turn-prep-501");
+      expect(resumedOpts?.initialLastEventId).toBe("11-0");
+    });
+    expect(await screen.findByText("Add Q4 budget goals")).toBeTruthy();
+    expect(await screen.findByText("Drafting agenda: Q4 budget ready.")).toBeTruthy();
+    await waitFor(() => {
+      expect(sessionStorage.getItem("tina.ask.scopedInflight.v1.prep:501")).toBeNull();
+    });
   });
 });

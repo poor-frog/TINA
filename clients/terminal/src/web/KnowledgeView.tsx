@@ -22,6 +22,7 @@ import { WebIcon } from "./Icons";
 import { KnowledgeGraphCanvas } from "./KnowledgeGraphCanvas";
 import { KnowledgeCopilotDrawer } from "./KnowledgeCopilotDrawer";
 import { KnowledgeDocEditor } from "./KnowledgeDocEditor";
+import { readKnowledgeCopilotOpen, writeKnowledgeCopilotOpen } from "./askSessionPersistence";
 import {
   CATEGORY_BY_ID,
   LIBRARY_CATEGORIES,
@@ -367,8 +368,12 @@ export function KnowledgeView({
   const [draft, setDraft] = useState("");
   const [commitOnSave, setCommitOnSave] = useState(true);
   const [commitMsg, setCommitMsg] = useState("");
-  const [copilotOpen, setCopilotOpen] = useState(false);
+  const [copilotOpen, setCopilotOpen] = useState<boolean>(() => readKnowledgeCopilotOpen());
   const [copilotSeedPrompt, setCopilotSeedPrompt] = useState<string | null>(null);
+
+  useEffect(() => {
+    writeKnowledgeCopilotOpen(copilotOpen);
+  }, [copilotOpen]);
   const [graphRefreshKey, setGraphRefreshKey] = useState(0);
   const [backlinks, setBacklinks] = useState<WorkspaceSearchHit[]>([]);
   const [backlinksLoading, setBacklinksLoading] = useState(false);

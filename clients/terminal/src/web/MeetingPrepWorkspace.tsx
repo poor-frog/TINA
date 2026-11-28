@@ -9,6 +9,14 @@ import { AgentActivitySteps } from "./AgentActivitySteps";
 import { LucianThinkingText } from "./lucian/LucianThinkingText";
 import { LucianToolApprovalCard } from "./lucian/LucianToolApprovalCard";
 import { emitWebToast } from "./lucian/webToast";
+import {
+  extractSessionTurns,
+  isInflightCompletedInHistory,
+  prepAskScope,
+  readScopedInflightTurn,
+  writeScopedInflightTurn,
+  type InflightAskTurn,
+} from "./askSessionPersistence";
 import { notifyBriefChanged } from "./useOwnBriefIndex";
 import { Markdown } from "../ui-kit/Markdown";
 import { DateTimePicker } from "../ui-kit/DateTimePicker";
@@ -126,6 +134,7 @@ export function MeetingPrepWorkspace({
   const readOnly = !!meeting.shared;
   const headline = useMemo(() => meeting.title_custom || meeting.title || "Planned meeting", [meeting]);
   const sessionId = `brief-${meeting.id}`;
+  const prepScope = prepAskScope(meeting.id);
 
   // Editable form state synced per meeting ID
   const [title, setTitle] = useState(meeting.title_custom ?? meeting.title ?? "");
@@ -163,6 +172,8 @@ export function MeetingPrepWorkspace({
 
   const mountedRef = useRef(true);
   const abortRef = useRef<AbortController | null>(null);
+  const historyRef = useRef<AbortController | null>(null);
+  const inflightRef = useRef<InflightAskTurn | null>(null);
   const settleTimersRef = useRef<number[]>([]);
   const savedTimerRef = useRef<number | null>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
@@ -175,8 +186,12 @@ export function MeetingPrepWorkspace({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      abortRef.current?.abort();
+      // Null abortRef before aborting so unmount preserves sessionStorage in-flight turn across tab switch / F5
+      const active = abortRef.current;
       abortRef.current = null;
+      active?.abort();
+      historyRef.current?.abort();
+      historyRef.current = null;
       for (const timer of settleTimersRef.current) window.clearTimeout(timer);
       settleTimersRef.current = [];
       if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
@@ -350,134 +365,89 @@ export function MeetingPrepWorkspace({
     };
   }, [meeting.id, meeting.native_id, meeting.workspace_id, headline, readOnly, meetingsOnly, briefRefreshTick]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Hydrate persisted Brief Assistant session history for this meeting
-  useEffect(() => {
-    abortRef.current?.abort();
-    abortRef.current = null;
-    setMessages([]);
-    setDraft("");
-    setChatBusy(false);
-    setChatPhase(null);
-    if (meetingsOnly) return;
+  const runBriefStream = useCallback(
+    async (params: {
+      scopeKey: string;
+      session: string;
+      agentId: string;
+      prompt: string;
+      displayPrompt: string;
+      active: unknown;
+      context?: Parameters<typeof streamChatTurn>[0]["context"];
+      priorTurnCount: number;
+      initialPartialText?: string;
+      initialOps?: string[];
+      resumeTurnId?: string;
+      initialLastEventId?: string | null;
+    }) => {
+      const {
+        scopeKey,
+        session,
+        agentId,
+        prompt,
+        displayPrompt,
+        active,
+        context,
+        priorTurnCount,
+        initialPartialText = "",
+        initialOps = [],
+        resumeTurnId,
+        initialLastEventId = null,
+      } = params;
 
-    let alive = true;
-    const controller = new AbortController();
-    void sessionHistory(sessionId, controller.signal)
-      .then((entries) => {
-        if (!alive || !Array.isArray(entries) || entries.length === 0) return;
-        const hydrated: PrepChatMessage[] = entries
-          .filter((entry) => entry.role === "user" || entry.role === "assistant")
-          .map((entry, idx) => {
-            const role: "user" | "agent" = entry.role === "user" ? "user" : "agent";
-            return {
-              id: `hist-${sessionId}-${idx}`,
-              role,
-              text: entry.text,
-              displayText: role === "user" ? summarizeKickoffPrompt(entry.text) : undefined,
-            };
-          });
-        if (hydrated.length > 0) {
-          setMessages(hydrated);
-          setBriefChatStarted(true);
-        }
-      })
-      .catch(() => undefined);
-
-    return () => {
-      alive = false;
-      controller.abort();
-    };
-  }, [sessionId, meetingsOnly]);
-
-  useEffect(() => {
-    chatEndRef.current?.scrollIntoView?.({ behavior: "smooth", block: "end" });
-  }, [messages, chatPhase]);
-
-  const markSaved = useCallback(() => {
-    setSavedNotice(true);
-    if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
-    savedTimerRef.current = window.setTimeout(() => {
-      savedTimerRef.current = null;
-      if (mountedRef.current) setSavedNotice(false);
-    }, 2000);
-  }, []);
-
-  const patchMeeting = useCallback(
-    async (body: Parameters<typeof updatePlannedMeeting>[1]) => {
-      if (readOnly) return;
-      setSavingField(true);
-      setErr(null);
-      try {
-        await updatePlannedMeeting(meeting.id, body);
-        onUpdated();
-        markSaved();
-      } catch (e) {
-        if (mountedRef.current) setErr(presentError(e).headline);
-      } finally {
-        if (mountedRef.current) setSavingField(false);
-      }
-    },
-    [meeting.id, readOnly, onUpdated, markSaved],
-  );
-
-  // Send a prompt to the inline Brief Assistant with exact `meetingPrep` grounding
-  const sendBriefPrompt = useCallback(
-    async (
-      rawPrompt: string,
-      options?: { displayText?: string; workspaceOverride?: string; focusOverride?: Partial<MeetingFocus> },
-    ) => {
-      const wirePrompt = rawPrompt.trim();
-      if (!wirePrompt || abortRef.current || meetingsOnly) return;
-
-      const userId = `u-${Date.now()}`;
-      const agentId = `a-${Date.now() + 1}`;
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: userId,
-          role: "user",
-          text: wirePrompt,
-          displayText: options?.displayText,
-        },
-        { id: agentId, role: "agent", text: "", ops: [], approvals: [] },
-      ]);
-      setDraft("");
       setChatBusy(true);
-      setChatPhase("connecting");
+      setChatPhase(resumeTurnId ? "reconnecting" : "connecting");
 
       const controller = new AbortController();
       abortRef.current = controller;
 
-      const workspaceId = options?.workspaceOverride ?? meeting.workspace_id;
-      const baseFocus = meetingFocusFor({
-        ...meeting,
-        title_custom: title.trim() || meeting.title_custom,
-        live_status: meeting.live_status ?? "idle",
-      });
-      const activeFocus: MeetingFocus = {
-        ...baseFocus,
-        platform: platformSlugFor(meeting.platform),
-        ...(meeting.scheduled_at ? { scheduled_at: meeting.scheduled_at } : {}),
-        ...(workspaceId ? { workspace_id: workspaceId } : {}),
-        ...(options?.focusOverride ?? {}),
+      const persistInflight = (patch: Partial<InflightAskTurn>) => {
+        if (controller.signal.aborted || abortRef.current !== controller) return;
+        const base = inflightRef.current;
+        if (!base) return;
+        const next: InflightAskTurn = {
+          ...base,
+          ...patch,
+          partialText: (patch.partialText ?? base.partialText).slice(0, 120_000),
+          ops: (patch.ops ?? base.ops).slice(0, 64),
+        };
+        inflightRef.current = next;
+        writeScopedInflightTurn(scopeKey, next);
       };
 
-      let sawTools = false;
+      let sawTools = initialOps.length > 0;
       let sawCommit = false;
 
       try {
         await streamChatTurn(
           {
-            prompt: wirePrompt,
-            session: sessionId,
-            active: activeFocus,
-            context: {
-              tz: browserTz() || "UTC",
-              surface: { list: "meetings", tab: { kind: "meetingPrep" } },
-              focus: activeFocus,
-            },
+            prompt,
+            session,
+            active,
+            context,
           },
           {
+            onTurnStart: (turnId) => {
+              if (controller.signal.aborted || abortRef.current !== controller) return;
+              const snapshot: InflightAskTurn = {
+                session,
+                turnId,
+                lastEventId: initialLastEventId,
+                prompt,
+                displayPrompt,
+                active,
+                context,
+                priorTurnCount,
+                partialText: initialPartialText,
+                ops: [...initialOps],
+                startedAt: Date.now(),
+              };
+              inflightRef.current = snapshot;
+              writeScopedInflightTurn(scopeKey, snapshot);
+            },
+            onCursor: (eventId) => {
+              persistInflight({ lastEventId: eventId });
+            },
             onStarting: () => {
               if (!controller.signal.aborted) setChatPhase("connecting");
             },
@@ -489,6 +459,9 @@ export function MeetingPrepWorkspace({
               setMessages((prev) =>
                 prev.map((m) => (m.id === agentId ? { ...m, text: m.text + chunk } : m)),
               );
+              if (inflightRef.current) {
+                persistInflight({ partialText: inflightRef.current.partialText + chunk });
+              }
             },
             onTool: (op) => {
               sawTools = true;
@@ -498,6 +471,9 @@ export function MeetingPrepWorkspace({
                   m.id === agentId ? { ...m, ops: [...(m.ops ?? []), op] } : m,
                 ),
               );
+              if (inflightRef.current) {
+                persistInflight({ ops: [...inflightRef.current.ops, op] });
+              }
             },
             onApprovalRequest: (request) => {
               if (controller.signal.aborted) return;
@@ -543,6 +519,7 @@ export function MeetingPrepWorkspace({
               setMessages((prev) =>
                 prev.map((m) => (m.id === agentId ? { ...m, text: reply || m.text } : m)),
               );
+              if (reply) persistInflight({ partialText: reply });
               if (sawTools || sawCommit) {
                 scheduleBriefRefresh(true);
               }
@@ -574,7 +551,11 @@ export function MeetingPrepWorkspace({
               );
             },
           },
-          { signal: controller.signal },
+          {
+            signal: controller.signal,
+            turnId: resumeTurnId,
+            initialLastEventId,
+          },
         );
       } catch (e) {
         if (!controller.signal.aborted) {
@@ -584,14 +565,219 @@ export function MeetingPrepWorkspace({
           );
         }
       } finally {
-        if (abortRef.current === controller) abortRef.current = null;
-        if (mountedRef.current) {
-          setChatBusy(false);
-          setChatPhase(null);
+        if (abortRef.current === controller) {
+          abortRef.current = null;
+          inflightRef.current = null;
+          writeScopedInflightTurn(scopeKey, null);
+          if (mountedRef.current) {
+            setChatBusy(false);
+            setChatPhase(null);
+          }
         }
       }
     },
-    [meeting, meetingsOnly, scheduleBriefRefresh, sessionId, title],
+    [scheduleBriefRefresh],
+  );
+
+  // Hydrate persisted Brief Assistant session history for this meeting and resume any in-flight turn
+  useEffect(() => {
+    const prevAbort = abortRef.current;
+    abortRef.current = null;
+    prevAbort?.abort();
+    historyRef.current?.abort();
+    historyRef.current = null;
+    inflightRef.current = null;
+    setMessages([]);
+    setDraft("");
+    setChatBusy(false);
+    setChatPhase(null);
+    if (meetingsOnly) return;
+
+    const savedInflight = readScopedInflightTurn(prepScope);
+    const matchingInflight = savedInflight && savedInflight.session === sessionId ? savedInflight : null;
+
+    let alive = true;
+    const controller = new AbortController();
+    historyRef.current = controller;
+
+    void (async () => {
+      let hydrated: PrepChatMessage[] = [];
+      try {
+        const raw = await sessionHistory(sessionId, controller.signal);
+        if (!alive || controller.signal.aborted) return;
+        hydrated = extractSessionTurns(raw)
+          .filter((entry) => entry.role === "user" || entry.role === "assistant" || entry.role === "agent")
+          .map((entry, idx) => {
+            const role: "user" | "agent" = entry.role === "user" ? "user" : "agent";
+            return {
+              id: `hist-${sessionId}-${idx}`,
+              role,
+              text: role === "user" ? entry.text : stripContextBlocks(entry.text || ""),
+              displayText: role === "user" ? summarizeKickoffPrompt(entry.text) : undefined,
+              commit: typeof entry.commit === "string" ? entry.commit : undefined,
+            };
+          });
+      } catch {
+        if (!alive || controller.signal.aborted) return;
+      } finally {
+        if (historyRef.current === controller) historyRef.current = null;
+      }
+      if (!alive || controller.signal.aborted) return;
+
+      if (matchingInflight) {
+        if (isInflightCompletedInHistory(hydrated, matchingInflight)) {
+          setMessages(hydrated);
+          setBriefChatStarted(true);
+          writeScopedInflightTurn(prepScope, null);
+          scheduleBriefRefresh(true);
+          return;
+        }
+        const hasTrailingUser =
+          hydrated.length >= matchingInflight.priorTurnCount + 1 &&
+          hydrated[hydrated.length - 1]?.role === "user";
+        const initialPartialText = matchingInflight.lastEventId ? matchingInflight.partialText : "";
+        const initialOps = matchingInflight.lastEventId ? [...matchingInflight.ops] : [];
+        const agentId = `a-resume-${Date.now()}`;
+        setMessages([
+          ...hydrated,
+          ...(hasTrailingUser
+            ? []
+            : [
+                {
+                  id: `u-resume-${Date.now()}`,
+                  role: "user" as const,
+                  text: matchingInflight.prompt,
+                  displayText: matchingInflight.displayPrompt,
+                },
+              ]),
+          {
+            id: agentId,
+            role: "agent",
+            text: initialPartialText,
+            ops: [...initialOps],
+            approvals: [],
+          },
+        ]);
+        setBriefChatStarted(true);
+        void runBriefStream({
+          scopeKey: prepScope,
+          session: sessionId,
+          agentId,
+          prompt: matchingInflight.prompt,
+          displayPrompt: matchingInflight.displayPrompt,
+          active: matchingInflight.active,
+          context: matchingInflight.context,
+          priorTurnCount: matchingInflight.priorTurnCount,
+          initialPartialText,
+          initialOps,
+          resumeTurnId: matchingInflight.turnId,
+          initialLastEventId: matchingInflight.lastEventId,
+        });
+        return;
+      }
+
+      if (hydrated.length > 0) {
+        setMessages(hydrated);
+        setBriefChatStarted(true);
+      }
+    })();
+
+    return () => {
+      alive = false;
+      controller.abort();
+      if (historyRef.current === controller) historyRef.current = null;
+    };
+  }, [sessionId, prepScope, meetingsOnly, runBriefStream, scheduleBriefRefresh]);
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView?.({ behavior: "smooth", block: "end" });
+  }, [messages, chatPhase]);
+
+  const markSaved = useCallback(() => {
+    setSavedNotice(true);
+    if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
+    savedTimerRef.current = window.setTimeout(() => {
+      savedTimerRef.current = null;
+      if (mountedRef.current) setSavedNotice(false);
+    }, 2000);
+  }, []);
+
+  const patchMeeting = useCallback(
+    async (body: Parameters<typeof updatePlannedMeeting>[1]) => {
+      if (readOnly) return;
+      setSavingField(true);
+      setErr(null);
+      try {
+        await updatePlannedMeeting(meeting.id, body);
+        onUpdated();
+        markSaved();
+      } catch (e) {
+        if (mountedRef.current) setErr(presentError(e).headline);
+      } finally {
+        if (mountedRef.current) setSavingField(false);
+      }
+    },
+    [meeting.id, readOnly, onUpdated, markSaved],
+  );
+
+  // Send a prompt to the inline Brief Assistant with exact `meetingPrep` grounding
+  const sendBriefPrompt = useCallback(
+    async (
+      rawPrompt: string,
+      options?: { displayText?: string; workspaceOverride?: string; focusOverride?: Partial<MeetingFocus> },
+    ) => {
+      const wirePrompt = rawPrompt.trim();
+      if (!wirePrompt || abortRef.current || meetingsOnly) return;
+
+      historyRef.current?.abort();
+      historyRef.current = null;
+
+      const priorTurnCount = messagesRef.current.length;
+      const displayPrompt = options?.displayText ?? summarizeKickoffPrompt(wirePrompt);
+      const userId = `u-${Date.now()}`;
+      const agentId = `a-${Date.now() + 1}`;
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: userId,
+          role: "user",
+          text: wirePrompt,
+          displayText: options?.displayText,
+        },
+        { id: agentId, role: "agent", text: "", ops: [], approvals: [] },
+      ]);
+      setDraft("");
+
+      const workspaceId = options?.workspaceOverride ?? meeting.workspace_id;
+      const baseFocus = meetingFocusFor({
+        ...meeting,
+        title_custom: title.trim() || meeting.title_custom,
+        live_status: meeting.live_status ?? "idle",
+      });
+      const activeFocus: MeetingFocus = {
+        ...baseFocus,
+        platform: platformSlugFor(meeting.platform),
+        ...(meeting.scheduled_at ? { scheduled_at: meeting.scheduled_at } : {}),
+        ...(workspaceId ? { workspace_id: workspaceId } : {}),
+        ...(options?.focusOverride ?? {}),
+      };
+
+      await runBriefStream({
+        scopeKey: prepScope,
+        session: sessionId,
+        agentId,
+        prompt: wirePrompt,
+        displayPrompt,
+        active: activeFocus,
+        priorTurnCount,
+        context: {
+          tz: browserTz() || "UTC",
+          surface: { list: "meetings", tab: { kind: "meetingPrep" } },
+          focus: activeFocus,
+        },
+      });
+    },
+    [meeting, meetingsOnly, prepScope, runBriefStream, sessionId, title],
   );
 
   const respondToApproval = async (approvalId: string, decision: ToolApprovalDecision) => {
@@ -1734,7 +1920,11 @@ export function MeetingPrepWorkspace({
                   type="button"
                   className={styles.stopBtn}
                   aria-label="Stop generating"
-                  onClick={() => abortRef.current?.abort()}
+                  onClick={() => {
+                    inflightRef.current = null;
+                    writeScopedInflightTurn(prepScope, null);
+                    abortRef.current?.abort();
+                  }}
                 >
                   <WebIcon name="stop" size={11} />
                   <span>Stop</span>

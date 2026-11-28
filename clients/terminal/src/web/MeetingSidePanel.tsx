@@ -30,9 +30,21 @@ import {
 } from "./lucian/LucianSlashPicker";
 import { useChatComposerPickers } from "./lucian/useChatComposerPickers";
 import { buildMentionCatalog, saveReplyToKnowledge } from "./chatComposerUtils";
+import {
+  extractSessionTurns,
+  isInflightCompletedInHistory,
+  meetingAskScope,
+  readScopedInflightTurn,
+  readScopedSession,
+  writeScopedInflightTurn,
+  writeScopedSession,
+  type InflightAskTurn,
+} from "./askSessionPersistence";
 import { emitWebToast } from "./lucian/webToast";
 import { Markdown } from "../ui-kit/Markdown";
+import { stripContextBlocks } from "../surfaces/chat";
 import { streamChatTurn, type ChatPhase } from "../surfaces/chatStream";
+import { sessionHistory } from "../surfaces/sessionsApi";
 import { presentError } from "../surfaces/apiClient";
 import { listWorkspaceTree } from "../surfaces/workspaceApi";
 import { MeetingKnowledge } from "../surfaces/MeetingKnowledge";
@@ -99,6 +111,14 @@ const QUICK_CHIPS = [
   { label: "Coach Me", prompt: "Analyze my speaking pace, clarity, and participation balance in this meeting and suggest concrete coaching tips." },
   { label: "Follow-up Email", prompt: "Draft a concise follow-up email summarizing the key decisions and next steps from this meeting." },
 ];
+
+function defaultMeetingSessionId(meetingId: string): string {
+  return `meeting-${meetingId}`;
+}
+
+function freshMeetingSessionId(meetingId: string): string {
+  return `meeting-${meetingId}-${Date.now().toString(36)}`;
+}
 
 function formatTimeMs(ms: number): string {
   const dt = new Date(ms);
@@ -178,6 +198,7 @@ export function MeetingSidePanel({
   onSegmentClick,
   pendingPrompt,
   onConsumePendingPrompt,
+  hidden = false,
   expanded = false,
   onToggleExpand,
 }: {
@@ -208,6 +229,7 @@ export function MeetingSidePanel({
   onSegmentClick?: (segmentId: string) => void;
   pendingPrompt: string | null;
   onConsumePendingPrompt: () => void;
+  hidden?: boolean;
   expanded?: boolean;
   onToggleExpand?: () => void;
 }) {
@@ -230,13 +252,20 @@ export function MeetingSidePanel({
   const [showLatest, setShowLatest] = useState(false);
   const [highlightedKeys, setHighlightedKeys] = useState<Record<string, boolean>>({});
 
-  const sessionRef = useRef(`meeting-${meetingId}-${Date.now().toString(36)}`);
+  const scope = meetingAskScope(meetingId);
+  const sessionRef = useRef(readScopedSession(scope) ?? defaultMeetingSessionId(meetingId));
   const abortRef = useRef<AbortController | null>(null);
+  const historyRef = useRef<AbortController | null>(null);
+  const inflightRef = useRef<InflightAskTurn | null>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const transcriptRef = useRef<HTMLDivElement>(null);
   const draftInputRef = useRef<HTMLTextAreaElement>(null);
   const followingRef = useRef(true);
   const messagesRef = useRef<SideMessage[]>([]);
+  const hiddenRef = useRef(hidden);
+  hiddenRef.current = hidden;
+  const sideTabRef = useRef(sideTab);
+  sideTabRef.current = sideTab;
   const savingIdsRef = useRef<Record<string, boolean>>({});
   const submitRef = useRef<() => void>(() => undefined);
   const instantSlashRef = useRef<(cmd: SlashCommandDef) => void>(() => undefined);
@@ -292,15 +321,206 @@ export function MeetingSidePanel({
     onSubmit: () => submitRef.current(),
   });
   const closePickers = pickers.closePickers;
+  const closePickersRef = useRef(closePickers);
+  closePickersRef.current = closePickers;
 
+  const runSideChatStream = useCallback(
+    async (params: {
+      scopeKey: string;
+      session: string;
+      agentId: string;
+      prompt: string;
+      displayPrompt: string;
+      active: unknown;
+      context?: Parameters<typeof streamChatTurn>[0]["context"];
+      research?: boolean;
+      priorTurnCount: number;
+      initialPartialText?: string;
+      initialOps?: string[];
+      resumeTurnId?: string;
+      initialLastEventId?: string | null;
+    }) => {
+      const {
+        scopeKey,
+        session,
+        agentId,
+        prompt,
+        displayPrompt,
+        active,
+        context,
+        research,
+        priorTurnCount,
+        initialPartialText = "",
+        initialOps = [],
+        resumeTurnId,
+        initialLastEventId = null,
+      } = params;
+      setBusy(true);
+      setPhase(resumeTurnId ? "reconnecting" : "connecting");
+
+      const controller = new AbortController();
+      abortRef.current = controller;
+      let sawTurnError = false;
+
+      const persistInflight = (patch: Partial<InflightAskTurn>) => {
+        if (controller.signal.aborted || abortRef.current !== controller) return;
+        const base = inflightRef.current;
+        if (!base) return;
+        const next: InflightAskTurn = {
+          ...base,
+          ...patch,
+          partialText: (patch.partialText ?? base.partialText).slice(0, 120_000),
+          ops: (patch.ops ?? base.ops).slice(0, 64),
+        };
+        inflightRef.current = next;
+        writeScopedInflightTurn(scopeKey, next);
+      };
+
+      try {
+        await streamChatTurn(
+          {
+            prompt,
+            session,
+            active,
+            research,
+            context,
+          },
+          {
+            onTurnStart: (turnId) => {
+              if (controller.signal.aborted || abortRef.current !== controller) return;
+              const snapshot: InflightAskTurn = {
+                session,
+                turnId,
+                lastEventId: initialLastEventId,
+                prompt,
+                displayPrompt,
+                active,
+                context,
+                research,
+                priorTurnCount,
+                partialText: initialPartialText,
+                ops: [...initialOps],
+                startedAt: Date.now(),
+              };
+              inflightRef.current = snapshot;
+              writeScopedInflightTurn(scopeKey, snapshot);
+            },
+            onCursor: (eventId) => {
+              persistInflight({ lastEventId: eventId });
+            },
+            onStarting: () => {
+              if (!controller.signal.aborted) setPhase("connecting");
+            },
+            onStatus: (nextPhase) => {
+              if (!controller.signal.aborted) setPhase(nextPhase);
+            },
+            onDelta: (delta) => {
+              if (controller.signal.aborted) return;
+              setMessages((prev) =>
+                prev.map((m) => (m.id === agentId ? { ...m, text: m.text + delta } : m)),
+              );
+              if (inflightRef.current) {
+                persistInflight({ partialText: inflightRef.current.partialText + delta });
+              }
+            },
+            onTool: (op) => {
+              if (controller.signal.aborted) return;
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === agentId
+                    ? { ...m, ops: [...(m.ops ?? []), op] }
+                    : m,
+                ),
+              );
+              if (inflightRef.current) {
+                persistInflight({ ops: [...inflightRef.current.ops, op] });
+              }
+            },
+            onCommit: () => undefined,
+            onRejected: () => {
+              if (!controller.signal.aborted) {
+                sawTurnError = true;
+                setMessages((prev) =>
+                  prev.map((m) =>
+                    m.id === agentId ? { ...m, error: "Request was rejected by workspace policy." } : m,
+                  ),
+                );
+              }
+            },
+            onModelFailure: (reply) => {
+              if (!controller.signal.aborted) {
+                sawTurnError = true;
+                setMessages((prev) =>
+                  prev.map((m) => (m.id === agentId ? { ...m, error: reply || "Model inference failed." } : m)),
+                );
+              }
+            },
+            onReply: (reply) => {
+              if (controller.signal.aborted) return;
+              setMessages((prev) =>
+                prev.map((m) => (m.id === agentId ? { ...m, text: reply || m.text } : m)),
+              );
+              if (reply) persistInflight({ partialText: reply });
+            },
+            onError: (message) => {
+              if (controller.signal.aborted) return;
+              sawTurnError = true;
+              setMessages((prev) =>
+                prev.map((m) => (m.id === agentId ? { ...m, error: message } : m)),
+              );
+            },
+          },
+          {
+            signal: controller.signal,
+            turnId: resumeTurnId,
+            initialLastEventId,
+          },
+        );
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          sawTurnError = true;
+          const msg = presentError(err).headline;
+          setMessages((prev) =>
+            prev.map((m) => (m.id === agentId ? { ...m, error: msg } : m)),
+          );
+        }
+      } finally {
+        if (abortRef.current === controller) {
+          abortRef.current = null;
+          inflightRef.current = null;
+          writeScopedInflightTurn(scopeKey, null);
+          setBusy(false);
+          setPhase(null);
+          if (!controller.signal.aborted && (hiddenRef.current || sideTabRef.current !== "ask")) {
+            emitWebToast({
+              message: sawTurnError
+                ? "Ask Tina encountered an error"
+                : "Tina finished replying in Ask Tina",
+              tone: sawTurnError ? "error" : "success",
+            });
+          }
+        }
+      }
+    },
+    [],
+  );
+
+  // Hydrate per-meeting Ask Tina history and seamlessly resume any in-flight SSE turn across tab switches / F5
   useEffect(() => {
-    abortRef.current?.abort();
+    // Detach abortRef BEFORE aborting so finally keeps sessionStorage intact for the previous meeting
+    const prevAbort = abortRef.current;
     abortRef.current = null;
-    sessionRef.current = `meeting-${meetingId}-${Date.now().toString(36)}`;
+    prevAbort?.abort();
+    historyRef.current?.abort();
+    historyRef.current = null;
+    inflightRef.current = null;
+
+    const activeSessionId = readScopedSession(scope) ?? defaultMeetingSessionId(meetingId);
+    sessionRef.current = activeSessionId;
     setMessages([]);
     setDraft("");
     setMentionedItems([]);
-    closePickers();
+    closePickersRef.current();
     setIncludeSchedule(false);
     setBusy(false);
     setPhase(null);
@@ -310,7 +530,83 @@ export function MeetingSidePanel({
     setOpenSourceReplyId(null);
     setHighlightedKeys({});
     setAskMode("chat");
-  }, [closePickers, meetingId]);
+
+    if (meetingsOnly) return;
+
+    const savedInflight = readScopedInflightTurn(scope);
+    const matchingInflight = savedInflight && savedInflight.session === activeSessionId ? savedInflight : null;
+    const histController = new AbortController();
+    historyRef.current = histController;
+
+    void (async () => {
+      let mapped: SideMessage[] = [];
+      try {
+        const res = await sessionHistory(activeSessionId, histController.signal);
+        if (histController.signal.aborted) return;
+        mapped = extractSessionTurns(res).map((t, idx) => ({
+          id: `${activeSessionId}-${idx}`,
+          role: t.role === "user" ? "user" : "agent",
+          text: stripContextBlocks(t.text || ""),
+        }));
+      } catch {
+        if (histController.signal.aborted) return;
+      } finally {
+        if (historyRef.current === histController) historyRef.current = null;
+      }
+      if (histController.signal.aborted) return;
+
+      if (matchingInflight) {
+        if (isInflightCompletedInHistory(mapped, matchingInflight)) {
+          setMessages(mapped);
+          writeScopedInflightTurn(scope, null);
+          return;
+        }
+        const hasTrailingUser =
+          mapped.length >= matchingInflight.priorTurnCount + 1 &&
+          mapped[mapped.length - 1]?.role === "user";
+        const initialPartialText = matchingInflight.lastEventId ? matchingInflight.partialText : "";
+        const initialOps = matchingInflight.lastEventId ? [...matchingInflight.ops] : [];
+        const agentId = `a-resume-${Date.now()}`;
+        setMessages([
+          ...mapped,
+          ...(hasTrailingUser
+            ? []
+            : [{ id: `u-resume-${Date.now()}`, role: "user" as const, text: matchingInflight.displayPrompt }]),
+          {
+            id: agentId,
+            role: "agent",
+            text: initialPartialText,
+            ops: [...initialOps],
+          },
+        ]);
+        void runSideChatStream({
+          scopeKey: scope,
+          session: activeSessionId,
+          agentId,
+          prompt: matchingInflight.prompt,
+          displayPrompt: matchingInflight.displayPrompt,
+          active: matchingInflight.active,
+          context: matchingInflight.context,
+          research: matchingInflight.research,
+          priorTurnCount: matchingInflight.priorTurnCount,
+          initialPartialText,
+          initialOps,
+          resumeTurnId: matchingInflight.turnId,
+          initialLastEventId: matchingInflight.lastEventId,
+        });
+        return;
+      }
+
+      if (mapped.length > 0) {
+        setMessages(mapped);
+      }
+    })();
+
+    return () => {
+      histController.abort();
+      if (historyRef.current === histController) historyRef.current = null;
+    };
+  }, [meetingId, meetingsOnly, runSideChatStream, scope]);
 
   useEffect(() => {
     if (meetingsOnly || sideTab !== "ask") return;
@@ -326,8 +622,12 @@ export function MeetingSidePanel({
   }, [meetingsOnly, sideTab]);
 
   useEffect(() => () => {
-    abortRef.current?.abort();
+    // Null abortRef before aborting so unmount preserves sessionStorage in-flight turn across tab switch / F5
+    const active = abortRef.current;
     abortRef.current = null;
+    active?.abort();
+    historyRef.current?.abort();
+    historyRef.current = null;
   }, []);
 
   useEffect(() => {
@@ -365,6 +665,27 @@ export function MeetingSidePanel({
     [meeting?.title, meeting?.title_custom],
   );
 
+  const startNewChat = useCallback(() => {
+    historyRef.current?.abort();
+    historyRef.current = null;
+    inflightRef.current = null;
+    writeScopedInflightTurn(scope, null);
+    const active = abortRef.current;
+    abortRef.current = null;
+    active?.abort();
+    const nextId = freshMeetingSessionId(meetingId);
+    sessionRef.current = nextId;
+    writeScopedSession(scope, nextId);
+    setMessages([]);
+    setDraft("");
+    setMentionedItems([]);
+    setIncludeSchedule(false);
+    closePickers();
+    setBusy(false);
+    setPhase(null);
+    emitWebToast({ message: "Đã mở cuộc trò chuyện mới", tone: "info" });
+  }, [closePickers, meetingId, scope]);
+
   const sendPrompt = useCallback(
     async (raw: string, opts?: { mentions?: MentionTarget[] }) => {
       const prompt = raw.trim();
@@ -377,15 +698,7 @@ export function MeetingSidePanel({
       });
       if (compiled.kind === "instant") {
         if (compiled.commandId === "new") {
-          sessionRef.current = `meeting-${meetingId}-${Date.now().toString(36)}`;
-          setMessages([]);
-          setDraft("");
-          setMentionedItems([]);
-          setIncludeSchedule(false);
-          closePickers();
-          setBusy(false);
-          setPhase(null);
-          emitWebToast({ message: "Đã mở cuộc trò chuyện mới", tone: "info" });
+          startNewChat();
         } else if (compiled.commandId === "schedule") {
           setIncludeSchedule((cur) => {
             const next = !cur;
@@ -413,13 +726,18 @@ export function MeetingSidePanel({
         return;
       }
 
+      historyRef.current?.abort();
+      historyRef.current = null;
+
       const mentionCtx = compileMentionContext(opts?.mentions ?? []);
       const wirePrompt = [compiled.wirePrompt, mentionCtx.contextBlock].filter(Boolean).join("\n\n");
 
       onSideTabChange("ask");
       setAskMode("chat");
+      const priorTurnCount = messagesRef.current.length;
       const userId = `u-${Date.now()}`;
       const agentId = `a-${Date.now() + 1}`;
+      writeScopedSession(scope, sessionRef.current);
       setMessages((prev) => [
         ...prev,
         {
@@ -433,11 +751,6 @@ export function MeetingSidePanel({
       setDraft("");
       setMentionedItems([]);
       closePickers();
-      setBusy(true);
-      setPhase("connecting");
-
-      const controller = new AbortController();
-      abortRef.current = controller;
 
       const activeContext = meeting
         ? {
@@ -454,89 +767,24 @@ export function MeetingSidePanel({
       const tabKind = meeting && meetingPhase(meeting) === "prep" ? "meetingPrep" : "meeting";
       const effectiveIncludeSchedule = includeSchedule || mentionCtx.includeSchedule;
 
-      try {
-        await streamChatTurn(
-          {
-            prompt: wirePrompt,
-            session: sessionRef.current,
-            active: activeContext,
-            research: compiled.research || undefined,
-            context: {
-              tz,
-              surface: { list: "meetings", tab: { kind: tabKind } },
-              focus: activeContext,
-              ...(effectiveIncludeSchedule ? { include: { schedule: true } } : {}),
-            },
-          },
-          {
-            onStarting: () => {
-              if (!controller.signal.aborted) setPhase("connecting");
-            },
-            onStatus: (nextPhase) => {
-              if (!controller.signal.aborted) setPhase(nextPhase);
-            },
-            onDelta: (delta) => {
-              if (controller.signal.aborted) return;
-              setMessages((prev) =>
-                prev.map((m) => (m.id === agentId ? { ...m, text: m.text + delta } : m)),
-              );
-            },
-            onTool: (op) => {
-              if (controller.signal.aborted) return;
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === agentId
-                    ? { ...m, ops: [...(m.ops ?? []), op] }
-                    : m,
-                ),
-              );
-            },
-            onCommit: () => undefined,
-            onRejected: () => {
-              if (!controller.signal.aborted) {
-                setMessages((prev) =>
-                  prev.map((m) =>
-                    m.id === agentId ? { ...m, error: "Request was rejected by workspace policy." } : m,
-                  ),
-                );
-              }
-            },
-            onModelFailure: (reply) => {
-              if (!controller.signal.aborted) {
-                setMessages((prev) =>
-                  prev.map((m) => (m.id === agentId ? { ...m, error: reply || "Model inference failed." } : m)),
-                );
-              }
-            },
-            onReply: (reply) => {
-              if (controller.signal.aborted) return;
-              setMessages((prev) =>
-                prev.map((m) => (m.id === agentId ? { ...m, text: reply || m.text } : m)),
-              );
-            },
-            onError: (message) => {
-              if (controller.signal.aborted) return;
-              setMessages((prev) =>
-                prev.map((m) => (m.id === agentId ? { ...m, error: message } : m)),
-              );
-            },
-          },
-          { signal: controller.signal },
-        );
-      } catch (err) {
-        if (!controller.signal.aborted) {
-          const msg = presentError(err).headline;
-          setMessages((prev) =>
-            prev.map((m) => (m.id === agentId ? { ...m, error: msg } : m)),
-          );
-        }
-      } finally {
-        if (abortRef.current === controller) abortRef.current = null;
-        setBusy(false);
-        setPhase(null);
-      }
+      await runSideChatStream({
+        scopeKey: scope,
+        session: sessionRef.current,
+        agentId,
+        prompt: wirePrompt,
+        displayPrompt: compiled.displayPrompt,
+        active: activeContext,
+        research: compiled.research || undefined,
+        priorTurnCount,
+        context: {
+          tz,
+          surface: { list: "meetings", tab: { kind: tabKind } },
+          focus: activeContext,
+          ...(effectiveIncludeSchedule ? { include: { schedule: true } } : {}),
+        },
+      });
     },
-    [closePickers, includeSchedule, meeting, meetingId, meetingsOnly, onSideTabChange, saveSideReply],
+    [closePickers, includeSchedule, meeting, meetingId, meetingsOnly, onSideTabChange, runSideChatStream, saveSideReply, scope, startNewChat],
   );
 
   useEffect(() => {
@@ -731,6 +979,8 @@ export function MeetingSidePanel({
   return (
     <aside
       className={`${styles.sidePanel} ${expanded ? styles.sidePanelExpanded : ""}`}
+      style={hidden ? { display: "none" } : undefined}
+      aria-hidden={hidden || undefined}
       data-expanded={expanded ? "true" : "false"}
       aria-label="Ask Tina and Transcript"
     >
@@ -762,6 +1012,18 @@ export function MeetingSidePanel({
         />
 
         <div className={styles.sideHeaderActions}>
+          {!meetingsOnly && effectiveTab === "ask" && askMode === "chat" && (
+            <button
+              type="button"
+              className={styles.iconBtn}
+              aria-label="Start a new chat"
+              title="Start a new chat"
+              disabled={messages.length === 0 && !busy}
+              onClick={startNewChat}
+            >
+              <WebIcon name="refresh" size={14} />
+            </button>
+          )}
           {!meetingsOnly && effectiveTab === "ask" && (
             <button
               type="button"
@@ -1040,7 +1302,11 @@ export function MeetingSidePanel({
                       type="button"
                       className={styles.stopBtn}
                       aria-label="Stop generating"
-                      onClick={() => abortRef.current?.abort()}
+                      onClick={() => {
+                        inflightRef.current = null;
+                        writeScopedInflightTurn(scope, null);
+                        abortRef.current?.abort();
+                      }}
                     >
                       <WebIcon name="stop" size={11} />
                       <span>Stop</span>

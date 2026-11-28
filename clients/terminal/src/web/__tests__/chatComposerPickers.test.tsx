@@ -210,6 +210,7 @@ describe("chatComposerPickers — component integration", () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+    sessionStorage.clear();
   });
 
   it("AskTinaView sends @Page as real @file grounding, supports /research, /schedule, /save, and file upload", async () => {

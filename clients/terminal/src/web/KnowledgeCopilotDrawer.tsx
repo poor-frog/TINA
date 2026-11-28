@@ -23,10 +23,22 @@ import {
 } from "./lucian/LucianSlashPicker";
 import { useChatComposerPickers } from "./lucian/useChatComposerPickers";
 import { buildMentionCatalog, saveReplyToKnowledge } from "./chatComposerUtils";
+import {
+  extractSessionTurns,
+  isInflightCompletedInHistory,
+  knowledgeAskScope,
+  readScopedInflightTurn,
+  readScopedSession,
+  writeScopedInflightTurn,
+  writeScopedSession,
+  type InflightAskTurn,
+} from "./askSessionPersistence";
 import { emitWebToast } from "./lucian/webToast";
 import { friendlyPageTitle } from "./knowledgeFriendly";
 import { Markdown } from "../ui-kit/Markdown";
+import { stripContextBlocks } from "../surfaces/chat";
 import { streamChatTurn, type ChatPhase } from "../surfaces/chatStream";
+import { sessionHistory } from "../surfaces/sessionsApi";
 import type { FocusPayload } from "../surfaces/chatContext";
 import { listWorkspaceTree, readActiveSet } from "../surfaces/workspaceApi";
 import styles from "./knowledgeView.module.css";
@@ -138,7 +150,8 @@ export function KnowledgeCopilotDrawer({
   onWorkspaceMutated: () => void;
   onOpenFullAsk?: (prompt: string) => void;
 }) {
-  const [session, setSession] = useState<string>(() => makeSessionId(slug));
+  const scope = knowledgeAskScope(slug);
+  const [session, setSession] = useState<string>(() => readScopedSession(scope) ?? makeSessionId(slug));
   const [messages, setMessages] = useState<CopilotMsg[]>([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
@@ -152,6 +165,12 @@ export function KnowledgeCopilotDrawer({
   const [mentionedItems, setMentionedItems] = useState<MentionTarget[]>([]);
   const [includeSchedule, setIncludeSchedule] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
+  const historyRef = useRef<AbortController | null>(null);
+  const inflightRef = useRef<InflightAskTurn | null>(null);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const onWorkspaceMutatedRef = useRef(onWorkspaceMutated);
+  onWorkspaceMutatedRef.current = onWorkspaceMutated;
   const endRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const copyTimerRef = useRef<number | null>(null);
@@ -198,19 +217,291 @@ export function KnowledgeCopilotDrawer({
     onSubmit: () => submitRef.current(),
   });
   const closePickers = pickers.closePickers;
+  const closePickersRef = useRef(closePickers);
+  closePickersRef.current = closePickers;
 
+  const runCopilotStream = useCallback(
+    async (params: {
+      scopeKey: string;
+      sessionId: string;
+      agentId: string;
+      prompt: string;
+      displayPrompt: string;
+      active: unknown;
+      context?: Parameters<typeof streamChatTurn>[0]["context"];
+      research?: boolean;
+      priorTurnCount: number;
+      initialPartialText?: string;
+      initialOps?: string[];
+      resumeTurnId?: string;
+      initialLastEventId?: string | null;
+    }) => {
+      const {
+        scopeKey,
+        sessionId,
+        agentId,
+        prompt,
+        displayPrompt,
+        active,
+        context,
+        research,
+        priorTurnCount,
+        initialPartialText = "",
+        initialOps = [],
+        resumeTurnId,
+        initialLastEventId = null,
+      } = params;
+
+      setBusy(true);
+      setPhase(resumeTurnId ? "reconnecting" : "connecting");
+      setActiveTool(initialOps.length > 0 ? initialOps[initialOps.length - 1] : null);
+      let mutatedInTurn = initialOps.some((t) => KNOWLEDGE_WRITE_TOOLS.has(normalizeAgentToolName(t)));
+      let commitSeen = false;
+      let sawTurnError = false;
+
+      const controller = new AbortController();
+      abortRef.current = controller;
+
+      const persistInflight = (patch: Partial<InflightAskTurn>) => {
+        if (controller.signal.aborted || abortRef.current !== controller) return;
+        const base = inflightRef.current;
+        if (!base) return;
+        const next: InflightAskTurn = {
+          ...base,
+          ...patch,
+          partialText: (patch.partialText ?? base.partialText).slice(0, 120_000),
+          ops: (patch.ops ?? base.ops).slice(0, 64),
+        };
+        inflightRef.current = next;
+        writeScopedInflightTurn(scopeKey, next);
+      };
+
+      try {
+        await streamChatTurn(
+          {
+            prompt,
+            session: sessionId,
+            active,
+            research,
+            context,
+          },
+          {
+            onTurnStart: (turnId) => {
+              if (controller.signal.aborted || abortRef.current !== controller) return;
+              const snapshot: InflightAskTurn = {
+                session: sessionId,
+                turnId,
+                lastEventId: initialLastEventId,
+                prompt,
+                displayPrompt,
+                active,
+                context,
+                research,
+                priorTurnCount,
+                partialText: initialPartialText,
+                ops: [...initialOps],
+                startedAt: Date.now(),
+              };
+              inflightRef.current = snapshot;
+              writeScopedInflightTurn(scopeKey, snapshot);
+            },
+            onCursor: (eventId) => {
+              persistInflight({ lastEventId: eventId });
+            },
+            onStarting: () => {
+              if (!controller.signal.aborted) setPhase("connecting");
+            },
+            onStatus: (next) => {
+              if (!controller.signal.aborted) setPhase(next);
+            },
+            onDelta: (chunk) => {
+              if (controller.signal.aborted) return;
+              setMessages((prev) =>
+                prev.map((m) => (m.id === agentId ? { ...m, text: m.text + chunk } : m)),
+              );
+              if (inflightRef.current) {
+                persistInflight({ partialText: inflightRef.current.partialText + chunk });
+              }
+            },
+            onReply: (replyText) => {
+              if (controller.signal.aborted) return;
+              setMessages((prev) =>
+                prev.map((m) => (m.id === agentId ? { ...m, text: replyText } : m)),
+              );
+              persistInflight({ partialText: replyText });
+            },
+            onTool: (tool) => {
+              if (!controller.signal.aborted) setActiveTool(tool);
+              if (KNOWLEDGE_WRITE_TOOLS.has(normalizeAgentToolName(tool))) mutatedInTurn = true;
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === agentId ? { ...m, ops: [...(m.ops ?? []), tool] } : m,
+                ),
+              );
+              if (inflightRef.current) {
+                persistInflight({ ops: [...inflightRef.current.ops, tool] });
+              }
+            },
+            onCommit: (sha) => {
+              commitSeen = true;
+              setMessages((prev) =>
+                prev.map((m) => (m.id === agentId ? { ...m, commit: sha || "saved" } : m)),
+              );
+              onWorkspaceMutatedRef.current();
+            },
+            onRejected: () => {
+              sawTurnError = true;
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === agentId ? { ...m, error: "This space does not allow that change." } : m,
+                ),
+              );
+            },
+            onModelFailure: (reply) => {
+              sawTurnError = true;
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === agentId ? { ...m, error: reply || "Tina could not complete that response." } : m,
+                ),
+              );
+            },
+            onError: (msg) => {
+              sawTurnError = true;
+              setMessages((prev) =>
+                prev.map((m) => (m.id === agentId ? { ...m, error: msg } : m)),
+              );
+            },
+          },
+          {
+            signal: controller.signal,
+            turnId: resumeTurnId,
+            initialLastEventId,
+          },
+        );
+      } finally {
+        if (abortRef.current === controller) {
+          if (mutatedInTurn && !commitSeen && !controller.signal.aborted) {
+            onWorkspaceMutatedRef.current();
+          }
+          abortRef.current = null;
+          inflightRef.current = null;
+          writeScopedInflightTurn(scopeKey, null);
+          setBusy(false);
+          setPhase(null);
+          setActiveTool(null);
+          if (!controller.signal.aborted && !openRef.current) {
+            emitWebToast({
+              message: sawTurnError
+                ? "Knowledge Copilot encountered an error"
+                : "Tina finished replying in Knowledge Copilot",
+              tone: sawTurnError ? "error" : "success",
+            });
+          }
+        }
+      }
+    },
+    [],
+  );
+
+  // Hydrate persisted Knowledge Copilot session for this space & seamlessly resume any in-flight SSE turn
   useEffect(() => {
-    abortRef.current?.abort();
+    // Null abortRef before aborting so switching spaces / unmount keeps sessionStorage intact
+    const prevAbort = abortRef.current;
     abortRef.current = null;
+    prevAbort?.abort();
+    historyRef.current?.abort();
+    historyRef.current = null;
+    inflightRef.current = null;
+
+    const storedSession = readScopedSession(scope);
+    const savedInflight = readScopedInflightTurn(scope);
+    const activeSessionId = storedSession ?? savedInflight?.session ?? makeSessionId(slug);
+    const matchingInflight = savedInflight && savedInflight.session === activeSessionId ? savedInflight : null;
+
     setBusy(false);
     setPhase(null);
     setActiveTool(null);
-    setSession(makeSessionId(slug));
+    setSession(activeSessionId);
     setMessages([]);
     setMentionedItems([]);
-    closePickers();
+    closePickersRef.current();
     setIncludeSchedule(false);
-  }, [closePickers, slug]);
+
+    if (!storedSession && !matchingInflight) return;
+
+    const histController = new AbortController();
+    historyRef.current = histController;
+
+    void (async () => {
+      let mapped: CopilotMsg[] = [];
+      try {
+        const res = await sessionHistory(activeSessionId, histController.signal);
+        if (histController.signal.aborted) return;
+        mapped = extractSessionTurns(res).map((t, idx) => ({
+          id: `${activeSessionId}-${idx}`,
+          role: t.role === "user" ? "user" : "agent",
+          text: stripContextBlocks(t.text || ""),
+          commit: typeof t.commit === "string" ? t.commit : undefined,
+        }));
+      } catch {
+        if (histController.signal.aborted) return;
+      } finally {
+        if (historyRef.current === histController) historyRef.current = null;
+      }
+      if (histController.signal.aborted) return;
+
+      if (matchingInflight) {
+        if (isInflightCompletedInHistory(mapped, matchingInflight)) {
+          setMessages(mapped);
+          writeScopedInflightTurn(scope, null);
+          return;
+        }
+        const hasTrailingUser =
+          mapped.length >= matchingInflight.priorTurnCount + 1 &&
+          mapped[mapped.length - 1]?.role === "user";
+        const initialPartialText = matchingInflight.lastEventId ? matchingInflight.partialText : "";
+        const initialOps = matchingInflight.lastEventId ? [...matchingInflight.ops] : [];
+        const agentId = `ca-resume-${Date.now()}`;
+        setMessages([
+          ...mapped,
+          ...(hasTrailingUser
+            ? []
+            : [{ id: `cu-resume-${Date.now()}`, role: "user" as const, text: matchingInflight.displayPrompt }]),
+          {
+            id: agentId,
+            role: "agent",
+            text: initialPartialText,
+            ops: [...initialOps],
+          },
+        ]);
+        void runCopilotStream({
+          scopeKey: scope,
+          sessionId: activeSessionId,
+          agentId,
+          prompt: matchingInflight.prompt,
+          displayPrompt: matchingInflight.displayPrompt,
+          active: matchingInflight.active,
+          context: matchingInflight.context,
+          research: matchingInflight.research,
+          priorTurnCount: matchingInflight.priorTurnCount,
+          initialPartialText,
+          initialOps,
+          resumeTurnId: matchingInflight.turnId,
+          initialLastEventId: matchingInflight.lastEventId,
+        });
+        return;
+      }
+
+      if (mapped.length > 0) {
+        setMessages(mapped);
+      }
+    })();
+
+    return () => {
+      histController.abort();
+      if (historyRef.current === histController) historyRef.current = null;
+    };
+  }, [runCopilotStream, scope, slug]);
 
   useEffect(() => {
     if (!open) return;
@@ -238,7 +529,12 @@ export function KnowledgeCopilotDrawer({
 
   useEffect(() => {
     return () => {
-      abortRef.current?.abort();
+      // Null abortRef before aborting so unmount preserves sessionStorage in-flight turn across tab switch / F5
+      const active = abortRef.current;
+      abortRef.current = null;
+      active?.abort();
+      historyRef.current?.abort();
+      historyRef.current = null;
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
     };
   }, []);
@@ -288,6 +584,28 @@ export function KnowledgeCopilotDrawer({
     [docTitle, isReadOnly, onWorkspaceMutated, slug],
   );
 
+  const resetCopilotChat = useCallback(
+    (showToast = false) => {
+      historyRef.current?.abort();
+      historyRef.current = null;
+      inflightRef.current = null;
+      writeScopedInflightTurn(scope, null);
+      writeScopedSession(scope, null);
+      const active = abortRef.current;
+      abortRef.current = null;
+      active?.abort();
+      setMessages([]);
+      setSession(makeSessionId(slug));
+      setBusy(false);
+      setPhase(null);
+      setActiveTool(null);
+      setMentionedItems([]);
+      setIncludeSchedule(false);
+      if (showToast) emitWebToast({ message: "Đã mở cuộc trò chuyện mới", tone: "info" });
+    },
+    [scope, slug],
+  );
+
   const sendPrompt = useCallback(
     async (rawText: string, opts?: { mentions?: MentionTarget[] }) => {
       const prompt = rawText.trim();
@@ -297,14 +615,7 @@ export function KnowledgeCopilotDrawer({
       const compiled = compileSlashPrompt(prompt, { tz, docPath });
       if (compiled.kind === "instant") {
         if (compiled.commandId === "new") {
-          setMessages([]);
-          setSession(makeSessionId(slug));
-          setBusy(false);
-          setPhase(null);
-          setActiveTool(null);
-          setMentionedItems([]);
-          setIncludeSchedule(false);
-          emitWebToast({ message: "Đã mở cuộc trò chuyện mới", tone: "info" });
+          resetCopilotChat(true);
         } else if (compiled.commandId === "schedule") {
           setIncludeSchedule((cur) => {
             const next = !cur;
@@ -332,9 +643,14 @@ export function KnowledgeCopilotDrawer({
         return;
       }
 
+      historyRef.current?.abort();
+      historyRef.current = null;
+
       const mentionCtx = compileMentionContext(opts?.mentions ?? []);
+      const priorTurnCount = messagesRef.current.length;
       const userId = `cu-${Date.now()}`;
       const agentId = `ca-${Date.now() + 1}`;
+      writeScopedSession(scope, session);
 
       setMessages((prev) => [
         ...prev,
@@ -346,14 +662,6 @@ export function KnowledgeCopilotDrawer({
         },
         { id: agentId, role: "agent", text: "", ops: [] },
       ]);
-      setBusy(true);
-      setPhase("connecting");
-      setActiveTool(null);
-      let mutatedInTurn = false;
-      let commitSeen = false;
-
-      const controller = new AbortController();
-      abortRef.current = controller;
 
       const contextHeader = docPath
         ? `[Context: Space "${workspaceName}"${slug ? ` (slug: ${slug})` : ""}, open page "${docPath}"${isReadOnly ? " (view-only)" : ""}]`
@@ -369,86 +677,24 @@ export function KnowledgeCopilotDrawer({
           : mentionCtx.fallbackFocus;
       const effectiveIncludeSchedule = includeSchedule || mentionCtx.includeSchedule;
 
-      try {
-        await streamChatTurn(
-          {
-            prompt: groundedPrompt,
-            session,
-            active: focusPayload ?? undefined,
-            research: compiled.research || undefined,
-            context: {
-              tz,
-              surface: { list: "files", tab: { kind: docPath ? "doc" : "workspace" } },
-              focus: focusPayload,
-              ...(effectiveIncludeSchedule ? { include: { schedule: true } } : {}),
-            },
-          },
-          {
-            onStarting: () => {
-              if (!controller.signal.aborted) setPhase("connecting");
-            },
-            onStatus: (next) => {
-              if (!controller.signal.aborted) setPhase(next);
-            },
-            onDelta: (chunk) => {
-              setMessages((prev) =>
-                prev.map((m) => (m.id === agentId ? { ...m, text: m.text + chunk } : m)),
-              );
-            },
-            onReply: (replyText) => {
-              setMessages((prev) =>
-                prev.map((m) => (m.id === agentId ? { ...m, text: replyText } : m)),
-              );
-            },
-            onTool: (tool) => {
-              if (!controller.signal.aborted) setActiveTool(tool);
-              if (KNOWLEDGE_WRITE_TOOLS.has(normalizeAgentToolName(tool))) mutatedInTurn = true;
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === agentId ? { ...m, ops: [...(m.ops ?? []), tool] } : m,
-                ),
-              );
-            },
-            onCommit: (sha) => {
-              commitSeen = true;
-              setMessages((prev) =>
-                prev.map((m) => (m.id === agentId ? { ...m, commit: sha || "saved" } : m)),
-              );
-              onWorkspaceMutated();
-            },
-            onRejected: () => {
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === agentId ? { ...m, error: "This space does not allow that change." } : m,
-                ),
-              );
-            },
-            onModelFailure: (reply) => {
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === agentId ? { ...m, error: reply || "Tina could not complete that response." } : m,
-                ),
-              );
-            },
-            onError: (msg) => {
-              setMessages((prev) =>
-                prev.map((m) => (m.id === agentId ? { ...m, error: msg } : m)),
-              );
-            },
-          },
-          { signal: controller.signal },
-        );
-      } finally {
-        if (mutatedInTurn && !commitSeen && !controller.signal.aborted) {
-          onWorkspaceMutated();
-        }
-        abortRef.current = null;
-        setBusy(false);
-        setPhase(null);
-        setActiveTool(null);
-      }
+      await runCopilotStream({
+        scopeKey: scope,
+        sessionId: session,
+        agentId,
+        prompt: groundedPrompt,
+        displayPrompt: compiled.displayPrompt,
+        active: focusPayload ?? undefined,
+        research: compiled.research || undefined,
+        priorTurnCount,
+        context: {
+          tz,
+          surface: { list: "files", tab: { kind: docPath ? "doc" : "workspace" } },
+          focus: focusPayload,
+          ...(effectiveIncludeSchedule ? { include: { schedule: true } } : {}),
+        },
+      });
     },
-    [docPath, workspaceName, slug, isReadOnly, session, onWorkspaceMutated, includeSchedule, saveCopilotReply],
+    [docPath, workspaceName, slug, isReadOnly, session, scope, includeSchedule, resetCopilotChat, runCopilotStream, saveCopilotReply],
   );
 
   // Auto-send seeded prompts (e.g., "Ask Tina to summarize this file" or from Connections Map)
@@ -601,11 +847,7 @@ export function KnowledgeCopilotDrawer({
             title="Start a new chat"
             aria-label="Start a new chat"
             disabled={messages.length === 0 && !busy}
-            onClick={() => {
-              abortRef.current?.abort();
-              setMessages([]);
-              setSession(makeSessionId(slug));
-            }}
+            onClick={() => resetCopilotChat(false)}
           >
             <WebIcon name="refresh" size={14} />
           </button>
@@ -911,7 +1153,11 @@ export function KnowledgeCopilotDrawer({
                   className={styles.copilotStopBtn}
                   aria-label="Stop"
                   title="Stop generating"
-                  onClick={() => abortRef.current?.abort()}
+                  onClick={() => {
+                    inflightRef.current = null;
+                    writeScopedInflightTurn(scope, null);
+                    abortRef.current?.abort();
+                  }}
                 >
                   <WebIcon name="stop" size={12} />
                   <span>Stop</span>
