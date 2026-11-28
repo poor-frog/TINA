@@ -844,3 +844,79 @@ def test_heavy_bedrock_model_routes_aux_stages_and_rerank_to_fast_default_model(
     assert any(sys_p == VERIFY_SYSTEM and m is None for sys_p, m in called_models)
     assert any(sys_p not in (RERANK_SYSTEM, VERIFY_SYSTEM) and m is None for sys_p, m in called_models)
 
+
+def test_voice_plan_strips_json_fences_and_repairs_or_falls_back_without_502(monkeypatch):
+    from types import SimpleNamespace
+    from shared.meeting_knowledge import PREFIX
+    from worker import engine
+
+    monkeypatch.setenv('TINA_CHAT_SESSION', 'meeting-knowledge-plan-resilience')
+
+    def run_plan(responses):
+        calls = []
+
+        class FakeProvider:
+            name = 'bedrock-converse'
+
+            def complete_structured(self, prompt, *, system='', schema=None, model=None):
+                calls.append(system)
+                return SimpleNamespace(text=responses[len(calls) - 1])
+
+            def complete(self, prompt, *, system='', model=None):
+                return self.complete_structured(prompt, system=system, model=model)
+
+        events = []
+        stream = SimpleNamespace(xadd=lambda _, f: events.append(json.loads(f['event'])), expire=lambda *_: None)
+        monkeypatch.setattr(engine, 'completion_from_env', lambda **_: FakeProvider())
+        inline = PREFIX + json.dumps({
+            'request_id': 'plan-resilience',
+            'text': json.dumps({
+                'mode': 'voice_plan',
+                'question': 'Ai phụ trách demo?',
+                'available_tools': ['search_meeting'],
+                'sources': [],
+            }, ensure_ascii=False),
+        })
+        engine._run_meeting_knowledge(stream, 'out', {'entrypoint': {'inline': inline}})
+        deltas = [json.loads(e['text']) for e in events if e['type'] == 'message-delta']
+        return calls, deltas
+
+    # 1. Markdown-fenced valid JSON is unwrapped immediately with zero repair calls.
+    calls, deltas = run_plan(['```json\n{"tool_calls":[{"name":"search_meeting","arguments":{"query":"demo"}}]}\n```'])
+    assert len(calls) == 1
+    assert deltas == [{'tool_calls': [{'name': 'search_meeting', 'arguments': {'query': 'demo'}}]}]
+
+    # 2. Malformed tool plan repairs once via format_repair.
+    calls, deltas = run_plan([
+        '{"tool_calls":[{"name":"search_meeting","arguments":{"query":"   "}}]}',
+        '{"tool_calls":[{"name":"search_meeting","arguments":{"query":"demo"}}]}',
+    ])
+    assert len(calls) == 2
+    assert deltas == [{'tool_calls': [{'name': 'search_meeting', 'arguments': {'query': 'demo'}}]}]
+
+    # 3. Still invalid after one repair falls back safely to empty tool_calls (verified-answer path, no 502).
+    calls, deltas = run_plan(['not valid json at all', '{"tool_calls":[{"name":"search_web","query":"forbidden"}]}'])
+    assert len(calls) == 2
+    assert deltas == [{'tool_calls': []}]
+
+
+def test_bedrock_converse_unescapes_nova_stringified_tool_calls():
+    from llm.bedrock_converse import BedrockConverseCompletion, _STRUCTURED_TOOL_NAME
+
+    class StringifiedNovaClient:
+        def converse(self, **kwargs):
+            return {
+                'stopReason': 'tool_use',
+                'output': {'message': {'content': [{'toolUse': {
+                    'name': _STRUCTURED_TOOL_NAME,
+                    'input': {'tool_calls': '[{"name":"search_meeting","arguments":"{\\"query\\":\\"demo\\"}"}]'},
+                }}]}},
+                'usage': {'inputTokens': 10, 'outputTokens': 5},
+            }
+
+    schema = voice_schema('plan', tools=['search_meeting'])
+    res = BedrockConverseCompletion(model='amazon.nova-lite-v1:0', client=StringifiedNovaClient()).complete_structured(
+        'prompt', system='plan', schema=schema
+    )
+    assert json.loads(res.text) == {'tool_calls': [{'name': 'search_meeting', 'arguments': {'query': 'demo'}}]}
+

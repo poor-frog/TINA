@@ -72,3 +72,24 @@ def test_tool_schema_and_normalizer_enforce_current_allowlist_and_wire_budget():
     assert normalize_tool_call({'name': 'search_meeting', 'arguments': {'query': 'demo'}})['query'] == 'demo'
     assert Draft202012Validator(voice_schema('plan', tools=['search_meeting'])).is_valid(
         {'tool_calls': [{'name': 'search_meeting', 'arguments': {'query': 'demo'}}]})
+
+
+def test_harmless_nova_filter_and_zero_arg_wire_noise_normalizes_without_relaxing_scope_checks():
+    # Null / empty filters or omitted null filter defaults normalize cleanly.
+    assert normalize_tool_call({'name': 'search_meeting', 'arguments': {'query': 'demo', 'filters': None}}) == {
+        'name': 'search_meeting', 'query': 'demo'}
+    assert normalize_tool_call({'name': 'search_meeting', 'arguments': {'query': 'demo', 'filters': {}}}) == {
+        'name': 'search_meeting', 'query': 'demo'}
+    assert normalize_tool_call({'name': 'search_meeting', 'arguments': {'query': 'demo', 'filters': {'speaker_id': None}}}) == {
+        'name': 'search_meeting', 'query': 'demo'}
+    partial = normalize_tool_call({'name': 'search_meeting', 'arguments': {'query': 'demo', 'filters': {'speaker_id': 's1'}}})
+    assert partial['name'] == 'search_meeting' and '"speaker_id":"s1"' in partial['query'] and '"entities":[]' in partial['query']
+    assert normalize_tool_call({'name': 'get_recent_transcript'}) == {'name': 'get_recent_transcript', 'query': ''}
+    # Unknown filter/scope keys remain strictly rejected!
+    for bad in [
+        {'name': 'search_meeting', 'arguments': {'query': 'demo', 'filters': {'owner_id': 999}}},
+        {'name': 'search_meeting', 'arguments': {'query': 'demo', 'filters': {'path': '/etc/passwd'}}},
+        {'name': 'get_recent_transcript', 'arguments': {'query': 'private'}},
+    ]:
+        with pytest.raises(ValueError):
+            normalize_tool_call(bad)

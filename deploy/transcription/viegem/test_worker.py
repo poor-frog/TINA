@@ -165,6 +165,82 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('xin chào', json.dumps(status, ensure_ascii=False))
             self.assertEqual((await client.get('/capabilities')).json()['languages'], ['vi', 'en'])
 
+    async def test_custom_queue_capacity_is_reported_and_enforced(self):
+        fake = Mock()
+        fake.transcribe.return_value = {'text': 'ok', 'duration': 1, 'segments': []}
+        app = create_app(model_id='5CD-AI/VieGem-ASR', name='VieGem + KenLM', prefix='TINA_VIEGEM',
+                         default_directory=Path('.'), load_engine=lambda _: fake,
+                         device='cpu', decoder='pytorch-ctc-kenlm', languages=('vi', 'en'), capacity=12)
+        app.state.token = 'private-test-token' * 3
+        app.state.engine = fake
+        app.state.lock = asyncio.Semaphore(1)
+        app.state.requests = 12
+        app.state.metrics = AsrMetrics()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+            status = (await client.get('/status')).json()
+            self.assertEqual(status['queue']['capacity'], 12)
+            resp = await client.post('/v1/audio/transcriptions',
+                                     headers={'Authorization': 'Bearer ' + app.state.token},
+                                     files={'file': ('clip.wav', wav(np.full(16000, .1)))})
+            self.assertEqual(resp.status_code, 429)
+
+    async def test_split_pipeline_releases_lock_before_kenlm_decode_and_prioritizes_high_requests(self):
+        import threading
+        decode_lock_states = []
+        order = []
+        hold_first = threading.Event()
+        first_started = threading.Event()
+
+        class FakeSplitEngine:
+            def prepare_audio(self, content):
+                return np.full(16000, .1, dtype=np.float32), 1.0, True
+
+            def encode_segments(self, pcm, silence_ms=500):
+                tag = int(silence_ms)
+                order.append(f'encode:{tag}')
+                if tag == 501:
+                    first_started.set()
+                    hold_first.wait(3)
+                return [(0, 16000, tag)]
+
+            def decode_segments(self, encoded, duration):
+                decode_lock_states.append(app.state.lock.locked())
+                return {'text': f'tag-{encoded[0][2]}', 'duration': duration, 'segments': []}
+
+        app = create_app(model_id='5CD-AI/VieGem-ASR', name='VieGem + KenLM', prefix='TINA_VIEGEM',
+                         default_directory=Path('.'), load_engine=lambda _: FakeSplitEngine(),
+                         device='cpu', decoder='pytorch-ctc-kenlm', languages=('vi', 'en'), capacity=12)
+        app.state.token = 'private-test-token' * 3
+        app.state.engine = FakeSplitEngine()
+        app.state.lock = asyncio.Semaphore(1)
+        app.state.requests = 0
+        app.state.metrics = AsrMetrics()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+            audio = wav(np.full(16000, .1))
+            base_h = {'Authorization': 'Bearer ' + app.state.token}
+            t1 = asyncio.create_task(client.post('/v1/audio/transcriptions', headers=base_h,
+                                                 files={'file': ('a.wav', audio)}, data={'min_silence_duration_ms': '501'}))
+            for _ in range(100):
+                if first_started.is_set():
+                    break
+                await asyncio.sleep(.005)
+            self.assertTrue(first_started.is_set())
+            # Enqueue a normal request first, then a high-priority voice request while t1 holds the lock.
+            t_low = asyncio.create_task(client.post('/v1/audio/transcriptions', headers=base_h,
+                                                    files={'file': ('b.wav', audio)}, data={'min_silence_duration_ms': '502'}))
+            await asyncio.sleep(.03)
+            t_high = asyncio.create_task(client.post('/v1/audio/transcriptions',
+                                                     headers={**base_h, 'X-ASR-Priority': 'high'},
+                                                     files={'file': ('c.wav', audio)}, data={'min_silence_duration_ms': '503'}))
+            await asyncio.sleep(.03)
+            hold_first.set()
+            r1, r_low, r_high = await asyncio.gather(t1, t_low, t_high)
+            self.assertEqual([r1.status_code, r_low.status_code, r_high.status_code], [200, 200, 200])
+            # High-priority voice request (503) must jump ahead of queued normal request (502).
+            self.assertEqual(order, ['encode:501', 'encode:503', 'encode:502'])
+            # Lock was released before decode_segments ran for the final request.
+            self.assertFalse(decode_lock_states[-1])
+
 
 class DrainTests(unittest.IsolatedAsyncioTestCase):
     async def test_control_key_and_active_requests_protect_inference(self):

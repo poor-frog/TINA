@@ -3748,8 +3748,9 @@ def _build_production_app() -> FastAPI:
     # tails transcription_segments → fans tc:meeting:{uid} + arms the copilot dispatch on activity.
     # NOTE: no `subject=` → the watcher uses its PRE-M2 `u_live` placeholder; live-meeting dispatch (M2)
     # must pass the real meeting owner here (see transcription_watcher.start).
-    from control_plane import transcription_watcher
+    from control_plane import transcription_watcher, voice_retrieval
     transcription_watcher.start(settings.redis_url, dispatcher, app.state.live_meetings)
+    voice_retrieval.prewarm_async()
     return app
 
 

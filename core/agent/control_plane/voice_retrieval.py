@@ -18,9 +18,16 @@ DIRECTORY = Path(os.environ.get('TINA_VOICE_EMBED_DIR', Path.home() / '.cache/ti
 log = logging.getLogger(__name__)
 _lock = threading.Lock()
 _LOCK_TIMEOUT = 0.25
+_SYNC_INDEX_BUDGET_SEC = 0.35
+_BG_BATCH_SIZE = 4
+_BG_MAX_PENDING = 256
 _encoder = None
 _failed = False
 _retry_at = 0.0
+_prewarm_started = False
+_bg_lock = threading.Lock()
+_bg_pending: OrderedDict = OrderedDict()
+_bg_running = False
 
 
 def file_hash(path):
@@ -75,8 +82,12 @@ class Encoder:
                 windows.append([0] + prefix_ids + ids[start:start + capacity] + [2]); owners.append(owner)
                 if start + capacity >= len(ids): break
         vectors = [[] for _ in texts]
-        for offset in range(0, len(windows), 8):
-            batch = windows[offset:offset + 8]; width = max(map(len, batch))
+        # Sort windows by token length so short transcript lines are not padded to a 512-token neighbor.
+        order = sorted(range(len(windows)), key=lambda idx: len(windows[idx]))
+        for offset in range(0, len(order), 8):
+            batch_indices = order[offset:offset + 8]
+            batch = [windows[idx] for idx in batch_indices]
+            width = max(map(len, batch))
             inputs = np.full((len(batch), width), 1, dtype=np.int64)
             mask = np.zeros_like(inputs)
             for i, tokens in enumerate(batch): inputs[i, :len(tokens)] = tokens; mask[i, :len(tokens)] = 1
@@ -86,7 +97,7 @@ class Encoder:
             output = self.session.run(None, features)[0]
             weights = mask[..., None]
             pooled = (output * weights).sum(axis=1) / weights.sum(axis=1)
-            for i, vector in enumerate(pooled): vectors[owners[offset + i]].append(vector)
+            for i, vector in enumerate(pooled): vectors[owners[batch_indices[i]]].append(vector)
         result = []
         for parts in vectors:
             vector = np.asarray(parts).mean(axis=0).astype(np.float32)
@@ -100,16 +111,22 @@ class Encoder:
         for key, (created, _) in list(self.cache.items()):
             if now - created >= 900: del self.cache[key]
         query = self.embed([question], 'query')[0]
-        deadline = time.monotonic() + 3
+        deadline = time.monotonic() + _SYNC_INDEX_BUDGET_SEC
         keys = [(scope, s['key'], s['fingerprint']) for s in sources]
-        missing = [i for i,k in enumerate(keys) if k not in self.cache]
-        # shortcut: bound cold indexing to three seconds; later turns fill the remaining cache.
+        missing = [i for i, k in enumerate(keys) if k not in self.cache]
+        # Bound synchronous cold indexing on the live voice path; fill the rest asynchronously.
+        indexed_missing = 0
         for start in range(0, len(missing), 8):
-            if time.monotonic() >= deadline: break
+            if time.monotonic() >= deadline:
+                break
             batch = missing[start:start + 8]
             for i, vector in zip(batch, self.embed([sources[i]['quote'] for i in batch], 'passage')):
                 self.cache[keys[i]] = (now, vector)
                 while len(self.cache) > 8192: self.cache.popitem(last=False)
+            indexed_missing = start + len(batch)
+        if indexed_missing < len(missing):
+            remaining = [(keys[i], sources[i]['quote']) for i in missing[indexed_missing:]]
+            _schedule_background_index(self, remaining)
         ranked = []
         indexed = 0
         for i, key in enumerate(keys):
@@ -123,6 +140,98 @@ class Encoder:
         self.last_indexed = indexed
         log.info('voice retrieval semantic indexed=%d candidates=%d', indexed, len(sources))
         return [i for i, _ in ranked[:16]]
+
+
+def _schedule_background_index(encoder, items):
+    global _bg_running
+    if not items:
+        return
+    with _bg_lock:
+        for key, quote in items:
+            if key not in _bg_pending:
+                _bg_pending[key] = quote
+                while len(_bg_pending) > _BG_MAX_PENDING:
+                    _bg_pending.popitem(last=False)
+        if _bg_running:
+            return
+        _bg_running = True
+
+    def _drain():
+        global _bg_running
+        try:
+            while True:
+                batch = []
+                with _bg_lock:
+                    while _bg_pending and len(batch) < _BG_BATCH_SIZE:
+                        batch.append(_bg_pending.popitem(last=False))
+                    if not batch:
+                        _bg_running = False
+                        return
+                if not _lock.acquire(timeout=0.05):
+                    with _bg_lock:
+                        for key, quote in reversed(batch):
+                            _bg_pending[key] = quote
+                            _bg_pending.move_to_end(key, last=False)
+                    time.sleep(0.05)
+                    continue
+                try:
+                    if _encoder is not encoder:
+                        continue
+                    todo = [(k, q) for k, q in batch if k not in encoder.cache]
+                    if todo:
+                        now = time.monotonic()
+                        vectors = encoder.embed([q for _, q in todo], 'passage')
+                        for (k, _), vec in zip(todo, vectors):
+                            encoder.cache[k] = (now, vec)
+                            while len(encoder.cache) > 8192:
+                                encoder.cache.popitem(last=False)
+                except Exception as exc:
+                    log.warning('voice semantic background index failed error=%s', type(exc).__name__)
+                    with _bg_lock:
+                        _bg_pending.clear()
+                        _bg_running = False
+                    return
+                finally:
+                    _lock.release()
+                time.sleep(0.01)
+        except Exception:
+            with _bg_lock:
+                _bg_running = False
+
+    threading.Thread(target=_drain, name='voice-semantic-index', daemon=True).start()
+
+
+def prewarm_async(directory=None) -> bool:
+    """Warm the local CPU embedding ONNX session on startup so the first voice turn has zero cold-start."""
+    global _prewarm_started
+    target = Path(directory) if directory is not None else DIRECTORY
+    if _encoder is not None:
+        return False
+    if not all((target / rel).is_file() for rel in FILES):
+        return False
+    with _bg_lock:
+        if _prewarm_started:
+            return False
+        _prewarm_started = True
+
+    def _load():
+        global _encoder, _failed, _retry_at
+        if not _lock.acquire(timeout=2.0):
+            return
+        try:
+            if _encoder is None and time.monotonic() >= _retry_at:
+                _encoder = Encoder(target)
+                _failed, _retry_at = False, 0.0
+                log.info('voice semantic retrieval encoder prewarmed')
+        except Exception as exc:
+            log.warning('voice semantic retrieval prewarm skipped error=%s', type(exc).__name__)
+            _failed = True
+            _retry_at = time.monotonic() + 30
+        finally:
+            _lock.release()
+
+    threading.Thread(target=_load, name='voice-semantic-prewarm', daemon=True).start()
+    return True
 
 
 def semantic_rank(scope, question, sources):

@@ -1863,3 +1863,92 @@ test('multi-sentence answer passes keepOpen for non-final sentences and starts n
     await voice.stop();
   }
 });
+
+test('VoiceTrigger skips 300ms settle wait for finalized non-empty questions while keeping debounce for drafts and standalone wakes', () => {
+  let now = 1000;
+  const trigger = new VoiceTrigger(() => now);
+  trigger.reset(0);
+  // 1. Finalized non-empty question covering quietEndMs dispatches immediately at 0ms elapsed.
+  trigger.feed({ channel: 0, speakerKey: 's', startMs: 100, endMs: 500, text: 'Tina ơi, ai làm demo?', final: true });
+  assert.equal(trigger.question(500), 'ai làm demo?');
+  // 2. Standalone wake (empty question) still keeps 300ms settle debounce.
+  trigger.reset(600);
+  trigger.feed({ channel: 0, speakerKey: 's', startMs: 700, endMs: 900, text: 'TINA ơi', final: true });
+  assert.equal(trigger.question(900), null);
+  now += 300;
+  assert.equal(trigger.question(900), '');
+  // 3. Draft (final: false) still keeps 300ms settle debounce even after 2 matching drafts confirm wake.
+  trigger.reset(1000);
+  trigger.feed({ channel: 0, speakerKey: 's', startMs: 1100, endMs: 1300, text: 'Tina ai làm?', final: false });
+  trigger.feed({ channel: 0, speakerKey: 's', startMs: 1100, endMs: 1400, text: 'Tina ai làm demo?', final: false });
+  assert.equal(trigger.question(1400), null);
+  now += 300;
+  assert.equal(trigger.question(1400), 'ai làm demo?');
+});
+
+test('MeetingVoice.feed filters out non-caller channels from VAD worker during THINKING and SPEAKING', async () => {
+  const answerGate = deferred<{ text: string }>();
+  const speakGate = deferred<'completed'>();
+  let emit!: (event: Record<string, unknown>) => void;
+  const sentAudioChannels: number[] = [];
+  const voice = new MeetingVoice(
+    {
+      config: async () => ({ enabled: true, ready: true, revision: 1 }),
+      answer: async () => answerGate.promise,
+      state: async () => {},
+    },
+    {
+      speak: async (_t, _l, started) => { started?.(); return speakGate.promise; },
+      stop: async () => {},
+    },
+    async () => {},
+    cb => {
+      emit = cb;
+      return {
+        send: msg => {
+          const m = msg as { type?: string; channel?: number };
+          if (m.type === 'audio' && typeof m.channel === 'number') sentAudioChannels.push(m.channel);
+          return true;
+        },
+        close() {},
+      };
+    },
+  );
+  try {
+    await voice.start();
+    emit({ event: 'state', state: 'LISTENING', generation: 0 });
+    const start = Date.now() + 1;
+    await tick(5);
+    const pcm = new Float32Array(1024);
+    // In LISTENING, all channels reach VAD.
+    voice.feed(0, pcm, start, 'caller-a', 0);
+    voice.feed(1, pcm, start, 'other-b', 0);
+    assert.deepEqual(sentAudioChannels, [0, 1]);
+    sentAudioChannels.length = 0;
+
+    // Trigger turn on channel 0 -> enters THINKING.
+    voice.hypothesis({ channel: 0, participant: 'caller-a', speakerKey: 'ch-0:1', startMs: start, endMs: start + 10, text: 'Tina ơi, ai phụ trách demo?', final: true });
+    emit({ event: 'activity', channel: 0, speech: false, endMs: start + 10, stamp: start + 20, generation: 0 });
+    await tick(450);
+
+    // During THINKING, only caller channel 0 reaches VAD (channels 1 & 2 are dropped).
+    voice.feed(0, pcm, start + 64, 'caller-a', 1024);
+    voice.feed(1, pcm, start + 64, 'other-b', 1024);
+    voice.feed(2, pcm, start + 64, 'other-c', 1024);
+    assert.deepEqual(sentAudioChannels, [0]);
+    sentAudioChannels.length = 0;
+
+    // Resolve answer -> enters SPEAKING; non-caller channels stay filtered out.
+    answerGate.resolve({ text: 'Lan phụ trách demo.' });
+    await tick(30);
+    voice.feed(0, pcm, start + 128, 'caller-a', 2048);
+    voice.feed(1, pcm, start + 128, 'other-b', 2048);
+    assert.deepEqual(sentAudioChannels, [0]);
+    speakGate.resolve('completed');
+    await tick(30);
+  } finally {
+    answerGate.resolve({ text: 'done' });
+    speakGate.resolve('completed');
+    await voice.stop();
+  }
+});

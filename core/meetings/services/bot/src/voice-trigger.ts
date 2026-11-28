@@ -254,8 +254,11 @@ export class VoiceTrigger {
     const last = c.parts.at(-1)!;
     if(this.acoustic && last.endMs<this.acoustic.endMs-WAKE_FRAME_MS)return null;
     // Both clocks come from capture samples; only rounding slack is safe for a short final word.
-    if (last.endMs < quietEndMs - 2 || this.now() - c.seen < 300) return null;
+    if (last.endMs < quietEndMs - 2) return null;
     const question = this.questionText(c);
+    // Finalized ASR that already covers quietEndMs with a non-empty question needs no extra 300ms settle wait.
+    const debounceMs = last.final && question ? 0 : 300;
+    if (this.now() - c.seen < debounceMs) return null;
     const pause = question ? turnPauseMs(question) : 0;
     if (!observeBeforeLexicalPause && pause > 0 && this.now() - quietEndMs < pause) return null;
     return question !== null && question.length <= 2000 ? question : null;

@@ -70,6 +70,44 @@ def _bedrock_structured_unsupported(exc: Exception) -> bool:
     ))
 
 
+def _unescape_structured_input(tool_input: dict, schema: dict) -> dict:
+    """Repair Nova Lite double-JSON-encoded array/object fields without weakening downstream validators."""
+    if not isinstance(tool_input, dict):
+        return tool_input
+    props = schema.get("properties") if isinstance(schema, dict) else None
+    if not isinstance(props, dict):
+        return tool_input
+    cleaned = dict(tool_input)
+    for key, spec in props.items():
+        val = cleaned.get(key)
+        if not isinstance(val, str) or not isinstance(spec, dict):
+            continue
+        declared = spec.get("type")
+        types = set(declared) if isinstance(declared, list) else ({declared} if isinstance(declared, str) else set())
+        s = val.strip()
+        if ("array" in types and s.startswith("[")) or ("object" in types and s.startswith("{")):
+            try:
+                parsed = json.loads(s)
+            except ValueError:
+                continue
+            if ("array" in types and isinstance(parsed, list)) or ("object" in types and isinstance(parsed, dict)):
+                cleaned[key] = parsed
+    calls = cleaned.get("tool_calls")
+    if isinstance(calls, list):
+        fixed_calls = []
+        for item in calls:
+            if isinstance(item, dict) and isinstance(item.get("arguments"), str) and item["arguments"].strip().startswith("{"):
+                try:
+                    parsed_args = json.loads(item["arguments"])
+                    if isinstance(parsed_args, dict):
+                        item = dict(item, arguments=parsed_args)
+                except ValueError:
+                    pass
+            fixed_calls.append(item)
+        cleaned["tool_calls"] = fixed_calls
+    return cleaned
+
+
 class BedrockConverseCompletion:
     name = "bedrock-converse"
 
@@ -124,6 +162,7 @@ class BedrockConverseCompletion:
             raise LLMResponseError("Malformed Bedrock Converse structured response") from exc
         if not isinstance(tool_input, dict) or response.get("stopReason") not in ("tool_use", "end_turn"):
             raise LLMResponseError("Bedrock did not return the requested structured tool payload")
+        tool_input = _unescape_structured_input(tool_input, schema)
         usage = response.get("usage", {})
         return CompletionResult(text=json.dumps(tool_input, ensure_ascii=False), model=target, usage={
             "input_tokens": usage.get("inputTokens"),

@@ -11,8 +11,21 @@ from uuid import UUID, uuid4
 
 log = logging.getLogger('shared.voice_trace')
 log.setLevel(logging.INFO)
-if not log.hasHandlers(): log.addHandler(logging.StreamHandler())
+_fallback_handler = None
 voice_trace_id = ContextVar('voice_trace_id', default=None)
+
+
+def _emit(payload: str) -> None:
+    global _fallback_handler
+    root_has_handlers = bool(logging.getLogger().handlers)
+    if root_has_handlers:
+        if _fallback_handler is not None and _fallback_handler in log.handlers:
+            log.removeHandler(_fallback_handler)
+    elif not log.handlers:
+        if _fallback_handler is None:
+            _fallback_handler = logging.StreamHandler()
+        log.addHandler(_fallback_handler)
+    log.info('%s', payload)
 
 
 @contextmanager
@@ -26,7 +39,7 @@ def voice_span(stage, request_id=None):
     started = time.monotonic()
     span_id = str(uuid4())
     if os.environ.get('TINA_CHATGPT_VOICE_PILOT') == '1':
-        log.info('%s', json.dumps({'type': 'voice_stage', 'request_id': identifier,
+        _emit(json.dumps({'type': 'voice_stage', 'request_id': identifier,
             'span_id': span_id, 'stage': stage, 'elapsed_ms': 0, 'status': 'started'}))
     metrics = {}
     status = 'ok'
@@ -47,7 +60,7 @@ def voice_span(stage, request_id=None):
         if metrics.get('lookup_outcome') in ('found', 'empty', 'unavailable', 'partial', 'access_changed'):
             record['lookup_outcome'] = metrics['lookup_outcome']
         if metrics.get('outcome') in ('applied', 'empty', 'fallback', 'skipped'): record['outcome'] = metrics['outcome']
-        log.info('%s', json.dumps(record))
+        _emit(json.dumps(record))
 
 
 def trace_voice_request(stage):

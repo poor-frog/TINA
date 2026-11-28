@@ -52,3 +52,24 @@ def test_round_and_cancelled_status_are_bounded_and_each_span_has_a_distinct_id(
     assert records[0]['lookup_outcome'] == 'unavailable'
     assert 'round' not in records[1] and records[0]['span_id'] != records[1]['span_id']
     assert 'PRIVATE' not in caplog.text
+
+
+def test_voice_trace_does_not_attach_duplicate_handler_when_root_handles_logs():
+    from shared import voice_trace
+    root = logging.getLogger()
+    captured = []
+
+    class _ListHandler(logging.Handler):
+        def emit(self, record):
+            if record.name == 'shared.voice_trace':
+                captured.append(record.getMessage())
+
+    handler = _ListHandler()
+    root.addHandler(handler)
+    try:
+        with voice_span('dedup_check'):
+            pass
+        assert len(captured) == 1
+        assert voice_trace._fallback_handler not in voice_trace.log.handlers
+    finally:
+        root.removeHandler(handler)

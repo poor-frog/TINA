@@ -77,8 +77,24 @@ def normalize_tool_call(call, *, allowed_tools=TOOL_NAMES):
     if name not in TOOL_NAMES or name not in allowed_tools: raise ValueError('Voice tool is not allowed')
     if set(call) == {'name', 'query'}:
         query = call['query']
-    elif set(call) == {'name', 'arguments'}:
-        arguments = call['arguments']
+    elif set(call) == {'name', 'arguments'} or (name == 'get_recent_transcript' and set(call) == {'name'}):
+        arguments = call.get('arguments', {})
+        if name in SEARCH_TOOLS and isinstance(arguments, dict) and 'filters' in arguments:
+            raw_filters = arguments['filters']
+            if raw_filters is None:
+                arguments = {k: v for k, v in arguments.items() if k != 'filters'}
+            elif isinstance(raw_filters, dict) and set(raw_filters) <= {'speaker_id', 'start_ms', 'end_ms', 'entities'}:
+                filled = {
+                    'speaker_id': raw_filters.get('speaker_id'),
+                    'start_ms': raw_filters.get('start_ms'),
+                    'end_ms': raw_filters.get('end_ms'),
+                    'entities': raw_filters.get('entities') if raw_filters.get('entities') is not None else [],
+                }
+                if (filled['speaker_id'] is None and filled['start_ms'] is None
+                        and filled['end_ms'] is None and filled['entities'] == []):
+                    arguments = {k: v for k, v in arguments.items() if k != 'filters'}
+                else:
+                    arguments = dict(arguments, filters=filled)
         try: _VALIDATORS[name].validate(arguments)
         except ValidationError: raise ValueError('Invalid voice tool arguments') from None
         if name == 'get_recent_transcript': query = ''

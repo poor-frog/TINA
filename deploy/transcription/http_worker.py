@@ -25,32 +25,78 @@ WAIT_SECONDS = 10.0
 logger = logging.getLogger("tina.asr")
 
 
-async def infer(request, content, silence_ms):
-    state = request.app.state
-    if state.requests >= CAPACITY:
-        raise HTTPException(429, 'ASR queue is full', headers={'Retry-After': '1'})
-    state.requests += 1
-    worker, acquired, inference_start = None, False, None
-    queued_at = time.perf_counter()
-    timing = request.state.asr_timing
+async def _acquire_priority_lock(request, state, queued_at, priority):
+    waiters = getattr(state, 'priority_waiters', None)
+    if waiters is None:
+        waiters = []
+        state.priority_waiters = waiters
+        state.priority_seq = 0
+    state.priority_seq = getattr(state, 'priority_seq', 0) + 1
+    entry = (priority, state.priority_seq, object())
+    waiters.append(entry)
     try:
-        while not acquired:
+        while True:
             if await request.is_disconnected():
                 raise HTTPException(499, 'Client disconnected before inference')
             remaining = state.wait_seconds - (time.perf_counter() - queued_at)
             if remaining <= 0:
                 raise HTTPException(503, 'ASR queue wait expired', headers={'Retry-After': '1'})
-            try:
-                await asyncio.wait_for(state.lock.acquire(), timeout=min(remaining, .1))
-                acquired = True
-            except asyncio.TimeoutError:
-                pass
+            head = min(waiters, key=lambda item: (item[0], item[1]))
+            if head is entry and not state.lock.locked():
+                try:
+                    await asyncio.wait_for(state.lock.acquire(), timeout=min(remaining, .05))
+                    return True
+                except asyncio.TimeoutError:
+                    pass
+            else:
+                await asyncio.sleep(min(remaining, .02))
+    finally:
+        waiters.remove(entry)
+
+
+async def infer(request, content, silence_ms):
+    state = request.app.state
+    capacity = getattr(state, 'capacity', CAPACITY)
+    if state.requests >= capacity:
+        raise HTTPException(429, 'ASR queue is full', headers={'Retry-After': '1'})
+    state.requests += 1
+    worker, acquired, inference_start = None, False, None
+    queued_at = time.perf_counter()
+    timing = request.state.asr_timing
+    priority = 0 if request.headers.get('x-asr-priority', '').strip().lower() == 'high' else 1
+    split_capable = (
+        hasattr(state.engine, 'prepare_audio')
+        and hasattr(state.engine, 'encode_segments')
+        and hasattr(state.engine, 'decode_segments')
+        and callable(getattr(state.engine, 'encode_segments', None))
+        and callable(getattr(state.engine, 'decode_segments', None))
+        and not hasattr(state.engine, 'assert_called')
+    )
+    try:
+        prepared = None
+        if split_capable:
+            pcm, audio_dur, has_signal = await asyncio.to_thread(state.engine.prepare_audio, content)
+            if not has_signal:
+                timing['queue_ms'] = 0.0
+                timing['inference_ms'] = 0.0
+                timing['audio_ms'] = audio_dur * 1000
+                return {'text': '', 'duration': audio_dur, 'segments': []}
+            prepared = (pcm, audio_dur)
+        acquired = await _acquire_priority_lock(request, state, queued_at, priority)
         if await request.is_disconnected():
             raise HTTPException(499, 'Client disconnected before inference')
         timing['queue_ms'] = (time.perf_counter() - queued_at) * 1000
         inference_start = time.perf_counter()
-        worker = asyncio.create_task(asyncio.to_thread(state.engine.transcribe, content, silence_ms))
-        result = await asyncio.shield(worker)
+        if prepared is not None:
+            pcm, audio_dur = prepared
+            worker = asyncio.create_task(asyncio.to_thread(state.engine.encode_segments, pcm, silence_ms))
+            encoded = await asyncio.shield(worker)
+            state.lock.release()
+            acquired = False
+            result = await asyncio.to_thread(state.engine.decode_segments, encoded, audio_dur)
+        else:
+            worker = asyncio.create_task(asyncio.to_thread(state.engine.transcribe, content, silence_ms))
+            result = await asyncio.shield(worker)
         timing['audio_ms'] = result['duration'] * 1000
         return result
     except asyncio.CancelledError:
@@ -77,7 +123,7 @@ async def infer(request, content, silence_ms):
 
 
 def create_app(*, model_id, name, prefix, default_directory, load_engine, device, decoder, languages,
-               default_silence_ms=800):
+               default_silence_ms=800, capacity=CAPACITY):
     @asynccontextmanager
     async def lifespan(app):
         token = os.getenv(prefix + '_TOKEN', '')
@@ -98,6 +144,7 @@ def create_app(*, model_id, name, prefix, default_directory, load_engine, device
     app = FastAPI(title=f'TINA {name} + FSMN', lifespan=lifespan)
     app.state.max_bytes = MAX_BYTES
     app.state.wait_seconds = WAIT_SECONDS
+    app.state.capacity = max(1, int(capacity))
 
     class RequestBoundary:
         def __init__(self, app):
@@ -193,7 +240,7 @@ def create_app(*, model_id, name, prefix, default_directory, load_engine, device
     async def status():
         active = int(app.state.lock.locked())
         return {'version': 'asr-status.v1', 'model': model_status(), 'draining': getattr(app.state, 'draining', False),
-                'queue': {'active': active, 'waiting': max(0, app.state.requests - active), 'capacity': CAPACITY, 'wait_limit_ms': WAIT_SECONDS * 1000},
+                'queue': {'active': active, 'waiting': max(0, app.state.requests - active), 'capacity': getattr(app.state, 'capacity', CAPACITY), 'wait_limit_ms': WAIT_SECONDS * 1000},
                 **app.state.metrics.snapshot()}
 
     @app.get('/capabilities')

@@ -13,8 +13,12 @@ on:
       - core/identity/**
       - deploy/livekit/**
       - deploy/tts/**
+      - deploy/transcription/http_worker.py
+      - deploy/transcription/asr_*.py
+      - deploy/transcription/viegem/**
       - deploy/aws/bot-patch.Dockerfile
       - deploy/aws/vieneu-patch.Dockerfile
+      - deploy/aws/viegem-patch.Dockerfile
       - behavior/**
       - packages/**
       - .github/workflows/aws-ecr-publish.yml
@@ -37,6 +41,7 @@ on:
           - bot
           - livekit-agent
           - vieneu
+          - viegem
 
 permissions: {}
 
@@ -156,6 +161,7 @@ jobs:
                       "core/meetings/modules/record-chunker/",
                       "core/meetings/modules/join/",
                       "core/meetings/modules/remote-browser/",
+                      "core/meetings/modules/voice-engine/",
                       "deploy/aws/bot-patch.Dockerfile",
                   ),
                   "smoke_cmd": "set -eu; test \"$TINA_S3_NATIVE\" = 1; command -v Xvfb fluxbox pulseaudio pactl xdotool xclip node >/dev/null; cd /app/core/meetings/modules/remote-browser && node -e \"const {chromium}=require('playwright'); const fs=require('fs'); const rb=require('./dist/index.js'); if(!fs.existsSync(chromium.executablePath())) process.exit(1); if(typeof rb.syncBrowserDataToS3Async!=='function') process.exit(2);\"; node -e \"Promise.resolve().then(async()=>{const m=await import('/app/core/meetings/services/bot/dist/meeting-voice.js');if(typeof m.MeetingVoice!=='function')process.exit(1);const fs=await import('node:fs');const s=fs.readFileSync('/app/browser-utils.global.js','utf8');if(!s.includes('resolvedSpeaker')||!s.includes('dynamically attached late stream'))process.exit(2)}).catch(e=>{console.error(e);process.exit(1)})\"; /opt/tina-voice/bin/python -c 'from pathlib import Path; from tina_meeting_voice.assets import verify_vad; from tina_meeting_voice.kws_shadow import verify; root = Path(\"/models/meeting-voice\"); verify_vad(root); verify(root / \"livekit-tina-v1\")'",
@@ -166,7 +172,12 @@ jobs:
                   "context": ".",
                   "dockerfile": "deploy/livekit/Dockerfile",
                   "build_args": "TINA_BOT_IMAGE=${ECR_REGISTRY}/tina-foundation/bot@sha256:27f527453c8ec2aa10bcb08ad1804f499da6a00f5f6346d9b0726828e8f6a700",
-                  "paths": ("deploy/livekit/", "core/agent/shared/voice_trace.py", "core/agent/shared/voice_tools.py"),
+                  "paths": (
+                      "deploy/livekit/",
+                      "core/meetings/modules/voice-engine/",
+                      "core/agent/shared/voice_trace.py",
+                      "core/agent/shared/voice_tools.py",
+                  ),
                   "smoke_cmd": "python -B -c 'import server, adapters, rag, task_flow; from tina_ns import NativeNs; p=NativeNs(); p.close()'",
               },
               "vieneu": {
@@ -177,6 +188,15 @@ jobs:
                   "build_args": "VIENEU_BASE=${ECR_REGISTRY}/tina-staging/vieneu@sha256:3125f2585de0f63376e814719a8f7f98f5312042a1965ea245a8007880d58eb5",
                   "paths": ("deploy/tts/", "deploy/aws/vieneu-patch.Dockerfile"),
                   "smoke_cmd": "python -B -c 'from pathlib import Path; import engine, server, speech_text, voice_profile; engine.verify_assets(Path(\"/models\")); assert hasattr(engine.Engine, \"_custom_fixed_override\") and hasattr(server.SpeechServer, \"acquire_synthesis\")'",
+              },
+              "viegem": {
+                  "name": "viegem",
+                  "repo": "tina-staging/viegem",
+                  "context": ".",
+                  "dockerfile": "deploy/aws/viegem-patch.Dockerfile",
+                  "build_args": "VIEGEM_BASE=${ECR_REGISTRY}/tina-staging/viegem@sha256:0b2148aaebf1400c217e6a2b0e30ddedd471d240661469a675fd8b0c079f6dda",
+                  "paths": ("deploy/transcription/http_worker.py", "deploy/transcription/asr_audio.py", "deploy/transcription/viegem/", "deploy/aws/viegem-patch.Dockerfile"),
+                  "smoke_cmd": "python -B -c 'from pathlib import Path; import server, engine; engine.verify_model_assets(Path(\"/app/models/viegem-fsmn\")); assert server.QUEUE_CAPACITY >= 12 and hasattr(engine.VieGemEngine, \"encode_segments\") and hasattr(engine.VieGemEngine, \"decode_segments\")'",
               },
           }
 

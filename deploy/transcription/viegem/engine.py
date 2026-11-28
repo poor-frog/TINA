@@ -130,6 +130,27 @@ def split_long_speech_ranges(pcm, intervals, max_segment_sec=None):
     return out
 
 
+def _effective_cpu_count():
+    """Respect Linux cgroup v2/v1 CPU quotas on Fargate/Docker so PyTorch avoids CFS thread thrashing."""
+    try:
+        cpu_max = Path('/sys/fs/cgroup/cpu.max')
+        if cpu_max.is_file():
+            parts = cpu_max.read_text().strip().split()
+            if len(parts) == 2 and parts[0] != 'max':
+                quota, period = int(parts[0]), int(parts[1])
+                if quota > 0 and period > 0:
+                    return max(1, math.ceil(quota / period))
+        quota_file = Path('/sys/fs/cgroup/cpu/cpu.cfs_quota_us')
+        period_file = Path('/sys/fs/cgroup/cpu/cpu.cfs_period_us')
+        if quota_file.is_file() and period_file.is_file():
+            quota, period = int(quota_file.read_text().strip()), int(period_file.read_text().strip())
+            if quota > 0 and period > 0:
+                return max(1, math.ceil(quota / period))
+    except (OSError, ValueError):
+        pass
+    return os.cpu_count() or 2
+
+
 def verify_model_assets(directory):
     manifest = json.loads((HERE / 'model-assets.json').read_text())
     for group, spec in manifest.items():
@@ -153,7 +174,8 @@ class VieGemEngine:
             raise RuntimeError('VieGem MPS requires an available Apple Metal device')
         if device == 'cuda' and not torch.cuda.is_available():
             raise RuntimeError('VieGem CUDA requires an available NVIDIA device')
-        default_threads = min(6, max(2, (os.cpu_count() or 2) // 2))
+        cpus = _effective_cpu_count()
+        default_threads = min(6, cpus if cpus <= 4 else max(2, cpus // 2))
         try:
             threads = max(1, min(16, int(os.getenv('TINA_VIEGEM_THREADS', str(default_threads)))))
         except ValueError:
@@ -213,6 +235,29 @@ class VieGemEngine:
 
     def decode(self, pcm):
         return self.decode_probabilities(self.probabilities(pcm))
+
+    def prepare_audio(self, content):
+        """Stateless WAV decode & silence check; safe to execute before acquiring the model lock."""
+        pcm, duration = read_audio(content)
+        return pcm, duration, bool(np.any(pcm))
+
+    def encode_segments(self, pcm, silence_ms=500):
+        """Stateful FSMN-VAD + CTC probability forward pass; must be serialized under the model lock."""
+        ranges = self.vad.generate(input=np.pad(pcm, (0, max(0, 3200 - len(pcm)))), cache={},
+                                   is_final=True, fs=RATE, max_end_silence_time=silence_ms, disable_pbar=True)
+        intervals = split_long_speech_ranges(pcm, speech_ranges(ranges, len(pcm)))
+        return [(start, end, self.probabilities(pcm[start:end])) for start, end in intervals]
+
+    def decode_segments(self, encoded, duration):
+        """Stateless KenLM beam decode; safe to run after releasing the model lock."""
+        segments = []
+        for start, end, probs in encoded:
+            text = self.decode_probabilities(probs).strip()
+            if len(text) > 10000:
+                raise RuntimeError('ASR output exceeds limit')
+            if text:
+                segments.append({'start': start / RATE, 'end': min(duration, end / RATE), 'text': text})
+        return {'text': ' '.join(s['text'] for s in segments), 'duration': duration, 'segments': segments}
 
     def transcribe(self, content, silence_ms=500):
         pcm, duration = read_audio(content)
