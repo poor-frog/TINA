@@ -61,6 +61,8 @@ def evaluate(models, message):
 
 def main():
     models = TurnModels(Path(sys.argv[1]))
+    # Pre-warm ONNX arenas and lazy-loaded model pages before announcing readiness.
+    models.predict(np.zeros(1600, dtype=np.float32), 'ok')
     print(json.dumps({'event':'turn-ready','mode':'shadow'}),flush=True)
     while line := sys.stdin.buffer.readline(720001):
         if len(line)>720000: raise ValueError('Turn request exceeds bound')

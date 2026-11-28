@@ -1,6 +1,7 @@
 /** Content-free observations only: model scores never change voice turn boundaries. */
 import { randomUUID } from 'node:crypto';
 import type { VoiceWorker, WorkerFactory } from './meeting-voice.js';
+import { turnPauseMs } from './voice-trigger.js';
 
 type AudioRow = {participant?: string | null; end: number; nextSample?: number;
   blocks: Float32Array[]; samples: number};
@@ -10,7 +11,7 @@ export class TurnShadow {
   private ready = false;
   private serial = 0;
   private rows = new Map<number, AudioRow>();
-  private pending?: {id: string; request: string; channel: number; started: number; endMs: number; epoch: number};
+  private pending?: {id: string; request: string; channel: number; started: number; endMs: number; epoch: number; lexicalPauseMs: number};
   private lastKey?: string;
   private epoch = 0;
   private timer?: ReturnType<typeof setTimeout>;
@@ -40,6 +41,7 @@ export class TurnShadow {
         }
         this.record({status:'observed',request_id:pending.request,channel:pending.channel,
           speech_end_ms:pending.endMs,candidate_at_ms:pending.started,
+          lexical_pause_ms:pending.lexicalPauseMs,
           smart_probability:event.smart_probability,namo_probability:event.namo_probability,
           smart_ms:event.smart_ms,namo_ms:event.namo_ms,elapsed_ms:this.now()-pending.started,
           agree:(event.smart_probability as number>=.5)===(event.namo_probability as number>=.5)});
@@ -58,7 +60,7 @@ export class TurnShadow {
     for (const [key,row] of this.rows) if(stamp-row.end>20000) this.rows.delete(key);
     let row=this.rows.get(channel);
     if (row && (Math.abs(stamp-row.end)>80 || participant && row.participant && participant!==row.participant
-        || startSample!==undefined && row.nextSample!==undefined && startSample!==row.nextSample)) {
+        || startSample!==undefined && row.nextSample!==undefined && Math.abs(startSample-row.nextSample)>160)) {
       this.rows.delete(channel); row=undefined;
       if(this.pending?.channel===channel) this.epoch++;
     }
@@ -89,14 +91,15 @@ export class TurnShadow {
     const offset=Math.max(0,Math.floor(((caller.startMs??sourceStart)-500-sourceStart)*16));
     if(offset>=audio.length)return;
     const selected=audio.subarray(offset);
-    const pending={id:randomUUID(),request,channel:caller.channel,started:this.now(),endMs,epoch:this.epoch};
+    const pending={id:randomUUID(),request,channel:caller.channel,started:this.now(),endMs,epoch:this.epoch,
+      lexicalPauseMs:turnPauseMs(text)};
     this.pending=pending;this.lastKey=key;
     try {
       if(this.worker?.send({id:pending.id,text,audio:Buffer.from(selected.buffer,selected.byteOffset,selected.byteLength).toString('base64')})!==true) {
         this.disable('unavailable');return;
       }
       // A slow optional model is retired; VAD/ASR and turn control keep running independently.
-      this.timer=setTimeout(()=>this.disable('timeout'),1500);this.timer.unref();
+      this.timer=setTimeout(()=>this.disable('timeout'),3000);this.timer.unref();
     }catch {this.disable('unavailable');}
   }
   clearAudio(){this.rows.clear();this.lastKey=undefined;}

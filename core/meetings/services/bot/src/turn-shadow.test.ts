@@ -25,10 +25,29 @@ test('shadow observes bounded same-caller audio without exposing question or aud
     assert.equal(f.sent.length,1);
     assert.equal(Buffer.from(f.sent[0].audio as string,'base64').length,128000*4);
     f.result();
-    assert(f.logs.some(l=>JSON.parse(l).status==='observed'));
+    const observed = f.logs.map(l => JSON.parse(l)).find(l => l.status === 'observed');
+    assert(observed && observed.lexical_pause_ms === 0);
     assert(!f.logs.join('').includes('private question'));assert(!f.logs.join('').includes('audio'));
     f.shadow.observe('private question',{channel:1,participant:'caller',startMs:10000},20000,'request');
     assert.equal(f.sent.length,1);
+    // Unfinished Vietnamese cue logs lexical_pause_ms === 2000 without leaking text.
+    f.shadow.observe('giúp tôi phần backend và',{channel:1,participant:'caller',startMs:10000},20000,'request-2');
+    assert.equal(f.sent.length,2);
+    f.result();
+    const unfinished = f.logs.map(l => JSON.parse(l)).filter(l => l.status === 'observed').at(-1);
+    assert(unfinished && unfinished.lexical_pause_ms === 2000);
+    assert(!f.logs.join('').includes('backend'));
+  }finally{f.shadow.close();}
+});
+
+test('shadow tolerates small sample-counter jitter up to 160 samples without dropping ring buffer',()=>{
+  const f=fixture();f.ready();
+  try{
+    f.shadow.feed(1,new Float32Array(1024).fill(.1),1000,'caller',0);
+    f.shadow.feed(1,new Float32Array(1024).fill(.2),1064,'caller',1024+16); // +16 sample jitter (1ms)
+    f.shadow.observe('xong chưa',{channel:1,participant:'caller',startMs:1000},1128,'req-jitter');
+    assert.equal(f.sent.length,1);
+    assert.equal(Buffer.from(f.sent[0].audio as string,'base64').length,2048*4);
   }finally{f.shadow.close();}
 });
 

@@ -22,6 +22,8 @@ COPY core/meetings/services/bot/entrypoint.sh /app/entrypoint.sh
 
 RUN set -eu; \
     /opt/tina-voice/bin/python -c 'import shutil, tina_meeting_voice; from pathlib import Path; dst = Path(tina_meeting_voice.__file__).parent; shutil.copytree("/tmp/tina_meeting_voice_patch", dst, dirs_exist_ok=True)' && rm -rf /tmp/tina_meeting_voice_patch; \
+    /opt/tina-voice/bin/python -c 'from pathlib import Path; from tina_meeting_voice.turn_assets import install, verify; root = Path("/models/meeting-voice/turn-models"); install(root); verify(root)'; \
+    chmod -R a+rX /models/meeting-voice/turn-models; \
     sed -i 's/\r$//' /app/entrypoint.sh && chmod +x /app/entrypoint.sh; \
     cd /app/core/meetings/modules/whisper && ./node_modules/.bin/tsc; \
     cd /app/core/meetings/modules/gmeet-pipeline && ./node_modules/.bin/tsc && rm -rf dist/hallucinations && cp -R src/hallucinations dist/hallucinations; \
@@ -36,7 +38,7 @@ RUN set -eu; \
     grep -q 'X-ASR-Priority' /app/core/meetings/modules/whisper/dist/transcription-client.js; \
     grep -q 'highPriority' /app/core/meetings/modules/gmeet-pipeline/dist/gmeet-pipeline.js; \
     test -s /app/browser-utils.global.js; \
-    /opt/tina-voice/bin/python -c 'from pathlib import Path; from tina_meeting_voice.assets import verify_vad; from tina_meeting_voice.bot import BINARY_MAGIC, CombinedVoiceMonitor; from tina_meeting_voice.capture import SileroVad; from tina_meeting_voice.kws_shadow import verify; assert hasattr(SileroVad, "reset") and BINARY_MAGIC == b"\x00A"; root = Path("/models/meeting-voice"); verify_vad(root); verify(root / "livekit-tina-v1")'
+    /opt/tina-voice/bin/python -c 'from pathlib import Path; import numpy as np; from tina_meeting_voice.assets import verify_vad; from tina_meeting_voice.bot import BINARY_MAGIC, CombinedVoiceMonitor; from tina_meeting_voice.capture import SileroVad; from tina_meeting_voice.kws_shadow import verify; from tina_meeting_voice.turn_assets import verify as verify_turn; from tina_meeting_voice.turn_worker import TurnModels; assert hasattr(SileroVad, "reset") and BINARY_MAGIC == b"\x00A"; root = Path("/models/meeting-voice"); verify_vad(root); verify(root / "livekit-tina-v1"); verify_turn(root / "turn-models"); m = TurnModels(root / "turn-models"); r = m.predict(np.zeros(1600, dtype=np.float32), "Xin chào"); print("turn_smoke:", r); assert 0 <= r["smart_probability"] <= 1 and 0 <= r["namo_probability"] <= 1'
 
 # Prune verified unused bloat BEFORE repacking into scratch so removed bytes disappear completely.
 RUN set -eu; \

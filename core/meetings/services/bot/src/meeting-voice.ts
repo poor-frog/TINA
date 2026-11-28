@@ -109,7 +109,7 @@ export function nativeVoiceWorker(event: (value: Record<string, unknown>) => voi
   let buffer = '', closed = false, lastErrClass: string | undefined, stderrBytes = 0;
   let vadReady = false, kwsSettled = false;
   const maxPending = mode === 'turn' ? 720_000 : mode === 'vad-kws' ? 262_144 : 128_000;
-  const readyTimeout = setTimeout(() => fail('startup_timeout'), 20_000); readyTimeout.unref();
+  const readyTimeout = setTimeout(() => fail('startup_timeout'), mode === 'turn' ? 45_000 : 20_000); readyTimeout.unref();
   const fail = (reason: VoiceWorkerFailure, detail?: string) => {
     if (!closed) {
       closed = true; clearTimeout(readyTimeout); child.kill('SIGKILL');
