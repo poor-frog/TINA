@@ -1,6 +1,18 @@
 """Room arbitration/quiet gate without microphone or native inference."""
+import base64
+import json
+import struct
+from pathlib import Path
 import numpy as np
-from tina_meeting_voice.bot import BotVoice
+import pytest
+from tina_meeting_voice.bot import (
+    BINARY_FLAG_START_SAMPLE,
+    BINARY_HEADER,
+    BINARY_MAGIC,
+    BotVoice,
+    CombinedVoiceMonitor,
+    decode_ipc_frames,
+)
 from tina_meeting_voice.wakeword import WakeDetector
 
 
@@ -88,3 +100,133 @@ def test_batched_callbacks_may_share_capture_timestamp_without_resetting_stream(
     engine.feed(1, 'a', np.zeros(320), 1000)
     engine.feed(1, 'a', np.zeros(320), 1000)
     assert len(detectors) == 1 and not detectors[0].closed
+
+
+def test_combined_voice_monitor_shares_pcm_and_routes_control_targets(tmp_path):
+    events = []
+    vad_calls, kws_calls = [], []
+
+    class FakeVad:
+        def __init__(self, directory, emit, clock):
+            self.state = 'LISTENING'; self.closed = False
+            emit({'event': 'state', 'state': 'LISTENING'})
+        def tick(self): pass
+        def control(self, state):
+            vad_calls.append(('control', state)); self.state = state
+        def feed(self, channel, participant, audio, stamp):
+            vad_calls.append(('feed', channel, participant, len(audio), stamp))
+        def close(self): self.closed = True
+
+    class FakeKws:
+        def __init__(self, directory, emit, clock):
+            self.state = 'LISTENING'; self.closed = False; self.fail_next = False
+            emit({'event': 'kws', 'status': 'ready', 'models': ['hey_tina', 'tina_oi']})
+        def tick(self): pass
+        def control(self, state):
+            kws_calls.append(('control', state)); self.state = state
+        def feed(self, channel, participant, audio, stamp, start_sample=None):
+            if self.fail_next:
+                raise RuntimeError('onnx exploded')
+            kws_calls.append(('feed', channel, participant, len(audio), stamp, start_sample))
+        def close(self): self.closed = True
+
+    monitor = CombinedVoiceMonitor(
+        tmp_path, events.append, lambda: 0.0,
+        vad_factory=FakeVad, kws_factory=FakeKws,
+    )
+    assert [e['event'] for e in events] == ['state', 'kws']
+    pcm = np.zeros(1024, dtype=np.float32)
+
+    # In LISTENING, a single feed drives both VAD and KWS with identical PCM & start_sample.
+    monitor.feed(0, 'Nguyễn An', pcm, 1000.5, start_sample=2048)
+    assert vad_calls[-1] == ('feed', 0, 'Nguyễn An', 1024, 1000.5)
+    assert kws_calls[-1] == ('feed', 0, 'Nguyễn An', 1024, 1000.5, 2048)
+
+    # target='kws' transitions KWS to CAPTURING without disturbing VAD.
+    monitor.control('CAPTURING', target='kws')
+    assert vad_calls[-1][0] == 'feed'
+    assert kws_calls[-1] == ('control', 'CAPTURING')
+    monitor.feed(0, 'Nguyễn An', pcm, 1064.5, start_sample=3072)
+    assert len(vad_calls) == 2 and len(kws_calls) == 2  # KWS skipped while CAPTURING
+
+    # target='both' transitions both VAD and KWS to QUIET; target='kws' rearms KWS to LISTENING.
+    monitor.control('QUIET')
+    assert vad_calls[-1] == ('control', 'QUIET') and kws_calls[-1] == ('control', 'QUIET')
+    monitor.control('LISTENING', target='kws')
+    assert monitor.kws.state == 'LISTENING' and monitor.vad.state == 'QUIET'
+
+    # A runtime failure in KWS emits kws:failed and disables KWS without crashing VAD.
+    monitor.kws.fail_next = True
+    monitor.feed(0, 'Nguyễn An', pcm, 1128.5, start_sample=4096)
+    assert monitor.kws is None
+    assert events[-1] == {'event': 'kws', 'status': 'failed', 'reason': 'worker_error'}
+    monitor.close()
+    assert monitor.vad.closed
+
+
+def test_combined_voice_monitor_emits_kws_failed_when_kws_init_fails(tmp_path):
+    events = []
+    class FakeVad:
+        def __init__(self, d, emit, c): emit({'event': 'state', 'state': 'LISTENING'})
+        def tick(self): pass
+        def control(self, s): pass
+        def feed(self, *a): pass
+        def close(self): pass
+    def broken_kws(d, emit, c):
+        raise ValueError('checksum mismatch')
+    monitor = CombinedVoiceMonitor(tmp_path, events.append, lambda: 0.0, vad_factory=FakeVad, kws_factory=broken_kws)
+    assert monitor.kws is None
+    assert events == [
+        {'event': 'state', 'state': 'LISTENING'},
+        {'event': 'kws', 'status': 'failed', 'reason': 'init_failed'},
+    ]
+    monitor.close()
+
+
+def test_decode_ipc_frames_handles_binary_audio_fragmented_and_mixed_with_json():
+    controls, audios = [], []
+    pcm1 = np.linspace(-0.5, 0.5, 16, dtype='<f4')
+    pcm2 = np.linspace(0.25, -0.25, 8, dtype='<f4')
+    name_bytes = 'Trần Minh'.encode('utf-8')
+    bin1 = (
+        BINARY_HEADER.pack(BINARY_MAGIC, BINARY_FLAG_START_SAMPLE, 0, 2, 1795897000.25, 0, len(name_bytes), 0, pcm1.nbytes)
+        + name_bytes
+        + pcm1.tobytes()
+    )
+    bin2 = (
+        BINARY_HEADER.pack(BINARY_MAGIC, 0, 0, 7, 1795897064.5, 0, 0, 0, pcm2.nbytes)
+        + pcm2.tobytes()
+    )
+    ctrl_line = (json.dumps({'type': 'control', 'state': 'CAPTURING', 'generation': 3, 'target': 'kws'}) + '\n').encode('utf-8')
+    legacy_audio_line = (json.dumps({
+        'type': 'audio', 'channel': 1, 'participant': 'legacy', 'stamp': 2000.0,
+        'start_sample': 4096, 'audio': base64.b64encode(pcm2.tobytes()).decode('ascii'),
+    }) + '\n').encode('utf-8')
+    stream = ctrl_line + bin1 + legacy_audio_line + bin2
+
+    # Feed 7 bytes at a time to exercise arbitrary partial-header / partial-payload boundaries.
+    pending = bytearray()
+    for i in range(0, len(stream), 7):
+        pending.extend(stream[i:i + 7])
+        decode_ipc_frames(pending, controls.append, lambda *a: audios.append(a))
+
+    assert len(pending) == 0
+    assert controls == [{'type': 'control', 'state': 'CAPTURING', 'generation': 3, 'target': 'kws'}]
+    assert len(audios) == 3
+    assert audios[0][0] == 2 and audios[0][1] == 'Trần Minh' and audios[0][3] == 1795897000.25 and audios[0][4] == 0
+    assert np.array_equal(audios[0][2], pcm1)
+    assert audios[1][0] == 1 and audios[1][1] == 'legacy' and audios[1][3] == 2000.0 and audios[1][4] == 4096
+    assert np.array_equal(audios[1][2], pcm2)
+    assert audios[2][0] == 7 and audios[2][1] is None and audios[2][3] == 1795897064.5 and audios[2][4] is None
+    assert np.array_equal(audios[2][2], pcm2)
+
+    # Reject malformed headers and oversized PCM frames.
+    bad_magic = bytearray(BINARY_HEADER.pack(b'\x00X', 0, 0, 0, 1.0, 0, 0, 0, 4) + b'\x00\x00\x00\x00')
+    with pytest.raises(ValueError):
+        decode_ipc_frames(bad_magic, controls.append, lambda *a: audios.append(a))
+    bad_size = bytearray(BINARY_HEADER.pack(BINARY_MAGIC, 0, 0, 0, 1.0, 0, 0, 0, 64004))
+    with pytest.raises(ValueError):
+        decode_ipc_frames(bad_size, controls.append, lambda *a: audios.append(a))
+    bad_flags = bytearray(BINARY_HEADER.pack(BINARY_MAGIC, 0x02, 0, 0, 1.0, 0, 0, 0, 4) + b'\x00\x00\x00\x00')
+    with pytest.raises(ValueError):
+        decode_ipc_frames(bad_flags, controls.append, lambda *a: audios.append(a))

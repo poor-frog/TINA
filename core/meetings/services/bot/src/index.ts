@@ -27,7 +27,7 @@ import { loadInvocation, InvocationError, speakerStreamConfigFromEnv, type Invoc
 import type { Act, LifecycleEvent, TranscriptSegment } from './contracts.js';
 import { createOrchestrator } from './orchestrator.js';
 import { createHttpLifecycleSink } from './adapters/lifecycle-http.js';
-import { MeetingVoice, voiceApi, voiceAsrReady, nativeKwsWorker, nativeTurnWorker } from './meeting-voice.js';
+import { MeetingVoice, voiceApi, voiceAsrReady, nativeCombinedVoiceWorker, nativeTurnWorker } from './meeting-voice.js';
 import { NoiseSuppressor, livekitNoiseFactory } from './noise-suppression.js';
 import { LiveKitStt } from './livekit-stt.js';
 import { livekitVadFactory } from './vad-shadow.js';
@@ -263,8 +263,8 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
       ?new LiveKitStt(env.TINA_AUDIO_BRIDGE_URL,env.TINA_AUDIO_BRIDGE_TOKEN):undefined;
     const transcribe=createTranscribe(inv,{windowRequest:sttStream?.requestWindow});
     const voice = inv.platform === 'google_meet' && inv.voiceAgentEnabled && env.TINA_VOICE_URL && env.TINA_VOICE_TOKEN
-      ? new MeetingVoice(api!, speak, reporter, undefined, undefined, () => voiceAsrReady(inv),
-          (channel, endMs) => botPipeline?.requestEndpoint?.(channel, endMs), nativeKwsWorker,
+      ? new MeetingVoice(api!, speak, reporter, nativeCombinedVoiceWorker, undefined, () => voiceAsrReady(inv),
+          (channel, endMs) => botPipeline?.requestEndpoint?.(channel, endMs), 'combined',
           env.TINA_VOICE_TURN_SHADOW==='1'?nativeTurnWorker:undefined,remoteNoise,
           env.TINA_LIVEKIT_VAD_SHADOW==='1'&&env.TINA_AUDIO_BRIDGE_URL&&env.TINA_AUDIO_BRIDGE_TOKEN
             ?livekitVadFactory(env.TINA_AUDIO_BRIDGE_URL,env.TINA_AUDIO_BRIDGE_TOKEN):undefined)

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { MeetingVoice, voiceApi, type VoiceApi, type VoiceWorker, type VoiceDiagnostic, type WorkerFactory } from './meeting-voice.js';
+import { MeetingVoice, encodeBinaryAudioFrame, voiceApi, type AudioFrameMessage, type VoiceApi, type VoiceWorker, type VoiceDiagnostic, type WorkerFactory } from './meeting-voice.js';
 import type { SpeakController } from './capture-bridge.js';
 import { invocation, VoiceTrigger, speechSentences, summaryWaitNotice, SUMMARY_NOTICE, VOICE_NOTICES, VOICE_SERVICE_ERROR, VOICE_PROGRESS_NOTICES, voiceProgressNotice, isFixedVoiceNotice } from './voice-trigger.js';
 import { createBotPipeline, type BotPipeline } from './pipeline.js';
@@ -1949,6 +1949,120 @@ test('MeetingVoice.feed filters out non-caller channels from VAD worker during T
   } finally {
     answerGate.resolve({ text: 'done' });
     speakGate.resolve('completed');
+    await voice.stop();
+  }
+});
+
+test('encodeBinaryAudioFrame packs 32-byte little-endian header, UTF-8 participant, and raw float32 PCM slice', () => {
+  const backing = new Float32Array([99, -0.5, 0.25, 0.75, -1.0, 42]);
+  const slice = backing.subarray(1, 5); // non-zero byteOffset (4 bytes)
+  const buf = encodeBinaryAudioFrame({
+    channel: 3,
+    participant: 'Nguyễn Lan',
+    stamp: 1795897000.5,
+    startSample: 0,
+    pcm: slice,
+  });
+  const nameLen = Buffer.byteLength('Nguyễn Lan', 'utf8');
+  assert.equal(buf.length, 32 + nameLen + 16);
+  assert.equal(buf[0], 0x00);
+  assert.equal(buf[1], 0x41); // 'A'
+  assert.equal(buf[2], 0x01); // has_start_sample = true (even when 0)
+  assert.equal(buf[3], 0x00);
+  assert.equal(buf.readUInt32LE(4), 3);
+  assert.equal(buf.readDoubleLE(8), 1795897000.5);
+  assert.equal(buf.readBigUInt64LE(16), 0n);
+  assert.equal(buf.readUInt16LE(24), nameLen);
+  assert.equal(buf.readUInt16LE(26), 0);
+  assert.equal(buf.readUInt32LE(28), 16);
+  assert.equal(buf.subarray(32, 32 + nameLen).toString('utf8'), 'Nguyễn Lan');
+  const decoded = new Float32Array(buf.buffer, buf.byteOffset + 32 + nameLen, 4);
+  assert.deepEqual([...decoded], [-0.5, 0.25, 0.75, -1.0]);
+
+  // Missing participant and undefined startSample clear flag and plen=0.
+  const minimal = encodeBinaryAudioFrame({ channel: 0, stamp: 100, pcm: slice });
+  assert.equal(minimal.length, 32 + 16);
+  assert.equal(minimal[2], 0x00);
+  assert.equal(minimal.readUInt16LE(24), 0);
+});
+
+test('MeetingVoice combined mode uses one worker with binary sendAudio, single-send per frame, and recovers on kws failure', async () => {
+  const answers: string[] = [];
+  const controls: Record<string, unknown>[] = [];
+  const binaryFrames: AudioFrameMessage[] = [];
+  const jsonAudioFrames: Record<string, unknown>[] = [];
+  const spawns: Array<{ emit: (e: Record<string, unknown>) => void; closed: boolean }> = [];
+  const states: string[] = [];
+  const voice = new MeetingVoice(
+    {
+      config: async () => ({ enabled: true, ready: true, revision: 1 }),
+      answer: async q => { answers.push(q); return { text: 'Lan phụ trách demo.' }; },
+      state: async () => {},
+    },
+    { speak: async (_t, _l, started) => { started?.(); return 'completed'; }, stop: async () => {} },
+    async () => {},
+    emit => {
+      const handle = { emit, closed: false };
+      spawns.push(handle);
+      return {
+        send: msg => {
+          const m = msg as Record<string, unknown>;
+          if (m.type === 'control') controls.push(m);
+          else if (m.type === 'audio') jsonAudioFrames.push(m);
+          return true;
+        },
+        sendAudio: frame => { binaryFrames.push(frame); return true; },
+        close() { handle.closed = true; },
+      };
+    },
+    s => states.push(s),
+    async () => true,
+    () => {},
+    'combined',
+  );
+  try {
+    await voice.start();
+    assert.equal(spawns.length, 1);
+
+    // Waiting for BOTH VAD LISTENING and KWS ready before entering LISTENING.
+    spawns[0].emit({ event: 'state', state: 'LISTENING', generation: 0 });
+    assert(!states.includes('LISTENING'));
+    spawns[0].emit({ event: 'kws', status: 'ready', models: ['hey_tina', 'tina_oi'], generation: 0 });
+    assert(states.includes('LISTENING'));
+
+    const start = Date.now() + 1;
+    await tick(5);
+    const pcm = new Float32Array(1024);
+    voice.feed(0, pcm, start, 'caller-a', 0);
+    // Sent exactly ONCE via binary sendAudio (never via JSON+base64 send).
+    assert.equal(binaryFrames.length, 1);
+    assert.equal(jsonAudioFrames.length, 0);
+    assert.equal(binaryFrames[0].channel, 0);
+    assert.equal(binaryFrames[0].startSample, 0);
+
+    // Wake from combined worker transitions to CAPTURING and sends target:'kws' control.
+    spawns[0].emit({
+      event: 'kws', status: 'wake', model: 'tina_oi', channel: 0, score: 0.72,
+      source_start_ms: start, source_frame_end_ms: start + 64, participant: 'caller-a',
+      processing_ms: 2.5, generation: 0,
+    });
+    assert(controls.some(c => c.state === 'CAPTURING' && c.target === 'kws'));
+    voice.hypothesis({
+      channel: 0, participant: 'caller-a', speakerKey: 'ch-0:1',
+      startMs: start, endMs: start + 64, text: 'Tina ơi, ai phụ trách demo?', final: true,
+    });
+    spawns[0].emit({ event: 'activity', channel: 0, speech: false, endMs: start + 64, stamp: start + 80, generation: 0 });
+    await tick(150);
+    assert.deepEqual(answers, ['ai phụ trách demo?']);
+
+    // Re-enter LISTENING after QUIET, then simulate KWS failure inside combined worker -> ERROR (kws_unavailable).
+    const quietCtrl = controls.filter(c => c.state === 'QUIET').at(-1);
+    const nextGen = (quietCtrl?.generation as number) ?? 0;
+    spawns[0].emit({ event: 'state', state: 'LISTENING', generation: nextGen });
+    spawns[0].emit({ event: 'kws', status: 'failed', reason: 'worker_error', generation: nextGen });
+    await tick(50);
+    assert(states.includes('ERROR'));
+  } finally {
     await voice.stop();
   }
 });

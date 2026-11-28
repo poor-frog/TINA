@@ -43,8 +43,16 @@ export interface VoiceApi {
   cancelTurn?(requestId:string): Promise<void> | void;
   speechProfile?():string|undefined;
 }
+export interface AudioFrameMessage {
+  channel: number;
+  participant?: string | null;
+  stamp: number;
+  startSample?: number;
+  pcm: Float32Array;
+}
 export interface VoiceWorker {
   send(message: object): boolean;
+  sendAudio?(frame: AudioFrameMessage): boolean;
   close(): void;
 }
 type VoiceWorkerFailure = 'startup_timeout' | 'spawn_error' | 'child_exit' | 'stdin_error' | 'input_backpressure' | 'output_overflow' | 'invalid_output';
@@ -53,15 +61,54 @@ type TimingStage = 'speech_end' | 'vad_detected' | 'asr_started' | 'asr_complete
   | 'wake_confirmed' | 'question_ready' | 'answer_requested' | 'answer_received'
   | `${'ack' | 'notice' | 'answer'}_${'tts_requested' | 'pcm_received' | 'buffer_ready' | 'playback_started'}` | 'turn_finished';
 
+const BINARY_AUDIO_HEADER_BYTES = 32;
+
+export function encodeBinaryAudioFrame(frame: AudioFrameMessage): Buffer {
+  if (!Number.isInteger(frame.channel) || frame.channel < 0 || frame.channel >= 65536) {
+    throw new RangeError('Channel exceeds binary frame bound');
+  }
+  const participantBytes = typeof frame.participant === 'string' && frame.participant.length > 0
+    ? Buffer.from(frame.participant, 'utf8')
+    : undefined;
+  const plen = participantBytes ? participantBytes.length : 0;
+  if (plen > 2048) throw new RangeError('Participant exceeds binary frame bound');
+  const pcmBytes = frame.pcm.byteLength;
+  if (pcmBytes === 0 || pcmBytes > 64_000 || pcmBytes % 4 !== 0) {
+    throw new RangeError('PCM frame exceeds binary frame bound');
+  }
+  const hasStartSample = typeof frame.startSample === 'number'
+    && Number.isSafeInteger(frame.startSample) && frame.startSample >= 0;
+  const buf = Buffer.allocUnsafe(BINARY_AUDIO_HEADER_BYTES + plen + pcmBytes);
+  buf[0] = 0x00;
+  buf[1] = 0x41; // 'A'
+  buf[2] = hasStartSample ? 1 : 0;
+  buf[3] = 0;
+  buf.writeUInt32LE(frame.channel, 4);
+  buf.writeDoubleLE(frame.stamp, 8);
+  buf.writeBigUInt64LE(hasStartSample ? BigInt(frame.startSample!) : 0n, 16);
+  buf.writeUInt16LE(plen, 24);
+  buf.writeUInt16LE(0, 26);
+  buf.writeUInt32LE(pcmBytes, 28);
+  if (participantBytes) participantBytes.copy(buf, BINARY_AUDIO_HEADER_BYTES);
+  Buffer.from(frame.pcm.buffer, frame.pcm.byteOffset, pcmBytes).copy(buf, BINARY_AUDIO_HEADER_BYTES + plen);
+  return buf;
+}
+
 export function nativeVoiceWorker(event: (value: Record<string, unknown>) => void, failed: (reason: VoiceWorkerFailure) => void,
-  env: NodeJS.ProcessEnv = process.env, mode: 'vad' | 'kws' | 'turn' = 'vad'): VoiceWorker {
+  env: NodeJS.ProcessEnv = process.env, mode: 'vad' | 'kws' | 'vad-kws' | 'turn' = 'vad'): VoiceWorker {
   const directory = env.TINA_VOICE_MODEL_DIR || '/models/meeting-voice';
-  const child: ChildProcessWithoutNullStreams = spawn(env.TINA_VOICE_PYTHON || '/opt/tina-voice/bin/python',
-    mode === 'turn' ? ['-m','tina_meeting_voice.turn_worker',directory+'/turn-models']
+  const args = mode === 'turn'
+    ? ['-m', 'tina_meeting_voice.turn_worker', directory + '/turn-models']
+    : mode === 'vad-kws'
+      ? ['-m', 'tina_meeting_voice.bot', directory, '--vad-kws']
       : ['-m', 'tina_meeting_voice.bot', mode === 'vad' ? directory : directory + '/livekit-tina-v1',
-          mode === 'vad' ? '--vad-only' : '--kws'],
+          mode === 'vad' ? '--vad-only' : '--kws'];
+  const child: ChildProcessWithoutNullStreams = spawn(env.TINA_VOICE_PYTHON || '/opt/tina-voice/bin/python',
+    args,
     { stdio: ['pipe', 'pipe', 'pipe'], env: { PATH: env.PATH, PYTHONUNBUFFERED: '1' } });
   let buffer = '', closed = false, lastErrClass: string | undefined, stderrBytes = 0;
+  let vadReady = false, kwsSettled = false;
+  const maxPending = mode === 'turn' ? 720_000 : mode === 'vad-kws' ? 262_144 : 128_000;
   const readyTimeout = setTimeout(() => fail('startup_timeout'), 20_000); readyTimeout.unref();
   const fail = (reason: VoiceWorkerFailure, detail?: string) => {
     if (!closed) {
@@ -89,26 +136,42 @@ export function nativeVoiceWorker(event: (value: Record<string, unknown>) => voi
     while ((end = buffer.indexOf('\n')) >= 0) {
       const line = buffer.slice(0, end); buffer = buffer.slice(end + 1);
       try { const value = JSON.parse(line);
-        if (value.event === 'state' && value.state === 'LISTENING'
+        if (mode === 'vad-kws') {
+          if (value.event === 'state' && value.state === 'LISTENING') vadReady = true;
+          if (value.event === 'kws' && (value.status === 'ready' || value.status === 'failed')) kwsSettled = true;
+          if (vadReady && kwsSettled) clearTimeout(readyTimeout);
+        } else if (value.event === 'state' && value.state === 'LISTENING'
             || mode === 'kws' && value.event === 'kws' && value.status === 'ready'
-            || mode === 'turn' && value.event === 'turn-ready') clearTimeout(readyTimeout);
+            || mode === 'turn' && value.event === 'turn-ready') {
+          clearTimeout(readyTimeout);
+        }
         event(value);
       } catch { fail('invalid_output'); return; }
       if (closed) return;
     }
   });
-  return {
+  const worker: VoiceWorker = {
     send(message) {
       if (closed) return false;
-      if (child.stdin.writableLength > (mode==='turn'?720_000:128_000)) { fail('input_backpressure'); return false; }
+      if (child.stdin.writableLength > maxPending) { fail('input_backpressure'); return false; }
       child.stdin.write(JSON.stringify(message) + '\n');
       return true;
     },
     close() { closed = true; clearTimeout(readyTimeout); child.stdin.end(); child.kill('SIGTERM');
       const timer = setTimeout(() => child.kill('SIGKILL'), 1000); timer.unref(); },
   };
+  if (mode !== 'turn') {
+    worker.sendAudio = frame => {
+      if (closed) return false;
+      if (child.stdin.writableLength > maxPending) { fail('input_backpressure'); return false; }
+      child.stdin.write(encodeBinaryAudioFrame(frame));
+      return true;
+    };
+  }
+  return worker;
 }
 
+export const nativeCombinedVoiceWorker: WorkerFactory = (event, failed) => nativeVoiceWorker(event, failed, process.env, 'vad-kws');
 export const nativeKwsWorker: WorkerFactory = (event, failed) => nativeVoiceWorker(event, failed, process.env, 'kws');
 export const nativeTurnWorker: WorkerFactory = (event, failed) => nativeVoiceWorker(event, failed, process.env, 'turn');
 const KWS_MODELS = ['hey_tina', 'tina_oi'];
@@ -285,15 +348,20 @@ export class MeetingVoice {
     return choices[this.noticeCursor[kind]++ % choices.length];
   }
 
+  private readonly kwsEnabled: boolean;
+  private readonly kwsCombined: boolean;
+
   constructor(private api: VoiceApi, private speak: SpeakController,
     private report: SpeechReporter, private factory: WorkerFactory = nativeVoiceWorker,
     private log: (state: string) => void = state => console.log(`[bot] meeting-voice: ${state}`),
     private asrReady: () => Promise<boolean> = async () => true,
     private requestEndpoint: (channel: number, endMs: number | null) => void = () => {},
-    private kwsFactory?: WorkerFactory, turnFactory?: WorkerFactory, noise?:NoiseSuppressor, vadFactory?:WorkerFactory) {
+    private kwsFactory?: WorkerFactory | 'combined', turnFactory?: WorkerFactory, noise?:NoiseSuppressor, vadFactory?:WorkerFactory) {
     this.ns=noise??new NoiseSuppressor();
+    this.kwsCombined = kwsFactory === 'combined';
+    this.kwsEnabled = Boolean(kwsFactory);
     if(vadFactory)this.vadShadow=new VadShadow(vadFactory,value=>this.log(JSON.stringify({type:'livekit_vad_shadow',...value})));
-    this.trigger = new VoiceTrigger(Date.now, [], !!kwsFactory);
+    this.trigger = new VoiceTrigger(Date.now, [], this.kwsEnabled);
     if(turnFactory)this.turnShadow=new TurnShadow(turnFactory,this.log);
   }
 
@@ -355,6 +423,10 @@ export class MeetingVoice {
       }
       return;
     }
+    if (event.status === 'failed') {
+      this.closeKws(true, event.reason === 'init_failed' ? 'spawn_error' : undefined);
+      return;
+    }
     if (event.status === 'ready') {
       if (!Array.isArray(event.models) || event.models.length !== KWS_MODELS.length
           || new Set(event.models).size !== KWS_MODELS.length || event.models.some(v => !KWS_MODELS.includes(v))) {
@@ -406,7 +478,7 @@ export class MeetingVoice {
   }
 
   private listen() {
-    if (!this.vadListening || this.kwsFactory && this.kwsStatus !== 'ready' || !['OFF', 'QUIET'].includes(this.state)) return;
+    if (!this.vadListening || this.kwsEnabled && this.kwsStatus !== 'ready' || !['OFF', 'QUIET'].includes(this.state)) return;
     const caller = this.waitingCaller && Date.now() < this.waitingCaller.expires ? this.waitingCaller : undefined;
     const buffered = caller ? this.continuationHypotheses : [];
     if (caller) this.trigger.continueAfter(caller.after, caller, caller.expires);
@@ -480,8 +552,18 @@ export class MeetingVoice {
     this.vadShadow?.control(state,this.epoch);
     if(!['LISTENING','CAPTURING'].includes(state))this.turnShadow?.clearAudio();
     if (!['LISTENING', 'CAPTURING'].includes(state)) this.vadListening = false;
-    try { if (this.kws?.send({type: 'control', state, generation: this.epoch}) === false) this.closeKws(true); }
-    catch { this.closeKws(true); }
+    if (this.kwsCombined) {
+      if (this.worker && this.kwsStatus !== 'off' && this.kwsStatus !== 'failed') {
+        try {
+          if (this.worker.send({ type: 'control', state, generation: this.epoch, target: 'kws' }) === false) {
+            this.closeKws(true);
+          }
+        } catch { this.closeKws(true); }
+      }
+    } else {
+      try { if (this.kws?.send({type: 'control', state, generation: this.epoch}) === false) this.closeKws(true); }
+      catch { this.closeKws(true); }
+    }
     this.log(state);
     this.publishState(state, this.requestId);
   }
@@ -502,7 +584,7 @@ export class MeetingVoice {
         const next = this.pendingState; this.pendingState = undefined;
         try {
           await this.api.state(next.state, next.id, next.diagnostic, {...this.audio.snapshot(),noise_suppression:this.ns.state},
-            this.kwsFactory ? {engine: 'livekit-wakeword', version: '2.1.1', mode: 'activation', device: 'cpu',
+            this.kwsEnabled ? {engine: 'livekit-wakeword', version: '2.1.1', mode: 'activation', device: 'cpu',
               status: this.kwsStatus, models: KWS_MODELS, observed_at_ms: Date.now()} : undefined);
           if (next.diagnostic) this.sentDiagnosticId = next.diagnostic.event_id;
         } catch { /* status cannot block audio */ }
@@ -598,12 +680,17 @@ export class MeetingVoice {
           this.epoch = 0;
           this.trigger.reset(Date.now(), config.wake_variants || []);
           this.diagnose('starting');
+          if (this.kwsCombined) {
+            this.closeKws();
+            this.kwsStatus = 'starting';
+          }
           this.worker = this.factory(event => { if (!this.closed && serial === this.workerSerial) this.onEvent(event); },
             () => { if (!this.closed && serial === this.workerSerial) {
               this.worker?.close(); this.worker = undefined; this.generation++;
+              if (this.kwsCombined) { this.kwsStatus = 'failed'; this.kwsReadySince = undefined; }
               this.abort.abort(); void this.speak.stop().catch(() => {}); this.setState('ERROR'); this.diagnose('worker_failed');
             } });
-          if (this.kwsFactory) {
+          if (typeof this.kwsFactory === 'function') {
             this.closeKws();
             this.kwsStatus = 'starting';
             const kwsSerial = ++this.kwsSerial;
@@ -640,6 +727,7 @@ export class MeetingVoice {
     }
   }
   private onEvent(event: Record<string, unknown>) {
+    if (this.kwsCombined && event.event === 'kws') { this.kwsEvent(event); return; }
     if (event.generation !== this.epoch) return;
     if(event.event==='activity')this.vadShadow?.activity(event);
     if (event.event === 'state' && event.state === 'LISTENING' && ['OFF', 'QUIET'].includes(this.state)) {
@@ -700,7 +788,7 @@ export class MeetingVoice {
       return;
     }
     if (this.closed || !this.worker || !['LISTENING', 'CAPTURING'].includes(this.state)) return;
-    if (this.kwsFactory && this.state === 'LISTENING' && !this.trigger.pending) {
+    if (this.kwsEnabled && this.state === 'LISTENING' && !this.trigger.pending) {
       if (Number.isInteger(value.channel) && value.channel >= 0 && value.channel < 65536
           && Number.isFinite(value.startMs) && Number.isFinite(value.endMs) && value.endMs > value.startMs
           && value.endMs <= Date.now() + 1000 && Date.now() - value.endMs < 20_000
@@ -724,7 +812,7 @@ export class MeetingVoice {
       this.requestSpeakerKey = heard.participant
         ? createHash('sha256').update(`participant:${heard.participant}`).digest('hex') : undefined;
       const activity = this.activity.get(value.channel);
-      if (this.kwsFactory) this.kwsLog({status: 'asr_wake', channel: value.channel,
+      if (this.kwsEnabled) this.kwsLog({status: 'asr_wake', channel: value.channel,
         source_frame_end_ms: heard.endMs, observed_at_ms: Date.now()});
       this.timing = { request_id: this.requestId, channel: value.channel, stages: {
         ...(activity && !activity.speech ? { speech_end: activity.endMs, vad_detected: activity.receivedAtMs } : {}),
@@ -855,18 +943,26 @@ export class MeetingVoice {
     if (previous || this.inputs.size < 32) this.inputs.set(channel, {participant, endMs: stamp + pcm.length / 16,
       identifiedMs: identified ? stamp : continuous ? previous.identifiedMs : undefined,
       nextSample: startSample === undefined ? undefined : startSample + pcm.length});
-    const frame = {type: 'audio', channel, participant, stamp, start_sample: startSample,
-      audio: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength).toString('base64')};
     const sendVad = !['THINKING', 'SPEAKING'].includes(this.state) || this.turnCaller?.channel === channel;
-    if (sendVad) this.vadShadow?.feed(frame);
-    if(['LISTENING','CAPTURING'].includes(this.state))this.turnShadow?.feed(channel,pcm,stamp,participant,startSample);
-    if (this.state === 'LISTENING') {
-      try { if (this.kws?.send(frame) === false) this.closeKws(true); }
-      catch { this.closeKws(true); }
+    const sendKws = !this.kwsCombined && this.state === 'LISTENING' && !!this.kws;
+    const rawFrame: AudioFrameMessage = { channel, participant, stamp, startSample, pcm };
+    let jsonFrame: { type: 'audio'; channel: number; participant?: string | null; stamp: number; start_sample?: number; audio: string } | undefined;
+    const asJson = () => jsonFrame ??= {
+      type: 'audio', channel, participant, stamp, start_sample: startSample,
+      audio: Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength).toString('base64'),
+    };
+    if (sendVad && this.vadShadow) this.vadShadow.feed(asJson());
+    if (['LISTENING', 'CAPTURING'].includes(this.state)) this.turnShadow?.feed(channel, pcm, stamp, participant, startSample);
+    if (sendKws) {
+      try {
+        const ok = this.kws!.sendAudio ? this.kws!.sendAudio(rawFrame) : this.kws!.send(asJson());
+        if (ok === false) this.closeKws(true);
+      } catch { this.closeKws(true); }
     }
     if (sendVad) {
       try {
-        if (!this.worker.send(frame)) throw new Error('Voice worker unavailable');
+        const ok = this.worker.sendAudio ? this.worker.sendAudio(rawFrame) : this.worker.send(asJson());
+        if (!ok) throw new Error('Voice worker unavailable');
       } catch { this.worker?.close(); this.worker = undefined; this.generation++; this.abort.abort(); this.setState('ERROR'); this.diagnose('worker_failed'); }
     }
   }

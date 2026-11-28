@@ -30,7 +30,7 @@ RUN set -eu; \
     test -f /app/core/meetings/services/bot/dist/index.js; \
     test -f /app/core/meetings/services/bot/dist/meeting-voice.js; \
     test -s /app/browser-utils.global.js; \
-    /opt/tina-voice/bin/python -c 'from pathlib import Path; from tina_meeting_voice.assets import verify_vad; from tina_meeting_voice.capture import SileroVad; from tina_meeting_voice.kws_shadow import verify; assert hasattr(SileroVad, "reset"); root = Path("/models/meeting-voice"); verify_vad(root); verify(root / "livekit-tina-v1")'
+    /opt/tina-voice/bin/python -c 'from pathlib import Path; from tina_meeting_voice.assets import verify_vad; from tina_meeting_voice.bot import BINARY_MAGIC, CombinedVoiceMonitor; from tina_meeting_voice.capture import SileroVad; from tina_meeting_voice.kws_shadow import verify; assert hasattr(SileroVad, "reset") and BINARY_MAGIC == b"\x00A"; root = Path("/models/meeting-voice"); verify_vad(root); verify(root / "livekit-tina-v1")'
 
 # Prune verified unused bloat BEFORE repacking into scratch so removed bytes disappear completely.
 RUN set -eu; \
