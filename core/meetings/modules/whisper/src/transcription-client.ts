@@ -18,7 +18,7 @@ function outsideVietnameseEnglish(result: TranscriptionResult): boolean {
     || !supportedLanguage;
 }
 
-export interface TranscriptionTiming { capture_ms?: number; stream?: {id:string;start_ms:number} }
+export interface TranscriptionTiming { capture_ms?: number; stream?: {id:string;start_ms:number}; priority?: 'high' | 'normal' }
 
 export type TranscriptionWindowRequest = (request: {
   wav:Buffer; fields:Record<string,string>; timing?:TranscriptionTiming;
@@ -304,6 +304,9 @@ export class TranscriptionClient {
     };
     if (timing?.capture_ms != null && Number.isFinite(timing.capture_ms) && timing.capture_ms >= 0 && timing.capture_ms <= 3_600_000) {
       headers['X-ASR-Capture-Ms'] = String(timing.capture_ms);
+    }
+    if (timing?.priority === 'high') {
+      headers['X-ASR-Priority'] = 'high';
     }
     if (this.apiToken) {
       headers['Authorization'] = `Bearer ${this.apiToken}`;

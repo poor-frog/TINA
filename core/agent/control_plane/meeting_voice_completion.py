@@ -144,6 +144,7 @@ class _WarmVoicePool:
     def __init__(self, *, max_idle: int | None = None, idle_ttl: float = _WARM_WORKER_IDLE_TTL):
         self._lock = threading.Lock()
         self._idle: dict[str, list[_WarmVoiceWorker]] = {}
+        self._prewarming: set[str] = set()
         self._max_idle = max_idle or max(_configured_slots() * 2, 8)
         self._idle_ttl = idle_ttl
 
@@ -225,10 +226,47 @@ class _WarmVoicePool:
             return result
         return SimpleNamespace(returncode=1, stdout="", stderr="RuntimeError: warm worker unavailable\n")
 
+    def prewarm_async(self, env_key: str, worker_env: dict[str, str]) -> bool:
+        """Ensure at least one warm worker exists for env_key without blocking callers."""
+        now = time.monotonic()
+        with self._lock:
+            stale = self._evict_locked(now)
+            bucket = self._idle.get(env_key)
+            if bucket:
+                alive = [w for w in bucket if w.alive()]
+                if alive:
+                    alive[-1].last_used = now
+                    self._idle[env_key] = alive
+                    for old in stale:
+                        old.close()
+                    return False
+                self._idle.pop(env_key, None)
+            if env_key in self._prewarming:
+                for old in stale:
+                    old.close()
+                return False
+            self._prewarming.add(env_key)
+        for old in stale:
+            old.close()
+
+        def _spawn() -> None:
+            try:
+                worker = _WarmVoiceWorker(env_key, dict(worker_env))
+                self._checkin(worker)
+            except Exception as exc:
+                log.warning("Voice worker prewarm skipped error=%s", type(exc).__name__)
+            finally:
+                with self._lock:
+                    self._prewarming.discard(env_key)
+
+        threading.Thread(target=_spawn, name="voice-worker-prewarm", daemon=True).start()
+        return True
+
     def shutdown(self) -> None:
         with self._lock:
             workers = [w for items in self._idle.values() for w in items]
             self._idle.clear()
+            self._prewarming.clear()
         for worker in workers:
             worker.close()
 
@@ -236,6 +274,27 @@ class _WarmVoicePool:
 _warm_pool = _WarmVoicePool()
 _WARM_POOL_ENABLED = True
 atexit.register(_warm_pool.shutdown)
+
+
+def _build_default_worker_env(redis_url: str) -> dict[str, str]:
+    worker_env = {key: os.environ[key] for key in (
+        "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_DEFAULT_REGION", "AWS_REGION",
+        "PATH", "PYTHONPATH", "TINA_LLM_PROVIDER", "TINA_LLM_MODEL",
+    ) if key in os.environ}
+    worker_env.update(REDIS_URL=redis_url, HOME="/tmp")
+    return worker_env
+
+
+def prewarm_async(redis_url: str) -> bool:
+    """Warm one platform-default voice completion daemon asynchronously (idempotent, secret-free)."""
+    if (not _WARM_POOL_ENABLED
+            or subprocess.run is not _ORIG_SUBPROCESS_RUN
+            or not redis_url
+            or os.environ.get("TINA_MEETING_VOICE_LOCAL_COMPLETION") != "1"
+            or not (os.environ.get("TINA_LLM_PROVIDER") or "").strip()):
+        return False
+    worker_env = _build_default_worker_env(redis_url)
+    return _warm_pool.prewarm_async(_warm_pool._env_key(worker_env), worker_env)
 
 
 def _exec_worker(payload: dict, env: dict[str, str], *, timeout: float):
@@ -429,12 +488,8 @@ def complete(payload: dict, source: dict, redis_url: str, *, chatgpt_plan=False,
         if deadline <= time.time():
             raise HTTPException(504, "Voice retrieval timed out")
         raise HTTPException(429, "Voice completion is busy")
-    base_env = {key: os.environ[key] for key in (
-        "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_DEFAULT_REGION", "AWS_REGION",
-        "PATH", "PYTHONPATH", "TINA_LLM_PROVIDER", "TINA_LLM_MODEL",
-    ) if key in os.environ}
-    base_env.update(REDIS_URL=redis_url, HOME="/tmp",
-                    TINA_CHAT_SESSION="meeting-knowledge-" + payload["request_id"])
+    base_env = _build_default_worker_env(redis_url)
+    base_env["TINA_CHAT_SESSION"] = "meeting-knowledge-" + payload["request_id"]
     if source.get("mode") == "voice_web" and not chatgpt_plan and os.environ.get("TINA_AGENT_REACH_URL"):
         base_env["TINA_AGENT_REACH_URL"] = os.environ["TINA_AGENT_REACH_URL"]
     env = dict(base_env)

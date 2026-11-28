@@ -176,3 +176,31 @@ test('buffer reset fences late ASR before any voice observer sees it', async () 
     await pipe.dispose();
   } finally { mock.timers.reset(); }
 });
+
+test('endpointed and final windows tag timing.priority=high while periodic cadence stays normal', async () => {
+  mock.timers.enable({ apis: ['Date', 'setInterval'], now: epoch });
+  const priorities: Array<string | undefined> = [];
+  const pipe = createGmeetPipeline({
+    config: { submitInterval: 2 },
+    transcribe: async (pcm, _prompt, timing) => {
+      priorities.push(timing?.priority);
+      return { text: 'TINA ơi demo', segments: [{ text: 'TINA ơi demo', start: 0, end: pcm.length / 16000 }] };
+    },
+    sink: { segment() {}, finalize() {} },
+  });
+  try {
+    // Periodic cadence submission -> normal priority (undefined).
+    pipe.feedAudio(0, 'Speaker', new Float32Array(2100 * 16).fill(.1), epoch, null, 0);
+    mock.timers.tick(2100);
+    await tick();
+    assert.deepEqual(priorities, [undefined]);
+
+    // VAD endpoint request on new speech -> high priority.
+    pipe.feedAudio(0, 'Speaker', new Float32Array(600 * 16).fill(.1), epoch + 2100, null, 2100 * 16);
+    mock.timers.tick(600);
+    pipe.requestEndpoint(0, epoch + 2700);
+    await tick();
+    assert.deepEqual(priorities, [undefined, 'high']);
+    await pipe.dispose();
+  } finally { mock.timers.reset(); }
+});

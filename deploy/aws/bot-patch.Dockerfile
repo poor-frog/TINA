@@ -10,6 +10,8 @@ FROM ${BOT_BASE} AS builder
 ARG TINA_IMAGE_VERSION=unknown
 ENV TINA_IMAGE_VERSION=${TINA_IMAGE_VERSION}
 
+COPY core/meetings/modules/whisper/src /app/core/meetings/modules/whisper/src
+COPY core/meetings/modules/gmeet-pipeline/src /app/core/meetings/modules/gmeet-pipeline/src
 COPY core/meetings/modules/gmeet-capture/src /app/core/meetings/modules/gmeet-capture/src
 COPY core/meetings/modules/record-chunker/src /app/core/meetings/modules/record-chunker/src
 COPY core/meetings/modules/remote-browser/src /app/core/meetings/modules/remote-browser/src
@@ -21,6 +23,8 @@ COPY core/meetings/services/bot/entrypoint.sh /app/entrypoint.sh
 RUN set -eu; \
     /opt/tina-voice/bin/python -c 'import shutil, tina_meeting_voice; from pathlib import Path; dst = Path(tina_meeting_voice.__file__).parent; shutil.copytree("/tmp/tina_meeting_voice_patch", dst, dirs_exist_ok=True)' && rm -rf /tmp/tina_meeting_voice_patch; \
     sed -i 's/\r$//' /app/entrypoint.sh && chmod +x /app/entrypoint.sh; \
+    cd /app/core/meetings/modules/whisper && ./node_modules/.bin/tsc; \
+    cd /app/core/meetings/modules/gmeet-pipeline && ./node_modules/.bin/tsc && rm -rf dist/hallucinations && cp -R src/hallucinations dist/hallucinations; \
     cd /app/core/meetings/modules/gmeet-capture && ./node_modules/.bin/tsc; \
     cd /app/core/meetings/modules/record-chunker && ./node_modules/.bin/tsc; \
     cd /app/core/meetings/modules/remote-browser && ./node_modules/.bin/tsc; \
@@ -29,6 +33,8 @@ RUN set -eu; \
     cp /app/core/meetings/services/bot/dist/browser-utils.global.js /app/browser-utils.global.js; \
     test -f /app/core/meetings/services/bot/dist/index.js; \
     test -f /app/core/meetings/services/bot/dist/meeting-voice.js; \
+    grep -q 'X-ASR-Priority' /app/core/meetings/modules/whisper/dist/transcription-client.js; \
+    grep -q 'highPriority' /app/core/meetings/modules/gmeet-pipeline/dist/gmeet-pipeline.js; \
     test -s /app/browser-utils.global.js; \
     /opt/tina-voice/bin/python -c 'from pathlib import Path; from tina_meeting_voice.assets import verify_vad; from tina_meeting_voice.bot import BINARY_MAGIC, CombinedVoiceMonitor; from tina_meeting_voice.capture import SileroVad; from tina_meeting_voice.kws_shadow import verify; assert hasattr(SileroVad, "reset") and BINARY_MAGIC == b"\x00A"; root = Path("/models/meeting-voice"); verify_vad(root); verify(root / "livekit-tina-v1")'
 

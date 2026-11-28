@@ -5,11 +5,13 @@ from email.parser import BytesParser
 from email.policy import default
 import hmac
 import io as bytes_io
+import ipaddress
 import json
 import math
 import os
+import socket
 import time
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 import wave
 
 from fastapi import APIRouter, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -22,6 +24,60 @@ from livekit.agents.types import APIConnectOptions
 
 MAX_BODY=4*1024*1024
 BODY_READ_TIMEOUT=15.0
+_DNS_TTL_SEC=10.0
+_dns_cache:dict[tuple[str,int],tuple[float,list[str]]]={}
+_dns_rr:dict[tuple[str,int],int]={}
+
+
+def _is_ip_literal(host:str)->bool:
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
+async def _resolve_ips(host:str,port:int)->list[str]:
+    key=(host,port)
+    now=time.monotonic()
+    cached=_dns_cache.get(key)
+    if cached is not None and now-cached[0]<_DNS_TTL_SEC:
+        return cached[1]
+    try:
+        infos=await asyncio.wait_for(
+            asyncio.get_running_loop().getaddrinfo(host,port,type=socket.SOCK_STREAM),
+            timeout=1.0,
+        )
+    except (OSError,TimeoutError):
+        _dns_cache[key]=(now,[])
+        return []
+    v4=sorted({info[4][0] for info in infos if info[0]==socket.AF_INET})
+    v6=sorted({info[4][0] for info in infos if info[0]==socket.AF_INET6})
+    ips=v4+v6
+    _dns_cache[key]=(now,ips)
+    return ips
+
+
+async def _resolve_http_targets(url:str)->list[tuple[str,str|None]]:
+    """Round-robin across multi-IP DNS A-records (e.g. Cloud Map) so keep-alive pools never pin all load to one task."""
+    parts=urlsplit(url)
+    host=parts.hostname
+    if parts.scheme!='http' or not host or _is_ip_literal(host):
+        return [(url,None)]
+    port=parts.port or 80
+    ips=await _resolve_ips(host,port)
+    if len(ips)<2:
+        return [(url,None)]
+    key=(host,port)
+    idx=_dns_rr.get(key,0)%len(ips)
+    _dns_rr[key]=idx+1
+    ordered=ips[idx:]+ips[:idx]
+    host_header=parts.netloc
+    targets=[]
+    for ip in ordered:
+        netloc=f'[{ip}]:{port}' if ':' in ip else f'{ip}:{port}'
+        targets.append((urlunsplit((parts.scheme,netloc,parts.path,parts.query,'')),host_header))
+    return targets
 
 
 def denoiser():
@@ -113,19 +169,38 @@ class BackendSTT(stt.STT):
         url=self.target['url'].rstrip('/')
         if not url.endswith('/v1/audio/transcriptions'):
             url+='/v1/audio/transcriptions'
-        headers=dict(self.headers)
-        if self.target['token']:headers['Authorization']='Bearer '+self.target['token']
-        async with self.http.stream('POST',url,headers=headers,data=self.fields,
-                files={'file':('audio.wav',out.getvalue(),'audio/wav')},timeout=90) as response:
-            if response.status_code!=200:
-                detail='ASR backend rejected request'
-                if response.status_code==400 and self.fields.get('response_format')=='verbose_json':detail+=': verbose_json'
-                raise HTTPException(response.status_code,detail)
-            self.response_headers={k:response.headers[k] for k in ('server-timing',) if k in response.headers}
-            raw=bytearray()
-            async for chunk in response.aiter_bytes():
-                raw.extend(chunk)
-                if len(raw)>200000:raise HTTPException(502,'ASR response exceeds bound')
+        base_headers=dict(self.headers)
+        if self.target['token']:base_headers['Authorization']='Bearer '+self.target['token']
+        wav_bytes=out.getvalue()
+        targets=await _resolve_http_targets(url)
+        attempts=targets[:2]
+        raw=None
+        for attempt,(candidate_url,host_header) in enumerate(attempts):
+            headers=dict(base_headers)
+            if host_header:headers['Host']=host_header
+            try:
+                async with self.http.stream('POST',candidate_url,headers=headers,data=self.fields,
+                        files={'file':('audio.wav',wav_bytes,'audio/wav')},timeout=90) as response:
+                    if response.status_code==429 and attempt+1<len(attempts):
+                        continue
+                    if response.status_code!=200:
+                        detail='ASR backend rejected request'
+                        if response.status_code==400 and self.fields.get('response_format')=='verbose_json':detail+=': verbose_json'
+                        raise HTTPException(response.status_code,detail)
+                    self.response_headers={k:response.headers[k] for k in ('server-timing',) if k in response.headers}
+                    buf=bytearray()
+                    async for chunk in response.aiter_bytes():
+                        buf.extend(chunk)
+                        if len(buf)>200000:raise HTTPException(502,'ASR response exceeds bound')
+                    raw=buf
+                    break
+            except (httpx.ConnectError,httpx.ConnectTimeout):
+                if host_header:
+                    parts=urlsplit(url)
+                    if parts.hostname:_dns_cache.pop((parts.hostname,parts.port or 80),None)
+                if attempt+1<len(attempts):
+                    continue
+                raise
         try:result=json.loads(raw)
         except (ValueError,UnicodeError):raise HTTPException(502,'ASR returned invalid transcript') from None
         if not isinstance(result,dict) or not isinstance(result.get('text'),str) or not isinstance(result.get('segments',[]),list):
@@ -239,6 +314,8 @@ def build_audio_router(http,core):
         if slots.locked():raise HTTPException(503,'STT bridge is busy')
         async with slots:
             headers={k:request.headers[k] for k in ('X-ASR-Request-ID','X-ASR-Source','X-ASR-Capture-Ms') if k in request.headers and len(request.headers[k])<256}
+            priority=request.headers.get('X-ASR-Priority','').strip().lower()
+            if priority in ('high','normal'):headers['X-ASR-Priority']=priority
             task=asyncio.create_task(recognize(target,pcm,fields,headers))
             try:
                 while not task.done():

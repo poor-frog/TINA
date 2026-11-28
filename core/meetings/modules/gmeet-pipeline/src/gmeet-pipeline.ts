@@ -137,9 +137,11 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
         if (channel !== undefined) asrDiagnostic({channel, request, stage:'started', at_ms:started,
           capture_age_ms: audioEndMs === undefined ? undefined : Math.max(0, started - audioEndMs)});
         const asrStartedAtMs = Date.now();
+        const highPriority = finalSubmission || endpoints.has(speakerId);
         const timing:TranscriptionTiming={
           ...(audioEndMs==null?{}:{capture_ms:Math.max(0,Date.now()-audioEndMs)}),
           ...(opts.onStreamAudio?{stream:{id:speakerId,start_ms:audioStartMs}}:{}),
+          ...(highPriority?{priority:'high'}:{}),
         };
         const r = await opts.transcribe(audio, continuityPrompt(mgr.getLastConfirmedText(speakerId), audio, opts.config?.sampleRate ?? 16000),
           Object.keys(timing).length?timing:undefined);

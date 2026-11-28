@@ -61,14 +61,30 @@ def add_stream_route(router,authorize,recognize,slots):
         protocols=socket.scope.get('subprotocols',[])
         token=next((p.strip()[4:] for p in protocols if p.strip().startswith('cap.')),'')
         windows=AudioWindows();pending={};send_lock=asyncio.Lock();slot=object()
+        permit_task=None;revoked=False;cached_target=None
         async def send(value):
             try:
                 async with send_lock:await socket.send_json(value)
             except (WebSocketDisconnect,RuntimeError):pass
+        async def watch_permit():
+            nonlocal revoked
+            try:
+                while True:
+                    await asyncio.sleep(5)
+                    await authorize(mid,session,token)
+            except asyncio.CancelledError:
+                raise
+            except (HTTPException,RuntimeError,OSError):
+                revoked=True
+                try:await socket.close(code=1008)
+                except RuntimeError:pass
         async def request(value,pcm):
+            nonlocal revoked
             identifier=value['id']
             try:
-                target,_=await authorize(mid,session,token)
+                if revoked:raise HTTPException(409,'Audio session is not current')
+                target=cached_target
+                if target is None:target,_=await authorize(mid,session,token)
                 if slots.locked():raise HTTPException(503,'STT bridge is busy')
                 async with slots:
                     fields=value.get('fields',{})
@@ -79,8 +95,15 @@ def add_stream_route(router,authorize,recognize,slots):
                     capture=value.get('capture_ms')
                     if type(capture) in (int,float) and math.isfinite(capture) and 0<=capture<=3600000:
                         headers['X-ASR-Capture-Ms']=str(capture)
+                    priority=value.get('priority')
+                    if isinstance(priority,str) and priority.strip().lower() in ('high','normal'):
+                        headers['X-ASR-Priority']=priority.strip().lower()
                     result,reply_headers=await recognize(target,pcm,fields,headers)
-                    await authorize(mid,session,token)
+                    try:
+                        await authorize(mid,session,token)
+                    except HTTPException:
+                        revoked=True
+                        raise
                     await send({'type':'draft','id':identifier,'result':result,'server_timing':reply_headers.get('server-timing','')})
             except HTTPException as error:
                 await send({'id':identifier,'status':error.status_code,'detail':error.detail})
@@ -89,24 +112,25 @@ def add_stream_route(router,authorize,recognize,slots):
             except Exception:await send({'id':identifier,'status':502,'detail':'STT bridge failed'})
 
         try:
-            await authorize(mid,session,token)
+            cached_target,_=await authorize(mid,session,token)
             if len(connections)>=8:raise HTTPException(503,'STT connection capacity exceeded')
             connections.add(slot)
             await socket.accept(subprotocol='tina-audio-v1')
-            await send({'ready':True});checked=time.monotonic()
+            await send({'ready':True})
+            permit_task=asyncio.create_task(watch_permit())
             while True:
+                if revoked:raise HTTPException(409,'Audio session is not current')
                 try:line=await asyncio.wait_for(socket.receive_text(),15)
                 except TimeoutError:
-                    await authorize(mid,session,token);checked=time.monotonic()
+                    await authorize(mid,session,token)
                     for key,task in list(pending.items()):
                         if task.done():
                             await asyncio.gather(task,return_exceptions=True);pending.pop(key)
                     continue
+                if revoked:raise HTTPException(409,'Audio session is not current')
                 if len(line)>100000:raise ValueError()
                 value=json.loads(line)
                 if not isinstance(value,dict):raise ValueError()
-                if time.monotonic()-checked>=1:
-                    await authorize(mid,session,token);checked=time.monotonic()
                 for key,task in list(pending.items()):
                     if task.done():
                         await asyncio.gather(task,return_exceptions=True);pending.pop(key)
@@ -133,6 +157,9 @@ def add_stream_route(router,authorize,recognize,slots):
                 else:raise ValueError()
         except (WebSocketDisconnect,HTTPException,TimeoutError,ValueError,KeyError,TypeError):pass
         finally:
+            if permit_task is not None:
+                permit_task.cancel()
+                await asyncio.gather(permit_task,return_exceptions=True)
             for task in pending.values():task.cancel()
             await asyncio.gather(*pending.values(),return_exceptions=True)
             windows.rows.clear();connections.discard(slot)

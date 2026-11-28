@@ -19,6 +19,7 @@ log = logging.getLogger(__name__)
 _lock = threading.Lock()
 _LOCK_TIMEOUT = 0.25
 _SYNC_INDEX_BUDGET_SEC = 0.35
+_SYNC_BATCH_SIZE = 4
 _BG_BATCH_SIZE = 4
 _BG_MAX_PENDING = 256
 _encoder = None
@@ -116,10 +117,10 @@ class Encoder:
         missing = [i for i, k in enumerate(keys) if k not in self.cache]
         # Bound synchronous cold indexing on the live voice path; fill the rest asynchronously.
         indexed_missing = 0
-        for start in range(0, len(missing), 8):
+        for start in range(0, len(missing), _SYNC_BATCH_SIZE):
             if start > 0 and time.monotonic() >= deadline:
                 break
-            batch = missing[start:start + 8]
+            batch = missing[start:start + _SYNC_BATCH_SIZE]
             for i, vector in zip(batch, self.embed([sources[i]['quote'] for i in batch], 'passage')):
                 self.cache[keys[i]] = (now, vector)
                 while len(self.cache) > 8192: self.cache.popitem(last=False)

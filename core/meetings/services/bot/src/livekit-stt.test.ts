@@ -33,6 +33,10 @@ test('continuous frames are sent once; overlapping ASR windows carry references 
     const windows=sent.filter(v=>v.type==='window');assert.equal(windows.length,2);
     assert.equal(windows[0].samples,1024);assert.equal(windows[0].stream,'ch-1:1');assert.equal(windows[0].audio,undefined);
     assert.equal(windows[0].sha256.length,64);
+    assert.equal(windows[0].priority,undefined);
+    await client.transcribe(pcm,'vi',undefined,{...timing,priority:'high'});
+    const highWindow=sent.filter(v=>v.type==='window').at(-1);
+    assert.equal(highWindow.priority,'high');
     assert.equal(String(socket.url),'ws://agents/audio/1/session/stt');
     assert.deepEqual(socket.protocols,['tina-audio-v1','cap.signed-cap']);
     stream.closeTurn('ch-1:1');assert.equal(sent.at(-1).type,'close_turn');stream.close();

@@ -2066,3 +2066,63 @@ test('MeetingVoice combined mode uses one worker with binary sendAudio, single-s
     await voice.stop();
   }
 });
+
+test('first answer sentence prefetches TTS while waiting notice is still playing and cancels if revoked', async () => {
+  for (const revokeDuringNotice of [false, true]) {
+    const reply = deferred<{text: string}>();
+    const noticeStarted = deferred<void>();
+    const finishNotice = deferred<'completed'>();
+    const prepared: string[] = [], played: string[] = [], cancelled: string[] = [];
+    const player: SpeakController = {
+      async speak(text, _voice, onStarted) {
+        played.push(text);
+        onStarted?.({ requestedAtMs: Date.now(), firstPcmAtMs: Date.now(), readyAtMs: Date.now(), playbackAtMs: Date.now() });
+        noticeStarted.resolve();
+        return finishNotice.promise;
+      },
+      async stop() { finishNotice.resolve('completed'); },
+      prepare(text) {
+        prepared.push(text);
+        return {
+          ready: Promise.resolve(true),
+          timing: { requestedAtMs: Date.now(), firstPcmAtMs: Date.now(), readyAtMs: Date.now() },
+          cancel() { cancelled.push(text); },
+          async play(onStarted) {
+            played.push(text);
+            onStarted?.({ requestedAtMs: Date.now(), firstPcmAtMs: Date.now(), readyAtMs: Date.now(), playbackAtMs: Date.now() });
+            return 'completed';
+          },
+        };
+      },
+    };
+    const f = fixture(() => reply.promise, player);
+    try {
+      await f.voice.start();
+      await f.capture();
+      await noticeStarted.promise;
+      // Answer arrives while notice playback is still in flight.
+      reply.resolve({ text: 'Lan phụ trách demo. Hạn là thứ Sáu.' });
+      await tick(30);
+      // First sentence must already be prefetched BEFORE notice completes!
+      assert.deepEqual(prepared, ['Lan phụ trách demo.']);
+      assert.equal(played.length, 1);
+      if (revokeDuringNotice) {
+        f.setConfig({ enabled: true, ready: true, revision: 2, wake_variants: [] });
+      }
+      finishNotice.resolve('completed');
+      await tick(40);
+      if (revokeDuringNotice) {
+        assert.equal(played.length, 1);
+        assert(cancelled.includes('Lan phụ trách demo.'));
+        assert(!f.reports.includes('completed'));
+      } else {
+        assert.deepEqual(played.slice(1), ['Lan phụ trách demo.', 'Hạn là thứ Sáu.']);
+        assert.deepEqual(f.reports, ['started', 'completed']);
+      }
+    } finally {
+      reply.resolve({ text: 'Lan phụ trách demo.' });
+      finishNotice.resolve('completed');
+      await f.voice.stop();
+    }
+  }
+});

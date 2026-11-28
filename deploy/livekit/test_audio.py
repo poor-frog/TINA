@@ -391,3 +391,94 @@ def test_active_noise_hot_path_does_not_block_inline_on_permit_checks(monkeypatc
                 ws.send_json({'type': 'audio', 'seq': seq, 'audio': 'AAAAAA=='})
                 assert ws.receive_json()['seq'] == seq
             assert len(permit_calls) == 1
+
+
+async def test_multi_ip_asr_round_robins_and_fails_over_on_429_and_connect_error(monkeypatch):
+    import audio as audio_mod
+    monkeypatch.setenv('LIVEKIT_API_SECRET', 'synthetic-livekit-secret')
+    monkeypatch.setattr(audio_mod, '_dns_cache', {})
+    monkeypatch.setattr(audio_mod, '_dns_rr', {})
+
+    async def fake_resolve(host, port):
+        return ['10.42.1.10', '10.42.1.20'] if host == 'viegem.tina-staging.local' else []
+
+    monkeypatch.setattr(audio_mod, '_resolve_ips', fake_resolve)
+    hits = []
+    fail_mode = {'429_on': None, 'connect_err_on': None}
+
+    async def upstream(request):
+        if request.url.host == 'core':
+            return httpx.Response(200, json={'current': True})
+        hits.append((request.url.host, request.headers.get('host'), request.headers.get('x-asr-priority')))
+        if fail_mode['connect_err_on'] == request.url.host:
+            raise httpx.ConnectError('task draining')
+        if fail_mode['429_on'] == request.url.host:
+            return httpx.Response(429, json={'detail': 'ASR worker is busy'})
+        return httpx.Response(200, json={'text': 'Xin chào', 'segments': []})
+
+    cap = token(url='http://viegem.tina-staging.local:8000')
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as upstream_client:
+        app = FastAPI()
+        app.include_router(build_audio_router(upstream_client, 'http://core'))
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://bridge') as client:
+            for prio in ('high', 'normal'):
+                res = await client.post(
+                    '/audio/1/session-a/v1/audio/transcriptions',
+                    headers={'Authorization': 'Bearer ' + cap, 'X-ASR-Priority': prio},
+                    data={'model': 'viegem'},
+                    files={'file': ('a.wav', wav(), 'audio/wav')},
+                )
+                assert res.status_code == 200
+            # Alternating 50/50 across both IPs with original Host header and forwarded X-ASR-Priority.
+            assert hits == [
+                ('10.42.1.10', 'viegem.tina-staging.local:8000', 'high'),
+                ('10.42.1.20', 'viegem.tina-staging.local:8000', 'normal'),
+            ]
+            # 429 on primary IP immediately fails over to backup IP within same request.
+            hits.clear()
+            fail_mode['429_on'] = '10.42.1.10'
+            res = await recognize(client, cap=cap)
+            assert res.status_code == 200
+            assert [h[0] for h in hits] == ['10.42.1.10', '10.42.1.20']
+            # ConnectError on primary IP immediately fails over to backup IP.
+            hits.clear()
+            fail_mode['429_on'] = None
+            fail_mode['connect_err_on'] = '10.42.1.20'
+            res = await recognize(client, cap=cap)
+            assert res.status_code == 200
+            assert [h[0] for h in hits] == ['10.42.1.20', '10.42.1.10']
+
+
+def test_continuous_stt_forwards_priority_and_keeps_audio_frames_off_permit_hot_path(monkeypatch):
+    monkeypatch.setenv('LIVEKIT_API_SECRET', 'synthetic-livekit-secret')
+    permit_calls = []
+    asr_headers = []
+
+    async def upstream(request):
+        if request.url.host == 'core':
+            permit_calls.append(request)
+            return httpx.Response(200, json={'current': True})
+        asr_headers.append(dict(request.headers))
+        return httpx.Response(200, json={'text': 'Chào Tina', 'segments': []})
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+    app = FastAPI()
+    app.include_router(build_audio_router(http, 'http://core'))
+    pcm = b'\x01\0' * 1024
+    with TestClient(app) as client:
+        with client.websocket_connect('/audio/1/session-a/stt', subprotocols=['tina-audio-v1', 'cap.' + token()]) as ws:
+            assert ws.receive_json()['ready'] is True
+            assert len(permit_calls) == 1
+            for i in range(6):
+                ws.send_json({'type': 'audio', 'stream': 'ch-0:1', 'stamp': 1000 + i * 64, 'audio': base64.b64encode(pcm).decode()})
+            # Zero inline permit calls during PCM frame ingestion.
+            assert len(permit_calls) == 1
+            ws.send_json({
+                'type': 'window', 'id': 'prio-1', 'stream': 'ch-0:1', 'start_ms': 1000, 'samples': 1024,
+                'sha256': hashlib.sha256(pcm).hexdigest(), 'fields': {'model': 'viegem'}, 'priority': 'high',
+            })
+            result = ws.receive_json()
+            assert result['type'] == 'draft' and result['id'] == 'prio-1'
+            assert asr_headers[0].get('x-asr-priority') == 'high'
+            # Only handshake + post-ASR revocation fence (no redundant pre-ASR permit call!).
+            assert len(permit_calls) == 2

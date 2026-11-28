@@ -157,6 +157,8 @@ jobs:
                   "soci": True,
                   "paths": (
                       "core/meetings/services/bot/",
+                      "core/meetings/modules/whisper/",
+                      "core/meetings/modules/gmeet-pipeline/",
                       "core/meetings/modules/gmeet-capture/",
                       "core/meetings/modules/record-chunker/",
                       "core/meetings/modules/join/",

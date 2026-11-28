@@ -151,8 +151,8 @@ def test_rank_caps_sync_budget_and_fills_remaining_in_background(monkeypatch):
     monkeypatch.setattr(retrieval, '_bg_running', False)
     rows = [{'key': f'k{i}', 'fingerprint': f'f{i}', 'quote': f'quote {i}'} for i in range(16)]
     ranked = retrieval.semantic_rank('scope-bg', 'query', rows)
-    # First batch (8 items) ran synchronously; second batch exceeded 0.05s budget and was deferred to background.
-    assert len(ranked) == 8
+    # First mini-batch (4 items) ran synchronously; remaining batches exceeded 0.05s budget and were deferred to background.
+    assert len(ranked) == retrieval._SYNC_BATCH_SIZE
     deadline = time.monotonic() + 2.0
     while (len(enc.cache) < 16 or retrieval._bg_running) and time.monotonic() < deadline:
         time.sleep(0.02)

@@ -920,3 +920,138 @@ def test_bedrock_converse_unescapes_nova_stringified_tool_calls():
     )
     assert json.loads(res.text) == {'tool_calls': [{'name': 'search_meeting', 'arguments': {'query': 'demo'}}]}
 
+
+def test_warm_voice_pool_prewarm_async_is_idempotent_and_refreshes_idle_ttl(monkeypatch):
+    import time
+    from control_plane import meeting_voice_completion
+
+    spawned = []
+
+    class FakeWorker:
+        def __init__(self, env_key, worker_env):
+            self.env_key = env_key
+            self.worker_env = worker_env
+            self.last_used = time.monotonic()
+            self.closed = False
+            spawned.append(self)
+
+        def alive(self):
+            return not self.closed
+
+        def close(self):
+            self.closed = True
+
+    pool = meeting_voice_completion._WarmVoicePool(idle_ttl=60.0)
+    monkeypatch.setattr(meeting_voice_completion, '_WarmVoiceWorker', FakeWorker)
+    monkeypatch.setattr(meeting_voice_completion, '_warm_pool', pool)
+    monkeypatch.setattr(meeting_voice_completion, '_WARM_POOL_ENABLED', True)
+    monkeypatch.setenv('TINA_MEETING_VOICE_LOCAL_COMPLETION', '1')
+    monkeypatch.setenv('TINA_LLM_PROVIDER', 'bedrock-converse')
+    monkeypatch.setenv('TINA_LLM_MODEL', 'amazon.nova-lite-v1:0')
+
+    assert meeting_voice_completion.prewarm_async('redis://fixture') is True
+    deadline = time.monotonic() + 2.0
+    while not spawned and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert len(spawned) == 1
+    while not pool._idle and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert len(pool._idle) == 1
+
+    # Second call while warm worker is idle does not spawn another process and refreshes last_used.
+    spawned[0].last_used -= 30.0
+    before_refresh = spawned[0].last_used
+    assert meeting_voice_completion.prewarm_async('redis://fixture') is False
+    assert len(spawned) == 1
+    assert spawned[0].last_used > before_refresh
+
+    # Disabled when TINA_MEETING_VOICE_LOCAL_COMPLETION != 1.
+    monkeypatch.setenv('TINA_MEETING_VOICE_LOCAL_COMPLETION', '0')
+    assert meeting_voice_completion.prewarm_async('redis://fixture') is False
+    pool.shutdown()
+    assert spawned[0].closed is True
+
+
+def test_meeting_voice_caches_semantic_rank_per_turn_and_calls_prewarm_on_ready(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from control_plane import meeting_knowledge
+
+    monkeypatch.setenv('TINA_INTERNAL_API_SECRET', 'internal-secret')
+    prewarm_calls = []
+    semantic_calls = []
+
+    def fake_meeting_get(base, subject, meeting_id, suffix):
+        if suffix.endswith('/canonical'):
+            return {'segments': [
+                {'segment_id': 'seg-1', 'speaker_name': 'Lan', 'text': 'Lan phụ trách demo thứ Sáu.', 'start_ms': 1000, 'end_ms': 3000, 'revision': 1},
+                {'segment_id': 'seg-2', 'speaker_name': 'Minh', 'text': 'Minh chuẩn bị slide.', 'start_ms': 4000, 'end_ms': 6000, 'revision': 1},
+            ]}
+        return {
+            'id': meeting_id, 'user_id': int(subject), 'status': 'active', 'platform': 'google_meet',
+            'data': {'voice_assistant': {
+                'enabled': True, 'revision': 1, 'engine': 'livekit', 'include_transcript': True,
+            }},
+        }
+
+    def fake_semantic(scope, question, sources):
+        semantic_calls.append((scope, question, len(sources)))
+        return [0]
+
+    def fake_complete(request, text):
+        payload = json.loads(text)
+        if payload.get('mode') == 'voice_plan':
+            return json.dumps({'tool_calls': []})
+        return json.dumps({
+            'claims': [{'text': 'Lan phụ trách demo.', 'source_ids': ['s0']}],
+            'verification': ['approved'],
+        })
+
+    class StubReader:
+        def _workspace_child(self, base, rel):
+            return base / rel
+
+    monkeypatch.setattr(meeting_knowledge, 'meeting_get', fake_meeting_get)
+    monkeypatch.setattr(meeting_knowledge, 'semantic_rank', fake_semantic)
+
+    app = FastAPI()
+    meeting_knowledge.register(
+        app,
+        subject_of=lambda req: req.headers['x-user-id'],
+        read_target=lambda req, slug: tmp_path,
+        reader=StubReader(),
+        meeting_api_url='http://meeting-api',
+        complete=fake_complete,
+        prewarm_voice=lambda: prewarm_calls.append(1),
+    )
+    headers = {
+        'x-internal-secret': 'internal-secret',
+        'x-user-id': '7',
+        'x-tina-voice-request-id': '00000000-0000-4000-8000-000000000111',
+    }
+    with TestClient(app) as client:
+        assert client.get('/api/internal/meeting-voice/50/ready', headers=headers).status_code == 200
+        assert len(prewarm_calls) == 1
+
+        # Turn 1: /agent (plan) computes semantic_rank once; /answer with same turn_id & identical sources hits cache.
+        r_plan = client.post('/api/internal/meeting-voice/50/agent', headers=headers, json={
+            'question': 'Ai phụ trách demo?', 'revision': 1, 'operation': 'plan',
+        })
+        assert r_plan.status_code == 200
+        assert len(semantic_calls) == 1
+
+        r_ans = client.post('/api/internal/meeting-voice/50/answer', headers=headers, json={
+            'question': 'Ai phụ trách demo?', 'revision': 1, 'lookups': [],
+        })
+        assert r_ans.status_code == 200
+        assert len(semantic_calls) == 1  # Cached hit for same turn_id + same candidates!
+
+        # Turn 2 with a new x-tina-voice-request-id recomputes semantic_rank cleanly.
+        headers2 = {**headers, 'x-tina-voice-request-id': '00000000-0000-4000-8000-000000000222'}
+        r_ans2 = client.post('/api/internal/meeting-voice/50/answer', headers=headers2, json={
+            'question': 'Ai phụ trách demo?', 'revision': 1, 'lookups': [],
+        })
+        assert r_ans2.status_code == 200
+        assert len(semantic_calls) == 2
+
+

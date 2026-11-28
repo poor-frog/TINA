@@ -11,6 +11,7 @@ import urllib.request
 import uuid
 import time
 import yaml
+from collections import OrderedDict
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -221,7 +222,7 @@ def safe_dir(reader, base, relative):
     return target
 
 
-def register(app, subject_of, read_target, reader, meeting_api_url, complete, list_workspaces=None):
+def register(app, subject_of, read_target, reader, meeting_api_url, complete, list_workspaces=None, prewarm_voice=None):
     def content_path(base, path):
         parts = Path(path).parts
         if (not parts or Path(path).is_absolute() or Path(path).suffix != '.md'
@@ -637,6 +638,8 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
         voice_shared_rows(request,row)
         if row.get('platform') != 'google_meet':
             raise HTTPException(422, 'Voice assistant requires Google Meet')
+        if prewarm_voice is not None:
+            prewarm_voice()
         return {'documents': list(documents)}
 
     @app.post('/api/internal/meeting-voice/{meeting_id}/sources', include_in_schema=False)
@@ -807,10 +810,36 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
         return review_draft(base,directory,VoiceActionDraft.model_validate(draft),body,
             lambda relative:safe_dir(reader,base,relative),authorize)
 
-    def semantic_for(row, policy):
+    turn_semantic_cache: OrderedDict = OrderedDict()
+    turn_semantic_lock = threading.Lock()
+    _TURN_SEMANTIC_TTL = 30.0
+    _TURN_SEMANTIC_MAX = 128
+
+    def semantic_for(row, policy, *, turn_id=None):
+        scope = f"{row['user_id']}:{row['id']}"
         def rank(question, sources):
             with voice_span('semantic_retrieval') as metrics:
-                result = semantic_rank(f"{row['user_id']}:{row['id']}", question, sources)
+                cache_key = None
+                if turn_id and sources:
+                    cache_key = (scope, turn_id, question, digest([(s.get('key'), s.get('fingerprint')) for s in sources]))
+                    now = time.monotonic()
+                    with turn_semantic_lock:
+                        for key, (stamp, _) in list(turn_semantic_cache.items()):
+                            if now - stamp > _TURN_SEMANTIC_TTL:
+                                turn_semantic_cache.pop(key, None)
+                        cached = turn_semantic_cache.get(cache_key)
+                        if cached is not None:
+                            turn_semantic_cache.move_to_end(cache_key)
+                            result = list(cached[1])
+                            metrics.update(input_sources=len(sources), output_sources=len(result), cache_hit=True)
+                            return result
+                result = semantic_rank(scope, question, sources)
+                if cache_key is not None and result:
+                    with turn_semantic_lock:
+                        turn_semantic_cache[cache_key] = (time.monotonic(), tuple(result))
+                        turn_semantic_cache.move_to_end(cache_key)
+                        while len(turn_semantic_cache) > _TURN_SEMANTIC_MAX:
+                            turn_semantic_cache.popitem(last=False)
                 metrics.update(input_sources=len(sources), output_sources=len(result))
                 return result
         return rank
@@ -928,12 +957,13 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
             elif not tools:
                 calls=[]
             else:
+                turn_id=request.headers.get('x-tina-voice-request-id')
                 if kind == 'draft':
                     selected=[]
                 elif body.lookups:
-                    selected,_=lookup_voice_sources(candidates,[],[c.model_dump() for c in body.lookups],now_ms,semantic=semantic_for(row,policy),dictionary=domain_dictionary(base))
+                    selected,_=lookup_voice_sources(candidates,[],[c.model_dump() for c in body.lookups],now_ms,semantic=semantic_for(row,policy,turn_id=turn_id),dictionary=domain_dictionary(base))
                 else:
-                    selected,_=voice_sources(candidates,body.question,history,now_ms,semantic=semantic_for(row,policy),dictionary=domain_dictionary(base))
+                    selected,_=voice_sources(candidates,body.question,history,now_ms,semantic=semantic_for(row,policy,turn_id=turn_id),dictionary=domain_dictionary(base))
                 selected=[s|({'context_handle':context_handle(s)} if context_handle(s) in body.context_handles else {}) for s in selected]
                 raw=voice_complete(request,policy,json.dumps({'mode':'voice_plan','question':body.question,
                     'retrieval_deadline_ms':body.retrieval_deadline_ms,
@@ -978,7 +1008,8 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
                                       'clarification':answer.get('clarification',False),
                                       'verification':answer.get('verification',[])}}
             else:
-                selected,trace=lookup_voice_sources(candidates,[],[lookup],now_ms,semantic=semantic_for(row,policy),dictionary=domain_dictionary(base))
+                turn_id=request.headers.get('x-tina-voice-request-id')
+                selected,trace=lookup_voice_sources(candidates,[],[lookup],now_ms,semantic=semantic_for(row,policy,turn_id=turn_id),dictionary=domain_dictionary(base))
                 plan_complete = (
                     trace[0]['source_count'] > 0
                     and not body.lookups
@@ -1239,8 +1270,9 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
             answer = recap(body.question,summary_sources,f"{row['user_id']}:{meeting_id}:{policy['revision']}:{turn_id or 'legacy'}",
                 summary_complete,current=current_turn)
         elif kind == 'meeting':
+            turn_id = request.headers.get('x-tina-voice-request-id')
             history = current_history([t.model_dump() for t in body.history], candidates, now_ms)
-            selected, recent_ids = voice_sources(candidates, body.question, history, now_ms,semantic=semantic_for(row,policy),dictionary=domain_dictionary(base))
+            selected, recent_ids = voice_sources(candidates, body.question, history, now_ms,semantic=semantic_for(row,policy,turn_id=turn_id),dictionary=domain_dictionary(base))
             recent_keys = {s['key'] for s in selected if s['id'] in recent_ids}
             indices = {s['key']: i for i, s in enumerate(candidates)}
             selected = [s | {'id': f"s{indices[s['key']]}"} for s in selected]
@@ -1251,7 +1283,7 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
                        or c['name']=='search_shared_meetings' and not policy.get('shared_meeting_ids')
                        or c['name'] in ('search_meeting','get_recent_transcript') and not policy.get('include_transcript') for c in requested):
                     raise HTTPException(403,'Lookup is not authorized for this room')
-                selected,trace=lookup_voice_sources(candidates,selected,requested,now_ms,semantic=semantic_for(row,policy),dictionary=domain_dictionary(base))
+                selected,trace=lookup_voice_sources(candidates,selected,requested,now_ms,semantic=semantic_for(row,policy,turn_id=turn_id),dictionary=domain_dictionary(base))
             def conversation_for(rows):
                 ids = {s['key']: s['id'] for s in rows}
                 return [{'question': t['question'], 'answer': t['answer'],

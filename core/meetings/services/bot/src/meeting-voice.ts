@@ -970,6 +970,7 @@ export class MeetingVoice {
     caller?: {channel: number; participant?: string | null}) {
     const live = () => !this.closed && this.generation === generation;
     let ack = Promise.resolve();
+    let ackSpeaking = false;
     let prepared: PreparedSpeech | undefined, pending: PreparedSpeech | undefined;
     let progressReport = Promise.resolve();
     let keptOpen = false;
@@ -990,9 +991,14 @@ export class MeetingVoice {
         if (!live() || answerReceived || !config.enabled || !config.ready || config.revision !== this.revision) return;
         const notice = voiceProgressNotice(config.progress, id, this.revision) ?? this.nextNotice('wait');
         this.speakingText=notice;
-        return this.speak.speak(notice, 'auto', timing => {
-          if (live()) {this.interruption?.observePlayback(notice);this.markSpeechTiming('notice',timing,true);}
-        }, WAIT_NOTICE_TIMEOUT_MS);
+        ackSpeaking = true;
+        try {
+          return await this.speak.speak(notice, 'auto', timing => {
+            if (live()) {this.interruption?.observePlayback(notice);this.markSpeechTiming('notice',timing,true);}
+          }, WAIT_NOTICE_TIMEOUT_MS);
+        } finally {
+          ackSpeaking = false;
+        }
       })().then(result => { if (result && result !== 'completed' && live()) this.log('ack_playback_failed'); },
         () => { if (live()) this.log('ack_playback_failed'); });
     }, acknowledged ? 4000 : 900);
@@ -1005,15 +1011,30 @@ export class MeetingVoice {
       noticeAbort.abort();
       clearTimeout(ackTimer);
       if (live()) this.markTiming('answer_received');
+      if (!live()) return;
+      if (typeof answer.text !== 'string' || !answer.text.trim() || answer.text.length > 4000) {
+        await ack;
+        throw new Error('Invalid voice answer');
+      }
+      const sentences = speechSentences(answer.text);
+      // Overlap first-sentence TTS synthesis behind an in-flight waiting notice (which plays cached PCM locally).
+      if (ackSpeaking && this.speak.prepare && sentences.length > 0) {
+        const current = await this.api.config(AbortSignal.any([this.abort.signal, AbortSignal.timeout(5000)]));
+        if (!live()) return;
+        if (!current.enabled || !current.ready || current.revision !== this.revision) {
+          await ack;
+          if (live()) this.diagnose('policy_changed');
+          return;
+        }
+        pending = this.speak.prepare(sentences[0], 'auto');
+      }
       await ack;
       if (!live()) return;
-      if (typeof answer.text !== 'string' || !answer.text.trim() || answer.text.length > 4000) throw new Error('Invalid voice answer');
       let started = Promise.resolve();
       let didStart = false;
       const unanswered = answer.reason ? !['answered','clarification'].includes(answer.reason) : answer.evidence_available === false;
       const serviceFailure = ['llm_unavailable','verification_unavailable','draft_unavailable','web_unavailable','generation_format_invalid','web_answer_empty'].includes(answer.reason??'');
       this.setState('SPEAKING'); this.diagnose(answer.clarification ? 'speaking' : serviceFailure ? 'answer_failed' : unanswered ? 'no_evidence' : 'speaking');
-      const sentences = speechSentences(answer.text);
       for (let index = 0; index < sentences.length; index++) {
         const sentence = sentences[index];
         const prefetched = !!pending;

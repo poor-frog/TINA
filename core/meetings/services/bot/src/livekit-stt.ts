@@ -97,7 +97,8 @@ export class LiveKitStt {
         windowTimer.unref();
         const pcm=extractWavPcm(wav);
         if(!this.send({type:'window',id,stream:timing.stream!.id,start_ms:timing.stream!.start_ms,
-          samples:pcm.length/2,sha256:createHash('sha256').update(pcm).digest('hex'),fields,capture_ms:timing.capture_ms})){
+          samples:pcm.length/2,sha256:createHash('sha256').update(pcm).digest('hex'),fields,capture_ms:timing.capture_ms,
+          ...(headers['X-ASR-Priority']==='high'?{priority:'high'}:{})})){
           this.pending.delete(id);reject(Error('ASR stream unavailable'));
         }
       });

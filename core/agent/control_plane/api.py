@@ -2711,9 +2711,11 @@ def create_app(
             raise HTTPException(status_code=400, detail="invalid subject")
 
     from control_plane.meeting_knowledge import register as register_meeting_knowledge
+    from control_plane import meeting_voice_completion as _voice_completion
     register_meeting_knowledge(app, subject_of, _read_target, wsr, settings.meeting_api_url if settings else '',
                                lambda request, text: _transcript_completion(request, text=text, task='knowledge'),
-                               list_workspaces=lambda request: ws_active(request)['active'])
+                               list_workspaces=lambda request: ws_active(request)['active'],
+                               prewarm_voice=(lambda: _voice_completion.prewarm_async(redis_url)) if redis_url else None)
 
     def _private_write_target(request, slug):
         subject = subject_of(request)
@@ -3748,9 +3750,10 @@ def _build_production_app() -> FastAPI:
     # tails transcription_segments → fans tc:meeting:{uid} + arms the copilot dispatch on activity.
     # NOTE: no `subject=` → the watcher uses its PRE-M2 `u_live` placeholder; live-meeting dispatch (M2)
     # must pass the real meeting owner here (see transcription_watcher.start).
-    from control_plane import transcription_watcher, voice_retrieval
+    from control_plane import meeting_voice_completion, transcription_watcher, voice_retrieval
     transcription_watcher.start(settings.redis_url, dispatcher, app.state.live_meetings)
     voice_retrieval.prewarm_async()
+    meeting_voice_completion.prewarm_async(settings.redis_url)
     return app
 
 
