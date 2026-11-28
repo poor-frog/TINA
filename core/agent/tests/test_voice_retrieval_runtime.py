@@ -138,22 +138,26 @@ def test_rank_caps_sync_budget_and_fills_remaining_in_background(monkeypatch):
     def fake_embed(texts, prefix):
         embed_calls.append((prefix, len(texts)))
         if prefix == 'passage':
-            time.sleep(0.03)
+            time.sleep(0.08)
         return [np.array([1.0, 0.0], dtype=np.float32) for _ in texts]
 
     enc.embed = fake_embed
     monkeypatch.setattr(retrieval, '_encoder', enc)
-    monkeypatch.setattr(retrieval, '_SYNC_INDEX_BUDGET_SEC', 0.02)
+    monkeypatch.setattr(retrieval, '_failed', False)
+    monkeypatch.setattr(retrieval, '_retry_at', 0.0)
+    monkeypatch.setattr(retrieval, '_lock', threading.Lock())
+    monkeypatch.setattr(retrieval, '_SYNC_INDEX_BUDGET_SEC', 0.05)
     monkeypatch.setattr(retrieval, '_bg_pending', OrderedDict())
     monkeypatch.setattr(retrieval, '_bg_running', False)
     rows = [{'key': f'k{i}', 'fingerprint': f'f{i}', 'quote': f'quote {i}'} for i in range(16)]
     ranked = retrieval.semantic_rank('scope-bg', 'query', rows)
-    # First batch (8 items) ran synchronously; second batch exceeded 0.02s budget and was deferred to background.
+    # First batch (8 items) ran synchronously; second batch exceeded 0.05s budget and was deferred to background.
     assert len(ranked) == 8
     deadline = time.monotonic() + 2.0
-    while len(enc.cache) < 16 and time.monotonic() < deadline:
+    while (len(enc.cache) < 16 or retrieval._bg_running) and time.monotonic() < deadline:
         time.sleep(0.02)
     assert len(enc.cache) == 16
+    assert retrieval._bg_running is False
 
 
 def test_prewarm_async_skips_when_assets_missing_and_loads_when_present(tmp_path, monkeypatch):
@@ -167,6 +171,7 @@ def test_prewarm_async_skips_when_assets_missing_and_loads_when_present(tmp_path
     monkeypatch.setattr(retrieval, '_encoder', None)
     monkeypatch.setattr(retrieval, '_failed', False)
     monkeypatch.setattr(retrieval, '_retry_at', 0.0)
+    monkeypatch.setattr(retrieval, '_lock', threading.Lock())
     monkeypatch.setattr(retrieval, '_prewarm_started', False)
     monkeypatch.setattr(retrieval, 'Encoder', FakeEncoder)
 

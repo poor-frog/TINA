@@ -117,7 +117,7 @@ class Encoder:
         # Bound synchronous cold indexing on the live voice path; fill the rest asynchronously.
         indexed_missing = 0
         for start in range(0, len(missing), 8):
-            if time.monotonic() >= deadline:
+            if start > 0 and time.monotonic() >= deadline:
                 break
             batch = missing[start:start + 8]
             for i, vector in zip(batch, self.embed([sources[i]['quote'] for i in batch], 'passage')):
