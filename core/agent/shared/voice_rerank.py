@@ -12,8 +12,28 @@ Keep complementary meeting and document evidence for comparisons. Do not answer 
 invent IDs, call tools or rewrite sources. Return an empty list if no excerpt is relevant.'''
 
 
+_HYBRID_SKIP_MAX_SOURCES = 20
+_HYBRID_SKIP_MAX_CHARS = 12000
+
+
+def _can_skip_hybrid_rerank(sources) -> bool:
+    """Skip LLM rerank when hybrid (lexical + semantic) retrieval yielded a compact single-meeting set."""
+    if not sources or len(sources) > _HYBRID_SKIP_MAX_SOURCES:
+        return False
+    if not all(isinstance(s.get('retrieval'), dict) for s in sources):
+        return False
+    if not any(isinstance((s['retrieval'].get('ranks') or {}).get('semantic'), int) for s in sources):
+        return False
+    meetings = {s.get('meeting_id') for s in sources if s.get('meeting_id') is not None}
+    if len(meetings) > 1:
+        return False
+    if sum(len(s.get('quote', '')) for s in sources) > _HYBRID_SKIP_MAX_CHARS:
+        return False
+    return True
+
+
 def rerank_voice_sources(question, sources, history, recent_ids, complete):
-    if len(sources) <= 8:
+    if len(sources) <= 8 or _can_skip_hybrid_rerank(sources):
         return sources, 'skipped'
     try:
         raw = complete(json.dumps({'question': question, 'sources': sources, 'history': history}, ensure_ascii=False))

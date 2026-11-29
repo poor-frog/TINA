@@ -921,6 +921,7 @@ def _run_meeting_knowledge(stream, out_topic: str, start: dict) -> None:
         else:
             system = MAP_SYSTEM if mode == 'voice_summary_map' else (VOICE_SYSTEM + ('\n' + VOICE_TOOLS if source.get('tools_remaining', 0) else '')) if voice else GENERAL_SYSTEM if mode == 'voice_general' else SYSTEM
             generation_source = source
+            rerank_pruned = False
             if mode == 'voice':
                 with voice_span('source_selection', trace_id) as metrics:
                     pending = source.get('pending_clarification')
@@ -934,6 +935,7 @@ def _run_meeting_knowledge(stream, out_topic: str, start: dict) -> None:
                                                 voice_schema('rerank', source['sources']), model=fast_model))
                     metrics.update(input_sources=len(source['sources']), output_sources=len(ranked), outcome=outcome)
                 empty_rank = outcome == 'empty'
+                rerank_pruned = len(ranked) < len(source['sources'])
                 if empty_rank: answer_sources = ranked
                 generation_source = source | {'sources': ranked,
                     'evidence_pack': evidence_pack(ranked,available=(source.get('evidence_pack') or {}).get('available',len(source['sources'])))}
@@ -996,10 +998,16 @@ def _run_meeting_knowledge(stream, out_topic: str, start: dict) -> None:
                 dialogue = source.get('dialogue_context')
                 intent = json.dumps({'question': source['question'], 'pending_clarification': pending,
                     'dialogue_context':dialogue}, ensure_ascii=False) if pending or dialogue else source['question']
+                has_retrieval = bool(source['sources']) and all(
+                    isinstance(s.get('retrieval'), dict) for s in source['sources']
+                )
                 text = verify_voice_reply(raw, intent, source['sources'],
                     lambda prompt: checked_completion(prompt, VERIFY_SYSTEM),
                     repair=lambda prompt: checked_completion(prompt, VOICE_REPAIR_SYSTEM),
-                    diagnostics=True) if voice else raw
+                    diagnostics=True,
+                    compact_review=has_retrieval,
+                    recent_ids=source.get('recent_source_ids', ()),
+                    keep_all_review=rerank_pruned) if voice else raw
                 if empty_rank:
                     checked = json.loads(text)
                     if not checked.get('claims') and not checked.get('clarification') and not checked.get('reason'):

@@ -6,6 +6,7 @@ import os
 import re
 import tempfile
 import threading
+import unicodedata
 import urllib.error
 import urllib.request
 import uuid
@@ -682,6 +683,115 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
     def _is_compound_question(question: str) -> bool:
         return question.count('?') >= 2 or bool(_COMPOUND_QUESTION_RE.search(question))
 
+    _INTERNAL_MEETING_CUES_RE = re.compile(
+        r'cuộc họp|buổi họp|lịch họp|cuộc trao đổi|trong phòng|meeting|biên bản|transcript|'
+        r'dự án|project|ngân sách|budget|deadline|hạn chót|phụ trách|phân công|bàn giao|kiểm thử|'
+        r'chịu trách nhiệm|vướng mắc|blocker|phương án|nội bộ|action item|milestone|'
+        r'vừa rồi|vừa nói|vừa chốt|vừa nãy|hồi nãy|lúc nãy|đã chốt|chốt lại|thống nhất|'
+        r'đề cập|nhắc đến|bàn về|nói gì|kết luận|'
+        r'(?:phần|buổi|hạn|lịch|ai)\s+demo\b|'
+        r'ai\s+(?:làm|gửi|chuẩn bị|xử lý|sửa|fix|review|chốt|triển khai)\b|'
+        r'tiến độ\s+(?:công việc|triển khai|tuần|hiện tại|này|đó)|'
+        r'kế hoạch\s+(?:này|đó|của|triển khai|ra mắt|test|kiểm thử|tuần|tháng|quý|dự án|bàn giao)|'
+        r'tài liệu\s+(?:nội bộ|chia sẻ|chung|này|đó|vừa|trong)|'
+        r'nhóm mình|team mình|bên mình|chúng ta|mọi người|'
+        r'của (?:tôi|mình|chúng)|\b(?:our|my|task)\b|(?:sk-|ghp_)[\w-]+',
+        re.I,
+    )
+    _GENERIC_SPEAKERS = frozenset({
+        'speaker', 'unknown', 'guest', 'host', 'user', 'participant', 'tina', 'bot',
+        'me', 'you', 'the', 'and', 'for', 'are', 'but', 'not', 'all', 'can', 'has',
+        'her', 'was', 'one', 'our', 'out', 'who', 'how', 'may', 'new', 'now', 'old',
+        'see', 'way', 'day', 'man', 'men', 'own', 'say', 'she', 'too', 'use',
+        'nhân', 'khách', 'người', 'bạn', 'anh', 'chị', 'em', 'tôi', 'mình',
+    })
+    _GENERIC_SPEAKER_LABEL_RE = re.compile(r'^(?:speaker|người nói|participant)\s*\d*$', re.I)
+    _DOC_TARGET_RE = re.compile(
+        r'tài liệu|wiki|báo cáo|ghi chú|\b(?:doc|docs|document|documents|file|spec|note|notes|sheet|pdf)\b',
+        re.I,
+    )
+    _ACTION_TARGET_RE = re.compile(
+        r'(?:task|việc|quyết định)\s+đã duyệt|approved\s+(?:task|action|decision)',
+        re.I,
+    )
+
+    def _matches_room_speaker(question: str, candidates) -> bool:
+        if not candidates or not question:
+            return False
+        q_norm = unicodedata.normalize('NFKC', question)
+        seen_names = set()
+        for source in candidates:
+            if source.get('kind') != 'transcript':
+                continue
+            raw_name = source.get('speaker_name')
+            if not isinstance(raw_name, str):
+                continue
+            name = unicodedata.normalize('NFKC', raw_name).strip()
+            if not name or name in seen_names:
+                continue
+            seen_names.add(name)
+            low = name.casefold()
+            if low in _GENERIC_SPEAKERS or _GENERIC_SPEAKER_LABEL_RE.match(name):
+                continue
+            if ' ' in name and len(name) >= 4:
+                if re.search(rf'(?<!\w){re.escape(name)}(?!\w)', q_norm, re.I):
+                    return True
+            tokens = re.findall(r'[^\W\d_]+', name)
+            if not tokens:
+                continue
+            given = tokens[-1]
+            if given.casefold() in _GENERIC_SPEAKERS:
+                continue
+            if len(given) >= 3:
+                if re.search(rf'(?<!\w){re.escape(given)}(?!\w)', q_norm, re.I):
+                    return True
+            elif len(given) == 2:
+                if re.search(
+                    rf'(?<!\w)(?:anh|chị|em|bạn|ông|bà|mr\.?|ms\.?|mrs\.?|dr\.?)\s+{re.escape(given)}(?!\w)',
+                    q_norm,
+                    re.I,
+                ):
+                    return True
+                if given[0].isupper() and re.search(rf'(?<=.\s){re.escape(given)}(?!\w)', q_norm):
+                    return True
+        return False
+
+    def _has_direct_plan_evidence(question: str, selected: list[dict], candidates: list[dict]) -> bool:
+        if not selected or not candidates:
+            return False
+        has_docs = any(c.get('kind') == 'document' and not c.get('approved_action') for c in candidates)
+        has_actions = any(c.get('approved_action') for c in candidates)
+        wants_doc = has_docs and bool(_DOC_TARGET_RE.search(question))
+        wants_action = has_actions and bool(_ACTION_TARGET_RE.search(question))
+
+        strong_anchors = []
+        for source in selected:
+            ret = source.get('retrieval')
+            if not isinstance(ret, dict) or ret.get('context_only'):
+                continue
+            ranks = ret.get('ranks')
+            if not isinstance(ranks, dict):
+                continue
+            sem_rank = ranks.get('semantic')
+            lex_ranks = [ranks[k] for k in ('raw', 'vietnamese', 'alias') if isinstance(ranks.get(k), int)]
+            if isinstance(sem_rank, int) and sem_rank <= 5 and lex_ranks and min(lex_ranks) <= 5:
+                strong_anchors.append(source)
+        if strong_anchors:
+            if wants_doc and not any(
+                s.get('kind') == 'document' and not s.get('approved_action') for s in strong_anchors
+            ):
+                return False
+            if wants_action and not any(s.get('approved_action') for s in strong_anchors):
+                return False
+            return True
+
+        if (len(candidates) <= 16 and len(selected) >= len(candidates)
+                and all(c.get('kind') == 'transcript' for c in candidates)
+                and any(isinstance((s.get('retrieval') or {}).get('ranks'), dict) and bool(s['retrieval']['ranks'])
+                        for s in selected)):
+            return True
+        return False
+
     def _capture_doc_stats(base: Path, documents: dict, policy: dict, meeting_id: int) -> dict[str, tuple[int, int] | None]:
         stats: dict[str, tuple[int, int] | None] = {}
         for rel in documents:
@@ -853,7 +963,7 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
     source_routes = {}
     source_routes_lock = threading.Lock()
 
-    def source_route(request, question, policy, history, deadline_ms=None):
+    def source_route(request, question, policy, history, deadline_ms=None, candidates=()):
         from shared.voice_prices import gold_followup
         followup = gold_followup(question,history,int(time.time()*1000))
         if followup and policy.get('allow_web_search') and (deadline_ms is None or deadline_ms>int(time.time()*1000)):
@@ -861,9 +971,11 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
         route = voice_route(question)
         if (route[0] != 'meeting' or not policy.get('allow_web_search') or not policy.get('auto_web_search') or len(question) > 200
                 or deadline_ms is not None and deadline_ms <= int(time.time()*1000)
-                or wants_summary(question) or action_intent(question)
-                or re.search(r'cuộc họp|meeting|dự án|project|ngân sách|budget|deadline|phụ trách|nội bộ|'
-                             r'của (?:tôi|mình|chúng)|\b(?:our|my|task)\b|(?:sk-|ghp_)[\w-]+', question, re.I)):
+                or wants_summary(question) or action_intent(question)):
+            return route
+        if _INTERNAL_MEETING_CUES_RE.search(question) or _matches_room_speaker(question, candidates):
+            with voice_span('source_routing') as metrics:
+                metrics['outcome'] = 'skipped'
             return route
         # A self-contained public price question starts a new topic, even during an old clarification.
         gold_price = (r'(?:(?:tôi muốn hỏi(?: là)?|cho tôi (?:hỏi|biết))\s+)?'
@@ -924,7 +1036,7 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
         now_ms=int(time.time()*1000)
         candidates=with_calculations(candidates,body.question,body.lookups)
         history=current_history([t.model_dump() for t in body.history],candidates,now_ms)
-        kind,public_query=source_route(request,body.question,policy,history,body.retrieval_deadline_ms)
+        kind,public_query=source_route(request,body.question,policy,history,body.retrieval_deadline_ms,candidates=candidates)
         draft_kind, draft_details = action_context(body.question, pending_clarification(history,now_ms)
             if kind == 'meeting' else None)
         if draft_kind: kind = 'draft'
@@ -965,22 +1077,37 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
                 else:
                     selected,_=voice_sources(candidates,body.question,history,now_ms,semantic=semantic_for(row,policy,turn_id=turn_id),dictionary=domain_dictionary(base))
                 selected=[s|({'context_handle':context_handle(s)} if context_handle(s) in body.context_handles else {}) for s in selected]
-                raw=voice_complete(request,policy,json.dumps({'mode':'voice_plan','question':body.question,
-                    'retrieval_deadline_ms':body.retrieval_deadline_ms,
-                    'available_tools':tools,'sources':selected,'evidence_pack':evidence_pack(selected,available=len(candidates)),'pending_clarification':pending_clarification(history,now_ms),
-                    'dialogue_context':dialogue_context(body.question,history,now_ms),
-                    'previous_lookups':[c.model_dump() for c in body.lookups or []],
-                    'history':[{k:t[k] for k in ('question','answer','created_at_ms')} for t in history]},ensure_ascii=False))
-                try:
-                    calls=voice_tool_calls(raw,allowed_tools=tools)
-                except (ValueError, TypeError):
-                    raise HTTPException(502,'Invalid voice tool plan') from None
-                if calls is None: raise HTTPException(502,'Invalid voice tool plan')
-                calls=[c|{'query':c['query'].strip()} for c in calls]
-                previous=[c.model_dump() for c in body.lookups or []]
-                calls=[c for c in calls if c not in previous and (c['name']!='read_source_context' or c['query'] in body.context_handles)]
-                calls=list({(c['name'],c['query']):c for c in calls}.values())
-                if kind == 'draft': calls = calls[:1]
+                fast_plan_skip = (
+                    kind == 'meeting'
+                    and not body.lookups
+                    and not body.context_handles
+                    and not policy.get('shared_meeting_ids')
+                    and not _is_compound_question(body.question)
+                    and not pending_clarification(history, now_ms)
+                    and not dialogue_context(body.question, history, now_ms)
+                    and _has_direct_plan_evidence(body.question, selected, candidates)
+                )
+                if fast_plan_skip:
+                    with voice_span('plan') as metrics:
+                        metrics.update(input_sources=len(selected), outcome='skipped')
+                    calls = []
+                else:
+                    raw=voice_complete(request,policy,json.dumps({'mode':'voice_plan','question':body.question,
+                        'retrieval_deadline_ms':body.retrieval_deadline_ms,
+                        'available_tools':tools,'sources':selected,'evidence_pack':evidence_pack(selected,available=len(candidates)),'pending_clarification':pending_clarification(history,now_ms),
+                        'dialogue_context':dialogue_context(body.question,history,now_ms),
+                        'previous_lookups':[c.model_dump() for c in body.lookups or []],
+                        'history':[{k:t[k] for k in ('question','answer','created_at_ms')} for t in history]},ensure_ascii=False))
+                    try:
+                        calls=voice_tool_calls(raw,allowed_tools=tools)
+                    except (ValueError, TypeError):
+                        raise HTTPException(502,'Invalid voice tool plan') from None
+                    if calls is None: raise HTTPException(502,'Invalid voice tool plan')
+                    calls=[c|{'query':c['query'].strip()} for c in calls]
+                    previous=[c.model_dump() for c in body.lookups or []]
+                    calls=[c for c in calls if c not in previous and (c['name']!='read_source_context' or c['query'] in body.context_handles)]
+                    calls=list({(c['name'],c['query']):c for c in calls}.values())
+                    if kind == 'draft': calls = calls[:1]
             result={'tool_calls':calls}
         else:
             if body.lookup is None or body.lookup.name not in (tools + (['draft_' + draft_kind] if kind == 'draft' else [])):
@@ -1181,7 +1308,7 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
         candidates=with_calculations(candidates,body.question,body.lookups)
         documents_allowed=bool(policy.get('documents')) or policy.get('include_workspace_wiki') is True
         history = current_history([t.model_dump() for t in body.history], candidates, int(time.time()*1000))
-        kind, question = source_route(request,body.question,policy,history,body.retrieval_deadline_ms)
+        kind, question = source_route(request,body.question,policy,history,body.retrieval_deadline_ms,candidates=candidates)
         draft_kind, draft_details = action_context(body.question, pending_clarification(history,int(time.time()*1000))
             if kind == 'meeting' else None)
         if draft_kind: kind = 'draft'

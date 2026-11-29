@@ -1055,3 +1055,369 @@ def test_meeting_voice_caches_semantic_rank_per_turn_and_calls_prewarm_on_ready(
         assert len(semantic_calls) == 2
 
 
+def test_b1_1_internal_cues_and_room_speaker_skip_source_intent_without_leaking_public_queries(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from control_plane import meeting_knowledge
+
+    monkeypatch.setenv('TINA_INTERNAL_API_SECRET', 'internal-secret')
+    prompts = []
+
+    def fake_meeting_get(base, subject, meeting_id, suffix):
+        if suffix.endswith('/canonical'):
+            return {'segments': [
+                {'segment_id': 'seg-1', 'speaker_name': 'Nguyễn Văn Minh', 'text': 'Minh chọn phương án A.', 'start_ms': 1000, 'end_ms': 2000, 'revision': 1},
+                {'segment_id': 'seg-2', 'speaker_name': 'An', 'text': 'An xác nhận lịch kiểm thử.', 'start_ms': 3000, 'end_ms': 4000, 'revision': 1},
+                {'segment_id': 'seg-3', 'speaker_name': 'Speaker 1', 'text': 'Bắt đầu họp.', 'start_ms': 5000, 'end_ms': 6000, 'revision': 1},
+            ]}
+        return {
+            'id': meeting_id, 'user_id': int(subject), 'status': 'active', 'platform': 'google_meet',
+            'data': {'voice_assistant': {
+                'enabled': True, 'revision': 1, 'engine': 'livekit', 'include_transcript': True,
+                'allow_web_search': True, 'auto_web_search': True,
+            }},
+        }
+
+    def fake_complete(request, text):
+        body = json.loads(text)
+        prompts.append(body)
+        if body.get('mode') == 'voice_source_intent':
+            return json.dumps({'route': 'web'})
+        if body.get('mode') == 'voice_plan':
+            return json.dumps({'tool_calls': []})
+        return json.dumps({'claims': [], 'verification': []})
+
+    class StubReader:
+        def _workspace_child(self, base, rel):
+            return base / rel
+
+    monkeypatch.setattr(meeting_knowledge, 'meeting_get', fake_meeting_get)
+    monkeypatch.setattr(meeting_knowledge, 'semantic_rank', lambda *_: [])
+
+    app = FastAPI()
+    meeting_knowledge.register(
+        app,
+        subject_of=lambda req: req.headers['x-user-id'],
+        read_target=lambda req, slug: tmp_path,
+        reader=StubReader(),
+        meeting_api_url='http://meeting-api',
+        complete=fake_complete,
+    )
+    headers = {'x-internal-secret': 'internal-secret', 'x-user-id': '7'}
+    with TestClient(app) as client:
+        for internal_q in (
+            'Mọi người vừa chốt phương án nào?',
+            'Ai chuẩn bị phần kiểm thử giao diện?',
+            'Tiến độ triển khai tuần này thế nào?',
+            'Minh có đồng ý không?',
+            'Anh An có rảnh tối nay không?',
+        ):
+            prompts.clear()
+            r = client.post('/api/internal/meeting-voice/51/agent', headers=headers, json={
+                'question': internal_q, 'revision': 1, 'operation': 'plan',
+            })
+            assert r.status_code == 200
+            assert not any(p.get('mode') == 'voice_source_intent' for p in prompts), internal_q
+
+        # Short English article "an" must NOT false-match 2-char speaker "An",
+        # and public queries must never leak speaker names or private context to voice_source_intent.
+        for public_q in ('Find an open-source PDF library release', 'Where are the latest React release notes?'):
+            prompts.clear()
+            r = client.post('/api/internal/meeting-voice/51/agent', headers=headers, json={
+                'question': public_q, 'revision': 1, 'operation': 'plan',
+            })
+            assert r.status_code == 200
+            assert r.json()['tool_calls'] == [{'name': 'search_web', 'query': public_q}]
+            assert prompts == [{'mode': 'voice_source_intent', 'question': public_q}]
+
+
+def test_b1_2_voice_plan_fast_path_skips_llm_only_for_strong_direct_evidence(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from control_plane import meeting_knowledge
+    from control_plane.workspace_reader import WorkspaceReader
+
+    monkeypatch.setenv('TINA_INTERNAL_API_SECRET', 'internal-secret')
+    root = tmp_path / '7'
+    (root / 'wiki').mkdir(parents=True)
+    (root / 'wiki' / 'shared.md').write_text('Kiến trúc triển khai dịch vụ xác thực.')
+
+    policy = {
+        'enabled': True, 'revision': 1, 'engine': 'livekit',
+        'include_transcript': True, 'documents': ['wiki/shared.md'], 'shared_meeting_ids': [],
+    }
+    segments = [
+        {'segment_id': f'seg-{i}', 'speaker_name': 'Lan', 'text': f'Nội dung chung số {i}.',
+         'start_ms': i * 1000, 'end_ms': i * 1000 + 500, 'revision': 1}
+        for i in range(25)
+    ]
+    segments[3]['text'] = 'Minh phụ trách kiểm thử giao diện trong tuần này.'
+    row = {
+        'id': 52, 'user_id': 7, 'status': 'active', 'platform': 'google_meet',
+        'data': {'voice_assistant': policy, 'docs': [{'path': 'wiki/shared.md'}]},
+    }
+    prompts = []
+    semantic_result = {'indices': [3]}
+
+    def fake_meeting_get(base, subject, meeting_id, suffix):
+        if meeting_id == 2:
+            if suffix.endswith('/canonical'):
+                return {'segments': [{'segment_id': 's2', 'speaker_name': 'An', 'text': 'Meeting 2 note.', 'start_ms': 1000, 'end_ms': 2000, 'revision': 1}]}
+            return {'id': 2, 'user_id': 7, 'status': 'past', 'platform': 'google_meet', 'title': 'M2', 'data': {}}
+        if suffix.endswith('/canonical'):
+            return {'segments': list(segments)}
+        return json.loads(json.dumps(row))
+
+    def fake_complete(request, text):
+        body = json.loads(text)
+        prompts.append(body)
+        if body.get('mode') == 'voice_plan':
+            return json.dumps({'tool_calls': [{'name': 'search_meeting', 'query': 'kiểm thử'}]})
+        return json.dumps({'claims': [], 'verification': []})
+
+    monkeypatch.setattr(meeting_knowledge, 'meeting_get', fake_meeting_get)
+    monkeypatch.setattr(meeting_knowledge, 'semantic_rank', lambda scope, q, srcs: list(semantic_result['indices']))
+
+    app = FastAPI()
+    meeting_knowledge.register(
+        app,
+        subject_of=lambda req: req.headers['x-user-id'],
+        read_target=lambda req, slug: root,
+        reader=WorkspaceReader(str(tmp_path)),
+        meeting_api_url='http://meeting-api',
+        complete=fake_complete,
+    )
+    headers = {'x-internal-secret': 'internal-secret', 'x-user-id': '7'}
+    with TestClient(app) as client:
+        # 1. Strong hybrid agreement (semantic + BM25 top 5) on simple single-meeting question skips voice_plan.
+        prompts.clear()
+        r = client.post('/api/internal/meeting-voice/52/agent', headers=headers, json={
+            'question': 'Ai phụ trách kiểm thử giao diện?', 'revision': 1, 'operation': 'plan',
+        })
+        assert r.status_code == 200 and r.json() == {'tool_calls': []}
+        assert not any(p.get('mode') == 'voice_plan' for p in prompts)
+
+        # 2. Compound question still invokes voice_plan.
+        prompts.clear()
+        r = client.post('/api/internal/meeting-voice/52/agent', headers=headers, json={
+            'question': 'So sánh kiểm thử giao diện với kiến trúc triển khai?', 'revision': 1, 'operation': 'plan',
+        })
+        assert r.status_code == 200 and r.json()['tool_calls']
+        assert any(p.get('mode') == 'voice_plan' for p in prompts)
+
+        # 3. Explicitly asking about a document when strong anchor is transcript-only still invokes voice_plan.
+        prompts.clear()
+        r = client.post('/api/internal/meeting-voice/52/agent', headers=headers, json={
+            'question': 'Trong tài liệu ghi gì về kiểm thử giao diện?', 'revision': 1, 'operation': 'plan',
+        })
+        assert r.status_code == 200 and r.json()['tool_calls']
+        assert any(p.get('mode') == 'voice_plan' for p in prompts)
+
+        # 4. Weak retrieval (semantic disagrees with BM25 / returns empty) still invokes voice_plan.
+        semantic_result['indices'] = []
+        prompts.clear()
+        r = client.post('/api/internal/meeting-voice/52/agent', headers=headers, json={
+            'question': 'Ai phụ trách kiểm thử giao diện?', 'revision': 1, 'operation': 'plan',
+        })
+        assert r.status_code == 200 and r.json()['tool_calls']
+        assert any(p.get('mode') == 'voice_plan' for p in prompts)
+
+        # 5. Shared multi-meeting room still invokes voice_plan even with strong semantic+BM25 match.
+        semantic_result['indices'] = [3]
+        policy['shared_meeting_ids'] = [2]
+        prompts.clear()
+        r = client.post('/api/internal/meeting-voice/52/agent', headers=headers, json={
+            'question': 'Ai phụ trách kiểm thử giao diện?', 'revision': 1, 'operation': 'plan',
+        })
+        assert r.status_code == 200 and r.json()['tool_calls']
+        assert any(p.get('mode') == 'voice_plan' for p in prompts)
+
+        # 6. Small transcript-only meeting (<= 16 candidates, 100% selected) skips voice_plan even without semantic.
+        policy['shared_meeting_ids'] = []
+        policy['documents'] = []
+        segments[:] = segments[1:5]
+        semantic_result['indices'] = []
+        prompts.clear()
+        r = client.post('/api/internal/meeting-voice/52/agent', headers=headers, json={
+            'question': 'Ai phụ trách kiểm thử giao diện?', 'revision': 1, 'operation': 'plan',
+        })
+        assert r.status_code == 200 and r.json() == {'tool_calls': []}
+        assert not any(p.get('mode') == 'voice_plan' for p in prompts)
+
+
+def test_b1_3_hybrid_rerank_skip_thresholds_preserve_multi_meeting_and_large_sets():
+    from shared.voice_rerank import rerank_voice_sources
+
+    def make_hybrid(count, *, quote_len=60, meetings=(1,), with_semantic=True):
+        return [
+            {
+                'id': f's{i}',
+                'key': f'meeting:{meetings[i % len(meetings)]}:seg:{i}',
+                'quote': ('x' * quote_len) + f' {i}',
+                'meeting_id': meetings[i % len(meetings)],
+                'retrieval': {
+                    'version': 'v2',
+                    'weighted_rrf': 0.01,
+                    'ranks': {'raw': i + 1, **({'semantic': i + 1} if with_semantic and i < 8 else {})},
+                    'context_only': False,
+                },
+            }
+            for i in range(count)
+        ]
+
+    calls = []
+
+    def complete(prompt):
+        calls.append(prompt)
+        return json.dumps({'source_ids': ['s0', 's1']})
+
+    # 1. Compact single-meeting hybrid set (<= 20 sources, <= 12,000 chars, semantic present) skips LLM rerank.
+    compact = make_hybrid(16)
+    selected, outcome = rerank_voice_sources('Ai phụ trách?', compact, [], ['s15'], complete)
+    assert outcome == 'skipped' and selected == compact and not calls
+
+    # 2. BM25-only set without semantic ranks (> 8 sources) still invokes LLM rerank as semantic fallback.
+    bm25_only = make_hybrid(12, with_semantic=False)
+    selected, outcome = rerank_voice_sources('Ai phụ trách?', bm25_only, [], [], complete)
+    assert outcome == 'applied' and len(calls) == 1
+
+    # 3. > 20 hybrid sources still invokes LLM rerank.
+    calls.clear()
+    large = make_hybrid(21)
+    selected, outcome = rerank_voice_sources('Ai phụ trách?', large, [], [], complete)
+    assert outcome == 'applied' and len(calls) == 1 and [s['id'] for s in selected] == ['s0', 's1']
+
+    # 3. <= 20 hybrid sources exceeding 12,000 chars still invokes LLM rerank.
+    calls.clear()
+    bulky = make_hybrid(12, quote_len=1100)
+    selected, outcome = rerank_voice_sources('Ai phụ trách?', bulky, [], [], complete)
+    assert outcome == 'applied' and len(calls) == 1
+
+    # 4. Multi-meeting hybrid set (> 8 sources) still invokes LLM rerank.
+    calls.clear()
+    multi = make_hybrid(12, meetings=(1, 2))
+    selected, outcome = rerank_voice_sources('So sánh deadline', multi, [], [], complete)
+    assert outcome == 'applied' and len(calls) == 1
+
+    # 5. Synthetic non-retrieval sources (> 8) still invoke LLM rerank (existing unit contract).
+    calls.clear()
+    synthetic = [{'id': f's{i}', 'key': f'k{i}', 'quote': f'Fact {i}.'} for i in range(10)]
+    selected, outcome = rerank_voice_sources('Fact?', synthetic, [], [], complete)
+    assert outcome == 'applied' and len(calls) == 1
+
+
+def test_b1_4_compact_verify_sources_strips_bloat_and_preserves_contradiction_detection(monkeypatch):
+    from types import SimpleNamespace
+    from shared.meeting_knowledge import PREFIX
+    from shared.voice_knowledge import VERIFY_SYSTEM, VOICE_REPAIR_SYSTEM
+    from shared.voice_rerank import RERANK_SYSTEM
+    from worker import engine
+
+    monkeypatch.setenv('TINA_RUNNER', 'codex')
+    monkeypatch.setenv('TINA_CODEX_AUTH_MODE', 'chatgpt-plan')
+    monkeypatch.setenv('TINA_CHAT_SESSION', 'meeting-knowledge-b14-compact')
+
+    def build_sources(count):
+        rows = []
+        for i in range(count):
+            rows.append({
+                'id': f's{i}',
+                'key': f'meeting:50:seg:{i}',
+                'fingerprint': 'f' * 64,
+                'kind': 'transcript',
+                'quote': f'Trao đổi nền số {i}.',
+                'speaker_name': 'Lan',
+                'meeting_id': 50,
+                'meeting_title': 'Weekly Sync',
+                'segment_id': f'seg-{i}',
+                'start_ms': i * 1000,
+                'end_ms': i * 1000 + 500,
+                'revision': 1,
+                'context_handle': f'ctx-{i}',
+                'retrieval': {
+                    'version': 'v2',
+                    'weighted_rrf': 0.01 if i < 4 else 0.0,
+                    'ranks': {'raw': i + 1, 'semantic': i + 1} if i < 4 else {},
+                    'vietnamese_tokenizer': True,
+                    'context_only': i >= 4,
+                },
+            })
+        return rows
+
+    # Case 1: 18 retrieval-annotated sources (rerank skipped by B1.3).
+    # Verify must strip internal bloat, cap filler context at 12, AND preserve cited + correction + numeric + recent.
+    rows = build_sources(18)
+    rows[0]['quote'] = 'An phụ trách demo ngày 15.'
+    rows[15]['quote'] = 'Chốt lại: không phải An, Minh mới phụ trách demo.'
+    rows[16]['quote'] = 'Ngân sách ngày 15 là 200 triệu.'
+    rows[17]['quote'] = 'Vừa nói xong về phần kết thúc.'
+
+    verify_payloads = []
+    rerank_calls = []
+
+    def complete(prompt, *, system, schema=None, model=None):
+        if system == RERANK_SYSTEM:
+            rerank_calls.append(prompt)
+            return SimpleNamespace(text='{"source_ids":["s0"]}')
+        if system == VERIFY_SYSTEM:
+            body = json.loads(prompt)
+            verify_payloads.append(body)
+            return SimpleNamespace(text=json.dumps({
+                'approved': False, 'reason': 'contradiction', 'claim_indexes': [0],
+            }))
+        if system == VOICE_REPAIR_SYSTEM:
+            return SimpleNamespace(text='{"claims":[]}')
+        return SimpleNamespace(text=json.dumps({
+            'claims': [{'text': 'An phụ trách demo ngày 15.', 'source_ids': ['s0']}],
+        }))
+
+    monkeypatch.setattr(engine, 'completion_from_env', lambda **_: SimpleNamespace(complete=complete))
+    events = []
+    stream = SimpleNamespace(xadd=lambda _, e: events.append(json.loads(e['event'])), expire=lambda *_: None)
+    engine._run_meeting_knowledge(stream, 'test', {'entrypoint': {'inline': PREFIX + json.dumps({
+        'request_id': 'b14-compact',
+        'text': json.dumps({
+            'mode': 'voice',
+            'question': 'Ai phụ trách demo ngày 15?',
+            'sources': rows,
+            'recent_source_ids': ['s17'],
+        }),
+    })}})
+
+    assert not rerank_calls
+    assert len(verify_payloads) == 1
+    sent = verify_payloads[0]['sources']
+    sent_ids = {s['id'] for s in sent}
+    assert len(sent) == 12
+    assert {'s0', 's15', 's16', 's17'} <= sent_ids
+    for item in sent:
+        assert not ({'fingerprint', 'retrieval', 'context_handle', 'key', 'segment_id', 'start_ms', 'end_ms'} & set(item))
+    final = json.loads(next(e['text'] for e in events if e['type'] == 'message-delta'))
+    assert final['claims'] == []
+
+    # Case 2: 22 retrieval-annotated sources (rerank runs and prunes to 1 source).
+    # Verify must still receive ALL 22 slimmed sources (none dropped) so pruned contradictions are caught.
+    big_rows = build_sources(22)
+    big_rows[0]['quote'] = 'An phụ trách demo ngày 15.'
+    big_rows[21]['quote'] = 'Minh mới là người phụ trách demo.'
+    verify_payloads.clear()
+    rerank_calls.clear()
+    events.clear()
+    monkeypatch.setenv('TINA_CHAT_SESSION', 'meeting-knowledge-b14-pruned')
+    engine._run_meeting_knowledge(stream, 'test', {'entrypoint': {'inline': PREFIX + json.dumps({
+        'request_id': 'b14-pruned',
+        'text': json.dumps({
+            'mode': 'voice',
+            'question': 'Ai phụ trách demo?',
+            'sources': big_rows,
+            'recent_source_ids': [],
+        }),
+    })}})
+    assert len(rerank_calls) == 1
+    assert len(verify_payloads) == 1
+    assert len(verify_payloads[0]['sources']) == 22
+    assert 's21' in {s['id'] for s in verify_payloads[0]['sources']}
+    assert all('fingerprint' not in s and 'retrieval' not in s for s in verify_payloads[0]['sources'])
+
+
+

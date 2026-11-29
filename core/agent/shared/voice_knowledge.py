@@ -639,7 +639,60 @@ def validate_voice_answer(raw, sources):
     return result
 
 
-def verify_voice_reply(raw, question, sources, review, *, repair=None, diagnostics=False):
+_VERIFY_SOURCE_FIELDS = (
+    'id', 'kind', 'quote', 'speaker_name', 'path',
+    'meeting_title', 'meeting_id', 'approved_action', 'calculation_query',
+)
+_CORRECTION_SIGNAL_RE = re.compile(
+    r'(?<!\w)(?:sửa|thay đổi|đổi lại|đổi sang|đổi thành|đổi lịch|đổi hạn|chốt lại|thay bằng|'
+    r'không phải|không còn|hủy|hoãn|dời|nhầm|sai|đính chính)(?!\w)|'
+    r'\b(?:correction|actually|instead|updated|update|changed|cancel|canceled|cancelled|postponed|not|never|wrong)\b',
+    re.I,
+)
+
+
+def compact_verify_sources(sources, answer, *, recent_ids=(), max_sources=12, keep_all=False):
+    """Strip non-evidence metadata for VERIFY_SYSTEM and trim filler context when unpruned.
+
+    Always preserves cited sources, recent speech, correction/negation cues, and numeric overlaps
+    so contradiction detection stays intact while cutting verifier input tokens.
+    """
+    def slim(source):
+        return {k: source[k] for k in _VERIFY_SOURCE_FIELDS if k in source and source[k] is not None}
+
+    if keep_all or len(sources) <= max_sources:
+        return [slim(s) for s in sources]
+
+    cited = {sid for claim in answer.get('claims', ()) for sid in claim.get('source_ids', ())}
+    recent = set(recent_ids)
+    claim_numbers = (set().union(*(numeric_facts(c['text']) for c in answer.get('claims', ())))
+                     if answer.get('claims') else set())
+
+    must_keep = set()
+    for s in sources:
+        sid = s['id']
+        quote = s.get('quote', '')
+        if (sid in cited or sid in recent
+                or _CORRECTION_SIGNAL_RE.search(quote)
+                or (claim_numbers and bool(claim_numbers & numeric_facts(quote)))):
+            must_keep.add(sid)
+
+    selected_ids = set(must_keep)
+    if len(selected_ids) < max_sources:
+        for context_only in (False, True):
+            for s in sources:
+                if len(selected_ids) >= max_sources:
+                    break
+                if s['id'] in selected_ids:
+                    continue
+                is_ctx = bool((s.get('retrieval') or {}).get('context_only'))
+                if is_ctx is context_only:
+                    selected_ids.add(s['id'])
+    return [slim(s) for s in sources if s['id'] in selected_ids]
+
+
+def verify_voice_reply(raw, question, sources, review, *, repair=None, diagnostics=False,
+                       compact_review=False, recent_ids=(), keep_all_review=False):
     """Reject unsupported replies; a reviewer failure never releases the unchecked original."""
     by_id = {s['id']: s['quote'] for s in sources}
     numbers = {identifier:numeric_facts(quote) for identifier,quote in by_id.items()}
@@ -657,8 +710,12 @@ def verify_voice_reply(raw, question, sources, review, *, repair=None, diagnosti
         reason = 'numeric_mismatch' if bad else None
         if reason is None:
             try:
+                review_sources = (
+                    compact_verify_sources(sources, answer, recent_ids=recent_ids, keep_all=keep_all_review)
+                    if compact_review else sources
+                )
                 verdict = json.loads(review(json.dumps({'question': question, 'reply': json.loads(raw),
-                                                       'sources': sources}, ensure_ascii=False)))
+                                                       'sources': review_sources}, ensure_ascii=False)))
                 if not isinstance(verdict, dict) or type(verdict.get('approved')) is not bool:
                     raise ValueError('Invalid review verdict')
                 if verdict['approved']:
@@ -691,7 +748,9 @@ def verify_voice_reply(raw, question, sources, review, *, repair=None, diagnosti
             if answer.get('follow_up'): partial['follow_up'] = answer['follow_up']
             # A strict subset gets its own verification; failed/outage verdicts never authorize speech.
             checked = json.loads(verify_voice_reply(json.dumps(partial, ensure_ascii=False), question, sources,
-                                                   review, diagnostics=True))
+                                                   review, diagnostics=True,
+                                                   compact_review=compact_review, recent_ids=recent_ids,
+                                                   keep_all_review=keep_all_review))
             if checked.get('claims'):
                 checks[:] = [checks[0], 'approved']
                 body = {k:v for k,v in checked.items() if k != 'verification'}
