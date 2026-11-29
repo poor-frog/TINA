@@ -352,7 +352,7 @@ export function sidecarHeader(part: SidecarPart, inv: Invocation, startedAt: num
 }
 
 /** The minimal structural shape of the STT round-trip we tap (pipeline.ts Transcribe). */
-type TranscribeFn = (pcm: Float32Array, prompt?: string) => Promise<{
+type TranscribeFn = (pcm: Float32Array, prompt?: string, ...rest: any[]) => Promise<{
   text: string; language: string; duration: number; segments: unknown[];
 }>;
 
@@ -373,10 +373,10 @@ export function wrapTranscribeWithTap<T extends TranscribeFn>(
     appendFile(path, JSON.stringify(rec) + '\n', 'utf8')
       .catch((e) => { if (faults++ < 5) log(`write failed: ${String(e)}`); });
   };
-  const tapped = (async (pcm: Float32Array, prompt?: string) => {
+  const tapped = (async (pcm: Float32Array, prompt?: string, ...rest: unknown[]) => {
     const t0 = Date.now();
     try {
-      const res = await transcribe(pcm, prompt);
+      const res = await transcribe(pcm, prompt, ...rest);
       write({ at: new Date(t0).toISOString(), ms: Date.now() - t0, pcm_len: pcm.length, prompt_len: prompt?.length ?? 0, ok: true, text: res.text, language: res.language, duration: res.duration, segments: res.segments.length });
       return res;
     } catch (e) {

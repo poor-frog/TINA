@@ -16,7 +16,7 @@ SIDES = {'buy':r'mua|\bbuy\b|\bbid\b','sell':r'bán|\bsell\b|\bask\b','spot':r'g
 
 
 def gold_request(question):
-    if PRIVATE.search(question) or not re.search(r'giá\s+vàng|\bgold prices?\b',question,re.I):return None
+    if PRIVATE.search(question) or not re.search(r'giá\s+(?:(?:các|loại)\s+)?vàng|\bgold prices?\b',question,re.I):return None
     if re.search(r'so sánh|chênh lệch|tăng|giảm|dự báo|dự đoán|nên |vì sao|tại sao|là gì|hôm qua|tuần trước|'
                  r'tháng trước|ngày\s+\d|\b(?:why|compare|forecast|predict|difference|yesterday)\b',question,re.I):return None
     value=question.casefold()
@@ -32,13 +32,16 @@ def gold_request(question):
 
 
 def gold_followup(question, history, now_ms):
-    if not history:return None
+    if not history or PRIVATE.search(question):return None
     last=history[-1]
     if not last.get('clarification') or not 0 <= now_ms-last['created_at_ms'] <= 30000:return None
     # Export only a fixed product choice after our own heard public clarification.
     if last.get('answer')!=CLARIFICATION or not gold_request(last['question']):return None
-    choice=question.strip().rstrip('.!?').casefold()
+    choice=re.sub(r'^(?:(?:tôi|mình)\s+(?:muốn\s+hỏi|hỏi)|cho\s+(?:tôi|mình)\s+(?:hỏi|biết)|muốn\s+hỏi|xem|hỏi)\s+','',
+                  question.strip().rstrip('.!?').casefold())
+    choice=re.sub(r'^(?:(?:giá|loại)\s+)+','',choice)
     if not re.fullmatch(r'(?:vàng\s+)?(?:sjc|doji|pnj|miếng(?:\s+sjc)?|nhẫn(?:\s+9999)?|quốc tế)',choice):return None
+    choice=re.sub(r'^vàng\s+','',choice)
     request=gold_request(last['question'])
     if request['product'] is not None:return None
     return ('Giá vàng '+choice+(' mua vào' if request['side']=='buy' else ' bán ra' if request['side']=='sell' else '')

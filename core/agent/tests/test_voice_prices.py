@@ -61,6 +61,8 @@ def test_unknown_or_old_price_timestamp_cannot_be_spoken_as_today(stamp):
 def test_product_clarification_can_resume_only_a_fixed_public_choice():
  history=[{'question':'Giá vàng hôm nay bao nhiêu?','answer':CLARIFICATION,'clarification':True,'created_at_ms':1000}]
  assert gold_followup('SJC',history,2000)=='Giá vàng sjc hôm nay bao nhiêu?'
+ assert gold_followup('tôi muốn hỏi giá loại vàng miếng',history,2000)=='Giá vàng miếng hôm nay bao nhiêu?'
+ assert gold_request('tôi muốn hỏi giá loại vàng miếng')['product']=='bar'
  for text in ('SJC và token sk-private','transcript của tôi','https://private.example','SJC dự án'):
   assert gold_followup(text,history,2000) is None
  assert gold_followup('SJC',history,32000) is None

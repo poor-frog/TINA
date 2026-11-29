@@ -1030,6 +1030,28 @@ def test_gold_clarification_and_fixed_public_followup_survive_lookup_and_final(v
     assert all(c['name']!='search_web' for c in plan.json()['tool_calls'])
 
 
+def test_public_price_followup_and_new_topic_escape_pending_gold_clarification(voice):
+    import time
+    from shared.voice_prices import CLARIFICATION
+    client, row, _, prompts, mutate = voice
+    row['data']['voice_assistant'].update(engine='livekit', allow_web_search=True, auto_web_search=True)
+    path = '/api/internal/meeting-voice/1/agent'
+    history = [{'question': 'Giá vàng hôm nay bao nhiêu?', 'answer': CLARIFICATION, 'clarification': True,
+                'sources': [], 'created_at_ms': int(time.time() * 1000) - 1000}]
+    # Full-sentence clarification reply resolves directly via gold_followup without leaking history.
+    follow = {'question': 'Tôi muốn hỏi giá loại vàng miếng', 'revision': 1, 'history': history}
+    plan = client.post(path, headers=HEADERS, json=follow | {'operation': 'plan'})
+    assert plan.status_code == 200 and plan.json()['tool_calls'] == [{'name': 'search_web', 'query': 'Giá vàng miếng hôm nay bao nhiêu?'}]
+
+    # Switching to a completely different public topic during gold clarification still reaches voice_source_intent -> web.
+    prompts.clear()
+    mutate[0] = lambda: json.dumps({'route': 'web'}) if prompts[-1]['mode'] == 'voice_source_intent' else None
+    new_topic = {'question': 'Giá bitcoin của hôm nay là bao nhiêu', 'revision': 1, 'history': history}
+    plan2 = client.post(path, headers=HEADERS, json=new_topic | {'operation': 'plan'})
+    assert plan2.status_code == 200 and plan2.json()['tool_calls'] == [{'name': 'search_web', 'query': 'Giá bitcoin của hôm nay là bao nhiêu'}]
+    assert prompts == [{'mode': 'voice_source_intent', 'question': 'Giá bitcoin của hôm nay là bao nhiêu'}]
+
+
 def test_turn_snapshot_cache_reuses_canonical_within_turn_and_marks_simple_lookup_plan_complete(voice, monkeypatch):
     client, row, root, prompts, mutate = voice
     row['data']['voice_assistant'].update(engine='livekit', include_transcript=True)

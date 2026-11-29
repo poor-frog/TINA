@@ -164,3 +164,28 @@ def test_worker_generates_from_ranked_sources_but_verifies_against_all_original_
     result = json.loads(events[0]['text'])
     assert not result['claims'] and result['verification'] == ['contradiction']
     assert sum(system == RERANK_SYSTEM for system, _ in seen) == 1
+
+
+@pytest.mark.parametrize('pinned', [False, True])
+def test_empty_rank_uncited_refusal_after_format_repair_degrades_to_retrieval_empty(monkeypatch, pinned):
+    from worker import engine
+    from shared.voice_knowledge import VOICE_FORMAT_SYSTEM
+    rows = sources()
+    events, seen = [], []
+    monkeypatch.setenv('TINA_CHAT_SESSION', 'meeting-knowledge-empty-degrade')
+    def complete(prompt, *, system):
+        body = json.loads(prompt); seen.append((system, body))
+        if system == RERANK_SYSTEM:
+            return SimpleNamespace(text='{"source_ids":[]}')
+        # Simulate Nova returning an uncited refusal claim (empty source_ids) in both generation and repair.
+        return SimpleNamespace(text='{"claims":[{"text":"Không có thông tin.","source_ids":[]}]}')
+    monkeypatch.setattr(engine, 'completion_from_env', lambda **_: SimpleNamespace(complete=complete))
+    stream = SimpleNamespace(xadd=lambda _, e: events.append(json.loads(e['event'])), expire=lambda *_: None)
+    payload = {'mode': 'voice', 'question': 'Giá bitcoin hôm nay bao nhiêu?', 'sources': rows,
+               'recent_source_ids': ['s19'] if pinned else [], 'tools_remaining': 0}
+    engine._run_meeting_knowledge(stream, 'synthetic', {'entrypoint': {'inline': PREFIX + json.dumps({
+        'request_id': 'empty-degrade', 'text': json.dumps(payload)})}})
+    result = json.loads(next(event['text'] for event in events if event['type'] == 'message-delta'))
+    assert result['claims'] == [] and result['reason'] == 'retrieval_empty'
+    if pinned:
+        assert any('s19' in str(body.get('validation_error', '')) for sys, body in seen if sys == VOICE_FORMAT_SYSTEM)

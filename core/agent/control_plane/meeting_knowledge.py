@@ -966,13 +966,15 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
     source_routes_lock = threading.Lock()
 
     def source_route(request, question, policy, history, deadline_ms=None, candidates=()):
-        from shared.voice_prices import gold_followup
-        followup = gold_followup(question,history,int(time.time()*1000))
-        if followup and policy.get('allow_web_search') and (deadline_ms is None or deadline_ms>int(time.time()*1000)):
+        from shared.voice_prices import CLARIFICATION as GOLD_CLARIFICATION, gold_followup, gold_request
+        from shared.voice_knowledge import _contextual_question, pending_clarification
+        now_ms = int(time.time()*1000)
+        followup = gold_followup(question,history,now_ms)
+        if followup and policy.get('allow_web_search') and (deadline_ms is None or deadline_ms>now_ms):
             return 'web',followup
         route = voice_route(question)
         if (route[0] != 'meeting' or not policy.get('allow_web_search') or not policy.get('auto_web_search') or len(question) > 200
-                or deadline_ms is not None and deadline_ms <= int(time.time()*1000)
+                or deadline_ms is not None and deadline_ms <= now_ms
                 or wants_summary(question) or action_intent(question)):
             return route
         if _INTERNAL_MEETING_CUES_RE.search(question) or _matches_room_speaker(question, candidates):
@@ -981,14 +983,23 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
             return route
         # A self-contained public price question starts a new topic, even during an old clarification.
         gold_price = (r'(?:(?:tôi muốn hỏi(?: là)?|cho tôi (?:hỏi|biết))\s+)?'
-                      r'(?:(?:hôm nay|hiện tại)\s+)?giá vàng'
+                      r'(?:(?:hôm nay|hiện tại)\s+)?giá\s+(?:(?:các|loại)\s+)?vàng'
                       r'(?:\s+(?:SJC|DOJI|PNJ|nhẫn|miếng|9999|24k|quốc tế|trong nước))?'
                       r'(?:\s+(?:hôm nay|hiện tại|mới nhất))?(?:\s+(?:là|đang))?'
                       r'(?:\s+(?:bao nhiêu|thế nào))?[\s?!.]*')
         if re.fullmatch(gold_price,question.strip(),re.I):
             with voice_span('source_routing') as metrics: metrics['outcome']='applied'
             return 'web',question
-        if dialogue_context(question,history,int(time.time()*1000)): return route
+        if dialogue_context(question,history,now_ms):
+            pending = pending_clarification(history, now_ms)
+            # Only treat pending clarifications as anchoring follow-ups; an explicit new public-market
+            # question or a non-gold question after a gold-price clarification starts a fresh route.
+            new_public_topic = (not _contextual_question(question) and (
+                (pending and (pending.get('asked') == GOLD_CLARIFICATION or gold_request(pending['question'])) and not gold_request(question))
+                or bool(re.match(r'^(?:(?:tôi|mình)\s+muốn\s+hỏi\s+|cho\s+(?:tôi|mình)\s+(?:hỏi|biết)\s+)?(?:giá|tỷ giá|thời tiết)\s+', question.strip(), re.I))
+            ))
+            if not new_public_topic:
+                return route
         cached = getattr(request.state, 'voice_source_route', None)
         if cached and cached[0] == question: return cached[1]
         turn = request.headers.get('x-tina-voice-request-id')

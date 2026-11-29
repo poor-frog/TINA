@@ -19,7 +19,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeTelemetryTap, makeSpeakerHintSink } from './capture-bridge.js';
-import { createCaptureSignalRecorder, type SignalWriter } from './telemetry.js';
+import { createCaptureSignalRecorder, wrapTranscribeWithTap, type SignalWriter } from './telemetry.js';
 import type { Invocation } from './config.js';
 
 let failed = 0;
@@ -140,6 +140,25 @@ async function main(): Promise<void> {
       try { for (let i = 0; i < 100; i++) tee(0, pcm(16, i), i, 'Alice'); await rec.close(); }
       catch { threw = true; }
       check('a faulting writer never throws into the capture path', !threw);
+    }
+
+    // ── 4) wrapTranscribeWithTap forwards the 3rd timing argument verbatim (WS /stt, priority, signal) ──
+    {
+      const sessionPath = join(dir, 'tap.captured-signal.jsonl');
+      let seenTiming: unknown;
+      const ac = new AbortController();
+      const timing = { stream: 'ch-0', priority: 'high' as const, signal: ac.signal, capturedAtMs: 1234 };
+      const rawTranscribe = async (_pcm: Float32Array, _prompt?: string, t?: typeof timing) => {
+        seenTiming = t;
+        return { text: 'tina ơi', language: 'vi', duration: 0.5, segments: [{ text: 'tina ơi' }] };
+      };
+      const wrapped = wrapTranscribeWithTap(rawTranscribe, sessionPath, () => { /* quiet */ });
+      const res = await wrapped(pcm(160, 3), 'tina', timing);
+      await new Promise((r) => setTimeout(r, 20));
+      const sttLines = readFileSync(join(dir, 'tap.stt.jsonl'), 'utf8').split('\n').filter(Boolean);
+      check('wrapTranscribeWithTap forwards 3rd timing argument identically',
+        seenTiming === timing && res.text === 'tina ơi' && sttLines.length === 1 && JSON.parse(sttLines[0]).ok === true,
+        `seenTiming=${String(seenTiming)} lines=${sttLines.length}`);
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
