@@ -75,11 +75,21 @@ it('checks source freshness when a saved Wiki page opens', async () => {
 
 it('loads a Wiki-linked answer outside the recent history and keeps stale sources blocked', async () => {
   window.history.replaceState({}, '', `/meetings/42?answer=${answer.id}`);
+  const scrollToAnswer = vi.fn(function (this: HTMLElement) {
+    expect(this.closest('details')?.open).toBe(true);
+  });
+  const findElement = document.getElementById.bind(document);
+  vi.spyOn(document, 'getElementById').mockImplementation(id => {
+    const element = findElement(id);
+    if (element && id === `meeting-answer-${answer.id}`) element.scrollIntoView = scrollToAnswer;
+    return element;
+  });
   const fetch = vi.fn(async (url: string) => ({ ok: true, json: async () => url.endsWith(`/answers/${answer.id}`)
     ? { ...answer, stale: true } : { documents: [], segment_count: 1, answers: [] } }));
   vi.stubGlobal('fetch', fetch);
   render(<MeetingKnowledge meetingId="42" />);
   await screen.findByText('Minh gửi demo.');
+  await waitFor(() => expect(scrollToAnswer).toHaveBeenCalled());
   expect(fetch).toHaveBeenCalledWith(`/api/workspace/meeting-knowledge/42/answers/${answer.id}`, { cache: 'no-store' });
   expect((screen.getByText('Đề xuất cập nhật Wiki') as HTMLButtonElement).disabled).toBe(true);
 });
@@ -128,5 +138,7 @@ it('retains provenance checking when a Wiki file has been moved', async () => {
   vi.stubGlobal('fetch', fetch);
   render(<MeetingWikiSourceStatus path="notes/moved.md" content={`---\nmeeting_id: 42\nmeeting_answer_id: ${answer.id}\n---\nBody`} />);
   await screen.findByText(/Nguồn đã thay đổi — hãy kiểm tra lại/);
-  expect(fetch).toHaveBeenCalledWith(`/api/workspace/meeting-knowledge/42/answers/${answer.id}`, { cache: 'no-store' });
+  expect(fetch).toHaveBeenCalledWith(`/api/workspace/meeting-knowledge/42/answers/${answer.id}`, {
+    cache: 'no-store', signal: expect.any(AbortSignal),
+  });
 });

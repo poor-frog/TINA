@@ -10,6 +10,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -49,7 +50,8 @@ import {
   resolveDocRef,
   type DocNavigate,
 } from "../ui-kit/docLinks";
-import { MeetingWikiSourceStatus } from "../surfaces/MeetingKnowledge";
+import { meetingSourceClock, meetingWikiReference, useMeetingWikiSource } from "../surfaces/meetingWikiSource";
+import type { MeetingMock } from "../surfaces/meetingModel";
 import { ApiError, presentError } from "../surfaces/apiClient";
 import {
   activateWorkspace,
@@ -100,6 +102,53 @@ import {
 import styles from "./knowledgeView.module.css";
 
 type KnowledgeTab = "documents" | "graph" | "sync";
+
+function MeetingSourceList({ check, meeting, limit }: {
+  check: ReturnType<typeof useMeetingWikiSource>;
+  meeting: string;
+  limit?: number;
+}) {
+  const [openSource, setOpenSource] = useState<string | null>(null);
+  const citations = check?.citations
+    .filter((item) => item.kind === "transcript" && Number.isFinite(item.start_ms))
+    .slice(0, limit);
+  if (!citations?.length) {
+    return <p className={styles.sourceHint}>{check
+      ? "No verified transcript excerpts to show."
+      : "Checking transcript sources…"}</p>;
+  }
+  return (
+    <ul className={styles.sourceList}>
+      {citations.map((item) => {
+        const time = meetingSourceClock(item.start_ms);
+        const sourceMeeting = item.meeting_id ?? meeting;
+        const expanded = openSource === item.id;
+        return (
+          <li key={item.id}>
+            <button type="button" className={styles.sourceJump} aria-expanded={expanded}
+              onClick={() => setOpenSource(expanded ? null : item.id)}>
+              <span className={styles.sourceTime}>{time}</span>
+              <span className={styles.sourceExcerpt}>
+                {item.meeting_title && String(sourceMeeting) !== meeting && <small>{item.meeting_title}</small>}
+                <span>{item.quote}</span>
+              </span>
+            </button>
+            {expanded && (
+              <div className={styles.sourceDetail}>
+                {item.speaker_name && <small>{item.speaker_name}</small>}
+                <blockquote>{item.quote}</blockquote>
+                {item.audio_available && item.segment_id && (
+                  <audio controls preload="none" aria-label={`Play source audio at ${time}`}
+                    src={`/api/transcripts/by-id/${encodeURIComponent(sourceMeeting)}/segments/${encodeURIComponent(item.segment_id)}/audio`} />
+                )}
+              </div>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
 
 interface WorkspaceEntry {
   id: string;
@@ -299,12 +348,14 @@ export function KnowledgeView({
   onAskTina,
   onOpenGitHubSettings,
   onOpenMeeting,
+  meetings,
   initialTarget,
   onConsumeInitialTarget,
 }: {
   onAskTina: (prompt: string, mode?: "send" | "draft") => void;
   onOpenGitHubSettings?: () => void;
   onOpenMeeting?: (meetingId: string) => void;
+  meetings?: readonly Pick<MeetingMock, "id" | "title">[];
   initialTarget?: KnowledgeDeepLink | null;
   onConsumeInitialTarget?: () => void;
 }) {
@@ -352,17 +403,23 @@ export function KnowledgeView({
   // ── Library & Unified Search state ───────────────────────────────────
   const [files, setFiles] = useState<string[]>([]);
   const [treeLoading, setTreeLoading] = useState(false);
+  const [loadedTreeId, setLoadedTreeId] = useState<string | null>(null);
+  const treeRequest = useRef(0);
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set(["kg", "kg/entities", "docs", "wiki"]));
   const [collapsedCats, setCollapsedCats] = useState<Set<LibraryCategory>>(() => new Set());
   const [searchQuery, setSearchQuery] = useState("");
+  const [meetingNotesOnly, setMeetingNotesOnly] = useState(false);
+  const [libraryLimit, setLibraryLimit] = useState(24);
   const [searchAllSpaces, setSearchAllSpaces] = useState(false);
-  const [contentHits, setContentHits] = useState<CrossSearchHit[]>([]);
-  const [searchingContent, setSearchingContent] = useState(false);
+  const [contentResults, setContentResults] = useState<{ key: string; hits: CrossSearchHit[] } | null>(null);
+  const searchRequest = useRef(0);
 
   // ── Main pane navigation, Document, Copilot & History state ──────────
   const [activeTab, setActiveTab] = useState<KnowledgeTab>(bootLink.tab ?? "documents");
   const [selectedPath, setSelectedPath] = useState<string | null>(bootLink.doc ?? null);
-  const [doc, setDoc] = useState<WorkspaceDocument | null>(null);
+  const [documentValue, setDoc] = useState<WorkspaceDocument | null>(null);
+  const [loadedDocKey, setLoadedDocKey] = useState<string | null>(null);
+  const docRequest = useRef(0);
   const [docLoading, setDocLoading] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -370,6 +427,8 @@ export function KnowledgeView({
   const [commitMsg, setCommitMsg] = useState("");
   const [copilotOpen, setCopilotOpen] = useState<boolean>(() => readKnowledgeCopilotOpen());
   const [copilotSeedPrompt, setCopilotSeedPrompt] = useState<string | null>(null);
+  const [contextView, setContextView] = useState<"outline" | "sources" | null>("outline");
+  const contextRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     writeKnowledgeCopilotOpen(copilotOpen);
@@ -578,6 +637,15 @@ export function KnowledgeView({
     () => workspaces.find((w) => w.id === selectedWsId) ?? workspaces[0],
     [workspaces, selectedWsId],
   );
+  const activeTreeWorkspace = useRef(activeWs);
+  useLayoutEffect(() => {
+    const previous = activeTreeWorkspace.current;
+    if (previous.id !== activeWs.id || previous.slug !== activeWs.slug || previous.slotSlug !== activeWs.slotSlug) {
+      treeRequest.current += 1;
+    }
+    activeTreeWorkspace.current = activeWs;
+  }, [activeWs]);
+  const doc = loadedDocKey === `${activeWs.slug ?? ""}/${selectedPath}` ? documentValue : null;
 
   const isUnsaved = editing && doc !== null && draft !== doc.content;
   const confirmDiscardDraft = useCallback((): boolean => {
@@ -688,9 +756,11 @@ export function KnowledgeView({
 
   // ── Load file list & space metadata ──────────────────────────────────
   const loadTreeAndMeta = useCallback(async (ws: WorkspaceEntry, keepSelection = true) => {
+    const active = activeTreeWorkspace.current;
+    if (ws.id !== active.id || ws.slug !== active.slug || ws.slotSlug !== active.slotSlug) return;
+    const request = ++treeRequest.current;
     setTreeLoading(true);
     setError(null);
-    setContentHits([]);
     try {
       const opts = ws.slug ? { slug: ws.slug } : undefined;
       const [treeFiles, wsPurpose] = await Promise.all([
@@ -699,7 +769,9 @@ export function KnowledgeView({
           ? Promise.resolve("Built-in starter guides, handbooks, and email templates available across every space.")
           : readWorkspacePurpose(opts).catch(() => ""),
       ]);
+      if (request !== treeRequest.current) return;
       setFiles(treeFiles);
+      setLoadedTreeId(ws.id);
       setPurpose(wsPurpose);
       setPurposeDraft(wsPurpose);
       setRenameDraft(ws.name);
@@ -717,11 +789,13 @@ export function KnowledgeView({
         });
       }
     } catch (err) {
+      if (request !== treeRequest.current) return;
       setFiles([]);
+      setLoadedTreeId(ws.id);
       setSelectedPath(null);
       setError(presentError(err).headline);
     } finally {
-      setTreeLoading(false);
+      if (request === treeRequest.current) setTreeLoading(false);
     }
   }, []);
 
@@ -734,12 +808,15 @@ export function KnowledgeView({
     setShowDiffSha(null);
     setDiffsBySha({});
     void loadTreeAndMeta(activeWs, Boolean(pendingDeepLinkRef.current?.doc));
-  }, [activeWs?.id, activeWs?.slug]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [activeWs?.id, activeWs?.slug, activeWs?.slotSlug]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Load selected document ───────────────────────────────────────────
   const loadDocument = useCallback(async (path: string | null, slug?: string) => {
+    const request = ++docRequest.current;
     if (!path) {
       setDoc(null);
+      setLoadedDocKey(null);
+      setDocLoading(false);
       setDraft("");
       return;
     }
@@ -747,12 +824,15 @@ export function KnowledgeView({
     setEditing(false);
     try {
       const loaded = await readWorkspaceDocument(path, slug ? { slug } : undefined);
+      if (request !== docRequest.current) return;
       setDoc(loaded);
       setDraft(loaded.content);
       setError(null);
     } catch {
+      if (request !== docRequest.current) return;
       try {
         const raw = await readWorkspaceFile(path, slug ? { slug } : undefined);
+        if (request !== docRequest.current) return;
         if (raw === null) {
           setDoc(null);
           setDraft("");
@@ -761,11 +841,15 @@ export function KnowledgeView({
           setDraft(raw);
         }
       } catch (err) {
+        if (request !== docRequest.current) return;
         setDoc(null);
         setError(presentError(err).headline);
       }
     } finally {
-      setDocLoading(false);
+      if (request === docRequest.current) {
+        setLoadedDocKey(`${slug ?? ""}/${path}`);
+        setDocLoading(false);
+      }
     }
   }, []);
 
@@ -786,14 +870,12 @@ export function KnowledgeView({
     () => (parsedDoc ? visibleHumanMetadata(parsedDoc.fieldMap) : []),
     [parsedDoc],
   );
-  const sourceMeetingId = useMemo(() => {
-    if (!selectedPath) return null;
-    const pathMatch = /^wiki\/meetings\/(\d+)\//.exec(selectedPath);
-    if (pathMatch) return pathMatch[1];
-    const fmMeeting = parsedDoc?.fieldMap.meeting_id;
-    if (fmMeeting && /^\d+$/.test(fmMeeting)) return fmMeeting;
-    return null;
-  }, [selectedPath, parsedDoc]);
+  const selectedSource = selectedPath && parsedDoc && doc
+    ? meetingWikiReference(selectedPath, doc.content) : null;
+
+  useEffect(() => {
+    setContextView("outline");
+  }, [selectedPath, activeWs?.id]);
 
   useEffect(() => {
     if (!selectedPath || !activeWs || activeTab !== "documents" || isUploadedOrNonMarkdown(selectedPath)) {
@@ -830,52 +912,39 @@ export function KnowledgeView({
   }, [selectedPath, activeWs, activeTab, parsedDoc]);
 
   // ── Unified Smart Search (debounced full-text + instant title filter) ─
-  const executeContentSearch = useCallback(
-    async (rawQuery: string, allSpaces: boolean) => {
-      const q = rawQuery.trim();
-      if (q.length < 2 || !activeWs) {
-        setContentHits([]);
-        setSearchingContent(false);
-        return;
-      }
-      setSearchingContent(true);
+  const contentQuery = searchQuery.trim();
+  const contentSearchKey = JSON.stringify([activeWs.id, activeWs.slotSlug, searchAllSpaces, contentQuery]);
+  const currentResults = contentResults?.key === contentSearchKey ? contentResults : null;
+  const contentHits = currentResults?.hits ?? [];
+  const searchingContent = contentQuery.length >= 2 && !currentResults;
+  const executeContentSearch = useCallback(async () => {
+    if (contentQuery.length < 2) return;
+    const request = ++searchRequest.current;
+    const targets = searchAllSpaces ? workspaces : [activeWs];
+    const settled = await Promise.all(targets.map(async (ws) => {
       try {
-        const targets = allSpaces ? workspaces : [activeWs];
-        const settled = await Promise.all(
-          targets.map(async (ws) => {
-            try {
-              const res = await searchWorkspaceContent(q, ws.slug ? { slug: ws.slug } : undefined);
-              return res.hits.map<CrossSearchHit>((h) => ({ ...h, wsId: ws.id, wsName: ws.name }));
-            } catch {
-              return [] as CrossSearchHit[];
-            }
-          }),
-        );
-        const dedup = new Map<string, CrossSearchHit>();
-        for (const hit of settled.flat()) {
-          const key = `${hit.wsId}:${hit.path}`;
-          if (!dedup.has(key)) dedup.set(key, hit);
-        }
-        setContentHits([...dedup.values()].slice(0, 40));
-      } finally {
-        setSearchingContent(false);
+        const res = await searchWorkspaceContent(contentQuery, ws.slug ? { slug: ws.slug } : undefined);
+        return res.hits.map<CrossSearchHit>((hit) => ({ ...hit, wsId: ws.id, wsName: ws.name }));
+      } catch {
+        return [];
       }
-    },
-    [activeWs, workspaces],
-  );
+    }));
+    if (request !== searchRequest.current) return;
+    const dedup = new Map<string, CrossSearchHit>();
+    for (const hit of settled.flat()) {
+      const key = `${hit.wsId}:${hit.path}`;
+      if (!dedup.has(key)) dedup.set(key, hit);
+    }
+    setContentResults({ key: contentSearchKey, hits: [...dedup.values()].slice(0, 40) });
+  }, [activeWs, contentQuery, contentSearchKey, searchAllSpaces, workspaces]);
 
   useEffect(() => {
-    const q = searchQuery.trim();
-    if (q.length < 2) {
-      setContentHits([]);
-      setSearchingContent(false);
-      return;
-    }
+    if (contentQuery.length < 2) return;
     const timer = window.setTimeout(() => {
-      void executeContentSearch(q, searchAllSpaces);
+      void executeContentSearch();
     }, 200);
     return () => window.clearTimeout(timer);
-  }, [searchQuery, searchAllSpaces, executeContentSearch]);
+  }, [contentQuery, executeContentSearch]);
 
   // ── Load Activity & GitHub Sync when on Activity & Settings view ─────
   const loadGitAndSync = useCallback(async (ws: WorkspaceEntry) => {
@@ -957,14 +1026,6 @@ export function KnowledgeView({
       ),
     })).filter((g) => g.items.length > 0);
   }, [userVisibleFiles]);
-
-  const titleMatches = useMemo(() => {
-    const needle = searchQuery.trim().toLowerCase();
-    if (!needle) return [];
-    return userVisibleFiles
-      .filter((f) => friendlyPageTitle(f).toLowerCase().includes(needle) || f.toLowerCase().includes(needle))
-      .slice(0, 12);
-  }, [userVisibleFiles, searchQuery]);
 
   const treeNodes = useMemo(() => buildTree(files), [files]);
 
@@ -1538,7 +1599,7 @@ export function KnowledgeView({
     !editing &&
     !copilotOpen &&
     !isFilePreview &&
-    (outlineHeadings.length > 0 || backlinks.length > 0 || backlinksLoading);
+    Boolean(parsedDoc);
 
   const privateSpaces = workspaces.filter((w) => w.kind === "personal" || w.kind === "extra");
   const teamSpaces = workspaces.filter((w) => w.kind === "shared");
@@ -1558,7 +1619,62 @@ export function KnowledgeView({
   const canLeaveActiveSpace = Boolean(
     activeWs && activeWs.kind === "shared" && activeWs.slug && activeWs.role !== "owner",
   );
-  const recentCards = useMemo(() => userVisibleFiles.slice(0, 8), [userVisibleFiles]);
+  const overview = activeTab === "documents" && !selectedPath;
+  const libraryLoading = wsLoading || treeLoading || loadedTreeId !== activeWs?.id;
+  const meetingTitles = useMemo(() => new Map(meetings?.map(({ id, title }) => [id, title])), [meetings]);
+  const featuredPath = overview && !libraryLoading
+    ? userVisibleFiles.find((path) => meetingWikiReference(path).answer)
+      ?? userVisibleFiles.find((path) => categorizePath(path) === "meetings")
+    : undefined;
+  const [featuredDoc, setFeaturedDoc] = useState<{ path: string; workspace: string; slug?: string; content: string } | null>(null);
+  const featuredWorkspace = activeWs?.id;
+  const featuredSlug = activeWs?.slug;
+  useEffect(() => {
+    if (!featuredPath || !featuredWorkspace) return;
+    let live = true;
+    void readWorkspaceDocument(featuredPath, featuredSlug ? { slug: featuredSlug } : undefined)
+      .then(({ content }) => {
+        if (live) setFeaturedDoc({ path: featuredPath, workspace: featuredWorkspace, slug: featuredSlug, content });
+      }).catch(() => {
+        if (live) setFeaturedDoc(null);
+      });
+    return () => { live = false; };
+  }, [featuredPath, featuredWorkspace, featuredSlug]);
+  const featuredContent = featuredDoc && featuredDoc.path === featuredPath && featuredDoc.workspace === featuredWorkspace
+    && featuredDoc.slug === featuredSlug
+    ? featuredDoc.content : undefined;
+  const featuredSource = featuredPath ? meetingWikiReference(featuredPath, featuredContent) : null;
+  const source = overview ? featuredSource : selectedSource;
+  const checkedSource = useMeetingWikiSource(
+    activeTab === "documents" ? source?.meeting : undefined,
+    source?.answer,
+    activeWs?.slug,
+  );
+  const libraryPageTitle = useCallback((path: string) => {
+    if (path === selectedPath && parsedDoc) return parsedDoc.displayTitle;
+    if (path === featuredPath && featuredContent) return friendlyPageTitle(path, featuredContent);
+    const { meeting, answer } = meetingWikiReference(path);
+    if (meeting && answer) return meetingTitles.get(meeting) || "Meeting note";
+    return friendlyPageTitle(path);
+  }, [selectedPath, parsedDoc, featuredPath, featuredContent, meetingTitles]);
+  const query = searchQuery.trim().toLocaleLowerCase();
+  const matchingPaths = useMemo(() => query ? userVisibleFiles.filter((path) =>
+    (path + " " + libraryPageTitle(path)).toLocaleLowerCase().includes(query),
+  ) : userVisibleFiles, [libraryPageTitle, query, userVisibleFiles]);
+  const titleMatches = query ? matchingPaths.slice(0, 12) : [];
+  const libraryMatches = new Map(matchingPaths.map((path) => [
+    `${activeWs.id}:${path}`, { path, wsId: activeWs.id, wsName: activeWs.name },
+  ]));
+  if (query) {
+    for (const hit of contentHits) {
+      if (!devView && categorizePath(hit.path) === "system") continue;
+      libraryMatches.set(`${hit.wsId}:${hit.path}`, hit);
+    }
+  }
+  const libraryRows = [...libraryMatches.values()].filter(
+    ({ path }) => !meetingNotesOnly || categorizePath(path) === "meetings",
+  );
+  const featuredTitle = featuredPath ? libraryPageTitle(featuredPath) : null;
   const mappablePageCount = useMemo(
     () => userVisibleFiles.filter((f) => f.toLowerCase().endsWith(".md")).length,
     [userVisibleFiles],
@@ -1807,7 +1923,7 @@ export function KnowledgeView({
             className={styles.searchForm}
             onSubmit={(e) => {
               e.preventDefault();
-              void executeContentSearch(searchQuery, searchAllSpaces);
+              void executeContentSearch();
             }}
           >
             <div className={styles.searchBox}>
@@ -1823,10 +1939,7 @@ export function KnowledgeView({
                 <button
                   type="button"
                   aria-label="Clear search"
-                  onClick={() => {
-                    setSearchQuery("");
-                    setContentHits([]);
-                  }}
+                  onClick={() => setSearchQuery("")}
                 >
                   <WebIcon name="close" size={12} />
                 </button>
@@ -1845,7 +1958,7 @@ export function KnowledgeView({
           </form>
 
           {/* Primary Actions Row */}
-          {!activeWs?.readOnly && (
+          {!overview && !activeWs.readOnly && (
             <div className={styles.railPrimaryActions}>
               <button
                 type="button"
@@ -1889,7 +2002,7 @@ export function KnowledgeView({
                         onClick={() => openPage(path)}
                       >
                         <WebIcon name={cat.icon} size={13} />
-                        <span className={styles.treeLabel}>{friendlyPageTitle(path)}</span>
+                        <span className={styles.treeLabel}>{libraryPageTitle(path)}</span>
                         <span className={styles.treeCount}>{cat.singular}</span>
                       </button>
                     );
@@ -2002,7 +2115,7 @@ export function KnowledgeView({
                               onClick={() => openPage(path)}
                             >
                               <WebIcon name={meta.icon} size={13} />
-                              <span className={styles.treeLabel}>{friendlyPageTitle(path)}</span>
+                              <span className={styles.treeLabel}>{libraryPageTitle(path)}</span>
                             </button>
                           );
                         })}
@@ -2251,191 +2364,118 @@ export function KnowledgeView({
         {activeTab === "documents" && (
           <div className={styles.docPane}>
             {!selectedPath ? (
-              /* ── NOTION-STYLE LIBRARY OVERVIEW DASHBOARD ── */
               <div className={styles.docScroll}>
                 <div className={styles.overviewWrap}>
-                  <div className={styles.overviewHero}>
+                  <header className={styles.overviewHero}>
                     <div>
-                      <div className={styles.overviewBadges}>
-                        <span
-                          className={`${styles.wsTag} ${
-                            activeWs?.kind === "global"
-                              ? styles.wsTagGlobal
-                              : activeWs?.kind === "shared"
-                                ? styles.wsTagShared
-                                : ""
-                          }`}
-                        >
-                          {activeWs?.kind === "global"
-                            ? "Built-in · View only"
-                            : activeWs?.kind === "shared"
-                              ? `Team space · ${activeWs.roleLabel}`
-                              : "Private space"}
-                        </span>
-                        {activeWs && activeWs.kind !== "global" && (
-                          <button
-                            type="button"
-                            className={styles.tinaAccessPill}
-                            disabled={busy}
-                            onClick={() => handleToggleMount(activeWs)}
-                            title="Choose whether Tina can read and cite pages from this space"
-                          >
-                            <span className={`${styles.wsDot} ${activeWs.mounted ? styles.wsDotMounted : ""}`} />
-                            <span>{activeWs.mounted ? "Tina can read this space" : "Tina access paused"}</span>
-                          </button>
-                        )}
-                      </div>
-                      <h1 className={styles.overviewTitle}>{activeWs?.name || "My Space"}</h1>
-                      <p className={styles.overviewSub}>
-                        {purpose ||
-                          "Your central library for notes, meeting summaries, projects, and reference files."}
-                      </p>
+                      <h1 className={styles.overviewTitle}>{activeWs.name}</h1>
+                      <p className={styles.overviewSub}>{(!libraryLoading && purpose) || "Documents and notes from your meetings."}</p>
                     </div>
-                    {activeWs && activeWs.kind !== "global" && (
-                      <button
-                        type="button"
-                        className={styles.btn}
-                        onClick={() => {
-                          if (!confirmDiscardDraft()) return;
-                          setActiveTab("sync");
-                        }}
-                      >
-                        <WebIcon name="sliders" size={13} />
-                        <span>Space settings</span>
-                      </button>
-                    )}
-                  </div>
-
-                  {/* Quick Action Cards */}
-                  <div className={styles.quickActionGrid}>
-                    {!activeWs?.readOnly && (
-                      <button
-                        type="button"
-                        className={styles.quickActionCard}
-                        onClick={() => {
-                          setNewDocKind("wiki");
-                          setNewDocOpen(true);
-                        }}
-                      >
-                        <span className={styles.quickActionIcon}>
-                          <WebIcon name="plus" size={18} />
-                        </span>
-                        <span className={styles.quickActionTitle}>Create a page</span>
-                        <span className={styles.quickActionDesc}>Start a note, guide, project, or person page</span>
-                      </button>
-                    )}
-
-                    {!activeWs?.readOnly && (
-                      <button
-                        type="button"
-                        className={styles.quickActionCard}
-                        onClick={() => fileInputRef.current?.click()}
-                      >
-                        <span className={styles.quickActionIcon}>
-                          <WebIcon name="upload" size={18} />
-                        </span>
-                        <span className={styles.quickActionTitle}>Upload a file</span>
-                        <span className={styles.quickActionDesc}>Add PDFs, docs, or drop files anywhere here</span>
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      className={styles.quickActionCard}
-                      onClick={() => setCopilotOpen(true)}
-                    >
-                      <span className={styles.quickActionIcon}>
-                        <WebIcon name="tinaAsk" size={18} />
-                      </span>
-                      <span className={styles.quickActionTitle}>Ask Tina anything</span>
-                      <span className={styles.quickActionDesc}>Summarize pages, find decisions, or draft notes</span>
-                    </button>
-                  </div>
-
-                  {/* Library Pages Grid */}
-                  <div className={styles.overviewSection}>
-                    <div className={styles.overviewSectionHead}>
-                      <h2>Pages in {activeWs?.name || "this space"}</h2>
-                      <span className={styles.cardSub}>{userVisibleFiles.length} item(s)</span>
-                    </div>
-
-                    {recentCards.length > 0 ? (
-                      <div className={styles.pageCardGrid}>
-                        {recentCards.map((path) => {
-                          const cat = CATEGORY_BY_ID[categorizePath(path)];
-                          return (
-                            <button
-                              key={path}
-                              type="button"
-                              className={styles.pageCard}
-                              onClick={() => openPage(path)}
-                            >
-                              <div className={styles.pageCardTop}>
-                                <span className={styles.pageCardIcon}>
-                                  <WebIcon name={cat.icon} size={15} />
-                                </span>
-                                <span className={styles.wsTag}>{cat.singular}</span>
-                              </div>
-                              <div className={styles.pageCardTitle}>{friendlyPageTitle(path)}</div>
-                              {devView && <div className={styles.pageCardPath}>{path}</div>}
-                            </button>
-                          );
-                        })}
+                    {!activeWs.readOnly && (
+                      <div className={styles.libraryActions}>
+                        <button type="button" className={styles.btn} onClick={() => fileInputRef.current?.click()}>
+                          <WebIcon name="upload" size={14} /> Upload file
+                        </button>
+                        <button type="button" className={[styles.btn, styles.btnPrimary].join(" ")}
+                          onClick={() => { setNewDocKind("wiki"); setNewDocOpen(true); }}>
+                          <WebIcon name="plus" size={14} /> New page
+                        </button>
                       </div>
-                    ) : (
-                      <div className={styles.emptyCard}>
-                        <WebIcon name="bookOpen" size={24} />
-                        <h3>This space is ready for your first page</h3>
+                    )}
+                  </header>
+
+                  {featuredPath && (
+                    <section className={styles.featuredMeeting} aria-labelledby="knowledge-featured-title">
+                      <div className={styles.featuredCopy}>
+                        <h2 id="knowledge-featured-title">{featuredTitle}</h2>
                         <p>
-                          Create a note, upload a document, or record a meeting and Tina will organize your knowledge
-                          here automatically.
+                          <WebIcon name="video" size={15} />
+                          {meetingTitles.get(featuredSource?.meeting ?? "") || "Meeting note"}
                         </p>
-                        {!activeWs?.readOnly && (
-                          <button
-                            type="button"
-                            className={`${styles.btn} ${styles.btnPrimary}`}
-                            onClick={() => setNewDocOpen(true)}
-                          >
-                            <WebIcon name="plus" size={14} />
-                            <span>Create your first page</span>
-                          </button>
+                        <button type="button" className={styles.knowledgeLink} onClick={() => openPage(featuredPath)}>
+                          Open meeting note
+                        </button>
+                      </div>
+                      <div className={styles.featuredSources}>
+                        <h3>Transcript sources</h3>
+                        {featuredSource?.meeting && featuredSource.answer
+                          ? <MeetingSourceList key={featuredPath} meeting={featuredSource.meeting} check={checkedSource} limit={3} />
+                          : <p className={styles.sourceHint}>Open the note to see its meeting context.</p>}
+                      </div>
+                    </section>
+                  )}
+
+                  <section className={styles.overviewSection} aria-labelledby="knowledge-library-title">
+                    <div className={styles.overviewSectionHead}>
+                      <h2 id="knowledge-library-title">Documents</h2>
+                      <button type="button" className={styles.btn} aria-pressed={meetingNotesOnly}
+                        onClick={() => { setMeetingNotesOnly(!meetingNotesOnly); setLibraryLimit(24); }}>Meeting notes</button>
+                    </div>
+                    {libraryLoading ? (
+                      <p className={styles.sourceHint} role="status">Loading library…</p>
+                    ) : error && !userVisibleFiles.length ? (
+                      <button type="button" className={styles.btn} onClick={() => void loadTreeAndMeta(activeWs)}>
+                        Retry loading documents
+                      </button>
+                    ) : libraryRows.length ? (
+                      <>
+                        <table className={styles.libraryTable}>
+                          <thead><tr><th scope="col">Name</th><th scope="col">Type</th><th scope="col">Source meeting</th></tr></thead>
+                          <tbody>
+                            {libraryRows.slice(0, libraryLimit).map(({ path, wsId, wsName }) => {
+                              const local = wsId === activeWs.id;
+                              const category = CATEGORY_BY_ID[categorizePath(path)];
+                              const reference = meetingWikiReference(path, local && path === featuredPath ? featuredContent : undefined);
+                              const sourceTitle = reference.meeting && (meetingTitles.get(reference.meeting) || "Linked meeting");
+                              return (
+                                <tr key={`${wsId}:${path}`}>
+                                  <td>
+                                    <button type="button" className={styles.libraryDocument} onClick={() => openPage(path, wsId)}>
+                                      <WebIcon name={category.icon} size={15} />
+                                      <span>{local ? libraryPageTitle(path) : `${friendlyPageTitle(path)} in ${wsName}`}</span>
+                                    </button>
+                                    {devView && <span className={styles.devPathLine}>{path}</span>}
+                                  </td>
+                                  <td>{category.singular}</td>
+                                  <td>{sourceTitle || "—"}</td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                        {libraryRows.length > libraryLimit && (
+                          <button type="button" className={styles.btn}
+                            onClick={() => setLibraryLimit(libraryLimit + 24)}>Show more documents</button>
                         )}
-                      </div>
+                      </>
+                    ) : (
+                      <p className={styles.sourceHint} role="status">
+                        {searchingContent ? "Searching inside pages…"
+                          : query ? "No documents match your search."
+                          : meetingNotesOnly ? "No meeting notes in this space."
+                          : activeWs.readOnly ? "There are no documents in this space yet."
+                          : "Start with a page or upload a file."}
+                      </p>
                     )}
-                  </div>
+                  </section>
 
-                  {/* Explore Shortcuts */}
-                  <div className={styles.exploreGrid}>
-                    <button
-                      type="button"
-                      className={styles.exploreCard}
-                      onClick={() => setActiveTab("graph")}
-                    >
-                      <WebIcon name="network" size={18} />
-                      <div>
-                        <div className={styles.exploreTitle}>Connections Map</div>
-                        <div className={styles.exploreDesc}>
-                          Explore your glowing constellation of pages, people &amp; projects ({mappablePageCount} items)
-                        </div>
-                      </div>
-                    </button>
-
-                    {hasGlobal && activeWs?.kind !== "global" && (
-                      <button
-                        type="button"
-                        className={styles.exploreCard}
-                        onClick={() => {
-                          setSelectedWsId("global");
-                          setSelectedPath(null);
-                        }}
-                      >
-                        <WebIcon name="bookOpen" size={18} />
-                        <div>
-                          <div className={styles.exploreTitle}>Templates &amp; Guides</div>
-                          <div className={styles.exploreDesc}>
-                            Browse built-in handbooks and ready-to-use templates
-                          </div>
-                        </div>
+                  <div className={styles.libraryFooter}>
+                    {activeWs.kind !== "global" && (
+                      <>
+                        <button type="button" className={styles.btn} onClick={() => setActiveTab("sync")}>
+                          <WebIcon name="sliders" size={13} /> Space settings
+                        </button>
+                        <button type="button" className={styles.btn} disabled={busy}
+                          onClick={() => handleToggleMount(activeWs)}
+                          title="Choose whether Tina can read and cite pages from this space">
+                          {activeWs.mounted ? "Tina can read this space" : "Tina access paused"}
+                        </button>
+                      </>
+                    )}
+                    {hasGlobal && activeWs.kind !== "global" && (
+                      <button type="button" className={styles.btn}
+                        onClick={() => { setSelectedWsId("global"); setSelectedPath(null); }}>
+                        Templates &amp; Guides
                       </button>
                     )}
                   </div>
@@ -2446,7 +2486,7 @@ export function KnowledgeView({
               <div className={styles.docBodySplit}>
                 <div className={styles.docScroll}>
                   <div className={styles.docInner} style={editing ? { maxWidth: 960 } : undefined}>
-                    {docLoading ? (
+                    {docLoading || loadedDocKey !== `${activeWs.slug ?? ""}/${selectedPath}` ? (
                       <p className={styles.cardSub}>Opening page…</p>
                     ) : isFilePreview ? (
                       <div className={styles.fileCard}>
@@ -2509,12 +2549,6 @@ export function KnowledgeView({
                       />
                     ) : doc && parsedDoc ? (
                       <>
-                        <MeetingWikiSourceStatus
-                          path={selectedPath}
-                          slug={activeWs?.slug}
-                          content={doc.content}
-                        />
-
                         {/* Clean Notion-Style Page Header */}
                         <div className={styles.pageHeader}>
                           <div className={styles.pageMetaRow}>
@@ -2531,16 +2565,6 @@ export function KnowledgeView({
                                 <span>{m.value}</span>
                               </span>
                             ))}
-                            {sourceMeetingId && onOpenMeeting && (
-                              <button
-                                type="button"
-                                className={styles.tinyBtn}
-                                onClick={() => onOpenMeeting(sourceMeetingId)}
-                              >
-                                <WebIcon name="video" size={12} />
-                                <span>Open source meeting</span>
-                              </button>
-                            )}
                           </div>
 
                           <h1 className={styles.pageTitle}>{parsedDoc.displayTitle}</h1>
@@ -2558,6 +2582,40 @@ export function KnowledgeView({
                           )}
                         </div>
 
+                        {selectedSource?.meeting && (
+                          <div className={styles.meetingProvenance}>
+                            <div>
+                              <span>Source meeting</span>
+                              <strong>{meetingTitles.get(selectedSource.meeting) || "Linked meeting"}</strong>
+                            </div>
+                            <div className={styles.libraryActions}>
+                              <button type="button" className={styles.knowledgeLink} onClick={() => {
+                                setContextView("sources");
+                                setCopilotOpen(false);
+                                requestAnimationFrame(() => {
+                                  contextRef.current?.focus({ preventScroll: true });
+                                  contextRef.current?.scrollIntoView?.({ block: "nearest" });
+                                });
+                              }}>View sources</button>
+                              {selectedSource.answer ? (
+                                <a className={styles.knowledgeLink}
+                                  href={"/meetings/" + selectedSource.meeting + "?answer=" + selectedSource.answer}>
+                                  Open source meeting
+                                </a>
+                              ) : onOpenMeeting && (
+                                <button type="button" className={styles.knowledgeLink}
+                                  onClick={() => onOpenMeeting(selectedSource.meeting!)}>Open source meeting</button>
+                              )}
+                            </div>
+                            {selectedSource.answer && checkedSource?.state !== "verified" && (
+                              <p role="status" className={styles.sourceHint}>
+                                {checkedSource?.state === "stale" ? "Meeting sources have changed. Check before using this note."
+                                  : checkedSource?.state === "unavailable" ? "Could not verify the meeting sources."
+                                  : "Checking meeting sources…"}
+                              </p>
+                            )}
+                          </div>
+                        )}
                         <div ref={docProseRef} className={styles.docProse}>
                           <DocNavContext.Provider value={handleDocNavigate}>
                             <DocMetaContext.Provider value={{ path: selectedPath, slug: activeWs?.slug }}>
@@ -2573,43 +2631,64 @@ export function KnowledgeView({
                 </div>
 
                 {showOutlineRail && (
-                  <aside className={styles.outlineRail} aria-label="Page outline and mentions">
-                    {outlineHeadings.length > 0 && (
-                      <div className={styles.outlineSection}>
-                        <div className={styles.outlineHead}>On this page</div>
-                        {outlineHeadings.map((h, i) => (
-                          <button
-                            key={`${h.text}-${i}`}
-                            type="button"
-                            className={`${styles.outlineItem} ${h.level === 3 ? styles.outlineSub : ""}`}
-                            onClick={() => scrollToHeading(h.text)}
-                          >
-                            {h.text}
-                          </button>
-                        ))}
+                  <aside ref={contextRef} tabIndex={-1} className={styles.outlineRail} aria-label="Page context">
+                    <div className={styles.contextActions}>
+                      <button type="button" className={styles.contextButton} aria-pressed={contextView === "outline"}
+                        onClick={() => setContextView(contextView === "outline" ? null : "outline")}>Outline</button>
+                      {selectedSource?.meeting && (
+                        <button type="button" className={styles.contextButton} aria-pressed={contextView === "sources"}
+                          onClick={() => setContextView(contextView === "sources" ? null : "sources")}>Sources</button>
+                      )}
+                      <button type="button" className={styles.contextButton} aria-label="Ask Tina about this page"
+                        onClick={() => setCopilotOpen(true)}>Ask Tina</button>
+                    </div>
+                    {contextView === "sources" && selectedSource?.meeting && (
+                      <section className={styles.outlineSection} aria-label="Transcript sources">
+                        {selectedSource.answer
+                          ? <MeetingSourceList meeting={selectedSource.meeting} check={checkedSource} />
+                          : <p className={styles.sourceHint}>Open the source meeting to browse its transcript.</p>}
+                      </section>
+                    )}
+                    {contextView === "outline" && (
+                      <div className={styles.contextContent}>
+                        {outlineHeadings.length > 0 && (
+                          <div className={styles.outlineSection}>
+                            <div className={styles.outlineHead}>On this page</div>
+                            {outlineHeadings.map((h, i) => (
+                              <button
+                                key={`${h.text}-${i}`}
+                                type="button"
+                                className={`${styles.outlineItem} ${h.level === 3 ? styles.outlineSub : ""}`}
+                                onClick={() => scrollToHeading(h.text)}
+                              >
+                                {h.text}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
+                        <div className={styles.outlineSection}>
+                          <div className={styles.outlineHead}>Mentioned in ({backlinks.length})</div>
+                          {backlinksLoading ? (
+                            <span className={styles.cardSub}>Checking links…</span>
+                          ) : backlinks.length === 0 ? (
+                            <span className={styles.cardSub}>No other pages link here yet.</span>
+                          ) : (
+                            backlinks.map((bl) => (
+                              <button
+                                key={`${bl.path}:${bl.line}`}
+                                type="button"
+                                className={styles.inspectorLinkRow}
+                                onClick={() => openPage(bl.path)}
+                              >
+                                <WebIcon name="link" size={12} />
+                                <span className={styles.treeLabel}>{friendlyPageTitle(bl.path)}</span>
+                              </button>
+                            ))
+                          )}
+                        </div>
                       </div>
                     )}
-
-                    <div className={styles.outlineSection}>
-                      <div className={styles.outlineHead}>Mentioned in ({backlinks.length})</div>
-                      {backlinksLoading ? (
-                        <span className={styles.cardSub}>Checking links…</span>
-                      ) : backlinks.length === 0 ? (
-                        <span className={styles.cardSub}>No other pages link here yet.</span>
-                      ) : (
-                        backlinks.map((bl) => (
-                          <button
-                            key={`${bl.path}:${bl.line}`}
-                            type="button"
-                            className={styles.inspectorLinkRow}
-                            onClick={() => openPage(bl.path)}
-                          >
-                            <WebIcon name="link" size={12} />
-                            <span className={styles.treeLabel}>{friendlyPageTitle(bl.path)}</span>
-                          </button>
-                        ))
-                      )}
-                    </div>
                   </aside>
                 )}
               </div>

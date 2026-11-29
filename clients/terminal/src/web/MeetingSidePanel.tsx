@@ -7,6 +7,7 @@
  *     (matching TINA Chrome Extension), with search, speaker/question/topic/TINA filters,
  *     bilingual VI/EN/Song ngữ translation, source citations, and audio sync. */
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { wikiAnswerIdFromSearch } from "../app/meetingRoute";
 import { WebIcon } from "./Icons";
 import { AgentActivitySteps } from "./AgentActivitySteps";
 import { LucianThinkingText } from "./lucian/LucianThinkingText";
@@ -529,7 +530,7 @@ export function MeetingSidePanel({
     setTinaOnly(false);
     setOpenSourceReplyId(null);
     setHighlightedKeys({});
-    setAskMode("chat");
+    setAskMode(wikiAnswerIdFromSearch(window.location.search) ? "citations" : "chat");
 
     if (meetingsOnly) return;
 

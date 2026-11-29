@@ -4,6 +4,7 @@
  *  Meeting Memory facts, Discussion Review signals, bilingual translation, multi-fragment audio
  *  playback, grounded Ask Tina SSE streaming, Share session, inline Rename, BotControls, and tools. */
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import { wikiAnswerIdFromSearch } from "../app/meetingRoute";
 import { WebIcon } from "./Icons";
 import { WebAvatar } from "./Avatar";
 import { Markdown } from "../ui-kit/Markdown";
@@ -421,10 +422,10 @@ export function MeetingDetailView({
     setPlaybackPosition(null);
   }, [meetingId]);
 
-  // Honor ?askTina=1 query param
   useEffect(() => {
     if (typeof window === "undefined") return;
     const url = new URL(window.location.href);
+    if (!meetingsOnly && wikiAnswerIdFromSearch(url.search)) setSideTab("ask");
     if (url.searchParams.get("askTina") === "1") {
       setSideTab("ask");
       url.searchParams.delete("askTina");
@@ -434,7 +435,7 @@ export function MeetingDetailView({
         /* ignore sandboxed history */
       }
     }
-  }, [meetingId]);
+  }, [meetingId, meetingsOnly]);
 
   // Close popovers on outside click / Escape
   useEffect(() => {

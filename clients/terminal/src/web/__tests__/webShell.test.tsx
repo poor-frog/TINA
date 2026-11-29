@@ -1027,6 +1027,15 @@ describe("WebShell production UI (Option A & Option B)", () => {
     });
   });
 
+  it.each(["101", "102"])("opens Wiki citations directly from an answer link for meeting %s", async (meetingId) => {
+    mockEnvironment({ admin: true });
+    const answer = "a".repeat(32);
+    window.history.replaceState({}, "", `/meetings/${meetingId}?answer=${answer}`);
+    render(<WebShell initialMeetingId={meetingId} />);
+    expect((await screen.findByTestId("real-meeting-knowledge")).textContent).toContain(meetingId);
+    expect(window.location.search).toBe(`?answer=${answer}`);
+  });
+
   it("enables Live Assist on live meetings, shows Speaker Talk Time, and honors Personal/Team Settings", async () => {
     mockEnvironment({ admin: true });
     render(<WebShell initialMeetingId="101" />);

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, waitFor, cleanup, within } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor, cleanup, within } from "@testing-library/react";
 import { KnowledgeView } from "../KnowledgeView";
 import {
   buildNewPageTemplate,
@@ -329,7 +329,7 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
     // Friendly Library Overview home screen loads with clean titles & stripped upload hash
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: "My Space" })).toBeTruthy();
-      expect(screen.getByText("Create a page")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "New page" })).toBeTruthy();
       expect(screen.getAllByText("Q4-Report.pdf").length).toBeGreaterThan(0);
     });
 
@@ -361,6 +361,124 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
       expect(screen.getByTestId("mdx-doc").textContent).toContain("Shared platform guide.");
     });
     expect(screen.queryByRole("button", { name: /^Edit$/i })).toBeNull();
+  });
+
+  it("keeps the active library when an upload to the previous workspace finishes", async () => {
+    const fallback = vi.mocked(fetch).getMockImplementation()!;
+    let resolveUpload!: (response: Response) => void;
+    const upload = new Promise<Response>((resolve) => { resolveUpload = resolve; });
+    vi.mocked(fetch).mockImplementation((input, init) => String(input).startsWith("/api/workspace/upload")
+      ? upload : fallback(input, init));
+    render(<KnowledgeView onAskTina={vi.fn()} />);
+    const library = screen.getByRole("region", { name: "Documents" });
+    await within(library).findByRole("button", { name: "Q4-Report.pdf" });
+    fireEvent.change(screen.getByLabelText("Upload files"), {
+      target: { files: [new File(["Fixture"], "upload.txt")] },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Switch space/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Team Alpha/i }));
+    await within(library).findByRole("button", { name: "Team Notes" });
+    resolveUpload(Response.json({ files: [{ name: "upload.txt", path: "uploads/upload.txt" }] }));
+    await screen.findByText("Uploaded 1 file(s) to My Space.");
+    expect(within(library).queryByText("Loading library…")).toBeNull();
+    expect(within(library).getByRole("button", { name: "Team Notes" })).toBeTruthy();
+  });
+
+  it("shows full-text matches in the library and opens a result from another workspace", async () => {
+    render(<KnowledgeView onAskTina={vi.fn()} />);
+    const library = screen.getByRole("region", { name: "Documents" });
+    await within(library).findByRole("button", { name: "Q4-Report.pdf" });
+    fireEvent.change(screen.getByRole("searchbox", { name: "Search knowledge" }), {
+      target: { value: "Works on" },
+    });
+    expect(within(library).queryByText("No documents match your search.")).toBeNull();
+    await within(library).findByRole("button", { name: "Alice" });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Search all spaces" }));
+    fireEvent.click(await within(library).findByRole("button", { name: "TINA Handbook in Templates & Guides" }));
+    expect(await screen.findByText(/Shared platform guide/)).toBeTruthy();
+  });
+
+  it("ignores older full-text results when the search query changes", async () => {
+    const fallback = vi.mocked(fetch).getMockImplementation()!;
+    let resolveFirst!: (response: Response) => void;
+    const first = new Promise<Response>((resolve) => { resolveFirst = resolve; });
+    const oldResult = vi.fn(() => first);
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      const url = new URL(String(input), window.location.origin);
+      if (url.pathname === "/api/workspace/search") {
+        return url.searchParams.get("q") === "old query"
+          ? oldResult()
+          : Promise.resolve(Response.json({ hits: [], bounded: false }));
+      }
+      return fallback(input, init);
+    });
+    render(<KnowledgeView onAskTina={vi.fn()} />);
+    const library = screen.getByRole("region", { name: "Documents" });
+    await within(library).findByRole("button", { name: "Q4-Report.pdf" });
+    const search = screen.getByRole("searchbox", { name: "Search knowledge" });
+    fireEvent.change(search, { target: { value: "old query" } });
+    await waitFor(() => expect(oldResult).toHaveBeenCalled());
+    fireEvent.change(search, { target: { value: "new query" } });
+    await within(library).findByText("No documents match your search.");
+    await act(async () => {
+      resolveFirst(Response.json({ hits: [{ path: "README.md", line: 1, text: "old query" }] }));
+    });
+    expect(within(library).getByText("No documents match your search.")).toBeTruthy();
+    expect(within(library).queryByRole("button", { name: "Space Home" })).toBeNull();
+  });
+
+  it("hides verified excerpts and audio while updated meeting sources are rechecked", async () => {
+    const answer = "a".repeat(32);
+    const path = `wiki/meetings/17/${answer}.md`;
+    const fallback = vi.mocked(fetch).getMockImplementation()!;
+    let resolveCheck!: (response: Response) => void;
+    const pendingCheck = new Promise<Response>((resolve) => { resolveCheck = resolve; });
+    let rechecking = false;
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.startsWith("/api/workspace/tree") && !url.includes("slug=")) {
+        return Promise.resolve(Response.json({ files: [path, "README.md"] }));
+      }
+      if (url.startsWith("/api/workspace/document") && url.includes(answer)) {
+        return Promise.resolve(Response.json({
+          content: "# Launch decisions\n\n## Kickoff\nWe agreed on Thursday.",
+          sha256: "c".repeat(64), writable: true,
+        }));
+      }
+      if (url === `/api/workspace/meeting-knowledge/17/answers/${answer}`) {
+        if (rechecking) return pendingCheck;
+        return Promise.resolve(Response.json({
+          stale: false,
+          sources: [{
+            id: "s0", kind: "transcript", quote: "Let's start on Thursday.", speaker_name: "Linh",
+            start_ms: 12000, segment_id: "segment-3", audio_available: true,
+          }],
+        }));
+      }
+      return fallback(input, init);
+    });
+    render(<KnowledgeView onAskTina={vi.fn()} meetings={[{ id: "17", title: "Launch sync" }]} />);
+    await screen.findByRole("heading", { name: "Launch decisions" });
+    const library = screen.getByRole("region", { name: "Documents" });
+    fireEvent.click(within(library).getByRole("button", { name: "Meeting notes" }));
+    expect(within(library).queryByRole("button", { name: "Space Home" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Open meeting note" }));
+    const sourceLink = await screen.findByRole("link", { name: "Open source meeting" });
+    expect(sourceLink.getAttribute("href")).toBe(`/meetings/17?answer=${answer}`);
+    fireEvent.click(screen.getByRole("button", { name: "View sources" }));
+    const context = screen.getByRole("complementary", { name: "Page context" });
+    fireEvent.click(await within(context).findByRole("button", { name: /0:12/ }));
+    expect(within(context).getByLabelText("Play source audio at 0:12").getAttribute("src"))
+      .toBe("/api/transcripts/by-id/17/segments/segment-3/audio");
+    rechecking = true;
+    act(() => { window.dispatchEvent(new CustomEvent("tina:transcript-corrected", { detail: { meetingId: "17" } })); });
+    expect(screen.getByText("Checking meeting sources…")).toBeTruthy();
+    expect(within(context).queryByText("Let's start on Thursday.")).toBeNull();
+    expect(within(context).queryByLabelText("Play source audio at 0:12")).toBeNull();
+    resolveCheck(Response.json({}, { status: 403 }));
+    await screen.findByText("Could not verify the meeting sources.");
+    expect(within(context).queryByText("Let's start on Thursday.")).toBeNull();
+    expect(within(context).queryByLabelText("Play source audio at 0:12")).toBeNull();
   });
 
   it("hides YAML frontmatter in Clean Editor while preserving entity metadata transparently on save", async () => {

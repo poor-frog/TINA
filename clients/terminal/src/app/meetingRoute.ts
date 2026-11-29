@@ -35,6 +35,11 @@ export function meetingPath(id: string): string {
   return isMeetingRouteId(v) ? `${MEETING_ROUTE_PREFIX}${encodeURIComponent(v)}` : "/";
 }
 
+export function wikiAnswerIdFromSearch(search: string): string | null {
+  const id = new URLSearchParams(search).get("answer");
+  return id && /^[0-9a-f]{32}$/.test(id) ? id : null;
+}
+
 /** The meeting id carried by a pathname, or null when the path is not a meeting route.
  *  Tolerates a trailing slash and percent-encoding; rejects extra segments and bad ids. */
 export function meetingIdFromPath(pathname: string | null | undefined): string | null {

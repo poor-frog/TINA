@@ -1,4 +1,5 @@
-/* Knowledge Hub v3 — Notion-style scoped CSS Module harmonizing with .tina-web Obsidian Dark & Paper Light */
+/* Hallmark · v2.0.0 · scope: app · genre: modern-minimal · theme: TINA · signature: a meeting note beside its verified transcript sources */
+/* Hallmark · pre-emit critique: P4 H5 E4 S4 R5 V4 · weakest: S, used real source excerpts in the main overview. */
 
 .shell {
   flex: 1;
@@ -359,25 +360,46 @@
 }
 
 .searchBox {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 9px;
-  height: 33px;
-  border-radius: 8px;
-  border: 1px solid var(--tw-line);
-  background: var(--tw-bg);
+  position: relative;
   color: var(--tw-text-3);
 }
 
+.searchBox > svg,
+.searchBox > button {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.searchBox > svg {
+  left: 12px;
+  pointer-events: none;
+}
+
+.searchBox > button {
+  right: 8px;
+  padding: 4px;
+}
+
 .searchBox input {
-  flex: 1;
+  width: 100%;
+  height: 36px;
   min-width: 0;
-  border: 0;
-  outline: 0;
-  background: transparent;
+  padding: 0 32px;
+  border: 1px solid var(--tw-text-4);
+  border-radius: 8px;
+  background: var(--tw-bg);
   color: var(--tw-text);
-  font-size: 12.5px;
+  font-size: 13px;
+}
+
+.searchBox input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.searchBox :is(input, button):focus-visible {
+  outline: 2px solid var(--tw-mint);
+  outline-offset: 2px;
 }
 
 .chipRow {
@@ -396,7 +418,7 @@
   color: var(--tw-text-3);
   border: 1px solid var(--tw-line-soft);
   background: transparent;
-  transition: all 120ms ease;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
 }
 
 .chip:hover {
@@ -771,7 +793,7 @@
   font-size: 12.5px;
   font-weight: 500;
   color: var(--tw-text-3);
-  transition: all 120ms ease;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
 }
 
 .tabBtn:hover {
@@ -815,249 +837,374 @@
   border-color: rgba(145, 215, 190, 0.3);
 }
 
-/* ── Library Overview Home Screen ────────────────────────────────────── */
+/* Library and meeting sources */
 .overviewWrap {
-  max-width: 860px;
-  margin: 0 auto;
+  max-width: 1080px;
+  margin-inline: auto;
   display: flex;
   flex-direction: column;
   gap: 28px;
 }
 
-.overviewHero {
+.overviewHero,
+.overviewSectionHead,
+.meetingProvenance {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  gap: 16px;
-}
-
-.overviewBadges {
-  display: flex;
-  align-items: center;
-  gap: 8px;
   flex-wrap: wrap;
-  margin-bottom: 10px;
+  gap: 12px;
 }
 
-.tinaAccessPill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 24px;
-  padding: 0 10px;
-  border-radius: 999px;
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--tw-text-2);
-  border: 1px solid var(--tw-line);
-  background: var(--tw-card);
+.overviewHero > div:first-child {
+  min-width: 0;
 }
 
-.tinaAccessPill:hover {
-  border-color: var(--tw-line-strong);
-  background: var(--tw-raised);
+.overviewTitle,
+.featuredCopy h2,
+.pageTitle {
+  overflow-wrap: break-word;
+  min-width: 0;
+  text-wrap: balance;
 }
 
 .overviewTitle {
   margin: 0;
   font-family: var(--tw-font-display);
-  font-size: 30px;
+  font-size: clamp(32px, 3.5vw, 48px);
   font-weight: 700;
-  letter-spacing: -0.025em;
+  line-height: 1.08;
+  letter-spacing: -0.04em;
   color: var(--tw-text);
 }
 
 .overviewSub {
-  margin: 6px 0 0;
+  margin: 8px 0 0;
+  max-width: 62ch;
+  color: var(--tw-text-3);
   font-size: 14px;
   line-height: 1.55;
-  color: var(--tw-text-3);
-  max-width: 620px;
+  overflow-wrap: anywhere;
 }
 
-.quickActionGrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-  gap: 12px;
-}
-
-.quickActionCard {
+.libraryActions,
+.libraryFooter {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 6px;
-  padding: 16px 18px;
-  border-radius: 13px;
-  border: 1px solid var(--tw-line-soft);
-  background: var(--tw-card);
-  text-align: left;
-  transition: border-color 140ms ease, background 140ms ease, transform 140ms ease;
-}
-
-.quickActionCard:hover {
-  border-color: rgba(145, 215, 190, 0.4);
-  background: var(--tw-raised);
-  transform: translateY(-1px);
-}
-
-.quickActionIcon {
-  width: 34px;
-  height: 34px;
-  border-radius: 9px;
-  display: inline-flex;
   align-items: center;
-  justify-content: center;
-  background: var(--tw-surface-teal);
-  color: var(--tw-mint-bright);
-  margin-bottom: 2px;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
-.quickActionTitle {
-  font-size: 14px;
-  font-weight: 600;
+.libraryActions .btn,
+.libraryFooter .btn,
+.overviewSection .btn {
+  min-height: 36px;
+}
+
+.libraryFooter {
+  border-top: 1px solid var(--tw-line);
+  padding-top: 12px;
+}
+
+.featuredMeeting {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  background: color-mix(in srgb, var(--tw-surface-teal) 40%, var(--tw-bg));
+  border: 1px solid color-mix(in oklch, var(--tw-mint) 28%, var(--tw-line));
+  border-radius: 16px;
+}
+
+.featuredCopy,
+.featuredSources {
+  min-width: 0;
+  padding: 24px 28px;
+}
+
+.featuredCopy {
+  align-self: center;
+}
+
+.featuredCopy h2 {
+  margin: 0;
+  max-width: 24ch;
+  font-family: var(--tw-font-display);
+  font-size: clamp(24px, 2.5vw, 36px);
+  font-weight: 650;
+  letter-spacing: -0.035em;
+  line-height: 1.15;
   color: var(--tw-text);
 }
 
-.quickActionDesc {
-  font-size: 12.5px;
-  line-height: 1.45;
+.featuredCopy p {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 12px 0 8px;
+  color: var(--tw-text-2);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.featuredSources {
+  border-left: 1px solid var(--tw-line-strong);
+}
+
+.featuredSources h3 {
+  margin: 0 0 8px;
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.sourceList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.sourceList li + li {
+  border-top: 1px solid var(--tw-line-strong);
+}
+
+.sourceJump {
+  display: grid;
+  width: 100%;
+  min-height: 44px;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  gap: 12px;
+  padding: 8px 4px;
+  text-align: left;
+  font-size: 13px;
+  color: var(--tw-text);
+}
+
+.sourceJump:hover,
+.sourceJump[aria-expanded="true"] {
+  background: var(--tw-surface-teal);
+}
+
+.sourceTime,
+.knowledgeLink {
+  color: var(--tw-mint);
+}
+
+.sourceTime {
+  font-variant-numeric: tabular-nums;
+}
+
+.sourceExcerpt {
+  display: grid;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+
+.sourceExcerpt > span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: clip;
+}
+
+.sourceDetail {
+  border-left: 2px solid var(--tw-mint);
+  padding: 8px 12px;
+  margin: 4px 0 8px;
+  background: var(--tw-card);
+  overflow-wrap: anywhere;
+}
+
+.sourceDetail blockquote {
+  margin: 4px 0 0;
+  font-size: 13px;
+}
+
+.sourceDetail audio {
+  width: 100%;
+  margin-top: 8px;
+}
+
+.sourceDetail small,
+.sourceExcerpt small,
+.sourceHint {
   color: var(--tw-text-3);
+  font-size: 13px;
+}
+
+.sourceHint {
+  margin: 0;
+  padding-block: 8px;
+}
+
+.knowledgeLink {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  font-size: 13px;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  text-align: left;
+}
+
+.knowledgeLink:hover {
+  color: var(--tw-text);
 }
 
 .overviewSection {
+  min-width: 0;
   display: flex;
   flex-direction: column;
+  align-items: flex-start;
   gap: 12px;
 }
 
 .overviewSectionHead {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
+  width: 100%;
 }
 
 .overviewSectionHead h2 {
   margin: 0;
   font-family: var(--tw-font-display);
-  font-size: 16px;
-  font-weight: 600;
-  color: var(--tw-text);
+  font-size: 21px;
+  font-weight: 650;
 }
 
-.pageCardGrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
-  gap: 10px;
-}
-
-.pageCard {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 14px 15px;
-  border-radius: 11px;
-  border: 1px solid var(--tw-line-soft);
-  background: var(--tw-card);
-  text-align: left;
-  transition: border-color 120ms ease, background 120ms ease;
-}
-
-.pageCard:hover {
-  border-color: rgba(145, 215, 190, 0.36);
-  background: var(--tw-raised);
-}
-
-.pageCardTop {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.pageCardIcon {
+.overviewSectionHead button[aria-pressed="true"] {
+  background: var(--tw-surface-teal);
   color: var(--tw-mint);
-  display: inline-flex;
 }
 
-.pageCardTitle {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--tw-text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.libraryTable {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  text-align: left;
 }
 
-.pageCardPath {
-  font-family: var(--mono);
-  font-size: 11px;
-  color: var(--tw-text-4);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.emptyCard {
-  padding: 32px 24px;
-  border-radius: 13px;
-  border: 1px dashed var(--tw-line-strong);
-  background: var(--tw-card);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-  gap: 10px;
+.libraryTable :is(th, td) {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--tw-line);
   color: var(--tw-text-3);
-}
-
-.emptyCard h3 {
-  margin: 0;
-  font-size: 15px;
-  color: var(--tw-text);
-}
-
-.emptyCard p {
-  margin: 0;
-  max-width: 420px;
   font-size: 13px;
-  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
-.exploreGrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 10px;
+.libraryTable :is(th, td):first-child {
+  padding-left: 0;
+  width: 52%;
 }
 
-.exploreCard {
+.libraryTable td:first-child {
+  padding-block: 0;
+}
+
+.libraryDocument {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 13px 16px;
-  border-radius: 11px;
-  border: 1px solid var(--tw-line-soft);
-  background: var(--tw-chrome);
-  color: var(--tw-mint);
+  gap: 8px;
+  width: 100%;
+  min-height: 44px;
   text-align: left;
-  transition: border-color 120ms ease, background 120ms ease;
-}
-
-.exploreCard:hover {
-  border-color: rgba(145, 215, 190, 0.35);
-  background: var(--tw-card);
-}
-
-.exploreTitle {
-  font-size: 13.5px;
+  color: var(--tw-text);
+  line-height: 1.35;
   font-weight: 600;
+  padding-block: 8px;
+}
+
+.libraryDocument svg {
+  flex: none;
+  color: var(--tw-mint);
+}
+
+.libraryDocument:hover {
+  color: var(--tw-mint);
+}
+
+.meetingProvenance {
+  margin-block: 16px 24px;
+  padding: 8px 16px;
+  border-left: 2px solid var(--tw-mint);
+  background: color-mix(in srgb, var(--tw-surface-teal) 40%, var(--tw-bg));
+  overflow-wrap: anywhere;
+}
+
+.meetingProvenance span,
+.meetingProvenance strong {
+  display: block;
+}
+
+.meetingProvenance span {
+  color: var(--tw-text-3);
+  font-size: 13px;
+}
+
+.meetingProvenance strong {
+  color: var(--tw-text);
+  font-weight: 650;
+}
+
+.meetingProvenance > p {
+  flex-basis: 100%;
+  padding: 0;
+}
+
+.contextActions,
+.contextContent {
+  display: flex;
+  gap: 4px;
+}
+
+.contextContent {
+  flex-direction: column;
+  gap: 16px;
+}
+
+.contextButton {
+  min-height: 44px;
+  padding-inline: 8px;
+  border-bottom: 2px solid transparent;
+  color: var(--tw-text-3);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.contextButton:hover,
+.contextButton[aria-pressed="true"] {
   color: var(--tw-text);
 }
 
-.exploreDesc {
-  font-size: 12px;
-  color: var(--tw-text-3);
-  margin-top: 2px;
+.contextButton[aria-pressed="true"] {
+  border-bottom-color: var(--tw-mint);
+}
+
+.shell :is(.libraryActions button, .libraryFooter button, .overviewSection button, .knowledgeLink, .sourceJump, .contextButton):focus-visible {
+  outline: 2px solid var(--tw-mint);
+  outline-offset: 2px;
+}
+
+@media (max-width: 760px) {
+  .featuredMeeting {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .featuredCopy,
+  .featuredSources {
+    padding: 20px;
+  }
+
+  .featuredSources {
+    border-left: 0;
+    border-top: 1px solid var(--tw-line-strong);
+  }
+}
+
+@media (max-width: 520px) {
+  .libraryTable :is(th, td):first-child {
+    width: 66%;
+  }
+
+  .libraryTable :is(th, td):last-child {
+    display: none;
+  }
 }
 
 /* ── Documents Pane & Clean Notion Page Header ───────────────────────── */
@@ -1081,7 +1228,7 @@
   color: var(--tw-text-2);
   border: 1px solid var(--tw-line);
   background: var(--tw-card);
-  transition: all 120ms ease;
+  transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
 }
 
 .btn:hover:not(:disabled) {
@@ -1098,13 +1245,13 @@
 .btnPrimary {
   background: var(--tw-teal);
   border-color: var(--tw-teal);
-  color: #f4fbf8;
+  color: var(--tw-on-teal);
 }
 
 .btnPrimary:hover:not(:disabled) {
   background: var(--tw-teal-hover);
   border-color: var(--tw-teal-hover);
-  color: #ffffff;
+  color: var(--tw-on-teal);
 }
 
 .btnDanger {
@@ -2216,12 +2363,10 @@
 }
 
 .outlineHead {
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--tw-text-4);
-  margin-bottom: 2px;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--tw-text-2);
+  margin-bottom: 4px;
 }
 
 .outlineItem {
@@ -3034,7 +3179,6 @@
 :global(html[data-theme="light"]) .tabBtnActive,
 :global(html[data-theme="light"]) .chipActive,
 :global(html[data-theme="light"]) .categoryPill,
-:global(html[data-theme="light"]) .quickActionIcon,
 :global(html[data-theme="light"]) .copilotBrandIcon,
 :global(html[data-theme="light"]) .copilotStarterIcon,
 :global(html[data-theme="light"]) .copilotAgentAvatar,
@@ -3086,8 +3230,17 @@
 }
 
 @media (max-width: 1180px) {
+  .docBodySplit:has(.outlineRail) {
+    display: block;
+    overflow-y: auto;
+  }
+  .docBodySplit:has(.outlineRail) > .docScroll {
+    overflow: visible;
+  }
   .outlineRail {
-    display: none;
+    width: auto;
+    border-left: 0;
+    border-top: 1px solid var(--tw-line);
   }
   .editorGridSplit {
     grid-template-columns: 1fr;

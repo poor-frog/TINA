@@ -410,6 +410,7 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
             {view === "knowledge" && !meetOnly && (
               <KnowledgeView
                 onAskTina={askTina}
+                meetings={meetings}
                 onOpenGitHubSettings={openGitHubSettings}
                 onOpenMeeting={openMeeting}
                 initialTarget={pendingKnowledge}

@@ -1,13 +1,11 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { wikiAnswerIdFromSearch } from '../app/meetingRoute';
 import { invalidateDocLinkCaches, useOpenEntity } from '../ui-kit/docLinks';
 import { MeetingFactReviews, type FactItem } from './MeetingFactReviews';
 import { MeetingVoiceDrafts } from './MeetingVoiceDrafts';
+import { meetingSourceClock as clock, meetingWikiReference, useMeetingWikiSource, type MeetingWikiCitation as Source } from './meetingWikiSource';
 
-interface Source {
-  id: string; kind: 'transcript' | 'document'; quote: string; path?: string; meeting_id?: number; meeting_title?: string;
-  segment_id?: string; revision?: number; speaker_name?: string; start_ms?: number; audio_available?: boolean;
-}
 interface Answer {
   id: string; question: string; claims: Array<{ text: string; source_ids: string[] }>;
   sources: Source[]; stale: boolean; saved_path: string | null;
@@ -15,34 +13,16 @@ interface Answer {
 }
 interface Knowledge { documents: Array<{ path: string; title: string }>; answers: Answer[]; segment_count: number; facts?: FactItem[] }
 const button = { background: 'var(--panel2)', color: 'var(--t1)', border: '1px solid var(--line2)', borderRadius: 6, padding: '5px 9px', cursor: 'pointer', fontSize: 12 } as const;
-const clock = (ms?: number) => ms == null ? '' : ms > 1e12
-  ? new Date(ms).toLocaleTimeString() : `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
-
 export function MeetingWikiSourceStatus({ path, slug, content }: { path: string; slug?: string; content?: string }) {
-  const match = /^wiki\/meetings\/(\d+)\/([0-9a-f]{32})\.md$/.exec(path);
-  const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---/.exec(content || '')?.[1] || '';
-  const meeting = match?.[1] || /^meeting_id:\s*[\"']?(\d+)[\"']?\s*$/m.exec(frontmatter)?.[1];
-  const answer = match?.[2] || /^meeting_answer_id:\s*[\"']?([0-9a-f]{32})[\"']?\s*$/m.exec(frontmatter)?.[1];
-  const [status, setStatus] = useState('Đang kiểm tra nguồn cuộc họp…');
-  useEffect(() => {
-    if (!meeting || !answer) return;
-    let alive = true;
-    async function check() {
-      try {
-        const query = slug ? `?slug=${encodeURIComponent(slug)}` : '';
-        const response = await fetch(`/api/workspace/meeting-knowledge/${meeting}/answers/${answer}${query}`, { cache: 'no-store' });
-        if (!response.ok) throw new Error();
-        const data = await response.json();
-        if (alive) setStatus(data.stale ? 'Nguồn đã thay đổi — hãy kiểm tra lại trước khi dùng trang Wiki này.' : 'Nguồn cuộc họp đã được kiểm tra. Nội dung AI vẫn cần người đọc xác nhận.');
-      } catch { if (alive) setStatus('Chưa kiểm tra được nguồn. Đừng coi trang này là thông tin đã được xác nhận.'); }
-    }
-    void check();
-    const timer = window.setInterval(check, 15000);
-    window.addEventListener('focus', check);
-    window.addEventListener('tina:transcript-corrected', check);
-    return () => { alive = false; window.clearInterval(timer); window.removeEventListener('focus', check); window.removeEventListener('tina:transcript-corrected', check); };
-  }, [meeting, answer, slug]);
-  return meeting && answer ? <p role="status" style={{ padding: 10, border: '1px solid var(--line2)', borderRadius: 7, fontSize: 12 }}>{status} <a href={`/meetings/${meeting}?answer=${answer}`} style={{ color: 'var(--blue)' }}>Mở cuộc họp và nguồn</a></p> : null;
+  const { meeting, answer } = meetingWikiReference(path, content);
+  const check = useMeetingWikiSource(meeting, answer, slug);
+  if (!meeting || !answer) return null;
+  const status =
+    check?.state === 'verified' ? 'Nguồn cuộc họp đã được kiểm tra. Nội dung AI vẫn cần người đọc xác nhận.'
+      : check?.state === 'stale' ? 'Nguồn đã thay đổi — hãy kiểm tra lại trước khi dùng trang Wiki này.'
+        : check?.state === 'unavailable' ? 'Chưa kiểm tra được nguồn. Đừng coi trang này là thông tin đã được xác nhận.'
+          : 'Đang kiểm tra nguồn cuộc họp…';
+  return <p role="status" style={{ padding: 10, border: '1px solid var(--line2)', borderRadius: 7, fontSize: 12 }}>{status} <a href={`/meetings/${meeting}?answer=${answer}`} style={{ color: 'var(--blue)' }}>Mở cuộc họp và nguồn</a></p>;
 }
 
 export function MeetingKnowledge({ meetingId }: { meetingId: string }) {
@@ -69,8 +49,8 @@ export function MeetingKnowledge({ meetingId }: { meetingId: string }) {
       const r = await fetch(base, { cache: 'no-store' });
       if (!r.ok) throw new Error('Chưa đọc được nguồn cuộc họp. Hãy thử tải lại.');
       const next: Knowledge = await r.json();
-      const linked = new URLSearchParams(window.location.search).get('answer');
-      if (linked && /^[0-9a-f]{32}$/.test(linked) && !next.answers.some(a => a.id === linked)) {
+      const linked = wikiAnswerIdFromSearch(window.location.search);
+      if (linked && !next.answers.some(a => a.id === linked)) {
         const older = await fetch(base + '/answers/' + linked, { cache: 'no-store' });
         if (!older.ok) throw new Error('Không đọc được câu trả lời được liên kết.');
         next.answers.push(await older.json());
@@ -106,12 +86,14 @@ export function MeetingKnowledge({ meetingId }: { meetingId: string }) {
   }, [load, meetingId]);
 
   useEffect(() => {
-    const id = new URLSearchParams(window.location.search).get('answer');
-    if (id && data?.answers.some(a => a.id === id)) {
-      setExpanded(true);
-      document.getElementById(`meeting-answer-${id}`)?.scrollIntoView?.({ block: 'nearest' });
-    }
+    const id = wikiAnswerIdFromSearch(window.location.search);
+    if (id && data?.answers.some(a => a.id === id)) setExpanded(true);
   }, [data]);
+
+  useEffect(() => {
+    const id = wikiAnswerIdFromSearch(window.location.search);
+    if (id && expanded) document.getElementById(`meeting-answer-${id}`)?.scrollIntoView?.({ block: 'nearest' });
+  }, [data, expanded]);
 
   async function chooseMeetings() {
     try {
