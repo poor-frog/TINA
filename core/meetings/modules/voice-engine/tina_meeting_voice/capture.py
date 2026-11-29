@@ -15,7 +15,7 @@ class SileroVad:
         config.sample_rate = SAMPLE_RATE
         config.num_threads = 1
         config.silero_vad.model = str(model_path if model_path is not None else verify_vad(directory))
-        config.silero_vad.min_silence_duration = .8
+        config.silero_vad.min_silence_duration = .5
         config.silero_vad.min_speech_duration = .15
         config.silero_vad.max_speech_duration = 22
         self.vad = sherpa.VoiceActivityDetector(config, buffer_size_in_seconds=24)

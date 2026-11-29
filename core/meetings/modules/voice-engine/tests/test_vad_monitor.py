@@ -135,3 +135,28 @@ def test_vad_monitor_verifies_model_path_once_on_init(monkeypatch, tmp_path):
     assert len(verify_calls) == 1
     assert init_paths == [tmp_path / 'silero_vad.onnx', tmp_path / 'silero_vad.onnx']
     engine.close()
+
+
+def test_silero_vad_uses_p12b_half_second_min_silence(monkeypatch, tmp_path):
+    import sys
+    from types import SimpleNamespace
+    from tina_meeting_voice.capture import SileroVad
+    captured = {}
+    class FakeSileroCfg:
+        model = ''
+        min_silence_duration = 0.0
+        min_speech_duration = 0.0
+        max_speech_duration = 0.0
+    class FakeVadCfg:
+        def __init__(self):
+            self.sample_rate = 0
+            self.num_threads = 0
+            self.silero_vad = FakeSileroCfg()
+    def fake_vad(cfg, buffer_size_in_seconds):
+        captured['min_silence'] = cfg.silero_vad.min_silence_duration
+        captured['min_speech'] = cfg.silero_vad.min_speech_duration
+        return SimpleNamespace(reset=lambda: None)
+    monkeypatch.setitem(sys.modules, 'sherpa_onnx', SimpleNamespace(VadModelConfig=FakeVadCfg, VoiceActivityDetector=fake_vad))
+    SileroVad(tmp_path, model_path=tmp_path / 'silero_vad.onnx')
+    assert captured['min_silence'] == 0.5
+    assert captured['min_speech'] == 0.15

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { TurnShadow } from './turn-shadow.js';
+import { TurnShadow, evaluateTurnDecision, TURN_HOLD_PAUSE_MS, TURN_PENDING_BUDGET_MS } from './turn-shadow.js';
 import { VoiceTrigger } from './voice-trigger.js';
 import type { WorkerFactory } from './meeting-voice.js';
 
@@ -94,4 +94,66 @@ test('observation may inspect an unfinished phrase without bypassing the baselin
   assert.equal(trigger.question(1000),null);
   assert.equal(trigger.question(1000,true),'giúp tôi phần backend và');
   assert.equal(trigger.question(1200,true),null);
+});
+
+test('evaluateTurnDecision applies P1.2b thresholds for normal, grey-zone, and lexical-cue utterances',()=>{
+  // Normal sentence (lex=0): smart >= 0.60 dispatches even if namo < 0.5 (e.g. staging turn #5 namo=0.449).
+  assert.deepEqual(evaluateTurnDecision(0.60, 0.35, 0), { action: 'dispatch_now', holdPauseMs: 0 });
+  // Grey zone (0.45 <= smart < 0.60): namo >= 0.55 dispatches, namo < 0.55 holds.
+  assert.deepEqual(evaluateTurnDecision(0.45, 0.55, 0), { action: 'dispatch_now', holdPauseMs: 0 });
+  assert.deepEqual(evaluateTurnDecision(0.55, 0.54, 0), { action: 'hold_incomplete', holdPauseMs: TURN_HOLD_PAUSE_MS });
+  // Low smart (< 0.45): always holds even if namo is high.
+  assert.deepEqual(evaluateTurnDecision(0.44, 0.95, 0), { action: 'hold_incomplete', holdPauseMs: TURN_HOLD_PAUSE_MS });
+  // Lexical continuation cue (lex=2000): requires BOTH smart >= 0.75 and namo >= 0.60 to dispatch immediately.
+  assert.deepEqual(evaluateTurnDecision(0.75, 0.60, 2000), { action: 'dispatch_now', holdPauseMs: 0 });
+  assert.deepEqual(evaluateTurnDecision(0.74, 0.95, 2000), { action: 'hold_incomplete', holdPauseMs: TURN_HOLD_PAUSE_MS });
+  assert.deepEqual(evaluateTurnDecision(0.95, 0.59, 2000), { action: 'hold_incomplete', holdPauseMs: TURN_HOLD_PAUSE_MS });
+});
+
+test('TurnShadow caps audio tail at speech_end + 500ms, wakes onResult, and falls back cleanly on timeout/unavailable',()=>{
+  let now = 3000;
+  let emit!: (value: Record<string, unknown>) => void;
+  let fail!: () => void;
+  const sent: Record<string, unknown>[] = [];
+  const logs: string[] = [];
+  let wakeups = 0;
+  const factory: WorkerFactory = (ev, fl) => {
+    emit = ev; fail = fl;
+    return { send(v) { sent.push(v as Record<string, unknown>); return true; }, close() {} };
+  };
+  const shadow = new TurnShadow(factory, l => logs.push(l), () => now, { control: true, onResult: () => { wakeups++; } });
+  shadow.start();
+  try {
+    // Before ready -> fallback(not_ready).
+    assert.deepEqual(shadow.verdict('xong chưa', { channel: 1, participant: 'a' }, 1500, 'req-1'), { status: 'fallback', reason: 'not_ready' });
+    emit({ event: 'turn-ready' });
+    // Feed 3 seconds of audio: speech from 1000..1500ms, followed by 2500ms of ASR-wait silence (1500..4000ms).
+    for (let i = 0; i < 3; i++) shadow.feed(1, new Float32Array(16000).fill(i === 0 ? 0.2 : 0), 1000 + i * 1000, 'a', i * 16000);
+    shadow.observe('xong chưa', { channel: 1, participant: 'a', startMs: 1000 }, 1500, 'req-1');
+    assert.equal(sent.length, 1);
+    // Audio slice must be capped at 1000..2000ms (endMs + 500ms = 1000ms = 16000 samples), NOT 3000ms (48000 samples).
+    assert.equal(Buffer.from(sent[0].audio as string, 'base64').length, 16000 * 4);
+    assert.equal(shadow.verdict('xong chưa', { channel: 1, participant: 'a' }, 1500, 'req-1').status, 'pending');
+
+    // Past pending budget -> fallback(timeout) so a slow worker never stalls turns.
+    now += TURN_PENDING_BUDGET_MS;
+    assert.deepEqual(shadow.verdict('xong chưa', { channel: 1, participant: 'a' }, 1500, 'req-1'), { status: 'fallback', reason: 'timeout' });
+
+    // When result arrives, decision is cached, logged with mode='control', and onResult wakes MeetingVoice.
+    emit({ event: 'turn-result', id: sent[0].id, smart_probability: 0.82, namo_probability: 0.71, smart_ms: 68, namo_ms: 17 });
+    assert.equal(wakeups, 1);
+    const v = shadow.verdict('xong chưa', { channel: 1, participant: 'a' }, 1500, 'req-1');
+    assert.equal(v.status, 'ready');
+    assert.equal(v.decision.action, 'dispatch_now');
+    const rec = logs.map(l => JSON.parse(l)).find(l => l.status === 'observed');
+    assert.equal(rec.mode, 'control');
+    assert.equal(rec.decision, 'dispatch_now');
+
+    // Worker failure clears verdict and notifies fallback wakeup.
+    fail();
+    assert.equal(wakeups, 2);
+    assert.deepEqual(shadow.verdict('xong chưa', { channel: 1, participant: 'a' }, 1500, 'req-1'), { status: 'fallback', reason: 'unavailable' });
+  } finally {
+    shadow.close();
+  }
 });

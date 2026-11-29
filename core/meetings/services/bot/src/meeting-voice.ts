@@ -10,7 +10,7 @@ import type { SpeechReporter } from './speech-status.js';
 import { AudioDiagnostics, type AudioSnapshot } from './audio-diagnostics.js';
 import type { AsrDiagnostic } from '@tina/gmeet-pipeline';
 import {NoiseSuppressor,type NoiseFrame} from './noise-suppression.js';
-import { TurnShadow } from './turn-shadow.js';
+import { TurnShadow, TURN_FALLBACK_MIN_SILENCE_MS } from './turn-shadow.js';
 import { VadShadow } from './vad-shadow.js';
 import type { PreparedSpeech, SpeechTiming } from './tts-playback.js';
 
@@ -350,19 +350,23 @@ export class MeetingVoice {
 
   private readonly kwsEnabled: boolean;
   private readonly kwsCombined: boolean;
+  private readonly turnControl: boolean;
 
   constructor(private api: VoiceApi, private speak: SpeakController,
     private report: SpeechReporter, private factory: WorkerFactory = nativeVoiceWorker,
     private log: (state: string) => void = state => console.log(`[bot] meeting-voice: ${state}`),
     private asrReady: () => Promise<boolean> = async () => true,
     private requestEndpoint: (channel: number, endMs: number | null) => void = () => {},
-    private kwsFactory?: WorkerFactory | 'combined', turnFactory?: WorkerFactory, noise?:NoiseSuppressor, vadFactory?:WorkerFactory) {
+    private kwsFactory?: WorkerFactory | 'combined', turnFactory?: WorkerFactory, noise?:NoiseSuppressor, vadFactory?:WorkerFactory,
+    turnControl = false) {
     this.ns=noise??new NoiseSuppressor();
     this.kwsCombined = kwsFactory === 'combined';
     this.kwsEnabled = Boolean(kwsFactory);
+    this.turnControl = Boolean(turnFactory && turnControl);
     if(vadFactory)this.vadShadow=new VadShadow(vadFactory,value=>this.log(JSON.stringify({type:'livekit_vad_shadow',...value})));
     this.trigger = new VoiceTrigger(Date.now, [], this.kwsEnabled);
-    if(turnFactory)this.turnShadow=new TurnShadow(turnFactory,this.log);
+    if(turnFactory)this.turnShadow=new TurnShadow(turnFactory,this.log,Date.now,
+      this.turnControl ? { control: true, onResult: () => this.finishQuestion() } : undefined);
   }
 
   private kwsLog(value: object) {
@@ -868,7 +872,21 @@ export class MeetingVoice {
     const observed=this.trigger.question(activity.endMs,true),observedCaller=this.trigger.caller;
     if(observed && observedCaller && activity.endMs!==undefined && this.requestId)
       this.turnShadow?.observe(observed,observedCaller,activity.endMs,this.requestId);
-    const question = this.trigger.question(activity.endMs);
+    let question: string | null;
+    if(this.turnControl && this.turnShadow && observed && observedCaller && activity.endMs!==undefined && this.requestId) {
+      const verdict = this.turnShadow.verdict(observed, observedCaller, activity.endMs, this.requestId);
+      if(verdict.status === 'pending') {
+        question = null;
+      } else if(verdict.status === 'ready') {
+        question = verdict.decision.action === 'dispatch_now' || now - activity.endMs >= verdict.decision.holdPauseMs
+          ? observed : null;
+      } else {
+        const requiredPause = Math.max(TURN_FALLBACK_MIN_SILENCE_MS, turnPauseMs(observed));
+        question = now - activity.endMs >= requiredPause ? observed : null;
+      }
+    } else {
+      question = this.trigger.question(activity.endMs);
+    }
     if(this.requestId&&typeof activity.endMs==='number')
       this.vadShadow?.observe(this.requestId,this.trigger.channel!,activity.endMs,this.trigger.endMs,question!==null&&question!==undefined);
     if (question === '' && this.requestId) {
@@ -882,7 +900,7 @@ export class MeetingVoice {
     }
     if (!question || !this.requestId) {
       this.diagnose(this.trigger.endMs! < (activity.endMs ?? 0) - 2 ? 'waiting_asr_tail'
-        : turnPauseMs(this.trigger.heard?.text??'')>0 ? 'waiting_turn_end' : 'waiting_question');return;
+        : observed || turnPauseMs(this.trigger.heard?.text??'')>0 ? 'waiting_turn_end' : 'waiting_question');return;
     }
     this.processing = true;
     const caller = this.trigger.caller;

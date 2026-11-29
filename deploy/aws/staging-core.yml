@@ -32,6 +32,7 @@ Parameters:
   VoicePilotRoom: {Type: String, Default: '', AllowedPattern: '(|[a-z]{3}-[a-z]{4}-[a-z]{3}(,[a-z]{3}-[a-z]{4}-[a-z]{3})?)'}
   VoicePilotUserIds: {Type: String, Default: '', AllowedPattern: '(|[*]|[0-9]+(,[0-9]+)*)'}
   VoiceTurnShadow: {Type: String, Default: '1', AllowedValues: ['0', '1']}
+  VoiceTurnControl: {Type: String, Default: '1', AllowedValues: ['0', '1']}
   GatewayExtensionOrigins: {Type: String, Default: ''}
   GoogleSecretArn: {Type: String, Default: ''}
   FlowsApiUrl: {Type: String, Default: ''}
@@ -355,6 +356,7 @@ Resources:
             - !If [HasVoicePilotRoom, {Name: TINA_MEETING_VOICE_PILOT_ROOM, Value: !Ref VoicePilotRoom}, !Ref 'AWS::NoValue']
             - !If [HasVoicePilotUsers, {Name: TINA_MEETING_VOICE_PILOT_USER_IDS, Value: !Ref VoicePilotUserIds}, !Ref 'AWS::NoValue']
             - !If [WithVoicePilot, {Name: TINA_VOICE_TURN_SHADOW, Value: !Ref VoiceTurnShadow}, !Ref 'AWS::NoValue']
+            - !If [WithVoicePilot, {Name: TINA_VOICE_TURN_CONTROL, Value: !Ref VoiceTurnControl}, !Ref 'AWS::NoValue']
             - !If [WithFlows, {Name: TINA_FLOWS_API_URL, Value: !Ref FlowsApiUrl}, !Ref 'AWS::NoValue']
           Secrets:
             - {Name: DB_PASSWORD, ValueFrom: !Ref CoreDbPassword}

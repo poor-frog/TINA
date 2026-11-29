@@ -937,6 +937,7 @@ async def request_bot(
                        TINA_VOICE_TOKEN=voice_token(token_secret, meeting_id, connection_id),
                        TINA_VOICE_MODEL_DIR='/models/meeting-voice',
                        TINA_VOICE_TURN_SHADOW='1' if env_flag('TINA_VOICE_TURN_SHADOW',True) else '0',
+                       TINA_VOICE_TURN_CONTROL='1' if env_flag('TINA_VOICE_TURN_CONTROL',False) else '0',
                        TINA_TTS_PREBUFFER_MS=os.environ.get('TINA_TTS_PREBUFFER_MS','150'))
     spec = build_workload_spec(
         workload_id=f"{'dc' if is_discord else 'mtg'}-{meeting_id}-{connection_id[:8]}",

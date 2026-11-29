@@ -820,6 +820,13 @@
       "targets": ["compose"]
     },
     {
+      "key": "TINA_VOICE_TURN_CONTROL",
+      "class": "defaulted",
+      "default": "0",
+      "description": "Use Smart Turn v3.2 + Namo Multilingual scores to control voice turn-end dispatch and thought-pause holds (requires TINA_VOICE_TURN_SHADOW=1); falls back safely to 800ms + lexical pause when unavailable",
+      "targets": ["compose"]
+    },
+    {
       "key": "TINA_LIVEKIT_AUDIO",
       "class": "defaulted",
       "default": "0",

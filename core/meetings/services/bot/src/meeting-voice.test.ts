@@ -2067,6 +2067,84 @@ test('MeetingVoice combined mode uses one worker with binary sendAudio, single-s
   }
 });
 
+test('MeetingVoice turnControl dispatches unfinished lexical cue immediately when smart+namo confirm, and holds 1300ms when incomplete', async () => {
+  const answers: string[] = [];
+  let vadEmit!: (e: Record<string, unknown>) => void;
+  let turnEmit!: (e: Record<string, unknown>) => void;
+  const turnSent: Array<Record<string, unknown>> = [];
+  const voice = new MeetingVoice(
+    {
+      config: async () => ({ enabled: true, ready: true, revision: 1 }),
+      answer: async q => { answers.push(q); return { text: 'Ok.' }; },
+      state: async () => {},
+    },
+    { speak: async (_t, _l, started) => { started?.(); return 'completed'; }, stop: async () => {} },
+    async () => {},
+    cb => { vadEmit = cb; return { send: () => true, close() {} }; },
+    () => {},
+    async () => true,
+    () => {},
+    undefined,
+    cb => {
+      turnEmit = cb;
+      return { send: m => { turnSent.push(m as Record<string, unknown>); return true; }, close() {} };
+    },
+    undefined,
+    undefined,
+    true,
+  );
+  try {
+    await voice.start();
+    turnEmit({ event: 'turn-ready' });
+    vadEmit({ event: 'state', state: 'LISTENING', generation: 0 });
+
+    // Case 1: lexical cue ("giúp tôi" -> turnPauseMs=2000), but smart=0.88 & namo=0.80 -> dispatches immediately without 2000ms wait.
+    const start1 = Date.now() + 1;
+    await tick(5);
+    voice.feed(0, new Float32Array(1600).fill(0.1), start1, 'alice', 0);
+    vadEmit({ event: 'activity', channel: 0, speech: false, endMs: start1 + 100, stamp: start1 + 100, generation: 0 });
+    voice.hypothesis({
+      channel: 0, participant: 'alice', speakerKey: 'ch-0:1',
+      startMs: start1, endMs: start1 + 100, text: 'Tina ơi, tóm tắt giúp tôi', final: true,
+    });
+    assert.equal(turnSent.length, 1);
+    assert.equal(answers.length, 0); // waiting briefly for pending turn_worker (~100ms)
+    turnEmit({ event: 'turn-result', id: turnSent[0].id, smart_probability: 0.88, namo_probability: 0.80, smart_ms: 70, namo_ms: 18 });
+    await tick(30);
+    assert.deepEqual(answers, ['tóm tắt giúp tôi']);
+
+    // Case 2: smart=0.25 & namo=0.30 (incomplete) -> holds instead of dispatching immediately, then lets speaker resume!
+    vadEmit({ event: 'state', state: 'LISTENING', generation: 0 });
+    const start2 = Date.now() + 1;
+    await tick(5);
+    voice.feed(0, new Float32Array(1600).fill(0.1), start2, 'alice', 1600);
+    vadEmit({ event: 'activity', channel: 0, speech: false, endMs: start2 + 100, stamp: start2 + 100, generation: 0 });
+    voice.hypothesis({
+      channel: 0, participant: 'alice', speakerKey: 'ch-0:1',
+      startMs: start2, endMs: start2 + 100, text: 'Tina ơi, kiểm tra phần backend', final: true,
+    });
+    assert.equal(turnSent.length, 2);
+    turnEmit({ event: 'turn-result', id: turnSent[1].id, smart_probability: 0.25, namo_probability: 0.30, smart_ms: 70, namo_ms: 18 });
+    await tick(200);
+    assert.equal(answers.length, 1); // still holding for speaker continuation (< 1300ms)
+
+    // Speaker resumes speaking before 1300ms -> completes thought -> smart=0.95 dispatches full merged question!
+    vadEmit({ event: 'activity', channel: 0, speech: true, stamp: start2 + 300, generation: 0 });
+    voice.feed(0, new Float32Array(1600).fill(0.1), start2 + 100, 'alice', 3200);
+    vadEmit({ event: 'activity', channel: 0, speech: false, endMs: start2 + 200, stamp: start2 + 200, generation: 0 });
+    voice.hypothesis({
+      channel: 0, participant: 'alice', speakerKey: 'ch-0:1',
+      startMs: start2, endMs: start2 + 200, text: 'Tina ơi, kiểm tra phần backend và deploy nhé', final: true,
+    });
+    assert.equal(turnSent.length, 3);
+    turnEmit({ event: 'turn-result', id: turnSent[2].id, smart_probability: 0.95, namo_probability: 0.85, smart_ms: 70, namo_ms: 18 });
+    await tick(30);
+    assert.deepEqual(answers, ['tóm tắt giúp tôi', 'kiểm tra phần backend và deploy nhé']);
+  } finally {
+    await voice.stop();
+  }
+});
+
 test('first answer sentence prefetches TTS while waiting notice is still playing and cancels if revoked', async () => {
   for (const revokeDuringNotice of [false, true]) {
     const reply = deferred<{text: string}>();
