@@ -969,6 +969,21 @@ def _run_meeting_knowledge(stream, out_topic: str, start: dict) -> None:
                         return 'Do not call tools; set tool_calls to null and return final claims, clarification, or {"claims":[]}.'
                     return ('Return one valid JSON object matching the required schema with at most 3 short claims '
                             '(<= 800 chars total) and 1 to 6 valid source_ids per claim.')
+                def _voice_format_category(exc: Exception) -> str:
+                    msg = str(exc)
+                    if isinstance(exc, json.JSONDecodeError):
+                        return 'invalid_json'
+                    if 'spoken budget' in msg:
+                        return 'spoken_budget'
+                    if 'Invalid citation' in msg:
+                        return 'invalid_citation'
+                    if 'clarification' in msg:
+                        return 'invalid_clarification'
+                    if 'follow-up' in msg:
+                        return 'invalid_follow_up'
+                    if 'tool' in msg.lower():
+                        return 'tool_calls_disallowed'
+                    return 'invalid_answer'
                 try:
                     calls = voice_tool_calls(raw)
                     if calls is None:
@@ -976,16 +991,30 @@ def _run_meeting_knowledge(stream, out_topic: str, start: dict) -> None:
                     elif not source.get('tools_remaining', 0):
                         raise ValueError('No voice tools remaining')
                 except (ValueError, TypeError, AttributeError) as format_exc:
+                    from shared.voice_trace import log as voice_trace_log
+                    voice_trace_log.info('%s', json.dumps({
+                        'type': 'voice_format_error',
+                        'request_id': trace_id,
+                        'attempt': 1,
+                        'reason': _voice_format_category(format_exc),
+                    }))
+                    repair_sources = generation_source['sources']
                     raw = checked_completion(json.dumps({'question': source['question'],
-                        'sources': answer_sources, 'history': source.get('history', []),
+                        'sources': repair_sources, 'history': source.get('history', []),
                         'dialogue_context':source.get('dialogue_context'),
-                        'validation_error': _voice_format_hint(format_exc, len(answer_sources)),
+                        'validation_error': _voice_format_hint(format_exc, len(repair_sources)),
                         'invalid_output': raw}, ensure_ascii=False), VOICE_FORMAT_SYSTEM)
                     try:
                         validate_voice_answer(raw, answer_sources)
                         if voice_tool_calls(raw) is not None:
                             raise ValueError('Format repair must produce a final answer')
-                    except (ValueError, TypeError, AttributeError):
+                    except (ValueError, TypeError, AttributeError) as repair_exc:
+                        voice_trace_log.info('%s', json.dumps({
+                            'type': 'voice_format_error',
+                            'request_id': trace_id,
+                            'attempt': 2,
+                            'reason': _voice_format_category(repair_exc),
+                        }))
                         raise VoiceOutputFormatError('Invalid voice answer') from None
                     log.info('voice response format regenerated')
             if mode == 'voice_general':

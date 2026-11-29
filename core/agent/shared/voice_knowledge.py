@@ -593,8 +593,9 @@ def dialogue_context(question, history, now_ms):
 
 
 def normalize_empty_voice_answer(raw):
-    """Normalize harmless wire noise (blank optional fields, empty tool_calls alongside claims,
-    or an unused follow-up on an empty abstention) without weakening citation/grounding checks."""
+    """Normalize harmless wire noise (blank/literal-null optional fields, empty tool_calls alongside
+    claims, or an optional follow-up that overflows/malforms an otherwise valid reply) without
+    weakening citation or grounding checks."""
     try:
         body = json.loads(raw)
     except ValueError:
@@ -603,19 +604,33 @@ def normalize_empty_voice_answer(raw):
         return raw
     cleaned = dict(body)
     changed = False
-    for key in ('clarification', 'follow_up'):
+    for key in ('clarification', 'follow_up', 'tool_calls'):
         val = cleaned.get(key)
-        if isinstance(val, str) and not val.strip():
+        if isinstance(val, str) and (not val.strip() or val.strip().lower() in ('null', 'none')):
             cleaned[key] = None
             changed = True
     if cleaned.get('tool_calls') == [] and isinstance(cleaned.get('claims'), list):
         cleaned['tool_calls'] = None
         changed = True
-    if (cleaned.get('claims') == [] and cleaned.get('clarification') is None
+    claims = cleaned.get('claims')
+    if (claims == [] and cleaned.get('clarification') is None
             and cleaned.get('tool_calls') is None):
         follow_up = cleaned.get('follow_up')
         if isinstance(follow_up, str) and len(follow_up) <= 200 and follow_up.rstrip().endswith('?'):
             return '{"claims":[]}'
+    if (isinstance(claims, list) and 1 <= len(claims) <= 3
+            and cleaned.get('clarification') is None and cleaned.get('tool_calls') is None
+            and isinstance(cleaned.get('follow_up'), str)
+            and all(isinstance(c, dict) and isinstance(c.get('text'), str) for c in claims)):
+        claims_text = ' '.join(c['text'].strip() for c in claims)
+        follow_up = cleaned['follow_up']
+        if len(claims_text) <= 800 and (
+            len(follow_up) > 200
+            or not follow_up.rstrip().endswith('?')
+            or len(claims_text + follow_up) > 800
+        ):
+            cleaned['follow_up'] = None
+            changed = True
     return json.dumps(cleaned, ensure_ascii=False) if changed else raw
 
 
@@ -695,7 +710,7 @@ def verify_voice_reply(raw, question, sources, review, *, repair=None, diagnosti
                        compact_review=False, recent_ids=(), keep_all_review=False):
     """Reject unsupported replies; a reviewer failure never releases the unchecked original."""
     by_id = {s['id']: s['quote'] for s in sources}
-    numbers = {identifier:numeric_facts(quote) for identifier,quote in by_id.items()}
+    numbers = {identifier: numeric_facts(quote, as_source=True) for identifier, quote in by_id.items()}
     checks = []
     def output(body, original=None):
         if diagnostics:

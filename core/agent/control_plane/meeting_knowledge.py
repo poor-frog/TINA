@@ -690,6 +690,7 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
         r'vừa rồi|vừa nói|vừa chốt|vừa nãy|hồi nãy|lúc nãy|đã chốt|chốt lại|thống nhất|'
         r'đề cập|nhắc đến|bàn về|nói gì|kết luận|'
         r'(?:phần|buổi|hạn|lịch|ai)\s+demo\b|'
+        r'phần nào|phần việc|nhiệm vụ|việc gì|'
         r'ai\s+(?:làm|gửi|chuẩn bị|xử lý|sửa|fix|review|chốt|triển khai)\b|'
         r'tiến độ\s+(?:công việc|triển khai|tuần|hiện tại|này|đó)|'
         r'kế hoạch\s+(?:này|đó|của|triển khai|ra mắt|test|kiểm thử|tuần|tháng|quý|dự án|bàn giao)|'

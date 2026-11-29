@@ -322,24 +322,78 @@ def _stderr_error_kind(stderr: str | bytes | None) -> str:
     return found
 
 
+_ALLOWED_WORKER_STAGES = frozenset({
+    'source_selection', 'generation', 'format_repair', 'verify', 'repair',
+    'plan', 'intent', 'source_routing', 'rerank',
+    'web_search', 'web_retrieve', 'web_read', 'web_refine',
+})
+_ALLOWED_FORMAT_REASONS = frozenset({
+    'spoken_budget', 'invalid_citation', 'invalid_clarification',
+    'invalid_follow_up', 'tool_calls_disallowed', 'invalid_json', 'invalid_answer',
+})
+_ALLOWED_WEB_REASONS = frozenset({
+    'answered', 'clarification', 'web_unavailable', 'web_no_sources', 'web_answer_empty',
+    'web_numeric_mismatch', 'llm_unavailable', 'generation_format_invalid',
+    'verification_rejected', 'verification_unavailable',
+})
+
+
 def _log_worker_timings(stderr: str | bytes | None) -> None:
     if isinstance(stderr, bytes):
         stderr = stderr.decode('utf-8', errors='replace')
     for line in (stderr or '').splitlines():
-        if not line.startswith('{"type": "voice_stage"') or len(line) > 1024:
+        if len(line) > 1024 or not line.startswith('{'):
             continue
         try:
             record = json.loads(line)
-            request_id = UUID(record['request_id'])
-            span_id = UUID(record['span_id'])
-            stage, elapsed, status = (record[k] for k in ('stage', 'elapsed_ms', 'status'))
-        except (ValueError, TypeError, KeyError, AttributeError):
+        except ValueError:
             continue
-        if (stage in ('source_selection', 'generation', 'format_repair', 'verify', 'repair', 'plan', 'intent', 'source_routing', 'rerank')
-                and type(elapsed) is int and 0 <= elapsed <= 60000
-                and status in ('started', 'ok', 'error', 'cancelled')):
-            voice_trace_log.info('Voice worker request_id=%s span_id=%s stage=%s elapsed_ms=%d status=%s',
-                                 request_id, span_id, stage, elapsed, status)
+        if not isinstance(record, dict):
+            continue
+        kind = record.get('type')
+        if kind == 'voice_stage':
+            try:
+                request_id = UUID(record['request_id'])
+                span_id = UUID(record['span_id'])
+                stage, elapsed, status = (record[k] for k in ('stage', 'elapsed_ms', 'status'))
+            except (ValueError, TypeError, KeyError, AttributeError):
+                continue
+            if (stage in _ALLOWED_WORKER_STAGES
+                    and type(elapsed) is int and 0 <= elapsed <= 60000
+                    and status in ('started', 'ok', 'error', 'cancelled')):
+                voice_trace_log.info('Voice worker request_id=%s span_id=%s stage=%s elapsed_ms=%d status=%s',
+                                     request_id, span_id, stage, elapsed, status)
+        elif kind == 'voice_format_error':
+            try:
+                request_id = UUID(record['request_id'])
+            except (ValueError, TypeError, KeyError, AttributeError):
+                continue
+            reason = record.get('reason')
+            attempt = record.get('attempt')
+            if reason in _ALLOWED_FORMAT_REASONS and attempt in (1, 2):
+                voice_trace_log.info('Voice worker format_error request_id=%s attempt=%d reason=%s',
+                                     request_id, attempt, reason)
+        elif kind == 'voice_web_result':
+            try:
+                request_id = UUID(record['request_id'])
+            except (ValueError, TypeError, KeyError, AttributeError):
+                continue
+            reason = record.get('reason')
+            if reason not in _ALLOWED_WEB_REASONS:
+                continue
+            retrieved = record.get('retrieved_sources')
+            rounds = record.get('search_rounds')
+            pages_read = record.get('pages_read')
+            pages_failed = record.get('pages_failed')
+            if not all(type(v) is int and 0 <= v <= 100 for v in (retrieved, rounds, pages_read, pages_failed)):
+                continue
+            err = record.get('retrieval_error')
+            err_s = err if err in {'RATE_LIMITED', 'TIMEOUT', 'NEED_LOGIN', 'NEED_SETUP',
+                                   'NOT_FOUND', 'BAD_INPUT', 'UPSTREAM_BROKEN', 'PLATFORM_BLOCKED'} else 'none'
+            voice_trace_log.info(
+                'Voice worker web_result request_id=%s reason=%s sources=%d rounds=%d read=%d failed=%d error=%s',
+                request_id, reason, retrieved, rounds, pages_read, pages_failed, err_s,
+            )
 
 
 def _store_provider_issue(redis_url: str, turn: dict, issue: str | None) -> None:

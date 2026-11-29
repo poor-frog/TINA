@@ -84,9 +84,9 @@ def answer_public(question, complete, review, *, repair=None, refine=None, curre
         if value <= 0: raise TimeoutError('Public retrieval budget exhausted')
         return value
 
-    def retrieve(operation):
+    def retrieve(operation, *, max_timeout=10):
         with voice_span('web_retrieve'):
-            value = query(*operation, timeout=min(10, remaining()))
+            value = query(*operation, timeout=min(max_timeout, remaining()))
         remaining()
         return value
 
@@ -106,7 +106,8 @@ def answer_public(question, complete, review, *, repair=None, refine=None, curre
         try:
             with voice_span('web_read') as metrics:
                 attempted.update(item['url'] for item in targets)
-                tasks = {pool.submit(copy_context().run, retrieve, public_request(item['url'])):item for item in targets}
+                # Cap best-effort page enrichment at 4s so one slow site never stalls voice playback.
+                tasks = {pool.submit(copy_context().run, lambda op=public_request(item['url']): retrieve(op, max_timeout=4.0)): item for item in targets}
                 pending = set(tasks)
                 while pending:
                     remaining()

@@ -27,7 +27,7 @@ def voice_schema(mode, sources=(), *, tools=()):
         return object_schema({'tool_calls': calls})
     return object_schema({
         'claims': {'type': 'array', 'maxItems': 3 if ids else 0, 'items': object_schema({
-            'text': {'type': 'string', 'maxLength': 800},
+            'text': {'type': 'string', 'maxLength': 500},
             'source_ids': {'type': 'array', 'minItems': 1, 'maxItems': 6, 'items': source_id}})},
         'clarification': {'type': ['string', 'null'], 'maxLength': 200},
         'follow_up': {'type': ['string', 'null'], 'maxLength': 200},

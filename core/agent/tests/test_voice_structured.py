@@ -1109,6 +1109,7 @@ def test_b1_1_internal_cues_and_room_speaker_skip_source_intent_without_leaking_
             'Mọi người vừa chốt phương án nào?',
             'Ai chuẩn bị phần kiểm thử giao diện?',
             'Tiến độ triển khai tuần này thế nào?',
+            'Chị Hoa làm phần nào?',
             'Minh có đồng ý không?',
             'Anh An có rảnh tối nay không?',
         ):
@@ -1418,6 +1419,119 @@ def test_b1_4_compact_verify_sources_strips_bloat_and_preserves_contradiction_de
     assert len(verify_payloads[0]['sources']) == 22
     assert 's21' in {s['id'] for s in verify_payloads[0]['sources']}
     assert all('fingerprint' not in s and 'retrieval' not in s for s in verify_payloads[0]['sources'])
+
+
+def test_format_repair_hardening_and_web_telemetry_forwarding(monkeypatch, caplog):
+    import logging
+    from types import SimpleNamespace
+    from control_plane import meeting_voice_completion
+    from llm import agent_reach
+    from llm.bedrock_converse import _unescape_structured_input
+    from shared.meeting_knowledge import PREFIX
+    from shared.voice_knowledge import (
+        VERIFY_SYSTEM, VOICE_FORMAT_SYSTEM, normalize_empty_voice_answer, validate_voice_answer,
+    )
+    from shared.voice_rerank import RERANK_SYSTEM
+    from shared.voice_schema import voice_schema
+    from worker import engine
+
+    # 1. normalize_empty_voice_answer handles literal "null"/"None" and trims overflowing optional follow_up.
+    raw_nulls = json.dumps({
+        'claims': [{'text': 'Lan phụ trách kiểm thử.', 'source_ids': ['s0']}],
+        'clarification': 'null',
+        'follow_up': 'None',
+        'tool_calls': 'null',
+    }, ensure_ascii=False)
+    cleaned = normalize_empty_voice_answer(raw_nulls)
+    validated = validate_voice_answer(cleaned, [{'id': 's0', 'quote': 'Lan phụ trách kiểm thử.'}])
+    assert validated['claims'][0]['text'] == 'Lan phụ trách kiểm thử.'
+
+    long_claim = 'A' * 740
+    overflow_followup = json.dumps({
+        'claims': [{'text': long_claim, 'source_ids': ['s0']}],
+        'clarification': None,
+        'follow_up': 'Bạn có muốn em kiểm tra thêm chi tiết không? ' + ('B' * 50) + '?',
+        'tool_calls': None,
+    }, ensure_ascii=False)
+    trimmed = normalize_empty_voice_answer(overflow_followup)
+    assert validate_voice_answer(trimmed, [{'id': 's0', 'quote': long_claim}])['claims'][0]['text'] == long_claim
+
+    # 2. _unescape_structured_input unescapes nested claims[i].source_ids and literal "null" optionals.
+    schema = voice_schema('answer', [{'id': 's0'}])
+    fixed = _unescape_structured_input({
+        'claims': [{'text': 'Lan phụ trách.', 'source_ids': '["s0"]'}],
+        'clarification': 'null',
+        'follow_up': 'null',
+        'tool_calls': 'null',
+    }, schema)
+    assert fixed['claims'][0]['source_ids'] == ['s0']
+    assert fixed['clarification'] is None and fixed['follow_up'] is None and fixed['tool_calls'] is None
+
+    # 3. format_repair uses compact reranked sources (not all 22 unranked sources) and emits voice_format_error.
+    monkeypatch.setenv('TINA_RUNNER', 'codex')
+    monkeypatch.setenv('TINA_CODEX_AUTH_MODE', 'chatgpt-plan')
+    monkeypatch.setenv('TINA_CHAT_SESSION', 'meeting-knowledge-fmt-compact')
+    rows = [{'id': f's{i}', 'key': f'k{i}', 'quote': f'Nội dung {i}.'} for i in range(22)]
+    repair_prompts = []
+
+    def complete(prompt, *, system, schema=None, model=None):
+        if system == RERANK_SYSTEM:
+            return SimpleNamespace(text='{"source_ids":["s0","s1"]}')
+        if system == VOICE_FORMAT_SYSTEM:
+            body = json.loads(prompt)
+            repair_prompts.append(body)
+            return SimpleNamespace(text='{"claims":[{"text":"Nội dung 0.","source_ids":["s0"]}]}')
+        if system == VERIFY_SYSTEM:
+            return SimpleNamespace(text='{"approved":true}')
+        # First generation violates spoken budget (>3 claims).
+        return SimpleNamespace(text=json.dumps({
+            'claims': [{'text': f'Nội dung {i}.', 'source_ids': ['s0']} for i in range(4)],
+        }))
+
+    monkeypatch.setattr(engine, 'completion_from_env', lambda **_: SimpleNamespace(complete=complete))
+    events = []
+    stream = SimpleNamespace(xadd=lambda _, e: events.append(json.loads(e['event'])), expire=lambda *_: None)
+    with caplog.at_level(logging.INFO, logger='shared.voice_trace'):
+        engine._run_meeting_knowledge(stream, 'test', {'entrypoint': {'inline': PREFIX + json.dumps({
+            'request_id': 'fmt-compact',
+            'text': json.dumps({'mode': 'voice', 'question': 'Tóm ý?', 'sources': rows}),
+        })}})
+    assert len(repair_prompts) == 1
+    assert [s['id'] for s in repair_prompts[0]['sources']] == ['s0', 's1']
+    assert any('"type": "voice_format_error"' in r.message and '"spoken_budget"' in r.message for r in caplog.records)
+
+    # 4. agent_reach read_pages caps per-page timeout at 4.0s while keeping search at <= 10s.
+    timeouts = []
+    def fake_query(channel, action, text, **kw):
+        timeouts.append((action, kw['timeout']))
+        return {'ok': True, 'items': [{'title': 'React', 'url': 'https://react.dev', 'text': 'React v19.2.0'}]}
+    monkeypatch.setattr(agent_reach, 'query', fake_query)
+    ans = agent_reach.answer_public(
+        'React latest?',
+        lambda _: '{"claims":[{"text":"React 19.2.","source_ids":["s0"]}]}',
+        lambda _: '{"approved":true}',
+    )
+    assert ans['text'] == 'React 19.2.'
+    assert any(a == 'read' and t <= 4.0 for a, t in timeouts)
+
+    # 5. _log_worker_timings forwards web stages, voice_web_result, and voice_format_error without private text.
+    caplog.clear()
+    rid = '00000000-0000-4000-8000-000000000333'
+    sid = '00000000-0000-4000-8000-000000000444'
+    stderr = '\n'.join([
+        json.dumps({'type': 'voice_stage', 'request_id': rid, 'span_id': sid, 'stage': 'web_read', 'elapsed_ms': 950, 'status': 'ok'}),
+        json.dumps({'type': 'voice_format_error', 'request_id': rid, 'attempt': 1, 'reason': 'spoken_budget', 'secret': 'PRIVATE'}),
+        json.dumps({'type': 'voice_web_result', 'request_id': rid, 'reason': 'web_numeric_mismatch',
+                    'retrieved_sources': 2, 'search_rounds': 1, 'pages_read': 1, 'pages_failed': 1, 'retrieval_error': 'TIMEOUT'}),
+    ])
+    with caplog.at_level(logging.INFO, logger='shared.voice_trace'):
+        meeting_voice_completion._log_worker_timings(stderr)
+    logged = '\n'.join(r.message for r in caplog.records)
+    assert 'stage=web_read elapsed_ms=950' in logged
+    assert 'format_error request_id=' in logged and 'reason=spoken_budget' in logged
+    assert 'web_result request_id=' in logged and 'reason=web_numeric_mismatch' in logged and 'error=TIMEOUT' in logged
+    assert 'PRIVATE' not in logged
+
 
 
 

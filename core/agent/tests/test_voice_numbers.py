@@ -135,3 +135,36 @@ def test_non_quantity_scale_words_do_not_add_a_spurious_numeric_constraint():
     raw=reply('Tỷ lệ là 19%.')
     sources=[{'id':'s0','quote':'Tỉ lệ là mười chín phần trăm.'}]
     assert verify_voice_reply(raw,'Bao nhiêu?',sources,lambda _:'{"approved":true}')==raw
+
+
+@pytest.mark.parametrize('quote,claim', [
+    ('React v19.2.0 introduces Activity.', 'React 19.2.0 bổ sung Activity.'),
+    ('React v19.2.0 introduces Activity.', 'React 19.2 bổ sung Activity.'),
+    ('React v19.2.0 introduces Activity.', 'React 19 bổ sung Activity.'),
+    ('React 19.1.0 (March 28, 2025).', 'React 19.1 phát hành tháng 3 năm 2025.'),
+    ('Released on 2025-10-01 (October 1, 2025).', 'Phát hành ngày 1 tháng 10 năm 2025.'),
+    ('Hạn 12/04/2026.', 'Hạn ngày 12 tháng 4 năm 2026.'),
+    ('React v19.2 released.', 'React 19 ra mắt.'),
+])
+def test_semver_v_prefix_and_date_translations_reach_review(quote, claim):
+    calls = []
+    def review(prompt):
+        calls.append(json.loads(prompt))
+        return '{"approved":true}'
+    raw = reply(claim)
+    assert verify_voice_reply(raw, 'Có gì mới?', [{'id': 's0', 'quote': quote}], review) == raw
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize('quote,claim', [
+    ('React v19.2.0 introduces Activity.', 'React 19.3 bổ sung Activity.'),
+    ('React 19.1.0 (March 28, 2025).', 'React 19.1 phát hành tháng 4 năm 2025.'),
+    ('Released on 2025-10-01.', 'Phát hành ngày 2 tháng 10 năm 2025.'),
+    ('The schedule may change soon.', 'Lịch có thể đổi trong tháng 5.'),
+    ('Mức 19.2%.', 'Mức 19%.'),
+])
+def test_mismatched_semver_months_or_modal_may_stay_blocked(quote, claim):
+    def review(_): pytest.fail('Mismatched version/date must stay blocked')
+    result = json.loads(verify_voice_reply(reply(claim), 'Có gì mới?', [{'id': 's0', 'quote': quote}], review, diagnostics=True))
+    assert result['claims'] == [] and result['verification'] == ['numeric_mismatch']
+

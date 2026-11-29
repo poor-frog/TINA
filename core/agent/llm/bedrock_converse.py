@@ -85,6 +85,9 @@ def _unescape_structured_input(tool_input: dict, schema: dict) -> dict:
         declared = spec.get("type")
         types = set(declared) if isinstance(declared, list) else ({declared} if isinstance(declared, str) else set())
         s = val.strip()
+        if "null" in types and s.lower() in ("null", "none"):
+            cleaned[key] = None
+            continue
         if ("array" in types and s.startswith("[")) or ("object" in types and s.startswith("{")):
             try:
                 parsed = json.loads(s)
@@ -92,6 +95,19 @@ def _unescape_structured_input(tool_input: dict, schema: dict) -> dict:
                 continue
             if ("array" in types and isinstance(parsed, list)) or ("object" in types and isinstance(parsed, dict)):
                 cleaned[key] = parsed
+    claims = cleaned.get("claims")
+    if isinstance(claims, list):
+        fixed_claims = []
+        for item in claims:
+            if isinstance(item, dict) and isinstance(item.get("source_ids"), str) and item["source_ids"].strip().startswith("["):
+                try:
+                    parsed_ids = json.loads(item["source_ids"])
+                    if isinstance(parsed_ids, list):
+                        item = dict(item, source_ids=parsed_ids)
+                except ValueError:
+                    pass
+            fixed_claims.append(item)
+        cleaned["claims"] = fixed_claims
     calls = cleaned.get("tool_calls")
     if isinstance(calls, list):
         fixed_calls = []
