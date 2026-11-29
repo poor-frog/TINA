@@ -1,5 +1,8 @@
+# Curated single-token alphanumeric technical vocabulary for VieGem KenLM biasing.
+# Avoids Vietnamese syllable collisions (e.g. "ai"), overly short 2-letter acronyms,
+# and punctuated tokens (e.g. "CI/CD", "Next.js") that VieGem CTC cannot emit.
+
 # 1. Software Development & Coding
-code
 coding
 developer
 software
@@ -38,23 +41,15 @@ repository
 repo
 branch
 commit
-push
-pull
 fetch
 merge
 rebase
-cherry-pick
 checkout
 stash
 reset
 revert
 conflict
-diff
-tag
 release
-pull request
-PR
-main
 origin
 
 # 3. Backend & API
@@ -66,7 +61,6 @@ request
 response
 payload
 header
-body
 token
 authentication
 authorization
@@ -85,12 +79,9 @@ webhook
 WebSocket
 
 # 4. Frontend & Web Development
-UI
-UX
 component
 props
 state
-hook
 render
 layout
 responsive
@@ -101,11 +92,9 @@ JavaScript
 TypeScript
 React
 Vue
-Next.js
 DOM
 event
 callback
-form
 modal
 popup
 dropdown
@@ -118,15 +107,11 @@ container
 image
 volume
 network
-port
 Kubernetes
 K8s
-pod
-node
 cluster
 deployment
 pipeline
-CI/CD
 build
 deploy
 rollback
@@ -139,24 +124,19 @@ AWS
 Azure
 GCP
 scaling
-load balancer
+balancer
 proxy
 gateway
 
-# 6. AI, Machine Learning & LLM
-AI
-ML
+# 6. Machine Learning & LLM
 model
 training
 inference
-fine-tuning
 dataset
-data
 label
 annotation
 embedding
 vector
-token
 tokenizer
 prompt
 context
@@ -175,7 +155,7 @@ latency
 hallucination
 RAG
 
-# 7. Speech AI & Voice Assistant
+# 7. Speech & Voice Assistant
 ASR
 STT
 TTS
@@ -185,21 +165,23 @@ transcript
 transcription
 speaker
 diarization
-wake word
-keyword spotting
+keyword
+spotting
 KWS
 VAD
 streaming
 chunk
 buffer
-sample rate
+sample
 noise
 denoise
 microphone
 playback
-voice activity
+voice
+activity
 hotword
-confidence score
+confidence
+score
 recognition
 
 # 8. Database & Data Engineering
@@ -210,11 +192,10 @@ query
 table
 schema
 column
-row
 record
 index
-primary key
-foreign key
+primary
+foreign
 transaction
 migration
 backup
@@ -230,31 +211,21 @@ batch
 ETL
 
 # 9. Testing & Quality Assurance
-test
 testing
-QA
-unit test
-integration test
-end-to-end
+integration
 E2E
-bug
 issue
-fix
 hotfix
 regression
 coverage
 assertion
 mock
 stub
-test case
-edge case
 reproduce
-flaky test
+flaky
 
 # 10. Meetings & Team Communication
 meeting
-call
-sync
 daily
 standup
 sprint
@@ -280,15 +251,16 @@ feature
 discussion
 brainstorm
 alignment
-follow-up
-action item
+action
 
 # 11. System Architecture & Performance
 architecture
-design pattern
+design
+pattern
 microservice
 monolith
-distributed system
+distributed
+system
 queue
 worker
 thread
@@ -297,10 +269,8 @@ concurrency
 parallelism
 asynchronous
 async
-sync
 bottleneck
 throughput
-latency
 performance
 optimization
 memory
@@ -321,18 +291,17 @@ HTTP
 TCP
 UDP
 DNS
-IP
 VPN
 firewall
 certificate
 secret
 credential
 permission
-access control
+access
+control
 OAuth
 JWT
-API key
-rate limit
+limit
 vulnerability
 exploit
 patch

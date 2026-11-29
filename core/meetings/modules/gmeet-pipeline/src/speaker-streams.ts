@@ -85,6 +85,8 @@ interface SpeakerBuffer {
   lastSubmitAtMs?: number;
   /** Recent ASR round-trip duration (seconds) so slow CPU backends roll over before 30s overflow. */
   recentRttSec: number;
+  /** Monotonic request id of the currently active in-flight submission (used to fence superseded drafts). */
+  activeRequestSeq?: number;
 }
 
 export interface SpeakerStreamManagerConfig {
@@ -252,11 +254,13 @@ export class SpeakerStreamManager {
       const lost=Math.max(0,buffer.totalSamples-buffer.confirmedSamples)+Math.max(0,audioData.length-capacity);
       this.onOverflow?.(lost);
       const pending=buffer.inFlight;
+      const pendingSeq=buffer.activeRequestSeq;
       // Preserve any already-transcribed visible draft as confirmed before resetting the window
       // instead of retracting and wiping it off the user's screen during slow-ASR overflow.
       this.finalizePendingDraft(buffer);
       this.fullReset(buffer);
       buffer.inFlight=pending; // the old request must finish before a new generation can submit
+      buffer.activeRequestSeq=pendingSeq;
       if(audioData.length>capacity) {
         const skipped=audioData.length-capacity;
         audioData=audioData.subarray(skipped);
@@ -341,12 +345,16 @@ export class SpeakerStreamManager {
    *          draft for a rejected result — its text describes audio this
    *          buffer no longer owns.
    */
-  handleTranscriptionResult(speakerId: string, transcript: string, segmentEndSec?: number, segments?: WhisperSegment[], language?: string): boolean {
+  handleTranscriptionResult(speakerId: string, transcript: string, segmentEndSec?: number, segments?: WhisperSegment[], language?: string, expectedRequestSeq?: number): boolean {
     const buffer = this.buffers.get(speakerId);
     if (!buffer) return false;
+    if (expectedRequestSeq !== undefined && buffer.activeRequestSeq !== expectedRequestSeq) {
+      return false;
+    }
     this.diagnose('result',buffer,'asr-response');
 
     buffer.inFlight = false;
+    buffer.activeRequestSeq = undefined;
     if (buffer.lastSubmitAtMs !== undefined) {
       const rttSec = Math.max(0, (Date.now() - buffer.lastSubmitAtMs) / 1000);
       buffer.lastSubmitAtMs = undefined;
@@ -587,9 +595,59 @@ export class SpeakerStreamManager {
   }
 
   /** Check before observing a result; reset/deferred-close audio no longer owns that request. */
-  isCurrentSubmission(speakerId: string): boolean {
+  isCurrentSubmission(speakerId: string, expectedRequestSeq?: number): boolean {
     const buffer = this.buffers.get(speakerId);
-    return !!buffer && !buffer.pendingFinal && this.submitGeneration.get(speakerId) === buffer.generation;
+    if (!buffer || buffer.pendingFinal || this.submitGeneration.get(speakerId) !== buffer.generation) return false;
+    return expectedRequestSeq === undefined || buffer.activeRequestSeq === expectedRequestSeq;
+  }
+
+  getActiveRequestSeq(speakerId: string): number | undefined {
+    return this.buffers.get(speakerId)?.activeRequestSeq;
+  }
+
+  isCurrentRequest(speakerId: string, requestSeq: number): boolean {
+    const buffer = this.buffers.get(speakerId);
+    return !!buffer && buffer.activeRequestSeq === requestSeq;
+  }
+
+  getInFlightAudioEndMs(speakerId: string): number | undefined {
+    const buffer = this.buffers.get(speakerId);
+    if (!buffer || !buffer.inFlight || buffer.submittedEndSample === undefined) return undefined;
+    const samples = buffer.submittedEndSample - buffer.confirmedSamples;
+    if (samples <= 0) return undefined;
+    return this.getSubmittedAudioEndMs(speakerId, samples);
+  }
+
+  /** Preempt a stale periodic draft that missed the VAD speech tail and immediately submit the full window. */
+  preemptForEndpoint(speakerId: string, endpointEndMs: number, onPreempt?: () => void): boolean {
+    const buffer = this.buffers.get(speakerId);
+    if (!buffer || !buffer.inFlight || buffer.idleSubmitted || buffer.pendingFinal || buffer.capCutSample !== undefined) {
+      return false;
+    }
+    if (buffer.submittedEndSample === undefined || buffer.totalSamples <= buffer.submittedEndSample) {
+      return false;
+    }
+    const inFlightEndMs = this.getInFlightAudioEndMs(speakerId);
+    if (inFlightEndMs === undefined || inFlightEndMs >= endpointEndMs - 2) {
+      return false;
+    }
+    const prevSeq = buffer.activeRequestSeq;
+    const prevSubmittedEnd = buffer.submittedEndSample;
+    const prevSubmitAt = buffer.lastSubmitAtMs;
+    buffer.inFlight = false;
+    buffer.lastSubmitAtMs = undefined;
+    buffer.activeRequestSeq = undefined;
+    try { onPreempt?.(); } catch { /* Cancellation side effects cannot block endpoint submission. */ }
+    this.diagnose('submit', buffer, 'endpoint-preempt');
+    void this.submitBuffer(buffer);
+    if (!buffer.inFlight || buffer.activeRequestSeq === prevSeq) {
+      buffer.inFlight = true;
+      buffer.activeRequestSeq = prevSeq;
+      buffer.submittedEndSample = prevSubmittedEnd;
+      buffer.lastSubmitAtMs = prevSubmitAt;
+      return false;
+    }
+    return true;
   }
 
   /** VAD may advance the next request, without closing/resetting the transcript window. */
@@ -821,7 +879,9 @@ export class SpeakerStreamManager {
     buffer.submittedEndSample = end;
     buffer.inFlight = true;
     buffer.lastSubmitAtMs = Date.now();
-    this.requestIds.set(buffer.speakerId,++this.requestSequence);
+    const seq = ++this.requestSequence;
+    buffer.activeRequestSeq = seq;
+    this.requestIds.set(buffer.speakerId, seq);
     this.diagnose('submit',buffer,buffer.capCutSample!==undefined?'hard-cap':buffer.idleSubmitted?'final':'interval');
     this.submitGeneration.set(buffer.speakerId, buffer.generation);
 
@@ -829,6 +889,7 @@ export class SpeakerStreamManager {
       this.onSegmentReady(buffer.speakerId, buffer.speakerName, combined);
     } catch (err: any) {
       buffer.inFlight = false;
+      buffer.activeRequestSeq = undefined;
       buffer.lastSubmitAtMs = undefined;
       // P18: surface the transcription submit failure with its typed kind — do not swallow it.
       log(`[SpeakerStreams] [STT-FAULT] ${err?.kind ?? 'error'} submitting for ` +
@@ -1135,6 +1196,7 @@ export class SpeakerStreamManager {
     buffer.lastTranscriptEndSample = undefined;
     buffer.capCutSample = undefined;
     buffer.lastSubmitAtMs = undefined;
+    buffer.activeRequestSeq = undefined;
     buffer.recentRttSec = 0;
     buffer.generation++;
   }

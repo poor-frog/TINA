@@ -7,9 +7,10 @@ from pathlib import Path
 import uvicorn
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from engine import VieGemEngine, MODEL
+from engine import VieGemEngine, MODEL, configure_cpu_runtime
 from http_worker import create_app
 
+configure_cpu_runtime()
 DEVICE = os.getenv('TINA_VIEGEM_DEVICE', 'mps')
 PORT = int(os.getenv('TINA_VIEGEM_PORT', '18005'))
 HOST = os.getenv('TINA_VIEGEM_HOST', '127.0.0.1')

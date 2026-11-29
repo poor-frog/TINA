@@ -5,19 +5,44 @@ import { setLogger } from './log.js';
 setLogger(() => {});
 const epoch = 1800000000000;
 const tick = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
-function fixture(hold = false) {
+function fixture(hold = false, options?: { preemptOnEndpoint?: boolean; honorAbort?: boolean }) {
   const requests: number[] = [], hypotheses: VoiceHypothesis[] = [], texts: string[] = [];
+  const priorities: Array<string | undefined> = [], faults: unknown[] = [];
   const pending: Array<() => void> = [];
-  let active = 0, maxActive = 0, sample = 0;
+  let active = 0, maxActive = 0, sample = 0, abortedCount = 0;
+  const honorAbort = options?.honorAbort ?? true;
   const pipe = createGmeetPipeline({ config: { submitInterval: 2 },
-    transcribe: async pcm => {
-      requests.push(pcm.length); maxActive = Math.max(maxActive, ++active);
-      if (hold) await new Promise<void>(resolve => pending.push(resolve));
-      active--;
+    preemptOnEndpoint: options?.preemptOnEndpoint,
+    transcribe: async (pcm, _prompt, timing) => {
+      requests.push(pcm.length); priorities.push(timing?.priority); maxActive = Math.max(maxActive, ++active);
+      if (hold) {
+        await new Promise<void>((resolve, reject) => {
+          let settled = false;
+          const onAbort = () => {
+            if (settled) return;
+            settled = true;
+            abortedCount++;
+            active--;
+            reject(Object.assign(new Error('ASR cancelled'), { name: 'AbortError' }));
+          };
+          if (honorAbort) timing?.signal?.addEventListener('abort', onAbort, { once: true });
+          pending.push(() => {
+            if (settled) return;
+            settled = true;
+            if (honorAbort) timing?.signal?.removeEventListener('abort', onAbort);
+            active--;
+            resolve();
+          });
+        });
+      } else {
+        active--;
+      }
       return { text: 'TINA ơi hỏi demo', segments: [{ text: 'TINA ơi hỏi demo', start: 0, end: pcm.length / 16000 }] };
     }, onHypothesis: h => hypotheses.push(h),
+    onError: e => faults.push(e),
     sink: { segment: s => texts.push(s.text), finalize() {} } });
-  return { pipe, requests, hypotheses, texts, pending, maxActive: () => maxActive,
+  return { pipe, requests, priorities, hypotheses, texts, faults, pending,
+    maxActive: () => maxActive, abortedCount: () => abortedCount,
     feed(ms: number, channel = 0) { pipe.feedAudio(channel, 'Speaker', new Float32Array(ms * 16).fill(.1), epoch + sample / 16, null, sample); sample += ms * 16; } };
 }
 
@@ -93,9 +118,52 @@ test('a completed ASR result is promoted locally without requesting the same aud
   } finally { mock.timers.reset(); }
 });
 
-test('a missing tail waits for the current request then submits once; every captured sample is retained', async () => {
+test('a missing tail preempts the stale in-flight draft and immediately submits a high-priority covering window', async () => {
   mock.timers.enable({ apis: ['Date', 'setInterval'], now: epoch });
   const f = fixture(true);
+  try {
+    f.feed(2100); mock.timers.tick(2100);
+    assert.deepEqual(f.requests, [33600]);
+    f.feed(600); mock.timers.tick(600);
+    // VAD endpoint fires while the 2.1s periodic draft is still in flight -> abort stale draft & submit full 2.7s immediately.
+    f.pipe.requestEndpoint(0, epoch + 2700);
+    assert.equal(f.abortedCount(), 1, 'stale periodic draft must be aborted immediately');
+    assert.deepEqual(f.requests, [33600, 43200], 'covering endpoint window must dispatch without waiting for stale draft');
+    assert.deepEqual(f.priorities, [undefined, 'high']);
+    assert.equal(f.maxActive(), 1);
+    f.pending[1]!(); await tick();
+    assert.equal(f.faults.length, 0, 'intentional preemption must not report an STT fault');
+    assert.equal(f.hypotheses.length, 1);
+    assert.equal(f.hypotheses[0].final, true);
+    assert.equal(f.hypotheses[0].endMs, epoch + 2700);
+    await f.pipe.dispose(); assert.equal(f.requests.length, 2);
+  } finally { mock.timers.reset(); }
+});
+
+test('late resolution of a superseded draft is fenced and never corrupts the active endpoint request', async () => {
+  mock.timers.enable({ apis: ['Date', 'setInterval'], now: epoch });
+  const f = fixture(true, { honorAbort: false });
+  try {
+    f.feed(2100); mock.timers.tick(2100);
+    f.feed(600); mock.timers.tick(600);
+    f.pipe.requestEndpoint(0, epoch + 2700);
+    assert.deepEqual(f.requests, [33600, 43200]);
+    // Resolve stale draft #1 late while endpoint request #2 is still running.
+    f.pending[0]!(); await tick();
+    assert.equal(f.hypotheses.length, 0, 'superseded draft must not emit a voice hypothesis');
+    // Now resolve endpoint request #2 -> emits final hypothesis cleanly.
+    f.pending[1]!(); await tick();
+    assert.equal(f.hypotheses.length, 1);
+    assert.equal(f.hypotheses[0].final, true);
+    assert.equal(f.hypotheses[0].endMs, epoch + 2700);
+    assert.equal(f.faults.length, 0);
+    await f.pipe.dispose();
+  } finally { mock.timers.reset(); }
+});
+
+test('when preemption is disabled, a missing tail waits for the current request then submits once', async () => {
+  mock.timers.enable({ apis: ['Date', 'setInterval'], now: epoch });
+  const f = fixture(true, { preemptOnEndpoint: false });
   try {
     f.feed(2100); mock.timers.tick(2100);
     f.feed(600); mock.timers.tick(600); f.pipe.requestEndpoint(0, epoch + 2700);

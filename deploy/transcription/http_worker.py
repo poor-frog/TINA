@@ -25,12 +25,22 @@ WAIT_SECONDS = 10.0
 logger = logging.getLogger("tina.asr")
 
 
+def _notify_lock_waiters(state):
+    event = getattr(state, 'lock_event', None)
+    if event is not None:
+        event.set()
+
+
 async def _acquire_priority_lock(request, state, queued_at, priority):
     waiters = getattr(state, 'priority_waiters', None)
     if waiters is None:
         waiters = []
         state.priority_waiters = waiters
         state.priority_seq = 0
+    event = getattr(state, 'lock_event', None)
+    if event is None:
+        event = asyncio.Event()
+        state.lock_event = event
     state.priority_seq = getattr(state, 'priority_seq', 0) + 1
     entry = (priority, state.priority_seq, object())
     waiters.append(entry)
@@ -49,9 +59,17 @@ async def _acquire_priority_lock(request, state, queued_at, priority):
                 except asyncio.TimeoutError:
                     pass
             else:
-                await asyncio.sleep(min(remaining, .02))
+                event.clear()
+                if not state.lock.locked() and min(waiters, key=lambda item: (item[0], item[1])) is entry:
+                    continue
+                try:
+                    await asyncio.wait_for(event.wait(), timeout=min(remaining, .25))
+                except asyncio.TimeoutError:
+                    pass
     finally:
         waiters.remove(entry)
+        if not state.lock.locked():
+            _notify_lock_waiters(state)
 
 
 async def infer(request, content, silence_ms):
@@ -93,6 +111,7 @@ async def infer(request, content, silence_ms):
             encoded = await asyncio.shield(worker)
             state.lock.release()
             acquired = False
+            _notify_lock_waiters(state)
             result = await asyncio.to_thread(state.engine.decode_segments, encoded, audio_dur)
         else:
             worker = asyncio.create_task(asyncio.to_thread(state.engine.transcribe, content, silence_ms))
@@ -119,6 +138,7 @@ async def infer(request, content, silence_ms):
             timing['queue_ms'] = (time.perf_counter() - queued_at) * 1000
         if acquired:
             state.lock.release()
+            _notify_lock_waiters(state)
         state.requests -= 1
 
 

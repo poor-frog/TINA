@@ -22,10 +22,19 @@ function recognize(pcm:Float32Array):TranscriptionResult {
 function fixture(held=false,coarse=false){
   let sample=0,active=0,maxActive=0;
   const requests:Float32Array[]=[],pending:Array<()=>void>=[],hypotheses:VoiceHypothesis[]=[],finals:string[]=[],errors:unknown[]=[];
-  const pipe=createGmeetPipeline({transcribe:async pcm=>{
+  const pipe=createGmeetPipeline({transcribe:async (pcm,_prompt,timing)=>{
     requests.push(pcm);maxActive=Math.max(maxActive,++active);
-    if(held)await new Promise<void>(resolve=>pending.push(resolve));
-    active--;const result=recognize(pcm);
+    if(held){
+      await new Promise<void>((resolve,reject)=>{
+        let settled=false;
+        const onAbort=()=>{if(settled)return;settled=true;active--;reject(Object.assign(new Error('ASR cancelled'),{name:'AbortError'}));};
+        timing?.signal?.addEventListener('abort',onAbort,{once:true});
+        pending.push(()=>{if(settled)return;settled=true;timing?.signal?.removeEventListener('abort',onAbort);active--;resolve();});
+      });
+    } else {
+      active--;
+    }
+    const result=recognize(pcm);
     return coarse?{...result,segments:[{text:result.text,start:0,end:pcm.length/SR}]}:result;
   },onHypothesis:h=>hypotheses.push(h),onError:e=>errors.push(e),
     sink:{segment:s=>finals.push(s.text),finalize(){}}});

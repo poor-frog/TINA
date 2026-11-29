@@ -77,7 +77,8 @@ export class LiveKitStt {
     this.send({type:'audio',stream,stamp,audio:encodePcm16(pcm).toString('base64')});
   }
   closeTurn(stream:string){this.send({type:'close_turn',stream});}
-  requestWindow:TranscriptionWindowRequest=async({wav,fields,timing,headers,signal})=>{
+  requestWindow:TranscriptionWindowRequest=async(request)=>{
+    const {fields,timing,headers,signal}=request;
     if(!timing?.stream||!this.ready)return undefined;
     if(!await this.ready||signal.aborted)return undefined;
     const id=headers['X-ASR-Request-ID'];
@@ -95,7 +96,7 @@ export class LiveKitStt {
           }
         },this.windowTimeoutMs);
         windowTimer.unref();
-        const pcm=extractWavPcm(wav);
+        const pcm=request.pcm16??extractWavPcm(request.wav);
         if(!this.send({type:'window',id,stream:timing.stream!.id,start_ms:timing.stream!.start_ms,
           samples:pcm.length/2,sha256:createHash('sha256').update(pcm).digest('hex'),fields,capture_ms:timing.capture_ms,
           ...(headers['X-ASR-Priority']==='high'?{priority:'high'}:{})})){

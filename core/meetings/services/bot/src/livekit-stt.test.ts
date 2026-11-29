@@ -119,3 +119,40 @@ test('window request times out internally on a silent open socket and falls back
     stream.close();
   }finally{globalThis.WebSocket=original;globalThis.fetch=fetch;}
 });
+
+test('WS window fast-path uses pcm16 without constructing WAV and caller abort cancels without HTTP fallback',async()=>{
+  const original=globalThis.WebSocket,fetch=globalThis.fetch;let socket:any;const sent:any[]=[];let httpCalls=0;let wavReads=0;
+  class HoldSocket {
+    static OPEN=1;readyState=1;bufferedAmount=0;events=new Map<string,Function>();
+    constructor(){socket=this;}
+    addEventListener(name:string,fn:Function){this.events.set(name,fn);}
+    send(line:string){sent.push(JSON.parse(line));}
+    close(){this.events.get('close')?.();}
+  }
+  try{
+    globalThis.WebSocket=HoldSocket as any;
+    globalThis.fetch=async()=>{httpCalls++;return new Response(JSON.stringify({text:'should not happen',segments:[],language:'vi'}));};
+    const stream=new LiveKitStt('http://agents/audio/1/session','cap',()=>{});
+    const wrappedWindowRequest: typeof stream.requestWindow = async (req) => {
+      // Verify pcm16 is provided directly and request.wav getter is never touched by LiveKitStt.
+      assert(Buffer.isBuffer(req.pcm16));
+      const proxy = {
+        ...req,
+        get wav() { wavReads++; return req.wav; },
+      };
+      return stream.requestWindow(proxy);
+    };
+    const pcm=new Float32Array(1024).fill(.1);
+    const client=new TranscriptionClient({serviceUrl:'http://fallback',windowRequest:wrappedWindowRequest,maxRetries:2});
+    stream.feed('ch-0:1',pcm,1000);socket.events.get('message')({data:'{"ready":true}'});
+    const ac=new AbortController();
+    const pending=client.transcribe(pcm,'vi',undefined,{stream:{id:'ch-0:1',start_ms:1000},signal:ac.signal});
+    await new Promise(r=>setTimeout(r,10));
+    assert.equal(wavReads,0,'WS fast-path must not materialize WAV header');
+    ac.abort();
+    await assert.rejects(pending,(err:any)=>err?.name==='AbortError');
+    assert.equal(httpCalls,0,'caller-aborted WS request must never retry or fall back to HTTP');
+    assert(sent.some(m=>m.type==='cancel'),'caller abort must send WS cancel immediately');
+    stream.close();
+  }finally{globalThis.WebSocket=original;globalThis.fetch=fetch;}
+});

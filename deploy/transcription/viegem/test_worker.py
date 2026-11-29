@@ -2,6 +2,7 @@
 import asyncio
 import io
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -13,7 +14,16 @@ import numpy as np
 import soundfile as sf
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from engine import VieGemEngine, verify_model_assets, name_biased_decoder, contextual_biased_decoder, split_long_speech_ranges
+from engine import (
+    VieGemEngine,
+    verify_model_assets,
+    name_biased_decoder,
+    contextual_biased_decoder,
+    split_long_speech_ranges,
+    group_speech_spans,
+    load_custom_words,
+    configure_cpu_runtime,
+)
 from asr_audio import AudioInputError
 from asr_telemetry import AsrMetrics
 from http_worker import create_app
@@ -121,6 +131,65 @@ class EngineTests(unittest.TestCase):
         engine.decode = Mock(return_value='xin chào')
         engine.transcribe(wav(np.full(16000, .1, dtype=np.float32)))
         self.assertEqual(vad.generate.call_args.kwargs['max_end_silence_time'], 500)
+
+    def test_encode_segments_spans_nearby_intervals_into_one_forward_pass_and_preserves_timestamps(self):
+        sr = 16000
+        vad = Mock()
+        # Two nearby speech intervals separated by 0.5s (total span 3.5s <= 10s), plus a distant interval 5s later.
+        vad.generate.return_value = [{'value': [[0, 1500], [2000, 3500], [8500, 9500]]}]
+        engine = VieGemEngine.__new__(VieGemEngine)
+        engine.vad = vad
+        calls = []
+
+        def fake_probs(seg):
+            calls.append(len(seg))
+            # 25 frames/sec -> 1 frame per 640 samples, each frame tagged with its index.
+            n_frames = max(1, len(seg) // 640)
+            return np.arange(n_frames, dtype=np.float32)[:, None]
+
+        engine.probabilities = fake_probs
+        pcm = np.full(10 * sr, 0.1, dtype=np.float32)
+        encoded = engine.encode_segments(pcm, silence_ms=500)
+
+        # Nearby intervals [0..1.5s] and [2.0..3.5s] merged into ONE 3.5s encoder pass; distant [8.5..9.5s] stays separate.
+        self.assertEqual(calls, [int(3.5 * sr), int(1.0 * sr)])
+        self.assertEqual([(s, e) for s, e, _ in encoded], [(0, 24000), (32000, 56000), (136000, 152000)])
+        # Sliced frames stay disjoint and non-empty on the original interval boundaries.
+        self.assertGreater(len(encoded[0][2]), 0)
+        self.assertGreater(len(encoded[1][2]), 0)
+        self.assertLess(encoded[0][2][-1, 0], encoded[1][2][0, 0])
+
+    def test_group_speech_spans_respects_span_and_gap_limits(self):
+        sr = 16000
+        intervals = [(0, 4 * sr), (5 * sr, 9 * sr), (10 * sr, 12 * sr)]
+        groups = group_speech_spans(intervals, max_span_sec=10.0, max_gap_sec=2.0)
+        self.assertEqual(groups, [[(0, 4 * sr), (5 * sr, 9 * sr)], [(10 * sr, 12 * sr)]])
+
+    def test_custom_words_excludes_vietnamese_collisions_and_dead_punctuated_tokens(self):
+        words = set(load_custom_words())
+        self.assertIn('kubernetes', words)
+        self.assertIn('typescript', words)
+        self.assertNotIn('ai', words)
+        self.assertNotIn('ci/cd', words)
+        self.assertNotIn('next.js', words)
+        self.assertNotIn('end-to-end', words)
+        self.assertTrue(all(w.isalnum() for w in words))
+
+    def test_configure_cpu_runtime_enables_bf16_only_when_hardware_supports_it(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            bf16_cpu = Path(tmp) / 'cpu_bf16'
+            bf16_cpu.write_text('Features : fp asimd evtstrm bf16 i8mm\n', encoding='utf-8')
+            plain_cpu = Path(tmp) / 'cpu_plain'
+            plain_cpu.write_text('Features : fp asimd evtstrm\n', encoding='utf-8')
+            with patch.dict('os.environ', {'TINA_VIEGEM_DEVICE': 'cpu'}, clear=True):
+                configure_cpu_runtime(bf16_cpu)
+                self.assertEqual(os.environ.get('DNNL_DEFAULT_FPMATH_MODE'), 'BF16')
+                self.assertEqual(os.environ.get('LRU_CACHE_CAPACITY'), '1024')
+            with patch.dict('os.environ', {'TINA_VIEGEM_DEVICE': 'cpu'}, clear=True):
+                configure_cpu_runtime(plain_cpu)
+                self.assertIsNone(os.environ.get('DNNL_DEFAULT_FPMATH_MODE'))
+                self.assertEqual(os.environ.get('LRU_CACHE_CAPACITY'), '1024')
 
 
 class ApiTests(unittest.IsolatedAsyncioTestCase):

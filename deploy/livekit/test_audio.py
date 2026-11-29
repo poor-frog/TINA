@@ -449,6 +449,71 @@ async def test_multi_ip_asr_round_robins_and_fails_over_on_429_and_connect_error
             assert [h[0] for h in hits] == ['10.42.1.20', '10.42.1.10']
 
 
+async def test_multi_ip_asr_routes_least_inflight_and_fails_over_on_503(monkeypatch):
+    import audio as audio_mod
+    monkeypatch.setenv('LIVEKIT_API_SECRET', 'synthetic-livekit-secret')
+    monkeypatch.setattr(audio_mod, '_dns_cache', {})
+    monkeypatch.setattr(audio_mod, '_dns_rr', {})
+    monkeypatch.setattr(audio_mod, '_ip_inflight', {})
+
+    async def fake_resolve(host, port):
+        return ['10.42.1.10', '10.42.1.20'] if host == 'viegem.tina-staging.local' else []
+
+    monkeypatch.setattr(audio_mod, '_resolve_ips', fake_resolve)
+    hold_first = asyncio.Event()
+    first_entered = asyncio.Event()
+    hits = []
+    return_503_on = {'ip': None}
+
+    async def upstream(request):
+        if request.url.host == 'core':
+            return httpx.Response(200, json={'current': True})
+        ip = request.url.host
+        hits.append((ip, request.headers.get('x-asr-priority')))
+        if return_503_on['ip'] == ip:
+            return httpx.Response(503, json={'detail': 'ASR queue wait expired'})
+        if len(hits) == 1:
+            first_entered.set()
+            await hold_first.wait()
+        return httpx.Response(200, json={'text': f'ok-{ip}', 'segments': []})
+
+    cap = token(url='http://viegem.tina-staging.local:8000')
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as upstream_client:
+        app = FastAPI()
+        app.include_router(build_audio_router(upstream_client, 'http://core'))
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://bridge') as client:
+            # Start a slow normal request on IP #1; concurrent high-priority request must pick idle IP #2.
+            t1 = asyncio.create_task(client.post(
+                '/audio/1/session-a/v1/audio/transcriptions',
+                headers={'Authorization': 'Bearer ' + cap, 'X-ASR-Priority': 'normal'},
+                data={'model': 'viegem'},
+                files={'file': ('a.wav', wav(), 'audio/wav')},
+            ))
+            await asyncio.wait_for(first_entered.wait(), 2)
+            # Even if round-robin pointer were back on IP #1, least-inflight MUST choose idle IP #2.
+            audio_mod._dns_rr[('viegem.tina-staging.local', 8000)] = 0
+            r2 = await client.post(
+                '/audio/1/session-a/v1/audio/transcriptions',
+                headers={'Authorization': 'Bearer ' + cap, 'X-ASR-Priority': 'high'},
+                data={'model': 'viegem'},
+                files={'file': ('b.wav', wav(), 'audio/wav')},
+            )
+            assert r2.status_code == 200
+            assert r2.json()['text'] == 'ok-10.42.1.20'
+            hold_first.set()
+            r1 = await t1
+            assert r1.status_code == 200
+            assert audio_mod._ip_inflight == {}
+
+            # 503 queue timeout on primary IP immediately fails over to secondary IP.
+            hits.clear()
+            audio_mod._dns_rr[('viegem.tina-staging.local', 8000)] = 0
+            return_503_on['ip'] = '10.42.1.10'
+            r3 = await recognize(client, cap=cap)
+            assert r3.status_code == 200
+            assert [h[0] for h in hits] == ['10.42.1.10', '10.42.1.20']
+
+
 def test_continuous_stt_forwards_priority_and_keeps_audio_frames_off_permit_hot_path(monkeypatch):
     monkeypatch.setenv('LIVEKIT_API_SECRET', 'synthetic-livekit-secret')
     permit_calls = []

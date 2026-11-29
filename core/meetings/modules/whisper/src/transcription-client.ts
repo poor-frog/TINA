@@ -18,10 +18,10 @@ function outsideVietnameseEnglish(result: TranscriptionResult): boolean {
     || !supportedLanguage;
 }
 
-export interface TranscriptionTiming { capture_ms?: number; stream?: {id:string;start_ms:number}; priority?: 'high' | 'normal' }
+export interface TranscriptionTiming { capture_ms?: number; stream?: {id:string;start_ms:number}; priority?: 'high' | 'normal'; signal?: AbortSignal }
 
 export type TranscriptionWindowRequest = (request: {
-  wav:Buffer; fields:Record<string,string>; timing?:TranscriptionTiming;
+  wav:Buffer; pcm16?:Buffer; fields:Record<string,string>; timing?:TranscriptionTiming;
   headers:Record<string,string>; signal:AbortSignal;
 }) => Promise<Response|undefined>;
 
@@ -180,13 +180,21 @@ export class TranscriptionClient {
       }
       return { text: '', segments: [], duration: original.duration, language: 'unknown', language_review: review };
     }
-    const wavBuffer = this.float32ToWav(audioData);
+    const pcm16 = encodePcm16(audioData);
+    let wavBuffer: Buffer | undefined;
+    const getWav = (): Buffer => (wavBuffer ??= this.pcm16ToWav(pcm16));
 
     for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
+      if (timing?.signal?.aborted) {
+        throw Object.assign(new Error('ASR cancelled'), { name: 'AbortError' });
+      }
       try {
-        const result = await this.sendRequest(wavBuffer, language, prompt, timing);
+        const result = await this.sendRequest(pcm16, getWav, language, prompt, timing);
         return result;
       } catch (err: any) {
+        if (timing?.signal?.aborted) {
+          throw Object.assign(new Error('ASR cancelled'), { name: 'AbortError' });
+        }
         // Normalize anything non-HTTP (abort/network) into a typed fault too, so the
         // thrown value is ALWAYS a TranscriptionError the consumer can attribute (P18).
         const fault: TranscriptionError = err instanceof TranscriptionError
@@ -218,12 +226,9 @@ export class TranscriptionClient {
   }
 
   /**
-   * Send the WAV buffer to the transcription-service as multipart form data.
+   * Build multipart form body lazily (only needed on HTTP fallback when windowRequest is unused).
    */
-  private async sendRequest(wavBuffer: Buffer, language?: string, prompt?: string, timing?: TranscriptionTiming): Promise<TranscriptionResult> {
-    // Build multipart form data manually (no external dependency needed)
-    const boundary = `----FormBoundary${Date.now().toString(36)}`;
-
+  private buildMultipartBody(boundary: string, wavBuffer: Buffer, language?: string, prompt?: string): Buffer {
     const parts: Buffer[] = [];
 
     // File part
@@ -295,7 +300,14 @@ export class TranscriptionClient {
     // End boundary
     parts.push(Buffer.from(`--${boundary}--\r\n`));
 
-    const body = Buffer.concat(parts);
+    return Buffer.concat(parts);
+  }
+
+  /**
+   * Send the window over continuous WS transport when available, falling back to multipart HTTP POST.
+   */
+  private async sendRequest(pcm16: Buffer, getWav: () => Buffer, language?: string, prompt?: string, timing?: TranscriptionTiming): Promise<TranscriptionResult> {
+    const boundary = `----FormBoundary${Date.now().toString(36)}`;
 
     const headers: Record<string, string> = {
       'Content-Type': `multipart/form-data; boundary=${boundary}`,
@@ -314,6 +326,7 @@ export class TranscriptionClient {
 
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), this.requestTimeoutMs);
+    const signal = timing?.signal ? AbortSignal.any([controller.signal, timing.signal]) : controller.signal;
 
     try {
       const fields:Record<string,string>={model:this.model,response_format:this.responseFormat,timestamp_granularities:'word'};
@@ -321,12 +334,29 @@ export class TranscriptionClient {
       if(prompt)fields.prompt=prompt;
       if(this.maxSpeechDurationSec!==undefined)fields.max_speech_duration_s=String(this.maxSpeechDurationSec);
       if(this.minSilenceDurationMs!==undefined)fields.min_silence_duration_ms=String(this.minSilenceDurationMs);
-      const response = await this.windowRequest?.({wav:wavBuffer,fields,timing,headers,signal:controller.signal}) ?? await fetch(this.serviceUrl, {
-        method: 'POST',
-        headers,
-        body,
-        signal: controller.signal,
-      });
+      let response: Response | undefined;
+      if (this.windowRequest) {
+        response = await this.windowRequest({
+          get wav() { return getWav(); },
+          pcm16,
+          fields,
+          timing,
+          headers,
+          signal,
+        });
+      }
+      if (!response) {
+        if (signal.aborted) {
+          throw Object.assign(new Error('ASR cancelled'), { name: 'AbortError' });
+        }
+        const body = this.buildMultipartBody(boundary, getWav(), language, prompt);
+        response = await fetch(this.serviceUrl, {
+          method: 'POST',
+          headers,
+          body,
+          signal,
+        });
+      }
 
       if (!response.ok) {
         const errorText = await response.text().catch(() => 'Unable to read error response');
@@ -370,14 +400,13 @@ export class TranscriptionClient {
   }
 
   /**
-   * Convert Float32Array audio samples to a WAV file buffer.
-   * Output: 16-bit PCM, mono, at this.sampleRate (default 16kHz).
+   * Wrap already-encoded 16-bit mono PCM bytes with a 44-byte RIFF/WAVE header.
    */
-  private float32ToWav(samples: Float32Array): Buffer {
+  private pcm16ToWav(pcm16: Buffer): Buffer {
     const numChannels = 1;
     const bitsPerSample = 16;
     const bytesPerSample = bitsPerSample / 8;
-    const dataSize = samples.length * bytesPerSample;
+    const dataSize = pcm16.length;
     const headerSize = 44;
     const buffer = Buffer.alloc(headerSize + dataSize);
 
@@ -400,7 +429,7 @@ export class TranscriptionClient {
     buffer.write('data', 36);
     buffer.writeUInt32LE(dataSize, 40);
 
-    encodePcm16(samples).copy(buffer,headerSize);
+    pcm16.copy(buffer, headerSize);
 
     return buffer;
   }

@@ -27,6 +27,7 @@ BODY_READ_TIMEOUT=15.0
 _DNS_TTL_SEC=10.0
 _dns_cache:dict[tuple[str,int],tuple[float,list[str]]]={}
 _dns_rr:dict[tuple[str,int],int]={}
+_ip_inflight:dict[tuple[str,int],int]={}
 
 
 def _is_ip_literal(host:str)->bool:
@@ -58,25 +59,26 @@ async def _resolve_ips(host:str,port:int)->list[str]:
     return ips
 
 
-async def _resolve_http_targets(url:str)->list[tuple[str,str|None]]:
-    """Round-robin across multi-IP DNS A-records (e.g. Cloud Map) so keep-alive pools never pin all load to one task."""
+async def _resolve_http_targets(url:str)->list[tuple[str,str|None,tuple[str,int]|None]]:
+    """Select multi-IP DNS A-records by least-inflight with round-robin tie-breaking."""
     parts=urlsplit(url)
     host=parts.hostname
     if parts.scheme!='http' or not host or _is_ip_literal(host):
-        return [(url,None)]
+        return [(url,None,None)]
     port=parts.port or 80
     ips=await _resolve_ips(host,port)
     if len(ips)<2:
-        return [(url,None)]
+        return [(url,None,None)]
     key=(host,port)
     idx=_dns_rr.get(key,0)%len(ips)
     _dns_rr[key]=idx+1
     ordered=ips[idx:]+ips[:idx]
+    ordered.sort(key=lambda ip:_ip_inflight.get((ip,port),0))
     host_header=parts.netloc
     targets=[]
     for ip in ordered:
         netloc=f'[{ip}]:{port}' if ':' in ip else f'{ip}:{port}'
-        targets.append((urlunsplit((parts.scheme,netloc,parts.path,parts.query,'')),host_header))
+        targets.append((urlunsplit((parts.scheme,netloc,parts.path,parts.query,'')),host_header,(ip,port)))
     return targets
 
 
@@ -175,13 +177,15 @@ class BackendSTT(stt.STT):
         targets=await _resolve_http_targets(url)
         attempts=targets[:2]
         raw=None
-        for attempt,(candidate_url,host_header) in enumerate(attempts):
+        for attempt,(candidate_url,host_header,ip_key) in enumerate(attempts):
             headers=dict(base_headers)
             if host_header:headers['Host']=host_header
+            if ip_key is not None:
+                _ip_inflight[ip_key]=_ip_inflight.get(ip_key,0)+1
             try:
                 async with self.http.stream('POST',candidate_url,headers=headers,data=self.fields,
                         files={'file':('audio.wav',wav_bytes,'audio/wav')},timeout=90) as response:
-                    if response.status_code==429 and attempt+1<len(attempts):
+                    if response.status_code in (429,503) and attempt+1<len(attempts):
                         continue
                     if response.status_code!=200:
                         detail='ASR backend rejected request'
@@ -201,6 +205,11 @@ class BackendSTT(stt.STT):
                 if attempt+1<len(attempts):
                     continue
                 raise
+            finally:
+                if ip_key is not None:
+                    left=_ip_inflight.get(ip_key,0)-1
+                    if left>0:_ip_inflight[ip_key]=left
+                    else:_ip_inflight.pop(ip_key,None)
         try:result=json.loads(raw)
         except (ValueError,UnicodeError):raise HTTPException(502,'ASR returned invalid transcript') from None
         if not isinstance(result,dict) or not isinstance(result.get('text'),str) or not isinstance(result.get('segments',[]),list):

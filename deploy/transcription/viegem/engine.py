@@ -1,8 +1,9 @@
 """Pinned VieGem CTC + KenLM, with FSMN intervals on the original sample clock."""
-import json
 import copy
+import json
 import math
 import os
+import re
 import sys
 from pathlib import Path
 from types import MethodType
@@ -15,6 +16,29 @@ from asr_audio import RATE, read_audio, speech_ranges, verify_assets
 
 HERE = Path(__file__).resolve().parent
 MODEL = '5CD-AI/VieGem-ASR'
+_CTC_TOKEN_RE = re.compile(r'[^\W_]+', re.UNICODE)
+
+
+def configure_cpu_runtime(cpuinfo_path=Path('/proc/cpuinfo')):
+    """Configure oneDNN/ACL CPU fast-math on Graviton3+ BF16 hardware before PyTorch imports."""
+    if os.getenv('TINA_VIEGEM_DEVICE', 'mps') != 'cpu':
+        return
+    os.environ.setdefault('LRU_CACHE_CAPACITY', '1024')
+    if 'DNNL_DEFAULT_FPMATH_MODE' in os.environ:
+        return
+    try:
+        cpuinfo = Path(cpuinfo_path).read_text(encoding='utf-8', errors='ignore').lower()
+        if 'bf16' in cpuinfo:
+            os.environ['DNNL_DEFAULT_FPMATH_MODE'] = 'BF16'
+    except OSError:
+        pass
+
+
+def default_beam_width():
+    try:
+        return max(4, min(64, int(os.getenv('TINA_VIEGEM_BEAM_WIDTH', '16'))))
+    except ValueError:
+        return 16
 
 
 def name_biased_decoder(lm, weight):
@@ -47,7 +71,10 @@ def load_custom_words(file_path=None):
     for line in file_path.read_text(encoding='utf-8').splitlines():
         line = line.strip().lower()
         if line and not line.startswith('#'):
-            words.update(line.split())
+            for token in line.split():
+                # VieGem CTC normalizes away punctuation; drop dead non-alphanumeric tokens.
+                if _CTC_TOKEN_RE.fullmatch(token):
+                    words.add(token)
     return sorted(words)
 
 
@@ -130,6 +157,29 @@ def split_long_speech_ranges(pcm, intervals, max_segment_sec=None):
     return out
 
 
+def group_speech_spans(intervals, max_span_sec=None, max_gap_sec=None):
+    """Group nearby VAD intervals into bounded spans so Conformer encodes each span in one B=1 pass."""
+    if not intervals:
+        return []
+    if max_span_sec is None:
+        max_span_sec = float(os.getenv('TINA_VIEGEM_MAX_SPAN_SEC', os.getenv('TINA_VIEGEM_MAX_SEGMENT_SEC', '10')))
+    if max_gap_sec is None:
+        max_gap_sec = float(os.getenv('TINA_VIEGEM_MAX_SPAN_GAP_SEC', '2.0'))
+    if not math.isfinite(max_span_sec) or max_span_sec <= 0 or not math.isfinite(max_gap_sec) or max_gap_sec < 0:
+        return [[iv] for iv in intervals]
+    max_span_samples = int(max_span_sec * RATE)
+    max_gap_samples = int(max_gap_sec * RATE)
+    groups = [[intervals[0]]]
+    for iv in intervals[1:]:
+        span_start = groups[-1][0][0]
+        prev_end = groups[-1][-1][1]
+        if iv[1] - span_start <= max_span_samples and iv[0] - prev_end <= max_gap_samples:
+            groups[-1].append(iv)
+        else:
+            groups.append([iv])
+    return groups
+
+
 def _effective_cpu_count():
     """Respect Linux cgroup v2/v1 CPU quotas on Fargate/Docker so PyTorch avoids CFS thread thrashing."""
     try:
@@ -161,6 +211,7 @@ def verify_model_assets(directory):
 class VieGemEngine:
     @classmethod
     def load(cls, directory):
+        configure_cpu_runtime()
         import torch
         from funasr import AutoModel
         from transformers import AutoTokenizer
@@ -213,9 +264,10 @@ class VieGemEngine:
         engine.custom_bias_weight = custom_weight
         return engine
 
-    def __init__(self, vad, model, tokenizer, units, lm, device):
+    def __init__(self, vad, model, tokenizer, units, lm, device, beam_width=None):
         self.vad, self.model, self.tokenizer, self.units, self.lm, self.device = vad, model, tokenizer, units, lm, device
         self.pieces = ['', ''] + tokenizer.convert_ids_to_tokens(units.gemma_ids)
+        self.beam_width = default_beam_width() if beam_width is None else max(4, min(64, int(beam_width)))
 
     def probabilities(self, pcm):
         import torch
@@ -230,8 +282,9 @@ class VieGemEngine:
             raise RuntimeError('VieGem returned invalid CTC probabilities')
         return probabilities
 
-    def decode_probabilities(self, probabilities, lm=None):
-        return self.units.decode(self.tokenizer, (lm or self.lm).decode(probabilities, self.pieces, beam_width=32))
+    def decode_probabilities(self, probabilities, lm=None, beam_width=None):
+        width = getattr(self, 'beam_width', 16) if beam_width is None else int(beam_width)
+        return self.units.decode(self.tokenizer, (lm or self.lm).decode(probabilities, self.pieces, beam_width=width))
 
     def decode(self, pcm):
         return self.decode_probabilities(self.probabilities(pcm))
@@ -242,11 +295,25 @@ class VieGemEngine:
         return pcm, duration, bool(np.any(pcm))
 
     def encode_segments(self, pcm, silence_ms=500):
-        """Stateful FSMN-VAD + CTC probability forward pass; must be serialized under the model lock."""
+        """Stateful FSMN-VAD + single-pass spanned CTC forward pass; must be serialized under the model lock."""
         ranges = self.vad.generate(input=np.pad(pcm, (0, max(0, 3200 - len(pcm)))), cache={},
                                    is_final=True, fs=RATE, max_end_silence_time=silence_ms, disable_pbar=True)
         intervals = split_long_speech_ranges(pcm, speech_ranges(ranges, len(pcm)))
-        return [(start, end, self.probabilities(pcm[start:end])) for start, end in intervals]
+        encoded = []
+        for group in group_speech_spans(intervals):
+            if len(group) == 1:
+                start, end = group[0]
+                encoded.append((start, end, self.probabilities(pcm[start:end])))
+                continue
+            span_start, span_end = group[0][0], group[-1][1]
+            span_len = max(1, span_end - span_start)
+            probs = self.probabilities(pcm[span_start:span_end])
+            n_frames = len(probs)
+            for start, end in group:
+                f0 = max(0, min(n_frames - 1, math.floor((start - span_start) * n_frames / span_len)))
+                f1 = max(f0 + 1, min(n_frames, math.ceil((end - span_start) * n_frames / span_len)))
+                encoded.append((start, end, probs[f0:f1]))
+        return encoded
 
     def decode_segments(self, encoded, duration):
         """Stateless KenLM beam decode; safe to run after releasing the model lock."""
