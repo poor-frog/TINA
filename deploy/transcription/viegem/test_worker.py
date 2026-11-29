@@ -240,6 +240,9 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(order, ['encode:501', 'encode:503', 'encode:502'])
             # Lock was released before decode_segments ran for the final request.
             self.assertFalse(decode_lock_states[-1])
+            recent = (await client.get('/status')).json()['recent']
+            self.assertEqual([row['priority'] for row in recent[:3]].count('high'), 1)
+            self.assertEqual([row['priority'] for row in recent[:3]].count('normal'), 2)
 
 
 class DrainTests(unittest.IsolatedAsyncioTestCase):

@@ -320,7 +320,7 @@ def build_audio_router(http,core):
             try:
                 while not task.done():
                     if await request.is_disconnected():raise HTTPException(499,'ASR request cancelled')
-                    await asyncio.sleep(.05)
+                    await asyncio.wait({task},timeout=.05)
                 result,response_headers=await task
                 await authorize(mid,session,token)
                 return JSONResponse(result,headers=response_headers)

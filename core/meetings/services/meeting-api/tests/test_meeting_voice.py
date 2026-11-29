@@ -1306,3 +1306,71 @@ async def test_config_caches_successful_tts_warmup_and_retries_failed_warmup(set
         assert r3.status_code == 200 and r3.json()['ready'] is True
         assert r4.status_code == 200 and r4.json()['ready'] is True
         assert warm_calls == 2
+
+
+async def test_livekit_context_include_initial_plan_records_round_one_and_preserves_guards(setup):
+    client, repo, redis, calls, *_ = setup
+    repo.row['data']['voice_assistant']['engine'] = 'livekit'
+    # Test 1: include_initial_plan rejected on non-context operations.
+    bad = await client.post('/bots/voice/1/current/agent', headers=headers(),
+                            json=question() | {'operation': 'plan', 'include_initial_plan': True})
+    assert bad.status_code == 422
+
+    # Test 2: context with include_initial_plan returning empty tool_calls allows immediate /answer.
+    body = question() | {'question': 'Ai phụ trách demo?'}
+    # Custom client app whose agent returns initial_plan on context.
+    import json
+    from fastapi import FastAPI
+    from meeting_api.lifecycle.voice import build_voice_router
+    agent_seen = []
+
+    async def upstream(request: httpx.Request):
+        payload = json.loads(request.content) if request.content else {}
+        agent_seen.append((request.url.path, payload))
+        if request.url.path.endswith('/agent'):
+            if payload.get('operation') == 'context':
+                assert payload.get('include_initial_plan') is True
+                assert isinstance(payload.get('retrieval_deadline_ms'), int)
+                return httpx.Response(200, json={
+                    'history': [], 'available_tools': ['search_meeting'],
+                    'initial_plan': {'tool_calls': [] if payload['question'] == 'Ai phụ trách demo?'
+                                     else [{'name': 'search_meeting', 'query': 'deadline'}]},
+                })
+            if payload.get('operation') == 'lookup':
+                return httpx.Response(200, json={'tool': 'search_meeting', 'source_count': 1, 'sources': []})
+        if request.url.path.endswith('/answer'):
+            return httpx.Response(200, json={'text': 'Lan phụ trách demo.', 'sources': [], 'reason': 'answered'})
+        return httpx.Response(200, json={'documents': ['wiki/shared.md']})
+
+    app = FastAPI()
+    app.include_router(build_voice_router(
+        repo, redis, redis,
+        client_factory=lambda **kw: httpx.AsyncClient(transport=httpx.MockTransport(upstream), **kw),
+    ))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as c:
+        ctx = await c.post('/bots/voice/1/current/agent', headers=headers(),
+                           json=body | {'operation': 'context', 'include_initial_plan': True})
+        assert ctx.status_code == 200, ctx.text
+        assert ctx.json()['initial_plan'] == {'tool_calls': []}
+        # Immediate /answer succeeds because context recorded plan_round=1 and planned=[].
+        ans = await c.post('/bots/voice/1/current/answer', headers=headers(),
+                           json=body | {'agent_context': []})
+        assert ans.status_code == 200, ans.text
+        assert ans.json()['text'] == 'Lan phụ trách demo.'
+        await c.post('/bots/voice/1/current/state', headers=headers(),
+                     json={'state': 'QUIET', 'request_id': body['request_id']})
+
+        # Test 3: non-empty initial_plan unlocks direct lookup without a separate plan call.
+        body2 = question() | {'question': 'Deadline khi nào?'}
+        ctx2 = await c.post('/bots/voice/1/current/agent', headers=headers(),
+                            json=body2 | {'operation': 'context', 'include_initial_plan': True})
+        assert ctx2.status_code == 200 and ctx2.json()['initial_plan'] == {
+            'tool_calls': [{'name': 'search_meeting', 'query': 'deadline'}]
+        }
+        lk = await c.post('/bots/voice/1/current/agent', headers=headers(),
+                          json=body2 | {'operation': 'lookup', 'agent_context': [],
+                                        'lookup': {'name': 'search_meeting', 'query': 'deadline'}})
+        assert lk.status_code == 200, lk.text
+        ans2 = await c.post('/bots/voice/1/current/answer', headers=headers(),
+                            json=body2 | {'agent_context': []})
+        assert ans2.status_code == 200, ans2.text

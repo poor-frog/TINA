@@ -48,6 +48,7 @@ async def service(monkeypatch):
                 if context_gate[0]:entered.set();await context_gate[0].wait()
                 mid=int(request.url.path.split('/')[3]);speaker=request.headers.get('X-Voice-Speaker-Key')
                 return httpx.Response(200,json={'history':heard.get((mid,speaker),heard.get(speaker,[])),'available_tools':['search_meeting'],
+                    **({'initial_plan': state['initial_plan']} if 'initial_plan' in state and not state.get('task_flow') else {}),
                     **({'task_flow':{'node':state.get('flow_node','title'),**({'kind':'decision'} if state.get('decision_flow') else {})}} if state.get('task_flow') else {})})
             if body['operation'] in ('flow_plan','flow_apply'):
                 if flow_gate[0]:entered.set();await flow_gate[0].wait()
@@ -1243,3 +1244,25 @@ async def test_answer_timeout_returns_504_and_cancels_turn(service, monkeypatch)
     assert any(r.url.path.endswith('/state') for r in calls)
     row = app.state.rows[(1, SESSION)]
     assert row.failed is True
+
+
+async def test_context_initial_plan_elides_round_one_plan_http_hop(service):
+    import json
+    client, calls, state, _ = service
+    # 1. Empty initial_plan skips POST /agent(plan) completely and goes straight from context -> answer.
+    state['initial_plan'] = {'tool_calls': []}
+    resp = await client.post(URL + '/answer', headers=HEADERS, json=question())
+    assert resp.status_code == 200 and resp.json()['text'] == 'Lan phụ trách demo.'
+    agent_bodies = [json.loads(r.content) for r in calls if r.url.path.endswith('/agent')]
+    assert [b['operation'] for b in agent_bodies] == ['context']
+    assert agent_bodies[0].get('include_initial_plan') is True
+
+    # 2. Non-empty initial_plan runs lookup without round-1 plan call.
+    calls.clear()
+    state['initial_plan'] = {'tool_calls': [{'name': 'search_meeting', 'query': 'demo'}]}
+    state['lookup_results'] = {'search_meeting': {'tool': 'search_meeting', 'source_count': 1, 'plan_complete': True,
+                                                  'sources': [{'id': 's0', 'text': 'Lan phụ trách demo.'}]}}
+    resp2 = await client.post(URL + '/answer', headers=HEADERS, json=question())
+    assert resp2.status_code == 200 and resp2.json()['text'] == 'Lan phụ trách demo.'
+    ops2 = [json.loads(r.content)['operation'] for r in calls if r.url.path.endswith('/agent')]
+    assert ops2 == ['context', 'lookup']

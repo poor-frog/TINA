@@ -735,15 +735,26 @@ def _run_meeting_knowledge(stream, out_topic: str, start: dict) -> None:
                          VOICE_FORMAT_SYSTEM: 'format_repair', VOICE_PLAN_SYSTEM: 'plan',
                          VOICE_INTENT_SYSTEM: 'intent', VOICE_SOURCE_SYSTEM: 'source_routing',
                          RERANK_SYSTEM: 'rerank'}.get(system, 'generation')
-                with voice_span(stage, trace_id):
-                    result = generate_text(provider, prompt, system, schema, use_harness=use_harness, model=model)
+                with voice_span(stage, trace_id) as span_metrics:
+                    result = generate_text(provider, prompt, system, schema, use_harness=use_harness, model=model,
+                                           span_metrics=span_metrics)
             check_current()
             if str(mode).startswith('voice') and len(result) <= 50000:
                 result = _strip_json_fence(result)
                 if mode == 'voice':
                     result = normalize_empty_voice_answer(result)
             return result
-        def generate_text(provider, prompt, system, schema, *, use_harness=True, model=None):
+        def _record_cache_usage(completion, span_metrics):
+            if span_metrics is None:
+                return
+            usage = getattr(completion, 'usage', None)
+            if not isinstance(usage, dict):
+                return
+            for key in ('cache_read_tokens', 'cache_write_tokens'):
+                val = usage.get(key)
+                if type(val) is int and val >= 0:
+                    span_metrics[key] = val
+        def generate_text(provider, prompt, system, schema, *, use_harness=True, model=None, span_metrics=None):
             try:
                 if use_harness and source.get('use_sandbox_agent') is True and mode in (
                         'voice_plan', 'voice', 'voice_general', 'voice_web', 'voice_summary_map') and system not in (
@@ -755,7 +766,9 @@ def _run_meeting_knowledge(stream, out_topic: str, start: dict) -> None:
                 structured = getattr(provider, 'complete_structured', None)
                 if schema is not None and structured is not None:
                     try:
-                        return structured(prompt, system=system, schema=schema, **model_kw).text
+                        completion = structured(prompt, system=system, schema=schema, **model_kw)
+                        _record_cache_usage(completion, span_metrics)
+                        return completion.text
                     except LLMStructuredOutputUnsupported:
                         if system == RERANK_SYSTEM: raise
                         # Older compatible endpoints retain validation and the existing one-repair limit.
@@ -765,7 +778,9 @@ def _run_meeting_knowledge(stream, out_topic: str, start: dict) -> None:
                         fallback_timeout = 35 if mode == 'post_meeting_recap' else 10
                         provider = completion_from_env(timeout=min(fallback_timeout, remaining))
                         model_kw = {'model': model} if model and getattr(provider, 'name', None) == 'bedrock-converse' else {}
-                return provider.complete(prompt, system=system, **model_kw).text
+                completion = provider.complete(prompt, system=system, **model_kw)
+                _record_cache_usage(completion, span_metrics)
+                return completion.text
             except Exception as exc:
                 if os.environ.get('TINA_ALLOW_FALLBACK_RETRY') == '1':
                     from llm.errors import provider_fallback_reason

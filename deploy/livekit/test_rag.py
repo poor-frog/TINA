@@ -394,3 +394,47 @@ async def test_plan_complete_and_single_shot_tools_skip_second_plan_round():
         return {'source_count': 1, 'plan_complete': True} if lookup['name'] == 'search_meeting' else {'source_count': 0}
     assert await run_rag({}, agent_partial, answer_ok, lambda: True) == {'text': 'Lan phụ trách demo.'}
     assert len(plans) == 2 and len(lookups) == 2
+
+
+async def test_initial_plan_skips_round_one_agent_plan_and_keeps_validation_and_round_two():
+    # 1. Empty initial_plan skips round-1 agent('plan') and proceeds straight to answer.
+    ops = []
+    async def agent_never_plan(request, operation, lookup=None):
+        ops.append((operation, lookup))
+        pytest.fail('Round-1 plan must use initial_plan without an extra HTTP call')
+    async def answer_ok(request):
+        ops.append(('answer', None))
+        return {'text': 'Lan phụ trách demo.'}
+    req = {'body': {'question': 'Ai làm demo?'}, 'initial_plan': {'tool_calls': []}}
+    assert await run_rag(req, agent_never_plan, answer_ok, lambda: True) == {'text': 'Lan phụ trách demo.'}
+    assert ops == [('answer', None)] and 'initial_plan' not in req
+
+    # 2. Non-empty initial_plan runs lookup directly, then still calls agent('plan') for round 2 if needed.
+    ops.clear()
+    async def agent_round_two(request, operation, lookup=None):
+        ops.append((operation, lookup))
+        if operation == 'lookup':
+            return {'source_count': 1}
+        assert operation == 'plan'
+        return {'tool_calls': []}
+    req2 = {'body': {'question': 'Ai làm demo?'}, 'initial_plan': {'tool_calls': [{'name': 'search_meeting', 'query': 'demo'}]}}
+    assert await run_rag(req2, agent_round_two, answer_ok, lambda: True) == {'text': 'Lan phụ trách demo.'}
+    assert ops == [('lookup', {'name': 'search_meeting', 'query': 'demo'}), ('plan', None), ('answer', None)]
+
+    # 3. Invalid initial_plan is rejected by the exact same validator without dispatching answer.
+    bad = {'body': {'question': 'x'}, 'initial_plan': {'tool_calls': [{'name': 'approve_task', 'query': 'demo'}]}}
+    with pytest.raises(ValueError):
+        await run_rag(bad, agent_never_plan, answer_ok, lambda: True)
+
+    # 4. Pre-compiled graph isolates concurrent turns via ContextVar.
+    async def slow_ans(label):
+        async def _ans(_req):
+            await asyncio.sleep(.01)
+            return {'text': f'Ans {label}.'}
+        return _ans
+    a1, a2 = await slow_ans('1'), await slow_ans('2')
+    r1, r2 = await asyncio.gather(
+        run_rag({'body': {}, 'initial_plan': {'tool_calls': []}}, agent_never_plan, a1, lambda: True),
+        run_rag({'body': {}, 'initial_plan': {'tool_calls': []}}, agent_never_plan, a2, lambda: True),
+    )
+    assert r1 == {'text': 'Ans 1.'} and r2 == {'text': 'Ans 2.'}

@@ -4,6 +4,7 @@ import time
 from collections import deque
 
 SOURCES = {"meeting-bot", "extension", "dictation", "unknown"}
+PRIORITIES = {"high", "normal"}
 TIMINGS = ("audio_ms", "capture_ms", "queue_ms", "inference_ms", "total_ms")
 
 
@@ -29,6 +30,7 @@ class AsrMetrics:
             "request_id": sample["request_id"],
             "at_ms": sample["at_ms"],
             "source": sample["source"] if sample["source"] in SOURCES else "unknown",
+            "priority": sample.get("priority") if sample.get("priority") in PRIORITIES else "normal",
             "http_status": sample["http_status"],
             **{key: duration(sample.get(key)) for key in TIMINGS},
         })

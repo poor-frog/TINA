@@ -361,8 +361,15 @@ def _log_worker_timings(stderr: str | bytes | None) -> None:
             if (stage in _ALLOWED_WORKER_STAGES
                     and type(elapsed) is int and 0 <= elapsed <= 60000
                     and status in ('started', 'ok', 'error', 'cancelled')):
-                voice_trace_log.info('Voice worker request_id=%s span_id=%s stage=%s elapsed_ms=%d status=%s',
-                                     request_id, span_id, stage, elapsed, status)
+                cache_read = record.get('cache_read_tokens')
+                cache_write = record.get('cache_write_tokens')
+                suffix = ''
+                if type(cache_read) is int and 0 <= cache_read <= 1_000_000:
+                    suffix += f' cache_read={cache_read}'
+                if type(cache_write) is int and 0 <= cache_write <= 1_000_000:
+                    suffix += f' cache_write={cache_write}'
+                voice_trace_log.info('Voice worker request_id=%s span_id=%s stage=%s elapsed_ms=%d status=%s%s',
+                                     request_id, span_id, stage, elapsed, status, suffix)
         elif kind == 'voice_format_error':
             try:
                 request_id = UUID(record['request_id'])

@@ -11,9 +11,10 @@ import re
 import asyncio
 import time
 import wave
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from uuid import UUID
 from typing import Literal, Annotated
+from weakref import WeakKeyDictionary
 
 import httpx
 from fastapi import APIRouter, Header, HTTPException, Response
@@ -167,6 +168,7 @@ class VoiceLookupQuery(BaseModel):
 class VoiceAgentQuestion(VoiceQuestion):
     operation: Literal['context', 'plan', 'lookup', 'flow_plan', 'flow_apply']
     lookup: VoiceLookupQuery | None = None
+    include_initial_plan: StrictBool = False
 
 
 DiagnosticCode = Literal[
@@ -308,8 +310,25 @@ def build_voice_router(repo, redis, publisher, playback=None, client_factory=htt
     handoffs = VoiceHandoffs(redis, playback)
     ready_inflight: dict[str, asyncio.Task[tuple[bool, str | None]]] = {}
     audio_inflight: dict[str, asyncio.Task[bytes]] = {}
+    pooled_clients: WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = WeakKeyDictionary()
 
-    async def meeting(mid, user=None, session: str | None = None, authorization=None):
+    @asynccontextmanager
+    async def http_client(timeout: float):
+        if client_factory is not httpx.AsyncClient:
+            async with client_factory(timeout=timeout, follow_redirects=False) as client:
+                yield client
+            return
+        loop = asyncio.get_running_loop()
+        client = pooled_clients.get(loop)
+        if client is None or client.is_closed:
+            client = httpx.AsyncClient(
+                follow_redirects=False,
+                limits=httpx.Limits(max_connections=32, max_keepalive_connections=16, keepalive_expiry=30.0),
+            )
+            pooled_clients[loop] = client
+        yield client
+
+    async def meeting(mid, user=None, session: str | None = None, authorization=None, *, out_sessions: list | None = None):
         row = await repo.get_meeting(mid)
         if row is None or (user is not None and str(row['user_id']) != str(user)):
             raise HTTPException(404, 'Meeting not found')
@@ -322,6 +341,8 @@ def build_voice_router(repo, redis, publisher, playback=None, client_factory=htt
             if (row.get('status') != 'active' or not sessions or sessions[-1] != session
                     or (row.get('data') or {}).get('stop_requested')):
                 raise HTTPException(409, 'Voice session is no longer active')
+            if out_sessions is not None:
+                out_sessions[:] = sessions
         return row
 
     async def agent(row, suffix, body=None, *, request_id=None):
@@ -334,10 +355,11 @@ def build_voice_router(repo, redis, publisher, playback=None, client_factory=htt
         if request_id is not None: headers['X-Tina-Voice-Request-Id'] = str(request_id)
         try:
             timeout = 4 if suffix == 'ready' else (150 if suffix == 'answer' else 95)
-            async with client_factory(timeout=timeout, follow_redirects=False) as client:
+            timeout_kw = {'timeout': timeout} if client_factory is httpx.AsyncClient else {}
+            async with http_client(timeout) as client:
                 response = await client.request('POST' if body is not None else 'GET',
                     f'{base}/api/internal/meeting-voice/{row["id"]}/{suffix}', json=body,
-                    headers=headers)
+                    headers=headers, **timeout_kw)
                 if response.status_code in (401,403,404,409,422):
                     raise HTTPException(response.status_code,'Voice request or shared sources changed; refresh before retrying')
                 if response.status_code >= 400 or len(response.content) > 200000:
@@ -363,15 +385,15 @@ def build_voice_router(repo, redis, publisher, playback=None, client_factory=htt
         await redis.set(f'meeting:voice:{mid}:progress', value.model_dump_json(), ex=180)
 
 
-    async def reserve(mid, session: str, request):
+    async def reserve(mid, session: str, request, *, initial_sessions=None):
         lock, _ = keys(mid, session, request)
-        for _ in range(4):
+        for attempt in range(4):
             try:
                 async with redis.pipeline(transaction=True) as pipe:
                     await pipe.watch(lock)
                     held = await pipe.get(lock)
                     if isinstance(held, bytes): held = held.decode()
-                    sessions = await repo.list_sessions(meeting_id=mid)
+                    sessions = initial_sessions if (attempt == 0 and initial_sessions is not None) else await repo.list_sessions(meeting_id=mid)
                     if not sessions or sessions[-1] != session:
                         raise HTTPException(409, 'Voice session is no longer active')
                     retired = [s for s in sessions if s != session]
@@ -785,8 +807,9 @@ def build_voice_router(repo, redis, publisher, playback=None, client_factory=htt
                         url = os.environ.get('TTS_SERVICE_URL', '').rstrip('/')
                         try:
                             if url:
-                                async with client_factory(timeout=4, follow_redirects=False) as client:
-                                    response = await client.get(url + '/ready', headers={'X-API-Key': os.environ.get('TTS_API_TOKEN', '')})
+                                timeout_kw = {'timeout': 4} if client_factory is httpx.AsyncClient else {}
+                                async with http_client(4) as client:
+                                    response = await client.get(url + '/ready', headers={'X-API-Key': os.environ.get('TTS_API_TOKEN', '')}, **timeout_kw)
                                     probe_ready = response.status_code == 200
                         except httpx.HTTPError:
                             pass
@@ -794,8 +817,9 @@ def build_voice_router(repo, redis, publisher, playback=None, client_factory=htt
                     if probe_reason is None and policy.engine == 'livekit':
                         base = os.environ.get('LIVEKIT_AGENT_URL', '').rstrip('/')
                         try:
-                            async with client_factory(timeout=4, follow_redirects=False) as client:
-                                response = await client.get(base + '/ready') if base else None
+                            timeout_kw = {'timeout': 4} if client_factory is httpx.AsyncClient else {}
+                            async with http_client(4) as client:
+                                response = await client.get(base + '/ready', **timeout_kw) if base else None
                                 probe_ready = bool(response is not None and response.status_code == 200
                                                    and response.json().get('engine') == 'livekit-agents')
                         except (httpx.HTTPError, ValueError):
@@ -822,9 +846,10 @@ def build_voice_router(repo, redis, publisher, playback=None, client_factory=htt
             warm_key = f'meeting:voice:{mid}:{session}:warm:{hashlib.sha256(speech_profile.encode()).hexdigest()[:16]}'
             if not await redis.get(warm_key):
                 try:
-                    async with client_factory(timeout=4,follow_redirects=False) as client:
+                    timeout_kw = {'timeout': 4} if client_factory is httpx.AsyncClient else {}
+                    async with http_client(4) as client:
                         response=await client.post(os.environ.get('TTS_SERVICE_URL','').rstrip('/')+'/v1/voices/warm',
-                            headers={'X-API-Key':os.environ.get('TTS_API_TOKEN','')},json={'profile':speech_profile,'meeting_id':mid})
+                            headers={'X-API-Key':os.environ.get('TTS_API_TOKEN','')},json={'profile':speech_profile,'meeting_id':mid}, **timeout_kw)
                         ready=response.status_code==200 and response.json().get('ready') is True
                 except (httpx.HTTPError,ValueError):ready=False
                 if ready:
@@ -951,21 +976,30 @@ def build_voice_router(repo, redis, publisher, playback=None, client_factory=htt
             raise HTTPException(409, 'Conversation is no longer current')
         return matched
 
-    async def livekit_reservation(mid, session: str, body, speaker, policy):
+    async def livekit_reservation(mid, session: str, body, speaker, policy, *, check_final=False):
         if policy.engine != 'livekit': raise HTTPException(409, 'LiveKit room policy required')
         lock, key = keys(mid, session, body.request_id)
-        saved = json.loads(await redis.get(key + ':agent') or '{}')
-        held = await redis.get(lock)
+        if check_final:
+            saved_raw, held, final_raw = await redis.mget(key + ':agent', lock, key + ':final')
+        else:
+            saved_raw, held = await redis.mget(key + ':agent', lock)
+            final_raw = None
+        saved = json.loads(saved_raw or '{}')
         if isinstance(held, bytes): held = held.decode()
         if held != f'{session}:{body.request_id}' or saved.get('fingerprint') != turn_fingerprint(body, speaker):
             raise HTTPException(409, 'Agent turn is no longer reserved')
+        if check_final and final_raw:
+            raise HTTPException(409, 'Agent answer already dispatched')
         return lock, key, saved
 
     @router.post('/bots/voice/{mid}/{session}/agent', include_in_schema=False)
     async def agent_operation(mid: int, session: str, body: VoiceAgentQuestion,
             authorization: str | None = Header(default=None),
             x_voice_speaker_key: str | None = Header(default=None, pattern=r'^[0-9a-f]{64}$', max_length=64)):
-        row = await meeting(mid, session=session, authorization=authorization)
+        if body.include_initial_plan and body.operation != 'context':
+            raise HTTPException(422, 'Initial plan is only supported with context')
+        sessions_holder: list[str] = []
+        row = await meeting(mid, session=session, authorization=authorization, out_sessions=sessions_holder)
         policy = policy_of(row)
         if not policy.enabled or policy.revision != body.revision or policy.engine != 'livekit':
             raise HTTPException(409, 'LiveKit sharing policy changed')
@@ -979,19 +1013,22 @@ def build_voice_router(repo, redis, publisher, playback=None, client_factory=htt
                 raise HTTPException(409, 'Voice request already dispatched')
             if playback is not None and await playback.get(mid, str(body.request_id)):
                 raise HTTPException(409, 'Voice request already stopped or played')
-            await reserve(mid, session, body.request_id)
-            await redis.delete(f'meeting:voice:{mid}:navigation')
+            await reserve(mid, session, body.request_id, initial_sessions=sessions_holder or None)
             try:
                 navigation=({'navigation':await prepare_source_navigation(mid,session,policy,x_voice_speaker_key,row,body.question)}
                     if open_source_intent(body.question) else {})
-                await redis.set(key + ':agent', json.dumps({'fingerprint': turn_fingerprint(body, x_voice_speaker_key),
+                saved = {'fingerprint': turn_fingerprint(body, x_voice_speaker_key),
                     'lookups': [], 'completed': [], 'executed': [], 'planned': [], 'context_handles': [],
-                    'plan_round':0, 'retrieval_deadline_ms':int(time.time()*1000)+30000,**navigation}),ex=240)
+                    'plan_round':0, 'retrieval_deadline_ms':int(time.time()*1000)+30000,**navigation}
+                async with redis.pipeline(transaction=True) as pipe:
+                    pipe.multi()
+                    pipe.delete(f'meeting:voice:{mid}:navigation')
+                    pipe.set(key + ':agent', json.dumps(saved), ex=240)
+                    await pipe.execute()
             except BaseException:
                 await release(mid,session,body.request_id);raise
-        lock, key, saved = await livekit_reservation(mid, session, body, x_voice_speaker_key, policy)
-        if body.operation!='context' and await redis.get(key+':final'):
-            raise HTTPException(409,'Agent answer already dispatched')
+        else:
+            lock, key, saved = await livekit_reservation(mid, session, body, x_voice_speaker_key, policy, check_final=True)
         _, _, history = await heard_history(mid, session, policy, x_voice_speaker_key, row)
         payload = {'operation': body.operation, 'question': body.question, 'revision': body.revision,
                    'history': history if body.operation == 'context' else match_context(body.agent_context, history)}
@@ -1073,8 +1110,14 @@ def build_voice_router(repo, redis, publisher, playback=None, client_factory=htt
                         raise HTTPException(409,'Source is no longer shared')
                     result={'tool':'open_source','source_count':1,'sources':[]}
             elif body.operation=='context':
+                want_initial_plan = bool(body.include_initial_plan and 'navigation' not in saved)
+                if want_initial_plan:
+                    payload['include_initial_plan'] = True
+                    payload['retrieval_deadline_ms'] = saved['retrieval_deadline_ms']
                 result=await agent(row,'agent',payload,request_id=body.request_id)
-                if 'navigation' in saved:result['available_tools']=['open_source'] if saved['navigation']['status']=='ready' else []
+                if 'navigation' in saved:
+                    result['available_tools']=['open_source'] if saved['navigation']['status']=='ready' else []
+                    result.pop('initial_plan', None)
                 requested=result.pop('task_flow_requested',False) is True
                 if result.pop('decision_flow_requested',False) is True:requested='decision'
                 flow=await task_flows.context(mid,session,policy.revision,x_voice_speaker_key,requested) if 'navigation' not in saved else None
@@ -1085,6 +1128,7 @@ def build_voice_router(repo, redis, publisher, playback=None, client_factory=htt
                         clear_key=flow['key'] if requested else None)
                     result['task_flow']={'node':flow['node'],**({'kind':'decision'} if flow.get('kind')=='decision' else {})}
                     result['available_tools']=[]
+                    result.pop('initial_plan', None)
             else:
                 payload['retrieval_deadline_ms']=saved['retrieval_deadline_ms']
                 remaining=(saved['retrieval_deadline_ms']-int(time.time()*1000))/1000
@@ -1107,7 +1151,31 @@ def build_voice_router(repo, redis, publisher, playback=None, client_factory=htt
             fresh = await meeting(mid, session=session, authorization=authorization)
             if policy_of(fresh) != policy: raise HTTPException(409, 'Voice sharing policy changed')
             _, _, saved = await livekit_reservation(mid, session, body, x_voice_speaker_key, policy)
-            if body.operation in ('plan', 'lookup'):
+            if body.operation == 'context' and 'initial_plan' in result:
+                initial_plan = result['initial_plan']
+                if not isinstance(initial_plan, dict) or not isinstance(initial_plan.get('tool_calls'), list):
+                    raise ValueError('Invalid initial tool plan')
+                calls = [VoiceLookupQuery.model_validate(c).model_dump() for c in initial_plan['tool_calls']]
+                if len(calls) > 2 or len({(c['name'], c['query']) for c in calls}) != len(calls):
+                    raise ValueError('Tool budget exceeded or query repeated')
+                if not await redis.set(key + ':plan:0', '1', nx=True, ex=240):
+                    raise HTTPException(409, 'Agent plan already requested')
+                for attempt in range(4):
+                    async with redis.pipeline(transaction=True) as pipe:
+                        try:
+                            await pipe.watch(key + ':agent', lock)
+                            _, _, saved = await livekit_reservation(mid, session, body, x_voice_speaker_key, policy)
+                            if saved.get('task_flow') or saved.get('plan_round', 0) != 0:
+                                raise HTTPException(409, 'Agent turn changed')
+                            saved['planned'] = calls
+                            saved['plan_round'] = 1
+                            pipe.multi(); pipe.set(key + ':agent', json.dumps(saved), ex=240)
+                            await pipe.execute()
+                            break
+                        except WatchError:
+                            if attempt == 3: raise HTTPException(409, 'Agent turn changed') from None
+                result['initial_plan'] = {'tool_calls': calls}
+            elif body.operation in ('plan', 'lookup'):
                 for attempt in range(4):
                     async with redis.pipeline(transaction=True) as pipe:
                         try:

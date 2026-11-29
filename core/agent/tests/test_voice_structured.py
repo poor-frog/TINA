@@ -1533,5 +1533,107 @@ def test_format_repair_hardening_and_web_telemetry_forwarding(monkeypatch, caplo
     assert 'PRIVATE' not in logged
 
 
+def test_bedrock_converse_prompt_caching_for_claude_long_system_and_static_tool_schema(monkeypatch, caplog):
+    import logging
+    from control_plane import meeting_voice_completion
+    from llm.bedrock_converse import BedrockConverseCompletion, _STRUCTURED_TOOL_NAME, _cacheable_schema
+    from shared.voice_knowledge import VOICE_SYSTEM, VERIFY_SYSTEM
+
+    seen = []
+
+    class FakeClaudeClient:
+        def converse(self, **request):
+            seen.append(request)
+            if 'toolConfig' in request:
+                return {
+                    'stopReason': 'tool_use',
+                    'output': {'message': {'content': [
+                        {'toolUse': {'toolUseId': 't1', 'name': _STRUCTURED_TOOL_NAME,
+                                     'input': {'claims': [{'text': 'Lan làm demo.', 'source_ids': ['s0']}],
+                                               'clarification': None, 'follow_up': None, 'tool_calls': None}}},
+                    ]}},
+                    'usage': {
+                        'inputTokens': 420,
+                        'outputTokens': 35,
+                        'cacheReadInputTokens': 2100,
+                        'cacheWriteInputTokens': 0,
+                    },
+                }
+            return {
+                'stopReason': 'end_turn',
+                'output': {'message': {'content': [{'text': 'ok'}]}},
+                'usage': {'inputTokens': 10, 'outputTokens': 2, 'cacheWriteInputTokens': 1800},
+            }
+
+    adapter = BedrockConverseCompletion(model='us.anthropic.claude-sonnet-4-6', client=FakeClaudeClient())
+    # Two turns with different source ID lists must produce IDENTICAL toolSpec JSON for prompt caching!
+    s1 = voice_schema('answer', [{'id': 's0'}, {'id': 's1'}])
+    s2 = voice_schema('answer', [{'id': 's0'}, {'id': 's1'}, {'id': 's2'}, {'id': 's3'}])
+    r1 = adapter.complete_structured('Câu 1?', system=VOICE_SYSTEM, schema=s1)
+    r2 = adapter.complete_structured('Câu 2?', system=VOICE_SYSTEM, schema=s2)
+    assert r1.usage == {'input_tokens': 420, 'output_tokens': 35, 'cache_read_tokens': 2100, 'cache_write_tokens': 0}
+    assert seen[0]['system'] == [{'text': VOICE_SYSTEM}, {'cachePoint': {'type': 'default'}}]
+    assert seen[0]['toolConfig']['tools'][0]['toolSpec']['inputSchema'] == seen[1]['toolConfig']['tools'][0]['toolSpec']['inputSchema']
+    item_schema = seen[0]['toolConfig']['tools'][0]['toolSpec']['inputSchema']['json']['properties']['claims']['items']['properties']['source_ids']['items']
+    assert item_schema == {'type': 'string', 'pattern': '^s[0-9]+$'}
+    # Original voice_schema object must NOT be mutated.
+    assert s1['properties']['claims']['items']['properties']['source_ids']['items']['enum'] == ['s0', 's1']
+
+    # Short system prompt (VERIFY_SYSTEM < 3400 chars) and non-Claude models must NOT attach cachePoint.
+    adapter.complete_structured('Verify?', system=VERIFY_SYSTEM, schema=voice_schema('verify'))
+    assert seen[2]['system'] == [{'text': VERIFY_SYSTEM}]
+    assert _cacheable_schema(voice_schema('verify')) == voice_schema('verify')
+
+    nova = BedrockConverseCompletion(model='amazon.nova-lite-v1:0', client=FakeClaudeClient())
+    nova.complete_structured('Câu 3?', system=VOICE_SYSTEM, schema=s1)
+    assert seen[3]['system'] == [{'text': VOICE_SYSTEM}]
+    assert seen[3]['toolConfig']['tools'][0]['toolSpec']['inputSchema'] == {'json': s1}
+
+    # Fail-open retry if Bedrock ever rejects cachePoint with ValidationException.
+    retry_calls = []
+
+    class NoCacheClient:
+        def converse(self, **request):
+            retry_calls.append(request)
+            if any('cachePoint' in block for block in request.get('system', [])):
+                exc = RuntimeError('validation failed')
+                exc.response = {
+                    'ResponseMetadata': {'HTTPStatusCode': 400},
+                    'Error': {'Code': 'ValidationException', 'Message': 'cachePoint is not supported for this profile'},
+                }
+                raise exc
+            return {
+                'stopReason': 'tool_use',
+                'output': {'message': {'content': [
+                    {'toolUse': {'toolUseId': 't1', 'name': _STRUCTURED_TOOL_NAME,
+                                 'input': {'claims': [{'text': 'Fallback ok.', 'source_ids': ['s0']}],
+                                           'clarification': None, 'follow_up': None, 'tool_calls': None}}},
+                ]}},
+                'usage': {'inputTokens': 20, 'outputTokens': 10},
+            }
+
+    fallback_adapter = BedrockConverseCompletion(model='us.anthropic.claude-sonnet-4-6', client=NoCacheClient())
+    res = fallback_adapter.complete_structured('Câu 4?', system=VOICE_SYSTEM, schema=s1)
+    assert json.loads(res.text)['claims'][0]['text'] == 'Fallback ok.'
+    assert len(retry_calls) == 2
+    assert retry_calls[1]['system'] == [{'text': VOICE_SYSTEM}]
+    assert retry_calls[1]['toolConfig']['tools'][0]['toolSpec']['inputSchema'] == {'json': s1}
+
+    # Worker timing forwarder includes cache_read/cache_write counts safely.
+    caplog.clear()
+    rid = '00000000-0000-4000-8000-000000000555'
+    sid = '00000000-0000-4000-8000-000000000666'
+    stderr = json.dumps({
+        'type': 'voice_stage', 'request_id': rid, 'span_id': sid,
+        'stage': 'generation', 'elapsed_ms': 710, 'status': 'ok',
+        'cache_read_tokens': 2100, 'cache_write_tokens': 0,
+    })
+    with caplog.at_level(logging.INFO, logger='shared.voice_trace'):
+        meeting_voice_completion._log_worker_timings(stderr)
+    logged = '\n'.join(r.message for r in caplog.records)
+    assert 'stage=generation elapsed_ms=710 status=ok cache_read=2100 cache_write=0' in logged
+
+
+
 
 

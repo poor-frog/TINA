@@ -168,8 +168,11 @@ def create_app(*, model_id, name, prefix, default_directory, load_engine, device
                 request_id = str(UUID(headers.get('x-asr-request-id', '')))
             except ValueError:
                 request_id = str(uuid4())
+            priority_header = headers.get('x-asr-priority', '').strip().lower()
             sample = {'request_id': request_id, 'at_ms': int(time.time() * 1000),
-                      'source': headers.get('x-asr-source', 'unknown'), 'capture_ms': duration(headers.get('x-asr-capture-ms'))}
+                      'source': headers.get('x-asr-source', 'unknown'),
+                      'priority': 'high' if priority_header == 'high' else 'normal',
+                      'capture_ms': duration(headers.get('x-asr-capture-ms'))}
             scope.setdefault('state', {})['asr_timing'] = sample
             started, status = time.perf_counter(), 500
             received_bytes = 0

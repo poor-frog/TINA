@@ -1122,3 +1122,49 @@ def test_public_and_social_routes_skip_canonical_and_document_reads(voice, monke
     mutate[0] = disable_mid_turn
     assert client.post(URL, headers=HEADERS, json={'question': 'ASR là gì?', 'revision': 1}).status_code == 409
     assert canonical_fetches == 0
+
+
+def test_context_include_initial_plan_returns_plan_and_skips_action_intents(voice, monkeypatch):
+    client, row, root, prompts, _mutate = voice
+    row['data']['voice_assistant'].update(engine='livekit', include_transcript=True,
+                                          allow_general_knowledge=True, allow_web_search=True)
+    (root / 'wiki/shared.md').write_text('Cuộc họp xác nhận Lan phụ trách demo sản phẩm.')
+    agent_path = '/api/internal/meeting-voice/1/agent'
+    # 1. Non-context operations reject include_initial_plan=True with 422.
+    bad = client.post(agent_path, headers=HEADERS, json={
+        'question': 'Ai phụ trách demo?', 'revision': 1, 'operation': 'plan', 'include_initial_plan': True,
+    })
+    assert bad.status_code == 422
+
+    # 2. Explicit web question gets search_web initial_plan directly inside context.
+    web_ctx = client.post(agent_path, headers=HEADERS, json={
+        'question': 'Tìm trên web về Redis', 'revision': 1, 'operation': 'context', 'include_initial_plan': True,
+    })
+    assert web_ctx.status_code == 200
+    assert web_ctx.json()['initial_plan'] == {'tool_calls': [{'name': 'search_web', 'query': 'Redis'}]}
+
+    # 3. Meeting question without fast-path still runs planner inside context and returns its tool_calls.
+    prompts.clear()
+    planned_ctx = client.post(agent_path, headers=HEADERS, json={
+        'question': 'Trong cuộc họp ai phụ trách demo sản phẩm?', 'revision': 1, 'operation': 'context', 'include_initial_plan': True,
+    })
+    assert planned_ctx.status_code == 200
+    assert planned_ctx.json()['initial_plan'] == {'tool_calls': [{'name': 'search_shared_documents', 'query': 'budget'}]}
+
+    # 4. Direct-evidence meeting question (semantic + lexical anchor) fast-paths to empty initial_plan with 0 LLM plan calls.
+    monkeypatch.setattr(api, 'semantic_rank', lambda _scope, _q, srcs: [i for i, s in enumerate(srcs) if s.get('path') == 'wiki/shared.md'])
+    prompts.clear()
+    mtg_ctx = client.post(agent_path, headers=HEADERS, json={
+        'question': 'Trong cuộc họp ai phụ trách demo sản phẩm?', 'revision': 1, 'operation': 'context', 'include_initial_plan': True,
+    })
+    assert mtg_ctx.status_code == 200
+    assert mtg_ctx.json()['initial_plan'] == {'tool_calls': []}
+    assert not any(p.get('mode') == 'voice_plan' for p in prompts)
+
+    # 5. Action intent (task creation) omits initial_plan so Core hands off cleanly to task_flow.
+    task_ctx = client.post(agent_path, headers=HEADERS, json={
+        'question': 'Tạo task hoàn thiện bản demo cho Lan', 'revision': 1, 'operation': 'context', 'include_initial_plan': True,
+    })
+    assert task_ctx.status_code == 200
+    assert task_ctx.json().get('task_flow_requested') is True
+    assert 'initial_plan' not in task_ctx.json()

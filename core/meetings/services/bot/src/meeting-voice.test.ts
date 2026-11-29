@@ -260,7 +260,7 @@ test('a complete Hey TINA question gets a waiting phrase then its answer, not a 
     f.voice.hypothesis({channel: 2, participant: 'transport-id', speakerKey: 's', startMs: start,
       endMs: start + 100, text: 'Hey TINA, task này đã giao cho ai chưa?', final: true});
     f.emit({event: 'activity', channel: 2, speech: false, endMs: start + 100, stamp: start + 100});
-    await tick(1350);
+    await tick(2200);
     assert.deepEqual(f.questions, ['task này đã giao cho ai chưa?']);
     assert.deepEqual(f.spoken, [VOICE_NOTICES.wait[0]]);
     result.resolve({text: 'Lan phụ trách task này.'}); await tick(40);
@@ -287,7 +287,7 @@ test('slow question notices rotate once per turn and never claim a specific tool
   try {
     await f.voice.start();
     for (let i = 0; i < replies.length; i++) {
-      await f.capture('TINA ơi, ai phụ trách task này?'); await tick(1000);
+      await f.capture('TINA ơi, ai phụ trách task này?'); await tick(1850);
       assert.equal(f.spoken.at(-1), VOICE_NOTICES.wait[i]);
       replies[i].resolve({text: 'Lan.'}); await tick(40);
     }
@@ -304,7 +304,7 @@ test('a slow answer announces its actual document lookup once and then plays the
     return reply.promise;
   };
   try{
-    await f.voice.start();await f.capture();await tick(1000);
+    await f.voice.start();await f.capture();await tick(1850);
     assert.deepEqual(f.spoken,[VOICE_PROGRESS_NOTICES.reading_documents]);
     reply.resolve({text:'Lan phụ trách demo.'});await tick(40);
     assert.deepEqual(f.spoken,[VOICE_PROGRESS_NOTICES.reading_documents,'Lan phụ trách demo.']);
@@ -339,7 +339,7 @@ test('a slow recap announces once then automatically plays the verified result w
   const f = fixture(() => result.promise);
   try {
     await f.voice.start(); await f.capture('TINA ơi, tổng hợp toàn bộ quyết định trong cuộc họp.');
-    await tick(1000);
+    await tick(1850);
     assert.deepEqual(f.spoken, [VOICE_NOTICES.wait[0]]);
     assert.equal(f.speechDeadlines[0], 6000, 'A 1.84s cached notice still needs time to open the meeting microphone.');
     assert(!f.reports.includes('completed'));
@@ -354,7 +354,7 @@ test('Stop, departure and policy changes fence late recap results and do not rep
   for (const change of ['stop', 'depart', 'policy']) {
     const result = deferred<{text: string}>(); const f = fixture(() => result.promise);
     try {
-      await f.voice.start(); await f.capture('TINA ơi, tóm tắt cuộc họp.'); await tick(1000);
+      await f.voice.start(); await f.capture('TINA ơi, tóm tắt cuộc họp.'); await tick(1850);
       assert.deepEqual(f.spoken, [VOICE_NOTICES.wait[0]]);
       if (change === 'stop') await f.voice.external({action: 'speak_stop'}, async () => {});
       else if (change === 'depart') await f.voice.stop();
@@ -370,7 +370,7 @@ test('a recap cancelled for a new question cannot speak its late result over the
   const old = deferred<{text: string}>(); let requests = 0;
   const f = fixture(() => ++requests === 1 ? old.promise : Promise.resolve({text: 'Câu trả lời mới.'}));
   try {
-    await f.voice.start(); await f.capture('TINA ơi, tóm tắt cuộc họp.'); await tick(1000);
+    await f.voice.start(); await f.capture('TINA ơi, tóm tắt cuộc họp.'); await tick(1850);
     await f.voice.external({action: 'speak_stop'}, async () => {});
     f.emit({event: 'state', state: 'LISTENING', generation: 1}); await tick(5);
     const start = Date.now() + 1; await tick(5);
@@ -687,11 +687,11 @@ test('new requests acknowledge once while brief follow-up waits and fast errors 
     await f.voice.start();f.emit({event:'state',state:'LISTENING'});f.ready();
     const start=Date.now()+1;await tick(5);f.wake(start);
     f.voice.hypothesis({channel:2,participant:'transport-id',speakerKey:'s',startMs:start,endMs:start+100,text:'TINA ơi ai làm?',final:true});
-    f.emit({event:'activity',channel:2,speech:false,endMs:start+100,stamp:start+100});await tick(1350);
+    f.emit({event:'activity',channel:2,speech:false,endMs:start+100,stamp:start+100});await tick(2200);
     assert.deepEqual(f.spoken,[VOICE_NOTICES.wait[0]]);pending.resolve({text:'Lan.'});await tick(40);
     f.emit({event:'state',state:'LISTENING'});const next=Date.now()+1;await tick(5);
     f.voice.hypothesis({channel:2,participant:'transport-id',speakerKey:'s',startMs:next,endMs:next+10,text:'Còn deadline?',final:true});
-    f.emit({event:'activity',channel:2,speech:false,endMs:next+10,stamp:next+10});await tick(1350);
+    f.emit({event:'activity',channel:2,speech:false,endMs:next+10,stamp:next+10});await tick(2200);
     assert.equal(f.spoken.filter(s=>VOICE_NOTICES.wait.some(phrase=>phrase===s)).length,1);
     nextPending.resolve({text:'Thứ Sáu.'});await tick(30);
     assert.equal(f.spoken.at(-1),'Thứ Sáu.');
@@ -1484,7 +1484,7 @@ test('failed optional acknowledgment does not discard a verified answer; Stop st
     });
     try {
       await f.voice.start(); await f.capture();
-      await Promise.race([ackStarted.promise, tick(2000).then(() => { throw Error('Acknowledgment did not start'); })]);
+      await Promise.race([ackStarted.promise, tick(2600).then(() => { throw Error('Acknowledgment did not start'); })]);
       if (failure === 'stopped') await f.voice.external({action: 'speak_stop'}, async () => {});
       result.resolve({text: 'Lan phụ trách demo.'}); await tick(40);
       assert.deepEqual(spoken, failure === 'stopped' ? [VOICE_NOTICES.wait[0]] : [VOICE_NOTICES.wait[0], 'Lan phụ trách demo.']);
@@ -2202,5 +2202,23 @@ test('first answer sentence prefetches TTS while waiting notice is still playing
       finishNotice.resolve('completed');
       await f.voice.stop();
     }
+  }
+});
+
+test('warm answer arriving at 1.2s skips waiting notice and plays immediately without filler overhang', async () => {
+  const reply = deferred<{text: string}>();
+  const f = fixture(() => reply.promise);
+  try {
+    await f.voice.start();
+    await f.capture('TINA ơi, ai phụ trách demo?');
+    await tick(1200);
+    assert.deepEqual(f.spoken, [], 'Wait notice must stay silent below 1.75s so warm answers are not blocked');
+    reply.resolve({ text: 'Lan phụ trách demo.' });
+    await tick(40);
+    assert.deepEqual(f.spoken, ['Lan phụ trách demo.']);
+    assert.deepEqual(f.reports, ['started', 'completed']);
+  } finally {
+    reply.resolve({ text: 'Lan phụ trách demo.' });
+    await f.voice.stop();
   }
 });

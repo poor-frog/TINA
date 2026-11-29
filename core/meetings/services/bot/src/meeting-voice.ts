@@ -16,6 +16,7 @@ import type { PreparedSpeech, SpeechTiming } from './tts-playback.js';
 
 const FOLLOW_UP_MS = 5_000;
 const ACK_TIMEOUT_MS = 3_000;
+export const WAIT_NOTICE_DELAY_MS = 1_750;
 const WAIT_NOTICE_TIMEOUT_MS = 6_000;
 const RECOVERY_TIMEOUT_MS = 10_000;
 
@@ -1019,7 +1020,7 @@ export class MeetingVoice {
         }
       })().then(result => { if (result && result !== 'completed' && live()) this.log('ack_playback_failed'); },
         () => { if (live()) this.log('ack_playback_failed'); });
-    }, acknowledged ? 4000 : 900);
+    }, acknowledged ? 4000 : WAIT_NOTICE_DELAY_MS);
     // Include a two-minute recap and bounded TTS playback inside the 360-second room reservation.
     const timeout = setTimeout(() => { if (live()) void this.cancel(false, 'answer_failed').then(current => { if (current) this.setState('ERROR'); }); }, 330_000);
     try {

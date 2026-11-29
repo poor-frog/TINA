@@ -54,6 +54,8 @@ def voice_span(stage, request_id=None):
                   'elapsed_ms': round((time.monotonic() - started) * 1000), 'status': status}
         for key in ('input_sources', 'output_sources'):
             if type(metrics.get(key)) is int: record[key] = metrics[key]
+        for key in ('cache_read_tokens', 'cache_write_tokens'):
+            if type(metrics.get(key)) is int and metrics[key] >= 0: record[key] = metrics[key]
         if type(metrics.get('round')) is int and metrics['round'] in (1, 2): record['round'] = metrics['round']
         if type(metrics.get('tool_count')) is int and metrics['tool_count'] in (1, 2): record['tool_count'] = metrics['tool_count']
         if type(metrics.get('parallel')) is bool: record['parallel'] = metrics['parallel']

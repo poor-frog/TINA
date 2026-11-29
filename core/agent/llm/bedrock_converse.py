@@ -16,6 +16,8 @@ from llm.errors import (
 from llm.ports import CompletionResult, schema_system
 
 _STRUCTURED_TOOL_NAME = "tina_structured_output"
+_PROMPT_CACHE_MIN_SYSTEM_CHARS = 3400
+_SOURCE_ID_RE = re.compile(r"^s[0-9]+$")
 _CLIENT_CACHE: dict[tuple, object] = {}
 _CLIENT_CACHE_LOCK = threading.Lock()
 _MAX_CACHED_CLIENTS = 16
@@ -68,6 +70,49 @@ def _bedrock_structured_unsupported(exc: Exception) -> bool:
         "tool use", "tooluse", "inputschema", "input schema",
         "doesn't support tool", "does not support tool",
     ))
+
+
+def _supports_prompt_cache(model_id: str) -> bool:
+    return "anthropic.claude-" in (model_id or "").lower()
+
+
+def _bedrock_cache_unsupported(exc: Exception) -> bool:
+    response = getattr(exc, "response", None) or {}
+    status = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+    err = response.get("Error") or {}
+    code = str(err.get("Code") or "")
+    msg = str(err.get("Message") or "").lower()
+    if status != 400 or code != "ValidationException":
+        return False
+    return any(term in msg for term in ("cachepoint", "cache point", "prompt caching"))
+
+
+def _cacheable_schema(schema):
+    """Clone schema replacing dynamic source-id enums (s0, s1, ...) with a static regex pattern so Bedrock toolSpec stays cacheable."""
+    if isinstance(schema, list):
+        return [_cacheable_schema(item) for item in schema]
+    if not isinstance(schema, dict):
+        return schema
+    enum = schema.get("enum")
+    if (schema.get("type") == "string" and isinstance(enum, list) and enum
+            and all(isinstance(v, str) and _SOURCE_ID_RE.fullmatch(v) for v in enum)):
+        cloned = {k: _cacheable_schema(v) for k, v in schema.items() if k != "enum"}
+        cloned["pattern"] = "^s[0-9]+$"
+        return cloned
+    return {k: _cacheable_schema(v) for k, v in schema.items()}
+
+
+def _extract_usage(response: dict) -> dict:
+    usage = response.get("usage", {})
+    out = {
+        "input_tokens": usage.get("inputTokens"),
+        "output_tokens": usage.get("outputTokens"),
+    }
+    if usage.get("cacheReadInputTokens") is not None:
+        out["cache_read_tokens"] = usage.get("cacheReadInputTokens")
+    if usage.get("cacheWriteInputTokens") is not None:
+        out["cache_write_tokens"] = usage.get("cacheWriteInputTokens")
+    return out
 
 
 def _unescape_structured_input(tool_input: dict, schema: dict) -> dict:
@@ -141,6 +186,8 @@ class BedrockConverseCompletion:
 
     def complete_structured(self, prompt, *, system, schema, model=None):
         target = self._target_model(model)
+        use_cache = bool(system) and len(system) >= _PROMPT_CACHE_MIN_SYSTEM_CHARS and _supports_prompt_cache(target)
+        tool_schema = _cacheable_schema(schema) if use_cache else schema
         request = {
             "modelId": target,
             "messages": [{"role": "user", "content": [{"text": prompt}]}],
@@ -150,22 +197,37 @@ class BedrockConverseCompletion:
                     "toolSpec": {
                         "name": _STRUCTURED_TOOL_NAME,
                         "description": "Return the structured JSON response matching the required schema.",
-                        "inputSchema": {"json": schema},
+                        "inputSchema": {"json": tool_schema},
                     },
                 }],
                 "toolChoice": {"tool": {"name": _STRUCTURED_TOOL_NAME}},
             },
         }
         if system:
-            request["system"] = [{"text": system}]
+            request["system"] = (
+                [{"text": system}, {"cachePoint": {"type": "default"}}]
+                if use_cache else [{"text": system}]
+            )
         try:
             response = self.client.converse(**request)
         except Exception as exc:
-            if _bedrock_structured_unsupported(exc):
-                raise LLMStructuredOutputUnsupported("Bedrock model does not support structured tool output") from exc
-            status = getattr(exc, "response", {}).get("ResponseMetadata", {}).get("HTTPStatusCode")
-            error = LLMAuthError if status in (401, 403) else LLMError
-            raise error("Bedrock Converse request failed", status_code=status) from exc
+            if use_cache and _bedrock_cache_unsupported(exc):
+                request["toolConfig"]["tools"][0]["toolSpec"]["inputSchema"]["json"] = schema
+                request["system"] = [{"text": system}]
+                try:
+                    response = self.client.converse(**request)
+                except Exception as retry_exc:
+                    if _bedrock_structured_unsupported(retry_exc):
+                        raise LLMStructuredOutputUnsupported("Bedrock model does not support structured tool output") from retry_exc
+                    status = getattr(retry_exc, "response", {}).get("ResponseMetadata", {}).get("HTTPStatusCode")
+                    error = LLMAuthError if status in (401, 403) else LLMError
+                    raise error("Bedrock Converse request failed", status_code=status) from retry_exc
+            else:
+                if _bedrock_structured_unsupported(exc):
+                    raise LLMStructuredOutputUnsupported("Bedrock model does not support structured tool output") from exc
+                status = getattr(exc, "response", {}).get("ResponseMetadata", {}).get("HTTPStatusCode")
+                error = LLMAuthError if status in (401, 403) else LLMError
+                raise error("Bedrock Converse request failed", status_code=status) from exc
         try:
             content = response["output"]["message"]["content"]
             tool_input = next(
@@ -179,28 +241,37 @@ class BedrockConverseCompletion:
         if not isinstance(tool_input, dict) or response.get("stopReason") not in ("tool_use", "end_turn"):
             raise LLMResponseError("Bedrock did not return the requested structured tool payload")
         tool_input = _unescape_structured_input(tool_input, schema)
-        usage = response.get("usage", {})
-        return CompletionResult(text=json.dumps(tool_input, ensure_ascii=False), model=target, usage={
-            "input_tokens": usage.get("inputTokens"),
-            "output_tokens": usage.get("outputTokens"),
-        })
+        return CompletionResult(text=json.dumps(tool_input, ensure_ascii=False), model=target, usage=_extract_usage(response))
 
     def complete(self, prompt, *, system=None, model=None, response_schema=None):
         target = self._target_model(model)
         system = schema_system(system, response_schema)
+        use_cache = bool(system) and len(system) >= _PROMPT_CACHE_MIN_SYSTEM_CHARS and _supports_prompt_cache(target)
         request = {
             "modelId": target,
             "messages": [{"role": "user", "content": [{"text": prompt}]}],
             "inferenceConfig": {"maxTokens": 2048, "temperature": 0.0},
         }
         if system:
-            request["system"] = [{"text": system}]
+            request["system"] = (
+                [{"text": system}, {"cachePoint": {"type": "default"}}]
+                if use_cache else [{"text": system}]
+            )
         try:
             response = self.client.converse(**request)
         except Exception as exc:
-            status = getattr(exc, "response", {}).get("ResponseMetadata", {}).get("HTTPStatusCode")
-            error = LLMAuthError if status in (401, 403) else LLMError
-            raise error("Bedrock Converse request failed", status_code=status) from exc
+            if use_cache and _bedrock_cache_unsupported(exc):
+                request["system"] = [{"text": system}]
+                try:
+                    response = self.client.converse(**request)
+                except Exception as retry_exc:
+                    status = getattr(retry_exc, "response", {}).get("ResponseMetadata", {}).get("HTTPStatusCode")
+                    error = LLMAuthError if status in (401, 403) else LLMError
+                    raise error("Bedrock Converse request failed", status_code=status) from retry_exc
+            else:
+                status = getattr(exc, "response", {}).get("ResponseMetadata", {}).get("HTTPStatusCode")
+                error = LLMAuthError if status in (401, 403) else LLMError
+                raise error("Bedrock Converse request failed", status_code=status) from exc
         try:
             text = "".join(part["text"] for part in response["output"]["message"]["content"] if "text" in part)
         except (KeyError, TypeError) as exc:
@@ -215,8 +286,4 @@ class BedrockConverseCompletion:
                 raise LLMResponseError("Invalid JSON in Bedrock completion") from exc
             if isinstance(value, dict):
                 text = fence[1]
-        usage = response.get("usage", {})
-        return CompletionResult(text=text, model=target, usage={
-            "input_tokens": usage.get("inputTokens"),
-            "output_tokens": usage.get("outputTokens"),
-        })
+        return CompletionResult(text=text, model=target, usage=_extract_usage(response))

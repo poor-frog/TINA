@@ -274,7 +274,9 @@ def create_app(client=None, room_connector=connect_room):
                 headers = {'Authorization': token}
                 if request['speaker']: headers['X-Voice-Speaker-Key'] = request['speaker']
                 body = request['body'] | {'operation':operation}
-                if operation == 'context': body.pop('agent_context', None)
+                if operation == 'context':
+                    body.pop('agent_context', None)
+                    body['include_initial_plan'] = True
                 if lookup is not None: body['lookup'] = lookup
                 r = await http.post(f'{core}/bots/voice/{mid}/{session}/agent', json=body, headers=headers)
                 if r.status_code in (401,403,404,409): raise SourceAccessChanged('TINA source or session access changed')
@@ -432,7 +434,6 @@ def create_app(client=None, room_connector=connect_room):
         task=asyncio.create_task(handle.wait_for_playout())
         try:
             while not task.done():
-                await asyncio.sleep(.05)
                 if await request.is_disconnected():
                     handle.interrupt()
                     settled = False
@@ -442,6 +443,7 @@ def create_app(client=None, room_connector=connect_room):
                     except (TimeoutError, Exception):
                         settled = task.done()
                     raise _ClientDisconnected(settled=settled)
+                await asyncio.wait({task}, timeout=.05)
             await task
             if handle.exception() is not None:
                 if model is not None and model.access_changed:
@@ -455,9 +457,9 @@ def create_app(client=None, room_connector=connect_room):
     async def wait_flow(task, request):
         try:
             while not task.done():
-                await asyncio.sleep(.05)
                 if await request.is_disconnected():
                     raise _ClientDisconnected()
+                await asyncio.wait({task}, timeout=.05)
             return await task
         finally:
             if not task.done(): task.cancel()
@@ -547,6 +549,8 @@ def create_app(client=None, room_connector=connect_room):
                             raise RuntimeError('Invalid task flow answer')
                         row.model.result=result
                         return row.model.result | {'voice_runtime':'livekit','workflow_runtime':'pipecat-flows'}
+                if not snapshot.get('task_flow') and isinstance(snapshot.get('initial_plan'), dict) and 'tool_calls' in snapshot['initial_plan']:
+                    row.model.request['initial_plan'] = snapshot['initial_plan']
                 await row.session.current_agent.update_chat_ctx(context.copy())
                 if (mid,session,rid) in stopped: raise HTTPException(409,'Voice turn stopped')
                 handle=row.session.generate_reply(user_input=body.question,chat_ctx=context.copy())

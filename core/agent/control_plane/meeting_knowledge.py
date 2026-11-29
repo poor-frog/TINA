@@ -171,6 +171,7 @@ class VoiceAgentQuery(VoiceQuestion):
     operation: Literal['context','plan','lookup']
     lookup: VoiceLookupQuery | None = None
     context_handles: list[str] = Field(default_factory=list,max_length=128)
+    include_initial_plan: StrictBool = False
 
 
     @field_validator('context_handles')
@@ -1016,6 +1017,8 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
     @app.post('/api/internal/meeting-voice/{meeting_id}/agent',include_in_schema=False)
     @trace_voice_request('agent')
     def voice_agent(request:Request,meeting_id:int,body:VoiceAgentQuery):
+        if body.include_initial_plan and body.operation != 'context':
+            raise HTTPException(422, 'Initial plan is only supported with context')
         fast_public = (
             body.operation in ('context', 'plan')
             and not body.history
@@ -1055,61 +1058,69 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
         if kind=='meeting' and tools and (body.lookups or body.operation=='lookup'):
             tools.append('read_source_context')
         selected=[]
-        if body.operation=='context':
-            result={'history':[{k:t[k] for k in ('question','answer','created_at_ms')} for t in history],
-                    'available_tools':tools, **({'task_flow_requested':True} if action_intent(body.question)=='task' else
-                        {'decision_flow_requested':True} if action_intent(body.question)=='decision' else {})}
-        elif body.operation=='plan':
+        def _compute_plan_calls():
+            nonlocal selected
             if body.retrieval_deadline_ms is not None and body.retrieval_deadline_ms <= now_ms:
-                calls=[]
-            elif kind=='draft' and not tools:
-                calls=[]
-            elif kind=='web':
+                return []
+            if kind=='draft' and not tools:
+                return []
+            if kind=='web':
                 if tools and len(public_query)>200: raise HTTPException(422,'Public tool query exceeds 200 characters')
-                calls=[{'name':'search_web','query':public_query}] if tools and len(public_query)<=200 and not body.lookups else []
-            elif not tools:
-                calls=[]
+                return [{'name':'search_web','query':public_query}] if tools and len(public_query)<=200 and not body.lookups else []
+            if not tools:
+                return []
+            turn_id=request.headers.get('x-tina-voice-request-id')
+            if kind == 'draft':
+                selected=[]
+            elif body.lookups:
+                selected,_=lookup_voice_sources(candidates,[],[c.model_dump() for c in body.lookups],now_ms,semantic=semantic_for(row,policy,turn_id=turn_id),dictionary=domain_dictionary(base))
             else:
-                turn_id=request.headers.get('x-tina-voice-request-id')
-                if kind == 'draft':
-                    selected=[]
-                elif body.lookups:
-                    selected,_=lookup_voice_sources(candidates,[],[c.model_dump() for c in body.lookups],now_ms,semantic=semantic_for(row,policy,turn_id=turn_id),dictionary=domain_dictionary(base))
-                else:
-                    selected,_=voice_sources(candidates,body.question,history,now_ms,semantic=semantic_for(row,policy,turn_id=turn_id),dictionary=domain_dictionary(base))
-                selected=[s|({'context_handle':context_handle(s)} if context_handle(s) in body.context_handles else {}) for s in selected]
-                fast_plan_skip = (
-                    kind == 'meeting'
-                    and not body.lookups
-                    and not body.context_handles
-                    and not policy.get('shared_meeting_ids')
-                    and not _is_compound_question(body.question)
-                    and not pending_clarification(history, now_ms)
-                    and not dialogue_context(body.question, history, now_ms)
-                    and _has_direct_plan_evidence(body.question, selected, candidates)
-                )
-                if fast_plan_skip:
-                    with voice_span('plan') as metrics:
-                        metrics.update(input_sources=len(selected), outcome='skipped')
-                    calls = []
-                else:
-                    raw=voice_complete(request,policy,json.dumps({'mode':'voice_plan','question':body.question,
-                        'retrieval_deadline_ms':body.retrieval_deadline_ms,
-                        'available_tools':tools,'sources':selected,'evidence_pack':evidence_pack(selected,available=len(candidates)),'pending_clarification':pending_clarification(history,now_ms),
-                        'dialogue_context':dialogue_context(body.question,history,now_ms),
-                        'previous_lookups':[c.model_dump() for c in body.lookups or []],
-                        'history':[{k:t[k] for k in ('question','answer','created_at_ms')} for t in history]},ensure_ascii=False))
-                    try:
-                        calls=voice_tool_calls(raw,allowed_tools=tools)
-                    except (ValueError, TypeError):
-                        raise HTTPException(502,'Invalid voice tool plan') from None
-                    if calls is None: raise HTTPException(502,'Invalid voice tool plan')
-                    calls=[c|{'query':c['query'].strip()} for c in calls]
-                    previous=[c.model_dump() for c in body.lookups or []]
-                    calls=[c for c in calls if c not in previous and (c['name']!='read_source_context' or c['query'] in body.context_handles)]
-                    calls=list({(c['name'],c['query']):c for c in calls}.values())
-                    if kind == 'draft': calls = calls[:1]
-            result={'tool_calls':calls}
+                selected,_=voice_sources(candidates,body.question,history,now_ms,semantic=semantic_for(row,policy,turn_id=turn_id),dictionary=domain_dictionary(base))
+            selected=[s|({'context_handle':context_handle(s)} if context_handle(s) in body.context_handles else {}) for s in selected]
+            fast_plan_skip = (
+                kind == 'meeting'
+                and not body.lookups
+                and not body.context_handles
+                and not policy.get('shared_meeting_ids')
+                and not _is_compound_question(body.question)
+                and not pending_clarification(history, now_ms)
+                and not dialogue_context(body.question, history, now_ms)
+                and _has_direct_plan_evidence(body.question, selected, candidates)
+            )
+            if fast_plan_skip:
+                with voice_span('plan') as metrics:
+                    metrics.update(input_sources=len(selected), outcome='skipped')
+                return []
+            raw=voice_complete(request,policy,json.dumps({'mode':'voice_plan','question':body.question,
+                'retrieval_deadline_ms':body.retrieval_deadline_ms,
+                'available_tools':tools,'sources':selected,'evidence_pack':evidence_pack(selected,available=len(candidates)),'pending_clarification':pending_clarification(history,now_ms),
+                'dialogue_context':dialogue_context(body.question,history,now_ms),
+                'previous_lookups':[c.model_dump() for c in body.lookups or []],
+                'history':[{k:t[k] for k in ('question','answer','created_at_ms')} for t in history]},ensure_ascii=False))
+            try:
+                calls=voice_tool_calls(raw,allowed_tools=tools)
+            except (ValueError, TypeError):
+                raise HTTPException(502,'Invalid voice tool plan') from None
+            if calls is None: raise HTTPException(502,'Invalid voice tool plan')
+            calls=[c|{'query':c['query'].strip()} for c in calls]
+            previous=[c.model_dump() for c in body.lookups or []]
+            calls=[c for c in calls if c not in previous and (c['name']!='read_source_context' or c['query'] in body.context_handles)]
+            calls=list({(c['name'],c['query']):c for c in calls}.values())
+            if kind == 'draft': calls = calls[:1]
+            return calls
+
+        if body.operation=='context':
+            action = action_intent(body.question)
+            result={'history':[{k:t[k] for k in ('question','answer','created_at_ms')} for t in history],
+                    'available_tools':tools, **({'task_flow_requested':True} if action=='task' else
+                        {'decision_flow_requested':True} if action=='decision' else {})}
+            if body.include_initial_plan and action is None:
+                try:
+                    result['initial_plan'] = {'tool_calls': _compute_plan_calls()}
+                except TimeoutError:
+                    result['initial_plan'] = {'tool_calls': []}
+        elif body.operation=='plan':
+            result={'tool_calls': _compute_plan_calls()}
         else:
             if body.lookup is None or body.lookup.name not in (tools + (['draft_' + draft_kind] if kind == 'draft' else [])):
                 raise HTTPException(403,'This room has not authorized the requested tool')
