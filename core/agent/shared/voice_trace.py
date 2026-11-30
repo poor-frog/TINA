@@ -61,7 +61,12 @@ def voice_span(stage, request_id=None):
         if type(metrics.get('parallel')) is bool: record['parallel'] = metrics['parallel']
         if metrics.get('lookup_outcome') in ('found', 'empty', 'unavailable', 'partial', 'access_changed'):
             record['lookup_outcome'] = metrics['lookup_outcome']
-        if metrics.get('outcome') in ('applied', 'empty', 'fallback', 'skipped'): record['outcome'] = metrics['outcome']
+        if metrics.get('outcome') in (
+            'applied', 'empty', 'fallback', 'skipped',
+            'unchanged', 'rejected_digits', 'rejected_negation',
+            'rejected_length', 'rejected_drift', 'rejected_unsafe', 'timeout',
+        ):
+            record['outcome'] = metrics['outcome']
         _emit(json.dumps(record))
 
 

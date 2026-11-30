@@ -34,6 +34,8 @@ VOICE_ASR_REPAIR_SYSTEM = (
     '   - "trước/sau/cho/về buổi đêm" (in work/task/meeting/product context like đầu việc, tài liệu, chuẩn bị) -> "... buổi demo"\n'
     '   - "red" / "re đít" (in tech/cache/database context) -> "Redis"\n'
     '   - "s ba của a" / "s ba của ad" (in tech/database context) -> "PostgreSQL"\n'
+    '   - "s ba" / "ét ba" (standalone AWS storage, digit "ba"=3) -> "S3"\n'
+    '   - "s hai" / "e xê hai" / "i xi tu" (standalone AWS compute, digit "hai"=2, NEVER S3) -> "EC2"\n'
     '   - "điểm it" / "f và it" / "f và it pace" / "it pace" (in tech/document/backend context) -> "API và database"\n'
     '   - "đề mô" -> "demo", "ây pi ai" -> "API", "đa ta bây" -> "database", "đóc cơ" -> "Docker", "bét róc" -> "Bedrock"\n'
     '3. Reference technical glossary: ' + ', '.join(STATIC_TECH_GLOSSARY) + '.\n'
@@ -50,6 +52,10 @@ VOICE_ASR_REPAIR_SYSTEM = (
     '  Output: {"question": "tổng hợp giúp mình những đầu việc cần làm trước buổi demo", "changed": true}\n'
     '- Input: {"question": "giải thích giúp tôi sự khác nhau giữa redis và s ba của ad trong hệ thống này"}\n'
     '  Output: {"question": "giải thích giúp tôi sự khác nhau giữa Redis và PostgreSQL trong hệ thống này", "changed": true}\n'
+    '- Input: {"question": "s ba là gì"}\n'
+    '  Output: {"question": "S3 là gì", "changed": true}\n'
+    '- Input: {"question": "s hai là gì"}\n'
+    '  Output: {"question": "EC2 là gì", "changed": true}\n'
     '- Input: {"question": "lịch công tác tuần sau ở Hà Nội"}\n'
     '  Output: {"question": "lịch công tác tuần sau ở Hà Nội", "changed": false}'
 )
@@ -102,6 +108,39 @@ _SUSPICIOUS_TECH_FRAG_RE = re.compile(
     r'(?<!\w)(?:red|pace|it\s+pace|ba\s+của\s+a|đêm|đít|đóc|bét\s+róc|bách\s+lóc|pốt|queo|két|[bcdfghjklmnpqrstvwxz])(?![\wÀ-ỹ])',
     re.I,
 )
+_GLOSSARY_TERMS = frozenset(
+    t.casefold() for t in STATIC_TECH_GLOSSARY
+) | frozenset({
+    'azure', 'mysql', 'mariadb', 'sqlite', 'oracle', 'kafka', 'rabbitmq',
+    'nginx', 'apache', 'linux', 'windows', 'python', 'java', 'rust',
+    'nodejs', 'node', 'flutter', 'swift', 'kotlin', 'elasticsearch',
+    'opensearch', 'valkey', 'memcached', 'cloudfront', 'cloudwatch',
+})
+_BROKEN_COMPARISON_RE = re.compile(
+    r'\b(?:khác\s+nhau\s+giữa|so\s+sánh(?:\s+giữa)?)\s+(?P<a>[^,?.!]{1,40}?)\s+(?:và|với)\s+(?P<b>[^,?.!]{0,60})',
+    re.I,
+)
+_COMPARISON_TAIL_STOP = frozenset({'trong', 'trên', 'khi', 'ở', 'cho', 'của', 'này', 'đó', 'nhé', 'ạ', 'không', 'hệ', 'thống'})
+
+
+def _has_broken_tech_comparison(q: str) -> bool:
+    match = _BROKEN_COMPARISON_RE.search(q)
+    if not match:
+        return False
+    left_tokens = [w.casefold() for w in _WORD_RE.findall(match.group('a'))]
+    if not any(tok in _GLOSSARY_TERMS for tok in left_tokens):
+        return False
+    right_tokens = [w.casefold() for w in _WORD_RE.findall(match.group('b'))]
+    right_operand = []
+    for tok in right_tokens:
+        if tok in _COMPARISON_TAIL_STOP:
+            break
+        right_operand.append(tok)
+        if len(right_operand) >= 3:
+            break
+    if not right_operand:
+        return True
+    return not any(tok in _GLOSSARY_TERMS for tok in right_operand)
 
 
 def should_repair_question(question: str) -> bool:
@@ -118,6 +157,8 @@ def should_repair_question(question: str) -> bool:
     if _FAST_CLEAN_PUBLIC_RE.search(q):
         return False
     if _TECH_CONTEXT_RE.search(q) and _SUSPICIOUS_TECH_FRAG_RE.search(q):
+        return True
+    if _has_broken_tech_comparison(q):
         return True
     return False
 
@@ -162,8 +203,12 @@ def validate_asr_repair(raw: str, candidate: str) -> tuple[str, str]:
         return raw, 'rejected_negation'
     raw_words = [w.casefold() for w in _WORD_RE.findall(raw_clean)]
     cand_words = [w.casefold() for w in _WORD_RE.findall(cand)]
+    edits = _word_edit_distance(raw_words, cand_words)
     denom = max(1, len(raw_words), len(cand_words))
-    if _word_edit_distance(raw_words, cand_words) / denom > 0.45:
+    # On short questions (<= 5 words), repairing a single 2-word phonetic garble (e.g. "s ba" -> "S3")
+    # costs 2 word edits (2/4 = 0.50); allow up to 2 edits when at least 2 original words remain intact.
+    short_ok = len(raw_words) <= 5 and edits <= 2 and (len(raw_words) - edits) >= 2
+    if not short_ok and edits / denom > 0.45:
         return raw, 'rejected_drift'
     return cand, 'applied'
 

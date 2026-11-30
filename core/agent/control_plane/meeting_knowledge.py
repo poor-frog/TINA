@@ -985,9 +985,14 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
         outcome = 'skipped'
         with voice_span('asr_repair') as metrics:
             try:
-                payload = {'mode': 'voice_asr_repair', 'question': raw_question}
+                repair_deadline_ms = now_ms + 2000
                 if deadline_ms is not None:
-                    payload['retrieval_deadline_ms'] = deadline_ms
+                    repair_deadline_ms = min(deadline_ms, repair_deadline_ms)
+                payload = {
+                    'mode': 'voice_asr_repair',
+                    'question': raw_question,
+                    'retrieval_deadline_ms': repair_deadline_ms,
+                }
                 raw_reply = voice_complete(request, policy, json.dumps(payload, ensure_ascii=False))
                 repaired, outcome = parse_asr_repair(raw_question, raw_reply)
             except (HTTPException, ValueError, TypeError, TimeoutError):
@@ -1092,6 +1097,8 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
         repaired_q = repair_voice_question(request, body.question, policy, body.retrieval_deadline_ms)
         if repaired_q != body.question:
             body = body.model_copy(update={'question': repaired_q})
+            if fast_public and voice_route(body.question)[0] == 'meeting':
+                request, row, base, policy, candidates = authorized_voice(request, meeting_id, body)
         now_ms=int(time.time()*1000)
         candidates=with_calculations(candidates,body.question,body.lookups)
         history=current_history([t.model_dump() for t in body.history],candidates,now_ms)
@@ -1375,6 +1382,8 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
         repaired_q = repair_voice_question(request, body.question, policy, body.retrieval_deadline_ms)
         if repaired_q != body.question:
             body = body.model_copy(update={'question': repaired_q})
+            if fast_public and voice_route(body.question)[0] == 'meeting':
+                request, row, base, policy, candidates = authorized_voice(request, meeting_id, body)
         candidates=with_calculations(candidates,body.question,body.lookups)
         documents_allowed=bool(policy.get('documents')) or policy.get('include_workspace_wiki') is True
         history = current_history([t.model_dump() for t in body.history], candidates, int(time.time()*1000))

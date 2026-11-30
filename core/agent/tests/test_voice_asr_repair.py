@@ -34,6 +34,8 @@ from worker import engine, meeting as meeting_worker
     ('Tài liệu điểm it đã sẵn sàng', 'database'),
     ('Khác nhau giữa redis và s ba của a', 'postgresql'),
     ('Khác nhau giữa redis và s ba của ad', 'postgresql'),
+    ('Lưu file trên s ba và chạy trên s hai', 's3'),
+    ('Lưu file trên s ba và chạy trên s hai', 'ec2'),
     ('Minh làm ây pi ai với re đít', 'api'),
     ('Triển khai trên bét róc và đóc cơ', 'bedrock'),
     ('Chuẩn bị buổi đề mô cho khách hàng', 'demo'),
@@ -41,6 +43,9 @@ from worker import engine, meeting as meeting_worker
 def test_layer1_bilingual_aliases_normalize_search_view(raw, expected_term):
     view = alias_view(raw, DEFAULT_DOMAIN)
     assert expected_term in view
+    # Longest-match priority: "s ba của ad" maps to postgresql, NOT "s3 của ad".
+    pg_view = alias_view('so sánh redis và s ba của ad', DEFAULT_DOMAIN)
+    assert 'postgresql' in pg_view and 's3' not in pg_view
 
 
 def test_layer1_voice_sources_matches_garbled_transcript_without_mutating_quote():
@@ -83,6 +88,11 @@ def test_layer1_voice_sources_matches_garbled_transcript_without_mutating_quote(
 @pytest.mark.parametrize('question', [
     'giải thích giúp tôi giữa việc là sự khác nhau giữa red và s ba của a trong hệ thống này',
     'giải thích giúp tôi sự khác nhau giữa redis và s ba của ad trong hệ thống này',
+    'giải thích giúp tôi sự khác nhau giữa redis và duy trong hệ thống',
+    'giải thích giúp tôi sự khác nhau giữa redis và có trong hệ thống',
+    'để giải thích giúp tôi sự khác nhau giữa redis và trong hệ thống',
+    's ba là gì',
+    's hai là gì',
     'công tác giúp tôi các quyết định chính và việc cần làm trong cuộc họp hôm nay',
     'còn minh chuẩn bị tài liệu điểm it',
     'hôm qua bàn gì về f và it pace',
@@ -102,6 +112,10 @@ def test_layer2_gate_triggers_on_known_viegem_garbles(question):
     'giá bitcoin hôm nay là bao nhiêu',
     'ai phụ trách demo?',
     'hệ thống này dùng API nào?',
+    'giải thích giúp tôi sự khác nhau giữa Redis và PostgreSQL trong hệ thống',
+    'so sánh giữa Docker và Kubernetes',
+    'so sánh giữa giá vàng và đô la',
+    'amazon web service hỗ trợ những gì',
     'lịch công tác tuần sau ở Hà Nội',
     'buổi đêm hôm qua trời mưa rất to',
     'How does it connect to the database server?',
@@ -118,6 +132,11 @@ def test_layer2_validator_accepts_minimal_phonetic_repairs_and_s3_identifier():
     )
     assert outcome == 'applied'
     assert 'Redis và PostgreSQL' in repaired
+
+    # Short 4-word questions collapsing a 2-word phonetic phrase ("s ba" -> "S3", "s hai" -> "EC2")
+    assert validate_asr_repair('s ba là gì', 'S3 là gì') == ('S3 là gì', 'applied')
+    assert validate_asr_repair('s hai là gì', 'EC2 là gì') == ('EC2 là gì', 'applied')
+    assert validate_asr_repair('s ba là gì', 'đi ăn trưa đi') == ('s ba là gì', 'rejected_drift')
 
     repaired_s3, outcome_s3 = validate_asr_repair(
         'triển khai lưu trữ trên s ba như thế nào',
@@ -367,6 +386,62 @@ def test_layer2_repair_is_fail_open_on_timeout_or_error(voice_repair_app):
     )
     assert resp.status_code == 200
     assert any(c.get('mode') == 'voice_asr_repair' for c in calls)
+
+
+def test_layer2_repair_caps_deadline_when_omitted_and_rehydrates_fast_public(voice_repair_app, caplog, monkeypatch):
+    client, headers, calls, repair_behavior = voice_repair_app
+
+    # 1. Valid short repair ("s ba là gì" -> "S3 là gì") logs outcome='applied' and caps deadline <= now+2000ms.
+    repair_behavior['fn'] = lambda p: (
+        json.dumps({'question': 'S3 là gì', 'changed': True}, ensure_ascii=False)
+        if p.get('retrieval_deadline_ms') and p['retrieval_deadline_ms'] <= int(time.time() * 1000) + 2500
+        else (_ for _ in ()).throw(AssertionError('missing capped retrieval_deadline_ms'))
+    )
+    with caplog.at_level('INFO', logger='shared.voice_trace'):
+        resp = client.post(
+            '/api/internal/meeting-voice/1/answer',
+            headers=headers | {'X-Tina-Voice-Request-Id': 'turn-short-s3'},
+            json={'question': 's ba là gì', 'revision': 1},
+        )
+    assert resp.status_code == 200
+    trace_records = [json.loads(r.message) for r in caplog.records if r.name == 'shared.voice_trace']
+    repair_spans = [r for r in trace_records if r.get('stage') == 'asr_repair']
+    assert repair_spans and repair_spans[-1].get('outcome') == 'applied'
+
+    # 2. Unchanged outcome is also emitted in voice_trace (not silently stripped).
+    caplog.clear()
+    repair_behavior['fn'] = lambda p: json.dumps({'question': p['question'], 'changed': False}, ensure_ascii=False)
+    with caplog.at_level('INFO', logger='shared.voice_trace'):
+        resp2 = client.post(
+            '/api/internal/meeting-voice/1/answer',
+            headers=headers | {'X-Tina-Voice-Request-Id': 'turn-unchanged'},
+            json={'question': 's hai là gì', 'revision': 1},
+        )
+    assert resp2.status_code == 200
+    trace_records2 = [json.loads(r.message) for r in caplog.records if r.name == 'shared.voice_trace']
+    repair_spans2 = [r for r in trace_records2 if r.get('stage') == 'asr_repair']
+    assert repair_spans2 and repair_spans2[-1].get('outcome') == 'unchanged'
+
+    # 3. fast_public -> meeting re-hydration populates sources (not empty []) when repair flips route.
+    calls.clear()
+    orig_route = api.voice_route
+    monkeypatch.setattr(
+        api,
+        'voice_route',
+        lambda q: ('general', q) if 'buổi đêm' in q else ('meeting', q) if 'buổi demo' in q else orig_route(q),
+    )
+    repair_behavior['fn'] = lambda p: json.dumps({
+        'question': p['question'].replace('buổi đêm', 'buổi demo'),
+        'changed': True,
+    }, ensure_ascii=False)
+    resp3 = client.post(
+        '/api/internal/meeting-voice/1/answer',
+        headers=headers | {'X-Tina-Voice-Request-Id': 'turn-rehydrate'},
+        json={'question': 'ai phụ trách lịch trước buổi đêm', 'revision': 1},
+    )
+    assert resp3.status_code == 200
+    answer_calls = [c for c in calls if c.get('mode') == 'voice']
+    assert answer_calls and answer_calls[-1].get('sources')
 
 
 # ---------------------------------------------------------------------------
