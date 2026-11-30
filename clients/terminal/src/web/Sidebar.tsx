@@ -84,11 +84,17 @@ export function WebSidebar({
         <button
           {...(isCollapsed ? { onClick: onToggleCollapse } : accountMenuTrigger)}
           type="button"
-          className={isCollapsed ? "tina-web-user-btn" : "tina-web-user-btn ux u408 u408-av"}
+          className="tina-web-user-btn"
           aria-label={isCollapsed ? "Expand sidebar" : "Workspace account"}
           title={isCollapsed ? "Expand sidebar" : user.email || user.name}
         >
-          <WebAvatar name={user.name} image={user.image} size={isCollapsed ? 20 : 46} />
+          <WebAvatar name={user.name} image={user.image} size={20} />
+          {!isCollapsed && (
+            <>
+              <span className="tina-web-user-name">{user.firstName}</span>
+              <WebIcon name="chevronDown" size={14} className="tina-web-user-chevron" />
+            </>
+          )}
         </button>
 
         <button
