@@ -3,7 +3,7 @@
  *  architecture, 100% wired to TINA's real APIs: durable + live transcripts, Live Assist state,
  *  Meeting Memory facts, Discussion Review signals, bilingual translation, multi-fragment audio
  *  playback, grounded Ask Tina SSE streaming, Share session, inline Rename, BotControls, and tools. */
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ButtonHTMLAttributes, type FormEvent } from "react";
 import { wikiAnswerIdFromSearch } from "../app/meetingRoute";
 import { WebIcon } from "./Icons";
 import { WebAvatar } from "./Avatar";
@@ -291,7 +291,7 @@ export function MeetingDetailView({
   onOpenMeeting,
   onOpenMobileNav,
   onOpenCapture,
-  onUserMenuToggle,
+  accountMenuTrigger,
 }: {
   meetingId: string;
   meetings: MeetingMock[];
@@ -307,7 +307,7 @@ export function MeetingDetailView({
   onOpenMeeting?: (meetingId: string) => void;
   onOpenMobileNav?: () => void;
   onOpenCapture?: (mode?: CaptureModalMode) => void;
-  onUserMenuToggle?: (event: React.MouseEvent<HTMLButtonElement>) => void;
+  accountMenuTrigger?: ButtonHTMLAttributes<HTMLButtonElement>;
 }) {
   const [detail, setDetail] = useState<{ id: string; row: MeetingMock | null; error?: string }>();
   const [detailAttempt, setDetailAttempt] = useState(0);
@@ -1766,12 +1766,12 @@ export function MeetingDetailView({
             </>
           )}
 
-          {user && onUserMenuToggle && (
+          {user && accountMenuTrigger && (
             <button
+              {...accountMenuTrigger}
               type="button"
               className={styles.iconBtn}
               aria-label="Account menu"
-              onClick={onUserMenuToggle}
             >
               <WebAvatar name={user.name} image={user.image} size={26} />
             </button>

@@ -1,4 +1,5 @@
 "use client";
+import type { ButtonHTMLAttributes } from "react";
 import { WebAvatar } from "./Avatar";
 import { WebIcon, type WebIconName } from "./Icons";
 import type { AskActivityStatus } from "./AskTinaView";
@@ -18,7 +19,7 @@ export function WebSidebar({
   terminalHref,
   onToggleCollapse,
   onNavigate,
-  onUserMenuToggle,
+  accountMenuTrigger,
   onCloseMobile,
 }: {
   active: WebNavView;
@@ -32,7 +33,7 @@ export function WebSidebar({
   terminalHref: string;
   onToggleCollapse: () => void;
   onNavigate: (view: Exclude<WebNavView, "meeting">) => void;
-  onUserMenuToggle: (event: React.MouseEvent<HTMLButtonElement>) => void;
+  accountMenuTrigger: ButtonHTMLAttributes<HTMLButtonElement>;
   onCloseMobile: () => void;
 }) {
   const isCollapsed = collapsed && !mobileOpen;
@@ -81,15 +82,13 @@ export function WebSidebar({
     <aside className={`tina-web-sidebar ${isCollapsed ? "collapsed" : ""} ${mobileOpen ? "mobile-open" : ""}`}>
       <div className="tina-web-sidebar-head">
         <button
+          {...(isCollapsed ? { onClick: onToggleCollapse } : accountMenuTrigger)}
           type="button"
-          className="tina-web-user-btn"
+          className={isCollapsed ? "tina-web-user-btn" : "tina-web-user-btn ux u408 u408-av"}
           aria-label={isCollapsed ? "Expand sidebar" : "Workspace account"}
           title={isCollapsed ? "Expand sidebar" : user.email || user.name}
-          onClick={isCollapsed ? onToggleCollapse : onUserMenuToggle}
         >
-          <WebAvatar name={user.name} image={user.image} size={20} />
-          <span className="tina-web-user-name">{user.firstName}</span>
-          <WebIcon name="chevronDown" size={14} className="tina-web-user-chevron" />
+          <WebAvatar name={user.name} image={user.image} size={isCollapsed ? 20 : 46} />
         </button>
 
         <button

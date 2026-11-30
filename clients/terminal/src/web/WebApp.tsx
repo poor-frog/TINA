@@ -4,7 +4,7 @@
  *  MeetingCanvasView (LiveTranscriptEngine + bilingual translation + audio), MeetingKnowledge,
  *  Ask Tina SSE streaming, workspace tasks, RoutinesBoard, and SettingsBody.
  *  Exposes a link to `/terminal` (the dev Dockview workbench) only for admins or when the dev flag is set. */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useState, type ButtonHTMLAttributes } from "react";
 import "./tina-web.css";
 import "./lucian/lucianTokens.css";
 import { LucianToastStack } from "./lucian/LucianToastStack";
@@ -33,8 +33,7 @@ import { WebSidebar, type WebNavView } from "./Sidebar";
 import { WebTopBar, type CaptureModalMode } from "./TopBar";
 import { WebGlobalSearch } from "./GlobalSearch";
 import { ExtensionDownloadModal, triggerExtensionDownload } from "./ExtensionDownloadModal";
-import { WebAvatar } from "./Avatar";
-import { WebIcon } from "./Icons";
+import { LucianAccountMenu, type AccountMenuRequest } from "./lucian/LucianAccountMenu";
 import { HomeView } from "./HomeView";
 import { MeetingsView } from "./MeetingsView";
 import { MeetingDetailView } from "./MeetingDetailView";
@@ -122,7 +121,9 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
   const [activeMeetingId, setActiveMeetingId] = useState<string | null>(initial.meetingId);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => AUTO_COLLAPSE_SIDEBAR_VIEWS.has(initial.view));
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [accountMenu, setAccountMenu] = useState<(AccountMenuRequest & { source: "sidebar" | "meeting" }) | null>(null);
+  const accountMenuId = useId();
+  const closeAccountMenu = useCallback(() => setAccountMenu(null), []);
   const [extensionModalOpen, setExtensionModalOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [captureOpen, setCaptureOpen] = useState(false);
@@ -146,7 +147,7 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
     setView("settings");
     setActiveMeetingId(null);
     setSidebarCollapsed(true);
-    setUserMenuOpen(false);
+    setAccountMenu(null);
     if (typeof window !== "undefined") {
       const target = "/?nav=settings&settingsWorkspace=personal&settingsSection=calendar";
       try { window.history.pushState({}, "", target); } catch { /* noop */ }
@@ -157,7 +158,7 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
     setView("settings");
     setActiveMeetingId(null);
     setSidebarCollapsed(true);
-    setUserMenuOpen(false);
+    setAccountMenu(null);
     if (typeof window !== "undefined") {
       const target = "/?nav=settings&settingsWorkspace=personal&settingsSection=github";
       try { window.history.pushState({}, "", target); } catch { /* noop */ }
@@ -169,7 +170,7 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
     setView("knowledge");
     setActiveMeetingId(null);
     setSidebarCollapsed(true);
-    setUserMenuOpen(false);
+    setAccountMenu(null);
     if (typeof window !== "undefined") {
       const sp = new URLSearchParams({ nav: "knowledge", doc: docPath, tab: "documents" });
       if (wsSlug) sp.set("ws", wsSlug);
@@ -183,7 +184,7 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
     setView(next);
     setActiveMeetingId(null);
     setSidebarCollapsed(AUTO_COLLAPSE_SIDEBAR_VIEWS.has(next));
-    setUserMenuOpen(false);
+    setAccountMenu(null);
     if (typeof window !== "undefined") {
       if (
         (next === "settings" || next === "ask") &&
@@ -204,7 +205,7 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
     setAutoStartBriefId(opts?.startBrief ? meetingId : null);
     setView("meeting");
     setSidebarCollapsed(true);
-    setUserMenuOpen(false);
+    setAccountMenu(null);
     if (typeof window !== "undefined") {
       const target = meetingPath(meetingId);
       if (window.location.pathname !== target) {
@@ -228,7 +229,7 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
       setView(route.view);
       setActiveMeetingId(route.meetingId);
       setSidebarCollapsed(AUTO_COLLAPSE_SIDEBAR_VIEWS.has(route.view));
-      setUserMenuOpen(false);
+      setAccountMenu(null);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "k") {
@@ -236,7 +237,7 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
         setSearchOpen((cur) => !cur);
       }
       if (e.key === "Escape") {
-        setUserMenuOpen(false);
+        setAccountMenu(null);
         setMobileNavOpen(false);
       }
     };
@@ -276,21 +277,38 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
           if (detail.path) openKnowledgeDoc(detail.path.replace(/^\/+/, ""), detail.slug);
         });
     };
-    const onWindowClick = () => setUserMenuOpen(false);
 
     window.addEventListener("popstate", onPopState);
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener(ASK_CHAT_EVENT, onAskChat);
     window.addEventListener(OPEN_ENTITY_EVENT, onOpenEntity);
-    window.addEventListener("click", onWindowClick);
     return () => {
       window.removeEventListener("popstate", onPopState);
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener(ASK_CHAT_EVENT, onAskChat);
       window.removeEventListener(OPEN_ENTITY_EVENT, onOpenEntity);
-      window.removeEventListener("click", onWindowClick);
     };
   }, [meetOnly, navigate, openKnowledgeDoc]);
+
+  const accountMenuTrigger = (source: "sidebar" | "meeting"): ButtonHTMLAttributes<HTMLButtonElement> => ({
+    "aria-haspopup": "menu",
+    "aria-controls": accountMenuId,
+    "aria-expanded": accountMenu?.source === source,
+    onClick: (event) => {
+      const anchor = event.currentTarget;
+      const focusAt = event.detail === 0 ? "first" : undefined;
+      setAccountMenu((current) => current?.anchor === anchor ? null : { anchor, focusAt, source });
+    },
+    onKeyDown: (event) => {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        setAccountMenu({ anchor: event.currentTarget, focusAt: event.key === "ArrowDown" ? "first" : "last", source });
+      } else if (accountMenu && (event.key === "Escape" || event.key === "Tab")) {
+        if (event.key === "Escape") event.stopPropagation();
+        closeAccountMenu();
+      }
+    },
+  });
 
   const terminalHref = view === "meeting" && activeMeetingId
     ? terminalMeetingPath(activeMeetingId)
@@ -312,10 +330,7 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
             terminalHref={terminalHref}
             onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
             onNavigate={navigate}
-            onUserMenuToggle={(event) => {
-              event.stopPropagation();
-              setUserMenuOpen((cur) => !cur);
-            }}
+            accountMenuTrigger={accountMenuTrigger("sidebar")}
             onCloseMobile={() => setMobileNavOpen(false)}
           />
 
@@ -384,10 +399,7 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
                 onOpenMeeting={openMeeting}
                 onOpenMobileNav={() => setMobileNavOpen((v) => !v)}
                 onOpenCapture={openCapture}
-                onUserMenuToggle={(event) => {
-                  event.stopPropagation();
-                  setUserMenuOpen((cur) => !cur);
-                }}
+                accountMenuTrigger={accountMenuTrigger("meeting")}
               />
             )}
 
@@ -443,81 +455,21 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
           />
         )}
 
-        {userMenuOpen && (
-          <div
-            className="tina-web-usermenu"
-            role="menu"
-            aria-label="Account menu"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="tina-web-usermenu-head">
-              <WebAvatar name={user.name} image={user.image} size={32} />
-              <div className="tina-web-usermenu-meta">
-                <strong>{user.name}</strong>
-                {user.email && <span>{user.email}</span>}
-              </div>
-            </div>
-            <div className="tina-web-usermenu-divider" />
-            <button
-              type="button"
-              role="menuitem"
-              className="tina-web-usermenu-item"
-              onClick={() => navigate("settings")}
-            >
-              <WebIcon name="settings" size={15} />
-              <span>Settings</span>
-            </button>
-            {extensionStoreUrl ? (
-              <a
-                href={extensionStoreUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                role="menuitem"
-                className="tina-web-usermenu-item"
-                onClick={() => setUserMenuOpen(false)}
-              >
-                <WebIcon name="puzzle" size={15} />
-                <span>MeetTINA Extension</span>
-                <WebIcon name="externalLink" size={13} className="tina-web-usermenu-trailing" />
-              </a>
-            ) : (
-              <button
-                type="button"
-                role="menuitem"
-                className="tina-web-usermenu-item"
-                onClick={() => {
-                  setUserMenuOpen(false);
-                  triggerExtensionDownload();
-                  setExtensionModalOpen(true);
-                }}
-              >
-                <WebIcon name="puzzle" size={15} />
-                <span>MeetTINA Extension</span>
-                <WebIcon name="download" size={13} className="tina-web-usermenu-trailing" />
-              </button>
-            )}
-            {canOpenTerminal && (
-              <a
-                href={terminalHref}
-                role="menuitem"
-                className="tina-web-usermenu-item"
-              >
-                <WebIcon name="terminal" size={15} />
-                <span>Open TINA Terminal</span>
-              </a>
-            )}
-            <div className="tina-web-usermenu-divider" />
-            <button
-              type="button"
-              role="menuitem"
-              className="tina-web-usermenu-item danger"
-              onClick={signOut}
-            >
-              <WebIcon name="logout" size={15} />
-              <span>Log out</span>
-            </button>
-          </div>
-        )}
+        <LucianAccountMenu
+          id={accountMenuId}
+          request={accountMenu}
+          user={user}
+          extensionStoreUrl={extensionStoreUrl}
+          terminalHref={canOpenTerminal ? terminalHref : undefined}
+          onSettings={() => { setMobileNavOpen(false); navigate("settings"); }}
+          onDownloadExtension={() => {
+            setMobileNavOpen(false);
+            triggerExtensionDownload();
+            setExtensionModalOpen(true);
+          }}
+          onSignOut={signOut}
+          onClose={closeAccountMenu}
+        />
 
         <WebGlobalSearch
           open={searchOpen}

@@ -1,0 +1,104 @@
+/* Lucian UX/UI Prompt #408 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#408 */
+
+.u408.u408-av {
+  flex: none;
+  width: 46px;
+  height: 46px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--ux-surface-2);
+  box-shadow: 0 0 0 0 transparent;
+  transition: box-shadow .3s, transform .45s var(--ux-spring);
+}
+
+.u408.u408-av:hover { transform: scale(1.05); }
+.u408.u408-av:active { transform: scale(.94); transition-duration: .3s, .1s; }
+.u408.u408-av[aria-expanded="true"] { box-shadow: 0 0 0 3px var(--ux-page), 0 0 0 5px var(--ux-accent); }
+.u408.u408-av:focus-visible { outline: 2px solid var(--ux-accent); outline-offset: 3px; }
+
+.u408 .u408-m {
+  position: fixed;
+  z-index: 110;
+  width: min(232px, calc(100vw - 24px));
+  padding: 6px;
+  border-radius: 16px;
+  background: var(--ux-surface);
+  box-shadow: inset 0 0 0 1px var(--ux-line), 0 22px 44px -18px var(--ux-shadow-strong), 0 4px 12px -6px var(--ux-shadow);
+  transform-origin: var(--u408-anchor, 50%) -35px;
+  transform: scale(.16);
+  opacity: 0;
+  visibility: hidden;
+  transition: transform .28s var(--ux-ease), opacity .2s, visibility 0s .28s;
+}
+
+.u408 .u408-m::before {
+  content: "";
+  position: absolute;
+  left: var(--u408-anchor, 50%);
+  top: -5px;
+  width: 10px;
+  height: 10px;
+  margin-left: -5px;
+  border-radius: 2px;
+  background: var(--ux-surface);
+  box-shadow: -1px -1px 0 0 var(--ux-line);
+  transform: rotate(45deg);
+}
+
+.u408.is-open .u408-m {
+  transform: none;
+  opacity: 1;
+  visibility: visible;
+  transition: transform .55s var(--ux-spring), opacity .15s, visibility 0s;
+}
+
+.u408 .u408-m > * {
+  position: relative;
+  opacity: 0;
+  transform: translateY(-6px);
+  transition: opacity .15s, transform .35s var(--ux-spring);
+}
+
+.u408.is-open .u408-m > * {
+  opacity: 1;
+  transform: none;
+  transition-delay: calc(70ms + var(--i) * 35ms);
+}
+
+.u408 .u408-hd { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px 10px; }
+.u408 .u408-hd b { font-size: 14px; font-weight: 650; letter-spacing: -.01em; color: var(--ux-ink); }
+.u408 .u408-hd span { font-size: 12px; color: var(--ux-ink-3); overflow-wrap: anywhere; }
+
+.u408 .u408-it {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--ux-ink);
+  text-align: left;
+}
+
+.u408 .u408-it:hover,
+.u408 .u408-it:focus-visible { background: var(--ux-surface-2); outline-offset: -2px; }
+.u408 .u408-it svg { flex: none; fill: none; stroke: var(--ux-ink-2); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.u408 .u408-it svg:last-child { margin-left: auto; }
+.u408 .u408-it.is-out { color: var(--ux-danger); }
+.u408 .u408-it.is-out svg { stroke: var(--ux-danger); }
+.u408 .u408-it.is-out:hover,
+.u408 .u408-it.is-out:focus-visible { background: color-mix(in srgb, var(--ux-danger) 10%, transparent); }
+.u408 .u408-hr { height: 1px; margin: 5px 4px; background: var(--ux-line); }
+
+@media (prefers-reduced-motion: reduce) {
+  .u408.u408-av,
+  .u408 .u408-m,
+  .u408 .u408-m > * { transition-duration: .001ms !important; transition-delay: 0s !important; }
+}

@@ -1848,12 +1848,27 @@ describe("WebShell production UI (Option A & Option B)", () => {
     mockEnvironment({ admin: true });
     render(<WebShell />);
 
-    await screen.findByText("Sarup");
-    fireEvent.click(screen.getByRole("button", { name: "Workspace account" }));
+    const trigger = await screen.findByRole("button", { name: "Workspace account" });
+    fireEvent.keyDown(trigger, { key: "ArrowDown" });
 
     const menu = screen.getByRole("menu", { name: "Account menu" });
     const items = Array.from(menu.querySelectorAll('[role="menuitem"]')).map((el) => el.textContent?.trim());
     expect(items).toEqual(["Settings", "MeetTINA Extension", "Open TINA Terminal", "Log out"]);
+    expect(trigger.getAttribute("aria-controls")).toBe(menu.id);
+    const settings = screen.getByRole("menuitem", { name: "Settings" });
+    expect(document.activeElement).toBe(settings);
+    fireEvent.keyDown(settings, { key: "End" });
+    const logout = screen.getByRole("menuitem", { name: "Log out" });
+    expect(document.activeElement).toBe(logout);
+    fireEvent.keyDown(logout, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(settings);
+    fireEvent.keyDown(settings, { key: "Escape" });
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(trigger);
+    fireEvent.click(trigger);
+    fireEvent.pointerDown(document.body);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(trigger);
 
     fireEvent.click(screen.getByRole("menuitem", { name: "MeetTINA Extension" }));
     expect(clickSpy).toHaveBeenCalled();
@@ -1868,7 +1883,7 @@ describe("WebShell production UI (Option A & Option B)", () => {
     mockEnvironment({ admin: false, extensionStoreUrl: storeUrl });
     render(<WebShell />);
 
-    await screen.findByText("Sarup");
+    await screen.findByTitle("sarup@tina.local");
     fireEvent.click(screen.getByRole("button", { name: "Workspace account" }));
     const storeLink = await screen.findByRole("menuitem", { name: "MeetTINA Extension" });
     expect(storeLink.tagName).toBe("A");
