@@ -23,9 +23,10 @@ export function evaluateTurnDecision(
   namoProb: number,
   lexicalPauseMs: number,
 ): TurnDecision {
-  const complete = lexicalPauseMs > 0
-    ? smartProb >= 0.75 && namoProb >= 0.60
-    : smartProb >= 0.60 || (smartProb >= 0.45 && namoProb >= 0.55);
+  const complete = smartProb >= 0.90
+    || (lexicalPauseMs > 0
+      ? smartProb >= 0.75 && namoProb >= 0.60
+      : smartProb >= 0.60 || (smartProb >= 0.45 && namoProb >= 0.55));
   return complete
     ? { action: 'dispatch_now', holdPauseMs: 0 }
     : { action: 'hold_incomplete', holdPauseMs: TURN_HOLD_PAUSE_MS };

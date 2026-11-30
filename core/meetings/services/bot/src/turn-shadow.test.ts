@@ -96,7 +96,7 @@ test('observation may inspect an unfinished phrase without bypassing the baselin
   assert.equal(trigger.question(1200,true),null);
 });
 
-test('evaluateTurnDecision applies P1.2b thresholds for normal, grey-zone, and lexical-cue utterances',()=>{
+test('evaluateTurnDecision applies P1.2c thresholds for normal, grey-zone, lexical-cue, and high-confidence smart-turn utterances',()=>{
   // Normal sentence (lex=0): smart >= 0.60 dispatches even if namo < 0.5 (e.g. staging turn #5 namo=0.449).
   assert.deepEqual(evaluateTurnDecision(0.60, 0.35, 0), { action: 'dispatch_now', holdPauseMs: 0 });
   // Grey zone (0.45 <= smart < 0.60): namo >= 0.55 dispatches, namo < 0.55 holds.
@@ -104,10 +104,13 @@ test('evaluateTurnDecision applies P1.2b thresholds for normal, grey-zone, and l
   assert.deepEqual(evaluateTurnDecision(0.55, 0.54, 0), { action: 'hold_incomplete', holdPauseMs: TURN_HOLD_PAUSE_MS });
   // Low smart (< 0.45): always holds even if namo is high.
   assert.deepEqual(evaluateTurnDecision(0.44, 0.95, 0), { action: 'hold_incomplete', holdPauseMs: TURN_HOLD_PAUSE_MS });
-  // Lexical continuation cue (lex=2000): requires BOTH smart >= 0.75 and namo >= 0.60 to dispatch immediately.
+  // High-confidence acoustic end (smart >= 0.90): dispatches immediately even with lexical cue & low namo (e.g. staging Turn #4 & #10).
+  assert.deepEqual(evaluateTurnDecision(0.90, 0.35, 2000), { action: 'dispatch_now', holdPauseMs: 0 });
+  assert.deepEqual(evaluateTurnDecision(0.9823, 0.3532, 2000), { action: 'dispatch_now', holdPauseMs: 0 });
+  // Lexical continuation cue grey zone (0.75 <= smart < 0.90): requires namo >= 0.60 to dispatch immediately.
   assert.deepEqual(evaluateTurnDecision(0.75, 0.60, 2000), { action: 'dispatch_now', holdPauseMs: 0 });
   assert.deepEqual(evaluateTurnDecision(0.74, 0.95, 2000), { action: 'hold_incomplete', holdPauseMs: TURN_HOLD_PAUSE_MS });
-  assert.deepEqual(evaluateTurnDecision(0.95, 0.59, 2000), { action: 'hold_incomplete', holdPauseMs: TURN_HOLD_PAUSE_MS });
+  assert.deepEqual(evaluateTurnDecision(0.89, 0.59, 2000), { action: 'hold_incomplete', holdPauseMs: TURN_HOLD_PAUSE_MS });
 });
 
 test('TurnShadow caps audio tail at speech_end + 500ms, wakes onResult, and falls back cleanly on timeout/unavailable',()=>{
