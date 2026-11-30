@@ -21,7 +21,7 @@ from shared.voice_trace import log as voice_trace_log
 log = logging.getLogger(__name__)
 _DEFAULT_SLOTS = 8
 _SLOT_WAIT_SECONDS = 2.0
-_FAST_AUX_VOICE_MODES = frozenset({"voice_source_intent", "voice_intent", "voice_plan"})
+_FAST_AUX_VOICE_MODES = frozenset({"voice_source_intent", "voice_intent", "voice_plan", "voice_asr_repair"})
 _ORIG_SUBPROCESS_RUN = subprocess.run
 _WARM_WORKER_IDLE_TTL = 180.0
 _WARM_RESPONSE_MAX_BYTES = 1_048_576
@@ -279,7 +279,7 @@ atexit.register(_warm_pool.shutdown)
 def _build_default_worker_env(redis_url: str) -> dict[str, str]:
     worker_env = {key: os.environ[key] for key in (
         "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_DEFAULT_REGION", "AWS_REGION",
-        "PATH", "PYTHONPATH", "TINA_LLM_PROVIDER", "TINA_LLM_MODEL",
+        "PATH", "PYTHONPATH", "TINA_LLM_PROVIDER", "TINA_LLM_MODEL", "TINA_VOICE_REPAIR_MODEL",
     ) if key in os.environ}
     worker_env.update(REDIS_URL=redis_url, HOME="/tmp")
     return worker_env
@@ -324,7 +324,7 @@ def _stderr_error_kind(stderr: str | bytes | None) -> str:
 
 _ALLOWED_WORKER_STAGES = frozenset({
     'source_selection', 'generation', 'format_repair', 'verify', 'repair',
-    'plan', 'intent', 'source_routing', 'rerank',
+    'plan', 'intent', 'source_routing', 'asr_repair', 'rerank',
     'web_search', 'web_retrieve', 'web_read', 'web_refine',
 })
 _ALLOWED_FORMAT_REASONS = frozenset({

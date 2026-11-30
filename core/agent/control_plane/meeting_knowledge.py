@@ -962,6 +962,47 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
             value['use_sandbox_agent'] = True
         return complete(request, json.dumps(value, ensure_ascii=False))
 
+    asr_repairs = {}
+    asr_repairs_lock = threading.Lock()
+
+    def repair_voice_question(request, raw_question, policy, deadline_ms=None):
+        from shared.voice_asr_repair import should_repair_question, parse_asr_repair
+        if not isinstance(raw_question, str) or not should_repair_question(raw_question):
+            return raw_question
+        now_ms = int(time.time() * 1000)
+        if deadline_ms is not None and deadline_ms <= now_ms:
+            return raw_question
+        turn = request.headers.get('x-tina-voice-request-id')
+        cache_key = (subject_of(request), turn, policy.get('revision'), raw_question)
+        now = time.monotonic()
+        with asr_repairs_lock:
+            for key, (stamp, _) in list(asr_repairs.items()):
+                if now - stamp > 60:
+                    asr_repairs.pop(key, None)
+            if turn and cache_key in asr_repairs:
+                return asr_repairs[cache_key][1]
+        repaired = raw_question
+        outcome = 'skipped'
+        with voice_span('asr_repair') as metrics:
+            try:
+                payload = {'mode': 'voice_asr_repair', 'question': raw_question}
+                if deadline_ms is not None:
+                    payload['retrieval_deadline_ms'] = deadline_ms
+                raw_reply = voice_complete(request, policy, json.dumps(payload, ensure_ascii=False))
+                repaired, outcome = parse_asr_repair(raw_question, raw_reply)
+            except (HTTPException, ValueError, TypeError, TimeoutError):
+                outcome = 'timeout'
+            metrics['outcome'] = outcome
+        if turn:
+            with asr_repairs_lock:
+                if len(asr_repairs) >= 128:
+                    asr_repairs.pop(next(iter(asr_repairs)), None)
+                stamp = time.monotonic()
+                asr_repairs[cache_key] = (stamp, repaired)
+                if repaired != raw_question:
+                    asr_repairs[(subject_of(request), turn, policy.get('revision'), repaired)] = (stamp, repaired)
+        return repaired
+
     source_routes = {}
     source_routes_lock = threading.Lock()
 
@@ -1048,6 +1089,9 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
         else:
             request,row,base,policy,candidates=authorized_voice(request,meeting_id,body)
         if policy.get('engine')!='livekit': raise HTTPException(409,'LiveKit room policy required')
+        repaired_q = repair_voice_question(request, body.question, policy, body.retrieval_deadline_ms)
+        if repaired_q != body.question:
+            body = body.model_copy(update={'question': repaired_q})
         now_ms=int(time.time()*1000)
         candidates=with_calculations(candidates,body.question,body.lookups)
         history=current_history([t.model_dump() for t in body.history],candidates,now_ms)
@@ -1328,6 +1372,9 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
             candidates = []
         else:
             request,row,base,policy,candidates=authorized_voice(request,meeting_id,body)
+        repaired_q = repair_voice_question(request, body.question, policy, body.retrieval_deadline_ms)
+        if repaired_q != body.question:
+            body = body.model_copy(update={'question': repaired_q})
         candidates=with_calculations(candidates,body.question,body.lookups)
         documents_allowed=bool(policy.get('documents')) or policy.get('include_workspace_wiki') is True
         history = current_history([t.model_dump() for t in body.history], candidates, int(time.time()*1000))

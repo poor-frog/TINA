@@ -63,7 +63,10 @@ def safe_meeting_document_id(value: str) -> str:
 _CARD_FRAME = (
     "You are a live meeting copilot watching a conversation in real time. Here is the mutable transcript "
     "processing window. Each line is sent through at most three passes; pass 1 is fresh, pass 2 should "
-    "repair obvious ASR/name/entity errors, and pass 3 should be the final clean version before the line "
+    "repair obvious ASR/name/entity errors (including bilingual Vietnamese-English technical terms like "
+    "API, database, Redis, PostgreSQL, Docker, Kubernetes, LiveKit, Bedrock, WebSocket, demo, deadline, "
+    "staging, production, backend, frontend when context clearly matches — never invent facts or alter "
+    "numbers/negation), and pass 3 should be the final clean version before the line "
     "freezes and leaves this window.\n\n{lines}\n\n"
     "Return a processed transcript plus tag cards. For each input line, emit one note with the SAME id "
     "and speaker, following the POLISH RULES below.\n\n"

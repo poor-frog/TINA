@@ -10,9 +10,30 @@ import unicodedata
 
 STOP = set('ai là và của cho có thì mà với một những các được đang đã sẽ này đó ơi tina em anh chị tôi bạn về trong khi gì sao nào the a an is are was were to for of in on and what who when please'.split())
 NEGATION = {'không', 'chưa', 'chẳng', 'not', 'never', 'no'}
-DEFAULT_DOMAIN = {'asr': ['speech to text', 'nhận dạng giọng nói'],
-    'postgresql': ['postgres', 'postgre sql'], 'demo': ['đề mô'], 'backend': ['back end'],
-    'deadline': ['hạn bàn giao', 'hạn chót'], 'tts': ['text to speech', 'tổng hợp giọng nói']}
+DEFAULT_DOMAIN = {
+    'api': ['ây pi ai', 'a pi ai'],
+    'asr': ['speech to text', 'nhận dạng giọng nói'],
+    'backend': ['back end'],
+    'backlog': ['bách lóc'],
+    'bedrock': ['bét róc'],
+    'cache': ['két', 'bộ nhớ đệm'],
+    'database': ['đa ta bây', 'cơ sở dữ liệu', 'điểm it'],
+    'deadline': ['hạn bàn giao', 'hạn chót'],
+    'demo': ['đề mô'],
+    'docker': ['đóc cơ'],
+    'frontend': ['front end'],
+    'kubernetes': ['k8s'],
+    'livekit': ['live kit'],
+    'microservice': ['micro service'],
+    'postgresql': ['postgres', 'postgre sql', 's ba của a', 's ba của ad'],
+    'production': ['prod'],
+    'redis': ['re đít'],
+    'sprint': ['xờ prin'],
+    'staging': ['môi trường staging'],
+    'tts': ['text to speech', 'tổng hợp giọng nói'],
+    'webhook': ['web hook'],
+    'websocket': ['web socket'],
+}
 
 
 def terms(text):

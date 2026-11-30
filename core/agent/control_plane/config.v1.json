@@ -345,6 +345,13 @@
       ]
     },
     {
+      "key": "TINA_VOICE_REPAIR_MODEL",
+      "class": "defaulted",
+      "default": "(falls back to TINA_LLM_MODEL)",
+      "description": "Optional fast Bedrock model ID used solely for gated bilingual voice Post-ASR question repair (e.g. amazon.nova-micro-v1:0)",
+      "targets": []
+    },
+    {
       "key": "TINA_STATE_FAST_MODEL",
       "class": "defaulted",
       "default": "",

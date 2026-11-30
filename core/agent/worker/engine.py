@@ -662,6 +662,7 @@ def _run_meeting_knowledge(stream, out_topic: str, start: dict) -> None:
     )
     from shared.voice_knowledge import (VOICE_SYSTEM, VOICE_TOOLS, VOICE_PLAN_SYSTEM, VOICE_INTENT_SYSTEM, VOICE_SOURCE_SYSTEM, VOICE_REPAIR_SYSTEM, VOICE_FORMAT_SYSTEM, GENERAL_SYSTEM, VERIFY_SYSTEM,
         ProviderFallbackError, normalize_empty_voice_answer, validate_voice_answer, verify_voice_reply, voice_tool_calls)
+    from shared.voice_asr_repair import VOICE_ASR_REPAIR_SYSTEM
     from shared.voice_summary import MAP_SYSTEM, SELECT_SYSTEM
     from shared.voice_task_flow import TASK_FLOW_SYSTEM, TaskPatch
     from shared.voice_decision_flow import DECISION_SYSTEM, EVIDENCE_SYSTEM, DecisionPatch, EvidenceVerdict, checked_evidence
@@ -696,7 +697,7 @@ def _run_meeting_knowledge(stream, out_topic: str, start: dict) -> None:
         empty_rank = False
         voice = mode in ('voice', 'voice_summary_map', 'voice_summary_verify','voice_decision_evidence')
         voice_deadline = time.monotonic() + 50
-        if mode in ('voice_plan','voice_source_intent','voice_web') and source.get('retrieval_deadline_ms') is not None:
+        if mode in ('voice_plan','voice_source_intent','voice_asr_repair','voice_web') and source.get('retrieval_deadline_ms') is not None:
             deadline = source['retrieval_deadline_ms']
             if type(deadline) is not int: raise ValueError('Invalid retrieval deadline')
             voice_deadline = min(voice_deadline, time.monotonic() + deadline / 1000 - time.time())
@@ -734,6 +735,7 @@ def _run_meeting_knowledge(stream, out_topic: str, start: dict) -> None:
                 stage = {VERIFY_SYSTEM: 'verify', VOICE_REPAIR_SYSTEM: 'repair',
                          VOICE_FORMAT_SYSTEM: 'format_repair', VOICE_PLAN_SYSTEM: 'plan',
                          VOICE_INTENT_SYSTEM: 'intent', VOICE_SOURCE_SYSTEM: 'source_routing',
+                         VOICE_ASR_REPAIR_SYSTEM: 'asr_repair',
                          RERANK_SYSTEM: 'rerank'}.get(system, 'generation')
                 with voice_span(stage, trace_id) as span_metrics:
                     result = generate_text(provider, prompt, system, schema, use_harness=use_harness, model=model,
@@ -797,8 +799,8 @@ def _run_meeting_knowledge(stream, out_topic: str, start: dict) -> None:
             raw = generate(completion_from_env(timeout=min(10, remaining)), prompt, system, schema)
             if empty_rank and system != VERIFY_SYSTEM: validate_voice_answer(raw, answer_sources)
             return raw
-        provider_timeout = 4 if mode in ('voice_intent','voice_source_intent') else 10 if mode in ('voice_plan','voice_task_flow','voice_decision_flow') else 25 if voice or mode=='voice_general' else 45
-        if mode in ('voice_plan','voice_source_intent'):
+        provider_timeout = 1.5 if mode == 'voice_asr_repair' else 4 if mode in ('voice_intent','voice_source_intent') else 10 if mode in ('voice_plan','voice_task_flow','voice_decision_flow') else 25 if voice or mode=='voice_general' else 45
+        if mode in ('voice_plan','voice_source_intent','voice_asr_repair'):
             provider_timeout = min(provider_timeout, voice_deadline-time.monotonic())
             if provider_timeout <= 0: raise TimeoutError('Voice retrieval budget exhausted')
         use_local_assistant = mode == 'meeting_assistant' and os.environ.get('TINA_LOCAL_COMPLETION_POOL') == '1'
@@ -854,6 +856,10 @@ def _run_meeting_knowledge(stream, out_topic: str, start: dict) -> None:
         elif mode == 'voice_source_intent':
             text = generate(provider, json.dumps({'question':source['question']},ensure_ascii=False),
                             VOICE_SOURCE_SYSTEM, voice_schema('source_intent'))
+        elif mode == 'voice_asr_repair':
+            repair_model = (os.environ.get('TINA_VOICE_REPAIR_MODEL') or '').strip() or None
+            text = generate(provider, json.dumps({'question': source['question']}, ensure_ascii=False),
+                            VOICE_ASR_REPAIR_SYSTEM, voice_schema('asr_repair'), use_harness=False, model=repair_model)
         elif mode == 'voice_plan':
             schema = voice_schema('plan', tools=source['available_tools'])
             text = generate(provider, payload['text'], VOICE_PLAN_SYSTEM, schema)

@@ -7,6 +7,11 @@ class VoiceOutputFormatError(ValueError):
 
 
 def voice_schema(mode, sources=(), *, tools=()):
+    if mode == 'asr_repair':
+        return object_schema({
+            'question': {'type': 'string', 'minLength': 1, 'maxLength': 500},
+            'changed': {'type': 'boolean'},
+        })
     if mode == 'general':
         return object_schema({'text': {'type': 'string', 'minLength': 1, 'maxLength': 2000}})
     if mode == 'source_intent':
