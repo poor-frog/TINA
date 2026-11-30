@@ -903,22 +903,55 @@ def test_voice_plan_strips_json_fences_and_repairs_or_falls_back_without_502(mon
 def test_bedrock_converse_unescapes_nova_stringified_tool_calls():
     from llm.bedrock_converse import BedrockConverseCompletion, _STRUCTURED_TOOL_NAME
 
+    responses = iter([
+        {'tool_calls': '[{"name":"search_meeting","arguments":"{\\"query\\":\\"demo\\"}"}]'},
+        {'tool_calls': None},
+        {'tool_calls': [
+            {'name': 'search_meeting', 'arguments': {'query': 'demo', 'filters': '{"speaker_id":"null","entities":"[\\"Lan\\"]"}'}},
+            {'name': 'calculate', 'arguments': {'expression': '10+20'}},
+        ]},
+        {'tool_calls': [{'name': 'get_recent_transcript', 'arguments': None}]},
+        {'claims': None, 'clarification': 'Bạn muốn hỏi phần nào?', 'follow_up': '', 'tool_calls': None},
+        {'claims': [{'text': 'Lan phụ trách.', 'source_ids': 's0'}], 'clarification': None, 'follow_up': None, 'tool_calls': None},
+        {'approved': True, 'reason': '', 'claim_indexes': None},
+    ])
+
     class StringifiedNovaClient:
         def converse(self, **kwargs):
             return {
                 'stopReason': 'tool_use',
                 'output': {'message': {'content': [{'toolUse': {
                     'name': _STRUCTURED_TOOL_NAME,
-                    'input': {'tool_calls': '[{"name":"search_meeting","arguments":"{\\"query\\":\\"demo\\"}"}]'},
+                    'input': next(responses),
                 }}]}},
                 'usage': {'inputTokens': 10, 'outputTokens': 5},
             }
 
-    schema = voice_schema('plan', tools=['search_meeting'])
-    res = BedrockConverseCompletion(model='amazon.nova-lite-v1:0', client=StringifiedNovaClient()).complete_structured(
-        'prompt', system='plan', schema=schema
-    )
-    assert json.loads(res.text) == {'tool_calls': [{'name': 'search_meeting', 'arguments': {'query': 'demo'}}]}
+    client = BedrockConverseCompletion(model='amazon.nova-lite-v1:0', client=StringifiedNovaClient())
+    plan_schema = voice_schema('plan', tools=['search_meeting', 'calculate', 'get_recent_transcript'])
+    assert json.loads(client.complete_structured('p', system='plan', schema=plan_schema).text) == {
+        'tool_calls': [{'name': 'search_meeting', 'arguments': {'query': 'demo'}}]
+    }
+    assert json.loads(client.complete_structured('p', system='plan', schema=plan_schema).text) == {'tool_calls': []}
+    assert json.loads(client.complete_structured('p', system='plan', schema=plan_schema).text) == {
+        'tool_calls': [
+            {'name': 'search_meeting', 'arguments': {'query': 'demo', 'filters': {'speaker_id': None, 'entities': ['Lan']}}},
+            {'name': 'calculate', 'arguments': {'expression': '10+20', 'context_handles': []}},
+        ]
+    }
+    assert json.loads(client.complete_structured('p', system='plan', schema=plan_schema).text) == {
+        'tool_calls': [{'name': 'get_recent_transcript', 'arguments': {}}]
+    }
+    ans_schema = voice_schema('answer', [{'id': 's0'}])
+    assert json.loads(client.complete_structured('p', system='ans', schema=ans_schema).text) == {
+        'claims': [], 'clarification': 'Bạn muốn hỏi phần nào?', 'follow_up': None, 'tool_calls': None,
+    }
+    assert json.loads(client.complete_structured('p', system='ans', schema=ans_schema).text) == {
+        'claims': [{'text': 'Lan phụ trách.', 'source_ids': ['s0']}], 'clarification': None, 'follow_up': None, 'tool_calls': None,
+    }
+    assert json.loads(client.complete_structured('p', system='verify', schema=voice_schema('verify')).text) == {
+        'approved': True, 'reason': None, 'claim_indexes': None,
+    }
 
 
 def test_warm_voice_pool_prewarm_async_is_idempotent_and_refreshes_idle_ttl(monkeypatch):
@@ -1579,15 +1612,22 @@ def test_bedrock_converse_prompt_caching_for_claude_long_system_and_static_tool_
     # Original voice_schema object must NOT be mutated.
     assert s1['properties']['claims']['items']['properties']['source_ids']['items']['enum'] == ['s0', 's1']
 
-    # Short system prompt (VERIFY_SYSTEM < 3400 chars) and non-Claude models must NOT attach cachePoint.
+    # Short system prompt (VERIFY_SYSTEM < 3400 chars) and uncached Bedrock models must NOT attach cachePoint,
+    # whereas Amazon Nova models attach cachePoint when system prompt meets the threshold.
     adapter.complete_structured('Verify?', system=VERIFY_SYSTEM, schema=voice_schema('verify'))
     assert seen[2]['system'] == [{'text': VERIFY_SYSTEM}]
     assert _cacheable_schema(voice_schema('verify')) == voice_schema('verify')
 
     nova = BedrockConverseCompletion(model='amazon.nova-lite-v1:0', client=FakeClaudeClient())
-    nova.complete_structured('Câu 3?', system=VOICE_SYSTEM, schema=s1)
-    assert seen[3]['system'] == [{'text': VOICE_SYSTEM}]
-    assert seen[3]['toolConfig']['tools'][0]['toolSpec']['inputSchema'] == {'json': s1}
+    r_nova = nova.complete_structured('Câu 3?', system=VOICE_SYSTEM, schema=s1)
+    assert seen[3]['system'] == [{'text': VOICE_SYSTEM}, {'cachePoint': {'type': 'default'}}]
+    assert seen[3]['toolConfig']['tools'][0]['toolSpec']['inputSchema'] == seen[0]['toolConfig']['tools'][0]['toolSpec']['inputSchema']
+    assert r_nova.usage == {'input_tokens': 420, 'output_tokens': 35, 'cache_read_tokens': 2100, 'cache_write_tokens': 0}
+
+    other = BedrockConverseCompletion(model='meta.llama3-3-70b-instruct-v1:0', client=FakeClaudeClient())
+    other.complete_structured('Câu 3b?', system=VOICE_SYSTEM, schema=s1)
+    assert seen[4]['system'] == [{'text': VOICE_SYSTEM}]
+    assert seen[4]['toolConfig']['tools'][0]['toolSpec']['inputSchema'] == {'json': s1}
 
     # Fail-open retry if Bedrock ever rejects cachePoint with ValidationException.
     retry_calls = []

@@ -73,7 +73,8 @@ def _bedrock_structured_unsupported(exc: Exception) -> bool:
 
 
 def _supports_prompt_cache(model_id: str) -> bool:
-    return "anthropic.claude-" in (model_id or "").lower()
+    low = (model_id or "").lower()
+    return "anthropic.claude-" in low or "amazon.nova-" in low
 
 
 def _bedrock_cache_unsupported(exc: Exception) -> bool:
@@ -115,8 +116,61 @@ def _extract_usage(response: dict) -> dict:
     return out
 
 
+def _parse_json_value(val, expected_type):
+    if not isinstance(val, str):
+        return val
+    s = val.strip()
+    if (expected_type is list and s.startswith("[")) or (expected_type is dict and s.startswith("{")):
+        try:
+            parsed = json.loads(s)
+        except ValueError:
+            return val
+        if isinstance(parsed, expected_type):
+            return parsed
+    return val
+
+
+def _normalize_tool_call_item(item):
+    item = _parse_json_value(item, dict)
+    if not isinstance(item, dict):
+        return item
+    out = dict(item)
+    name = out.get("name")
+    args = out.get("arguments")
+    if name == "get_recent_transcript" and args is None and "arguments" in out:
+        out["arguments"] = {}
+        return out
+    args = _parse_json_value(args, dict)
+    if not isinstance(args, dict):
+        return out
+    args = dict(args)
+    if name == "calculate":
+        if "context_handles" not in args or args.get("context_handles") is None:
+            args["context_handles"] = []
+        else:
+            args["context_handles"] = _parse_json_value(args["context_handles"], list)
+    elif "filters" in args:
+        flt = args["filters"]
+        if isinstance(flt, str) and flt.strip().lower() in ("null", "none", ""):
+            args["filters"] = None
+        else:
+            flt = _parse_json_value(flt, dict)
+            if isinstance(flt, dict):
+                flt = dict(flt)
+                if "entities" in flt:
+                    if flt["entities"] is None or (isinstance(flt["entities"], str) and flt["entities"].strip().lower() in ("null", "none", "")):
+                        flt["entities"] = []
+                    else:
+                        flt["entities"] = _parse_json_value(flt["entities"], list)
+                if isinstance(flt.get("speaker_id"), str) and flt["speaker_id"].strip().lower() in ("null", "none", ""):
+                    flt["speaker_id"] = None
+                args["filters"] = flt
+    out["arguments"] = args
+    return out
+
+
 def _unescape_structured_input(tool_input: dict, schema: dict) -> dict:
-    """Repair Nova Lite double-JSON-encoded array/object fields without weakening downstream validators."""
+    """Repair Nova Lite double-JSON-encoded array/object fields and benign wire noise without weakening downstream validators."""
     if not isinstance(tool_input, dict):
         return tool_input
     props = schema.get("properties") if isinstance(schema, dict) else None
@@ -130,42 +184,42 @@ def _unescape_structured_input(tool_input: dict, schema: dict) -> dict:
         declared = spec.get("type")
         types = set(declared) if isinstance(declared, list) else ({declared} if isinstance(declared, str) else set())
         s = val.strip()
-        if "null" in types and s.lower() in ("null", "none"):
+        if "null" in types and (s == "" or s.lower() in ("null", "none")):
             cleaned[key] = None
             continue
-        if ("array" in types and s.startswith("[")) or ("object" in types and s.startswith("{")):
-            try:
-                parsed = json.loads(s)
-            except ValueError:
-                continue
-            if ("array" in types and isinstance(parsed, list)) or ("object" in types and isinstance(parsed, dict)):
-                cleaned[key] = parsed
+        if "array" in types and s.startswith("["):
+            cleaned[key] = _parse_json_value(s, list)
+        elif "object" in types and s.startswith("{"):
+            cleaned[key] = _parse_json_value(s, dict)
+    required = schema.get("required") if isinstance(schema, dict) else None
+    if isinstance(required, list) and set(props) == {"tool_calls"} and (
+        ("tool_calls" in cleaned and cleaned.get("tool_calls") is None) or not cleaned
+    ):
+        cleaned["tool_calls"] = []
+    if isinstance(required, list) and "claims" in required and cleaned.get("claims") is None and (
+        "claims" in cleaned
+        or isinstance(cleaned.get("clarification"), str) and cleaned["clarification"].strip()
+        or isinstance(cleaned.get("tool_calls"), list)
+    ):
+        cleaned["claims"] = []
     claims = cleaned.get("claims")
     if isinstance(claims, list):
         fixed_claims = []
         for item in claims:
-            if isinstance(item, dict) and isinstance(item.get("source_ids"), str) and item["source_ids"].strip().startswith("["):
-                try:
-                    parsed_ids = json.loads(item["source_ids"])
+            item = _parse_json_value(item, dict)
+            if isinstance(item, dict):
+                sids = item.get("source_ids")
+                if isinstance(sids, str):
+                    parsed_ids = _parse_json_value(sids, list)
                     if isinstance(parsed_ids, list):
                         item = dict(item, source_ids=parsed_ids)
-                except ValueError:
-                    pass
+                    elif _SOURCE_ID_RE.fullmatch(sids.strip()):
+                        item = dict(item, source_ids=[sids.strip()])
             fixed_claims.append(item)
         cleaned["claims"] = fixed_claims
     calls = cleaned.get("tool_calls")
     if isinstance(calls, list):
-        fixed_calls = []
-        for item in calls:
-            if isinstance(item, dict) and isinstance(item.get("arguments"), str) and item["arguments"].strip().startswith("{"):
-                try:
-                    parsed_args = json.loads(item["arguments"])
-                    if isinstance(parsed_args, dict):
-                        item = dict(item, arguments=parsed_args)
-                except ValueError:
-                    pass
-            fixed_calls.append(item)
-        cleaned["tool_calls"] = fixed_calls
+        cleaned["tool_calls"] = [_normalize_tool_call_item(item) for item in calls]
     return cleaned
 
 

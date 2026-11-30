@@ -612,6 +612,9 @@ def normalize_empty_voice_answer(raw):
     if cleaned.get('tool_calls') == [] and isinstance(cleaned.get('claims'), list):
         cleaned['tool_calls'] = None
         changed = True
+    if cleaned.get('claims') is None and isinstance(cleaned.get('clarification'), str) and cleaned['clarification'].strip():
+        cleaned['claims'] = []
+        changed = True
     claims = cleaned.get('claims')
     if (claims == [] and cleaned.get('clarification') is None
             and cleaned.get('tool_calls') is None):
