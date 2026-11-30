@@ -490,3 +490,56 @@ test('consecutive sentences with keepOpen skip inter-sentence sink mute and mute
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
 });
+
+test('speak() supports dynamic keepOpen callback and records sink_unmute timestamps', async () => {
+  const previous = process.env.TTS_SERVICE_URL;
+  const server = createServer((req, res) => { req.resume(); req.once('end', () => res.end(Buffer.alloc(8000))); });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  process.env.TTS_SERVICE_URL = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const mutes: boolean[] = [];
+  const logs: string[] = [];
+  const startedTimings: Array<Record<string, number | undefined> | undefined> = [];
+  let holdOpen = false;
+  const makePlayer = () => {
+    const p = new EventEmitter() as unknown as ChildProcess;
+    Object.assign(p, {
+      stdin: new PassThrough(),
+      stderr: new PassThrough(),
+      kill() { p.emit('exit', null); return true; },
+    });
+    p.stdin!.on('finish', () => setImmediate(() => p.emit('exit', 0)));
+    setImmediate(() => p.emit('spawn'));
+    return p;
+  };
+  const playback = createTtsPlayback(msg => logs.push(msg), {
+    setMute(muted) {
+      mutes.push(muted);
+      if (!muted) return new Promise<void>(resolve => setTimeout(resolve, 15));
+    },
+    spawnProcess: makePlayer,
+  });
+  try {
+    let noticeStarted!: () => void;
+    const waitNoticeStart = new Promise<void>(resolve => { noticeStarted = resolve; });
+    const noticePromise = playback.speak('waiting', 'auto', t => { startedTimings.push({ ...t }); noticeStarted(); }, undefined, () => holdOpen);
+    await waitNoticeStart;
+    const answerPending = playback.prepare!('next sentence');
+    holdOpen = true;
+    assert.equal(await answerPending.ready, true);
+    assert.equal(await noticePromise, 'completed');
+    assert.deepEqual(mutes, [false], 'sink must remain unmuted when dynamic keepOpen flips true during playback');
+    assert(startedTimings[0]?.sinkUnmuteStartedAtMs !== undefined);
+    assert(startedTimings[0]?.sinkUnmutedAtMs !== undefined);
+    assert(startedTimings[0]!.sinkUnmutedAtMs! - startedTimings[0]!.sinkUnmuteStartedAtMs! >= 10);
+    assert(logs.some(line => line.includes('sink_unmute ok=true durationMs=')));
+
+    assert.equal(await answerPending.play(t => startedTimings.push({ ...t }), false), 'completed');
+    assert.deepEqual(mutes, [false, true], 'sink must mute once held-open answer completes');
+    assert.equal(startedTimings[1]!.sinkUnmutedAtMs! - startedTimings[1]!.sinkUnmuteStartedAtMs!, 0);
+    assert(logs.some(line => line.includes('sink_unmute skipped durationMs=0')));
+  } finally {
+    await playback.stop();
+    if (previous === undefined) delete process.env.TTS_SERVICE_URL; else process.env.TTS_SERVICE_URL = previous;
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});

@@ -42,7 +42,7 @@ import type { BotPipeline } from './pipeline.js';
 import type { BotRecordingSink } from './recording.js';
 import type { TelemetrySink } from './ports.js';
 import type { RemoteAudioActivityTap } from './aloneness.js';
-import { createTtsPlayback, type TtsPlayback, type PlaybackOutcome, type PreparedSpeech, type SpeechTiming } from './tts-playback.js';
+import { createTtsPlayback, type TtsPlayback, type PlaybackOutcome, type PreparedSpeech, type SpeechTiming, type KeepOpenOption } from './tts-playback.js';
 import type {NoiseFrame} from './noise-suppression.js';
 import {setMeetingMicrophone} from './meeting-microphone.js';
 
@@ -1604,9 +1604,9 @@ export async function startRecording(page: Page, inv: Invocation, recording: Bot
  * the OS-level audio injection the VM image provides. Speaking is gated on inv.voiceAgentEnabled.
  */
 export interface SpeakController {
-  prepare?(text: string, voice?: string): PreparedSpeech;
+  prepare?(text: string, voice?: string, timeoutMs?: number): PreparedSpeech;
   /** Begin speaking `text` (TTS synthesized + injected via the VM's PulseAudio chain). */
-  speak(text: string, voice?: string, onStarted?: (timing?: Readonly<SpeechTiming>) => void, timeoutMs?: number): Promise<PlaybackOutcome | void>;
+  speak(text: string, voice?: string, onStarted?: (timing?: Readonly<SpeechTiming>) => void, timeoutMs?: number, keepOpen?: KeepOpenOption): Promise<PlaybackOutcome | void>;
   /** Stop any in-flight speech (barge-in). */
   stop(): Promise<void>;
 }
@@ -1649,13 +1649,23 @@ export function createSpeakController(
     } finally { clearTimeout(timer); }
   };
 
+  const withMicTiming = (
+    timing: Readonly<SpeechTiming> | undefined,
+    micTiming: { micUnmuteStartedAtMs: number; micUnmutedAtMs: number },
+  ): Readonly<SpeechTiming> => ({
+    requestedAtMs: timing?.requestedAtMs ?? micTiming.micUnmuteStartedAtMs,
+    ...timing,
+    ...micTiming,
+  });
+
   const play = async (
-    run: () => Promise<PlaybackOutcome | void>,
+    run: (micTiming: { micUnmuteStartedAtMs: number; micUnmutedAtMs: number }) => Promise<PlaybackOutcome | void>,
     ready?: Promise<boolean>,
-    keepOpen = false,
+    keepOpen: KeepOpenOption = false,
   ): Promise<PlaybackOutcome> => {
       if (!enabled) { console.error('[bot] speak ignored: voiceAgentEnabled is false'); return 'failed'; }
       const generation = ++speechGeneration;
+      const shouldKeepOpen = typeof keepOpen === 'function' ? keepOpen : () => !!keepOpen;
       if (ready) {
         const buffered = await ready;
         if (generation !== speechGeneration) return 'stopped';
@@ -1664,28 +1674,35 @@ export function createSpeakController(
             micOpen = false;
             await setMic(false);
           }
-          return await run() ?? 'failed';
+          const now = Date.now();
+          return await run({ micUnmuteStartedAtMs: now, micUnmutedAtMs: now }) ?? 'failed';
         }
       }
       micTouched = true; // Even a failed/timed-out unmute must retain the strict Stop mute check.
       let verified = micOpen;
+      const micUnmuteStartedAtMs = Date.now();
+      let micUnmutedAtMs = micUnmuteStartedAtMs;
       if (!verified) {
         verified = await setMic(true);                   // (a) unmute the meeting-UI mic button
+        micUnmutedAtMs = Date.now();
+        console.log(`[bot] speak: mic_unmute ok=${verified} durationMs=${micUnmutedAtMs - micUnmuteStartedAtMs}`);
         if (generation !== speechGeneration) return 'stopped';
         if (verified) micOpen = true;
+      } else {
+        console.log('[bot] speak: mic_unmute skipped durationMs=0');
       }
       // (b) synthesize via the TTS service + stream PCM to tts_sink → virtual_mic (the bot's mic).
       let outcome: PlaybackOutcome = 'failed';
       try {
         if (!verified) return 'failed';
-        outcome = await run() ?? 'failed';
+        outcome = await run({ micUnmuteStartedAtMs, micUnmutedAtMs }) ?? 'failed';
         return outcome;
       } catch (e) {
         console.error(`[bot] speak: tts failed: ${String(e)}`);
         return 'failed';
       } finally {
         if (generation === speechGeneration) {
-          if (!(keepOpen && outcome === 'completed')) {
+          if (!(shouldKeepOpen() && outcome === 'completed')) {
             micOpen = false;
             const muted = await setMic(false);
             if (!muted) return 'failed';
@@ -1696,21 +1713,33 @@ export function createSpeakController(
       }
   };
   return {
-    ...(enabled && tts.prepare ? { prepare(text: string, voice?: string): PreparedSpeech {
-      const pending = tts.prepare!(text, voice);
+    ...(enabled && tts.prepare ? { prepare(text: string, voice?: string, timeoutMs?: number): PreparedSpeech {
+      const pending = tts.prepare!(text, voice, timeoutMs);
       return { ready: pending.ready, cancel: () => pending.cancel(),
         get timing() { return pending.timing; },
         get failedBeforePlayback() { return pending.failedBeforePlayback; },
-        play: (onStarted, keepOpen) => play(() => pending.play(onStarted, keepOpen), pending.ready, keepOpen).finally(() => pending.cancel()) };
+        play: (onStarted, keepOpen) => play(
+          micTiming => pending.play(t => onStarted?.(withMicTiming(t, micTiming)), keepOpen),
+          pending.ready,
+          keepOpen,
+        ).finally(() => pending.cancel()) };
     } } : {}),
-    async speak(text: string, voice?: string, onStarted?: (timing?: Readonly<SpeechTiming>) => void, timeoutMs?: number): Promise<PlaybackOutcome> {
+    async speak(text: string, voice?: string, onStarted?: (timing?: Readonly<SpeechTiming>) => void, timeoutMs?: number, keepOpen?: KeepOpenOption): Promise<PlaybackOutcome> {
       console.log(`[bot] speak request: ${text.length} characters`);
       if (tts.prepare && enabled) {
         tts.stop();
         const pending = tts.prepare(text, voice, timeoutMs);
-        return play(() => pending.play(onStarted), pending.ready).finally(() => pending.cancel());
+        return play(
+          micTiming => pending.play(t => onStarted?.(withMicTiming(t, micTiming)), keepOpen),
+          pending.ready,
+          keepOpen,
+        ).finally(() => pending.cancel());
       }
-      return play(() => tts.speak(text, voice, onStarted, timeoutMs));
+      return play(
+        micTiming => tts.speak(text, voice, t => onStarted?.(withMicTiming(t, micTiming)), timeoutMs, keepOpen),
+        undefined,
+        keepOpen,
+      );
     },
     async stop(): Promise<void> {
       if (!enabled) return;

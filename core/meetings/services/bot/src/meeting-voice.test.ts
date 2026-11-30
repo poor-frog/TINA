@@ -2222,3 +2222,72 @@ test('warm answer arriving at 1.2s skips waiting notice and plays immediately wi
     await f.voice.stop();
   }
 });
+
+test('in-flight notice hands open mic to prefetched answer via keepOpen and emits unmute/player_start breakdown', async () => {
+  for (const scenario of ['normal', 'revoked'] as const) {
+    const reply = deferred<{text: string}>();
+    const noticeStarted = deferred<void>();
+    const finishNotice = deferred<'completed'>();
+    let noticeKeepOpenAtEnd: boolean | undefined;
+    let stopCalls = 0;
+    const player: SpeakController = {
+      async speak(_text, _voice, onStarted, _timeout, keepOpen) {
+        const now = Date.now();
+        onStarted?.({
+          requestedAtMs: now, firstPcmAtMs: now, readyAtMs: now,
+          micUnmuteStartedAtMs: now + 1, micUnmutedAtMs: now + 21,
+          sinkUnmuteStartedAtMs: now + 21, sinkUnmutedAtMs: now + 26, playbackAtMs: now + 29,
+        });
+        noticeStarted.resolve();
+        const result = await finishNotice.promise;
+        noticeKeepOpenAtEnd = typeof keepOpen === 'function' ? keepOpen() : keepOpen;
+        return result;
+      },
+      async stop() { stopCalls++; finishNotice.resolve('completed'); },
+      prepare() {
+        const base = Date.now();
+        const timing = {
+          requestedAtMs: base, firstPcmAtMs: base + 10, readyAtMs: base + 15,
+          micUnmuteStartedAtMs: base + 45, micUnmutedAtMs: base + 45,
+          sinkUnmuteStartedAtMs: base + 45, sinkUnmutedAtMs: base + 45, playbackAtMs: base + 48,
+        };
+        return {
+          ready: Promise.resolve(true),
+          timing,
+          cancel() {},
+          async play(onStarted) { onStarted?.(timing); return 'completed'; },
+        };
+      },
+    };
+    const f = fixture(() => reply.promise, player);
+    try {
+      await f.voice.start();
+      await f.capture();
+      await noticeStarted.promise;
+      reply.resolve({ text: 'Lan phụ trách demo.' });
+      await tick(30);
+      if (scenario === 'revoked') {
+        f.setConfig({ enabled: true, ready: true, revision: 2, wake_variants: [] });
+      }
+      finishNotice.resolve('completed');
+      await tick(40);
+      assert.equal(noticeKeepOpenAtEnd, true, 'notice keepOpen callback must flip true when answer sentence 0 is prepared');
+      if (scenario === 'revoked') {
+        assert(stopCalls >= 1, 'stop() must mute kept-open mic when answer is aborted before playback');
+      } else {
+        const last = f.logs.filter(v => v.startsWith('{')).map(v => JSON.parse(v)).at(-1);
+        assert.equal(last.durations_ms.notice_mic_unmute, 20);
+        assert.equal(last.durations_ms.notice_sink_unmute, 5);
+        assert.equal(last.durations_ms.notice_player_start, 3);
+        assert.equal(last.durations_ms.answer_mic_unmute, 0);
+        assert.equal(last.durations_ms.answer_sink_unmute, 0);
+        assert.equal(last.durations_ms.answer_player_start, 3);
+        assert.equal(last.durations_ms.answer_unmute_wait, 30);
+      }
+    } finally {
+      reply.resolve({ text: 'Lan phụ trách demo.' });
+      finishNotice.resolve('completed');
+      await f.voice.stop();
+    }
+  }
+});

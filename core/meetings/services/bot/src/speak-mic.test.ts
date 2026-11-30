@@ -162,3 +162,46 @@ test('consecutive prepared sentences with keepOpen hold meeting mic open without
   assert.equal(await a2.play(undefined, false), 'failed');
   assert.deepEqual(micTransitions, [true, false]);
 });
+
+test('speak() with dynamic keepOpen callback skips UI mic toggle into prepared playback and records micUnmute timing', async () => {
+  const micTransitions: boolean[] = [];
+  const timings: Array<Record<string, number | undefined> | undefined> = [];
+  let holdOpen = false;
+  const page = {
+    async evaluate(_fn: unknown, arg: { desiredOn: boolean }) {
+      micTransitions.push(arg.desiredOn);
+      if (arg.desiredOn) await new Promise(resolve => setTimeout(resolve, 15));
+      return arg.desiredOn;
+    },
+  };
+  const controller = createSpeakController(
+    page as never,
+    { platform: 'google_meet', voiceAgentEnabled: true } as never,
+    () => ({
+      async speak() { return 'completed'; },
+      stop() {},
+      prepare() {
+        const timing = { requestedAtMs: Date.now(), firstPcmAtMs: Date.now(), readyAtMs: Date.now() };
+        return {
+          ready: Promise.resolve(true),
+          timing,
+          cancel() {},
+          async play(onStarted) {
+            onStarted?.({ ...timing, playbackAtMs: Date.now() });
+            return 'completed';
+          },
+        };
+      },
+    }),
+  );
+  const answer = controller.prepare!('Câu trả lời.');
+  assert.equal(await answer.ready, true);
+  const noticePlay = controller.speak('Đợi chút.', 'auto', t => timings.push({ ...t }), undefined, () => holdOpen);
+  holdOpen = true;
+  assert.equal(await noticePlay, 'completed');
+  assert.deepEqual(micTransitions, [true]);
+  assert.equal(await answer.play(t => timings.push({ ...t }), false), 'completed');
+  assert.deepEqual(micTransitions, [true, false]);
+  assert(timings[0]!.micUnmutedAtMs! - timings[0]!.micUnmuteStartedAtMs! >= 10);
+  assert.equal(timings[1]!.micUnmutedAtMs! - timings[1]!.micUnmuteStartedAtMs!, 0);
+});

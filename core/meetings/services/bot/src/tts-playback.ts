@@ -26,17 +26,22 @@ export interface SpeechTiming {
   requestedAtMs: number;
   firstPcmAtMs?: number;
   readyAtMs?: number;
+  micUnmuteStartedAtMs?: number;
+  micUnmutedAtMs?: number;
+  sinkUnmuteStartedAtMs?: number;
+  sinkUnmutedAtMs?: number;
   playbackAtMs?: number;
 }
+export type KeepOpenOption = boolean | (() => boolean);
 export interface PreparedSpeech {
   ready: Promise<boolean>;
   readonly timing?: Readonly<SpeechTiming>;
   readonly failedBeforePlayback?: boolean;
-  play(onStarted?: (timing?: Readonly<SpeechTiming>) => void, keepOpen?: boolean): Promise<PlaybackOutcome>;
+  play(onStarted?: (timing?: Readonly<SpeechTiming>) => void, keepOpen?: KeepOpenOption): Promise<PlaybackOutcome>;
   cancel(): void;
 }
 export interface TtsPlayback {
-  speak(text: string, voice?: string, onStarted?: (timing?: Readonly<SpeechTiming>) => void, timeoutMs?: number): Promise<PlaybackOutcome | void>;
+  speak(text: string, voice?: string, onStarted?: (timing?: Readonly<SpeechTiming>) => void, timeoutMs?: number, keepOpen?: KeepOpenOption): Promise<PlaybackOutcome | void>;
   prepare?(text: string, voice?: string, timeoutMs?: number): PreparedSpeech;
   stop(): Promise<void> | void;
 }
@@ -73,7 +78,7 @@ export function createTtsPlayback(log: (m: string) => void = () => {}, options: 
     let request: ClientRequest | undefined, response: IncomingMessage | undefined, proc: ChildProcess | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined, settled = false, ended = false, bytes = 0, playing = false;
     let failedBeforePlayback = false;
-    let keepSinkOpen = false;
+    let keepSinkOpen: KeepOpenOption = false;
     let readyResolve!: (ready: boolean) => void, doneResolve!: (outcome: PlaybackOutcome) => void;
     const ready = new Promise<boolean>(resolve => { readyResolve = resolve; });
     const done = new Promise<PlaybackOutcome>(resolve => { doneResolve = resolve; });
@@ -85,7 +90,8 @@ export function createTtsPlayback(log: (m: string) => void = () => {}, options: 
       try { proc?.stdin?.destroy(); proc?.kill('SIGKILL'); } catch { /* Cleanup must settle cancellation. */ }
       if (active === handle || !active) {
         active = undefined;
-        if (outcome === 'completed' && keepSinkOpen && sinkUnmuted && handles.size > 0) {
+        const keepOpen = typeof keepSinkOpen === 'function' ? keepSinkOpen() : keepSinkOpen;
+        if (outcome === 'completed' && keepOpen && sinkUnmuted && handles.size > 0) {
           doneResolve(outcome);
           return Promise.resolve();
         }
@@ -108,12 +114,20 @@ export function createTtsPlayback(log: (m: string) => void = () => {}, options: 
         if (settled) return done;
         if (playing) return done;
         if (active && active !== handle) { await finish('failed'); return done; }
-        playing = true; active = handle; keepSinkOpen = !!keepOpen;
+        playing = true; active = handle; keepSinkOpen = keepOpen;
         if (!sinkUnmuted) {
+          timing.sinkUnmuteStartedAtMs = Date.now();
           const unmuted = await mute(false);
+          timing.sinkUnmutedAtMs = Date.now();
+          log(`[tts] sink_unmute ok=${unmuted} durationMs=${timing.sinkUnmutedAtMs - timing.sinkUnmuteStartedAtMs}`);
           if (settled) return done;
           if (!unmuted) { await finish('failed'); return done; }
           sinkUnmuted = true;
+        } else {
+          const now = Date.now();
+          timing.sinkUnmuteStartedAtMs = now;
+          timing.sinkUnmutedAtMs = now;
+          log('[tts] sink_unmute skipped durationMs=0');
         }
         try { proc = spawnProcess(); } catch { await finish('failed'); return done; }
         const player = proc;
@@ -202,5 +216,5 @@ export function createTtsPlayback(log: (m: string) => void = () => {}, options: 
     if (!muted) cancellations.push(mute(true).then(() => {}));
     return Promise.all(cancellations).then(() => {});
   };
-  return { prepare, stop, async speak(text, voice, onStarted, timeoutMs) { if (handles.size) void stop(); return prepare(text, voice, timeoutMs).play(onStarted); } };
+  return { prepare, stop, async speak(text, voice, onStarted, timeoutMs, keepOpen) { if (handles.size) void stop(); return prepare(text, voice, timeoutMs).play(onStarted, keepOpen); } };
 }

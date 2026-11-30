@@ -60,7 +60,7 @@ type VoiceWorkerFailure = 'startup_timeout' | 'spawn_error' | 'child_exit' | 'st
 export type WorkerFactory = (event: (value: Record<string, unknown>) => void, failed: (reason?: VoiceWorkerFailure) => void) => VoiceWorker;
 type TimingStage = 'speech_end' | 'vad_detected' | 'asr_started' | 'asr_completed' | 'asr_received'
   | 'wake_confirmed' | 'question_ready' | 'answer_requested' | 'answer_received'
-  | `${'ack' | 'notice' | 'answer'}_${'tts_requested' | 'pcm_received' | 'buffer_ready' | 'playback_started'}` | 'turn_finished';
+  | `${'ack' | 'notice' | 'answer'}_${'tts_requested' | 'pcm_received' | 'buffer_ready' | 'mic_unmute_started' | 'mic_unmuted' | 'sink_unmute_started' | 'sink_unmuted' | 'playback_started'}` | 'turn_finished';
 
 const BINARY_AUDIO_HEADER_BYTES = 32;
 
@@ -519,14 +519,26 @@ export class MeetingVoice {
         ...Object.fromEntries((['ack','notice','answer'] as const).flatMap(kind => [
           [`${kind}_first_pcm`, elapsed(`${kind}_tts_requested`, `${kind}_pcm_received`)],
           [`${kind}_prebuffer`, elapsed(`${kind}_pcm_received`, `${kind}_buffer_ready`)],
+          [`${kind}_mic_unmute`, elapsed(`${kind}_mic_unmute_started`, `${kind}_mic_unmuted`)],
+          [`${kind}_sink_unmute`, elapsed(`${kind}_sink_unmute_started`, `${kind}_sink_unmuted`)],
+          [`${kind}_player_start`, elapsed(`${kind}_sink_unmuted`, `${kind}_playback_started`)],
           [`${kind}_mic_start_after_buffer`, elapsed(`${kind}_buffer_ready`, `${kind}_playback_started`)],
         ])),
+        answer_unmute_wait: elapsed('answer_buffer_ready', 'answer_mic_unmute_started'),
         notice_after_question: elapsed('question_ready', 'notice_playback_started'),
       } })); } catch { /* Best-effort timing must never affect a turn. */ }
   }
   private markSpeechTiming(kind: 'ack' | 'notice' | 'answer', timing?: Readonly<SpeechTiming>, started = false) {
-    for (const [suffix, at] of [['tts_requested',timing?.requestedAtMs],['pcm_received',timing?.firstPcmAtMs],
-      ['buffer_ready',timing?.readyAtMs],['playback_started',timing?.playbackAtMs ?? (started ? Date.now() : undefined)]] as const) {
+    for (const [suffix, at] of [
+      ['tts_requested', timing?.requestedAtMs],
+      ['pcm_received', timing?.firstPcmAtMs],
+      ['buffer_ready', timing?.readyAtMs],
+      ['mic_unmute_started', timing?.micUnmuteStartedAtMs],
+      ['mic_unmuted', timing?.micUnmutedAtMs],
+      ['sink_unmute_started', timing?.sinkUnmuteStartedAtMs],
+      ['sink_unmuted', timing?.sinkUnmutedAtMs],
+      ['playback_started', timing?.playbackAtMs ?? (started ? Date.now() : undefined)],
+    ] as const) {
       const stage: TimingStage = `${kind}_${suffix}`;
       if (at !== undefined && this.timing?.stages[stage] === undefined) this.markTiming(stage, at);
     }
@@ -992,6 +1004,7 @@ export class MeetingVoice {
     let ackSpeaking = false;
     let prepared: PreparedSpeech | undefined, pending: PreparedSpeech | undefined;
     let progressReport = Promise.resolve();
+    let keepNoticeOpen = false;
     let keptOpen = false;
     let outcome = 'failed';
     let answerReceived = false;
@@ -1014,7 +1027,7 @@ export class MeetingVoice {
         try {
           return await this.speak.speak(notice, 'auto', timing => {
             if (live()) {this.interruption?.observePlayback(notice);this.markSpeechTiming('notice',timing,true);}
-          }, WAIT_NOTICE_TIMEOUT_MS);
+          }, WAIT_NOTICE_TIMEOUT_MS, () => keepNoticeOpen);
         } finally {
           ackSpeaking = false;
         }
@@ -1046,6 +1059,10 @@ export class MeetingVoice {
           return;
         }
         pending = this.speak.prepare(sentences[0], 'auto');
+        if (ackSpeaking && pending) {
+          keepNoticeOpen = true;
+          keptOpen = true;
+        }
       }
       await ack;
       if (!live()) return;
@@ -1147,6 +1164,7 @@ export class MeetingVoice {
     }
     finally {
       answerReceived = true;
+      keepNoticeOpen = false;
       noticeAbort.abort();
       clearTimeout(ackTimer);
       prepared?.cancel(); pending?.cancel();
