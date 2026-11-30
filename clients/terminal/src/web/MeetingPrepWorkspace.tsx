@@ -18,6 +18,7 @@ import {
   type InflightAskTurn,
 } from "./askSessionPersistence";
 import { notifyBriefChanged } from "./useOwnBriefIndex";
+import { chatStreamTimeoutMessage } from "./chatComposerUtils";
 import { Markdown } from "../ui-kit/Markdown";
 import { DateTimePicker } from "../ui-kit/DateTimePicker";
 import { presentError, readApiFailure } from "../surfaces/apiClient";
@@ -419,7 +420,7 @@ export function MeetingPrepWorkspace({
       let sawCommit = false;
 
       try {
-        await streamChatTurn(
+        const result = await streamChatTurn(
           {
             prompt,
             session,
@@ -557,6 +558,12 @@ export function MeetingPrepWorkspace({
             initialLastEventId,
           },
         );
+        if (result && !result.aborted && !result.terminal && !controller.signal.aborted) {
+          const timeoutMsg = chatStreamTimeoutMessage(result.sawVisibleOutput);
+          setMessages((prev) =>
+            prev.map((m) => (m.id === agentId && !m.error ? { ...m, error: timeoutMsg } : m)),
+          );
+        }
       } catch (e) {
         if (!controller.signal.aborted) {
           const msg = presentError(e).headline;
@@ -1851,7 +1858,7 @@ export function MeetingPrepWorkspace({
                       <div className={styles.bubbleProse}>
                         <Markdown>{msg.text}</Markdown>
                       </div>
-                    ) : !(msg.ops && msg.ops.length > 0) ? (
+                    ) : isStreamingThis && !(msg.ops && msg.ops.length > 0) ? (
                       <LucianThinkingText
                         compact
                         label={

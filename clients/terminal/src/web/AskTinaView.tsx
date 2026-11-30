@@ -30,6 +30,7 @@ import {
   MAX_COMPOSER_FILES,
   MAX_COMPOSER_FILE_BYTES,
   buildMentionCatalog,
+  chatStreamTimeoutMessage,
   formatAttachmentsPrompt,
   parsePromptContextBlocks,
   saveReplyToKnowledge,
@@ -556,7 +557,7 @@ export function AskTinaView({
       };
 
       try {
-        await streamChatTurn(
+        const result = await streamChatTurn(
           {
             prompt,
             session,
@@ -699,6 +700,13 @@ export function AskTinaView({
             initialLastEventId,
           },
         );
+        if (result && !result.aborted && !result.terminal && !controller.signal.aborted) {
+          sawTurnError = true;
+          const timeoutMsg = chatStreamTimeoutMessage(result.sawVisibleOutput);
+          setMessages((prev) =>
+            prev.map((m) => (m.id === agentId && !m.error ? { ...m, error: timeoutMsg } : m)),
+          );
+        }
       } catch (err) {
         if (!controller.signal.aborted) {
           sawTurnError = true;
@@ -1797,7 +1805,7 @@ export function AskTinaView({
                           <div className="tina-web-agent-prose">
                             <Markdown>{msg.text}</Markdown>
                           </div>
-                        ) : !msg.approvals?.length && !msg.error && !(msg.ops && msg.ops.length > 0) ? (
+                        ) : isStreamingThis && !msg.approvals?.length && !msg.error && !(msg.ops && msg.ops.length > 0) ? (
                           <LucianThinkingText
                             label={
                               phase === "reconnecting"

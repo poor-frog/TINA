@@ -236,6 +236,31 @@ describe("chatComposerPickers — component integration", () => {
     expect(streamSignal?.aborted).toBe(true);
     expect(await screen.findByRole("button", { name: "Send" })).toBe(send);
     expect(stop.closest("form")?.classList.contains("is-gen")).toBe(false);
+    expect(screen.queryByText("Preparing response & verifying context")).toBeNull();
+  });
+
+  it("Ask Tina surfaces an error and Retry button instead of sticking on Thinking when streamChatTurn times out", async () => {
+    mockStreamChatTurn
+      .mockImplementationOnce(async () => ({ sawVisibleOutput: false, terminal: false, aborted: false }))
+      .mockImplementationOnce(async (_payload, callbacks: ChatStreamCallbacks) => {
+        callbacks.onDelta("Partial answer");
+        return { sawVisibleOutput: true, terminal: false, aborted: false };
+      });
+    render(<AskTinaView meetings={SAMPLE_MEETINGS} initialPrompt={null} onConsumeInitialPrompt={() => undefined} />);
+
+    const input = screen.getByRole("combobox", { name: "Message Ask Tina" });
+    fireEvent.change(input, { target: { value: "What decisions came out of this meeting?" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("didn't respond before timing out");
+    expect(screen.queryByText("Preparing response & verifying context")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(mockStreamChatTurn).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText("Partial answer")).toBeTruthy();
+    const alerts = await screen.findAllByRole("alert");
+    expect(alerts.some((el) => el.textContent?.includes("Connection lost before the reply finished"))).toBe(true);
   });
 
   it("AskTinaView sends @Page as real @file grounding, supports /research, /schedule, /save, and file upload", async () => {

@@ -57,6 +57,7 @@ import { useMeetingTranslation, type TranscriptLanguage } from "../canvas/Meetin
 import type { MeetingAudioFragment, MeetingAudioPosition } from "../canvas/MeetingAudioPlayer";
 import { streamChatTurn } from "../surfaces/chatStream";
 import { meetingAskScope, readScopedInflightTurn } from "./askSessionPersistence";
+import { chatStreamTimeoutMessage } from "./chatComposerUtils";
 import { presentError, readApiFailure } from "../surfaces/apiClient";
 import { canSetMeetingWorkspace, MeetingWorkspaceDialog } from "./MeetingWorkspaceDialog";
 import { terminalMeetingPath } from "../app/meetingRoute";
@@ -1347,7 +1348,7 @@ export function MeetingDetailView({
       : { kind: "meeting" as const, meeting_id: resolvedId, native_id: resolvedId };
     const controller = new AbortController();
     try {
-      await streamChatTurn(
+      const result = await streamChatTurn(
         {
           prompt: skill.prompt,
           session: `skill-${resolvedId}-${skill.id}-${Date.now().toString(36)}`,
@@ -1395,9 +1396,16 @@ export function MeetingDetailView({
         },
         { signal: controller.signal },
       );
+      const timedOut = Boolean(result && !result.aborted && !result.terminal && !controller.signal.aborted);
       setSkillOutputs((prev) => ({
         ...prev,
-        [skill.id]: { ...prev[skill.id], loading: false },
+        [skill.id]: {
+          ...prev[skill.id],
+          loading: false,
+          ...(timedOut && !prev[skill.id]?.error
+            ? { error: chatStreamTimeoutMessage(Boolean(result?.sawVisibleOutput)) }
+            : {}),
+        },
       }));
     } catch (err) {
       setSkillOutputs((prev) => ({

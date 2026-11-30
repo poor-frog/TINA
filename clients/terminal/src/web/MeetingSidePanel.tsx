@@ -30,7 +30,7 @@ import {
   type SlashCommandId,
 } from "./lucian/LucianSlashPicker";
 import { useChatComposerPickers } from "./lucian/useChatComposerPickers";
-import { buildMentionCatalog, saveReplyToKnowledge } from "./chatComposerUtils";
+import { buildMentionCatalog, chatStreamTimeoutMessage, saveReplyToKnowledge } from "./chatComposerUtils";
 import {
   extractSessionTurns,
   isInflightCompletedInHistory,
@@ -378,7 +378,7 @@ export function MeetingSidePanel({
       };
 
       try {
-        await streamChatTurn(
+        const result = await streamChatTurn(
           {
             prompt,
             session,
@@ -477,6 +477,13 @@ export function MeetingSidePanel({
             initialLastEventId,
           },
         );
+        if (result && !result.aborted && !result.terminal && !controller.signal.aborted) {
+          sawTurnError = true;
+          const timeoutMsg = chatStreamTimeoutMessage(result.sawVisibleOutput);
+          setMessages((prev) =>
+            prev.map((m) => (m.id === agentId && !m.error ? { ...m, error: timeoutMsg } : m)),
+          );
+        }
       } catch (err) {
         if (!controller.signal.aborted) {
           sawTurnError = true;
@@ -1152,7 +1159,7 @@ export function MeetingSidePanel({
                             <div className={styles.bubbleProse}>
                               <Markdown>{msg.text}</Markdown>
                             </div>
-                          ) : !(msg.ops && msg.ops.length > 0) ? (
+                          ) : isStreamingThis && !(msg.ops && msg.ops.length > 0) ? (
                             <LucianThinkingText
                               compact
                               label={

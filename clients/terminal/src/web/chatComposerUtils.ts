@@ -387,3 +387,10 @@ export async function saveReplyToKnowledge(opts: {
   });
   return { path: filePath };
 }
+
+/** Error copy surfaced when `streamChatTurn` exits past its hard timeout without a terminal event. */
+export function chatStreamTimeoutMessage(sawVisibleOutput: boolean): string {
+  return sawVisibleOutput
+    ? "Connection lost before the reply finished — retry or refresh to see the rest."
+    : "Tina didn't respond before timing out. Please try again.";
+}

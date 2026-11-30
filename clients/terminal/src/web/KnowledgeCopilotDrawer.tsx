@@ -22,7 +22,7 @@ import {
   type SlashCommandId,
 } from "./lucian/LucianSlashPicker";
 import { useChatComposerPickers } from "./lucian/useChatComposerPickers";
-import { buildMentionCatalog, saveReplyToKnowledge } from "./chatComposerUtils";
+import { buildMentionCatalog, chatStreamTimeoutMessage, saveReplyToKnowledge } from "./chatComposerUtils";
 import {
   extractSessionTurns,
   isInflightCompletedInHistory,
@@ -38,6 +38,7 @@ import { friendlyPageTitle } from "./knowledgeFriendly";
 import { Markdown } from "../ui-kit/Markdown";
 import { stripContextBlocks } from "../surfaces/chat";
 import { streamChatTurn, type ChatPhase } from "../surfaces/chatStream";
+import { presentError } from "../surfaces/apiClient";
 import { sessionHistory } from "../surfaces/sessionsApi";
 import type { FocusPayload } from "../surfaces/chatContext";
 import { listWorkspaceTree, readActiveSet } from "../surfaces/workspaceApi";
@@ -277,7 +278,7 @@ export function KnowledgeCopilotDrawer({
       };
 
       try {
-        await streamChatTurn(
+        const result = await streamChatTurn(
           {
             prompt,
             session: sessionId,
@@ -378,6 +379,21 @@ export function KnowledgeCopilotDrawer({
             initialLastEventId,
           },
         );
+        if (result && !result.aborted && !result.terminal && !controller.signal.aborted) {
+          sawTurnError = true;
+          const timeoutMsg = chatStreamTimeoutMessage(result.sawVisibleOutput);
+          setMessages((prev) =>
+            prev.map((m) => (m.id === agentId && !m.error ? { ...m, error: timeoutMsg } : m)),
+          );
+        }
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          sawTurnError = true;
+          const msg = presentError(err).headline;
+          setMessages((prev) =>
+            prev.map((m) => (m.id === agentId ? { ...m, error: msg } : m)),
+          );
+        }
       } finally {
         if (abortRef.current === controller) {
           if (mutatedInTurn && !commitSeen && !controller.signal.aborted) {
@@ -989,7 +1005,7 @@ export function KnowledgeCopilotDrawer({
                       <div className={`${styles.docProse} ${styles.copilotProse}`}>
                         <Markdown>{m.text}</Markdown>
                       </div>
-                    ) : !m.error && !(m.ops && m.ops.length > 0) ? (
+                    ) : isStreamingThis && !m.error && !(m.ops && m.ops.length > 0) ? (
                       <LucianThinkingText
                         compact
                         label={phaseLabel(phase, false, activeTool)}
