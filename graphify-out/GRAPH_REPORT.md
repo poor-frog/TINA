@@ -1,17 +1,17 @@
 # Graph Report - TINA  (2026-11-30)
 
 ## Corpus Check
-- 3603 files · ~2,772,519 words
+- 3603 files · ~2,772,827 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 220 file(s) not represented in the graph (top: .css 71, (none) 67, .lock 22)
 
 ## Summary
-- 39630 nodes · 86115 edges · 1890 communities (1196 shown, 694 thin omitted)
-- Extraction: 92% EXTRACTED · 8% INFERRED · 0% AMBIGUOUS · INFERRED: 6490 edges (avg confidence: 0.87)
+- 39630 nodes · 86114 edges · 1890 communities (1196 shown, 694 thin omitted)
+- Extraction: 92% EXTRACTED · 8% INFERRED · 0% AMBIGUOUS · INFERRED: 6489 edges (avg confidence: 0.87)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `fbe11a53`
+- Built from commit: `ef6c03c7`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -1857,23 +1857,23 @@
   docs/discussion-review.md → core/agent/llm/ports.py
 - `Architecture Overview` --references--> `Enforcer`  [INFERRED]
   docs/aws-s3-ephemeral-and-hardening.md → core/runtime/src/runtime_kernel/enforcement.py
-- `Offline concurrency and batching experiments` --references--> `classify()`  [INFERRED]
-  docs/discussion-review.md → core/agent/worker/discussion_review.py
 - `Read-only MCP on staging` --references--> `get_meeting_transcript()`  [INFERRED]
   deploy/aws/README.md → core/meetings/services/mcp/src/tina_mcp/app.py
+- `Offline concurrency and batching experiments` --references--> `classify()`  [INFERRED]
+  docs/discussion-review.md → core/agent/worker/discussion_review.py
 - `completion()` --indirect_call--> `call()`  [INFERRED]
   core/agent/tests/test_meeting_voice.py → deploy/livekit/test_rag.py
 
 ## Import Cycles
 - 1-file cycle: `clients/desktop-native/src-tauri/src/echo_cancel.rs -> clients/desktop-native/src-tauri/src/echo_cancel.rs`
 - 1-file cycle: `clients/desktop-native/src-tauri/src/capture.rs -> clients/desktop-native/src-tauri/src/capture.rs`
-- 1-file cycle: `clients/desktop-native/src-tauri/src/main.rs -> clients/desktop-native/src-tauri/src/main.rs`
 - 1-file cycle: `core/meetings/services/native-asr/src/model.rs -> core/meetings/services/native-asr/src/model.rs`
+- 1-file cycle: `clients/desktop-native/src-tauri/src/main.rs -> clients/desktop-native/src-tauri/src/main.rs`
 - 1-file cycle: `clients/desktop-native/src-tauri/src/ingest_auth.rs -> clients/desktop-native/src-tauri/src/ingest_auth.rs`
 - 1-file cycle: `clients/desktop-native/src-tauri/src/local_ws.rs -> clients/desktop-native/src-tauri/src/local_ws.rs`
 - 2-file cycle: `core/gateway/services/gateway/src/gateway/__init__.py -> core/gateway/services/gateway/src/gateway/app.py -> core/gateway/services/gateway/src/gateway/__init__.py`
-- 2-file cycle: `core/meetings/services/meeting-api/src/meeting_api/__init__.py -> core/meetings/services/meeting-api/src/meeting_api/app.py -> core/meetings/services/meeting-api/src/meeting_api/__init__.py`
 - 2-file cycle: `core/meetings/services/mcp/src/tina_mcp/__init__.py -> core/meetings/services/mcp/src/tina_mcp/app.py -> core/meetings/services/mcp/src/tina_mcp/__init__.py`
+- 2-file cycle: `core/meetings/services/meeting-api/src/meeting_api/__init__.py -> core/meetings/services/meeting-api/src/meeting_api/app.py -> core/meetings/services/meeting-api/src/meeting_api/__init__.py`
 - 2-file cycle: `clients/desktop-native/src-tauri/src/capture.rs -> clients/desktop-native/src-tauri/src/echo_cancel.rs -> clients/desktop-native/src-tauri/src/capture.rs`
 
 ## Communities (1890 total, 694 thin omitted)
@@ -6675,7 +6675,7 @@ Nodes (3): TtsTokenArn, Default, Type
 _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `get_meeting_transcript()` connect `tina_mcp/app.py` to `TINA on AWS`?**
-  _High betweenness centrality (0.073) - this node is a cross-community bridge._
+  _High betweenness centrality (0.064) - this node is a cross-community bridge._
 - **Are the 264 inferred relationships involving `InMemoryMeetingRepo` (e.g. with `DuplicateMeeting` and `MaxBotsExceeded`) actually correct?**
   _`InMemoryMeetingRepo` has 264 INFERRED edges - model-reasoned connections that need verification._
 - **What connects `HF_HUB_OFFLINE`, `TRANSFORMERS_OFFLINE`, `RFC-5321` to the rest of the system?**
@@ -6683,7 +6683,7 @@ _Questions this graph is uniquely positioned to answer:_
 - **Should `Ref Node Fs` be split into smaller, more focused modules?**
   _Cohesion score 0.007081021087680355 - nodes in this community are weakly interconnected._
 - **Why does `Read-only MCP on staging` connect `TINA on AWS` to `tina_mcp/app.py`?**
-  _High betweenness centrality (0.073) - this node is a cross-community bridge._
+  _High betweenness centrality (0.064) - this node is a cross-community bridge._
 - **Should `MeetingDetailView.tsx` be split into smaller, more focused modules?**
   _Cohesion score 0.030286087037554747 - nodes in this community are weakly interconnected._
 

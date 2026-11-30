@@ -144,7 +144,6 @@ function agentPhaseLabel(phase: ChatPhase | null, hasText: boolean, lastOp?: str
   if (hasText) return "Writing…";
   if (lastOp) return describeAgentTool(lastOp).active;
   if (phase === "connecting") return "Starting agent…";
-  if (phase === "reconnecting") return "Reconnecting…";
   if (phase === "working") return "Working…";
   if (phase === "stalled") return "Still working…";
   return "Thinking…";
@@ -1767,7 +1766,7 @@ export function AskTinaView({
                         <WebIcon name="tinaAsk" size={13} />
                       </span>
                       <span className="tina-web-agent-name">Tina</span>
-                      {isStreamingThis && (
+                      {isStreamingThis && phase !== "reconnecting" && (
                         <span className="tina-web-agent-phase">
                           <span className="tina-web-agent-phase-dot" aria-hidden="true" />
                           <span>{agentPhaseLabel(phase, Boolean(msg.text), lastOp)}</span>

@@ -215,8 +215,9 @@ describe("chatComposerPickers — component integration", () => {
 
   it("Ask Tina morphs the focused Send button to Stop and aborts the active stream", async () => {
     let streamSignal: AbortSignal | undefined;
-    mockStreamChatTurn.mockImplementation((_payload, _callbacks, { signal }: { signal: AbortSignal }) => {
+    mockStreamChatTurn.mockImplementation((_payload, callbacks: ChatStreamCallbacks, { signal }: { signal: AbortSignal }) => {
       streamSignal = signal;
+      callbacks.onStatus?.("reconnecting");
       return new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
     });
     render(<AskTinaView meetings={SAMPLE_MEETINGS} initialPrompt={null} onConsumeInitialPrompt={() => undefined} />);
@@ -230,6 +231,7 @@ describe("chatComposerPickers — component integration", () => {
     expect(stop).toBe(send);
     expect(document.activeElement).toBe(stop);
     expect(stop.closest("form")?.classList.contains("is-gen")).toBe(true);
+    expect(screen.getByText("Reconnecting…").closest("form")).toBe(stop.closest("form"));
     fireEvent.click(stop);
     expect(streamSignal?.aborted).toBe(true);
     expect(await screen.findByRole("button", { name: "Send" })).toBe(send);
