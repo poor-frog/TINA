@@ -1,13 +1,13 @@
 /* Lucian UX/UI Prompt #459 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#459 */
 
 .u459 {
-  position: relative;
+  --u459-compact-width: 168px;
   display: inline-flex;
+  flex: none;
   align-items: center;
   justify-content: center;
   height: 36px;
   max-width: 100%;
-  z-index: 60;
 }
 
 .u459-at {
@@ -23,34 +23,27 @@
 
 .u459-i {
   position: relative;
-  width: 214px;
-  max-width: calc(100vw - 24px);
+  width: var(--u459-compact-width);
   height: 36px;
   border-radius: 18px;
   overflow: hidden;
-  background: #000000;
-  color: #ffffff;
-  box-shadow: 0 0 0 1px rgba(255, 255, 255, .13), 0 14px 30px -14px rgba(0, 0, 0, .75);
-  box-shadow: 0 0 0 1px light-dark(rgba(0, 0, 0, .12), rgba(255, 255, 255, .14)), 0 14px 30px -14px light-dark(rgba(0, 0, 0, .38), rgba(0, 0, 0, .9));
-  transition:
-    width .58s cubic-bezier(.3, 1.32, .5, 1),
-    height .58s cubic-bezier(.3, 1.32, .5, 1),
-    border-radius .58s cubic-bezier(.3, 1.2, .5, 1),
-    transform .45s cubic-bezier(.34, 1.6, .5, 1);
+  transition: transform .45s cubic-bezier(.34, 1.6, .5, 1);
   touch-action: pan-y;
   user-select: none;
   -webkit-user-select: none;
 }
 
-.u459.is-expanded .u459-at {
-  position: absolute;
-  top: 0;
-  right: 0;
+.u459-i,
+.u459-xp {
+  background: #000000;
+  color: #ffffff;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, .13), 0 14px 30px -14px rgba(0, 0, 0, .75);
+  box-shadow: 0 0 0 1px light-dark(rgba(0, 0, 0, .12), rgba(255, 255, 255, .14)), 0 14px 30px -14px light-dark(rgba(0, 0, 0, .38), rgba(0, 0, 0, .9));
 }
 
 .u459-i.is-press {
   transform: scale(.965);
-  transition-duration: .58s, .58s, .58s, .12s;
+  transition-duration: .12s;
 }
 
 .u459-tap {
@@ -100,22 +93,32 @@
   transition: opacity .3s var(--ux-ease) .13s, filter .3s var(--ux-ease) .13s, transform .5s cubic-bezier(.3, 1.4, .5, 1) .1s, visibility 0s;
 }
 
-.u459-v button {
-  pointer-events: auto;
-}
-
 .u459-cp {
-  width: 168px;
-  max-width: calc(100vw - 24px);
+  width: var(--u459-compact-width);
   height: 36px;
   padding: 0 13px;
 }
 
 .u459-xp {
+  position: absolute;
+  inset-block-start: calc(100% + 12px);
+  inset-inline-end: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   width: 316px;
   max-width: calc(100vw - 24px);
   height: 84px;
   padding: 0 16px;
+  border-radius: 42px;
+  animation: u459-open .3s var(--ux-ease);
+}
+
+@keyframes u459-open {
+  from { opacity: 0; transform: translateY(-6px); }
+  to { opacity: 1; transform: none; }
 }
 
 .u459-grn {
@@ -299,11 +302,17 @@
 }
 
 @media (max-width: 640px) {
-  .u459-i,
-  .u459-cp {
-    width: 168px;
-  }
   .u459-cp-title {
     display: none;
   }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .u459-at,
+  .u459-i,
+  .u459-v,
+  .u459-v.is-on,
+  .u459-cb { transition: none; }
+  .u459-xp,
+  .u459-eq i { animation: none; }
 }

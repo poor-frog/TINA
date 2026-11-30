@@ -1671,6 +1671,15 @@ describe("WebShell production UI (Option A & Option B)", () => {
     fireEvent.click(islandTap);
     expect(islandTap.getAttribute("aria-expanded")).toBe("true");
     expect(island.textContent).toContain("Product Weekly Sync");
+    const details = document.getElementById(islandTap.getAttribute("aria-controls")!);
+    const openMeeting = screen.getByRole("button", { name: "Open live meeting" });
+    expect(details?.contains(openMeeting)).toBe(true);
+    expect(islandTap.closest(".u459-i")?.contains(details)).toBe(false);
+    openMeeting.focus();
+    fireEvent.keyDown(openMeeting, { key: "Escape" });
+    expect(islandTap.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(islandTap);
+    fireEvent.click(islandTap);
     // Clicking green open button jumps straight into that live meeting workspace
     fireEvent.click(screen.getByRole("button", { name: "Open live meeting" }));
     expect(await screen.findByRole("heading", { name: "Product Weekly Sync" })).toBeTruthy();

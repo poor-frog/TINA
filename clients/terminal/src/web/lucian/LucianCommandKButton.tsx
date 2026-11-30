@@ -80,7 +80,7 @@ export function LucianCommandKButton({
     const answer = () => {
       if (!rm) {
         const br = b.getBoundingClientRect();
-        const kr = ks.getBoundingClientRect();
+        const kr = ks.getClientRects().length ? ks.getBoundingClientRect() : br;
         const sc = br.width / (b.offsetWidth || 1) || 1;
         const rp = document.createElement("span");
         rp.className = "u471-rp";
@@ -242,7 +242,10 @@ export function LucianCommandKButton({
           <circle cx="10.5" cy="10.5" r="6.5" />
           <path d="m15.5 15.5 4.5 4.5" />
         </svg>
-        <span className="u471-l">{label}</span>
+        <span className="u471-l">
+          <span className="u471-full">{label}</span>
+          <span className="u471-short">Search</span>
+        </span>
         <span ref={ksRef} className="u471-ks" aria-hidden="true">
           <kbd ref={modRef} className={`u471-k ${!isMac ? "is-wide" : ""}`}>
             <span className="u471-t">{isMac ? "⌘" : "Ctrl"}</span>

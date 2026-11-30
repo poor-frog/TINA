@@ -960,7 +960,9 @@
   z-index: 12;
   flex: 0 0 52px;
   height: 52px;
-  display: flex;
+  container: tina-topbar / inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(36px, 2fr) minmax(max-content, 1fr);
   align-items: center;
   gap: 12px;
   padding: 0 16px;
@@ -969,7 +971,6 @@
 }
 
 .tina-web-topbar-left {
-  flex: 1 1 0;
   min-width: 0;
   display: flex;
   align-items: center;
@@ -978,8 +979,15 @@
   font-size: 14px;
 }
 
+.tina-web-topbar-left > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .tina-web-mobile-menu {
   display: none;
+  flex: none;
   width: 32px;
   height: 32px;
   place-items: center;
@@ -992,10 +1000,14 @@
 }
 
 .tina-web-search-wrap {
-  flex: 2 1 0;
+  container: tina-topbar-search / inline-size;
   min-width: 0;
   display: flex;
   justify-content: center;
+}
+
+.tina-web-search-wrap > .u471 {
+  max-width: 700px;
 }
 
 .tina-web-search-trigger {
@@ -1033,12 +1045,22 @@
 }
 
 .tina-web-topbar-right {
-  flex: 1 1 0;
-  min-width: 0;
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: flex-end;
   gap: 10px;
+}
+
+@container tina-topbar (max-width: 520px) {
+  .tina-web-topbar-right { gap: 8px; }
+  .tina-web-topbar-right > .u459 { --u459-compact-width: 104px; }
+  .tina-web-topbar-right .u459-eq { display: none; }
+}
+
+@container tina-topbar (max-width: 400px) {
+  .tina-web-topbar-left > span,
+  .tina-web-capture-main > span { display: none; }
 }
 
 .tina-web-live-pill {
@@ -5313,7 +5335,11 @@ html[data-theme="light"] .tina-web .tina-web-session-confirm-del:hover:not(:disa
     box-shadow: 12px 0 36px rgba(0, 0, 0, 0.6);
   }
   .tina-web-mobile-menu { display: grid; }
-  .tina-web-search-wrap { display: none; }
+  .tina-web-topbar {
+    grid-template-columns: minmax(32px, 1fr) minmax(36px, 2fr) minmax(max-content, 1fr);
+    gap: 8px;
+    padding-inline: 12px;
+  }
   .tina-web-home-inner { padding: 24px 16px 124px; }
   .tina-web-pa-grid { grid-template-columns: 1fr; }
   .tina-web-page-wrap { padding: 18px 16px 48px; }

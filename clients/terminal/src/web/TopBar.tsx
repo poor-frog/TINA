@@ -103,6 +103,7 @@ export function WebTopBar({
             <button
               type="button"
               className="tina-web-capture-main"
+              aria-label="Capture"
               onClick={() => {
                 setMenuOpen(false);
                 onOpenCapture("live");

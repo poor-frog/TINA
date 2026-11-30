@@ -1,6 +1,6 @@
 "use client";
 // Lucian UX/UI Prompt #459 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#459
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { MeetingMock } from "../../surfaces/meetingModel";
 import "./lucian-459.css";
 
@@ -37,6 +37,7 @@ export function LucianDynamicIsland({
   const atRef = useRef<HTMLDivElement>(null);
   const islRef = useRef<HTMLDivElement>(null);
   const tapRef = useRef<HTMLButtonElement>(null);
+  const detailsId = useId();
   const swipedRef = useRef(false);
   const dragRef = useRef<{ x: number; dx: number; id: number; cap: boolean } | null>(null);
 
@@ -61,7 +62,9 @@ export function LucianDynamicIsland({
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setExpanded(false);
+      if (e.key !== "Escape") return;
+      if (rootRef.current?.contains(document.activeElement)) tapRef.current?.focus();
+      setExpanded(false);
     };
     document.addEventListener("mousedown", onOutside);
     window.addEventListener("keydown", onKey);
@@ -115,28 +118,19 @@ export function LucianDynamicIsland({
     }
   };
 
-  const islandWidth = expanded ? 316 : 168;
-  const islandHeight = expanded ? 84 : 36;
-  const islandRadius = expanded ? 42 : 18;
   const ariaLabel = `Live meeting: ${title}, ${elapsed}${expanded ? ", expanded" : ""}`;
 
   return (
     <div
       ref={rootRef}
-      className={`ux u459 ${expanded ? "is-expanded" : ""}`}
+      className="ux u459"
       data-testid="lucian-dynamic-island"
     >
       <div ref={atRef} className="u459-at">
         <div
           ref={islRef}
           className={`u459-i ${pressed ? "is-press" : ""}`}
-          style={{
-            width: `${islandWidth}px`,
-            height: `${islandHeight}px`,
-            borderRadius: `${islandRadius}px`,
-          }}
-          onClick={(e) => {
-            if ((e.target as HTMLElement).closest(".u459-v button")) return;
+          onClick={() => {
             if (swipedRef.current) {
               swipedRef.current = false;
               return;
@@ -144,7 +138,7 @@ export function LucianDynamicIsland({
             setExpanded((v) => !v);
           }}
           onPointerDown={(e) => {
-            if (e.button !== 0 || (e.target as HTMLElement).closest(".u459-v button")) return;
+            if (e.button !== 0) return;
             dragRef.current = { x: e.clientX, dx: 0, id: e.pointerId, cap: false };
             setPressed(true);
             atRef.current?.classList.add("is-drag");
@@ -176,6 +170,7 @@ export function LucianDynamicIsland({
             type="button"
             className="u459-tap"
             aria-expanded={expanded}
+            aria-controls={expanded ? detailsId : undefined}
             aria-label={ariaLabel}
             onKeyDown={(e) => {
               if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
@@ -189,7 +184,7 @@ export function LucianDynamicIsland({
             }}
           />
 
-          <div className={`u459-v u459-cp ${!expanded ? "is-on" : ""}`} aria-hidden={expanded || undefined}>
+          <div className="u459-v u459-cp is-on" aria-hidden="true">
             <span className="u459-live-dot" aria-hidden="true" />
             <span className="u459-eq" aria-hidden="true">
               <i />
@@ -199,55 +194,57 @@ export function LucianDynamicIsland({
             </span>
             <b className="u459-ct u459-grn">{elapsed}</b>
           </div>
-
-          {expanded && (
-            <div className="u459-v u459-xp is-on">
-              <div className="u459-who">
-                <span className="u459-av" aria-hidden="true">
-                  {title.slice(0, 1).toUpperCase()}
-                </span>
-                <span className="u459-wt">
-                  <small>
-                    {active.platform} · <span className="u459-grn">{elapsed}</span>
-                    {count > 1 ? ` · ${safeIdx + 1}/${count}` : ""}
-                  </small>
-                  <b>{title}</b>
-                </span>
-              </div>
-
-              <div className="u459-bs">
-                {count > 1 && (
-                  <button
-                    type="button"
-                    className="u459-cb is-gry"
-                    aria-label="Next live meeting"
-                    title="Switch live meeting"
-                    onClick={() => cycle(1)}
-                  >
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="M5 12h14M13 6l6 6-6 6" />
-                    </svg>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="u459-cb is-grn"
-                  aria-label="Open live meeting"
-                  title="Jump to live meeting"
-                  onClick={() => {
-                    setExpanded(false);
-                    onOpenMeeting(active.id);
-                  }}
-                >
-                  <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M7 17 17 7M9 7h8v8" />
-                  </svg>
-                </button>
-              </div>
-            </div>
-          )}
         </div>
       </div>
+      {expanded && (
+        <div id={detailsId} className="u459-xp">
+          <div className="u459-who">
+            <span className="u459-av" aria-hidden="true">
+              {title.slice(0, 1).toUpperCase()}
+            </span>
+            <span className="u459-wt">
+              <small>
+                {active.platform} · <span className="u459-grn">{elapsed}</span>
+                {count > 1 ? ` · ${safeIdx + 1}/${count}` : ""}
+              </small>
+              <b>{title}</b>
+            </span>
+          </div>
+
+          <div className="u459-bs">
+            {count > 1 && (
+              <button
+                type="button"
+                className="u459-cb is-gry"
+                aria-label="Next live meeting"
+                title="Switch live meeting"
+                onClick={() => {
+                  cycle(1);
+                  tapRef.current?.focus();
+                }}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M5 12h14M13 6l6 6-6 6" />
+                </svg>
+              </button>
+            )}
+            <button
+              type="button"
+              className="u459-cb is-grn"
+              aria-label="Open live meeting"
+              title="Jump to live meeting"
+              onClick={() => {
+                setExpanded(false);
+                onOpenMeeting(active.id);
+              }}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M7 17 17 7M9 7h8v8" />
+              </svg>
+            </button>
+          </div>
+        </div>
+      )}
       <p className="u459-live" role="status">
         {expanded ? ariaLabel : ""}
       </p>

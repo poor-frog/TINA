@@ -87,6 +87,22 @@
   text-overflow: ellipsis;
 }
 
+.u471-short {
+  display: none;
+}
+
+@container tina-topbar-search (max-width: 310px) {
+  .u471-full { display: none; }
+  .u471-short { display: inline; }
+}
+
+@container tina-topbar-search (max-width: 150px) {
+  .tina-web-search-wrap > .u471 { width: 36px; }
+  .u471-b { justify-content: center; padding: 0; }
+  .u471-l,
+  .u471-ks { display: none; }
+}
+
 .u471-ks {
   position: relative;
   z-index: 1;
