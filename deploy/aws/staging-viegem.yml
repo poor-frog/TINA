@@ -82,6 +82,7 @@ Resources:
             - {Name: TINA_VIEGEM_SILENCE_MS, Value: '500'}
             - {Name: TINA_VIEGEM_MAX_SEGMENT_SEC, Value: '10'}
             - {Name: TINA_VIEGEM_BEAM_WIDTH, Value: '16'}
+            - {Name: TINA_VIEGEM_CUSTOM_WEIGHT, Value: '1.5'}
             - {Name: TINA_VIEGEM_THREADS, Value: '4'}
             - {Name: TINA_VIEGEM_CAPACITY, Value: '12'}
             - {Name: LRU_CACHE_CAPACITY, Value: '1024'}

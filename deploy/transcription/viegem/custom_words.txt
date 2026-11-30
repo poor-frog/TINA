@@ -75,6 +75,8 @@ session
 cookie
 cache
 timeout
+GraphQL
+gRPC
 webhook
 WebSocket
 
@@ -127,6 +129,16 @@ scaling
 balancer
 proxy
 gateway
+Fargate
+EC2
+ECS
+ECR
+S3
+VPC
+RDS
+DynamoDB
+Bedrock
+LiveKit
 
 # 6. Machine Learning & LLM
 model
@@ -139,6 +151,7 @@ embedding
 vector
 tokenizer
 prompt
+prompting
 context
 agent
 LLM
@@ -154,6 +167,8 @@ accuracy
 latency
 hallucination
 RAG
+summary
+summarize
 
 # 7. Speech & Voice Assistant
 ASR
@@ -201,6 +216,7 @@ migration
 backup
 restore
 Redis
+postgres
 PostgreSQL
 MongoDB
 Elasticsearch

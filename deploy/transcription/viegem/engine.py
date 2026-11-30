@@ -257,7 +257,7 @@ class VieGemEngine:
                        unigrams=(directory / 'viegem/lm/viegem_lm.unigrams.txt').read_text().split(),
                        alpha=0.35, beta=1.5)
         weight = float(os.getenv('TINA_VIEGEM_NAME_BIAS', '0'))
-        custom_weight = float(os.getenv('TINA_VIEGEM_CUSTOM_WEIGHT', '1.0'))
+        custom_weight = float(os.getenv('TINA_VIEGEM_CUSTOM_WEIGHT', '1.5'))
         lm = contextual_biased_decoder(lm, load_custom_words(), weight, custom_weight)
         engine = cls(vad, model, tokenizer, units, lm, device)
         engine.name_bias = weight

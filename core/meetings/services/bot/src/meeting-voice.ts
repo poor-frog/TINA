@@ -457,9 +457,9 @@ export class MeetingVoice {
         || event.source_frame_end_ms > input.endMs + 2 || input.endMs - event.source_frame_end_ms > 2000) return;
     const participant = typeof input.participant === 'string' && input.participant === event.participant ? input.participant : undefined;
     const previous=this.trigger.continuationCaller;
-    // A new known caller may claim an idle follow-up slot, never an in-progress question/answer.
+    // Allow cross-caller handoff on an idle slot, or same-caller explicit acoustic wake before direct speech begins.
     if(previous && (!previous.participant || !participant
-        || previous.channel===channel && previous.participant===participant))return;
+        || previous.speechStarted!==undefined && previous.channel===channel && previous.participant===participant))return;
     if ([...this.activity.entries()].some(([key, row]) => key !== channel && row.speech && Date.now() - row.stamp < 1500
         && !this.separateChannel({channel,participant},key))) {
       void this.cancel(false, 'ambiguous_audio'); return;
@@ -474,7 +474,7 @@ export class MeetingVoice {
     }};
     this.markTiming('wake_confirmed'); this.setState('CAPTURING'); this.diagnose('wake_confirmed');
     this.kwsLog({status: 'wake', model: event.model, channel: event.channel, score: event.score,
-      handoff:!!previous,
+      handoff:!!previous && (previous.channel!==channel || previous.participant!==participant),
       source_frame_end_ms: event.source_frame_end_ms, observed_at_ms: Date.now(), processing_ms: event.processing_ms});
     try { this.requestEndpoint(channel, activity && !activity.speech ? activity.endMs ?? null : null); }
     catch { /* Regular ASR cadence remains available. */ }
@@ -829,7 +829,9 @@ export class MeetingVoice {
       this.requestSpeakerKey = heard.participant
         ? createHash('sha256').update(`participant:${heard.participant}`).digest('hex') : undefined;
       const activity = this.activity.get(value.channel);
-      if (this.kwsEnabled) this.kwsLog({status: 'asr_wake', channel: value.channel,
+      if (this.kwsEnabled) this.kwsLog({
+        status: this.trigger.answeringContinuation ? 'continuation_wake' : 'asr_wake',
+        channel: value.channel,
         source_frame_end_ms: heard.endMs, observed_at_ms: Date.now()});
       this.timing = { request_id: this.requestId, channel: value.channel, stages: {
         ...(activity && !activity.speech ? { speech_end: activity.endMs, vad_detected: activity.receivedAtMs } : {}),
@@ -1033,7 +1035,7 @@ export class MeetingVoice {
         }
       })().then(result => { if (result && result !== 'completed' && live()) this.log('ack_playback_failed'); },
         () => { if (live()) this.log('ack_playback_failed'); });
-    }, acknowledged ? 4000 : WAIT_NOTICE_DELAY_MS);
+    }, acknowledged ? 2500 : WAIT_NOTICE_DELAY_MS);
     // Include a two-minute recap and bounded TTS playback inside the 360-second room reservation.
     const timeout = setTimeout(() => { if (live()) void this.cancel(false, 'answer_failed').then(current => { if (current) this.setState('ERROR'); }); }, 330_000);
     try {

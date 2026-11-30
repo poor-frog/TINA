@@ -2291,3 +2291,49 @@ test('in-flight notice hands open mic to prefetched answer via keepOpen and emit
     }
   }
 });
+
+test('same-caller KWS wake is accepted while continuation slot is idle and direct follow-ups log continuation_wake', async () => {
+  const f = acousticFixture();
+  const h = (channel: number, participant: string, start: number, text: string) =>
+    ({ channel, participant, speakerKey: participant, startMs: start, endMs: start + 100, text, final: true });
+  try {
+    await f.voice.start();
+    f.emit({ event: 'state', state: 'LISTENING' });
+    f.ready();
+    const first = Date.now() + 1;
+    await tick(5);
+    f.wakeFor(2, 'a', first);
+    f.voice.hypothesis(h(2, 'a', first, 'TINA ơi ai làm demo?'));
+    f.emit({ event: 'activity', channel: 2, speech: false, endMs: first + 100, stamp: first + 100 });
+    await tick(450);
+
+    // Continuation slot is now idle for caller (2, 'a'). Explicit same-caller acoustic wake must enter CAPTURING with handoff=false.
+    f.emit({ event: 'state', state: 'LISTENING' });
+    const second = Date.now() + 1;
+    await tick(5);
+    f.wakeFor(2, 'a', second);
+    await tick(1);
+    assert.equal(f.states.at(-1), 'CAPTURING');
+    f.voice.hypothesis(h(2, 'a', second, 'TINA ơi ngân sách bao nhiêu?'));
+    f.emit({ event: 'activity', channel: 2, speech: false, endMs: second + 100, stamp: second + 100 });
+    await tick(450);
+
+    // Direct follow-up without KWS inside 5s must log status='continuation_wake', not 'asr_wake'.
+    f.emit({ event: 'state', state: 'LISTENING' });
+    const third = Date.now() + 1;
+    await tick(5);
+    f.voice.hypothesis(h(2, 'a', third, 'Còn deadline?'));
+    f.emit({ event: 'activity', channel: 2, speech: false, endMs: third + 100, stamp: third + 100 });
+    await tick(450);
+
+    assert.deepEqual(f.questions, ['ai làm demo?', 'ngân sách bao nhiêu?', 'Còn deadline?']);
+    const kwsEvents = f.logs.filter(s => s.startsWith('{')).map(s => JSON.parse(s)).filter(e => e.type === 'kws');
+    const wakes = kwsEvents.filter(e => e.status === 'wake');
+    assert.equal(wakes.length, 2);
+    assert.equal(wakes[1].handoff, false);
+    assert(kwsEvents.some(e => e.status === 'continuation_wake'));
+    assert(!kwsEvents.some(e => e.status === 'asr_wake'));
+  } finally {
+    await f.voice.stop();
+  }
+});
