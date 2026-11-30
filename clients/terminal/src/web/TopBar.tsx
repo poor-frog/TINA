@@ -1,11 +1,11 @@
 "use client";
 /** WebTopBar — Global Production User UI header with Cmd+K search, live-meeting pill,
  *  and Split-Button `Capture ▾` (Join live now | Plan / Schedule | Connect Calendar). */
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { WebIcon } from "./Icons";
 import { DateTimePicker } from "../ui-kit/DateTimePicker";
 import { LucianCommandKButton } from "./lucian/LucianCommandKButton";
-import { LucianThemeToggle } from "./lucian/LucianThemeToggle";
+import { LucianCaptureSplitButton } from "./lucian/LucianCaptureSplitButton";
 import { LucianDynamicIsland } from "./lucian/LucianDynamicIsland";
 import { emitWebToast } from "./lucian/webToast";
 import { parseMeetingInput, meetingUrlFor } from "../surfaces/meetingId";
@@ -50,25 +50,6 @@ export function WebTopBar({
   onOpenCapture: (mode?: CaptureModalMode) => void;
   onCloseCapture: () => void;
 }) {
-  const [menuOpen, setMenuOpen] = useState(false);
-  const splitRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!menuOpen) return;
-    const onOutside = (e: MouseEvent) => {
-      if (splitRef.current && !splitRef.current.contains(e.target as Node)) setMenuOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMenuOpen(false);
-    };
-    document.addEventListener("mousedown", onOutside);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onOutside);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [menuOpen]);
-
   return (
     <>
       {!hideBar && <header className="tina-web-topbar">
@@ -98,82 +79,11 @@ export function WebTopBar({
             liveMeetings={liveMeetings && liveMeetings.length > 0 ? liveMeetings : liveMeeting ? [liveMeeting] : []}
             onOpenMeeting={onOpenMeeting}
           />
-          <LucianThemeToggle />
-          <div className="tina-web-capture-split" ref={splitRef}>
-            <button
-              type="button"
-              className="tina-web-capture-main"
-              aria-label="Capture"
-              onClick={() => {
-                setMenuOpen(false);
-                onOpenCapture("live");
-              }}
-            >
-              <WebIcon name="capture" size={15} />
-              <span>Capture</span>
-            </button>
-            <button
-              type="button"
-              className="tina-web-capture-caret"
-              aria-label="More capture options"
-              aria-haspopup="menu"
-              aria-expanded={menuOpen}
-              onClick={() => setMenuOpen((v) => !v)}
-            >
-              <WebIcon name="chevronDown" size={14} />
-            </button>
-
-            {menuOpen && (
-              <div className="tina-web-dropdown" role="menu" aria-label="Capture options">
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="tina-web-dropdown-item"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onOpenCapture("live");
-                  }}
-                >
-                  <WebIcon name="broadcast" size={15} />
-                  <span>
-                    <strong>Join live meeting</strong>
-                    <small>Send TINA bot to Google Meet, Zoom, Teams, Jitsi or Discord</small>
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="tina-web-dropdown-item"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onOpenCapture("schedule");
-                  }}
-                >
-                  <WebIcon name="calendarCheck" size={15} />
-                  <span>
-                    <strong>Plan / Schedule meeting</strong>
-                    <small>Add an upcoming call with auto-join &amp; meeting prep</small>
-                  </span>
-                </button>
-                <div className="tina-web-dropdown-divider" />
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="tina-web-dropdown-item"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onOpenCalendarSettings();
-                  }}
-                >
-                  <WebIcon name="calendar" size={15} />
-                  <span>
-                    <strong>Connect Calendar</strong>
-                    <small>Auto-capture meetings from Google or ICS feeds</small>
-                  </span>
-                </button>
-              </div>
-            )}
-          </div>
+          <LucianCaptureSplitButton
+            onJoin={() => onOpenCapture("live")}
+            onSchedule={() => onOpenCapture("schedule")}
+            onConnectCalendar={onOpenCalendarSettings}
+          />
         </div>
       </header>}
 

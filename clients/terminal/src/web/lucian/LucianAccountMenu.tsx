@@ -4,6 +4,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { WebIcon } from "../Icons";
 import type { WebUser } from "../useWebIdentity";
+import { LucianThemeToggle } from "./LucianThemeToggle";
 import "./lucian-408.css";
 
 export interface AccountMenuRequest {
@@ -26,7 +27,7 @@ export function LucianAccountMenu({
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState<CSSProperties>();
-  const items = () => Array.from(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []);
+  const items = () => Array.from(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemcheckbox"]') ?? []);
 
   useLayoutEffect(() => {
     if (!request) return;
@@ -97,26 +98,27 @@ export function LucianAccountMenu({
           style={{ "--i": 1 } as CSSProperties} onClick={() => { closeWithFocus(); onSettings(); }}>
           <WebIcon name="settings" size={18} /><span>Settings</span>
         </button>
+        <LucianThemeToggle />
         {extensionStoreUrl ? (
           <a href={extensionStoreUrl} target="_blank" rel="noopener noreferrer" className="u408-it" role="menuitem"
-            tabIndex={-1} style={{ "--i": 2 } as CSSProperties} onClick={closeWithFocus}>
+            tabIndex={-1} style={{ "--i": 3 } as CSSProperties} onClick={closeWithFocus}>
             <WebIcon name="puzzle" size={18} /><span>MeetTINA Extension</span><WebIcon name="externalLink" size={13} />
           </a>
         ) : (
           <button type="button" className="u408-it" role="menuitem" tabIndex={-1}
-            style={{ "--i": 2 } as CSSProperties} onClick={() => { closeWithFocus(); onDownloadExtension(); }}>
+            style={{ "--i": 3 } as CSSProperties} onClick={() => { closeWithFocus(); onDownloadExtension(); }}>
             <WebIcon name="puzzle" size={18} /><span>MeetTINA Extension</span><WebIcon name="download" size={13} />
           </button>
         )}
         {terminalHref && (
           <a href={terminalHref} className="u408-it" role="menuitem" tabIndex={-1}
-            style={{ "--i": 3 } as CSSProperties} onClick={closeWithFocus}>
+            style={{ "--i": 4 } as CSSProperties} onClick={closeWithFocus}>
             <WebIcon name="terminal" size={18} /><span>Open TINA Terminal</span>
           </a>
         )}
-        <div className="u408-hr" role="separator" style={{ "--i": terminalHref ? 4 : 3 } as CSSProperties} />
+        <div className="u408-hr" role="separator" style={{ "--i": terminalHref ? 5 : 4 } as CSSProperties} />
         <button type="button" className="u408-it is-out" role="menuitem" tabIndex={-1}
-          style={{ "--i": terminalHref ? 5 : 4 } as CSSProperties} onClick={() => { closeWithFocus(); onSignOut(); }}>
+          style={{ "--i": terminalHref ? 6 : 5 } as CSSProperties} onClick={() => { closeWithFocus(); onSignOut(); }}>
           <WebIcon name="logout" size={18} /><span>Log out</span>
         </button>
       </div>

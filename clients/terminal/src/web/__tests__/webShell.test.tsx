@@ -717,9 +717,27 @@ describe("WebShell production UI (Option A & Option B)", () => {
 
     expect(await screen.findByRole("heading", { name: /Sarup/ })).toBeTruthy();
 
-    // Split-button Capture ▾ -> Schedule opens modal directly on Schedule tab
-    fireEvent.click(screen.getByRole("button", { name: "More capture options" }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: /Plan \/ Schedule meeting/i }));
+    // The split button keeps the live action separate and supports keyboard navigation.
+    fireEvent.click(screen.getByRole("button", { name: "Capture" }));
+    expect(screen.getByRole("dialog", { name: "Capture meeting" })).toBeTruthy();
+    expect(screen.queryByPlaceholderText("Weekly Product Review")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+
+    const captureOptions = screen.getByRole("button", { name: "More capture options" });
+    fireEvent.keyDown(captureOptions, { key: "ArrowUp" });
+    const calendar = screen.getByRole("menuitem", { name: /Connect Calendar/ });
+    expect(document.activeElement).toBe(calendar);
+    fireEvent.keyDown(calendar, { key: "Escape" });
+    expect(document.activeElement).toBe(captureOptions);
+    expect(captureOptions.getAttribute("aria-expanded")).toBe("false");
+
+    fireEvent.click(captureOptions);
+    const join = screen.getByRole("menuitem", { name: /Join live meeting/ });
+    expect(document.activeElement).toBe(join);
+    fireEvent.keyDown(join, { key: "ArrowDown" });
+    const schedule = screen.getByRole("menuitem", { name: /Plan \/ Schedule meeting/i });
+    expect(document.activeElement).toBe(schedule);
+    fireEvent.click(schedule);
     expect(await screen.findByPlaceholderText("Weekly Product Review")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
 
@@ -1571,13 +1589,20 @@ describe("WebShell production UI (Option A & Option B)", () => {
     mockEnvironment({ admin: false });
     render(<WebShell />);
 
-    // #219 Circular-reveal dark mode toggle in TopBar switches html[data-theme] and aria-label
-    const themeBtn = await screen.findByRole("button", { name: /Switch to light mode/i });
+    // #219 switches the theme from the Account menu and keeps the row focused.
+    const account = await screen.findByRole("button", { name: "Workspace account" });
+    fireEvent.keyDown(account, { key: "ArrowDown" });
+    fireEvent.keyDown(screen.getByRole("menuitem", { name: "Settings" }), { key: "ArrowDown" });
+    const themeBtn = screen.getByRole("menuitemcheckbox", { name: "Dark mode", checked: true });
+    expect(document.activeElement).toBe(themeBtn);
     fireEvent.click(themeBtn);
     expect(document.documentElement.getAttribute("data-theme")).toBe("light");
-    expect(screen.getByRole("button", { name: /Switch to dark mode/i })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /Switch to dark mode/i }));
+    expect(screen.getByRole("menuitemcheckbox", { name: "Dark mode", checked: false })).toBe(themeBtn);
+    expect(document.activeElement).toBe(themeBtn);
+    fireEvent.click(themeBtn);
     expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
+    fireEvent.keyDown(themeBtn, { key: "Escape" });
+    expect(document.activeElement).toBe(account);
 
     // Open Ask Tina and verify #451 @-mention picker (meetings + knowledge pages + spaces)
     fireEvent.click(screen.getByRole("button", { name: "Ask Tina" }));
@@ -1757,8 +1782,11 @@ describe("WebShell production UI (Option A & Option B)", () => {
       expect(screen.queryByTestId("lucian-command-palette")).toBeNull();
     });
     expect(document.documentElement.getAttribute("data-theme")).toBe("light");
-    // Restore dark mode via TopBar toggle
-    fireEvent.click(screen.getByRole("button", { name: /Switch to dark mode/i }));
+    // Restore dark mode from the Account menu.
+    fireEvent.click(screen.getByRole("button", { name: "Workspace account" }));
+    const darkMode = screen.getByRole("menuitemcheckbox", { name: "Dark mode", checked: false });
+    fireEvent.click(darkMode);
+    fireEvent.keyDown(darkMode, { key: "Escape" });
 
     // #039 Sliding pill tabs on Home support arrow-key switching
     expect(screen.getByTestId("lucian-sliding-tabs")).toBeTruthy();

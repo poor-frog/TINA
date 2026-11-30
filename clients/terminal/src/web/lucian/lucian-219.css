@@ -1,57 +1,38 @@
 /* Lucian UX/UI Prompt #219 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#219 */
 
-.u219-tg {
+.u408 .u219-menu-item { --i: 2; }
+
+.u408 .u219-track {
   position: relative;
-  width: 32px;
-  height: 32px;
-  padding: 0;
-  border: 0;
-  border-radius: 10px;
-  background: var(--ux-surface-2);
-  box-shadow: inset 0 0 0 1px var(--ux-line-2);
-  color: var(--ux-ink);
-  display: grid;
-  place-items: center;
-  cursor: pointer;
-  flex: none;
-  transition: background-color .2s var(--ux-ease), box-shadow .2s var(--ux-ease), color .2s var(--ux-ease);
-}
-
-.u219-tg:hover {
-  background: var(--ux-surface-3);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ux-accent) 42%, var(--ux-line-2));
-}
-
-.u219-tg:focus-visible {
-  outline: 2px solid var(--ux-accent);
-  outline-offset: 2px;
-}
-
-.u219-tg svg {
-  grid-area: 1 / 1;
-  width: 16px;
+  width: 30px;
   height: 16px;
-  transition: transform .6s cubic-bezier(.3, 1.4, .5, 1), opacity .35s var(--ux-ease);
+  flex: none;
+  margin-left: auto;
+  border-radius: 999px;
+  background: var(--ux-surface-3);
+  box-shadow: inset 0 0 0 1px var(--ux-line-2);
+  transition: background-color .2s var(--ux-ease);
 }
 
-.u219-tg[data-theme-mode="light"] .u219-sun {
-  opacity: 1;
-  transform: rotate(0deg) scale(1);
+.u408 .u219-track::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--ux-ink-2);
+  transition: transform .6s cubic-bezier(.3, 1.4, .5, 1), background-color .2s var(--ux-ease);
 }
 
-.u219-tg[data-theme-mode="light"] .u219-moon {
-  opacity: 0;
-  transform: rotate(90deg) scale(.6);
+.u408 .u219-menu-item[aria-checked="true"] .u219-track {
+  background: var(--ux-accent);
 }
 
-.u219-tg[data-theme-mode="dark"] .u219-sun {
-  opacity: 0;
-  transform: rotate(-90deg) scale(.6);
-}
-
-.u219-tg[data-theme-mode="dark"] .u219-moon {
-  opacity: 1;
-  transform: rotate(0deg) scale(1);
+.u408 .u219-menu-item[aria-checked="true"] .u219-track::after {
+  background: var(--ux-accent-ink);
+  transform: translateX(14px);
 }
 
 /* Native View Transition circular reveal when #219 triggers a live theme switch */
@@ -94,7 +75,8 @@ html.u219-revealing::view-transition-new(root) {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .u219-tg svg {
+  .u408 .u219-track,
+  .u408 .u219-track::after {
     transition: none;
   }
   .u219-fallback-veil {
