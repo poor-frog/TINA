@@ -213,6 +213,29 @@ describe("chatComposerPickers — component integration", () => {
     sessionStorage.clear();
   });
 
+  it("Ask Tina morphs the focused Send button to Stop and aborts the active stream", async () => {
+    let streamSignal: AbortSignal | undefined;
+    mockStreamChatTurn.mockImplementation((_payload, _callbacks, { signal }: { signal: AbortSignal }) => {
+      streamSignal = signal;
+      return new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+    });
+    render(<AskTinaView meetings={SAMPLE_MEETINGS} initialPrompt={null} onConsumeInitialPrompt={() => undefined} />);
+
+    const input = screen.getByRole("combobox", { name: "Message Ask Tina" });
+    fireEvent.change(input, { target: { value: "What did we decide?" } });
+    const send = screen.getByRole("button", { name: "Send" });
+    send.focus();
+    fireEvent.click(send);
+    const stop = await screen.findByRole("button", { name: "Stop" });
+    expect(stop).toBe(send);
+    expect(document.activeElement).toBe(stop);
+    expect(stop.closest("form")?.classList.contains("is-gen")).toBe(true);
+    fireEvent.click(stop);
+    expect(streamSignal?.aborted).toBe(true);
+    expect(await screen.findByRole("button", { name: "Send" })).toBe(send);
+    expect(stop.closest("form")?.classList.contains("is-gen")).toBe(false);
+  });
+
   it("AskTinaView sends @Page as real @file grounding, supports /research, /schedule, /save, and file upload", async () => {
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response(JSON.stringify({ files: [{ name: "spec.pdf", path: "uploads/spec.pdf" }] }), {

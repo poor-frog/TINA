@@ -9,6 +9,7 @@ import { AgentActivitySteps, describeAgentTool } from "./AgentActivitySteps";
 import { LucianThinkingText } from "./lucian/LucianThinkingText";
 import { LucianToolApprovalCard } from "./lucian/LucianToolApprovalCard";
 import { LucianVoiceInputButton } from "./lucian/LucianVoiceInputButton";
+import { animatePromptSend, LucianPromptAction, LucianPromptBox } from "./lucian/LucianPromptBox";
 import { LucianSkeletonList } from "./lucian/LucianSkeletonCard";
 import {
   LucianMentionChips,
@@ -302,13 +303,18 @@ export function AskTinaView({
     endRef.current?.scrollIntoView?.({ behavior: "smooth", block: "end" });
   }, [messages, phase]);
 
-  // Smooth auto-growing composer textarea up to 180px
   useEffect(() => {
     const el = composerRef.current;
     if (!el) return;
+    const previousHeight = el.offsetHeight;
+    el.style.transition = "none";
     el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
-  }, [draft]);
+    const height = Math.min(el.scrollHeight, 180);
+    el.style.height = previousHeight + "px";
+    void el.offsetHeight;
+    el.style.transition = "";
+    el.style.height = height + "px";
+  }, [draft, isActive]);
 
   const filteredSessions = useMemo(() => {
     const q = sessionQuery.trim().toLowerCase();
@@ -1336,6 +1342,7 @@ export function AskTinaView({
         return;
       }
       if (precheck.kind === "instant") {
+        animatePromptSend(composerRef.current, draft);
         setDraft("");
         pickers.closePickers();
         void sendMessage(trimmed);
@@ -1369,6 +1376,7 @@ export function AskTinaView({
       clearAttachments();
     }
 
+    animatePromptSend(composerRef.current, text);
     setDraft("");
     pickers.closePickers();
     setMentionedTargets([]);
@@ -1923,7 +1931,8 @@ export function AskTinaView({
         )}
 
         <div className="tina-web-ask-footer">
-          <form
+          <LucianPromptBox
+            busy={busy}
             className={`tina-web-ask-form ${dragOver ? "is-drag-over" : ""}`}
             onSubmit={onSubmit}
             onDragOver={(e) => {
@@ -1989,6 +1998,7 @@ export function AskTinaView({
               </div>
             )}
             <textarea
+              className="u452-ta"
               ref={composerRef}
               rows={1}
               value={draft}
@@ -2148,33 +2158,19 @@ export function AskTinaView({
                   onToggle={() => void toggleMic()}
                   onCancel={cancelMic}
                 />
-                {busy ? (
-                  <button
-                    type="button"
-                    className="tina-web-ask-stop-btn"
-                    onClick={() => {
-                      inflightRef.current = null;
-                      writeInflightAskTurn(null);
-                      abortRef.current?.abort();
-                    }}
-                  >
-                    <WebIcon name="stop" size={12} />
-                    <span>Stop</span>
-                  </button>
-                ) : (
-                  <button
-                    type="submit"
-                    className="tina-web-ask-send-btn"
-                    aria-label={uploading ? "Uploading files" : "Send"}
-                    title={uploading ? "Uploading attachments…" : "Send message (Enter)"}
-                    disabled={(!draft.trim() && attachments.length === 0) || uploading || historyLoading}
-                  >
-                    <WebIcon name="sendUp" size={15} strokeWidth={2.2} />
-                  </button>
-                )}
+                <LucianPromptAction
+                  busy={busy}
+                  uploading={uploading}
+                  disabled={(!draft.trim() && attachments.length === 0) || uploading || historyLoading}
+                  onStop={() => {
+                    inflightRef.current = null;
+                    writeInflightAskTurn(null);
+                    abortRef.current?.abort();
+                  }}
+                />
               </div>
             </div>
-          </form>
+          </LucianPromptBox>
         </div>
       </section>
       {routineRequest !== null && (

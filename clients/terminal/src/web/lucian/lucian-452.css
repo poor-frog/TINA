@@ -1,0 +1,96 @@
+/* Lucian UX/UI Prompt #452 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#452 */
+.tina-web .tina-web-ask-main .u452.u452-box {
+  --ux-surface: var(--tw-card);
+  --ux-surface-2: var(--tw-card);
+  --ux-surface-3: var(--tw-raised);
+  --ux-page: var(--tw-bg);
+  --ux-ink: var(--tw-text);
+  --ux-ink-3: var(--tw-text-3);
+  --ux-line-2: var(--tw-line-strong);
+  --ux-accent: var(--tw-teal);
+  --ux-accent-2: var(--tw-mint-bright);
+  --ux-shadow: color-mix(in srgb, var(--tw-text) 9%, transparent);
+  --ux-shadow-strong: color-mix(in srgb, var(--tw-text) 17%, transparent);
+  --ux-ease: cubic-bezier(.2,.8,.2,1);
+  --ux-spring: cubic-bezier(.34,1.45,.64,1);
+  padding: 15px 11px 10px 17px;
+  border: 0;
+  border-radius: 24px;
+  background: light-dark(var(--ux-surface), var(--ux-surface-2));
+  box-shadow: 0 0 0 1px var(--ux-line-2), 0 18px 38px -22px var(--ux-shadow-strong), 0 2px 6px -3px var(--ux-shadow);
+  transition: box-shadow .25s var(--ux-ease);
+}
+
+.tina-web .tina-web-ask-main .u452.u452-box:focus-within {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ux-ink) 30%, transparent), 0 18px 38px -22px var(--ux-shadow-strong), 0 2px 6px -3px var(--ux-shadow);
+}
+
+.tina-web .tina-web-ask-main .u452.u452-box.is-drag-over {
+  outline: 1px dashed var(--ux-accent-2);
+  outline-offset: 2px;
+}
+
+.tina-web .tina-web-ask-main .u452 .u452-ta, .u452 .u452-fly {
+  box-sizing: border-box;
+  padding: 0 6px 0 0;
+  border: 0;
+  font: 15px/24px var(--tw-font-body);
+  letter-spacing: -.01em;
+  overflow-wrap: break-word;
+  word-break: keep-all;
+}
+
+.tina-web .tina-web-ask-main .u452 .u452-ta {
+  min-height: 24px;
+  max-height: 180px;
+  transition: height .34s cubic-bezier(.3,1.25,.5,1);
+}
+
+.u452 .u452-fly {
+  position: absolute;
+  white-space: pre-wrap;
+  color: var(--ux-ink);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.u452 .u452-send {
+  flex: none;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color .2s var(--ux-ease), color .2s var(--ux-ease), box-shadow .2s, transform .45s var(--ux-spring);
+}
+
+.u452 .u452-send:focus-visible {
+  outline: 2px solid var(--ux-accent-2);
+  outline-offset: 2px;
+}
+
+@property --u452-a{syntax:'<angle>';inherits:false;initial-value:0deg}
+.u452 .u452-glow{position:absolute;inset:-1px;border-radius:inherit;padding:1.5px;background:conic-gradient(from var(--u452-a),transparent 0 58%,var(--ux-accent-2) 76%,var(--ux-accent) 88%,transparent 100%);-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0);opacity:0;pointer-events:none;transition:opacity .45s var(--ux-ease);animation:u452-spin 2.4s linear infinite paused}
+.u452.is-gen .u452-glow{opacity:1;animation-play-state:running}
+@keyframes u452-spin{to{--u452-a:360deg}}
+.u452 .u452-send{position:relative;width:34px;margin-left:auto;border-radius:50%;background:var(--ux-ink);color:var(--ux-surface);color:light-dark(var(--ux-surface),var(--ux-page))}
+.u452 .u452-send:disabled{background:var(--ux-surface-3);color:var(--ux-ink-3);cursor:default}
+.u452 .u452-send:not(:disabled):active{transform:scale(.88);transition-duration:.2s,.2s,.2s,.1s}
+.u452 .u452-send svg,.u452 .u452-sq{position:absolute;left:50%;top:50%;transition:transform .5s cubic-bezier(.34,1.6,.5,1),opacity .22s var(--ux-ease)}
+.u452 .u452-send svg{width:18px;height:18px;margin:-9px 0 0 -9px;fill:none;stroke:currentColor;stroke-width:2.3;stroke-linecap:round;stroke-linejoin:round}
+.u452 .u452-sq{width:11px;height:11px;margin:-5.5px 0 0 -5.5px;border-radius:3px;background:currentColor;opacity:0;transform:scale(.2) rotate(-90deg)}
+.u452.is-gen .u452-send svg{opacity:0;transform:translateY(-7px) scale(.3)}
+.u452.is-gen .u452-sq{opacity:1;transform:none}
+
+@media (prefers-reduced-motion: reduce) {
+  .tina-web .tina-web-ask-main .u452.u452-box,
+  .tina-web .tina-web-ask-main .u452 .u452-ta,
+  .u452 .u452-send,
+  .u452 .u452-send svg,
+  .u452 .u452-sq,
+  .u452 .u452-glow {
+    transition: none;
+    animation: none;
+  }
+}
