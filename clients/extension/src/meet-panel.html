@@ -4,12 +4,13 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <link rel="stylesheet" href="assets/tina-tokens.css" />
+  <link rel="stylesheet" href="assets/meet-panel-lucian.css" />
   <title>TINA meeting transcript</title>
   <style>
     :root { color-scheme: light; --background: var(--canvas); --foreground: var(--ink); --muted-foreground: var(--muted); --border: var(--line); --subtle-bg: var(--subtle); }
     :root[data-theme="dark"] { color-scheme: dark; }
     * { box-sizing: border-box; }
-    html, body { width: 100%; height: 100%; min-width: 0; margin: 0; overflow: hidden; }
+    html, body { width: 100%; height: 100%; min-width: 0; margin: 0; overflow-y: hidden; overflow-x: clip; }
     body { display: flex; flex-direction: column; background: var(--background); color: var(--foreground); font: 13px/1.45 var(--font-body); }
     button, select, input, textarea { color: inherit; font: inherit; }
     button { cursor: pointer; }
@@ -42,14 +43,10 @@
     .theme-track::after { content: ""; display: block; width: 12px; height: 12px; border-radius: 50%; background: currentColor; }
     #panelTheme[aria-checked="true"] .theme-track { border-color: var(--brand); background: var(--brand); color: var(--on-brand); }
     #panelTheme[aria-checked="true"] .theme-track::after { margin-left: auto; }
-    .view-tabs { display: flex; flex: 0 0 auto; gap: 4px; padding: 6px 12px 0; border-bottom: 1px solid var(--border); }
-    .view-tab { min-height: 34px; padding: 0 10px; border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--muted-foreground); font-size: 12px; }
-    .view-tab[aria-selected="true"] { border-bottom-color: var(--brand); color: var(--brand); font-weight: 650; }
-    .view-tab:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
     .panel-view { display: flex; flex: 1 1 auto; min-height: 0; overflow: hidden; flex-direction: column; }
     .toolbar { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 8px; padding: 9px 12px 7px; }
     .toolbar h2 { margin: 0; font-size: 13px; font-weight: 650; }
-    #language { min-width: 74px; height: 30px; margin-left: auto; padding: 0 8px; border: 1px solid var(--border); border-radius: var(--radius-small); background: var(--surface); color: var(--brand); }
+    #language { min-width: 74px; height: 30px; margin-left: auto; padding: 0 8px; border: 1px solid var(--control-line); border-radius: var(--radius-small); background: var(--surface); color: var(--brand); }
     .button { min-height: 32px; padding: 0 10px; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface); font-size: 11px; }
     .button:hover:not(:disabled) { border-color: var(--brand); }
     .button:disabled { cursor: default; opacity: .55; }
@@ -148,13 +145,7 @@
     .ask-save p { margin-top: var(--space-1); color: var(--muted-foreground); }
     .ask-form { flex: none; padding: var(--space-2) var(--space-4); border-top: 1px solid var(--border); }
     .ask-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); min-width: 0; }
-    .ask-tools .button { flex: none; min-height: 28px; color: var(--brand); font-size: 12px; }
     .ask-tools .ask-documents { min-width: 0; margin-left: auto; padding-block: var(--space-1); }
-    .ask-composer { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: var(--space-1) var(--space-2); padding: var(--space-2); border: 1px solid var(--control-line); border-radius: var(--radius-panel); background: var(--surface); }
-    .ask-composer:focus-within { border-color: var(--brand); }
-    .ask-composer textarea { grid-column: 1 / -1; width: 100%; min-width: 0; min-height: 32px; max-height: min(96px, 26vh); padding: var(--space-1); border: 0; background: transparent; font-size: 14px; field-sizing: content; resize: none; }
-    .ask-composer textarea:focus-visible { outline: none; }
-    #askSend { border-radius: 50%; }
     .ask-documents { max-height: min(76px, 18vh); overflow: auto; overflow-wrap: anywhere; color: var(--muted-foreground); font-size: 12px; }
     .ask-documents label { display: block; }
     .ask-status { margin: 0; color: var(--muted-foreground); font-size: 12px; }
@@ -190,7 +181,6 @@
     @media (max-height: 360px) {
       .ask-feed { padding-block: var(--space-1); }
       .ask-form { gap: var(--space-1); padding-block: var(--space-1); }
-      .ask-composer textarea { max-height: 56px; }
       .ask-documents { max-height: 32px; }
     }
     @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; } }
@@ -222,12 +212,15 @@
     </div>
     <button id="closePanel" class="icon-button" type="button" aria-label="Đóng bảng TINA" title="Đóng">×</button>
   </header>
-  <div id="panelTabs" class="view-tabs" role="tablist" aria-label="Nội dung cuộc họp">
-    <button id="transcriptTab" class="view-tab" type="button" role="tab" aria-selected="true" aria-controls="transcriptView" tabindex="0">Transcript</button>
-    <button id="notesTab" class="view-tab" type="button" role="tab" aria-selected="false" aria-controls="notesView" tabindex="-1">Notes</button>
-    <button id="askTab" class="view-tab" type="button" role="tab" aria-selected="false" aria-controls="askView" tabindex="-1">Ask TINA</button>
+  <div class="u416">
+    <div id="panelTabs" class="u416-tl" role="tablist" aria-label="Nội dung cuộc họp">
+      <span id="panelTabThumb" class="u416-th" aria-hidden="true"></span>
+      <button id="transcriptTab" class="u416-tab" type="button" role="tab" aria-selected="true" aria-controls="transcriptView" tabindex="0">Transcript</button>
+      <button id="notesTab" class="u416-tab" type="button" role="tab" aria-selected="false" aria-controls="notesView" tabindex="-1">Notes</button>
+      <button id="askTab" class="u416-tab" type="button" role="tab" aria-selected="false" aria-controls="askView" tabindex="-1">Ask TINA</button>
+    </div>
   </div>
-  <section id="transcriptView" class="panel-view" role="tabpanel" aria-labelledby="transcriptTab">
+  <section id="transcriptView" class="panel-view u416-pn" role="tabpanel" aria-labelledby="transcriptTab">
     <div class="toolbar" aria-label="Transcript controls">
       <h2>Transcript</h2>
       <select id="language" aria-label="Ngôn ngữ transcript">
@@ -258,7 +251,7 @@
       <button id="latestBtn" type="button" hidden>Latest Transcript ↓</button>
     </main>
   </section>
-  <section id="notesView" class="panel-view" role="tabpanel" aria-labelledby="notesTab" hidden>
+  <section id="notesView" class="panel-view u416-pn" role="tabpanel" aria-labelledby="notesTab" hidden>
     <div class="notes-toolbar">
       <div>
         <h2 id="notesHeading">Notes sau họp</h2>
@@ -300,7 +293,7 @@
       </details>
     </main>
   </section>
-  <section id="askView" class="panel-view" role="tabpanel" aria-labelledby="askTab" hidden>
+  <section id="askView" class="panel-view u416-pn" role="tabpanel" aria-labelledby="askTab" hidden>
     <div id="askFeed" class="ask-feed" role="region" aria-label="Câu trả lời và nguồn" tabindex="0">
       <div id="askWelcome" class="ask-welcome" hidden>
         <h2>Hỏi về cuộc họp này</h2>
@@ -314,19 +307,22 @@
       <p id="askStatus" class="ask-status" role="status" aria-live="polite" hidden></p>
       <button id="askReload" class="button" type="button" hidden>Tải lại Ask TINA</button>
     </div>
-    <form id="askForm" class="ask-form">
-      <div class="ask-composer">
+    <form id="askForm" class="ask-form u452">
+      <div class="u452-box">
+        <span class="u452-glow" aria-hidden="true"></span>
         <label for="askQuestion" class="visually-hidden">Câu hỏi về cuộc họp</label>
-        <textarea id="askQuestion" rows="1" placeholder="Hỏi về cuộc họp…" maxlength="2000" required disabled></textarea>
-        <div class="ask-tools">
-          <details id="askDocuments" class="ask-documents" hidden>
-            <summary>Tài liệu liên quan</summary>
-            <div id="askDocumentChoices"></div>
-          </details>
+        <textarea id="askQuestion" class="u452-ta" rows="1" placeholder="Hỏi về cuộc họp…" maxlength="2000" required disabled></textarea>
+        <div class="u452-bar">
+          <div class="ask-tools">
+            <details id="askDocuments" class="ask-documents" hidden>
+              <summary>Tài liệu liên quan</summary>
+              <div id="askDocumentChoices"></div>
+            </details>
+          </div>
+          <button id="askSend" type="submit" class="u452-send" aria-label="Gửi câu hỏi" title="Gửi câu hỏi" disabled>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5.5M6 11l6-6 6 6"/></svg>
+          </button>
         </div>
-        <button id="askSend" type="submit" class="button primary icon-only" aria-label="Send question" title="Send question" disabled>
-          <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
-        </button>
       </div>
     </form>
   </section>

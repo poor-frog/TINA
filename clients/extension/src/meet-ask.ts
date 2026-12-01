@@ -1,3 +1,4 @@
+// Lucian UX/UI Prompt #452 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#452
 import { botFetch, type BotConnection } from './bot-transcript';
 
 interface Source {
@@ -116,6 +117,7 @@ function sourceLabel(source: Source): string {
 export function createMeetAsk() {
   const form = document.getElementById('askForm') as HTMLFormElement;
   const question = document.getElementById('askQuestion') as HTMLTextAreaElement;
+  const composer = question.parentElement!;
   const send = document.getElementById('askSend') as HTMLButtonElement;
   const reload = document.getElementById('askReload') as HTMLButtonElement;
   const status = document.getElementById('askStatus')!;
@@ -146,8 +148,15 @@ export function createMeetAsk() {
   }
 
   function syncForm() {
+    const wasDisabled = send.disabled;
     question.disabled = !ready;
     send.disabled = !ready || busy || !question.value.trim();
+    if (wasDisabled && !send.disabled && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      send.animate([
+        { transform: 'scale(1)' }, { transform: 'scale(.86)', offset: .35 },
+        { transform: 'scale(1.06)', offset: .7 }, { transform: 'scale(1)' },
+      ], { duration: 460, easing: 'ease-out' });
+    }
     newQuestion.disabled = !replyTo || busy;
     documents.hidden = choices.childElementCount === 0;
     reload.disabled = busy;
@@ -171,6 +180,7 @@ export function createMeetAsk() {
     const room = context;
     if (!room || busy) return;
     busy = true;
+    form.classList.toggle('is-gen', !!pending);
     reload.hidden = true;
     syncForm();
     showStatus(message, false, !!pending);
@@ -193,6 +203,7 @@ export function createMeetAsk() {
     } finally {
       if (context === room) {
         busy = false;
+        form.classList.remove('is-gen');
         syncForm();
       }
     }
@@ -314,6 +325,18 @@ export function createMeetAsk() {
     answers.querySelector('.ask-failed')?.remove();
     answers.append(card);
     welcome.hidden = true;
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      const fly = line('div', question.value, 'u452-fly');
+      fly.setAttribute('aria-hidden', 'true');
+      fly.style.height = `${question.clientHeight}px`;
+      composer.append(fly);
+      fly.scrollTop = question.scrollTop;
+      const motion = fly.animate([
+        { opacity: 1, transform: 'none' },
+        { opacity: 0, transform: 'translateY(-22px) scale(.97)' },
+      ], { duration: 420, easing: 'cubic-bezier(.3,.6,.3,1)', fill: 'forwards' });
+      motion.onfinish = () => fly.remove();
+    }
     question.value = '';
     question.focus({ preventScroll: true });
     feed.scrollTop = feed.scrollHeight;
@@ -342,6 +365,8 @@ export function createMeetAsk() {
     context?.lifetime.abort();
     context = null;
     busy = false;
+    form.classList.remove('is-gen');
+    composer.querySelector('.u452-fly')?.remove();
     question.value = '';
     clearResults();
     reload.hidden = true;

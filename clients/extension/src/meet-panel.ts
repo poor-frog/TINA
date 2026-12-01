@@ -1,3 +1,4 @@
+// Lucian UX/UI Prompt #416 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#416
 import { createTranscriptFeed } from './transcript-feed';
 import { botFetch, hasOwnedBotInRoom, listBotMeetings, readBotProcessedNotes, readBotRecap, readBotSpeakerLinks, readBotTranscript, stopBotMeeting, watchBotTranscript, type BotConnection, type BotMeeting, type BotProcessedNotes, type BotSpeakerLink } from './bot-transcript';
 import { ACCOUNT_KEY, DEFAULT_GATEWAY, DEFAULT_TERMINAL, sessionCommand, storedAccount } from './extension-session';
@@ -48,6 +49,7 @@ let scope = 0;
 let stopping = false;
 let disposed = false;
 let activePanelView: PanelView = 'transcript';
+let tabMotion: Animation | undefined;
 let notesSnapshot: BotProcessedNotes | null = null;
 let storedRecap = '';
 let recapError = false;
@@ -806,13 +808,30 @@ function startNotesPolling(): void {
 
 function selectPanelView(view: PanelView): void {
   if (view === activePanelView) return;
+  const forward = panelViews.indexOf(view) > panelViews.indexOf(activePanelView);
+  const thumb = $('panelTabThumb');
+  const previous = thumb.getBoundingClientRect();
+  tabMotion?.cancel();
   activePanelView = view;
   $('askNewQuestion').hidden = view !== 'ask';
   for (const name of panelViews) {
     const tab = $(name + 'Tab');
     tab.setAttribute('aria-selected', String(name === view));
     tab.tabIndex = name === view ? 0 : -1;
-    $(name + 'View').hidden = name !== view;
+    const pane = $(name + 'View');
+    pane.hidden = name !== view;
+    if (name === view) pane.dataset.u416Slide = forward ? 'forward' : 'back';
+    else delete pane.dataset.u416Slide;
+  }
+  const target = thumb.getBoundingClientRect();
+  if (target.width && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    const transform = (left: number, right: number) => `translateX(${left - target.left}px) scaleX(${(right - left) / target.width})`;
+    const offset = panelViews.indexOf(view) * 100;
+    tabMotion = thumb.animate([
+      { transform: `translateX(${offset}%) ${transform(previous.left, previous.right)}` },
+      { transform: `translateX(${offset}%) ${transform(Math.min(previous.left, target.left), Math.max(previous.right, target.right))}`, offset: 380 / 620 },
+      { transform: `translateX(${offset}%)` },
+    ], { duration: 620, easing: 'cubic-bezier(.3,1.25,.45,1)' });
   }
   if (view === 'notes') startNotesPolling();
   else stopNotesPolling();
