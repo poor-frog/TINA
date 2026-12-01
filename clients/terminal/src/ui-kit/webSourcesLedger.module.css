@@ -1,0 +1,258 @@
+/* Hallmark · component: web-sources-ledger · genre: modern-minimal · theme: TINA Obsidian Teal · states: 5 · contrast: pass · v2.0.0 */
+/* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 · weakest: none, hairline editorial ledger preserves open agent prose across wide Ask Tina and narrow sidebars */
+/* Hallmark · waive 26b · citation disclosure contains external links only · empty, loading and error states belong to the parent message stream */
+
+.root {
+  --ws-ink: var(--tw-text, var(--t1));
+  --ws-ink-2: var(--tw-text-2, var(--t2));
+  --ws-muted: var(--tw-text-3, var(--t3));
+  --ws-rule: var(--tw-line, var(--line));
+  --ws-rule-soft: var(--tw-line-soft, var(--line));
+  --ws-hover: var(--panel2, var(--tw-raised));
+  --ws-active: var(--tw-raised, var(--panel2));
+  --ws-count-bg: var(--tw-chrome, var(--panel2));
+  --ws-accent: var(--accent, var(--brand));
+  --ws-focus: var(--focus, var(--accent));
+  --ws-target: 2.75rem;
+  --ws-icon-sm: 0.875rem;
+  --ws-icon-md: 1rem;
+  --ws-radius-pill: 9999px;
+  --ws-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --ws-dur-fast: var(--quick, 120ms);
+  --ws-dur-base: 180ms;
+
+  width: 100%;
+  min-width: 0;
+  margin: var(--space-4) 0 var(--space-2);
+  container-type: inline-size;
+  container-name: web-sources;
+}
+
+:global(.tina-web) .root {
+  --ws-accent: var(--tw-mint);
+  --ws-focus: var(--tw-mint);
+  --ws-hover: color-mix(in srgb, var(--tw-text) 5%, transparent);
+  --ws-active: color-mix(in srgb, var(--tw-text) 9%, transparent);
+  --ws-count-bg: var(--tw-chrome);
+}
+
+:global(html[data-theme="light"] .tina-web) .root {
+  --ws-accent: var(--tw-teal);
+  --ws-focus: var(--tw-teal);
+  --ws-hover: color-mix(in srgb, var(--tw-text) 5%, transparent);
+  --ws-active: color-mix(in srgb, var(--tw-text) 9%, transparent);
+  --ws-count-bg: var(--tw-raised);
+}
+
+.disclosure {
+  border-top: 1px solid var(--ws-rule);
+  padding-top: var(--space-1);
+}
+
+.summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: var(--ws-target);
+  padding: var(--space-2);
+  border-radius: var(--radius-small);
+  cursor: pointer;
+  user-select: none;
+  transition: background-color var(--ws-dur-fast) var(--ws-ease), color var(--ws-dur-fast) var(--ws-ease);
+}
+
+.summary::-webkit-details-marker {
+  display: none;
+}
+
+.summary:hover {
+  background-color: var(--ws-hover);
+}
+
+.summary:active {
+  background-color: var(--ws-active);
+}
+
+.summary:focus-visible {
+  outline: 2px solid var(--ws-focus);
+  outline-offset: 2px;
+}
+
+.summaryMain {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.heading {
+  font-size: var(--ui-type-label);
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--ws-ink-2);
+  overflow-wrap: break-word;
+  min-width: 0;
+  transition: color var(--ws-dur-fast) var(--ws-ease);
+}
+
+.count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(var(--space-1) / 2) var(--space-2);
+  border-radius: var(--ws-radius-pill);
+  background-color: var(--ws-count-bg);
+  color: var(--ws-muted);
+  font-size: var(--ui-type-meta);
+  font-weight: 500;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+
+.chevron {
+  width: var(--ws-icon-md);
+  height: var(--ws-icon-md);
+  color: var(--ws-muted);
+  flex-shrink: 0;
+  transition: transform var(--ws-dur-base) var(--ws-ease), color var(--ws-dur-fast) var(--ws-ease);
+}
+
+.summary:hover .heading,
+.summary:hover .chevron {
+  color: var(--ws-ink);
+}
+
+.disclosure[open] > .summary .chevron {
+  transform: rotate(180deg);
+}
+
+.list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.row {
+  border-top: 1px solid var(--ws-rule-soft);
+}
+
+.link {
+  display: grid;
+  grid-template-columns: var(--space-4) minmax(0, 1fr) auto var(--ws-icon-sm);
+  align-items: baseline;
+  column-gap: var(--space-3);
+  row-gap: calc(var(--space-1) / 2);
+  min-height: var(--ws-target);
+  padding: var(--space-3) var(--space-2);
+  border-radius: var(--radius-small);
+  color: var(--ws-ink);
+  text-decoration: none;
+  transition: background-color var(--ws-dur-fast) var(--ws-ease), color var(--ws-dur-fast) var(--ws-ease);
+}
+
+.link:hover {
+  background-color: var(--ws-hover);
+}
+
+.link:active {
+  background-color: var(--ws-active);
+}
+
+.link:focus-visible {
+  outline: 2px solid var(--ws-focus);
+  outline-offset: 2px;
+}
+
+.index {
+  font-size: var(--ui-type-meta);
+  font-weight: 500;
+  color: var(--ws-muted);
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+
+.title {
+  font-size: var(--ui-type-label);
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--ws-ink);
+  overflow-wrap: break-word;
+  min-width: 0;
+  transition: color var(--ws-dur-fast) var(--ws-ease);
+}
+
+.host {
+  font-size: var(--ui-type-meta);
+  color: var(--ws-muted);
+  white-space: nowrap;
+  transition: color var(--ws-dur-fast) var(--ws-ease);
+}
+
+.ext {
+  width: var(--ws-icon-sm);
+  height: var(--ws-icon-sm);
+  color: var(--ws-muted);
+  opacity: 0.65;
+  flex-shrink: 0;
+  align-self: start;
+  margin-top: calc(var(--space-1) / 2);
+  transition: opacity var(--ws-dur-fast) var(--ws-ease), color var(--ws-dur-fast) var(--ws-ease), transform var(--ws-dur-fast) var(--ws-ease);
+}
+
+.link:hover .title {
+  color: var(--ws-accent);
+}
+
+.link:hover .host {
+  color: var(--ws-ink-2);
+}
+
+.link:hover .ext {
+  color: var(--ws-accent);
+  opacity: 1;
+  transform: translate(1px, -1px);
+}
+
+@container web-sources (max-width: 30rem) {
+  .link {
+    grid-template-columns: var(--space-4) minmax(0, 1fr) var(--ws-icon-sm);
+    align-items: start;
+  }
+
+  .index {
+    padding-top: calc(var(--space-1) / 2);
+  }
+
+  .title {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .host {
+    grid-column: 2;
+    grid-row: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .ext {
+    grid-column: 3;
+    grid-row: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .summary,
+  .heading,
+  .chevron,
+  .link,
+  .title,
+  .host,
+  .ext {
+    transition-duration: 0.01ms;
+  }
+}

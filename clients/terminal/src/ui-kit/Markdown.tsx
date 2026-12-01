@@ -8,6 +8,7 @@
 "use client";
 import { Fragment, useState, type ReactNode } from "react";
 import { Card, CardGroup, InternalLink, Wikilink, isInternalHref, useOpenEntity } from "./docLinks";
+import { WebSourcesLedger, matchWebSourcesBlock } from "./WebSourcesLedger";
 
 // A workspace-doc path in inline code → clickable to open the doc. Matches Knowledge docs by any
 // spelling the agent uses (relative `kg/entities/x.md`, `notes/...md`, `wiki/...md`, or verbatim
@@ -291,6 +292,20 @@ export function Markdown({ children, style }: { children: string; style?: React.
       i++; continue;
     }
 
+    // web sources bibliography block (Editorial Source Ledger)
+    const webSources = matchWebSourcesBlock(lines, i);
+    if (webSources) {
+      blocks.push(
+        <WebSourcesLedger
+          key={key++}
+          heading={webSources.heading}
+          items={webSources.items}
+        />,
+      );
+      i = webSources.nextIndex;
+      continue;
+    }
+
     // heading
     const h = line.match(/^(#{1,4})\s+(.*)$/);
     if (h) {
@@ -395,7 +410,7 @@ export function Markdown({ children, style }: { children: string; style?: React.
 
     // paragraph — gather consecutive plain lines until a blank or a block starter
     const para: string[] = [];
-    while (i < lines.length && !/^\s*$/.test(lines[i]) && !/^\s*```/.test(lines[i]) && !/^(#{1,4})\s+/.test(lines[i]) && !/^\s*>/.test(lines[i]) && !/^\s*[-*]\s+/.test(lines[i]) && !/^\s*\d+[.)]\s+/.test(lines[i]) && !/^\s*([-*_])(\s*\1){2,}\s*$/.test(lines[i]) && !CARD_BLOCK_START.test(lines[i]) && !tableStart(lines, i)) {
+    while (i < lines.length && !/^\s*$/.test(lines[i]) && !/^\s*```/.test(lines[i]) && !/^(#{1,4})\s+/.test(lines[i]) && !/^\s*>/.test(lines[i]) && !/^\s*[-*]\s+/.test(lines[i]) && !/^\s*\d+[.)]\s+/.test(lines[i]) && !/^\s*([-*_])(\s*\1){2,}\s*$/.test(lines[i]) && !CARD_BLOCK_START.test(lines[i]) && !tableStart(lines, i) && !matchWebSourcesBlock(lines, i)) {
       para.push(lines[i]); i++;
     }
     blocks.push(

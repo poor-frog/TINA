@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { Markdown } from '../Markdown';
 
 afterEach(cleanup);
@@ -23,4 +23,67 @@ it('renders fenced code blocks with language header and working Copy code button
 
   fireEvent.click(screen.getByRole('button', { name: 'Copy code' }));
   expect(writeText).toHaveBeenCalledWith('print("hello tina")');
+});
+
+it('upgrades backend web bibliography into an interactive Editorial Source Ledger', () => {
+  const md = [
+    'I do not see any decisions in the notes for this meeting.',
+    '',
+    'Nguồn web đã mở/tra cứu:',
+    '- [Google Workspace Updates: New ways to customize AI-generated meeting notes](https://workspaceupdates.googleblog.com/2026/04/new-ways-to-customize-ai-generated-meeting-notes.html)',
+    '- [Gemini Notes in Google Meet: How They Work, Who Sees Them](https://www.reline.so/blog/gemini-notes-in-google-meet)',
+    '- [Python \\[Path\\]\\(guide\\)](https://docs.python.org/3/library/pathlib.html)',
+  ].join('\n');
+
+  const { container } = render(<Markdown>{md}</Markdown>);
+  const details = container.querySelector('details');
+  expect(details).toBeTruthy();
+  expect(details?.open).toBe(true);
+
+  const summary = container.querySelector('summary');
+  expect(summary).toBeTruthy();
+  expect(within(summary!).getByText('Nguồn web đã tra cứu')).toBeTruthy();
+  expect(within(summary!).getByText('3')).toBeTruthy();
+  expect(screen.getByText('workspaceupdates.googleblog.com')).toBeTruthy();
+  expect(screen.getByText('reline.so')).toBeTruthy();
+  expect(screen.getByText('Python [Path](guide)')).toBeTruthy();
+
+  const links = screen.getAllByRole('link');
+  expect(links).toHaveLength(3);
+  expect(links[0].getAttribute('href')).toBe(
+    'https://workspaceupdates.googleblog.com/2026/04/new-ways-to-customize-ai-generated-meeting-notes.html',
+  );
+  expect(links[0].getAttribute('target')).toBe('_blank');
+  expect(links[0].getAttribute('rel')).toContain('noopener');
+
+  fireEvent.click(summary!);
+  expect(details?.open).toBe(false);
+  fireEvent.click(summary!);
+  expect(details?.open).toBe(true);
+});
+
+it('supports English and bold/heading web source labels', () => {
+  const md = [
+    '### Web sources',
+    '',
+    '1. [Google Meet Help](https://support.google.com/meet/answer/14754931)',
+  ].join('\n');
+
+  const { container } = render(<Markdown>{md}</Markdown>);
+  expect(container.querySelector('details')?.open).toBe(true);
+  expect(screen.getByText('Web sources')).toBeTruthy();
+  expect(screen.getByText('support.google.com')).toBeTruthy();
+});
+
+it('falls back to a standard list when items include extra commentary or non-HTTP links', () => {
+  const md = [
+    'Sources:',
+    '- [Google Meet Help](https://support.google.com/meet/answer/14754931) — see section 2',
+    '- [Local doc](kg/entities/meet.md)',
+  ].join('\n');
+
+  const { container } = render(<Markdown>{md}</Markdown>);
+  expect(container.querySelector('details')).toBeNull();
+  expect(container.querySelector('ul')).toBeTruthy();
+  expect(screen.getByText(/see section 2/)).toBeTruthy();
 });
