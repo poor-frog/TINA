@@ -138,3 +138,62 @@ def test_sentence_window_keeps_two_neighbors_but_never_crosses_meeting_or_time()
     assert {s['key'] for s in pack['items']} == {'a', 'b', 'c'}
     assert 'PRIVATE' not in json.dumps(pack)
     assert all(s['fingerprint'] == s['key'] and s['revision'] == 2 for s in pack['items'])
+
+
+def test_radius_interleaved_neighbor_windows_give_every_anchor_immediate_context():
+    from shared.voice_knowledge import voice_sources
+
+    now_ms = 1_000_000
+    rows = []
+    # Build 8 distant clusters (60s apart) each with 5 segments: [a-2, a-1, anchor, a+1, a+2].
+    for c in range(8):
+        base_ms = 100_000 + c * 60_000
+        for offset in range(-2, 3):
+            idx = len(rows)
+            text = f'Chủ đề alpha dự án nhóm {c}' if offset == 0 else f'Ngữ cảnh kế cận {c} lệch {offset}'
+            rows.append({
+                'key': f'c{c}:{offset}', 'fingerprint': f'fp{idx}', 'kind': 'transcript',
+                'quote': text, 'start_ms': base_ms + offset * 4000, 'end_ms': base_ms + offset * 4000 + 2000,
+                'current_meeting': True,
+            })
+    # Add 12 recent segments (last 120s) so budget after recent(12) + anchors(8) leaves only 12 window slots.
+    for r in range(12):
+        rows.append({
+            'key': f'recent:{r}', 'fingerprint': f'rfp{r}', 'kind': 'transcript',
+            'quote': f'Trao đổi gần đây số {r}', 'start_ms': now_ms - (12 - r) * 5000,
+            'end_ms': now_ms - (12 - r) * 5000 + 2000, 'current_meeting': True,
+        })
+
+    selected, _ = voice_sources(rows, 'Chủ đề alpha dự án', [], now_ms)
+    selected_keys = {s['key'] for s in selected}
+    assert len(selected) == 32
+    # Every top anchor cluster (0..5) gets at least one immediate ±1 neighbor before cluster 0 takes ±2.
+    r1_clusters = sum(
+        (f'c{c}:-1' in selected_keys or f'c{c}:1' in selected_keys)
+        for c in range(8)
+    )
+    assert r1_clusters >= 6
+
+
+def test_voice_sources_passes_lexical_and_recent_priority_indices_to_semantic():
+    from shared.voice_knowledge import voice_sources
+
+    now_ms = 500_000
+    rows = [
+        {'key': 'k0', 'fingerprint': 'f0', 'kind': 'transcript', 'quote': 'Chào mọi người buổi sáng.',
+         'start_ms': 10_000, 'end_ms': 12_000, 'current_meeting': True},
+        {'key': 'k1', 'fingerprint': 'f1', 'kind': 'transcript', 'quote': 'Minh phụ trách tích hợp Redis.',
+         'start_ms': 50_000, 'end_ms': 55_000, 'current_meeting': True},
+        {'key': 'k2', 'fingerprint': 'f2', 'kind': 'transcript', 'quote': 'Đoạn vừa trao đổi xong.',
+         'start_ms': now_ms - 5_000, 'end_ms': now_ms - 2_000, 'current_meeting': True},
+    ]
+    seen_priority = []
+
+    def fake_semantic(question, sources, *, priority_indices=None):
+        seen_priority.append(list(priority_indices or ()))
+        return [1]
+
+    fake_semantic._accepts_priority = True
+    selected, _ = voice_sources(rows, 'Ai phụ trách Redis?', [], now_ms, semantic=fake_semantic)
+    assert seen_priority == [[1, 2]]
+    assert any(s['key'] == 'k1' for s in selected)

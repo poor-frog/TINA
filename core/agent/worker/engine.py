@@ -950,10 +950,15 @@ def _run_meeting_knowledge(stream, out_topic: str, start: dict) -> None:
                     intent = json.dumps({'question': source['question'], 'pending_clarification': pending,
                         'dialogue_context':dialogue}, ensure_ascii=False) if pending or dialogue else source['question']
                     fast_model = payload.get('voice_fast_model') if isinstance(payload.get('voice_fast_model'), str) else None
-                    ranked, outcome = rerank_voice_sources(intent, source['sources'],
-                        source.get('history', []), source.get('recent_source_ids', []),
-                        lambda prompt: generate(completion_from_env(timeout=4), prompt, RERANK_SYSTEM,
-                                                voice_schema('rerank', source['sources']), model=fast_model))
+                    rerank_remaining = voice_deadline - time.monotonic()
+                    if rerank_remaining >= 1.5:
+                        rerank_timeout = min(6.0, rerank_remaining)
+                        ranked, outcome = rerank_voice_sources(intent, source['sources'],
+                            source.get('history', []), source.get('recent_source_ids', []),
+                            lambda prompt: generate(completion_from_env(timeout=rerank_timeout), prompt, RERANK_SYSTEM,
+                                                    voice_schema('rerank', source['sources']), model=fast_model))
+                    else:
+                        ranked, outcome = source['sources'], 'skipped'
                     metrics.update(input_sources=len(source['sources']), output_sources=len(ranked), outcome=outcome)
                 empty_rank = outcome == 'empty'
                 rerank_pruned = len(ranked) < len(source['sources'])

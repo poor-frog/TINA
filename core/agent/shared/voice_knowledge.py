@@ -496,11 +496,25 @@ def voice_sources(sources, question, history, now_ms, *, semantic=None, dictiona
         for i in indices: groups.setdefault(sources[i].get('meeting_id'),[]).append(i)
         return [i for row in zip_longest(*groups.values()) for i in row if i is not None][:limit]
     rankings['raw'] = balanced([i for i in ranked if scores[i]>0],16)
+    recent = sorted((i for i, source in enumerate(sources) if now_ms > 0 and source['kind'] == 'transcript'
+                     and source.get('current_meeting',True)
+                     and type(source.get('end_ms')) in (int, float) and math.isfinite(source['end_ms'])
+                     and now_ms - 120000 <= stamp(i) <= now_ms + 1000), key=stamp)[-12:]
     if semantic is not None and question.strip():
         semantic_question = question + ('\n' + pending['question'] + '\n' + '\n'.join(pending['replies'])
             if pending else '\n' + history[-1]['question'] if followup and history else '')
         if dialogue: semantic_question = retrieval_query
-        dense = semantic(semantic_question, sources)
+        if getattr(semantic, '_accepts_priority', False):
+            priority = list(dict.fromkeys([
+                *rankings.get('raw', ()),
+                *rankings.get('vietnamese', ()),
+                *rankings.get('alias', ()),
+                *rankings.get('character', ()),
+                *reversed(recent),
+            ]))
+            dense = semantic(semantic_question, sources, priority_indices=priority)
+        else:
+            dense = semantic(semantic_question, sources)
         dense = list(dict.fromkeys(i for i in dense if type(i) is int and 0 <= i < len(sources)))[:16]
         rankings['semantic'] = dense
     if retrieval_version == 'v1':
@@ -515,17 +529,15 @@ def voice_sources(sources, question, history, now_ms, *, semantic=None, dictiona
             quote = unicodedata.normalize('NFKC', sources[i]['quote']).casefold()
             fused[i] += .02 * sum(entity in quote for entity in entities) / 61
     lexical = sorted(fused, key=lambda i: (-fused[i], -scores[i], -stamp(i), i))
-    recent = sorted((i for i, source in enumerate(sources) if now_ms > 0 and source['kind'] == 'transcript'
-                     and source.get('current_meeting',True)
-                     and type(source.get('end_ms')) in (int, float) and math.isfinite(source['end_ms'])
-                     and now_ms - 120000 <= stamp(i) <= now_ms + 1000), key=stamp)[-12:]
     anchors = balanced(lexical,8)
     if followup:
         refs = {ref['key'] for turn in history for ref in turn['sources']}
         anchors = list(dict.fromkeys([i for i, s in enumerate(sources) if s['key'] in refs] + anchors))
     candidates = list(recent) + anchors
-    for i in anchors:
-        candidates.extend(window_indices(sources, i, radius=1 if retrieval_version == 'v1' else 2))
+    # Expand radius-1 neighbors for every anchor before radius-2 so lower anchors are not starved.
+    for radius in ((1,) if retrieval_version == 'v1' else (1, 2)):
+        for i in anchors:
+            candidates.extend(window_indices(sources, i, radius=radius))
     selected, size, seen = [], 0, set()
     for i in candidates:
         if i in seen: continue

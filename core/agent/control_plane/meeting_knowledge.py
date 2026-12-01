@@ -28,7 +28,7 @@ from shared.voice_knowledge import (voice_sources, current_history, validate_voi
     voice_failure, FAILURES, voice_tool_calls, lookup_voice_sources, assistant_reply, voice_chunks, context_handle,
     pending_clarification, semantic_assistant_intent, dialogue_context)
 from llm import safe_web_source
-from control_plane.voice_retrieval import semantic_rank
+from control_plane.voice_retrieval import semantic_rank, schedule_index
 from shared.voice_lexical import domain_dictionary
 from shared.voice_evidence import evidence_pack
 from shared.voice_tools import SEARCH_TOOLS, parse_search_query
@@ -929,7 +929,7 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
 
     def semantic_for(row, policy, *, turn_id=None):
         scope = f"{row['user_id']}:{row['id']}"
-        def rank(question, sources):
+        def rank(question, sources, *, priority_indices=None):
             with voice_span('semantic_retrieval') as metrics:
                 cache_key = None
                 if turn_id and sources:
@@ -945,7 +945,10 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
                             result = list(cached[1])
                             metrics.update(input_sources=len(sources), output_sources=len(result), cache_hit=True)
                             return result
-                result = semantic_rank(scope, question, sources)
+                if priority_indices and getattr(semantic_rank, '_accepts_priority', False):
+                    result = semantic_rank(scope, question, sources, priority_indices=priority_indices)
+                else:
+                    result = semantic_rank(scope, question, sources)
                 if cache_key is not None and result:
                     with turn_semantic_lock:
                         turn_semantic_cache[cache_key] = (time.monotonic(), tuple(result))
@@ -954,6 +957,7 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
                             turn_semantic_cache.popitem(last=False)
                 metrics.update(input_sources=len(sources), output_sources=len(result))
                 return result
+        rank._accepts_priority = True
         return rank
 
     def voice_complete(request, policy, text):
@@ -1455,6 +1459,7 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
         now_ms = int(time.time() * 1000)
         if kind == 'meeting' and wants_summary(body.question):
             summary_sources = [s for s in candidates if s['kind']=='transcript' and s.get('current_meeting',True)]
+            schedule_index(f"{row['user_id']}:{row['id']}", summary_sources)
             turn_id = request.headers.get('x-tina-voice-request-id')
             if turn_id:
                 try: turn_id = str(uuid.UUID(turn_id))

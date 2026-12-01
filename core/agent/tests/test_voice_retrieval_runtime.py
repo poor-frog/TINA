@@ -188,3 +188,101 @@ def test_prewarm_async_skips_when_assets_missing_and_loads_when_present(tmp_path
         time.sleep(0.01)
     assert loaded == [tmp_path]
     assert isinstance(retrieval._encoder, FakeEncoder)
+
+
+def test_sliding_two_hour_cache_ttl_survives_long_meeting_and_refreshes_on_hit(monkeypatch):
+    import numpy as np
+    from collections import OrderedDict
+
+    clock = [1000.0]
+    monkeypatch.setattr(retrieval.time, 'monotonic', lambda: clock[0])
+    enc = retrieval.Encoder.__new__(retrieval.Encoder)
+    enc.np = np
+    enc.cache = OrderedDict()
+    enc.last_indexed = 0
+    passage_embeds = []
+
+    def fake_embed(texts, prefix):
+        if prefix == 'passage':
+            passage_embeds.extend(texts)
+        return [np.array([1.0, 0.0], dtype=np.float32) for _ in texts]
+
+    enc.embed = fake_embed
+    rows = [{'key': 'seg:0', 'fingerprint': 'fp0', 'quote': 'Ngân sách dự án là 200 triệu.'}]
+
+    assert enc.rank('m1', 'ngân sách', rows) == [0]
+    assert len(passage_embeds) == 1
+
+    # After 45 minutes (> old 900s TTL), cache hit stays valid and refreshes sliding TTL.
+    clock[0] += 2700.0
+    assert enc.rank('m1', 'ngân sách', rows) == [0]
+    assert len(passage_embeds) == 1
+
+    # Another 90 minutes later (total 135m since creation, 90m since last hit < 2h): still cached!
+    clock[0] += 5400.0
+    assert enc.rank('m1', 'ngân sách', rows) == [0]
+    assert len(passage_embeds) == 1
+
+    # After > 2 hours of inactivity: evicted and re-embedded cleanly.
+    clock[0] += 7201.0
+    assert enc.rank('m1', 'ngân sách', rows) == [0]
+    assert len(passage_embeds) == 2
+
+
+def test_priority_indices_embed_synchronously_first_and_queue_large_backlog_without_drop(monkeypatch):
+    import numpy as np
+    from collections import OrderedDict
+
+    clock = [100.0]
+
+    def fake_monotonic():
+        return clock[0]
+
+    enc = retrieval.Encoder.__new__(retrieval.Encoder)
+    enc.np = np
+    enc.cache = OrderedDict()
+    enc.last_indexed = 0
+    embedded_batches = []
+
+    def fake_embed(texts, prefix):
+        if prefix == 'passage':
+            embedded_batches.append(list(texts))
+            clock[0] += 0.5  # Exceed sync budget after first batch.
+        return [np.array([1.0, 0.0], dtype=np.float32) for _ in texts]
+
+    queued = []
+    enc.embed = fake_embed
+    monkeypatch.setattr(retrieval.time, 'monotonic', fake_monotonic)
+    monkeypatch.setattr(retrieval, '_encoder', enc)
+    monkeypatch.setattr(retrieval, '_failed', False)
+    monkeypatch.setattr(retrieval, '_retry_at', 0.0)
+    monkeypatch.setattr(retrieval, '_lock', threading.Lock())
+    monkeypatch.setattr(retrieval, '_schedule_background_index', lambda _enc, items: queued.extend(items))
+
+    rows = [{'key': f'seg:{i}', 'fingerprint': f'fp{i}', 'quote': f'quote {i}'} for i in range(350)]
+    ranked = retrieval.semantic_rank('long-meeting', 'query', rows, priority_indices=[340, 200, 50])
+    assert len(embedded_batches) == 1
+    assert embedded_batches[0][:3] == ['quote 340', 'quote 200', 'quote 50']
+    assert {340, 200, 50} <= set(ranked)
+    # Remaining 342 segments (> old 256 cap) are queued without dropping early segments.
+    assert len(queued) == 350 - retrieval._SYNC_BATCH_SIZE
+    assert retrieval._BG_MAX_PENDING >= 2048
+
+
+def test_schedule_index_proactively_queues_uncached_segments_without_blocking(monkeypatch):
+    from collections import OrderedDict
+
+    enc = retrieval.Encoder.__new__(retrieval.Encoder)
+    enc.cache = OrderedDict({('m99', 'seg:0', 'fp0'): (100.0, None)})
+    queued = []
+    monkeypatch.setattr(retrieval, '_encoder', enc)
+    monkeypatch.setattr(retrieval, '_lock', threading.Lock())
+    monkeypatch.setattr(retrieval, '_schedule_background_index', lambda _enc, items: queued.extend(items))
+
+    rows = [
+        {'key': 'seg:0', 'fingerprint': 'fp0', 'quote': 'already cached'},
+        {'key': 'seg:1', 'fingerprint': 'fp1', 'quote': 'fresh segment'},
+        {'key': 'seg:2', 'fingerprint': 'fp2', 'quote': '   '},
+    ]
+    assert retrieval.schedule_index('m99', rows) == 1
+    assert queued == [(('m99', 'seg:1', 'fp1'), 'fresh segment')]

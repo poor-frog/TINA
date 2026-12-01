@@ -48,7 +48,7 @@ def summary_parts(sources):
                                    s.get('parent_key', s['key']), s.get('char_start', 0)))
     parts, part, size = [], [], 0
     for source in transcript:
-        if part and (len(part) >= 12 or size + len(source['quote']) > 12000):
+        if part and (len(part) >= 36 or size + len(source['quote']) > 12000):
             parts.append(part); part, size = [], 0
         part.append(source); size += len(source['quote'])
     if part: parts.append(part)

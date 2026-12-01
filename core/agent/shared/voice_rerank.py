@@ -14,6 +14,19 @@ invent IDs, call tools or rewrite sources. Return an empty list if no excerpt is
 
 _HYBRID_SKIP_MAX_SOURCES = 20
 _HYBRID_SKIP_MAX_CHARS = 12000
+_RERANK_SOURCE_FIELDS = (
+    'id', 'kind', 'quote', 'speaker_name', 'start_ms', 'end_ms', 'path',
+    'meeting_id', 'meeting_title', 'meeting_start_time', 'approved_action',
+    'calculation_query',
+)
+
+
+def compact_rerank_sources(sources):
+    """Strip internal hashes/retrieval metadata from RERANK_SYSTEM prompts to cut token bloat."""
+    return [
+        {k: s[k] for k in _RERANK_SOURCE_FIELDS if k in s and s[k] is not None}
+        for s in sources
+    ]
 
 
 def _can_skip_hybrid_rerank(sources) -> bool:
@@ -36,7 +49,11 @@ def rerank_voice_sources(question, sources, history, recent_ids, complete):
     if len(sources) <= 8 or _can_skip_hybrid_rerank(sources):
         return sources, 'skipped'
     try:
-        raw = complete(json.dumps({'question': question, 'sources': sources, 'history': history}, ensure_ascii=False))
+        raw = complete(json.dumps({
+            'question': question,
+            'sources': compact_rerank_sources(sources),
+            'history': history,
+        }, ensure_ascii=False))
         body = json.loads(raw)
         ids = body.get('source_ids') if isinstance(body, dict) and set(body) == {'source_ids'} else None
         by_id = {s['id']: s for s in sources}

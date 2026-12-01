@@ -17,11 +17,12 @@ FILES = {
 DIRECTORY = Path(os.environ.get('TINA_VOICE_EMBED_DIR', Path.home() / '.cache/tina/voice-retrieval'))
 log = logging.getLogger(__name__)
 _lock = threading.Lock()
-_LOCK_TIMEOUT = 0.25
+_LOCK_TIMEOUT = 0.50
 _SYNC_INDEX_BUDGET_SEC = 0.35
-_SYNC_BATCH_SIZE = 4
+_SYNC_BATCH_SIZE = 8
 _BG_BATCH_SIZE = 4
-_BG_MAX_PENDING = 256
+_BG_MAX_PENDING = 2048
+_CACHE_TTL_SEC = 7200.0
 _encoder = None
 _failed = False
 _retry_at = 0.0
@@ -107,14 +108,21 @@ class Encoder:
             result.append(vector / norm)
         return result
 
-    def rank(self, scope, question, sources):
+    def rank(self, scope, question, sources, *, priority_indices=None):
         now = time.monotonic()
         for key, (created, _) in list(self.cache.items()):
-            if now - created >= 900: del self.cache[key]
+            if now - created >= _CACHE_TTL_SEC: del self.cache[key]
         query = self.embed([question], 'query')[0]
         deadline = time.monotonic() + _SYNC_INDEX_BUDGET_SEC
         keys = [(scope, s['key'], s['fingerprint']) for s in sources]
-        missing = [i for i, k in enumerate(keys) if k not in self.cache]
+        missing_set = {i for i, k in enumerate(keys) if k not in self.cache}
+        missing = []
+        if priority_indices:
+            for idx in priority_indices:
+                if type(idx) is int and idx in missing_set:
+                    missing.append(idx)
+                    missing_set.remove(idx)
+        missing.extend(i for i in range(len(keys)) if i in missing_set)
         # Bound synchronous cold indexing on the live voice path; fill the rest asynchronously.
         indexed_missing = 0
         for start in range(0, len(missing), _SYNC_BATCH_SIZE):
@@ -133,8 +141,8 @@ class Encoder:
         for i, key in enumerate(keys):
             cached = self.cache.pop(key, None)
             if cached is None: continue
-            created, vector = cached
-            self.cache[key] = cached; indexed += 1
+            _, vector = cached
+            self.cache[key] = (now, vector); indexed += 1
             similarity = float(vector @ query)
             if similarity >= .75: ranked.append((i, similarity))
         ranked.sort(key=lambda row: (-row[1], row[0]))
@@ -235,7 +243,33 @@ def prewarm_async(directory=None) -> bool:
     return True
 
 
-def semantic_rank(scope, question, sources):
+def schedule_index(scope, sources) -> int:
+    """Proactively queue uncached meeting/document excerpts for background embedding without blocking."""
+    if not sources or _encoder is None:
+        return 0
+    if not _lock.acquire(timeout=0.01):
+        return 0
+    try:
+        enc = _encoder
+        if enc is None:
+            return 0
+        items = []
+        for s in sources:
+            quote = s.get('quote')
+            if not isinstance(quote, str) or not quote.strip():
+                continue
+            key = (scope, s['key'], s['fingerprint'])
+            if key not in enc.cache:
+                items.append((key, quote))
+    finally:
+        _lock.release()
+    if not items:
+        return 0
+    _schedule_background_index(enc, items[:_BG_MAX_PENDING])
+    return min(len(items), _BG_MAX_PENDING)
+
+
+def semantic_rank(scope, question, sources, *, priority_indices=None):
     global _encoder, _failed, _retry_at
     if not sources: return []
     if not _lock.acquire(timeout=_LOCK_TIMEOUT):
@@ -244,7 +278,8 @@ def semantic_rank(scope, question, sources):
     try:
         if time.monotonic() < _retry_at: return []
         if _encoder is None: _encoder = Encoder(DIRECTORY)
-        ranked = _encoder.rank(scope, question, sources)
+        ranked = (_encoder.rank(scope, question, sources, priority_indices=priority_indices)
+                  if priority_indices else _encoder.rank(scope, question, sources))
         _failed, _retry_at = False, 0.0
         return ranked
     except Exception as exc:
@@ -255,6 +290,9 @@ def semantic_rank(scope, question, sources):
         return []
     finally:
         _lock.release()
+
+
+semantic_rank._accepts_priority = True
 
 
 if __name__ == '__main__':

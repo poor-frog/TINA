@@ -115,3 +115,28 @@ def test_busy_background_pool_waits_for_a_slot_then_finishes_without_another_req
             assert future.result(timeout=3) == (['finished'], 1)
     finally:
         for _ in range(acquired): summary._slots.release()
+
+
+def test_summary_parts_packs_short_spoken_turns_up_to_36_within_char_budget():
+    from shared.voice_summary import summary_parts
+
+    # 600 short 60-char spoken segments pack into 17 chronological parts instead of 50.
+    short_rows = [
+        {'id': f's{i}', 'key': f'seg:{i}', 'kind': 'transcript', 'quote': 'x' * 60,
+         'start_ms': i * 1000, 'end_ms': i * 1000 + 500}
+        for i in range(600)
+    ]
+    parts = summary_parts(short_rows)
+    assert len(parts) == 17
+    assert all(1 <= len(part) <= 36 for part in parts)
+    assert sum(len(part) for part in parts) == 600
+
+    # Long segments still obey the 12,000-character per-part cap strictly.
+    long_rows = [
+        {'id': f'l{i}', 'key': f'lseg:{i}', 'kind': 'transcript', 'quote': 'y' * 2500,
+         'start_ms': i * 1000, 'end_ms': i * 1000 + 500}
+        for i in range(10)
+    ]
+    long_parts = summary_parts(long_rows)
+    assert len(long_parts) == 3
+    assert all(sum(len(s['quote']) for s in part) <= 12000 for part in long_parts)

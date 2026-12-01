@@ -189,3 +189,52 @@ def test_empty_rank_uncited_refusal_after_format_repair_degrades_to_retrieval_em
     assert result['claims'] == [] and result['reason'] == 'retrieval_empty'
     if pinned:
         assert any('s19' in str(body.get('validation_error', '')) for sys, body in seen if sys == VOICE_FORMAT_SYSTEM)
+
+
+def test_rerank_strips_hash_and_retrieval_bloat_from_prompt_while_returning_originals():
+    rows = [
+        {
+            'id': f's{i}',
+            'key': f'segment:seg-{i}',
+            'kind': 'transcript',
+            'quote': f'Nội dung đoạn {i}.',
+            'speaker_name': 'Lan',
+            'start_ms': i * 1000,
+            'end_ms': i * 1000 + 500,
+            'fingerprint': 'a' * 64,
+            'audio_fingerprint': 'b' * 64,
+            'parent_fingerprint': 'c' * 64,
+            'document_sha256': 'd' * 64,
+            'parent_key': f'parent-{i}',
+            'context_handle': 'ctx-' + 'e' * 64,
+            'segment_id': f'seg-{i}',
+            'revision': 2,
+            'speaker_id': 'spk-1',
+            'speaker_revision': 1,
+            'audio_available': True,
+            'retrieval': {'version': 'v2', 'weighted_rrf': 0.01, 'ranks': {'raw': 1}},
+        }
+        for i in range(12)
+    ]
+    seen_prompts = []
+
+    def complete(raw):
+        seen_prompts.append(json.loads(raw))
+        return '{"source_ids":["s7","s2"]}'
+
+    selected, outcome = rerank_voice_sources('Ai làm đoạn 7?', rows, [], [], complete)
+    assert outcome == 'applied'
+    assert len(seen_prompts) == 1
+    sent_sources = seen_prompts[0]['sources']
+    assert len(sent_sources) == 12
+    forbidden = {
+        'fingerprint', 'audio_fingerprint', 'parent_fingerprint', 'document_sha256',
+        'key', 'parent_key', 'context_handle', 'segment_id', 'revision',
+        'speaker_id', 'speaker_revision', 'audio_available', 'retrieval',
+    }
+    for item in sent_sources:
+        assert not (forbidden & set(item))
+        assert {'id', 'kind', 'quote', 'speaker_name', 'start_ms', 'end_ms'} <= set(item)
+    # Returned objects retain exact original references and full metadata.
+    assert selected == [rows[7], rows[2]]
+    assert selected[0] is rows[7] and selected[1] is rows[2]
