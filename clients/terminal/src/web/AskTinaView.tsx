@@ -84,6 +84,7 @@ function meetingScopeDate(meeting: MeetingMock): string {
 export type AskTinaPrompt = {
   text: string;
   mode: "send" | "draft";
+  startNew?: boolean;
   meetingId?: string;
   focus?: MeetingFocus;
 };
@@ -158,7 +159,9 @@ export function AskTinaView({
   onActivityChange?: (status: AskActivityStatus) => void;
 }) {
   const starterId = useId();
-  const bootSessionRef = useRef<string | null>(readAskSessionFromUrl() ?? readStoredAskSession());
+  const bootSessionRef = useRef<string | null>(
+    initialPrompt?.startNew ? null : readAskSessionFromUrl() ?? readStoredAskSession(),
+  );
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [sessionQuery, setSessionQuery] = useState("");
   const [activeSession, setActiveSession] = useState<string>(() => bootSessionRef.current ?? newSessionId());
@@ -193,6 +196,7 @@ export function AskTinaView({
 
   const abortRef = useRef<AbortController | null>(null);
   const historyRef = useRef<AbortController | null>(null);
+  const initialPromptSessionRef = useRef<{ prompt: AskTinaPrompt; session: string } | null>(null);
   const dictRef = useRef<StreamingDictation | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -936,21 +940,6 @@ export function AskTinaView({
     }
   };
 
-  useEffect(() => {
-    if (!initialPrompt) return;
-    const { text, mode, meetingId, focus } = initialPrompt;
-    const draftOnly = mode === "draft" || text.startsWith("/routine");
-    if (!draftOnly && (busy || historyLoading)) return;
-    onConsumeInitialPrompt();
-    const resolvedMeetingId = meetingId ?? focus?.meeting_id;
-    if (resolvedMeetingId) setSelectedMeetingId(resolvedMeetingId);
-    if (draftOnly) {
-      setDraft(text);
-    } else if (text.trim()) {
-      void sendMessage(text, resolvedMeetingId, focus);
-    }
-  }, [initialPrompt, onConsumeInitialPrompt, sendMessage, busy, historyLoading]);
-
   const switchSession = useCallback((sessionId: string, opts?: { persist?: boolean }) => {
     const persist = opts?.persist ?? false;
     inflightRef.current = null;
@@ -1209,6 +1198,39 @@ export function AskTinaView({
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (!initialPrompt || !isActive) return;
+    if (initialPrompt.startNew) {
+      const started = initialPromptSessionRef.current;
+      if (started?.prompt !== initialPrompt) {
+        const session = newSessionId();
+        initialPromptSessionRef.current = { prompt: initialPrompt, session };
+        // Send after the new session and cleared context have rendered.
+        switchSession(session);
+        setDraft("");
+        setSelectedMeetingId("");
+        setIncludeSchedule(false);
+        setMentionedTargets([]);
+        clearAttachments();
+        return;
+      }
+      if (started.session !== activeSession) return;
+    }
+
+    const { text, mode, meetingId, focus } = initialPrompt;
+    const draftOnly = mode === "draft" || text.startsWith("/routine");
+    if (!draftOnly && (busy || historyLoading || abortRef.current || historyRef.current)) return;
+    initialPromptSessionRef.current = null;
+    onConsumeInitialPrompt();
+    const resolvedMeetingId = meetingId ?? focus?.meeting_id;
+    if (resolvedMeetingId) setSelectedMeetingId(resolvedMeetingId);
+    if (draftOnly) {
+      setDraft(text);
+    } else if (text.trim()) {
+      void sendMessage(text, resolvedMeetingId, focus);
+    }
+  }, [activeSession, busy, clearAttachments, historyLoading, initialPrompt, isActive, onConsumeInitialPrompt, sendMessage, switchSession]);
 
   // Follow browser Back/Forward navigation across ?nav=ask&session=...
   useEffect(() => {

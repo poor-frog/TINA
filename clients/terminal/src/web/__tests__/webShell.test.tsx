@@ -1920,6 +1920,74 @@ describe("WebShell production UI (Option A & Option B)", () => {
     expect(storeLink.getAttribute("target")).toBe("_blank");
   });
 
+  it("sends a Home prompt once in a fresh conversation and keeps the old conversation available", async () => {
+    const fetchMock = mockEnvironment({ admin: false });
+    sessionStorage.setItem(ACTIVE_ASK_SESSION_KEY, "sess-alpha");
+    mockStreamChatTurn.mockClear();
+    render(<WebShell />);
+
+    const homeComposer = screen.getByRole("form", { name: "Ask Tina" });
+    const text = "What should I prepare for tomorrow?";
+    fireEvent.change(within(homeComposer).getByRole("textbox"), { target: { value: text } });
+    fireEvent.click(within(homeComposer).getByRole("button", { name: "Send to Ask Tina" }));
+
+    const thread = document.querySelector(".tina-web-ask-thread") as HTMLElement;
+    expect(await within(thread).findByText(text)).toBeTruthy();
+    const session = new URLSearchParams(window.location.search).get("session");
+    expect(session).toMatch(/^web-/);
+    expect(mockStreamChatTurn).toHaveBeenCalledTimes(1);
+    expect(mockStreamChatTurn).toHaveBeenCalledWith(
+      expect.objectContaining({ prompt: text, session, active: undefined }),
+      expect.anything(),
+      expect.anything(),
+    );
+    expect(within(thread).queryByText("Earlier checklist question")).toBeNull();
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/api/chat/reset"))).toBe(false);
+
+    fireEvent.click(await screen.findByText("Q4 Rollout Checklist"));
+    expect(await within(thread).findByText("Earlier checklist question")).toBeTruthy();
+  });
+
+  it("shows the submitted Home prompt while the old chat is still replying", async () => {
+    mockEnvironment({ admin: false });
+    let oldSignal: AbortSignal | undefined;
+    let finishOldTurn!: () => void;
+    mockStreamChatTurn.mockImplementationOnce(async (_req, cb, opts) => {
+      oldSignal = opts?.signal;
+      cb.onStarting();
+      await new Promise<void>((resolve) => { finishOldTurn = resolve; });
+      cb.onStatus?.(null);
+      return { sawVisibleOutput: false, terminal: false, aborted: true };
+    });
+    mockStreamChatTurn.mockImplementationOnce(async (_req, cb) => {
+      cb.onStarting();
+      cb.onReply?.("New answer from Tina.");
+      return { sawVisibleOutput: true, terminal: true, aborted: false };
+    });
+
+    render(<WebShell />);
+    fireEvent.click(screen.getByRole("button", { name: "Ask Tina" }));
+    fireEvent.change(screen.getByLabelText("Message Ask Tina"), { target: { value: "Old question" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(oldSignal?.aborted).toBe(false);
+    const oldSession = new URLSearchParams(window.location.search).get("session");
+
+    fireEvent.click(screen.getByRole("button", { name: "Home" }));
+    expect(oldSignal?.aborted).toBe(false);
+    const form = screen.getByRole("form", { name: "Ask Tina" });
+    const text = "Give me a summary from Home";
+    fireEvent.change(within(form).getByRole("textbox"), { target: { value: text } });
+    fireEvent.click(within(form).getByRole("button", { name: "Send to Ask Tina" }));
+
+    const thread = document.querySelector(".tina-web-ask-thread") as HTMLElement;
+    expect(await within(thread).findByText(text)).toBeTruthy();
+    expect(await within(thread).findByText("New answer from Tina.")).toBeTruthy();
+    expect(within(thread).queryByText("Old question")).toBeNull();
+    expect(new URLSearchParams(window.location.search).get("session")).not.toBe(oldSession);
+    expect(oldSignal?.aborted).toBe(true);
+    finishOldTurn();
+  });
+
   it("keeps Ask Tina alive across tab switches with Sidebar status dot, background completion toast, and preserved URL session", async () => {
     mockEnvironment({ admin: false });
     let capturedOpts: MockChatStreamOpts | undefined;

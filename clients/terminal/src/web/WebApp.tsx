@@ -360,7 +360,10 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
                 listLoaded={listLoaded}
                 meetingsOnly={meetOnly}
                 onOpenMeeting={openMeeting}
-                onAskTina={askTina}
+                onAskTina={(prompt) => {
+                  if (prompt) setPendingPrompt({ text: prompt, mode: "send", startNew: true });
+                  navigate("ask");
+                }}
                 onNavigate={navigate}
                 onOpenCapture={() => openCapture("live")}
               />
