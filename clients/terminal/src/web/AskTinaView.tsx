@@ -151,12 +151,14 @@ export function AskTinaView({
   onConsumeInitialPrompt,
   isActive = true,
   onActivityChange,
+  homePanel,
 }: {
   meetings: MeetingMock[];
   initialPrompt: AskTinaPrompt | null;
   onConsumeInitialPrompt: () => void;
   isActive?: boolean;
   onActivityChange?: (status: AskActivityStatus) => void;
+  homePanel?: { docked: boolean; onToggleDock: () => void; onMinimize: () => void };
 }) {
   const starterId = useId();
   const bootSessionRef = useRef<string | null>(
@@ -186,7 +188,24 @@ export function AskTinaView({
   const [deletingSessions, setDeletingSessions] = useState<Record<string, boolean>>({});
   const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [clearingAll, setClearingAll] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [fullHistoryCollapsed, setFullHistoryCollapsed] = useState(false);
+  const [homeHistoryOpen, setHomeHistoryOpen] = useState(false);
+  const inHomePanel = Boolean(homePanel);
+  const sidebarCollapsed = inHomePanel ? !homeHistoryOpen : fullHistoryCollapsed;
+  const historyOverlay = inHomePanel && homeHistoryOpen;
+  const historyId = useId();
+  const historyToggleRef = useRef<HTMLButtonElement>(null);
+  const historySearchRef = useRef<HTMLInputElement>(null);
+  const panelTitleRef = useRef<HTMLHeadingElement>(null);
+
+  useEffect(() => {
+    if (inHomePanel) panelTitleRef.current?.focus({ preventScroll: true });
+    else setHomeHistoryOpen(false);
+  }, [inHomePanel]);
+
+  useEffect(() => {
+    if (historyOverlay) historySearchRef.current?.focus({ preventScroll: true });
+  }, [historyOverlay]);
   const [scopeMenuOpen, setScopeMenuOpen] = useState(false);
   const [showScrollDown, setShowScrollDown] = useState(false);
   const [workspaceDocs, setWorkspaceDocs] = useState<string[]>([]);
@@ -1470,7 +1489,11 @@ export function AskTinaView({
           onClick={() => {
             setConfirmDeleteSession(null);
             setConfirmClearAll(false);
-            void openSession(s.session);
+            if (!homePanel || activeSession !== s.session) void openSession(s.session);
+            if (homePanel) {
+              setHomeHistoryOpen(false);
+              historyToggleRef.current?.focus({ preventScroll: true });
+            }
           }}
         >
           <span className="tina-web-session-icon" aria-hidden="true">
@@ -1522,16 +1545,30 @@ export function AskTinaView({
   };
 
   return (
-    <div className="tina-web-ask">
+    <div className="tina-web-ask" data-home-panel={inHomePanel || undefined}>
       <aside
+        id={historyId}
         className={`tina-web-ask-sessions ${sidebarCollapsed ? "collapsed" : ""}`}
         aria-label="Chat sessions"
         aria-hidden={sidebarCollapsed || undefined}
+        inert={sidebarCollapsed}
+        onKeyDown={homePanel ? (event) => {
+          if (event.key !== "Escape") return;
+          event.stopPropagation();
+          setHomeHistoryOpen(false);
+          historyToggleRef.current?.focus({ preventScroll: true });
+        } : undefined}
       >
         <button
           type="button"
           className="tina-web-ask-new-btn"
-          onClick={() => switchSession(newSessionId())}
+          onClick={() => {
+            switchSession(newSessionId());
+            if (homePanel) {
+              setHomeHistoryOpen(false);
+              historyToggleRef.current?.focus({ preventScroll: true });
+            }
+          }}
         >
           <WebIcon name="plus" size={15} />
           <span>New conversation</span>
@@ -1540,6 +1577,7 @@ export function AskTinaView({
         <label className="tina-web-settings-search tina-web-ask-search">
           <WebIcon name="search" size={14} />
           <input
+            ref={historySearchRef}
             type="search"
             aria-label="Search conversations"
             placeholder="Search chats…"
@@ -1638,32 +1676,40 @@ export function AskTinaView({
       <section className="tina-web-ask-main" data-empty={emptyConversation || undefined}>
         <header className="tina-web-ask-topbar">
           <div className="tina-web-ask-topbar-left">
-            <button
-              type="button"
-              className="tina-web-ask-topbar-btn"
-              aria-label="Toggle chat history"
-              aria-pressed={!sidebarCollapsed}
-              title={sidebarCollapsed ? "Show chat history" : "Hide chat history"}
-              onClick={() => setSidebarCollapsed((v) => !v)}
-            >
-              <WebIcon name="sidebar" size={16} />
-            </button>
-            {sidebarCollapsed && (
-              <button
-                type="button"
-                className="tina-web-ask-topbar-btn"
-                aria-label="Start new conversation"
-                title="New conversation"
-                onClick={() => switchSession(newSessionId())}
-              >
-                <WebIcon name="plus" size={16} />
-              </button>
+            {homePanel ? (
+              <h2 ref={panelTitleRef} tabIndex={-1} className="tina-web-home-ask-title">
+                <WebIcon name="tinaAsk" size={17} /> Ask Tina
+              </h2>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="tina-web-ask-topbar-btn"
+                  aria-label="Toggle chat history"
+                  aria-pressed={!sidebarCollapsed}
+                  title={sidebarCollapsed ? "Show chat history" : "Hide chat history"}
+                  onClick={() => setFullHistoryCollapsed((v) => !v)}
+                >
+                  <WebIcon name="sidebar" size={16} />
+                </button>
+                {sidebarCollapsed && (
+                  <button
+                    type="button"
+                    className="tina-web-ask-topbar-btn"
+                    aria-label="Start new conversation"
+                    title="New conversation"
+                    onClick={() => switchSession(newSessionId())}
+                  >
+                    <WebIcon name="plus" size={16} />
+                  </button>
+                )}
+                <span className="tina-web-ask-topbar-title">{activeConversationTitle}</span>
+              </>
             )}
-            <span className="tina-web-ask-topbar-title">{activeConversationTitle}</span>
           </div>
 
           <div className="tina-web-ask-topbar-right">
-            {selectedMeeting && (
+            {!homePanel && selectedMeeting && (
               <span className="tina-web-ask-topbar-scope">
                 <WebIcon name="video" size={12} />
                 <span>{selectedMeeting.title_custom || selectedMeeting.title}</span>
@@ -1677,10 +1723,28 @@ export function AskTinaView({
                 </button>
               </span>
             )}
+            {homePanel && (
+              <>
+                <button ref={historyToggleRef} type="button" className="tina-web-ask-topbar-btn"
+                  aria-label="Chat history" aria-expanded={historyOverlay} aria-controls={historyId}
+                  title="Chat history" onClick={() => setHomeHistoryOpen((open) => !open)}>
+                  <WebIcon name="clock" size={17} />
+                </button>
+                <button type="button" className="tina-web-ask-topbar-btn tina-web-home-ask-dock"
+                  aria-label={homePanel.docked ? "Move chat above composer" : "Dock chat on right"}
+                  title={homePanel.docked ? "Move above composer" : "Dock on right"} onClick={homePanel.onToggleDock}>
+                  <WebIcon name="sidebar" size={17} />
+                </button>
+                <button type="button" className="tina-web-ask-topbar-btn"
+                  aria-label="Minimize Ask Tina" title="Minimize" onClick={homePanel.onMinimize}>
+                  <WebIcon name="chevronDown" size={18} />
+                </button>
+              </>
+            )}
           </div>
         </header>
 
-        <div ref={scrollRef} className="tina-web-ask-scroll" onScroll={handleThreadScroll}>
+        <div ref={scrollRef} className="tina-web-ask-scroll" inert={historyOverlay} onScroll={handleThreadScroll}>
           <div className="tina-web-ask-thread">
             {sidebarCollapsed && historyIssue}
             {sessionError && (
@@ -1696,9 +1760,11 @@ export function AskTinaView({
               </div>
             ) : messages.length === 0 ? (
               <div className="tina-web-ask-hero">
-                <h1 className="tina-web-ask-hero-title">
-                  {selectedMeeting ? "Ask about this meeting" : "Ask Tina"}
-                </h1>
+                {(!homePanel || selectedMeeting) && (
+                  <h1 className="tina-web-ask-hero-title">
+                    {selectedMeeting ? "Ask about this meeting" : "Ask Tina"}
+                  </h1>
+                )}
                 <p className="tina-web-ask-hero-sub">
                   {selectedMeeting
                     ? "Ask about what was said or decided in this meeting."
@@ -1967,7 +2033,7 @@ export function AskTinaView({
           </button>
         )}
 
-        <div className="tina-web-ask-footer">
+        <div className="tina-web-ask-footer" inert={historyOverlay}>
           <LucianPromptBox
             busy={busy}
             className={`tina-web-ask-form ${dragOver ? "is-drag-over" : ""}`}
@@ -2063,7 +2129,9 @@ export function AskTinaView({
               onBlur={pickers.handleBlur}
               onKeyDown={pickers.handleKeyDown}
               placeholder={
-                selectedMeeting
+                homePanel
+                  ? selectedMeeting ? "Ask about this meeting…" : "Ask about your meetings…"
+                  : selectedMeeting
                   ? "Ask about this meeting, type @ for context or / for commands…"
                   : "Ask Tina anything — type @ for context, / for commands, or drop/paste files…"
               }

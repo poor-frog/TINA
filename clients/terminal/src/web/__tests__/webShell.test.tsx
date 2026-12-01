@@ -1933,8 +1933,9 @@ describe("WebShell production UI (Option A & Option B)", () => {
 
     const thread = document.querySelector(".tina-web-ask-thread") as HTMLElement;
     expect(await within(thread).findByText(text)).toBeTruthy();
-    const session = new URLSearchParams(window.location.search).get("session");
+    const session = sessionStorage.getItem(ACTIVE_ASK_SESSION_KEY);
     expect(session).toMatch(/^web-/);
+    expect(window.location.search).toBe("");
     expect(mockStreamChatTurn).toHaveBeenCalledTimes(1);
     expect(mockStreamChatTurn).toHaveBeenCalledWith(
       expect.objectContaining({ prompt: text, session, active: undefined }),
@@ -1944,8 +1945,10 @@ describe("WebShell production UI (Option A & Option B)", () => {
     expect(within(thread).queryByText("Earlier checklist question")).toBeNull();
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/api/chat/reset"))).toBe(false);
 
+    fireEvent.click(screen.getByRole("button", { name: "Chat history" }));
     fireEvent.click(await screen.findByText("Q4 Rollout Checklist"));
     expect(await within(thread).findByText("Earlier checklist question")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Chat history" }).getAttribute("aria-expanded")).toBe("false");
   });
 
   it("shows the submitted Home prompt while the old chat is still replying", async () => {
@@ -1983,9 +1986,54 @@ describe("WebShell production UI (Option A & Option B)", () => {
     expect(await within(thread).findByText(text)).toBeTruthy();
     expect(await within(thread).findByText("New answer from Tina.")).toBeTruthy();
     expect(within(thread).queryByText("Old question")).toBeNull();
-    expect(new URLSearchParams(window.location.search).get("session")).not.toBe(oldSession);
+    expect(sessionStorage.getItem(ACTIVE_ASK_SESSION_KEY)).not.toBe(oldSession);
     expect(oldSignal?.aborted).toBe(true);
     finishOldTurn();
+  });
+
+  it("moves a Home chat between layouts and resumes without sending the prompt again", async () => {
+    mockEnvironment({ admin: false });
+    mockStreamChatTurn.mockClear();
+    let signal: AbortSignal | undefined;
+    let finish!: () => void;
+    mockStreamChatTurn.mockImplementationOnce(async (_req, cb, opts) => {
+      signal = opts?.signal;
+      cb.onStarting();
+      await new Promise<void>((resolve) => { finish = resolve; });
+      cb.onReply?.("Reply after minimizing");
+      return { sawVisibleOutput: true, terminal: true, aborted: false };
+    });
+    render(<WebShell />);
+    const form = screen.getByRole("form", { name: "Ask Tina" });
+    fireEvent.change(within(form).getByRole("textbox"), { target: { value: "A prompt from Home" } });
+    fireEvent.click(within(form).getByRole("button", { name: "Send to Ask Tina" }));
+
+    const panel = screen.getByRole("region", { name: "Ask Tina conversation" });
+    expect(await within(panel).findByText("A prompt from Home")).toBeTruthy();
+    expect(screen.queryByRole("form", { name: "Ask Tina" })).toBeNull();
+    const main = panel.closest("main");
+    expect(main?.getAttribute("data-home-ask")).toBe("floating");
+    const field = within(panel).getByLabelText<HTMLTextAreaElement>("Message Ask Tina");
+    fireEvent.change(field, { target: { value: "Follow-up draft" } });
+
+    fireEvent.click(within(panel).getByRole("button", { name: "Dock chat on right" }));
+    expect(main?.getAttribute("data-home-ask")).toBe("docked");
+    expect(within(panel).getByLabelText("Message Ask Tina")).toBe(field);
+    expect(within(panel).getByRole("button", { name: "Stop" })).toBeTruthy();
+    fireEvent.click(within(panel).getByRole("button", { name: "Move chat above composer" }));
+    expect(main?.getAttribute("data-home-ask")).toBe("floating");
+
+    fireEvent.click(within(panel).getByRole("button", { name: "Minimize Ask Tina" }));
+    expect(screen.queryByRole("region", { name: "Ask Tina conversation" })).toBeNull();
+    expect(signal?.aborted).toBe(false);
+    finish();
+    expect(await screen.findByText("Tina finished replying in Ask Tina")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Resume chat" }));
+    expect(screen.getByRole("region", { name: "Ask Tina conversation" })).toBe(panel);
+    expect(within(panel).getByText("Reply after minimizing")).toBeTruthy();
+    expect(field.value).toBe("Follow-up draft");
+    expect(mockStreamChatTurn).toHaveBeenCalledTimes(1);
+    expect(window.location.search).toBe("");
   });
 
   it("keeps Ask Tina alive across tab switches with Sidebar status dot, background completion toast, and preserved URL session", async () => {

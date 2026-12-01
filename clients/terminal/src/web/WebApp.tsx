@@ -6,6 +6,7 @@
  *  Exposes a link to `/terminal` (the dev Dockview workbench) only for admins or when the dev flag is set. */
 import { useCallback, useEffect, useId, useMemo, useState, type ButtonHTMLAttributes } from "react";
 import "./tina-web.css";
+import "./home-ask-panel.css";
 import "./lucian/lucianTokens.css";
 import { LucianToastStack } from "./lucian/LucianToastStack";
 import { AppGates } from "../app/AppGates";
@@ -133,6 +134,9 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
   const [autoStartBriefId, setAutoStartBriefId] = useState<string | null>(null);
   const [hasVisitedAsk, setHasVisitedAsk] = useState<boolean>(() => initial.view === "ask");
   const [askStatus, setAskStatus] = useState<AskActivityStatus>("idle");
+  const [homeAskMode, setHomeAskMode] = useState<"floating" | "docked" | "minimized" | null>(null);
+  const homeAskOpen = view === "home" && !meetOnly && (homeAskMode === "floating" || homeAskMode === "docked");
+  const askVisible = view === "ask" || homeAskOpen;
 
   useEffect(() => {
     if (view === "ask") setHasVisitedAsk(true);
@@ -334,7 +338,7 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
             onCloseMobile={() => setMobileNavOpen(false)}
           />
 
-          <main className="tina-web-main">
+          <main className="tina-web-main" data-home-ask={homeAskOpen ? homeAskMode : undefined}>
             <WebTopBar
               title={VIEW_TITLES[view]}
               liveMeeting={liveMeetings[0]}
@@ -363,6 +367,13 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
                 onAskTina={(prompt) => {
                   if (prompt) setPendingPrompt({ text: prompt, mode: "send", startNew: true });
                   navigate("ask");
+                }}
+                hideComposer={homeAskOpen}
+                resumeChat={homeAskMode === "minimized"}
+                onSubmitPrompt={(prompt) => {
+                  if (prompt) setPendingPrompt({ text: prompt, mode: "send", startNew: true });
+                  setHasVisitedAsk(true);
+                  setHomeAskMode("floating");
                 }}
                 onNavigate={navigate}
                 onOpenCapture={() => openCapture("live")}
@@ -409,15 +420,22 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
             {hasVisitedAsk && !meetOnly && (
               <div
                 className="tina-web-keepalive"
-                style={view === "ask" ? undefined : { display: "none" }}
-                aria-hidden={view !== "ask" || undefined}
+                style={askVisible ? undefined : { display: "none" }}
+                aria-hidden={!askVisible || undefined}
+                role={homeAskOpen ? "region" : undefined}
+                aria-label={homeAskOpen ? "Ask Tina conversation" : undefined}
               >
                 <AskTinaView
                   meetings={meetings}
                   initialPrompt={pendingPrompt}
                   onConsumeInitialPrompt={() => setPendingPrompt(null)}
-                  isActive={view === "ask"}
+                  isActive={askVisible}
                   onActivityChange={setAskStatus}
+                  homePanel={homeAskOpen ? {
+                    docked: homeAskMode === "docked",
+                    onToggleDock: () => setHomeAskMode((mode) => mode === "docked" ? "floating" : "docked"),
+                    onMinimize: () => setHomeAskMode("minimized"),
+                  } : undefined}
                 />
               </div>
             )}

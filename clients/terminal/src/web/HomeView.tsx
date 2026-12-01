@@ -28,6 +28,9 @@ export function HomeView({
   meetingsOnly,
   onOpenMeeting,
   onAskTina,
+  onSubmitPrompt = onAskTina,
+  hideComposer = false,
+  resumeChat = false,
   onNavigate,
   onOpenCapture,
 }: {
@@ -38,6 +41,9 @@ export function HomeView({
   meetingsOnly: boolean;
   onOpenMeeting: (meetingId: string) => void;
   onAskTina: (prompt?: string) => void;
+  onSubmitPrompt?: (prompt?: string) => void;
+  hideComposer?: boolean;
+  resumeChat?: boolean;
   onNavigate: (view: Exclude<WebNavView, "meeting">) => void;
   onOpenCapture: () => void;
 }) {
@@ -58,7 +64,10 @@ export function HomeView({
     field.style.height = `${field.scrollHeight}px`;
   }, []);
 
-  useLayoutEffect(resizeComposer, [draft, micPhase, resizeComposer]);
+  useLayoutEffect(resizeComposer, [draft, micPhase, hideComposer, resizeComposer]);
+  useEffect(() => {
+    if (resumeChat) composerRef.current?.focus({ preventScroll: true });
+  }, [resumeChat]);
   useEffect(() => {
     window.addEventListener("resize", resizeComposer);
     return () => window.removeEventListener("resize", resizeComposer);
@@ -364,8 +373,13 @@ export function HomeView({
         </div>
       </div>
 
-      {!meetingsOnly && (
+      {!meetingsOnly && !hideComposer && (
         <div className="tina-web-composer-wrap">
+          {resumeChat && (
+            <button type="button" className="tina-web-home-resume-ask" onClick={() => onSubmitPrompt()} disabled={micBusy}>
+              <WebIcon name="tinaAsk" size={15} /> Resume chat
+            </button>
+          )}
           <LucianPromptBox
             className="tina-web-composer"
             busy={false}
@@ -374,7 +388,7 @@ export function HomeView({
             onSubmit={(event) => {
               event.preventDefault();
               if (dictRef.current) return;
-              onAskTina(draft.trim() || undefined);
+              onSubmitPrompt(draft.trim() || undefined);
               setDraft("");
             }}
           >
