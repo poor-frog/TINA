@@ -7,6 +7,13 @@ Parameters:
   AppSubnetIds: {Type: 'List<AWS::EC2::Subnet::Id>'}
   ServiceNamespaceId: {Type: String}
   AgentReachImage: {Type: String, AllowedPattern: '[a-zA-Z0-9./:_-]+@sha256:[a-f0-9]{64}'}
+  TavilyApiKeySecretArn:
+    Type: String
+    Default: ''
+    Description: Optional AWS Secrets Manager ARN holding a Tavily Search API key (primary web search, Exa fallback).
+
+Conditions:
+  WithTavilyApiKey: !Not [!Equals [!Ref TavilyApiKeySecretArn, '']]
 
 Resources:
   AgentApiClients:
@@ -55,14 +62,20 @@ Resources:
               - Effect: Allow
                 Action: [logs:CreateLogStream, logs:PutLogEvents]
                 Resource: !GetAtt Logs.Arn
+              - !If
+                - WithTavilyApiKey
+                - Effect: Allow
+                  Action: [secretsmanager:GetSecretValue]
+                  Resource: !Ref TavilyApiKeySecretArn
+                - !Ref 'AWS::NoValue'
   TaskDefinition:
     Type: AWS::ECS::TaskDefinition
     Properties:
       Family: !Ref AWS::StackName
       NetworkMode: awsvpc
       RequiresCompatibilities: [FARGATE]
-      Cpu: '256'
-      Memory: '512'
+      Cpu: '512'
+      Memory: '1024'
       RuntimePlatform: {OperatingSystemFamily: LINUX, CpuArchitecture: ARM64}
       ExecutionRoleArn: !GetAtt ExecutionRole.Arn
       Volumes: [{Name: reach-scratch}]
@@ -73,6 +86,10 @@ Resources:
           ReadonlyRootFilesystem: true
           MountPoints: [{SourceVolume: reach-scratch, ContainerPath: /tmp/tina-reach}]
           PortMappings: [{ContainerPort: 8080}]
+          Secrets: !If
+            - WithTavilyApiKey
+            - - {Name: TAVILY_API_KEY, ValueFrom: !Ref TavilyApiKeySecretArn}
+            - !Ref 'AWS::NoValue'
           HealthCheck:
             Command: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=4).close()"]
             Interval: 15

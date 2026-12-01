@@ -5,8 +5,10 @@ Shared public retrieval worker pinned to Agent Reach 1.6.1 commit
 `make all` builds it from the upstream GitHub source and starts it on the private Compose network.
 It has no published host port, credentials, browser sessions or workspace mounts.
 
-Four operations are available: web search (Exa), public page reading (Jina with Exa fallback),
-public GitHub repository search and repository README/issue/PR reading (anonymous GitHub API).
+Four operations are available: web search (Tavily Search API primary when deployment-owned
+`TAVILY_API_KEY` is configured, with automatic Exa fallback; Exa-only when unset), public page
+reading (Jina with Exa fallback), public GitHub repository search and repository README/issue/PR
+reading (anonymous GitHub API).
 External hosted backends still require internet access and impose their own limits. Public GitHub
 API access is limited without authentication; no host GitHub token is imported.
 Results include URLs and bounded text. Search results are snippets/descriptions, not proof of full
@@ -26,9 +28,12 @@ Examples after calling TINA:
 - `Đọc GitHub redis/redis`
 
 Confirmed public queries are the only input to the retrieval worker. No transcript, shared documents,
-conversation history, model credentials or owner API keys are sent to it. Retrieved text goes to the
+conversation history, model credentials or owner API keys are sent to it. When configured on the
+deployment, `TAVILY_API_KEY` is forwarded only to `web/search` subprocesses and is never exposed to
+`web/read` or `github/*` subprocesses. Retrieved text goes to the
 selected LLM, then TINA's existing citation/numeric/claim verifier. An outage or source-less response
-returns an explicit unavailable/no-sources result; it does not silently retry with another provider.
+returns an explicit unavailable/no-sources result (after web-search fallback from Tavily to Exa when
+Tavily is configured).
 Stop fences late results using TINA's current turn checks. An already running synchronous model job
 may finish; it cannot authorize playback. The retrieval server kills its exact subprocess on HTTP
 disconnect or timeout.
@@ -50,8 +55,12 @@ and the current-turn fence; cancelled in-flight reads may finish within their HT
 cannot start another model/search call or authorize playback. Content-free web_retrieve/web_read/
 web_refine spans and search_rounds/pages_read/pages_failed counters separate added work from LLM time.
 
-At most two subprocesses run concurrently, each with a 24-second outer deadline and bounded input
-and output. The service is intended for TINA's trusted private network; do not publish its port.
+At most four subprocesses run concurrently, each with a 24-second outer deadline and bounded input
+and output. Successful non-empty results are cached in-memory with bounded LRU eviction (up to 256
+entries; 5-minute TTL for searches, 10-minute TTL for page/repo reads); errors and empty results are
+never cached. Each request emits one content-free structured JSON log line (`tina.agent_reach`) with
+channel, action, backend, status, item count, cache hit, and latency—never query text, URLs, or keys.
+The service is intended for TINA's trusted private network; do not publish its port.
 `/health` checks local imports/readiness only and does not promise upstream internet availability.
 `TINA_AGENT_REACH_URL` is deployment-owned; empty disables voice use of this worker. Host Agent Reach
 is independent and is not installed, upgraded or configured by this integration.

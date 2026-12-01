@@ -11,6 +11,7 @@ on:
       - core/gateway/**
       - core/meetings/**
       - core/identity/**
+      - deploy/agent-reach/**
       - deploy/livekit/**
       - deploy/tts/**
       - deploy/transcription/http_worker.py
@@ -33,6 +34,7 @@ on:
           - terminal
           - agent-api
           - agent-worker
+          - agent-reach
           - runtime
           - flows
           - gateway
@@ -102,6 +104,15 @@ jobs:
                   "build_args": "",
                   "paths": ("core/agent/", "packages/", "behavior/"),
                   "smoke_cmd": "python -B -c 'import boto3, worker.workspace_sync, worker.workspace_stream, llm.workspace_mcp; from llm.registry import HARNESS_RUNNERS; assert \"bedrock-workspace\" in HARNESS_RUNNERS'",
+              },
+              "agent-reach": {
+                  "name": "agent-reach",
+                  "repo": "tina-staging/agent-reach",
+                  "context": "deploy/agent-reach",
+                  "dockerfile": "deploy/agent-reach/Dockerfile",
+                  "build_args": "",
+                  "paths": ("deploy/agent-reach/",),
+                  "smoke_cmd": "python -B -c 'import server, runner; app = server.create_app(); assert server.MAX_CONCURRENCY == 4 and hasattr(runner, \"tavily_search\")'",
               },
               "runtime": {
                   "name": "runtime",
