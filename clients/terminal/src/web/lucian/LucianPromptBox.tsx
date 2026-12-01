@@ -13,11 +13,12 @@ export function LucianPromptBox({ busy, className, children, ...props }: Compone
   );
 }
 
-export function LucianPromptAction({ busy, disabled, uploading, onStop }: {
+export function LucianPromptAction({ busy, disabled, uploading = false, submitLabel = "Send", onStop }: {
   busy: boolean;
   disabled: boolean;
-  uploading: boolean;
-  onStop: () => void;
+  uploading?: boolean;
+  submitLabel?: string;
+  onStop?: () => void;
 }) {
   const buttonRef = useRef<HTMLButtonElement>(null);
   const previous = useRef({ busy, disabled });
@@ -41,8 +42,8 @@ export function LucianPromptAction({ busy, disabled, uploading, onStop }: {
       ref={buttonRef}
       type={busy ? "button" : "submit"}
       className="u452-send"
-      aria-label={busy ? "Stop" : uploading ? "Uploading files" : "Send"}
-      title={busy ? "Stop generating" : uploading ? "Uploading attachments…" : "Send message (Enter)"}
+      aria-label={busy ? "Stop" : uploading ? "Uploading files" : submitLabel}
+      title={busy ? "Stop generating" : uploading ? "Uploading attachments…" : submitLabel === "Send" ? "Send message (Enter)" : submitLabel}
       disabled={!busy && disabled}
       onClick={busy ? onStop : undefined}
     >

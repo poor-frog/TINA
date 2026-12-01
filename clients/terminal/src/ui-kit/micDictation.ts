@@ -43,6 +43,7 @@ const SAMPLE_RATE = 16000;
 const SUBMIT_MS = 2500;               // meeting pipeline submits ~every 2s; dictation matches
 const MIN_WINDOW_SAMPLES = SAMPLE_RATE; // ≥1s of unconfirmed audio before a submission
 const FORCE_CONFIRM_SEC = 25;         // window cap: force-confirm so pending never strands
+const STT_TIMEOUT_MS = 40_000;        // Allow for the server's settings lookup and ASR deadlines.
 
 const norm = (w: string) => w.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 
@@ -74,9 +75,16 @@ export async function startStreamingDictation(opts: StreamingDictationOptions = 
 
   // Chunks hold only audio that has not been confirmed yet.
   let confirmedText = "";
+  let pendingText = "";
   let prevWords: SttWord[] = [];
   let inFlight = false;
   let stopped = false;
+  const controller = new AbortController();
+
+  const publish = (pending: string) => {
+    pendingText = pending;
+    opts.onUpdate?.(confirmedText, pending);
+  };
 
   const windowEnd = () => Math.min(totalSamples, FORCE_CONFIRM_SEC * SAMPLE_RATE);
   const windowPcm = (end: number): Float32Array => {
@@ -107,10 +115,12 @@ export async function startStreamingDictation(opts: StreamingDictationOptions = 
     const submittedAt = performance.now();
     const audioEndMs = capturedAtMs - (totalSamples - pcm.length) / SAMPLE_RATE * 1000;
     const q = confirmedText ? `?prompt=${encodeURIComponent(confirmedText.slice(-400))}` : "";
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(STT_TIMEOUT_MS)]);
     const r = await fetch(`/api/stt${q}`, { method: "POST", headers: {
       "Content-Type": "audio/wav", "X-ASR-Capture-Ms": String(Math.max(0, Date.now() - audioEndMs)),
-    }, body: pcmToWav(pcm) });
+    }, body: pcmToWav(pcm), signal });
     const d = (await r.json().catch(() => ({}))) as { text?: string; words?: SttWord[]; error?: string };
+    signal.throwIfAborted();
     const receivedAt = performance.now();
     const timing: BrowserAsrTiming = { source: "dictation", at_ms: Date.now(),
       request_id: r.headers.get("X-ASR-Request-ID") ?? undefined,
@@ -141,9 +151,9 @@ export async function startStreamingDictation(opts: StreamingDictationOptions = 
           // Text-only backends confirm a whole submitted window; newly captured audio stays buffered.
           if (text) confirmedText = confirmedText ? `${confirmedText} ${text}` : text;
           consumeAudio(submittedSamples);
-          opts.onUpdate?.(confirmedText, "");
+          publish("");
         } else {
-          opts.onUpdate?.(confirmedText, text);
+          publish(text);
         }
         return;
       }
@@ -158,15 +168,17 @@ export async function startStreamingDictation(opts: StreamingDictationOptions = 
       } else {
         prevWords = words;
       }
-      opts.onUpdate?.(confirmedText, joinWords(words.slice(n)));
+      publish(joinWords(words.slice(n)));
     } catch (e) {
-      opts.onError?.(e instanceof Error ? e.message : "transcription failed");
+      if (!stopped) opts.onError?.(e instanceof Error ? e.message : "transcription failed");
     } finally { inFlight = false; }
   };
 
   const timer = setInterval(() => { void submit(); }, SUBMIT_MS);
 
   const release = () => {
+    if (stopped) return;
+    stopped = true;
     clearInterval(timer);
     try { proc.disconnect(); proc.onaudioprocess = null; } catch { /* */ }
     stream.getTracks().forEach((t) => t.stop());
@@ -177,25 +189,26 @@ export async function startStreamingDictation(opts: StreamingDictationOptions = 
 
   return {
     async stop(): Promise<string> {
-      stopped = true;
       release();
       await waitIdle();
       // Flush bounded windows until all remaining audio is covered.
-      while (totalSamples >= MIN_WINDOW_SAMPLES / 4) {
+      while (!controller.signal.aborted && totalSamples >= MIN_WINDOW_SAMPLES / 4) {
         try {
           const submittedSamples = windowEnd();
           const { text } = await transcribeWindow(windowPcm(submittedSamples));
           if (text) confirmedText = confirmedText ? `${confirmedText} ${text}` : text;
           consumeAudio(submittedSamples);
+          pendingText = "";
         } catch (e) {
-          opts.onError?.(e instanceof Error ? e.message : "transcription failed");
+          if (!controller.signal.aborted) opts.onError?.(e instanceof Error ? e.message : "transcription failed");
           break;
         }
       }
-      opts.onUpdate?.(confirmedText, "");
-      return confirmedText;
+      if (controller.signal.aborted) return "";
+      publish(pendingText);
+      return [confirmedText, pendingText].filter(Boolean).join(" ");
     },
-    cancel(): void { stopped = true; release(); },
+    cancel(): void { controller.abort(); release(); },
   };
 }
 

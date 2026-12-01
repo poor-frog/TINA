@@ -1116,6 +1116,8 @@
 .tina-web-home {
   position: relative;
   isolation: isolate;
+  display: flex;
+  flex-direction: column;
   flex: 1;
   min-height: 0;
   overflow: hidden;
@@ -1201,20 +1203,19 @@
 }
 
 .tina-web-home-scroll {
-  position: absolute;
+  position: relative;
   z-index: 1;
-  inset: 0;
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  overflow-x: hidden;
-  -webkit-mask-image: linear-gradient(180deg, #000 calc(100% - 122px), transparent calc(100% - 84px));
-  mask-image: linear-gradient(180deg, #000 calc(100% - 122px), transparent calc(100% - 84px));
+  overflow-x: clip;
   background: transparent;
 }
 
 .tina-web-home-inner {
   max-width: 948px;
   margin: 0 auto;
-  padding: 40px 56px 128px;
+  padding: 40px 56px 24px;
 }
 
 .tina-web-greeting-row {
@@ -1428,82 +1429,6 @@
 
 /* ---------- Floating Home Composer ---------- */
 
-.tina-web-composer-wrap {
-  position: absolute;
-  z-index: 3;
-  left: 0;
-  right: 0;
-  bottom: 28px;
-  display: flex;
-  justify-content: center;
-  padding: 0 24px;
-  pointer-events: none;
-}
-
-.tina-web-composer {
-  position: relative;
-  display: flex;
-  align-items: center;
-  width: min(620px, 100%);
-  height: 56px;
-  padding: 5px;
-  border-radius: 12px;
-  background: linear-gradient(180deg, #282828 0%, #202020 100%);
-  box-shadow: 0 12px 16px -4px rgba(0, 0, 0, 0.35), 0 4px 8px -2px rgba(0, 0, 0, 0.25);
-  pointer-events: auto;
-}
-
-.tina-web-composer-glow {
-  position: absolute;
-  inset: 0;
-  border-radius: 12px;
-  background: linear-gradient(180deg, #b2e28c 0%, #79b59a 100%);
-  -webkit-mask-image: linear-gradient(90deg, transparent 70%, rgba(0, 0, 0, 0.45) 82%, #000 91%, transparent 100%);
-  mask-image: linear-gradient(90deg, transparent 70%, rgba(0, 0, 0, 0.45) 82%, #000 91%, transparent 100%);
-  pointer-events: none;
-}
-
-.tina-web-composer-ring {
-  position: absolute;
-  z-index: 1;
-  inset: 5px;
-  border-radius: 8px;
-  background: var(--tw-card);
-  pointer-events: none;
-}
-
-.tina-web-composer input {
-  position: relative;
-  z-index: 2;
-  flex: 1;
-  min-width: 0;
-  height: 100%;
-  padding: 0 12px;
-  border: 0;
-  outline: 0;
-  background: transparent;
-  color: var(--tw-text);
-  font-size: 13.5px;
-}
-
-.tina-web .tina-web-composer input:focus,
-.tina-web .tina-web-composer input:focus-visible {
-  outline: none;
-}
-
-.tina-web-composer input::placeholder {
-  color: var(--tw-text-4);
-}
-
-.tina-web-composer-actions {
-  position: relative;
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding-right: 10px;
-}
-
 .tina-web-icon-btn {
   display: grid;
   place-items: center;
@@ -1516,25 +1441,6 @@
 .tina-web-icon-btn:hover {
   background: rgba(255, 255, 255, 0.08);
   color: var(--tw-text);
-}
-
-.tina-web-icon-btn.recording {
-  color: #6ce9a6;
-  background: rgba(23, 107, 91, 0.3);
-}
-
-.tina-web-send-btn {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 6px;
-  background: var(--tw-teal);
-  color: #fff;
-}
-
-.tina-web-send-btn:hover {
-  background: var(--tw-teal-hover);
 }
 
 /* ==========================================================================
@@ -2374,19 +2280,6 @@
   font-size: 13.5px;
   font-weight: 600;
   color: var(--tw-text);
-}
-
-.tina-web-agent-phase {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: rgba(23, 107, 91, 0.2);
-  border: 1px solid rgba(145, 215, 190, 0.22);
-  color: var(--tw-mint-bright);
-  font-size: 11px;
-  font-weight: 500;
 }
 
 .tina-web-agent-phase-dot {
@@ -4908,7 +4801,6 @@ html[data-theme="light"] .tina-web .tina-web-agent-avatar {
   box-shadow: 0 6px 18px rgba(23, 107, 91, 0.1);
 }
 
-html[data-theme="light"] .tina-web .tina-web-agent-phase,
 html[data-theme="light"] .tina-web .tina-web-commit-pill,
 html[data-theme="light"] .tina-web .tina-web-op-chip,
 html[data-theme="light"] .tina-web .tina-web-ask-live-pill,
@@ -5235,7 +5127,7 @@ html[data-theme="light"] .tina-web .tina-web-session-confirm-del:hover:not(:disa
     gap: 8px;
     padding-inline: 12px;
   }
-  .tina-web-home-inner { padding: 24px 16px 124px; }
+  .tina-web-home-inner { padding: 24px 16px; }
   .tina-web-pa-grid { grid-template-columns: 1fr; }
   .tina-web-page-wrap { padding: 18px 16px 48px; }
   .tina-web-ask-scroll { padding: 20px 16px 16px; }

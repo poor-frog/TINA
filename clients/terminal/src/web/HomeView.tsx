@@ -1,7 +1,9 @@
 "use client";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { WebAvatar } from "./Avatar";
 import { WebIcon } from "./Icons";
+import { LucianPromptAction, LucianPromptBox } from "./lucian/LucianPromptBox";
+import { LucianVoiceInputButton } from "./lucian/LucianVoiceInputButton";
 import { LucianSlidingTabs } from "./lucian/LucianSlidingTabs";
 import { LucianSkeletonList } from "./lucian/LucianSkeletonCard";
 import type { WebNavView } from "./Sidebar";
@@ -9,6 +11,7 @@ import { meetingPhase, type MeetingMock } from "../surfaces/meetingModel";
 import { listWorkspaceTree } from "../surfaces/workspaceApi";
 import { startStreamingDictation, type StreamingDictation } from "../ui-kit/micDictation";
 import { useOwnBriefIndex } from "./useOwnBriefIndex";
+import "./home-composer.css";
 
 function greetingByHour(): { text: string; emoji: string } {
   const hour = new Date().getHours();
@@ -42,9 +45,24 @@ export function HomeView({
   const [tabDir, setTabDir] = useState<"right" | "left">("right");
   const [draft, setDraft] = useState("");
   const [taskCount, setTaskCount] = useState<number | null>(null);
-  const [dictating, setDictating] = useState(false);
+  const [micPhase, setMicPhase] = useState<"idle" | "starting" | "recording" | "finishing">("idle");
   const [micError, setMicError] = useState<string | null>(null);
-  const dictRef = useRef<StreamingDictation | null>(null);
+  const dictRef = useRef<{ base: string; recorder?: StreamingDictation; finishing?: boolean } | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const micErrorId = useId();
+  const micBusy = micPhase !== "idle";
+  const resizeComposer = useCallback(() => {
+    const field = composerRef.current;
+    if (!field) return;
+    field.style.height = "auto";
+    field.style.height = `${field.scrollHeight}px`;
+  }, []);
+
+  useLayoutEffect(resizeComposer, [draft, micPhase, resizeComposer]);
+  useEffect(() => {
+    window.addEventListener("resize", resizeComposer);
+    return () => window.removeEventListener("resize", resizeComposer);
+  }, [resizeComposer]);
 
   useEffect(() => {
     if (meetingsOnly) return;
@@ -63,7 +81,9 @@ export function HomeView({
     return () => {
       active = false;
       window.removeEventListener("tina:tasks-changed", loadTasks);
-      dictRef.current?.cancel();
+      const session = dictRef.current;
+      dictRef.current = null;
+      session?.recorder?.cancel();
     };
   }, [meetingsOnly]);
 
@@ -82,30 +102,88 @@ export function HomeView({
   const greeting = greetingByHour();
   const visibleFeed = tab === "live" ? liveMeetings : tab === "upcoming" ? upcomingMeetings : recentMeetings.slice(0, 6);
 
-  const toggleMic = async () => {
+  const cancelMic = useCallback(() => {
+    const session = dictRef.current;
+    if (!session) return;
+    dictRef.current = null;
+    session.recorder?.cancel();
+    if (!session.finishing) {
+      setDraft(session.base);
+      setMicError(null);
+    }
+    setMicPhase("idle");
+    composerRef.current?.focus({ preventScroll: true });
+  }, []);
+
+  const waitingForMic = micPhase === "starting" || micPhase === "finishing";
+  useEffect(() => {
+    if (!waitingForMic) return;
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      const focus = document.activeElement;
+      if (focus !== document.body && !composerRef.current?.closest(".tina-web-composer-wrap")?.contains(focus)) return;
+      event.preventDefault();
+      cancelMic();
+    };
+    window.addEventListener("keydown", handleEscape);
+    return () => window.removeEventListener("keydown", handleEscape);
+  }, [cancelMic, waitingForMic]);
+
+  const toggleMic = useCallback(async () => {
     setMicError(null);
-    if (dictRef.current) {
-      const active = dictRef.current;
-      dictRef.current = null;
-      setDictating(false);
-      const finalText = await active.stop().catch(() => "");
-      if (finalText.trim()) setDraft(finalText.trim());
+    const active = dictRef.current;
+    if (active) {
+      const recorder = active.recorder;
+      if (!recorder || active.finishing) return;
+      const stopFocus = document.activeElement;
+      active.finishing = true;
+      setMicPhase("finishing");
+      try {
+        const finalText = (await recorder.stop()).trim();
+        if (dictRef.current === active && finalText) {
+          setDraft([active.base.trimEnd(), finalText].filter(Boolean).join(" "));
+        }
+      } catch {
+        if (dictRef.current === active) setMicError("Couldn’t finish dictation. Try the microphone again.");
+      } finally {
+        if (dictRef.current === active) {
+          dictRef.current = null;
+          setMicPhase("idle");
+          const field = composerRef.current;
+          const focus = document.activeElement;
+          if (focus === document.body || (focus === stopFocus && field?.form?.contains(focus))) {
+            field?.focus({ preventScroll: true });
+          }
+        }
+      }
       return;
     }
+
+    const session: NonNullable<typeof dictRef.current> = { base: composerRef.current?.value ?? "" };
+    dictRef.current = session;
+    setMicPhase("starting");
     try {
-      setDictating(true);
-      dictRef.current = await startStreamingDictation({
+      const recorder = await startStreamingDictation({
         onUpdate: (confirmed, pending) => {
-          const combined = [confirmed, pending].filter(Boolean).join(" ").trim();
-          if (combined) setDraft(combined);
+          if (dictRef.current !== session) return;
+          const transcript = [confirmed, pending].filter(Boolean).join(" ").trim();
+          if (transcript) setDraft([session.base.trimEnd(), transcript].filter(Boolean).join(" "));
         },
-        onError: (msg) => setMicError(msg),
+        onError: (msg) => { if (dictRef.current === session) setMicError(msg); },
       });
+      if (dictRef.current !== session) {
+        recorder.cancel();
+        return;
+      }
+      session.recorder = recorder;
+      setMicPhase("recording");
     } catch (err) {
-      setDictating(false);
+      if (dictRef.current !== session) return;
+      dictRef.current = null;
+      setMicPhase("idle");
       setMicError(err instanceof Error ? err.message : "Microphone dictation is unavailable.");
     }
-  };
+  }, []);
 
   return (
     <div className="tina-web-home">
@@ -288,37 +366,55 @@ export function HomeView({
 
       {!meetingsOnly && (
         <div className="tina-web-composer-wrap">
-          <form
+          <LucianPromptBox
             className="tina-web-composer"
+            busy={false}
+            data-filled={Boolean(draft.trim())}
+            aria-label="Ask Tina"
             onSubmit={(event) => {
               event.preventDefault();
+              if (dictRef.current) return;
               onAskTina(draft.trim() || undefined);
               setDraft("");
             }}
           >
-            <span className="tina-web-composer-glow" aria-hidden="true" />
-            <span className="tina-web-composer-ring" aria-hidden="true" />
-            <input
+            <textarea
+              ref={composerRef}
+              className="u452-ta"
+              rows={1}
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
-              placeholder={micError || "Ask Tina anything about your meetings or press ⌘K to search"}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+                event.preventDefault();
+                event.currentTarget.form?.requestSubmit();
+              }}
+              placeholder="Ask about your meetings…"
               aria-label="Ask Tina"
+              aria-describedby={micError ? micErrorId : undefined}
+              readOnly={micBusy}
             />
             <div className="tina-web-composer-actions">
-              <button
-                type="button"
-                className={`tina-web-icon-btn ${dictating ? "recording" : ""}`}
-                aria-label={dictating ? "Stop voice input" : "Voice input"}
-                title={dictating ? "Stop dictation" : "Dictate with microphone"}
-                onClick={() => void toggleMic()}
-              >
-                <WebIcon name="mic" size={16} />
-              </button>
-              <button type="submit" className="tina-web-send-btn" aria-label="Send to Ask Tina">
-                <WebIcon name="sendUp" size={15} strokeWidth={2} />
-              </button>
+              <LucianVoiceInputButton
+                recording={micPhase === "recording"}
+                disabled={waitingForMic}
+                onToggle={toggleMic}
+                onCancel={cancelMic}
+              />
+              <LucianPromptAction
+                busy={false}
+                disabled={micBusy}
+                submitLabel={draft.trim() ? "Send to Ask Tina" : "Open Ask Tina"}
+              />
             </div>
-          </form>
+          </LucianPromptBox>
+          {micError && <p id={micErrorId} className="tina-web-composer-feedback" role="alert">{micError}</p>}
+          {waitingForMic && (
+            <div className="tina-web-composer-feedback tina-web-composer-mic-status">
+              <span role="status">{micPhase === "starting" ? "Opening microphone…" : "Finishing dictation…"}</span>
+              <button type="button" onClick={cancelMic}>{micPhase === "starting" ? "Cancel" : "Keep draft"}</button>
+            </div>
+          )}
         </div>
       )}
     </div>

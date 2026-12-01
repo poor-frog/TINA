@@ -115,6 +115,44 @@ describe("streaming dictation audio ownership", () => {
     expect(windows).toEqual([2, 3, 2]);
   });
 
+  it("preserves the latest visible tail if final transcription fails", async () => {
+    const onUpdate = vi.fn();
+    const onError = vi.fn();
+    const hello = { word: "hello", start: 0, end: 1 };
+    fetchMock
+      .mockResolvedValueOnce(response("hello", [hello]))
+      .mockResolvedValueOnce(response("hello world", [hello, { word: " world", start: 1, end: 2 }]))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: "Transcription timed out" }), { status: 502 }));
+    dictation = await startStreamingDictation({ onUpdate, onError });
+    feed(2);
+    await vi.advanceTimersByTimeAsync(2500);
+    feed(1);
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(await dictation.stop()).toBe("hello world");
+    expect(onUpdate).toHaveBeenLastCalledWith("hello", "world");
+    expect(onError).toHaveBeenCalledWith("Transcription timed out");
+  });
+
+  it("aborts the final request on cancel without publishing an error or a late update", async () => {
+    const onUpdate = vi.fn();
+    const onError = vi.fn();
+    const request = vi.fn((_url: string, { signal }: RequestInit) => new Promise<Response>((_, reject) => {
+      signal!.addEventListener("abort", () => reject(signal!.reason), { once: true });
+    }));
+    fetchMock.mockImplementationOnce(request);
+    dictation = await startStreamingDictation({ onUpdate, onError });
+    feed(2);
+    const final = dictation.stop();
+    await Promise.resolve();
+    const signal = request.mock.calls[0][1].signal;
+    expect(signal?.aborted).toBe(false);
+    dictation.cancel();
+    expect(signal?.aborted).toBe(true);
+    expect(await final).toBe("");
+    expect(onUpdate).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
   it("retains HTTP timing without reporting a background frame as UI latency", async () => {
     vi.spyOn(document, "hasFocus").mockReturnValue(false);
     const requestId = "22222222-2222-4222-8222-222222222222";

@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent } from "react";
 import { WebIcon } from "./Icons";
 import { RoutineCreateDialog } from "./RoutineCreateDialog";
-import { AgentActivitySteps, describeAgentTool } from "./AgentActivitySteps";
+import { AgentActivitySteps } from "./AgentActivitySteps";
 import { LucianThinkingText } from "./lucian/LucianThinkingText";
 import { LucianToolApprovalCard } from "./lucian/LucianToolApprovalCard";
 import { LucianVoiceInputButton } from "./lucian/LucianVoiceInputButton";
@@ -140,15 +140,6 @@ function conversationTitle(title?: string | null): string {
   if (body !== title) return body;
   const question = title.match(/^\s*\[Context: Space ".*?\]\s+(.+)$/)?.[1];
   return question && question !== "…" ? question : "Untitled conversation";
-}
-
-function agentPhaseLabel(phase: ChatPhase | null, hasText: boolean, lastOp?: string): string {
-  if (hasText) return "Writing…";
-  if (lastOp) return describeAgentTool(lastOp).active;
-  if (phase === "connecting") return "Starting agent…";
-  if (phase === "working") return "Working…";
-  if (phase === "stalled") return "Still working…";
-  return "Thinking…";
 }
 
 export type AskActivityStatus = "idle" | "busy" | "approval";
@@ -1775,7 +1766,6 @@ export function AskTinaView({
 
                 const isLatest = msg.id === lastMessageId;
                 const isStreamingThis = busy && isLatest;
-                const lastOp = msg.ops && msg.ops.length > 0 ? msg.ops[msg.ops.length - 1] : undefined;
 
                 return (
                   <div key={msg.id} className={`tina-web-msg agent ${isLatest ? "latest" : ""}`}>
@@ -1784,12 +1774,6 @@ export function AskTinaView({
                         <WebIcon name="tinaAsk" size={13} />
                       </span>
                       <span className="tina-web-agent-name">Tina</span>
-                      {isStreamingThis && phase !== "reconnecting" && (
-                        <span className="tina-web-agent-phase">
-                          <span className="tina-web-agent-phase-dot" aria-hidden="true" />
-                          <span>{agentPhaseLabel(phase, Boolean(msg.text), lastOp)}</span>
-                        </span>
-                      )}
                     </div>
 
                     <div className="tina-web-agent-content">
