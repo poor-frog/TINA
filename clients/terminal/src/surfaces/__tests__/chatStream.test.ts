@@ -516,3 +516,133 @@ describe("streamChatTurn — F5 reload resume options", () => {
     expect((reqInit.headers as Record<string, string>)["Last-Event-ID"]).toBe("12-0");
   });
 });
+
+describe("streamChatTurn — 5xx handling & exponential backoff", () => {
+  it("backs off exponentially and surfaces a terminal server error after consecutive 5xx responses", async () => {
+    const sleeps: number[] = [];
+    const fetchImpl = vi.fn().mockResolvedValue({ ok: false, status: 500, body: null } as unknown as Response);
+    const { state, cb } = recorder();
+
+    const result = await streamChatTurn(
+      { prompt: "hi", session: "s-500", active: undefined },
+      cb,
+      {
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+        signal: new AbortController().signal,
+        now: () => 0,
+        sleep: async (ms) => { sleeps.push(ms); },
+        reconnectBackoffMs: 800,
+        maxReconnectBackoffMs: 8000,
+        maxConsecutiveServerErrors: 5,
+      },
+    );
+
+    expect(fetchImpl).toHaveBeenCalledTimes(5);
+    expect(sleeps).toEqual([800, 1600, 3200, 6400]);
+    expect(result.terminal).toBe(true);
+    expect(result.lastHttpStatus).toBe(500);
+    expect(state.error).toContain("500");
+  });
+
+  it("recovers transparently from transient 502 blips and clears lastHttpStatus once healthy", async () => {
+    const sleeps: number[] = [];
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce({ ok: false, status: 502, body: null } as unknown as Response)
+      .mockResolvedValueOnce({ ok: false, status: 503, body: null } as unknown as Response)
+      .mockResolvedValueOnce(sseResponse([
+        ev({ type: "message-delta", text: "back online" }, "1-0"),
+        ev({ type: "turn-complete" }, "2-0"),
+      ]));
+    const { state, cb } = recorder();
+
+    const result = await streamChatTurn(
+      { prompt: "hi", session: "s-502-recover", active: undefined },
+      cb,
+      {
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+        signal: new AbortController().signal,
+        now: () => 0,
+        sleep: async (ms) => { sleeps.push(ms); },
+        reconnectBackoffMs: 800,
+      },
+    );
+
+    expect(sleeps).toEqual([800, 1600]);
+    expect(state.text).toBe("back online");
+    expect(state.error).toBe("");
+    expect(result.terminal).toBe(true);
+    expect(result.lastHttpStatus).toBeUndefined();
+  });
+
+  it("preserves lastHttpStatus on hard timeout when fewer than maxConsecutiveServerErrors 5xx occur", async () => {
+    let clock = 0;
+    const fetchImpl = vi.fn().mockResolvedValue({ ok: false, status: 502, body: null } as unknown as Response);
+    const { state, cb } = recorder();
+
+    const result = await streamChatTurn(
+      { prompt: "hi", session: "s-502-timeout", active: undefined },
+      cb,
+      {
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+        signal: new AbortController().signal,
+        hardTimeoutMs: 10,
+        now: () => (clock += 100),
+        sleep: async () => {},
+        reconnectBackoffMs: 0,
+      },
+    );
+
+    expect(result.terminal).toBe(false);
+    expect(result.lastHttpStatus).toBe(502);
+    expect(state.error).toBe("");
+  });
+
+  it("resets exponential backoff after receiving stream chunks and caps at maxReconnectBackoffMs", async () => {
+    const sleeps: number[] = [];
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(sseResponse([]))
+      .mockResolvedValueOnce(sseResponse([]))
+      .mockResolvedValueOnce(sseResponse([ev({ type: "message-delta", text: "part1" }, "1-0")]))
+      .mockResolvedValueOnce(sseResponse([ev({ type: "message-delta", text: " part2" }, "2-0"), ev({ type: "turn-complete" }, "3-0")]));
+    const { state, cb } = recorder();
+
+    const result = await streamChatTurn(
+      { prompt: "hi", session: "s-backoff-reset", active: undefined },
+      cb,
+      {
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+        signal: new AbortController().signal,
+        now: () => 0,
+        sleep: async (ms) => { sleeps.push(ms); },
+        reconnectBackoffMs: 500,
+        maxReconnectBackoffMs: 900,
+      },
+    );
+
+    // Attempt 1 empty -> 500ms, Attempt 2 empty -> capped 900ms, Attempt 3 sends chunk -> resets back to 500ms
+    expect(sleeps).toEqual([500, 900, 500]);
+    expect(state.text).toBe("part1 part2");
+    expect(result.terminal).toBe(true);
+  });
+
+  it("wakes immediately from default backoff sleep when aborted", async () => {
+    const ctrl = new AbortController();
+    const fetchImpl = vi.fn().mockResolvedValueOnce({ ok: false, status: 502, body: null } as unknown as Response);
+    const { cb } = recorder();
+    const t0 = Date.now();
+    setTimeout(() => ctrl.abort(), 15);
+
+    const result = await streamChatTurn(
+      { prompt: "hi", session: "s-abort-sleep", active: undefined },
+      cb,
+      {
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+        signal: ctrl.signal,
+        reconnectBackoffMs: 5000,
+      },
+    );
+
+    expect(result.aborted).toBe(true);
+    expect(Date.now() - t0).toBeLessThan(1000);
+  });
+});

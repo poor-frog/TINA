@@ -111,8 +111,12 @@ export type ChatStreamOptions = {
   hardTimeoutMs?: number;
   /** allow a bounded human approval window beyond the normal turn cap */
   approvalWaitMs?: number;
-  /** delay between resume attempts after an early close */
+  /** delay between resume attempts after an early close (base for exponential backoff) */
   reconnectBackoffMs?: number;
+  /** cap for exponential reconnect backoff between resume attempts */
+  maxReconnectBackoffMs?: number;
+  /** consecutive HTTP 5xx responses before surfacing a terminal server error instead of retrying until hardTimeoutMs */
+  maxConsecutiveServerErrors?: number;
   /** while a read is outstanding, emit a `working`/`connecting` heartbeat every this-many ms so the pane
    *  never looks frozen during a long think / tool run */
   heartbeatMs?: number;
@@ -135,11 +139,15 @@ export type ChatStreamResult = {
   terminal: boolean;
   /** aborted by the caller (stop button / unmount) */
   aborted: boolean;
+  /** last HTTP >= 500 status seen on an unsuccessful attempt, if any */
+  lastHttpStatus?: number;
 };
 
 const DEFAULT_HARD_TIMEOUT_MS = 90000;   // >> a normal cold start
 const DEFAULT_APPROVAL_WAIT_MS = 135000; // the worker's 120s approval wait plus relay margin
 const DEFAULT_RECONNECT_BACKOFF_MS = 800;
+const DEFAULT_MAX_RECONNECT_BACKOFF_MS = 8000;
+const DEFAULT_MAX_CONSECUTIVE_SERVER_ERRORS = 5;
 const DEFAULT_HEARTBEAT_MS = 3500;       // "still working…" cadence during a quiet read
 const DEFAULT_IDLE_RECONNECT_MS = 18000; // an OPEN-but-silent stream this long ⇒ stalled → reconnect
 
@@ -162,17 +170,39 @@ export async function streamChatTurn(
 ): Promise<ChatStreamResult> {
   const fetchImpl = opts.fetchImpl ?? fetch;
   const now = opts.now ?? (() => Date.now());
-  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const signal = opts.signal;
+  const sleep =
+    opts.sleep ??
+    ((ms: number) =>
+      new Promise<void>((resolve) => {
+        if (signal.aborted || ms <= 0) {
+          resolve();
+          return;
+        }
+        const onAbort = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          signal.removeEventListener("abort", onAbort);
+          resolve();
+        }, ms);
+        signal.addEventListener("abort", onAbort, { once: true });
+      }));
   const hardTimeoutMs = opts.hardTimeoutMs ?? (req.research ? 600000 : DEFAULT_HARD_TIMEOUT_MS);
   const approvalWaitMs = opts.approvalWaitMs ?? DEFAULT_APPROVAL_WAIT_MS;
   const backoffMs = opts.reconnectBackoffMs ?? DEFAULT_RECONNECT_BACKOFF_MS;
+  const maxBackoffMs = Math.max(backoffMs, opts.maxReconnectBackoffMs ?? DEFAULT_MAX_RECONNECT_BACKOFF_MS);
+  const maxConsecutiveServerErrors = Math.max(1, opts.maxConsecutiveServerErrors ?? DEFAULT_MAX_CONSECUTIVE_SERVER_ERRORS);
   const heartbeatMs = opts.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
   const idleReconnectMs = opts.idleReconnectMs ?? DEFAULT_IDLE_RECONNECT_MS;
-  const signal = opts.signal;
 
   let sawVisibleOutput = false;
   let terminal = false;
   let lastEventId: string | null = opts.initialLastEventId ?? null;
+  let consecutiveRetries = 0;
+  let consecutiveServerErrors = 0;
+  let lastHttpStatus: number | undefined;
   const turnId = opts.turnId || mintTurnId();
   const startedAt = now();
   let hardDeadline = startedAt + hardTimeoutMs;
@@ -219,8 +249,9 @@ export async function streamChatTurn(
       return "closed";                  // the POST itself failed (a network blip) → resume from the cursor
     }
     if (!r.ok) {
-      // 4xx is a real client/terminal error — surface it, don't retry for the whole hard cap. A 5xx
-      // (transient gateway/upstream) is resumable → reconnect from the cursor.
+      // 4xx is a real client/terminal error — surface it, don't retry for the whole hard cap.
+      // A 5xx may be a transient gateway/upstream blip — retry with exponential backoff up to a
+      // bounded consecutive-5xx cap so deterministic server failures surface promptly with status.
       if (r.status < 500) {
         terminal = true;
         const msg =
@@ -230,8 +261,18 @@ export async function streamChatTurn(
         cb.onError(msg);
         return "terminal";
       }
+      lastHttpStatus = r.status;
+      consecutiveServerErrors += 1;
+      if (consecutiveServerErrors >= maxConsecutiveServerErrors) {
+        terminal = true;
+        sawVisibleOutput = true;
+        cb.onError(`Chat service error (${r.status}) — please try again in a moment.`);
+        return "terminal";
+      }
       return "closed";
     }
+    consecutiveServerErrors = 0;
+    lastHttpStatus = undefined;
     const reader = r.body?.getReader();
     if (!reader) return "closed";
     const dec = new TextDecoder();
@@ -257,6 +298,7 @@ export async function streamChatTurn(
       }
       const { value: chunk, done } = res;
       if (done) return terminal ? "terminal" : "closed";
+      if (chunk && chunk.byteLength > 0) consecutiveRetries = 0;
       buf += dec.decode(chunk, { stream: true });
       const [lines, remainder] = takeLines(buf);
       buf = remainder;
@@ -343,9 +385,16 @@ export async function streamChatTurn(
     if (now() > hardDeadline) break;
     cb.onStarting();  // still waiting on the worker — keep the pane honest between attempts
     cb.onStatus?.("reconnecting");
-    await sleep(backoffMs);
+    const delayMs = backoffMs <= 0 ? 0 : Math.min(maxBackoffMs, backoffMs * 2 ** Math.min(consecutiveRetries, 6));
+    consecutiveRetries += 1;
+    await sleep(delayMs);
   }
 
   cb.onStatus?.(null);  // turn ended (or gave up) — drop the live indicator
-  return { sawVisibleOutput, terminal, aborted: signal.aborted };
+  return {
+    sawVisibleOutput,
+    terminal,
+    aborted: signal.aborted,
+    ...(lastHttpStatus !== undefined ? { lastHttpStatus } : {}),
+  };
 }

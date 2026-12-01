@@ -100,6 +100,7 @@ interface SideMessage {
   text: string;
   ops?: string[];
   error?: string;
+  stopped?: boolean;
   mentions?: MentionTarget[];
 }
 
@@ -479,7 +480,7 @@ export function MeetingSidePanel({
         );
         if (result && !result.aborted && !result.terminal && !controller.signal.aborted) {
           sawTurnError = true;
-          const timeoutMsg = chatStreamTimeoutMessage(result.sawVisibleOutput);
+          const timeoutMsg = chatStreamTimeoutMessage(result.sawVisibleOutput, result.lastHttpStatus);
           setMessages((prev) =>
             prev.map((m) => (m.id === agentId && !m.error ? { ...m, error: timeoutMsg } : m)),
           );
@@ -494,6 +495,15 @@ export function MeetingSidePanel({
         }
       } finally {
         if (abortRef.current === controller) {
+          if (controller.signal.aborted) {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === agentId && !m.text && !m.error && !(m.ops && m.ops.length > 0)
+                  ? { ...m, stopped: true }
+                  : m,
+              ),
+            );
+          }
           abortRef.current = null;
           inflightRef.current = null;
           writeScopedInflightTurn(scopeKey, null);
@@ -1144,22 +1154,11 @@ export function MeetingSidePanel({
                             />
                           )}
 
-                          {msg.error ? (
-                            <div role="alert" className={styles.bubbleError}>
-                              <WebIcon name="alertTriangle" size={14} />
-                              <span className={styles.bubbleErrorText}>{msg.error}</span>
-                              {!busy && (
-                                <button type="button" className={styles.bubbleRetryBtn} onClick={retryPrevious}>
-                                  <WebIcon name="refresh" size={11} />
-                                  <span>Retry</span>
-                                </button>
-                              )}
-                            </div>
-                          ) : msg.text ? (
+                          {msg.text ? (
                             <div className={styles.bubbleProse}>
                               <Markdown>{msg.text}</Markdown>
                             </div>
-                          ) : isStreamingThis && !(msg.ops && msg.ops.length > 0) ? (
+                          ) : isStreamingThis && !msg.error && !(msg.ops && msg.ops.length > 0) ? (
                             <LucianThinkingText
                               compact
                               label={
@@ -1178,7 +1177,30 @@ export function MeetingSidePanel({
                                 "Checking decisions, speakers & linked notes",
                               ]}
                             />
+                          ) : msg.stopped && !msg.error && !(msg.ops && msg.ops.length > 0) ? (
+                            <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: "var(--tw-text-3)" }}>
+                              <span>Response stopped.</span>
+                              {!busy && (
+                                <button type="button" className={styles.bubbleRetryBtn} onClick={retryPrevious}>
+                                  <WebIcon name="refresh" size={11} />
+                                  <span>Retry</span>
+                                </button>
+                              )}
+                            </div>
                           ) : null}
+
+                          {msg.error && (
+                            <div role="alert" className={styles.bubbleError} style={msg.text ? { marginTop: 8 } : undefined}>
+                              <WebIcon name="alertTriangle" size={14} />
+                              <span className={styles.bubbleErrorText}>{msg.error}</span>
+                              {!busy && (
+                                <button type="button" className={styles.bubbleRetryBtn} onClick={retryPrevious}>
+                                  <WebIcon name="refresh" size={11} />
+                                  <span>Retry</span>
+                                </button>
+                              )}
+                            </div>
+                          )}
 
                           {msg.text && !isStreamingThis && (
                             <div className={styles.bubbleActions}>

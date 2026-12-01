@@ -389,7 +389,12 @@ export async function saveReplyToKnowledge(opts: {
 }
 
 /** Error copy surfaced when `streamChatTurn` exits past its hard timeout without a terminal event. */
-export function chatStreamTimeoutMessage(sawVisibleOutput: boolean): string {
+export function chatStreamTimeoutMessage(sawVisibleOutput: boolean, lastHttpStatus?: number): string {
+  if (lastHttpStatus && lastHttpStatus >= 500) {
+    return sawVisibleOutput
+      ? `Connection lost (HTTP ${lastHttpStatus}) before the reply finished — retry or refresh to see the rest.`
+      : `Chat service error (${lastHttpStatus}) — please try again in a moment.`;
+  }
   return sawVisibleOutput
     ? "Connection lost before the reply finished — retry or refresh to see the rest."
     : "Tina didn't respond before timing out. Please try again.";

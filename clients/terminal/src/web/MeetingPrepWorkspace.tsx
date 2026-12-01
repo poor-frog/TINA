@@ -73,6 +73,7 @@ interface PrepChatMessage {
   approvals?: ToolApprovalState[];
   commit?: string;
   error?: string;
+  stopped?: boolean;
 }
 
 function shortWorkspaceLabel(workspaceId: string): string {
@@ -559,7 +560,7 @@ export function MeetingPrepWorkspace({
           },
         );
         if (result && !result.aborted && !result.terminal && !controller.signal.aborted) {
-          const timeoutMsg = chatStreamTimeoutMessage(result.sawVisibleOutput);
+          const timeoutMsg = chatStreamTimeoutMessage(result.sawVisibleOutput, result.lastHttpStatus);
           setMessages((prev) =>
             prev.map((m) => (m.id === agentId && !m.error ? { ...m, error: timeoutMsg } : m)),
           );
@@ -577,6 +578,15 @@ export function MeetingPrepWorkspace({
           inflightRef.current = null;
           writeScopedInflightTurn(scopeKey, null);
           if (mountedRef.current) {
+            if (controller.signal.aborted) {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === agentId && !m.text && !m.error && !(m.ops && m.ops.length > 0) && !(m.approvals && m.approvals.length > 0)
+                    ? { ...m, stopped: true }
+                    : m,
+                ),
+              );
+            }
             setChatBusy(false);
             setChatPhase(null);
           }
@@ -1844,21 +1854,11 @@ export function MeetingPrepWorkspace({
                       </div>
                     )}
 
-                    {msg.error ? (
-                      <div className={styles.errorAlert} role="alert" style={{ padding: "8px 10px" }}>
-                        <WebIcon name="alertTriangle" size={14} />
-                        <span style={{ flex: 1 }}>{msg.error}</span>
-                        {!chatBusy && (
-                          <button type="button" className={styles.btnGhost} onClick={retryPrev}>
-                            Retry
-                          </button>
-                        )}
-                      </div>
-                    ) : msg.text ? (
+                    {msg.text ? (
                       <div className={styles.bubbleProse}>
                         <Markdown>{msg.text}</Markdown>
                       </div>
-                    ) : isStreamingThis && !(msg.ops && msg.ops.length > 0) ? (
+                    ) : isStreamingThis && !msg.error && !(msg.ops && msg.ops.length > 0) && !(msg.approvals && msg.approvals.length > 0) ? (
                       <LucianThinkingText
                         compact
                         label={
@@ -1875,7 +1875,32 @@ export function MeetingPrepWorkspace({
                           "Checking past meetings, people & workspace notes",
                         ]}
                       />
+                    ) : msg.stopped && !msg.error && !(msg.ops && msg.ops.length > 0) && !(msg.approvals && msg.approvals.length > 0) ? (
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: "var(--tw-text-3)" }}>
+                        <span>Response stopped.</span>
+                        {!chatBusy && (
+                          <button type="button" className={styles.btnGhost} onClick={retryPrev}>
+                            Retry
+                          </button>
+                        )}
+                      </div>
                     ) : null}
+
+                    {msg.error && (
+                      <div
+                        className={styles.errorAlert}
+                        role="alert"
+                        style={{ padding: "8px 10px", ...(msg.text ? { marginTop: 8 } : {}) }}
+                      >
+                        <WebIcon name="alertTriangle" size={14} />
+                        <span style={{ flex: 1 }}>{msg.error}</span>
+                        {!chatBusy && (
+                          <button type="button" className={styles.btnGhost} onClick={retryPrev}>
+                            Retry
+                          </button>
+                        )}
+                      </div>
+                    )}
 
                     {msg.text && !isStreamingThis && (
                       <div className={styles.bubbleFooter}>

@@ -67,6 +67,7 @@ interface ChatMessage {
   approvals?: ToolApprovalState[];
   commit?: string;
   error?: string;
+  stopped?: boolean;
   mentions?: MentionTarget[];
   uploadedFiles?: UploadedWorkspaceFile[];
   meetingFocus?: MeetingFocus;
@@ -702,7 +703,7 @@ export function AskTinaView({
         );
         if (result && !result.aborted && !result.terminal && !controller.signal.aborted) {
           sawTurnError = true;
-          const timeoutMsg = chatStreamTimeoutMessage(result.sawVisibleOutput);
+          const timeoutMsg = chatStreamTimeoutMessage(result.sawVisibleOutput, result.lastHttpStatus);
           setMessages((prev) =>
             prev.map((m) => (m.id === agentId && !m.error ? { ...m, error: timeoutMsg } : m)),
           );
@@ -718,6 +719,15 @@ export function AskTinaView({
         }
       } finally {
         if (abortRef.current === controller) {
+          if (controller.signal.aborted) {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === agentId && !m.text && !m.error && !(m.ops && m.ops.length > 0) && !(m.approvals && m.approvals.length > 0)
+                  ? { ...m, stopped: true }
+                  : m,
+              ),
+            );
+          }
           abortRef.current = null;
           inflightRef.current = null;
           writeInflightAskTurn(null);
@@ -1820,6 +1830,20 @@ export function AskTinaView({
                                 : "Preparing response & verifying context",
                             ]}
                           />
+                        ) : msg.stopped && !msg.error && !(msg.ops && msg.ops.length > 0) && !msg.approvals?.length ? (
+                          <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, color: "var(--tw-text-3)" }}>
+                            <span>Response stopped.</span>
+                            {!busy && (
+                              <button
+                                type="button"
+                                className="tina-web-msg-retry-inline"
+                                onClick={() => retryFromMessage(msgIndex)}
+                              >
+                                <WebIcon name="refresh" size={12} />
+                                <span>Retry</span>
+                              </button>
+                            )}
+                          </div>
                         ) : null}
 
                         {msg.approvals && msg.approvals.length > 0 && (

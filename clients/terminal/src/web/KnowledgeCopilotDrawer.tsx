@@ -60,6 +60,7 @@ interface CopilotMsg {
   ops?: string[];
   commit?: string;
   error?: string;
+  stopped?: boolean;
   mentions?: MentionTarget[];
 }
 
@@ -381,7 +382,7 @@ export function KnowledgeCopilotDrawer({
         );
         if (result && !result.aborted && !result.terminal && !controller.signal.aborted) {
           sawTurnError = true;
-          const timeoutMsg = chatStreamTimeoutMessage(result.sawVisibleOutput);
+          const timeoutMsg = chatStreamTimeoutMessage(result.sawVisibleOutput, result.lastHttpStatus);
           setMessages((prev) =>
             prev.map((m) => (m.id === agentId && !m.error ? { ...m, error: timeoutMsg } : m)),
           );
@@ -396,6 +397,15 @@ export function KnowledgeCopilotDrawer({
         }
       } finally {
         if (abortRef.current === controller) {
+          if (controller.signal.aborted) {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === agentId && !m.text && !m.error && !(m.ops && m.ops.length > 0)
+                  ? { ...m, stopped: true }
+                  : m,
+              ),
+            );
+          }
           if (mutatedInTurn && !commitSeen && !controller.signal.aborted) {
             onWorkspaceMutatedRef.current();
           }
@@ -1016,6 +1026,16 @@ export function KnowledgeCopilotDrawer({
                             : "Reviewing linked pages & meetings",
                         ]}
                       />
+                    ) : m.stopped && !m.error && !(m.ops && m.ops.length > 0) ? (
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: "var(--tw-text-3)" }}>
+                        <span>Response stopped.</span>
+                        {!busy && (
+                          <button type="button" className={styles.copilotRetryInline} onClick={retryPreviousPrompt}>
+                            <WebIcon name="refresh" size={11} />
+                            <span>Retry</span>
+                          </button>
+                        )}
+                      </div>
                     ) : null}
 
                     {m.commit && (

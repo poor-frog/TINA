@@ -237,11 +237,13 @@ describe("chatComposerPickers — component integration", () => {
     expect(await screen.findByRole("button", { name: "Send" })).toBe(send);
     expect(stop.closest("form")?.classList.contains("is-gen")).toBe(false);
     expect(screen.queryByText("Preparing response & verifying context")).toBeNull();
+    expect(await screen.findByText("Response stopped.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
   });
 
   it("Ask Tina surfaces an error and Retry button instead of sticking on Thinking when streamChatTurn times out", async () => {
     mockStreamChatTurn
-      .mockImplementationOnce(async () => ({ sawVisibleOutput: false, terminal: false, aborted: false }))
+      .mockImplementationOnce(async () => ({ sawVisibleOutput: false, terminal: false, aborted: false, lastHttpStatus: 502 }))
       .mockImplementationOnce(async (_payload, callbacks: ChatStreamCallbacks) => {
         callbacks.onDelta("Partial answer");
         return { sawVisibleOutput: true, terminal: false, aborted: false };
@@ -253,7 +255,7 @@ describe("chatComposerPickers — component integration", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send" }));
 
     const alert = await screen.findByRole("alert");
-    expect(alert.textContent).toContain("didn't respond before timing out");
+    expect(alert.textContent).toContain("Chat service error (502)");
     expect(screen.queryByText("Preparing response & verifying context")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));

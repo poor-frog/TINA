@@ -922,11 +922,12 @@ export function Chat({ params = {}, variant = "rail" }: ChatProps) {
         // The turn never reached a clean end even after resuming past the hard cap — the connection is
         // genuinely lost. Say so (fail-loud, P18): append a note if there was partial output, else the
         // timeout copy. The worker may still finish server-side, so point the user at a reopen.
+        const statusNote = result.lastHttpStatus ? ` (HTTP ${result.lastHttpStatus})` : "";
         patchAgentTurn(key, agentId, (t) => {
           const base = t.text ?? "";
           return { ...t, status: null, text: base
-            ? base + "\n\n_Connection lost before the reply finished — reopen the chat to see the rest if it lands._"
-            : "The agent didn't respond before timing out. Reopen the chat to see the reply if it lands." };
+            ? base + `\n\n_Connection lost${statusNote} before the reply finished — reopen the chat to see the rest if it lands._`
+            : `The agent didn't respond before timing out${statusNote}. Reopen the chat to see the reply if it lands.` };
         });
       } else {
         patchAgentTurn(key, agentId, (t) => ({ ...t, status: null }));  // clean end — drop any lingering status line

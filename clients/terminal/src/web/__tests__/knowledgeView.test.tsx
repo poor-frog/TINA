@@ -616,6 +616,23 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
       expect(screen.getByText(/Đã xóa hồ sơ mẫu\./i)).toBeTruthy();
       expect(countTreeFetches()).toBeGreaterThan(treeCallsBeforeDelete);
     });
+
+    // Timeout surfaces error + Retry instead of sticking on Thinking, and Stop before first token shows "Response stopped."
+    mockStreamChatTurn
+      .mockImplementationOnce(async () => ({ sawVisibleOutput: false, terminal: false, aborted: false, lastHttpStatus: 502 }))
+      .mockImplementationOnce((_req: unknown, _cbs: ChatStreamCallbacks, opts?: { signal: AbortSignal }) =>
+        new Promise((resolve) => {
+          opts?.signal.addEventListener("abort", () => resolve({ sawVisibleOutput: false, terminal: false, aborted: true }), { once: true });
+        }));
+
+    fireEvent.click(screen.getByRole("button", { name: /Summarize space/i }));
+    const timeoutAlert = await screen.findByRole("alert");
+    expect(timeoutAlert.textContent).toContain("Chat service error (502)");
+
+    fireEvent.click(within(timeoutAlert).getByRole("button", { name: /Retry/i }));
+    const stopBtn = await screen.findByRole("button", { name: /^Stop$/i });
+    fireEvent.click(stopBtn);
+    expect(await screen.findByText("Response stopped.")).toBeTruthy();
   });
 
   it("renders Constellation Graph with Display popover, All Spaces, Columns toggle, and Back/Forward reading history", async () => {

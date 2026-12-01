@@ -1403,7 +1403,7 @@ export function MeetingDetailView({
           ...prev[skill.id],
           loading: false,
           ...(timedOut && !prev[skill.id]?.error
-            ? { error: chatStreamTimeoutMessage(Boolean(result?.sawVisibleOutput)) }
+            ? { error: chatStreamTimeoutMessage(Boolean(result?.sawVisibleOutput), result?.lastHttpStatus) }
             : {}),
         },
       }));

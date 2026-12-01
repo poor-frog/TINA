@@ -1,7 +1,7 @@
 /** Behavioral tests for MeetingPrepWorkspace (Pre-meeting Brief Studio) and
  *  HomeView/MeetingsView "No brief yet" / "Brief ready" indicators. */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, cleanup, within } from "@testing-library/react";
 import { MeetingPrepWorkspace } from "../MeetingPrepWorkspace";
 import { HomeView } from "../HomeView";
 import { MeetingsView } from "../MeetingsView";
@@ -374,5 +374,42 @@ describe("MeetingPrepWorkspace & Brief status badges", () => {
     await waitFor(() => {
       expect(sessionStorage.getItem("tina.ask.scopedInflight.v1.prep:501")).toBeNull();
     });
+  });
+
+  it("preserves streamed partial text on timeout and shows a clean stopped state when aborted before first token", async () => {
+    mockStreamChatTurn
+      .mockImplementationOnce(async (_req: unknown, cb: ChatStreamCallbacks) => {
+        cb.onDelta("Draft outline section 1.");
+        return { sawVisibleOutput: true, terminal: false, aborted: false };
+      })
+      .mockImplementationOnce((_req: unknown, _cb: ChatStreamCallbacks, opts?: { signal: AbortSignal }) =>
+        new Promise((resolve) => {
+          opts?.signal.addEventListener("abort", () => resolve({ sawVisibleOutput: false, terminal: false, aborted: true }), { once: true });
+        }));
+
+    render(
+      <MeetingPrepWorkspace
+        meeting={UPCOMING_MEETING}
+        meetingsOnly={false}
+        firstName="Quang"
+        onBack={vi.fn()}
+        onUpdated={vi.fn()}
+      />,
+    );
+
+    const input = await screen.findByLabelText("Reply to Brief Assistant");
+    fireEvent.change(input, { target: { value: "Draft agenda outline" } });
+    fireEvent.submit(input.closest("form")!);
+
+    // Partial text MUST remain visible alongside the connection-lost alert + Retry
+    expect(await screen.findByText("Draft outline section 1.")).toBeTruthy();
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("Connection lost before the reply finished");
+
+    // Clicking Retry starts a fresh stream; stopping before first token shows "Response stopped." (no blank bubble)
+    fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    const stopBtn = await screen.findByRole("button", { name: "Stop generating" });
+    fireEvent.click(stopBtn);
+    expect(await screen.findByText("Response stopped.")).toBeTruthy();
   });
 });

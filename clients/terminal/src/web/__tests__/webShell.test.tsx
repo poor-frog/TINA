@@ -1663,6 +1663,7 @@ describe("WebShell production UI (Option A & Option B)", () => {
     const thinking = await screen.findByTestId("lucian-thinking-text");
     expect(thinking).toBeTruthy();
     expect(thinking.textContent).toContain("Reading your workspace…");
+    expect(thinking.closest(".tina-web-msg")?.querySelector(".tina-web-agent-head")?.textContent).toBe("Tina");
     expect(screen.queryByText(/Grounded on meeting:/)).toBeNull();
     capturedChatCallbacks?.onMeetingGrounding?.({ meetingId: "101", title: "Product Weekly Sync", source: "saved" });
     expect(await screen.findByText("Grounded on meeting: Product Weekly Sync")).toBeTruthy();
@@ -2226,5 +2227,48 @@ describe("WebShell production UI (Option A & Option B)", () => {
     });
     expect(await screen.findByText("Summarize Personal Wiki")).toBeTruthy();
     expect(await screen.findByText("Part A Part B.")).toBeTruthy();
+  });
+
+  it("MeetingSidePanel keeps partial text on timeout, shows Response stopped on Stop, and AI Skills surfaces timeout errors", async () => {
+    render(<WebShell initialMeetingId="102" />);
+    expect(await screen.findByRole("heading", { name: "Design Review" })).toBeTruthy();
+
+    // 1. MeetingSidePanel Ask Tina: partial text stays visible when stream times out, and Stop before first token shows "Response stopped."
+    mockStreamChatTurn
+      .mockImplementationOnce(async (_req, cb) => {
+        cb.onDelta("Key decision: ship Friday.");
+        return { sawVisibleOutput: true, terminal: false, aborted: false };
+      })
+      .mockImplementationOnce((_req, _cb, opts) =>
+        new Promise((resolve) => {
+          opts?.signal?.addEventListener("abort", () => resolve({ sawVisibleOutput: false, terminal: false, aborted: true }), { once: true });
+        }));
+
+    fireEvent.click(screen.getByRole("tab", { name: /Ask Tina/i }));
+    fireEvent.click(screen.getByRole("button", { name: "What were the main topics?" }));
+
+    expect(await screen.findByText("Key decision: ship Friday.")).toBeTruthy();
+    const sideAlert = await screen.findByRole("alert");
+    expect(sideAlert.textContent).toContain("Connection lost before the reply finished");
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    const stopBtn = await screen.findByRole("button", { name: "Stop generating" });
+    fireEvent.click(stopBtn);
+    expect(await screen.findByText("Response stopped.")).toBeTruthy();
+
+    // 2. MeetingDetailView AI Skills: non-terminal timeout with 502 surfaces error alert instead of silently clearing loading
+    mockStreamChatTurn.mockImplementationOnce(async () => ({
+      sawVisibleOutput: false,
+      terminal: false,
+      aborted: false,
+      lastHttpStatus: 502,
+    }));
+    fireEvent.click(screen.getByRole("tab", { name: /AI Skills/i }));
+    const runButtons = screen.getAllByRole("button", { name: /Run Skill/i });
+    fireEvent.click(runButtons[0]);
+    await waitFor(() => {
+      const alerts = screen.getAllByRole("alert");
+      expect(alerts.some((el) => el.textContent?.includes("Chat service error (502)"))).toBe(true);
+    });
   });
 });
