@@ -9,7 +9,6 @@ import signal
 import sys
 import time
 from typing import Literal
-from urllib.parse import urlsplit, urlunsplit
 
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -17,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from agent_reach.channels.github import _parse_target
 from agent_reach.runtime.result import ReachError
 from agent_reach.utils.url import normalize_public_http_url
-from runner import REVISION
+from runner import REVISION, extract_tavily_key
 
 MAX_CONCURRENCY = 4
 SEARCH_CACHE_TTL = 300.0
@@ -36,7 +35,8 @@ log.propagate = False
 
 def _log_query(*, channel: str, action: str, http_status: int, elapsed_ms: int,
                backend: str | None = None, ok: bool = False, items: int = 0,
-               cache_hit: bool = False, error_code: str | None = None) -> None:
+               cache_hit: bool = False, error_code: str | None = None,
+               fallback_from: str | None = None) -> None:
     """Emit content-free structured metrics (never logs queries, URLs, or credentials)."""
     record = {
         'type': 'reach_query',
@@ -52,6 +52,8 @@ def _log_query(*, channel: str, action: str, http_status: int, elapsed_ms: int,
         record['backend'] = backend[:32]
     if isinstance(error_code, str) and error_code:
         record['error_code'] = error_code[:32]
+    if isinstance(fallback_from, str) and fallback_from:
+        record['fallback_from'] = fallback_from[:48]
     log.info('%s', json.dumps(record, ensure_ascii=False))
 
 
@@ -75,13 +77,7 @@ async def collect(process):
 
 
 def _cache_key(channel: str, action: str, query_text: str) -> tuple[str, str, str]:
-    if action == 'search':
-        normalized = ' '.join(query_text.split()).casefold()
-    elif channel == 'web':
-        parts = urlsplit(query_text.strip())
-        normalized = urlunsplit((parts.scheme.lower(), parts.netloc.lower(), parts.path, parts.query, ''))
-    else:
-        normalized = query_text.strip()
+    normalized = ' '.join(query_text.split()).casefold() if action == 'search' else query_text.strip()
     return (channel, action, normalized)
 
 
@@ -102,7 +98,7 @@ def create_app():
             'revision': REVISION,
             'channels': ['web', 'github'],
             'capacity': MAX_CONCURRENCY,
-            'tavily_configured': bool((os.environ.get('TAVILY_API_KEY') or '').strip()),
+            'tavily_configured': bool(extract_tavily_key(os.environ.get('TAVILY_API_KEY'))),
         }
 
     @app.post('/query')
@@ -155,7 +151,7 @@ def create_app():
         process = task = None
         try:
             child_env = {'PATH': os.defpath, 'HOME': '/tmp/tina-reach', 'PYTHONUNBUFFERED': '1'}
-            tavily_key = (os.environ.get('TAVILY_API_KEY') or '').strip()
+            tavily_key = extract_tavily_key(os.environ.get('TAVILY_API_KEY'))
             if tavily_key and body.channel == 'web' and body.action == 'search':
                 child_env['TAVILY_API_KEY'] = tavily_key
             process = await asyncio.create_subprocess_exec(
@@ -178,6 +174,7 @@ def create_app():
                         raise HTTPException(499, 'Retrieval cancelled')
                     await asyncio.sleep(.1)
                 result = await task
+                fallback_from = result.pop('fallback_from', None) if isinstance(result, dict) else None
                 if isinstance(result, dict) and result.get('ok') is True and result.get('items'):
                     cache[key] = (_monotonic() + _cache_ttl(body.action), dict(result))
                     cache.move_to_end(key)
@@ -190,9 +187,16 @@ def create_app():
                     backend=result.get('backend') if isinstance(result, dict) else None,
                     ok=bool(isinstance(result, dict) and result.get('ok') is True),
                     items=len(result.get('items') or ()) if isinstance(result, dict) else 0,
-                    cache_hit=False, error_code=err_code,
+                    cache_hit=False, error_code=err_code, fallback_from=fallback_from,
                 )
                 return result
+        except asyncio.CancelledError:
+            _log_query(
+                channel=body.channel, action=body.action, http_status=499,
+                elapsed_ms=round((time.monotonic() - started) * 1000),
+                error_code='CANCELLED',
+            )
+            raise
         except TimeoutError:
             _log_query(
                 channel=body.channel, action=body.action, http_status=504,

@@ -126,10 +126,10 @@ class _FakeUrlResponse:
 
 
 def test_tavily_primary_search_projects_bounded_sources_and_uses_bearer_auth(monkeypatch):
-    monkeypatch.setenv('TAVILY_API_KEY', 'tvly-test-secret-value')
+    monkeypatch.setenv('TAVILY_API_KEY', json.dumps({'TAVILY_API_KEY': 'tvly-test-secret-value'}))
     captured = {}
 
-    def fake_urlopen(req, timeout=None):
+    def fake_open(req, timeout=None):
         captured['url'] = req.full_url
         captured['auth'] = req.get_header('Authorization')
         captured['body'] = json.loads(req.data.decode('utf-8'))
@@ -150,11 +150,12 @@ def test_tavily_primary_search_projects_bounded_sources_and_uses_bearer_auth(mon
     def forbidden_exa(*args, **kwargs):
         raise AssertionError('Exa fallback should not run when Tavily succeeds')
 
-    monkeypatch.setattr(runner.urllib.request, 'urlopen', fake_urlopen)
+    monkeypatch.setattr(runner._TAVILY_OPENER, 'open', fake_open)
     monkeypatch.setattr(runner, 'run_action', forbidden_exa)
     result = runner.execute({'channel': 'web', 'action': 'search', 'query': 'aws s3 pricing'})
     assert captured['url'] == 'https://api.tavily.com/search'
     assert captured['auth'] == 'Bearer tvly-test-secret-value'
+    assert captured['timeout'] == 5.0
     assert captured['body']['query'] == 'aws s3 pricing'
     assert captured['body']['max_results'] == 5
     assert result['ok'] is True
@@ -164,6 +165,13 @@ def test_tavily_primary_search_projects_bounded_sources_and_uses_bearer_auth(mon
     assert len(result['items'][0]['text']) == 5000
     assert result['items'][0]['published_at'] == '2026-01-15'
     assert 'raw_content' not in result['items'][0]
+    assert 'fallback_from' not in result
+
+    # Redirect handler must block 3xx redirects instead of forwarding Authorization.
+    req = runner.urllib.request.Request('https://api.tavily.com/search', headers={'Authorization': 'Bearer secret'})
+    with pytest.raises(urllib.error.HTTPError) as exc_info:
+        runner._NoRedirectHandler().redirect_request(req, io.BytesIO(b''), 302, 'Found', {}, 'https://evil.test/')
+    assert exc_info.value.code == 302
 
 
 def test_tavily_failure_falls_back_to_exa_without_leaking_key(monkeypatch):
@@ -185,11 +193,12 @@ def test_tavily_failure_falls_back_to_exa_without_leaking_key(monkeypatch):
             'items': [{'title': 'Exa Hit', 'url': 'https://example.com/a', 'text': 'hello'}],
         }
 
-    monkeypatch.setattr(runner.urllib.request, 'urlopen', rate_limited)
+    monkeypatch.setattr(runner._TAVILY_OPENER, 'open', rate_limited)
     monkeypatch.setattr(runner, 'run_action', fake_exa)
     result = runner.execute({'channel': 'web', 'action': 'search', 'query': 'redis streams'})
     assert result['ok'] is True
     assert result['backend'] == 'exa'
+    assert result['fallback_from'] == 'tavily:RATE_LIMITED'
     assert len(result['items']) == 1
     assert len(exa_calls) == 1
     assert secret not in json.dumps(result)
@@ -201,16 +210,17 @@ def test_tavily_failure_falls_back_to_exa_without_leaking_key(monkeypatch):
     def exa_down(channel, action, params, **kwargs):
         return {'ok': False, 'backend': 'exa', 'items': [], 'error': {}}
 
-    monkeypatch.setattr(runner.urllib.request, 'urlopen', timeout_urlerror)
+    monkeypatch.setattr(runner._TAVILY_OPENER, 'open', timeout_urlerror)
     monkeypatch.setattr(runner, 'run_action', exa_down)
     failed = runner.execute({'channel': 'web', 'action': 'search', 'query': 'redis streams'})
     assert failed['ok'] is False
     assert failed['error'] == {'code': 'TIMEOUT'}
+    assert failed['fallback_from'] == 'tavily:TIMEOUT'
     assert secret not in json.dumps(failed)
 
 
 def test_tavily_key_env_scoped_strictly_to_web_search(monkeypatch):
-    monkeypatch.setenv('TAVILY_API_KEY', 'tvly-scoped-key')
+    monkeypatch.setenv('TAVILY_API_KEY', json.dumps({'api_key': 'tvly-scoped-key'}))
     original = asyncio.create_subprocess_exec
     seen = []
 
@@ -241,7 +251,7 @@ def test_ttl_cache_hits_non_empty_results_and_skips_errors_or_empty(monkeypatch)
     monkeypatch.delenv('TAVILY_API_KEY', raising=False)
     monkeypatch.setattr(server, 'SEARCH_CACHE_TTL', 60.0)
     monkeypatch.setattr(server, 'READ_CACHE_TTL', 120.0)
-    monkeypatch.setattr(server, 'CACHE_MAX_ENTRIES', 2)
+    monkeypatch.setattr(server, 'CACHE_MAX_ENTRIES', 3)
     clock = [1000.0]
     monkeypatch.setattr(server, '_monotonic', lambda: clock[0])
 
@@ -251,7 +261,8 @@ def test_ttl_cache_hits_non_empty_results_and_skips_errors_or_empty(monkeypatch)
         {'ok': True, 'backend': 'tavily', 'items': [{'title': 'A', 'url': 'https://example.com/a', 'text': 'body'}]},
         {'ok': False, 'backend': 'exa', 'items': [], 'error': {'code': 'RATE_LIMITED'}},
         {'ok': True, 'backend': 'exa', 'items': []},
-        {'ok': True, 'backend': 'jina', 'items': [{'title': 'Doc', 'url': 'https://example.com/doc', 'text': 'page'}]},
+        {'ok': True, 'backend': 'jina', 'items': [{'title': 'Doc', 'url': 'https://EXAMPLE.COM/doc', 'text': 'page-upper'}]},
+        {'ok': True, 'backend': 'jina', 'items': [{'title': 'Doc', 'url': 'https://example.com/doc', 'text': 'page-lower'}]},
         {'ok': True, 'backend': 'tavily', 'items': [{'title': 'A2', 'url': 'https://example.com/a2', 'text': 'fresh'}]},
     ]
 
@@ -275,20 +286,23 @@ def test_ttl_cache_hits_non_empty_results_and_skips_errors_or_empty(monkeypatch)
         assert client.post('/query', json={'channel': 'web', 'action': 'search', 'query': 'fail query'}).json()['items'] == []
         assert len(spawns) == 3
 
-        # Read cache normalizes URL host case.
-        rd1 = client.post('/query', json={'channel': 'web', 'action': 'read', 'query': 'https://EXAMPLE.COM/doc'})
-        rd2 = client.post('/query', json={'channel': 'web', 'action': 'read', 'query': 'https://example.com/doc'})
-        assert rd1.json() == rd2.json()
-        assert len(spawns) == 4
+        # Read cache preserves exact URL casing so read_pages exact URL matching never mismatches.
+        rd_upper = client.post('/query', json={'channel': 'web', 'action': 'read', 'query': 'https://EXAMPLE.COM/doc'})
+        rd_lower_1 = client.post('/query', json={'channel': 'web', 'action': 'read', 'query': 'https://example.com/doc'})
+        rd_lower_2 = client.post('/query', json={'channel': 'web', 'action': 'read', 'query': 'https://example.com/doc'})
+        assert rd_upper.json()['items'][0]['url'] == 'https://EXAMPLE.COM/doc'
+        assert rd_lower_1.json()['items'][0]['url'] == 'https://example.com/doc'
+        assert rd_lower_1.json() == rd_lower_2.json()
+        assert len(spawns) == 5
 
         # Advancing clock past search TTL invalidates search entry and re-runs subprocess.
         clock[0] += 61.0
         r3 = client.post('/query', json={'channel': 'web', 'action': 'search', 'query': 'redis streams'})
         assert r3.json()['items'][0]['title'] == 'A2'
-        assert len(spawns) == 5
+        assert len(spawns) == 6
 
 
-def test_structured_logs_are_content_free(monkeypatch):
+def test_structured_logs_are_content_free_and_record_fallback(monkeypatch):
     secret_key = 'tvly-super-secret-log-test'
     secret_query = 'unique_sensitive_phrase_998877'
     monkeypatch.setenv('TAVILY_API_KEY', secret_key)
@@ -302,7 +316,12 @@ def test_structured_logs_are_content_free(monkeypatch):
     handler = _Capture()
     server.log.addHandler(handler)
     original = asyncio.create_subprocess_exec
-    payload = {'ok': True, 'backend': 'tavily', 'items': [{'title': 'T', 'url': 'https://example.com/secret-path', 'text': 'snippet'}]}
+    payload = {
+        'ok': True,
+        'backend': 'exa',
+        'fallback_from': 'tavily:RATE_LIMITED',
+        'items': [{'title': 'T', 'url': 'https://example.com/secret-path', 'text': 'snippet'}],
+    }
 
     async def spawn(*args, **kwargs):
         script = f'import json,sys; json.load(sys.stdin); print({json.dumps(json.dumps(payload))})'
@@ -311,8 +330,12 @@ def test_structured_logs_are_content_free(monkeypatch):
     monkeypatch.setattr(server.asyncio, 'create_subprocess_exec', spawn)
     try:
         with TestClient(server.create_app()) as client:
-            assert client.post('/query', json={'channel': 'web', 'action': 'search', 'query': secret_query}).status_code == 200
-            assert client.post('/query', json={'channel': 'web', 'action': 'search', 'query': secret_query}).status_code == 200
+            resp1 = client.post('/query', json={'channel': 'web', 'action': 'search', 'query': secret_query})
+            resp2 = client.post('/query', json={'channel': 'web', 'action': 'search', 'query': secret_query})
+            assert resp1.status_code == 200 and resp2.status_code == 200
+            # Internal fallback_from metadata is stripped from HTTP JSON body.
+            assert 'fallback_from' not in resp1.json()
+            assert 'fallback_from' not in resp2.json()
     finally:
         server.log.removeHandler(handler)
 
@@ -321,12 +344,52 @@ def test_structured_logs_are_content_free(monkeypatch):
     assert parsed[0]['type'] == 'reach_query'
     assert parsed[0]['channel'] == 'web'
     assert parsed[0]['action'] == 'search'
-    assert parsed[0]['backend'] == 'tavily'
+    assert parsed[0]['backend'] == 'exa'
+    assert parsed[0]['fallback_from'] == 'tavily:RATE_LIMITED'
     assert parsed[0]['ok'] is True
     assert parsed[0]['items'] == 1
     assert parsed[0]['cache_hit'] is False
     assert parsed[1]['cache_hit'] is True
+    assert 'fallback_from' not in parsed[1]
     joined = '\n'.join(records)
     assert secret_key not in joined
     assert secret_query not in joined
     assert 'secret-path' not in joined
+
+
+@pytest.mark.asyncio
+async def test_cancelled_request_logs_499_and_kills_child(monkeypatch):
+    records = []
+
+    class _Capture(logging.Handler):
+        def emit(self, record):
+            records.append(record.getMessage())
+
+    handler = _Capture()
+    server.log.addHandler(handler)
+    original = asyncio.create_subprocess_exec
+    children = []
+
+    async def spawn(*args, **kwargs):
+        child = await original(sys.executable, '-c', 'import sys,time; sys.stdin.read(); time.sleep(30)', **kwargs)
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(server.asyncio, 'create_subprocess_exec', spawn)
+    app = server.create_app()
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+            task = asyncio.create_task(client.post('/query', json={'channel': 'web', 'action': 'search', 'query': 'slow'}))
+            async with asyncio.timeout(3):
+                while not children:
+                    await asyncio.sleep(.01)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    finally:
+        server.log.removeHandler(handler)
+
+    assert len(children) == 1 and children[0].returncode is not None
+    parsed = [json.loads(line) for line in records]
+    assert len(parsed) == 1
+    assert parsed[0]['http_status'] == 499
+    assert parsed[0]['error_code'] == 'CANCELLED'

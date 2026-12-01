@@ -15,7 +15,42 @@ from agent_reach.utils.url import normalize_public_http_url
 REVISION = 'c70ae6da5d39bc90e09ad2ae0575ccc89f31e284'
 _TAVILY_SEARCH_URL = 'https://api.tavily.com/search'
 _TAVILY_MAX_BYTES = 512_000
-_TAVILY_TIMEOUT = 10.0
+_TAVILY_TIMEOUT = 5.0
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Block 3xx redirects so Authorization headers can never be forwarded off-origin."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, 'redirect blocked', headers, fp)
+
+
+_TAVILY_OPENER = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}),
+    _NoRedirectHandler(),
+)
+
+
+def extract_tavily_key(raw: str | None) -> str:
+    """Accept plaintext keys or AWS Secrets Manager single-key JSON objects."""
+    value = (raw or '').strip()
+    if not value:
+        return ''
+    if value.startswith('{'):
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            return value
+        if isinstance(parsed, dict):
+            for field in ('TAVILY_API_KEY', 'tavily_api_key', 'api_key'):
+                candidate = parsed.get(field)
+                if isinstance(candidate, str) and candidate.strip():
+                    return candidate.strip()
+            strings = [v.strip() for v in parsed.values() if isinstance(v, str) and v.strip()]
+            if len(strings) == 1:
+                return strings[0]
+            return ''
+    return value
 
 
 def _project_items(raw_items):
@@ -62,7 +97,7 @@ def tavily_search(query: str, *, limit: int = 5, timeout: float = _TAVILY_TIMEOU
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _TAVILY_OPENER.open(req, timeout=timeout) as resp:
             raw = resp.read(_TAVILY_MAX_BYTES + 1)
             if len(raw) > _TAVILY_MAX_BYTES:
                 return {'ok': False, 'backend': 'tavily', 'items': [], 'error': {'code': 'UPSTREAM_BROKEN'}}
@@ -95,7 +130,7 @@ def execute(body):
     started = time.monotonic()
     tavily_error = None
     if body['channel'] == 'web' and body['action'] == 'search':
-        tavily_key = (os.environ.get('TAVILY_API_KEY') or '').strip()
+        tavily_key = extract_tavily_key(os.environ.get('TAVILY_API_KEY'))
         if tavily_key:
             tavily = tavily_search(body['query'], limit=5, timeout=_TAVILY_TIMEOUT, api_key=tavily_key)
             if tavily.get('ok') and tavily.get('items'):
@@ -118,7 +153,7 @@ def execute(body):
     error = result.get('error') or {}
     ok = result.get('ok') is True
     error_code = None if ok else (error.get('code') or tavily_error or 'UPSTREAM_BROKEN')
-    return {
+    envelope = {
         'ok': ok,
         'channel': body['channel'],
         'action': body['action'],
@@ -126,6 +161,9 @@ def execute(body):
         'items': items,
         'error': None if ok else {'code': error_code},
     }
+    if tavily_error:
+        envelope['fallback_from'] = f'tavily:{tavily_error}'
+    return envelope
 
 
 if __name__ == '__main__':

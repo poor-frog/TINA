@@ -10,6 +10,8 @@ Parameters:
   TavilyApiKeySecretArn:
     Type: String
     Default: ''
+    AllowedPattern: '^(|arn:aws[a-z-]*:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:.+)$'
+    ConstraintDescription: Must be empty or a valid AWS Secrets Manager secret ARN.
     Description: Optional AWS Secrets Manager ARN holding a Tavily Search API key (primary web search, Exa fallback).
 
 Conditions:
