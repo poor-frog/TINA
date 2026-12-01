@@ -505,13 +505,18 @@ def voice_sources(sources, question, history, now_ms, *, semantic=None, dictiona
             if pending else '\n' + history[-1]['question'] if followup and history else '')
         if dialogue: semantic_question = retrieval_query
         if getattr(semantic, '_accepts_priority', False):
-            priority = list(dict.fromkeys([
-                *rankings.get('raw', ()),
-                *rankings.get('vietnamese', ()),
-                *rankings.get('alias', ()),
-                *rankings.get('character', ()),
-                *reversed(recent),
-            ]))
+            priority = list(dict.fromkeys(
+                idx
+                for group in zip_longest(
+                    rankings.get('raw', ()),
+                    rankings.get('vietnamese', ()),
+                    rankings.get('alias', ()),
+                    rankings.get('character', ()),
+                    reversed(recent),
+                )
+                for idx in group
+                if idx is not None
+            ))
             dense = semantic(semantic_question, sources, priority_indices=priority)
         else:
             dense = semantic(semantic_question, sources)

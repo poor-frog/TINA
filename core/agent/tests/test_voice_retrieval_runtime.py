@@ -286,3 +286,41 @@ def test_schedule_index_proactively_queues_uncached_segments_without_blocking(mo
     ]
     assert retrieval.schedule_index('m99', rows) == 1
     assert queued == [(('m99', 'seg:1', 'fp1'), 'fresh segment')]
+
+
+def test_last_rank_complete_tracks_partial_vs_full_and_caps_backlog_from_front(monkeypatch):
+    import numpy as np
+    from collections import OrderedDict
+
+    clock = [100.0]
+    enc = retrieval.Encoder.__new__(retrieval.Encoder)
+    enc.np = np
+    enc.cache = OrderedDict()
+    enc.last_indexed = 0
+
+    def fake_embed(texts, prefix):
+        if prefix == 'passage':
+            clock[0] += 0.5
+        return [np.array([1.0, 0.0], dtype=np.float32) for _ in texts]
+
+    queued = []
+    enc.embed = fake_embed
+    monkeypatch.setattr(retrieval.time, 'monotonic', lambda: clock[0])
+    monkeypatch.setattr(retrieval, '_encoder', enc)
+    monkeypatch.setattr(retrieval, '_failed', False)
+    monkeypatch.setattr(retrieval, '_retry_at', 0.0)
+    monkeypatch.setattr(retrieval, '_lock', threading.Lock())
+    monkeypatch.setattr(retrieval, '_BG_MAX_PENDING', 10)
+    monkeypatch.setattr(retrieval, '_schedule_background_index', lambda _enc, items: queued.extend(items))
+
+    rows = [{'key': f'seg:{i}', 'fingerprint': f'fp{i}', 'quote': f'quote {i}'} for i in range(30)]
+    # 1. Partial cold index: only 8 sync items indexed out of 30 -> last_rank_complete is False.
+    #    Overflow priority items (9..11) + earliest segments stay at the front of the 10-item backlog.
+    retrieval.semantic_rank('partial-scope', 'q', rows, priority_indices=list(range(12)))
+    assert retrieval.last_rank_complete() is False
+    assert len(queued) == 10
+    assert [k[1] for k, _ in queued[:4]] == ['seg:8', 'seg:9', 'seg:10', 'seg:11']
+
+    # 2. Warm full index (all 8 sources cached) -> last_rank_complete is True.
+    retrieval.semantic_rank('partial-scope', 'q', rows[:8])
+    assert retrieval.last_rank_complete() is True

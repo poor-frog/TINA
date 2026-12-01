@@ -30,6 +30,12 @@ _prewarm_started = False
 _bg_lock = threading.Lock()
 _bg_pending: OrderedDict = OrderedDict()
 _bg_running = False
+_thread_state = threading.local()
+
+
+def last_rank_complete() -> bool:
+    """True when the most recent semantic_rank on this thread scored every candidate."""
+    return bool(getattr(_thread_state, 'last_complete', True))
 
 
 def file_hash(path):
@@ -134,7 +140,10 @@ class Encoder:
                 while len(self.cache) > 8192: self.cache.popitem(last=False)
             indexed_missing = start + len(batch)
         if indexed_missing < len(missing):
-            remaining = [(keys[i], sources[i]['quote']) for i in missing[indexed_missing:]]
+            remaining = [
+                (keys[i], sources[i]['quote'])
+                for i in missing[indexed_missing:indexed_missing + _BG_MAX_PENDING]
+            ]
             _schedule_background_index(self, remaining)
         ranked = []
         indexed = 0
@@ -271,7 +280,10 @@ def schedule_index(scope, sources) -> int:
 
 def semantic_rank(scope, question, sources, *, priority_indices=None):
     global _encoder, _failed, _retry_at
-    if not sources: return []
+    _thread_state.last_complete = False
+    if not sources:
+        _thread_state.last_complete = True
+        return []
     if not _lock.acquire(timeout=_LOCK_TIMEOUT):
         log.warning('voice semantic retrieval skipped lock_busy=true candidates=%d', len(sources))
         return []
@@ -280,6 +292,7 @@ def semantic_rank(scope, question, sources, *, priority_indices=None):
         if _encoder is None: _encoder = Encoder(DIRECTORY)
         ranked = (_encoder.rank(scope, question, sources, priority_indices=priority_indices)
                   if priority_indices else _encoder.rank(scope, question, sources))
+        _thread_state.last_complete = getattr(_encoder, 'last_indexed', len(sources)) >= len(sources)
         _failed, _retry_at = False, 0.0
         return ranked
     except Exception as exc:

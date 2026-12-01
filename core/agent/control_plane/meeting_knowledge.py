@@ -28,7 +28,7 @@ from shared.voice_knowledge import (voice_sources, current_history, validate_voi
     voice_failure, FAILURES, voice_tool_calls, lookup_voice_sources, assistant_reply, voice_chunks, context_handle,
     pending_clarification, semantic_assistant_intent, dialogue_context)
 from llm import safe_web_source
-from control_plane.voice_retrieval import semantic_rank, schedule_index
+from control_plane.voice_retrieval import semantic_rank, schedule_index, last_rank_complete
 from shared.voice_lexical import domain_dictionary
 from shared.voice_evidence import evidence_pack
 from shared.voice_tools import SEARCH_TOOLS, parse_search_query
@@ -945,11 +945,13 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
                             result = list(cached[1])
                             metrics.update(input_sources=len(sources), output_sources=len(result), cache_hit=True)
                             return result
-                if priority_indices and getattr(semantic_rank, '_accepts_priority', False):
+                use_priority = getattr(semantic_rank, '_accepts_priority', False)
+                if priority_indices and use_priority:
                     result = semantic_rank(scope, question, sources, priority_indices=priority_indices)
                 else:
                     result = semantic_rank(scope, question, sources)
-                if cache_key is not None and result:
+                rank_complete = last_rank_complete() if use_priority else True
+                if cache_key is not None and result and rank_complete:
                     with turn_semantic_lock:
                         turn_semantic_cache[cache_key] = (time.monotonic(), tuple(result))
                         turn_semantic_cache.move_to_end(cache_key)

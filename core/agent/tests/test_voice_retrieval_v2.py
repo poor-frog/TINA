@@ -197,3 +197,38 @@ def test_voice_sources_passes_lexical_and_recent_priority_indices_to_semantic():
     selected, _ = voice_sources(rows, 'Ai phụ trách Redis?', [], now_ms, semantic=fake_semantic)
     assert seen_priority == [[1, 2]]
     assert any(s['key'] == 'k1' for s in selected)
+
+
+def test_voice_sources_interleaves_channels_in_priority_indices():
+    from shared.voice_knowledge import voice_sources
+
+    now_ms = 500_000
+    rows = [
+        {'key': f'g{i}', 'fingerprint': f'gf{i}', 'kind': 'transcript',
+         'quote': f'Kế hoạch triển khai hạng mục phụ số {i}.',
+         'start_ms': 10_000 + i * 1000, 'end_ms': 10_500 + i * 1000, 'current_meeting': True}
+        for i in range(12)
+    ]
+    # Index 12 matches only via alias ('s3' <-> 's ba'), index 13 is recent speech.
+    rows.append({
+        'key': 'alias-hit', 'fingerprint': 'af', 'kind': 'transcript',
+        'quote': 'Lưu trữ toàn bộ dữ liệu lên s3 bucket.',
+        'start_ms': 100_000, 'end_ms': 101_000, 'current_meeting': True,
+    })
+    rows.append({
+        'key': 'recent-hit', 'fingerprint': 'rf', 'kind': 'transcript',
+        'quote': 'Vừa chốt xong phần cấu hình.',
+        'start_ms': now_ms - 3_000, 'end_ms': now_ms - 1_000, 'current_meeting': True,
+    })
+    seen_priority = []
+
+    def fake_semantic(question, sources, *, priority_indices=None):
+        seen_priority.append(list(priority_indices or ()))
+        return [12]
+
+    fake_semantic._accepts_priority = True
+    voice_sources(rows, 'Kế hoạch s ba là gì?', [], now_ms, semantic=fake_semantic)
+    assert len(seen_priority) == 1
+    # Both alias hit (12) and recent speech (13) land inside the first sync batch (top 8), not behind 12 raw hits.
+    assert 12 in seen_priority[0][:8]
+    assert 13 in seen_priority[0][:8]
