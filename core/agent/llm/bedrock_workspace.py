@@ -43,6 +43,18 @@ _WORKER_PREAMBLE_BLOCKS = (
     ),
 )
 _SESSION = re.compile(r"bedrock-[a-f0-9]{32}")
+_VI_DIACRITIC_RE = re.compile(
+    r"[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]",
+    re.IGNORECASE,
+)
+_EXPLICIT_ENGLISH_REQ_RE = re.compile(
+    r"bằng tiếng anh|trả lời tiếng anh|dịch sang tiếng anh|\bin english\b|reply in english|answer in english",
+    re.IGNORECASE,
+)
+
+
+def _prefers_vietnamese_reply(text: str) -> bool:
+    return bool(text and _VI_DIACRITIC_RE.search(text) and not _EXPLICIT_ENGLISH_REQ_RE.search(text))
 _WRITE_INTENT_RE = re.compile(
     r"(?:/wiki-create\b|"
     r"(?<!\w)(?:create|add|save|write|update|edit|append|modify|store|record|insert|put|log|draft|"
@@ -627,6 +639,7 @@ class BedrockWorkspaceHarness:
         reach_names = {spec["toolSpec"]["name"] for spec in reach_specs}
         allowed = {spec["toolSpec"]["name"] for spec in tools}
         turn_context, user_turn_text, write_intent_text = _split_prompt(prompt)
+        reply_in_vietnamese = _prefers_vietnamese_reply(user_turn_text or prompt)
         messages = [{"role": "user" if row["role"] == "user" else "assistant",
                      "content": [{"text": row["text"]}]} for row in rows[-8:]]
         messages.append({"role": "user", "content": [{"text": user_turn_text or prompt}]})
@@ -671,7 +684,9 @@ class BedrockWorkspaceHarness:
                 "- When referencing an existing entity doc under kg/entities/ that is directly relevant, write it as "
                 "[[Title]]. Reference relevant workspace files in backticks (e.g. `kg/notes.md`).\n"
                 "- Use reach_* tools only for public web/GitHub queries requested by the user (never export private "
-                "notes or transcripts as search queries) and cite returned URLs.\n"
+                "notes or transcripts as search queries) and cite returned URLs. Even when web, GitHub, or wiki "
+                "excerpts are in English, ALWAYS write your final reply in the user's language (Vietnamese if the "
+                "user wrote in Vietnamese).\n"
                 "- After running tools, ALWAYS respond with a clear final answer in the user's language stating every "
                 "workspace and path created, updated, moved, or deleted, and accurately reporting any error or denial."
             )
@@ -726,7 +741,11 @@ class BedrockWorkspaceHarness:
                             }
                         })
                     results.append({
-                        "text": "Tool step budget reached. Stop calling tools and give a clear final answer in the user's language.",
+                        "text": (
+                            "Đã hết lượt gọi công cụ. Hãy dừng gọi công cụ và trả lời người dùng hoàn toàn bằng tiếng Việt rõ ràng."
+                            if reply_in_vietnamese else
+                            "Tool step budget reached. Stop calling tools and give a clear final answer in the user's language."
+                        ),
                     })
                     messages.append({"role": "user", "content": results})
                     break
@@ -774,7 +793,18 @@ class BedrockWorkspaceHarness:
                                                    "content": [{"json": value}], "status": status}})
                 if step == _MAX_TOOL_STEPS - 2:
                     results.append({
-                        "text": "Tool call budget reached for this turn. Now answer the user directly in their language without calling any more tools.",
+                        "text": (
+                            "Đã hết lượt gọi công cụ cho lượt này. Hãy trả lời thẳng câu hỏi của người dùng hoàn toàn bằng tiếng Việt tự nhiên, không gọi thêm công cụ."
+                            if reply_in_vietnamese else
+                            "Tool call budget reached for this turn. Now answer the user directly in their language without calling any more tools."
+                        ),
+                    })
+                elif reply_in_vietnamese:
+                    results.append({
+                        "text": (
+                            "Nếu đã đủ thông tin từ công cụ, hãy trả lời người dùng hoàn toàn bằng tiếng Việt tự nhiên "
+                            "(không chuyển sang tiếng Anh dù nguồn tiếng Anh), giữ chính xác số liệu/đơn vị và trích dẫn URL nguồn."
+                        ),
                     })
                 messages.append({"role": "user", "content": results})
 
@@ -785,6 +815,8 @@ class BedrockWorkspaceHarness:
                     ",".join(f"{n}:{s}" for n, s in tool_outcomes[-12:]) or "none",
                 )
                 reminder = (
+                    "Dừng gọi công cụ. Hãy viết câu trả lời cuối cùng ngắn gọn, rõ ràng hoàn toàn bằng tiếng Việt tự nhiên, nêu rõ kết quả hoặc lỗi và bước tiếp theo."
+                    if reply_in_vietnamese else
                     "Stop calling tools now. Provide a clear, concise final reply in the exact language of the "
                     "user's latest message summarizing what was completed, any errors or denials, and next steps."
                 )

@@ -1309,4 +1309,56 @@ def test_async_distributed_lock_does_not_block_event_loop_and_translations_skip_
     assert ("push", "7", "7") in events
 
 
+def test_bedrock_workspace_anchors_vietnamese_reply_after_english_web_tool_result(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from llm import agent_reach, bedrock_workspace
+
+    pdir = tmp_path / "5"
+    pdir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("TINA_MOUNTS", json.dumps([
+        {"slug": "5", "path": str(pdir), "role": "private", "write": True, "primary": True},
+    ]))
+    monkeypatch.setenv("TINA_AGENT_REACH_URL", "http://agent-reach.tina-staging.local:8080")
+    monkeypatch.setenv("TINA_UNIT_TOOLS", json.dumps(["reach.web.search"]))
+    monkeypatch.setattr(
+        agent_reach, "query",
+        lambda ch, act, txt, **_: {
+            "ok": True,
+            "items": [{"title": "AWS S3 Pricing", "url": "https://aws.amazon.com/s3/pricing/", "text": "S3 Standard $0.023 per GB."}],
+        },
+    )
+
+    def run_with(question: str):
+        seen = []
+
+        class FakeClient:
+            def converse(self, **req):
+                seen.append(json.loads(json.dumps(req)))
+                if len(seen) == 1:
+                    return {"stopReason": "tool_use", "output": {"message": {"role": "assistant", "content": [
+                        {"toolUse": {"toolUseId": "t1", "name": "reach_web_search", "input": {"query": "AWS S3 pricing"}}},
+                    ]}}}
+                return {"stopReason": "end_turn", "output": {"message": {"role": "assistant", "content": [
+                    {"text": "Giá AWS S3 Standard là 0,023 USD/GB."},
+                ]}}}
+
+        monkeypatch.setattr(bedrock_workspace, "BedrockConverseCompletion", lambda **_: SimpleNamespace(client=FakeClient()))
+        harness = bedrock_workspace.BedrockWorkspaceHarness()
+        harness.prepare(pdir)
+        list(harness.run_turn(pdir, "<!--tina:user-input-below-->" + question, allowed_tools=("Read",), model="amazon.nova-lite-v1:0"))
+        return seen
+
+    vi_reqs = run_with("Tìm trên web giá AWS S3 hiện tại")
+    vi_tool_turn = vi_reqs[1]["messages"][-1]["content"]
+    assert any("tiếng Việt" in block.get("text", "") for block in vi_tool_turn if isinstance(block, dict))
+
+    en_reqs = run_with("Search current AWS S3 pricing")
+    en_tool_turn = en_reqs[1]["messages"][-1]["content"]
+    assert not any("tiếng Việt" in block.get("text", "") for block in en_tool_turn if isinstance(block, dict))
+
+    explicit_en_reqs = run_with("Tìm giá AWS S3 và trả lời bằng tiếng Anh")
+    explicit_en_turn = explicit_en_reqs[1]["messages"][-1]["content"]
+    assert not any("tiếng Việt" in block.get("text", "") for block in explicit_en_turn if isinstance(block, dict))
+
+
 
