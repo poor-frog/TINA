@@ -105,13 +105,13 @@ describe("PostMeetingDraft component", () => {
     expect(screen.queryByText("Index (kg)")).toBeNull();
 
     expect(
-      screen.getByText(/Chưa tạo được bản nháp cho “Roadmap \(notes\)”/),
+      screen.getByText(/Could not generate draft for “Roadmap \(notes\)”/),
     ).toBeTruthy();
 
-    const docSelect = screen.getByLabelText("Tài liệu đối chiếu") as HTMLSelectElement;
+    const docSelect = screen.getByLabelText("Reference document") as HTMLSelectElement;
     expect(docSelect.value).toBe("notes/roadmap.md");
 
-    const retryBtn = screen.getByRole("button", { name: "Tạo lại bản nháp" }) as HTMLButtonElement;
+    const retryBtn = screen.getByRole("button", { name: "Regenerate draft" }) as HTMLButtonElement;
     expect(retryBtn.disabled).toBe(false);
 
     fireEvent.click(retryBtn);

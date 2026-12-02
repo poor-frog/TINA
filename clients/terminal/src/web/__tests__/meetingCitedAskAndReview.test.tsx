@@ -198,8 +198,8 @@ describe("Integrated Ask Tina cited Q&A and left-column review cards", () => {
     // Header must NOT contain the old redundant "Wiki citations" button
     expect(screen.queryByRole("button", { name: "Wiki citations" })).toBeNull();
 
-    // Toggle Trích nguồn pill inside composer toolbar
-    const citeBtn = screen.getByRole("button", { name: /Trích nguồn/i });
+    // Toggle Cite pill inside composer toolbar
+    const citeBtn = screen.getByRole("button", { name: /^Cite$/i });
     fireEvent.click(citeBtn);
     expect(citeBtn.getAttribute("aria-pressed")).toBe("true");
 
@@ -236,25 +236,25 @@ describe("Integrated Ask Tina cited Q&A and left-column review cards", () => {
     // Cited answer renders natively as a Tina chat bubble with clickable citation chips
     const card = await screen.findByTestId("cited-answer-card");
     expect(card.textContent).toContain("Linh phụ trách deploy staging trước thứ 6.");
-    expect(card.textContent).toContain("Đã đối chiếu 2/5 đoạn phù hợp");
+    expect(card.textContent).toContain("Checked 2/5 matching segments");
 
     // Clicking transcript citation chip re-verifies freshness and opens source dialog with audio & transcript jump
-    fireEvent.click(within(card).getByRole("button", { name: /Linh · 1:35/ }));
-    const dialog = await screen.findByRole("dialog", { name: "Nguồn trích dẫn" });
+    fireEvent.click(within(card).getByRole("button", { name: /Linh \(1:35\)/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Cited source" });
     expect(dialog.textContent).toContain("Linh sẽ lo deploy bản staging trước thứ 6 tuần này.");
     const audio = dialog.querySelector("audio");
     expect(audio?.getAttribute("src")).toBe("/api/transcripts/by-id/69/segments/seg-42/audio");
 
-    fireEvent.click(within(dialog).getByRole("button", { name: /Nhảy tới transcript/i }));
+    fireEvent.click(within(dialog).getByRole("button", { name: /Jump to transcript/i }));
     expect(onSideTabChange).toHaveBeenCalledWith("transcript");
     expect(onSegmentClick).toHaveBeenCalledWith("seg-42");
 
-    // Save to Wiki flow with explicit confirmation -> transitions to "Mở trang Wiki"
-    fireEvent.click(within(card).getByRole("button", { name: /Lưu vào Wiki/i }));
-    const confirmRegion = await screen.findByRole("region", { name: "Duyệt bản nháp Wiki" });
-    fireEvent.click(within(confirmRegion).getByRole("button", { name: "Xác nhận lưu vào Wiki" }));
+    // Save to Wiki flow with explicit confirmation -> transitions to "Open Wiki page"
+    fireEvent.click(within(card).getByRole("button", { name: /Save to Wiki/i }));
+    const confirmRegion = await screen.findByRole("region", { name: "Review Wiki draft" });
+    fireEvent.click(within(confirmRegion).getByRole("button", { name: "Confirm & save to Wiki" }));
 
-    const openWikiBtn = await within(card).findByRole("button", { name: /Mở trang Wiki/i });
+    const openWikiBtn = await within(card).findByRole("button", { name: /Open Wiki page/i });
     fireEvent.click(openWikiBtn);
     expect(mockOpenEntity).toHaveBeenCalledWith({ path: `wiki/meetings/69/${ANSWER_HEX}.md` });
   });
@@ -363,12 +363,12 @@ describe("Integrated Ask Tina cited Q&A and left-column review cards", () => {
     );
 
     const card = await screen.findByTestId("cited-answer-card");
-    expect(card.textContent).toContain("Nguồn đã xác thực");
+    expect(card.textContent).toContain("Verified sources");
 
     staleFlag = true;
     window.dispatchEvent(new CustomEvent("tina:transcript-corrected", { detail: { meetingId: 69 } }));
     await waitFor(() => {
-      expect(card.textContent).toContain("Nguồn đã thay đổi");
+      expect(card.textContent).toContain("Sources changed");
     });
   });
 
@@ -662,12 +662,12 @@ describe("Integrated Ask Tina cited Q&A and left-column review cards", () => {
 
     // 1. Pinned ?answer= card retries WITH original cited document path preserved
     const pinnedCard = await screen.findByTestId("cited-answer-card");
-    fireEvent.click(within(pinnedCard).getByRole("button", { name: "Hỏi lại với trích dẫn" }));
+    fireEvent.click(within(pinnedCard).getByRole("button", { name: "Retry with citations" }));
     await waitFor(() => expect(askBodies).toHaveLength(1));
     expect(askBodies[0].documents).toEqual(["wiki/release-plan.md"]);
 
     // 2. Dismissing pinned ?answer= removes ?answer= from URL and stays dismissed across tab toggles
-    fireEvent.click(within(pinnedCard).getByRole("button", { name: "Đóng thẻ trích dẫn" }));
+    fireEvent.click(within(pinnedCard).getByRole("button", { name: "Dismiss cited answer" }));
     expect(window.location.search).toBe("");
     rerender(
       <MeetingSidePanel
@@ -727,7 +727,7 @@ describe("Integrated Ask Tina cited Q&A and left-column review cards", () => {
         onConsumePendingPrompt={() => undefined}
       />,
     );
-    expect(screen.queryByRole("button", { name: "Đóng thẻ trích dẫn" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Dismiss cited answer" })).toBeNull();
 
     // 3. Normal chat `@` prioritizes Today / docs / speakers before older meetings; Cite mode prioritizes linked docs + meetings
     const textarea = screen.getByRole("combobox", { name: /Ask Tina about this meeting/i }) as HTMLTextAreaElement;
@@ -737,7 +737,7 @@ describe("Integrated Ask Tina cited Q&A and left-column review cards", () => {
       .map((el) => el.textContent || "");
     expect(normalOptions[0]).not.toContain("Backend Architecture");
 
-    fireEvent.click(screen.getByRole("button", { name: /Trích nguồn/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Cite$/i }));
     fireEvent.change(textarea, { target: { value: "@", selectionStart: 1 } });
     const citedOptions = within(await screen.findByTestId("lucian-mention-popover"))
       .getAllByRole("option")
@@ -755,7 +755,7 @@ describe("Integrated Ask Tina cited Q&A and left-column review cards", () => {
     const longPrompt = "a".repeat(2005);
     fireEvent.change(textarea, { target: { value: longPrompt, selectionStart: longPrompt.length } });
     fireEvent.submit(textarea.closest("form")!);
-    expect(await screen.findByText(/vượt quá giới hạn 2000 ký tự/i)).toBeTruthy();
+    expect(await screen.findByText(/exceeds the 2000-character limit/i)).toBeTruthy();
     expect(askBodies).toHaveLength(1);
   });
 });

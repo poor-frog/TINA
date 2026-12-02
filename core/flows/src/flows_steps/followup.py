@@ -110,9 +110,30 @@ def send(ctx):
     if not report:
         raise StepError("Cannot send meeting follow-up without a summary", retryable=False)
     if not ctx.scratch.get("summary_saved"):
+        annotate_body: dict = {"summary": report}
+        raw_chapters = insights.get("chapters") if isinstance(insights, dict) else None
+        if isinstance(raw_chapters, list):
+            clean_chapters = []
+            for ch in raw_chapters[:8]:
+                if not isinstance(ch, dict):
+                    continue
+                ch_title = " ".join(str(ch.get("title") or "").split())[:80]
+                ch_summary = " ".join(str(ch.get("summary") or "").split())[:400]
+                if not ch_title or not ch_summary:
+                    continue
+                item: dict = {"title": ch_title, "summary": ch_summary}
+                start_ms = ch.get("start_ms")
+                if isinstance(start_ms, int) and not isinstance(start_ms, bool) and start_ms >= 0:
+                    item["start_ms"] = start_ms
+                segment_id = ch.get("segment_id")
+                if isinstance(segment_id, str) and segment_id.strip():
+                    item["segment_id"] = segment_id.strip()[:120]
+                clean_chapters.append(item)
+            if clean_chapters:
+                annotate_body["metadata"] = {"tina_chapters": clean_chapters}
         status, _ = common.http(
             "POST", f"{common.meetings_door()}/meetings/{mid}/annotate",
-            {"X-API-Key": common.user_api_key(uid)}, {"summary": report})
+            {"X-API-Key": common.user_api_key(uid)}, annotate_body)
         if status != 200:
             raise StepError("Cannot save meeting summary", retryable=status >= 500)
         ctx.scratch["summary_saved"] = True

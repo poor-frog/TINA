@@ -317,3 +317,50 @@ def test_followup_passes_rich_insights_organizer_and_ict_time_to_html(world, mon
     assert "Tổng quan cuộc họp" in html
     assert "Gửi bản dựng staging trước thứ Năm." in html
 
+
+def test_followup_persists_ai_chapters_into_annotate_metadata(world):
+    reg, _, ctx, writes, _ = world
+    ctx.prior["process_meeting"] = {
+        "report": "- **Phát hành:** Chốt lịch phát hành thứ Sáu.",
+        "insights": {
+            "chapters": [
+                {
+                    "title": "Rà soát kiến trúc",
+                    "summary": "Nhóm so sánh Redis và S3 cho lưu trữ bản ghi.",
+                    "start_ms": 45_000,
+                    "segment_id": "seg-12",
+                },
+                {
+                    "title": "Chốt lịch demo",
+                    "summary": "Lan phụ trách gửi video demo trước thứ Bảy.",
+                    "start_ms": 210_000,
+                    "segment_id": "seg-44",
+                },
+            ],
+        },
+    }
+    result = reg.steps["email_meeting_followup"](ctx)
+    assert isinstance(result, Done)
+    assert writes == [
+        {
+            "summary": "- **Phát hành:** Chốt lịch phát hành thứ Sáu.",
+            "metadata": {
+                "tina_chapters": [
+                    {
+                        "title": "Rà soát kiến trúc",
+                        "summary": "Nhóm so sánh Redis và S3 cho lưu trữ bản ghi.",
+                        "start_ms": 45_000,
+                        "segment_id": "seg-12",
+                    },
+                    {
+                        "title": "Chốt lịch demo",
+                        "summary": "Lan phụ trách gửi video demo trước thứ Bảy.",
+                        "start_ms": 210_000,
+                        "segment_id": "seg-44",
+                    },
+                ]
+            },
+        }
+    ]
+
+

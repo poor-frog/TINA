@@ -1183,7 +1183,7 @@ describe("WebShell production UI (Option A & Option B)", () => {
     fireEvent.click(screen.getAllByRole("button", { name: /Linh/i })[0]);
     expect(await screen.findByText("TINA Agent")).toBeTruthy();
     expect(screen.getByText("TINA đã tổng hợp 2 điểm chính từ cuộc họp vừa rồi.")).toBeTruthy();
-    expect(screen.getByText("Nguồn (1)")).toBeTruthy();
+    expect(screen.getByText("Sources (1)")).toBeTruthy();
 
     // TINA Agent filter toggle isolates Voice Agent TTS replies cleanly
     fireEvent.click(screen.getByRole("button", { name: /TINA Agent/i }));

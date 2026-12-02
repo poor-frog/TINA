@@ -46,7 +46,7 @@ import {
   meetingWhenLabel,
   presentMeetingActionFailure,
 } from "../surfaces/meeting";
-import { meetingPhase, type MeetingAudioRecording, type MeetingMock, type TranscriptLine } from "../surfaces/meetingModel";
+import { meetingPhase, type MeetingAudioRecording, type MeetingChapterRecord, type MeetingMock, type TranscriptLine } from "../surfaces/meetingModel";
 import {
   fetchDurableTranscript,
   fetchMeetingById,
@@ -208,11 +208,12 @@ function isRealChapterTitle(chapter?: string, speaker?: string): boolean {
   return true;
 }
 
-/** Build chronological outline chapters ONLY from genuine topic chapters or Live Assist milestones.
- *  Never dumps raw sentence-by-sentence `copilot-notes` (`cleaned_transcript` with empty/generic
- *  chapters) into Chapters & Outline or the bottom audio player chapter rail. */
+/** Build chronological outline chapters ONLY from genuine AI topic chapters, authentic durable
+ *  topic chapters, or Live Assist milestones. Never dumps raw sentence-by-sentence `copilot-notes`
+ *  (`cleaned_transcript` with empty/generic chapters) into Chapters & Outline or the audio player rail. */
 export function buildMeetingOutlineChapters(opts: {
   durableNotes: readonly ProcessedNoteDTO[];
+  aiChapters?: readonly MeetingChapterRecord[];
   liveAssistItems?: readonly {
     id: string;
     type: string;
@@ -222,11 +223,17 @@ export function buildMeetingOutlineChapters(opts: {
   }[];
   firstTsMs?: number;
 }): MeetingOutlineChapter[] {
-  const { durableNotes, liveAssistItems = [], firstTsMs } = opts;
+  const { durableNotes, aiChapters = [], liveAssistItems = [], firstTsMs } = opts;
 
-  // Derive epoch anchor when lines lacked tsMs so epoch-stamped notes/items still compute accurate relative offsets
+  // Derive epoch anchor when lines lacked tsMs so epoch-stamped chapters/notes/items still compute accurate relative offsets
   let anchorMs = firstTsMs;
   if (anchorMs === undefined) {
+    for (const ch of aiChapters) {
+      const raw = ch.start_ms;
+      if (typeof raw === "number" && raw > 100_000_000_000 && (anchorMs === undefined || raw < anchorMs)) {
+        anchorMs = raw;
+      }
+    }
     for (const n of durableNotes) {
       const raw = n.tsMs ?? (typeof n.t === "number" && Number.isFinite(n.t) ? n.t * 1000 : undefined);
       if (typeof raw === "number" && raw > 100_000_000_000 && (anchorMs === undefined || raw < anchorMs)) {
@@ -243,7 +250,34 @@ export function buildMeetingOutlineChapters(opts: {
 
   type Candidate = MeetingOutlineChapter & { sortSec: number; order: number };
   const candidates: Candidate[] = [];
+  const seenTitles = new Set<string>();
   const seenSummaries = new Set<string>();
+
+  // 0. Include real post-meeting AI topic chapters grounded by server timestamps
+  let nextOrder = 0;
+  for (let i = 0; i < aiChapters.length; i++) {
+    const ch = aiChapters[i];
+    const title = (ch.title || "").trim();
+    const summary = (ch.summary || "").trim();
+    if (!title || !summary || !isRealChapterTitle(title)) continue;
+    const titleKey = title.toLowerCase();
+    const sumKey = summary.toLowerCase();
+    if (seenTitles.has(titleKey) || seenSummaries.has(sumKey)) continue;
+    seenTitles.add(titleKey);
+    seenSummaries.add(sumKey);
+    const offsetSec = chapterOffsetSec(typeof ch.start_ms === "number" ? ch.start_ms : undefined, anchorMs);
+    const seconds = offsetSec ?? 0;
+    candidates.push({
+      id: `ai-ch-${i}-${ch.segment_id || seconds}`,
+      time: formatClockFromSec(seconds),
+      seconds,
+      title,
+      summary: summary.length > 320 ? `${summary.slice(0, 317).trimEnd()}…` : summary,
+      segmentId: ch.segment_id?.trim() || undefined,
+      sortSec: offsetSec ?? Number.MAX_SAFE_INTEGER,
+      order: nextOrder++,
+    });
+  }
 
   // 1. Group durable notes that carry an authentic topic `chapter` title (earliest timestamp wins)
   const topicNotes = durableNotes
@@ -310,7 +344,11 @@ export function buildMeetingOutlineChapters(opts: {
   for (const group of groupedByChapter.values()) {
     const joined = group.parts.join(" ");
     const summary = joined.length > 320 ? `${joined.slice(0, 317).trimEnd()}…` : joined;
-    seenSummaries.add(summary.toLowerCase());
+    const titleKey = group.title.toLowerCase();
+    const sumKey = summary.toLowerCase();
+    if (seenTitles.has(titleKey) || seenSummaries.has(sumKey)) continue;
+    seenTitles.add(titleKey);
+    seenSummaries.add(sumKey);
     candidates.push({
       id: group.id,
       time: formatClockFromSec(group.seconds),
@@ -319,12 +357,12 @@ export function buildMeetingOutlineChapters(opts: {
       summary,
       segmentId: group.segmentId,
       sortSec: group.sortSec,
-      order: group.order,
+      order: nextOrder + group.order,
     });
   }
 
   // 2. Include real Live Assist agenda topics & conclusions (sorted chronologically, deduplicated)
-  let liveOrder = topicNotes.length;
+  let liveOrder = nextOrder + topicNotes.length;
   for (const item of liveAssistItems) {
     if (item.type !== "agenda" && item.type !== "conclusion") continue;
     if (item.status === "cancelled" || item.status === "superseded" || item.status === "discarded") continue;
@@ -1382,10 +1420,11 @@ export function MeetingDetailView({
     () =>
       buildMeetingOutlineChapters({
         durableNotes,
+        aiChapters: m?.chapters,
         liveAssistItems: liveAssistState?.items,
         firstTsMs,
       }),
-    [durableNotes, firstTsMs, liveAssistState?.items],
+    [durableNotes, firstTsMs, liveAssistState?.items, m?.chapters],
   );
 
   const speakerStats = useMemo(() => computeSpeakerStats(allLines), [allLines]);
@@ -2258,8 +2297,8 @@ export function MeetingDetailView({
                             value={language}
                             onChange={(e) => setLanguage(e.currentTarget.value as TranscriptLanguage)}
                           >
-                            <option value="bilingual">Song ngữ (VI / EN)</option>
-                            <option value="vi">Tiếng Việt</option>
+                            <option value="bilingual">Bilingual (VI / EN)</option>
+                            <option value="vi">Vietnamese</option>
                             <option value="en">English</option>
                           </select>
                         </label>
@@ -2411,6 +2450,7 @@ export function MeetingDetailView({
                                     onClick={() => {
                                       setSideTab("transcript");
                                       if (chapter.segmentId) seekSegment(chapter.segmentId);
+                                      else playerRef.current?.seekToFragment(0, chapter.seconds);
                                     }}
                                   >
                                     <WebIcon name="play" size={10} />

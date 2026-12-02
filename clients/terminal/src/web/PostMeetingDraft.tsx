@@ -76,10 +76,10 @@ export function formatDraftDocumentLabel(docPath: string): string {
 }
 
 function submitErrorMessage(status: number): string {
-  if (status === 403) return "Bạn không có quyền đọc tài liệu đã chọn. Hãy đổi tài liệu khác.";
-  if (status === 409) return "Cuộc họp chưa kết thúc nên chưa thể tạo bản nháp.";
-  if (status === 503) return "Dịch vụ tạo bản nháp đang bận. Thử lại sau vài giây.";
-  return "Chưa tạo được bản nháp. Kiểm tra quyền đọc tài liệu rồi thử lại.";
+  if (status === 403) return "You do not have permission to read the selected document. Pick another document.";
+  if (status === 409) return "This meeting is still in progress. Wait until it ends to generate a draft.";
+  if (status === 503) return "The draft service is busy. Try again in a few seconds.";
+  return "Could not generate the draft. Check document access and try again.";
 }
 
 export function PostMeetingDraft({ meetingId }: { meetingId: string }) {
@@ -110,7 +110,7 @@ export function PostMeetingDraft({ meetingId }: { meetingId: string }) {
       setJob(result.job);
       setWorkspace((value) => value || result.job?.workspace || result.workspaces[0]?.slug || "");
     } catch {
-      if (!signal.aborted) setError("Chưa tải được trạng thái bản nháp.");
+      if (!signal.aborted) setError("Could not load draft status.");
     }
   }, [url]);
 
@@ -149,7 +149,7 @@ export function PostMeetingDraft({ meetingId }: { meetingId: string }) {
       .catch(() => {
         if (!controller.signal.aborted) {
           setDocuments([]);
-          setError("Chưa tải được tài liệu trong workspace này.");
+          setError("Could not load documents in this workspace.");
         }
       });
     return () => controller.abort();
@@ -183,7 +183,7 @@ export function PostMeetingDraft({ meetingId }: { meetingId: string }) {
       const result: { job: Job } = await response.json();
       setJob(result.job);
     } catch {
-      setError("Không kết nối được tới dịch vụ tạo bản nháp. Thử lại sau vài giây.");
+      setError("Could not reach the draft service. Try again in a few seconds.");
     } finally {
       setSubmitting(false);
     }
@@ -198,7 +198,7 @@ export function PostMeetingDraft({ meetingId }: { meetingId: string }) {
       ).join("\n"));
       setCopied(true);
     } catch {
-      setError("Chưa sao chép được. Bạn có thể bôi đen nội dung bản nháp để sao chép.");
+      setError("Could not copy automatically. Select the draft text to copy it.");
     }
   }
 
@@ -206,25 +206,25 @@ export function PostMeetingDraft({ meetingId }: { meetingId: string }) {
   const busy = submitting || job?.status === "running";
   const answer = job?.answer;
   const submitLabel = busy
-    ? "Đang tạo…"
+    ? "Generating…"
     : job?.status === "failed" || job?.status === "completed"
-      ? "Tạo lại bản nháp"
-      : "Tạo bản nháp";
+      ? "Regenerate draft"
+      : "Generate draft";
 
   return (
-    <section className={styles.skillCard} aria-label="Bản nháp sau họp">
+    <section className={styles.skillCard} aria-label="Post-meeting draft">
       <div className={styles.summaryHead}>
         <div>
-          <span className={styles.skillMeta}>Đối chiếu tài liệu</span>
-          <h4>Bản nháp sau họp</h4>
+          <span className={styles.skillMeta}>Document comparison</span>
+          <h4>Post-meeting draft</h4>
         </div>
         {!!answer?.claims.length && (
           <button type="button" className={styles.ghostBtn} onClick={() => void copy()}>
-            <WebIcon name={copied ? "check" : "copy"} size={13} /> {copied ? "Đã sao chép" : "Sao chép"}
+            <WebIcon name={copied ? "check" : "copy"} size={13} /> {copied ? "Copied" : "Copy"}
           </button>
         )}
       </div>
-      <p>So sánh transcript cuộc họp với 1 tài liệu Markdown trong workspace và gắn trích dẫn đối chứng.</p>
+      <p>Compare the meeting transcript against a workspace Markdown document with cited evidence.</p>
       {workspaces.length ? (
         <form className={styles.draftForm} onSubmit={(event) => void submit(event)}>
           <label>
@@ -234,9 +234,9 @@ export function PostMeetingDraft({ meetingId }: { meetingId: string }) {
             </select>
           </label>
           <label>
-            Tài liệu đối chiếu
+            Reference document
             <select value={path} onChange={(event) => setPath(event.currentTarget.value)} disabled={busy || !documents?.length}>
-              <option value="">{documents === null ? "Đang tải tài liệu…" : documents.length ? "Chọn tài liệu" : "Chưa có tài liệu Markdown"}</option>
+              <option value="">{documents === null ? "Loading documents…" : documents.length ? "Select a document" : "No Markdown documents found"}</option>
               {documents?.map((item) => (
                 <option key={item} value={item} title={item}>
                   {formatDraftDocumentLabel(item)}
@@ -246,13 +246,13 @@ export function PostMeetingDraft({ meetingId }: { meetingId: string }) {
           </label>
           <button type="submit" className={styles.primaryBtn} disabled={busy || !path}>{submitLabel}</button>
         </form>
-      ) : <p className={styles.summaryText}>Cần một workspace có tài liệu Markdown mà bạn có quyền đọc.</p>}
-      {busy && <p role="status" className={styles.summaryText}>Đang tạo bản nháp (thường mất 15 đến 30 giây). Bạn có thể rời trang rồi quay lại xem kết quả.</p>}
+      ) : <p className={styles.summaryText}>Requires a workspace with at least one readable Markdown document.</p>}
+      {busy && <p role="status" className={styles.summaryText}>Generating draft (usually takes 15 to 30 seconds). You can leave this page and check back shortly.</p>}
       {job?.status === "failed" && !busy && (
         <p role="status" className={styles.summaryText}>
           {job.path
-            ? `Chưa tạo được bản nháp cho “${formatDraftDocumentLabel(job.path)}” (tài liệu vừa đổi, chưa đủ dữ liệu đối chiếu hoặc tác vụ hết thời gian). Chọn tài liệu khác hoặc bấm Tạo lại bản nháp.`
-            : "Chưa tạo được bản nháp (chưa đủ dữ liệu đối chiếu hoặc tác vụ hết thời gian). Chọn tài liệu khác rồi thử lại."}
+            ? `Could not generate draft for “${formatDraftDocumentLabel(job.path)}” (the document may have changed, lacked matching context, or the job timed out). Pick another document or click Regenerate draft.`
+            : "Could not generate draft (insufficient context or job timed out). Pick another document and try again."}
         </p>
       )}
       {error && <p role="alert" className={styles.summaryText}>{error}</p>}
@@ -260,10 +260,10 @@ export function PostMeetingDraft({ meetingId }: { meetingId: string }) {
         <>
           {job?.path && (
             <p className={styles.summaryText} title={job.path}>
-              Tài liệu đối chiếu: {formatDraftDocumentLabel(job.path)}
+              Reference document: {formatDraftDocumentLabel(job.path)}
             </p>
           )}
-          {!answer.claims.length && <p className={styles.summaryText}>Chưa đủ căn cứ từ cuộc họp và tài liệu để soạn bản nháp.</p>}
+          {!answer.claims.length && <p className={styles.summaryText}>Not enough matching evidence across the meeting and document to build a draft.</p>}
           <ul className={styles.draftClaims}>
             {answer.claims.map((claim, index) => (
               <li key={index}>
@@ -280,7 +280,7 @@ export function PostMeetingDraft({ meetingId }: { meetingId: string }) {
                       aria-expanded={source?.id === id}
                       onClick={() => setSource((current) => current?.id === id ? null : item)}
                     >
-                      {item.kind === "transcript" ? "Transcript" : "Tài liệu"} {sourceIndex + 1}
+                      {item.kind === "transcript" ? "Transcript" : "Document"} {sourceIndex + 1}
                     </button>
                   );
                 })}
@@ -289,7 +289,7 @@ export function PostMeetingDraft({ meetingId }: { meetingId: string }) {
           </ul>
           {source && (
             <blockquote className={styles.draftSource}>
-              <strong>{source.kind === "document" ? (source.path ? formatDraftDocumentLabel(source.path) : "Tài liệu") : source.speaker_name || "Transcript cuộc họp"}</strong>
+              <strong>{source.kind === "document" ? (source.path ? formatDraftDocumentLabel(source.path) : "Document") : source.speaker_name || "Meeting transcript"}</strong>
               <p>{source.quote}</p>
             </blockquote>
           )}

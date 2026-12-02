@@ -50,7 +50,7 @@ export function CitedAnswerBlock({
     try {
       await navigator.clipboard.writeText(formatCitedAnswerForCopy(answer));
       setCopied(true);
-      emitWebToast("Đã sao chép câu trả lời kèm nguồn");
+      emitWebToast("Copied cited answer with sources");
       window.setTimeout(() => setCopied(false), 1800);
     } catch {
       /* ignore clipboard error */
@@ -77,12 +77,12 @@ export function CitedAnswerBlock({
       onAnswerUpdated(nextAnswer);
       emitWebToast({
         message: nextAnswer.saved_path
-          ? `Đã lưu trang Wiki: ${nextAnswer.saved_path}`
-          : "Đã lưu câu trả lời vào Wiki",
+          ? `Saved Wiki page: ${nextAnswer.saved_path}`
+          : "Saved cited answer to Wiki",
         tone: "success",
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Không lưu được vào Wiki.";
+      const msg = err instanceof Error ? err.message : "Could not save to Wiki.";
       setSaveError(msg);
       try {
         const refreshed = await fetchCitedAnswerState(meetingId, answer.id);
@@ -110,17 +110,17 @@ export function CitedAnswerBlock({
           <WebIcon name={outdated ? "alertTriangle" : "shield"} size={11} />
           <span>
             {answer.stale
-              ? "Nguồn đã thay đổi"
+              ? "Sources changed"
               : !verified
-                ? "Đang kiểm tra nguồn…"
-                : "Nguồn đã xác thực"}
+                ? "Verifying sources…"
+                : "Verified sources"}
           </span>
         </span>
         {onDismiss && (
           <button
             type="button"
             className={styles.citedDismissBtn}
-            aria-label="Đóng thẻ trích dẫn"
+            aria-label="Dismiss cited answer"
             onClick={onDismiss}
           >
             <WebIcon name="close" size={12} />
@@ -132,19 +132,19 @@ export function CitedAnswerBlock({
 
       {answer.stale && (
         <p role="status" className={styles.citedWarnText}>
-          Nguồn đã thay đổi — hãy hỏi lại trước khi dùng hoặc lưu vào Wiki.
+          Sources changed. Ask again before relying on this answer or saving it to Wiki.
         </p>
       )}
 
       {answer.coverage.bounded && (
         <p className={styles.citedMetaText}>
-          Đã đối chiếu {answer.coverage.selected}/{answer.coverage.available} đoạn phù hợp; chưa kiểm tra toàn bộ nội dung.
+          Checked {answer.coverage.selected}/{answer.coverage.available} matching segments; full meeting not scanned.
         </p>
       )}
 
       {answer.claims.length === 0 ? (
         <p className={styles.citedEmptyText}>
-          Chưa tìm thấy đủ bằng chứng để trả lời. Thử hỏi cụ thể hơn hoặc gắn thêm @tài liệu / @cuộc họp.
+          Not enough evidence to answer yet. Try a more specific question or attach @document / @meeting.
         </p>
       ) : (
         <div className={styles.citedClaims}>
@@ -160,10 +160,10 @@ export function CitedAnswerBlock({
                       citation.kind === "transcript"
                         ? `${
                             citation.meeting_id && String(citation.meeting_id) !== meetingId
-                              ? `${citation.meeting_title || "Cuộc họp khác"} · `
+                              ? `${citation.meeting_title || "Other meeting"}, `
                               : ""
-                          }${citation.speaker_name || "Transcript"} · ${clock(citation.start_ms)}`
-                        : citation.path || "Tài liệu";
+                          }${citation.speaker_name || "Transcript"} (${clock(citation.start_ms)})`
+                        : citation.path || "Document";
                     return (
                       <button
                         key={sourceId}
@@ -202,7 +202,7 @@ export function CitedAnswerBlock({
             onClick={() => openDoc({ path: answer.saved_path! })}
           >
             <WebIcon name="externalLink" size={12} />
-            <span>Mở trang Wiki</span>
+            <span>Open Wiki page</span>
           </button>
         ) : (
           answer.claims.length > 0 && (
@@ -213,7 +213,7 @@ export function CitedAnswerBlock({
               onClick={() => setConfirmSave((v) => !v)}
             >
               <WebIcon name="fileText" size={12} />
-              <span>{saving ? "Đang lưu…" : "Lưu vào Wiki"}</span>
+              <span>{saving ? "Saving…" : "Save to Wiki"}</span>
             </button>
           )
         )}
@@ -222,7 +222,7 @@ export function CitedAnswerBlock({
           <button
             type="button"
             className={styles.bubbleActBtn}
-            aria-label="Hỏi lại với trích dẫn"
+            aria-label="Retry with citations"
             disabled={busy || saving}
             onClick={onRetry}
           >
@@ -233,9 +233,9 @@ export function CitedAnswerBlock({
       </div>
 
       {confirmSave && !answer.saved_path && (
-        <div role="region" aria-label="Duyệt bản nháp Wiki" className={styles.citedConfirmBox}>
+        <div role="region" aria-label="Review Wiki draft" className={styles.citedConfirmBox}>
           <p>
-            Bản nháp gồm câu hỏi, câu trả lời và toàn bộ nguồn trích dẫn ở trên. Khi xác nhận, TINA tạo một trang Wiki mới; tài liệu hiện có được giữ nguyên.
+            This draft includes the question, answer, and all cited sources above. Confirming creates a new Wiki page without modifying existing documents.
           </p>
           <div className={styles.citedConfirmActions}>
             <button
@@ -244,7 +244,7 @@ export function CitedAnswerBlock({
               disabled={saving || outdated}
               onClick={() => void handleSaveWiki()}
             >
-              {saving ? "Đang lưu…" : "Xác nhận lưu vào Wiki"}
+              {saving ? "Saving…" : "Confirm & save to Wiki"}
             </button>
             <button
               type="button"
@@ -252,7 +252,7 @@ export function CitedAnswerBlock({
               disabled={saving}
               onClick={() => setConfirmSave(false)}
             >
-              Hủy
+              Cancel
             </button>
           </div>
         </div>
@@ -318,17 +318,17 @@ export function CitedSourceDialog({
       onClick={(e) => {
         if (e.target === dialogRef.current) closeModal();
       }}
-      aria-label="Nguồn trích dẫn"
+      aria-label="Cited source"
       className={styles.sourceDialog}
     >
       {src && (
         <div className={styles.sourceDialogInner}>
           <div className={styles.sourceDialogHead}>
-            <h3>Nguồn trích dẫn</h3>
+            <h3>Cited source</h3>
             <button
               type="button"
               className={styles.iconBtn}
-              aria-label="Đóng nguồn trích dẫn"
+              aria-label="Close cited source"
               onClick={closeModal}
             >
               <WebIcon name="close" size={14} />
@@ -337,20 +337,20 @@ export function CitedSourceDialog({
 
           {verifying && (
             <p role="status" className={styles.citedMetaText}>
-              Đang kiểm tra lại nguồn gốc…
+              Re-verifying source…
             </p>
           )}
 
           {outdated && (
             <p role="alert" className={styles.citedWarnText}>
-              Nguồn đã thay đổi hoặc chưa kiểm tra được. Đoạn dưới là bản được dùng khi trả lời.
+              Source changed or could not be verified. The excerpt below was used when this answer was generated.
             </p>
           )}
 
           <p className={styles.sourceDialogMeta}>
             {src.kind === "transcript"
-              ? `${src.speaker_name || "Transcript"} · ${clock(src.start_ms)}${
-                  src.revision != null ? ` · revision ${src.revision}` : ""
+              ? `${src.speaker_name || "Transcript"} (${clock(src.start_ms)})${
+                  src.revision != null ? `, revision ${src.revision}` : ""
                 }`
               : src.path}
           </p>
@@ -364,7 +364,7 @@ export function CitedSourceDialog({
                   key={`${src.meeting_id ?? meetingId}/${src.segment_id}`}
                   controls
                   preload="none"
-                  aria-label="Nghe đoạn audio gốc"
+                  aria-label="Play original audio clip"
                   onError={() => setAudioError(true)}
                   src={`/api/transcripts/by-id/${encodeURIComponent(
                     String(src.meeting_id ?? meetingId),
@@ -372,13 +372,13 @@ export function CitedSourceDialog({
                 />
                 {audioError && (
                   <p role="status" className={styles.citedMetaText}>
-                    Chưa phát được audio gốc. Bản ghi có thể không còn khả dụng.
+                    Could not play original audio. The recording may no longer be available.
                   </p>
                 )}
               </div>
             ) : (
               <p className={styles.citedMetaText}>
-                Đoạn này chưa có audio gốc để phát lại. Bạn vẫn có thể kiểm tra câu chữ và người nói ở trên.
+                Original audio playback is unavailable for this segment. You can still review the speaker and quote above.
               </p>
             )
           )}
@@ -395,7 +395,7 @@ export function CitedSourceDialog({
                 }}
               >
                 <WebIcon name="play" size={12} />
-                <span>Nhảy tới transcript</span>
+                <span>Jump to transcript</span>
               </button>
             )}
             {src.path && (
@@ -409,11 +409,11 @@ export function CitedSourceDialog({
                 }}
               >
                 <WebIcon name="externalLink" size={12} />
-                <span>Mở tài liệu nguồn</span>
+                <span>Open source document</span>
               </button>
             )}
             <button type="button" className={styles.primaryBtn} onClick={closeModal}>
-              Đóng
+              Close
             </button>
           </div>
         </div>

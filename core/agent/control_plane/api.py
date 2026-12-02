@@ -1879,7 +1879,12 @@ def create_app(
         """Generate a report only from the completed meeting's canonical transcript."""
         from control_plane.meeting_knowledge import meeting_get
         from shared.meeting_knowledge import (
-            count_transcript_questions, digest, sources_for, validate_recap_answer,
+            count_transcript_questions,
+            digest,
+            ground_recap_chapters,
+            pack_recap_excerpts,
+            sources_for,
+            validate_recap_answer,
         )
 
         secret = settings.internal_api_secret.get_secret_value() if settings is not None else ""
@@ -1911,24 +1916,18 @@ def create_app(
         original = read_sources()
         if not original:
             raise HTTPException(422, "Meeting has no transcript")
-        # Join consecutive transcript segments into bounded excerpts without truncating the meeting.
-        excerpts: list[dict] = []
-        for source in original:
-            quote = source["quote"].strip()
-            for offset in range(0, len(quote), 2400):
-                part = quote[offset:offset + 2400]
-                if excerpts and len(excerpts[-1]["quote"]) + len(part) + 1 <= 2400:
-                    excerpts[-1]["quote"] += "\n" + part
-                else:
-                    excerpts.append({"id": f"s{len(excerpts)}", "quote": part, "kind": "transcript"})
+        # Pack consecutive transcript segments into bounded chronological excerpts with
+        # server-side start_ms/segment_id metadata for deterministic chapter grounding.
+        excerpts, excerpt_meta = pack_recap_excerpts(original)
         if sum(len(x["quote"]) for x in excerpts) > 48000 or len(excerpts) > 40:
             raise HTTPException(413, "Meeting transcript exceeds the report budget")
         payload = {
             "mode": "post_meeting_recap",
-            "question": ("Write a structured shared meeting summary in the main language of the transcript. "
-                         "Cover the main topics, concise highlights (each with a short topic label), "
-                         "confirmed decisions, explicit next actions, and questions raised. "
-                         "Omit anything the transcript does not establish."),
+            "question": ("Write a crisp, active-voice executive summary and chronological topic chapters "
+                         "in the dominant spoken language of the transcript. Cover key outcomes, confirmed "
+                         "decisions, explicit next actions with owners/deadlines, open questions, and 2-6 "
+                         "chronological topic chapters. Avoid passive meta-reporting such as 'was asked about' "
+                         "or 'was discussed'. Omit anything the transcript does not establish."),
             "sources": excerpts,
         }
         raw = _transcript_completion(
@@ -1941,6 +1940,7 @@ def create_app(
         if digest(read_sources()) != digest(original):
             raise HTTPException(409, "Transcript changed while generating its report")
         claims = recap["claims"]
+        grounded_chapters = ground_recap_chapters(recap.get("chapters") or [], excerpt_meta)
         transcript_questions = count_transcript_questions(original)
         question_count = max(len(recap["questions"]), transcript_questions)
         if not claims:
@@ -1956,6 +1956,7 @@ def create_app(
                     "overview": [],
                     "action_items": [item["text"] for item in recap["action_items"][:6]],
                     "questions": [item["text"] for item in recap["questions"][:6]],
+                    "chapters": grounded_chapters,
                 },
             }
         lines: list[str] = []
@@ -1978,6 +1979,7 @@ def create_app(
                 "overview": overview[:6],
                 "action_items": [item["text"] for item in recap["action_items"][:6]],
                 "questions": [item["text"] for item in recap["questions"][:6]],
+                "chapters": grounded_chapters,
             },
         }
 

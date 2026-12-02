@@ -91,19 +91,19 @@ export interface MeetingVoiceReply {
 }
 
 const VOICE_STATE_LABEL: Record<string, string> = {
-  queued: "Đang chuẩn bị đọc",
-  started: "Đang đọc",
-  completed: "Đã đọc",
-  stopped: "Đã dừng",
-  failed: "Phát thất bại",
-  unconfirmed: "Chưa xác nhận phát xong",
+  queued: "Preparing audio",
+  started: "Speaking",
+  completed: "Spoken",
+  stopped: "Stopped",
+  failed: "Playback failed",
+  unconfirmed: "Playback unconfirmed",
 };
 
 const VOICE_KIND_LABEL: Record<string, string> = {
   web: "Web",
-  general: "Kiến thức chung",
-  assistant: "Trợ lý",
-  meeting: "Nguồn meeting",
+  general: "General knowledge",
+  assistant: "Assistant",
+  meeting: "Meeting source",
 };
 
 interface SideMessage {
@@ -129,8 +129,8 @@ const STARTERS = [
 ];
 
 const CITED_STARTERS = [
-  "Các quyết định đã chốt trong cuộc họp này là gì?",
-  "Ai phụ trách những đầu việc nào và hạn ra sao?",
+  "What key decisions were finalized in this meeting?",
+  "Who owns each action item and what are the deadlines?",
 ];
 
 const QUICK_CHIPS = [
@@ -773,7 +773,7 @@ export function MeetingSidePanel({
           setSavedId(msgId);
           window.setTimeout(() => setSavedId((cur) => (cur === msgId ? null : cur)), 2000);
         }
-        emitWebToast({ message: `Đã lưu vào Knowledge: ${path}`, tone: "success" });
+        emitWebToast({ message: `Saved to Knowledge: ${path}`, tone: "success" });
       } catch (err) {
         emitWebToast({
           message: err instanceof Error ? err.message : "Could not save reply.",
@@ -845,7 +845,7 @@ export function MeetingSidePanel({
         if (meetingIdRef.current === meetingId && ticket === knowledgeSerialRef.current) {
           setKnowledgeVerified(false);
           if (opts?.reportError || linkedId) {
-            setKnowledgeError(err instanceof Error ? err.message : "Chưa đọc được nguồn cuộc họp.");
+            setKnowledgeError(err instanceof Error ? err.message : "Could not load meeting sources.");
           }
         }
         return null;
@@ -916,7 +916,7 @@ export function MeetingSidePanel({
         setFetchedMeetings(
           val.meetings.map((item) => ({
             id: String(item.id),
-            title: item.title || `Cuộc họp ${item.id}`,
+            title: item.title || `Meeting ${item.id}`,
             title_custom: item.title_custom,
             when: item.when || "",
             status: item.status || "past",
@@ -977,8 +977,8 @@ export function MeetingSidePanel({
       const next = !cur;
       emitWebToast({
         message: next
-          ? "Đã bật chế độ hỏi đáp trích dẫn nguồn (kèm audio & lưu Wiki)"
-          : "Đã tắt chế độ trích dẫn nguồn",
+          ? "Source-cited Q&A enabled (with original audio & Wiki save)"
+          : "Source-cited Q&A disabled",
         tone: "info",
       });
       if (next && isNumericMeetingId(meetingId)) {
@@ -998,7 +998,7 @@ export function MeetingSidePanel({
     }) => {
       if (!isNumericMeetingId(meetingId)) {
         emitWebToast({
-          message: "Chế độ trích dẫn nguồn chỉ hỗ trợ cuộc họp đã có transcript.",
+          message: "Source-cited mode is available only for meetings with a transcript.",
           tone: "info",
         });
         return;
@@ -1027,7 +1027,7 @@ export function MeetingSidePanel({
         );
         if (rawMeetingIds.length > MAX_CITED_EXTRA_MEETINGS) {
           emitWebToast({
-            message: `Chế độ trích nguồn đối chiếu tối đa ${MAX_CITED_EXTRA_MEETINGS} cuộc họp khác — đang dùng ${MAX_CITED_EXTRA_MEETINGS} cuộc họp đầu tiên.`,
+            message: `Cite mode compares up to ${MAX_CITED_EXTRA_MEETINGS} additional meetings; using the first ${MAX_CITED_EXTRA_MEETINGS}.`,
             tone: "info",
           });
         }
@@ -1047,7 +1047,7 @@ export function MeetingSidePanel({
         const unlinkedCount = mentionedDocs.length - validMentionDocs.length;
         if (unlinkedCount > 0) {
           emitWebToast({
-            message: "Chế độ trích nguồn chỉ đối chiếu tài liệu đã liên kết với cuộc họp này.",
+            message: "Cite mode only checks documents linked to this meeting.",
             tone: "info",
           });
         }
@@ -1075,7 +1075,7 @@ export function MeetingSidePanel({
           id: agentId,
           role: "agent",
           text: "",
-          ops: ["Đang đối chiếu transcript & nguồn trích dẫn…"],
+          ops: ["Checking transcript & cited sources…"],
           citedRequest,
         },
       ]);
@@ -1116,7 +1116,7 @@ export function MeetingSidePanel({
                     ? undefined
                     : err instanceof Error
                       ? err.message
-                      : "Không trả lời được với trích dẫn nguồn.",
+                      : "Could not answer with source citations.",
                 }
               : m,
           ),
@@ -1150,7 +1150,7 @@ export function MeetingSidePanel({
     closePickers();
     setBusy(false);
     setPhase(null);
-    emitWebToast({ message: "Đã mở cuộc trò chuyện mới", tone: "info" });
+    emitWebToast({ message: "Started a new chat", tone: "info" });
   }, [closePickers, meetingId, scope]);
 
   const sendPrompt = useCallback(
@@ -1184,7 +1184,7 @@ export function MeetingSidePanel({
               setMentionedItems((prev) => prev.filter((m) => m.kind !== "schedule"));
             }
             emitWebToast({
-              message: next ? "Đã bật ngữ cảnh lịch họp hôm nay" : "Đã tắt ngữ cảnh lịch họp hôm nay",
+              message: next ? "Today's schedule context enabled" : "Today's schedule context disabled",
               tone: "info",
             });
             return next;
@@ -1194,12 +1194,12 @@ export function MeetingSidePanel({
             .reverse()
             .find((m) => m.role === "agent" && (m.text.trim() || m.citedAnswer));
           if (!lastAgent) {
-            emitWebToast({ message: "Chưa có câu trả lời nào của Tina để lưu.", tone: "info" });
+            emitWebToast({ message: "No Tina reply to save yet.", tone: "info" });
           } else if (lastAgent.citedAnswer) {
             emitWebToast({
               message: lastAgent.citedAnswer.saved_path
-                ? `Câu trả lời trích dẫn này đã được lưu tại ${lastAgent.citedAnswer.saved_path}.`
-                : "Bấm nút 'Lưu vào Wiki' ngay dưới câu trả lời trích dẫn để lưu kèm nguồn xác thực.",
+                ? `This cited answer is already saved at ${lastAgent.citedAnswer.saved_path}.`
+                : "Click 'Save to Wiki' under the cited answer to save it with verified sources.",
               tone: "info",
             });
           } else {
@@ -1432,9 +1432,9 @@ export function MeetingSidePanel({
       voiceReplies.forEach((reply, idx) => {
         const partial = reply.state === "stopped" && reply.played_text != null;
         const displayText = partial
-          ? reply.played_text || "Chưa có câu nào được phát trọn vẹn."
+          ? reply.played_text || "No complete sentence was played."
           : reply.text;
-        const haystack = `tina agent tina trả lời ${displayText}`.toLowerCase();
+        const haystack = `tina agent tina voice reply ${displayText}`.toLowerCase();
         if (tracker && !haystack.includes(tracker)) return;
         if (needle && !haystack.includes(needle)) return;
         items.push({
@@ -1578,7 +1578,7 @@ export function MeetingSidePanel({
                       <span className={styles.tinaOrb} aria-hidden="true">
                         <WebIcon name="tinaAsk" size={10} />
                       </span>
-                      <span>Tina AI · Wiki Citation</span>
+                      <span>Tina AI (Wiki Citation)</span>
                     </div>
                     <div className={styles.bubbleBody}>
                       <CitedAnswerBlock
@@ -1613,7 +1613,7 @@ export function MeetingSidePanel({
                       onClick={() => void loadKnowledgeSnapshot(pinnedAnswerId, { reportError: true })}
                     >
                       <WebIcon name="refresh" size={11} />
-                      <span>Tải lại</span>
+                      <span>Reload</span>
                     </button>
                   </div>
                 )}
@@ -1627,7 +1627,7 @@ export function MeetingSidePanel({
                       onClick={() => setShowSavedCited((v) => !v)}
                     >
                       <WebIcon name="shield" size={12} />
-                      <span>Nguồn trích dẫn đã lưu ({historyCitedAnswers.length})</span>
+                      <span>Saved cited answers ({historyCitedAnswers.length})</span>
                       <WebIcon name={showSavedCited ? "chevronDown" : "chevronRight"} size={12} />
                     </button>
                     {showSavedCited && (
@@ -1666,7 +1666,7 @@ export function MeetingSidePanel({
                         <h2>Hi {firstName}!</h2>
                         <p>
                           {citeMode
-                            ? "Hỏi đáp kèm trích dẫn nguồn & nghe lại audio gốc"
+                            ? "Ask with source citations and original audio playback"
                             : "Ask anything about this meeting"}
                         </p>
                       </div>
@@ -1737,7 +1737,7 @@ export function MeetingSidePanel({
                             <span className={styles.tinaOrb} aria-hidden="true">
                               <WebIcon name="tinaAsk" size={10} />
                             </span>
-                            <span>{msg.citedAnswer ? "Tina AI · Cited" : "Tina AI"}</span>
+                            <span>{msg.citedAnswer ? "Tina AI (Cited)" : "Tina AI"}</span>
                           </div>
 
                           <div className={styles.bubbleBody}>
@@ -1853,11 +1853,11 @@ export function MeetingSidePanel({
 
               <div className={styles.sideFoot}>
                 {citeMode && (
-                  <div className={styles.citeScopeBar} role="region" aria-label="Phạm vi trích dẫn nguồn">
+                  <div className={styles.citeScopeBar} role="region" aria-label="Citation scope">
                     <div className={styles.citeScopeHint}>
                       <WebIcon name="shield" size={11} />
                       <span>
-                        Trích nguồn &amp; audio gốc · gõ <code>@</code> để chọn thêm tối đa {MAX_CITED_EXTRA_MEETINGS} cuộc họp
+                        Source citations &amp; original audio; type <code>@</code> to add up to {MAX_CITED_EXTRA_MEETINGS} meetings
                         {extraMeetingCount > 0 ? ` (${Math.min(extraMeetingCount, MAX_CITED_EXTRA_MEETINGS)}/${MAX_CITED_EXTRA_MEETINGS})` : ""}
                       </span>
                     </div>
@@ -1926,7 +1926,7 @@ export function MeetingSidePanel({
                     onBlur={pickers.handleBlur}
                     placeholder={
                       citeMode
-                        ? "Hỏi kèm trích dẫn nguồn & audio gốc… (@ thêm cuộc họp/tài liệu)"
+                        ? "Ask with source citations & audio… (@ add meetings or docs)"
                         : "Ask about this meeting… (@ mention, / commands)"
                     }
                     role="combobox"
@@ -1960,12 +1960,12 @@ export function MeetingSidePanel({
                         type="button"
                         className={`${styles.composerCiteBtn} ${citeMode ? styles.composerCiteBtnActive : ""}`}
                         aria-pressed={citeMode}
-                        title="Hỏi đáp trích dẫn nguồn transcript, nghe audio gốc & lưu Wiki (/cite)"
+                        title="Ask with transcript citations, original audio playback & Wiki save (/cite)"
                         disabled={busy}
                         onClick={toggleCiteMode}
                       >
                         <WebIcon name="shield" size={12} />
-                        <span>{citeMode ? "Trích nguồn · Bật" : "Trích nguồn"}</span>
+                        <span>{citeMode ? "Cite on" : "Cite"}</span>
                       </button>
                       {includeSchedule && !mentionedItems.some((m) => m.kind === "schedule") && (
                         <button
@@ -2033,12 +2033,12 @@ export function MeetingSidePanel({
                   size={34}
                   label={
                     voiceOrbState === "speak"
-                      ? "TINA đang đọc câu trả lời…"
+                      ? "TINA is speaking…"
                       : voiceOrbState === "think"
-                        ? "Đang chuẩn bị phản hồi thoại…"
+                        ? "Preparing voice reply…"
                         : voiceOrbState === "listen"
-                          ? "Đang lắng nghe “Tina ơi”"
-                          : `Voice Agent · ${voiceReplies.length} replies`
+                          ? "Listening for “Tina ơi”"
+                          : `Voice Agent (${voiceReplies.length} ${voiceReplies.length === 1 ? "reply" : "replies"})`
                   }
                   sublabel={
                     voiceReplies.length > 0
@@ -2172,14 +2172,14 @@ export function MeetingSidePanel({
               timelineItems.map((item) => {
                 if (item.kind === "voice-reply") {
                   const { reply, displayText, partial } = item;
-                  const stateLabel = VOICE_STATE_LABEL[reply.state] || "Chưa xác nhận";
+                  const stateLabel = VOICE_STATE_LABEL[reply.state] || "Unconfirmed";
                   const kindLabel = reply.answer_kind ? VOICE_KIND_LABEL[reply.answer_kind] : "";
                   const safeLinks = (reply.links ?? []).filter((link) => /^https?:\/\//i.test(link.url));
                   const sourcesOpen = openSourceReplyId === reply.request_id;
                   const playbackWarning = partial
-                    ? "Chỉ hiển thị các câu đã phát trọn vẹn."
+                    ? "Showing only sentences played in full."
                     : ["stopped", "failed", "unconfirmed"].includes(reply.state)
-                      ? "TINA có thể chưa đọc hết nội dung này."
+                      ? "TINA may not have finished speaking this reply."
                       : "";
 
                   return (
@@ -2249,7 +2249,7 @@ export function MeetingSidePanel({
                                 setOpenSourceReplyId((cur) => (cur === reply.request_id ? null : reply.request_id))
                               }
                             >
-                              <span>{sourcesOpen ? "Ẩn nguồn" : `Nguồn (${reply.source_count})`}</span>
+                              <span>{sourcesOpen ? "Hide sources" : `Sources (${reply.source_count})`}</span>
                             </button>
                           )}
                           {playbackWarning && <p className={styles.voiceReplyNote}>{playbackWarning}</p>}
@@ -2346,7 +2346,7 @@ export function MeetingSidePanel({
                     {item.secondaryText ? (
                       <p className={styles.transcriptTranslated}>{item.secondaryText}</p>
                     ) : item.isDraft && language !== "vi" ? (
-                      <p className={styles.transcriptDraftHint}>Chờ đoạn nói hoàn tất…</p>
+                      <p className={styles.transcriptDraftHint}>Waiting for utterance to finish…</p>
                     ) : null}
                   </div>
                 );

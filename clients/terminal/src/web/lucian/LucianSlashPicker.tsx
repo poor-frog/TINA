@@ -94,7 +94,7 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     id: "cite",
     command: "/cite",
     label: "Source-cited Wiki Q&A",
-    description: "Hỏi đáp kèm trích dẫn transcript, nghe lại audio gốc và lưu trang Wiki",
+    description: "Ask with transcript citations, original audio playback, and Wiki save",
     insertTemplate: "/cite ",
     meetingOnly: true,
     keywords: ["trich dan", "nguon", "citation", "citations", "wiki", "audio", "bang chung"],

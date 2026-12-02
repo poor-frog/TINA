@@ -63,7 +63,7 @@ export async function fetchMeetingFactsOnly(
   const base = meetingKnowledgeBase(meetingId);
   const r = await fetch(`${base}?facts_only=true`, { cache: "no-store", signal });
   if (!r.ok) {
-    throw new Error(await readDetail(r, "Chưa đọc được đề xuất từ transcript."));
+    throw new Error(await readDetail(r, "Could not load extracted items from the transcript."));
   }
   const raw = (await r.json()) as { facts?: FactItem[] };
   return Array.isArray(raw.facts) ? raw.facts : [];
@@ -76,7 +76,7 @@ export async function fetchMeetingKnowledgeSnapshot(
   const base = meetingKnowledgeBase(meetingId);
   const r = await fetch(base, { cache: "no-store", signal: opts?.signal });
   if (!r.ok) {
-    throw new Error(await readDetail(r, "Chưa đọc được nguồn cuộc họp. Hãy thử tải lại."));
+    throw new Error(await readDetail(r, "Could not load meeting sources. Please try reloading."));
   }
   const raw = (await r.json()) as Partial<MeetingKnowledgeSnapshot>;
   const answers = Array.isArray(raw.answers) ? [...raw.answers] : [];
@@ -87,7 +87,7 @@ export async function fetchMeetingKnowledgeSnapshot(
       signal: opts?.signal,
     });
     if (!older.ok) {
-      throw new Error(await readDetail(older, "Không đọc được câu trả lời được liên kết."));
+      throw new Error(await readDetail(older, "Could not load the linked cited answer."));
     }
     answers.push((await older.json()) as CitedAnswerData);
   }
@@ -110,7 +110,7 @@ export async function fetchCitedAnswerState(
     signal,
   });
   if (!r.ok) {
-    throw new Error(await readDetail(r, "Không kiểm tra được nguồn trích dẫn."));
+    throw new Error(await readDetail(r, "Could not verify cited sources."));
   }
   return (await r.json()) as CitedAnswerData;
 }
@@ -122,11 +122,11 @@ export async function askMeetingCitedQuestion(
 ): Promise<CitedAnswerData> {
   const question = payload.question.trim();
   if (!question) {
-    throw new Error("Vui lòng nhập câu hỏi.");
+    throw new Error("Please enter a question.");
   }
   if (question.length > MAX_CITED_QUESTION_CHARS) {
     throw new Error(
-      `Câu hỏi vượt quá giới hạn ${MAX_CITED_QUESTION_CHARS} ký tự của chế độ trích nguồn.`,
+      `Question exceeds the ${MAX_CITED_QUESTION_CHARS}-character limit for Cite mode.`,
     );
   }
   const base = meetingKnowledgeBase(meetingId);
@@ -144,7 +144,7 @@ export async function askMeetingCitedQuestion(
     signal,
   });
   if (!r.ok) {
-    throw new Error(await readDetail(r, "Không trả lời được với trích dẫn nguồn. Hãy thử lại."));
+    throw new Error(await readDetail(r, "Could not answer with source citations. Please try again."));
   }
   return (await r.json()) as CitedAnswerData;
 }
@@ -161,7 +161,7 @@ export async function applyCitedAnswerToWiki(
     signal,
   });
   if (!r.ok) {
-    throw new Error(await readDetail(r, "Không lưu được vào Wiki. Nguồn có thể đã thay đổi."));
+    throw new Error(await readDetail(r, "Could not save to Wiki. Sources may have changed."));
   }
   return (await r.json()) as { path?: string };
 }

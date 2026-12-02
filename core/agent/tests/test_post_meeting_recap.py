@@ -5,7 +5,10 @@ import pytest
 
 from shared.meeting_knowledge import (
     PREFIX,
+    RECAP_SYSTEM,
     count_transcript_questions,
+    ground_recap_chapters,
+    pack_recap_excerpts,
     recap_schema,
     validate_recap_answer,
 )
@@ -30,6 +33,11 @@ def test_validate_recap_answer_parses_structured_recap_and_fences():
       ],
       "questions": [
         {"text": "Kiểm tra giới hạn token cho 10.000 người dùng như thế nào?", "source_ids": ["s0"]}
+      ],
+      "chapters": [
+        {"title": "Giới hạn token:", "summary": "Nhóm rà soát bài toán giới hạn token cho 10.000 người dùng.", "source_ids": ["s0"]},
+        {"title": "Live Transcript", "summary": "Nhãn chung cần lọc bỏ.", "source_ids": ["s0"]},
+        {"title": "Cập nhật bộ lọc bảo mật", "summary": "Minh nhận cập nhật bộ lọc Prompt Injection trước thứ Sáu.", "source_ids": ["s1"]}
       ]
     }
     ```"""
@@ -41,6 +49,10 @@ def test_validate_recap_answer_parses_structured_recap_and_fences():
     assert recap["topics"] == ["Token", "Prompt Injection"]
     assert len(recap["action_items"]) == 1
     assert len(recap["questions"]) == 1
+    assert recap["chapters"] == [
+        {"title": "Giới hạn token", "summary": "Nhóm rà soát bài toán giới hạn token cho 10.000 người dùng.", "source_ids": ["s0"]},
+        {"title": "Cập nhật bộ lọc bảo mật", "summary": "Minh nhận cập nhật bộ lọc Prompt Injection trước thứ Sáu.", "source_ids": ["s1"]},
+    ]
 
 
 def test_validate_recap_answer_accepts_legacy_claims_only_payload():
@@ -50,6 +62,7 @@ def test_validate_recap_answer_accepts_legacy_claims_only_payload():
     assert recap["topics"] == []
     assert recap["action_items"] == []
     assert recap["questions"] == []
+    assert recap["chapters"] == []
 
 
 def test_validate_recap_answer_rejects_uncited_action_or_question():
@@ -63,6 +76,61 @@ def test_validate_recap_answer_rejects_uncited_action_or_question():
         validate_recap_answer(bad, SOURCES)
 
 
+def test_validate_recap_answer_rejects_uncited_chapter():
+    bad = json.dumps({
+        "claims": [{"topic": "Kỹ thuật", "text": "Nội dung hợp lệ.", "source_ids": ["s0"]}],
+        "topics": ["Token"],
+        "action_items": [],
+        "questions": [],
+        "chapters": [{"title": "Chương bịa", "summary": "Không có nguồn hợp lệ.", "source_ids": ["s42"]}],
+    })
+    with pytest.raises(ValueError, match="Invalid citation"):
+        validate_recap_answer(bad, SOURCES)
+
+
+def test_pack_recap_excerpts_preserves_timestamps_and_grounds_chapters_chronologically():
+    raw_sources = [
+        {"segment_id": "seg-1", "speaker_name": "Lan", "start_ms": 10_000, "end_ms": 40_000, "quote": "A" * 340},
+        {"segment_id": "seg-2", "speaker_name": "Minh", "start_ms": 120_000, "end_ms": 160_000, "quote": "B" * 340},
+        {"segment_id": "seg-3", "speaker_name": "Lan", "start_ms": 240_000, "end_ms": 280_000, "quote": "C" * 340},
+    ]
+    excerpts, meta = pack_recap_excerpts(raw_sources)
+    assert len(excerpts) == 3
+    assert excerpts[0]["quote"].startswith("Lan: ")
+    assert meta["s0"] == {"start_ms": 10_000, "end_ms": 40_000, "segment_id": "seg-1"}
+    assert meta["s2"] == {"start_ms": 240_000, "end_ms": 280_000, "segment_id": "seg-3"}
+
+    # Out-of-order chapters are sorted chronologically using server-grounded start_ms.
+    grounded = ground_recap_chapters(
+        [
+            {"title": "Chốt lịch demo", "summary": "Lan phụ trách quay video demo vào thứ Bảy.", "source_ids": ["s2"]},
+            {"title": "Giá thị trường", "summary": "Nhóm kiểm tra giá Bitcoin và giá vàng hiện tại.", "source_ids": ["s0", "s1"]},
+        ],
+        meta,
+    )
+    assert grounded == [
+        {
+            "title": "Giá thị trường",
+            "summary": "Nhóm kiểm tra giá Bitcoin và giá vàng hiện tại.",
+            "start_ms": 10_000,
+            "segment_id": "seg-1",
+        },
+        {
+            "title": "Chốt lịch demo",
+            "summary": "Lan phụ trách quay video demo vào thứ Bảy.",
+            "start_ms": 240_000,
+            "segment_id": "seg-3",
+        },
+    ]
+
+
+def test_recap_system_prompt_bans_passive_meta_reporting():
+    assert "dominant spoken language" in RECAP_SYSTEM
+    assert "active-voice" in RECAP_SYSTEM
+    assert "was asked about" in RECAP_SYSTEM
+    assert '"chapters"' in RECAP_SYSTEM
+
+
 def test_count_transcript_questions_counts_distinct_non_trivial_questions():
     assert count_transcript_questions(SOURCES) == 2
     assert count_transcript_questions([{"quote": "Ok? ??? Hả? Đây là câu hỏi thật sự về ngân sách?"}]) == 1
@@ -70,8 +138,9 @@ def test_count_transcript_questions_counts_distinct_non_trivial_questions():
 
 def test_recap_schema_constrains_source_ids():
     schema = recap_schema(SOURCES)
-    assert set(schema["required"]) == {"claims", "topics", "action_items", "questions"}
+    assert set(schema["required"]) == {"claims", "topics", "action_items", "questions", "chapters"}
     assert schema["properties"]["claims"]["items"]["properties"]["source_ids"]["items"]["enum"] == ["s0", "s1"]
+    assert schema["properties"]["chapters"]["items"]["properties"]["source_ids"]["items"]["enum"] == ["s0", "s1"]
 
 
 def test_worker_post_meeting_recap_mode_uses_structured_schema(monkeypatch):
@@ -93,6 +162,7 @@ def test_worker_post_meeting_recap_mode_uses_structured_schema(monkeypatch):
                 "topics": ["Token"],
                 "action_items": [{"text": "Minh cập nhật bộ lọc trước thứ Sáu.", "source_ids": ["s1"]}],
                 "questions": [{"text": "Còn câu hỏi nào về chi phí không?", "source_ids": ["s1"]}],
+                "chapters": [{"title": "Giới hạn token", "summary": "Nhóm rà soát giới hạn token cho 10.000 người dùng.", "source_ids": ["s0"]}],
             }, ensure_ascii=False))
 
     class FakeStream:
@@ -111,11 +181,13 @@ def test_worker_post_meeting_recap_mode_uses_structured_schema(monkeypatch):
     }
     engine._run_meeting_knowledge(FakeStream(), "out", {"entrypoint": {"inline": PREFIX + json.dumps(payload)}})
     assert "action_items" in captured["schema"]["required"]
+    assert "chapters" in captured["schema"]["required"]
     deltas = [ev for _topic, ev in emitted if ev.get("type") == "message-delta"]
     assert len(deltas) == 1
     parsed = json.loads(deltas[0]["text"])
     assert parsed["topics"] == ["Token"]
     assert len(parsed["action_items"]) == 1
+    assert len(parsed["chapters"]) == 1
 
 
 def test_internal_post_meeting_report_works_with_require_gateway_identity(tmp_path, monkeypatch):
@@ -180,6 +252,7 @@ def test_internal_post_meeting_report_works_with_require_gateway_identity(tmp_pa
             "topics": ["Deploy"],
             "action_items": [{"text": "Deploy bản vá vào chiều nay.", "source_ids": [sid]}],
             "questions": [{"text": "Chốt lịch deploy bản vá vào chiều nay nhé?", "source_ids": [sid]}],
+            "chapters": [{"title": "Kế hoạch deploy", "summary": "Chốt triển khai bản vá vào chiều nay.", "source_ids": [sid]}],
         }, ensure_ascii=False)
 
     monkeypatch.setattr(meeting_knowledge, "meeting_get", _fake_meeting_get)
@@ -215,3 +288,11 @@ def test_internal_post_meeting_report_works_with_require_gateway_identity(tmp_pa
     assert body["insights"]["topics"] == ["Deploy"]
     assert body["insights"]["action_item_count"] == 1
     assert body["insights"]["question_count"] >= 1
+    assert body["insights"]["chapters"] == [
+        {
+            "title": "Kế hoạch deploy",
+            "summary": "Chốt triển khai bản vá vào chiều nay.",
+            "start_ms": 1000,
+            "segment_id": "seg-1",
+        }
+    ]

@@ -183,6 +183,54 @@ describe("buildMeetingOutlineChapters — filtering, grouping & chronological so
       },
     ]);
   });
+
+  it("hydrates server-grounded post-meeting AI topic chapters chronologically and filters generic titles", () => {
+    const result = buildMeetingOutlineChapters({
+      durableNotes: [
+        { id: "raw-1", speaker: "Quang Thanh", chapter: "Live Transcript", text: "Hello", t: 10 },
+      ],
+      aiChapters: [
+        {
+          title: "Product Demo Assignment",
+          summary: "Lan owns recording the product demo video by Saturday.",
+          start_ms: 215_000,
+          segment_id: "seg-88",
+        },
+        {
+          title: "Live Transcript",
+          summary: "Should be dropped as a generic label.",
+          start_ms: 10_000,
+          segment_id: "seg-2",
+        },
+        {
+          title: "Market Price Check",
+          summary: "Team reviewed current Bitcoin and gold prices before opening the sprint.",
+          start_ms: 15_000,
+          segment_id: "seg-4",
+        },
+      ],
+      firstTsMs: 0,
+    });
+
+    expect(result).toEqual([
+      {
+        id: "ai-ch-2-seg-4",
+        time: "00:15",
+        seconds: 15,
+        title: "Market Price Check",
+        summary: "Team reviewed current Bitcoin and gold prices before opening the sprint.",
+        segmentId: "seg-4",
+      },
+      {
+        id: "ai-ch-0-seg-88",
+        time: "03:35",
+        seconds: 215,
+        title: "Product Demo Assignment",
+        summary: "Lan owns recording the product demo video by Saturday.",
+        segmentId: "seg-88",
+      },
+    ]);
+  });
 });
 
 describe("MeetingDetailView Notes tab — hides raw-transcript Chapters & surfaces Key Decisions", () => {
@@ -264,6 +312,72 @@ describe("MeetingDetailView Notes tab — hides raw-transcript Chapters & surfac
 
     // Clicking the timestamp button jumps the right panel to Transcript tab
     fireEvent.click(jumpBtn);
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: /Transcript/i }).getAttribute("aria-selected")).toBe("true");
+    });
+  });
+
+  it("renders persisted post-meeting AI chapters inside Chapters & Outline with chronological clocks and click-to-jump", async () => {
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/transcripts/by-id/69/memory") {
+        return new Response(JSON.stringify({ facts: [] }), { status: 200 });
+      }
+      if (url.includes("/api/post-meeting-draft/")) {
+        return new Response("{}", { status: 404 });
+      }
+      if (url.includes("/voice-drafts")) {
+        return new Response(JSON.stringify({ drafts: [] }), { status: 200 });
+      }
+      if (url.includes("/api/workspace/meeting-knowledge/69")) {
+        return new Response(JSON.stringify({ documents: [], answers: [], segment_count: 2, facts: [] }), { status: 200 });
+      }
+      if (url.includes("/voice-assistant")) {
+        return new Response(JSON.stringify({ replies: [] }), { status: 200 });
+      }
+      if (url.includes("/state")) {
+        return new Response(JSON.stringify({ configured: false, enabled: false, items: [] }), { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+
+    const meetingWithChapters: MeetingMock = {
+      ...SAMPLE_MEETING,
+      chapters: [
+        {
+          title: "AWS S3 Storage Decision",
+          summary: "Linh confirmed using AWS S3 for staging recordings.",
+          start_ms: 95_000,
+          segment_id: "seg-42",
+        },
+        {
+          title: "Meeting Kickoff",
+          summary: "Quang Thanh opened the sprint review and set goals.",
+          start_ms: 5_000,
+          segment_id: "seg-1",
+        },
+      ],
+    };
+
+    render(
+      <MeetingDetailView
+        meetingId="69"
+        meetings={[meetingWithChapters]}
+        listLoaded
+        wsConnected
+        meetingsOnly={false}
+        canOpenTerminal={false}
+        onBack={() => undefined}
+      />,
+    );
+
+    const chaptersSection = await screen.findByRole("region", { name: "Chapters and outline" });
+    expect(chaptersSection.textContent).toContain("Meeting Kickoff");
+    expect(chaptersSection.textContent).toContain("AWS S3 Storage Decision");
+    const buttons = within(chaptersSection).getAllByRole("button");
+    expect(buttons.map((b) => b.textContent?.trim())).toEqual(["00:05", "01:35"]);
+
+    fireEvent.click(buttons[1]);
     await waitFor(() => {
       expect(screen.getByRole("tab", { name: /Transcript/i }).getAttribute("aria-selected")).toBe("true");
     });

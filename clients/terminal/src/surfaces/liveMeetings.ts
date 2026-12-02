@@ -5,7 +5,7 @@
  *  Live meetings carry a `session_uid` so the tab subscribes to the copilot stream; past meetings open a
  *  recorded view whose transcript is fetched on demand from `GET /api/transcripts/{platform}/{native}`. */
 import { useSyncExternalStore } from "react";
-import type { MeetingAudioRecording, MeetingAutoRetry, MeetingMock, TranscriptLine } from "./meetingModel";
+import type { MeetingAudioRecording, MeetingAutoRetry, MeetingChapterRecord, MeetingMock, TranscriptLine } from "./meetingModel";
 import { onGatewayWSConnected, onMeetingStatus } from "./gatewayWS";
 import { ApiError, getJson } from "./apiClient";
 
@@ -24,7 +24,7 @@ interface MeetingRowDTO {
     docs?: { workspace: string; path: string; title?: string; kind?: string }[];
     participants?: string[];
     notes?: string;
-    metadata?: { tina_summary?: string };
+    metadata?: { tina_summary?: string; tina_chapters?: unknown[] };
     summary?: string;
     languages?: string[];
     calendar_sources?: { name?: string }[];
@@ -187,6 +187,34 @@ function whenLabel(d: MeetingRowDTO, live: boolean): string {
   catch { return "Recorded"; }
 }
 
+function parseMeetingChapters(raw: unknown): MeetingChapterRecord[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const chapters: MeetingChapterRecord[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const title = typeof rec.title === "string" ? rec.title.trim() : "";
+    const summary = typeof rec.summary === "string" ? rec.summary.trim() : "";
+    if (!title || !summary) continue;
+    const startMs =
+      typeof rec.start_ms === "number" && Number.isFinite(rec.start_ms) && rec.start_ms >= 0
+        ? rec.start_ms
+        : undefined;
+    const segmentId =
+      typeof rec.segment_id === "string" && rec.segment_id.trim()
+        ? rec.segment_id.trim()
+        : undefined;
+    chapters.push({
+      title,
+      summary,
+      ...(startMs !== undefined ? { start_ms: startMs } : {}),
+      ...(segmentId ? { segment_id: segmentId } : {}),
+    });
+    if (chapters.length >= 12) break;
+  }
+  return chapters.length > 0 ? chapters : undefined;
+}
+
 function toMock(d: MeetingRowDTO): MeetingMock {
   const raw = displayStatus(d);
   const live = LIVE_STATUSES.has(d.status);
@@ -228,6 +256,7 @@ function toMock(d: MeetingRowDTO): MeetingMock {
     notes: d.data?.notes ?? undefined,
     summary: typeof d.data?.summary === "string" ? d.data.summary
       : typeof d.data?.metadata?.tina_summary === "string" ? d.data.metadata.tina_summary : undefined,
+    chapters: parseMeetingChapters(d.data?.metadata?.tina_chapters),
     languages: d.data?.languages ?? undefined,
     calendar_sources: (d.data?.calendar_sources ?? []).filter((source): source is { name: string } => !!source && typeof source.name === "string").map((source) => ({ name: source.name })),
     status_transition: statusTransitions,

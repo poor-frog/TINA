@@ -15,6 +15,12 @@ export interface MeetingAudioRecording {
   playback_url?: { audio?: string | null } | null;
   media_files?: { type: string; duration_seconds?: number | null }[];
 }
+export interface MeetingChapterRecord {
+  title: string;
+  summary: string;
+  start_ms?: number | null;
+  segment_id?: string | null;
+}
 export interface ProposedAction { id: string; label: string; detail: string }
 export interface TranscriptLine { t: string; speaker: string; text: string; id?: string; revision?: number; speakerId?: string; speakerKey?: string; speakerStatus?: "unknown" | "observed" | "confirmed"; speakerRevision?: number; tsMs?: number; endTsMs?: number; sessionUid?: string; completed?: boolean }
 export interface MeetingMock {
@@ -36,6 +42,7 @@ export interface MeetingMock {
   attendees?: Attendee[];     // invited humans from the calendar (data.attendees)
   notes?: string;
   summary?: string;
+  chapters?: MeetingChapterRecord[];
   languages?: string[];
   calendar_sources?: { name: string }[];
   status_transition?: MeetingStatusTransition[];
