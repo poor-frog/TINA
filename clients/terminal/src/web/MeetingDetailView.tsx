@@ -22,6 +22,7 @@ import { MeetingMemory } from "../surfaces/MeetingMemory";
 import { SpeakerRegistry } from "../surfaces/SpeakerRegistry";
 import { TranscriptReview } from "../surfaces/TranscriptReview";
 import { PostMeetingDraft } from "./PostMeetingDraft";
+import { MeetingExecutiveSummary } from "./MeetingExecutiveSummary";
 import { MeetingFactReviewsCard, MeetingVoiceDraftsCard } from "./MeetingReviewCards";
 import { DiscussionReview } from "../surfaces/DiscussionReview";
 import { LiveMeetingState } from "../surfaces/LiveMeetingState";
@@ -551,7 +552,7 @@ export function MeetingDetailView({
   const [renameError, setRenameError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
-  const [copiedSummary, setCopiedSummary] = useState(false);
+  const [summaryOverride, setSummaryOverride] = useState<{ id: string; text: string } | null>(null);
   const [copiedTranscript, setCopiedTranscript] = useState(false);
   const [processingBusy, setProcessingBusy] = useState(false);
   const [newTaskDraft, setNewTaskDraft] = useState("");
@@ -1456,7 +1457,12 @@ export function MeetingDetailView({
   const whenText = m ? meetingWhenLabel(m) : "";
   const durationLabel =
     fallbackDurationSec > 0 ? formatTalkDuration(fallbackDurationSec * 1000) : m?.platform || "";
-  const summaryText = liveAssistState?.summaries?.meeting || m?.summary || m?.notes || "";
+  const baseSummaryText = isLive
+    ? liveAssistState?.summaries?.meeting || m?.summary || m?.notes || ""
+    : m?.summary || liveAssistState?.summaries?.meeting || m?.notes || "";
+  const summaryText =
+    summaryOverride && summaryOverride.id === resolvedId ? summaryOverride.text : baseSummaryText;
+  const canEditSummary = Boolean(m && !m.shared && /^[1-9]\d*$/.test(resolvedId));
   const canDelete =
     !!m &&
     m.status === "past" &&
@@ -1653,17 +1659,6 @@ export function MeetingDetailView({
       await navigator.clipboard.writeText(window.location.href);
       setCopiedLink(true);
       window.setTimeout(() => setCopiedLink(false), 1800);
-    } catch {
-      /* ignore */
-    }
-  };
-
-  const copySummary = async () => {
-    if (!summaryText) return;
-    try {
-      await navigator.clipboard.writeText(summaryText);
-      setCopiedSummary(true);
-      window.setTimeout(() => setCopiedSummary(false), 1800);
     } catch {
       /* ignore */
     }
@@ -2275,60 +2270,26 @@ export function MeetingDetailView({
                     {docTab === "notes" && (
                       <>
                         {/* AI Executive Summary Card */}
-                        <section className={styles.summaryCard} aria-label="AI Executive Summary">
-                          <div className={styles.summaryHead}>
-                            <span className={styles.summaryLabel}>
-                              <WebIcon name="sparkleSmall" size={15} />
-                              <span>AI Executive Summary</span>
-                            </span>
-                            <div className={styles.summaryActions}>
-                              {summaryText && (
-                                <button type="button" className={styles.ghostBtn} onClick={() => void copySummary()}>
-                                  <WebIcon name={copiedSummary ? "check" : "copy"} size={13} />
-                                  <span>{copiedSummary ? "Copied" : "Copy"}</span>
-                                </button>
-                              )}
-                              {phase === "post" && !summaryText && (
-                                <button
-                                  type="button"
-                                  className={styles.ghostBtn}
-                                  disabled={processingBusy}
-                                  onClick={() => void generateAiNotes()}
-                                >
-                                  <span>{processingBusy ? "Generating…" : "Generate AI notes"}</span>
-                                </button>
-                              )}
-                            </div>
-                          </div>
-
-                          {summaryText ? (
-                            <p className={styles.summaryText}>{summaryText}</p>
-                          ) : (
-                            <div className={styles.summaryEmpty}>
-                              <p>
-                                {isLive
-                                  ? "Summary updates once enough transcript segments are captured or Live Assist is enabled."
-                                  : "No executive summary has been saved for this meeting yet."}
-                              </p>
-                              {!meetingsOnly && (
-                                <div>
-                                  <button
-                                    type="button"
-                                    className={styles.primaryBtn}
-                                    onClick={() =>
-                                      setPendingAskPrompt(
-                                        "Write a concise executive summary of this meeting including main topics and key decisions.",
-                                      )
-                                    }
-                                  >
-                                    <WebIcon name="sparkleSmall" size={14} />
-                                    <span>Summarize with Ask Tina</span>
-                                  </button>
-                                </div>
-                              )}
-                            </div>
-                          )}
-                        </section>
+                        <MeetingExecutiveSummary
+                          meetingId={resolvedId}
+                          meetingTitle={title}
+                          summaryText={summaryText}
+                          phase={phase}
+                          isLive={isLive}
+                          meetingsOnly={meetingsOnly}
+                          canEdit={canEditSummary}
+                          processingBusy={processingBusy}
+                          onGenerateAiNotes={() => void generateAiNotes()}
+                          onAskRewrite={(prompt) => {
+                            setSideTab("ask");
+                            setPendingAskPrompt(prompt);
+                          }}
+                          onSummarySaved={(next) => {
+                            setSummaryOverride({ id: resolvedId, text: next });
+                            refreshMeetings();
+                            if (needsDetail) setDetailAttempt((a) => a + 1);
+                          }}
+                        />
 
                         {!meetingsOnly && /^[1-9]\d*$/.test(resolvedId) && (
                           <MeetingVoiceDraftsCard

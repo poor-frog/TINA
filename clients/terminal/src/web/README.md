@@ -26,7 +26,7 @@ TINA Terminal workbench at `/terminal`.
   `•••` action menu (Rename via `POST /api/meetings/{id}/annotate`, Share session, Copy link, Ask TINA,
   Delete, bot actions); global Split-Button `Capture ▾` lives in `TopBar.tsx` (with `Save & draft brief`
   shortcut in Plan/Schedule mode).
-- **Meeting Workspace (`MeetingDetailView.tsx` + `MeetingPrepWorkspace.tsx` + `meetingPrepWorkspace.module.css` + `MeetingSmartSearch.tsx` + `MeetingSidePanel.tsx` + `CitedAnswerBlock.tsx` + `MeetingReviewCards.tsx` + `meetingKnowledgeClient.ts` + `MeetingBottomPlayer.tsx` + `meetingDetail.module.css`)**:
+- **Meeting Workspace (`MeetingDetailView.tsx` + `MeetingExecutiveSummary.tsx` + `MeetingPrepWorkspace.tsx` + `meetingPrepWorkspace.module.css` + `MeetingSmartSearch.tsx` + `MeetingSidePanel.tsx` + `CitedAnswerBlock.tsx` + `MeetingReviewCards.tsx` + `meetingKnowledgeClient.ts` + `MeetingBottomPlayer.tsx` + `meetingDetail.module.css`)**:
   For upcoming/planned meetings (`phase === "prep"`), mounts the 2-column **Pre-meeting Brief Studio**
   (`MeetingPrepWorkspace.tsx`): editable meeting setup, attendees, workspace binding & invite sharing,
   live-updating Private (`kg/entities/meeting/brief-*.md` via `briefNote.ts`) or Shared (`README.md`)
