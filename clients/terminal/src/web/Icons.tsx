@@ -1,6 +1,23 @@
 "use client";
-import { RotateCw } from "lucide-react";
-import type { ReactNode } from "react";
+import {
+  BookOpen,
+  Copy,
+  Download,
+  Ellipsis,
+  ExternalLink,
+  FileText,
+  House,
+  ListFilter,
+  Pencil,
+  RotateCw,
+  Search,
+  Settings,
+  SlidersHorizontal,
+  Trash2,
+  Video,
+  type LucideIcon,
+} from "lucide-react";
+import { isValidElement, type ReactElement } from "react";
 
 export type WebIconName =
   | "home"
@@ -78,25 +95,15 @@ export type WebIconName =
   | "network"
   | "puzzle";
 
-const PATHS: Record<Exclude<WebIconName, "refresh">, ReactNode> = {
-  home: (
-    <>
-      <path d="M3 10.5 12 3l9 7.5" />
-      <path d="M5.5 9.5V20a1 1 0 0 0 1 1H9.5v-5.5h5V21h3a1 1 0 0 0 1-1V9.5" />
-    </>
-  ),
+const ICONS: Record<WebIconName, ReactElement | LucideIcon> = {
+  home: House,
   tinaAsk: (
     <>
       <path d="M6 3h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H9l-5 3V5a2 2 0 0 1 2-2Z" />
       <path d="M12 7.4 13.15 10.25 16 11.4 13.15 12.55 12 15.4 10.85 12.55 8 11.4 10.85 10.25Z" />
     </>
   ),
-  video: (
-    <>
-      <rect x="3" y="6" width="12" height="12" rx="2.5" />
-      <path d="m15 11 6-3.2v8.4L15 13" />
-    </>
-  ),
+  video: Video,
   tasks: (
     <>
       <path d="M4 7h10M4 12h7M4 17h10" />
@@ -104,18 +111,8 @@ const PATHS: Record<Exclude<WebIconName, "refresh">, ReactNode> = {
     </>
   ),
   skills: <path d="M12 3.5 13.7 9l5.5 1.7-5.5 1.7L12 18l-1.7-5.6L4.8 10.7 10.3 9 12 3.5Z" />,
-  settings: (
-    <>
-      <circle cx="12" cy="12" r="3" />
-      <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z" />
-    </>
-  ),
-  search: (
-    <>
-      <circle cx="11" cy="11" r="7" />
-      <path d="m20 20-3.5-3.5" />
-    </>
-  ),
+  settings: Settings,
+  search: Search,
   capture: (
     <>
       <rect x="3" y="6" width="11" height="12" rx="2" />
@@ -217,9 +214,10 @@ const PATHS: Record<Exclude<WebIconName, "refresh">, ReactNode> = {
       <path d="M12 7.5V12l3 2" />
     </>
   ),
-  trash: <path d="M3 6h18M8 6V4h8v2m-11 0 1 14h12l1-14M10 11v5M14 11v5" />,
+  trash: Trash2,
   play: <path d="M7 4.5v15l13-7.5-13-7.5Z" />,
   stop: <rect x="6" y="6" width="12" height="12" rx="2" />,
+  refresh: RotateCw,
   check: <path d="m4.5 12.5 5 5 10-11" />,
   users: (
     <>
@@ -267,24 +265,14 @@ const PATHS: Record<Exclude<WebIconName, "refresh">, ReactNode> = {
     </>
   ),
   shield: <path d="M12 3 5 6v6c0 4.5 3 7.8 7 9 4-1.2 7-4.5 7-9V6l-7-3Z" />,
-  copy: (
-    <>
-      <rect x="9" y="9" width="11" height="11" rx="2" />
-      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-    </>
-  ),
+  copy: Copy,
   globe: (
     <>
       <circle cx="12" cy="12" r="9" />
       <path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 0 0 18M12 3a14 14 0 0 1 0 18" />
     </>
   ),
-  fileText: (
-    <>
-      <path d="M14.5 3.5H7a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8L14.5 3.5Z" />
-      <path d="M14 3.5V8h4.5M8.5 12.5h7M8.5 16h5" />
-    </>
-  ),
+  fileText: FileText,
   list: (
     <>
       <path d="M8.5 6.5h11M8.5 12h11M8.5 17.5h11" />
@@ -293,20 +281,9 @@ const PATHS: Record<Exclude<WebIconName, "refresh">, ReactNode> = {
       <circle cx="4.5" cy="17.5" r="0.9" fill="currentColor" stroke="none" />
     </>
   ),
-  moreHorizontal: (
-    <>
-      <circle cx="5.5" cy="12" r="1.4" fill="currentColor" stroke="none" />
-      <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none" />
-      <circle cx="18.5" cy="12" r="1.4" fill="currentColor" stroke="none" />
-    </>
-  ),
-  filter: <path d="M3.5 5.5h17l-6.5 7.4v5.1l-4 2v-7.1L3.5 5.5Z" />,
-  edit: (
-    <>
-      <path d="M12 20h8" />
-      <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5Z" />
-    </>
-  ),
+  moreHorizontal: Ellipsis,
+  filter: ListFilter,
+  edit: Pencil,
   share: (
     <>
       <circle cx="18" cy="5.5" r="2.5" />
@@ -336,13 +313,7 @@ const PATHS: Record<Exclude<WebIconName, "refresh">, ReactNode> = {
       <path d="M6.4 6.7A16.5 16.5 0 0 0 2.2 12s3.6 6.5 9.8 6.5a10 10 0 0 0 4.3-.9" />
     </>
   ),
-  externalLink: (
-    <>
-      <path d="M14.5 4.5h5v5" />
-      <path d="M10.5 13.5 19.5 4.5" />
-      <path d="M18.5 13.5v4.5a1.5 1.5 0 0 1-1.5 1.5H6a1.5 1.5 0 0 1-1.5-1.5V7A1.5 1.5 0 0 1 6 5.5h4.5" />
-    </>
-  ),
+  externalLink: ExternalLink,
   alertTriangle: (
     <>
       <path d="M10.3 4.2 2.4 18a1.9 1.9 0 0 0 1.7 2.8h15.8a1.9 1.9 0 0 0 1.7-2.8L13.7 4.2a1.9 1.9 0 0 0-3.4 0Z" />
@@ -367,13 +338,7 @@ const PATHS: Record<Exclude<WebIconName, "refresh">, ReactNode> = {
       <path d="M21 3v5h-5" />
     </>
   ),
-  download: (
-    <>
-      <path d="M12 4v11.5" />
-      <path d="m7.5 11.5 4.5 4.5 4.5-4.5" />
-      <path d="M4.5 19.5h15" />
-    </>
-  ),
+  download: Download,
   star: (
     <path d="m12 3.2 2.7 5.5 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1-4.4-4.3 6.1-.9L12 3.2Z" />
   ),
@@ -413,19 +378,8 @@ const PATHS: Record<Exclude<WebIconName, "refresh">, ReactNode> = {
     </>
   ),
   hash: <path d="M4 9h16M4 15h16M10 3.5 8 20.5M16 3.5l-2 17" />,
-  sliders: (
-    <>
-      <path d="M4 7h10M18 7h2M4 17h4M12 17h8M4 12h16" />
-      <circle cx="16" cy="7" r="2" />
-      <circle cx="10" cy="17" r="2" />
-    </>
-  ),
-  bookOpen: (
-    <>
-      <path d="M2 5.5A2.5 2.5 0 0 1 4.5 3H9a3 3 0 0 1 3 3v14a2.5 2.5 0 0 0-2.5-2.5H4.5A2.5 2.5 0 0 0 2 20V5.5Z" />
-      <path d="M22 5.5A2.5 2.5 0 0 0 19.5 3H15a3 3 0 0 0-3 3v14a2.5 2.5 0 0 1 2.5-2.5h5A2.5 2.5 0 0 1 22 20V5.5Z" />
-    </>
-  ),
+  sliders: SlidersHorizontal,
+  bookOpen: BookOpen,
   folder: (
     <path d="M3 6.5A2.5 2.5 0 0 1 5.5 4h4.2l2 2.2h6.8A2.5 2.5 0 0 1 21 8.7v9.8a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 18.5v-12Z" />
   ),
@@ -470,8 +424,10 @@ export function WebIcon({
   strokeWidth?: number;
   className?: string;
 }) {
-  if (name === "refresh") {
-    return <RotateCw size={size} strokeWidth={strokeWidth} className={className} aria-hidden="true" />;
+  const icon = ICONS[name];
+  if (!isValidElement(icon)) {
+    const Icon = icon;
+    return <Icon size={size} strokeWidth={strokeWidth} className={className} aria-hidden="true" />;
   }
 
   return (
@@ -487,7 +443,7 @@ export function WebIcon({
       className={className}
       aria-hidden="true"
     >
-      {PATHS[name]}
+      {icon}
     </svg>
   );
 }
