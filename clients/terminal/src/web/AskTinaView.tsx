@@ -3,7 +3,9 @@
  *  MCP Tool Approval cards (`/api/chat/approval`), confirmed `/routine` creation, Copy/Share
  *  message actions, parsed context pills, and searchable `/api/sessions` history. */
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent } from "react";
+import { Check, Clock, Copy, PanelRightClose, PanelRightOpen } from "lucide-react";
 import { WebIcon } from "./Icons";
+import "./ask-action-icons.css";
 import { RoutineCreateDialog } from "./RoutineCreateDialog";
 import { AgentActivitySteps } from "./AgentActivitySteps";
 import { LucianThinkingText } from "./lucian/LucianThinkingText";
@@ -85,6 +87,7 @@ export type AskTinaPrompt = {
   text: string;
   mode: "send" | "draft";
   startNew?: boolean;
+  mentions?: MentionTarget[];
   meetingId?: string;
   focus?: MeetingFocus;
 };
@@ -190,6 +193,7 @@ export function AskTinaView({
   const [clearingAll, setClearingAll] = useState(false);
   const [fullHistoryCollapsed, setFullHistoryCollapsed] = useState(false);
   const [homeHistoryOpen, setHomeHistoryOpen] = useState(false);
+  const [animateDockIcon, setAnimateDockIcon] = useState(false);
   const inHomePanel = Boolean(homePanel);
   const sidebarCollapsed = inHomePanel ? !homeHistoryOpen : fullHistoryCollapsed;
   const historyOverlay = inHomePanel && homeHistoryOpen;
@@ -200,7 +204,10 @@ export function AskTinaView({
 
   useEffect(() => {
     if (inHomePanel) panelTitleRef.current?.focus({ preventScroll: true });
-    else setHomeHistoryOpen(false);
+    else {
+      setHomeHistoryOpen(false);
+      setAnimateDockIcon(false);
+    }
   }, [inHomePanel]);
 
   useEffect(() => {
@@ -1237,7 +1244,7 @@ export function AskTinaView({
       if (started.session !== activeSession) return;
     }
 
-    const { text, mode, meetingId, focus } = initialPrompt;
+    const { text, mode, meetingId, focus, mentions } = initialPrompt;
     const draftOnly = mode === "draft" || text.startsWith("/routine");
     if (!draftOnly && (busy || historyLoading || abortRef.current || historyRef.current)) return;
     initialPromptSessionRef.current = null;
@@ -1246,8 +1253,9 @@ export function AskTinaView({
     if (resolvedMeetingId) setSelectedMeetingId(resolvedMeetingId);
     if (draftOnly) {
       setDraft(text);
+      if (mentions?.length) setMentionedTargets(mentions);
     } else if (text.trim()) {
-      void sendMessage(text, resolvedMeetingId, focus);
+      void sendMessage(text, resolvedMeetingId, focus, { mentions });
     }
   }, [activeSession, busy, clearAttachments, historyLoading, initialPrompt, isActive, onConsumeInitialPrompt, sendMessage, switchSession]);
 
@@ -1728,12 +1736,18 @@ export function AskTinaView({
                 <button ref={historyToggleRef} type="button" className="tina-web-ask-topbar-btn"
                   aria-label="Chat history" aria-expanded={historyOverlay} aria-controls={historyId}
                   title="Chat history" onClick={() => setHomeHistoryOpen((open) => !open)}>
-                  <WebIcon name="clock" size={17} />
+                  <Clock size={17} strokeWidth={1.6} aria-hidden="true" className="tina-web-ask-history-icon" />
                 </button>
                 <button type="button" className="tina-web-ask-topbar-btn tina-web-home-ask-dock"
+                  data-animate-icon={animateDockIcon || undefined}
                   aria-label={homePanel.docked ? "Move chat above composer" : "Dock chat on right"}
-                  title={homePanel.docked ? "Move above composer" : "Dock on right"} onClick={homePanel.onToggleDock}>
-                  <WebIcon name="sidebar" size={17} />
+                  title={homePanel.docked ? "Move above composer" : "Dock on right"} onClick={() => {
+                    setAnimateDockIcon(true);
+                    homePanel.onToggleDock();
+                  }}>
+                  {homePanel.docked
+                    ? <PanelRightClose size={17} strokeWidth={1.6} aria-hidden="true" />
+                    : <PanelRightOpen size={17} strokeWidth={1.6} aria-hidden="true" />}
                 </button>
                 <button type="button" className="tina-web-ask-topbar-btn"
                   aria-label="Minimize Ask Tina" title="Minimize" onClick={homePanel.onMinimize}>
@@ -1964,7 +1978,9 @@ export function AskTinaView({
                             title="Copy response"
                             onClick={() => void copyMessage(msg.id, msg.text)}
                           >
-                            <WebIcon name={actionFeedback[msg.id] === "Copied" ? "check" : "copy"} size={13} />
+                            {actionFeedback[msg.id] === "Copied"
+                              ? <Check size={13} strokeWidth={1.6} aria-hidden="true" className="tina-web-ask-copy-confirmed" />
+                              : <Copy size={13} strokeWidth={1.6} aria-hidden="true" />}
                             <span>{actionFeedback[msg.id] === "Copied" ? "Copied" : "Copy"}</span>
                           </button>
                           <button

@@ -1,0 +1,26 @@
+.tina-web-home-ask-dock[data-animate-icon] > svg,
+.tina-web-ask-copy-confirmed {
+  animation: tina-ask-icon-swap 150ms cubic-bezier(.23, 1, .32, 1) both;
+}
+
+.tina-web-ask-topbar-btn[aria-expanded="true"] > .tina-web-ask-history-icon {
+  animation: tina-ask-history-open 220ms cubic-bezier(.215, .61, .355, 1) both;
+}
+
+@keyframes tina-ask-icon-swap {
+  from { opacity: .6; transform: translateY(2px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes tina-ask-history-open {
+  from { transform: rotate(-12deg); }
+  to { transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tina-web-home-ask-dock[data-animate-icon] > svg,
+  .tina-web-ask-copy-confirmed,
+  .tina-web-ask-topbar-btn[aria-expanded="true"] > .tina-web-ask-history-icon {
+    animation: none;
+  }
+}

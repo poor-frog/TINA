@@ -1679,10 +1679,14 @@ describe("WebShell production UI (Option A & Option B)", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Copy response" }));
     expect(await screen.findByText("Copied response to clipboard")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Copied" }).querySelector(".tina-web-ask-copy-confirmed")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Dismiss notification" }));
     await waitFor(() => {
       expect(screen.queryByText("Copied response to clipboard")).toBeNull();
     });
+    writeText.mockRejectedValueOnce(new Error("Clipboard unavailable"));
+    fireEvent.click(screen.getByRole("button", { name: "Copied" }));
+    expect((await screen.findByRole("button", { name: "Copy response" })).querySelector(".tina-web-ask-copy-confirmed")).toBeNull();
   });
 
   it("supports Lucian Package 2: #459 Dynamic Island, #097 re-splitting Speaker Donut, #458 Voice Orb, #476 Read Aloud, #195 Chapter Rail, and #194 Audio Loop Region", async () => {
@@ -1928,7 +1932,7 @@ describe("WebShell production UI (Option A & Option B)", () => {
 
     const homeComposer = screen.getByRole("form", { name: "Ask Tina" });
     const text = "What should I prepare for tomorrow?";
-    fireEvent.change(within(homeComposer).getByRole("textbox"), { target: { value: text } });
+    fireEvent.change(within(homeComposer).getByRole("combobox"), { target: { value: text } });
     fireEvent.click(within(homeComposer).getByRole("button", { name: "Send to Ask Tina" }));
 
     const thread = document.querySelector(".tina-web-ask-thread") as HTMLElement;
@@ -1949,6 +1953,39 @@ describe("WebShell production UI (Option A & Option B)", () => {
     fireEvent.click(await screen.findByText("Q4 Rollout Checklist"));
     expect(await within(thread).findByText("Earlier checklist question")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Chat history" }).getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("carries a Home meeting mention and slash command into the exact new Ask Tina turn", async () => {
+    mockEnvironment({ admin: false });
+    mockStreamChatTurn.mockClear();
+    render(<WebShell />);
+
+    const form = screen.getByRole("form", { name: "Ask Tina" });
+    const field = within(form).getByRole<HTMLTextAreaElement>("combobox");
+    fireEvent.change(field, { target: { value: "/rec", selectionStart: 4 } });
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(field.value).toBe("/recap ");
+    const draft = "/recap @Product";
+    fireEvent.change(field, { target: { value: draft, selectionStart: draft.length } });
+    expect(within(form).getByRole("option", { name: /Product Weekly Sync/ })).toBeTruthy();
+    fireEvent.keyDown(field, { key: "Enter" });
+    expect(within(form).getByRole("button", { name: "Remove mention Product Weekly Sync" })).toBeTruthy();
+    expect(mockStreamChatTurn).not.toHaveBeenCalled();
+    fireEvent.keyDown(field, { key: "Enter" });
+
+    const panel = screen.getByRole("region", { name: "Ask Tina conversation" });
+    expect(await within(panel).findByText("/recap @Product Weekly Sync")).toBeTruthy();
+    expect(mockStreamChatTurn).toHaveBeenCalledTimes(1);
+    expect(mockStreamChatTurn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        session: expect.stringMatching(/^web-/),
+        prompt: expect.stringContaining('meeting_id: 101'),
+        active: expect.objectContaining({ kind: "meeting", meeting_id: "101" }),
+      }),
+      expect.anything(),
+      expect.anything(),
+    );
+    expect(window.location.search).toBe("");
   });
 
   it("shows the submitted Home prompt while the old chat is still replying", async () => {
@@ -1979,7 +2016,7 @@ describe("WebShell production UI (Option A & Option B)", () => {
     expect(oldSignal?.aborted).toBe(false);
     const form = screen.getByRole("form", { name: "Ask Tina" });
     const text = "Give me a summary from Home";
-    fireEvent.change(within(form).getByRole("textbox"), { target: { value: text } });
+    fireEvent.change(within(form).getByRole("combobox"), { target: { value: text } });
     fireEvent.click(within(form).getByRole("button", { name: "Send to Ask Tina" }));
 
     const thread = document.querySelector(".tina-web-ask-thread") as HTMLElement;
@@ -2005,7 +2042,7 @@ describe("WebShell production UI (Option A & Option B)", () => {
     });
     render(<WebShell />);
     const form = screen.getByRole("form", { name: "Ask Tina" });
-    fireEvent.change(within(form).getByRole("textbox"), { target: { value: "A prompt from Home" } });
+    fireEvent.change(within(form).getByRole("combobox"), { target: { value: "A prompt from Home" } });
     fireEvent.click(within(form).getByRole("button", { name: "Send to Ask Tina" }));
 
     const panel = screen.getByRole("region", { name: "Ask Tina conversation" });
@@ -2016,8 +2053,11 @@ describe("WebShell production UI (Option A & Option B)", () => {
     const field = within(panel).getByLabelText<HTMLTextAreaElement>("Message Ask Tina");
     fireEvent.change(field, { target: { value: "Follow-up draft" } });
 
-    fireEvent.click(within(panel).getByRole("button", { name: "Dock chat on right" }));
+    const dock = within(panel).getByRole("button", { name: "Dock chat on right" });
+    expect(dock.querySelector(".lucide-panel-right-open")).toBeTruthy();
+    fireEvent.click(dock);
     expect(main?.getAttribute("data-home-ask")).toBe("docked");
+    expect(dock.querySelector(".lucide-panel-right-close")).toBeTruthy();
     expect(within(panel).getByLabelText("Message Ask Tina")).toBe(field);
     expect(within(panel).getByRole("button", { name: "Stop" })).toBeTruthy();
     fireEvent.click(within(panel).getByRole("button", { name: "Move chat above composer" }));

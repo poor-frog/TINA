@@ -14,6 +14,7 @@
 .tina-web .tina-web-composer.u452 {
   position: relative;
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-end;
   gap: 8px;
   width: min(620px, 100%);
@@ -52,6 +53,10 @@
 .tina-web .tina-web-composer .u452-ta:focus-visible { outline: none; }
 .tina-web-composer .u452-ta::placeholder { color: var(--tw-text-3); }
 
+.tina-web-composer-mentions { flex: 1 0 100%; min-width: 0; }
+.tina-web-composer-mentions .u451-m { max-width: 100%; overflow-wrap: anywhere; }
+.tina-web-composer .u451-pop { max-height: min(296px, 40dvh); }
+
 .tina-web-composer-actions {
   display: flex;
   flex: none;
@@ -89,6 +94,7 @@
 }
 
 .tina-web-composer .u457-p[data-s="rec"] { max-width: 124px; }
+.tina-web-composer:has(.u457-p[data-s="rec"]) .tina-web-composer-actions > .u451-at { display: none; }
 .tina-web-composer .u457-p[data-s="idle"] .u457-rec { visibility: hidden; }
 .tina-web-composer .u457-wv { min-width: 0; overflow: clip; }
 .tina-web-composer .u457-b:disabled { opacity: 0.55; cursor: default; }

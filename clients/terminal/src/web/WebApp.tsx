@@ -370,8 +370,8 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
                 }}
                 hideComposer={homeAskOpen}
                 resumeChat={homeAskMode === "minimized"}
-                onSubmitPrompt={(prompt) => {
-                  if (prompt) setPendingPrompt({ text: prompt, mode: "send", startNew: true });
+                onSubmitPrompt={(prompt, mentions) => {
+                  if (prompt) setPendingPrompt({ text: prompt, mode: "send", startNew: true, mentions });
                   setHasVisitedAsk(true);
                   setHomeAskMode("floating");
                 }}

@@ -1,17 +1,28 @@
 "use client";
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type SetStateAction } from "react";
 import { WebAvatar } from "./Avatar";
 import { WebIcon } from "./Icons";
+import { buildMentionCatalog } from "./chatComposerUtils";
+import { LucianMentionChips, LucianMentionPopover, LucianMentionTriggerButton, type MentionTarget } from "./lucian/LucianMentionPicker";
 import { LucianPromptAction, LucianPromptBox } from "./lucian/LucianPromptBox";
+import { compileSlashPrompt, LucianSlashPopover, LucianSlashTriggerButton, type SlashCommandId } from "./lucian/LucianSlashPicker";
 import { LucianVoiceInputButton } from "./lucian/LucianVoiceInputButton";
 import { LucianSlidingTabs } from "./lucian/LucianSlidingTabs";
 import { LucianSkeletonList } from "./lucian/LucianSkeletonCard";
+import { useChatComposerPickers } from "./lucian/useChatComposerPickers";
 import type { WebNavView } from "./Sidebar";
 import { meetingPhase, type MeetingMock } from "../surfaces/meetingModel";
-import { listWorkspaceTree } from "../surfaces/workspaceApi";
+import { listWorkspaceTree, readActiveSet } from "../surfaces/workspaceApi";
 import { startStreamingDictation, type StreamingDictation } from "../ui-kit/micDictation";
 import { useOwnBriefIndex } from "./useOwnBriefIndex";
 import "./home-composer.css";
+
+const HOME_SLASH_COMMANDS: readonly SlashCommandId[] = ["recap", "prep", "tasks", "research", "draft"];
+const mentionDate = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const mentionIsInDraft = (target: MentionTarget, draft: string) => {
+  const label = target.label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?:^|\\s)@${label}(?=[\\s,.;!?…:)]|$)`).test(draft);
+};
 
 function greetingByHour(): { text: string; emoji: string } {
   const hour = new Date().getHours();
@@ -28,7 +39,7 @@ export function HomeView({
   meetingsOnly,
   onOpenMeeting,
   onAskTina,
-  onSubmitPrompt = onAskTina,
+  onSubmitPrompt = (prompt) => onAskTina(prompt),
   hideComposer = false,
   resumeChat = false,
   onNavigate,
@@ -41,7 +52,7 @@ export function HomeView({
   meetingsOnly: boolean;
   onOpenMeeting: (meetingId: string) => void;
   onAskTina: (prompt?: string) => void;
-  onSubmitPrompt?: (prompt?: string) => void;
+  onSubmitPrompt?: (prompt?: string, mentions?: MentionTarget[]) => void;
   hideComposer?: boolean;
   resumeChat?: boolean;
   onNavigate: (view: Exclude<WebNavView, "meeting">) => void;
@@ -51,12 +62,43 @@ export function HomeView({
   const [tabDir, setTabDir] = useState<"right" | "left">("right");
   const [draft, setDraft] = useState("");
   const [taskCount, setTaskCount] = useState<number | null>(null);
+  const [workspaceDocs, setWorkspaceDocs] = useState<string[]>([]);
+  const [activeSpaces, setActiveSpaces] = useState<Array<{ slug: string; name?: string | null }>>([]);
+  const [mentionedTargets, setMentionedTargets] = useState<MentionTarget[]>([]);
+  const [promptError, setPromptError] = useState<string | null>(null);
   const [micPhase, setMicPhase] = useState<"idle" | "starting" | "recording" | "finishing">("idle");
   const [micError, setMicError] = useState<string | null>(null);
   const dictRef = useRef<{ base: string; recorder?: StreamingDictation; finishing?: boolean } | null>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const micErrorId = useId();
+  const promptErrorId = useId();
   const micBusy = micPhase !== "idle";
+  const mentionCatalog = useMemo(() => {
+    const catalog = buildMentionCatalog({ meetings, spaces: activeSpaces, workspaceDocs,
+      includeScheduleOption: false, includeTasksShortcut: false });
+    const meetingsById = new Map(meetings.map((meeting) => [meeting.id, meeting]));
+    const labelCounts = new Map<string, number>();
+    for (const target of catalog) {
+      if (target.kind === "meeting") labelCounts.set(target.label, (labelCounts.get(target.label) ?? 0) + 1);
+    }
+    return catalog.map((target) => {
+      if (target.kind !== "meeting" || !target.meetingId || (labelCounts.get(target.label) ?? 0) < 2) return target;
+      const meeting = meetingsById.get(target.meetingId);
+      const start = Date.parse(meeting?.start_time ?? meeting?.scheduled_at ?? "");
+      return { ...target, role: Number.isFinite(start) ? mentionDate.format(start) : `Meeting #${target.meetingId}` };
+    });
+  }, [activeSpaces, meetings, workspaceDocs]);
+
+  const updatePickerDraft = useCallback((value: SetStateAction<string>) => {
+    setDraft(value);
+    setPromptError(null);
+  }, []);
+  const pickers = useChatComposerPickers({
+    value: draft, setValue: updatePickerDraft, textareaRef: composerRef, mentionCatalog,
+    allowedSlashIds: HOME_SLASH_COMMANDS, mentionedTargets, setMentionedTargets,
+    onInstantSlash: () => undefined,
+    onSubmit: () => composerRef.current?.form?.requestSubmit(),
+  });
   const resizeComposer = useCallback(() => {
     const field = composerRef.current;
     if (!field) return;
@@ -79,13 +121,18 @@ export function HomeView({
     const loadTasks = () => {
       void listWorkspaceTree()
         .then((tree) => {
-          if (active) setTaskCount(tree.filter((p) => p.startsWith("kg/entities/task/")).length);
+          if (!active) return;
+          setTaskCount(tree.filter((p) => p.startsWith("kg/entities/task/")).length);
+          setWorkspaceDocs(tree);
         })
         .catch(() => {
           if (active) setTaskCount(0);
         });
     };
     loadTasks();
+    void readActiveSet().then((result) => {
+      if (active && Array.isArray(result.active)) setActiveSpaces(result.active);
+    }).catch(() => undefined);
     window.addEventListener("tina:tasks-changed", loadTasks);
     return () => {
       active = false;
@@ -193,6 +240,12 @@ export function HomeView({
       setMicError(err instanceof Error ? err.message : "Microphone dictation is unavailable.");
     }
   }, []);
+
+  const closePickers = pickers.closePickers;
+  const handleMic = useCallback(() => {
+    closePickers();
+    void toggleMic();
+  }, [closePickers, toggleMic]);
 
   return (
     <div className="tina-web-home">
@@ -388,31 +441,82 @@ export function HomeView({
             onSubmit={(event) => {
               event.preventDefault();
               if (dictRef.current) return;
-              onSubmitPrompt(draft.trim() || undefined);
+              const text = draft.trim();
+              if (text === "@" || text === "/") {
+                setPromptError(text === "@" ? "Choose a source or finish typing your question." : "Choose a command or type a question.");
+                return;
+              }
+              if (text.startsWith("/")) {
+                const command = compileSlashPrompt(text, { tz: Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC" });
+                if (command.kind === "error" || command.kind === "instant") {
+                  setPromptError(command.kind === "error" ? command.message : "Use this command in the Ask Tina panel.");
+                  return;
+                }
+              }
+              const mentions = mentionedTargets.filter((target) => mentionIsInDraft(target, text));
+              onSubmitPrompt(text || undefined, mentions);
               setDraft("");
+              setMentionedTargets([]);
+              setPromptError(null);
+              pickers.closePickers();
             }}
           >
+            <LucianMentionPopover
+              open={pickers.mentionOpen} listboxId={pickers.mentionListboxId}
+              query={pickers.mentionMatch?.query ?? ""} items={pickers.filteredMentions}
+              activeIndex={pickers.mentionActiveIdx} onHoverIndex={pickers.setMentionActiveIdx}
+              onPick={pickers.pickMention}
+            />
+            <LucianSlashPopover
+              open={pickers.slashOpen} listboxId={pickers.slashListboxId} items={pickers.filteredSlashCommands}
+              activeIndex={pickers.slashActiveIdx} onHoverIndex={pickers.setSlashActiveIdx}
+              onPick={pickers.pickSlashCommand}
+            />
+            {mentionedTargets.length > 0 && (
+              <div className="tina-web-composer-mentions" inert={micBusy}>
+                <LucianMentionChips mentions={mentionedTargets} onRemove={pickers.removeMentionChip} />
+              </div>
+            )}
             <textarea
               ref={composerRef}
               className="u452-ta"
               rows={1}
               value={draft}
-              onChange={(event) => setDraft(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
-                event.preventDefault();
-                event.currentTarget.form?.requestSubmit();
+              role="combobox"
+              aria-autocomplete="list"
+              aria-expanded={pickers.mentionOpen || pickers.slashOpen}
+              aria-controls={pickers.slashOpen ? pickers.slashListboxId : pickers.mentionListboxId}
+              aria-activedescendant={pickers.activeDescendantId}
+              onChange={(event) => {
+                const { value, selectionStart } = event.target;
+                setDraft(value);
+                setPromptError(null);
+                setMentionedTargets((prev) => prev.filter((target) => mentionIsInDraft(target, value)));
+                pickers.syncPickers(value, selectionStart);
               }}
+              onClick={(event) => {
+                if (!micBusy) pickers.syncPickers(event.currentTarget.value, event.currentTarget.selectionStart);
+              }}
+              onKeyUp={(event) => {
+                if (!micBusy && /^(ArrowLeft|ArrowRight|Home|End)$/.test(event.key)) {
+                  pickers.syncPickers(event.currentTarget.value, event.currentTarget.selectionStart);
+                }
+              }}
+              onBlur={pickers.handleBlur}
+              onKeyDown={micBusy ? undefined : pickers.handleKeyDown}
               placeholder="Ask about your meetings…"
               aria-label="Ask Tina"
-              aria-describedby={micError ? micErrorId : undefined}
+              aria-describedby={[micError && micErrorId, promptError && promptErrorId].filter(Boolean).join(" ") || undefined}
+              aria-invalid={Boolean(promptError) || undefined}
               readOnly={micBusy}
             />
             <div className="tina-web-composer-actions">
+              <LucianMentionTriggerButton onClick={pickers.triggerMention} disabled={micBusy} expanded={pickers.mentionOpen} />
+              <LucianSlashTriggerButton onClick={pickers.triggerSlash} disabled={micBusy} expanded={pickers.slashOpen} />
               <LucianVoiceInputButton
                 recording={micPhase === "recording"}
                 disabled={waitingForMic}
-                onToggle={toggleMic}
+                onToggle={handleMic}
                 onCancel={cancelMic}
               />
               <LucianPromptAction
@@ -422,6 +526,7 @@ export function HomeView({
               />
             </div>
           </LucianPromptBox>
+          {promptError && <p id={promptErrorId} className="tina-web-composer-feedback" role="alert">{promptError}</p>}
           {micError && <p id={micErrorId} className="tina-web-composer-feedback" role="alert">{micError}</p>}
           {waitingForMic && (
             <div className="tina-web-composer-feedback tina-web-composer-mic-status">
