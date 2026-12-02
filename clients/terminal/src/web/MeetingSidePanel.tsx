@@ -1,7 +1,8 @@
 "use client";
 /** MeetingSidePanel — Right column of MeetingDetailView with two underline tabs:
- *  1. Ask Tina: real streaming `/api/chat` grounded on this meeting (plus a switch to
- *     real source-cited `<MeetingKnowledge />` Wiki Q&A).
+ *  1. Ask Tina: real streaming `/api/chat` grounded on this meeting, plus integrated
+ *     source-cited Wiki Q&A (`Trích nguồn` / `/cite`, cross-meeting `@Meeting` mentions,
+ *     clickable transcript audio citations, Save-to-Wiki staleness checks, and `?answer=` deep links).
  *  2. Transcript: real durable + live transcript chronologically interleaved with real
  *     Voice Agent TTS ("TINA Agent") replies from `/api/meetings/{id}/voice-assistant`
  *     (matching TINA Chrome Extension), with search, speaker/question/topic/TINA filters,
@@ -48,8 +49,18 @@ import { streamChatTurn, type ChatPhase } from "../surfaces/chatStream";
 import { sessionHistory } from "../surfaces/sessionsApi";
 import { presentError } from "../surfaces/apiClient";
 import { listWorkspaceTree } from "../surfaces/workspaceApi";
-import { MeetingKnowledge } from "../surfaces/MeetingKnowledge";
 import { VoiceReplySources } from "../surfaces/VoiceReplySources";
+import type { MeetingWikiCitation } from "../surfaces/meetingWikiSource";
+import { CitedAnswerBlock, CitedSourceDialog } from "./CitedAnswerBlock";
+import {
+  MAX_CITED_EXTRA_MEETINGS,
+  askMeetingCitedQuestion,
+  fetchCitedAnswerState,
+  fetchMeetingKnowledgeSnapshot,
+  isNumericMeetingId,
+  type CitedAnswerData,
+  type LinkedKnowledgeDoc,
+} from "./meetingKnowledgeClient";
 import { meetingPhase, type MeetingMock, type TranscriptLine } from "../surfaces/meetingModel";
 import type { ProcessedNoteDTO } from "../surfaces/liveMeetings";
 import type { TranscriptLanguage, TranslationSnapshot } from "../canvas/MeetingTranslation";
@@ -61,6 +72,7 @@ const MEETING_SLASH_IDS: readonly SlashCommandId[] = [
   "prep",
   "tasks",
   "draft",
+  "cite",
   "research",
   "schedule",
   "save",
@@ -102,6 +114,13 @@ interface SideMessage {
   error?: string;
   stopped?: boolean;
   mentions?: MentionTarget[];
+  citedAnswer?: CitedAnswerData;
+  citedRequest?: {
+    question: string;
+    documents: string[];
+    meetingIds: number[];
+    mentions?: MentionTarget[];
+  };
 }
 
 const STARTERS = [
@@ -175,6 +194,7 @@ type TimelineItem =
 export function MeetingSidePanel({
   meetingId,
   meeting,
+  meetings,
   firstName,
   meetingsOnly,
   sideTab,
@@ -206,6 +226,7 @@ export function MeetingSidePanel({
 }: {
   meetingId: string;
   meeting?: MeetingMock;
+  meetings?: MeetingMock[];
   firstName: string;
   meetingsOnly: boolean;
   sideTab: "ask" | "transcript";
@@ -235,7 +256,21 @@ export function MeetingSidePanel({
   expanded?: boolean;
   onToggleExpand?: () => void;
 }) {
-  const [askMode, setAskMode] = useState<"chat" | "citations">("chat");
+  const [citeMode, setCiteMode] = useState(false);
+  const [fetchedMeetings, setFetchedMeetings] = useState<MeetingMock[]>([]);
+  const [linkedDocs, setLinkedDocs] = useState<LinkedKnowledgeDoc[]>([]);
+  const [selectedLinkedDocs, setSelectedLinkedDocs] = useState<string[]>([]);
+  const [savedCitedAnswers, setSavedCitedAnswers] = useState<CitedAnswerData[]>([]);
+  const [knowledgeVerified, setKnowledgeVerified] = useState(false);
+  const [knowledgeError, setKnowledgeError] = useState("");
+  const [pinnedAnswerId, setPinnedAnswerId] = useState<string | null>(() =>
+    typeof window !== "undefined" ? wikiAnswerIdFromSearch(window.location.search) : null,
+  );
+  const [showSavedCited, setShowSavedCited] = useState(false);
+  const [activeSourceModal, setActiveSourceModal] = useState<{
+    answer: CitedAnswerData;
+    source: MeetingWikiCitation;
+  } | null>(null);
   const [messages, setMessages] = useState<SideMessage[]>([]);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
@@ -264,6 +299,9 @@ export function MeetingSidePanel({
   const draftInputRef = useRef<HTMLTextAreaElement>(null);
   const followingRef = useRef(true);
   const messagesRef = useRef<SideMessage[]>([]);
+  const meetingIdRef = useRef(meetingId);
+  meetingIdRef.current = meetingId;
+  const knowledgeSerialRef = useRef(0);
   const hiddenRef = useRef(hidden);
   hiddenRef.current = hidden;
   const sideTabRef = useRef(sideTab);
@@ -275,6 +313,30 @@ export function MeetingSidePanel({
   useEffect(() => {
     messagesRef.current = messages;
   }, [messages]);
+
+  const otherMeetings = useMemo(() => {
+    const source = meetings ?? fetchedMeetings;
+    const seen = new Set<string>();
+    return source.filter((item) => {
+      const id = String(item.id);
+      if (id === meetingId || seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    });
+  }, [fetchedMeetings, meetingId, meetings]);
+
+  const mergedWorkspaceDocs = useMemo(() => {
+    if (linkedDocs.length === 0) return workspaceDocs;
+    const seen = new Set(workspaceDocs);
+    const merged = [...workspaceDocs];
+    for (const doc of linkedDocs) {
+      if (doc.path && !seen.has(doc.path)) {
+        seen.add(doc.path);
+        merged.push(doc.path);
+      }
+    }
+    return merged;
+  }, [linkedDocs, workspaceDocs]);
 
   const mentionCatalog = useMemo(() => {
     const extraPeople: Array<{ name?: string | null; email?: string | null }> = [];
@@ -293,12 +355,13 @@ export function MeetingSidePanel({
       }
     }
     return buildMentionCatalog({
-      workspaceDocs,
+      meetings: otherMeetings,
+      workspaceDocs: mergedWorkspaceDocs,
       extraPeople,
       includeScheduleOption: true,
       includeTasksShortcut: true,
     });
-  }, [lines, meeting?.attendees, meeting?.participants, workspaceDocs]);
+  }, [lines, meeting?.attendees, meeting?.participants, mergedWorkspaceDocs, otherMeetings]);
 
   const handlePickMentionExtra = useCallback((item: MentionTarget) => {
     if (item.kind === "schedule") setIncludeSchedule(true);
@@ -547,7 +610,15 @@ export function MeetingSidePanel({
     setTinaOnly(false);
     setOpenSourceReplyId(null);
     setHighlightedKeys({});
-    setAskMode(wikiAnswerIdFromSearch(window.location.search) ? "citations" : "chat");
+    setCiteMode(false);
+    setLinkedDocs([]);
+    setSelectedLinkedDocs([]);
+    setSavedCitedAnswers([]);
+    setKnowledgeVerified(false);
+    setKnowledgeError("");
+    setShowSavedCited(false);
+    setActiveSourceModal(null);
+    setPinnedAnswerId(typeof window !== "undefined" ? wikiAnswerIdFromSearch(window.location.search) : null);
 
     if (meetingsOnly) return;
 
@@ -683,6 +754,308 @@ export function MeetingSidePanel({
     [meeting?.title, meeting?.title_custom],
   );
 
+  const syncCitedAnswerIntoState = useCallback((updated: CitedAnswerData) => {
+    setSavedCitedAnswers((prev) => {
+      const idx = prev.findIndex((a) => a.id === updated.id);
+      if (idx < 0) return [updated, ...prev];
+      const next = [...prev];
+      next[idx] = updated;
+      return next;
+    });
+    setMessages((prev) => {
+      let changed = false;
+      const next = prev.map((m) => {
+        if (m.citedAnswer?.id === updated.id) {
+          changed = true;
+          return { ...m, citedAnswer: updated };
+        }
+        return m;
+      });
+      return changed ? next : prev;
+    });
+    setActiveSourceModal((cur) =>
+      cur && cur.answer.id === updated.id ? { ...cur, answer: updated } : cur,
+    );
+  }, []);
+
+  const loadKnowledgeSnapshot = useCallback(
+    async (linkedId?: string | null, opts?: { reportError?: boolean }) => {
+      if (meetingsOnly || !isNumericMeetingId(meetingId)) return null;
+      const ticket = ++knowledgeSerialRef.current;
+      try {
+        const snapshot = await fetchMeetingKnowledgeSnapshot(meetingId, {
+          linkedAnswerId: linkedId ?? undefined,
+        });
+        if (meetingIdRef.current !== meetingId || ticket !== knowledgeSerialRef.current) return null;
+        setLinkedDocs(snapshot.documents);
+        setSelectedLinkedDocs((cur) => cur.filter((p) => snapshot.documents.some((d) => d.path === p)));
+        setSavedCitedAnswers(snapshot.answers);
+        setKnowledgeVerified(true);
+        setKnowledgeError("");
+        const byId = new Map(snapshot.answers.map((a) => [a.id, a]));
+        setMessages((prev) => {
+          let changed = false;
+          const next = prev.map((m) => {
+            if (m.citedAnswer && byId.has(m.citedAnswer.id)) {
+              changed = true;
+              return { ...m, citedAnswer: byId.get(m.citedAnswer.id)! };
+            }
+            return m;
+          });
+          return changed ? next : prev;
+        });
+        return snapshot;
+      } catch (err) {
+        if (meetingIdRef.current === meetingId && ticket === knowledgeSerialRef.current) {
+          setKnowledgeVerified(false);
+          if (opts?.reportError || linkedId) {
+            setKnowledgeError(err instanceof Error ? err.message : "Chưa đọc được nguồn cuộc họp.");
+          }
+        }
+        return null;
+      }
+    },
+    [meetingId, meetingsOnly],
+  );
+
+  useEffect(() => {
+    if (meetingsOnly || sideTab !== "ask" || !isNumericMeetingId(meetingId)) return;
+    const linked = typeof window !== "undefined" ? wikiAnswerIdFromSearch(window.location.search) : null;
+    if (linked) setPinnedAnswerId(linked);
+    void loadKnowledgeSnapshot(linked, { reportError: Boolean(linked) });
+  }, [loadKnowledgeSnapshot, meetingId, meetingsOnly, sideTab]);
+
+  useEffect(() => {
+    if (!pinnedAnswerId) return;
+    if (!savedCitedAnswers.some((a) => a.id === pinnedAnswerId)) return;
+    document.getElementById(`meeting-answer-${pinnedAnswerId}`)?.scrollIntoView?.({ block: "nearest" });
+  }, [pinnedAnswerId, savedCitedAnswers]);
+
+  const hasCitedActivity = Boolean(
+    pinnedAnswerId || citeMode || savedCitedAnswers.length > 0 || messages.some((m) => Boolean(m.citedAnswer)),
+  );
+
+  useEffect(() => {
+    if (meetingsOnly || sideTab !== "ask" || !isNumericMeetingId(meetingId) || !hasCitedActivity) return;
+    const refresh = () => {
+      setKnowledgeVerified(false);
+      void loadKnowledgeSnapshot(pinnedAnswerId);
+    };
+    const onRevision = (event: Event) => {
+      const id = (event as CustomEvent).detail?.meetingId;
+      if (id == null || String(id) === meetingId) refresh();
+    };
+    window.addEventListener("tina:transcript-corrected", onRevision);
+    window.addEventListener("focus", refresh);
+    return () => {
+      window.removeEventListener("tina:transcript-corrected", onRevision);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [hasCitedActivity, loadKnowledgeSnapshot, meetingId, meetingsOnly, pinnedAnswerId, sideTab]);
+
+  // Lazily fetch other meetings only when `meetings` prop wasn't passed and user enables Cite mode
+  useEffect(() => {
+    if (!citeMode || meetings || meetingsOnly || !isNumericMeetingId(meetingId) || fetchedMeetings.length > 0) return;
+    const controller = new AbortController();
+    void fetch("/api/meetings?limit=100", { cache: "no-store", signal: controller.signal })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((val: { meetings?: Array<Partial<MeetingMock> & { id: string | number }> } | null) => {
+        if (controller.signal.aborted || !Array.isArray(val?.meetings)) return;
+        setFetchedMeetings(
+          val.meetings.map((item) => ({
+            id: String(item.id),
+            title: item.title || `Cuộc họp ${item.id}`,
+            title_custom: item.title_custom,
+            when: item.when || "",
+            status: item.status || "past",
+            platform: item.platform || "Google Meet",
+            participants: item.participants || [],
+            attendees: item.attendees,
+            mentioned: item.mentioned || [],
+            actions: item.actions || [],
+            transcript: item.transcript || [],
+            insights: item.insights || [],
+          })),
+        );
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [citeMode, fetchedMeetings.length, meetingId, meetings, meetingsOnly]);
+
+  const inspectCitation = useCallback(
+    async (answer: CitedAnswerData, citation: MeetingWikiCitation) => {
+      let current = answer;
+      if (isNumericMeetingId(meetingId)) {
+        try {
+          const fresh = await fetchCitedAnswerState(meetingId, answer.id);
+          if (meetingIdRef.current !== meetingId) return;
+          current = fresh;
+          setKnowledgeVerified(true);
+          syncCitedAnswerIntoState(fresh);
+        } catch {
+          if (meetingIdRef.current !== meetingId) return;
+          setKnowledgeVerified(false);
+        }
+      }
+      setActiveSourceModal({ answer: current, source: citation });
+    },
+    [meetingId, syncCitedAnswerIntoState],
+  );
+
+  const toggleCiteMode = useCallback(() => {
+    setCiteMode((cur) => {
+      const next = !cur;
+      emitWebToast({
+        message: next
+          ? "Đã bật chế độ hỏi đáp trích dẫn nguồn (kèm audio & lưu Wiki)"
+          : "Đã tắt chế độ trích dẫn nguồn",
+        tone: "info",
+      });
+      if (next && isNumericMeetingId(meetingId)) {
+        void loadKnowledgeSnapshot(pinnedAnswerId);
+      }
+      return next;
+    });
+  }, [loadKnowledgeSnapshot, meetingId, pinnedAnswerId]);
+
+  const runCitedAsk = useCallback(
+    async (params: {
+      question: string;
+      displayPrompt: string;
+      mentions?: MentionTarget[];
+      explicitDocuments?: string[];
+      explicitMeetingIds?: number[];
+    }) => {
+      if (!isNumericMeetingId(meetingId)) {
+        emitWebToast({
+          message: "Chế độ trích dẫn nguồn chỉ hỗ trợ cuộc họp đã có transcript.",
+          tone: "info",
+        });
+        return;
+      }
+
+      const mentions = params.mentions ?? [];
+      let documents: string[];
+      let meetingIds: number[];
+
+      if (params.explicitDocuments !== undefined && params.explicitMeetingIds !== undefined) {
+        documents = params.explicitDocuments;
+        meetingIds = params.explicitMeetingIds;
+      } else {
+        const rawMeetingIds = Array.from(
+          new Set(
+            mentions
+              .filter(
+                (m) =>
+                  m.kind === "meeting" &&
+                  m.meetingId &&
+                  isNumericMeetingId(String(m.meetingId)) &&
+                  String(m.meetingId) !== meetingId,
+              )
+              .map((m) => Number(m.meetingId)),
+          ),
+        );
+        if (rawMeetingIds.length > MAX_CITED_EXTRA_MEETINGS) {
+          emitWebToast({
+            message: `Chế độ trích nguồn đối chiếu tối đa ${MAX_CITED_EXTRA_MEETINGS} cuộc họp khác — đang dùng ${MAX_CITED_EXTRA_MEETINGS} cuộc họp đầu tiên.`,
+            tone: "info",
+          });
+        }
+        meetingIds = rawMeetingIds.slice(0, MAX_CITED_EXTRA_MEETINGS);
+
+        const linkedSet = new Set(linkedDocs.map((d) => d.path));
+        const mentionedDocs = mentions
+          .filter((m) => Boolean(m.docPath))
+          .map((m) => m.docPath!);
+        const validMentionDocs = mentionedDocs.filter((p) => linkedSet.has(p));
+        const unlinkedCount = mentionedDocs.length - validMentionDocs.length;
+        if (unlinkedCount > 0) {
+          emitWebToast({
+            message: "Chế độ trích nguồn chỉ đối chiếu tài liệu đã liên kết với cuộc họp này.",
+            tone: "info",
+          });
+        }
+        documents = Array.from(new Set([...selectedLinkedDocs, ...validMentionDocs]));
+      }
+
+      onSideTabChange("ask");
+      const userId = `u-${Date.now()}`;
+      const agentId = `a-${Date.now() + 1}`;
+      const citedRequest = {
+        question: params.question,
+        documents,
+        meetingIds,
+        mentions: mentions.length ? mentions : undefined,
+      };
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: userId,
+          role: "user",
+          text: params.displayPrompt,
+          mentions: mentions.length ? mentions : undefined,
+        },
+        {
+          id: agentId,
+          role: "agent",
+          text: "",
+          ops: ["Đang đối chiếu transcript & nguồn trích dẫn…"],
+          citedRequest,
+        },
+      ]);
+      setDraft("");
+      setMentionedItems([]);
+      closePickers();
+
+      const controller = new AbortController();
+      abortRef.current = controller;
+      setBusy(true);
+      setPhase("connecting");
+      try {
+        const answer = await askMeetingCitedQuestion(
+          meetingId,
+          { question: params.question, documents, meeting_ids: meetingIds },
+          controller.signal,
+        );
+        if (abortRef.current !== controller || meetingIdRef.current !== meetingId) return;
+        setKnowledgeVerified(true);
+        setKnowledgeError("");
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === agentId ? { ...m, ops: [], citedAnswer: answer, citedRequest } : m,
+          ),
+        );
+        setSavedCitedAnswers((prev) => [answer, ...prev.filter((a) => a.id !== answer.id)]);
+      } catch (err) {
+        if (abortRef.current !== controller || meetingIdRef.current !== meetingId) return;
+        const aborted = err instanceof DOMException && err.name === "AbortError";
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === agentId
+              ? {
+                  ...m,
+                  ops: [],
+                  stopped: aborted || undefined,
+                  error: aborted
+                    ? undefined
+                    : err instanceof Error
+                      ? err.message
+                      : "Không trả lời được với trích dẫn nguồn.",
+                }
+              : m,
+          ),
+        );
+      } finally {
+        if (abortRef.current === controller) {
+          abortRef.current = null;
+          setBusy(false);
+          setPhase(null);
+        }
+      }
+    },
+    [closePickers, linkedDocs, meetingId, onSideTabChange, selectedLinkedDocs],
+  );
+
   const startNewChat = useCallback(() => {
     historyRef.current?.abort();
     historyRef.current = null;
@@ -705,7 +1078,15 @@ export function MeetingSidePanel({
   }, [closePickers, meetingId, scope]);
 
   const sendPrompt = useCallback(
-    async (raw: string, opts?: { mentions?: MentionTarget[] }) => {
+    async (
+      raw: string,
+      opts?: {
+        mentions?: MentionTarget[];
+        forceCite?: boolean;
+        citedDocuments?: string[];
+        citedMeetingIds?: number[];
+      },
+    ) => {
       const prompt = raw.trim();
       if (!prompt || abortRef.current || meetingsOnly) return;
 
@@ -717,6 +1098,8 @@ export function MeetingSidePanel({
       if (compiled.kind === "instant") {
         if (compiled.commandId === "new") {
           startNewChat();
+        } else if (compiled.commandId === "cite") {
+          toggleCiteMode();
         } else if (compiled.commandId === "schedule") {
           setIncludeSchedule((cur) => {
             const next = !cur;
@@ -744,6 +1127,20 @@ export function MeetingSidePanel({
         return;
       }
 
+      const wantsCite = Boolean(opts?.forceCite || compiled.cite || (citeMode && !compiled.research));
+      if (wantsCite) {
+        historyRef.current?.abort();
+        historyRef.current = null;
+        await runCitedAsk({
+          question: compiled.wirePrompt,
+          displayPrompt: compiled.displayPrompt,
+          mentions: opts?.mentions,
+          explicitDocuments: opts?.citedDocuments,
+          explicitMeetingIds: opts?.citedMeetingIds,
+        });
+        return;
+      }
+
       historyRef.current?.abort();
       historyRef.current = null;
 
@@ -751,7 +1148,6 @@ export function MeetingSidePanel({
       const wirePrompt = [compiled.wirePrompt, mentionCtx.contextBlock].filter(Boolean).join("\n\n");
 
       onSideTabChange("ask");
-      setAskMode("chat");
       const priorTurnCount = messagesRef.current.length;
       const userId = `u-${Date.now()}`;
       const agentId = `a-${Date.now() + 1}`;
@@ -802,7 +1198,21 @@ export function MeetingSidePanel({
         },
       });
     },
-    [closePickers, includeSchedule, meeting, meetingId, meetingsOnly, onSideTabChange, runSideChatStream, saveSideReply, scope, startNewChat],
+    [
+      citeMode,
+      closePickers,
+      includeSchedule,
+      meeting,
+      meetingId,
+      meetingsOnly,
+      onSideTabChange,
+      runCitedAsk,
+      runSideChatStream,
+      saveSideReply,
+      scope,
+      startNewChat,
+      toggleCiteMode,
+    ],
   );
 
   useEffect(() => {
@@ -1030,7 +1440,7 @@ export function MeetingSidePanel({
         />
 
         <div className={styles.sideHeaderActions}>
-          {!meetingsOnly && effectiveTab === "ask" && askMode === "chat" && (
+          {!meetingsOnly && effectiveTab === "ask" && (
             <button
               type="button"
               className={styles.iconBtn}
@@ -1040,17 +1450,6 @@ export function MeetingSidePanel({
               onClick={startNewChat}
             >
               <WebIcon name="refresh" size={14} />
-            </button>
-          )}
-          {!meetingsOnly && effectiveTab === "ask" && (
-            <button
-              type="button"
-              className={`${styles.ghostBtn} ${askMode === "citations" ? styles.ghostBtnActive : ""}`}
-              style={{ minHeight: 26, padding: "0 8px", fontSize: 12 }}
-              onClick={() => setAskMode((m) => (m === "chat" ? "citations" : "chat"))}
-              title="Toggle source-cited Wiki Q&A"
-            >
-              {askMode === "citations" ? "Chat" : "Wiki citations"}
             </button>
           )}
           {onToggleExpand && (
@@ -1069,293 +1468,456 @@ export function MeetingSidePanel({
       </div>
 
       {effectiveTab === "ask" && !meetingsOnly ? (
-        askMode === "citations" ? (
-          <div className={styles.sideBody} style={{ padding: "12px 0" }}>
-            <MeetingKnowledge key={`side-knowledge-${meetingId}`} meetingId={meetingId} />
-          </div>
-        ) : (
-          <>
-            <div className={styles.sideBody}>
-              {messages.length === 0 ? (
-                <>
-                  <div className={styles.askHero}>
-                    <span className={styles.askHeroIcon} aria-hidden="true">
-                      <WebIcon name="sparkleSmall" size={22} />
-                    </span>
-                    <h2>Hi {firstName}!</h2>
-                    <p>Ask anything about this meeting</p>
-                  </div>
+        (() => {
+          const pinnedAnswer = pinnedAnswerId
+            ? savedCitedAnswers.find((a) => a.id === pinnedAnswerId) ?? null
+            : null;
+          const historyCitedAnswers = savedCitedAnswers.filter(
+            (a) => a.id !== pinnedAnswer?.id && !messages.some((m) => m.citedAnswer?.id === a.id),
+          );
+          const extraMeetingCount = mentionedItems.filter(
+            (m) => m.kind === "meeting" && m.meetingId && String(m.meetingId) !== meetingId,
+          ).length;
 
-                  <div className={styles.starterList}>
-                    {STARTERS.map((starter) => (
-                      <button
-                        key={starter}
-                        type="button"
-                        className={styles.starterBtn}
-                        onClick={() => void sendPrompt(starter)}
-                      >
-                        {starter}
-                      </button>
-                    ))}
+          return (
+            <>
+              <div className={styles.sideBody}>
+                {pinnedAnswer && (
+                  <div className={`${styles.chatBubble} ${styles.chatBubbleAgent}`}>
+                    <div className={styles.bubbleHead}>
+                      <span className={styles.tinaOrb} aria-hidden="true">
+                        <WebIcon name="tinaAsk" size={10} />
+                      </span>
+                      <span>Tina AI · Wiki Citation</span>
+                    </div>
+                    <div className={styles.bubbleBody}>
+                      <CitedAnswerBlock
+                        meetingId={meetingId}
+                        answer={pinnedAnswer}
+                        verified={knowledgeVerified}
+                        showQuestion
+                        highlight
+                        busy={busy}
+                        onDismiss={() => setPinnedAnswerId(null)}
+                        onInspectCitation={(ans, cit) => void inspectCitation(ans, cit)}
+                        onAnswerUpdated={syncCitedAnswerIntoState}
+                        onRetry={() =>
+                          void sendPrompt(pinnedAnswer.question, {
+                            forceCite: true,
+                            citedDocuments: [],
+                            citedMeetingIds: pinnedAnswer.meeting_ids ?? [],
+                          })
+                        }
+                      />
+                    </div>
                   </div>
+                )}
 
-                  <div className={styles.skillChips}>
-                    {QUICK_CHIPS.map((chip) => (
-                      <button
-                        key={chip.label}
-                        type="button"
-                        className={styles.skillChip}
-                        onClick={() => void sendPrompt(chip.prompt)}
-                      >
-                        <WebIcon name="sparkleSmall" size={13} />
-                        <span>{chip.label}</span>
-                      </button>
-                    ))}
+                {pinnedAnswerId && !pinnedAnswer && knowledgeError && (
+                  <div role="alert" className={styles.bubbleError}>
+                    <WebIcon name="alertTriangle" size={14} />
+                    <span className={styles.bubbleErrorText}>{knowledgeError}</span>
+                    <button
+                      type="button"
+                      className={styles.bubbleRetryBtn}
+                      onClick={() => void loadKnowledgeSnapshot(pinnedAnswerId, { reportError: true })}
+                    >
+                      <WebIcon name="refresh" size={11} />
+                      <span>Tải lại</span>
+                    </button>
                   </div>
-                </>
-              ) : (
-                <div className={styles.chatList}>
-                  {messages.map((msg, idx) => {
-                    const isStreamingThis = busy && msg.role === "agent" && idx === messages.length - 1;
-                    const retryPrevious = () => {
-                      if (busy) return;
-                      for (let i = idx - 1; i >= 0; i--) {
-                        const userMsg = messages[i];
-                        if (userMsg?.role === "user") {
-                          void sendPrompt(userMsg.text, { mentions: userMsg.mentions });
+                )}
+
+                {historyCitedAnswers.length > 0 && (
+                  <div className={styles.citedHistoryWrap}>
+                    <button
+                      type="button"
+                      className={styles.citedHistoryToggle}
+                      aria-expanded={showSavedCited}
+                      onClick={() => setShowSavedCited((v) => !v)}
+                    >
+                      <WebIcon name="shield" size={12} />
+                      <span>Nguồn trích dẫn đã lưu ({historyCitedAnswers.length})</span>
+                      <WebIcon name={showSavedCited ? "chevronDown" : "chevronRight"} size={12} />
+                    </button>
+                    {showSavedCited && (
+                      <div className={styles.citedHistoryList}>
+                        {historyCitedAnswers.map((ans) => (
+                          <CitedAnswerBlock
+                            key={ans.id}
+                            meetingId={meetingId}
+                            answer={ans}
+                            verified={knowledgeVerified}
+                            showQuestion
+                            busy={busy}
+                            onInspectCitation={(target, cit) => void inspectCitation(target, cit)}
+                            onAnswerUpdated={syncCitedAnswerIntoState}
+                            onRetry={() =>
+                              void sendPrompt(ans.question, {
+                                forceCite: true,
+                                citedDocuments: [],
+                                citedMeetingIds: ans.meeting_ids ?? [],
+                              })
+                            }
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {messages.length === 0 ? (
+                  !pinnedAnswer && (
+                    <>
+                      <div className={styles.askHero}>
+                        <span className={styles.askHeroIcon} aria-hidden="true">
+                          <WebIcon name="sparkleSmall" size={22} />
+                        </span>
+                        <h2>Hi {firstName}!</h2>
+                        <p>Ask anything about this meeting</p>
+                      </div>
+
+                      <div className={styles.starterList}>
+                        {STARTERS.map((starter) => (
+                          <button
+                            key={starter}
+                            type="button"
+                            className={styles.starterBtn}
+                            onClick={() => void sendPrompt(starter)}
+                          >
+                            {starter}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className={styles.skillChips}>
+                        {QUICK_CHIPS.map((chip) => (
+                          <button
+                            key={chip.label}
+                            type="button"
+                            className={styles.skillChip}
+                            onClick={() => void sendPrompt(chip.prompt)}
+                          >
+                            <WebIcon name="sparkleSmall" size={13} />
+                            <span>{chip.label}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  )
+                ) : (
+                  <div className={styles.chatList}>
+                    {messages.map((msg, idx) => {
+                      const isStreamingThis = busy && msg.role === "agent" && idx === messages.length - 1;
+                      const retryPrevious = () => {
+                        if (busy) return;
+                        if (msg.citedRequest) {
+                          void sendPrompt(msg.citedRequest.question, {
+                            mentions: msg.citedRequest.mentions,
+                            forceCite: true,
+                            citedDocuments: msg.citedRequest.documents,
+                            citedMeetingIds: msg.citedRequest.meetingIds,
+                          });
                           return;
                         }
-                      }
-                    };
+                        for (let i = idx - 1; i >= 0; i--) {
+                          const userMsg = messages[i];
+                          if (userMsg?.role === "user") {
+                            void sendPrompt(userMsg.text, { mentions: userMsg.mentions });
+                            return;
+                          }
+                        }
+                      };
 
-                    if (msg.role === "user") {
+                      if (msg.role === "user") {
+                        return (
+                          <div key={msg.id} className={`${styles.chatBubble} ${styles.chatBubbleUser}`}>
+                            <div>{msg.text}</div>
+                          </div>
+                        );
+                      }
+
                       return (
-                        <div key={msg.id} className={`${styles.chatBubble} ${styles.chatBubbleUser}`}>
-                          <div>{msg.text}</div>
+                        <div key={msg.id} className={`${styles.chatBubble} ${styles.chatBubbleAgent}`}>
+                          <div className={styles.bubbleHead}>
+                            <span className={styles.tinaOrb} aria-hidden="true">
+                              <WebIcon name="tinaAsk" size={10} />
+                            </span>
+                            <span>{msg.citedAnswer ? "Tina AI · Cited" : "Tina AI"}</span>
+                          </div>
+
+                          <div className={styles.bubbleBody}>
+                            {msg.ops && msg.ops.length > 0 && (
+                              <AgentActivitySteps
+                                ops={msg.ops}
+                                streaming={isStreamingThis && !msg.text && !msg.citedAnswer}
+                                compact
+                              />
+                            )}
+
+                            {msg.citedAnswer ? (
+                              <CitedAnswerBlock
+                                meetingId={meetingId}
+                                answer={msg.citedAnswer}
+                                verified={knowledgeVerified}
+                                busy={busy}
+                                onInspectCitation={(ans, cit) => void inspectCitation(ans, cit)}
+                                onAnswerUpdated={syncCitedAnswerIntoState}
+                                onRetry={retryPrevious}
+                              />
+                            ) : msg.text ? (
+                              <div className={styles.bubbleProse}>
+                                <Markdown>{msg.text}</Markdown>
+                              </div>
+                            ) : isStreamingThis && !msg.error && !(msg.ops && msg.ops.length > 0) ? (
+                              <LucianThinkingText
+                                compact
+                                label={
+                                  phase === "reconnecting"
+                                    ? "Reconnecting…"
+                                    : phase === "stalled"
+                                      ? "Resuming stream…"
+                                      : phase === "connecting"
+                                        ? "Reading meeting context…"
+                                        : "Thinking…"
+                                }
+                                lines={[
+                                  meeting?.title_custom || meeting?.title
+                                    ? `Grounded on ${meeting.title_custom || meeting.title}`
+                                    : "Reviewing meeting transcript",
+                                  "Checking decisions, speakers & linked notes",
+                                ]}
+                              />
+                            ) : msg.stopped && !msg.error && !(msg.ops && msg.ops.length > 0) ? (
+                              <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: "var(--tw-text-3)" }}>
+                                <span>Response stopped.</span>
+                                {!busy && (
+                                  <button type="button" className={styles.bubbleRetryBtn} onClick={retryPrevious}>
+                                    <WebIcon name="refresh" size={11} />
+                                    <span>Retry</span>
+                                  </button>
+                                )}
+                              </div>
+                            ) : null}
+
+                            {msg.error && (
+                              <div role="alert" className={styles.bubbleError} style={msg.text ? { marginTop: 8 } : undefined}>
+                                <WebIcon name="alertTriangle" size={14} />
+                                <span className={styles.bubbleErrorText}>{msg.error}</span>
+                                {!busy && (
+                                  <button type="button" className={styles.bubbleRetryBtn} onClick={retryPrevious}>
+                                    <WebIcon name="refresh" size={11} />
+                                    <span>Retry</span>
+                                  </button>
+                                )}
+                              </div>
+                            )}
+
+                            {!msg.citedAnswer && msg.text && !isStreamingThis && (
+                              <div className={styles.bubbleActions}>
+                                <button
+                                  type="button"
+                                  className={styles.bubbleActBtn}
+                                  onClick={() => void copyReply(msg.id, msg.text)}
+                                >
+                                  <WebIcon name={copiedId === msg.id ? "check" : "copy"} size={12} />
+                                  <span>{copiedId === msg.id ? "Copied" : "Copy"}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className={styles.bubbleActBtn}
+                                  aria-label="Save response to Knowledge"
+                                  title="Save response as a Knowledge page"
+                                  disabled={Boolean(savingIds[msg.id])}
+                                  onClick={() => void saveSideReply(msg.text, msg.id)}
+                                >
+                                  <WebIcon name={savedId === msg.id ? "check" : "fileText"} size={12} />
+                                  <span>
+                                    {savingIds[msg.id] ? "Saving…" : savedId === msg.id ? "Saved" : "Save"}
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className={styles.bubbleActBtn}
+                                  aria-label="Retry response"
+                                  disabled={busy}
+                                  onClick={retryPrevious}
+                                >
+                                  <WebIcon name="refresh" size={12} />
+                                  <span>Retry</span>
+                                </button>
+                              </div>
+                            )}
+                          </div>
                         </div>
                       );
-                    }
+                    })}
+                    <div ref={chatEndRef} />
+                  </div>
+                )}
+              </div>
 
-                    return (
-                      <div key={msg.id} className={`${styles.chatBubble} ${styles.chatBubbleAgent}`}>
-                        <div className={styles.bubbleHead}>
-                          <span className={styles.tinaOrb} aria-hidden="true">
-                            <WebIcon name="tinaAsk" size={10} />
-                          </span>
-                          <span>Tina AI</span>
-                        </div>
-
-                        <div className={styles.bubbleBody}>
-                          {msg.ops && msg.ops.length > 0 && (
-                            <AgentActivitySteps
-                              ops={msg.ops}
-                              streaming={isStreamingThis && !msg.text}
-                              compact
-                            />
-                          )}
-
-                          {msg.text ? (
-                            <div className={styles.bubbleProse}>
-                              <Markdown>{msg.text}</Markdown>
-                            </div>
-                          ) : isStreamingThis && !msg.error && !(msg.ops && msg.ops.length > 0) ? (
-                            <LucianThinkingText
-                              compact
-                              label={
-                                phase === "reconnecting"
-                                  ? "Reconnecting…"
-                                  : phase === "stalled"
-                                    ? "Resuming stream…"
-                                    : phase === "connecting"
-                                      ? "Reading meeting context…"
-                                      : "Thinking…"
+              <div className={styles.sideFoot}>
+                {citeMode && (
+                  <div className={styles.citeScopeBar} role="region" aria-label="Phạm vi trích dẫn nguồn">
+                    <div className={styles.citeScopeHint}>
+                      <WebIcon name="shield" size={11} />
+                      <span>
+                        Trích nguồn &amp; audio gốc · gõ <code>@</code> để chọn thêm tối đa {MAX_CITED_EXTRA_MEETINGS} cuộc họp
+                        {extraMeetingCount > 0 ? ` (${Math.min(extraMeetingCount, MAX_CITED_EXTRA_MEETINGS)}/${MAX_CITED_EXTRA_MEETINGS})` : ""}
+                      </span>
+                    </div>
+                    {linkedDocs.length > 0 && (
+                      <div className={styles.citeScopeDocs}>
+                        {linkedDocs.map((doc) => {
+                          const active = selectedLinkedDocs.includes(doc.path);
+                          return (
+                            <button
+                              key={doc.path}
+                              type="button"
+                              className={`${styles.citeScopeChip} ${active ? styles.citeScopeChipActive : ""}`}
+                              aria-pressed={active}
+                              onClick={() =>
+                                setSelectedLinkedDocs((cur) =>
+                                  cur.includes(doc.path) ? cur.filter((p) => p !== doc.path) : [...cur, doc.path],
+                                )
                               }
-                              lines={[
-                                meeting?.title_custom || meeting?.title
-                                  ? `Grounded on ${meeting.title_custom || meeting.title}`
-                                  : "Reviewing meeting transcript",
-                                "Checking decisions, speakers & linked notes",
-                              ]}
-                            />
-                          ) : msg.stopped && !msg.error && !(msg.ops && msg.ops.length > 0) ? (
-                            <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: "var(--tw-text-3)" }}>
-                              <span>Response stopped.</span>
-                              {!busy && (
-                                <button type="button" className={styles.bubbleRetryBtn} onClick={retryPrevious}>
-                                  <WebIcon name="refresh" size={11} />
-                                  <span>Retry</span>
-                                </button>
-                              )}
-                            </div>
-                          ) : null}
-
-                          {msg.error && (
-                            <div role="alert" className={styles.bubbleError} style={msg.text ? { marginTop: 8 } : undefined}>
-                              <WebIcon name="alertTriangle" size={14} />
-                              <span className={styles.bubbleErrorText}>{msg.error}</span>
-                              {!busy && (
-                                <button type="button" className={styles.bubbleRetryBtn} onClick={retryPrevious}>
-                                  <WebIcon name="refresh" size={11} />
-                                  <span>Retry</span>
-                                </button>
-                              )}
-                            </div>
-                          )}
-
-                          {msg.text && !isStreamingThis && (
-                            <div className={styles.bubbleActions}>
-                              <button
-                                type="button"
-                                className={styles.bubbleActBtn}
-                                onClick={() => void copyReply(msg.id, msg.text)}
-                              >
-                                <WebIcon name={copiedId === msg.id ? "check" : "copy"} size={12} />
-                                <span>{copiedId === msg.id ? "Copied" : "Copy"}</span>
-                              </button>
-                              <button
-                                type="button"
-                                className={styles.bubbleActBtn}
-                                aria-label="Save response to Knowledge"
-                                title="Save response as a Knowledge page"
-                                disabled={Boolean(savingIds[msg.id])}
-                                onClick={() => void saveSideReply(msg.text, msg.id)}
-                              >
-                                <WebIcon name={savedId === msg.id ? "check" : "fileText"} size={12} />
-                                <span>
-                                  {savingIds[msg.id] ? "Saving…" : savedId === msg.id ? "Saved" : "Save"}
-                                </span>
-                              </button>
-                              <button
-                                type="button"
-                                className={styles.bubbleActBtn}
-                                aria-label="Retry response"
-                                disabled={busy}
-                                onClick={retryPrevious}
-                              >
-                                <WebIcon name="refresh" size={12} />
-                                <span>Retry</span>
-                              </button>
-                            </div>
-                          )}
-                        </div>
+                            >
+                              <WebIcon name="fileText" size={10} />
+                              <span>{doc.title || doc.path}</span>
+                            </button>
+                          );
+                        })}
                       </div>
-                    );
-                  })}
-                  <div ref={chatEndRef} />
-                </div>
-              )}
-            </div>
+                    )}
+                  </div>
+                )}
 
-            <div className={styles.sideFoot}>
-              <form className={styles.composer} onSubmit={handleSubmit}>
-                <LucianMentionPopover
-                  open={pickers.mentionOpen}
-                  listboxId={pickers.mentionListboxId}
-                  query={pickers.mentionMatch?.query ?? ""}
-                  items={pickers.filteredMentions}
-                  activeIndex={pickers.mentionActiveIdx}
-                  onHoverIndex={pickers.setMentionActiveIdx}
-                  onPick={pickers.pickMention}
-                />
-                <LucianSlashPopover
-                  open={pickers.slashOpen}
-                  listboxId={pickers.slashListboxId}
-                  items={pickers.filteredSlashCommands}
-                  activeIndex={pickers.slashActiveIdx}
-                  onHoverIndex={pickers.setSlashActiveIdx}
-                  onPick={pickers.pickSlashCommand}
-                />
-                <LucianMentionChips
-                  mentions={mentionedItems}
-                  onRemove={pickers.removeMentionChip}
-                />
-                <textarea
-                  ref={draftInputRef}
-                  value={draft}
-                  onChange={(e) => {
-                    const next = e.target.value;
-                    setDraft(next);
-                    pickers.syncPickers(next, e.target.selectionStart ?? next.length);
-                  }}
-                  onClick={(e) => pickers.syncPickers(e.currentTarget.value, e.currentTarget.selectionStart ?? 0)}
-                  onKeyUp={(e) => {
-                    if (/^(ArrowLeft|ArrowRight|Home|End)$/.test(e.key)) {
-                      pickers.syncPickers(e.currentTarget.value, e.currentTarget.selectionStart ?? 0);
+                <form className={styles.composer} onSubmit={handleSubmit}>
+                  <LucianMentionPopover
+                    open={pickers.mentionOpen}
+                    listboxId={pickers.mentionListboxId}
+                    query={pickers.mentionMatch?.query ?? ""}
+                    items={pickers.filteredMentions}
+                    activeIndex={pickers.mentionActiveIdx}
+                    onHoverIndex={pickers.setMentionActiveIdx}
+                    onPick={pickers.pickMention}
+                  />
+                  <LucianSlashPopover
+                    open={pickers.slashOpen}
+                    listboxId={pickers.slashListboxId}
+                    items={pickers.filteredSlashCommands}
+                    activeIndex={pickers.slashActiveIdx}
+                    onHoverIndex={pickers.setSlashActiveIdx}
+                    onPick={pickers.pickSlashCommand}
+                  />
+                  <LucianMentionChips
+                    mentions={mentionedItems}
+                    onRemove={pickers.removeMentionChip}
+                  />
+                  <textarea
+                    ref={draftInputRef}
+                    value={draft}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setDraft(next);
+                      pickers.syncPickers(next, e.target.selectionStart ?? next.length);
+                    }}
+                    onClick={(e) => pickers.syncPickers(e.currentTarget.value, e.currentTarget.selectionStart ?? 0)}
+                    onKeyUp={(e) => {
+                      if (/^(ArrowLeft|ArrowRight|Home|End)$/.test(e.key)) {
+                        pickers.syncPickers(e.currentTarget.value, e.currentTarget.selectionStart ?? 0);
+                      }
+                    }}
+                    onBlur={pickers.handleBlur}
+                    placeholder={
+                      citeMode
+                        ? "Hỏi kèm trích dẫn nguồn & audio gốc… (@ thêm cuộc họp/tài liệu)"
+                        : "Ask about this meeting… (@ mention, / commands)"
                     }
-                  }}
-                  onBlur={pickers.handleBlur}
-                  placeholder="Ask about this meeting… (@ mention, / commands)"
-                  role="combobox"
-                  aria-label="Ask Tina about this meeting"
-                  aria-autocomplete="list"
-                  aria-expanded={pickers.mentionOpen || pickers.slashOpen}
-                  aria-controls={
-                    pickers.mentionOpen
-                      ? pickers.mentionListboxId
-                      : pickers.slashOpen
-                        ? pickers.slashListboxId
-                        : undefined
-                  }
-                  aria-activedescendant={pickers.activeDescendantId}
-                  disabled={busy}
-                  onKeyDown={pickers.handleKeyDown}
-                />
-                <div className={styles.composerBar}>
-                  <div className={styles.composerTools}>
-                    <LucianMentionTriggerButton
-                      onClick={pickers.triggerMention}
-                      disabled={busy}
-                      expanded={pickers.mentionOpen}
-                    />
-                    <LucianSlashTriggerButton
-                      onClick={pickers.triggerSlash}
-                      disabled={busy}
-                      expanded={pickers.slashOpen}
-                    />
-                    {includeSchedule && !mentionedItems.some((m) => m.kind === "schedule") && (
+                    role="combobox"
+                    aria-label="Ask Tina about this meeting"
+                    aria-autocomplete="list"
+                    aria-expanded={pickers.mentionOpen || pickers.slashOpen}
+                    aria-controls={
+                      pickers.mentionOpen
+                        ? pickers.mentionListboxId
+                        : pickers.slashOpen
+                          ? pickers.slashListboxId
+                          : undefined
+                    }
+                    aria-activedescendant={pickers.activeDescendantId}
+                    disabled={busy}
+                    onKeyDown={pickers.handleKeyDown}
+                  />
+                  <div className={styles.composerBar}>
+                    <div className={styles.composerTools}>
+                      <LucianMentionTriggerButton
+                        onClick={pickers.triggerMention}
+                        disabled={busy}
+                        expanded={pickers.mentionOpen}
+                      />
+                      <LucianSlashTriggerButton
+                        onClick={pickers.triggerSlash}
+                        disabled={busy}
+                        expanded={pickers.slashOpen}
+                      />
                       <button
                         type="button"
-                        className={styles.composerSchedBadge}
-                        title="Today's schedule attached (click to remove)"
+                        className={`${styles.composerCiteBtn} ${citeMode ? styles.composerCiteBtnActive : ""}`}
+                        aria-pressed={citeMode}
+                        title="Hỏi đáp trích dẫn nguồn transcript, nghe audio gốc & lưu Wiki (/cite)"
+                        disabled={busy}
+                        onClick={toggleCiteMode}
+                      >
+                        <WebIcon name="shield" size={12} />
+                        <span>{citeMode ? "Trích nguồn · Bật" : "Trích nguồn"}</span>
+                      </button>
+                      {includeSchedule && !mentionedItems.some((m) => m.kind === "schedule") && (
+                        <button
+                          type="button"
+                          className={styles.composerSchedBadge}
+                          title="Today's schedule attached (click to remove)"
+                          onClick={() => {
+                            setIncludeSchedule(false);
+                            setMentionedItems((prev) => prev.filter((m) => m.kind !== "schedule"));
+                          }}
+                        >
+                          <span>Today</span>
+                          <span aria-hidden="true">×</span>
+                        </button>
+                      )}
+                    </div>
+                    {busy ? (
+                      <button
+                        type="button"
+                        className={styles.stopBtn}
+                        aria-label="Stop generating"
                         onClick={() => {
-                          setIncludeSchedule(false);
-                          setMentionedItems((prev) => prev.filter((m) => m.kind !== "schedule"));
+                          inflightRef.current = null;
+                          writeScopedInflightTurn(scope, null);
+                          abortRef.current?.abort();
                         }}
                       >
-                        <span>Today</span>
-                        <span aria-hidden="true">×</span>
+                        <WebIcon name="stop" size={11} />
+                        <span>Stop</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="submit"
+                        className={styles.sendBtn}
+                        disabled={!draft.trim()}
+                        aria-label="Send question"
+                      >
+                        <WebIcon name="sendUp" size={14} />
                       </button>
                     )}
                   </div>
-                  {busy ? (
-                    <button
-                      type="button"
-                      className={styles.stopBtn}
-                      aria-label="Stop generating"
-                      onClick={() => {
-                        inflightRef.current = null;
-                        writeScopedInflightTurn(scope, null);
-                        abortRef.current?.abort();
-                      }}
-                    >
-                      <WebIcon name="stop" size={11} />
-                      <span>Stop</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="submit"
-                      className={styles.sendBtn}
-                      disabled={!draft.trim()}
-                      aria-label="Send question"
-                    >
-                      <WebIcon name="sendUp" size={14} />
-                    </button>
-                  )}
-                </div>
-              </form>
-            </div>
-          </>
-        )
+                </form>
+              </div>
+            </>
+          );
+        })()
       ) : (
         <>
           <div className={styles.transcriptControls}>
@@ -1699,6 +2261,21 @@ export function MeetingSidePanel({
           </div>
         </>
       )}
+
+      <CitedSourceDialog
+        meetingId={meetingId}
+        active={activeSourceModal}
+        verified={knowledgeVerified}
+        onClose={() => setActiveSourceModal(null)}
+        onJumpToSegment={
+          onSegmentClick
+            ? (segId) => {
+                onSideTabChange("transcript");
+                onSegmentClick(segId);
+              }
+            : undefined
+        }
+      />
     </aside>
   );
 }

@@ -13,6 +13,7 @@ export type SlashCommandId =
   | "prep"
   | "tasks"
   | "draft"
+  | "cite"
   | "schedule"
   | "save"
   | "new";
@@ -26,6 +27,8 @@ export interface SlashCommandDef {
   insertTemplate: string;
   /** Client-side instant action (does not wait for extra prompt text). */
   instant?: boolean;
+  /** Restrict to meeting-scoped composers that explicitly opt in via `allowedIds`. */
+  meetingOnly?: boolean;
   /** Extra Vietnamese + English search aliases. */
   keywords: string[];
   /** Visual accent tag in popover. */
@@ -88,6 +91,16 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     badge: "Write",
   },
   {
+    id: "cite",
+    command: "/cite",
+    label: "Source-cited Wiki Q&A",
+    description: "Hỏi đáp kèm trích dẫn transcript, nghe lại audio gốc và lưu trang Wiki",
+    insertTemplate: "/cite ",
+    meetingOnly: true,
+    keywords: ["trich dan", "nguon", "citation", "citations", "wiki", "audio", "bang chung"],
+    badge: "Cited",
+  },
+  {
     id: "schedule",
     command: "/schedule",
     label: "Toggle today's schedule",
@@ -142,7 +155,7 @@ export function filterSlashCommands(
 ): SlashCommandDef[] {
   const pool = allowedIds
     ? SLASH_COMMANDS.filter((c) => allowedIds.includes(c.id))
-    : [...SLASH_COMMANDS];
+    : SLASH_COMMANDS.filter((c) => !c.meetingOnly);
   const q = normalizeSearchText(rawQuery);
   if (!q) return pool;
   return pool.filter((cmd) => {
@@ -156,9 +169,9 @@ export function filterSlashCommands(
 }
 
 export type CompiledSlashPrompt =
-  | { kind: "instant"; commandId: "schedule" | "save" | "new" }
+  | { kind: "instant"; commandId: "schedule" | "save" | "new" | "cite" }
   | { kind: "error"; message: string }
-  | { kind: "prompt"; wirePrompt: string; displayPrompt: string; research: boolean };
+  | { kind: "prompt"; wirePrompt: string; displayPrompt: string; research: boolean; cite?: boolean };
 
 /** Compile a leading slash command into either an instant client action or an enriched agent wire prompt. */
 export function compileSlashPrompt(
@@ -186,6 +199,12 @@ export function compileSlashPrompt(
   }
   if (cmd === "save" && !rest) {
     return { kind: "instant", commandId: "save" };
+  }
+  if (cmd === "cite" || cmd === "citations") {
+    if (!rest) {
+      return { kind: "instant", commandId: "cite" };
+    }
+    return { kind: "prompt", wirePrompt: rest, displayPrompt: trimmed, research: false, cite: true };
   }
 
   if (cmd === "research") {

@@ -4,6 +4,7 @@
  *  Meeting Memory facts, Discussion Review signals, bilingual translation, multi-fragment audio
  *  playback, grounded Ask Tina SSE streaming, Share session, inline Rename, BotControls, and tools. */
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ButtonHTMLAttributes, type FormEvent } from "react";
+import { TextSearch } from "lucide-react";
 import { wikiAnswerIdFromSearch } from "../app/meetingRoute";
 import { WebIcon } from "./Icons";
 import { WebAvatar } from "./Avatar";
@@ -21,6 +22,7 @@ import { MeetingMemory } from "../surfaces/MeetingMemory";
 import { SpeakerRegistry } from "../surfaces/SpeakerRegistry";
 import { TranscriptReview } from "../surfaces/TranscriptReview";
 import { PostMeetingDraft } from "./PostMeetingDraft";
+import { MeetingFactReviewsCard, MeetingVoiceDraftsCard } from "./MeetingReviewCards";
 import { DiscussionReview } from "../surfaces/DiscussionReview";
 import { LiveMeetingState } from "../surfaces/LiveMeetingState";
 import {
@@ -555,6 +557,11 @@ export function MeetingDetailView({
     };
   }, [isLive, liveStream.ended, loadDurable]);
 
+  const [memoryRefreshTick, setMemoryRefreshTick] = useState(0);
+  const reloadMemoryFacts = useCallback(() => {
+    setMemoryRefreshTick((n) => n + 1);
+  }, []);
+
   // Fetch real Meeting Memory facts & Discussion Review summary when available (best-effort)
   useEffect(() => {
     if (!resolvedId || !/^[1-9]\d*$/.test(resolvedId)) return;
@@ -601,7 +608,7 @@ export function MeetingDetailView({
     }
 
     return () => controller.abort();
-  }, [resolvedId, phase]);
+  }, [resolvedId, phase, memoryRefreshTick]);
 
   // Fetch Voice Agent TTS ("TINA Agent") replies from `/api/meetings/{id}/voice-assistant`.
   // Strictly single-flight + single-timer: focus/transcript events cancel any pending timer and
@@ -1723,7 +1730,7 @@ export function MeetingDetailView({
               title={smartSearchVisible ? "Hide Smart Search" : "Show Smart Search"}
               onClick={toggleSmartSearch}
             >
-              <WebIcon name="sidebar" size={16} />
+              <TextSearch size={16} strokeWidth={1.6} aria-hidden="true" />
               <span>Smart Search</span>
             </button>
           )}
@@ -2136,6 +2143,14 @@ export function MeetingDetailView({
                           <PostMeetingDraft key={resolvedId} meetingId={resolvedId} />
                         )}
 
+                        {!meetingsOnly && /^[1-9]\d*$/.test(resolvedId) && (
+                          <MeetingVoiceDraftsCard
+                            key={`voice-drafts-notes-${resolvedId}`}
+                            meetingId={resolvedId}
+                            isLive={isLive}
+                          />
+                        )}
+
                         {/* Action Items Section */}
                         <section className={styles.docSection} aria-label="Action items">
                           <div className={styles.docSectionHead}>
@@ -2183,6 +2198,18 @@ export function MeetingDetailView({
                             </button>
                           </form>
                         </section>
+
+                        {!meetingsOnly && /^[1-9]\d*$/.test(resolvedId) && (
+                          <MeetingFactReviewsCard
+                            key={`fact-reviews-notes-${resolvedId}`}
+                            meetingId={resolvedId}
+                            onSeekSegment={(segmentId) => {
+                              setSideTab("transcript");
+                              seekSegment(segmentId);
+                            }}
+                            onFactReviewed={reloadMemoryFacts}
+                          />
+                        )}
 
                         {/* Chapters & Outline */}
                         {outlineChapters.length > 0 && (
@@ -2305,6 +2332,14 @@ export function MeetingDetailView({
                     {/* TAB: ACTION ITEMS */}
                     {docTab === "tasks" && (
                       <div className={styles.docSection}>
+                        {!meetingsOnly && /^[1-9]\d*$/.test(resolvedId) && (
+                          <MeetingVoiceDraftsCard
+                            key={`voice-drafts-tasks-${resolvedId}`}
+                            meetingId={resolvedId}
+                            isLive={isLive}
+                          />
+                        )}
+
                         <div className={styles.docSectionHead}>
                           <h3>All Action Items ({actionItems.length})</h3>
                           <div className={styles.docTabList}>
@@ -2384,6 +2419,19 @@ export function MeetingDetailView({
                             </div>
                           </div>
                         )}
+
+                        {!meetingsOnly && /^[1-9]\d*$/.test(resolvedId) && (
+                          <MeetingFactReviewsCard
+                            key={`fact-reviews-tasks-${resolvedId}`}
+                            meetingId={resolvedId}
+                            defaultExpanded
+                            onSeekSegment={(segmentId) => {
+                              setSideTab("transcript");
+                              seekSegment(segmentId);
+                            }}
+                            onFactReviewed={reloadMemoryFacts}
+                          />
+                        )}
                       </div>
                     )}
                   </div>
@@ -2396,6 +2444,7 @@ export function MeetingDetailView({
             <MeetingSidePanel
               meetingId={resolvedId}
               meeting={m}
+              meetings={meetings}
               firstName={user?.firstName || "there"}
               meetingsOnly={meetingsOnly}
               sideTab={sideTab}

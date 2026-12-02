@@ -2365,6 +2365,551 @@
   }
 }
 
+/* ---------- Integrated Ask Tina Source-Cited Q&A & Left-Column Review Cards ---------- */
+
+.composerCiteBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: var(--mt-hairline) solid var(--mt-line);
+  background: transparent;
+  color: var(--mt-ink-3);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.composerCiteBtn:hover:not(:disabled) {
+  background: var(--mt-raised);
+  color: var(--mt-ink);
+  border-color: var(--mt-line-strong);
+}
+
+.composerCiteBtnActive {
+  border-color: var(--mt-accent-line);
+  background: var(--mt-accent-tint);
+  color: var(--mt-mint);
+}
+
+.composerCiteBtn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.citeScopeBar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 6px;
+  padding: 7px 10px;
+  border: var(--mt-hairline) solid var(--mt-accent-line);
+  border-radius: var(--mt-r);
+  background: var(--mt-accent-tint);
+}
+
+.citeScopeHint {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--mt-ink-2);
+  line-height: 1.4;
+}
+
+.citeScopeHint code {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--mt-raised);
+  color: var(--mt-mint);
+  font-size: 11px;
+}
+
+.citeScopeDocs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.citeScopeChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: var(--mt-hairline) solid var(--mt-line);
+  background: var(--mt-surface);
+  color: var(--mt-ink-2);
+  font-size: 11px;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.citeScopeChipActive {
+  border-color: var(--mt-accent);
+  background: var(--mt-accent);
+  color: var(--mt-on-accent);
+}
+
+.citedHistoryWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.citedHistoryToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: var(--mt-hairline) solid var(--mt-line);
+  background: var(--mt-surface);
+  color: var(--mt-ink-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.citedHistoryToggle:hover {
+  border-color: var(--mt-line-strong);
+  color: var(--mt-ink);
+}
+
+.citedHistoryList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.citedCard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: var(--mt-hairline) solid var(--mt-line);
+  border-radius: var(--mt-r);
+  background: var(--mt-surface);
+  overflow-wrap: anywhere;
+}
+
+.citedCardHighlight {
+  border-color: var(--mt-accent-line);
+  background: var(--mt-accent-tint);
+}
+
+.citedHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.citedBadgeVerified,
+.citedBadgeStale {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.citedBadgeVerified {
+  background: var(--mt-accent-tint);
+  color: var(--mt-mint);
+  border: var(--mt-hairline) solid var(--mt-accent-line);
+}
+
+.citedBadgeStale {
+  background: var(--mt-warn-tint);
+  color: var(--mt-warn);
+  border: var(--mt-hairline) solid color-mix(in oklch, var(--mt-warn) 40%, var(--mt-line));
+}
+
+.citedDismissBtn {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--mt-r-sm);
+  color: var(--mt-ink-3);
+  cursor: pointer;
+}
+
+.citedDismissBtn:hover {
+  background: var(--mt-raised);
+  color: var(--mt-ink);
+}
+
+.citedQuestion {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--mt-ink);
+  line-height: 1.4;
+}
+
+.citedWarnText {
+  margin: 0;
+  font-size: 12px;
+  color: var(--mt-warn);
+  line-height: 1.45;
+}
+
+.citedErrorText {
+  margin: 0;
+  font-size: 12px;
+  color: var(--mt-danger);
+  line-height: 1.45;
+}
+
+.citedMetaText,
+.citedEmptyText {
+  margin: 0;
+  font-size: 12px;
+  color: var(--mt-ink-3);
+  line-height: 1.45;
+}
+
+.citedClaims {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.citedClaim {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.citedClaimText {
+  margin: 0;
+  font-size: 13px;
+  color: var(--mt-ink);
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
+.citedChipRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.citeChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: var(--mt-hairline) solid var(--mt-accent-line);
+  background: var(--mt-accent-tint);
+  color: var(--mt-mint);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.citeChip:hover {
+  border-color: var(--mt-accent);
+  background: color-mix(in oklch, var(--mt-accent) 22%, var(--mt-surface));
+}
+
+.citedConfirmBox {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: var(--mt-hairline) solid var(--mt-line-strong);
+  border-radius: var(--mt-r);
+  background: var(--mt-bg);
+}
+
+.citedConfirmBox p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--mt-ink-2);
+  line-height: 1.45;
+}
+
+.citedConfirmActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.sourceDialog {
+  width: min(560px, 90vw);
+  max-height: 82vh;
+  padding: 0;
+  border: var(--mt-hairline) solid var(--mt-line-strong, #333);
+  border-radius: var(--mt-r-lg, 14px);
+  background: var(--mt-chrome, var(--tw-chrome, #16181d));
+  color: var(--mt-ink, var(--tw-text, #f5f5f5));
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+  overflow: auto;
+}
+
+.sourceDialog::backdrop {
+  background: rgba(0, 0, 0, 0.56);
+  backdrop-filter: blur(2px);
+}
+
+.sourceDialogInner {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 20px;
+}
+
+.sourceDialogHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sourceDialogHead h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--mt-ink, var(--tw-text));
+}
+
+.sourceDialogMeta {
+  margin: 0;
+  font-size: 12px;
+  color: var(--mt-ink-3, var(--tw-text-3));
+}
+
+.sourceDialogQuote {
+  margin: 0;
+  padding: 10px 12px;
+  border-left: 2px solid var(--mt-mint, var(--tw-mint));
+  border-radius: 0 var(--mt-r-sm, 6px) var(--mt-r-sm, 6px) 0;
+  background: var(--mt-surface, var(--tw-card));
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.sourceDialogAudio {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sourceDialogAudio audio {
+  width: 100%;
+}
+
+.sourceDialogFooter {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+/* ---------- Left-Column Voice Drafts & Fact Reviews ---------- */
+
+.reviewSectionToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.reviewList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.reviewCard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: var(--space-3) var(--space-4);
+  border: var(--mt-hairline) solid var(--mt-line);
+  border-radius: var(--mt-r);
+  background: var(--mt-surface);
+}
+
+.reviewCardHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.reviewHeadLeft {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.reviewKindTag {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--mt-ink-2);
+}
+
+.reviewBadgePending,
+.reviewBadgeApproved,
+.reviewBadgeDiscarded {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.reviewBadgePending {
+  background: var(--mt-warn-tint);
+  color: var(--mt-warn);
+}
+
+.reviewBadgeApproved {
+  background: var(--mt-accent-tint);
+  color: var(--mt-mint);
+}
+
+.reviewBadgeDiscarded {
+  background: var(--mt-raised);
+  color: var(--mt-ink-4);
+}
+
+.reviewQuickBtns {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-wrap: wrap;
+}
+
+.reviewFactText {
+  margin: 0;
+  font-size: 13.5px;
+  color: var(--mt-ink-2);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.reviewForm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.reviewField {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 160px;
+  font-size: 12px;
+  color: var(--mt-ink-3);
+}
+
+.reviewFieldRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.reviewInput,
+.reviewEditArea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 7px 10px;
+  border: var(--mt-hairline) solid var(--mt-line-strong);
+  border-radius: var(--mt-r);
+  background: var(--mt-bg);
+  color: var(--mt-ink);
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.reviewEditArea {
+  resize: vertical;
+  min-height: 68px;
+}
+
+.reviewEvidenceList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.reviewEvidence {
+  margin: 0;
+  padding: 7px 10px;
+  border-left: 2px solid var(--mt-mint);
+  background: var(--mt-bg);
+  border-radius: 0 var(--mt-r-sm) var(--mt-r-sm) 0;
+  font-size: 12px;
+  color: var(--mt-ink-2);
+}
+
+.reviewEvidence p {
+  margin: 0 0 4px;
+  white-space: pre-wrap;
+}
+
+.reviewEvidenceMeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--mt-ink-3);
+}
+
+.reviewInlineLink {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--mt-mint);
+  font-size: inherit;
+  font-weight: 500;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.reviewActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.reviewResolvedRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .shell * {
     transition: none;

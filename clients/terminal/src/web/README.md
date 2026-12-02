@@ -26,7 +26,7 @@ TINA Terminal workbench at `/terminal`.
   `•••` action menu (Rename via `POST /api/meetings/{id}/annotate`, Share session, Copy link, Ask TINA,
   Delete, bot actions); global Split-Button `Capture ▾` lives in `TopBar.tsx` (with `Save & draft brief`
   shortcut in Plan/Schedule mode).
-- **Meeting Workspace (`MeetingDetailView.tsx` + `MeetingPrepWorkspace.tsx` + `meetingPrepWorkspace.module.css` + `MeetingSmartSearch.tsx` + `MeetingSidePanel.tsx` + `MeetingBottomPlayer.tsx` + `meetingDetail.module.css`)**:
+- **Meeting Workspace (`MeetingDetailView.tsx` + `MeetingPrepWorkspace.tsx` + `meetingPrepWorkspace.module.css` + `MeetingSmartSearch.tsx` + `MeetingSidePanel.tsx` + `CitedAnswerBlock.tsx` + `MeetingReviewCards.tsx` + `meetingKnowledgeClient.ts` + `MeetingBottomPlayer.tsx` + `meetingDetail.module.css`)**:
   For upcoming/planned meetings (`phase === "prep"`), mounts the 2-column **Pre-meeting Brief Studio**
   (`MeetingPrepWorkspace.tsx`): editable meeting setup, attendees, workspace binding & invite sharing,
   live-updating Private (`kg/entities/meeting/brief-*.md` via `briefNote.ts`) or Shared (`README.md`)
@@ -37,11 +37,13 @@ TINA Terminal workbench at `/terminal`.
   inline Rename, Share session, BotControls, Enable live assist), left **Smart Search** rail (real AI
   Filters, Discussion Review / transcript metrics, interactive Speaker Talk Time with WPM & share rings,
   Topic Trackers), center **Notes / AI Skills / Action Items / Live Assist** document (AI Executive
-  Summary, checklist, Chapters & Outline timeline from real processed notes, one-click grounded AI Skills,
-  and mounted TINA power tools), right **Ask Tina / Transcript** panel (streaming meeting-scoped chat,
-  source-cited Wiki `MeetingKnowledge`, bilingual VI/EN translation, chronologically interleaved
-  `TINA Agent` Voice TTS replies from `/api/meetings/{id}/voice-assistant` with expandable
-  `VoiceReplySources` citations, search & audio-synced rows), and docked bottom studio audio scrubber.
+  Summary, checklist, auto-hiding `MeetingVoiceDraftsCard` & `MeetingFactReviewsCard` owner/fact review
+  cards, Chapters & Outline timeline from real processed notes, one-click grounded AI Skills, and mounted
+  TINA power tools), right **Ask Tina / Transcript** panel (streaming meeting-scoped chat with integrated
+  `Trích nguồn` / `/cite` source-cited Wiki Q&A, cross-meeting `@Meeting` mentions, audio citation dialog,
+  Save-to-Wiki staleness checks & `?answer=` deep links via `CitedAnswerBlock`, bilingual VI/EN translation,
+  chronologically interleaved `TINA Agent` Voice TTS replies from `/api/meetings/{id}/voice-assistant` with
+  expandable `VoiceReplySources` citations, search & audio-synced rows), and docked bottom studio audio scrubber.
 - **Ask Tina (`AskTinaView.tsx` + `chatComposerUtils.ts`)**: Full-page SSE assistant with real MCP
   Tool Approval cards (`/api/chat/approval`), Copy, Share & Save-to-Knowledge actions, searchable
   `/api/sessions` history, real backend-grounded `@`-mention picker (`#451` supporting meetings,

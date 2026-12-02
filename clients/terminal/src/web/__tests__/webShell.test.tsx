@@ -661,6 +661,42 @@ describe("WebShell production UI (Option A & Option B)", () => {
       if (url.includes("/api/transcripts/by-id/") && url.includes("/state")) {
         return new Response(JSON.stringify(currentState), { status: 200 });
       }
+      const citedAnswerMatch = /\/api\/workspace\/meeting-knowledge\/(\d+)\/answers\/([0-9a-f]{32})$/.exec(url);
+      if (citedAnswerMatch) {
+        const [, mkMeetingId, mkAnswerId] = citedAnswerMatch;
+        return new Response(
+          JSON.stringify({
+            id: mkAnswerId,
+            question: `Cited answer for meeting ${mkMeetingId}`,
+            claims: [{ text: `Verified decision from meeting ${mkMeetingId}.`, source_ids: ["s1"] }],
+            sources: [
+              {
+                id: "s1",
+                kind: "transcript",
+                quote: `Quote from meeting ${mkMeetingId}`,
+                speaker_name: "Linh",
+                start_ms: 12000,
+                segment_id: "seg-1",
+                revision: 1,
+                audio_available: true,
+              },
+            ],
+            stale: false,
+            saved_path: null,
+            coverage: { selected: 1, available: 1, bounded: false },
+          }),
+          { status: 200 },
+        );
+      }
+      if (/\/api\/workspace\/meeting-knowledge\/\d+\/voice-drafts/.test(url)) {
+        return new Response(JSON.stringify({ drafts: [] }), { status: 200 });
+      }
+      if (/\/api\/workspace\/meeting-knowledge\/\d+$/.test(url)) {
+        return new Response(
+          JSON.stringify({ documents: [], answers: [], segment_count: 1, facts: [] }),
+          { status: 200 },
+        );
+      }
       return new Response("{}", { status: 200 });
     });
     globalThis.fetch = fetchMock as typeof fetch;
@@ -1045,12 +1081,15 @@ describe("WebShell production UI (Option A & Option B)", () => {
     });
   });
 
-  it.each(["101", "102"])("opens Wiki citations directly from an answer link for meeting %s", async (meetingId) => {
+  it.each(["101", "102"])("opens integrated Wiki citation directly inside Ask Tina from an answer link for meeting %s", async (meetingId) => {
     mockEnvironment({ admin: true });
     const answer = "a".repeat(32);
     window.history.replaceState({}, "", `/meetings/${meetingId}?answer=${answer}`);
     render(<WebShell initialMeetingId={meetingId} />);
-    expect((await screen.findByTestId("real-meeting-knowledge")).textContent).toContain(meetingId);
+    const card = await screen.findByTestId("cited-answer-card");
+    expect(card.textContent).toContain(`Cited answer for meeting ${meetingId}`);
+    expect(card.textContent).toContain(`Verified decision from meeting ${meetingId}.`);
+    expect(screen.queryByRole("button", { name: "Wiki citations" })).toBeNull();
     expect(window.location.search).toBe(`?answer=${answer}`);
   });
 
