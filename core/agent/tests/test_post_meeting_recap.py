@@ -89,18 +89,20 @@ def test_validate_recap_answer_rejects_uncited_chapter():
 
 
 def test_pack_recap_excerpts_preserves_timestamps_and_grounds_chapters_chronologically():
+    # meeting-api emits canonical start_ms/end_ms as Python floats (float(start) * 1000).
     raw_sources = [
-        {"segment_id": "seg-1", "speaker_name": "Lan", "start_ms": 10_000, "end_ms": 40_000, "quote": "A" * 340},
-        {"segment_id": "seg-2", "speaker_name": "Minh", "start_ms": 120_000, "end_ms": 160_000, "quote": "B" * 340},
-        {"segment_id": "seg-3", "speaker_name": "Lan", "start_ms": 240_000, "end_ms": 280_000, "quote": "C" * 340},
+        {"segment_id": "seg-1", "speaker_name": "Lan", "start_ms": 1764500010000.0, "end_ms": 1764500040000.0, "quote": "A" * 340},
+        {"segment_id": "seg-2", "speaker_name": "Minh", "start_ms": 1764500120000.4, "end_ms": 1764500160000.6, "quote": "B" * 340},
+        {"segment_id": "seg-3", "speaker_name": "Lan", "start_ms": 1764500240000.0, "end_ms": 1764500280000.0, "quote": "C" * 340},
     ]
     excerpts, meta = pack_recap_excerpts(raw_sources)
     assert len(excerpts) == 3
     assert excerpts[0]["quote"].startswith("Lan: ")
-    assert meta["s0"] == {"start_ms": 10_000, "end_ms": 40_000, "segment_id": "seg-1"}
-    assert meta["s2"] == {"start_ms": 240_000, "end_ms": 280_000, "segment_id": "seg-3"}
+    assert meta["s0"] == {"start_ms": 1764500010000, "end_ms": 1764500040000, "segment_id": "seg-1"}
+    assert meta["s1"] == {"start_ms": 1764500120000, "end_ms": 1764500160001, "segment_id": "seg-2"}
+    assert meta["s2"] == {"start_ms": 1764500240000, "end_ms": 1764500280000, "segment_id": "seg-3"}
 
-    # Out-of-order chapters are sorted chronologically using server-grounded start_ms.
+    # Out-of-order chapters are sorted chronologically using server-grounded int start_ms.
     grounded = ground_recap_chapters(
         [
             {"title": "Chốt lịch demo", "summary": "Lan phụ trách quay video demo vào thứ Bảy.", "source_ids": ["s2"]},
@@ -112,13 +114,13 @@ def test_pack_recap_excerpts_preserves_timestamps_and_grounds_chapters_chronolog
         {
             "title": "Giá thị trường",
             "summary": "Nhóm kiểm tra giá Bitcoin và giá vàng hiện tại.",
-            "start_ms": 10_000,
+            "start_ms": 1764500010000,
             "segment_id": "seg-1",
         },
         {
             "title": "Chốt lịch demo",
             "summary": "Lan phụ trách quay video demo vào thứ Bảy.",
-            "start_ms": 240_000,
+            "start_ms": 1764500240000,
             "segment_id": "seg-3",
         },
     ]
@@ -233,8 +235,8 @@ def test_internal_post_meeting_report_works_with_require_gateway_identity(tmp_pa
                         "revision": 0,
                         "speaker_name": "Quang Thanh",
                         "speaker_revision": 0,
-                        "start_ms": 1000,
-                        "end_ms": 5000,
+                        "start_ms": 1000.0,
+                        "end_ms": 5000.0,
                         "text": "Chốt lịch deploy bản vá vào chiều nay nhé?",
                     }
                 ]

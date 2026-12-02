@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime
+import math
 import re
 from urllib.parse import quote, urlencode, urlsplit
 
@@ -123,8 +124,9 @@ def send(ctx):
                     continue
                 item: dict = {"title": ch_title, "summary": ch_summary}
                 start_ms = ch.get("start_ms")
-                if isinstance(start_ms, int) and not isinstance(start_ms, bool) and start_ms >= 0:
-                    item["start_ms"] = start_ms
+                if (not isinstance(start_ms, bool) and isinstance(start_ms, (int, float))
+                        and math.isfinite(start_ms) and start_ms >= 0):
+                    item["start_ms"] = int(round(start_ms))
                 segment_id = ch.get("segment_id")
                 if isinstance(segment_id, str) and segment_id.strip():
                     item["segment_id"] = segment_id.strip()[:120]
@@ -134,6 +136,12 @@ def send(ctx):
         status, _ = common.http(
             "POST", f"{common.meetings_door()}/meetings/{mid}/annotate",
             {"X-API-Key": common.user_api_key(uid)}, annotate_body)
+        if status == 413 and "metadata" in annotate_body:
+            # Never let optional chapter metadata block saving the summary or sending follow-up mail
+            # if the meeting already carries near-16KB caller metadata.
+            status, _ = common.http(
+                "POST", f"{common.meetings_door()}/meetings/{mid}/annotate",
+                {"X-API-Key": common.user_api_key(uid)}, {"summary": report})
         if status != 200:
             raise StepError("Cannot save meeting summary", retryable=status >= 500)
         ctx.scratch["summary_saved"] = True

@@ -312,6 +312,7 @@ async function snapshot() {
       participants: item.participants,
       notes: item.notes,
       summary: item.summary,
+      chapters: item.chapters,
       languages: item.languages,
       calendarSources: item.calendar_sources,
       statusTransitions: item.status_transition,

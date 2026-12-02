@@ -327,7 +327,7 @@ def test_followup_persists_ai_chapters_into_annotate_metadata(world):
                 {
                     "title": "Rà soát kiến trúc",
                     "summary": "Nhóm so sánh Redis và S3 cho lưu trữ bản ghi.",
-                    "start_ms": 45_000,
+                    "start_ms": 45_000.0,
                     "segment_id": "seg-12",
                 },
                 {
@@ -362,5 +362,42 @@ def test_followup_persists_ai_chapters_into_annotate_metadata(world):
             },
         }
     ]
+
+
+def test_followup_falls_back_to_summary_only_when_metadata_hits_413(world, monkeypatch):
+    from flows_steps import common
+
+    reg, channel, ctx, _, _ = world
+    attempts = []
+
+    def http_413(method, url, headers, body=None):
+        if method == "GET" and url.endswith("/admin/users/7"):
+            return 200, {"id": 7, "email": "anna@bank.test"}
+        assert method == "POST" and url.endswith("/meetings/41/annotate")
+        attempts.append(body)
+        if body and "metadata" in body:
+            return 413, {"detail": "metadata too large"}
+        return 200, {}
+
+    monkeypatch.setattr(common, "http", http_413)
+    ctx.prior["process_meeting"] = {
+        "report": "- **Phát hành:** Chốt lịch phát hành thứ Sáu.",
+        "insights": {
+            "chapters": [
+                {
+                    "title": "Rà soát kiến trúc",
+                    "summary": "Nhóm so sánh Redis và S3.",
+                    "start_ms": 45_000.0,
+                    "segment_id": "seg-12",
+                }
+            ],
+        },
+    }
+    result = reg.steps["email_meeting_followup"](ctx)
+    assert isinstance(result, Done) and result.result["sent"] == 2
+    assert len(channel.sent) == 2
+    assert len(attempts) == 2
+    assert "metadata" in attempts[0]
+    assert attempts[1] == {"summary": "- **Phát hành:** Chốt lịch phát hành thứ Sáu."}
 
 

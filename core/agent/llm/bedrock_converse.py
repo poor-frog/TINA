@@ -223,6 +223,18 @@ def _unescape_structured_input(tool_input: dict, schema: dict) -> dict:
     return cleaned
 
 
+def _bedrock_max_tokens(default: int = 4096) -> int:
+    raw = (os.environ.get("TINA_LLM_MAX_TOKENS") or "").strip()
+    if raw:
+        try:
+            value = int(raw)
+            if value >= 256:
+                return min(value, 16384)
+        except ValueError:
+            pass
+    return default
+
+
 class BedrockConverseCompletion:
     name = "bedrock-converse"
 
@@ -245,7 +257,7 @@ class BedrockConverseCompletion:
         request = {
             "modelId": target,
             "messages": [{"role": "user", "content": [{"text": prompt}]}],
-            "inferenceConfig": {"maxTokens": 2048, "temperature": 0.0},
+            "inferenceConfig": {"maxTokens": _bedrock_max_tokens(), "temperature": 0.0},
             "toolConfig": {
                 "tools": [{
                     "toolSpec": {
@@ -304,7 +316,7 @@ class BedrockConverseCompletion:
         request = {
             "modelId": target,
             "messages": [{"role": "user", "content": [{"text": prompt}]}],
-            "inferenceConfig": {"maxTokens": 2048, "temperature": 0.0},
+            "inferenceConfig": {"maxTokens": _bedrock_max_tokens(), "temperature": 0.0},
         }
         if system:
             request["system"] = (

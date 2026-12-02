@@ -1,6 +1,7 @@
 """Bounded meeting Q&A: only server-supplied sources may become citations."""
 import hashlib
 import json
+import math
 import re
 from itertools import chain, zip_longest
 
@@ -144,6 +145,15 @@ def validate_answer(raw, sources):
     return {'claims': result, 'sources': list(used.values())}
 
 
+def _ms_int(value) -> int | None:
+    """Normalize a non-negative finite int/float millisecond timestamp (meeting-api emits floats)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value) or value < 0:
+        return None
+    return int(round(value))
+
+
 def pack_recap_excerpts(sources, *, max_excerpts: int = 40, max_total_chars: int = 48000):
     """Pack chronological transcript sources into bounded excerpts while preserving start_ms/segment_id metadata.
 
@@ -157,14 +167,14 @@ def pack_recap_excerpts(sources, *, max_excerpts: int = 40, max_total_chars: int
             continue
         speaker = ' '.join(str(source.get('speaker_name') or '').split()).strip()
         labeled = f'{speaker}: {raw_quote}' if speaker else raw_quote
-        start_ms = source.get('start_ms')
-        end_ms = source.get('end_ms')
+        start_ms = _ms_int(source.get('start_ms'))
+        end_ms = _ms_int(source.get('end_ms'))
         seg_id = source.get('segment_id')
         entries.append((
             labeled,
             raw_quote,
-            start_ms if isinstance(start_ms, int) and not isinstance(start_ms, bool) and start_ms >= 0 else None,
-            end_ms if isinstance(end_ms, int) and not isinstance(end_ms, bool) and end_ms >= 0 else None,
+            start_ms,
+            end_ms,
             seg_id.strip() if isinstance(seg_id, str) and seg_id.strip() else None,
         ))
 
@@ -223,9 +233,9 @@ def ground_recap_chapters(chapters, excerpt_meta, *, max_chapters: int = 6):
             info = (excerpt_meta or {}).get(sid)
             if not isinstance(info, dict):
                 continue
-            cand_start = info.get('start_ms')
+            cand_start = _ms_int(info.get('start_ms'))
             cand_seg = info.get('segment_id')
-            if isinstance(cand_start, int) and not isinstance(cand_start, bool) and cand_start >= 0:
+            if cand_start is not None:
                 if best_start is None or cand_start < best_start:
                     best_start = cand_start
                     best_seg = cand_seg if isinstance(cand_seg, str) and cand_seg.strip() else best_seg

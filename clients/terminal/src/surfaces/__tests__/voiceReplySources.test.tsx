@@ -8,7 +8,7 @@ it('shows a calculation proof without inventing a document or transcript target'
   vi.stubGlobal('fetch',vi.fn(async()=>Response.json({sources:[{id:'ctx-'+'c'.repeat(64),kind:'calculation',
     quote:'Phép tính: 100+200. Kết quả: 300.',calculation_query:'{"expression":"100+200"}'}],unavailable:0})));
   render(<VoiceReplySources base="/api/meetings/1/voice-assistant" requestId="reply"/>);
-  expect(await screen.findByText('Phép tính được kiểm tra')).toBeTruthy();
+  expect(await screen.findByText('Verified calculation')).toBeTruthy();
   expect(screen.getByText('Phép tính: 100+200. Kết quả: 300.')).toBeTruthy();
   expect(screen.queryByRole('button')).toBeNull();
 });
@@ -18,9 +18,9 @@ it('attributes another meeting and opens its source room rather than a same-ID s
     segment_id:'same-id',quote:'Deadline cũ là thứ Hai.',meeting_id:2,meeting_title:'Sprint trước',
     meeting_start_time:'2026-11-04T08:00:00Z',speaker_name:'An',start_ms:1000}],unavailable:0})));
   render(<VoiceReplySources base="/api/meetings/1/voice-assistant" requestId="reply"/>);
-  expect(await screen.findByText('Sprint trước · 2026-11-04T08:00:00Z')).toBeTruthy();
-  expect(screen.getByRole('link',{name:'Mở cuộc họp nguồn ↗'}).getAttribute('href')).toBe('/meetings/2');
-  expect(screen.queryByRole('button',{name:'Xem trong transcript ↑'})).toBeNull();
+  expect(await screen.findByText('Sprint trước, 2026-11-04T08:00:00Z')).toBeTruthy();
+  expect(screen.getByRole('link',{name:'Open source meeting ↗'}).getAttribute('href')).toBe('/meetings/2');
+  expect(screen.queryByRole('button',{name:'View in transcript ↑'})).toBeNull();
 });
 
 it('removes revoked source quotes and aborts the old meeting request on unmount', async () => {
@@ -33,11 +33,11 @@ it('removes revoked source quotes and aborts the old meeting request on unmount'
   let mounted: ReturnType<typeof render>;
   await act(async () => { mounted = render(<VoiceReplySources base="/api/meetings/1/voice-assistant" requestId="reply" />); });
   expect(screen.getByText('Lan phụ trách demo.')).toBeTruthy();
-  expect(screen.getByText('Lan · 0:42')).toBeTruthy();
+  expect(screen.getByText('Lan (0:42)')).toBeTruthy();
   allowed = false;
   await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
   expect(screen.queryByText('Lan phụ trách demo.')).toBeNull();
-  expect(screen.getByRole('status').textContent).toContain('không còn được chia sẻ');
+  expect(screen.getByRole('status').textContent).toContain('no longer shared');
   mounted!.unmount(); expect(signals.at(-1)!.aborted).toBe(true);
 });
 
@@ -52,5 +52,5 @@ it('keeps untrusted source markup as text and clears quotes when revalidation fa
   online = false;
   await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
   expect(screen.queryByText('<img src=x onerror=alert(1)>')).toBeNull();
-  expect(screen.getByRole('status').textContent).toContain('Chưa kiểm tra được nguồn');
+  expect(screen.getByRole('status').textContent).toContain('Could not verify sources');
 });

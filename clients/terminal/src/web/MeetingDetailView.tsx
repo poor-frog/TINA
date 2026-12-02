@@ -2449,8 +2449,11 @@ export function MeetingDetailView({
                                     className={styles.outlineTime}
                                     onClick={() => {
                                       setSideTab("transcript");
-                                      if (chapter.segmentId) seekSegment(chapter.segmentId);
-                                      else playerRef.current?.seekToFragment(0, chapter.seconds);
+                                      if (chapter.segmentId && playableSegmentIds.has(chapter.segmentId)) {
+                                        seekSegment(chapter.segmentId);
+                                      } else {
+                                        playerRef.current?.seekToFragment(0, chapter.seconds);
+                                      }
                                     }}
                                   >
                                     <WebIcon name="play" size={10} />
