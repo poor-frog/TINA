@@ -8,7 +8,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { WebIcon } from "./Icons";
 import { emitWebToast } from "./lucian/webToast";
 import {
-  fetchMeetingKnowledgeSnapshot,
+  fetchMeetingFactsOnly,
   isNumericMeetingId,
   meetingKnowledgeBase,
 } from "./meetingKnowledgeClient";
@@ -40,11 +40,15 @@ function VoiceDraftItem({
   refresh: () => Promise<void>;
   onDirty: (id: string, dirty: boolean) => void;
 }) {
+  const [baseSnapshot, setBaseSnapshot] = useState({
+    revision: draft.revision,
+    title: draft.title,
+    details: draft.details,
+  });
   const [title, setTitle] = useState(draft.title);
   const [details, setDetails] = useState(draft.details);
   const [assignee, setAssignee] = useState("");
   const [due, setDue] = useState("");
-  const [revision, setRevision] = useState(draft.revision);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const openDoc = useOpenEntity();
@@ -57,15 +61,29 @@ function VoiceDraftItem({
     };
   }, []);
 
+  useEffect(() => {
+    // Auto-sync untouched drafts when server revision updates; keep dirty user edits as an explicit conflict.
+    if (!busy && title === baseSnapshot.title && details === baseSnapshot.details && !assignee && !due) {
+      setBaseSnapshot({ revision: draft.revision, title: draft.title, details: draft.details });
+      setTitle(draft.title);
+      setDetails(draft.details);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft.revision, draft.title, draft.details]);
+
   const isDirty =
     draft.status === "pending" &&
-    (busy || title !== draft.title || details !== draft.details || Boolean(assignee) || Boolean(due));
+    (busy ||
+      title !== baseSnapshot.title ||
+      details !== baseSnapshot.details ||
+      Boolean(assignee) ||
+      Boolean(due));
 
   useEffect(() => {
     onDirty(draft.id, isDirty);
   }, [draft.id, isDirty, onDirty]);
 
-  const conflict = draft.revision !== revision;
+  const conflict = draft.revision !== baseSnapshot.revision;
 
   async function submitReview(status: "approved" | "discarded") {
     if (busy || !verified || conflict) return;
@@ -76,7 +94,7 @@ function VoiceDraftItem({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          expected_revision: revision,
+          expected_revision: baseSnapshot.revision,
           status,
           title,
           details,
@@ -194,9 +212,9 @@ function VoiceDraftItem({
                 type="button"
                 className={styles.reviewInlineLink}
                 onClick={() => {
+                  setBaseSnapshot({ revision: draft.revision, title: draft.title, details: draft.details });
                   setTitle(draft.title);
                   setDetails(draft.details);
-                  setRevision(draft.revision);
                 }}
               >
                 Dùng bản mới nhất
@@ -294,6 +312,8 @@ export function MeetingVoiceDraftsCard({
     setError("");
     setNextOffset(null);
     setDirty(new Set());
+    hasPendingRef.current = false;
+    hadDraftsRef.current = false;
 
     async function load() {
       const ticket = ++serial;
@@ -308,6 +328,8 @@ export function MeetingVoiceDraftsCard({
         });
         if ([401, 403, 404].includes(response.status)) {
           if (!abort.signal.aborted && ticket === serial) {
+            hasPendingRef.current = false;
+            hadDraftsRef.current = false;
             setDrafts([]);
             setVerified(false);
             setError("");
@@ -322,6 +344,9 @@ export function MeetingVoiceDraftsCard({
         };
         if (!abort.signal.aborted && ticket === serial) {
           const rows = Array.isArray(value.drafts) ? value.drafts : [];
+          // Update refs synchronously so poll() sees pending drafts immediately on first load
+          hasPendingRef.current = rows.some((d) => d.status === "pending");
+          hadDraftsRef.current = rows.length > 0;
           setDrafts(rows);
           setVerified(true);
           setError("");
@@ -539,11 +564,19 @@ function FactReviewRow({
             type="button"
             className={styles.bubbleActBtn}
             aria-expanded={editing}
-            disabled={busy || item.stale}
+            disabled={busy}
             onClick={() => setEditing((v) => !v)}
           >
-            <WebIcon name="edit" size={12} />
-            <span>{editing ? "Ẩn sửa" : "Sửa & nguồn"}</span>
+            <WebIcon name={item.stale ? "eye" : "edit"} size={12} />
+            <span>
+              {item.stale
+                ? editing
+                  ? "Ẩn nguồn"
+                  : "Xem nguồn"
+                : editing
+                  ? "Ẩn sửa"
+                  : "Sửa & nguồn"}
+            </span>
           </button>
           {status !== "discarded" ? (
             <button
@@ -689,9 +722,9 @@ export function MeetingFactReviewsCard({
     if (!valid) return;
     const ticket = ++serialRef.current;
     try {
-      const snapshot = await fetchMeetingKnowledgeSnapshot(meetingId);
+      const facts = await fetchMeetingFactsOnly(meetingId);
       if (identityRef.current !== meetingId || ticket !== serialRef.current) return;
-      setItems(snapshot.facts);
+      setItems(facts);
       setVerified(true);
     } catch {
       if (identityRef.current === meetingId && ticket === serialRef.current) {
@@ -744,7 +777,7 @@ export function MeetingFactReviewsCard({
           <WebIcon name={expanded ? "chevronDown" : "chevronRight"} size={14} />
           <h3>Quyết định &amp; công việc cần duyệt</h3>
         </button>
-        <span className={styles.countTag}>
+        <span className={pendingCount > 0 ? styles.reviewBadgePending : styles.countTag}>
           {pendingCount > 0 ? `${pendingCount} chờ duyệt · ${items.length}` : `${items.length} đã rà`}
         </span>
       </div>

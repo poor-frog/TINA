@@ -3,7 +3,7 @@
  *    linked-doc filtering, citation audio dialog, Save-to-Wiki, `?answer=` deep link, no header toggle)
  *  - Left-column native review cards (`MeetingVoiceDraftsCard` & `MeetingFactReviewsCard`). */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, waitFor, cleanup, within } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, cleanup, within, act } from "@testing-library/react";
 import { compileSlashPrompt, filterSlashCommands } from "../lucian/LucianSlashPicker";
 import type { MeetingMock } from "../../surfaces/meetingModel";
 
@@ -451,10 +451,12 @@ describe("Integrated Ask Tina cited Q&A and left-column review cards", () => {
     empty.unmount();
 
     const reviewBodies: Array<Record<string, unknown>> = [];
+    const requestedUrls: string[] = [];
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
-      if (url === "/api/workspace/meeting-knowledge/69") {
-        return new Response(JSON.stringify({ documents: [], answers: [], segment_count: 1, facts }), { status: 200 });
+      requestedUrls.push(url);
+      if (url === "/api/workspace/meeting-knowledge/69?facts_only=true") {
+        return new Response(JSON.stringify({ facts }), { status: 200 });
       }
       if (url === "/api/workspace/meeting-knowledge/69/facts/review" && init?.method === "POST") {
         const body = JSON.parse(String(init.body));
@@ -482,6 +484,8 @@ describe("Integrated Ask Tina cited Q&A and left-column review cards", () => {
     );
 
     expect(await screen.findByText("Gửi tài liệu kiến trúc cho team")).toBeTruthy();
+    expect(requestedUrls).toContain("/api/workspace/meeting-knowledge/69?facts_only=true");
+    expect(requestedUrls).not.toContain("/api/workspace/meeting-knowledge/69");
     fireEvent.click(screen.getByRole("button", { name: /Sửa & nguồn/i }));
     expect(screen.getByText("Nhớ gửi tài liệu kiến trúc chiều nay nhé.")).toBeTruthy();
 
@@ -502,5 +506,254 @@ describe("Integrated Ask Tina cited Q&A and left-column review cards", () => {
     });
     expect(onFactReviewed).toHaveBeenCalledTimes(1);
     expect(await screen.findByText("Đã duyệt")).toBeTruthy();
+  });
+
+  it("allows inspecting stale fact evidence without enabling edits", async () => {
+    const staleFacts = [
+      {
+        fact: {
+          id: "f-stale",
+          type: "decision",
+          text: "Chốt lịch release thứ 6",
+          evidence: [
+            {
+              segment_id: "seg-11",
+              quote: "Thứ 6 sẽ phát hành bản chính thức.",
+              speaker_name: "Linh",
+              start_ms: 60_000,
+            },
+          ],
+        },
+        fingerprint: "fp-stale",
+        stale: true,
+        review: null,
+      },
+    ];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).endsWith("?facts_only=true")) {
+        return new Response(JSON.stringify({ facts: staleFacts }), { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+
+    const onSeekSegment = vi.fn();
+    render(<MeetingFactReviewsCard meetingId="69" defaultExpanded onSeekSegment={onSeekSegment} />);
+    expect(await screen.findByText("Chốt lịch release thứ 6")).toBeTruthy();
+
+    const viewSourceBtn = screen.getByRole("button", { name: /Xem nguồn/i }) as HTMLButtonElement;
+    expect(viewSourceBtn.disabled).toBe(false);
+    fireEvent.click(viewSourceBtn);
+
+    expect(screen.getByText("Thứ 6 sẽ phát hành bản chính thức.")).toBeTruthy();
+    expect((screen.getByLabelText("Nội dung đề xuất") as HTMLTextAreaElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: /Lưu & Duyệt/i }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Nghe trong transcript" }));
+    expect(onSeekSegment).toHaveBeenCalledWith("seg-11");
+  });
+
+  it("polls post-phase pending Voice Drafts and auto-syncs untouched revisions without false conflict", async () => {
+    vi.useFakeTimers();
+    try {
+      let callCount = 0;
+      globalThis.fetch = vi.fn(async () => {
+        callCount += 1;
+        const draft =
+          callCount === 1
+            ? {
+                id: "vd-poll",
+                kind: "task",
+                title: "Bản đầu tiên",
+                details: "Chi tiết v1",
+                status: "pending",
+                revision: 1,
+                path: null,
+              }
+            : {
+                id: "vd-poll",
+                kind: "task",
+                title: "Bản cập nhật từ server",
+                details: "Chi tiết v2",
+                status: "pending",
+                revision: 2,
+                path: null,
+              };
+        return new Response(JSON.stringify({ drafts: [draft] }), { status: 200 });
+      }) as typeof fetch;
+
+      render(<MeetingVoiceDraftsCard meetingId="69" isLive={false} />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      expect(callCount).toBe(1);
+      expect((screen.getByLabelText("Tiêu đề bản nháp voice") as HTMLInputElement).value).toBe("Bản đầu tiên");
+
+      // Advance 5s: post-phase polling MUST fire because initial load had a pending draft
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5100);
+      });
+      expect(callCount).toBeGreaterThanOrEqual(2);
+      // Untouched form auto-syncs cleanly without showing a false conflict banner
+      expect((screen.getByLabelText("Tiêu đề bản nháp voice") as HTMLInputElement).value).toBe(
+        "Bản cập nhật từ server",
+      );
+      expect(screen.queryByText(/Bản nháp đã thay đổi ở nơi khác/)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears ?answer= on dismiss, preserves cited docs on Retry, keeps Coach Me / /draft on chat, orders @ by mode, and guards >2000-char cited prompts", async () => {
+    window.history.replaceState({}, "", `/meetings/69?answer=${ANSWER_HEX}`);
+    const askBodies: Array<Record<string, unknown>> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/workspace/meeting-knowledge/69") {
+        return new Response(
+          JSON.stringify({
+            documents: [{ path: "wiki/release-plan.md", title: "Release Plan" }],
+            answers: [sampleAnswer()],
+            segment_count: 5,
+            facts: [],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url === "/api/workspace/meeting-knowledge/69/ask" && init?.method === "POST") {
+        askBodies.push(JSON.parse(String(init.body)));
+        return new Response(JSON.stringify(sampleAnswer()), { status: 200 });
+      }
+      if (url === `/api/workspace/meeting-knowledge/69/answers/${ANSWER_HEX}`) {
+        return new Response(JSON.stringify(sampleAnswer()), { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+
+    const { rerender } = render(
+      <MeetingSidePanel
+        meetingId="69"
+        meeting={SAMPLE_MEETINGS[0]}
+        meetings={SAMPLE_MEETINGS}
+        firstName="Kỳ"
+        meetingsOnly={false}
+        sideTab="ask"
+        onSideTabChange={() => undefined}
+        lines={[{ id: "seg-42", t: "01:35", speaker: "Linh", text: "Test line" }]}
+        processedNotes={[]}
+        voiceReplies={[]}
+        isLive={false}
+        language="vi"
+        translationSnapshot={null}
+        translationError=""
+        onRetryTranslation={() => undefined}
+        speakerFilter=""
+        questionsOnly={false}
+        trackerFilter=""
+        onClearSpeaker={() => undefined}
+        onClearQuestions={() => undefined}
+        onClearTracker={() => undefined}
+        playableSegmentIds={new Set()}
+        activeSegmentId={null}
+        pendingPrompt={null}
+        onConsumePendingPrompt={() => undefined}
+      />,
+    );
+
+    // 1. Pinned ?answer= card retries WITH original cited document path preserved
+    const pinnedCard = await screen.findByTestId("cited-answer-card");
+    fireEvent.click(within(pinnedCard).getByRole("button", { name: "Hỏi lại với trích dẫn" }));
+    await waitFor(() => expect(askBodies).toHaveLength(1));
+    expect(askBodies[0].documents).toEqual(["wiki/release-plan.md"]);
+
+    // 2. Dismissing pinned ?answer= removes ?answer= from URL and stays dismissed across tab toggles
+    fireEvent.click(within(pinnedCard).getByRole("button", { name: "Đóng thẻ trích dẫn" }));
+    expect(window.location.search).toBe("");
+    rerender(
+      <MeetingSidePanel
+        meetingId="69"
+        meeting={SAMPLE_MEETINGS[0]}
+        meetings={SAMPLE_MEETINGS}
+        firstName="Kỳ"
+        meetingsOnly={false}
+        sideTab="transcript"
+        onSideTabChange={() => undefined}
+        lines={[{ id: "seg-42", t: "01:35", speaker: "Linh", text: "Test line" }]}
+        processedNotes={[]}
+        voiceReplies={[]}
+        isLive={false}
+        language="vi"
+        translationSnapshot={null}
+        translationError=""
+        onRetryTranslation={() => undefined}
+        speakerFilter=""
+        questionsOnly={false}
+        trackerFilter=""
+        onClearSpeaker={() => undefined}
+        onClearQuestions={() => undefined}
+        onClearTracker={() => undefined}
+        playableSegmentIds={new Set()}
+        activeSegmentId={null}
+        pendingPrompt={null}
+        onConsumePendingPrompt={() => undefined}
+      />,
+    );
+    rerender(
+      <MeetingSidePanel
+        meetingId="69"
+        meeting={SAMPLE_MEETINGS[0]}
+        meetings={SAMPLE_MEETINGS}
+        firstName="Kỳ"
+        meetingsOnly={false}
+        sideTab="ask"
+        onSideTabChange={() => undefined}
+        lines={[{ id: "seg-42", t: "01:35", speaker: "Linh", text: "Test line" }]}
+        processedNotes={[]}
+        voiceReplies={[]}
+        isLive={false}
+        language="vi"
+        translationSnapshot={null}
+        translationError=""
+        onRetryTranslation={() => undefined}
+        speakerFilter=""
+        questionsOnly={false}
+        trackerFilter=""
+        onClearSpeaker={() => undefined}
+        onClearQuestions={() => undefined}
+        onClearTracker={() => undefined}
+        playableSegmentIds={new Set()}
+        activeSegmentId={null}
+        pendingPrompt={null}
+        onConsumePendingPrompt={() => undefined}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: "Đóng thẻ trích dẫn" })).toBeNull();
+
+    // 3. Normal chat `@` prioritizes Today / docs / speakers before older meetings; Cite mode prioritizes linked docs + meetings
+    const textarea = screen.getByRole("combobox", { name: /Ask Tina about this meeting/i }) as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "@", selectionStart: 1 } });
+    const normalOptions = within(await screen.findByTestId("lucian-mention-popover"))
+      .getAllByRole("option")
+      .map((el) => el.textContent || "");
+    expect(normalOptions[0]).not.toContain("Backend Architecture");
+
+    fireEvent.click(screen.getByRole("button", { name: /Trích nguồn/i }));
+    fireEvent.change(textarea, { target: { value: "@", selectionStart: 1 } });
+    const citedOptions = within(await screen.findByTestId("lucian-mention-popover"))
+      .getAllByRole("option")
+      .map((el) => el.textContent || "");
+    expect(citedOptions[0]).toContain("Release Plan");
+    expect(citedOptions[1]).toContain("Backend Architecture");
+
+    // 4. `/draft` while Cite mode is ON still routes to Ask Tina streaming chat (NOT `/ask`!)
+    fireEvent.change(textarea, { target: { value: "/draft email follow-up", selectionStart: 21 } });
+    fireEvent.submit(textarea.closest("form")!);
+    await waitFor(() => expect(mockStreamChatTurn).toHaveBeenCalledTimes(1));
+    expect(askBodies).toHaveLength(1);
+
+    // 5. >2000-char cited prompt surfaces clean client-side limit error instead of raw 422
+    const longPrompt = "a".repeat(2005);
+    fireEvent.change(textarea, { target: { value: longPrompt, selectionStart: longPrompt.length } });
+    fireEvent.submit(textarea.closest("form")!);
+    expect(await screen.findByText(/vượt quá giới hạn 2000 ký tự/i)).toBeTruthy();
+    expect(askBodies).toHaveLength(1);
   });
 });

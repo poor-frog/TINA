@@ -29,6 +29,7 @@ export interface MeetingKnowledgeSnapshot {
 
 export const MAX_CITED_EXTRA_MEETINGS = 4;
 export const MAX_CITED_DOCUMENTS = 8;
+export const MAX_CITED_QUESTION_CHARS = 2000;
 
 export function meetingKnowledgeBase(meetingId: string): string {
   return `/api/workspace/meeting-knowledge/${encodeURIComponent(meetingId)}`;
@@ -42,10 +43,30 @@ async function readDetail(response: Response, fallback: string): Promise<string>
   try {
     const body = (await response.json()) as { detail?: unknown };
     if (typeof body?.detail === "string" && body.detail.trim()) return body.detail;
+    if (Array.isArray(body?.detail) && body.detail.length > 0) {
+      const first = body.detail[0] as { msg?: unknown; loc?: unknown };
+      if (typeof first?.msg === "string" && first.msg.trim()) {
+        const loc = Array.isArray(first.loc) ? first.loc[first.loc.length - 1] : null;
+        return loc ? `${String(loc)}: ${first.msg}` : first.msg;
+      }
+    }
   } catch {
     // ignore invalid json
   }
   return fallback;
+}
+
+export async function fetchMeetingFactsOnly(
+  meetingId: string,
+  signal?: AbortSignal,
+): Promise<FactItem[]> {
+  const base = meetingKnowledgeBase(meetingId);
+  const r = await fetch(`${base}?facts_only=true`, { cache: "no-store", signal });
+  if (!r.ok) {
+    throw new Error(await readDetail(r, "Chưa đọc được đề xuất từ transcript."));
+  }
+  const raw = (await r.json()) as { facts?: FactItem[] };
+  return Array.isArray(raw.facts) ? raw.facts : [];
 }
 
 export async function fetchMeetingKnowledgeSnapshot(
@@ -99,9 +120,18 @@ export async function askMeetingCitedQuestion(
   payload: { question: string; documents?: string[]; meeting_ids?: number[] },
   signal?: AbortSignal,
 ): Promise<CitedAnswerData> {
+  const question = payload.question.trim();
+  if (!question) {
+    throw new Error("Vui lòng nhập câu hỏi.");
+  }
+  if (question.length > MAX_CITED_QUESTION_CHARS) {
+    throw new Error(
+      `Câu hỏi vượt quá giới hạn ${MAX_CITED_QUESTION_CHARS} ký tự của chế độ trích nguồn.`,
+    );
+  }
   const base = meetingKnowledgeBase(meetingId);
   const body: { question: string; documents: string[]; meeting_ids?: number[] } = {
-    question: payload.question.trim(),
+    question,
     documents: (payload.documents ?? []).slice(0, MAX_CITED_DOCUMENTS),
   };
   if (payload.meeting_ids && payload.meeting_ids.length > 0) {

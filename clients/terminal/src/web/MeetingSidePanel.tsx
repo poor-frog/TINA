@@ -128,10 +128,17 @@ const STARTERS = [
   "Identify the key decisions made.",
 ];
 
+const CITED_STARTERS = [
+  "Các quyết định đã chốt trong cuộc họp này là gì?",
+  "Ai phụ trách những đầu việc nào và hạn ra sao?",
+];
+
 const QUICK_CHIPS = [
   { label: "Coach Me", prompt: "Analyze my speaking pace, clarity, and participation balance in this meeting and suggest concrete coaching tips." },
   { label: "Follow-up Email", prompt: "Draft a concise follow-up email summarizing the key decisions and next steps from this meeting." },
 ];
+
+const CHAT_ONLY_SLASH_RE = /^\/(research|prep|brief|draft|routine)(?:\s|$)/i;
 
 function defaultMeetingSessionId(meetingId: string): string {
   return `meeting-${meetingId}`;
@@ -270,6 +277,7 @@ export function MeetingSidePanel({
   const [activeSourceModal, setActiveSourceModal] = useState<{
     answer: CitedAnswerData;
     source: MeetingWikiCitation;
+    verifying: boolean;
   } | null>(null);
   const [messages, setMessages] = useState<SideMessage[]>([]);
   const [draft, setDraft] = useState("");
@@ -302,6 +310,9 @@ export function MeetingSidePanel({
   const meetingIdRef = useRef(meetingId);
   meetingIdRef.current = meetingId;
   const knowledgeSerialRef = useRef(0);
+  const knowledgeLoadedRef = useRef(false);
+  const loadedSnapshotMeetingRef = useRef<string | null>(null);
+  const inspectSerialRef = useRef(0);
   const hiddenRef = useRef(hidden);
   hiddenRef.current = hidden;
   const sideTabRef = useRef(sideTab);
@@ -354,14 +365,35 @@ export function MeetingSidePanel({
         extraPeople.push({ name: speaker });
       }
     }
-    return buildMentionCatalog({
+    const base = buildMentionCatalog({
       meetings: otherMeetings,
       workspaceDocs: mergedWorkspaceDocs,
       extraPeople,
       includeScheduleOption: true,
       includeTasksShortcut: true,
     });
-  }, [lines, meeting?.attendees, meeting?.participants, mergedWorkspaceDocs, otherMeetings]);
+    const linkedPathSet = new Set(linkedDocs.map((d) => d.path));
+    if (citeMode) {
+      // In Cite mode, prioritize linked meeting docs and other meetings at the top of `@`.
+      const linkedItems: MentionTarget[] = [];
+      const meetingItems: MentionTarget[] = [];
+      const rest: MentionTarget[] = [];
+      for (const item of base) {
+        if (item.docPath && linkedPathSet.has(item.docPath)) linkedItems.push(item);
+        else if (item.kind === "meeting") meetingItems.push(item);
+        else rest.push(item);
+      }
+      return [...linkedItems, ...meetingItems, ...rest];
+    }
+    // In regular meeting chat, surface speakers, Today, tasks & docs before older meetings (still searchable by `@`).
+    const nonMeetings: MentionTarget[] = [];
+    const meetingItems: MentionTarget[] = [];
+    for (const item of base) {
+      if (item.kind === "meeting") meetingItems.push(item);
+      else nonMeetings.push(item);
+    }
+    return [...nonMeetings, ...meetingItems];
+  }, [citeMode, lines, linkedDocs, meeting?.attendees, meeting?.participants, mergedWorkspaceDocs, otherMeetings]);
 
   const handlePickMentionExtra = useCallback((item: MentionTarget) => {
     if (item.kind === "schedule") setIncludeSchedule(true);
@@ -376,7 +408,7 @@ export function MeetingSidePanel({
     setValue: setDraft,
     textareaRef: draftInputRef,
     mentionCatalog,
-    mentionLimit: 8,
+    mentionLimit: 10,
     allowedSlashIds: MEETING_SLASH_IDS,
     mentionedTargets: mentionedItems,
     setMentionedTargets: setMentionedItems,
@@ -618,6 +650,9 @@ export function MeetingSidePanel({
     setKnowledgeError("");
     setShowSavedCited(false);
     setActiveSourceModal(null);
+    knowledgeLoadedRef.current = false;
+    loadedSnapshotMeetingRef.current = null;
+    inspectSerialRef.current++;
     setPinnedAnswerId(typeof window !== "undefined" ? wikiAnswerIdFromSearch(window.location.search) : null);
 
     if (meetingsOnly) return;
@@ -787,6 +822,7 @@ export function MeetingSidePanel({
           linkedAnswerId: linkedId ?? undefined,
         });
         if (meetingIdRef.current !== meetingId || ticket !== knowledgeSerialRef.current) return null;
+        knowledgeLoadedRef.current = true;
         setLinkedDocs(snapshot.documents);
         setSelectedLinkedDocs((cur) => cur.filter((p) => snapshot.documents.some((d) => d.path === p)));
         setSavedCitedAnswers(snapshot.answers);
@@ -820,10 +856,26 @@ export function MeetingSidePanel({
 
   useEffect(() => {
     if (meetingsOnly || sideTab !== "ask" || !isNumericMeetingId(meetingId)) return;
+    if (loadedSnapshotMeetingRef.current === meetingId) return;
+    loadedSnapshotMeetingRef.current = meetingId;
     const linked = typeof window !== "undefined" ? wikiAnswerIdFromSearch(window.location.search) : null;
     if (linked) setPinnedAnswerId(linked);
     void loadKnowledgeSnapshot(linked, { reportError: Boolean(linked) });
   }, [loadKnowledgeSnapshot, meetingId, meetingsOnly, sideTab]);
+
+  const dismissPinnedAnswer = useCallback(() => {
+    setPinnedAnswerId(null);
+    if (typeof window === "undefined") return;
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has("answer")) {
+        url.searchParams.delete("answer");
+        window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+      }
+    } catch {
+      /* ignore sandboxed history */
+    }
+  }, []);
 
   useEffect(() => {
     if (!pinnedAnswerId) return;
@@ -884,22 +936,40 @@ export function MeetingSidePanel({
 
   const inspectCitation = useCallback(
     async (answer: CitedAnswerData, citation: MeetingWikiCitation) => {
-      let current = answer;
-      if (isNumericMeetingId(meetingId)) {
-        try {
-          const fresh = await fetchCitedAnswerState(meetingId, answer.id);
-          if (meetingIdRef.current !== meetingId) return;
-          current = fresh;
-          setKnowledgeVerified(true);
-          syncCitedAnswerIntoState(fresh);
-        } catch {
-          if (meetingIdRef.current !== meetingId) return;
-          setKnowledgeVerified(false);
-        }
+      const ticket = ++inspectSerialRef.current;
+      const shouldVerify = isNumericMeetingId(meetingId);
+      setActiveSourceModal({ answer, source: citation, verifying: shouldVerify });
+      if (!shouldVerify) return;
+      try {
+        const fresh = await fetchCitedAnswerState(meetingId, answer.id);
+        if (meetingIdRef.current !== meetingId || ticket !== inspectSerialRef.current) return;
+        setKnowledgeVerified(true);
+        syncCitedAnswerIntoState(fresh);
+        setActiveSourceModal({ answer: fresh, source: citation, verifying: false });
+      } catch {
+        if (meetingIdRef.current !== meetingId || ticket !== inspectSerialRef.current) return;
+        setKnowledgeVerified(false);
+        setActiveSourceModal({ answer, source: citation, verifying: false });
       }
-      setActiveSourceModal({ answer: current, source: citation });
     },
     [meetingId, syncCitedAnswerIntoState],
+  );
+
+  const retryDocumentsForAnswer = useCallback(
+    (ans: CitedAnswerData): string[] => {
+      const docPaths = Array.from(
+        new Set(
+          ans.sources
+            .filter((s) => s.kind === "document" && Boolean(s.path))
+            .map((s) => s.path!),
+        ),
+      );
+      if (docPaths.length === 0) return [];
+      if (!knowledgeLoadedRef.current) return docPaths;
+      const linkedSet = new Set(linkedDocs.map((d) => d.path));
+      return docPaths.filter((p) => linkedSet.has(p));
+    },
+    [linkedDocs],
   );
 
   const toggleCiteMode = useCallback(() => {
@@ -963,10 +1033,16 @@ export function MeetingSidePanel({
         }
         meetingIds = rawMeetingIds.slice(0, MAX_CITED_EXTRA_MEETINGS);
 
-        const linkedSet = new Set(linkedDocs.map((d) => d.path));
+        let effectiveLinkedDocs = linkedDocs;
         const mentionedDocs = mentions
           .filter((m) => Boolean(m.docPath))
           .map((m) => m.docPath!);
+        if (mentionedDocs.length > 0 && !knowledgeLoadedRef.current) {
+          const snap = await loadKnowledgeSnapshot(pinnedAnswerId);
+          if (meetingIdRef.current !== meetingId) return;
+          if (snap) effectiveLinkedDocs = snap.documents;
+        }
+        const linkedSet = new Set(effectiveLinkedDocs.map((d) => d.path));
         const validMentionDocs = mentionedDocs.filter((p) => linkedSet.has(p));
         const unlinkedCount = mentionedDocs.length - validMentionDocs.length;
         if (unlinkedCount > 0) {
@@ -1053,7 +1129,7 @@ export function MeetingSidePanel({
         }
       }
     },
-    [closePickers, linkedDocs, meetingId, onSideTabChange, selectedLinkedDocs],
+    [closePickers, linkedDocs, loadKnowledgeSnapshot, meetingId, onSideTabChange, pinnedAnswerId, selectedLinkedDocs],
   );
 
   const startNewChat = useCallback(() => {
@@ -1083,6 +1159,7 @@ export function MeetingSidePanel({
       opts?: {
         mentions?: MentionTarget[];
         forceCite?: boolean;
+        forceChat?: boolean;
         citedDocuments?: string[];
         citedMeetingIds?: number[];
       },
@@ -1113,9 +1190,18 @@ export function MeetingSidePanel({
             return next;
           });
         } else if (compiled.commandId === "save") {
-          const lastAgent = [...messagesRef.current].reverse().find((m) => m.role === "agent" && m.text.trim());
+          const lastAgent = [...messagesRef.current]
+            .reverse()
+            .find((m) => m.role === "agent" && (m.text.trim() || m.citedAnswer));
           if (!lastAgent) {
             emitWebToast({ message: "Chưa có câu trả lời nào của Tina để lưu.", tone: "info" });
+          } else if (lastAgent.citedAnswer) {
+            emitWebToast({
+              message: lastAgent.citedAnswer.saved_path
+                ? `Câu trả lời trích dẫn này đã được lưu tại ${lastAgent.citedAnswer.saved_path}.`
+                : "Bấm nút 'Lưu vào Wiki' ngay dưới câu trả lời trích dẫn để lưu kèm nguồn xác thực.",
+              tone: "info",
+            });
           } else {
             void saveSideReply(lastAgent.text, lastAgent.id);
           }
@@ -1127,7 +1213,11 @@ export function MeetingSidePanel({
         return;
       }
 
-      const wantsCite = Boolean(opts?.forceCite || compiled.cite || (citeMode && !compiled.research));
+      const isFreeformAgentSlash = CHAT_ONLY_SLASH_RE.test(prompt);
+      const wantsCite = Boolean(
+        !opts?.forceChat &&
+          (opts?.forceCite || compiled.cite || (citeMode && !compiled.research && !isFreeformAgentSlash)),
+      );
       if (wantsCite) {
         historyRef.current?.abort();
         historyRef.current = null;
@@ -1498,13 +1588,13 @@ export function MeetingSidePanel({
                         showQuestion
                         highlight
                         busy={busy}
-                        onDismiss={() => setPinnedAnswerId(null)}
+                        onDismiss={dismissPinnedAnswer}
                         onInspectCitation={(ans, cit) => void inspectCitation(ans, cit)}
                         onAnswerUpdated={syncCitedAnswerIntoState}
                         onRetry={() =>
                           void sendPrompt(pinnedAnswer.question, {
                             forceCite: true,
-                            citedDocuments: [],
+                            citedDocuments: retryDocumentsForAnswer(pinnedAnswer),
                             citedMeetingIds: pinnedAnswer.meeting_ids ?? [],
                           })
                         }
@@ -1555,7 +1645,7 @@ export function MeetingSidePanel({
                             onRetry={() =>
                               void sendPrompt(ans.question, {
                                 forceCite: true,
-                                citedDocuments: [],
+                                citedDocuments: retryDocumentsForAnswer(ans),
                                 citedMeetingIds: ans.meeting_ids ?? [],
                               })
                             }
@@ -1571,14 +1661,18 @@ export function MeetingSidePanel({
                     <>
                       <div className={styles.askHero}>
                         <span className={styles.askHeroIcon} aria-hidden="true">
-                          <WebIcon name="sparkleSmall" size={22} />
+                          <WebIcon name={citeMode ? "shield" : "sparkleSmall"} size={22} />
                         </span>
                         <h2>Hi {firstName}!</h2>
-                        <p>Ask anything about this meeting</p>
+                        <p>
+                          {citeMode
+                            ? "Hỏi đáp kèm trích dẫn nguồn & nghe lại audio gốc"
+                            : "Ask anything about this meeting"}
+                        </p>
                       </div>
 
                       <div className={styles.starterList}>
-                        {STARTERS.map((starter) => (
+                        {(citeMode ? CITED_STARTERS : STARTERS).map((starter) => (
                           <button
                             key={starter}
                             type="button"
@@ -1596,7 +1690,7 @@ export function MeetingSidePanel({
                             key={chip.label}
                             type="button"
                             className={styles.skillChip}
-                            onClick={() => void sendPrompt(chip.prompt)}
+                            onClick={() => void sendPrompt(chip.prompt, { forceChat: true })}
                           >
                             <WebIcon name="sparkleSmall" size={13} />
                             <span>{chip.label}</span>
@@ -2266,7 +2360,11 @@ export function MeetingSidePanel({
         meetingId={meetingId}
         active={activeSourceModal}
         verified={knowledgeVerified}
-        onClose={() => setActiveSourceModal(null)}
+        verifying={Boolean(activeSourceModal?.verifying)}
+        onClose={() => {
+          inspectSerialRef.current++;
+          setActiveSourceModal(null);
+        }}
         onJumpToSegment={
           onSegmentClick
             ? (segId) => {

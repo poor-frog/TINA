@@ -265,12 +265,14 @@ export function CitedSourceDialog({
   meetingId,
   active,
   verified,
+  verifying = false,
   onClose,
   onJumpToSegment,
 }: {
   meetingId: string;
   active: { answer: CitedAnswerData; source: MeetingWikiCitation } | null;
   verified: boolean;
+  verifying?: boolean;
   onClose: () => void;
   onJumpToSegment?: (segmentId: string) => void;
 }) {
@@ -293,7 +295,7 @@ export function CitedSourceDialog({
     }
   }, [active]);
 
-  const outdated = !verified || Boolean(active?.answer.stale);
+  const outdated = !verifying && (!verified || Boolean(active?.answer.stale));
   const src = active?.source;
   const sameMeetingSegment =
     src?.kind === "transcript" &&
@@ -313,6 +315,9 @@ export function CitedSourceDialog({
     <dialog
       ref={dialogRef}
       onClose={onClose}
+      onClick={(e) => {
+        if (e.target === dialogRef.current) closeModal();
+      }}
       aria-label="Nguồn trích dẫn"
       className={styles.sourceDialog}
     >
@@ -330,6 +335,12 @@ export function CitedSourceDialog({
             </button>
           </div>
 
+          {verifying && (
+            <p role="status" className={styles.citedMetaText}>
+              Đang kiểm tra lại nguồn gốc…
+            </p>
+          )}
+
           {outdated && (
             <p role="alert" className={styles.citedWarnText}>
               Nguồn đã thay đổi hoặc chưa kiểm tra được. Đoạn dưới là bản được dùng khi trả lời.
@@ -346,7 +357,7 @@ export function CitedSourceDialog({
 
           <blockquote className={styles.sourceDialogQuote}>{src.quote}</blockquote>
 
-          {!outdated && src.kind === "transcript" && (
+          {!verifying && !outdated && src.kind === "transcript" && (
             src.audio_available && src.segment_id ? (
               <div className={styles.sourceDialogAudio}>
                 <audio

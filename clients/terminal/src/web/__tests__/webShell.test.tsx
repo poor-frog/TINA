@@ -691,7 +691,7 @@ describe("WebShell production UI (Option A & Option B)", () => {
       if (/\/api\/workspace\/meeting-knowledge\/\d+\/voice-drafts/.test(url)) {
         return new Response(JSON.stringify({ drafts: [] }), { status: 200 });
       }
-      if (/\/api\/workspace\/meeting-knowledge\/\d+$/.test(url)) {
+      if (/\/api\/workspace\/meeting-knowledge\/\d+(?:\?|$)/.test(url)) {
         return new Response(
           JSON.stringify({ documents: [], answers: [], segment_count: 1, facts: [] }),
           { status: 200 },

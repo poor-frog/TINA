@@ -465,7 +465,8 @@ export function MeetingDetailView({
   useEffect(() => {
     if (!fullscreenSide && !fullscreenDoc) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || renameOpen || moreMenuOpen || toolsMenuOpen) return;
+      if (e.key !== "Escape" || e.defaultPrevented || renameOpen || moreMenuOpen || toolsMenuOpen) return;
+      if (document.querySelector("dialog[open]")) return;
       const tag = (document.activeElement as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       setFullscreenSide(false);
