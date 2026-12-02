@@ -1,4 +1,5 @@
 "use client";
+import { RotateCw } from "lucide-react";
 import type { ReactNode } from "react";
 
 export type WebIconName =
@@ -77,7 +78,7 @@ export type WebIconName =
   | "network"
   | "puzzle";
 
-const PATHS: Record<WebIconName, ReactNode> = {
+const PATHS: Record<Exclude<WebIconName, "refresh">, ReactNode> = {
   home: (
     <>
       <path d="M3 10.5 12 3l9 7.5" />
@@ -219,12 +220,6 @@ const PATHS: Record<WebIconName, ReactNode> = {
   trash: <path d="M3 6h18M8 6V4h8v2m-11 0 1 14h12l1-14M10 11v5M14 11v5" />,
   play: <path d="M7 4.5v15l13-7.5-13-7.5Z" />,
   stop: <rect x="6" y="6" width="12" height="12" rx="2" />,
-  refresh: (
-    <>
-      <path d="M20 11a8 8 0 1 0 2 5.3" />
-      <path d="M20 4v7h-7" />
-    </>
-  ),
   check: <path d="m4.5 12.5 5 5 10-11" />,
   users: (
     <>
@@ -475,6 +470,10 @@ export function WebIcon({
   strokeWidth?: number;
   className?: string;
 }) {
+  if (name === "refresh") {
+    return <RotateCw size={size} strokeWidth={strokeWidth} className={className} aria-hidden="true" />;
+  }
+
   return (
     <svg
       width={size}

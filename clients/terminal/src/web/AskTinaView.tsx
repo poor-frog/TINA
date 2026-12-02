@@ -3,7 +3,7 @@
  *  MCP Tool Approval cards (`/api/chat/approval`), confirmed `/routine` creation, Copy/Share
  *  message actions, parsed context pills, and searchable `/api/sessions` history. */
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent } from "react";
-import { Check, Clock, Copy, PanelRightClose, PanelRightOpen } from "lucide-react";
+import { BookCheck, BookPlus, Check, Clock, Copy, PanelRightClose, PanelRightOpen, Paperclip } from "lucide-react";
 import { WebIcon } from "./Icons";
 import "./ask-action-icons.css";
 import { RoutineCreateDialog } from "./RoutineCreateDialog";
@@ -2002,7 +2002,11 @@ export function AskTinaView({
                             disabled={Boolean(savingMsgIds[msg.id])}
                             onClick={() => void saveMessageToKnowledge(msg.text, msg.id)}
                           >
-                            <WebIcon name={actionFeedback[msg.id] === "Saved" ? "check" : "bookOpen"} size={13} />
+                            {!savingMsgIds[msg.id] && actionFeedback[msg.id] === "Saved" ? (
+                              <BookCheck size={13} strokeWidth={1.6} aria-hidden="true" />
+                            ) : (
+                              <BookPlus size={13} strokeWidth={1.6} aria-hidden="true" />
+                            )}
                             <span>
                               {savingMsgIds[msg.id]
                                 ? "Saving…"
@@ -2173,7 +2177,7 @@ export function AskTinaView({
                   disabled={busy || uploading || historyLoading}
                   onClick={() => fileInputRef.current?.click()}
                 >
-                  <WebIcon name="upload" size={15} />
+                  <Paperclip size={15} strokeWidth={1.6} aria-hidden="true" />
                 </button>
                 {includeSchedule && !mentionedTargets.some((m) => m.kind === "schedule") && (
                   <span className="ux u451-m" title="Today's and upcoming schedule is included in this chat">

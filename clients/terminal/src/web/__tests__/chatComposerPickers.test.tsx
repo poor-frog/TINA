@@ -543,12 +543,15 @@ describe("chatComposerPickers — component integration", () => {
     // 5. Double-clicking Save only writes once while in-flight
     const saveBtns = screen.getAllByRole("button", { name: "Save response to Knowledge" });
     const saveBtn = saveBtns[saveBtns.length - 1] as HTMLButtonElement;
+    expect(saveBtn.querySelector(".lucide-book-plus")).toBeTruthy();
     fireEvent.click(saveBtn);
     fireEvent.click(saveBtn);
     expect(mockSaveWorkspaceDocument).toHaveBeenCalledTimes(1);
     expect(saveBtn.disabled).toBe(true);
+    expect(saveBtn.querySelector(".lucide-book-check")).toBeNull();
     resolveSave();
     await waitFor(() => expect(saveBtn.disabled).toBe(false));
+    expect(saveBtn.querySelector(".lucide-book-check")).toBeTruthy();
   });
 
   it("Drawer and SidePanel close popovers on blur, toggle @ without duplicating, sync chip removal, and keep draft on invalid slash", async () => {
