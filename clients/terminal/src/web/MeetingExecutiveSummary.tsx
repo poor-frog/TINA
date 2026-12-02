@@ -1,10 +1,10 @@
 "use client";
-/** MeetingExecutiveSummary — Editorial Executive Brief card for MeetingDetailView Notes tab.
- *  Parses `- **Topic:** Description` lists into clean scannable topic rows (eliminating raw
- *  Markdown syntax), falls back to `<Markdown>` for richer prose/headings/tables, supports
- *  collapsible long summaries, inline edit/save via `POST /api/meetings/{id}/annotate`,
- *  one-click Save to Knowledge, Copy, and Ask Tina Vietnamese rewrite. */
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+/** MeetingExecutiveSummary — Editorial brief section for MeetingDetailView Notes tab.
+ *  Parses `- **Topic:** Description` lists into a scannable hairline `<dl>` brief (no raw
+ *  Markdown syntax, no card-in-card chrome or decorative dots), falls back to `<Markdown>`
+ *  for richer prose/headings/tables, supports collapsible long briefs, inline edit/save via
+ *  `POST /api/meetings/{id}/annotate`, Save to Wiki, Copy, and Ask Tina rewrite. */
+import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { WebIcon } from "./Icons";
 import { Markdown } from "../ui-kit/Markdown";
 import { saveReplyToKnowledge } from "./chatComposerUtils";
@@ -26,12 +26,12 @@ export type ParsedExecutiveSummary =
   | { kind: "topics"; lead?: string; items: ExecutiveSummaryTopic[] }
   | { kind: "markdown"; markdown: string };
 
-const COMPLEX_MARKDOWN_RE = /(^|\n)\s*(#{1,6}\s|```|\|[^\n]+\||\s{2,}[-*•]\s)/;
+const COMPLEX_MARKDOWN_RE = /(^|\n)\s*(#{1,6}\s|```|\|[^\n]+\||\s{2,}[-*•]\s)|\[[^\]]+\]\([^)]+\)/;
 const BULLET_LINE_RE = /^\s*(?:[-*•]|\d+[.)])\s+(.+)$/;
 const BOLD_TOPIC_RE = /^\*\*([^*]{1,80}?)(?::|\s*—|\s*-)?\*\*\s*(?:[:—–-]\s*)?([\s\S]*)$/;
 
 /** Parse raw summary text into structured topic rows when formatted as a flat bullet list,
- *  or keep as Markdown when headings/tables/code/nested lists are present. */
+ *  or keep as Markdown when headings/tables/code/nested lists/links are present. */
 export function parseExecutiveSummary(raw: string): ParsedExecutiveSummary {
   const trimmed = raw.trim();
   if (!trimmed) return { kind: "markdown", markdown: "" };
@@ -133,6 +133,7 @@ export function MeetingExecutiveSummary({
   const [savingWiki, setSavingWiki] = useState(false);
   const [savedWiki, setSavedWiki] = useState(false);
   const savingWikiRef = useRef(false);
+  const errorId = useId();
 
   useEffect(() => {
     setEditing(false);
@@ -142,19 +143,19 @@ export function MeetingExecutiveSummary({
   }, [meetingId]);
 
   const parsed = useMemo(() => parseExecutiveSummary(summaryText), [summaryText]);
-  const topicCount = parsed.kind === "topics" ? parsed.items.length : 0;
   const isLongTopics = parsed.kind === "topics" && parsed.items.length > COLLAPSED_TOPIC_LIMIT;
   const isLongMarkdown = parsed.kind === "markdown" && summaryText.length > COLLAPSED_MARKDOWN_CHARS;
+  const hiddenTopicCount =
+    parsed.kind === "topics" ? Math.max(0, parsed.items.length - COLLAPSED_TOPIC_LIMIT) : 0;
 
   const handleCopy = async () => {
     if (!summaryText) return;
     try {
       await navigator.clipboard.writeText(summaryText);
       setCopied(true);
-      emitWebToast("Đã sao chép Executive Summary");
       window.setTimeout(() => setCopied(false), 1800);
     } catch {
-      /* ignore clipboard error */
+      emitWebToast({ message: "Could not copy the summary to clipboard.", tone: "error" });
     }
   };
 
@@ -165,14 +166,14 @@ export function MeetingExecutiveSummary({
     try {
       const { path } = await saveReplyToKnowledge({
         replyText: summaryText,
-        titleHint: `${meetingTitle} — Executive Summary`,
+        titleHint: `${meetingTitle} - Executive Summary`,
       });
       setSavedWiki(true);
-      emitWebToast({ message: `Đã lưu tóm tắt vào Knowledge: ${path}`, tone: "success" });
+      emitWebToast({ message: `Saved summary to Knowledge: ${path}`, tone: "success" });
       window.setTimeout(() => setSavedWiki(false), 2200);
     } catch (err) {
       emitWebToast({
-        message: err instanceof Error ? err.message : "Chưa lưu được tóm tắt vào Knowledge.",
+        message: err instanceof Error ? err.message : "Could not save summary to Knowledge.",
         tone: "error",
       });
     } finally {
@@ -191,7 +192,7 @@ export function MeetingExecutiveSummary({
     if (saveEditBusy) return;
     const trimmed = editDraft.trim();
     if (trimmed.length > MAX_SUMMARY_CHARS) {
-      setEditError(`Nội dung tóm tắt tối đa ${MAX_SUMMARY_CHARS} ký tự.`);
+      setEditError(`Summary cannot exceed ${MAX_SUMMARY_CHARS} characters.`);
       return;
     }
     setSaveEditBusy(true);
@@ -205,7 +206,6 @@ export function MeetingExecutiveSummary({
       if (!res.ok) throw await readApiFailure(res);
       onSummarySaved(trimmed);
       setEditing(false);
-      emitWebToast({ message: "Đã lưu chỉnh sửa tóm tắt cuộc họp", tone: "success" });
     } catch (err) {
       setEditError(presentMeetingActionFailure(err));
     } finally {
@@ -219,19 +219,13 @@ export function MeetingExecutiveSummary({
         ? parsed.items
         : parsed.items.slice(0, COLLAPSED_TOPIC_LIMIT)
       : [];
+  const useDefinitionList =
+    parsed.kind === "topics" && parsed.items.every((item) => Boolean(item.topic));
 
   return (
-    <section className={styles.summaryCard} aria-label="AI Executive Summary">
+    <section className={styles.summarySection} aria-label="AI Executive Summary">
       <div className={styles.summaryHead}>
-        <div className={styles.summaryHeadLeft}>
-          <span className={styles.summaryLabel}>
-            <WebIcon name="sparkleSmall" size={15} />
-            <span>AI Executive Summary</span>
-          </span>
-          {topicCount > 0 && !editing && (
-            <span className={styles.summaryCountPill}>{topicCount} chủ đề</span>
-          )}
-        </div>
+        <h2 className={styles.summaryTitle}>AI Executive Summary</h2>
 
         <div className={styles.summaryActions}>
           {summaryText && !editing && (
@@ -241,8 +235,7 @@ export function MeetingExecutiveSummary({
                 className={styles.summaryActBtn}
                 onClick={() => void handleCopy()}
               >
-                <WebIcon name={copied ? "check" : "copy"} size={12} />
-                <span>{copied ? "Copied" : "Copy"}</span>
+                {copied ? "Copied" : "Copy"}
               </button>
               {canEdit && (
                 <button
@@ -250,8 +243,7 @@ export function MeetingExecutiveSummary({
                   className={styles.summaryActBtn}
                   onClick={openEditor}
                 >
-                  <WebIcon name="edit" size={12} />
-                  <span>Sửa</span>
+                  Edit
                 </button>
               )}
               {!meetingsOnly && (
@@ -261,23 +253,21 @@ export function MeetingExecutiveSummary({
                   disabled={savingWiki}
                   onClick={() => void handleSaveWiki()}
                 >
-                  <WebIcon name={savedWiki ? "check" : "fileText"} size={12} />
-                  <span>{savingWiki ? "Đang lưu…" : savedWiki ? "Đã lưu" : "Lưu Wiki"}</span>
+                  {savingWiki ? "Saving…" : savedWiki ? "Saved" : "Save to Wiki"}
                 </button>
               )}
               {!meetingsOnly && (
                 <button
                   type="button"
                   className={styles.summaryActBtn}
-                  title="Nhờ Ask Tina viết lại tóm tắt súc tích bằng tiếng Việt"
+                  title="Ask Tina to rewrite this executive summary"
                   onClick={() =>
                     onAskRewrite(
-                      "Hãy viết lại bản tóm tắt điều hành (Executive Summary) cho cuộc họp này bằng tiếng Việt súc tích, chia rõ từng chủ đề chính (- **Chủ đề:** Nội dung), các quyết định đã chốt và bước tiếp theo.",
+                      "Rewrite the executive summary for this meeting in clear, concise English with structured topics (- **Topic:** summary), key decisions, and next steps.",
                     )
                   }
                 >
-                  <WebIcon name="refresh" size={12} />
-                  <span>Viết lại</span>
+                  Rewrite
                 </button>
               )}
             </>
@@ -289,7 +279,7 @@ export function MeetingExecutiveSummary({
               disabled={processingBusy}
               onClick={onGenerateAiNotes}
             >
-              <span>{processingBusy ? "Generating…" : "Generate AI notes"}</span>
+              {processingBusy ? "Generating…" : "Generate AI notes"}
             </button>
           )}
         </div>
@@ -298,14 +288,19 @@ export function MeetingExecutiveSummary({
       {editing ? (
         <div className={styles.summaryEditWrap}>
           <textarea
-            aria-label="Chỉnh sửa AI Executive Summary"
-            className={styles.summaryEditArea}
+            aria-label="Edit AI Executive Summary"
+            aria-invalid={editError ? "true" : undefined}
+            aria-describedby={editError ? errorId : undefined}
+            className={`${styles.summaryEditArea} ${editError ? styles.fieldInvalid : ""}`}
             rows={6}
             maxLength={MAX_SUMMARY_CHARS}
             value={editDraft}
             disabled={saveEditBusy}
-            placeholder="- **Chủ đề:** Nội dung tóm tắt…"
-            onChange={(e) => setEditDraft(e.target.value)}
+            placeholder="- **Topic:** Key takeaway"
+            onChange={(e) => {
+              setEditDraft(e.target.value);
+              if (editError) setEditError("");
+            }}
           />
           <div className={styles.summaryEditFoot}>
             <span className={styles.summaryCharCount}>
@@ -321,7 +316,7 @@ export function MeetingExecutiveSummary({
                   setEditError("");
                 }}
               >
-                Hủy
+                Cancel
               </button>
               <button
                 type="button"
@@ -329,31 +324,37 @@ export function MeetingExecutiveSummary({
                 disabled={saveEditBusy}
                 onClick={() => void submitEdit()}
               >
-                {saveEditBusy ? "Đang lưu…" : "Lưu thay đổi"}
+                {saveEditBusy ? "Saving…" : "Save summary"}
               </button>
             </div>
           </div>
-          {editError && (
-            <p role="alert" className={styles.citedErrorText}>
-              {editError}
-            </p>
-          )}
+          <p id={errorId} role="alert" className={styles.fieldErrorSlot}>
+            {editError}
+          </p>
         </div>
       ) : summaryText ? (
         parsed.kind === "topics" ? (
           <div className={styles.summaryBriefBody}>
             {parsed.lead && <p className={styles.summaryLead}>{renderInlineText(parsed.lead)}</p>}
-            <ul className={styles.summaryTopicList}>
-              {visibleTopics.map((item, idx) => (
-                <li key={idx} className={styles.summaryTopicRow}>
-                  <span className={styles.summaryTopicDot} aria-hidden="true" />
-                  <div className={styles.summaryTopicContent}>
-                    {item.topic && <span className={styles.summaryTopicTitle}>{item.topic}</span>}
-                    <p className={styles.summaryTopicBody}>{renderInlineText(item.body)}</p>
+            {useDefinitionList ? (
+              <dl className={styles.summaryTopicList}>
+                {visibleTopics.map((item, idx) => (
+                  <div key={idx} className={styles.summaryTopicRow}>
+                    <dt className={styles.summaryTopicTitle}>{item.topic}</dt>
+                    <dd className={styles.summaryTopicBody}>{renderInlineText(item.body)}</dd>
                   </div>
-                </li>
-              ))}
-            </ul>
+                ))}
+              </dl>
+            ) : (
+              <ul className={styles.summaryPlainList}>
+                {visibleTopics.map((item, idx) => (
+                  <li key={idx} className={styles.summaryPlainItem}>
+                    {item.topic && <strong className={styles.summaryInlineTopic}>{item.topic}: </strong>}
+                    {renderInlineText(item.body)}
+                  </li>
+                ))}
+              </ul>
+            )}
             {isLongTopics && (
               <button
                 type="button"
@@ -363,8 +364,8 @@ export function MeetingExecutiveSummary({
               >
                 <span>
                   {expanded
-                    ? "Thu gọn"
-                    : `Xem thêm ${parsed.items.length - COLLAPSED_TOPIC_LIMIT} chủ đề`}
+                    ? "Show less"
+                    : `Show ${hiddenTopicCount} more ${hiddenTopicCount === 1 ? "topic" : "topics"}`}
                 </span>
                 <WebIcon name={expanded ? "chevronDown" : "chevronRight"} size={12} />
               </button>
@@ -386,7 +387,7 @@ export function MeetingExecutiveSummary({
                 aria-expanded={expanded}
                 onClick={() => setExpanded((v) => !v)}
               >
-                <span>{expanded ? "Thu gọn" : "Xem đầy đủ"}</span>
+                <span>{expanded ? "Show less" : "Show full summary"}</span>
                 <WebIcon name={expanded ? "chevronDown" : "chevronRight"} size={12} />
               </button>
             )}
@@ -406,12 +407,11 @@ export function MeetingExecutiveSummary({
                 className={styles.primaryBtn}
                 onClick={() =>
                   onAskRewrite(
-                    "Hãy viết bản tóm tắt điều hành (Executive Summary) cho cuộc họp này gồm các chủ đề chính, quyết định đã chốt và việc cần làm.",
+                    "Write a concise executive summary of this meeting including main topics and key decisions.",
                   )
                 }
               >
-                <WebIcon name="sparkleSmall" size={14} />
-                <span>Summarize with Ask Tina</span>
+                Summarize with Ask Tina
               </button>
             </div>
           )}

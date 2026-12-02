@@ -2368,7 +2368,7 @@ export function MeetingDetailView({
                                       }}
                                     >
                                       <WebIcon name="play" size={10} />
-                                      <span>{d.time || "Nghe"}</span>
+                                      <span>{d.time || "Jump"}</span>
                                     </button>
                                   ) : (
                                     <span className={styles.dot} style={{ marginTop: 6 }} aria-hidden="true" />
@@ -2608,7 +2608,7 @@ export function MeetingDetailView({
                                       }}
                                     >
                                       <WebIcon name="play" size={10} />
-                                      <span>{d.time || "Nghe"}</span>
+                                      <span>{d.time || "Jump"}</span>
                                     </button>
                                   ) : (
                                     <span className={styles.dot} style={{ marginTop: 6 }} aria-hidden="true" />

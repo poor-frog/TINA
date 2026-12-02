@@ -408,12 +408,12 @@ describe("Integrated Ask Tina cited Q&A and left-column review cards", () => {
     }) as typeof fetch;
 
     render(<MeetingVoiceDraftsCard meetingId="69" />);
-    expect(await screen.findByText("Đề xuất từ Voice Assistant")).toBeTruthy();
+    expect(await screen.findByText("Voice assistant drafts")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Xác nhận tạo task" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create task" }));
     await waitFor(() => expect(tasksChanged).toHaveBeenCalledTimes(1));
 
-    const openBtn = await screen.findByRole("button", { name: /Mở tài liệu/i });
+    const openBtn = await screen.findByRole("button", { name: /Open note/i });
     fireEvent.click(openBtn);
     expect(mockOpenEntity).toHaveBeenCalledWith({ path: "kg/entities/task/aws.md" });
 
@@ -484,17 +484,19 @@ describe("Integrated Ask Tina cited Q&A and left-column review cards", () => {
     );
 
     expect(await screen.findByText("Gửi tài liệu kiến trúc cho team")).toBeTruthy();
+    expect(screen.getByText("1 pending")).toBeTruthy();
+    expect(screen.queryByText(/·/)).toBeNull();
     expect(requestedUrls).toContain("/api/workspace/meeting-knowledge/69?facts_only=true");
     expect(requestedUrls).not.toContain("/api/workspace/meeting-knowledge/69");
-    fireEvent.click(screen.getByRole("button", { name: /Sửa & nguồn/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Edit & source/i }));
     expect(screen.getByText("Nhớ gửi tài liệu kiến trúc chiều nay nhé.")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Nghe trong transcript" }));
+    fireEvent.click(screen.getByRole("button", { name: "Jump to transcript" }));
     expect(onSeekSegment).toHaveBeenCalledWith("seg-9");
 
-    const editor = screen.getByLabelText("Nội dung đề xuất") as HTMLTextAreaElement;
+    const editor = screen.getByLabelText("Edit extracted item") as HTMLTextAreaElement;
     fireEvent.change(editor, { target: { value: "Gửi bản thiết kế kiến trúc v2 cho team" } });
-    fireEvent.click(screen.getByRole("button", { name: /Lưu & Duyệt/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Save & approve/i }));
 
     await waitFor(() => expect(reviewBodies).toHaveLength(1));
     expect(reviewBodies[0]).toEqual({
@@ -505,7 +507,7 @@ describe("Integrated Ask Tina cited Q&A and left-column review cards", () => {
       status: "approved",
     });
     expect(onFactReviewed).toHaveBeenCalledTimes(1);
-    expect(await screen.findByText("Đã duyệt")).toBeTruthy();
+    expect(await screen.findByText("Approved")).toBeTruthy();
   });
 
   it("allows inspecting stale fact evidence without enabling edits", async () => {
@@ -540,14 +542,14 @@ describe("Integrated Ask Tina cited Q&A and left-column review cards", () => {
     render(<MeetingFactReviewsCard meetingId="69" defaultExpanded onSeekSegment={onSeekSegment} />);
     expect(await screen.findByText("Chốt lịch release thứ 6")).toBeTruthy();
 
-    const viewSourceBtn = screen.getByRole("button", { name: /Xem nguồn/i }) as HTMLButtonElement;
+    const viewSourceBtn = screen.getByRole("button", { name: /View source/i }) as HTMLButtonElement;
     expect(viewSourceBtn.disabled).toBe(false);
     fireEvent.click(viewSourceBtn);
 
     expect(screen.getByText("Thứ 6 sẽ phát hành bản chính thức.")).toBeTruthy();
-    expect((screen.getByLabelText("Nội dung đề xuất") as HTMLTextAreaElement).disabled).toBe(true);
-    expect((screen.getByRole("button", { name: /Lưu & Duyệt/i }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "Nghe trong transcript" }));
+    expect((screen.getByLabelText("Edit extracted item") as HTMLTextAreaElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: /Save & approve/i }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Jump to transcript" }));
     expect(onSeekSegment).toHaveBeenCalledWith("seg-11");
   });
 
@@ -585,7 +587,7 @@ describe("Integrated Ask Tina cited Q&A and left-column review cards", () => {
         await vi.advanceTimersByTimeAsync(50);
       });
       expect(callCount).toBe(1);
-      expect((screen.getByLabelText("Tiêu đề bản nháp voice") as HTMLInputElement).value).toBe("Bản đầu tiên");
+      expect((screen.getByLabelText("Voice draft title") as HTMLInputElement).value).toBe("Bản đầu tiên");
 
       // Advance 5s: post-phase polling MUST fire because initial load had a pending draft
       await act(async () => {
@@ -593,10 +595,10 @@ describe("Integrated Ask Tina cited Q&A and left-column review cards", () => {
       });
       expect(callCount).toBeGreaterThanOrEqual(2);
       // Untouched form auto-syncs cleanly without showing a false conflict banner
-      expect((screen.getByLabelText("Tiêu đề bản nháp voice") as HTMLInputElement).value).toBe(
+      expect((screen.getByLabelText("Voice draft title") as HTMLInputElement).value).toBe(
         "Bản cập nhật từ server",
       );
-      expect(screen.queryByText(/Bản nháp đã thay đổi ở nơi khác/)).toBeNull();
+      expect(screen.queryByText(/This draft changed elsewhere/)).toBeNull();
     } finally {
       vi.useRealTimers();
     }

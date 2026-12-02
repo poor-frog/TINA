@@ -1,7 +1,7 @@
-/** Unit and integration tests for MeetingExecutiveSummary (Phương án 1):
- *  - Smart parsing of `- **Topic:** Body` lists vs complex Markdown fallback
+/** Unit and integration tests for MeetingExecutiveSummary (Hallmark editorial brief):
+ *  - Smart parsing of `- **Topic:** Body` lists into `<dl>` rows vs complex Markdown fallback
  *  - Collapsible long lists, inline Edit & Save via `/api/meetings/{id}/annotate`,
- *    Save to Knowledge (double-click locked), Copy, and Ask Tina Vietnamese rewrite. */
+ *    Save to Wiki (double-click locked), Copy, and Ask Tina rewrite — all in English. */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react";
 
@@ -39,21 +39,23 @@ describe("parseExecutiveSummary", () => {
 
   it("supports an optional lead line and numbered/dash topic delimiters", () => {
     const parsed = parseExecutiveSummary(
-      "Tóm tắt ngắn:\n1. **Hạ tầng** — Chốt chuyển sang ARM64.\n2. **Lịch phát hành**: Thứ 6 tuần này.",
+      "Short summary:\n1. **Infrastructure** — Switch to ARM64.\n2. **Release date**: Friday.",
     );
     expect(parsed).toEqual({
       kind: "topics",
-      lead: "Tóm tắt ngắn:",
+      lead: "Short summary:",
       items: [
-        { topic: "Hạ tầng", body: "Chốt chuyển sang ARM64." },
-        { topic: "Lịch phát hành", body: "Thứ 6 tuần này." },
+        { topic: "Infrastructure", body: "Switch to ARM64." },
+        { topic: "Release date", body: "Friday." },
       ],
     });
   });
 
-  it("falls back to full Markdown rendering when headings, tables, or nested lists are present", () => {
-    const md = "## Tổng quan\n\n- **A:** 1\n  - Sub item";
+  it("falls back to full Markdown rendering when headings, tables, nested lists, or links are present", () => {
+    const md = "## Overview\n\n- **A:** 1\n  - Sub item";
     expect(parseExecutiveSummary(md)).toEqual({ kind: "markdown", markdown: md });
+    const withLink = "- **Spec:** Read [design doc](https://example.com/spec).";
+    expect(parseExecutiveSummary(withLink)).toEqual({ kind: "markdown", markdown: withLink });
   });
 });
 
@@ -69,7 +71,7 @@ describe("MeetingExecutiveSummary component", () => {
     globalThis.fetch = origFetch;
   });
 
-  it("renders structured topics without raw markdown tokens and supports Edit/Save, Save Wiki, and Rewrite", async () => {
+  it("renders a clean <dl> brief without raw markdown tokens and supports Edit/Save, Save to Wiki, and Rewrite", async () => {
     const annotateBodies: Array<Record<string, unknown>> = [];
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -100,8 +102,9 @@ describe("MeetingExecutiveSummary component", () => {
     );
 
     const section = screen.getByRole("region", { name: "AI Executive Summary" });
-    // Topic count pill + clean titles without raw `**` or `- `
-    expect(section.textContent).toContain("4 chủ đề");
+    // Semantic <dl> with <dt>/<dd> rows, no raw `**`, no `- `, no decorative count pill
+    expect(section.querySelector("dl")).toBeTruthy();
+    expect(section.querySelectorAll("dt")).toHaveLength(4);
     expect(section.textContent).toContain("Bitcoin price");
     expect(section.textContent).toContain("Product demo");
     expect(section.textContent).not.toContain("**");
@@ -111,30 +114,30 @@ describe("MeetingExecutiveSummary component", () => {
     expect(section.querySelector("strong")?.textContent).toBe("S3");
 
     // 1. Save to Wiki
-    fireEvent.click(screen.getByRole("button", { name: /Lưu Wiki/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Save to Wiki$/i }));
     await waitFor(() => expect(mockSaveWorkspaceDocument).toHaveBeenCalledTimes(1));
     const savedArg = mockSaveWorkspaceDocument.mock.calls[0]?.[0] as { path: string; content: string };
     expect(savedArg.path).toMatch(/^notes\/.*\.md$/);
     expect(savedArg.content).toContain("Product demo");
 
-    // 2. Rewrite via Ask Tina in Vietnamese
-    fireEvent.click(screen.getByRole("button", { name: /Viết lại/i }));
-    expect(onAskRewrite).toHaveBeenCalledWith(expect.stringContaining("tiếng Việt"));
+    // 2. Rewrite via Ask Tina in English
+    fireEvent.click(screen.getByRole("button", { name: /^Rewrite$/i }));
+    expect(onAskRewrite).toHaveBeenCalledWith(expect.stringContaining("English"));
 
     // 3. Inline Edit & Save via POST /api/meetings/67/annotate
-    fireEvent.click(screen.getByRole("button", { name: /^Sửa$/i }));
-    const textarea = screen.getByLabelText("Chỉnh sửa AI Executive Summary") as HTMLTextAreaElement;
+    fireEvent.click(screen.getByRole("button", { name: /^Edit$/i }));
+    const textarea = screen.getByLabelText("Edit AI Executive Summary") as HTMLTextAreaElement;
     expect(textarea.value).toBe(MEETING_67_SUMMARY);
-    const updated = "- **Demo sản phẩm:** Lan phụ trách quay video demo trước thứ 7.";
+    const updated = "- **Product demo:** Lan will record the demo video before Saturday.";
     fireEvent.change(textarea, { target: { value: updated } });
-    fireEvent.click(screen.getByRole("button", { name: "Lưu thay đổi" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save summary" }));
 
     await waitFor(() => expect(annotateBodies).toHaveLength(1));
     expect(annotateBodies[0]).toEqual({ summary: updated });
     expect(onSummarySaved).toHaveBeenCalledWith(updated);
   });
 
-  it("collapses more than 5 topics with an expand toggle", () => {
+  it("collapses more than 5 topics with an English expand toggle", () => {
     const sevenTopics = Array.from({ length: 7 }, (_, i) => `- **Topic ${i + 1}:** Detail ${i + 1}.`).join("\n");
     render(
       <MeetingExecutiveSummary
@@ -152,12 +155,11 @@ describe("MeetingExecutiveSummary component", () => {
       />,
     );
 
-    expect(screen.getByText("7 chủ đề")).toBeTruthy();
     expect(screen.queryByText("Topic 6")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /Xem thêm 2 chủ đề/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Show 2 more topics/i }));
     expect(screen.getByText("Topic 6")).toBeTruthy();
     expect(screen.getByText("Topic 7")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: /Thu gọn/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Show less/i }));
     expect(screen.queryByText("Topic 6")).toBeNull();
   });
 });

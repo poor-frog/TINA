@@ -1,12 +1,11 @@
 "use client";
-/** MeetingReviewCards — Native left-column review cards for MeetingDetailView:
+/** MeetingReviewCards — Left-column review ledgers for MeetingDetailView:
  *  1. MeetingVoiceDraftsCard: owner-only approval for Voice Assistant task/decision drafts
  *     (`/api/workspace/meeting-knowledge/{id}/voice-drafts`), auto-hidden when empty.
- *  2. MeetingFactReviewsCard: compact transcript-grounded fact/action/decision review
- *     (`/api/workspace/meeting-knowledge/{id}` + `/facts/review`), auto-hidden when empty. */
-import { useCallback, useEffect, useRef, useState } from "react";
+ *  2. MeetingFactReviewsCard: transcript-grounded extracted fact/action/decision review
+ *     (`/api/workspace/meeting-knowledge/{id}?facts_only=true` + `/facts/review`), auto-hidden when empty. */
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { WebIcon } from "./Icons";
-import { emitWebToast } from "./lucian/webToast";
 import {
   fetchMeetingFactsOnly,
   isNumericMeetingId,
@@ -51,6 +50,7 @@ function VoiceDraftItem({
   const [due, setDue] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const errorId = useId();
   const openDoc = useOpenEntity();
   const active = useRef(true);
 
@@ -87,6 +87,10 @@ function VoiceDraftItem({
 
   async function submitReview(status: "approved" | "discarded") {
     if (busy || !verified || conflict) return;
+    if (status === "approved" && (!title.trim() || !details.trim())) {
+      setError("Title and details are required before saving this draft.");
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -104,102 +108,111 @@ function VoiceDraftItem({
       });
       const value = (await response.json()) as { detail?: unknown };
       if (!response.ok) {
-        throw new Error(typeof value.detail === "string" ? value.detail : "Không lưu được bản nháp.");
+        throw new Error(typeof value.detail === "string" ? value.detail : "Could not save draft.");
       }
       if (!active.current) return;
       if (status === "approved" && draft.kind === "task") {
         window.dispatchEvent(new Event("tina:tasks-changed"));
       }
       invalidateDocLinkCaches();
-      emitWebToast({
-        message:
-          status === "approved"
-            ? draft.kind === "task"
-              ? "Đã xác nhận tạo task từ bản nháp voice"
-              : "Đã lưu quyết định từ bản nháp voice"
-            : "Đã bỏ bản nháp voice",
-        tone: "success",
-      });
       await refresh();
     } catch (e) {
       if (active.current) {
-        setError(e instanceof Error ? e.message : "Không lưu được bản nháp.");
+        setError(e instanceof Error ? e.message : "Could not save draft.");
       }
     } finally {
       if (active.current) setBusy(false);
     }
   }
 
-  const badgeClass =
+  const statusClass =
     draft.status === "approved"
-      ? styles.reviewBadgeApproved
+      ? styles.reviewStatusApproved
       : draft.status === "discarded"
-        ? styles.reviewBadgeDiscarded
-        : styles.reviewBadgePending;
+        ? styles.reviewStatusDismissed
+        : styles.reviewStatusPending;
+
+  const statusText =
+    draft.status === "pending" ? "Pending" : draft.status === "approved" ? "Saved" : "Dismissed";
+  const titleInvalid = Boolean(error && !title.trim());
+  const detailsInvalid = Boolean(error && !details.trim());
 
   return (
-    <article className={styles.reviewCard}>
-      <div className={styles.reviewCardHead}>
+    <article className={styles.reviewRow}>
+      <div className={styles.reviewRowMeta}>
         <span className={styles.reviewKindTag}>
-          {draft.kind === "task" ? "Task · Voice" : "Quyết định · Voice"}
+          {draft.kind === "task" ? "Task draft" : "Decision draft"}
         </span>
-        <span className={badgeClass}>
-          {draft.status === "pending"
-            ? "Chờ xác nhận"
-            : draft.status === "approved"
-              ? "Đã lưu"
-              : "Đã bỏ"}
-        </span>
+        <span className={statusClass}>{statusText}</span>
       </div>
 
       {draft.status === "pending" ? (
         <form
           className={styles.reviewForm}
+          noValidate
           onSubmit={(e) => {
             e.preventDefault();
             void submitReview("approved");
           }}
         >
           <label className={styles.reviewField}>
-            <span>Tiêu đề</span>
+            <span>Title (required)</span>
             <input
-              aria-label="Tiêu đề bản nháp voice"
-              className={styles.reviewInput}
+              aria-label="Voice draft title"
+              aria-required="true"
+              aria-invalid={titleInvalid ? "true" : undefined}
+              aria-describedby={error ? errorId : undefined}
+              required
+              className={`${styles.reviewInput} ${titleInvalid ? styles.fieldInvalid : ""}`}
               maxLength={200}
               value={title}
-              onChange={(e) => setTitle(e.target.value)}
+              disabled={busy}
+              onChange={(e) => {
+                setTitle(e.target.value);
+                if (error) setError("");
+              }}
             />
           </label>
           <label className={styles.reviewField}>
-            <span>Nội dung</span>
+            <span>Details (required)</span>
             <textarea
-              aria-label="Nội dung bản nháp voice"
-              className={styles.reviewEditArea}
+              aria-label="Voice draft details"
+              aria-required="true"
+              aria-invalid={detailsInvalid ? "true" : undefined}
+              aria-describedby={error ? errorId : undefined}
+              required
+              className={`${styles.reviewEditArea} ${detailsInvalid ? styles.fieldInvalid : ""}`}
               rows={3}
               maxLength={10000}
               value={details}
-              onChange={(e) => setDetails(e.target.value)}
+              disabled={busy}
+              onChange={(e) => {
+                setDetails(e.target.value);
+                if (error) setError("");
+              }}
             />
           </label>
           {draft.kind === "task" && (
             <div className={styles.reviewFieldRow}>
               <label className={styles.reviewField}>
-                <span>Người phụ trách (tùy chọn)</span>
+                <span>Assignee (optional)</span>
                 <input
-                  aria-label="Người phụ trách task"
+                  aria-label="Task assignee"
                   className={styles.reviewInput}
                   maxLength={128}
                   value={assignee}
+                  disabled={busy}
                   onChange={(e) => setAssignee(e.target.value)}
                 />
               </label>
               <label className={styles.reviewField}>
-                <span>Hạn (tùy chọn)</span>
+                <span>Due date (optional)</span>
                 <input
-                  aria-label="Hạn task"
+                  aria-label="Task due date"
                   type="date"
                   className={styles.reviewInput}
                   value={due}
+                  disabled={busy}
                   onChange={(e) => setDue(e.target.value)}
                 />
               </label>
@@ -207,7 +220,7 @@ function VoiceDraftItem({
           )}
           {conflict && (
             <p role="status" className={styles.citedWarnText}>
-              Bản nháp đã thay đổi ở nơi khác. Nội dung bạn nhập vẫn được giữ.{" "}
+              This draft changed elsewhere. Your edits are still here.{" "}
               <button
                 type="button"
                 className={styles.reviewInlineLink}
@@ -217,22 +230,24 @@ function VoiceDraftItem({
                   setDetails(draft.details);
                 }}
               >
-                Dùng bản mới nhất
+                Use latest
               </button>
             </p>
           )}
-          {error && (
-            <p role="alert" className={styles.citedErrorText}>
-              {error}
-            </p>
-          )}
+          <p id={errorId} role="alert" className={styles.fieldErrorSlot}>
+            {error}
+          </p>
           <div className={styles.reviewActions}>
             <button
               type="submit"
               className={styles.primaryBtn}
-              disabled={busy || !verified || conflict || !title.trim() || !details.trim()}
+              disabled={busy || !verified || conflict}
             >
-              {draft.kind === "task" ? "Xác nhận tạo task" : "Xác nhận ghi quyết định"}
+              {busy
+                ? "Saving…"
+                : draft.kind === "task"
+                  ? "Create task"
+                  : "Save decision"}
             </button>
             <button
               type="button"
@@ -240,21 +255,20 @@ function VoiceDraftItem({
               disabled={busy || !verified || conflict}
               onClick={() => void submitReview("discarded")}
             >
-              Bỏ bản nháp
+              Dismiss
             </button>
           </div>
         </form>
       ) : (
         <div className={styles.reviewResolvedRow}>
-          <span className={styles.taskText}>{draft.title}</span>
+          <span className={styles.reviewFactText}>{draft.title}</span>
           {draft.path && (
             <button
               type="button"
-              className={styles.ghostBtn}
+              className={styles.reviewActBtn}
               onClick={() => openDoc({ path: draft.path! })}
             >
-              <WebIcon name="externalLink" size={12} />
-              <span>Mở tài liệu</span>
+              Open note
             </button>
           )}
         </div>
@@ -337,7 +351,7 @@ export function MeetingVoiceDraftsCard({
           }
           return;
         }
-        if (!response.ok) throw new Error("Chưa kiểm tra được bản nháp voice.");
+        if (!response.ok) throw new Error("Could not load voice assistant drafts.");
         const value = (await response.json()) as {
           drafts?: VoiceDraft[];
           next_offset?: number | null;
@@ -361,7 +375,7 @@ export function MeetingVoiceDraftsCard({
         if (!abort.signal.aborted && ticket === serial) {
           setVerified(false);
           if (hadDraftsRef.current || offset > 0) {
-            setError(e instanceof Error ? e.message : "Không đọc được bản nháp.");
+            setError(e instanceof Error ? e.message : "Could not read voice drafts.");
           }
         }
       }
@@ -396,20 +410,26 @@ export function MeetingVoiceDraftsCard({
   const pendingCount = drafts.filter((d) => d.status === "pending").length;
 
   return (
-    <section className={styles.summaryCard} aria-label="Đề xuất từ trợ lý giọng nói">
-      <div className={styles.summaryHead}>
-        <h3 className={styles.summaryLabel}>
-          <WebIcon name="mic" size={14} />
-          <span>Đề xuất từ Voice Assistant</span>
-        </h3>
-        <span className={styles.countTag}>
-          {pendingCount > 0 ? `${pendingCount} chờ duyệt` : `${drafts.length} mục`}
+    <section className={styles.docSection} aria-label="Voice assistant drafts">
+      <div className={styles.docSectionHead}>
+        <h2>Voice assistant drafts</h2>
+        <span className={pendingCount > 0 ? styles.reviewCountPending : styles.reviewCount}>
+          {pendingCount > 0
+            ? `${pendingCount} pending`
+            : `${drafts.length} ${drafts.length === 1 ? "item" : "items"}`}
         </span>
       </div>
 
       {error && (
-        <p role="status" className={styles.citedWarnText}>
-          {error}
+        <p role="alert" className={styles.citedWarnText}>
+          {error} Actions are paused until the latest draft state loads.{" "}
+          <button
+            type="button"
+            className={styles.reviewInlineLink}
+            onClick={() => void refreshRef.current()}
+          >
+            Retry
+          </button>
         </p>
       )}
 
@@ -435,7 +455,7 @@ export function MeetingVoiceDraftsCard({
               disabled={dirty.size > 0}
               onClick={() => setPage({ meetingId, offset: Math.max(0, offset - 20) })}
             >
-              Trang trước
+              Previous
             </button>
           )}
           {nextOffset !== null && (
@@ -445,7 +465,7 @@ export function MeetingVoiceDraftsCard({
               disabled={dirty.size > 0}
               onClick={() => setPage({ meetingId, offset: nextOffset })}
             >
-              Trang sau
+              Next
             </button>
           )}
         </div>
@@ -455,9 +475,9 @@ export function MeetingVoiceDraftsCard({
 }
 
 const FACT_STATUS_LABELS: Record<string, string> = {
-  approved: "Đã duyệt",
-  discarded: "Đã bỏ",
-  pending: "Chờ duyệt",
+  approved: "Approved",
+  discarded: "Dismissed",
+  pending: "Pending",
 };
 
 function FactReviewRow({
@@ -482,6 +502,7 @@ function FactReviewRow({
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const errorId = useId();
 
   useEffect(() => {
     if (text === base.text) {
@@ -494,9 +515,14 @@ function FactReviewRow({
 
   const conflict = current.revision !== base.revision;
   const status = item.review?.status || "pending";
+  const hasUnsavedDraft = text !== base.text;
 
   async function submitReview(nextStatus: "approved" | "discarded" | "pending") {
-    if (busy || !verified || item.stale || conflict || !text.trim()) return;
+    if (busy || !verified || item.stale || conflict) return;
+    if (!text.trim()) {
+      setError("Enter text before saving this item.");
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -512,7 +538,7 @@ function FactReviewRow({
         }),
       });
       const result = (await r.json()) as { revision?: number; text?: string; detail?: string };
-      if (!r.ok) throw new Error(result.detail || "Không lưu được đánh giá.");
+      if (!r.ok) throw new Error(result.detail || "Could not save review.");
       const nextRev = typeof result.revision === "number" ? result.revision : base.revision + 1;
       const nextText = typeof result.text === "string" ? result.text : text;
       setBase({ revision: nextRev, text: nextText });
@@ -521,7 +547,7 @@ function FactReviewRow({
       await onRefresh();
     } catch (e) {
       await onRefresh();
-      setError(e instanceof Error ? e.message : "Không lưu được đánh giá.");
+      setError(e instanceof Error ? e.message : "Could not save review.");
     } finally {
       setBusy(false);
     }
@@ -529,91 +555,39 @@ function FactReviewRow({
 
   const kindLabel =
     item.fact.type === "action_item"
-      ? "Công việc"
+      ? "Action item"
       : item.fact.type === "decision"
-        ? "Quyết định"
-        : "Thông tin";
+        ? "Decision"
+        : "Note";
 
-  const badgeClass =
+  const statusClass =
     status === "approved"
-      ? styles.reviewBadgeApproved
+      ? styles.reviewStatusApproved
       : status === "discarded"
-        ? styles.reviewBadgeDiscarded
-        : styles.reviewBadgePending;
+        ? styles.reviewStatusDismissed
+        : styles.reviewStatusPending;
 
   return (
-    <article className={styles.reviewCard}>
-      <div className={styles.reviewCardHead}>
-        <div className={styles.reviewHeadLeft}>
-          <span className={styles.reviewKindTag}>{kindLabel}</span>
-          <span className={badgeClass}>{FACT_STATUS_LABELS[status] || status}</span>
-        </div>
-        <div className={styles.reviewQuickBtns}>
-          {status !== "approved" && (
-            <button
-              type="button"
-              className={styles.bubbleActBtn}
-              disabled={busy || !verified || item.stale || conflict || !text.trim()}
-              onClick={() => void submitReview("approved")}
-            >
-              <WebIcon name="check" size={12} />
-              <span>Duyệt</span>
-            </button>
-          )}
-          <button
-            type="button"
-            className={styles.bubbleActBtn}
-            aria-expanded={editing}
-            disabled={busy}
-            onClick={() => setEditing((v) => !v)}
-          >
-            <WebIcon name={item.stale ? "eye" : "edit"} size={12} />
-            <span>
-              {item.stale
-                ? editing
-                  ? "Ẩn nguồn"
-                  : "Xem nguồn"
-                : editing
-                  ? "Ẩn sửa"
-                  : "Sửa & nguồn"}
-            </span>
-          </button>
-          {status !== "discarded" ? (
-            <button
-              type="button"
-              className={styles.bubbleActBtn}
-              disabled={busy || !verified || item.stale || conflict || !text.trim()}
-              onClick={() => void submitReview("discarded")}
-            >
-              <WebIcon name="close" size={12} />
-              <span>Bỏ</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              className={styles.bubbleActBtn}
-              disabled={busy || !verified || item.stale || conflict || !text.trim()}
-              onClick={() => void submitReview("pending")}
-            >
-              <WebIcon name="refresh" size={12} />
-              <span>Mở lại</span>
-            </button>
-          )}
-        </div>
-      </div>
-
+    <article className={styles.reviewRow}>
       {!editing ? (
-        <p className={styles.reviewFactText}>{text}</p>
+        <p className={styles.reviewFactText}>{current.text}</p>
       ) : (
         <div className={styles.reviewForm}>
           <textarea
-            aria-label="Nội dung đề xuất"
-            className={styles.reviewEditArea}
+            aria-label="Edit extracted item"
+            aria-required="true"
+            aria-invalid={error ? "true" : undefined}
+            aria-describedby={error ? errorId : undefined}
+            required
+            className={`${styles.reviewEditArea} ${error ? styles.fieldInvalid : ""}`}
             rows={3}
             maxLength={4000}
             value={text}
             disabled={busy || item.stale}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => {
+              setText(e.target.value);
+              if (error) setError("");
+            }}
           />
           {item.fact.evidence.length > 0 && (
             <div className={styles.reviewEvidenceList}>
@@ -621,8 +595,9 @@ function FactReviewRow({
                 <blockquote key={ev.segment_id} className={styles.reviewEvidence}>
                   <p>{ev.quote}</p>
                   <div className={styles.reviewEvidenceMeta}>
-                    <span>
-                      {ev.speaker_name} · {clock(ev.start_ms)}
+                    <span className={styles.reviewEvidenceSpeaker}>
+                      <span>{ev.speaker_name}</span>
+                      <time className={styles.reviewEvidenceTime}>{clock(ev.start_ms)}</time>
                     </span>
                     {onSeekSegment && ev.segment_id && (
                       <button
@@ -630,7 +605,7 @@ function FactReviewRow({
                         className={styles.reviewInlineLink}
                         onClick={() => onSeekSegment(ev.segment_id)}
                       >
-                        Nghe trong transcript
+                        Jump to transcript
                       </button>
                     )}
                   </div>
@@ -642,42 +617,117 @@ function FactReviewRow({
             <button
               type="button"
               className={styles.primaryBtn}
-              disabled={busy || !verified || item.stale || conflict || !text.trim()}
+              disabled={busy || !verified || item.stale || conflict}
               onClick={() => void submitReview("approved")}
             >
-              Lưu &amp; Duyệt
+              {busy ? "Saving…" : "Save & approve"}
             </button>
             <button
               type="button"
               className={styles.ghostBtn}
-              disabled={busy || !verified || item.stale || conflict || !text.trim()}
-              onClick={() => void submitReview("pending")}
+              disabled={busy}
+              onClick={() => {
+                setText(base.text);
+                setError("");
+                setEditing(false);
+              }}
             >
-              Mở lại
+              Cancel
             </button>
+            {status !== "pending" && (
+              <button
+                type="button"
+                className={styles.ghostBtn}
+                disabled={busy || !verified || item.stale || conflict}
+                onClick={() => void submitReview("pending")}
+              >
+                Reopen
+              </button>
+            )}
             <button
               type="button"
               className={styles.ghostBtn}
-              disabled={busy || !verified || item.stale || conflict || !text.trim()}
+              disabled={busy || !verified || item.stale || conflict}
               onClick={() => void submitReview("discarded")}
             >
-              Bỏ đề xuất
+              Dismiss
             </button>
           </div>
+          <p id={errorId} role="alert" className={styles.fieldErrorSlot}>
+            {error}
+          </p>
           <p className={styles.citedMetaText}>
-            Đánh giá này được lưu riêng; câu chữ gốc trong transcript được giữ nguyên.
+            Saved separately; the original transcript stays unchanged.
           </p>
         </div>
       )}
 
+      <div className={styles.reviewRowFooter}>
+        <div className={styles.reviewRowMeta}>
+          <span className={styles.reviewKindTag}>{kindLabel}</span>
+          <span className={statusClass}>{FACT_STATUS_LABELS[status] || status}</span>
+          {!editing && hasUnsavedDraft && (
+            <span className={styles.reviewStatusPending}>Unsaved edit</span>
+          )}
+        </div>
+
+        <div className={styles.reviewQuickBtns}>
+          {status !== "approved" && !editing && (
+            <button
+              type="button"
+              className={`${styles.reviewActBtn} ${styles.reviewActApprove}`}
+              disabled={busy || !verified || item.stale || conflict}
+              onClick={() => void submitReview("approved")}
+            >
+              Approve
+            </button>
+          )}
+          <button
+            type="button"
+            className={styles.reviewActBtn}
+            aria-expanded={editing}
+            disabled={busy}
+            onClick={() => setEditing((v) => !v)}
+          >
+            {item.stale
+              ? editing
+                ? "Hide source"
+                : "View source"
+              : editing
+                ? "Hide editor"
+                : "Edit & source"}
+          </button>
+          {!editing &&
+            (status !== "discarded" ? (
+              <button
+                type="button"
+                className={`${styles.reviewActBtn} ${styles.reviewActDismiss}`}
+                disabled={busy || !verified || item.stale || conflict}
+                onClick={() => void submitReview("discarded")}
+              >
+                Dismiss
+              </button>
+            ) : (
+              <button
+                type="button"
+                className={styles.reviewActBtn}
+                disabled={busy || !verified || item.stale || conflict}
+                onClick={() => void submitReview("pending")}
+              >
+                Reopen
+              </button>
+            ))}
+        </div>
+      </div>
+
       {item.stale && (
         <p role="status" className={styles.citedWarnText}>
-          Nguồn đã thay đổi. Đánh giá cũ cần được kiểm tra lại.
+          Source transcript changed. Review this item again before approving.
         </p>
       )}
       {conflict && (
         <p role="alert" className={styles.citedWarnText}>
-          Đánh giá đã được sửa ở nơi khác; bản nháp của bạn được giữ.{" "}
+          Updated elsewhere. Your draft is still here.{" "}
           <button
             type="button"
             className={styles.reviewInlineLink}
@@ -686,11 +736,11 @@ function FactReviewRow({
               setText(current.text);
             }}
           >
-            Dùng bản mới nhất
+            Use latest
           </button>
         </p>
       )}
-      {error && (
+      {!editing && error && (
         <p role="alert" className={styles.citedErrorText}>
           {error}
         </p>
@@ -712,6 +762,7 @@ export function MeetingFactReviewsCard({
 }) {
   const [items, setItems] = useState<FactItem[]>([]);
   const [verified, setVerified] = useState(false);
+  const [loadError, setLoadError] = useState("");
   const [expanded, setExpanded] = useState(defaultExpanded);
   const valid = isNumericMeetingId(meetingId);
   const identityRef = useRef(meetingId);
@@ -726,9 +777,15 @@ export function MeetingFactReviewsCard({
       if (identityRef.current !== meetingId || ticket !== serialRef.current) return;
       setItems(facts);
       setVerified(true);
-    } catch {
+      setLoadError("");
+    } catch (e) {
       if (identityRef.current === meetingId && ticket === serialRef.current) {
         setVerified(false);
+        setLoadError(
+          e instanceof Error && e.message
+            ? e.message
+            : "Could not verify the latest review state.",
+        );
       }
     }
   }, [meetingId, valid]);
@@ -736,6 +793,7 @@ export function MeetingFactReviewsCard({
   useEffect(() => {
     setItems([]);
     setVerified(false);
+    setLoadError("");
     setExpanded(defaultExpanded);
     if (!valid) return;
     void load();
@@ -765,8 +823,15 @@ export function MeetingFactReviewsCard({
     onFactReviewed?.();
   };
 
+  const countLabel =
+    pendingCount > 0
+      ? pendingCount === items.length
+        ? `${pendingCount} pending`
+        : `${pendingCount} of ${items.length} pending`
+      : `${items.length} reviewed`;
+
   return (
-    <section className={styles.docSection} aria-label="Quyết định và công việc cần duyệt">
+    <section className={styles.docSection} aria-label="Decisions and tasks to review">
       <div className={styles.docSectionHead}>
         <button
           type="button"
@@ -775,12 +840,25 @@ export function MeetingFactReviewsCard({
           onClick={() => setExpanded((v) => !v)}
         >
           <WebIcon name={expanded ? "chevronDown" : "chevronRight"} size={14} />
-          <h3>Quyết định &amp; công việc cần duyệt</h3>
+          <h2>Decisions &amp; tasks</h2>
         </button>
-        <span className={pendingCount > 0 ? styles.reviewBadgePending : styles.countTag}>
-          {pendingCount > 0 ? `${pendingCount} chờ duyệt · ${items.length}` : `${items.length} đã rà`}
+        <span className={pendingCount > 0 ? styles.reviewCountPending : styles.reviewCount}>
+          {countLabel}
         </span>
       </div>
+
+      {loadError && (
+        <p role="alert" className={styles.citedWarnText}>
+          {loadError} Review actions are paused until sync succeeds.{" "}
+          <button
+            type="button"
+            className={styles.reviewInlineLink}
+            onClick={() => void load()}
+          >
+            Retry
+          </button>
+        </p>
+      )}
 
       {expanded && (
         <div className={styles.reviewList}>
