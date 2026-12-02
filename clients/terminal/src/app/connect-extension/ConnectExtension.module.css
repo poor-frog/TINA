@@ -1,72 +1,83 @@
+/* Hallmark · built: MeetTina extension connection · redesign: full · shape: app screen · scope: app · genre: modern-minimal · theme: MeetTina Light · v2.0.0 */
+/* Critique · center the account choice and give the email a clear place beside the connection action. */
+/* Hallmark · reworded "Connect the TINA extension" to "Connect the MeetTina extension" · match the product name in Chrome. */
 .stage {
+  color-scheme: light;
   min-height: 100dvh;
   display: grid;
   place-items: center;
   padding: var(--space-6) var(--space-4);
-  background: var(--bg);
+  background: var(--connect-canvas);
+  color: var(--connect-ink);
+  font-family: var(--font-body);
 }
 
 .card {
-  width: min(100%, 420px);
+  width: min(100%, 460px);
+  min-width: 0;
   padding: var(--space-8);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-panel);
-  background: var(--subtle);
-  color: var(--t1);
+  border: 1px solid var(--connect-line);
+  border-radius: var(--radius-mark);
+  background: var(--connect-paper);
+  box-shadow: 0 12px 32px -16px var(--connect-shadow);
 }
 
 .brand {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  margin-bottom: var(--space-6);
-  font-size: var(--ui-type-label);
-  font-weight: 650;
+  margin-bottom: var(--space-8);
+  font-size: var(--ui-type-body);
+  font-weight: 700;
 }
 
 .title {
   margin: 0;
-  font-size: var(--ui-type-title);
+  min-width: 0;
+  overflow-wrap: break-word;
+  font-size: 28px;
   font-weight: 700;
-  line-height: 1.25;
+  line-height: 1.2;
 }
 
 .description {
   margin: var(--space-2) 0 0;
-  color: var(--t2);
+  color: var(--connect-muted);
   font-size: var(--ui-type-label);
   line-height: 1.6;
 }
 
 .actions {
   display: grid;
-  gap: var(--space-3);
+  gap: var(--space-2);
   margin-top: var(--space-6);
 }
 
 .account {
   display: grid;
-  gap: var(--space-1);
-  margin: 0;
-  padding: var(--space-3) var(--space-4);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-control);
-  background: var(--bg);
-  color: var(--t2);
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-3);
+  margin-block-end: var(--space-1);
+  padding: var(--space-3) 0;
+  border-block: 1px solid var(--connect-line);
+  color: var(--connect-muted);
   font-size: var(--ui-type-meta);
   overflow-wrap: anywhere;
 }
 
-.account[role="status"] { margin-top: var(--space-6); }
-.account strong { color: var(--t1); font-size: var(--ui-type-label); }
+.accountIcon { color: var(--connect-brand); }
+.accountIdentity { display: grid; gap: var(--space-1); }
+.account strong { color: var(--connect-ink); font-size: var(--ui-type-body); }
 
 .primary,
-.secondary {
+.secondary,
+.google {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: var(--space-2);
-  min-height: 48px;
+  min-height: 44px;
   padding: var(--space-2) var(--space-3);
   border: 1px solid transparent;
   border-radius: var(--radius-control);
@@ -76,40 +87,79 @@
   cursor: pointer;
 }
 
-.primary { background: var(--brand); color: var(--on-brand); }
-.primary:hover:not(:disabled) { background: var(--brand-hover); }
-.secondary { border-color: var(--control-line); color: var(--t1); }
-.secondary:hover:not(:disabled) { background: var(--surface); }
+.primary { background: var(--connect-brand); color: var(--connect-on-brand); }
+.primary:hover:not(:disabled) { background: var(--connect-brand-hover); }
+.secondary { border-color: var(--connect-control-line); color: var(--connect-ink); }
+.secondary:hover:not(:disabled) { background: var(--connect-subtle); }
+
+.google {
+  position: relative;
+  border-color: var(--google-line);
+  border-radius: 22px;
+  background: var(--google-surface);
+  color: var(--google-ink);
+  font: 500 var(--ui-type-label)/1.4 var(--connect-google-font);
+  transition: transform .5s var(--connect-google-ease), box-shadow .3s ease;
+}
+.google:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--google-ink) 6%, var(--google-surface));
+  transform: translateY(-2px);
+  box-shadow: 0 8px 18px -8px var(--connect-shadow);
+}
+.google:active:not(:disabled) { transform: scale(.95, .92); transition-duration: .12s, .2s; }
 
 .primary:focus-visible,
-.secondary:focus-visible {
-  outline: 2px solid var(--focus);
+.secondary:focus-visible,
+.google:focus-visible {
+  outline: 2px solid var(--connect-brand);
   outline-offset: 3px;
 }
 
 .primary:disabled,
-.secondary:disabled {
+.secondary:disabled,
+.google:disabled {
   cursor: wait;
   opacity: .65;
 }
+.google[aria-busy="true"] { opacity: 1; }
 
-.providerMark {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  flex: none;
-  border-radius: 50%;
-  background: var(--terminal-paper);
+.googleLoading {
+  position: absolute;
+  inset-inline-end: var(--space-3);
+  transition: transform .55s var(--connect-google-ease), opacity .2s;
 }
+@starting-style { .googleLoading { opacity: 0; transform: scale(.35) rotate(-120deg); } }
+.googleLoading circle { fill: none; stroke-width: 2.6; stroke-linecap: round; stroke-dasharray: 8.6 41.7; }
+.googleLoading g { transform-origin: 10px 10px; animation: googleSpin .9s linear infinite; }
+@keyframes googleSpin { to { transform: rotate(360deg); } }
+
+.status { margin: 0; color: var(--connect-muted); font-size: var(--ui-type-meta); }
+.complete {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-4) 0 0;
+  color: var(--connect-brand);
+  font-size: var(--ui-type-label);
+}
+.complete svg { flex: none; }
 
 .error {
   margin: var(--space-4) 0 0;
-  color: var(--danger);
+  padding: var(--space-3);
+  border-radius: var(--radius-control);
+  color: var(--connect-error);
+  background: var(--connect-error-surface);
   font-size: var(--ui-type-label);
   line-height: 1.5;
 }
 
 @media (max-width: 440px) {
   .card { padding: var(--space-6); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .google, .googleLoading { transition: none; }
+  .google:is(:hover, :active):not(:disabled) { transform: none; }
+  .googleLoading g { animation: none; }
 }

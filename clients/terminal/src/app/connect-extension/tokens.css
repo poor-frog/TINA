@@ -1,0 +1,19 @@
+/* Hallmark · tokens: MeetTina extension connection · theme: MeetTina Light · v2.0.0 */
+/* Critique · carry the extension palette into the confirmation window independently of Terminal mode. */
+:root {
+  --connect-canvas: #f7f8f3;
+  --connect-paper: #fff;
+  --connect-ink: #173b36;
+  --connect-muted: #526860;
+  --connect-line: #d3ded5;
+  --connect-control-line: #718c7f;
+  --connect-subtle: #eaf1ec;
+  --connect-brand: #176b5b;
+  --connect-brand-hover: #115447;
+  --connect-on-brand: #fff;
+  --connect-error: #993c3c;
+  --connect-error-surface: #f9e8e4;
+  --connect-shadow: rgb(23 59 54 / .09);
+  --connect-google-font: "Google Sans", Roboto, var(--font-body);
+  --connect-google-ease: cubic-bezier(.34, 1.45, .64, 1);
+}

@@ -1,9 +1,11 @@
+// Lucian UX/UI Prompt #401 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#401
 "use client";
 
 import { useEffect, useState } from "react";
 import { signIn } from "next-auth/react";
-import { ArrowRight } from "lucide-react";
+import { Check, UserRound } from "lucide-react";
 import { GoogleMark } from "../AuthGate";
+import "./tokens.css";
 import styles from "./ConnectExtension.module.css";
 
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
@@ -36,6 +38,7 @@ export default function ConnectExtension() {
   }, []);
 
   async function signInWithGoogle() {
+    if (busy) return;
     setBusy("google");
     setError("");
     try {
@@ -47,7 +50,7 @@ export default function ConnectExtension() {
   }
 
   async function connect() {
-    if (!request) return;
+    if (!request || busy) return;
     setBusy("connect");
     setError("");
     try {
@@ -77,41 +80,58 @@ export default function ConnectExtension() {
       <section className={styles.card} aria-labelledby="connect-title">
         <div className={styles.brand}>
           <img src="/tina-logo.svg" alt="" width={32} height={34} />
-          <span>TINA Terminal</span>
+          <span>MeetTina</span>
         </div>
         <h1 id="connect-title" className={styles.title}>
-          {complete ? "Return to the TINA extension" : "Connect the TINA extension"}
+          {complete ? "Return to MeetTina" : "Connect the MeetTina extension"}
         </h1>
         {complete ? (
-          <p className={styles.description}>Reopen the extension to check your connection.</p>
-        ) : !checking && !request ? (
-          <p className={styles.description}>Open the TINA extension and select Sign in with Google to get started.</p>
+          <p className={styles.complete} role="status">
+            <Check size={18} aria-hidden="true" />
+            Reopen the extension to check your connection.
+          </p>
+        ) : checking ? (
+          <p className={styles.description} role="status">Checking sign-in status…</p>
+        ) : !request ? (
+          <p className={styles.description}>Open the MeetTina extension and select Sign in with Google to get started.</p>
         ) : (
           <>
             <p className={styles.description}>
               {canConnect
-                ? "Confirm the account you want to use with the extension."
-                : "Use the same Gmail account as in TINA Terminal to see your meetings in the extension."}
+                ? "Confirm the Gmail account to use in the extension."
+                : "Sign in with the Gmail account you use for MeetTina."}
             </p>
-            {checking ? <p className={styles.account} role="status">Checking sign-in status…</p> : (
-              <div className={styles.actions}>
-                {canConnect && <>
-                  <div className={styles.account}>
+            <div className={styles.actions}>
+              {canConnect && <>
+                <div className={styles.account}>
+                  <UserRound className={styles.accountIcon} size={20} aria-hidden="true" />
+                  <div className={styles.accountIdentity}>
                     <span>Signed in as</span>
                     <strong>{email}</strong>
                   </div>
-                  <button type="button" className={styles.primary} disabled={!!busy} onClick={() => void connect()}>
+                </div>
+                <button type="button" className={styles.primary} disabled={!!busy}
+                  aria-busy={busy === "connect"} onClick={() => void connect()}>
                     {busy === "connect" ? "Connecting…" : "Connect extension"}
-                    {busy !== "connect" && <ArrowRight size={18} aria-hidden="true" />}
-                  </button>
-                </>}
-                <button type="button" className={canConnect ? styles.secondary : styles.primary}
-                  disabled={!!busy} onClick={() => void signInWithGoogle()}>
-                  {!canConnect && <span className={styles.providerMark}><GoogleMark /></span>}
-                  {busy === "google" ? "Opening Google…" : canConnect ? "Use another account" : "Sign in with Google"}
                 </button>
-              </div>
-            )}
+              </>}
+              <button type="button" className={canConnect ? styles.secondary : styles.google}
+                disabled={!!busy} aria-busy={busy === "google"} onClick={() => void signInWithGoogle()}>
+                {!canConnect && <GoogleMark />}
+                {canConnect ? busy === "google" ? "Opening Google…" : "Use another account" : "Sign in with Google"}
+                {!canConnect && busy === "google" && (
+                  <svg className={styles.googleLoading} width={16} height={16} viewBox="0 0 20 20" aria-hidden="true">
+                    <g>
+                      <circle cx="10" cy="10" r="8" stroke="var(--google-red)" strokeDashoffset="0" />
+                      <circle cx="10" cy="10" r="8" stroke="var(--google-blue)" strokeDashoffset="-12.57" />
+                      <circle cx="10" cy="10" r="8" stroke="var(--google-green)" strokeDashoffset="-25.13" />
+                      <circle cx="10" cy="10" r="8" stroke="var(--google-yellow)" strokeDashoffset="-37.7" />
+                    </g>
+                  </svg>
+                )}
+              </button>
+              {busy === "google" && !canConnect && <p className={styles.status} role="status">Opening Google sign-in…</p>}
+            </div>
           </>
         )}
         {error && <p className={styles.error} role="alert">{error}</p>}
