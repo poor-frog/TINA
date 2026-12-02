@@ -33,6 +33,9 @@ Use ONLY supplied sources for facts. History resolves follow-up references; it i
 Calculation sources are deterministic results from the provided inputs. Cite them for derived
 arithmetic/date results; do not invent your own computation or infer missing units. Approved-action
 documents describe current saved task state or owner-reviewed notes, not unanimous meeting agreement.
+meeting_state sources report the current meeting's live goal, agenda status, conclusions, open questions,
+and tasks. Preserve exact status labels (such as pending vs completed, proposed/tentative vs agreed,
+open vs answered) and never upgrade a proposed or tentative item into an agreed decision.
 The question may contain an original request followed by user updates. Apply the latest scope
 or correction while preserving the original goal. Do not answer a superseded version of the request.
 If the latest history turn is marked clarification or its answer ends with a follow-up question,
@@ -164,6 +167,10 @@ VOICE_PLAN_SYSTEM = '''Choose read-only tools for TINA's current question. Retur
 {"tool_calls":[{"name":"search_meeting","arguments":{"query":"short search terms"}}]} or {"tool_calls":[]}.
 Choose at most two distinct calls from available_tools. search_meeting searches authorized meeting
 speech; search_shared_documents searches only shared documents/Wiki. get_recent_transcript uses arguments={}.
+get_live_agenda takes arguments={"section":"all|agenda|conclusions|questions|tasks"} and reads the current
+meeting's live goal, agenda item statuses, conclusions (agreed vs proposed/tentative), open questions, and
+tasks. Use get_live_agenda when asked about meeting progress, remaining agenda items, decisions made so far,
+open questions, or live meeting tasks.
 search_shared_meetings searches transcript evidence across the current and explicitly shared
 owned meetings. Use it for comparisons; keep each meeting's identifiers/title/date with its excerpts.
 search_meeting and get_recent_transcript remain scoped to the current meeting alone.
@@ -347,7 +354,7 @@ def voice_route(question):
     match = re.match(r'^(?:kiến thức chung|general knowledge)\s*[:,-]?\s*(.+)', question.strip(), re.I)
     if match:
         return 'general', match[1].strip()
-    meeting = re.search(r'cuộc họp|meeting|dự án|phụ trách|demo|kế hoạch|quyết định|chúng ta|của (?:tôi|mình|nhóm)|đã chốt|ai (?:làm|phụ trách)|deadline|ngân sách|tài liệu|vừa nói|vậy|\b(?:our|we|agreed)\b', question, re.I)
+    meeting = re.search(r'cuộc họp|meeting|agenda|chương trình họp|chưa bàn|câu hỏi mở|dự án|phụ trách|demo|kế hoạch|quyết định|chúng ta|của (?:tôi|mình|nhóm)|đã chốt|ai (?:làm|phụ trách)|deadline|ngân sách|tài liệu|vừa nói|vậy|\b(?:our|we|agreed|open questions?)\b', question, re.I)
     definition = re.fullmatch(r'(.+?)\s+là gì\s*[?.!]*', question.strip(), re.I)
     # Short standalone definitions only; ambiguous room facts stay on the evidence-backed path.
     if not meeting and ((definition and len(definition[1].split()) <= 6
@@ -404,6 +411,119 @@ def context_handle(source):
     return 'ctx-' + digest([source['key'], source['fingerprint']])
 
 
+_LIVE_STATE_SECTION = {
+    'agenda': 'agenda',
+    'conclusion': 'conclusions',
+    'question': 'questions',
+    'task': 'tasks',
+}
+_LIVE_STATE_LABEL = {
+    'agenda': 'Agenda',
+    'conclusion': 'Conclusion',
+    'question': 'Question',
+    'task': 'Task',
+}
+_LIVE_STATE_ORDER = ('goal', 'agenda', 'conclusion', 'question', 'task')
+
+
+def _live_state_transcript_ref(refs):
+    if not isinstance(refs, list):
+        return {}
+    for ref in refs:
+        if not isinstance(ref, dict) or ref.get('document_id'):
+            continue
+        seg = ref.get('segment_id')
+        if not isinstance(seg, str) or not seg.strip() or len(seg) > 512:
+            continue
+        out = {'segment_id': seg.strip()}
+        speaker = ref.get('speaker_name')
+        if isinstance(speaker, str) and speaker.strip():
+            out['speaker_name'] = speaker.strip()[:512]
+        start_ms = ref.get('start_ms')
+        if type(start_ms) in (int, float) and math.isfinite(start_ms) and start_ms >= 0:
+            out['start_ms'] = start_ms
+        return out
+    return {}
+
+
+def live_state_sources(state_view, meeting_id=None):
+    """Project LiveMeetingState view into bounded, fingerprinted meeting_state voice sources."""
+    if not isinstance(state_view, dict) or state_view.get('configured') is not True:
+        return []
+    prefix = f'state:{meeting_id}' if meeting_id is not None else 'state'
+    active_topic = state_view.get('active_topic')
+    buckets = {kind: [] for kind in _LIVE_STATE_ORDER}
+
+    goal = state_view.get('goal')
+    if isinstance(goal, dict) and not goal.get('hidden') and not goal.get('stale'):
+        goal_text = str(goal.get('text') or '').strip()
+        if goal_text:
+            goal_status = 'tentative' if goal.get('tentative') else 'active'
+            quote = f'[Goal · {goal_status}] {goal_text}'[:VOICE_QUOTE_CHARS]
+            entry = {
+                'kind': 'meeting_state',
+                'state_section': 'agenda',
+                'state_item_type': 'goal',
+                'state_status': goal_status,
+                'key': f'{prefix}:goal',
+                'fingerprint': digest(['meeting_state', meeting_id, 'goal', goal.get('revision', 0),
+                                       goal_status, quote]),
+                'quote': quote,
+            } | _live_state_transcript_ref(goal.get('evidence'))
+            buckets['goal'].append(entry)
+
+    for item in state_view.get('items') or []:
+        if not isinstance(item, dict):
+            continue
+        item_type = item.get('type')
+        if item_type not in _LIVE_STATE_SECTION:
+            continue
+        if item.get('hidden') or item.get('stale') or item.get('withdrawn'):
+            continue
+        status = str(item.get('status') or '').strip()
+        if not status or status in ('withdrawn', 'cancelled', 'superseded'):
+            continue
+        item_id = str(item.get('id') or '').strip()
+        text = str(item.get('text') or '').strip()
+        if not item_id or not text:
+            continue
+        flags = [status]
+        if item.get('provisional'):
+            flags.append('provisional')
+        is_active = bool(active_topic and item_id == active_topic)
+        if is_active:
+            flags.append('current topic')
+        parts = [f'[{_LIVE_STATE_LABEL[item_type]} · {", ".join(flags)}] {text}']
+        details = item.get('details') if isinstance(item.get('details'), dict) else {}
+        assignees = details.get('assignees')
+        if isinstance(assignees, list):
+            names = [str(a).strip() for a in assignees if isinstance(a, str) and a.strip()]
+            if names:
+                parts.append(f'(Assignee: {", ".join(names)})')
+        elif isinstance(details.get('assignees_text'), str) and details['assignees_text'].strip():
+            parts.append(f'(Assignee: {details["assignees_text"].strip()})')
+        deadline = details.get('deadline_text') or details.get('deadline_iso')
+        if isinstance(deadline, str) and deadline.strip():
+            parts.append(f'(Deadline: {deadline.strip()})')
+        quote = ' '.join(parts)[:VOICE_QUOTE_CHARS]
+        entry = {
+            'kind': 'meeting_state',
+            'state_section': _LIVE_STATE_SECTION[item_type],
+            'state_item_type': item_type,
+            'state_status': status,
+            'key': f'{prefix}:{item_id}',
+            'fingerprint': digest(['meeting_state', meeting_id, item_id, item.get('revision', 0),
+                                   item_type, status, bool(item.get('provisional')), is_active, quote]),
+            'quote': quote,
+        } | _live_state_transcript_ref(item.get('evidence'))
+        buckets[item_type].append(entry)
+
+    ordered = []
+    for kind in _LIVE_STATE_ORDER:
+        ordered.extend(buckets[kind])
+    return ordered
+
+
 def lookup_voice_sources(candidates, selected, calls, now_ms, *, semantic=None, dictionary=None):
     """Execute over the already authorized snapshot; never open a path supplied by the LLM."""
     candidates = voice_chunks(candidates)
@@ -440,6 +560,12 @@ def lookup_voice_sources(candidates, selected, calls, now_ms, *, semantic=None, 
             rows=[s for s in candidates if s['kind']=='calculation' and s.get('calculation_query')==query]
             trace.append({'tool':call['name'],'source_count':len(rows)})
             found.update((s['key'],s) for s in rows);groups.append(rows);continue
+        if call['name']=='get_live_agenda':
+            section=call['query']
+            rows=[s for s in candidates if s['kind']=='meeting_state' and s.get('current_meeting',True)
+                  and (section=='all' or s.get('state_section')==section)][:32]
+            trace.append({'tool':call['name'],'source_count':len(rows)})
+            found.update((s['key'],s) for s in rows);groups.insert(0,rows);continue
         kind = 'document' if call['name'] in ('search_shared_documents','search_approved_actions') else 'transcript'
         pool = [s for s in candidates if s['kind'] == kind
                 and (call['name']=='search_shared_meetings' or kind!='transcript' or s.get('current_meeting',True))

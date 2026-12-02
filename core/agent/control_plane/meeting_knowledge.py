@@ -26,12 +26,12 @@ from shared.adapters import WorkspaceBusyError, parse_entity, workspace_write_lo
 from shared.document_links import wikilink_paths
 from shared.voice_knowledge import (voice_sources, current_history, validate_voice_answer, voice_route,
     voice_failure, FAILURES, voice_tool_calls, lookup_voice_sources, assistant_reply, voice_chunks, context_handle,
-    pending_clarification, semantic_assistant_intent, dialogue_context)
+    pending_clarification, semantic_assistant_intent, dialogue_context, live_state_sources)
 from llm import safe_web_source
 from control_plane.voice_retrieval import semantic_rank, schedule_index, last_rank_complete
 from shared.voice_lexical import domain_dictionary
 from shared.voice_evidence import evidence_pack
-from shared.voice_tools import SEARCH_TOOLS, parse_search_query
+from shared.voice_tools import LIVE_AGENDA_SECTIONS, SEARCH_TOOLS, parse_search_query
 from control_plane.voice_summary import recap
 from shared.voice_summary import wants_summary
 from shared.voice_trace import trace_voice_request, voice_span
@@ -153,7 +153,7 @@ class VoiceQuestion(BaseModel):
 
 class VoiceLookupQuery(BaseModel):
     model_config = {'extra':'forbid'}
-    name: Literal['get_recent_transcript','search_meeting','search_shared_documents','search_web','read_source_context','draft_task','draft_decision','search_approved_actions','calculate','search_shared_meetings']
+    name: Literal['get_recent_transcript','get_live_agenda','search_meeting','search_shared_documents','search_web','read_source_context','draft_task','draft_decision','search_approved_actions','calculate','search_shared_meetings']
     query: str = Field(default='',max_length=200)
 
     @field_validator('query')
@@ -161,6 +161,8 @@ class VoiceLookupQuery(BaseModel):
     def query_text(cls,value,info):
         if info.data.get('name')!='get_recent_transcript' and not value.strip():
             raise ValueError('Search query is empty')
+        if info.data.get('name')=='get_live_agenda' and value.strip() not in LIVE_AGENDA_SECTIONS:
+            raise ValueError('Invalid live agenda section')
         if info.data.get('name')=='read_source_context' and not re.fullmatch(r'ctx-[0-9a-f]{64}',value.strip()):
             raise ValueError('Invalid context handle')
         if info.data.get('name') in SEARCH_TOOLS: parse_search_query(value)
@@ -609,6 +611,15 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
               {path:documents[path] for path in policy.get('documents',[]) if path in documents})|actions
         sources=[s|({'approved_action':True} if s.get('path') in actions else {})
             for s in sources_for(canonical if policy.get('include_transcript') else {'segments':[]},docs)]
+        if policy.get('include_transcript'):
+            try:
+                state_view = meeting_get(meeting_api_url, str(row['user_id']), row['id'],
+                    f'/transcripts/by-id/{row["id"]}/state')
+            except HTTPException as exc:
+                if exc.status_code not in (403, 404, 503):
+                    raise
+                state_view = None
+            sources.extend(live_state_sources(state_view, meeting_id=row['id']))
         if not policy.get('shared_meeting_ids'): return voice_chunks(sources)
         def attributed(source,meeting,current):
             metadata={'meeting_id':meeting['id'],'meeting_title':str(meeting.get('title') or f'Cuộc họp {meeting["id"]}')[:300],
@@ -686,6 +697,7 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
 
     _INTERNAL_MEETING_CUES_RE = re.compile(
         r'cuộc họp|buổi họp|lịch họp|cuộc trao đổi|trong phòng|meeting|biên bản|transcript|'
+        r'agenda|chương trình họp|chưa bàn|mục tiêu cuộc họp|câu hỏi mở|\bopen questions?\b|'
         r'dự án|project|ngân sách|budget|deadline|hạn chót|phụ trách|phân công|bàn giao|kiểm thử|'
         r'chịu trách nhiệm|vướng mắc|blocker|phương án|nội bộ|action item|milestone|'
         r'vừa rồi|vừa nói|vừa chốt|vừa nãy|hồi nãy|lúc nãy|đã chốt|chốt lại|thống nhất|'
@@ -714,6 +726,12 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
     )
     _ACTION_TARGET_RE = re.compile(
         r'(?:task|việc|quyết định)\s+đã duyệt|approved\s+(?:task|action|decision)',
+        re.I,
+    )
+    _STATE_TARGET_RE = re.compile(
+        r'agenda|chương trình họp|mục nào|chưa bàn|đã bàn|còn mục|tiến độ cuộc họp|'
+        r'mục tiêu cuộc họp|đã chốt|chốt những gì|kết luận|câu hỏi mở|còn câu hỏi|'
+        r'\b(?:open questions?|conclusions?|decisions? so far|meeting goal|remaining items?|what have we decided|what is left)\b',
         re.I,
     )
 
@@ -760,6 +778,8 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
 
     def _has_direct_plan_evidence(question: str, selected: list[dict], candidates: list[dict]) -> bool:
         if not selected or not candidates:
+            return False
+        if any(c.get('kind') == 'meeting_state' for c in candidates) and _STATE_TARGET_RE.search(question):
             return False
         has_docs = any(c.get('kind') == 'document' and not c.get('approved_action') for c in candidates)
         has_actions = any(c.get('approved_action') for c in candidates)
@@ -1113,7 +1133,10 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
             if kind == 'meeting' else None)
         if draft_kind: kind = 'draft'
         tools=[]
-        if policy.get('include_transcript'):tools+=['get_recent_transcript','search_meeting']
+        if policy.get('include_transcript'):
+            tools+=['get_recent_transcript','search_meeting']
+            if any(s.get('kind')=='meeting_state' for s in candidates):
+                tools.append('get_live_agenda')
         if policy.get('documents') or policy.get('include_workspace_wiki'):tools.append('search_shared_documents')
         if policy.get('include_approved_actions'):tools.append('search_approved_actions')
         if policy.get('shared_meeting_ids'):tools.append('search_shared_meetings')
@@ -1220,8 +1243,8 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
                 plan_complete = (
                     trace[0]['source_count'] > 0
                     and not body.lookups
-                    and lookup['name'] in ('get_recent_transcript', 'search_meeting', 'search_shared_documents',
-                                           'search_approved_actions', 'search_shared_meetings')
+                    and lookup['name'] in ('get_recent_transcript', 'get_live_agenda', 'search_meeting',
+                                           'search_shared_documents', 'search_approved_actions', 'search_shared_meetings')
                     and not _is_compound_question(body.question)
                     and not pending_clarification(history, now_ms)
                 )
@@ -1494,7 +1517,7 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
                 if any(c['name'] in ('search_web','draft_task','draft_decision') or c['name']=='search_shared_documents' and not documents_allowed
                        or c['name']=='search_approved_actions' and not policy.get('include_approved_actions')
                        or c['name']=='search_shared_meetings' and not policy.get('shared_meeting_ids')
-                       or c['name'] in ('search_meeting','get_recent_transcript') and not policy.get('include_transcript') for c in requested):
+                       or c['name'] in ('search_meeting','get_recent_transcript','get_live_agenda') and not policy.get('include_transcript') for c in requested):
                     raise HTTPException(403,'Lookup is not authorized for this room')
                 selected,trace=lookup_voice_sources(candidates,selected,requested,now_ms,semantic=semantic_for(row,policy,turn_id=turn_id),dictionary=domain_dictionary(base))
             def conversation_for(rows):

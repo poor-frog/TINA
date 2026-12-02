@@ -178,6 +178,8 @@ console.log('Bot transcript: scoped history/drafts/edits, reconnect, denied acce
   assert.throws(() => voiceSources({ sources: [{ ...source, path: '../private.md' }], unavailable: 0 }));
   assert.throws(() => voiceSources({ sources: [{ ...source, quote: 'x'.repeat(1201) }], unavailable: 0 }));
   assert.throws(() => voiceSources({ sources: [{ id: 'ctx-' + 'a'.repeat(64), kind: 'transcript', quote: 'Missing segment' }], unavailable: 0 }));
+  assert.equal(voiceSources({ sources: [{ id: 'ctx-' + 'e'.repeat(64), kind: 'meeting_state', quote: '[Agenda · pending] Release Q3' }], unavailable: 0 }).sources[0].kind, 'meeting_state');
+  assert.throws(() => voiceSources({ sources: [{ id: 'ctx-' + 'e'.repeat(64), kind: 'meeting_state', path: 'wiki/fake.md', quote: 'Bad' }], unavailable: 0 }));
   assert.throws(() => voiceReplies([{ request_id: '00000000-0000-4000-8000-000000000001', text: 'Answer', state: 'completed', created_at_ms: 1, source_count: 33 }]));
 }
 

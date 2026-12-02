@@ -11,6 +11,7 @@ from shared.voice_knowledge import voice_tool_calls
 HANDLE = 'ctx-' + 'a' * 64
 CASES = [
     ('get_recent_transcript', {}, ''),
+    ('get_live_agenda', {'section': 'agenda'}, 'agenda'),
     *[(name, {'query': 'demo'}, 'demo') for name in ('search_meeting', 'search_shared_meetings',
        'search_shared_documents', 'search_web', 'search_approved_actions')],
     ('read_source_context', {'context_handle': HANDLE}, HANDLE),
@@ -39,6 +40,10 @@ def test_typed_arguments_match_provider_schema_and_round_trip_existing_wire(name
     {'name': 'search_meeting', 'arguments': {'query': 'demo', 'meeting_id': 999}},
     {'name': 'search_shared_documents', 'arguments': {'path': '/private'}},
     {'name': 'get_recent_transcript', 'arguments': {'query': 'private'}},
+    {'name': 'get_live_agenda', 'arguments': {}},
+    {'name': 'get_live_agenda', 'arguments': {'section': 'unknown'}},
+    {'name': 'get_live_agenda', 'arguments': {'section': 'agenda', 'meeting_id': 999}},
+    {'name': 'get_live_agenda', 'query': 'invalid'},
     {'name': 'read_source_context', 'arguments': {'context_handle': 'https://private.test'}},
     {'name': 'open_source', 'arguments': {'source_id': '/etc/passwd'}},
     {'name': 'search_web', 'arguments': {'query': ' ' * 3}},
@@ -66,7 +71,7 @@ def test_tool_schema_and_normalizer_enforce_current_allowlist_and_wire_budget():
     long = {'name': 'calculate', 'arguments': {'expression': '1+' * 49 + '1',
                                              'context_handles': [HANDLE, 'ctx-' + 'b' * 64]}}
     with pytest.raises(ValueError, match='oversized'): normalize_tool_call(long)
-    assert len(CASES) == 12 and {name for name, _, _ in CASES} == TOOL_NAMES
+    assert len(CASES) == 13 and {name for name, _, _ in CASES} == TOOL_NAMES
     schema = voice_schema('plan', tools=['search_meeting'])
     schema['properties']['tool_calls']['items']['anyOf'][0]['properties']['arguments']['anyOf'][0]['properties']['query']['maxLength'] = 1
     assert normalize_tool_call({'name': 'search_meeting', 'arguments': {'query': 'demo'}})['query'] == 'demo'

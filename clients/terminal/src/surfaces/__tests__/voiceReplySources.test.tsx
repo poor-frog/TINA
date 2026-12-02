@@ -13,6 +13,21 @@ it('shows a calculation proof without inventing a document or transcript target'
   expect(screen.queryByRole('button')).toBeNull();
 });
 
+it('renders live meeting state sources cleanly with optional transcript reveal', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+    sources: [
+      { id: 'ctx-' + 'e'.repeat(64), kind: 'meeting_state', quote: '[Agenda · pending] Chốt lịch release Q3' },
+      { id: 'ctx-' + 'f'.repeat(64), kind: 'meeting_state', segment_id: 'seg-2', speaker_name: 'Minh', start_ms: 45000, quote: '[Conclusion · agreed] Dùng Bedrock Nova' },
+    ],
+    unavailable: 0,
+  })));
+  render(<VoiceReplySources base="/api/meetings/1/voice-assistant" requestId="reply" />);
+  expect(await screen.findByText('Live meeting state')).toBeTruthy();
+  expect(screen.getByText('Live meeting state (Minh, 0:45)')).toBeTruthy();
+  expect(screen.getByText('[Agenda · pending] Chốt lịch release Q3')).toBeTruthy();
+  expect(screen.getAllByRole('button', { name: 'View in transcript ↑' })).toHaveLength(1);
+});
+
 it('attributes another meeting and opens its source room rather than a same-ID segment here',async()=>{
   vi.stubGlobal('fetch',vi.fn(async()=>Response.json({sources:[{id:'ctx-'+'d'.repeat(64),kind:'transcript',
     segment_id:'same-id',quote:'Deadline cũ là thứ Hai.',meeting_id:2,meeting_title:'Sprint trước',

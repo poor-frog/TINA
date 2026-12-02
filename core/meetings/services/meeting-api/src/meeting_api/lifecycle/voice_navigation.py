@@ -38,9 +38,9 @@ def select_open_source(question,sources):
                'one':1,'two':2,'three':3,'four':4,'five':5}[number])-1
         if not 0<=index<len(sources):return None,'missing'
         selected=sources[index]
-        return (selected,'ready') if selected.kind!='calculation' else (None,'unsupported')
+        return (selected,'ready') if selected.kind not in ('calculation','meeting_state') else (None,'unsupported')
     kind='document' if re.search(r'tài liệu|wiki|document',text) else 'transcript' if re.search(r'đoạn|transcript',text) else None
-    choices=[s for s in sources if s.kind!='calculation' and (kind is None or s.kind==kind)]
+    choices=[s for s in sources if s.kind not in ('calculation','meeting_state') and (kind is None or s.kind==kind)]
     named=[s for s in choices if s.path and len(s.path.rsplit('/',1)[-1])>=4
            and s.path.rsplit('/',1)[-1].casefold() in text]
     if re.search(r'\S+\.md\b',text) and not named:return None,'missing'

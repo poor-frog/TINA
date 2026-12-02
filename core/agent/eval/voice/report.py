@@ -13,7 +13,7 @@ def stage_report(path):
     allowed = {'agent', 'answer', 'plan', 'source_selection', 'semantic_retrieval', 'generation',
                'verify', 'repair', 'format_repair', 'rerank', 'web_search', 'task_flow', 'decision_flow',
                'rag_total', 'rag_plan', 'rag_answer', 'rag_lookup_batch', 'rag_assess'}
-    tools = {'get_recent_transcript', 'search_meeting', 'search_shared_meetings', 'search_shared_documents',
+    tools = {'get_recent_transcript', 'get_live_agenda', 'search_meeting', 'search_shared_meetings', 'search_shared_documents',
              'read_source_context', 'search_web', 'draft_task', 'draft_decision', 'search_approved_actions',
              'calculate', 'open_source'}
     allowed |= {'rag_lookup:' + name for name in tools}

@@ -163,3 +163,23 @@ def test_source_navigation_intent_and_ambiguity_are_bounded():
     doc=VoiceSource(id='ctx-'+'c'*64,kind='document',path='wiki/demo.md',quote='Demo')
     assert select_open_source('Mở tài liệu other.md',[doc])[1]=='missing'
     assert select_open_source('Mở tài liệu demo.md',[doc])[0]==doc
+
+
+def test_live_agenda_tool_and_meeting_state_source_validation():
+    from meeting_api.lifecycle.voice import RECOVERABLE_READS, VoiceLookupQuery
+    from meeting_api.lifecycle.voice_replies import VoiceLookup
+    assert 'get_live_agenda' in RECOVERABLE_READS
+    assert VoiceLookupQuery(name='get_live_agenda', query='agenda').query == 'agenda'
+    assert VoiceLookup(tool='get_live_agenda', source_count=3).tool == 'get_live_agenda'
+    with pytest.raises(ValueError):
+        VoiceLookupQuery(name='get_live_agenda', query='invalid')
+    state_src = VoiceSource(id='ctx-' + 'e' * 64, kind='meeting_state', quote='[Agenda · pending] Review Q3')
+    assert state_src.segment_id is None
+    backed = VoiceSource(id='ctx-' + 'f' * 64, kind='meeting_state', segment_id='seg-1', speaker_name='Lan', start_ms=5000, quote='[Conclusion · agreed] Ship Friday')
+    assert backed.segment_id == 'seg-1'
+    with pytest.raises(ValueError):
+        VoiceSource(id='ctx-' + 'e' * 64, kind='meeting_state', path='wiki/fake.md', quote='Bad')
+    with pytest.raises(ValueError):
+        VoiceSource(id='ctx-' + 'e' * 64, kind='meeting_state', calculation_query='{"expression":"1+1"}', quote='Bad')
+    assert select_open_source('Mở nguồn số 1', [state_src]) == (None, 'unsupported')
+    assert select_open_source('Mở nguồn đó', [state_src]) == (None, 'missing')

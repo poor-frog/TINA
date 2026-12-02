@@ -10,8 +10,8 @@ from voice_tools import TOOL_NAMES, normalize_tool_call
 
 TOOLS = TOOL_NAMES
 # Context reads, calculations, navigation and drafts retain their sequential dependency/side-effect rules.
-PARALLEL_READS = frozenset(('get_recent_transcript', 'search_meeting', 'search_shared_meetings',
-                          'search_shared_documents', 'search_approved_actions'))
+PARALLEL_READS = frozenset(('get_recent_transcript', 'get_live_agenda', 'search_meeting',
+                          'search_shared_meetings', 'search_shared_documents', 'search_approved_actions'))
 SINGLE_SHOT_TOOLS = frozenset(('search_web', 'draft_task', 'draft_decision', 'open_source'))
 
 

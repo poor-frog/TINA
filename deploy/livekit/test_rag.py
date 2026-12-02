@@ -48,6 +48,7 @@ async def test_equivalent_tool_budget_and_early_exit(rounds):
 
 @pytest.mark.parametrize('calls', [None, {}, [{'name': 'approve_task', 'query': 'demo'}],
     [{'name': 'search_web', 'query': ''}], [{'name': 'search_meeting', 'query': 'x' * 201}],
+    [{'name': 'get_live_agenda', 'query': 'invalid'}],
     [{'name': 'search_meeting', 'query': 'demo', 'path': '/private'}],
     [{'name': 'get_recent_transcript', 'query': ''}] * 2,
     [{'name': 'search_meeting', 'query': str(i)} for i in range(3)]])
@@ -438,3 +439,34 @@ async def test_initial_plan_skips_round_one_agent_plan_and_keeps_validation_and_
         run_rag({'body': {}, 'initial_plan': {'tool_calls': []}}, agent_never_plan, a2, lambda: True),
     )
     assert r1 == {'text': 'Ans 1.'} and r2 == {'text': 'Ans 2.'}
+
+
+async def test_get_live_agenda_runs_in_parallel_with_other_local_reads():
+    assert 'get_live_agenda' in PARALLEL_READS
+    started, release = asyncio.Event(), asyncio.Event()
+    active = 0
+    peak = 0
+    seen = []
+
+    async def agent(request, operation, lookup=None):
+        nonlocal active, peak
+        if operation == 'plan':
+            return {'tool_calls': [
+                {'name': 'get_live_agenda', 'query': 'agenda'},
+                {'name': 'search_meeting', 'query': 'release'},
+            ] if not seen else []}
+        active += 1
+        peak = max(peak, active)
+        seen.append(lookup)
+        if active == 2:
+            started.set()
+        await asyncio.wait_for(started.wait(), 2)
+        active -= 1
+        return {'source_count': 1}
+
+    async def answer(request):
+        return {'text': 'Còn mục QA automation chưa bàn.'}
+
+    result = await run_rag({'body': {'question': 'Còn mục nào chưa bàn?'}}, agent, answer, lambda: True)
+    assert result['text'] == 'Còn mục QA automation chưa bàn.'
+    assert peak == 2 and {'name': 'get_live_agenda', 'query': 'agenda'} in seen

@@ -140,6 +140,9 @@ def _normalize_tool_call_item(item):
     if name == "get_recent_transcript" and args is None and "arguments" in out:
         out["arguments"] = {}
         return out
+    if name == "get_live_agenda" and (args is None or args == {}):
+        out["arguments"] = {"section": "all"}
+        return out
     args = _parse_json_value(args, dict)
     if not isinstance(args, dict):
         return out

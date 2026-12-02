@@ -26,7 +26,7 @@ class VoiceLink(BaseModel):
 
 class VoiceLookup(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    tool: Literal['get_recent_transcript', 'search_meeting', 'search_shared_documents', 'search_web', 'read_source_context', 'draft_task', 'draft_decision', 'search_approved_actions', 'calculate', 'search_shared_meetings', 'open_source']
+    tool: Literal['get_recent_transcript', 'get_live_agenda', 'search_meeting', 'search_shared_documents', 'search_web', 'read_source_context', 'draft_task', 'draft_decision', 'search_approved_actions', 'calculate', 'search_shared_meetings', 'open_source']
     source_count: int = Field(ge=0, le=32, strict=True)
 
 
@@ -39,7 +39,7 @@ class VoiceSourceRef(BaseModel):
 class VoiceSource(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str = Field(pattern=r'^ctx-[0-9a-f]{64}$')
-    kind: Literal['transcript', 'document', 'calculation']
+    kind: Literal['transcript', 'document', 'calculation', 'meeting_state']
     quote: str = Field(min_length=1, max_length=1200)
     segment_id: str | None = Field(default=None, max_length=512)
     speaker_name: str | None = Field(default=None, max_length=512)
@@ -59,6 +59,9 @@ class VoiceSource(BaseModel):
                 raise ValueError('Invalid document source')
         elif self.kind == 'calculation':
             if not self.calculation_query: raise ValueError('Missing calculation input')
+        elif self.kind == 'meeting_state':
+            if self.path is not None or self.calculation_query is not None:
+                raise ValueError('Invalid live meeting state source')
         elif not self.segment_id:
             raise ValueError('Missing transcript segment')
         return self

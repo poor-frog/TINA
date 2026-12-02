@@ -819,6 +819,7 @@
         "tool": {
           "enum": [
             "get_recent_transcript",
+            "get_live_agenda",
             "search_meeting",
             "search_shared_documents",
             "search_web",
@@ -882,6 +883,7 @@
         "name": {
           "enum": [
             "get_recent_transcript",
+            "get_live_agenda",
             "search_meeting",
             "search_shared_documents",
             "search_web",
@@ -1010,7 +1012,8 @@
           "enum": [
             "transcript",
             "document",
-            "calculation"
+            "calculation",
+            "meeting_state"
           ],
           "title": "Kind",
           "type": "string"

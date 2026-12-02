@@ -30,8 +30,9 @@ from .task_flow import TaskFlowStore, checked_proposal, service_error, decision_
 from .voice_handoff import VoiceHandoffs, VoiceHandoff, public_context
 
 STATES = '^(LISTENING|CAPTURING|THINKING|SPEAKING|QUIET|ERROR|OFF)$'
-RECOVERABLE_READS = {'get_recent_transcript', 'search_meeting', 'search_shared_meetings',
+RECOVERABLE_READS = {'get_recent_transcript', 'get_live_agenda', 'search_meeting', 'search_shared_meetings',
                      'search_shared_documents', 'search_approved_actions'}
+LIVE_AGENDA_SECTIONS = {'all', 'agenda', 'conclusions', 'questions', 'tasks'}
 log = logging.getLogger(__name__)
 log.setLevel(logging.INFO)
 if not log.hasHandlers(): log.addHandler(logging.StreamHandler())
@@ -152,7 +153,7 @@ class VoiceQuestion(BaseModel):
 
 class VoiceLookupQuery(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    name: Literal['get_recent_transcript', 'search_meeting', 'search_shared_documents', 'search_web', 'read_source_context', 'draft_task', 'draft_decision', 'search_approved_actions', 'calculate', 'search_shared_meetings', 'open_source']
+    name: Literal['get_recent_transcript', 'get_live_agenda', 'search_meeting', 'search_shared_documents', 'search_web', 'read_source_context', 'draft_task', 'draft_decision', 'search_approved_actions', 'calculate', 'search_shared_meetings', 'open_source']
     query: str = Field(default='', max_length=200)
 
     @field_validator('query')
@@ -160,6 +161,8 @@ class VoiceLookupQuery(BaseModel):
     def nonblank(cls, value, info):
         if info.data.get('name') != 'get_recent_transcript' and not value.strip():
             raise ValueError('Search query is empty')
+        if info.data.get('name') == 'get_live_agenda' and value.strip() not in LIVE_AGENDA_SECTIONS:
+            raise ValueError('Invalid live agenda section')
         if info.data.get('name') in ('read_source_context','open_source') and not re.fullmatch(r'ctx-[0-9a-f]{64}',value.strip()):
             raise ValueError('Invalid context handle')
         return value.strip()
@@ -552,7 +555,7 @@ def build_voice_router(repo, redis, publisher, playback=None, client_factory=htt
         key=f'meeting:voice:{mid}:navigation';raw=await redis.get(key);value=json.loads(raw or '{}')
         if value.get('request_id')!=str(request_id):raise HTTPException(409,'Source navigation changed')
         sources=VoiceSources.model_validate(await agent(row,'sources',{'sources':value['source_refs']}))
-        target=next((s for s in sources.sources if s.id==value['target_id'] and s.kind!='calculation'),None)
+        target=next((s for s in sources.sources if s.id==value['target_id'] and s.kind not in ('calculation','meeting_state')),None)
         fresh=await meeting(mid,user)
         if target is None or policy_of(fresh)!=policy_of(row) or await navigation_hint(mid,fresh)!=hint:
             raise HTTPException(409,'Source is no longer shared')
@@ -1093,7 +1096,8 @@ def build_voice_router(repo, redis, publisher, playback=None, client_factory=htt
                             if attempt == 3: raise HTTPException(409, 'Agent tool reservation changed') from None
                 payload['lookup'] = lookup
                 payload['context_handles'] = saved['context_handles']
-            stage = {'get_recent_transcript':'searching_transcript', 'search_meeting':'searching_transcript',
+            stage = {'get_recent_transcript':'searching_transcript', 'get_live_agenda':'reading_context',
+                     'search_meeting':'searching_transcript',
                      'search_shared_documents':'reading_documents', 'search_web':'searching_web',
                      'read_source_context':'reading_context', 'draft_task':'drafting',
                      'draft_decision':'drafting', 'search_approved_actions':'reading_documents',

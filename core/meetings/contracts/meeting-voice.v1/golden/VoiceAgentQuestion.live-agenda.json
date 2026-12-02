@@ -1,0 +1,11 @@
+{
+  "request_id": "00000000-0000-4000-8000-000000000009",
+  "question": "Còn mục nào trong agenda chưa bàn không?",
+  "revision": 1,
+  "operation": "lookup",
+  "agent_context": [],
+  "lookup": {
+    "name": "get_live_agenda",
+    "query": "agenda"
+  }
+}

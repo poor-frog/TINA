@@ -285,3 +285,11 @@ web_result carries these codes through finalization and durable playback history
 is reserved for absent usable excerpts/links, not a synonym for failed verification. User-visible
 fallback text names the failure and never releases an unverified original. No new source grants
 or automatic model retries are introduced.
+
+`get_live_agenda` is an additive read-only voice tool offered only when `include_transcript` is enabled
+and LiveMeetingState is configured with active items for the current meeting. Its typed argument
+`section` (`all|agenda|conclusions|questions|tasks`) normalizes to `VoiceLookupQuery.query` and executes
+in parallel with other local read tools without expanding room source permissions. `VoiceSource.kind`
+additionally accepts `meeting_state` with fingerprinted live goal/agenda/conclusion/question/task quotes
+and optional transcript `segment_id` metadata (no fake document or calculation identity). Live-state edits
+invalidate cached fingerprints and trigger normal revalidation or 409 conflict checks.

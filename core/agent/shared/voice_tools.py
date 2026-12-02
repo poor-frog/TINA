@@ -15,6 +15,7 @@ QUERY = {'type': 'string', 'minLength': 1, 'maxLength': 200}
 HANDLE = {'type': 'string', 'pattern': r'^ctx-[0-9a-f]{64}$'}
 HANDLES = {'type': 'array', 'maxItems': 2, 'items': HANDLE}
 DATE = {'type': 'string', 'pattern': r'^(?:today|\d{4}-\d{2}-\d{2})$'}
+LIVE_AGENDA_SECTIONS = ('all', 'agenda', 'conclusions', 'questions', 'tasks')
 SEARCH_TOOLS = frozenset(('search_meeting', 'search_shared_meetings', 'search_shared_documents', 'search_approved_actions'))
 FILTERS = object_schema({
     'speaker_id': {'type': ['string', 'null'], 'minLength': 1, 'maxLength': 80},
@@ -23,6 +24,7 @@ FILTERS = object_schema({
     'entities': {'type': 'array', 'maxItems': 3, 'items': {'type': 'string', 'minLength': 1, 'maxLength': 40}}})
 TOOL_ARGUMENTS = {
     'get_recent_transcript': object_schema({}),
+    'get_live_agenda': object_schema({'section': {'type': 'string', 'enum': list(LIVE_AGENDA_SECTIONS)}}),
     'search_meeting': object_schema({'query': QUERY}),
     'search_shared_meetings': object_schema({'query': QUERY}),
     'search_shared_documents': object_schema({'query': QUERY}),
@@ -98,6 +100,7 @@ def normalize_tool_call(call, *, allowed_tools=TOOL_NAMES):
         try: _VALIDATORS[name].validate(arguments)
         except ValidationError: raise ValueError('Invalid voice tool arguments') from None
         if name == 'get_recent_transcript': query = ''
+        elif name == 'get_live_agenda': query = arguments['section']
         elif name == 'read_source_context': query = arguments['context_handle']
         elif name == 'open_source': query = arguments['source_id']
         elif name in ('draft_task', 'draft_decision'): query = arguments['request']
@@ -122,5 +125,7 @@ def normalize_tool_call(call, *, allowed_tools=TOOL_NAMES):
     if (not isinstance(query, str) or len(query) > 200
             or name != 'get_recent_transcript' and not query.strip()):
         raise ValueError('Invalid or oversized voice tool query')
+    if name == 'get_live_agenda' and query not in LIVE_AGENDA_SECTIONS:
+        raise ValueError('Invalid live agenda section')
     if name in SEARCH_TOOLS: parse_search_query(query)
     return {'name': name, 'query': query}

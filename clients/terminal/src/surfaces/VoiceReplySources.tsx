@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useOpenEntity } from '../ui-kit/docLinks';
 
 interface Source {
-  id: string; kind: 'transcript' | 'document' | 'calculation'; quote: string; segment_id?: string; speaker_name?: string;
+  id: string; kind: 'transcript' | 'document' | 'calculation' | 'meeting_state'; quote: string; segment_id?: string; speaker_name?: string;
   start_ms?: number; path?: string; paragraph?: number;
   meeting_id?: number; meeting_title?: string; meeting_start_time?: string;
 }
@@ -55,14 +55,16 @@ export function VoiceReplySources({ base, requestId }: { base: string; requestId
     {sources.map((source,index) => <div key={source.id} id={`voice-source-${requestId}-${source.id}`}
       style={{ borderLeft: '2px solid var(--accent)', padding: '4px 10px', minWidth: 0, overflowWrap: 'anywhere' }}>
       <div style={{color:'var(--t3)'}}>Source {index+1}</div>
-      <div style={{ color: 'var(--t2)' }}>{source.kind === 'calculation' ? 'Verified calculation' : source.kind === 'transcript'
+      <div style={{ color: 'var(--t2)' }}>{source.kind === 'calculation' ? 'Verified calculation'
+        : source.kind === 'meeting_state' ? (source.speaker_name ? `Live meeting state (${source.speaker_name}${source.start_ms != null ? `, ${clock(source.start_ms)}` : ''})` : 'Live meeting state')
+        : source.kind === 'transcript'
         ? `${source.speaker_name || 'Speaker'} (${clock(source.start_ms)})`
         : `${source.path}, paragraph ${(source.paragraph ?? 0) + 1}`}</div>
       {source.meeting_id&&<div style={{color:'var(--t3)'}}>{source.meeting_title||`Meeting ${source.meeting_id}`}{source.meeting_start_time?`, ${source.meeting_start_time}`:''}</div>}
       <blockquote style={{ margin: '5px 0', whiteSpace: 'pre-wrap', lineHeight: 1.6 }}>{source.quote}</blockquote>
       {source.kind==='transcript'&&source.meeting_id&&String(source.meeting_id)!==/\/meetings\/(\d+)\//.exec(base)?.[1]
         ? <a href={`/meetings/${source.meeting_id}`} style={{color:'var(--accent)'}}>Open source meeting ↗</a>
-        : source.kind !== 'calculation' && <button type="button" onClick={() => source.kind === 'document' ? openDoc({ path: source.path! }) : reveal(source.segment_id!)}
+        : (source.kind === 'document' || (source.kind === 'transcript' || source.kind === 'meeting_state') && source.segment_id) && <button type="button" onClick={() => source.kind === 'document' ? openDoc({ path: source.path! }) : reveal(source.segment_id!)}
         style={{ border: 0, padding: '3px 0', background: 'transparent', color: 'var(--accent)', cursor: 'pointer', font: 'inherit' }}>
         {source.kind === 'document' ? 'Open source document ↗' : 'View in transcript ↑'}
       </button>}
