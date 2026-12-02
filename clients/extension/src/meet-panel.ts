@@ -1,5 +1,6 @@
 // Lucian UX/UI Prompt #416 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#416
 import { createTranscriptFeed } from './transcript-feed';
+import { createTranscriptSearch } from './meet-transcript-search';
 import { botFetch, hasOwnedBotInRoom, listBotMeetings, readBotProcessedNotes, readBotRecap, readBotSpeakerLinks, readBotTranscript, stopBotMeeting, watchBotTranscript, type BotConnection, type BotMeeting, type BotProcessedNotes, type BotSpeakerLink } from './bot-transcript';
 import { ACCOUNT_KEY, DEFAULT_GATEWAY, DEFAULT_TERMINAL, sessionCommand, storedAccount } from './extension-session';
 import { meetAvatarUrl } from './meet-avatars';
@@ -21,6 +22,7 @@ const meetId = new URLSearchParams(location.search).get('meet')?.trim() || '';
 const validMeetId = /^[a-z]{3}-[a-z]{4}-[a-z]{3}$/i.test(meetId);
 const parentOrigin = new URLSearchParams(location.search).get('parentOrigin') || '';
 const feed = createTranscriptFeed($('feed'), $('transcriptTurns'), $('latestBtn') as HTMLButtonElement);
+const transcriptSearch = createTranscriptSearch($('transcriptSearch'), feed.searchRows, feed.focusSegment);
 const voiceActivityView = createVoiceActivity($('voiceActivity'));
 const askPanel = createMeetAsk();
 const factsPanel = createMeetFacts($('notesFacts'));
@@ -195,7 +197,7 @@ function openTerminal(): void {
 }
 
 function applyPanelTheme(theme: unknown): void {
-  const dark = theme === 'dark' || theme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches;
+  const dark = theme === 'dark';
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   ($('logo') as HTMLImageElement).src = chrome.runtime.getURL(dark ? 'assets/tina-light.svg' : 'assets/tina-dark.svg');
   $('panelTheme').setAttribute('aria-checked', String(dark));
@@ -335,6 +337,7 @@ function render(): void {
     busy: id => writingPins.has(id),
     toggle: togglePin,
   }, speakerPhoto);
+  transcriptSearch.refresh(hasConfirmedTranscript());
   if (activePanelView === 'notes') renderPins();
   renderTranslationStatus();
   emitMiniCaption();
@@ -358,6 +361,7 @@ function clearWatchers(): void {
   speakerLinkKey = ''; speakerLinks.clear(); avatarUrls.clear(); lastAvatarRequest = -Infinity;
   selected = null; segments = []; replies = []; translation = null; translationError = false; stopping = false;
   feed.reset();
+  transcriptSearch.reset();
   voiceActivityView.reset();
   renderNotes();
   renderFooterActions();
@@ -415,7 +419,10 @@ function watch(meeting: BotMeeting, token: number): void {
     const current = statusForMeeting(nextStatus);
     const ownedStopping = stopping && isOwnedActiveBot(selected);
     setBotStatus(ownedStopping ? 'Đang dừng Bot' : current.label, ownedStopping ? 'stopping' : current.state);
-    if (isTerminalBotStatus(nextStatus)) { stopWatching(); stopWatching = () => {}; }
+    // The transcript and voice history finish independently when reopening a saved meeting.
+    if (isTerminalBotStatus(nextStatus) && isTerminalBotStatus(previousStatus) && voiceStatus !== undefined) {
+      stopWatching(); stopWatching = () => {};
+    }
     render();
     if (activePanelView === 'notes') {
       if (previousStatus !== nextStatus) startNotesPolling();
@@ -808,6 +815,7 @@ function startNotesPolling(): void {
 
 function selectPanelView(view: PanelView): void {
   if (view === activePanelView) return;
+  if (view !== 'transcript') transcriptSearch.close();
   const forward = panelViews.indexOf(view) > panelViews.indexOf(activePanelView);
   const thumb = $('panelTabThumb');
   const previous = thumb.getBoundingClientRect();

@@ -25,12 +25,14 @@ export interface TranslationSnapshot {
   can_advance?: boolean; service_error?: string;
 }
 
-export interface PhraseTranslation { text: string | null; ready: boolean; sourceParts?:string[]; sourceIds?: string[]; status?: TranslationGroup['status'] }
+export interface PhraseTranslation { text: string | null; ready: boolean; sourceParts?:string[]; sourceIds?: string[]; status?: TranslationGroup['status']; acrossVoiceReply?: boolean }
 
 /** Render backend-owned phrase boundaries; reject a stale group if any visible source changed. */
-export function translationSegments<T extends TranscriptSegment & { speaker_id?: string; revision?: number }>(segments: T[], groups: TranslationGroup[]): (T & { translation?: PhraseTranslation })[] {
+export function translationSegments<T extends TranscriptSegment & { speaker_id?: string; revision?: number }>(segments: T[], groups: TranslationGroup[],
+  partition?: (segment: TranscriptSegment) => number): (T & { translation?: PhraseTranslation })[] {
   const current = new Map(segments.filter(s => s.segment_id).map(s => [s.segment_id!, s]));
   const byMember = new Map<string, TranslationGroup>();
+  const splitGroups = new Map<TranslationGroup, T>();
   for (const group of groups) {
     const known = group.members.filter(member => current.has(member.segment_id));
     if (!known.length || known.some(member => {
@@ -39,6 +41,18 @@ export function translationSegments<T extends TranscriptSegment & { speaker_id?:
         || (member.revision != null && row.revision != null && member.revision !== row.revision)
         || !!(row.speaker_id && group.speaker_id && row.speaker_id !== group.speaker_id);
     })) continue;
+    if (partition) {
+      const first = current.get(known[0].segment_id)!;
+      const bucket = partition(first);
+      if (known.some(member => partition(current.get(member.segment_id)!) !== bucket)) {
+        // Keep the original segments in order. The translation applies to the entire phrase.
+        const last = known.reduce((latest, member) => {
+          const row = current.get(member.segment_id)!;
+          return row.absolute_start_time >= latest.absolute_start_time ? row : latest;
+        }, first);
+        splitGroups.set(group, last);
+      }
+    }
     for (const member of group.members) byMember.set(member.segment_id, group);
   }
   const seen = new Set<string>();
@@ -46,6 +60,14 @@ export function translationSegments<T extends TranscriptSegment & { speaker_id?:
   for (const segment of segments) {
     const group = segment.segment_id ? byMember.get(segment.segment_id) : undefined;
     if (!group) { result.push(segment); continue; }
+    const last = splitGroups.get(group);
+    if (last) {
+      result.push({ ...segment, translation: {
+        text: segment === last ? group.translated_text : null, ready: group.ready, status: group.status,
+        acrossVoiceReply: true,
+      } });
+      continue;
+    }
     if (seen.has(group.group_id)) continue;
     seen.add(group.group_id);
     result.push({ ...segment, segment_id: group.group_id, text: group.source_text,

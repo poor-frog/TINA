@@ -1,7 +1,9 @@
 /** Client view of core meeting-voice.v1; never converted into ASR transcript segments. */
 export interface VoiceReply { request_id: string; text: string; played_text?:string; state: string; created_at_ms: number;
-  source_count?:number;answer_kind?:'meeting'|'general'|'web'|'assistant';links?:Array<{url:string;title:string}> }
+  started_at_ms?: number; source_count?:number;answer_kind?:'meeting'|'general'|'web'|'assistant';links?:Array<{url:string;title:string}> }
 export const replyLabel: Record<string, string> = { queued: 'Đang chuẩn bị đọc', started: 'Đang đọc', completed: 'Đã đọc', stopped: 'Đã dừng', failed: 'Phát thất bại', unconfirmed: 'Chưa xác nhận phát xong' };
+export const voiceReplyTime = (reply: VoiceReply): number => reply.started_at_ms ?? reply.created_at_ms;
+
 export function voiceReplies(value: unknown): VoiceReply[] {
   if (value === undefined) return [];
   if (!Array.isArray(value)) throw new Error('Unsupported voice replies.');
@@ -21,12 +23,14 @@ export function voiceReplies(value: unknown): VoiceReply[] {
       try{const url=new URL(row.url);return !['http:','https:'].includes(url.protocol)||!!url.username||!!url.password;}catch{return true;}
     })))throw new Error('Unsupported public sources.');
     if(item.source_count!=null&&(!Number.isSafeInteger(item.source_count)||item.source_count<0||item.source_count>32))throw new Error('Unsupported source count.');
+    const started = item.started_at_ms;
     rows.set(item.request_id, { request_id: item.request_id, text: item.text, state: item.state, created_at_ms: item.created_at_ms,
+      ...(Number.isSafeInteger(started) && started >= 0 && started <= 8.64e15 ? { started_at_ms: started } : {}),
       ...(item.source_count==null?{}:{source_count:item.source_count}),
       ...(item.played_text==null?{}:{played_text:item.played_text}),
       ...(item.answer_kind==null?{}:{answer_kind:item.answer_kind}),...(item.links==null?{}:{links:item.links}) });
   }
-  return [...rows.values()].sort((a, b) => a.created_at_ms - b.created_at_ms);
+  return [...rows.values()].sort((a, b) => voiceReplyTime(a) - voiceReplyTime(b));
 }
 
 export interface VoiceSource {

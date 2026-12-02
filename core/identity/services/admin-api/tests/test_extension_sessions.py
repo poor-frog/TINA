@@ -20,7 +20,8 @@ def test_binding_exchange_rotation_and_revocation(client):
     }).status_code == 409
 
     verifier = "b" * 43
-    body = {**binding, "challenge": _challenge(verifier), "extension_id": extension}
+    image = "https://lh3.googleusercontent.com/fixture"
+    body = {**binding, "challenge": _challenge(verifier), "extension_id": extension, "name": "Fixture Name", "image_url": image}
     assert client.post("/internal/extension/code", headers=headers, json={
         **body, "user_id": other["id"],
     }).status_code == 403
@@ -37,6 +38,7 @@ def test_binding_exchange_rotation_and_revocation(client):
         exchanges = list(workers.map(lambda _: exchange("exchange", code, verifier=verifier), range(2)))
     assert sorted(response.status_code for response in exchanges) == [200, 401]
     first = next(response.json() for response in exchanges if response.is_success)
+    assert first["user"] == {"id": str(user["id"]), "email": user["email"], "name": "Fixture Name", "image_url": image}
 
     def validate(token, extension=True):
         return client.post("/internal/validate", headers=headers, json={"token": token, "extension": extension})
@@ -47,6 +49,7 @@ def test_binding_exchange_rotation_and_revocation(client):
     assert validate(first["access_token"], extension=False).status_code == 401
     assert validate(first["refresh_token"]).status_code == 401
     next_session = exchange("refresh", first["refresh_token"]).json()
+    assert next_session["user"] == first["user"]
     assert validate(first["access_token"]).status_code == 401
     assert exchange("refresh", first["refresh_token"]).status_code == 401
     assert validate(next_session["access_token"]).status_code == 200

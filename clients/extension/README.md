@@ -45,9 +45,8 @@ rooms or reloading the tab clears those pictures.
 
 - **Meeting Bot · TINA Terminal** is the viewer's transcript source. Select a meeting to view exact-row snapshots, including drafts and accepted transcript edits. The refresh control beside the meeting selector reloads the list. **Open Terminal** opens that meeting in TINA Terminal. A compact TINA voice status occupies the right side of the footer for Google Meet bots.
 
-The toolbar icon opens a popup. Sign in with Google or choose **Use an API key** to see **My meetings**,
-open recent meetings in Terminal, and manage the current account from the settings icon. Use a TINA API
-key with transcript access (`tx`). Open **Options** from the toolbar icon's context menu to edit
+The toolbar icon opens a popup. Sign in with Google to see **My meetings**, open recent meetings
+in Terminal, and manage the current account from the settings icon. Open **Options** from the toolbar icon's context menu to edit
 the connection while signed out. For Google sign-in, Terminal verifies Gmail and links its subject
 to the existing TINA account, then hands the extension a single-use PKCE code. The service worker
 keeps credentials in extension-owned storage, and Gateway enforces the existing meeting permissions.

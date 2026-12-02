@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getToken } from "next-auth/jwt";
 import { isSecureRequest } from "../../[...nextauth]/authOptions";
 import { AUTH_COOKIE, internalRequest, validateAuthToken } from "../../adminApi";
+import { googleAvatarUrl } from "../../googleAvatar";
 
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const EXTENSION = /^chrome-extension:\/\/([a-p]{32})$/;
@@ -65,9 +66,11 @@ export async function POST(request: NextRequest, context: Context) {
     }
     const user = await validateAuthToken(auth);
     if (!user.ok) return error(user.status === 401 ? "Sign in with Google before connecting" : "Identity service unavailable", user.status);
+    const name = typeof session.name === "string" ? Array.from(session.name.trim()).slice(0, 100).join("") : undefined;
+    const image = googleAvatarUrl(session.picture);
     result = await internalRequest("/internal/extension/code", {
       method: "POST", body: JSON.stringify({ subject: session.tinaGoogleSubject, user_id: Number(user.userId),
-        extension_id: id, challenge: body.challenge }),
+        extension_id: id, challenge: body.challenge, ...(name && { name }), ...(image && { image_url: image }) }),
     });
   } else if (["exchange", "refresh", "logout"].includes(action)) {
     if (typeof body.credential !== "string" || !TOKEN.test(body.credential)

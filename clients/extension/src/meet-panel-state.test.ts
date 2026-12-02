@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { currentGoogleMeetBot, isOwnedActiveBot, isTerminalBotStatus, latestMiniCaption } from './meet-panel-state';
 import type { BotMeeting } from './bot-transcript';
 import { pinScope, pinSource, pinsFromStorage } from './meet-pins';
+import { findTranscriptMatches } from './meet-transcript-search';
 
 const meeting = (id: number, nativeMeetingId: string, status: string, startMs: number, platform = 'google_meet'): BotMeeting => ({
   id, nativeMeetingId, status, startMs, platform, title: `Meet ${id}`, shared: false,
@@ -81,3 +82,14 @@ assert.deepEqual(
   latestMiniCaption(liveSegs, liveGroups),
   { stt: 'Xin chào mọi người. Hôm nay chúng ta họp nhanh' },
 );
+
+const searchRows = [
+  { id: 'phrase', text: 'Đã chốt bản phát hành.', speaker: 'Nguyễn Đạt', timestamp: '2026-11-23T10:00:00Z' },
+  { id: 'phrase', text: 'Release confirmed.', speaker: 'Nguyễn Đạt', timestamp: '2026-11-23T10:00:00Z' },
+  ...Array.from({ length: 5 }, (_, id) => ({ id: `line-${id}`, text: 'Bản phát hành.', speaker: '', timestamp: '' })),
+];
+assert.deepEqual(findTranscriptMatches(searchRows, ' da chot ').map(row => row.id), ['phrase']);
+assert.deepEqual(findTranscriptMatches(searchRows, 'nguyen dat'), [searchRows[0]]);
+assert.deepEqual(findTranscriptMatches(searchRows, 'release'), [searchRows[1]]);
+assert.deepEqual(findTranscriptMatches(searchRows, 'phat hanh').map(row => row.id), ['phrase', 'line-0', 'line-1', 'line-2']);
+assert.deepEqual(findTranscriptMatches(searchRows, '   '), []);

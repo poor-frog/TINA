@@ -1,18 +1,13 @@
 import { listBotMeetings, type BotMeeting } from './bot-transcript';
 import {
-  ACCOUNT_KEY, DEFAULT_GATEWAY, DEFAULT_TERMINAL, sessionCommand, sessionEndpoints, storedAccount,
+  ACCOUNT_KEY, DEFAULT_GATEWAY, DEFAULT_TERMINAL, safeProfileImage, sessionCommand, sessionEndpoints, storedAccount,
   type ExtensionAccount,
 } from './extension-session';
 
 const welcome = document.querySelector<HTMLElement>('#welcome')!;
 const workspace = document.querySelector<HTMLElement>('#workspace')!;
 const signIn = document.querySelector<HTMLButtonElement>('#signIn')!;
-const signInLabel = document.querySelector('#signInLabel')!;
 const status = document.querySelector<HTMLElement>('#status')!;
-const signInText = signInLabel.textContent;
-const apiKeyOption = document.querySelector<HTMLDetailsElement>('#apiKeyOption')!;
-const apiKeyInput = document.querySelector<HTMLInputElement>('#tinaApiKey')!;
-const apiKeySubmit = document.querySelector<HTMLButtonElement>('#connectApiKey')!;
 const views = ['home', 'meetings', 'settings'] as const;
 type View = typeof views[number];
 const meetingList = document.querySelector('#meetingList')!;
@@ -23,7 +18,9 @@ const retryMeetings = document.querySelector<HTMLButtonElement>('#retryMeetings'
 const viewAll = document.querySelector<HTMLButtonElement>('#viewAll')!;
 const openMeetings = document.querySelector<HTMLButtonElement>('#openMeetings')!;
 const openSettings = document.querySelector<HTMLButtonElement>('#openSettings')!;
+const themeSwitch = document.querySelector<HTMLButtonElement>('#popupTheme')!;
 const signOut = document.querySelector<HTMLButtonElement>('#signOut')!;
+const accountAvatar = document.querySelector<HTMLImageElement>('#accountAvatar')!;
 const errorNotice = document.querySelector<HTMLElement>('#workspaceError')!;
 const formatDate = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric' });
 
@@ -34,21 +31,33 @@ let view: View = 'home';
 let request: AbortController | undefined;
 
 function renderAccount(value: unknown) {
-  account = storedAccount(value);
+  const next = storedAccount(value);
+  const sameSession = !!next && account?.key === next.key && account.id === next.id;
+  account = next;
   welcome.hidden = !!account;
   workspace.hidden = !account;
-  document.documentElement.dataset.signedIn = String(!!account);
-  document.querySelector('#accountEmail')!.textContent = account?.email ?? '';
+  const email = account?.email ?? '';
+  const name = typeof account?.name === 'string' ? account.name.trim() : '';
+  const initials = name.split(/\s+/).filter(Boolean).slice(0, 2).map(word => Array.from(word)[0]).join('');
+  document.querySelector('#accountName')!.textContent = name || 'MeetTina account';
+  document.querySelector('#accountEmail')!.textContent = email;
+  document.querySelector('#accountInitials')!.textContent = (initials || Array.from(email)[0] || '').toUpperCase();
+  const image = safeProfileImage(account?.image);
+  if (accountAvatar.getAttribute('src') !== (image ?? null)) {
+    accountAvatar.hidden = true;
+    if (image) accountAvatar.src = image;
+    else accountAvatar.removeAttribute('src');
+  }
   document.querySelector<HTMLInputElement>('#terminalUrl')!.value = account?.terminal ?? '';
   document.querySelector<HTMLInputElement>('#botGatewayUrl')!.value = account?.gateway ?? '';
+  if (sameSession) return;
   meetingList.replaceChildren();
   showView('home');
-  if (account) {
-    apiKeyInput.value = '';
-    apiKeyOption.open = false;
-    setStatus('');
-  }
+  if (account) setStatus('');
 }
+
+accountAvatar.addEventListener('load', () => { accountAvatar.hidden = !accountAvatar.naturalWidth; });
+accountAvatar.addEventListener('error', () => { accountAvatar.hidden = true; });
 
 function showView(next: View, focus?: HTMLElement) {
   request?.abort();
@@ -146,40 +155,18 @@ function setStatus(message: string, error = false) {
 }
 
 signIn.addEventListener('click', async () => {
-  signIn.disabled = apiKeySubmit.disabled = true;
-  signInLabel.textContent = 'Opening sign-in…';
-  setStatus('');
+  if (signIn.disabled || signIn.hasAttribute('aria-busy') || account) return;
+  signIn.setAttribute('aria-disabled', 'true');
+  signIn.setAttribute('aria-busy', 'true');
+  setStatus('Opening sign-in…');
   try {
     await sessionCommand({ action: 'login', terminal, gateway });
-    if (!account) setStatus('Continue in the TINA sign-in window.');
+    if (!account) setStatus('Continue in the MeetTina sign-in window.');
   } catch (error) {
     setStatus(error instanceof Error ? error.message : 'Could not open TINA sign-in.', true);
   } finally {
-    signIn.disabled = apiKeySubmit.disabled = false;
-    signInLabel.textContent = signInText;
-  }
-});
-
-document.querySelector('#apiKeyForm')!.addEventListener('submit', async event => {
-  event.preventDefault();
-  if (apiKeySubmit.disabled) return;
-  const apiKey = apiKeyInput.value.trim();
-  if (!apiKey) {
-    setStatus('Enter a TINA API key.', true);
-    apiKeyInput.focus();
-    return;
-  }
-  signIn.disabled = apiKeySubmit.disabled = true;
-  apiKeySubmit.textContent = 'Connecting…';
-  setStatus('');
-  try {
-    await sessionCommand({ action: 'login-api-key', terminal, gateway, apiKey });
-    apiKeyInput.value = '';
-  } catch (error) {
-    setStatus(error instanceof Error ? error.message : 'Could not connect with this API key.', true);
-  } finally {
-    signIn.disabled = apiKeySubmit.disabled = false;
-    apiKeySubmit.textContent = 'Connect';
+    signIn.removeAttribute('aria-disabled');
+    signIn.removeAttribute('aria-busy');
   }
 });
 
@@ -213,14 +200,38 @@ signOut.addEventListener('click', async () => {
   }
 });
 
-void chrome.storage.local.get([ACCOUNT_KEY, 'terminalUrl', 'botGatewayUrl']).then(values => {
+function applyTheme(saved: unknown): void {
+  const dark = saved === 'dark';
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  themeSwitch.setAttribute('aria-checked', String(dark));
+  themeSwitch.title = dark ? 'Switch to light mode' : 'Switch to dark mode';
+  document.querySelectorAll<HTMLImageElement>('[data-theme-logo]').forEach(logo => {
+    logo.src = dark ? 'assets/tina-light.svg' : 'assets/tina-dark.svg';
+  });
+}
+
+themeSwitch.addEventListener('click', async () => {
+  const theme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+  themeSwitch.disabled = true;
+  try {
+    await chrome.storage.local.set({ theme });
+    applyTheme(theme);
+  } catch {
+    showWorkspaceError('Could not save the theme. Please try again.');
+  } finally { themeSwitch.disabled = false; }
+});
+
+void chrome.storage.local.get([ACCOUNT_KEY, 'terminalUrl', 'botGatewayUrl', 'theme']).then(values => {
+  applyTheme(values.theme);
   terminal = typeof values.terminalUrl === 'string' && values.terminalUrl.trim() ? values.terminalUrl : DEFAULT_TERMINAL;
   gateway = typeof values.botGatewayUrl === 'string' && values.botGatewayUrl.trim() ? values.botGatewayUrl : DEFAULT_GATEWAY;
   renderAccount(values[ACCOUNT_KEY]);
-  signIn.disabled = apiKeySubmit.disabled = false;
+  signIn.disabled = false;
 }).catch(() => setStatus('Could not load TINA settings. Reopen the extension to try again.', true));
 
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && changes[ACCOUNT_KEY]) renderAccount(changes[ACCOUNT_KEY].newValue);
+  if (area !== 'local') return;
+  if (changes[ACCOUNT_KEY]) renderAccount(changes[ACCOUNT_KEY].newValue);
+  if (changes.theme) applyTheme(changes.theme.newValue);
 });
 window.addEventListener('pagehide', () => request?.abort(), { once: true });

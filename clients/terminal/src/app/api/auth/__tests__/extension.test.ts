@@ -28,8 +28,8 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllEnvs(); });
 
 it("binds the verified Google session to the validated Terminal account, not body claims", async () => {
-  const payload = { extension_id: id, challenge, user_id: 52, subject: "forged" };
-  mocks.jwt.mockResolvedValue({ tinaGoogleSubject: "verified-google-subject" });
+  const payload = { extension_id: id, challenge, user_id: 52, subject: "forged", name: "Forged", image_url: "https://other.example/avatar" };
+  mocks.jwt.mockResolvedValue({ tinaGoogleSubject: "verified-google-subject", name: "  Verified Name  ", picture: "https://lh3.googleusercontent.com/fixture" });
   mocks.validate.mockResolvedValue({ ok: true, userId: 51 });
   mocks.internal.mockResolvedValue({ ok: true, data: { code } });
 
@@ -43,6 +43,7 @@ it("binds the verified Google session to the validated Terminal account, not bod
   expect(path).toBe("/internal/extension/code");
   expect(JSON.parse(config.body)).toEqual({
     extension_id: id, challenge, user_id: 51, subject: "verified-google-subject",
+    name: "Verified Name", image_url: "https://lh3.googleusercontent.com/fixture",
   });
 });
 

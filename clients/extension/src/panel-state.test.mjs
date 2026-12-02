@@ -73,7 +73,7 @@ const context = { document: { getSelection: () => selection, createElement: () =
     if (url.includes('/transcripts/')) { historyRequests++; if(historyResponse)return historyResponse(); await historyGate; return Response.json({ segments: [{ segment_id: 'one', text: 'older', start: 1792431211, end: 1792431212, completed: true }] }); }
     throw Error('Unexpected URL');
   } };
-const source = readFileSync(new URL('./sidepanel.ts', import.meta.url), 'utf8') + '\nglobalThis.probe={applyState,refreshTranscription,verifyConnection,toBrickSeg,segments:()=>mgr.getSegments(),setTranscriptSource,configureBot(){cfg.botGatewayUrl="http://127.0.0.1:28056";cfg.terminalUrl="http://127.0.0.1:23000"},renderSegments(rows){txSegs=mgr.bootstrap(rows.map(toBrickSeg));renderFeed()}};';
+const source = readFileSync(new URL('./sidepanel.ts', import.meta.url), 'utf8') + '\nglobalThis.probe={applyState,refreshTranscription,verifyConnection,toBrickSeg,segments:()=>mgr.getSegments(),setTranscriptSource,configureBot(){cfg.botGatewayUrl="http://127.0.0.1:28056";cfg.terminalUrl="http://127.0.0.1:23000"},renderSegments(rows){txSegs=mgr.bootstrap(rows.map(toBrickSeg));renderFeed()},transcriptFeed};';
 const result = await build({ stdin: { contents: source, loader: 'ts', resolveDir: new URL('.', import.meta.url).pathname }, bundle: true, write: false, platform: 'browser', format: 'iife' });
 vm.createContext(context); vm.runInContext(result.outputFiles[0].text, context);
 const turn = () => new Promise(r => setImmediate(r));
@@ -223,3 +223,39 @@ assert.equal(messages.length,countMessages);
 probe.setTranscriptSource('capture');
 assert.equal(element('stopBtn').textContent,'■ Stop','local capture restores its Stop label');
 console.log('PASS Bot panel: row isolation, background STATUS isolation, Terminal link, unwatch retention, denied-access clearing and no capture control');
+
+const timelineStart = Date.parse('2026-12-02T10:00:00Z');
+const timelineRows = ['Trước.', 'Sau.'].map((text, index) => ({
+  segment_id: `turn-${index}`, text, speaker: 'Hà', completed: true,
+  absolute_start_time: new Date(timelineStart + 2000 * index).toISOString(),
+  absolute_end_time: new Date(timelineStart + 2000 * index + 500).toISOString(),
+}));
+const timelineReply = { request_id: 'reply', text: 'Câu trả lời', state: 'queued', created_at_ms: timelineStart - 500 };
+probe.transcriptFeed.reset();
+probe.transcriptFeed.render(timelineRows, 'Draft', 'vi', [], false, [timelineReply]);
+const replyElement = root.children[0];
+assert.match(replyElement.textContent, /Đang chuẩn bị đọc/);
+replyElement.getBoundingClientRect = () => ({ top: -48, bottom: -24 });
+const humanRow = root.children[1];
+const anchor = humanRow.children[1].children[1];
+humanRow.children[1].children[0].getBoundingClientRect = () => ({ top: -24, bottom: 0 });
+anchor.getBoundingClientRect = () => anchor.parentElement === humanRow.children[1] ? { top: 5, bottom: 29 } : { top: 45, bottom: 69 };
+feed.scrollTop = 100;
+feed.listeners.scroll();
+const started = { ...timelineReply, state: 'started', started_at_ms: timelineStart + 1000 };
+probe.transcriptFeed.render(timelineRows, 'Draft', 'vi', [], false, [started]);
+assert.equal(root.children[1], replyElement, 'the same reply updates and moves to playback time');
+assert.deepEqual(root.children.map(row => row.children[1].textContent.trim()), ['Trước.', 'Câu trả lời', 'Sau.']);
+assert.equal(replyElement.children[0].children[2].dateTime, new Date(started.started_at_ms).toISOString());
+assert.equal(root.children[2].children[1].children[0], anchor, 'the original span survives regrouping');
+assert.equal(feed.scrollTop, 140, 'late playback inserts above the reader while keeping the visible segment anchored');
+const translationGroup = {
+  group_id: 'phrase', members: timelineRows.map(row => ({ segment_id: row.segment_id, source_text: row.text })),
+  source_text: 'Trước. Sau.', translated_text: 'Before. After.', ready: true, start_ms: timelineStart,
+};
+probe.transcriptFeed.render(timelineRows, 'Draft', 'bilingual', [translationGroup], false, [started]);
+assert.equal(root.children[1], replyElement);
+assert.match(root.children[0].textContent, /Trước\./);
+assert.doesNotMatch(root.children[0].textContent, /Sau\./);
+assert.match(root.children[2].textContent, /Sau\.EN · Cả cụmBefore\. After\./);
+console.log('PASS transcript timeline: queued fallback, playback order, bilingual phrase and scroll anchor');

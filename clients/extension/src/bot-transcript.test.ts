@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { botBase, botSegments, hasOwnedBotInRoom, listBotMeetings, readBotProcessedNotes, readBotRecap, readBotSpeakerLinks, stopBotMeeting, watchBotTranscript } from './bot-transcript';
 import { meetAvatarUrl, readMeetAvatars } from './meet-avatars';
 import { notesPreview, recapGroups, recapText } from './meet-notes';
-import { voiceReplies,voiceSources } from './voice-replies';
+import { voiceReplies, voiceReplyTime, voiceSources } from './voice-replies';
 
 const botGatewayUrl = 'http://127.0.0.1:28056';
 const config = { botGatewayUrl, account: { id: '7', email: 'fixture@example.test', key: 'a'.repeat(43),
@@ -130,6 +130,12 @@ try {
   assert.ok(calls.every(call => !call.options.method || call.options.method === 'GET'), 'viewer never mutates or starts/stops bots');
   const reply = { request_id: '00000000-0000-4000-8000-000000000001', text: '<script>plain text</script>', state: 'stopped', created_at_ms: 1800000000000 };
   assert.equal(voiceReplies([reply])[0].text, reply.text);
+  assert.equal(voiceReplyTime(voiceReplies([reply])[0]), reply.created_at_ms);
+  const playback = { ...reply, state: 'completed', started_at_ms: reply.created_at_ms + 3000 };
+  assert.equal(voiceReplyTime(voiceReplies([playback])[0]), playback.started_at_ms);
+  for (const start of [null, 'invalid', -1, Infinity, 8.64e15 + 1]) {
+    assert.equal(voiceReplyTime(voiceReplies([{ ...reply, started_at_ms: start }])[0]), reply.created_at_ms);
+  }
   assert.equal(voiceReplies([{...reply,answer_kind:'assistant'}])[0].answer_kind,'assistant');
   assert.equal(voiceReplies([{...reply,played_text:'<script>'}])[0].played_text,'<script>');
   assert.throws(()=>voiceReplies([{...reply,played_text:'invented'}]));

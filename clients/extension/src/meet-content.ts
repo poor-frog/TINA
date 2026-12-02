@@ -174,8 +174,7 @@ function dismissCoachmark(): void {
 
 function applyLauncherTheme(theme: unknown): void {
   if (!buttonHost) return;
-  if (theme === 'dark' || theme === 'light') buttonHost.setAttribute('data-theme', theme);
-  else buttonHost.removeAttribute('data-theme');
+  buttonHost.dataset.theme = theme === 'dark' ? 'dark' : 'light';
 }
 
 function renderThoughtBubble(): void {
@@ -380,7 +379,6 @@ function mountButton(): void {
         :host { all: initial; position: fixed; z-index: 2147483647; display: inline-flex; align-items: center; margin: 0; font-family: system-ui, -apple-system, sans-serif; --tina-canvas:#F7F8F3; --tina-surface:#FFFFFF; --tina-ink:#173B36; --tina-muted:#526860; --tina-brand:#176B5B; --tina-brand-hover:#115447; --tina-on-brand:#FFFFFF; --tina-line:#D3DED5; --tina-focus:#176B5B; --tina-thought-bg:rgb(255 255 255 / .86); --tina-thought-border:rgb(23 107 91 / .14); --tina-thought-ink:#153631; --tina-thought-dot:rgb(255 255 255 / .88); }
         :host([data-docked]) { position: relative; margin-inline-end: 8px; vertical-align: middle; }
         :host([data-dragging]) .tina-button { cursor: grabbing; }
-        @media (prefers-color-scheme: dark) { :host(:not([data-theme="light"])) { --tina-canvas:#0E2423; --tina-surface:#173330; --tina-ink:#ECF5EE; --tina-muted:#B6CCC0; --tina-brand:#91D7BE; --tina-brand-hover:#B5E8D1; --tina-on-brand:#0E2423; --tina-line:#3D5F55; --tina-focus:#91D7BE; --tina-thought-bg:rgb(16 36 35 / .76); --tina-thought-border:rgb(185 236 218 / .16); --tina-thought-ink:rgb(246 252 249 / .96); --tina-thought-dot:rgb(18 42 40 / .80); } }
         :host([data-theme="dark"]) { --tina-canvas:#0E2423; --tina-surface:#173330; --tina-ink:#ECF5EE; --tina-muted:#B6CCC0; --tina-brand:#91D7BE; --tina-brand-hover:#B5E8D1; --tina-on-brand:#0E2423; --tina-line:#3D5F55; --tina-focus:#91D7BE; --tina-thought-bg:rgb(16 36 35 / .76); --tina-thought-border:rgb(185 236 218 / .16); --tina-thought-ink:rgb(246 252 249 / .96); --tina-thought-dot:rgb(18 42 40 / .80); }
         * { box-sizing: border-box; }
         .tina-button { display: grid; place-items: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%; background: var(--tina-brand); color: var(--tina-on-brand); cursor: grab; touch-action: none; user-select: none; box-shadow: 0 2px 10px rgb(0 0 0 / .28); }

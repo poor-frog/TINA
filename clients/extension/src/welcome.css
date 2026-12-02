@@ -2,19 +2,14 @@
 /* Hallmark · pre-emit critique: P4 H4 E4 S4 R5 V4 · weakest: hierarchy, the old full-width bands competed with sign-in; introduce the product before the image and give the action one light surface. */
 /* Hallmark · reworded "Follow meetings with TINA" to "Follow your meetings" · 69 trims repeated branding under the TINA mark. */
 :root {
-  color-scheme: dark;
-  --welcome-navy: #101928;
-  --popup-surface: var(--welcome-navy);
-  --popup-outline: color-mix(in srgb, var(--welcome-muted) 28%, var(--welcome-navy));
-  --welcome-paper: #E9F0F0;
-  --welcome-text-color: #F5F9F8;
-  --welcome-muted: #C4CED8;
-  --welcome-caption: #425455;
+  color-scheme: light;
+  --popup-surface: var(--workspace-paper);
+  --popup-outline: var(--workspace-line);
+  --welcome-text-color: var(--workspace-ink);
+  --welcome-muted: var(--workspace-muted);
   --welcome-illustration: #0E2423;
-  --signin-stroke: #748485;
-  --signin-ink: #172120;
-  --signin-paper: #FFFFFF;
-  --signin-hover: #F7FAF9;
+  --welcome-wave-background: #0D2F2D;
+  --welcome-wave-ink: #88F7B6;
   --workspace-paper: #F6F9F7;
   --workspace-ink: #172A2A;
   --workspace-line: #D8E4DF;
@@ -26,6 +21,15 @@
   --google-green: #34A853;
   color: var(--welcome-text-color);
   font-family: var(--font-body);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --workspace-paper: var(--canvas);
+  --workspace-ink: var(--ink);
+  --workspace-line: var(--line);
+  --workspace-muted: var(--muted);
+  --workspace-hover: var(--subtle);
 }
 
 * { box-sizing: border-box; }
@@ -68,6 +72,7 @@ body::after {
 .brand img { display: block; }
 
 .hero {
+  position: relative;
   margin: 0 var(--space-6) var(--space-6);
   overflow: clip;
   border-radius: var(--radius-panel);
@@ -81,6 +86,38 @@ body::after {
   height: auto;
   aspect-ratio: 2.4;
   object-fit: cover;
+}
+
+.hero-wave {
+  position: absolute;
+  inset: 0;
+  display: none;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .hero-wave { display: block; }
+  .hero-wave-background { fill: var(--welcome-wave-background); }
+  .hero-wave-bars rect {
+    fill: var(--welcome-wave-ink);
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: welcome-wave 1.65s ease-in-out infinite;
+  }
+  .hero-wave-bars rect:nth-child(2) { animation-delay: -.22s; }
+  .hero-wave-bars rect:nth-child(3) { animation-delay: -.44s; }
+  .hero-wave-bars rect:nth-child(4) { animation-delay: -.66s; }
+  .hero-wave-bars rect:nth-child(5) { animation-delay: -.88s; }
+  .hero-wave-bars rect:nth-child(6) { animation-delay: -1.1s; }
+  .hero-wave-bars rect:nth-child(7) { animation-delay: -1.32s; }
+  @keyframes welcome-wave {
+    0%, 100% { transform: scaleY(.76); }
+    24% { transform: scaleY(1); }
+    58% { transform: scaleY(.56); }
+    81% { transform: scaleY(.9); }
+  }
 }
 
 .intro { padding: var(--space-6) var(--space-6) var(--space-4); }
@@ -109,78 +146,104 @@ p { margin: 0; overflow-wrap: anywhere; }
   display: grid;
   gap: var(--space-2);
   padding: var(--space-4) var(--space-6);
-  background: var(--welcome-paper);
-  color: var(--welcome-navy);
-  color-scheme: light;
+  background: var(--surface);
+  color: var(--workspace-ink);
+  border-top: 1px solid var(--workspace-line);
   font-size: var(--type-meta);
   line-height: 1.45;
 }
 
-.primary {
+.u401 {
+  --signin-stroke: light-dark(#747775, #8E918F);
+  --signin-ink: light-dark(#1F1F1F, #E3E3E3);
+  --signin-paper: light-dark(#FFFFFF, #131314);
+  --signin-logo-background: #FFFFFF;
+  --signin-shadow: light-dark(rgb(60 64 67 / .32), rgb(0 0 0 / .75));
+  --ux-spring: cubic-bezier(.34, 1.45, .64, 1);
+  --ux-ease: cubic-bezier(.2, .8, .2, 1);
+  position: relative;
+  isolation: isolate;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: var(--space-2);
-  min-height: 46px;
-  width: 100%;
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--signin-stroke);
-  border-radius: var(--radius-control);
-  background: var(--signin-paper);
-  color: var(--signin-ink);
-  font: 650 var(--type-label)/1.3 var(--font-body);
-  cursor: pointer;
-}
-
-.primary svg { display: block; }
-.google-mark { flex: none; }
-.google-red { fill: var(--google-red); }
-.google-blue { fill: var(--google-blue); }
-.google-yellow { fill: var(--google-yellow); }
-.google-green { fill: var(--google-green); }
-.primary:hover:not(:disabled), .primary:active:not(:disabled) { border-color: var(--brand); background: var(--signin-hover); }
-button:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
-.primary:disabled { cursor: wait; opacity: .65; }
-
-#signInNote, #status { color: var(--welcome-caption); text-align: center; }
-#status[data-error="true"] { color: var(--rejected); }
-
-.api-key-option { border-top: 1px solid var(--workspace-line); }
-.api-key-option summary {
-  min-height: 36px;
-  padding-block: var(--space-2);
-  color: var(--brand);
-  font-weight: 650;
-  cursor: pointer;
-}
-.api-key-option form { display: grid; gap: var(--space-2); }
-.api-key-option label { font-weight: 650; }
-.api-key-option input {
-  width: 100%;
+  gap: 10px;
   min-height: 40px;
-  padding-inline: var(--space-2);
+  width: 100%;
+  padding: 0 32px;
   border: 1px solid var(--signin-stroke);
-  border-radius: var(--radius-control);
+  border-radius: 20px;
   background: var(--signin-paper);
   color: var(--signin-ink);
-  font: inherit;
+  font: 500 14px/20px "Google Sans", Roboto, var(--font-body);
+  letter-spacing: .25px;
+  cursor: pointer;
+  transition: transform .5s var(--ux-spring), box-shadow .3s var(--ux-ease);
 }
-.api-key-option input:focus-visible, .api-key-option summary:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
+
+.u401::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--signin-ink);
+  opacity: 0;
+  transition: opacity .2s;
 }
+.u401:not(:disabled, [aria-disabled="true"]):hover {
+  transform: translateY(-2px);
+  box-shadow: 0 1px 2px var(--signin-shadow), 0 8px 18px -8px var(--signin-shadow);
+}
+.u401:not(:disabled, [aria-disabled="true"]):hover::after { opacity: .06; }
+.u401:not(:disabled, [aria-disabled="true"]):active {
+  transform: translateY(0) scale(.95, .92);
+  transition-duration: .12s, .2s;
+  box-shadow: 0 1px 2px var(--signin-shadow);
+}
+.u401:not(:disabled, [aria-disabled="true"]):active::after { opacity: .1; }
+.u401:is(:disabled, [aria-disabled="true"]) { cursor: wait; }
+.u401:disabled { opacity: .65; }
+.u401 .u401-g {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 3px;
+  background: var(--signin-logo-background);
+}
+.u401 .google-red { fill: var(--google-red); }
+.u401 .google-blue { fill: var(--google-blue); }
+.u401 .google-yellow { fill: var(--google-yellow); }
+.u401 .google-green { fill: var(--google-green); }
+.u401 .u401-arc {
+  position: absolute;
+  right: 11px;
+  top: calc(50% - 8px);
+  width: 16px;
+  height: 16px;
+  opacity: 0;
+  transform: scale(.35) rotate(-120deg);
+  transition: transform .55s var(--ux-spring), opacity .2s;
+}
+.u401 .u401-arc circle { fill: none; stroke-width: 2.6; stroke-linecap: round; stroke-dasharray: 8.6 41.7; }
+.u401[aria-busy="true"] .u401-arc { opacity: 1; transform: none; }
+.u401[aria-busy="true"] .u401-arc g { transform-origin: 10px 10px; animation: u401-spin .9s linear infinite; }
+@keyframes u401-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .u401, .u401::after, .u401 .u401-arc { transition: none; }
+  .u401:not(:disabled, [aria-disabled="true"]):is(:hover, :active) { transform: none; }
+  .u401[aria-busy="true"] .u401-arc g { animation: none; }
+}
+button:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+
+#signInNote, #status { color: var(--welcome-muted); text-align: center; }
+#status[data-error="true"] { color: var(--rejected); }
 
 @media (max-width: 340px) {
   .brand, .intro, .actions { padding-inline: var(--space-4); }
   .hero { margin-inline: var(--space-4); }
   .intro h1 { font-size: 25px; }
-}
-
-:root[data-signed-in="true"] {
-  color-scheme: light;
-  --popup-surface: var(--workspace-paper);
-  --popup-outline: var(--workspace-line);
-  color: var(--workspace-ink);
 }
 
 .workspace {
@@ -243,6 +306,19 @@ button:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
 .workspace-link svg { vertical-align: middle; }
 
 .workspace-icon:hover, .workspace-link:hover { background: var(--workspace-hover); }
+.workspace .u219-tg { box-shadow: inset 0 0 0 1px var(--control-line); }
+.u219-tg svg {
+  grid-area: 1 / 1;
+  width: 18px;
+  height: 18px;
+  transition: transform .6s cubic-bezier(.3, 1.4, .5, 1);
+}
+.u219-tg[aria-checked="false"] .u219-sun,
+.u219-tg[aria-checked="true"] .u219-moon { visibility: hidden; }
+.u219-tg[aria-checked="true"] svg { transform: rotate(-90deg); }
+@media (prefers-reduced-motion: reduce) {
+  .u219-tg svg { transition: none; }
+}
 .workspace h2 { margin: 0; font-size: 17px; letter-spacing: -.02em; }
 
 .workspace-intro { padding: 28px 20px var(--space-6); }
@@ -325,14 +401,34 @@ button:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
 
 .workspace-account {
   margin: 20px 20px var(--space-4);
-  padding: var(--space-3);
+  padding: var(--space-4);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-3);
   border: 1px solid var(--workspace-line);
   border-radius: var(--radius-panel);
   background: var(--surface);
   overflow-wrap: anywhere;
 }
 
-.workspace-account p { margin-bottom: var(--space-1); color: var(--workspace-muted); font-size: 12px; }
+.workspace-avatar {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  overflow: hidden;
+  border-radius: 50%;
+  background: var(--subtle);
+  color: var(--brand);
+  font-size: 16px;
+  font-weight: 700;
+}
+.workspace-avatar img { position: absolute; inset: 0; object-fit: cover; }
+.workspace-account-details { display: grid; gap: var(--space-1); }
+.workspace-account-details strong { font-size: 16px; line-height: 1.25; }
+.workspace-account-details span { color: var(--workspace-muted); font-size: 13px; }
 .workspace-connections { display: grid; gap: var(--space-1); margin: 0 20px var(--space-4); }
 .workspace-connections h3 { margin: 0 0 var(--space-1); font-size: 14px; }
 .workspace-connections label, #connectionHint { color: var(--workspace-muted); font-size: 12px; }

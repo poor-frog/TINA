@@ -4,7 +4,20 @@ export const DEFAULT_GATEWAY = 'https://meettina.site/extension-api';
 export const DEFAULT_TERMINAL = 'https://meettina.site';
 export const OAUTH_VALUE = /^[A-Za-z0-9_-]{43}$/;
 
-export interface ExtensionAccount { id: string; email: string; key: string; gateway: string; terminal: string }
+export interface ExtensionAccount {
+  id: string; email: string; key: string; gateway: string; terminal: string;
+  name?: string;
+  image?: string;
+}
+
+export function safeProfileImage(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > 2048) return;
+  try {
+    const url = new URL(value);
+    if (url.protocol === 'https:' && !url.username && !url.password && !url.port &&
+        (url.hostname === 'googleusercontent.com' || url.hostname.endsWith('.googleusercontent.com'))) return url.href;
+  } catch { /* An invalid avatar URL uses the initials instead. */ }
+}
 
 export function sessionEndpoints(terminal: string, gateway: string): { terminal: string; gateway: string } {
   const urls = [terminal, gateway].map(value => new URL(value.trim()));

@@ -1,3 +1,5 @@
+<!-- Lucian UX/UI Prompt #401 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#401 -->
+<!-- Lucian UX/UI Prompt #219 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#219 -->
 <!doctype html>
 <html lang="en">
 <head>
@@ -12,7 +14,7 @@
 <body>
   <main id="welcome" class="welcome">
     <header class="brand">
-      <img src="assets/tina-light.svg" width="27" height="29" alt="">
+      <img src="assets/tina-dark.svg" width="27" height="29" alt="" data-theme-logo>
       <span>TINA</span>
     </header>
     <section class="intro" aria-labelledby="title">
@@ -21,10 +23,22 @@
     </section>
     <figure class="hero">
       <img src="assets/welcome-meeting.webp" width="720" height="360" alt="">
+      <svg class="hero-wave" viewBox="0 30 720 300" aria-hidden="true" focusable="false">
+        <rect class="hero-wave-background" x="287" y="197" width="147" height="77" />
+        <g class="hero-wave-bars">
+          <rect x="295" y="231" width="10" height="17" rx="5" />
+          <rect x="315" y="223" width="10" height="33" rx="5" />
+          <rect x="335" y="215" width="11" height="47" rx="5" />
+          <rect x="356" y="203" width="10" height="65" rx="5" />
+          <rect x="376" y="215" width="10" height="47" rx="5" />
+          <rect x="396" y="223" width="10" height="33" rx="5" />
+          <rect x="416" y="231" width="10" height="17" rx="5" />
+        </g>
+      </svg>
     </figure>
     <footer class="actions">
-      <button id="signIn" class="primary" type="button" disabled>
-        <span class="google-mark" aria-hidden="true">
+      <button id="signIn" class="u401" type="button" aria-describedby="signInNote" disabled>
+        <span class="u401-g" aria-hidden="true">
           <svg width="16" height="16" viewBox="0 0 48 48" focusable="false">
             <path class="google-red" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l6.78 5.26C11.03 13.33 17.02 9.5 24 9.5z"/>
             <path class="google-blue" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l6.84 5.31c5-4.62 7.98-11.43 7.98-16.96z"/>
@@ -32,24 +46,24 @@
             <path class="google-green" d="M24 48c6.48 0 11.92-2.14 15.9-5.8l-6.85-5.31a14.46 14.46 0 0 1-23.71-8.38l-6.78 5.26C6.51 42.62 14.62 48 24 48z"/>
           </svg>
         </span>
-        <span id="signInLabel">Sign in with Google</span>
+        <span>Sign in with Google</span>
+        <svg class="u401-arc" viewBox="0 0 20 20" aria-hidden="true" focusable="false">
+          <g>
+            <circle cx="10" cy="10" r="8" stroke="var(--google-red)" stroke-dashoffset="0" />
+            <circle cx="10" cy="10" r="8" stroke="var(--google-blue)" stroke-dashoffset="-12.57" />
+            <circle cx="10" cy="10" r="8" stroke="var(--google-green)" stroke-dashoffset="-25.13" />
+            <circle cx="10" cy="10" r="8" stroke="var(--google-yellow)" stroke-dashoffset="-37.7" />
+          </g>
+        </svg>
       </button>
-      <p id="signInNote">Use the same Gmail account as in TINA Terminal.</p>
+      <p id="signInNote">Use the same Gmail account as in MeetTina.</p>
       <p id="status" role="status" hidden></p>
-      <details id="apiKeyOption" class="api-key-option">
-        <summary>Use an API key</summary>
-        <form id="apiKeyForm" method="post">
-          <label for="tinaApiKey">TINA API key</label>
-          <input id="tinaApiKey" type="password" autocomplete="off" spellcheck="false" required maxlength="255">
-          <button id="connectApiKey" class="primary" type="submit" disabled>Connect</button>
-        </form>
-      </details>
     </footer>
   </main>
   <main id="workspace" class="workspace" hidden>
     <section id="home" aria-labelledby="homeTitle" hidden>
       <header class="workspace-bar">
-        <div class="workspace-brand"><img src="assets/tina-dark.svg" width="27" height="29" alt="">TINA</div>
+        <div class="workspace-brand"><img src="assets/tina-dark.svg" width="27" height="29" alt="" data-theme-logo>TINA</div>
         <button type="button" id="openSettings" class="workspace-icon" aria-label="Settings" title="Settings">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M5 3v4m0 4v10M12 3v10m0 4v4M19 3v6m0 4v8"/>
@@ -100,8 +114,26 @@
           <button type="button" class="workspace-icon back" aria-label="Back">←</button>
           <h2 id="settingsTitle" tabindex="-1">Settings</h2>
         </div>
+        <button type="button" id="popupTheme" class="workspace-icon u219-tg" role="switch" aria-label="Dark mode" aria-checked="false" title="Switch to dark mode">
+          <svg class="u219-moon" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M13.5 9.8A5.6 5.6 0 0 1 6.2 2.5a5.6 5.6 0 1 0 7.3 7.3z" fill="currentColor" />
+          </svg>
+          <svg class="u219-sun" viewBox="0 0 16 16" aria-hidden="true">
+            <circle cx="8" cy="8" r="3" fill="currentColor" />
+            <path d="M8 1.5v1.4M8 13.1v1.4M1.5 8h1.4M13.1 8h1.4M3.4 3.4l1 1M11.6 11.6l1 1M3.4 12.6l1-1M11.6 4.4l1-1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          </svg>
+        </button>
       </header>
-      <div class="workspace-account"><p>Signed in as</p><strong id="accountEmail"></strong></div>
+      <div class="workspace-account">
+        <div class="workspace-avatar" aria-hidden="true">
+          <span id="accountInitials"></span>
+          <img id="accountAvatar" alt="" referrerpolicy="no-referrer" width="48" height="48" hidden>
+        </div>
+        <div class="workspace-account-details">
+          <strong id="accountName"></strong>
+          <span id="accountEmail"></span>
+        </div>
+      </div>
       <section class="workspace-connections" aria-labelledby="connectionsTitle" hidden>
         <h3 id="connectionsTitle">Connections</h3>
         <label for="terminalUrl">TINA Terminal</label>

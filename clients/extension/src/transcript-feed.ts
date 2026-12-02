@@ -1,7 +1,8 @@
 import { groupSegments, type TranscriptSegment } from './transcript-rendering';
 import { translationSegments, type TranscriptLanguage, type TranslationGroup, type PhraseTranslation } from './translation';
-import { replyLabel, type VoiceReply, type VoiceSources } from './voice-replies';
+import { replyLabel, voiceReplyTime, type VoiceReply, type VoiceSources } from './voice-replies';
 import {formatTranscript} from '../../../packages/transcript-rendering/src/format';
+import type { TranscriptSearchRow } from './meet-transcript-search';
 
 type Segment = TranscriptSegment & { speaker_key?: string; translation?: PhraseTranslation };
 interface PinControls {
@@ -32,6 +33,7 @@ export function createTranscriptFeed(feed: HTMLElement, root: HTMLElement, lates
   const originals = new Map<string, HTMLSpanElement>();
   const replyRows = new Map<string, { row: HTMLElement; time: HTMLTimeElement; state: HTMLElement; copy: HTMLElement; note: HTMLElement; sources:HTMLElement }>();
   let following = true;
+  let displayed: Segment[] = [];
   let highlighted: HTMLSpanElement | undefined;
   let sourceAbort: AbortController | undefined, sourceTimer: ReturnType<typeof setTimeout> | undefined;
   let openSources: HTMLDetailsElement | undefined;
@@ -83,15 +85,34 @@ export function createTranscriptFeed(feed: HTMLElement, root: HTMLElement, lates
     return { row, avatar, initial, photo: undefined as HTMLImageElement | undefined, name, time, confirmed, draft, label, pending };
   }
   function updateLatest() { latest.hidden = following || !root.children.length; }
-  function scrollToLatest() { following = true; latest.hidden = true; feed.scrollTop = feed.scrollHeight; }
+  function scrollToLatest() {
+    highlighted?.classList.remove('transcript-source-target');
+    highlighted = undefined;
+    following = true; latest.hidden = true; feed.scrollTop = feed.scrollHeight;
+  }
   feed.addEventListener('scroll', () => {
-    if (!feed.clientHeight) return;
+    if (!feed.clientHeight || highlighted?.isConnected) return;
     following = feed.scrollHeight - feed.clientHeight - feed.scrollTop < 48; updateLatest();
   }, { passive: true });
   latest.addEventListener('click', scrollToLatest);
   return {
-    reset() { clearSources(); openSources = undefined; highlighted = undefined; rows.clear(); spans.clear(); pinRows.clear(); translations.clear(); originals.clear(); replyRows.clear(); root.replaceChildren(); following = true; latest.hidden = true; feed.scrollTop = 0; },
+    reset() { clearSources(); openSources = undefined; highlighted = undefined; displayed = []; rows.clear(); spans.clear(); pinRows.clear(); translations.clear(); originals.clear(); replyRows.clear(); root.replaceChildren(); following = true; latest.hidden = true; feed.scrollTop = 0; },
     reveal() { if (following) scrollToLatest(); },
+    *searchRows(): Iterable<TranscriptSearchRow> {
+      for (let index = displayed.length - 1; index >= 0; index--) {
+        const segment = displayed[index];
+        if (segment.completed === false) continue;
+        const id = identity(segment);
+        const row = { id, speaker: segment.speaker || '', timestamp: segment.absolute_start_time };
+        const original = originals.get(id);
+        const originalText = (original ?? spans.get(id))?.textContent?.trim();
+        if (originalText && !original?.hidden) yield { ...row, text: originalText };
+        const english = translations.get(id);
+        if (english?.box.dataset.ready === 'true' && english.body.textContent?.trim()) {
+          yield { ...row, text: english.body.textContent.trim() };
+        }
+      }
+    },
     focusSegment(id: string): boolean {
       const span = spans.get(id);
       if (!span?.isConnected) return false;
@@ -111,11 +132,32 @@ export function createTranscriptFeed(feed: HTMLElement, root: HTMLElement, lates
       const selected = selection?.rangeCount && feed.contains(selection.anchorNode) && feed.contains(selection.focusNode)
         ? { anchor: selection.anchorNode!, anchorOffset: selection.anchorOffset, focus: selection.focusNode!, focusOffset: selection.focusOffset } : null;
       const oldTop = feed.scrollTop;
-      const anchor = !following && feed.clientHeight ? Array.from(root.children).find(row => row.getBoundingClientRect().bottom > feed.getBoundingClientRect().top) : undefined;
+      const viewport = feed.getBoundingClientRect();
+      const firstVisibleRow = !following && feed.clientHeight
+        ? Array.from(root.children).find(row => row.getBoundingClientRect().bottom > viewport.top)
+        : undefined;
+      const anchorEntry = firstVisibleRow ? Array.from(spans).find(([, span]) =>
+        firstVisibleRow.contains(span) && span.getBoundingClientRect().bottom > viewport.top) : undefined;
+      const anchor = anchorEntry?.[1] ?? firstVisibleRow;
+      const anchorSegment = anchorEntry && displayed.find(segment => identity(segment) === anchorEntry[0]);
       const anchorTop = anchor?.getBoundingClientRect().top;
-      const displayed = language === 'vi' ? segments : translationSegments(segments, translationGroups);
+      const replyTimes = replies.map(voiceReplyTime).sort((a, b) => a - b);
+      const partition = (segment: TranscriptSegment) => {
+        const time = Date.parse(segment.absolute_start_time);
+        let low = 0, high = replyTimes.length;
+        while (low < high) {
+          const middle = Math.floor((low + high) / 2);
+          if (replyTimes[middle] < time) low = middle + 1;
+          else high = middle;
+        }
+        return low;
+      };
+      displayed = language === 'vi' ? segments : translationSegments(segments, translationGroups, replyTimes.length ? partition : undefined);
       const pinSources = pins ? new Map(segments.filter(pins.available).map(segment => [segment.segment_id, segment])) : undefined;
-      const groups = groupSegments(displayed, { getGroupKey: s => (photoFor && s.speaker_id) || (s as Segment).speaker_key || s.speaker || 'unknown' });
+      const groups = groupSegments(displayed, { getGroupKey: s => {
+        const speaker = (photoFor && s.speaker_id) || (s as Segment).speaker_key || s.speaker || 'unknown';
+        return `${partition(s)}:${speaker}`;
+      } });
       const activeRows = new Set<string>(), activeSpans = new Set<string>();
       const ordered = groups.map(group => {
         const key = identity(group.segments[0]); activeRows.add(key);
@@ -171,7 +213,11 @@ export function createTranscriptFeed(feed: HTMLElement, root: HTMLElement, lates
             let pendingTranslation = segment.completed === false ? 'Chờ đoạn nói hoàn tất…' : paused ? 'Chưa dịch được · bản gốc vẫn được giữ' : segment.translation?.ready ? 'Đang dịch…' : 'Đang gom câu…';
             if (segment.completed !== false && segment.translation?.status === 'failed') pendingTranslation = 'Chưa dịch được đoạn này · bấm Thử lại';
             if (segment.completed !== false && segment.translation?.status === 'retrying') pendingTranslation = 'Đoạn này đang chờ thử lại…';
-            text(original, display.text.trim()); original.hidden = language === 'en' && !!result;
+            const acrossVoiceReply = segment.translation?.acrossVoiceReply === true;
+            text(original, display.text.trim()); original.hidden = language === 'en' && !!result && !acrossVoiceReply;
+            english.box.hidden = acrossVoiceReply && !result;
+            text(english.badge, acrossVoiceReply ? 'EN · Cả cụm' : 'EN');
+            english.badge.setAttribute('aria-hidden', String(!acrossVoiceReply));
             english.box.dataset.ready = String(!!result);
             text(english.body, result || pendingTranslation);
           }
@@ -236,8 +282,9 @@ export function createTranscriptFeed(feed: HTMLElement, root: HTMLElement, lates
           if (reply.source_count && evidence) item.sources.append(sourceDetails(reply));
           item.sources.dataset.links=signature;
         }
-        const date = new Date(reply.created_at_ms); item.time.dateTime = date.toISOString();
-        item.row.dataset.sourceTime = String(reply.created_at_ms);
+        const timestamp = voiceReplyTime(reply);
+        const date = new Date(timestamp); item.time.dateTime = date.toISOString();
+        item.row.dataset.sourceTime = String(timestamp);
         text(item.time, date.toLocaleTimeString('vi-VN'));
         text(item.note, partial?'Chỉ hiển thị các câu đã phát trọn vẹn.': ['stopped', 'failed', 'unconfirmed'].includes(reply.state) ? 'TINA có thể chưa đọc hết nội dung này.' : '');
         item.note.hidden = !item.note.textContent;
@@ -253,7 +300,13 @@ export function createTranscriptFeed(feed: HTMLElement, root: HTMLElement, lates
       for (const key of spans.keys()) if (!activeSpans.has(key)) { spans.delete(key); originals.delete(key); translations.delete(key); }
       for (const key of pinRows.keys()) if (!activeSpans.has(key)) pinRows.delete(key);
       updateLatest();
-      const anchoredTop = anchor?.isConnected && anchorTop !== undefined ? oldTop + anchor.getBoundingClientRect().top - anchorTop : oldTop;
+      let nextAnchor = anchor;
+      if (!nextAnchor?.isConnected && anchorSegment) {
+        const sourceId = anchorSegment.translation?.sourceIds?.[0] ?? identity(anchorSegment);
+        const replacement = displayed.find(segment => identity(segment) === sourceId || segment.translation?.sourceIds?.includes(sourceId));
+        if (replacement) nextAnchor = spans.get(identity(replacement));
+      }
+      const anchoredTop = nextAnchor?.isConnected && anchorTop !== undefined ? oldTop + nextAnchor.getBoundingClientRect().top - anchorTop : oldTop;
       // Moving an unchanged span between paragraph groups clears Chrome's selection.
       if (selected?.anchor.isConnected && selected.focus.isConnected && selection &&
           (selection.anchorNode !== selected.anchor || selection.anchorOffset !== selected.anchorOffset || selection.focusNode !== selected.focus || selection.focusOffset !== selected.focusOffset)) {

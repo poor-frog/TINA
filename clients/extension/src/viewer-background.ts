@@ -1,4 +1,4 @@
-import { ACCOUNT_KEY, SESSION_MESSAGE, OAUTH_VALUE, authorizationCode, sessionEndpoints, type ExtensionAccount, type SessionResult } from './extension-session';
+import { ACCOUNT_KEY, SESSION_MESSAGE, OAUTH_VALUE, authorizationCode, safeProfileImage, sessionEndpoints, type ExtensionAccount, type SessionResult } from './extension-session';
 
 // Reset the previous toolbar behavior when an existing installation updates.
 void chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: false }).catch(() => {});
@@ -65,7 +65,10 @@ function parseSession(result: any, endpoints: { gateway: string; terminal: strin
       || !Number.isSafeInteger(result.expires_in) || result.expires_in < 1 || result.expires_in > 900) {
     throw new Error('The server returned an invalid TINA session.');
   }
-  return { account: { ...endpoints, id: result.user.id, email: result.user.email, key },
+  const name = typeof result.user.name === 'string' ? result.user.name.trim().slice(0, 100) : '';
+  const image = safeProfileImage(result.user.image_url);
+  return { account: { ...endpoints, id: result.user.id, email: result.user.email, key,
+    ...(name && { name }), ...(image && { image }) },
     access: result.access_token, refresh: result.refresh_token, expires: Date.now() + result.expires_in * 1000 };
 }
 
@@ -194,6 +197,11 @@ async function handle(message: any): Promise<SessionResult> {
     const next = parseSession(result, { terminal: current.account.terminal, gateway: current.account.gateway }, current.account.key);
     if (next.account.id !== current.account.id) throw new SessionError(401, 'Your TINA account no longer matches the session.');
     await credential(next);
+    if (next.account.name !== current.account.name || next.account.image !== current.account.image ||
+        next.account.email !== current.account.email) {
+      // The refreshed credential is already durable and usable if the UI snapshot cannot be updated.
+      await chrome.storage.local.set({ [ACCOUNT_KEY]: next.account }).catch(() => {});
+    }
     return { token: next.access };
   } catch (error) {
     if (error instanceof SessionError && error.status === 401) await clearSession();

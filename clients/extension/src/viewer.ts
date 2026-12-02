@@ -38,7 +38,7 @@ let replies: VoiceReply[] = [];
 let stopWatching = () => {};
 let listRequest: AbortController | null = null;
 let scope = 0;
-let theme: 'system' | 'light' | 'dark' = 'system';
+let theme: 'light' | 'dark' = 'light';
 let language: TranscriptLanguage = 'bilingual';
 let translation: TranslationSnapshot | null = null;
 let translationError = false;
@@ -301,12 +301,13 @@ function setStatus(message: string, state: 'ready' | 'loading' | 'error' = 'read
   status.querySelector('span:last-child')!.textContent = message;
 }
 
-function applyTheme(): void {
-  const dark = theme === 'dark' || theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches;
-  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+function applyTheme(saved: unknown): void {
+  const dark = saved === 'dark';
+  theme = dark ? 'dark' : 'light';
+  document.documentElement.dataset.theme = theme;
   ($('logo') as HTMLImageElement).src = dark ? 'assets/tina-light.svg' : 'assets/tina-dark.svg';
-  $('themeBtn').textContent = theme === 'dark' ? '☽' : theme === 'light' ? '☀' : '◐';
-  $('themeBtn').title = `Theme: ${theme[0].toUpperCase()}${theme.slice(1)}`;
+  $('themeBtn').textContent = dark ? '☽' : '☀';
+  $('themeBtn').setAttribute('aria-pressed', String(dark));
 }
 
 function clearTranscript(): void {
@@ -555,8 +556,7 @@ async function init(): Promise<void> {
   if (stored.transcriptSource !== 'bot') void chrome.storage.local.set({ transcriptSource: 'bot' });
   language = parseTranscriptLanguage(stored[LANGUAGE_STORAGE_KEY]);
   ($('transcriptLanguage') as HTMLSelectElement).value = language;
-  theme = stored.theme === 'light' || stored.theme === 'dark' ? stored.theme : 'system';
-  applyTheme();
+  applyTheme(stored.theme);
   renderTranscript();
   renderSettings();
   bindSettings();
@@ -585,11 +585,7 @@ function bindSettings(): void {
   });
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return;
-    if (changes.theme) {
-      const saved = changes.theme.newValue;
-      theme = saved === 'light' || saved === 'dark' ? saved : 'system';
-      applyTheme();
-    }
+    if (changes.theme) applyTheme(changes.theme.newValue);
     if (changes[LANGUAGE_STORAGE_KEY]) {
       const nextLang = parseTranscriptLanguage(changes[LANGUAGE_STORAGE_KEY].newValue);
       if (nextLang !== language) {
@@ -627,8 +623,9 @@ function bindSettings(): void {
   $('backBtn').addEventListener('click', () => showSettings(false));
   $('doneBtn').addEventListener('click', () => showSettings(false));
   $('themeBtn').addEventListener('click', () => {
-    theme = theme === 'system' ? 'light' : theme === 'light' ? 'dark' : 'system';
-    void chrome.storage.local.set({ theme }); applyTheme();
+    const next = theme === 'light' ? 'dark' : 'light';
+    void chrome.storage.local.set({ theme: next });
+    applyTheme(next);
   });
 }
 

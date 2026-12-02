@@ -41,6 +41,8 @@ class ExtensionCode(BaseModel):
     user_id: int = Field(gt=0)
     extension_id: str = Field(pattern=_EXTENSION_PATTERN)
     challenge: str = Field(pattern=_TOKEN_PATTERN)
+    name: str | None = Field(default=None, max_length=100)
+    image_url: str | None = Field(default=None, max_length=2048)
 
 
 class ExtensionCredential(BaseModel):
@@ -76,6 +78,13 @@ def register(app: FastAPI, authenticate) -> None:
         binding = await db.get(GoogleLogin, body.subject)
         if binding is None or binding.user_id != body.user_id:
             raise HTTPException(403, "Google session does not match the Terminal account")
+        user = await db.get(User, body.user_id)
+        if user is None:
+            raise HTTPException(403, "Account unavailable")
+        if body.name and not user.name:
+            user.name = body.name
+        if body.image_url:
+            user.image_url = body.image_url
         now = datetime.utcnow()
         await db.execute(delete(ExtensionSession).where(ExtensionSession.expires_at <= now))
         code = secrets.token_urlsafe(32)
@@ -111,6 +120,6 @@ def register(app: FastAPI, authenticate) -> None:
         session.access_expires_at = min(now + _ACCESS_TTL, session.expires_at)
         response = {"access_token": access, "refresh_token": refresh,
                     "expires_in": int((session.access_expires_at - now).total_seconds()),
-                    "user": {"id": str(user.id), "email": user.email}}
+                    "user": {"id": str(user.id), "email": user.email, "name": user.name, "image_url": user.image_url}}
         await db.commit()
         return response
