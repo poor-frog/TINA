@@ -150,17 +150,211 @@ function writeMeetingPrefs(id: string, next: LocalMeetingPrefs) {
   }
 }
 
-function formatChapterClock(tsMs?: number, firstMs?: number): string {
-  if (typeof tsMs !== "number" || !Number.isFinite(tsMs)) return "00:00";
-  const relSec =
-    typeof firstMs === "number" && Number.isFinite(firstMs) && tsMs >= firstMs && tsMs > 100_000_000_000
-      ? Math.max(0, Math.floor((tsMs - firstMs) / 1000))
-      : tsMs < 100_000_000_000
-        ? Math.max(0, Math.floor(tsMs / 1000))
-        : 0;
-  const mins = Math.floor(relSec / 60);
-  const secs = relSec % 60;
+const NON_TOPIC_CHAPTER_TITLES = new Set([
+  "live transcript",
+  "transcript",
+  "discussion",
+  "notes",
+  "live digest",
+  "general",
+  "speaker",
+  "unknown speaker",
+]);
+
+function chapterOffsetSec(tsMs?: number, firstMs?: number): number | null {
+  if (typeof tsMs !== "number" || !Number.isFinite(tsMs)) return null;
+  if (tsMs > 100_000_000_000) {
+    if (typeof firstMs === "number" && Number.isFinite(firstMs) && tsMs >= firstMs) {
+      return Math.max(0, Math.floor((tsMs - firstMs) / 1000));
+    }
+    return 0;
+  }
+  return Math.max(0, Math.floor(tsMs / 1000));
+}
+
+function formatClockFromSec(relSec: number): string {
+  const clamped = Math.max(0, Math.floor(relSec));
+  const hrs = Math.floor(clamped / 3600);
+  const mins = Math.floor((clamped % 3600) / 60);
+  const secs = clamped % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+function formatChapterClock(tsMs?: number, firstMs?: number): string {
+  const relSec = chapterOffsetSec(tsMs, firstMs);
+  return relSec == null ? "00:00" : formatClockFromSec(relSec);
+}
+
+export interface MeetingOutlineChapter {
+  id: string;
+  time: string;
+  seconds: number;
+  title: string;
+  summary: string;
+  segmentId?: string;
+}
+
+function isRealChapterTitle(chapter?: string, speaker?: string): boolean {
+  const clean = (chapter || "").trim();
+  if (!clean) return false;
+  const lowered = clean.toLowerCase();
+  if (NON_TOPIC_CHAPTER_TITLES.has(lowered)) return false;
+  const speakerLower = (speaker || "").trim().toLowerCase();
+  if (speakerLower && lowered === speakerLower) return false;
+  return true;
+}
+
+/** Build chronological outline chapters ONLY from genuine topic chapters or Live Assist milestones.
+ *  Never dumps raw sentence-by-sentence `copilot-notes` (`cleaned_transcript` with empty/generic
+ *  chapters) into Chapters & Outline or the bottom audio player chapter rail. */
+export function buildMeetingOutlineChapters(opts: {
+  durableNotes: readonly ProcessedNoteDTO[];
+  liveAssistItems?: readonly {
+    id: string;
+    type: string;
+    status?: string;
+    text: string;
+    evidence?: ReadonlyArray<{ segment_id?: string; start_ms?: number }>;
+  }[];
+  firstTsMs?: number;
+}): MeetingOutlineChapter[] {
+  const { durableNotes, liveAssistItems = [], firstTsMs } = opts;
+
+  // Derive epoch anchor when lines lacked tsMs so epoch-stamped notes/items still compute accurate relative offsets
+  let anchorMs = firstTsMs;
+  if (anchorMs === undefined) {
+    for (const n of durableNotes) {
+      const raw = n.tsMs ?? (typeof n.t === "number" && Number.isFinite(n.t) ? n.t * 1000 : undefined);
+      if (typeof raw === "number" && raw > 100_000_000_000 && (anchorMs === undefined || raw < anchorMs)) {
+        anchorMs = raw;
+      }
+    }
+    for (const item of liveAssistItems) {
+      const raw = item.evidence?.[0]?.start_ms;
+      if (typeof raw === "number" && raw > 100_000_000_000 && (anchorMs === undefined || raw < anchorMs)) {
+        anchorMs = raw;
+      }
+    }
+  }
+
+  type Candidate = MeetingOutlineChapter & { sortSec: number; order: number };
+  const candidates: Candidate[] = [];
+  const seenSummaries = new Set<string>();
+
+  // 1. Group durable notes that carry an authentic topic `chapter` title (earliest timestamp wins)
+  const topicNotes = durableNotes
+    .filter((n) => !n.withdrawn && Boolean(n.text?.trim()) && isRealChapterTitle(n.chapter, n.speaker))
+    .map((n, idx) => {
+      const rawTsMs = n.tsMs ?? (typeof n.t === "number" && Number.isFinite(n.t) ? n.t * 1000 : undefined);
+      const offsetSec = chapterOffsetSec(rawTsMs, anchorMs);
+      const firstEvidenceSeg =
+        Array.isArray(n.evidence) && n.evidence[0] && typeof n.evidence[0] === "object"
+          ? String((n.evidence[0] as { segment_id?: string }).segment_id || "")
+          : undefined;
+      return {
+        note: n,
+        title: (n.chapter || "").trim(),
+        text: n.text.trim(),
+        offsetSec,
+        sortSec: offsetSec ?? Number.MAX_SAFE_INTEGER,
+        segmentId: firstEvidenceSeg || undefined,
+        order: idx,
+      };
+    })
+    .sort((a, b) => a.sortSec - b.sortSec || a.order - b.order);
+
+  const groupedByChapter = new Map<
+    string,
+    {
+      id: string;
+      title: string;
+      seconds: number;
+      sortSec: number;
+      order: number;
+      segmentId?: string;
+      parts: string[];
+      seenParts: Set<string>;
+    }
+  >();
+
+  for (const entry of topicNotes) {
+    const key = entry.title.toLowerCase();
+    let group = groupedByChapter.get(key);
+    if (!group) {
+      group = {
+        id: entry.note.id,
+        title: entry.title,
+        seconds: entry.offsetSec ?? 0,
+        sortSec: entry.sortSec,
+        order: entry.order,
+        segmentId: entry.segmentId,
+        parts: [],
+        seenParts: new Set(),
+      };
+      groupedByChapter.set(key, group);
+    }
+    const normPart = entry.text.toLowerCase();
+    if (!group.seenParts.has(normPart) && group.parts.length < 3) {
+      group.seenParts.add(normPart);
+      group.parts.push(entry.text);
+    }
+    if (!group.segmentId && entry.segmentId) {
+      group.segmentId = entry.segmentId;
+    }
+  }
+
+  for (const group of groupedByChapter.values()) {
+    const joined = group.parts.join(" ");
+    const summary = joined.length > 320 ? `${joined.slice(0, 317).trimEnd()}…` : joined;
+    seenSummaries.add(summary.toLowerCase());
+    candidates.push({
+      id: group.id,
+      time: formatClockFromSec(group.seconds),
+      seconds: group.seconds,
+      title: group.title,
+      summary,
+      segmentId: group.segmentId,
+      sortSec: group.sortSec,
+      order: group.order,
+    });
+  }
+
+  // 2. Include real Live Assist agenda topics & conclusions (sorted chronologically, deduplicated)
+  let liveOrder = topicNotes.length;
+  for (const item of liveAssistItems) {
+    if (item.type !== "agenda" && item.type !== "conclusion") continue;
+    if (item.status === "cancelled" || item.status === "superseded" || item.status === "discarded") continue;
+    const summary = (item.text || "").trim();
+    if (!summary) continue;
+    const norm = summary.toLowerCase();
+    if (seenSummaries.has(norm)) continue;
+    seenSummaries.add(norm);
+    const offsetSec = chapterOffsetSec(item.evidence?.[0]?.start_ms, anchorMs);
+    const seconds = offsetSec ?? 0;
+    candidates.push({
+      id: item.id,
+      time: formatClockFromSec(seconds),
+      seconds,
+      title: item.type === "agenda" ? "Topic" : "Decision",
+      summary,
+      segmentId: item.evidence?.[0]?.segment_id || undefined,
+      sortSec: offsetSec ?? Number.MAX_SAFE_INTEGER,
+      order: liveOrder++,
+    });
+  }
+
+  candidates.sort((a, b) => a.sortSec - b.sortSec || a.order - b.order);
+  return candidates.map(({ id, time, seconds, title, summary, segmentId }) => ({
+    id,
+    time,
+    seconds,
+    title,
+    summary,
+    segmentId,
+  }));
 }
 
 function formatWallClock(tsMs?: number, rawSeconds?: number | string): string {
@@ -1130,25 +1324,52 @@ export function MeetingDetailView({
     return rows;
   }, [liveAssistState?.items, m?.actions, memoryFacts, prefs.doneIds, prefs.localTasks]);
 
+  const firstTsMs = useMemo(() => {
+    let min: number | undefined;
+    for (const l of allLines) {
+      if (typeof l.tsMs === "number" && Number.isFinite(l.tsMs)) {
+        if (min === undefined || l.tsMs < min) min = l.tsMs;
+      }
+    }
+    return min;
+  }, [allLines]);
+
   const decisions = useMemo(() => {
-    const list: Array<{ id: string; text: string; speaker?: string; segmentId?: string }> = [];
+    const list: Array<{ id: string; text: string; speaker?: string; segmentId?: string; time?: string }> = [];
+    const seen = new Set<string>();
+    const pushDecision = (row: { id: string; text: string; speaker?: string; segmentId?: string; time?: string }) => {
+      const key = row.text.trim().toLowerCase();
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      list.push(row);
+    };
     for (const item of liveAssistState?.items ?? []) {
-      if (item.type === "conclusion") {
-        list.push({ id: item.id, text: item.text, segmentId: item.evidence?.[0]?.segment_id });
+      if (item.type === "conclusion" && item.status !== "cancelled" && item.status !== "superseded") {
+        const startMs = item.evidence?.[0]?.start_ms;
+        const offsetSec = chapterOffsetSec(startMs, firstTsMs);
+        pushDecision({
+          id: item.id,
+          text: item.text,
+          segmentId: item.evidence?.[0]?.segment_id,
+          time: offsetSec != null ? formatClockFromSec(offsetSec) : undefined,
+        });
       }
     }
     for (const fact of memoryFacts) {
       if (fact.type === "decision") {
-        list.push({
+        const startMs = fact.evidence?.[0]?.start_ms;
+        const offsetSec = chapterOffsetSec(startMs, firstTsMs);
+        pushDecision({
           id: `dec-${fact.id}`,
           text: fact.text,
           speaker: fact.evidence?.[0]?.speaker_name,
           segmentId: fact.evidence?.[0]?.segment_id,
+          time: offsetSec != null ? formatClockFromSec(offsetSec) : undefined,
         });
       }
     }
     return list;
-  }, [liveAssistState?.items, memoryFacts]);
+  }, [firstTsMs, liveAssistState?.items, memoryFacts]);
 
   const questionCount = useMemo(() => {
     const stateQs = (liveAssistState?.items ?? []).filter((item) => item.type === "question").length;
@@ -1156,39 +1377,15 @@ export function MeetingDetailView({
     return Math.max(stateQs, transcriptQs);
   }, [allLines, liveAssistState?.items]);
 
-  const firstTsMs = allLines.find((l) => typeof l.tsMs === "number")?.tsMs;
-
-  const outlineChapters = useMemo(() => {
-    const chapters: Array<{ id: string; time: string; title: string; summary: string; segmentId?: string }> = [];
-    const visibleNotes = durableNotes.filter((n) => !n.withdrawn && n.text.trim());
-    for (const note of visibleNotes) {
-      const firstEvidenceSeg =
-        Array.isArray(note.evidence) && note.evidence[0] && typeof note.evidence[0] === "object"
-          ? String((note.evidence[0] as { segment_id?: string }).segment_id || "")
-          : undefined;
-      chapters.push({
-        id: note.id,
-        time: formatChapterClock(note.tsMs ?? (note.t ? note.t * 1000 : undefined), firstTsMs),
-        title: note.chapter || note.speaker || "Discussion",
-        summary: note.text,
-        segmentId: firstEvidenceSeg || undefined,
-      });
-    }
-    if (chapters.length === 0) {
-      for (const item of liveAssistState?.items ?? []) {
-        if (item.type === "agenda" || item.type === "conclusion") {
-          chapters.push({
-            id: item.id,
-            time: formatChapterClock(item.evidence?.[0]?.start_ms, firstTsMs),
-            title: item.type === "agenda" ? "Topic" : "Decision",
-            summary: item.text,
-            segmentId: item.evidence?.[0]?.segment_id,
-          });
-        }
-      }
-    }
-    return chapters;
-  }, [durableNotes, firstTsMs, liveAssistState?.items]);
+  const outlineChapters = useMemo(
+    () =>
+      buildMeetingOutlineChapters({
+        durableNotes,
+        liveAssistItems: liveAssistState?.items,
+        firstTsMs,
+      }),
+    [durableNotes, firstTsMs, liveAssistState?.items],
+  );
 
   const speakerStats = useMemo(() => computeSpeakerStats(allLines), [allLines]);
   const fallbackDurationSec = useMemo(() => {
@@ -1198,20 +1395,13 @@ export function MeetingDetailView({
   }, [m, speakerStats.totalDurationMs]);
 
   const playerChapters = useMemo<ChapterRailItem[]>(() => {
-    return outlineChapters.slice(0, 12).map((ch, idx) => {
-      const parts = ch.time.split(":").map((n) => Number(n));
-      const seconds =
-        parts.length === 2 && parts.every(Number.isFinite)
-          ? parts[0] * 60 + parts[1]
-          : idx * 60;
-      return {
-        id: ch.id,
-        title: ch.title,
-        time: ch.time,
-        seconds,
-        segmentId: ch.segmentId,
-      };
-    });
+    return outlineChapters.slice(0, 12).map((ch) => ({
+      id: ch.id,
+      title: ch.title,
+      time: ch.time,
+      seconds: ch.seconds,
+      segmentId: ch.segmentId,
+    }));
   }, [outlineChapters]);
 
   const resolution = meetingResolution(m, byId ? !!fetched : listLoaded);
@@ -2196,6 +2386,42 @@ export function MeetingDetailView({
                           </form>
                         </section>
 
+                        {/* Key Decisions (auto-hidden when empty) */}
+                        {decisions.length > 0 && (
+                          <section className={styles.docSection} aria-label="Key decisions">
+                            <div className={styles.docSectionHead}>
+                              <h3>Key Decisions</h3>
+                              <span className={styles.countTag}>{decisions.length}</span>
+                            </div>
+                            <div className={styles.taskList}>
+                              {decisions.map((d) => (
+                                <div key={d.id} className={styles.taskRow}>
+                                  {d.segmentId ? (
+                                    <button
+                                      type="button"
+                                      className={styles.outlineTime}
+                                      aria-label={`Jump to decision at ${d.time || "transcript"}`}
+                                      onClick={() => {
+                                        setSideTab("transcript");
+                                        seekSegment(d.segmentId!);
+                                      }}
+                                    >
+                                      <WebIcon name="play" size={10} />
+                                      <span>{d.time || "Nghe"}</span>
+                                    </button>
+                                  ) : (
+                                    <span className={styles.dot} style={{ marginTop: 6 }} aria-hidden="true" />
+                                  )}
+                                  <div className={styles.taskBody}>
+                                    <span className={styles.taskText}>{d.text}</span>
+                                  </div>
+                                  {d.speaker && <span className={styles.taskAssignee}>@{d.speaker}</span>}
+                                </div>
+                              ))}
+                            </div>
+                          </section>
+                        )}
+
                         {!meetingsOnly && /^[1-9]\d*$/.test(resolvedId) && (
                           <MeetingFactReviewsCard
                             key={`fact-reviews-notes-${resolvedId}`}
@@ -2410,7 +2636,22 @@ export function MeetingDetailView({
                             <div className={styles.taskList}>
                               {decisions.map((d) => (
                                 <div key={d.id} className={styles.taskRow}>
-                                  <span className={styles.dot} style={{ marginTop: 6 }} aria-hidden="true" />
+                                  {d.segmentId ? (
+                                    <button
+                                      type="button"
+                                      className={styles.outlineTime}
+                                      aria-label={`Jump to decision at ${d.time || "transcript"}`}
+                                      onClick={() => {
+                                        setSideTab("transcript");
+                                        seekSegment(d.segmentId!);
+                                      }}
+                                    >
+                                      <WebIcon name="play" size={10} />
+                                      <span>{d.time || "Nghe"}</span>
+                                    </button>
+                                  ) : (
+                                    <span className={styles.dot} style={{ marginTop: 6 }} aria-hidden="true" />
+                                  )}
                                   <div className={styles.taskBody}>
                                     <span className={styles.taskText}>{d.text}</span>
                                   </div>
