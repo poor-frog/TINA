@@ -2140,10 +2140,6 @@ export function MeetingDetailView({
                           )}
                         </section>
 
-                        {phase === "post" && /^[1-9]\d*$/.test(resolvedId) && (
-                          <PostMeetingDraft key={resolvedId} meetingId={resolvedId} />
-                        )}
-
                         {!meetingsOnly && /^[1-9]\d*$/.test(resolvedId) && (
                           <MeetingVoiceDraftsCard
                             key={`voice-drafts-notes-${resolvedId}`}
@@ -2327,6 +2323,10 @@ export function MeetingDetailView({
                             );
                           })}
                         </div>
+
+                        {phase === "post" && /^[1-9]\d*$/.test(resolvedId) && (
+                          <PostMeetingDraft key={resolvedId} meetingId={resolvedId} />
+                        )}
                       </div>
                     )}
 
