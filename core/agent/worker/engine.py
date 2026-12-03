@@ -1183,14 +1183,24 @@ def _run_dictation_translate(stream, out_topic: str, start: dict) -> None:
         ] or None
         raw_speaker = payload.get("speaker")
         speaker = str(raw_speaker).strip()[:120] if isinstance(raw_speaker, str) and raw_speaker.strip() else None
+        raw_meta = payload.get("meeting_context")
+        meeting_context = raw_meta if isinstance(raw_meta, dict) else None
+        raw_following = payload.get("following")
+        following = raw_following if isinstance(raw_following, list) else None
         if _TRANSLATION_BATCH_SEPARATOR in text:
             parts = [part for part in text.split(_TRANSLATION_BATCH_SEPARATOR)]
             if not parts or any(not p.strip() for p in parts) or len(parts) > 8:
                 raise ValueError("invalid batch translation payload")
-            translated_parts = _translate_phrase_batch(comp, parts, language_name, model, context=context, speaker=speaker)
+            translated_parts = _translate_phrase_batch(
+                comp, parts, language_name, model,
+                context=context, speaker=speaker, meeting_context=meeting_context, following=following,
+            )
             translated = _TRANSLATION_BATCH_SEPARATOR.join(translated_parts)
         else:
-            translated = _translate_single_phrase(comp, text, language_name, model, context=context, speaker=speaker)
+            translated = _translate_single_phrase(
+                comp, text, language_name, model,
+                context=context, speaker=speaker, meeting_context=meeting_context, following=following,
+            )
         event = {"type": "message-delta", "text": translated}
     except Exception as exc:  # noqa: BLE001 — do not log transcript or provider response text
         from llm.errors import emit_provider_fallback_marker

@@ -32,7 +32,21 @@ _TRUNCATED_ENVELOPE_RE = re.compile(
     re.IGNORECASE,
 )
 _XML_WRAPPER_RE = re.compile(r'^\s*<(translation|translated|subtitle)>\s*(.*?)\s*</\1>\s*$', re.DOTALL | re.IGNORECASE)
-_LEAKED_PROMPT_TAG_RE = re.compile(r'</?(?:recent_context|speaker|transcript)\b[^>]*>', re.IGNORECASE)
+_LEAKED_PROMPT_TAG_RE = re.compile(
+    r'</?(?:recent_context|meeting_context|glossary|following_context|speaker|transcript)\b[^>]*>',
+    re.IGNORECASE,
+)
+_HIJACK_PREFIXES = (
+    'as an ai language model',
+    'as a large language model',
+    'i cannot translate',
+    "i'm sorry, i cannot",
+    'i am sorry, i cannot',
+    'sorry, i cannot assist',
+    '根据现有检索证据',
+    '暂未找到足够可靠的信息',
+    '作为一个人工智能语言模型',
+)
 
 
 def _strip_code_fence(text: str) -> str:
@@ -69,6 +83,9 @@ def _visible_translation(text: str, depth: int) -> str:
     text = text.strip()
     if not text or len(text) > 50000:
         raise ValueError('Empty or oversized translation')
+    lowered = text.lower()
+    if any(lowered.startswith(prefix) for prefix in _HIJACK_PREFIXES):
+        raise ValueError('Refusal or hijacked translation output')
     return text
 
 

@@ -296,11 +296,13 @@ def _bedrock_max_tokens(default: int = 4096) -> int:
 class BedrockConverseCompletion:
     name = "bedrock-converse"
 
-    def __init__(self, *, model=None, timeout=120.0, client=None):
+    def __init__(self, *, model=None, timeout=120.0, client=None, max_tokens=None, temperature=None):
         if client is None:
             client = _cached_bedrock_client(timeout)
         self.client = client
         self.model = (model or "").strip() or os.environ.get("TINA_LLM_MODEL", "")
+        self._max_tokens = int(max_tokens) if isinstance(max_tokens, int) and max_tokens > 0 else None
+        self._temperature = float(temperature) if isinstance(temperature, (int, float)) else None
 
     def _target_model(self, model=None):
         target = (model or "").strip() or self.model
@@ -374,7 +376,10 @@ class BedrockConverseCompletion:
         request = {
             "modelId": target,
             "messages": [{"role": "user", "content": [{"text": prompt}]}],
-            "inferenceConfig": {"maxTokens": _bedrock_max_tokens(), "temperature": 0.0},
+            "inferenceConfig": {
+                "maxTokens": self._max_tokens if self._max_tokens is not None else _bedrock_max_tokens(),
+                "temperature": self._temperature if self._temperature is not None else 0.0,
+            },
         }
         if system:
             request["system"] = (

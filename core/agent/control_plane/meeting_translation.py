@@ -10,6 +10,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import json
 import sqlite3
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -18,6 +19,7 @@ from fastapi import HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from control_plane.meeting_knowledge import meeting_get
+from shared.translation_prompt import extract_meeting_context
 from shared.translation_text import TRANSLATION_FAILURE_STATUS, visible_translation
 from shared.translation_groups import TAIL_QUIET_SECONDS, phrases, source_fingerprint, tail_fingerprint
 
@@ -32,6 +34,9 @@ MAX_PHRASE_FAILURES = 3
 MAX_BATCH_PHRASES = 4
 BATCH_SEPARATOR = '\n<<<TINA_PHRASE_BOUNDARY>>>\n'
 SERVICE_FAILURES = {'auth', 'configuration', 'rate_limit', 'unavailable'}
+DRAFT_TTL_SECONDS = 90.0
+MAX_EPHEMERAL_DRAFTS = 512
+MIN_DRAFT_SOURCE_CHARS = 4
 
 
 def retry_delay(failures):
@@ -66,6 +71,103 @@ def failure_code(exc):
 class TranslationStore:
     def __init__(self, path: Path):
         self.path = path
+        self._draft_lock = threading.Lock()
+        self._drafts: dict[tuple[str, int, str], tuple[str, str, float]] = {}
+        self._draft_attempted: dict[tuple[str, int, str], tuple[str, float]] = {}
+        self._draft_inflight: dict[tuple[str, int, str, str], float] = {}
+
+    def _evict_dict_locked(self, table: dict, now: float) -> None:
+        if len(table) < MAX_EPHEMERAL_DRAFTS:
+            return
+        cutoff = now - DRAFT_TTL_SECONDS
+        expired = [k for k, v in table.items() if v[-1] < cutoff]
+        for k in expired:
+            table.pop(k, None)
+        if len(table) >= MAX_EPHEMERAL_DRAFTS:
+            oldest = min(table.items(), key=lambda item: item[1][-1])[0]
+            table.pop(oldest, None)
+
+    def store_draft(self, owner: str, meeting: int, phrase: str, source_hash: str, translated: str) -> None:
+        """Store an ephemeral live-tail draft translation in memory (never written to SQLite cache)."""
+        try:
+            clean = visible_translation(translated)
+        except ValueError:
+            return
+        now = time.time()
+        key = (owner, meeting, phrase)
+        with self._draft_lock:
+            if key not in self._drafts:
+                self._evict_dict_locked(self._drafts, now)
+            self._drafts[key] = (source_hash, clean, now)
+
+    def get_draft(self, owner: str, meeting: int, phrase: str, source_hash: str) -> str | None:
+        now = time.time()
+        key = (owner, meeting, phrase)
+        with self._draft_lock:
+            entry = self._drafts.get(key)
+            if entry is None:
+                return None
+            stored_hash, translated, stored_at = entry
+            if now - stored_at > DRAFT_TTL_SECONDS:
+                self._drafts.pop(key, None)
+                return None
+            if stored_hash != source_hash:
+                return None
+            return translated
+
+    def needs_draft(self, owner: str, meeting: int, phrase: str, source_hash: str) -> bool:
+        """True only if no draft exists, is in-flight, or was already attempted for this exact source_hash."""
+        now = time.time()
+        key = (owner, meeting, phrase)
+        with self._draft_lock:
+            started = self._draft_inflight.get((owner, meeting, phrase, source_hash))
+            if started is not None:
+                if now - started <= DRAFT_TTL_SECONDS:
+                    return False
+                self._draft_inflight.pop((owner, meeting, phrase, source_hash), None)
+            cached = self._drafts.get(key)
+            if cached is not None and cached[0] == source_hash and now - cached[2] <= DRAFT_TTL_SECONDS:
+                return False
+            attempted = self._draft_attempted.get(key)
+            if attempted is not None:
+                if now - attempted[1] > DRAFT_TTL_SECONDS:
+                    self._draft_attempted.pop(key, None)
+                elif attempted[0] == source_hash:
+                    return False
+            return True
+
+    def claim_draft(self, owner: str, meeting: int, phrase: str, source_hash: str) -> bool:
+        """Atomically claim one ephemeral draft attempt for ``source_hash`` (dedups concurrent tabs & failures)."""
+        now = time.time()
+        key = (owner, meeting, phrase)
+        inflight_key = (owner, meeting, phrase, source_hash)
+        with self._draft_lock:
+            started = self._draft_inflight.get(inflight_key)
+            if started is not None and now - started <= DRAFT_TTL_SECONDS:
+                return False
+            cached = self._drafts.get(key)
+            if cached is not None and cached[0] == source_hash and now - cached[2] <= DRAFT_TTL_SECONDS:
+                return False
+            attempted = self._draft_attempted.get(key)
+            if attempted is not None and attempted[0] == source_hash and now - attempted[1] <= DRAFT_TTL_SECONDS:
+                return False
+            if key not in self._draft_attempted:
+                self._evict_dict_locked(self._draft_attempted, now)
+            self._draft_attempted[key] = (source_hash, now)
+            self._draft_inflight[inflight_key] = now
+            return True
+
+    def finish_draft(self, owner: str, meeting: int, phrase: str, source_hash: str, translated: str | None) -> None:
+        with self._draft_lock:
+            self._draft_inflight.pop((owner, meeting, phrase, source_hash), None)
+        if isinstance(translated, str) and translated.strip():
+            self.store_draft(owner, meeting, phrase, source_hash, translated)
+
+    def clear_draft(self, owner: str, meeting: int, phrase: str) -> None:
+        key = (owner, meeting, phrase)
+        with self._draft_lock:
+            self._drafts.pop(key, None)
+            self._draft_attempted.pop(key, None)
 
     @contextmanager
     def connect(self):
@@ -124,7 +226,7 @@ class TranslationStore:
                           WHERE translation_tails.source_hash != excluded.source_hash''',
                        (owner, meeting, digest, now))
 
-    def snapshot(self, owner, meeting, segments, live=False):
+    def snapshot(self, owner, meeting, segments, live=False, *, draft_enabled=False):
         with self.connect() as db:
             db.execute('BEGIN')
             cached = {row['phrase']: row for row in db.execute(
@@ -159,6 +261,7 @@ class TranslationStore:
             status = 'pending'
             if translated:
                 status = 'complete'
+                self.clear_draft(owner, meeting, group['group_id'])
             elif not group['ready']:
                 status = 'waiting'
             elif (group['group_id'], digest) in running_phrases:
@@ -167,15 +270,30 @@ class TranslationStore:
                 status = 'failed'
             elif attempt and attempt['retry_at'] > now:
                 status = 'retrying'
-            row = {**group, 'translated_text': translated, 'status': status,
+            display_translated = translated
+            if display_translated is None and live and status in ('waiting', 'pending', 'running'):
+                # Surface matching ephemeral live-tail draft without counting it as finalized/complete.
+                display_translated = self.get_draft(owner, meeting, group['group_id'], digest)
+            row = {**group, 'translated_text': display_translated, 'status': status,
                    'attempts': attempt['attempts'] if attempt else 0,
                    'retry_after': max(0, int(attempt['retry_at'] - now) + 1) if status == 'retrying' else 0}
             if attempt and attempt['error_code'] and status in ('pending', 'retrying', 'failed'):
                 row['error_code'] = attempt['error_code']
             rows.append(row)
-        pending = sum(row['translated_text'] is None for row in rows)
+        pending = sum(row['status'] != 'complete' for row in rows)
         service_paused = bool(service and service['retry_at'] > now)
-        eligible = any(row['status'] == 'pending' for row in rows)
+        has_undrafted_tail = bool(
+            live
+            and draft_enabled
+            and any(
+                row['status'] == 'waiting'
+                and row['translated_text'] is None
+                and len(row['source_text'].strip()) >= MIN_DRAFT_SOURCE_CHARS
+                and self.needs_draft(owner, meeting, row['group_id'], source_fingerprint(row))
+                for row in rows
+            )
+        )
+        eligible = any(row['status'] == 'pending' for row in rows) or has_undrafted_tail
         blocked = [row for row in rows if row['status'] in ('retrying', 'failed')]
         paused = service_paused or (not eligible and bool(blocked))
         wait = max(0, int(service['retry_at'] - now) + 1) if service_paused else min(
@@ -308,9 +426,19 @@ class TranslationStore:
         self.finish_batch(owner, meeting, token, [(group, translated, error_code, current)])
 
 
-def register(app, subject_of, root: Path, meeting_api_url: str, complete):
+def register(app, subject_of, root: Path, meeting_api_url: str, complete, *, draft_complete=None, draft_enabled_check=None):
     # Outside workspace Git trees; persisted by the existing agent workspace volume.
     store = TranslationStore(root / '.meeting-translations' / 'translations.sqlite3')
+
+    def is_draft_enabled() -> bool:
+        if draft_complete is None:
+            return False
+        if draft_enabled_check is not None:
+            try:
+                return bool(draft_enabled_check())
+            except Exception:  # noqa: BLE001
+                return False
+        return True
 
     def load(request, meeting_id):
         if meeting_id < 1:
@@ -326,25 +454,55 @@ def register(app, subject_of, root: Path, meeting_api_url: str, complete):
         segments.sort(key=lambda row: row.get('start_ms', 0))
         live = meeting.get('status') not in {'completed', 'stopped', 'failed', 'past', 'cancelled'}
         store.observe(subject, meeting_id, segments)
-        return subject, segments, live
+        meeting_ctx = extract_meeting_context(meeting, segments)
+        return subject, segments, live, meeting_ctx
 
     @app.get('/api/meeting-translations/{meeting_id}')
     def read(request: Request, meeting_id: int):
-        subject, segments, live = load(request, meeting_id)  # Reauthorize even a fully cached archive.
-        return store.snapshot(subject, meeting_id, segments, live)
+        subject, segments, live, _ = load(request, meeting_id)  # Reauthorize even a fully cached archive.
+        return store.snapshot(subject, meeting_id, segments, live, draft_enabled=is_draft_enabled())
+
+    def _maybe_draft_waiting_tail(request, subject, meeting_id, state, live, meeting_ctx):
+        if not (live and is_draft_enabled()):
+            return
+        waiting_tails = [
+            row for row in state['groups']
+            if row['status'] == 'waiting'
+            and row['translated_text'] is None
+            and len(row['source_text'].strip()) >= MIN_DRAFT_SOURCE_CHARS
+        ]
+        if not waiting_tails:
+            return
+        tail = waiting_tails[-1]
+        digest = source_fingerprint(tail)
+        if not store.claim_draft(subject, meeting_id, tail['group_id'], digest):
+            return
+        draft_text = None
+        try:
+            draft_text = draft_complete(
+                request,
+                tail['source_text'],
+                speaker=tail.get('speaker_name') or tail.get('speaker_id') or '',
+                meeting_context=meeting_ctx,
+            )
+        except Exception:  # noqa: BLE001 — ephemeral draft failures stay silent and never pause durable translation
+            draft_text = None
+        finally:
+            store.finish_draft(subject, meeting_id, tail['group_id'], digest, draft_text)
 
     @app.post('/api/meeting-translations/{meeting_id}')
     def advance(request: Request, meeting_id: int, body: Advance):
-        subject, segments, live = load(request, meeting_id)
-        state = store.snapshot(subject, meeting_id, segments, live)
+        subject, segments, live, meeting_ctx = load(request, meeting_id)
+        draft_on = is_draft_enabled()
+        state = store.snapshot(subject, meeting_id, segments, live, draft_enabled=draft_on)
         priority = {sid: index for index, sid in enumerate(body.segment_ids) if len(sid) <= 512}
-        pending = [row for row in state['groups'] if row['ready'] and row['translated_text'] is None]
+        pending = [row for row in state['groups'] if row['ready'] and row['status'] != 'complete']
         if not pending:
+            if live and draft_on:
+                _maybe_draft_waiting_tail(request, subject, meeting_id, state, live, meeting_ctx)
+                return store.snapshot(subject, meeting_id, segments, live, draft_enabled=draft_on)
             return state
         # Rendered live turns may be a tail of the archive. Show their translations before backfill.
-        # Keep batch claims to 1 when the caller supplies visible priority segment_ids or when
-        # multiple phrases are already pending in an unprioritized call? Actually, if priority is
-        # supplied, only batch phrases that share the highest priority tier, or claim 1 per POST!
         has_priority = bool(priority) and any(
             any(member['segment_id'] in priority for member in row['members']) for row in pending
         )
@@ -359,7 +517,7 @@ def register(app, subject_of, root: Path, meeting_api_url: str, complete):
             batch_limit = 1
         claimed = store.claim_batch(subject, meeting_id, pending, body.retry, limit=batch_limit)
         if not claimed:
-            return store.snapshot(subject, meeting_id, segments, live)
+            return store.snapshot(subject, meeting_id, segments, live, draft_enabled=draft_on)
         token, claimed_groups = claimed
         results_by_id = {}
         group_index_by_id = {row['group_id']: idx for idx, row in enumerate(state['groups'])}
@@ -367,6 +525,8 @@ def register(app, subject_of, root: Path, meeting_api_url: str, complete):
             idx = group_index_by_id.get(target_group['group_id'], 0)
             ctx = []
             for prev in state['groups'][max(0, idx - 2):idx]:
+                if prev.get('status') != 'complete':
+                    continue
                 raw_translated = prev.get('translated_text')
                 if not raw_translated:
                     continue
@@ -380,7 +540,19 @@ def register(app, subject_of, root: Path, meeting_api_url: str, complete):
                     'translated': clean_translated,
                 })
             return ctx
-        def _call_complete(text_payload, *, context=None, speaker=''):
+        def _following_for(last_group):
+            idx = group_index_by_id.get(last_group['group_id'], -1)
+            if idx < 0 or idx + 1 >= len(state['groups']):
+                return None
+            nxt = state['groups'][idx + 1]
+            src = (nxt.get('source_text') or '').strip()
+            return [src[:400]] if src else None
+        def _call_complete(text_payload, *, context=None, speaker='', following=None):
+            if getattr(complete, 'supports_meeting_context', False):
+                return complete(
+                    request, text_payload, context=context, speaker=speaker,
+                    meeting_context=meeting_ctx, following=following,
+                )
             if getattr(complete, 'supports_context', False):
                 return complete(request, text_payload, context=context, speaker=speaker)
             return complete(request, text_payload)
@@ -396,6 +568,7 @@ def register(app, subject_of, root: Path, meeting_api_url: str, complete):
                     joined_source,
                     context=_context_for(claimed_groups[0]),
                     speaker=claimed_groups[0].get('speaker_name') or claimed_groups[0].get('speaker_id') or '',
+                    following=_following_for(claimed_groups[-1]),
                 )
                 if not isinstance(candidate, str):
                     raise ValueError('Invalid translation')
@@ -419,6 +592,7 @@ def register(app, subject_of, root: Path, meeting_api_url: str, complete):
                         missing['source_text'],
                         context=_context_for(missing),
                         speaker=missing.get('speaker_name') or missing.get('speaker_id') or '',
+                        following=_following_for(missing),
                     )
                     if not isinstance(candidate, str):
                         raise ValueError('Invalid translation')
@@ -432,8 +606,8 @@ def register(app, subject_of, root: Path, meeting_api_url: str, complete):
         try:
             # Reauthorize and reread after inference: edits, deletion or regrouping
             # while a model was running must not publish an old response.
-            _, segments, live = load(request, meeting_id)
-            latest = store.snapshot(subject, meeting_id, segments, live)
+            _, segments, live, meeting_ctx = load(request, meeting_id)
+            latest = store.snapshot(subject, meeting_id, segments, live, draft_enabled=draft_on)
             latest_ready = {row['group_id']: source_fingerprint(row) for row in latest['groups'] if row['ready']}
             for missing in claimed_groups:
                 if missing['group_id'] in results_by_id:
@@ -444,4 +618,8 @@ def register(app, subject_of, root: Path, meeting_api_url: str, complete):
                 for missing in claimed_groups if missing['group_id'] in results_by_id
             ]
             store.finish_batch(subject, meeting_id, token, batch_outcomes)
-        return store.snapshot(subject, meeting_id, segments, live)
+        updated = store.snapshot(subject, meeting_id, segments, live, draft_enabled=draft_on)
+        if live and draft_on and not any(row['status'] == 'pending' for row in updated['groups']):
+            _maybe_draft_waiting_tail(request, subject, meeting_id, updated, live, meeting_ctx)
+            updated = store.snapshot(subject, meeting_id, segments, live, draft_enabled=draft_on)
+        return updated

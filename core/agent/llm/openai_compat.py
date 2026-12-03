@@ -14,13 +14,45 @@ from __future__ import annotations
 
 import os
 import math
+import threading
 from typing import Optional
+from urllib.parse import urlsplit
 
 import httpx
 
 from llm.errors import (LLMAuthError, LLMConfigError, LLMError, LLMResponseError,
                         LLMStructuredOutputUnsupported, structured_output_unsupported)
 from llm.ports import CompletionResult
+
+
+_UNSUPPORTED_NO_THINK: set[tuple[str, str]] = set()
+_UNSUPPORTED_NO_THINK_LOCK = threading.Lock()
+_MAX_UNSUPPORTED_NO_THINK = 256
+_NO_THINK_REJECT_TERMS = (
+    "thinking", "reasoning", "reasoning_effort", "chat_template_kwargs",
+    "extra_body", "unrecognized", "unknown", "unexpected", "additional properties",
+)
+
+
+def _no_thinking_hint(base_url: str, model: str) -> dict:
+    """Provider-specific payload fields that disable hidden thinking tokens (Cicada shape() pattern)."""
+    host = (urlsplit(base_url).hostname or "").lower()
+    low_model = (model or "").lower()
+    if host.endswith("ant-ling.com"):
+        return {"thinking": {"type": "disabled"}}
+    if host.endswith("openrouter.ai") or host.endswith("zenmux.ai"):
+        return {"reasoning": {"enabled": False}}
+    if host.endswith("groq.com"):
+        if "gpt-oss" in low_model:
+            return {"reasoning_effort": "low"}
+        if "qwen" in low_model:
+            return {"reasoning_effort": "none"}
+        return {}
+    if host.endswith("openai.com"):
+        if any(tok in low_model for tok in ("gpt-5", "o1", "o3", "o4")):
+            return {"reasoning_effort": "low"}
+        return {}
+    return {"chat_template_kwargs": {"enable_thinking": False}}
 
 
 class OpenAICompatCompletion:
@@ -32,7 +64,8 @@ class OpenAICompatCompletion:
                  client: Optional[httpx.Client] = None,
                  temperature: Optional[float] = None,
                  max_tokens: Optional[int] = None,
-                 reasoning_effort: Optional[str] = None) -> None:
+                 reasoning_effort: Optional[str] = None,
+                 disable_thinking: bool = False) -> None:
         self._base = (base_url or os.environ.get("TINA_LLM_BASE_URL")
                       or os.environ.get("ANTHROPIC_BASE_URL") or "").rstrip("/")
         self._key = (api_key or os.environ.get("TINA_LLM_API_KEY")
@@ -40,10 +73,12 @@ class OpenAICompatCompletion:
                      or os.environ.get("ANTHROPIC_API_KEY") or "")
         self._model = model or os.environ.get("TINA_LLM_MODEL") or ""
         self._owns_client = client is None
+        self._timeout = timeout
         self._client = client if client is not None else httpx.Client(timeout=timeout, transport=transport)
         self._temperature = temperature
         self._max_tokens = max_tokens
         self._reasoning_effort = reasoning_effort
+        self._disable_thinking = bool(disable_thinking)
 
     def complete(self, prompt: str, *, system: Optional[str] = None,
                  model: Optional[str] = None, response_schema: Optional[dict] = None) -> CompletionResult:
@@ -79,17 +114,40 @@ class OpenAICompatCompletion:
         payload: dict = {"model": target, "messages": messages, "max_tokens": max_tokens}
         if self._temperature is not None:
             payload["temperature"] = self._temperature
+        applied_hint: dict = {}
         if self._reasoning_effort:
             payload["reasoning_effort"] = self._reasoning_effort
+        elif self._disable_thinking:
+            hint_key = (self._base, target)
+            with _UNSUPPORTED_NO_THINK_LOCK:
+                hint_blocked = hint_key in _UNSUPPORTED_NO_THINK
+            if not hint_blocked:
+                applied_hint = _no_thinking_hint(self._base, target)
+                payload.update(applied_hint)
         if schema is not None:
             payload['response_format'] = {'type': 'json_schema', 'json_schema': {
                 'name': schema_name, 'strict': True, 'schema': schema}}
         try:
             r = self._client.post(f"{self._base}/chat/completions",
-                                  json=payload, headers=headers)
+                                  json=payload, headers=headers, timeout=self._timeout)
         except httpx.HTTPError as exc:
             detail = str(exc).replace(self._key, "[redacted]") if self._key else str(exc)
             raise LLMError(f"completion transport failure against {self._base}: {detail}") from exc
+        if applied_hint and r.status_code in (400, 422):
+            low_err = (r.text or "").lower()
+            if any(term in low_err for term in _NO_THINK_REJECT_TERMS):
+                with _UNSUPPORTED_NO_THINK_LOCK:
+                    if len(_UNSUPPORTED_NO_THINK) >= _MAX_UNSUPPORTED_NO_THINK:
+                        _UNSUPPORTED_NO_THINK.clear()
+                    _UNSUPPORTED_NO_THINK.add((self._base, target))
+                for k in applied_hint:
+                    payload.pop(k, None)
+                try:
+                    r = self._client.post(f"{self._base}/chat/completions",
+                                          json=payload, headers=headers, timeout=self._timeout)
+                except httpx.HTTPError as exc:
+                    detail = str(exc).replace(self._key, "[redacted]") if self._key else str(exc)
+                    raise LLMError(f"completion transport failure against {self._base}: {detail}") from exc
         if schema is not None and structured_output_unsupported(r, 'response_format'):
             raise LLMStructuredOutputUnsupported('Structured output is unsupported')
         if r.status_code in (401, 403):

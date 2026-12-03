@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from uuid import UUID
 
 from fastapi import HTTPException
+from shared.llm_priority_gate import PRIORITY_VOICE, default_provider_gate, provider_scope_from_env
 from shared.voice_trace import log as voice_trace_log
 
 log = logging.getLogger(__name__)
@@ -585,9 +586,14 @@ def complete(payload: dict, source: dict, redis_url: str, *, chatgpt_plan=False,
         remaining = deadline - time.time()
         if remaining <= 0:
             raise HTTPException(504, "Voice retrieval timed out")
-        result = _exec_worker(run_payload, env, timeout=remaining)
+        provider_gate = default_provider_gate()
+        provider_scope = provider_scope_from_env(env)
+        with provider_gate.slot(provider_scope, PRIORITY_VOICE, timeout=min(remaining, 3.0)):
+            result = _exec_worker(run_payload, env, timeout=max(0.5, deadline - time.time()))
         if fallback_eligible and (result.returncode or not result.stdout):
             reason = fallback_reason_from_stderr(result.stderr)
+            if reason == "rate_limit":
+                provider_gate.note_rate_limit(provider_scope, 3.0)
             if reason is not None:
                 _log_worker_timings(result.stderr)
                 fallback_remaining = deadline - time.time()

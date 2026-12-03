@@ -35,3 +35,30 @@ it('extension bilingual view does not join separate raw segments into a new quan
   expect(root.querySelector('details[data-asr-original]')).toBeNull();
   expect(rows.map(row=>row.text)).toEqual(['mười','chín phần trăm']);
 });
+
+it('keeps live draft badge across waiting, pending, and running until complete',()=>{
+  const feed=document.createElement('div'),root=document.createElement('div'),latest=document.createElement('button');
+  feed.append(root,latest);document.body.append(feed);const view=createTranscriptFeed(feed,root,latest);
+  const rows=[{segment_id:'s1',speaker:'Lan',text:'TINA đang chạy',completed:true,
+    absolute_start_time:'2026-11-15T10:00:00Z',absolute_end_time:'2026-11-15T10:00:02Z'}];
+  const base={group_id:'g1',members:[{segment_id:'s1',source_text:'TINA đang chạy'}],
+    source_text:'TINA đang chạy',translated_text:'TINA is running',speaker_id:'',speaker_name:'Lan',start_ms:0,end_ms:2000};
+
+  for (const state of [
+    { ready: false, status: 'waiting' as const },
+    { ready: true, status: 'pending' as const },
+    { ready: true, status: 'running' as const },
+  ]) {
+    view.render(rows, 'Draft', 'bilingual', [{ ...base, ...state }]);
+    const box = root.querySelector('.segment-english') as HTMLElement;
+    const badge = root.querySelector('.segment-lang-badge') as HTMLElement;
+    expect(box.dataset.draft).toBe('true');
+    expect(badge.textContent).toBe('EN · Live');
+  }
+
+  view.render(rows, 'Draft', 'bilingual', [{ ...base, ready: true, status: 'complete', translated_text: 'TINA is running cleanly.' }]);
+  const finalBox = root.querySelector('.segment-english') as HTMLElement;
+  const finalBadge = root.querySelector('.segment-lang-badge') as HTMLElement;
+  expect(finalBox.dataset.draft).toBeUndefined();
+  expect(finalBadge.textContent).toBe('EN');
+});

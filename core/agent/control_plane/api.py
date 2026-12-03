@@ -1156,8 +1156,16 @@ def _direct_translate_completion(
     target_language: str | None,
     context: list[dict] | None = None,
     speaker: str | None = None,
+    meeting_context: dict | None = None,
+    following: list[str] | None = None,
+    draft: bool = False,
 ) -> str | None:
-    """Fast-path live translation directly over HTTP CompletionPort (no worker container cold-start).
+    """Fast-path live translation directly over HTTP/Bedrock CompletionPort (no worker cold-start).
+
+    Applies Cicada-inspired latency optimizations:
+    - Provider-aware thinking/reasoning suppression (``disable_thinking=True``) + tight ``max_tokens``.
+    - Priority concurrency & 429 cooldown gating (``PRIORITY_TRANSLATE`` ahead of background notes).
+    - Optional ephemeral ``draft=True`` mode for unfinished live tails (short timeout, silent None on failure).
 
     Returns ``None`` when the subject's effective provider is CLI-backed (e.g. ``claude-cli``) or
     lacks direct HTTP endpoint/credentials in ``agent-api``, allowing the caller to fall back
@@ -1167,9 +1175,11 @@ def _direct_translate_completion(
     from llm.errors import completion_failure_code
     from llm.openai_compat import OpenAICompatCompletion
     from llm.openai_responses import OpenAIResponsesCompletion
+    from shared.llm_priority_gate import PRIORITY_TRANSLATE, default_provider_gate, scope_for_url
     from shared.translation_prompt import (
         TRANSLATION_BATCH_SEPARATOR,
         TRANSLATION_LANGUAGES,
+        translate_draft_fragment,
         translate_phrase_batch,
         translate_single_phrase,
     )
@@ -1177,6 +1187,8 @@ def _direct_translate_completion(
 
     language_name = TRANSLATION_LANGUAGES.get(target_language) if isinstance(target_language, str) else None
     if not language_name or not isinstance(text, str) or not text.strip() or len(text) > 10000:
+        if draft:
+            return None
         raise HTTPException(status_code=400, detail="Invalid translation input")
 
     settings = dispatcher.settings
@@ -1207,6 +1219,9 @@ def _direct_translate_completion(
 
     provider = (env.get("TINA_LLM_PROVIDER") or "").strip() or "openai-compat"
     model = (env.get("TINA_MEETING_MODEL") or env.get("TINA_LLM_MODEL") or "").strip() or None
+    req_timeout = 5.0 if draft else 30.0
+    max_toks = 160 if draft else 768
+    gate_scope = f"provider:{provider}"
     comp = None
     if provider == "openai-compat":
         base_url = (env.get("TINA_LLM_BASE_URL") or env.get("ANTHROPIC_BASE_URL") or "").strip()
@@ -1218,9 +1233,8 @@ def _direct_translate_completion(
         ).strip()
         if not base_url:
             return None
-        # Groq reasoning models (e.g. openai/gpt-oss-120b) default to medium reasoning (~2-4s);
-        # setting reasoning_effort="low" keeps translation fluent while cutting latency to <0.5s.
-        extra_kwargs: dict = {}
+        gate_scope = scope_for_url(base_url, fallback=gate_scope)
+        extra_kwargs: dict = {"disable_thinking": True}
         if "api.groq.com" in base_url.lower() and model and "gpt-oss" in model.lower():
             extra_kwargs["reasoning_effort"] = "low"
         try:
@@ -1228,14 +1242,14 @@ def _direct_translate_completion(
                 base_url=base_url,
                 api_key=api_key,
                 model=model,
-                timeout=30.0,
+                timeout=req_timeout,
                 client=_pooled_translate_http_client(),
-                temperature=0.2,
-                max_tokens=768,
+                temperature=0.0 if draft else 0.2,
+                max_tokens=max_toks,
                 **extra_kwargs,
             )
         except TypeError:
-            comp = OpenAICompatCompletion(base_url=base_url, api_key=api_key, model=model, timeout=30.0)
+            comp = OpenAICompatCompletion(base_url=base_url, api_key=api_key, model=model, timeout=req_timeout)
     elif provider == "openai-responses":
         base_url = (env.get("TINA_LLM_BASE_URL") or "https://api.openai.com/v1").strip()
         api_key = (
@@ -1246,7 +1260,14 @@ def _direct_translate_completion(
         ).strip()
         if not api_key:
             return None
-        comp = OpenAIResponsesCompletion(base_url=base_url, api_key=api_key, model=model, timeout=30.0)
+        gate_scope = scope_for_url(base_url, fallback=gate_scope)
+        try:
+            comp = OpenAIResponsesCompletion(
+                base_url=base_url, api_key=api_key, model=model, timeout=req_timeout,
+                max_output_tokens=max_toks, disable_thinking=True,
+            )
+        except TypeError:
+            comp = OpenAIResponsesCompletion(base_url=base_url, api_key=api_key, model=model, timeout=req_timeout)
     elif provider == "anthropic":
         base_url = (env.get("TINA_LLM_BASE_URL") or "https://api.anthropic.com").strip()
         api_key = (
@@ -1257,7 +1278,19 @@ def _direct_translate_completion(
         ).strip()
         if not api_key:
             return None
-        comp = AnthropicCompletion(base_url=base_url, api_key=api_key, model=model, timeout=30.0)
+        gate_scope = scope_for_url(base_url, fallback=gate_scope)
+        comp = AnthropicCompletion(base_url=base_url, api_key=api_key, model=model, timeout=req_timeout)
+    elif provider == "bedrock-converse":
+        if not model:
+            return None
+        from llm.bedrock_converse import BedrockConverseCompletion
+        gate_scope = "bedrock-converse"
+        try:
+            comp = BedrockConverseCompletion(
+                model=model, timeout=req_timeout, max_tokens=max_toks, temperature=0.0,
+            )
+        except TypeError:
+            comp = BedrockConverseCompletion(model=model, timeout=req_timeout)
     else:
         return None
 
@@ -1271,25 +1304,51 @@ def _direct_translate_completion(
         if isinstance(item, dict) and item.get("source") and item.get("translated")
     ] or None
     clean_speaker = str(speaker).strip()[:120] if isinstance(speaker, str) and speaker.strip() else None
+    clean_meta = meeting_context if isinstance(meeting_context, dict) else None
+    clean_following = following if isinstance(following, list) and following else None
 
     def _run_translation_with(adapter, target_model):
+        if draft:
+            glossary = clean_meta.get("glossary") if isinstance(clean_meta, dict) else None
+            return translate_draft_fragment(
+                adapter, text, language_name, target_model, glossary=glossary, speaker=clean_speaker,
+            )
         if TRANSLATION_BATCH_SEPARATOR in text:
             parts = text.split(TRANSLATION_BATCH_SEPARATOR)
             if not parts or any(not p.strip() for p in parts) or len(parts) > 8:
                 raise ValueError("invalid batch translation payload")
             translated_parts = translate_phrase_batch(
-                adapter, parts, language_name, target_model, context=clean_context, speaker=clean_speaker,
+                adapter, parts, language_name, target_model,
+                context=clean_context, speaker=clean_speaker,
+                meeting_context=clean_meta, following=clean_following,
             )
             return TRANSLATION_BATCH_SEPARATOR.join(translated_parts)
         return translate_single_phrase(
-            adapter, text, language_name, target_model, context=clean_context, speaker=clean_speaker,
+            adapter, text, language_name, target_model,
+            context=clean_context, speaker=clean_speaker,
+            meeting_context=clean_meta, following=clean_following,
         )
 
+    gate = default_provider_gate()
+    gate_timeout = 1.5 if draft else 15.0
     try:
-        return _run_translation_with(comp, model)
+        with gate.slot(gate_scope, PRIORITY_TRANSLATE, timeout=gate_timeout) as acquired:
+            if not acquired:
+                if draft:
+                    return None
+                raise HTTPException(status_code=429, detail="Live translation provider is busy")
+            return _run_translation_with(comp, model)
+    except HTTPException:
+        if draft:
+            return None
+        raise
     except Exception as exc:  # noqa: BLE001 — do not expose transcript or provider response text
-        logger.warning("direct live translation failed provider=%s error=%s", provider, type(exc).__name__)
+        logger.warning("direct live translation failed provider=%s draft=%s error=%s", provider, draft, type(exc).__name__)
         code = completion_failure_code(exc)
+        if code == "rate_limit":
+            gate.note_rate_limit(gate_scope, 3.0)
+        if draft:
+            return None
         if (
             code in ("auth", "rate_limit")
             and provider != "bedrock-converse"
@@ -1302,7 +1361,12 @@ def _direct_translate_completion(
             try:
                 from llm.bedrock_converse import BedrockConverseCompletion
                 fallback_model = (os.environ.get("TINA_LLM_MODEL") or "").strip() or None
-                bedrock_comp = BedrockConverseCompletion(model=fallback_model, timeout=30.0)
+                try:
+                    bedrock_comp = BedrockConverseCompletion(
+                        model=fallback_model, timeout=30.0, max_tokens=max_toks, temperature=0.0,
+                    )
+                except TypeError:
+                    bedrock_comp = BedrockConverseCompletion(model=fallback_model, timeout=30.0)
                 return _run_translation_with(bedrock_comp, fallback_model)
             except Exception as fallback_exc:  # noqa: BLE001
                 logger.warning("direct live translation Bedrock fallback failed error=%s", type(fallback_exc).__name__)
@@ -1317,6 +1381,34 @@ def _direct_translate_completion(
                     client.close()
                 except Exception:  # noqa: BLE001
                     pass
+
+
+def _direct_draft_translation(
+    dispatcher: Dispatcher,
+    subject: str,
+    *,
+    text: str,
+    target_language: str = "en",
+    speaker: str | None = None,
+    meeting_context: dict | None = None,
+) -> str | None:
+    """Ephemeral fast live-tail draft translation per TINA_TRANSLATION_DRAFT_PROVIDER (llm|google|off)."""
+    from shared.translation_draft import default_google_draft_translator, draft_provider_mode
+
+    mode = draft_provider_mode()
+    if mode == "off":
+        return None
+    if mode == "google":
+        return default_google_draft_translator().translate(text, source="auto", target=target_language)
+    return _direct_translate_completion(
+        dispatcher,
+        subject,
+        text=text,
+        target_language=target_language,
+        speaker=speaker,
+        meeting_context=meeting_context,
+        draft=True,
+    )
 
 
 def create_app(
@@ -1771,6 +1863,8 @@ def create_app(
         target_language: str | None = None,
         context: list[dict] | None = None,
         speaker: str | None = None,
+        meeting_context: dict | None = None,
+        following: list[str] | None = None,
     ) -> str:
         label = {'polish': 'Text polish', 'translate': 'Live translation', 'knowledge': 'Meeting answer', 'discussion': 'Discussion review'}[task]
         if dispatcher is None or stream_reader is None:
@@ -1784,6 +1878,8 @@ def create_app(
                 target_language=target_language,
                 context=context,
                 speaker=speaker,
+                meeting_context=meeting_context,
+                following=following,
             )
             if direct is not None:
                 return direct
@@ -1844,6 +1940,10 @@ def create_app(
             payload["context"] = context[:2]
         if speaker:
             payload["speaker"] = speaker[:120]
+        if meeting_context:
+            payload["meeting_context"] = meeting_context
+        if following:
+            payload["following"] = following[:2]
         inline = prefix + json.dumps(payload, ensure_ascii=False)
         knowledge_mode = str(source.get("mode", "")) if task == "knowledge" and not ecs_draft else ""
         if (os.environ.get("TINA_LOCAL_COMPLETION_POOL") == "1"
@@ -2105,13 +2205,49 @@ def create_app(
         return {"translated_text": translated}
 
     from control_plane.meeting_translation import register as register_meeting_translation
-    def _translate_meeting_phrase(request: Request, text: str, *, context: list[dict] | None = None, speaker: str = '') -> str:
-        return _transcript_completion(request, text=text, task='translate', target_language='en',
-                                      context=context, speaker=speaker)
+    def _translate_meeting_phrase(
+        request: Request,
+        text: str,
+        *,
+        context: list[dict] | None = None,
+        speaker: str = '',
+        meeting_context: dict | None = None,
+        following: list[str] | None = None,
+    ) -> str:
+        return _transcript_completion(
+            request, text=text, task='translate', target_language='en',
+            context=context, speaker=speaker, meeting_context=meeting_context, following=following,
+        )
     _translate_meeting_phrase.supports_batch = True  # type: ignore[attr-defined]
     _translate_meeting_phrase.supports_context = True  # type: ignore[attr-defined]
-    register_meeting_translation(app, subject_of, wsr.root, settings.meeting_api_url if settings else '',
-                                 _translate_meeting_phrase)
+    _translate_meeting_phrase.supports_meeting_context = True  # type: ignore[attr-defined]
+
+    def _draft_meeting_phrase(
+        request: Request,
+        text: str,
+        *,
+        speaker: str = '',
+        meeting_context: dict | None = None,
+    ) -> str | None:
+        if dispatcher is None:
+            return None
+        return _direct_draft_translation(
+            dispatcher,
+            subject_of(request),
+            text=text,
+            target_language='en',
+            speaker=speaker,
+            meeting_context=meeting_context,
+        )
+
+    from shared.translation_draft import draft_provider_mode
+
+    register_meeting_translation(
+        app, subject_of, wsr.root, settings.meeting_api_url if settings else '',
+        _translate_meeting_phrase,
+        draft_complete=_draft_meeting_phrase if direct_translate else None,
+        draft_enabled_check=lambda: draft_provider_mode() != "off",
+    )
 
     @app.get("/api/models/openai/workspace-status", include_in_schema=False)
     def openai_workspace_status(request: Request):

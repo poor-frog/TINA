@@ -130,11 +130,13 @@ export function TranslationControls({ language, onChange, snapshot, error, onRet
     unavailable: "Dịch vụ dịch chưa khả dụng · sẽ tự thử lại",
   };
   const message = snapshot?.service_error ? serviceMessages[snapshot.service_error] : undefined;
+  const hasWaitingDraft = snapshot?.groups.some(g => (!g.ready || (g.status !== undefined && g.status !== "complete")) && !!g.translated_text) ?? false;
+  const hasWaitingEmpty = snapshot?.groups.some(g => !g.ready && !g.translated_text) ?? false;
   const progress = snapshot ? [
     `VI → EN · ${snapshot.completed}/${snapshot.total} cụm`,
     retrying ? `${retrying} cụm chờ thử lại` : "",
     failed ? `${failed} cụm cần thử lại` : "",
-    snapshot.groups.some(g => !g.ready) ? "Đang gom câu…" : "",
+    hasWaitingDraft ? "Đang dịch live…" : hasWaitingEmpty ? "Đang gom câu…" : "",
   ].filter(Boolean).join(" · ") : "Đang tải bản dịch…";
   return <>
     <select className={styles.select} aria-label="Transcript language" title="Transcript language" value={language} disabled={disabled}

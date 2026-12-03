@@ -108,6 +108,13 @@
       "description": "Use an isolated local completion pool in Agent API for stateless non-voice tasks (dictation polish/translate, meeting translations, discussion review, meeting Q&A, post-meeting report) when set to 1."
     },
     {
+      "key": "TINA_TRANSLATION_DRAFT_PROVIDER",
+      "class": "defaulted",
+      "default": "llm",
+      "targets": [],
+      "description": "Fast ephemeral live subtitle draft mode for unfinished meeting phrases: llm (default, uses configured provider with thinking disabled), google (Cicada-style opt-in free gtx draft endpoint), or off."
+    },
+    {
       "key": "TINA_CHATGPT_VOICE_SECRET_ARN",
       "class": "defaulted",
       "default": "",
