@@ -6,7 +6,27 @@ from urllib.request import Request, urlopen
 
 import fakeredis
 import pytest
-from worker.workspace_stream import handler_for, topics
+from worker.workspace_stream import _valkey_url, handler_for, topics
+
+
+def test_valkey_url_fails_closed_to_tls_on_aws(monkeypatch):
+    monkeypatch.delenv('TINA_WORKSPACE_STREAM_INSECURE_LOCAL', raising=False)
+    monkeypatch.delenv('AWS_ENDPOINT_URL', raising=False)
+    assert _valkey_url('valkey.internal.amazonaws.com', 's/e+c').startswith(
+        'rediss://:s%2Fe%2Bc@valkey.internal.amazonaws.com:6379/0?'
+    )
+    assert 'ssl_cert_reqs=required' in _valkey_url('redis', 'pw')
+
+    # Even if flag is accidentally set on AWS (no local AWS_ENDPOINT_URL or remote host), fail closed to TLS.
+    monkeypatch.setenv('TINA_WORKSPACE_STREAM_INSECURE_LOCAL', '1')
+    assert _valkey_url('redis', 'pw').startswith('rediss://')
+    monkeypatch.setenv('AWS_ENDPOINT_URL', 'https://floci:4566')
+    assert _valkey_url('redis', 'pw').startswith('rediss://')
+    monkeypatch.setenv('AWS_ENDPOINT_URL', 'http://floci:4566')
+    assert _valkey_url('valkey.serverless.use1.cache.amazonaws.com', 'pw').startswith('rediss://')
+
+    # Only local host + http:// local emulator endpoint + explicit flag unlocks plaintext redis://.
+    assert _valkey_url('redis', 'pw') == 'redis://redis:6379/0'
 
 
 def test_sidecar_only_serves_its_two_topics():

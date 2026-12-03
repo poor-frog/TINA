@@ -1,0 +1,117 @@
+# Level-1 AWS emulator overlay using Floci (https://github.com/floci-io/floci).
+#
+# Emulates S3 (recordings + KMS-encrypted workspace CAS), KMS, IAM/STS session policies,
+# Secrets Manager, and Bedrock/Bedrock Runtime locally at http://127.0.0.1:4566
+# (Web UI: http://127.0.0.1:4566/_floci/ui) while keeping RUNTIME_BACKEND=docker.
+#
+# Usage (from deploy/compose — uses stack.py so Dotenvx-encrypted .env works automatically):
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.floci.yml python3 ./bin/stack.py compose up -d floci floci-init
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.floci.yml make all
+#   ../../core/agent/.venv/bin/python ./floci/smoke_test.py
+
+services:
+  floci:
+    image: floci/floci:latest
+    ports:
+      - "127.0.0.1:${FLOCI_PORT:-4566}:4566"
+    volumes:
+      - floci-data:/app/data
+      - ${TINA_DOCKER_SOCKET_PATH:-/var/run/docker.sock}:/var/run/docker.sock
+    environment:
+      FLOCI_HOSTNAME: floci
+      FLOCI_BASE_URL: http://floci:4566
+      FLOCI_DEFAULT_REGION: ${FLOCI_AWS_REGION:-us-east-1}
+      FLOCI_STORAGE_MODE: ${FLOCI_STORAGE_MODE:-persistent}
+      FLOCI_STORAGE_PERSISTENT_PATH: /app/data
+      FLOCI_SERVICES_DOCKER_NETWORK: ${COMPOSE_PROJECT_NAME:-tina-v012}_tina
+      # Enforce real IAM, STS inline session policies, and S3 bucket policies (staging parity).
+      FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED: "${FLOCI_IAM_ENFORCEMENT:-true}"
+      FLOCI_SERVICES_S3_ENFORCE_AUTH: "${FLOCI_S3_ENFORCE_AUTH:-true}"
+      # Bedrock Runtime: stub (default, zero external LLM calls) or proxy (any OpenAI-compatible URL).
+      FLOCI_SERVICES_BEDROCK_RUNTIME_BACKEND: "${FLOCI_BEDROCK_BACKEND:-stub}"
+      FLOCI_SERVICES_BEDROCK_RUNTIME_PROXY_URL: "${FLOCI_BEDROCK_PROXY_URL:-}"
+      FLOCI_SERVICES_BEDROCK_RUNTIME_PROXY_API_KEY: "${FLOCI_BEDROCK_PROXY_API_KEY:-}"
+      FLOCI_SERVICES_BEDROCK_RUNTIME_PROXY_DEFAULT_MODEL: "${FLOCI_BEDROCK_PROXY_DEFAULT_MODEL:-}"
+      FLOCI_SERVICES_BEDROCK_RUNTIME_PROXY_MODEL_MAPPING: "${FLOCI_BEDROCK_PROXY_MODEL_MAPPING:-}"
+      # Browser console at http://127.0.0.1:4566/_floci/ui (lazy sidecar on first visit).
+      FLOCI_SERVICES_UI_ENABLED: "${FLOCI_UI_ENABLED:-true}"
+      FLOCI_SERVICES_UI_BIND_ADDRESS: "127.0.0.1"
+    networks: [tina]
+    restart: unless-stopped
+
+  floci-init:
+    image: tina/v012-meeting-api:${IMAGE_TAG:-dev}
+    entrypoint: ["python", "/tina-floci-tools/init.py"]
+    depends_on:
+      floci:
+        condition: service_healthy
+    environment:
+      AWS_ENDPOINT_URL: http://floci:4566
+      AWS_REGION: ${FLOCI_AWS_REGION:-us-east-1}
+      AWS_DEFAULT_REGION: ${FLOCI_AWS_REGION:-us-east-1}
+      AWS_ACCESS_KEY_ID: ${FLOCI_ACCESS_KEY_ID:-test}
+      AWS_SECRET_ACCESS_KEY: ${FLOCI_SECRET_ACCESS_KEY:-test}
+      MINIO_BUCKET: ${MINIO_BUCKET:-tina}
+      TINA_S3_WORKSPACE_BUCKET: ${TINA_S3_WORKSPACE_BUCKET:-tina-local-workspaces}
+      TINA_S3_WORKSPACE_KMS_KEY_ID: ${TINA_S3_WORKSPACE_KMS_KEY_ID:-alias/tina-local-workspace-data}
+      TINA_S3_SECRETS_KMS_KEY_ID: ${TINA_S3_SECRETS_KMS_KEY_ID:-alias/tina-local-workspace-secrets}
+      TINA_WORKSPACE_BROKER_ROLE_NAME: ${TINA_WORKSPACE_BROKER_ROLE_NAME:-tina-local-workspace-s3-broker}
+      TINA_CHATGPT_VOICE_SECRET_ARN: ${TINA_CHATGPT_VOICE_SECRET_ARN:-tina/local/chatgpt-voice}
+      TINA_CHATGPT_WORKSPACE_SECRET_ARN: ${TINA_CHATGPT_WORKSPACE_SECRET_ARN:-tina/local/chatgpt-workspace}
+    volumes:
+      - ./floci:/tina-floci-tools:ro
+    networks: [tina]
+    restart: "no"
+
+  storage-init:
+    depends_on:
+      floci-init:
+        condition: service_completed_successfully
+    environment:
+      AWS_ENDPOINT_URL: http://floci:4566
+      AWS_REGION: ${FLOCI_AWS_REGION:-us-east-1}
+      AWS_DEFAULT_REGION: ${FLOCI_AWS_REGION:-us-east-1}
+      S3_ENDPOINT: http://floci:4566
+      S3_ACCESS_KEY: ${FLOCI_ACCESS_KEY_ID:-test}
+      S3_SECRET_KEY: ${FLOCI_SECRET_ACCESS_KEY:-test}
+
+  meeting-api:
+    environment:
+      AWS_ENDPOINT_URL: http://floci:4566
+      AWS_REGION: ${FLOCI_AWS_REGION:-us-east-1}
+      AWS_DEFAULT_REGION: ${FLOCI_AWS_REGION:-us-east-1}
+      S3_ENDPOINT: http://floci:4566
+      S3_ACCESS_KEY: ${FLOCI_ACCESS_KEY_ID:-test}
+      S3_SECRET_KEY: ${FLOCI_SECRET_ACCESS_KEY:-test}
+
+  agent-api:
+    depends_on:
+      floci-init:
+        condition: service_completed_successfully
+    environment:
+      AWS_ENDPOINT_URL: http://floci:4566
+      AWS_REGION: ${FLOCI_AWS_REGION:-us-east-1}
+      AWS_DEFAULT_REGION: ${FLOCI_AWS_REGION:-us-east-1}
+      AWS_ACCESS_KEY_ID: ${FLOCI_ACCESS_KEY_ID:-test}
+      AWS_SECRET_ACCESS_KEY: ${FLOCI_SECRET_ACCESS_KEY:-test}
+      TINA_WORKSPACE_STORAGE: ${TINA_WORKSPACE_STORAGE:-s3}
+      TINA_S3_WORKSPACE_BUCKET: ${TINA_S3_WORKSPACE_BUCKET:-tina-local-workspaces}
+      TINA_S3_WORKSPACE_KMS_KEY_ID: ${TINA_S3_WORKSPACE_KMS_KEY_ID:-alias/tina-local-workspace-data}
+      TINA_S3_SECRETS_KMS_KEY_ID: ${TINA_S3_SECRETS_KMS_KEY_ID:-alias/tina-local-workspace-secrets}
+      TINA_S3_MIGRATE_FROM_EFS_DIR: ${TINA_S3_MIGRATE_FROM_EFS_DIR:-/workspaces}
+      TINA_CHATGPT_VOICE_SECRET_ARN: ${TINA_CHATGPT_VOICE_SECRET_ARN:-tina/local/chatgpt-voice}
+      TINA_CHATGPT_WORKSPACE_SECRET_ARN: ${TINA_CHATGPT_WORKSPACE_SECRET_ARN:-tina/local/chatgpt-workspace}
+
+  runtime:
+    depends_on:
+      floci-init:
+        condition: service_completed_successfully
+    environment:
+      AWS_ENDPOINT_URL: http://floci:4566
+      AWS_REGION: ${FLOCI_AWS_REGION:-us-east-1}
+      AWS_DEFAULT_REGION: ${FLOCI_AWS_REGION:-us-east-1}
+      AWS_ACCESS_KEY_ID: ${FLOCI_ACCESS_KEY_ID:-test}
+      AWS_SECRET_ACCESS_KEY: ${FLOCI_SECRET_ACCESS_KEY:-test}
+
+volumes:
+  floci-data:

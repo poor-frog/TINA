@@ -4,10 +4,31 @@ import os
 import re
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
 
 PORT = 8721
+_LOCAL_REDIS_HOSTS = frozenset({'redis', 'localhost', '127.0.0.1', 'host.docker.internal'})
+_LOCAL_EMULATOR_HOSTS = frozenset({'floci', 'localhost', '127.0.0.1', 'host.docker.internal'})
+
+
+def _valkey_url(host: str, password: str) -> str:
+    """Return strict TLS Valkey URL on AWS; opt-in plaintext ONLY for local Compose + Floci."""
+    if (
+        (os.environ.get('TINA_WORKSPACE_STREAM_INSECURE_LOCAL') or '').strip().lower() in {'1', 'true', 'yes'}
+        and host.strip().lower() in _LOCAL_REDIS_HOSTS
+    ):
+        raw_ep = (os.environ.get('AWS_ENDPOINT_URL') or '').strip()
+        if raw_ep:
+            parsed = urlsplit(raw_ep)
+            if (
+                parsed.scheme == 'http'
+                and parsed.username is None
+                and parsed.password is None
+                and (parsed.hostname or '').lower() in _LOCAL_EMULATOR_HOSTS
+            ):
+                return f'redis://{host.strip()}:6379/0'
+    return f"rediss://:{quote(password, safe='')}@{host}:6379/0?ssl_check_hostname=True&ssl_cert_reqs=required"
 
 
 def topics(owner, unit):
@@ -139,8 +160,8 @@ def main():
     transcript_stream, proc_stream, cursor_key = meeting_topics(
         os.environ.get('TINA_TRANSCRIPT_STREAM'), os.environ.get('TINA_MEETING_NUMERIC_ID'),
     )
-    password = quote(os.environ.pop('VALKEY_PASSWORD'), safe='')
-    url = f"rediss://:{password}@{os.environ['VALKEY_HOST']}:6379/0?ssl_check_hostname=True&ssl_cert_reqs=required"
+    password = os.environ.pop('VALKEY_PASSWORD')
+    url = _valkey_url(os.environ['VALKEY_HOST'], password)
     with redis.from_url(url, decode_responses=True, socket_timeout=20, socket_connect_timeout=3) as client:
         client.ping()
         handler = handler_for(

@@ -631,6 +631,20 @@
    "default": "3128",
    "description": "Listening TCP port for runtime_kernel.egress_proxy.",
    "targets": []
+  },
+  {
+   "key": "AWS_ENDPOINT_URL",
+   "class": "defaulted",
+   "default": "",
+   "description": "Optional AWS SDK endpoint override used for local AWS emulators (e.g. http://floci:4566).",
+   "targets": []
+  },
+  {
+   "key": "RUNTIME_ECS_INLINE_ENV_FALLBACK",
+   "class": "defaulted",
+   "default": "",
+   "description": "Opt-in local-emulator-only fallback to pass ECS containerOverrides environment alongside S3 environmentFiles; fail-closed unless AWS_ENDPOINT_URL is a local http:// emulator host.",
+   "targets": []
   }
  ],
  "capabilities": {

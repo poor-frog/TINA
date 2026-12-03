@@ -1,0 +1,77 @@
+# Level-2 AWS emulator overlay: ECS Fargate + EFS on top of Level-1 Floci.
+#
+# Stacks on top of docker-compose.yml + docker-compose.floci.yml:
+#   - Enables real Docker-backed ECS Fargate tasks + shared task localhost namespace in Floci.
+#   - Seeds VPC/Subnet/SGs, EFS file system, IAM task/exec roles, CloudWatch LogGroups,
+#     invocation bucket, ECS cluster, and pinned ARM64 Fargate task definitions via floci-ecs-init.
+#   - Switches `runtime` to RUNTIME_BACKEND=ecs with local-only fail-closed inline env fallback.
+#
+# Usage (from deploy/compose):
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.floci.yml:docker-compose.floci-ecs.yml \
+#     python3 ./bin/stack.py compose up -d floci floci-init floci-ecs-init
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.floci.yml:docker-compose.floci-ecs.yml make all
+#   ../../core/runtime/.venv/bin/python ./floci/smoke_test_ecs.py
+
+services:
+  floci:
+    environment:
+      FLOCI_SERVICES_ECS_MOCK: "false"
+      FLOCI_SERVICES_ECS_DOCKER_NETWORK: ${COMPOSE_PROJECT_NAME:-tina-v012}_tina
+      FLOCI_SERVICES_ECS_SHARED_TASK_NETWORK: "true"
+      FLOCI_SERVICES_ECS_IMAGE_PULL_BEHAVIOR: "prefer-cached"
+      FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_ENABLED: "${FLOCI_ECS_TASK_ROLE_CREDS:-true}"
+
+  floci-ecs-init:
+    image: tina/v012-meeting-api:${IMAGE_TAG:-dev}
+    entrypoint: ["python", "/tina-floci-tools/init_ecs.py"]
+    depends_on:
+      floci-init:
+        condition: service_completed_successfully
+    environment:
+      AWS_ENDPOINT_URL: http://floci:4566
+      FLOCI_CONTAINER_ENDPOINT_URL: http://floci:4566
+      AWS_REGION: ${FLOCI_AWS_REGION:-us-east-1}
+      AWS_DEFAULT_REGION: ${FLOCI_AWS_REGION:-us-east-1}
+      AWS_ACCESS_KEY_ID: ${FLOCI_ACCESS_KEY_ID:-test}
+      AWS_SECRET_ACCESS_KEY: ${FLOCI_SECRET_ACCESS_KEY:-test}
+      RUNTIME_ECS_CLUSTER: ${RUNTIME_ECS_CLUSTER:-tina-local}
+      RUNTIME_ECS_INVOCATION_BUCKET: ${RUNTIME_ECS_INVOCATION_BUCKET:-tina-local-invocations}
+      TINA_S3_WORKSPACE_BUCKET: ${TINA_S3_WORKSPACE_BUCKET:-tina-local-workspaces}
+      TINA_S3_WORKSPACE_KMS_KEY_ID: ${TINA_S3_WORKSPACE_KMS_KEY_ID:-alias/tina-local-workspace-data}
+      TINA_WORKSPACE_BROKER_ROLE_NAME: ${TINA_WORKSPACE_BROKER_ROLE_NAME:-tina-local-workspace-s3-broker}
+      FLOCI_ECS_BOT_IMAGE: ${FLOCI_ECS_BOT_IMAGE:-tina/tina-bot:${IMAGE_TAG:-dev}}
+      FLOCI_ECS_WORKER_IMAGE: ${FLOCI_ECS_WORKER_IMAGE:-tina/v012-agent-worker:${IMAGE_TAG:-dev}}
+      FLOCI_ECS_ENV_OUT: /run/tina-floci-ecs/ecs.env
+    volumes:
+      - ./floci:/tina-floci-tools:ro
+      - floci-ecs-state:/run/tina-floci-ecs
+      - ${TINA_DOCKER_SOCKET_PATH:-/var/run/docker.sock}:/var/run/docker.sock:ro
+    networks: [tina]
+    restart: "no"
+
+  runtime:
+    depends_on:
+      floci-ecs-init:
+        condition: service_completed_successfully
+    entrypoint:
+      - /bin/sh
+      - -c
+      - set -a && . /run/tina-floci-ecs/ecs.env && set +a && exec python -m runtime_kernel
+    environment:
+      RUNTIME_BACKEND: ecs
+      RUNTIME_ECS_INLINE_ENV_FALLBACK: "1"
+    volumes:
+      - floci-ecs-state:/run/tina-floci-ecs:ro
+
+  agent-api:
+    environment:
+      TINA_WORKSPACE_PILOT_USER_IDS: "${TINA_WORKSPACE_PILOT_USER_IDS:-*}"
+      TINA_S3_WORKSPACE_USERS: "${TINA_S3_WORKSPACE_USERS:-*}"
+      TINA_WORKSPACE_BEDROCK_OWNER: "${TINA_WORKSPACE_BEDROCK_OWNER:-*}"
+      TINA_WORKSPACE_BEDROCK_MODEL: "${TINA_WORKSPACE_BEDROCK_MODEL:-us.anthropic.claude-sonnet-4-6}"
+      TINA_GLOBAL_SYSTEM_WORKSPACE_PATH: /workspaces/_global
+      TINA_POST_MEETING_ECS_DRAFT: "1"
+      TINA_DRAFT_PILOT_USER_IDS: "${TINA_DRAFT_PILOT_USER_IDS:-*}"
+
+volumes:
+  floci-ecs-state:

@@ -164,3 +164,38 @@ def test_missing_ecs_task_reports_exited_and_cleans_up_without_blocking(backend)
     assert backend.list_workload_containers() == [
         {"workload_id": "mtg-owned", "name": TASK, "running": True, "exit_code": None, "owner": "6"},
     ]
+
+
+def test_inline_env_fallback_is_fail_closed_outside_local_emulator(backend, monkeypatch):
+    # Flag set without local AWS_ENDPOINT_URL (e.g. accidental flag on real AWS staging) must stay OFF.
+    monkeypatch.setenv("RUNTIME_ECS_INLINE_ENV_FALLBACK", "1")
+    bad_endpoints = (
+        "",
+        "https://ecs.us-east-1.amazonaws.com",
+        "https://floci:4566",
+        "http://example.com:4566",
+        "http://user:pass@floci:4566",
+    )
+    for idx, bad_ep in enumerate(bad_endpoints):
+        if bad_ep:
+            monkeypatch.setenv("AWS_ENDPOINT_URL", bad_ep)
+        else:
+            monkeypatch.delenv("AWS_ENDPOINT_URL", raising=False)
+        backend.start(f"mtg-fc-{idx}", Runnable(image=IMAGE), ENV)
+        override = backend.ecs.run_task.call_args.kwargs["overrides"]["containerOverrides"][0]
+        assert "environment" not in override
+        assert "private-invocation" not in json.dumps(backend.ecs.run_task.call_args.kwargs)
+
+
+def test_inline_env_fallback_activates_only_with_flag_and_local_http_endpoint(backend, monkeypatch):
+    monkeypatch.setenv("RUNTIME_ECS_INLINE_ENV_FALLBACK", "1")
+    monkeypatch.setenv("AWS_ENDPOINT_URL", "http://floci:4566")
+    backend.start("mtg-floci-inline", Runnable(image=IMAGE), ENV)
+    stored = backend.s3.put_object.call_args.kwargs
+    override = backend.ecs.run_task.call_args.kwargs["overrides"]["containerOverrides"][0]
+    assert override["environmentFiles"] == [
+        {"type": "s3", "value": f'arn:aws:s3:::private-test/{stored["Key"]}'},
+    ]
+    assert override["environment"] == [
+        {"name": "TINA_BOT_CONFIG", "value": '{"token":"private-invocation"}'},
+    ]
