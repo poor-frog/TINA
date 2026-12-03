@@ -69,6 +69,36 @@ import styles from "./meetingPrepWorkspace.module.css";
 const BRIEF_POLL_MS = 12_000;
 const S3_SYNC_SETTLE_DELAYS_MS = [1_800, 4_200] as const;
 const BRIEF_REPLY_SENTINEL = "<!--tina:brief-reply-->";
+const BRIEF_AUTOSYNC_KEY_PREFIX = "tina.prep.briefAutoSync.v1.";
+
+interface BriefAutoSyncLedger {
+  lastGoal: string | null;
+  seenAgenda: string[];
+}
+
+function readBriefAutoSyncLedger(meetingId: string): BriefAutoSyncLedger {
+  try {
+    const raw = window.localStorage.getItem(`${BRIEF_AUTOSYNC_KEY_PREFIX}${meetingId}`);
+    if (!raw) return { lastGoal: null, seenAgenda: [] };
+    const parsed = JSON.parse(raw) as Partial<BriefAutoSyncLedger>;
+    return {
+      lastGoal: typeof parsed.lastGoal === "string" ? parsed.lastGoal : null,
+      seenAgenda: Array.isArray(parsed.seenAgenda)
+        ? parsed.seenAgenda.filter((x): x is string => typeof x === "string")
+        : [],
+    };
+  } catch {
+    return { lastGoal: null, seenAgenda: [] };
+  }
+}
+
+function writeBriefAutoSyncLedger(meetingId: string, ledger: BriefAutoSyncLedger): void {
+  try {
+    window.localStorage.setItem(`${BRIEF_AUTOSYNC_KEY_PREFIX}${meetingId}`, JSON.stringify(ledger));
+  } catch {
+    /* ignore storage quota / private mode */
+  }
+}
 
 interface OwnBriefNote {
   path: string;
@@ -190,16 +220,43 @@ function PrepReadinessBar({
   );
 }
 
+function BriefHeaderSyncButton({
+  extracted,
+  onOpenSyncPreview,
+}: {
+  extracted: ExtractedBriefPlan;
+  onOpenSyncPreview: () => void;
+}) {
+  const { goal, agendas, readOnly } = usePlannedLiveAssistPlan();
+  if (readOnly) return null;
+  const hasAnything = Boolean(extracted.goal || extracted.agenda.length > 0);
+  if (!hasAnything) return null;
+  const existingKeys = new Set(agendas.map((item) => item.text.trim().toLowerCase()));
+  const unsyncedCount = extracted.agenda.filter((item) => !existingKeys.has(item.toLowerCase())).length;
+  const goalNeedsSync = Boolean(
+    extracted.goal && goal.trim().toLowerCase() !== extracted.goal.trim().toLowerCase(),
+  );
+  if (!goalNeedsSync && unsyncedCount === 0) return null;
+  return (
+    <button type="button" className={styles.btnAccent} onClick={onOpenSyncPreview}>
+      <WebIcon name="check" size={13} />
+      <span>Sync to Live Agenda</span>
+    </button>
+  );
+}
+
 function BriefToLiveAgendaSync({
+  meetingId,
   extracted,
   previewOpen,
   onTogglePreview,
 }: {
+  meetingId: string;
   extracted: ExtractedBriefPlan;
   previewOpen: boolean;
   onTogglePreview: (open: boolean) => void;
 }) {
-  const { goal, agendas, busy, readOnly, applyBriefSync } = usePlannedLiveAssistPlan();
+  const { goal, agendas, busy, readOnly, loaded, applyBriefSync } = usePlannedLiveAssistPlan();
   const existingKeys = useMemo(
     () => new Set(agendas.map((item) => item.text.trim().toLowerCase())),
     [agendas],
@@ -217,6 +274,70 @@ function BriefToLiveAgendaSync({
   const [includeGoal, setIncludeGoal] = useState(false);
   const [selectedAgenda, setSelectedAgenda] = useState<string[]>([]);
   const seedSigRef = useRef<string>("");
+  const lastAutoSigRef = useRef<string>("");
+
+  const briefSig = `${meetingId}\n${extracted.goal ?? ""}\n${extracted.agenda.join("\n")}`;
+
+  // Automatically sync extracted Goal & new Agenda items into Live State without requiring a click,
+  // while preserving manual edits (never overwriting a user-edited goal or re-adding previously seen items).
+  useEffect(() => {
+    if (readOnly || !loaded || !hasAnything) return;
+    if (lastAutoSigRef.current === briefSig) return;
+    lastAutoSigRef.current = briefSig;
+
+    const ledger = readBriefAutoSyncLedger(meetingId);
+    const seenSet = new Set(ledger.seenAgenda.map((item) => item.trim().toLowerCase()));
+    const curGoalNorm = goal.trim().toLowerCase();
+    const extractedGoal = extracted.goal?.trim() ?? "";
+    const extractedGoalNorm = extractedGoal.toLowerCase();
+    const lastGoalNorm = ledger.lastGoal?.trim().toLowerCase() ?? "";
+
+    const canAutoSetGoal =
+      Boolean(extractedGoal) &&
+      curGoalNorm !== extractedGoalNorm &&
+      (curGoalNorm === "" || (Boolean(lastGoalNorm) && curGoalNorm === lastGoalNorm));
+    const goalToApply = canAutoSetGoal ? extractedGoal : null;
+
+    const agendaToApply = extracted.agenda.filter((item) => {
+      const key = item.trim().toLowerCase();
+      return Boolean(key) && !existingKeys.has(key) && !seenSet.has(key);
+    });
+
+    if (!goalToApply && agendaToApply.length === 0) return;
+
+    const nextSeen = Array.from(
+      new Set([
+        ...ledger.seenAgenda,
+        ...agendaToApply.map((item) => item.trim().toLowerCase()),
+      ]),
+    );
+    writeBriefAutoSyncLedger(meetingId, {
+      lastGoal: goalToApply ?? ledger.lastGoal,
+      seenAgenda: nextSeen,
+    });
+
+    const res = applyBriefSync({
+      goal: goalToApply,
+      agendaItems: agendaToApply,
+    });
+    const parts: string[] = [];
+    if (res.goalApplied) parts.push("goal");
+    if (res.addedCount > 0) parts.push(`${res.addedCount} agenda ${res.addedCount === 1 ? "item" : "items"}`);
+    if (parts.length > 0) {
+      emitWebToast(`Auto-synced ${parts.join(" & ")} from brief`);
+    }
+  }, [
+    readOnly,
+    loaded,
+    hasAnything,
+    briefSig,
+    meetingId,
+    goal,
+    extracted.goal,
+    extracted.agenda,
+    existingKeys,
+    applyBriefSync,
+  ]);
 
   const seedSig = previewOpen ? `${extracted.goal ?? ""}\n${extracted.agenda.join("\n")}` : "";
   useEffect(() => {
@@ -241,8 +362,19 @@ function BriefToLiveAgendaSync({
   };
 
   const handleApply = () => {
+    const appliedGoal = effectiveIncludeGoal && extracted.goal ? extracted.goal : null;
+    const ledger = readBriefAutoSyncLedger(meetingId);
+    writeBriefAutoSyncLedger(meetingId, {
+      lastGoal: appliedGoal ?? ledger.lastGoal,
+      seenAgenda: Array.from(
+        new Set([
+          ...ledger.seenAgenda,
+          ...effectiveSelectedAgenda.map((item) => item.trim().toLowerCase()),
+        ]),
+      ),
+    });
     const res = applyBriefSync({
-      goal: effectiveIncludeGoal && extracted.goal ? extracted.goal : null,
+      goal: appliedGoal,
       agendaItems: effectiveSelectedAgenda,
     });
     onTogglePreview(false);
@@ -260,7 +392,7 @@ function BriefToLiveAgendaSync({
         <div>
           <h2 className={styles.planCardTitle}>Meeting Goal &amp; Agenda</h2>
           <span className={styles.planCardSub}>
-            Synced to Live Assist &amp; Voice Agenda when the call begins
+            Auto-synced from brief to Live Assist &amp; Voice Agenda
           </span>
         </div>
         {!readOnly && hasAnything && (
@@ -268,7 +400,7 @@ function BriefToLiveAgendaSync({
             {allSynced ? (
               <span className={styles.detectedPill}>
                 <WebIcon name="check" size={11} />
-                <span>Synced from brief</span>
+                <span>Auto-synced from brief</span>
               </span>
             ) : (
               <button
@@ -1453,7 +1585,6 @@ export function MeetingPrepWorkspace({
     [activeBriefText],
   );
   const hasBrief = Boolean(activeBriefText);
-  const hasBriefPlan = Boolean(extractedBrief.goal || extractedBrief.agenda.length > 0);
   const platformLabel =
     meeting.platform && meeting.platform.toLowerCase() !== "unknown"
       ? meeting.platform
@@ -1928,16 +2059,10 @@ export function MeetingPrepWorkspace({
                           >
                             <WebIcon name="refresh" size={13} />
                           </button>
-                          {!readOnly && hasBriefPlan && (
-                            <button
-                              type="button"
-                              className={styles.btnAccent}
-                              onClick={openBriefSync}
-                            >
-                              <WebIcon name="check" size={13} />
-                              <span>Sync to Live Agenda</span>
-                            </button>
-                          )}
+                          <BriefHeaderSyncButton
+                            extracted={extractedBrief}
+                            onOpenSyncPreview={openBriefSync}
+                          />
                           {onOpenKnowledgeDoc && (
                             <button
                               type="button"
@@ -2048,16 +2173,10 @@ export function MeetingPrepWorkspace({
                         >
                           <WebIcon name="refresh" size={13} />
                         </button>
-                        {!readOnly && hasBriefPlan && (
-                          <button
-                            type="button"
-                            className={styles.btnAccent}
-                            onClick={openBriefSync}
-                          >
-                            <WebIcon name="check" size={13} />
-                            <span>Sync to Live Agenda</span>
-                          </button>
-                        )}
+                        <BriefHeaderSyncButton
+                          extracted={extractedBrief}
+                          onOpenSyncPreview={openBriefSync}
+                        />
                         {onOpenKnowledgeDoc && (
                           <button
                             type="button"
@@ -2227,6 +2346,7 @@ export function MeetingPrepWorkspace({
               data-testid="live-agenda-card"
             >
               <BriefToLiveAgendaSync
+                meetingId={meeting.id}
                 extracted={extractedBrief}
                 previewOpen={syncPreviewOpen}
                 onTogglePreview={setSyncPreviewOpen}

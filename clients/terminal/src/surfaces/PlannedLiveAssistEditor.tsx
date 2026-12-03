@@ -20,6 +20,7 @@ interface PlanContextValue {
   error: string;
   busy: boolean;
   readOnly: boolean;
+  loaded: boolean;
   setGoal: (text: string) => void;
   addAgenda: (text: string) => void;
   editAgenda: (id: string, text: string, revision: number) => Promise<void>;
@@ -50,6 +51,7 @@ export function usePlannedLiveAssistPlan() {
     agendas: value.agendas,
     busy: value.busy,
     readOnly: value.readOnly,
+    loaded: value.loaded,
     configured: Boolean(value.state?.configured),
     applyBriefSync: value.applyBriefSync,
   };
@@ -65,6 +67,7 @@ export function PlannedLiveAssistProvider({
   children: ReactNode;
 }) {
   const [state, setState] = useState<LiveMeetingStateSnapshot | null>(null);
+  const [loadedMeetingId, setLoadedMeetingId] = useState<string | null>(null);
   const stateRef = useRef<LiveMeetingStateSnapshot | null>(null);
   const [draft, setDraftState] = useState<PlannedLiveAssistDraft>({ ...EMPTY_LIVE_ASSIST_DRAFT, agendaItems: [], agendaEdits: [] });
   const draftRef = useRef(draft);
@@ -74,6 +77,8 @@ export function PlannedLiveAssistProvider({
   const agendaTimers = useRef(new Map<string, number>());
   const saveQueue = useRef(Promise.resolve());
   const syncing = useRef(false);
+  const inFlightGoal = useRef<string | null>(null);
+  const inFlightAgendaIds = useRef(new Set<string>());
 
   const replaceState = useCallback((next: LiveMeetingStateSnapshot) => {
     const published = mergeLiveMeetingState(stateRef.current, next);
@@ -92,12 +97,16 @@ export function PlannedLiveAssistProvider({
     const localDraft = readPlannedLiveAssistDraft(draftKey);
     stateRef.current = null;
     setState(null);
+    setLoadedMeetingId(null);
     setError("");
     draftRef.current = localDraft;
     setDraftState(localDraft);
     if (meetingId) {
       void readAllLiveMeetingState(meetingId, controller.signal).then((next) => {
-        if (alive) replaceState(next);
+        if (alive) {
+          replaceState(next);
+          setLoadedMeetingId(meetingId);
+        }
       }).catch((reason: unknown) => {
         if (alive && !controller.signal.aborted) setError(reason instanceof Error ? reason.message : "Could not load Live Assist state");
       });
@@ -139,15 +148,26 @@ export function PlannedLiveAssistProvider({
     syncing.current = true;
     try {
       let pending = draftRef.current;
-      if (pending.goal !== null) {
+      if (pending.goal !== null && inFlightGoal.current !== pending.goal) {
         const goal = pending.goal;
-        await post("edit", { id: "goal", expected_revision: stateRef.current.goal?.revision || 0, patch: { text: goal } });
-        if (draftRef.current.goal === goal) replaceDraft({ ...draftRef.current, goal: null });
+        inFlightGoal.current = goal;
+        try {
+          await post("edit", { id: "goal", expected_revision: stateRef.current.goal?.revision || 0, patch: { text: goal } });
+          if (draftRef.current.goal === goal) replaceDraft({ ...draftRef.current, goal: null });
+        } finally {
+          if (inFlightGoal.current === goal) inFlightGoal.current = null;
+        }
         pending = draftRef.current;
       }
       for (const item of [...pending.agendaItems]) {
-        await post("add", { type: "agenda", text: item.text, details: {} });
-        replaceDraft({ ...draftRef.current, agendaItems: draftRef.current.agendaItems.filter((candidate) => candidate.id !== item.id) });
+        if (inFlightAgendaIds.current.has(item.id)) continue;
+        inFlightAgendaIds.current.add(item.id);
+        try {
+          await post("add", { type: "agenda", text: item.text, details: {} });
+          replaceDraft({ ...draftRef.current, agendaItems: draftRef.current.agendaItems.filter((candidate) => candidate.id !== item.id) });
+        } finally {
+          inFlightAgendaIds.current.delete(item.id);
+        }
       }
       pending = draftRef.current;
       for (const item of [...pending.agendaEdits]) {
@@ -191,9 +211,12 @@ export function PlannedLiveAssistProvider({
       : `draft-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     if (stateRef.current?.configured && meetingId) {
       replaceDraft({ ...draftRef.current, agendaItems: [...draftRef.current.agendaItems, { id, text }] });
+      inFlightAgendaIds.current.add(id);
       void post("add", { type: "agenda", text, details: {} }).then(() => {
         replaceDraft({ ...draftRef.current, agendaItems: draftRef.current.agendaItems.filter((item) => item.id !== id) });
-      }).catch(() => {});
+      }).catch(() => {}).finally(() => {
+        inFlightAgendaIds.current.delete(id);
+      });
       return;
     }
     replaceDraft({ ...draftRef.current, agendaItems: [...draftRef.current.agendaItems, { id, text }] });
@@ -255,9 +278,12 @@ export function PlannedLiveAssistProvider({
         replaceDraft({ ...draftRef.current, goal: nextGoal });
         if (stateRef.current?.configured && meetingId) {
           const revision = stateRef.current.goal?.revision || 0;
+          inFlightGoal.current = nextGoal;
           void post("edit", { id: "goal", expected_revision: revision, patch: { text: nextGoal } }).then(() => {
             if (draftRef.current.goal === nextGoal) replaceDraft({ ...draftRef.current, goal: null });
-          }).catch(() => {});
+          }).catch(() => {}).finally(() => {
+            if (inFlightGoal.current === nextGoal) inFlightGoal.current = null;
+          });
         } else {
           void ensureRow().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not save the planned meeting"));
         }
@@ -287,7 +313,8 @@ export function PlannedLiveAssistProvider({
     [addAgenda, ensureRow, meetingId, post, readOnly, replaceDraft],
   );
 
-  return <PlanContext.Provider value={{ state, draft, goal, agendas, error, busy, readOnly, setGoal, addAgenda, editAgenda, applyBriefSync, retryPending }}>{children}</PlanContext.Provider>;
+  const loaded = Boolean(meetingId && loadedMeetingId === meetingId && state !== null);
+  return <PlanContext.Provider value={{ state, draft, goal, agendas, error, busy, readOnly, loaded, setGoal, addAgenda, editAgenda, applyBriefSync, retryPending }}>{children}</PlanContext.Provider>;
 }
 
 export function PlannedLiveAssistGoal() {

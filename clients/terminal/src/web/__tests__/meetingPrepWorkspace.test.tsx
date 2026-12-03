@@ -123,6 +123,7 @@ describe("MeetingPrepWorkspace & Brief status badges", () => {
   afterEach(() => {
     cleanup();
     sessionStorage.clear();
+    localStorage.clear();
   });
 
   it("renders private No brief yet state, starts canonical meetingPrep brief chat, and renders live brief after commit", async () => {
@@ -575,15 +576,14 @@ describe("MeetingPrepWorkspace & Brief status badges", () => {
     expect(within(readiness).getByText("0/3 ready")).toBeTruthy();
   });
 
-  it("syncs extracted Goal & Agenda from Team brief directly into Live State and marks meeting ready", async () => {
+  it("auto-syncs Goal & Agenda from Team brief without clicking, respects manual edits on reload, and adds new brief items incrementally", async () => {
     const boundMeeting: MeetingMock = { ...UPCOMING_MEETING, id: "511", workspace_id: "eng-syncs-a1b2" };
-    mockReadWorkspaceFile.mockResolvedValue(
-      [
-        "## Upcoming meeting: Weekly TINA Review",
-        "- **Goal:** Lock Q4 launch readiness",
-        "- **Suggested agenda:** (1) Review live state rollout; (2) Confirm voice agenda test; (3) Assign release owner.",
-      ].join("\n"),
-    );
+    let currentReadme = [
+      "## Upcoming meeting: Weekly TINA Review",
+      "- **Goal:** Lock Q4 launch readiness",
+      "- **Suggested agenda:** (1) Review live state rollout; (2) Confirm voice agenda test; (3) Assign release owner.",
+    ].join("\n");
+    mockReadWorkspaceFile.mockImplementation(async () => currentReadme);
 
     let liveState: {
       configured: boolean;
@@ -617,7 +617,7 @@ describe("MeetingPrepWorkspace & Brief status badges", () => {
       },
     );
 
-    render(
+    const first = render(
       <MeetingPrepWorkspace
         meeting={boundMeeting}
         meetingsOnly={false}
@@ -627,26 +627,7 @@ describe("MeetingPrepWorkspace & Brief status badges", () => {
       />,
     );
 
-    // Readiness bar detects link + brief and prompts Step 3 "Sync from brief"
-    const readiness = await screen.findByRole("navigation", { name: "Meeting readiness checklist" });
-    await waitFor(() => {
-      expect(within(readiness).getByText("Brief ready")).toBeTruthy();
-      expect(within(readiness).getByText("Sync from brief")).toBeTruthy();
-      expect(within(readiness).getByText("2/3 ready")).toBeTruthy();
-    });
-
-    // Click "Sync to Live Agenda" shortcut on brief header -> opens inline preview with 4 items checked
-    fireEvent.click(screen.getByRole("button", { name: /Sync to Live Agenda/i }));
-    const preview = await screen.findByLabelText("Sync from brief preview");
-    expect(within(preview).getByRole("button", { name: "Apply to Live Agenda (4)" })).toBeTruthy();
-
-    // Uncheck the 3rd agenda item so only Goal + 2 items apply first
-    const thirdCheckbox = within(preview).getByLabelText(/Assign release owner/i) as HTMLInputElement;
-    fireEvent.click(thirdCheckbox);
-    expect(within(preview).getByRole("button", { name: "Apply to Live Agenda (3)" })).toBeTruthy();
-
-    // Apply -> persists goal + 2 agenda items directly into Live State
-    fireEvent.click(within(preview).getByRole("button", { name: "Apply to Live Agenda (3)" }));
+    // 1. Without clicking anything, Goal + all 3 agenda items auto-sync straight into Live State
     await waitFor(() => {
       expect(mockPostLiveMeetingStateAction).toHaveBeenCalledWith(
         "511",
@@ -663,22 +644,59 @@ describe("MeetingPrepWorkspace & Brief status badges", () => {
         "add",
         expect.objectContaining({ type: "agenda", text: "Confirm voice agenda test" }),
       );
+      expect(mockPostLiveMeetingStateAction).toHaveBeenCalledWith(
+        "511",
+        "add",
+        expect.objectContaining({ type: "agenda", text: "Assign release owner" }),
+      );
     });
 
-    // Readiness bar flips to green "Live Agenda · 2 items" + "Ready for meeting"
+    const readiness = await screen.findByRole("navigation", { name: "Meeting readiness checklist" });
     await waitFor(() => {
+      expect(within(readiness).getByText("Brief ready")).toBeTruthy();
       expect(within(readiness).getByText("Live Agenda")).toBeTruthy();
       expect(within(readiness).getByText("Ready for meeting")).toBeTruthy();
+      expect(screen.getByText("Auto-synced from brief")).toBeTruthy();
     });
 
-    // Reopen Sync from brief -> already-synced items are disabled & only remaining item is selected
-    fireEvent.click(screen.getByRole("button", { name: /Sync from brief/i }));
-    const reopened = await screen.findByLabelText("Sync from brief preview");
-    expect(within(reopened).getByText(/\(already set\)/i)).toBeTruthy();
-    expect(within(reopened).getAllByText(/\(already in agenda\)/i)).toHaveLength(2);
-    fireEvent.click(within(reopened).getByRole("button", { name: "Apply to Live Agenda (1)" }));
+    // 2. User manually changes Goal + removes item #3 on backend, AND TINA later adds a 4th item to the brief
+    first.unmount();
+    mockPostLiveMeetingStateAction.mockClear();
+    liveState = {
+      configured: true,
+      goal: { text: "My custom edited goal", revision: 2 },
+      items: liveState.items.slice(0, 2),
+    };
+    currentReadme = [
+      "## Upcoming meeting: Weekly TINA Review",
+      "- **Goal:** Lock Q4 launch readiness",
+      "- **Suggested agenda:** (1) Review live state rollout; (2) Confirm voice agenda test; (3) Assign release owner; (4) Confirm customer beta invite list.",
+    ].join("\n");
 
-    // Once all items are in Live State, button flips to "Synced from brief" pill
-    expect(await screen.findByText("Synced from brief")).toBeTruthy();
+    render(
+      <MeetingPrepWorkspace
+        meeting={boundMeeting}
+        meetingsOnly={false}
+        firstName="Quang"
+        onBack={vi.fn()}
+        onUpdated={vi.fn()}
+      />,
+    );
+
+    // Only the brand-new 4th item auto-adds; custom Goal is preserved and previously seen item #3 is NOT re-added
+    await waitFor(() => {
+      expect(mockPostLiveMeetingStateAction).toHaveBeenCalledTimes(1);
+      expect(mockPostLiveMeetingStateAction).toHaveBeenCalledWith(
+        "511",
+        "add",
+        expect.objectContaining({ type: "agenda", text: "Confirm customer beta invite list" }),
+      );
+    });
+
+    // 3. Because custom Goal & removed item #3 diverge from Brief, manual Sync from brief override stays available
+    fireEvent.click(await screen.findByRole("button", { name: /Sync from brief/i }));
+    const preview = await screen.findByLabelText("Sync from brief preview");
+    expect(within(preview).getByText(/\(replaces current goal\)/i)).toBeTruthy();
+    expect(within(preview).getByRole("button", { name: "Apply to Live Agenda (1)" })).toBeTruthy();
   });
 });
