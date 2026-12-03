@@ -91,6 +91,9 @@ class InMemoryMeetingRepo:
         self._next_id += 1
         meeting_data = dict(data or {})
         meeting_data.setdefault("canonical_notes", {"enabled": True, "windows": {}})
+        if meeting_data.get("transcribe_enabled", True) is not False:
+            from ..collector.live_assist import fresh as fresh_live_assist
+            meeting_data.setdefault("live_assist", fresh_live_assist(enabled=True))
         row = {
             "id": mid,
             "user_id": user_id,
@@ -166,13 +169,24 @@ class InMemoryMeetingRepo:
             # at all — this only ever meets rows written by an older build.)
             planned.pop("stop_requested", None)
             planned.setdefault("canonical_notes", {"enabled": True, "windows": {}})
-            row["data"] = {**planned, **dict(data or {})}
+            spawn_data = dict(data or {})
+            existing_live = planned.get("live_assist")
+            if (spawn_data.get("transcribe_enabled", True) is not False
+                    and (not isinstance(existing_live, dict) or not existing_live.get("ever_enabled"))):
+                from ..collector.live_assist import fresh as fresh_live_assist
+                planned["live_assist"] = fresh_live_assist(enabled=True)
+            if isinstance(planned.get("live_assist"), dict) and planned["live_assist"].get("ever_enabled"):
+                spawn_data.pop("live_assist", None)
+            row["data"] = {**planned, **spawn_data}
             return dict(row)
         # 3. insert — NO await before this point since the dedup read, so the check+insert is atomic.
         mid = self._next_id
         self._next_id += 1
         meeting_data = dict(data or {})
         meeting_data.setdefault("canonical_notes", {"enabled": True, "windows": {}})
+        if meeting_data.get("transcribe_enabled", True) is not False:
+            from ..collector.live_assist import fresh as fresh_live_assist
+            meeting_data.setdefault("live_assist", fresh_live_assist(enabled=True))
         row = {
             "id": mid,
             "user_id": user_id,

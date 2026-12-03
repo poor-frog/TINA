@@ -1905,7 +1905,7 @@ class SqlAlchemyTranscriptStore:
         from .models import Meeting
 
         from .live_assist import fresh
-        data: dict = {"auto_join": bool(auto_join), 'live_assist': fresh()}
+        data: dict = {"auto_join": bool(auto_join), 'live_assist': fresh(enabled=True)}
         if title:
             data["title"] = title
         if scheduled_at:

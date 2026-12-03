@@ -560,3 +560,24 @@ def test_manual_summary_is_versioned_and_conflicting_reasoning_waits_for_approva
     assert call(data, canon, 'result', payload, now=173)['accepted']
     assert data['live_assist']['items'][summary_id]['text'] == 'Human-authored summary'
     assert any(p['item_id'] == summary_id for p in data['live_assist']['proposals'].values())
+
+
+@pytest.mark.asyncio
+async def test_planned_meeting_enables_live_assist_by_default_without_invoking_models():
+    from meeting_api.collector.fakes import InMemoryTranscriptStore
+    store = InMemoryTranscriptStore()
+    row = await store.create_planned_meeting(7, platform='google_meet', native_meeting_id='plan-default-on', title='Weekly Sync')
+    mid = row['id']
+    view = await store.live_assist(7, mid, action='state')
+    assert view['configured'] is True and view['enabled'] is True
+    # Plan-only edits succeed immediately on the server without waiting for a manual opt-in click.
+    edited = await store.live_assist(7, mid, action='edit', payload={'id': 'goal', 'expected_revision': 0, 'patch': {'text': 'Align Q3 milestones'}})
+    assert edited['goal']['text'] == 'Align Q3 milestones'
+    added = await store.live_assist(7, mid, action='add', payload={'type': 'agenda', 'text': 'Review blockers'})
+    assert any(item['type'] == 'agenda' and item['text'] == 'Review blockers' for item in added['items'])
+    # Without transcript segments, neither fast nor reason claims work.
+    assert await store.live_assist(7, mid, action='claim', payload={'role': 'fast'}) is None
+    assert await store.live_assist(7, mid, action='claim', payload={'role': 'reason'}) is None
+    # Explicit pause by owner is respected.
+    paused = await store.live_assist(7, mid, action='configure', payload={'enabled': False})
+    assert paused['configured'] is True and paused['enabled'] is False
