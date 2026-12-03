@@ -46,8 +46,11 @@ import {
   listWorkspaceTree,
   mintInvite,
   readActiveSet,
+  readAttachedWorkspaces,
   readWorkspaceFile,
+  shareEnableWorkspace,
   type Membership,
+  type WorkspaceSlot,
 } from "../surfaces/workspaceApi";
 import type { ToolApprovalDecision, ToolApprovalState } from "../workbench/toolApproval";
 import styles from "./meetingPrepWorkspace.module.css";
@@ -151,7 +154,11 @@ export function MeetingPrepWorkspace({
 
   // Shared workspace state
   const [shares, setShares] = useState<Membership[]>([]);
+  const [attachedSlots, setAttachedSlots] = useState<Record<string, WorkspaceSlot>>({});
+  const [primarySlug, setPrimarySlug] = useState<string>("seed");
   const [rebindOpen, setRebindOpen] = useState(false);
+  const [creatingWorkspace, setCreatingWorkspace] = useState(false);
+  const [newWorkspaceName, setNewWorkspaceName] = useState("");
   const [moreOpen, setMoreOpen] = useState(false);
   const [inviteLink, setInviteLink] = useState<string | null>(null);
   const [copiedInvite, setCopiedInvite] = useState(false);
@@ -208,6 +215,8 @@ export function MeetingPrepWorkspace({
     setAutoJoin(meeting.auto_join !== false);
     setInviteLink(null);
     setRebindOpen(false);
+    setCreatingWorkspace(false);
+    setNewWorkspaceName("");
     setMoreOpen(false);
     setErr(null);
     setDenial(null);
@@ -215,14 +224,20 @@ export function MeetingPrepWorkspace({
     hadBriefRef.current = false;
   }, [meeting.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Load bindable shared workspaces
+  // Load bindable shared workspaces + personal workspace metadata
   const loadShares = useCallback(() => {
     if (meetingsOnly || readOnly) return;
-    void listSharedMemberships()
-      .then((ms) => {
-        if (mountedRef.current) {
-          setShares(ms.filter((s) => s.role === "owner" || s.role === "contributor"));
-        }
+    void Promise.all([
+      listSharedMemberships().catch(() => [] as Membership[]),
+      readAttachedWorkspaces().catch(() => ({ active: null, slots: {} as Record<string, WorkspaceSlot> })),
+      readActiveSet().catch(() => ({ subject: "", active: [] })),
+    ])
+      .then(([ms, attached, activeSet]) => {
+        if (!mountedRef.current) return;
+        setShares(ms.filter((s) => s.role === "owner" || s.role === "contributor"));
+        setAttachedSlots(attached.slots ?? {});
+        const primary = activeSet.active.find((m) => m.primary)?.slug;
+        if (primary) setPrimarySlug(primary);
       })
       .catch(() => undefined);
   }, [meetingsOnly, readOnly]);
@@ -893,6 +908,89 @@ export function MeetingPrepWorkspace({
     [chatBusy, headline, meetingsOnly, sendBriefPrompt, sharedBriefText, title],
   );
 
+  const workspaceLabel = useCallback(
+    (id: string) => attachedSlots[id]?.name?.trim() || shortWorkspaceLabel(id),
+    [attachedSlots],
+  );
+
+  const promotableSlots = useMemo(
+    () =>
+      Object.entries(attachedSlots).filter(
+        ([slug, slot]) =>
+          slug !== "seed" &&
+          slug !== primarySlug &&
+          !slot.archived &&
+          !shares.some((s) => s.workspace_id === slug),
+      ),
+    [attachedSlots, primarySlug, shares],
+  );
+
+  const bindWorkspaceChoice = async (rawValue: string) => {
+    if (busyAction || readOnly || meetingsOnly) return;
+    if (!rawValue) {
+      if (meeting.workspace_id) {
+        await patchMeeting({ workspace_id: null });
+        notifyBriefChanged();
+      }
+      setRebindOpen(false);
+      setCreatingWorkspace(false);
+      return;
+    }
+    if (rawValue.startsWith("shared:")) {
+      const targetId = rawValue.slice("shared:".length);
+      if (targetId && targetId !== meeting.workspace_id) {
+        await patchMeeting({ workspace_id: targetId });
+        notifyBriefChanged();
+      }
+      setRebindOpen(false);
+      setCreatingWorkspace(false);
+      return;
+    }
+    if (rawValue.startsWith("slot:")) {
+      const slug = rawValue.slice("slot:".length);
+      if (!slug) return;
+      setBusyAction(true);
+      setErr(null);
+      try {
+        const promoted = await shareEnableWorkspace(slug);
+        await updatePlannedMeeting(meeting.id, { workspace_id: promoted.workspace_id });
+        onUpdated();
+        loadShares();
+        notifyBriefChanged();
+        emitWebToast(`Bound workspace “${workspaceLabel(slug)}”`);
+        setRebindOpen(false);
+        setCreatingWorkspace(false);
+      } catch (e) {
+        if (mountedRef.current) setErr(presentError(e).headline);
+      } finally {
+        if (mountedRef.current) setBusyAction(false);
+      }
+    }
+  };
+
+  const createAndBindNamed = async (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = newWorkspaceName.trim();
+    if (!trimmed || busyAction || readOnly || meetingsOnly) return;
+    setBusyAction(true);
+    setErr(null);
+    try {
+      const ws = await createSharedWorkspace(trimmed.slice(0, 60));
+      await updatePlannedMeeting(meeting.id, { workspace_id: ws.workspace_id });
+      onUpdated();
+      loadShares();
+      notifyBriefChanged();
+      emitWebToast(`Created & bound workspace “${trimmed}”`);
+      setNewWorkspaceName("");
+      setCreatingWorkspace(false);
+      setRebindOpen(false);
+    } catch (errValue) {
+      if (mountedRef.current) setErr(presentError(errValue).headline);
+    } finally {
+      if (mountedRef.current) setBusyAction(false);
+    }
+  };
+
   // Create shared workspace + bind + scaffold team brief
   const createAndBind = async () => {
     if (meetingsOnly || readOnly || busyAction) return;
@@ -1290,25 +1388,42 @@ export function MeetingPrepWorkspace({
             <div className={styles.workspaceBar}>
               <div className={styles.workspaceInfo}>
                 <span className={styles.workspaceTag}>Workspace</span>
-                {meeting.workspace_id ? (
+                {!readOnly && !meetingsOnly ? (
                   <>
-                    <span
-                      className={`${styles.workspaceValue} ${styles.workspaceValueShared}`}
-                      title={meeting.workspace_id}
+                    <button
+                      type="button"
+                      className={`${styles.workspaceValue} ${styles.workspaceValueButton} ${meeting.workspace_id ? styles.workspaceValueShared : ""}`}
+                      title={meeting.workspace_id || "My Space · Private"}
+                      aria-expanded={rebindOpen}
+                      aria-label="Choose meeting workspace"
+                      onClick={() => {
+                        setRebindOpen((v) => !v);
+                        setCreatingWorkspace(false);
+                      }}
                     >
-                      <span className={styles.workspaceDot} aria-hidden="true" />
-                      <span>{shortWorkspaceLabel(meeting.workspace_id)}</span>
-                    </span>
-                    {!readOnly && !meetingsOnly && shares.length > 0 && (
-                      <button
-                        type="button"
-                        className={styles.btnGhost}
-                        onClick={() => setRebindOpen((v) => !v)}
-                      >
-                        Change
-                      </button>
-                    )}
+                      {meeting.workspace_id && <span className={styles.workspaceDot} aria-hidden="true" />}
+                      <span>{meeting.workspace_id ? workspaceLabel(meeting.workspace_id) : "My Space · Private"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.btnGhost}
+                      disabled={busyAction}
+                      onClick={() => {
+                        setRebindOpen((v) => !v);
+                        setCreatingWorkspace(false);
+                      }}
+                    >
+                      {rebindOpen ? "Close" : "Change"}
+                    </button>
                   </>
+                ) : meeting.workspace_id ? (
+                  <span
+                    className={`${styles.workspaceValue} ${styles.workspaceValueShared}`}
+                    title={meeting.workspace_id}
+                  >
+                    <span className={styles.workspaceDot} aria-hidden="true" />
+                    <span>{workspaceLabel(meeting.workspace_id)}</span>
+                  </span>
                 ) : (
                   <span className={styles.workspaceValue}>My Space · Private</span>
                 )}
@@ -1358,33 +1473,83 @@ export function MeetingPrepWorkspace({
               </div>
             </div>
 
-            {rebindOpen && !readOnly && !meetingsOnly && shares.length > 0 && (
-              <div className={styles.subRow}>
+            {rebindOpen && !readOnly && !meetingsOnly && (
+              <div className={styles.subRow} aria-label="Workspace selector">
                 <select
-                  aria-label="Bind a different workspace"
-                  defaultValue=""
+                  aria-label="Select workspace"
+                  value={meeting.workspace_id ? `shared:${meeting.workspace_id}` : ""}
                   disabled={busyAction}
                   className={styles.selectInput}
-                  onChange={(e) => {
-                    if (e.target.value) {
-                      void patchMeeting({ workspace_id: e.target.value });
-                      setRebindOpen(false);
-                      notifyBriefChanged();
-                    }
-                  }}
+                  onChange={(e) => void bindWorkspaceChoice(e.target.value)}
                 >
-                  <option value="" disabled>
-                    Bind a different workspace…
-                  </option>
-                  {shares.map((s) => (
-                    <option key={s.workspace_id} value={s.workspace_id}>
-                      {shortWorkspaceLabel(s.workspace_id)}
-                    </option>
-                  ))}
+                  <option value="">My Space · Private</option>
+                  {meeting.workspace_id && !shares.some((s) => s.workspace_id === meeting.workspace_id) && (
+                    <option value={`shared:${meeting.workspace_id}`}>{workspaceLabel(meeting.workspace_id)}</option>
+                  )}
+                  {shares.length > 0 && (
+                    <optgroup label="Shared workspaces">
+                      {shares.map((s) => (
+                        <option key={s.workspace_id} value={`shared:${s.workspace_id}`}>
+                          {workspaceLabel(s.workspace_id)}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {promotableSlots.length > 0 && (
+                    <optgroup label="Your other workspaces (enables sharing)">
+                      {promotableSlots.map(([slug, slot]) => (
+                        <option key={slug} value={`slot:${slug}`}>
+                          {slot.name?.trim() || shortWorkspaceLabel(slug)}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
                 </select>
-                <button type="button" className={styles.btnGhost} onClick={() => setRebindOpen(false)}>
-                  Cancel
-                </button>
+                {!creatingWorkspace ? (
+                  <button
+                    type="button"
+                    className={styles.btnGhost}
+                    disabled={busyAction}
+                    onClick={() => {
+                      setNewWorkspaceName("");
+                      setCreatingWorkspace(true);
+                    }}
+                  >
+                    + New workspace
+                  </button>
+                ) : (
+                  <form className={styles.inlineCreateForm} onSubmit={(e) => void createAndBindNamed(e)}>
+                    <input
+                      type="text"
+                      aria-label="New workspace name"
+                      placeholder="Workspace name…"
+                      maxLength={60}
+                      value={newWorkspaceName}
+                      disabled={busyAction}
+                      className={styles.workspaceNameInput}
+                      onChange={(e) => setNewWorkspaceName(e.target.value)}
+                      autoFocus
+                    />
+                    <button
+                      type="submit"
+                      className={styles.btnPrimary}
+                      disabled={busyAction || !newWorkspaceName.trim()}
+                    >
+                      Create &amp; select
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.btnGhost}
+                      disabled={busyAction}
+                      onClick={() => {
+                        setCreatingWorkspace(false);
+                        setNewWorkspaceName("");
+                      }}
+                    >
+                      Cancel
+                    </button>
+                  </form>
+                )}
               </div>
             )}
 
@@ -1658,16 +1823,15 @@ export function MeetingPrepWorkspace({
                         <WebIcon name="users" size={14} />
                         <span>Create shared workspace</span>
                       </button>
-                      {shares.length > 0 && (
+                      {(shares.length > 0 || promotableSlots.length > 0) && (
                         <select
                           aria-label="Bind an existing workspace"
-                          defaultValue=""
+                          value=""
                           disabled={busyAction}
                           className={styles.selectInput}
                           onChange={(e) => {
                             if (e.target.value) {
-                              void patchMeeting({ workspace_id: e.target.value });
-                              notifyBriefChanged();
+                              void bindWorkspaceChoice(e.target.value);
                             }
                           }}
                         >
@@ -1675,8 +1839,13 @@ export function MeetingPrepWorkspace({
                             Bind an existing workspace…
                           </option>
                           {shares.map((s) => (
-                            <option key={s.workspace_id} value={s.workspace_id}>
-                              {shortWorkspaceLabel(s.workspace_id)}
+                            <option key={s.workspace_id} value={`shared:${s.workspace_id}`}>
+                              {workspaceLabel(s.workspace_id)}
+                            </option>
+                          ))}
+                          {promotableSlots.map(([slug, slot]) => (
+                            <option key={slug} value={`slot:${slug}`}>
+                              {slot.name?.trim() || shortWorkspaceLabel(slug)}
                             </option>
                           ))}
                         </select>

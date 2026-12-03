@@ -338,6 +338,17 @@
   font-weight: 500;
 }
 
+.workspaceValueButton {
+  border: 1px solid transparent;
+  cursor: pointer;
+  font-family: inherit;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.workspaceValueButton:hover {
+  border-color: var(--tw-line-strong);
+}
+
 .workspaceValueShared {
   background: color-mix(in oklch, var(--tw-teal) 20%, var(--tw-card));
   color: var(--tw-mint);
@@ -440,6 +451,30 @@
   border: 1px solid var(--tw-line);
   border-radius: 10px;
   background: var(--tw-card);
+}
+
+.inlineCreateForm {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.workspaceNameInput {
+  min-height: 34px;
+  min-width: 170px;
+  padding: 0 10px;
+  border: 1px solid var(--tw-line);
+  border-radius: 8px;
+  background: var(--tw-bg);
+  color: var(--tw-text);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.workspaceNameInput:focus {
+  outline: none;
+  border-color: var(--tw-mint);
 }
 
 .inviteInput {

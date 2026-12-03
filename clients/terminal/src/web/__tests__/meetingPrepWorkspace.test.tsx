@@ -15,6 +15,7 @@ const mockListSharedMemberships = vi.fn();
 const mockCreateSharedWorkspace = vi.fn();
 const mockMintInvite = vi.fn();
 const mockReadAttachedWorkspaces = vi.fn();
+const mockShareEnableWorkspace = vi.fn();
 
 vi.mock("../../surfaces/workspaceApi", async () => {
   const actual = await vi.importActual<typeof import("../../surfaces/workspaceApi")>("../../surfaces/workspaceApi");
@@ -27,6 +28,7 @@ vi.mock("../../surfaces/workspaceApi", async () => {
     createSharedWorkspace: (...args: unknown[]) => mockCreateSharedWorkspace(...args),
     mintInvite: (...args: unknown[]) => mockMintInvite(...args),
     readAttachedWorkspaces: (...args: unknown[]) => mockReadAttachedWorkspaces(...args),
+    shareEnableWorkspace: (...args: unknown[]) => mockShareEnableWorkspace(...args),
   };
 });
 
@@ -107,6 +109,7 @@ describe("MeetingPrepWorkspace & Brief status badges", () => {
       mode: "open",
     });
     mockReadAttachedWorkspaces.mockResolvedValue({ active: "seed", slots: {} });
+    mockShareEnableWorkspace.mockResolvedValue({ workspace_id: "product-q3-99ab", promoted: true });
     mockUpdatePlannedMeeting.mockResolvedValue({});
     mockDeletePlannedMeeting.mockResolvedValue({});
     mockSessionHistory.mockResolvedValue([]);
@@ -411,5 +414,64 @@ describe("MeetingPrepWorkspace & Brief status badges", () => {
     const stopBtn = await screen.findByRole("button", { name: "Stop generating" });
     fireEvent.click(stopBtn);
     expect(await screen.findByText("Response stopped.")).toBeTruthy();
+  });
+
+  it("lets users pick existing shared/personal workspaces or create a new workspace right from the Workspace bar", async () => {
+    mockReadAttachedWorkspaces.mockResolvedValue({
+      active: "seed",
+      slots: {
+        seed: { repo: null, ref: null, name: "Personal" },
+        "eng-syncs-a1b2": { repo: null, ref: null, name: "Engineering Syncs" },
+        "product-q3": { repo: null, ref: null, name: "Product Q3" },
+      },
+    });
+    mockCreateSharedWorkspace.mockResolvedValue({
+      workspace_id: "design-sprint-1234",
+      role: "owner",
+      name: "Design Sprint",
+    });
+
+    render(
+      <MeetingPrepWorkspace
+        meeting={UPCOMING_MEETING}
+        meetingsOnly={false}
+        firstName="Quang"
+        onBack={vi.fn()}
+        onUpdated={vi.fn()}
+      />,
+    );
+
+    // 1. Clicking My Space · Private pill opens the workspace selector
+    const wsBtn = await screen.findByRole("button", { name: "Choose meeting workspace" });
+    fireEvent.click(wsBtn);
+
+    const select = await screen.findByLabelText("Select workspace");
+    expect(within(select).getByText("Engineering Syncs")).toBeTruthy();
+    expect(within(select).getByText("Product Q3")).toBeTruthy();
+
+    // 2. Selecting an existing shared workspace binds it directly
+    fireEvent.change(select, { target: { value: "shared:eng-syncs-a1b2" } });
+    await waitFor(() => {
+      expect(mockUpdatePlannedMeeting).toHaveBeenCalledWith("501", { workspace_id: "eng-syncs-a1b2" });
+    });
+
+    // 3. Reopen and select a personal attached workspace -> promotes via shareEnableWorkspace and binds
+    fireEvent.click(screen.getByRole("button", { name: "Choose meeting workspace" }));
+    fireEvent.change(await screen.findByLabelText("Select workspace"), { target: { value: "slot:product-q3" } });
+    await waitFor(() => {
+      expect(mockShareEnableWorkspace).toHaveBeenCalledWith("product-q3");
+      expect(mockUpdatePlannedMeeting).toHaveBeenCalledWith("501", { workspace_id: "product-q3-99ab" });
+    });
+
+    // 4. Reopen and create a brand-new named workspace inline -> creates and binds immediately
+    fireEvent.click(screen.getByRole("button", { name: "Choose meeting workspace" }));
+    fireEvent.click(await screen.findByRole("button", { name: "+ New workspace" }));
+    const nameInput = await screen.findByLabelText("New workspace name");
+    fireEvent.change(nameInput, { target: { value: "Design Sprint" } });
+    fireEvent.submit(nameInput.closest("form")!);
+    await waitFor(() => {
+      expect(mockCreateSharedWorkspace).toHaveBeenCalledWith("Design Sprint");
+      expect(mockUpdatePlannedMeeting).toHaveBeenCalledWith("501", { workspace_id: "design-sprint-1234" });
+    });
   });
 });
