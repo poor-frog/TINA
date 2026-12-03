@@ -232,6 +232,22 @@ describe("MeetingPrepWorkspace & Brief status badges", () => {
     fireEvent.click(screen.getByRole("button", { name: /Check again/i }));
     expect(await screen.findByText("Team brief")).toBeTruthy();
     expect(screen.getByText(/Aligned on launch timeline/i)).toBeTruthy();
+
+    // When an agent appends a brief below the seeded Personal workspace template footer, render the appended brief instead of "No brief yet"
+    mockReadWorkspaceFile.mockResolvedValue(
+      "# Your workspace\n\nThis is your **Personal workspace** — your durable memory.\n\n---\n\n_This dashboard is maintained by your agent as the workspace grows._\n\n## Upcoming meeting: Weekly TINA Review\n\n- **Suggested agenda:** Review status.",
+    );
+    rerender(
+      <MeetingPrepWorkspace
+        meeting={{ ...boundMeeting, id: "509" }}
+        meetingsOnly={false}
+        firstName="Quang"
+        onBack={vi.fn()}
+        onUpdated={vi.fn()}
+      />,
+    );
+    expect(await screen.findByText("Upcoming meeting: Weekly TINA Review")).toBeTruthy();
+    expect(screen.queryByText(/This is your/i)).toBeNull();
   });
 
   it("hides Brief stage and Brief Assistant chat when meetingsOnly is enabled", () => {

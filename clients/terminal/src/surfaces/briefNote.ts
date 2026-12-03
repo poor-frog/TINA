@@ -68,3 +68,39 @@ export function isExampleNote(text: string): boolean {
   const fm = end === -1 ? text.slice(0, 800) : text.slice(0, end);
   return /^example:\s*true\b/m.test(fm);
 }
+
+const SEED_README_MARK = "This is your **Personal workspace**";
+const SEED_README_TAIL = "as the workspace grows._";
+const SEED_ONLY_HEADINGS = new Set([
+  "# your workspace",
+  "## you",
+  "## people",
+  "## companies & organizations",
+  "## recent meetings",
+  "## tasks & follow-ups",
+]);
+
+/** Distinguish an untouched seeded workspace README from a real team brief.
+ *  When an agent appends a brief below the starter template footer ("preserving existing content"),
+ *  returns the appended brief cleanly instead of hiding the whole file behind "No brief yet". */
+export function extractSharedBriefText(text: string | null | undefined): string | null {
+  const trimmed = (text ?? "").trim();
+  if (!trimmed) return null;
+  if (!trimmed.slice(0, 400).includes(SEED_README_MARK)) return trimmed;
+
+  const tailIdx = trimmed.indexOf(SEED_README_TAIL);
+  if (tailIdx !== -1) {
+    const afterTail = trimmed.slice(tailIdx + SEED_README_TAIL.length).trim();
+    if (afterTail.length > 0) return afterTail;
+  }
+
+  const headings = trimmed
+    .split(/\r?\n/)
+    .map((line) => line.trim().toLowerCase())
+    .filter((line) => /^#{1,3}\s+/.test(line));
+  if (headings.some((heading) => !SEED_ONLY_HEADINGS.has(heading))) {
+    return trimmed;
+  }
+
+  return null;
+}

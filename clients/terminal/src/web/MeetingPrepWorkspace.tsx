@@ -22,7 +22,7 @@ import { chatStreamTimeoutMessage } from "./chatComposerUtils";
 import { Markdown } from "../ui-kit/Markdown";
 import { DateTimePicker } from "../ui-kit/DateTimePicker";
 import { presentError, readApiFailure } from "../surfaces/apiClient";
-import { briefNotePath, findBriefNote, isExampleNote } from "../surfaces/briefNote";
+import { briefNotePath, extractSharedBriefText, findBriefNote, isExampleNote } from "../surfaces/briefNote";
 import { stripContextBlocks } from "../surfaces/chat";
 import { browserTz, meetingFocusFor, type MeetingFocus } from "../surfaces/chatContext";
 import { streamChatTurn, type ChatPhase } from "../surfaces/chatStream";
@@ -57,7 +57,6 @@ import styles from "./meetingPrepWorkspace.module.css";
 
 const BRIEF_POLL_MS = 12_000;
 const S3_SYNC_SETTLE_DELAYS_MS = [1_800, 4_200] as const;
-const SEED_README_MARK = "This is your **Personal workspace**";
 const BRIEF_REPLY_SENTINEL = "<!--tina:brief-reply-->";
 
 interface OwnBriefNote {
@@ -275,11 +274,12 @@ export function MeetingPrepWorkspace({
         .then((text) => {
           if (!alive || ticket !== serial) return;
           setBriefError("");
-          if (!text || !text.trim() || text.slice(0, 400).includes(SEED_README_MARK)) {
+          const extracted = extractSharedBriefText(text);
+          if (!extracted) {
             setSharedBriefText(null);
             setSharedBriefState("none");
           } else {
-            setSharedBriefText(text);
+            setSharedBriefText(extracted);
             setSharedBriefState("ready");
             if (!hadBriefRef.current) {
               hadBriefRef.current = true;
@@ -896,7 +896,7 @@ export function MeetingPrepWorkspace({
     async (slug: string) => {
       if (meetingsOnly || chatBusy) return;
       const name = title.trim() || headline;
-      const prompt = `Prepare the brief for "${name}" in the ${slug} workspace README — who's attending (research them in our records), what happened last time, open follow-ups, and a suggested agenda. Read and update the existing README, preserving user edits. Ask me what you can't know from records.`;
+      const prompt = `Prepare the brief for "${name}" in the ${slug} workspace README — who's attending (research them in our records), what happened last time, open follow-ups, and a suggested agenda. Read the existing README first: if it is still the default "Your workspace / Personal workspace" starter template, replace that boilerplate with a clean team brief; otherwise preserve existing user edits and update it. Ask me what you can't know from records.`;
       setBriefChatStarted(true);
       await sendBriefPrompt(prompt, {
         displayText: sharedBriefText

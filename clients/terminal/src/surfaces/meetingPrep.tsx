@@ -24,7 +24,7 @@ import { resolveJoinError, type ServiceDenialPresentation } from "./serviceDenia
 import { ServiceDenialPanel } from "./ServiceDenialPanel";
 import { createPlannedMeeting, updatePlannedMeeting, deletePlannedMeeting, type PlannedMeetingRow } from "./plannedApi";
 import { createSharedWorkspace, listSharedMemberships, listWorkspaceTree, mintInvite, readWorkspaceFile, readActiveSet, type Membership } from "./workspaceApi";
-import { briefNotePath, findBriefNote, isExampleNote } from "./briefNote";
+import { briefNotePath, extractSharedBriefText, findBriefNote, isExampleNote } from "./briefNote";
 import { meetingFocusFor } from './chatContext';
 import { manageTabDescriptor } from "./workspaceManage";
 import { defaultBotName } from "./defaultBotName";
@@ -41,8 +41,6 @@ import { EMPTY_LIVE_ASSIST_DRAFT, LIVE_ASSIST_DRAFT_TAB_KEY, movePlannedLiveAssi
 const wsDocTab = (slug: string, path: string, title?: string) =>
   ({ id: `doc:${slug}:${path}`, title: title ?? (path.split("/").pop() ?? path), kind: "doc", params: { path, slug } });
 
-const SEED_README_MARK = "This is your **Personal workspace**";
-
 function Brief({ slug, title, meeting }: { slug: string; title: string; meeting: MeetingMock }) {
   const layout = useService(LayoutServiceId);
   const [text, setText] = useState<string | null>(null);
@@ -58,9 +56,10 @@ function Brief({ slug, title, meeting }: { slug: string; title: string; meeting:
       .then((t) => {
         if (!alive || ticket !== serial) return;
         setError('');
-        // a fresh workspace's seeded README is system exhaust, not a brief
-        if (!t || !t.trim() || t.slice(0, 400).includes(SEED_README_MARK)) setState("none");
-        else { setText(t); setState("readme"); }
+        // a fresh workspace's untouched seeded README is system exhaust, not a brief
+        const extracted = extractSharedBriefText(t);
+        if (!extracted) setState("none");
+        else { setText(extracted); setState("readme"); }
       })
       .catch(() => { if (alive && ticket === serial) setError('Could not read the shared brief. Retry by returning to this window.'); });
     };
@@ -72,7 +71,7 @@ function Brief({ slug, title, meeting }: { slug: string; title: string; meeting:
   }, [slug]);
   const askForBrief = () => {
     try {
-      requestChat({ focus: { ...meetingFocusFor(meeting), workspace_id: slug }, prompt: `Prepare the brief for "${title}" in the ${slug} workspace README — who's attending (research them in our records), what happened last time, open follow-ups, and a suggested agenda. Read and update the existing README, preserving user edits. Ask me what you can't know from records.` });
+      requestChat({ focus: { ...meetingFocusFor(meeting), workspace_id: slug }, prompt: `Prepare the brief for "${title}" in the ${slug} workspace README — who's attending (research them in our records), what happened last time, open follow-ups, and a suggested agenda. Read the existing README first: if it is still the default "Your workspace / Personal workspace" starter template, replace that boilerplate with a clean team brief; otherwise preserve existing user edits and update it. Ask me what you can't know from records.` });
       setError('');
     } catch (e) { setError((e as Error).message); }
   };
