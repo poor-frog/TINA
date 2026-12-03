@@ -22,7 +22,14 @@ import { chatStreamTimeoutMessage } from "./chatComposerUtils";
 import { Markdown } from "../ui-kit/Markdown";
 import { DateTimePicker } from "../ui-kit/DateTimePicker";
 import { presentError, readApiFailure } from "../surfaces/apiClient";
-import { briefNotePath, extractSharedBriefText, findBriefNote, isExampleNote } from "../surfaces/briefNote";
+import {
+  briefNotePath,
+  extractBriefGoalAndAgenda,
+  extractSharedBriefText,
+  findBriefNote,
+  isExampleNote,
+  type ExtractedBriefPlan,
+} from "../surfaces/briefNote";
 import { stripContextBlocks } from "../surfaces/chat";
 import { browserTz, meetingFocusFor, type MeetingFocus } from "../surfaces/chatContext";
 import { streamChatTurn, type ChatPhase } from "../surfaces/chatStream";
@@ -36,6 +43,7 @@ import {
   PlannedLiveAssistAgenda,
   PlannedLiveAssistGoal,
   PlannedLiveAssistProvider,
+  usePlannedLiveAssistPlan,
 } from "../surfaces/PlannedLiveAssistEditor";
 import { resolveJoinError, type ServiceDenialPresentation } from "../surfaces/serviceDenial";
 import { ServiceDenialPanel } from "../surfaces/ServiceDenialPanel";
@@ -80,6 +88,287 @@ interface PrepChatMessage {
 
 function shortWorkspaceLabel(workspaceId: string): string {
   return workspaceId.replace(/-[0-9a-f]{4,}$/i, "");
+}
+
+function PrepReadinessBar({
+  meetingId,
+  hasDetectedLink,
+  hasBrief,
+  meetingsOnly,
+  readOnly,
+  extractedBrief,
+  onOpenSyncPreview,
+}: {
+  meetingId: string;
+  hasDetectedLink: boolean;
+  hasBrief: boolean;
+  meetingsOnly: boolean;
+  readOnly: boolean;
+  extractedBrief: ExtractedBriefPlan;
+  onOpenSyncPreview: () => void;
+}) {
+  const { goal, agendas } = usePlannedLiveAssistPlan();
+  const hasLivePlan = agendas.length > 0 || goal.trim().length > 0;
+  const hasBriefPlan = Boolean(extractedBrief.goal || extractedBrief.agenda.length > 0);
+  const existingKeys = new Set(agendas.map((item) => item.text.trim().toLowerCase()));
+  const unsyncedCount =
+    extractedBrief.agenda.filter((item) => !existingKeys.has(item.toLowerCase())).length +
+    (extractedBrief.goal && goal.trim().toLowerCase() !== extractedBrief.goal.trim().toLowerCase() ? 1 : 0);
+
+  const steps = [
+    {
+      id: "link",
+      done: hasDetectedLink,
+      label: hasDetectedLink ? "Meeting link" : "Add meeting link",
+      hint: hasDetectedLink ? "Ready" : undefined,
+      accent: false,
+      onClick: () => {
+        const el = document.getElementById(`prep-link-${meetingId}`);
+        el?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+        if (el instanceof HTMLInputElement) el.focus();
+      },
+    },
+    ...(!meetingsOnly
+      ? [
+          {
+            id: "brief",
+            done: hasBrief,
+            label: hasBrief ? "Brief ready" : "Draft brief",
+            hint: undefined,
+            accent: false,
+            onClick: () => {
+              document
+                .querySelector('[data-testid="meeting-brief-stage"]')
+                ?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+            },
+          },
+        ]
+      : []),
+    {
+      id: "agenda",
+      done: hasLivePlan,
+      label: hasLivePlan
+        ? "Live Agenda"
+        : hasBriefPlan && !readOnly
+          ? "Sync from brief"
+          : "Set live agenda",
+      hint: hasLivePlan
+        ? agendas.length > 0
+          ? `${agendas.length} ${agendas.length === 1 ? "item" : "items"}`
+          : "Goal set"
+        : hasBriefPlan && !readOnly && unsyncedCount > 0
+          ? `${unsyncedCount} ready`
+          : undefined,
+      accent: !hasLivePlan && hasBriefPlan && !readOnly,
+      onClick: () => {
+        if (!hasLivePlan && hasBriefPlan && !readOnly) {
+          onOpenSyncPreview();
+        }
+        const card = document.querySelector('[data-testid="live-agenda-card"]');
+        card?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+        if (hasLivePlan || !hasBriefPlan) {
+          const input = document.getElementById("planned-live-assist-goal");
+          if (input instanceof HTMLTextAreaElement) input.focus();
+        }
+      },
+    },
+  ];
+
+  const doneCount = steps.filter((s) => s.done).length;
+  const allReady = doneCount === steps.length;
+
+  return (
+    <nav className={styles.readinessBar} aria-label="Meeting readiness checklist">
+      <div className={styles.readinessSteps}>
+        {steps.map((step, idx) => (
+          <button
+            key={step.id}
+            type="button"
+            className={`${styles.readinessStep} ${step.done ? styles.readinessStepDone : ""} ${step.accent ? styles.readinessStepAccent : ""}`}
+            onClick={step.onClick}
+          >
+            <span className={styles.readinessIndex} aria-hidden="true">
+              {step.done ? <WebIcon name="check" size={11} /> : idx + 1}
+            </span>
+            <span>{step.label}</span>
+            {step.hint && <span className={styles.readinessHint}>· {step.hint}</span>}
+          </button>
+        ))}
+      </div>
+      <span className={`${styles.readinessSummary} ${allReady ? styles.readinessSummaryReady : ""}`}>
+        {allReady ? "Ready for meeting" : `${doneCount}/${steps.length} ready`}
+      </span>
+    </nav>
+  );
+}
+
+function BriefToLiveAgendaSync({
+  extracted,
+  previewOpen,
+  onTogglePreview,
+}: {
+  extracted: ExtractedBriefPlan;
+  previewOpen: boolean;
+  onTogglePreview: (open: boolean) => void;
+}) {
+  const { goal, agendas, busy, readOnly, applyBriefSync } = usePlannedLiveAssistPlan();
+  const existingKeys = useMemo(
+    () => new Set(agendas.map((item) => item.text.trim().toLowerCase())),
+    [agendas],
+  );
+  const unsyncedAgenda = useMemo(
+    () => extracted.agenda.filter((item) => !existingKeys.has(item.toLowerCase())),
+    [extracted.agenda, existingKeys],
+  );
+  const goalNeedsSync = Boolean(
+    extracted.goal && goal.trim().toLowerCase() !== extracted.goal.trim().toLowerCase(),
+  );
+  const hasAnything = Boolean(extracted.goal || extracted.agenda.length > 0);
+  const allSynced = hasAnything && !goalNeedsSync && unsyncedAgenda.length === 0;
+
+  const [includeGoal, setIncludeGoal] = useState(false);
+  const [selectedAgenda, setSelectedAgenda] = useState<string[]>([]);
+  const seedSigRef = useRef<string>("");
+
+  const seedSig = previewOpen ? `${extracted.goal ?? ""}\n${extracted.agenda.join("\n")}` : "";
+  useEffect(() => {
+    if (!previewOpen) {
+      seedSigRef.current = "";
+      return;
+    }
+    if (seedSigRef.current === seedSig) return;
+    seedSigRef.current = seedSig;
+    setIncludeGoal(Boolean(extracted.goal && !goal.trim()));
+    setSelectedAgenda(unsyncedAgenda);
+  }, [previewOpen, seedSig, extracted.goal, goal, unsyncedAgenda]);
+
+  const effectiveSelectedAgenda = selectedAgenda.filter((item) => !existingKeys.has(item.toLowerCase()));
+  const effectiveIncludeGoal = Boolean(includeGoal && extracted.goal && goalNeedsSync);
+  const selectedCount = (effectiveIncludeGoal ? 1 : 0) + effectiveSelectedAgenda.length;
+
+  const toggleItem = (item: string) => {
+    setSelectedAgenda((prev) =>
+      prev.includes(item) ? prev.filter((x) => x !== item) : [...prev, item],
+    );
+  };
+
+  const handleApply = () => {
+    const res = applyBriefSync({
+      goal: effectiveIncludeGoal && extracted.goal ? extracted.goal : null,
+      agendaItems: effectiveSelectedAgenda,
+    });
+    onTogglePreview(false);
+    const parts: string[] = [];
+    if (res.goalApplied) parts.push("goal");
+    if (res.addedCount > 0) parts.push(`${res.addedCount} agenda ${res.addedCount === 1 ? "item" : "items"}`);
+    if (parts.length > 0) {
+      emitWebToast(`Synced ${parts.join(" & ")} to Live State`);
+    }
+  };
+
+  return (
+    <>
+      <div className={styles.planCardHead}>
+        <div>
+          <h2 className={styles.planCardTitle}>Meeting Goal &amp; Agenda</h2>
+          <span className={styles.planCardSub}>
+            Synced to Live Assist &amp; Voice Agenda when the call begins
+          </span>
+        </div>
+        {!readOnly && hasAnything && (
+          <div className={styles.syncBriefTriggerRow}>
+            {allSynced ? (
+              <span className={styles.detectedPill}>
+                <WebIcon name="check" size={11} />
+                <span>Synced from brief</span>
+              </span>
+            ) : (
+              <button
+                type="button"
+                className={styles.syncBriefBtn}
+                disabled={busy}
+                aria-expanded={previewOpen}
+                onClick={() => onTogglePreview(!previewOpen)}
+              >
+                <WebIcon name="sparkleSmall" size={12} />
+                <span>{previewOpen ? "Hide brief sync" : "Sync from brief"}</span>
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {!readOnly && hasAnything && previewOpen && !allSynced && (
+        <div className={styles.syncPreviewBox} aria-label="Sync from brief preview">
+          <div className={styles.syncPreviewHead}>
+            <strong>Detected from brief</strong>
+            <span>Select items to add directly to Live State &amp; Voice Agenda</span>
+          </div>
+
+          {extracted.goal && (
+            <label
+              className={`${styles.syncCheckRow} ${!goalNeedsSync ? styles.syncCheckRowMuted : ""}`}
+            >
+              <input
+                type="checkbox"
+                disabled={!goalNeedsSync}
+                checked={effectiveIncludeGoal}
+                onChange={(e) => setIncludeGoal(e.target.checked)}
+              />
+              <span className={styles.syncCheckText}>
+                <strong>Goal:</strong> {extracted.goal}
+                {!goalNeedsSync ? (
+                  <em className={styles.syncHintTag}> (already set)</em>
+                ) : (
+                  goal.trim() && <em className={styles.syncHintTag}> (replaces current goal)</em>
+                )}
+              </span>
+            </label>
+          )}
+
+          {extracted.agenda.map((item) => {
+            const alreadyIn = existingKeys.has(item.toLowerCase());
+            const checked = !alreadyIn && selectedAgenda.includes(item);
+            return (
+              <label
+                key={item}
+                className={`${styles.syncCheckRow} ${alreadyIn ? styles.syncCheckRowMuted : ""}`}
+              >
+                <input
+                  type="checkbox"
+                  disabled={alreadyIn}
+                  checked={checked}
+                  onChange={() => toggleItem(item)}
+                />
+                <span className={styles.syncCheckText}>
+                  {item}
+                  {alreadyIn && <em className={styles.syncHintTag}> (already in agenda)</em>}
+                </span>
+              </label>
+            );
+          })}
+
+          <div className={styles.syncPreviewActions}>
+            <button
+              type="button"
+              className={styles.btnPrimary}
+              disabled={busy || selectedCount === 0}
+              onClick={handleApply}
+            >
+              Apply to Live Agenda ({selectedCount})
+            </button>
+            <button
+              type="button"
+              className={styles.btnGhost}
+              onClick={() => onTogglePreview(false)}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
 }
 
 function platformSlugFor(platform: string): string {
@@ -170,6 +459,7 @@ export function MeetingPrepWorkspace({
   const [ownBriefLoading, setOwnBriefLoading] = useState(false);
   const [briefError, setBriefError] = useState("");
   const [briefChatStarted, setBriefChatStarted] = useState(false);
+  const [syncPreviewOpen, setSyncPreviewOpen] = useState(false);
 
   // Inline Brief Assistant chat state
   const [messages, setMessages] = useState<PrepChatMessage[]>([]);
@@ -220,6 +510,7 @@ export function MeetingPrepWorkspace({
     setErr(null);
     setDenial(null);
     setBriefChatStarted(false);
+    setSyncPreviewOpen(false);
     hadBriefRef.current = false;
   }, [meeting.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -1178,6 +1469,27 @@ export function MeetingPrepWorkspace({
   const hasDetectedLink = !!(meeting.native_id || parsedLink);
   const ensureRow = useCallback(async () => meeting.id, [meeting.id]);
 
+  const activeBriefText = meeting.workspace_id ? sharedBriefText : ownBrief?.text ?? null;
+  const extractedBrief = useMemo(
+    () => extractBriefGoalAndAgenda(activeBriefText),
+    [activeBriefText],
+  );
+  const hasBrief = Boolean(activeBriefText);
+  const hasBriefPlan = Boolean(extractedBrief.goal || extractedBrief.agenda.length > 0);
+  const platformLabel =
+    meeting.platform && meeting.platform.toLowerCase() !== "unknown"
+      ? meeting.platform
+      : hasDetectedLink
+        ? "Link ready"
+        : "Draft · Add link to join";
+
+  const openBriefSync = useCallback(() => {
+    setSyncPreviewOpen(true);
+    document
+      .querySelector('[data-testid="live-agenda-card"]')
+      ?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+  }, []);
+
   return (
     <div
       className={`${styles.shell} ${meetingsOnly ? styles.shellSingle : ""}`}
@@ -1203,7 +1515,7 @@ export function MeetingPrepWorkspace({
                   className={`${styles.saveIndicator} ${savedNotice ? styles.saveIndicatorSaved : ""}`}
                   role="status"
                 >
-                  {savingField ? "Saving…" : savedNotice ? "Saved" : meeting.platform}
+                  {savingField ? "Saving…" : savedNotice ? "Saved" : platformLabel}
                 </span>
               </div>
 
@@ -1230,6 +1542,17 @@ export function MeetingPrepWorkspace({
                 />
               )}
             </section>
+
+            {/* 1b. 3-Step Readiness Checklist */}
+            <PrepReadinessBar
+              meetingId={meeting.id}
+              hasDetectedLink={hasDetectedLink}
+              hasBrief={hasBrief}
+              meetingsOnly={meetingsOnly}
+              readOnly={readOnly}
+              extractedBrief={extractedBrief}
+              onOpenSyncPreview={openBriefSync}
+            />
 
             {meeting.auto_join_error && (
               <div className={styles.errorAlert} role="alert">
@@ -1636,6 +1959,16 @@ export function MeetingPrepWorkspace({
                           >
                             <WebIcon name="refresh" size={13} />
                           </button>
+                          {!readOnly && hasBriefPlan && (
+                            <button
+                              type="button"
+                              className={styles.btnGhost}
+                              onClick={openBriefSync}
+                            >
+                              <WebIcon name="check" size={13} />
+                              <span>Sync to Live Agenda</span>
+                            </button>
+                          )}
                           {onOpenKnowledgeDoc && (
                             <button
                               type="button"
@@ -1719,6 +2052,16 @@ export function MeetingPrepWorkspace({
                         >
                           <WebIcon name="refresh" size={13} />
                         </button>
+                        {!readOnly && hasBriefPlan && (
+                          <button
+                            type="button"
+                            className={styles.btnGhost}
+                            onClick={openBriefSync}
+                          >
+                            <WebIcon name="check" size={13} />
+                            <span>Sync to Live Agenda</span>
+                          </button>
+                        )}
                         {onOpenKnowledgeDoc && (
                           <button
                             type="button"
@@ -1857,11 +2200,16 @@ export function MeetingPrepWorkspace({
             )}
 
             {/* 6. Live Assist Goal & Draft Agenda */}
-            <section className={styles.planCard} aria-label="Meeting goal and draft agenda">
-              <div className={styles.planCardHead}>
-                <h2 className={styles.planCardTitle}>Meeting Goal &amp; Agenda</h2>
-                <span className={styles.planCardSub}>Synced to Live Assist when the call begins</span>
-              </div>
+            <section
+              className={styles.planCard}
+              aria-label="Meeting goal and draft agenda"
+              data-testid="live-agenda-card"
+            >
+              <BriefToLiveAgendaSync
+                extracted={extractedBrief}
+                previewOpen={syncPreviewOpen}
+                onTogglePreview={setSyncPreviewOpen}
+              />
               <PlannedLiveAssistGoal />
               <PlannedLiveAssistAgenda />
             </section>

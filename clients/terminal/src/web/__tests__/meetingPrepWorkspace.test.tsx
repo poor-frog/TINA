@@ -5,6 +5,7 @@ import { render, screen, fireEvent, waitFor, cleanup, within } from "@testing-li
 import { MeetingPrepWorkspace } from "../MeetingPrepWorkspace";
 import { HomeView } from "../HomeView";
 import { MeetingsView } from "../MeetingsView";
+import { extractBriefGoalAndAgenda } from "../../surfaces/briefNote";
 import type { ChatStreamCallbacks } from "../../surfaces/chatStream";
 import type { MeetingMock } from "../../surfaces/meetingModel";
 
@@ -54,13 +55,15 @@ vi.mock("../../surfaces/liveMeetings", () => ({
   seedLiveMeetingFromResponse: () => undefined,
 }));
 
+const mockReadAllLiveMeetingState = vi.fn();
+const mockPostLiveMeetingStateAction = vi.fn();
 vi.mock("../../surfaces/liveMeetingStateApi", () => ({
   EMPTY_LIVE_ASSIST_DRAFT: { goal: null, agendaItems: [], agendaEdits: [] },
   mergeLiveMeetingState: (_prev: unknown, next: unknown) => next,
-  readAllLiveMeetingState: vi.fn().mockResolvedValue({ configured: false, goal: null, items: [] }),
+  readAllLiveMeetingState: (...args: unknown[]) => mockReadAllLiveMeetingState(...args),
   readPlannedLiveAssistDraft: () => ({ goal: null, agendaItems: [], agendaEdits: [] }),
   writePlannedLiveAssistDraft: vi.fn(),
-  postLiveMeetingStateAction: vi.fn().mockResolvedValue({ configured: true, goal: null, items: [] }),
+  postLiveMeetingStateAction: (...args: unknown[]) => mockPostLiveMeetingStateAction(...args),
 }));
 
 const UPCOMING_MEETING: MeetingMock = {
@@ -113,6 +116,8 @@ describe("MeetingPrepWorkspace & Brief status badges", () => {
     mockUpdatePlannedMeeting.mockResolvedValue({});
     mockDeletePlannedMeeting.mockResolvedValue({});
     mockSessionHistory.mockResolvedValue([]);
+    mockReadAllLiveMeetingState.mockResolvedValue({ configured: false, goal: null, items: [] });
+    mockPostLiveMeetingStateAction.mockResolvedValue({ configured: true, goal: null, items: [] });
   });
 
   afterEach(() => {
@@ -489,5 +494,191 @@ describe("MeetingPrepWorkspace & Brief status badges", () => {
       expect(mockCreateSharedWorkspace).toHaveBeenCalledWith("Design Sprint");
       expect(mockUpdatePlannedMeeting).toHaveBeenCalledWith("501", { workspace_id: "design-sprint-1234" });
     });
+  });
+
+  it("extracts Goal and Suggested Agenda deterministically across inline, heading, and Vietnamese brief formats", () => {
+    const inlineTeamBrief = [
+      "## Upcoming meeting: Weekly TINA Review",
+      "- **Goal:** Align on sprint scope and clear deployment blockers",
+      "- **Suggested agenda:** (1) recap decisions from Dec 2; (2) review current TINA status; (3) discuss blockers; (4) agree next actions.",
+    ].join("\n");
+    expect(extractBriefGoalAndAgenda(inlineTeamBrief)).toEqual({
+      goal: "Align on sprint scope and clear deployment blockers",
+      agenda: [
+        "Recap decisions from Dec 2",
+        "Review current TINA status",
+        "Discuss blockers",
+        "Agree next actions",
+      ],
+    });
+
+    const headingBrief = [
+      "---",
+      "type: meeting",
+      "---",
+      "# Sprint Sync",
+      "## Goal",
+      "Finalize Q4 release checklist.",
+      "## Suggested agenda",
+      "- Review rollout metrics",
+      "- Review rollout metrics",
+      "- _(empty)_",
+      "2. Confirm on-call owners",
+      "```md",
+      "- Ignore fenced bullet",
+      "```",
+    ].join("\n");
+    expect(extractBriefGoalAndAgenda(headingBrief)).toEqual({
+      goal: "Finalize Q4 release checklist.",
+      agenda: ["Review rollout metrics", "Confirm on-call owners"],
+    });
+
+    const vietnameseBrief = [
+      "## Mục tiêu",
+      "Chốt lộ trình demo tuần sau",
+      "## Chương trình họp",
+      "- Kiểm tra tiến độ Live State",
+      "- Phân công test Voice Agent",
+    ].join("\n");
+    expect(extractBriefGoalAndAgenda(vietnameseBrief)).toEqual({
+      goal: "Chốt lộ trình demo tuần sau",
+      agenda: ["Kiểm tra tiến độ Live State", "Phân công test Voice Agent"],
+    });
+  });
+
+  it("replaces technical 'unknown' platform label and shows 3-step readiness progress", async () => {
+    const draftMeeting: MeetingMock = {
+      ...UPCOMING_MEETING,
+      id: "510",
+      native_id: undefined,
+      meeting_url: "",
+      platform: "unknown",
+    };
+
+    render(
+      <MeetingPrepWorkspace
+        meeting={draftMeeting}
+        meetingsOnly={false}
+        firstName="Quang"
+        onBack={vi.fn()}
+        onUpdated={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("Draft · Add link to join")).toBeTruthy();
+    expect(screen.queryByText("unknown")).toBeNull();
+
+    const readiness = screen.getByRole("navigation", { name: "Meeting readiness checklist" });
+    expect(within(readiness).getByText("Add meeting link")).toBeTruthy();
+    expect(within(readiness).getByText("Draft brief")).toBeTruthy();
+    expect(within(readiness).getByText("Set live agenda")).toBeTruthy();
+    expect(within(readiness).getByText("0/3 ready")).toBeTruthy();
+  });
+
+  it("syncs extracted Goal & Agenda from Team brief directly into Live State and marks meeting ready", async () => {
+    const boundMeeting: MeetingMock = { ...UPCOMING_MEETING, id: "511", workspace_id: "eng-syncs-a1b2" };
+    mockReadWorkspaceFile.mockResolvedValue(
+      [
+        "## Upcoming meeting: Weekly TINA Review",
+        "- **Goal:** Lock Q4 launch readiness",
+        "- **Suggested agenda:** (1) Review live state rollout; (2) Confirm voice agenda test; (3) Assign release owner.",
+      ].join("\n"),
+    );
+
+    let liveState: {
+      configured: boolean;
+      goal: { text: string; revision: number } | null;
+      items: Array<{ id: string; type: "agenda"; text: string; status: "pending"; revision: number }>;
+    } = { configured: true, goal: null, items: [] };
+    let seq = 1;
+
+    mockReadAllLiveMeetingState.mockImplementation(async () => ({
+      ...liveState,
+      items: [...liveState.items],
+    }));
+    mockPostLiveMeetingStateAction.mockImplementation(
+      async (_meetingId: string, action: string, payload: Record<string, unknown>) => {
+        if (action === "edit" && payload.id === "goal") {
+          const patch = payload.patch as { text: string };
+          liveState = {
+            ...liveState,
+            goal: { text: patch.text, revision: (liveState.goal?.revision ?? 0) + 1 },
+          };
+        } else if (action === "add") {
+          liveState = {
+            ...liveState,
+            items: [
+              ...liveState.items,
+              { id: `ag-${seq++}`, type: "agenda", text: String(payload.text ?? ""), status: "pending", revision: 1 },
+            ],
+          };
+        }
+        return { ...liveState, items: [...liveState.items] };
+      },
+    );
+
+    render(
+      <MeetingPrepWorkspace
+        meeting={boundMeeting}
+        meetingsOnly={false}
+        firstName="Quang"
+        onBack={vi.fn()}
+        onUpdated={vi.fn()}
+      />,
+    );
+
+    // Readiness bar detects link + brief and prompts Step 3 "Sync from brief"
+    const readiness = await screen.findByRole("navigation", { name: "Meeting readiness checklist" });
+    await waitFor(() => {
+      expect(within(readiness).getByText("Brief ready")).toBeTruthy();
+      expect(within(readiness).getByText("Sync from brief")).toBeTruthy();
+      expect(within(readiness).getByText("2/3 ready")).toBeTruthy();
+    });
+
+    // Click "Sync to Live Agenda" shortcut on brief header -> opens inline preview with 4 items checked
+    fireEvent.click(screen.getByRole("button", { name: /Sync to Live Agenda/i }));
+    const preview = await screen.findByLabelText("Sync from brief preview");
+    expect(within(preview).getByRole("button", { name: "Apply to Live Agenda (4)" })).toBeTruthy();
+
+    // Uncheck the 3rd agenda item so only Goal + 2 items apply first
+    const thirdCheckbox = within(preview).getByLabelText(/Assign release owner/i) as HTMLInputElement;
+    fireEvent.click(thirdCheckbox);
+    expect(within(preview).getByRole("button", { name: "Apply to Live Agenda (3)" })).toBeTruthy();
+
+    // Apply -> persists goal + 2 agenda items directly into Live State
+    fireEvent.click(within(preview).getByRole("button", { name: "Apply to Live Agenda (3)" }));
+    await waitFor(() => {
+      expect(mockPostLiveMeetingStateAction).toHaveBeenCalledWith(
+        "511",
+        "edit",
+        expect.objectContaining({ id: "goal", patch: { text: "Lock Q4 launch readiness" } }),
+      );
+      expect(mockPostLiveMeetingStateAction).toHaveBeenCalledWith(
+        "511",
+        "add",
+        expect.objectContaining({ type: "agenda", text: "Review live state rollout" }),
+      );
+      expect(mockPostLiveMeetingStateAction).toHaveBeenCalledWith(
+        "511",
+        "add",
+        expect.objectContaining({ type: "agenda", text: "Confirm voice agenda test" }),
+      );
+    });
+
+    // Readiness bar flips to green "Live Agenda · 2 items" + "Ready for meeting"
+    await waitFor(() => {
+      expect(within(readiness).getByText("Live Agenda")).toBeTruthy();
+      expect(within(readiness).getByText("Ready for meeting")).toBeTruthy();
+    });
+
+    // Reopen Sync from brief -> already-synced items are disabled & only remaining item is selected
+    fireEvent.click(screen.getByRole("button", { name: /Sync from brief/i }));
+    const reopened = await screen.findByLabelText("Sync from brief preview");
+    expect(within(reopened).getByText(/\(already set\)/i)).toBeTruthy();
+    expect(within(reopened).getAllByText(/\(already in agenda\)/i)).toHaveLength(2);
+    fireEvent.click(within(reopened).getByRole("button", { name: "Apply to Live Agenda (1)" }));
+
+    // Once all items are in Live State, button flips to "Synced from brief" pill
+    expect(await screen.findByText("Synced from brief")).toBeTruthy();
   });
 });

@@ -708,9 +708,10 @@
 
 .planCardHead {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
+  flex-wrap: wrap;
   margin-bottom: 4px;
 }
 
@@ -725,6 +726,189 @@
   margin: 0;
   font-size: 12px;
   color: var(--tw-text-4);
+}
+
+/* ── 3-Step Readiness Bar & Brief → Live Agenda Sync ─────────────────────── */
+
+.readinessBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border: 1px solid var(--tw-line);
+  border-radius: 11px;
+  background: var(--tw-card);
+}
+
+.readinessSteps {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.readinessStep {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--tw-line);
+  border-radius: 999px;
+  background: var(--tw-bg);
+  color: var(--tw-text-2);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.readinessStep:hover {
+  border-color: var(--tw-line-strong);
+  color: var(--tw-text);
+}
+
+.readinessStepDone {
+  border-color: color-mix(in oklch, var(--tw-mint) 30%, var(--tw-line));
+  background: color-mix(in oklch, var(--tw-teal) 14%, var(--tw-bg));
+  color: var(--tw-mint);
+}
+
+.readinessStepAccent {
+  border-color: color-mix(in oklch, var(--tw-mint) 45%, var(--tw-line));
+  background: color-mix(in oklch, var(--tw-teal) 22%, var(--tw-bg));
+  color: var(--tw-text);
+}
+
+.readinessIndex {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--tw-raised);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.readinessStepDone .readinessIndex {
+  background: color-mix(in oklch, var(--tw-teal) 35%, transparent);
+  color: var(--tw-mint);
+}
+
+.readinessHint {
+  color: var(--tw-text-3);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.readinessStepDone .readinessHint {
+  color: color-mix(in oklch, var(--tw-mint) 80%, var(--tw-text-2));
+}
+
+.readinessSummary {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--tw-text-3);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--tw-raised);
+}
+
+.readinessSummaryReady {
+  background: color-mix(in oklch, var(--tw-teal) 24%, transparent);
+  color: var(--tw-mint);
+}
+
+.syncBriefTriggerRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.syncBriefBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border: 1px solid color-mix(in oklch, var(--tw-mint) 40%, var(--tw-line));
+  border-radius: 8px;
+  background: color-mix(in oklch, var(--tw-teal) 20%, var(--tw-bg));
+  color: var(--tw-mint);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.syncBriefBtn:hover:not(:disabled) {
+  background: color-mix(in oklch, var(--tw-teal) 30%, var(--tw-bg));
+  border-color: var(--tw-mint);
+}
+
+.syncPreviewBox {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in oklch, var(--tw-mint) 32%, var(--tw-line));
+  border-radius: 10px;
+  background: var(--tw-bg);
+}
+
+.syncPreviewHead {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--tw-text-3);
+}
+
+.syncPreviewHead strong {
+  color: var(--tw-text);
+  font-size: 12.5px;
+}
+
+.syncCheckRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--tw-text-2);
+  cursor: pointer;
+  line-height: 1.45;
+}
+
+.syncCheckRow input {
+  margin-top: 3px;
+}
+
+.syncCheckRowMuted {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.syncCheckText {
+  flex: 1;
+}
+
+.syncHintTag {
+  font-style: normal;
+  font-size: 11.5px;
+  color: var(--tw-text-4);
+}
+
+.syncPreviewActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
 }
 
 .errorAlert {

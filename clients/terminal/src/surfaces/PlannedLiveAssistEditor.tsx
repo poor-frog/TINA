@@ -23,6 +23,7 @@ interface PlanContextValue {
   setGoal: (text: string) => void;
   addAgenda: (text: string) => void;
   editAgenda: (id: string, text: string, revision: number) => Promise<void>;
+  applyBriefSync: (payload: { goal?: string | null; agendaItems: string[] }) => { goalApplied: boolean; addedCount: number };
   retryPending: () => Promise<void>;
 }
 
@@ -40,6 +41,18 @@ function usePlanContext(): PlanContextValue {
   const value = useContext(PlanContext);
   if (!value) throw new Error("Planned Live Assist fields must be inside PlannedLiveAssistProvider");
   return value;
+}
+
+export function usePlannedLiveAssistPlan() {
+  const value = usePlanContext();
+  return {
+    goal: value.goal,
+    agendas: value.agendas,
+    busy: value.busy,
+    readOnly: value.readOnly,
+    configured: Boolean(value.state?.configured),
+    applyBriefSync: value.applyBriefSync,
+  };
 }
 
 export function PlannedLiveAssistProvider({
@@ -173,15 +186,16 @@ export function PlannedLiveAssistProvider({
   }, [ensureRow, post, replaceDraft]);
 
   const addAgenda = useCallback((text: string) => {
+    const id = typeof crypto !== "undefined" && "randomUUID" in crypto
+      ? crypto.randomUUID()
+      : `draft-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     if (stateRef.current?.configured && meetingId) {
-      const id = typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `draft-${Date.now()}`;
       replaceDraft({ ...draftRef.current, agendaItems: [...draftRef.current.agendaItems, { id, text }] });
       void post("add", { type: "agenda", text, details: {} }).then(() => {
         replaceDraft({ ...draftRef.current, agendaItems: draftRef.current.agendaItems.filter((item) => item.id !== id) });
       }).catch(() => {});
       return;
     }
-    const id = typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `draft-${Date.now()}`;
     replaceDraft({ ...draftRef.current, agendaItems: [...draftRef.current.agendaItems, { id, text }] });
     void ensureRow().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not save the planned meeting"));
   }, [ensureRow, meetingId, post, replaceDraft]);
@@ -219,13 +233,61 @@ export function PlannedLiveAssistProvider({
   }, [meetingId, post, replaceDraft]);
 
   const agendaEdits = useMemo(() => new Map(draft.agendaEdits.map((item) => [item.id, item.text])), [draft.agendaEdits]);
-  const agendas = [
-    ...(state?.configured ? (state.items || []).filter((item) => item.type === "agenda").map((item) => ({ ...item, text: agendaEdits.get(item.id) ?? item.text })) : []),
-    ...draft.agendaItems.map((item) => ({ ...item, status: "pending" as const, revision: 0 as const, local: true as const })),
-  ];
+  const agendas = useMemo(
+    () => [
+      ...(state?.configured ? (state.items || []).filter((item) => item.type === "agenda").map((item) => ({ ...item, text: agendaEdits.get(item.id) ?? item.text })) : []),
+      ...draft.agendaItems.map((item) => ({ ...item, status: "pending" as const, revision: 0 as const, local: true as const })),
+    ],
+    [state, agendaEdits, draft.agendaItems],
+  );
   const goal = draft.goal ?? state?.goal?.text ?? "";
 
-  return <PlanContext.Provider value={{ state, draft, goal, agendas, error, busy, readOnly, setGoal, addAgenda, editAgenda, retryPending }}>{children}</PlanContext.Provider>;
+  const applyBriefSync = useCallback(
+    (payload: { goal?: string | null; agendaItems: string[] }) => {
+      if (readOnly) return { goalApplied: false, addedCount: 0 };
+      let goalApplied = false;
+      const nextGoal = payload.goal?.trim() ?? "";
+      if (nextGoal) {
+        if (goalTimer.current !== null) {
+          window.clearTimeout(goalTimer.current);
+          goalTimer.current = null;
+        }
+        replaceDraft({ ...draftRef.current, goal: nextGoal });
+        if (stateRef.current?.configured && meetingId) {
+          const revision = stateRef.current.goal?.revision || 0;
+          void post("edit", { id: "goal", expected_revision: revision, patch: { text: nextGoal } }).then(() => {
+            if (draftRef.current.goal === nextGoal) replaceDraft({ ...draftRef.current, goal: null });
+          }).catch(() => {});
+        } else {
+          void ensureRow().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not save the planned meeting"));
+        }
+        goalApplied = true;
+      }
+
+      const existing = new Set<string>([
+        ...(stateRef.current?.configured
+          ? (stateRef.current.items || [])
+              .filter((item) => item.type === "agenda")
+              .map((item) => item.text.trim().toLowerCase())
+          : []),
+        ...draftRef.current.agendaItems.map((item) => item.text.trim().toLowerCase()),
+      ]);
+      let addedCount = 0;
+      for (const raw of payload.agendaItems) {
+        const text = raw.trim();
+        if (!text) continue;
+        const key = text.toLowerCase();
+        if (existing.has(key)) continue;
+        existing.add(key);
+        addAgenda(text);
+        addedCount++;
+      }
+      return { goalApplied, addedCount };
+    },
+    [addAgenda, ensureRow, meetingId, post, readOnly, replaceDraft],
+  );
+
+  return <PlanContext.Provider value={{ state, draft, goal, agendas, error, busy, readOnly, setGoal, addAgenda, editAgenda, applyBriefSync, retryPending }}>{children}</PlanContext.Provider>;
 }
 
 export function PlannedLiveAssistGoal() {
