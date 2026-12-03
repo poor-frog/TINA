@@ -1,0 +1,191 @@
+/* Lucian UX/UI Prompt #433 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#433 */
+/* Ported from #433 Checkbox, radio and switch into compact app-density toggle switch and checkbox controls. */
+
+.u433-inline {
+  --u433-thumb: var(--ux-ink);
+  --u433-thumb-on: var(--ux-accent-ink);
+  --u433-thumb-shadow: var(--ux-shadow);
+  display: inline-flex;
+  align-items: center;
+}
+
+.u433-row {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ux-ink-2);
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.u433-row.is-disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.u433-in {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* ── Checkbox ─────────────────────────────────────────────────────────────── */
+
+.u433-cb {
+  position: relative;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  background: var(--ux-surface-2);
+  box-shadow: inset 0 0 0 1.5px var(--ux-line-2);
+  color: var(--ux-accent-ink);
+  transition:
+    background-color 0.2s var(--ux-ease),
+    box-shadow 0.2s var(--ux-ease),
+    transform 0.1s var(--ux-ease);
+}
+
+.u433-row:not(.is-disabled):hover .u433-cb {
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--ux-ink) 40%, transparent);
+}
+
+.u433-row:not(.is-disabled):active .u433-cb {
+  transform: scale(0.88);
+}
+
+.u433-cb svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.u433-cb path {
+  stroke-dasharray: 22;
+  stroke-dashoffset: 22;
+  transition: stroke-dashoffset 0.12s var(--ux-ease);
+}
+
+.u433-in:checked + .u433-cb {
+  background: var(--ux-accent);
+  box-shadow: inset 0 0 0 1.5px var(--ux-accent);
+  animation: u433-bounce 0.5s cubic-bezier(0.3, 1.6, 0.5, 1);
+}
+
+.u433-in:checked + .u433-cb path {
+  stroke-dashoffset: 0;
+  transition: stroke-dashoffset 0.32s var(--ux-ease) 0.08s;
+}
+
+@keyframes u433-bounce {
+  0% {
+    transform: scale(0.8);
+  }
+  45% {
+    transform: scale(1.14);
+  }
+  100% {
+    transform: none;
+  }
+}
+
+/* ── Stretchy Switch ──────────────────────────────────────────────────────── */
+
+.u433-sw-row {
+  gap: 8px;
+}
+
+.u433-sw {
+  position: relative;
+  flex: none;
+  width: 36px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--ux-surface-3);
+  box-shadow: inset 0 0 0 1px var(--ux-line-2);
+  transition: background-color 0.3s var(--ux-ease), box-shadow 0.3s var(--ux-ease);
+}
+
+.u433-sw::after {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--u433-thumb);
+  box-shadow: 0 1px 2px var(--u433-thumb-shadow);
+  transform-origin: left center;
+  transition:
+    transform 0.45s cubic-bezier(0.3, 1.5, 0.5, 1),
+    background-color 0.25s var(--ux-ease);
+}
+
+.u433-in:checked + .u433-sw {
+  background: var(--ux-accent);
+  box-shadow: inset 0 0 0 1px var(--ux-accent);
+}
+
+.u433-in:checked + .u433-sw::after {
+  background: var(--u433-thumb-on);
+  transform-origin: right center;
+  transform: translateX(16px);
+}
+
+.u433-row.is-press:not(.is-disabled) .u433-sw::after {
+  transform: scaleX(1.24);
+}
+
+.u433-row.is-press:not(.is-disabled) .u433-in:checked + .u433-sw::after {
+  transform: translateX(16px) scaleX(1.24);
+}
+
+.u433-in:focus-visible + .u433-cb,
+.u433-in:focus-visible + .u433-sw {
+  outline: 2px solid var(--ux-accent);
+  outline-offset: 2px;
+}
+
+.u433-cb-row {
+  display: flex;
+  align-items: flex-start;
+  width: 100%;
+}
+
+.u433-cb-row .u433-cb {
+  margin-top: 2px;
+}
+
+.u433-cb-text {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.45;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .u433-in:checked + .u433-cb {
+    animation: none;
+  }
+
+  .u433-cb,
+  .u433-cb path,
+  .u433-sw,
+  .u433-sw::after {
+    transition-duration: 0.001ms !important;
+    transition-delay: 0s !important;
+  }
+}

@@ -1,0 +1,166 @@
+/* Lucian UX/UI Prompt #008 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#008 */
+/* Ported from #008 Copy button that turns into a check into an inline workspace invite link copy row. */
+
+.u008-inline {
+  position: relative;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 4px 4px 12px;
+  border-radius: 8px;
+  background: var(--ux-page);
+  box-shadow: 0 0 0 1px var(--ux-line-2);
+  transition: box-shadow 0.45s var(--ux-ease);
+}
+
+.u008-inline.is-copied {
+  box-shadow:
+    0 0 0 1px var(--ux-mint),
+    0 0 0 4px color-mix(in srgb, var(--ux-mint) 16%, transparent);
+}
+
+.u008-field-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 4px;
+}
+
+.u008-field-wrap::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    100deg,
+    transparent 20%,
+    color-mix(in srgb, var(--ux-mint) 28%, transparent) 50%,
+    transparent 80%
+  );
+  transform: translateX(-110%);
+  pointer-events: none;
+}
+
+.u008-inline.is-copied .u008-field-wrap::after {
+  animation: u008-sweep 0.7s var(--ux-ease);
+}
+
+@keyframes u008-sweep {
+  to {
+    transform: translateX(110%);
+  }
+}
+
+.u008-input {
+  width: 100%;
+  min-height: 32px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ux-ink-2);
+  font-size: 12.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.u008-input:focus-visible {
+  outline: 2px solid var(--ux-accent);
+  outline-offset: 2px;
+}
+
+.u008-btn {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--ux-surface-2);
+  color: var(--ux-ink);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    background-color 0.35s var(--ux-ease),
+    color 0.35s var(--ux-ease),
+    transform 0.45s var(--ux-spring);
+}
+
+.u008-btn:hover {
+  background: var(--ux-surface-3);
+}
+
+.u008-btn:active {
+  transform: scale(0.94);
+}
+
+.u008-btn:focus-visible {
+  outline: 2px solid var(--ux-accent);
+  outline-offset: 2px;
+}
+
+.u008-inline.is-copied .u008-btn {
+  background: var(--ux-mint);
+  color: var(--ux-accent-ink);
+}
+
+.u008-icon-slot {
+  position: relative;
+  width: 16px;
+  height: 16px;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+
+.u008-icon-slot svg {
+  position: absolute;
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: opacity 0.25s var(--ux-ease), transform 0.5s var(--ux-spring);
+}
+
+.u008-ok {
+  transform: scale(0) rotate(-30deg);
+}
+
+.u008-ok path {
+  stroke-width: 2.6;
+  stroke-dasharray: 22;
+  stroke-dashoffset: 22;
+  transition: stroke-dashoffset 0.4s var(--ux-ease) 0.1s;
+}
+
+.u008-inline.is-copied .u008-cp {
+  transform: scale(0) rotate(30deg);
+}
+
+.u008-inline.is-copied .u008-ok {
+  transform: none;
+}
+
+.u008-inline.is-copied .u008-ok path {
+  stroke-dashoffset: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .u008-inline.is-copied .u008-field-wrap::after {
+    animation: none;
+  }
+
+  .u008-inline,
+  .u008-btn,
+  .u008-icon-slot svg,
+  .u008-ok path {
+    transition-duration: 0.001ms !important;
+    transition-delay: 0s !important;
+  }
+}

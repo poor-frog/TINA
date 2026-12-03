@@ -28,6 +28,9 @@ Ported micro-interaction primitives from the [Lucian UX/UI Prompt](https://lucia
 - `LucianSpeakerDonut.tsx` + `lucian-097.css` — `#097` Interactive SVG speaker talk-time donut chart that pops slices on hover and smoothly re-splits remaining shares when speakers are excluded/included.
 - `LucianUnsavedBar.tsx` + `lucian-250.css` — `#250` Sticky sliding unsaved-changes bar (`Unsaved changes: N`, Discard, Save with spinner & Saved confirmation) used in `KnowledgeDocEditor` and `WebModelsPanel`.
 - `LucianSelectionFormatting.tsx` + `lucian-140.css` — `#140` Contextual Markdown selection formatting bar (`B`, `I`, `</>`, `[[ ]]`) with live `aria-pressed` indicators in `KnowledgeDocEditor`.
+- `LucianPrepStepper.tsx` + `lucian-444.css` — `#444` Connected horizontal 3-step readiness stepper with animated track fill, spring checkmark pop, and arrow-key navigation in `MeetingPrepWorkspace`.
+- `LucianFormControls.tsx` + `lucian-433.css` — `#433` Stretchy toggle switch (Auto-join) and bouncing SVG-check checkboxes (Sync from brief preview) in `MeetingPrepWorkspace`.
+- `LucianCopyInvite.tsx` + `lucian-008.css` — `#008` Inline invite-link copy bar with gleam sweep and copy-to-check morph animation in `MeetingPrepWorkspace`.
 
 ### Package 3 — App Shell, Navigation, Tasks & Pre-Login Landing
 - `LucianCommandKButton.tsx` + `lucian-471.css` — `#471` 3D keycap `⌘K` / `Ctrl+K` trigger button on `TopBar` with sequential sink/spring animation, ripple, and modifier breathing prompt.

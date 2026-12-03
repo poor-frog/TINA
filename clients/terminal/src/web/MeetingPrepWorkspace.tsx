@@ -8,6 +8,9 @@ import { WebIcon } from "./Icons";
 import { AgentActivitySteps } from "./AgentActivitySteps";
 import { LucianThinkingText } from "./lucian/LucianThinkingText";
 import { LucianToolApprovalCard } from "./lucian/LucianToolApprovalCard";
+import { LucianPrepStepper } from "./lucian/LucianPrepStepper";
+import { LucianCheckbox, LucianSwitch } from "./lucian/LucianFormControls";
+import { LucianCopyInvite } from "./lucian/LucianCopyInvite";
 import { emitWebToast } from "./lucian/webToast";
 import {
   extractSessionTurns,
@@ -178,27 +181,12 @@ function PrepReadinessBar({
   const allReady = doneCount === steps.length;
 
   return (
-    <nav className={styles.readinessBar} aria-label="Meeting readiness checklist">
-      <div className={styles.readinessSteps}>
-        {steps.map((step, idx) => (
-          <button
-            key={step.id}
-            type="button"
-            className={`${styles.readinessStep} ${step.done ? styles.readinessStepDone : ""} ${step.accent ? styles.readinessStepAccent : ""}`}
-            onClick={step.onClick}
-          >
-            <span className={styles.readinessIndex} aria-hidden="true">
-              {step.done ? <WebIcon name="check" size={11} /> : idx + 1}
-            </span>
-            <span>{step.label}</span>
-            {step.hint && <span className={styles.readinessHint}>· {step.hint}</span>}
-          </button>
-        ))}
-      </div>
-      <span className={`${styles.readinessSummary} ${allReady ? styles.readinessSummaryReady : ""}`}>
-        {allReady ? "Ready for meeting" : `${doneCount}/${steps.length} ready`}
-      </span>
-    </nav>
+    <LucianPrepStepper
+      steps={steps}
+      ariaLabel="Meeting readiness checklist"
+      summaryText={allReady ? "Ready for meeting" : `${doneCount}/${steps.length} ready`}
+      allReady={allReady}
+    />
   );
 }
 
@@ -285,7 +273,7 @@ function BriefToLiveAgendaSync({
             ) : (
               <button
                 type="button"
-                className={styles.syncBriefBtn}
+                className={styles.btnAccent}
                 disabled={busy}
                 aria-expanded={previewOpen}
                 onClick={() => onTogglePreview(!previewOpen)}
@@ -306,45 +294,33 @@ function BriefToLiveAgendaSync({
           </div>
 
           {extracted.goal && (
-            <label
-              className={`${styles.syncCheckRow} ${!goalNeedsSync ? styles.syncCheckRowMuted : ""}`}
+            <LucianCheckbox
+              disabled={!goalNeedsSync}
+              checked={effectiveIncludeGoal}
+              onChange={(e) => setIncludeGoal(e.target.checked)}
             >
-              <input
-                type="checkbox"
-                disabled={!goalNeedsSync}
-                checked={effectiveIncludeGoal}
-                onChange={(e) => setIncludeGoal(e.target.checked)}
-              />
-              <span className={styles.syncCheckText}>
-                <strong>Goal:</strong> {extracted.goal}
-                {!goalNeedsSync ? (
-                  <em className={styles.syncHintTag}> (already set)</em>
-                ) : (
-                  goal.trim() && <em className={styles.syncHintTag}> (replaces current goal)</em>
-                )}
-              </span>
-            </label>
+              <strong>Goal:</strong> {extracted.goal}
+              {!goalNeedsSync ? (
+                <em className={styles.syncHintTag}> (already set)</em>
+              ) : (
+                goal.trim() && <em className={styles.syncHintTag}> (replaces current goal)</em>
+              )}
+            </LucianCheckbox>
           )}
 
           {extracted.agenda.map((item) => {
             const alreadyIn = existingKeys.has(item.toLowerCase());
             const checked = !alreadyIn && selectedAgenda.includes(item);
             return (
-              <label
+              <LucianCheckbox
                 key={item}
-                className={`${styles.syncCheckRow} ${alreadyIn ? styles.syncCheckRowMuted : ""}`}
+                disabled={alreadyIn}
+                checked={checked}
+                onChange={() => toggleItem(item)}
               >
-                <input
-                  type="checkbox"
-                  disabled={alreadyIn}
-                  checked={checked}
-                  onChange={() => toggleItem(item)}
-                />
-                <span className={styles.syncCheckText}>
-                  {item}
-                  {alreadyIn && <em className={styles.syncHintTag}> (already in agenda)</em>}
-                </span>
-              </label>
+                {item}
+                {alreadyIn && <em className={styles.syncHintTag}> (already in agenda)</em>}
+              </LucianCheckbox>
             );
           })}
 
@@ -460,6 +436,7 @@ export function MeetingPrepWorkspace({
   const [briefError, setBriefError] = useState("");
   const [briefChatStarted, setBriefChatStarted] = useState(false);
   const [syncPreviewOpen, setSyncPreviewOpen] = useState(false);
+  const [briefExpanded, setBriefExpanded] = useState(false);
 
   // Inline Brief Assistant chat state
   const [messages, setMessages] = useState<PrepChatMessage[]>([]);
@@ -511,6 +488,7 @@ export function MeetingPrepWorkspace({
     setDenial(null);
     setBriefChatStarted(false);
     setSyncPreviewOpen(false);
+    setBriefExpanded(false);
     hadBriefRef.current = false;
   }, [meeting.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -1504,55 +1482,108 @@ export function MeetingPrepWorkspace({
           ensureRow={ensureRow}
         >
           <div className={styles.mainInner}>
-            {/* 1. Subject & Save Status */}
-            <section className={styles.subjectCard}>
-              <div className={styles.eyebrowRow}>
-                <span className={styles.eyebrow}>
-                  <WebIcon name="calendarCheck" size={13} />
-                  <span>Pre-meeting Brief Studio</span>
-                </span>
-                <span
-                  className={`${styles.saveIndicator} ${savedNotice ? styles.saveIndicatorSaved : ""}`}
-                  role="status"
-                >
-                  {savingField ? "Saving…" : savedNotice ? "Saved" : platformLabel}
-                </span>
+            {/* Rung 1: Borderless Header + Connected Lucian #444 Readiness Stepper */}
+            <header className={styles.prepHeader}>
+              <div className={styles.headerTop}>
+                <div className={styles.headerTitleCol}>
+                  {readOnly ? (
+                    <h1 className={styles.titleReadonly}>{headline}</h1>
+                  ) : (
+                    <input
+                      type="text"
+                      className={styles.titleInput}
+                      aria-label="Meeting title"
+                      placeholder="What is this meeting about?"
+                      value={title}
+                      disabled={busyAction}
+                      onChange={(e) => setTitle(e.target.value)}
+                      onBlur={() => {
+                        const next = title.trim();
+                        if ((meeting.title_custom ?? meeting.title ?? "") !== next) {
+                          void patchMeeting({ title: next || null });
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") e.currentTarget.blur();
+                      }}
+                    />
+                  )}
+                  <div className={styles.statusRow}>
+                    <span
+                      className={`${styles.saveIndicator} ${savedNotice ? styles.saveIndicatorSaved : ""}`}
+                      role="status"
+                    >
+                      {savingField ? "Saving…" : savedNotice ? "Saved" : platformLabel}
+                    </span>
+                    {readOnly && <span className={styles.schedulePill}>Shared with you</span>}
+                  </div>
+                </div>
+
+                {!readOnly && (
+                  <div className={styles.headerActions}>
+                    <button
+                      type="button"
+                      className={styles.btnPrimary}
+                      disabled={busyAction || !hasDetectedLink}
+                      title={hasDetectedLink ? "Send TINA bot now" : "Add a valid meeting link first"}
+                      onClick={() => void sendBotNow()}
+                    >
+                      <WebIcon name="play" size={13} />
+                      <span>Send bot now</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.btnIcon}
+                      aria-label="More meeting actions"
+                      aria-expanded={moreOpen}
+                      onClick={() => setMoreOpen((v) => !v)}
+                    >
+                      <WebIcon name="moreHorizontal" size={15} />
+                    </button>
+                  </div>
+                )}
               </div>
 
-              {readOnly ? (
-                <h1 className={styles.titleReadonly}>{headline}</h1>
-              ) : (
-                <input
-                  type="text"
-                  className={styles.titleInput}
-                  aria-label="Meeting title"
-                  placeholder="What is this meeting about?"
-                  value={title}
-                  disabled={busyAction}
-                  onChange={(e) => setTitle(e.target.value)}
-                  onBlur={() => {
-                    const next = title.trim();
-                    if ((meeting.title_custom ?? meeting.title ?? "") !== next) {
-                      void patchMeeting({ title: next || null });
-                    }
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") e.currentTarget.blur();
-                  }}
+              <div className={styles.stepperBand}>
+                <PrepReadinessBar
+                  meetingId={meeting.id}
+                  hasDetectedLink={hasDetectedLink}
+                  hasBrief={hasBrief}
+                  meetingsOnly={meetingsOnly}
+                  readOnly={readOnly}
+                  extractedBrief={extractedBrief}
+                  onOpenSyncPreview={openBriefSync}
                 />
-              )}
-            </section>
+              </div>
 
-            {/* 1b. 3-Step Readiness Checklist */}
-            <PrepReadinessBar
-              meetingId={meeting.id}
-              hasDetectedLink={hasDetectedLink}
-              hasBrief={hasBrief}
-              meetingsOnly={meetingsOnly}
-              readOnly={readOnly}
-              extractedBrief={extractedBrief}
-              onOpenSyncPreview={openBriefSync}
-            />
+              {moreOpen && !readOnly && (
+                <div className={styles.subRow}>
+                  {meeting.workspace_id && (
+                    <button
+                      type="button"
+                      className={styles.btnGhost}
+                      disabled={busyAction}
+                      onClick={() => {
+                        void patchMeeting({ workspace_id: null });
+                        setMoreOpen(false);
+                        notifyBriefChanged();
+                      }}
+                    >
+                      Unbind shared workspace
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={`${styles.btnGhost} ${styles.btnDanger}`}
+                    disabled={busyAction}
+                    onClick={() => void deletePlan()}
+                  >
+                    <WebIcon name="trash" size={13} />
+                    <span>Delete meeting plan</span>
+                  </button>
+                </div>
+              )}
+            </header>
 
             {meeting.auto_join_error && (
               <div className={styles.errorAlert} role="alert">
@@ -1561,366 +1592,302 @@ export function MeetingPrepWorkspace({
               </div>
             )}
 
-            {/* 2. Meeting Link & Schedule Setup */}
-            <div className={styles.setupGrid}>
-              <section className={styles.setupCard}>
-                <div className={styles.setupHead}>
-                  <label className={styles.setupLabel} htmlFor={`prep-link-${meeting.id}`}>
-                    <WebIcon name="link" size={13} />
-                    <span>Meeting link</span>
-                  </label>
-                  {hasDetectedLink && (
-                    <span className={styles.detectedPill}>
-                      <WebIcon name="check" size={11} />
-                      <span>Detected</span>
-                    </span>
-                  )}
-                </div>
-
-                <input
-                  id={`prep-link-${meeting.id}`}
-                  type="url"
-                  className={styles.fieldInput}
-                  value={meetingUrl}
-                  disabled={readOnly || busyAction}
-                  placeholder="https://meet.google.com/abc-defg-hij"
-                  onChange={(e) => setMeetingUrl(e.target.value)}
-                  onBlur={() => {
-                    const next = meetingUrl.trim();
-                    if ((meeting.meeting_url ?? "") !== next) {
-                      void patchMeeting({ meeting_url: next || null });
-                    }
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") e.currentTarget.blur();
-                  }}
-                />
-
-                <div className={styles.setupFoot}>
+            {/* Rung 2: Compact Hairline Property Sheet (Link · Time · Space · People) */}
+            <section className={styles.setupSheet} aria-label="Meeting details">
+              <div className={styles.propRow}>
+                <label className={styles.propKey} htmlFor={`prep-link-${meeting.id}`}>
+                  <WebIcon name="link" size={14} />
+                  <span>Meeting link</span>
+                </label>
+                <div className={styles.propVal}>
+                  <div className={styles.propInputWrap}>
+                    <input
+                      id={`prep-link-${meeting.id}`}
+                      type="url"
+                      className={styles.fieldInput}
+                      value={meetingUrl}
+                      disabled={readOnly || busyAction}
+                      placeholder="https://meet.google.com/abc-defg-hij"
+                      onChange={(e) => setMeetingUrl(e.target.value)}
+                      onBlur={() => {
+                        const next = meetingUrl.trim();
+                        if ((meeting.meeting_url ?? "") !== next) {
+                          void patchMeeting({ meeting_url: next || null });
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") e.currentTarget.blur();
+                      }}
+                    />
+                    {hasDetectedLink && (
+                      <span className={styles.detectedPill}>
+                        <WebIcon name="check" size={11} />
+                        <span>Detected</span>
+                      </span>
+                    )}
+                    {meeting.meeting_url && (
+                      <a
+                        className={styles.inlineLink}
+                        href={meeting.meeting_url}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        <span>Open link</span>
+                        <WebIcon name="externalLink" size={12} />
+                      </a>
+                    )}
+                  </div>
                   {!readOnly && (
-                    <label className={styles.autoJoinLabel}>
-                      <input
-                        type="checkbox"
+                    <div className={styles.propMetaRight}>
+                      <LucianSwitch
                         checked={autoJoin}
                         disabled={busyAction}
+                        label="Auto-join"
+                        hint={!hasDetectedLink ? <span className={styles.helperMuted}>(needs a link)</span> : undefined}
                         onChange={(e) => {
                           const checked = e.target.checked;
                           setAutoJoin(checked);
                           void patchMeeting({ auto_join: checked });
                         }}
                       />
-                      <span>Auto-join</span>
-                      {!hasDetectedLink && <span className={styles.helperMuted}>(needs a link)</span>}
-                    </label>
-                  )}
-                  {meeting.meeting_url && (
-                    <a
-                      className={styles.inlineLink}
-                      href={meeting.meeting_url}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      <span>Open link</span>
-                      <WebIcon name="externalLink" size={12} />
-                    </a>
+                    </div>
                   )}
                 </div>
-              </section>
-
-              <section className={styles.setupCard}>
-                <div className={styles.setupHead}>
-                  <label className={styles.setupLabel} htmlFor={`prep-time-${meeting.id}`}>
-                    <WebIcon name="clock" size={13} />
-                    <span>Scheduled time</span>
-                  </label>
-                  <span
-                    className={`${styles.schedulePill} ${scheduledAt ? styles.schedulePillActive : ""}`}
-                  >
-                    {scheduledAt ? "Scheduled" : "Immediate join"}
-                  </span>
-                </div>
-
-                <DateTimePicker
-                  id={`prep-time-${meeting.id}`}
-                  value={scheduledAt}
-                  disabled={readOnly || busyAction}
-                  onChange={(iso) => {
-                    setScheduledAt(iso);
-                    void patchMeeting({ scheduled_at: iso });
-                  }}
-                />
-
-                <div className={styles.setupFoot}>
-                  <span>
-                    {scheduledAt
-                      ? "Auto-joins when meeting starts"
-                      : "No schedule set. Send bot whenever ready."}
-                  </span>
-                  {!readOnly && scheduledAt && (
-                    <button
-                      type="button"
-                      className={styles.clearTimeBtn}
-                      onClick={() => {
-                        setScheduledAt("");
-                        void patchMeeting({ scheduled_at: null });
-                      }}
-                    >
-                      Clear
-                    </button>
-                  )}
-                </div>
-              </section>
-            </div>
-
-            {/* 3. Attendees Strip */}
-            {(meeting.attendees?.length ?? 0) > 0 && (
-              <section className={styles.attendeesBlock} aria-label="Attendees">
-                <span className={styles.setupLabel}>
-                  <WebIcon name="users" size={13} />
-                  <span>Attendees ({meeting.attendees!.length})</span>
-                </span>
-                <div className={styles.attendeesList}>
-                  {meeting.attendees!.map((a) => {
-                    const display = a.name || a.email;
-                    const initials = (
-                      a.name
-                        ? a.name
-                            .split(/\s+/)
-                            .map((w) => w[0])
-                            .slice(0, 2)
-                            .join("")
-                        : a.email.slice(0, 2)
-                    ).toUpperCase();
-                    const declined = a.partstat === "declined";
-                    return (
-                      <span
-                        key={a.email}
-                        title={a.email + (a.partstat ? ` (${a.partstat})` : "")}
-                        className={`${styles.attendeeChip} ${declined ? styles.attendeeDeclined : ""}`}
-                      >
-                        <span className={styles.attendeeInitials}>{initials}</span>
-                        <span>{display}</span>
-                      </span>
-                    );
-                  })}
-                </div>
-              </section>
-            )}
-
-            {/* 4. Workspace & Actions Bar */}
-            <div className={styles.workspaceBar}>
-              <div className={styles.workspaceInfo}>
-                <span className={styles.workspaceTag}>Workspace</span>
-                {!readOnly && !meetingsOnly ? (
-                  <>
-                    <button
-                      type="button"
-                      className={`${styles.workspaceValue} ${styles.workspaceValueButton} ${meeting.workspace_id ? styles.workspaceValueShared : ""}`}
-                      title={meeting.workspace_id || "My Space · Private"}
-                      aria-expanded={rebindOpen}
-                      aria-label="Choose meeting workspace"
-                      onClick={() => {
-                        setRebindOpen((v) => !v);
-                        setCreatingWorkspace(false);
-                      }}
-                    >
-                      {meeting.workspace_id && <span className={styles.workspaceDot} aria-hidden="true" />}
-                      <span>{meeting.workspace_id ? workspaceLabel(meeting.workspace_id) : "My Space · Private"}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className={styles.btnGhost}
-                      disabled={busyAction}
-                      onClick={() => {
-                        setRebindOpen((v) => !v);
-                        setCreatingWorkspace(false);
-                      }}
-                    >
-                      {rebindOpen ? "Close" : "Change"}
-                    </button>
-                  </>
-                ) : meeting.workspace_id ? (
-                  <span
-                    className={`${styles.workspaceValue} ${styles.workspaceValueShared}`}
-                    title={meeting.workspace_id}
-                  >
-                    <span className={styles.workspaceDot} aria-hidden="true" />
-                    <span>{workspaceLabel(meeting.workspace_id)}</span>
-                  </span>
-                ) : (
-                  <span className={styles.workspaceValue}>My Space · Private</span>
-                )}
-                {readOnly && <span className={styles.schedulePill}>Shared with you</span>}
               </div>
 
-              <div className={styles.utilityActions}>
-                {!readOnly && !meetingsOnly && meeting.workspace_id && (
-                  <button
-                    type="button"
-                    className={styles.btnGhost}
-                    disabled={busyAction}
-                    onClick={() => void shareWorkspace()}
-                  >
-                    <WebIcon name="share" size={13} />
-                    <span>
-                      Share with attendees
-                      {(meeting.attendees?.length ?? 0) > 0 ? ` (${meeting.attendees!.length})` : ""}
-                    </span>
-                  </button>
-                )}
-
-                {!readOnly && (
-                  <button
-                    type="button"
-                    className={styles.btnPrimary}
-                    disabled={busyAction || !hasDetectedLink}
-                    title={hasDetectedLink ? "Send TINA bot now" : "Add a valid meeting link first"}
-                    onClick={() => void sendBotNow()}
-                  >
-                    <WebIcon name="play" size={13} />
-                    <span>Send bot now</span>
-                  </button>
-                )}
-
-                {!readOnly && (
-                  <button
-                    type="button"
-                    className={styles.btnGhost}
-                    aria-label="More meeting actions"
-                    aria-expanded={moreOpen}
-                    onClick={() => setMoreOpen((v) => !v)}
-                  >
-                    <WebIcon name="moreHorizontal" size={15} />
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {rebindOpen && !readOnly && !meetingsOnly && (
-              <div className={styles.subRow} aria-label="Workspace selector">
-                <select
-                  aria-label="Select workspace"
-                  value={meeting.workspace_id ? `shared:${meeting.workspace_id}` : ""}
-                  disabled={busyAction}
-                  className={styles.selectInput}
-                  onChange={(e) => void bindWorkspaceChoice(e.target.value)}
-                >
-                  <option value="">My Space · Private</option>
-                  {meeting.workspace_id && !shares.some((s) => s.workspace_id === meeting.workspace_id) && (
-                    <option value={`shared:${meeting.workspace_id}`}>{workspaceLabel(meeting.workspace_id)}</option>
-                  )}
-                  {shares.length > 0 && (
-                    <optgroup label="Shared workspaces">
-                      {shares.map((s) => (
-                        <option key={s.workspace_id} value={`shared:${s.workspace_id}`}>
-                          {workspaceLabel(s.workspace_id)}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                  {promotableSlots.length > 0 && (
-                    <optgroup label="Your other workspaces (enables sharing)">
-                      {promotableSlots.map(([slug, slot]) => (
-                        <option key={slug} value={`slot:${slug}`}>
-                          {slot.name?.trim() || shortWorkspaceLabel(slug)}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                </select>
-                {!creatingWorkspace ? (
-                  <button
-                    type="button"
-                    className={styles.btnGhost}
-                    disabled={busyAction}
-                    onClick={() => {
-                      setNewWorkspaceName("");
-                      setCreatingWorkspace(true);
-                    }}
-                  >
-                    + New workspace
-                  </button>
-                ) : (
-                  <form className={styles.inlineCreateForm} onSubmit={(e) => void createAndBindNamed(e)}>
-                    <input
-                      type="text"
-                      aria-label="New workspace name"
-                      placeholder="Workspace name…"
-                      maxLength={60}
-                      value={newWorkspaceName}
-                      disabled={busyAction}
-                      className={styles.workspaceNameInput}
-                      onChange={(e) => setNewWorkspaceName(e.target.value)}
-                      autoFocus
+              <div className={`${styles.propRow} ${styles.propRowTop}`}>
+                <label className={styles.propKey} htmlFor={`prep-time-${meeting.id}`}>
+                  <WebIcon name="clock" size={14} />
+                  <span>Scheduled time</span>
+                </label>
+                <div className={styles.propVal}>
+                  <div className={styles.pickerSlot}>
+                    <DateTimePicker
+                      id={`prep-time-${meeting.id}`}
+                      value={scheduledAt}
+                      disabled={readOnly || busyAction}
+                      onChange={(iso) => {
+                        setScheduledAt(iso);
+                        void patchMeeting({ scheduled_at: iso });
+                      }}
                     />
-                    <button
-                      type="submit"
-                      className={styles.btnPrimary}
-                      disabled={busyAction || !newWorkspaceName.trim()}
+                  </div>
+                  <div className={styles.propMetaRight}>
+                    <span
+                      className={`${styles.schedulePill} ${scheduledAt ? styles.schedulePillActive : ""}`}
+                      title={
+                        scheduledAt
+                          ? "Auto-joins when meeting starts"
+                          : "No schedule set. Send bot whenever ready."
+                      }
                     >
-                      Create &amp; select
-                    </button>
+                      {scheduledAt ? "Scheduled" : "Immediate join"}
+                    </span>
+                    {!readOnly && scheduledAt && (
+                      <button
+                        type="button"
+                        className={styles.clearTimeBtn}
+                        onClick={() => {
+                          setScheduledAt("");
+                          void patchMeeting({ scheduled_at: null });
+                        }}
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className={styles.propRow}>
+                <span className={styles.propKey}>
+                  <WebIcon name="layers" size={14} />
+                  <span>Workspace</span>
+                </span>
+                <div className={styles.propVal}>
+                  {!readOnly && !meetingsOnly ? (
+                    <>
+                      <button
+                        type="button"
+                        className={`${styles.workspaceValue} ${styles.workspaceValueButton} ${meeting.workspace_id ? styles.workspaceValueShared : ""}`}
+                        title={meeting.workspace_id || "My Space · Private"}
+                        aria-expanded={rebindOpen}
+                        aria-label="Choose meeting workspace"
+                        onClick={() => {
+                          setRebindOpen((v) => !v);
+                          setCreatingWorkspace(false);
+                        }}
+                      >
+                        <span>{meeting.workspace_id ? workspaceLabel(meeting.workspace_id) : "My Space · Private"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.btnGhost}
+                        disabled={busyAction}
+                        onClick={() => {
+                          setRebindOpen((v) => !v);
+                          setCreatingWorkspace(false);
+                        }}
+                      >
+                        {rebindOpen ? "Close" : "Change"}
+                      </button>
+                    </>
+                  ) : meeting.workspace_id ? (
+                    <span
+                      className={`${styles.workspaceValue} ${styles.workspaceValueShared}`}
+                      title={meeting.workspace_id}
+                    >
+                      <span>{workspaceLabel(meeting.workspace_id)}</span>
+                    </span>
+                  ) : (
+                    <span className={styles.workspaceValue}>My Space · Private</span>
+                  )}
+
+                  {!readOnly && !meetingsOnly && meeting.workspace_id && (
+                    <div className={styles.propMetaRight}>
+                      <button
+                        type="button"
+                        className={styles.btnGhost}
+                        disabled={busyAction}
+                        onClick={() => void shareWorkspace()}
+                      >
+                        <WebIcon name="share" size={13} />
+                        <span>
+                          Share with attendees
+                          {(meeting.attendees?.length ?? 0) > 0 ? ` (${meeting.attendees!.length})` : ""}
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {rebindOpen && !readOnly && !meetingsOnly && (
+                <div className={styles.sheetDrawer} aria-label="Workspace selector">
+                  <select
+                    aria-label="Select workspace"
+                    value={meeting.workspace_id ? `shared:${meeting.workspace_id}` : ""}
+                    disabled={busyAction}
+                    className={styles.selectInput}
+                    onChange={(e) => void bindWorkspaceChoice(e.target.value)}
+                  >
+                    <option value="">My Space · Private</option>
+                    {meeting.workspace_id && !shares.some((s) => s.workspace_id === meeting.workspace_id) && (
+                      <option value={`shared:${meeting.workspace_id}`}>{workspaceLabel(meeting.workspace_id)}</option>
+                    )}
+                    {shares.length > 0 && (
+                      <optgroup label="Shared workspaces">
+                        {shares.map((s) => (
+                          <option key={s.workspace_id} value={`shared:${s.workspace_id}`}>
+                            {workspaceLabel(s.workspace_id)}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {promotableSlots.length > 0 && (
+                      <optgroup label="Your other workspaces (enables sharing)">
+                        {promotableSlots.map(([slug, slot]) => (
+                          <option key={slug} value={`slot:${slug}`}>
+                            {slot.name?.trim() || shortWorkspaceLabel(slug)}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </select>
+                  {!creatingWorkspace ? (
                     <button
                       type="button"
                       className={styles.btnGhost}
                       disabled={busyAction}
                       onClick={() => {
-                        setCreatingWorkspace(false);
                         setNewWorkspaceName("");
+                        setCreatingWorkspace(true);
                       }}
                     >
-                      Cancel
+                      + New workspace
                     </button>
-                  </form>
-                )}
-              </div>
-            )}
+                  ) : (
+                    <form className={styles.inlineCreateForm} onSubmit={(e) => void createAndBindNamed(e)}>
+                      <input
+                        type="text"
+                        aria-label="New workspace name"
+                        placeholder="Workspace name…"
+                        maxLength={60}
+                        value={newWorkspaceName}
+                        disabled={busyAction}
+                        className={styles.workspaceNameInput}
+                        onChange={(e) => setNewWorkspaceName(e.target.value)}
+                        autoFocus
+                      />
+                      <button
+                        type="submit"
+                        className={styles.btnPrimary}
+                        disabled={busyAction || !newWorkspaceName.trim()}
+                      >
+                        Create &amp; select
+                      </button>
+                      <button
+                        type="button"
+                        className={styles.btnGhost}
+                        disabled={busyAction}
+                        onClick={() => {
+                          setCreatingWorkspace(false);
+                          setNewWorkspaceName("");
+                        }}
+                      >
+                        Cancel
+                      </button>
+                    </form>
+                  )}
+                </div>
+              )}
 
-            {moreOpen && !readOnly && (
-              <div className={styles.subRow}>
-                {meeting.workspace_id && (
-                  <button
-                    type="button"
-                    className={styles.btnGhost}
-                    disabled={busyAction}
-                    onClick={() => {
-                      void patchMeeting({ workspace_id: null });
-                      setMoreOpen(false);
-                      notifyBriefChanged();
-                    }}
-                  >
-                    Unbind shared workspace
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className={`${styles.btnGhost} ${styles.btnDanger}`}
-                  disabled={busyAction}
-                  onClick={() => void deletePlan()}
-                >
-                  <WebIcon name="trash" size={13} />
-                  <span>Delete meeting plan</span>
-                </button>
-              </div>
-            )}
+              {inviteLink && (
+                <div className={styles.sheetDrawer}>
+                  <LucianCopyInvite
+                    value={inviteLink}
+                    copied={copiedInvite}
+                    onClick={() => void copyInvite()}
+                  />
+                </div>
+              )}
 
-            {inviteLink && (
-              <div className={styles.subRow}>
-                <input
-                  readOnly
-                  aria-label="Workspace invite link"
-                  value={inviteLink}
-                  className={styles.inviteInput}
-                  onFocus={(e) => e.currentTarget.select()}
-                />
-                <button type="button" className={styles.btnPrimary} onClick={() => void copyInvite()}>
-                  <WebIcon name={copiedInvite ? "check" : "copy"} size={13} />
-                  <span>{copiedInvite ? "Copied" : "Copy invite"}</span>
-                </button>
-              </div>
-            )}
+              {(meeting.attendees?.length ?? 0) > 0 && (
+                <div className={`${styles.propRow} ${styles.propRowTop}`} aria-label="Attendees">
+                  <span className={styles.propKey}>
+                    <WebIcon name="users" size={14} />
+                    <span>Attendees ({meeting.attendees!.length})</span>
+                  </span>
+                  <div className={styles.attendeesList}>
+                    {meeting.attendees!.map((a) => {
+                      const display = a.name || a.email;
+                      const initials = (
+                        a.name
+                          ? a.name
+                              .split(/\s+/)
+                              .map((w) => w[0])
+                              .slice(0, 2)
+                              .join("")
+                          : a.email.slice(0, 2)
+                      ).toUpperCase();
+                      const declined = a.partstat === "declined";
+                      return (
+                        <span
+                          key={a.email}
+                          title={a.email + (a.partstat ? ` (${a.partstat})` : "")}
+                          className={`${styles.attendeeChip} ${declined ? styles.attendeeDeclined : ""}`}
+                        >
+                          <span className={styles.attendeeInitials}>{initials}</span>
+                          <span>{display}</span>
+                        </span>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </section>
 
-            {/* 5. HERO BRIEF STAGE */}
+            {/* Rung 3A: Editorial Meeting Brief Section */}
             {!meetingsOnly && (
               <section
                 className={`${styles.briefStage} ${
@@ -1943,16 +1910,18 @@ export function MeetingPrepWorkspace({
                     <>
                       <div className={styles.briefDocHead}>
                         <span className={styles.briefDocSource}>
-                          <WebIcon name="bookOpen" size={14} />
-                          <span>Team brief</span>
+                          <span className={styles.briefDocTitle}>
+                            <WebIcon name="bookOpen" size={14} />
+                            <span>Team brief</span>
+                          </span>
                           <span className={styles.briefDocMeta}>
-                            · {shortWorkspaceLabel(meeting.workspace_id)} / README.md
+                            {shortWorkspaceLabel(meeting.workspace_id)} / README.md
                           </span>
                         </span>
                         <div className={styles.briefDocActions}>
                           <button
                             type="button"
-                            className={styles.btnGhost}
+                            className={styles.btnIcon}
                             title="Refresh brief"
                             aria-label="Refresh brief"
                             onClick={() => scheduleBriefRefresh(true)}
@@ -1962,7 +1931,7 @@ export function MeetingPrepWorkspace({
                           {!readOnly && hasBriefPlan && (
                             <button
                               type="button"
-                              className={styles.btnGhost}
+                              className={styles.btnAccent}
                               onClick={openBriefSync}
                             >
                               <WebIcon name="check" size={13} />
@@ -1981,7 +1950,7 @@ export function MeetingPrepWorkspace({
                           )}
                           <button
                             type="button"
-                            className={styles.btnPrimary}
+                            className={styles.btnGhost}
                             disabled={chatBusy}
                             onClick={() => void askForSharedBrief(meeting.workspace_id!)}
                           >
@@ -1990,9 +1959,34 @@ export function MeetingPrepWorkspace({
                           </button>
                         </div>
                       </div>
-                      <div className={styles.briefDocBody}>
-                        <Markdown>{stripYamlFrontmatter(sharedBriefText)}</Markdown>
-                      </div>
+                      {(() => {
+                        const cleanShared = stripYamlFrontmatter(sharedBriefText);
+                        const collapsible =
+                          cleanShared.length > 900 || cleanShared.split("\n").length > 14;
+                        return (
+                          <>
+                            <div
+                              className={`${styles.briefBodyWrap} ${collapsible && !briefExpanded ? styles.briefBodyCollapsed : ""}`}
+                            >
+                              <div className={styles.briefDocBody}>
+                                <Markdown>{cleanShared}</Markdown>
+                              </div>
+                            </div>
+                            {collapsible && (
+                              <div className={styles.briefExpandRow}>
+                                <button
+                                  type="button"
+                                  className={styles.btnGhost}
+                                  aria-expanded={briefExpanded}
+                                  onClick={() => setBriefExpanded((v) => !v)}
+                                >
+                                  <span>{briefExpanded ? "Collapse brief" : "Show full brief"}</span>
+                                </button>
+                              </div>
+                            )}
+                          </>
+                        );
+                      })()}
                     </>
                   ) : (
                     <div className={styles.briefEmptyInner}>
@@ -2012,7 +2006,7 @@ export function MeetingPrepWorkspace({
                       <div className={styles.briefActions}>
                         <button
                           type="button"
-                          className={styles.btnPrimary}
+                          className={styles.btnAccent}
                           disabled={busyAction || chatBusy}
                           onClick={() => void askForSharedBrief(meeting.workspace_id!)}
                         >
@@ -2038,14 +2032,16 @@ export function MeetingPrepWorkspace({
                   <>
                     <div className={styles.briefDocHead}>
                       <span className={styles.briefDocSource} title={ownBrief.path}>
-                        <WebIcon name="fileText" size={14} />
-                        <span>Your brief for this meeting</span>
-                        <span className={styles.briefDocMeta}>· My Space</span>
+                        <span className={styles.briefDocTitle}>
+                          <WebIcon name="fileText" size={14} />
+                          <span>Your brief for this meeting</span>
+                        </span>
+                        <span className={styles.briefDocMeta}>My Space</span>
                       </span>
                       <div className={styles.briefDocActions}>
                         <button
                           type="button"
-                          className={styles.btnGhost}
+                          className={styles.btnIcon}
                           title="Refresh brief"
                           aria-label="Refresh brief"
                           onClick={() => scheduleBriefRefresh(true)}
@@ -2055,7 +2051,7 @@ export function MeetingPrepWorkspace({
                         {!readOnly && hasBriefPlan && (
                           <button
                             type="button"
-                            className={styles.btnGhost}
+                            className={styles.btnAccent}
                             onClick={openBriefSync}
                           >
                             <WebIcon name="check" size={13} />
@@ -2074,7 +2070,7 @@ export function MeetingPrepWorkspace({
                         )}
                         <button
                           type="button"
-                          className={styles.btnPrimary}
+                          className={styles.btnGhost}
                           disabled={chatBusy}
                           onClick={() => void startBriefChat()}
                         >
@@ -2083,16 +2079,41 @@ export function MeetingPrepWorkspace({
                         </button>
                       </div>
                     </div>
-                    <div className={styles.briefDocBody}>
-                      <Markdown>{stripYamlFrontmatter(ownBrief.text)}</Markdown>
-                    </div>
+                    {(() => {
+                      const cleanOwn = stripYamlFrontmatter(ownBrief.text);
+                      const collapsible =
+                        cleanOwn.length > 900 || cleanOwn.split("\n").length > 14;
+                      return (
+                        <>
+                          <div
+                            className={`${styles.briefBodyWrap} ${collapsible && !briefExpanded ? styles.briefBodyCollapsed : ""}`}
+                          >
+                            <div className={styles.briefDocBody}>
+                              <Markdown>{cleanOwn}</Markdown>
+                            </div>
+                          </div>
+                          {collapsible && (
+                            <div className={styles.briefExpandRow}>
+                              <button
+                                type="button"
+                                className={styles.btnGhost}
+                                aria-expanded={briefExpanded}
+                                onClick={() => setBriefExpanded((v) => !v)}
+                              >
+                                <span>{briefExpanded ? "Collapse brief" : "Show full brief"}</span>
+                              </button>
+                            </div>
+                          )}
+                        </>
+                      );
+                    })()}
                   </>
                 ) : briefChatStarted || chatBusy ? (
                   <div className={styles.briefProgressBanner} role="status">
                     <div className={styles.briefProgressLeft}>
                       <span className={styles.pulseDot} aria-hidden="true" />
                       <div className={styles.briefEmptyCopy}>
-                        <strong style={{ fontSize: 14 }}>Brief interview in progress</strong>
+                        <strong className={styles.briefTitle}>Brief interview in progress</strong>
                         <span className={styles.briefLead}>
                           Your brief renders live here as soon as TINA writes it in your workspace.
                         </span>
@@ -2135,12 +2156,12 @@ export function MeetingPrepWorkspace({
                     </div>
 
                     <div className={styles.briefModes}>
-                      <div className={styles.briefModeCard}>
+                      <div className={styles.briefModeCol}>
                         <strong>Brief chat (Private)</strong>
                         Interviews you on the right and saves the brief in your own workspace, reused
                         across recurring calls.
                       </div>
-                      <div className={styles.briefModeCard}>
+                      <div className={styles.briefModeCol}>
                         <strong>Shared workspace (Team)</strong>
                         Creates a shared space so invited attendees can read the brief and live
                         transcript together.
@@ -2150,7 +2171,7 @@ export function MeetingPrepWorkspace({
                     <div className={styles.briefActions}>
                       <button
                         type="button"
-                        className={styles.btnPrimary}
+                        className={styles.btnAccent}
                         disabled={busyAction || chatBusy}
                         onClick={() => void startBriefChat()}
                       >
@@ -2300,7 +2321,7 @@ export function MeetingPrepWorkspace({
                     }
                   >
                     <WebIcon name="users" size={14} />
-                    <span>Research attendees &amp; past context</span>
+                    <span>Research attendees</span>
                   </button>
                   <button
                     type="button"
