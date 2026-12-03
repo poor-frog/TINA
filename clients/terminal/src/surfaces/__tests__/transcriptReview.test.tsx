@@ -421,3 +421,130 @@ it("keeps quiet-audio optimization opt-in and excludes it from check-only reques
   await waitFor(() => expect(payloads).toHaveLength(3));
   expect(payloads[2]).toEqual({mode:"check",glossary:[]});
 });
+
+it("batch-replaces misheard terms across segments, saves to Word List, and supports full Undo", async () => {
+  type TestSeg = { segment_id: string; speaker: string; raw_text: string; normalized_text: string; text: string; revision: number; history: Array<{ revision: number; text: string; at: string }> };
+  let doc: { status: string; segments: TestSeg[] } = {
+    status: "completed",
+    segments: [
+      { segment_id: "s1", speaker: "Lan", raw_text: "Ti na đang chạy.", normalized_text: "Ti na đang chạy.", text: "Ti na đang chạy.", revision: 0, history: [] },
+      { segment_id: "s2", speaker: "Nam", raw_text: "Không liên quan.", normalized_text: "Không liên quan.", text: "Không liên quan.", revision: 0, history: [] },
+      { segment_id: "s3", speaker: "Lan", raw_text: "Hỏi ti na xem sao.", normalized_text: "Hỏi ti na xem sao.", text: "Hỏi ti na xem sao.", revision: 0, history: [] },
+    ],
+  };
+  const savedGlossaryCalls: string[][] = [];
+  const correctedEvents: string[] = [];
+  const onCorrected = (e: Event) => correctedEvents.push(String((e as CustomEvent<{ meetingId?: string }>).detail?.meetingId));
+  window.addEventListener("tina:transcript-corrected", onCorrected);
+  try {
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === "/api/translation-glossary/terms" && init?.method === "POST") {
+        const body = JSON.parse(init.body as string) as { terms: string[] };
+        savedGlossaryCalls.push(body.terms);
+        return { ok: true, json: async () => ({ terms: body.terms, added: body.terms.length }) };
+      }
+      if (url === "/api/translation-glossary") {
+        return { ok: true, json: async () => ({ terms: ["Ti na -> TINA", "ECS Fargate"] }) };
+      }
+      if (init?.method === "PATCH") {
+        const segId = decodeURIComponent(url.split("/segments/")[1]);
+        const body = JSON.parse(init.body as string) as { expected_revision: number; text: string };
+        doc = {
+          ...doc,
+          segments: doc.segments.map((s) =>
+            s.segment_id === segId
+              ? { ...s, text: body.text, revision: body.expected_revision + 1, history: [...s.history, { revision: body.expected_revision + 1, text: body.text, at: "2026-12-03T00:00:00Z" }] }
+              : s,
+          ),
+        };
+        return { ok: true, json: async () => doc };
+      }
+      return { ok: true, json: async () => (url.endsWith("/document") ? doc : url.endsWith("/alignment") ? { available: false, job: null } : null) };
+    });
+
+    render(<TranscriptReview meetingId="42" />);
+    fireEvent.click(screen.getByRole("button", { name: "Review transcript" }));
+    await screen.findByLabelText(/Corrected transcript/);
+
+    // Load from Word List extracts canonical right-hand terms into refinement hints
+    fireEvent.click(screen.getByText("Refinement options"));
+    fireEvent.click(screen.getByRole("button", { name: "Load from Word List" }));
+    await waitFor(() => expect(screen.getByLabelText(/Vocabulary hints/)).toHaveProperty("value", "TINA, ECS Fargate"));
+
+    // Open Batch Fix, preview 2 matched segments, apply Replace all
+    fireEvent.click(screen.getByText(/Batch fix misheard word/));
+    fireEvent.change(screen.getByLabelText("Misheard word or phrase"), { target: { value: "ti na" } });
+    fireEvent.change(screen.getByLabelText("Replace with"), { target: { value: "TINA" } });
+    expect(screen.getByText("Found 2 occurrence(s) across 2 segment(s).")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Replace all (2)" }));
+    await screen.findByText(/Replaced 2 occurrence\(s\) across 2 segment\(s\)/);
+    expect(doc.segments[0].text).toBe("TINA đang chạy.");
+    expect(doc.segments[1].text).toBe("Không liên quan.");
+    expect(doc.segments[2].text).toBe("Hỏi TINA xem sao.");
+    expect(savedGlossaryCalls).toEqual([["ti na -> TINA"]]);
+    expect(correctedEvents).toContain("42");
+
+    // Full Undo reverts both segments cleanly back to previous text
+    fireEvent.click(screen.getByRole("button", { name: "Undo last batch (2)" }));
+    await screen.findByText(/Undid "ti na" → "TINA" across 2 segment\(s\)/);
+    expect(doc.segments[0].text).toBe("Ti na đang chạy.");
+    expect(doc.segments[2].text).toBe("Hỏi ti na xem sao.");
+  } finally {
+    window.removeEventListener("tina:transcript-corrected", onCorrected);
+  }
+});
+
+it("keeps remaining undo items when Undo fails mid-batch and finishes cleanly on retry", async () => {
+  type TestSeg = { segment_id: string; speaker: string; raw_text: string; normalized_text: string; text: string; revision: number; history: Array<{ revision: number; text: string; at: string }> };
+  let doc: { status: string; segments: TestSeg[] } = {
+    status: "completed",
+    segments: [
+      { segment_id: "s1", speaker: "Lan", raw_text: "Ti na một.", normalized_text: "Ti na một.", text: "Ti na một.", revision: 0, history: [] },
+      { segment_id: "s2", speaker: "Lan", raw_text: "Ti na hai.", normalized_text: "Ti na hai.", text: "Ti na hai.", revision: 0, history: [] },
+    ],
+  };
+  let failUndoOnS1 = true;
+  fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (url === "/api/translation-glossary/terms") {
+      return { ok: true, json: async () => ({ terms: [], added: 0 }) };
+    }
+    if (init?.method === "PATCH") {
+      const segId = decodeURIComponent(url.split("/segments/")[1]);
+      const body = JSON.parse(init.body as string) as { expected_revision: number; text: string };
+      if (segId === "s1" && body.text === "Ti na một." && failUndoOnS1) {
+        failUndoOnS1 = false;
+        return { ok: false, status: 502, json: async () => ({ detail: "Transient error" }) };
+      }
+      doc = {
+        ...doc,
+        segments: doc.segments.map((s) =>
+          s.segment_id === segId ? { ...s, text: body.text, revision: body.expected_revision + 1 } : s,
+        ),
+      };
+      return { ok: true, json: async () => doc };
+    }
+    return { ok: true, json: async () => (url.endsWith("/document") ? doc : url.endsWith("/alignment") ? { available: false, job: null } : null) };
+  });
+
+  render(<TranscriptReview meetingId="42" />);
+  fireEvent.click(screen.getByRole("button", { name: "Review transcript" }));
+  await screen.findByLabelText(/Corrected transcript/);
+  fireEvent.click(screen.getByText(/Batch fix misheard word/));
+  fireEvent.change(screen.getByLabelText("Misheard word or phrase"), { target: { value: "ti na" } });
+  fireEvent.change(screen.getByLabelText("Replace with"), { target: { value: "TINA" } });
+  fireEvent.click(screen.getByRole("button", { name: "Replace all (2)" }));
+  await screen.findByText(/Replaced 2 occurrence\(s\) across 2 segment\(s\)/);
+
+  // First Undo reverts s2 then hits transient error on s1 -> keeps only 1 remaining item on undo stack
+  fireEvent.click(screen.getByRole("button", { name: "Undo last batch (2)" }));
+  await screen.findByText(/Undid 1 segment\(s\) before error \(1 remaining\)/);
+  expect(doc.segments[1].text).toBe("Ti na hai.");
+  expect(doc.segments[0].text).toBe("TINA một.");
+
+  // Clicking Undo again finishes reverting s1 and clears the stack
+  fireEvent.click(screen.getByRole("button", { name: "Undo last batch (1)" }));
+  await screen.findByText(/Undid "ti na" → "TINA" across 1 segment\(s\)/);
+  expect(doc.segments[0].text).toBe("Ti na một.");
+  expect(screen.queryByRole("button", { name: /Undo last batch/ })).toBeNull();
+});

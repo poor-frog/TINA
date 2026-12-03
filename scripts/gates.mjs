@@ -847,7 +847,7 @@ function sourceMatches(re, filesOnly = false) {
       filesOnly ? "-l" : "-n", "-E", "-e", re, "--",
       "core/**/*.py", "core/**/*.ts", "core/**/*.tsx", "clients/**/*.py", "clients/**/*.ts", "clients/**/*.tsx",
       ":(exclude)**/node_modules/**", ":(exclude)**/dist/**", ":(exclude)**/tests/**",
-      ":(exclude)**/eval/**", ":(exclude)**/*.test.*"], { cwd: ROOT, encoding: "utf8", stdio: "pipe" })
+      ":(exclude)**/eval/**", ":(exclude)**/*.test.*"], { cwd: ROOT, encoding: "utf8", stdio: "pipe", maxBuffer: 16 * 1024 * 1024 })
       .split("\n").filter(Boolean);
   } catch (e) {
     if (e.status === 1) return []; // git grep's documented no-match result

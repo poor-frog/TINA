@@ -35,6 +35,8 @@ describe("workspace pilot", () => {
       expect(pilotRouteEnabled("meeting/jitsi-hosts")).toBe(stage !== "closed");
       expect(pilotRouteEnabled("meeting/relay-health")).toBe(stage !== "closed");
       expect(pilotRouteEnabled("meeting-translations/14")).toBe(stage !== "closed");
+      expect(pilotRouteEnabled("translation-glossary")).toBe(stage !== "closed");
+      expect(pilotRouteEnabled("translation-glossary/terms")).toBe(stage !== "closed");
       expect(pilotRouteEnabled("discussion-reviews/14")).toBe(stage !== "closed");
       expect(pilotRouteEnabled("workspace/members")).toBe(["wiki", "routines"].includes(stage));
       expect(pilotRouteEnabled("workspace/search")).toBe(["wiki", "routines"].includes(stage));

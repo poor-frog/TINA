@@ -17,6 +17,7 @@ import { BEDROCK_REGIONS, fallbackChoicesForMode } from "./modelCatalog";
 import { AsrStatusPanel } from "./asrStatus";
 import { TranscriptionPicker } from "./transcriptionPicker";
 import { VoiceSettings } from './voiceSettings';
+import { WordListCard } from './WordListCard';
 import { workspacePilotMode } from "../app/mode";
 import { WorkspaceChatGPTConnection } from "./WorkspaceChatGPTConnection";
 import transcriptionStyles from "./transcriptionPicker.module.css";
@@ -25,7 +26,7 @@ import modelStyles from "./agentModelSettings.module.css";
 import { apiModelProvider, canSaveModelPrefs, getModelPrefs, setModelPrefs, getTranscriptionPrefs, setTranscriptionPrefs, getGlobalSetting, setGlobalSetting, testModels, testTranscription, type ConfigTestResult } from "./settingsApi";
 import { getAsrRuntime, setAsrRuntime, type AsrRuntime } from "./settingsApi";
 
-type SectionId = "calendar" | "models" | "voice" | "asr" | "tokens" | "github" | "account";
+type SectionId = "calendar" | "models" | "word-list" | "voice" | "asr" | "tokens" | "github" | "account";
 type ModelSettingsScope = "agent" | "transcription" | "global";
 // shortcut: recognize legacy custom URLs; managed VieGem selections resolve their endpoint on the server.
 const TRANSCRIPTION_PRESETS: Record<string, { url: string; label: string }> = {
@@ -54,6 +55,7 @@ function transcriptionDisplay(value: { backend?: string | null; url?: string | n
 const SECTIONS: Array<{ id: SectionId; label: string }> = [
   { id: "calendar", label: "Calendar" },
   { id: "models", label: "Models" },
+  { id: "word-list", label: "Word list" },
   { id: "voice", label: "Voice assistant" },
   { id: "asr", label: "ASR status" },
   { id: "tokens", label: "API tokens" },
@@ -62,16 +64,17 @@ const SECTIONS: Array<{ id: SectionId; label: string }> = [
 ];
 const SECTION_GROUPS: Array<{ label: string; ids: SectionId[] }> = [
   { label: "Workspace", ids: ["calendar"] },
-  { label: "AI & capture", ids: ["models", "voice", "asr"] },
+  { label: "AI & capture", ids: ["models", "word-list", "voice", "asr"] },
   { label: "Connections", ids: ["tokens", "github"] },
   { label: "Profile", ids: ["account"] },
 ];
 const SECTION_ICONS: Record<SectionId, string> = {
-  calendar: "cal", models: "gear", voice: "mic", asr: "radio", tokens: "key", github: "github", account: "user",
+  calendar: "cal", models: "gear", "word-list": "check", voice: "mic", asr: "radio", tokens: "key", github: "github", account: "user",
 };
 const SECTION_SEARCH_TERMS: Record<SectionId, string> = {
   calendar: "calendar meeting schedule",
   models: "models agent transcription speech to text backend provider stt",
+  "word-list": "word list glossary vocabulary terms homophone translation subtitles asr",
   voice: 'voice wake word wakeword kws tts tina',
   asr: "asr recognition speech health backend",
   tokens: "api tokens credentials key secret",
@@ -81,6 +84,7 @@ const SECTION_SEARCH_TERMS: Record<SectionId, string> = {
 const SECTION_DESCRIPTIONS: Record<SectionId, string> = {
   calendar: "Manage the calendars connected to TINA.",
   models: "Choose the services behind agent replies, meeting notes and speech-to-text.",
+  "word-list": "Save recurring names and domain terms so live translations spell them right automatically.",
   voice: "A familiar voice, ready when you need it.",
   asr: "View the speech recognition services available to this deployment.",
   tokens: "Manage API tokens used to connect clients and integrations.",
@@ -661,6 +665,7 @@ export function SettingsBody({ hideHeading = false }: { hideHeading?: boolean } 
   const bodies: Record<SectionId, ReactNode> = {
     calendar: <CalendarConnectionsPanel />,
     models: <ModelsSection />,
+    "word-list": <WordListCard />,
     voice: <VoiceSettings />,
     asr: <AsrStatusPanel />,
     tokens: <TokensPanel />,

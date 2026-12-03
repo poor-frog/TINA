@@ -9,6 +9,7 @@ import { CalendarConnectionsPanel } from "../surfaces/calendarConnections";
 import { VoiceSettings } from "../surfaces/voiceSettings";
 import { AsrStatusPanel } from "../surfaces/asrStatus";
 import { GitHubTokenCard, TokensPanel } from "../surfaces/tokens";
+import { WordListCard } from "../surfaces/WordListCard";
 import { WebAvatar } from "./Avatar";
 import { WebIcon, type WebIconName } from "./Icons";
 import { SharedWorkspacesPanel } from "./SharedWorkspacesPanel";
@@ -19,6 +20,7 @@ import type { WebUser } from "./useWebIdentity";
 export type SettingsWorkspace = "personal" | "team";
 export type SettingsSectionId =
   | "calendar"
+  | "word-list"
   | "models"
   | "voice"
   | "tokens"
@@ -60,6 +62,15 @@ const SECTIONS: readonly SectionDef[] = [
     description: "Connect Google or Outlook to see upcoming meetings. Enable Auto-join for the calendars where you want TINA to join.",
     icon: "calendar",
     keywords: "calendar google microsoft outlook schedule auto join meeting recording",
+  },
+  {
+    id: "word-list",
+    workspace: "personal",
+    group: "Meetings",
+    label: "Word List & Glossary",
+    description: "Save names, product terms, and homophone fixes so live translation and ASR refinement spell them accurately in every meeting.",
+    icon: "listChecks",
+    keywords: "word list glossary vocabulary terms homophone translation subtitles asr spelling",
   },
   {
     id: "models",
@@ -346,6 +357,12 @@ export function SettingsView({
         return (
           <div className="tina-web-settings-card tina-web-settings-embed">
             <CalendarConnectionsPanel />
+          </div>
+        );
+      case "word-list":
+        return (
+          <div className="tina-web-settings-stack">
+            <WordListCard />
           </div>
         );
       case "models":

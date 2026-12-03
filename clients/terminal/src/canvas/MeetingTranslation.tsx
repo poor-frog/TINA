@@ -109,8 +109,19 @@ export function useMeetingTranslation(meetingId: string, language: TranscriptLan
       if (polling || advancing) { queuedNudge = true; return; }
       schedule(0);
     };
+    const onTranscriptCorrected = (event: Event) => {
+      const detail = (event as CustomEvent<{ meetingId?: string | number }>).detail;
+      if (detail?.meetingId == null || String(detail.meetingId) !== String(meetingId)) return;
+      nudgeRef.current();
+    };
+    window.addEventListener("tina:transcript-corrected", onTranscriptCorrected);
     void poll();
-    return () => { nudgeRef.current = () => {}; abort.abort(); clearTimeout(timer); };
+    return () => {
+      window.removeEventListener("tina:transcript-corrected", onTranscriptCorrected);
+      nudgeRef.current = () => {};
+      abort.abort();
+      clearTimeout(timer);
+    };
   }, [meetingId, language, valid, retry]);
   return { snapshot: snapshot?.meeting_id === Number(meetingId) ? snapshot : null, error,
     retry: () => { retryRequested.current = true; setRetry(n => n + 1); }, valid };

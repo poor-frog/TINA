@@ -14,12 +14,17 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from typing import Annotated
 
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from control_plane.meeting_knowledge import meeting_get
-from shared.translation_prompt import extract_meeting_context
+from shared.translation_prompt import (
+    MAX_USER_GLOSSARY_TERMS,
+    extract_meeting_context,
+    normalize_glossary_terms,
+)
 from shared.translation_text import TRANSLATION_FAILURE_STATUS, visible_translation
 from shared.translation_groups import TAIL_QUIET_SECONDS, phrases, source_fingerprint, tail_fingerprint
 
@@ -28,6 +33,12 @@ class Advance(BaseModel):
     model_config = ConfigDict(extra='forbid')
     retry: bool = False
     segment_ids: list[str] = Field(default_factory=list, max_length=128)
+
+
+class GlossaryUpdate(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    terms: list[Annotated[str, Field(max_length=128)]] | None = Field(default=None, max_length=128)
+    text: str | None = Field(default=None, max_length=4096)
 
 
 MAX_PHRASE_FAILURES = 3
@@ -169,6 +180,16 @@ class TranslationStore:
             self._drafts.pop(key, None)
             self._draft_attempted.pop(key, None)
 
+    def clear_owner_drafts(self, owner: str) -> None:
+        """Drop all in-memory ephemeral drafts for ``owner`` (e.g. after updating Word List mid-meeting)."""
+        with self._draft_lock:
+            for k in [k for k in self._drafts if k[0] == owner]:
+                self._drafts.pop(k, None)
+            for k in [k for k in self._draft_attempted if k[0] == owner]:
+                self._draft_attempted.pop(k, None)
+            for k in [k for k in self._draft_inflight if k[0] == owner]:
+                self._draft_inflight.pop(k, None)
+
     @contextmanager
     def connect(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -193,6 +214,10 @@ class TranslationStore:
             CREATE TABLE IF NOT EXISTS translation_services (
                 owner TEXT PRIMARY KEY, failures INTEGER DEFAULT 0, retry_at REAL DEFAULT 0,
                 error_code TEXT DEFAULT '', generation INTEGER DEFAULT 0);
+            CREATE TABLE IF NOT EXISTS translation_glossary (
+                owner TEXT PRIMARY KEY,
+                terms_json TEXT NOT NULL DEFAULT '[]',
+                updated_at REAL NOT NULL DEFAULT 0);
         ''')
         try:
             if connection.execute('PRAGMA user_version').fetchone()[0] < 1:
@@ -425,6 +450,64 @@ class TranslationStore:
     def finish(self, owner, meeting, token, group, translated, error_code=None, *, current=True):
         self.finish_batch(owner, meeting, token, [(group, translated, error_code, current)])
 
+    def get_glossary(self, owner: str) -> tuple[list[str], float | None]:
+        with self.connect() as db:
+            row = db.execute(
+                'SELECT terms_json, updated_at FROM translation_glossary WHERE owner=?',
+                (owner,),
+            ).fetchone()
+        if not row:
+            return [], None
+        try:
+            parsed = json.loads(row['terms_json'])
+        except (TypeError, ValueError):
+            parsed = []
+        terms = normalize_glossary_terms(parsed if isinstance(parsed, list) else [])
+        updated_at = float(row['updated_at']) if row['updated_at'] else None
+        return terms, updated_at
+
+    def save_glossary(self, owner: str, raw: list[str] | str | None) -> tuple[list[str], float]:
+        terms = normalize_glossary_terms(raw, max_terms=MAX_USER_GLOSSARY_TERMS)
+        now = time.time()
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute(
+                'INSERT OR REPLACE INTO translation_glossary(owner, terms_json, updated_at) VALUES (?,?,?)',
+                (owner, json.dumps(terms, ensure_ascii=False), now),
+            )
+            db.commit()
+        return terms, now
+
+    def add_glossary_terms(self, owner: str, raw: list[str] | str | None) -> tuple[list[str], float, int]:
+        incoming = normalize_glossary_terms(raw, max_terms=MAX_USER_GLOSSARY_TERMS)
+        now = time.time()
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute(
+                'SELECT terms_json, updated_at FROM translation_glossary WHERE owner=?',
+                (owner,),
+            ).fetchone()
+            existing: list[str] = []
+            prev_ts = float(row['updated_at']) if row and row['updated_at'] else None
+            if row:
+                try:
+                    parsed = json.loads(row['terms_json'])
+                    if isinstance(parsed, list):
+                        existing = normalize_glossary_terms(parsed, max_terms=MAX_USER_GLOSSARY_TERMS)
+                except (TypeError, ValueError):
+                    existing = []
+            merged = normalize_glossary_terms(existing + incoming, max_terms=MAX_USER_GLOSSARY_TERMS)
+            added = max(0, len(merged) - len(existing))
+            if added > 0 or row is None:
+                db.execute(
+                    'INSERT OR REPLACE INTO translation_glossary(owner, terms_json, updated_at) VALUES (?,?,?)',
+                    (owner, json.dumps(merged, ensure_ascii=False), now),
+                )
+                db.commit()
+                return merged, now, added
+            db.commit()
+            return merged, (prev_ts or now), 0
+
 
 def register(app, subject_of, root: Path, meeting_api_url: str, complete, *, draft_complete=None, draft_enabled_check=None):
     # Outside workspace Git trees; persisted by the existing agent workspace volume.
@@ -440,7 +523,7 @@ def register(app, subject_of, root: Path, meeting_api_url: str, complete, *, dra
                 return False
         return True
 
-    def load(request, meeting_id):
+    def load(request, meeting_id, *, include_context: bool = True):
         if meeting_id < 1:
             raise HTTPException(422, 'Invalid meeting')
         subject = subject_of(request)
@@ -454,12 +537,38 @@ def register(app, subject_of, root: Path, meeting_api_url: str, complete, *, dra
         segments.sort(key=lambda row: row.get('start_ms', 0))
         live = meeting.get('status') not in {'completed', 'stopped', 'failed', 'past', 'cancelled'}
         store.observe(subject, meeting_id, segments)
-        meeting_ctx = extract_meeting_context(meeting, segments)
+        meeting_ctx = None
+        if include_context:
+            user_terms, _ = store.get_glossary(subject)
+            meeting_ctx = extract_meeting_context(meeting, segments, user_glossary=user_terms)
         return subject, segments, live, meeting_ctx
+
+    @app.get('/api/translation-glossary')
+    def read_glossary(request: Request):
+        subject = subject_of(request)
+        terms, updated_at = store.get_glossary(subject)
+        return {'terms': terms, 'max_terms': MAX_USER_GLOSSARY_TERMS, 'updated_at': updated_at}
+
+    @app.put('/api/translation-glossary')
+    def write_glossary(request: Request, body: GlossaryUpdate):
+        subject = subject_of(request)
+        raw = body.terms if body.terms is not None else (body.text or '')
+        terms, updated_at = store.save_glossary(subject, raw)
+        store.clear_owner_drafts(subject)
+        return {'terms': terms, 'max_terms': MAX_USER_GLOSSARY_TERMS, 'updated_at': updated_at}
+
+    @app.post('/api/translation-glossary/terms')
+    def append_glossary_terms(request: Request, body: GlossaryUpdate):
+        subject = subject_of(request)
+        raw = body.terms if body.terms is not None else (body.text or '')
+        terms, updated_at, added = store.add_glossary_terms(subject, raw)
+        if added > 0:
+            store.clear_owner_drafts(subject)
+        return {'terms': terms, 'max_terms': MAX_USER_GLOSSARY_TERMS, 'updated_at': updated_at, 'added': added}
 
     @app.get('/api/meeting-translations/{meeting_id}')
     def read(request: Request, meeting_id: int):
-        subject, segments, live, _ = load(request, meeting_id)  # Reauthorize even a fully cached archive.
+        subject, segments, live, _ = load(request, meeting_id, include_context=False)  # Reauthorize without reading glossary on GET poll.
         return store.snapshot(subject, meeting_id, segments, live, draft_enabled=is_draft_enabled())
 
     def _maybe_draft_waiting_tail(request, subject, meeting_id, state, live, meeting_ctx):
@@ -606,7 +715,7 @@ def register(app, subject_of, root: Path, meeting_api_url: str, complete, *, dra
         try:
             # Reauthorize and reread after inference: edits, deletion or regrouping
             # while a model was running must not publish an old response.
-            _, segments, live, meeting_ctx = load(request, meeting_id)
+            _, segments, live, meeting_ctx = load(request, meeting_id, include_context=live and draft_on)
             latest = store.snapshot(subject, meeting_id, segments, live, draft_enabled=draft_on)
             latest_ready = {row['group_id']: source_fingerprint(row) for row in latest['groups'] if row['ready']}
             for missing in claimed_groups:
@@ -623,3 +732,5 @@ def register(app, subject_of, root: Path, meeting_api_url: str, complete, *, dra
             _maybe_draft_waiting_tail(request, subject, meeting_id, updated, live, meeting_ctx)
             updated = store.snapshot(subject, meeting_id, segments, live, draft_enabled=draft_on)
         return updated
+
+    return store

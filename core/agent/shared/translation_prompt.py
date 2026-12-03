@@ -33,24 +33,55 @@ _TERM_TOKEN_RE = re.compile(
 )
 
 
+_CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]+")
+MAX_USER_GLOSSARY_TERMS = 64
+MAX_PROMPT_GLOSSARY_TERMS = 32
+
+
 def _neutralize_delimiter_tags(value: str) -> str:
     return _DELIMITER_TAG_RE.sub("", value)
 
 
-def _add_glossary_term(bucket: list[str], seen: set[str], raw: object, *, max_terms: int = 25) -> None:
+def _add_glossary_term(bucket: list[str], seen: dict[str, bool], raw: object, *, max_terms: int = MAX_PROMPT_GLOSSARY_TERMS) -> None:
     if len(bucket) >= max_terms or not isinstance(raw, str):
         return
-    term = " ".join(_neutralize_delimiter_tags(raw).split()).strip(" ,;:.()[]{}\"'")
+    cleaned = _CONTROL_CHAR_RE.sub(" ", _neutralize_delimiter_tags(raw))
+    term = " ".join(cleaned.split()).strip(" ,;:.()[]{}\"'")
     if len(term) < 2 or len(term) > 64:
         return
     key = term.lower()
     if key in seen or _GENERIC_SPEAKER_RE.match(term):
         return
-    seen.add(key)
+    seen[key] = True
     bucket.append(term)
 
 
-def _extract_terms_from_text(bucket: list[str], seen: set[str], text: str, *, max_terms: int = 25) -> None:
+def normalize_glossary_terms(raw: list[str] | tuple[str, ...] | str | None, *, max_terms: int = MAX_USER_GLOSSARY_TERMS) -> list[str]:
+    """Sanitize, deduplicate, and bound a user/meeting glossary list (supports multiline/comma input)."""
+    if raw is None:
+        return []
+    entries: list[object]
+    if isinstance(raw, str):
+        entries = re.split(r"[,;\r\n]+", raw)
+    elif isinstance(raw, (list, tuple)):
+        entries = []
+        for item in raw:
+            if isinstance(item, str) and ("\n" in item or "\r" in item):
+                entries.extend(re.split(r"[\r\n]+", item))
+            else:
+                entries.append(item)
+    else:
+        return []
+    bucket: list[str] = []
+    seen: dict[str, bool] = {}
+    for entry in entries:
+        _add_glossary_term(bucket, seen, entry, max_terms=max_terms)
+        if len(bucket) >= max_terms:
+            break
+    return bucket
+
+
+def _extract_terms_from_text(bucket: list[str], seen: dict[str, bool], text: str, *, max_terms: int = MAX_PROMPT_GLOSSARY_TERMS) -> None:
     if not text or len(bucket) >= max_terms:
         return
     for m in _TERM_TOKEN_RE.finditer(text):
@@ -59,18 +90,28 @@ def _extract_terms_from_text(bucket: list[str], seen: set[str], text: str, *, ma
             _add_glossary_term(bucket, seen, token, max_terms=max_terms)
 
 
-def extract_meeting_context(meeting: dict | None, segments: list[dict] | None = None) -> dict | None:
+def extract_meeting_context(
+    meeting: dict | None,
+    segments: list[dict] | None = None,
+    *,
+    user_glossary: list[str] | None = None,
+) -> dict | None:
     """Build compact, sanitized topic + summary + glossary context from an already-fetched meeting row.
 
-    Mirrors Cicada's ``fixing_prompt`` context (topic, word list, summary, names) using zero extra
-    network round-trips so live translation can fix ASR homophone slips and keep proper nouns consistent.
+    Mirrors Cicada's ``fixing_prompt`` context (topic, persistent user word list, summary, names) using
+    zero extra network round-trips so live translation can fix ASR homophone slips and keep proper nouns
+    consistent. User-configured Word List entries take priority over auto-extracted tokens.
     """
-    if not isinstance(meeting, dict) and not segments:
+    if not isinstance(meeting, dict) and not segments and not user_glossary:
         return None
     topic = ""
     summary_parts: list[str] = []
     glossary: list[str] = []
-    seen: set[str] = set()
+    seen: dict[str, bool] = {}
+
+    if user_glossary:
+        for entry in user_glossary[:MAX_PROMPT_GLOSSARY_TERMS]:
+            _add_glossary_term(glossary, seen, entry, max_terms=MAX_PROMPT_GLOSSARY_TERMS)
 
     if isinstance(meeting, dict):
         raw_title = meeting.get("title") or meeting.get("name") or ""
@@ -81,10 +122,10 @@ def extract_meeting_context(meeting: dict | None, segments: list[dict] | None = 
         for key in ("glossary", "word_list", "terms"):
             raw_list = data.get(key)
             if isinstance(raw_list, list):
-                for entry in raw_list[:30]:
+                for entry in raw_list[:32]:
                     _add_glossary_term(glossary, seen, entry)
             elif isinstance(raw_list, str):
-                for entry in re.split(r"[,;\n]+", raw_list)[:30]:
+                for entry in re.split(r"[,;\n]+", raw_list)[:32]:
                     _add_glossary_term(glossary, seen, entry)
         live_assist = data.get("live_assist") if isinstance(data.get("live_assist"), dict) else {}
         goal = live_assist.get("goal") if isinstance(live_assist.get("goal"), dict) else {}
@@ -123,7 +164,7 @@ def extract_meeting_context(meeting: dict | None, segments: list[dict] | None = 
     if summary:
         out["summary"] = summary
     if glossary:
-        out["glossary"] = glossary[:25]
+        out["glossary"] = glossary[:MAX_PROMPT_GLOSSARY_TERMS]
     return out or None
 
 
@@ -139,10 +180,7 @@ def _sanitize_meeting_context(meeting_context: dict | None) -> dict | None:
         out["summary"] = " ".join(_neutralize_delimiter_tags(summary).split())[:400]
     raw_glossary = meeting_context.get("glossary")
     if isinstance(raw_glossary, list):
-        terms: list[str] = []
-        seen: set[str] = set()
-        for entry in raw_glossary[:30]:
-            _add_glossary_term(terms, seen, entry)
+        terms = normalize_glossary_terms(raw_glossary, max_terms=MAX_PROMPT_GLOSSARY_TERMS)
         if terms:
             out["glossary"] = terms
     return out or None
@@ -258,10 +296,7 @@ def translate_draft_fragment(
     )
     lines: list[str] = []
     if glossary:
-        clean_terms: list[str] = []
-        seen: set[str] = set()
-        for entry in glossary[:15]:
-            _add_glossary_term(clean_terms, seen, entry, max_terms=15)
+        clean_terms = normalize_glossary_terms(glossary, max_terms=15)
         if clean_terms:
             lines.append("Terms: " + "; ".join(clean_terms))
     if isinstance(speaker, str) and speaker.strip():

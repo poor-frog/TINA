@@ -172,3 +172,42 @@ it('rejects same-text translations from a previous canonical revision', () => {
   const groups = [group([{ segment_id: 'a', source_text: 'Xin chào.', revision: 0 }], 'Stale English')];
   expect(projectTranslationGroups([{ id: 'a', text: 'Xin chào.', revision: 1 }], groups)[0].translation).toBeUndefined();
 });
+
+it('nudges re-translation immediately when tina:transcript-corrected fires for the meeting', async () => {
+  let corrected = false;
+  let retranslated = false;
+  const fetcher = vi.fn(async (_url: string, init?: RequestInit) => {
+    if (init?.method === 'POST') retranslated = true;
+    const text = !corrected ? 'Ti na is running.' : retranslated ? 'TINA is running.' : null;
+    const status = text ? 'complete' : 'pending';
+    return {
+      ok: true,
+      json: async () => ({
+        version: 'meeting-translation.v2',
+        meeting_id: 6,
+        status,
+        total: 1,
+        completed: text ? 1 : 0,
+        retry_after: 0,
+        can_advance: !text,
+        groups: [{ ...group([{ segment_id: 'a', source_text: corrected ? 'TINA đang chạy.' : 'Ti na đang chạy.', revision: corrected ? 1 : 0 }], text), status }],
+      }),
+    };
+  });
+  vi.stubGlobal('fetch', fetcher);
+  render(<Viewer meeting="6" />);
+  fireEvent.change(screen.getByRole('combobox', { name: 'Transcript language' }), { target: { value: 'bilingual' } });
+  await waitFor(() => expect(screen.getByText('Ti na is running.')).toBeTruthy());
+
+  // Events missing meetingId or for another meeting must not nudge this meeting
+  const callsBeforeNoise = fetcher.mock.calls.length;
+  window.dispatchEvent(new CustomEvent('tina:transcript-corrected', { detail: {} }));
+  window.dispatchEvent(new CustomEvent('tina:transcript-corrected', { detail: { meetingId: '999' } }));
+  await new Promise((r) => setTimeout(r, 20));
+  expect(fetcher.mock.calls.length).toBe(callsBeforeNoise);
+
+  corrected = true;
+  window.dispatchEvent(new CustomEvent('tina:transcript-corrected', { detail: { meetingId: '6' } }));
+  await waitFor(() => expect(screen.getByText('TINA is running.')).toBeTruthy());
+  expect(fetcher.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(true);
+});

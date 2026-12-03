@@ -14,7 +14,7 @@ export function pilotRouteEnabled(path: string, method?: string): boolean {
   const stage = process.env.TINA_WORKSPACE_PILOT_STAGE;
   if (stage !== "chat" && stage !== "wiki" && stage !== "routines") return false;
   if (path.split("/").some(seg => !/^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$/.test(seg))) return false;
-  if (/^(chat(?:\/(?:reset|stop|approval))?|sessions(?:\/[^/]+\/history)?|models(?:\/(?:test|catalog|openai\/catalog))?|dictation\/(?:polish|translate)|meeting\/(?:process|jitsi-hosts|relay-health)|meeting-translations\/[^/]+|discussion-reviews\/[^/]+|workspace\/meeting-knowledge\/[^/]+(?:\/(?:ask|apply|facts\/review|answers\/[^/]+|source-profiles(?:\/remove)?|voice-drafts(?:\/[^/]+\/review)?))?)$/.test(path)) return true;
+  if (/^(chat(?:\/(?:reset|stop|approval))?|sessions(?:\/[^/]+\/history)?|models(?:\/(?:test|catalog|openai\/catalog))?|dictation\/(?:polish|translate)|meeting\/(?:process|jitsi-hosts|relay-health)|meeting-translations\/[^/]+|translation-glossary(?:\/terms)?|discussion-reviews\/[^/]+|workspace\/meeting-knowledge\/[^/]+(?:\/(?:ask|apply|facts\/review|answers\/[^/]+|source-profiles(?:\/remove)?|voice-drafts(?:\/[^/]+\/review)?))?)$/.test(path)) return true;
   if (stage === "chat") return false;
   if (method?.toUpperCase() === "DELETE" && /^workspace\/[^/]+$/.test(path)) {
     const slug = path.slice("workspace/".length);

@@ -2199,8 +2199,11 @@ def create_app(
     @app.post("/api/dictation/translate")
     def translate_dictation(body: DictationTranslateBody, request: Request):
         """Translate confirmed transcript text through the user's tool-less CompletionPort."""
+        user_terms, _ = translation_store.get_glossary(subject_of(request))
+        meeting_ctx = {"glossary": user_terms} if user_terms else None
         translated = _transcript_completion(
             request, text=body.text, task="translate", target_language=body.target_language,
+            meeting_context=meeting_ctx,
         )
         return {"translated_text": translated}
 
@@ -2242,7 +2245,7 @@ def create_app(
 
     from shared.translation_draft import draft_provider_mode
 
-    register_meeting_translation(
+    translation_store = register_meeting_translation(
         app, subject_of, wsr.root, settings.meeting_api_url if settings else '',
         _translate_meeting_phrase,
         draft_complete=_draft_meeting_phrase if direct_translate else None,
