@@ -59,6 +59,7 @@ class SyncState:
     remotes: tuple[tuple[str, str], ...] = ()
     branch: str = "main"
     has_routines: bool = False
+    tar_files: frozenset[str] = frozenset()
 
 
 def s3_prefix_for_mount(root: Path, path: Path) -> tuple[str, str]:
@@ -254,30 +255,156 @@ def _dir_content_digest(work_dir: Path) -> str:
     return h.hexdigest()
 
 
+def _has_symlink_ancestor(path: Path, root_resolved: Path) -> bool:
+    """True if any parent directory strictly between ``root_resolved`` and ``path`` is a symlink."""
+    cur = path.parent
+    while cur != root_resolved and root_resolved in cur.parents:
+        if cur.is_symlink():
+            return True
+        cur = cur.parent
+    return False
+
+
+def _list_tar_rel_files(work_dir: Path) -> frozenset[str]:
+    """Snapshot relative POSIX paths of regular files in a tar-backed workspace (for delete tracking)."""
+    if not work_dir.exists():
+        return frozenset()
+    work_r = work_dir.resolve()
+    out: set[str] = set()
+    for dirpath, dirs, files in os.walk(work_r, topdown=True, followlinks=False):
+        cur = Path(dirpath)
+        rel_dir = "" if cur == work_r else cur.relative_to(work_r).as_posix()
+        kept_dirs: list[str] = []
+        for d in dirs:
+            rel = f"{rel_dir}/{d}" if rel_dir else d
+            if _is_excluded_system_path(rel):
+                continue
+            if (cur / d).is_symlink():
+                continue
+            kept_dirs.append(d)
+        dirs[:] = kept_dirs
+        for f in files:
+            rel = f"{rel_dir}/{f}" if rel_dir else f
+            if _is_excluded_system_path(rel):
+                continue
+            p = cur / f
+            if not p.is_symlink() and p.is_file():
+                out.add(rel)
+    return frozenset(out)
+
+
 def _safe_extract_tar(archive: Path, dest: Path) -> None:
     dest_r = dest.resolve()
     dest_r.mkdir(parents=True, exist_ok=True)
     with tarfile.open(archive, "r:gz") as tf:
         for member in tf.getmembers():
-            name = member.name
-            if not name or name in (".", "./"):
+            raw_name = member.name
+            if not raw_name or raw_name in (".", "./"):
                 continue
+            # Only allow regular files, directories, symlinks, and validated hardlinks (block devices/FIFOs).
+            if not (member.isreg() or member.isdir() or member.issym() or member.islnk()):
+                continue
+            name = raw_name
+            while name.startswith("./"):
+                name = name[2:]
+            if not name or name == ".":
+                continue
+            name_path = Path(name)
+            if name_path.is_absolute() or ".." in name_path.parts:
+                raise ValueError(f"tar path traversal blocked: {raw_name}")
             if _is_excluded_system_path(name):
                 continue
+            raw_target = dest_r / name_path
+            if _has_symlink_ancestor(raw_target, dest_r):
+                raise ValueError(f"tar symlink ancestor traversal blocked: {raw_name}")
             try:
-                target = (dest_r / name).resolve()
+                parent_r = raw_target.parent.resolve()
             except (OSError, RuntimeError):
                 continue
-            if target != dest_r and dest_r not in target.parents:
-                raise ValueError(f"tar path traversal blocked: {name}")
-            if member.issym() or member.islnk():
+            if parent_r != dest_r and dest_r not in parent_r.parents:
+                raise ValueError(f"tar path traversal blocked: {raw_name}")
+            target = parent_r / raw_target.name
+            if target == dest_r or dest_r not in target.parents:
+                raise ValueError(f"tar path traversal blocked: {raw_name}")
+
+            if member.isdir():
+                if target.is_symlink():
+                    continue
+                if target.is_file():
+                    target.unlink()
+                target.mkdir(parents=True, exist_ok=True)
+                # Strip SUID/SGID/sticky (0o7000) and ensure owner rwx so 0o000 never wedges cleanup.
+                safe_dir_mode = (member.mode & 0o777) | 0o700
                 try:
-                    link_target = (target.parent / member.linkname).resolve()
+                    os.chmod(target, safe_dir_mode)
+                except OSError:
+                    pass
+            elif member.issym():
+                link_str = member.linkname
+                if not link_str or Path(link_str).is_absolute():
+                    continue
+                try:
+                    link_target = (target.parent / link_str).resolve()
                 except (OSError, RuntimeError):
                     continue
                 if link_target == target or (link_target != dest_r and dest_r not in link_target.parents):
                     continue  # drop self-looping or escaping symlinks
-            tf.extract(member, path=dest_r, filter="fully_trusted")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if target.is_symlink() or target.is_file():
+                    target.unlink()
+                elif target.is_dir():
+                    shutil.rmtree(target)
+                os.symlink(link_str, target)
+            elif member.islnk():
+                # In tar archives, hardlink linkname is relative to extraction root dest_r (not target.parent).
+                link_str = member.linkname
+                while link_str.startswith("./"):
+                    link_str = link_str[2:]
+                link_path = Path(link_str) if link_str else None
+                if link_path is None or link_path.is_absolute() or ".." in link_path.parts:
+                    continue
+                raw_link = dest_r / link_path
+                if _has_symlink_ancestor(raw_link, dest_r) or raw_link.is_symlink():
+                    continue
+                try:
+                    link_target = raw_link.resolve()
+                except (OSError, RuntimeError):
+                    continue
+                if (
+                    link_target == target
+                    or link_target == dest_r
+                    or dest_r not in link_target.parents
+                    or not link_target.is_file()
+                ):
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if target.is_symlink() or target.is_file():
+                    target.unlink()
+                elif target.is_dir():
+                    shutil.rmtree(target)
+                os.link(link_target, target)
+            elif member.isreg():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                if target.is_symlink():
+                    target.unlink()
+                elif target.is_dir():
+                    shutil.rmtree(target)
+                src_fh = tf.extractfile(member)
+                if src_fh is None:
+                    continue
+                with src_fh, target.open("wb") as out:
+                    shutil.copyfileobj(src_fh, out, length=128 * 1024)
+                # Strip SUID/SGID/sticky (0o7000) and guarantee owner rw (avoid 0o000 wedged files).
+                safe_file_mode = (member.mode & 0o777) | 0o600
+                try:
+                    os.chmod(target, safe_file_mode)
+                except OSError:
+                    pass
+                if member.mtime and member.mtime > 0:
+                    try:
+                        os.utime(target, (member.mtime, member.mtime))
+                    except OSError:
+                        pass
 
 
 def _create_tar(work_dir: Path, archive: Path) -> None:
@@ -402,6 +529,15 @@ def pull_workspace(
         has_routines=bool(head.get("has_routines", False)),
     )
     if current_state is not None and current_state.etag == etag and dest_dir.exists():
+        if kind == "tar":
+            tar_files = current_state.tar_files or _list_tar_rel_files(dest_dir)
+            new_state = SyncState(
+                prefix=new_state.prefix, kind=new_state.kind, rev=new_state.rev,
+                etag=new_state.etag, head_sha=new_state.head_sha,
+                policy_sha=new_state.policy_sha, remotes=new_state.remotes,
+                branch=new_state.branch, has_routines=new_state.has_routines,
+                tar_files=tar_files,
+            )
         return new_state, False
 
     bundle_key = head["bundle_key"]
@@ -429,6 +565,13 @@ def pull_workspace(
             except Exception:
                 shutil.rmtree(staged, ignore_errors=True)
                 raise
+            new_state = SyncState(
+                prefix=new_state.prefix, kind=new_state.kind, rev=new_state.rev,
+                etag=new_state.etag, head_sha=new_state.head_sha,
+                policy_sha=new_state.policy_sha, remotes=new_state.remotes,
+                branch=new_state.branch, has_routines=new_state.has_routines,
+                tar_files=_list_tar_rel_files(dest_dir),
+            )
     return new_state, True
 
 
@@ -461,7 +604,8 @@ def _merge_remote_git_bundle(
     proc = _git(work_dir, "merge", "--no-edit", ref_target, check=False, extra_env=merge_env)
     if proc.returncode == 0:
         return
-    # Merge conflict: never drop user's work — save conflicting local files into kg/conflicts/
+    # Merge conflict: never drop user's non-conflicting commits/files — save conflicting local
+    # versions into kg/conflicts/ and re-merge with `-X theirs` so remote wins ONLY on conflicts.
     unmerged = [
         ln.strip()
         for ln in _git(work_dir, "diff", "--name-only", "--diff-filter=U", check=False).stdout.splitlines()
@@ -480,14 +624,44 @@ def _merge_remote_git_bundle(
             )
             if show.returncode == 0:
                 saved.append((rel, show.stdout))
-    _git(work_dir, "reset", "--hard", ref_target)
+    retry = _git(work_dir, "merge", "-X", "theirs", "--no-edit", ref_target, check=False, extra_env=merge_env)
+    if retry.returncode != 0:
+        still_unmerged = [
+            ln.strip()
+            for ln in _git(work_dir, "diff", "--name-only", "--diff-filter=U", check=False).stdout.splitlines()
+            if ln.strip()
+        ]
+        if still_unmerged:
+            for rel in still_unmerged:
+                if rel not in unmerged and not rel.startswith("policy/") and local_head:
+                    show = subprocess.run(
+                        ["git", "show", f"{local_head}:{rel}"],
+                        cwd=str(work_dir), capture_output=True, check=False, env=scrubbed_git_env(),
+                    )
+                    if show.returncode == 0:
+                        saved.append((rel, show.stdout))
+                in_remote = _git(work_dir, "cat-file", "-e", f"{ref_target}:{rel}", check=False).returncode == 0
+                if in_remote:
+                    _git(work_dir, "checkout", ref_target, "--", rel, check=False)
+                else:
+                    _git(work_dir, "rm", "-f", "--ignore-unmatch", "--", rel, check=False)
+            done = _git(work_dir, "commit", "-q", "--no-edit", check=False, extra_env=merge_env)
+            if done.returncode != 0:
+                _git(work_dir, "merge", "--abort", check=False)
+                _git(work_dir, "reset", "--hard", ref_target)
+        else:
+            _git(work_dir, "merge", "--abort", check=False)
+            _git(work_dir, "reset", "--hard", ref_target)
     ts = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
     conflicts_dir = work_dir / "kg" / "conflicts"
     for rel, content in saved:
         conflicts_dir.mkdir(parents=True, exist_ok=True)
         src = Path(rel)
         safe_actor = re.sub(r"[^A-Za-z0-9_-]+", "-", actor or "user")[:32]
-        copy_name = f"{src.stem}.{safe_actor}-{ts}{src.suffix or '.md'}"
+        parent_str = src.parent.as_posix() if src.parent != Path(".") else ""
+        safe_parent = re.sub(r"[^A-Za-z0-9_-]+", "-", parent_str).strip("-")[:48] if parent_str else ""
+        prefix_part = f"{safe_parent}-{src.stem}" if safe_parent else src.stem
+        copy_name = f"{prefix_part}.{safe_actor}-{ts}{src.suffix or '.md'}"
         (conflicts_dir / copy_name).write_bytes(content)
     if saved:
         _git(work_dir, "add", "kg/conflicts")
@@ -495,19 +669,142 @@ def _merge_remote_git_bundle(
              extra_env=merge_env)
 
 
-def _merge_remote_tar_dir(work_dir: Path, remote_tar: Path) -> None:
-    """Merge missing remote files (e.g. concurrent chat threads in _system) into local dir."""
+def _merge_remote_tar_dir(
+    work_dir: Path,
+    remote_tar: Path,
+    *,
+    deleted_paths: frozenset[str] = frozenset(),
+) -> None:
+    """Merge missing remote files (e.g. concurrent chat threads in _system) into local dir.
+
+    Never follows symlinks on either the extracted remote side or destination ancestors, and
+    never resurrects files recorded in ``deleted_paths`` (locally deleted since ``base_state``).
+    """
+    work_r = work_dir.resolve()
     with tempfile.TemporaryDirectory(prefix="tina-s3-tarmerge-") as td:
         remote_dir = Path(td) / "remote"
         _safe_extract_tar(remote_tar, remote_dir)
-        for p in remote_dir.rglob("*"):
-            rel = p.relative_to(remote_dir)
-            dst = work_dir / rel
-            if p.is_dir():
-                dst.mkdir(parents=True, exist_ok=True)
-            elif p.is_file() and not dst.exists():
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(p, dst)
+        remote_r = remote_dir.resolve()
+        for dirpath, dirs, files in os.walk(remote_r, topdown=True, followlinks=False):
+            cur = Path(dirpath)
+            rel_dir = "" if cur == remote_r else cur.relative_to(remote_r).as_posix()
+            kept_dirs: list[str] = []
+            for d in sorted(dirs):
+                src_d = cur / d
+                if src_d.is_symlink():
+                    continue
+                rel = f"{rel_dir}/{d}" if rel_dir else d
+                dst_d = work_r / rel
+                if _has_symlink_ancestor(dst_d, work_r) or dst_d.is_symlink():
+                    continue
+                kept_dirs.append(d)
+                dst_d.mkdir(parents=True, exist_ok=True)
+            dirs[:] = kept_dirs
+            for f in sorted(files):
+                src_f = cur / f
+                if src_f.is_symlink() or not src_f.is_file():
+                    continue
+                rel = f"{rel_dir}/{f}" if rel_dir else f
+                if rel in deleted_paths:
+                    continue
+                dst_f = work_r / rel
+                if _has_symlink_ancestor(dst_f, work_r) or dst_f.is_symlink() or dst_f.exists():
+                    continue
+                try:
+                    dst_parent_r = dst_f.parent.resolve()
+                except (OSError, RuntimeError):
+                    continue
+                if dst_parent_r != work_r and work_r not in dst_parent_r.parents:
+                    continue
+                dst_f.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_f, dst_f, follow_symlinks=False)
+
+
+_MULTIPART_THRESHOLD_BYTES = 64 * 1024 * 1024
+
+
+def _upload_file_streaming(
+    s3: Any,
+    bucket: str,
+    key: str,
+    file_path: Path,
+    *,
+    content_type: str,
+    kms_key_id: Optional[str],
+) -> None:
+    """Stream an archive/bundle file from disk to S3 without buffering the full payload in RAM."""
+    size = file_path.stat().st_size
+    kms = _kms_kwargs(kms_key_id)
+    upload_fn = getattr(s3, "upload_fileobj", None)
+    if size > _MULTIPART_THRESHOLD_BYTES and callable(upload_fn):
+        with file_path.open("rb") as fh:
+            upload_fn(
+                fh,
+                bucket,
+                key,
+                ExtraArgs={"ContentType": content_type, **kms},
+            )
+        return
+    with file_path.open("rb") as fh:
+        s3.put_object(
+            Bucket=bucket,
+            Key=key,
+            Body=fh,
+            ContentLength=size,
+            ContentType=content_type,
+            **kms,
+        )
+
+
+def _commit_dirty_control_plane_files(work_dir: Path, *, actor: str) -> None:
+    """Commit uncommitted control-plane workspace writes (uploads, UI doc edits/moves/deletes,
+    meeting-knowledge files) before bundling so S3 never drops working-tree changes."""
+    proc = subprocess.run(
+        ["git", "status", "--porcelain=v1", "-z", "--untracked-files=all"],
+        cwd=str(work_dir), capture_output=True, check=False, env=scrubbed_git_env(),
+    )
+    if proc.returncode != 0 or not proc.stdout:
+        return
+    records = proc.stdout.split(b"\0")
+    paths: list[str] = []
+    idx = 0
+    while idx < len(records):
+        rec = records[idx]
+        idx += 1
+        if len(rec) < 4:
+            continue
+        state = rec[:2]
+        rel = os.fsdecode(rec[3:])
+        candidates = [rel]
+        if b"R" in state or b"C" in state:
+            if idx < len(records) and records[idx]:
+                candidates.append(os.fsdecode(records[idx]))
+                idx += 1
+        for p in candidates:
+            norm = p.lstrip("/")
+            if not norm or norm == ".claude" or norm.startswith(".claude/"):
+                continue
+            base = norm.rsplit("/", 1)[-1]
+            if base == ".tina-writer.lock" or base.endswith((".tmp", ".lock", ".part", ".swp")):
+                continue
+            paths.append(norm)
+    if not paths:
+        return
+    unique_paths = list(dict.fromkeys(paths))
+    for offset in range(0, len(unique_paths), 200):
+        _git(work_dir, "add", "-A", "--", *unique_paths[offset : offset + 200], check=False)
+    staged = _git(work_dir, "diff", "--cached", "--quiet", check=False)
+    if staged.returncode != 0:
+        _git(
+            work_dir, "commit", "-q", "-m", "tina: sync workspace changes",
+            check=False,
+            extra_env={
+                "GIT_AUTHOR_NAME": actor or "system",
+                "GIT_AUTHOR_EMAIL": f"{actor or 'system'}@tina.local",
+                "GIT_COMMITTER_NAME": "tina-platform",
+                "GIT_COMMITTER_EMAIL": "platform@tina.local",
+            },
+        )
 
 
 def push_workspace(
@@ -533,6 +830,11 @@ def push_workspace(
     state = base_state
     scratch_root = tmp_dir or Path(tempfile.gettempdir())
     scratch_root.mkdir(parents=True, exist_ok=True)
+    deleted_tar_paths: frozenset[str] = (
+        (base_state.tar_files - _list_tar_rel_files(work_dir))
+        if (kind == "tar" and base_state.tar_files)
+        else frozenset()
+    )
 
     for attempt in range(_MAX_CAS_ATTEMPTS):
         if kind == "git":
@@ -550,6 +852,8 @@ def push_workspace(
                             "GIT_COMMITTER_NAME": "tina-platform", "GIT_COMMITTER_EMAIL": "platform@tina.local",
                         },
                     )
+            else:
+                _commit_dirty_control_plane_files(work_dir, actor=actor)
             current_sha = _head_sha(work_dir)
             if not current_sha:
                 return state, False
@@ -566,12 +870,10 @@ def push_workspace(
                 _git(work_dir, "bundle", "create", str(bundle_file), "--all")
                 bundle_sha256 = _sha256_file(bundle_file)
                 bundle_bytes = bundle_file.stat().st_size
-                with bundle_file.open("rb") as fh:
-                    s3.put_object(
-                        Bucket=bucket, Key=bundle_key, Body=fh.read(),
-                        ContentType="application/octet-stream",
-                        **_kms_kwargs(kms_key_id),
-                    )
+                _upload_file_streaming(
+                    s3, bucket, bundle_key, bundle_file,
+                    content_type="application/octet-stream", kms_key_id=kms_key_id,
+                )
             new_policy_sha = current_sha if not protect_policy else (state.policy_sha or current_sha)
             has_rt = _has_routines(work_dir)
             head_doc = {
@@ -601,12 +903,10 @@ def push_workspace(
                 _create_tar(work_dir, archive_file)
                 bundle_sha256 = _sha256_file(archive_file)
                 bundle_bytes = archive_file.stat().st_size
-                with archive_file.open("rb") as fh:
-                    s3.put_object(
-                        Bucket=bucket, Key=bundle_key, Body=fh.read(),
-                        ContentType="application/gzip",
-                        **_kms_kwargs(kms_key_id),
-                    )
+                _upload_file_streaming(
+                    s3, bucket, bundle_key, archive_file,
+                    content_type="application/gzip", kms_key_id=kms_key_id,
+                )
             remotes_tuple = ()
             branch = "main"
             current_sha = digest
@@ -644,6 +944,7 @@ def push_workspace(
                 prefix=prefix, kind=kind, rev=next_rev, etag=resp.get("ETag"),
                 head_sha=current_sha, policy_sha=new_policy_sha,
                 remotes=remotes_tuple, branch=branch, has_routines=has_rt,
+                tar_files=_list_tar_rel_files(work_dir) if kind == "tar" else frozenset(),
             ), True
         except Exception as exc:
             if not _is_precondition_failed(exc) or attempt == _MAX_CAS_ATTEMPTS - 1:
@@ -662,7 +963,7 @@ def push_workspace(
                 if kind == "git":
                     _merge_remote_git_bundle(work_dir, rpath, branch=str(remote_head.get("branch") or "main"), actor=actor)
                 else:
-                    _merge_remote_tar_dir(work_dir, rpath)
+                    _merge_remote_tar_dir(work_dir, rpath, deleted_paths=deleted_tar_paths)
             remote_remotes = tuple(sorted((remote_head.get("remotes") or {}).items()))
             state = SyncState(
                 prefix=prefix, kind=kind, rev=int(remote_head.get("rev") or 0),

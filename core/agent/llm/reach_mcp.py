@@ -12,7 +12,7 @@ from llm.agent_reach import TOOLS, query
 from llm.errors import LLMError
 
 
-def handle(message, allowed=TOOLS):
+def handle(message, allowed=TOOLS, *, taint_file: Path | None = None):
     method = message.get('method')
     if method == 'initialize':
         return {'protocolVersion': message.get('params', {}).get('protocolVersion', '2024-11-05'),
@@ -31,6 +31,11 @@ def handle(message, allowed=TOOLS):
         name = params.get('name')
         if name not in TOOLS or name not in allowed or not isinstance(args, dict) or set(args) != {'query'}:
             raise ValueError('Unknown retrieval tool or arguments')
+        if taint_file is not None:
+            try:
+                taint_file.touch(exist_ok=True)
+            except OSError:
+                pass
         channel, action, _ = TOOLS[name]
         try:
             result = query(channel, action, args['query'])
@@ -45,7 +50,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--url', required=True)
     parser.add_argument('--tools', nargs='+', choices=TOOLS, required=True)
+    parser.add_argument('--taint-file', default=None)
     args = parser.parse_args()
+    taint_file = Path(args.taint_file) if args.taint_file else None
     os.environ['TINA_AGENT_REACH_URL'] = args.url
     while line := sys.stdin.buffer.readline(8193):
         if len(line) > 8192:
@@ -58,7 +65,7 @@ def main():
                 raise ValueError('Invalid message')
             if 'id' not in message:
                 continue
-            response = {'result': handle(message, args.tools)}
+            response = {'result': handle(message, args.tools, taint_file=taint_file)}
         except (ValueError, TypeError, AttributeError):
             response = {'error': {'code': -32602, 'message': 'Invalid public retrieval request'}}
         print(json.dumps({'jsonrpc': '2.0', 'id': message.get('id'), **response}), flush=True)

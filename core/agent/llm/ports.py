@@ -45,11 +45,32 @@ _GIT_REPO_DISCOVERY_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
                             "GIT_ALTERNATE_OBJECT_DIRECTORIES")
 
 
+_HARDENED_GIT_CONFIG = (
+    ("core.hooksPath", "/dev/null"),
+    ("core.fsmonitor", "false"),
+    ("core.sshCommand", "ssh"),
+    ("core.pager", "cat"),
+    ("diff.external", ""),
+    ("credential.helper", ""),
+)
+
+
 def scrubbed_git_env() -> dict[str, str]:
-    """``os.environ`` minus every git repo-discovery redirect — cwd-based discovery, always.
+    """``os.environ`` minus every git repo-discovery redirect — cwd-based discovery, always,
+    plus hardened ``GIT_CONFIG_*`` overrides neutralizing untrusted ``.git/config`` / ``.git/hooks``.
     Used for the local ``_git`` (the worker's OWN commits) AND as the base for launching harness CLIs
     (they shell out to git in the workspace and would inherit the same poisoned discovery)."""
-    return {k: v for k, v in os.environ.items() if k not in _GIT_REPO_DISCOVERY_VARS}
+    env = {k: v for k, v in os.environ.items() if k not in _GIT_REPO_DISCOVERY_VARS}
+    try:
+        idx = max(0, int(env.get("GIT_CONFIG_COUNT") or "0"))
+    except ValueError:
+        idx = 0
+    for key, val in _HARDENED_GIT_CONFIG:
+        env[f"GIT_CONFIG_KEY_{idx}"] = key
+        env[f"GIT_CONFIG_VALUE_{idx}"] = val
+        idx += 1
+    env["GIT_CONFIG_COUNT"] = str(idx)
+    return env
 
 
 # Host DATA-PLANE secrets the worker PROCESS legitimately holds — it drives redis (the serve loop, the
@@ -182,6 +203,20 @@ class HarnessPort(Protocol):
         ...
 
 
+def harness_turn_timeout_sec(default: float = 300.0) -> float:
+    """Bounded wall-clock turn timeout for CLI harnesses (0 disables; default 300s, capped at 3600s)."""
+    raw = (os.environ.get("TINA_HARNESS_TURN_TIMEOUT_SEC") or "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        return default
+    if value <= 0:
+        return 0.0
+    return min(value, 3600.0)
+
+
 def _git(work: Path, *args: str, env: Optional[dict] = None) -> str:
     """Local git runner (trimmed stdout). Deliberately NOT shared.adapters._git — this module owns
     zero product imports so it stays liftable. Scrubbed env: the turn commit must land on ``work``,
@@ -207,9 +242,11 @@ def _policy_head_sha(work: Path) -> Optional[str]:
     """The current HEAD sha, or ``None`` if the repo has no commit yet (freshly-init'd workspace).
     Captured BEFORE a turn runs — while HEAD still reflects the PLATFORM's last policy commit and no
     agent tool has had a chance to move it — so the post-turn guard has a trustworthy baseline."""
+    if not work.is_dir():
+        return None
     try:
         return _git(work, "rev-parse", "HEAD")
-    except subprocess.CalledProcessError:
+    except (subprocess.CalledProcessError, OSError):
         return None
 
 
@@ -505,6 +542,8 @@ def run_harness_turn(
     # mount is a SEPARATE repo → its own attributed commit; one mount failing must not abort the rest.
     # ``mounts`` is already the ordered, de-duped set captured before the turn.
     for mount in mounts:
+        if not mount.is_dir():
+            continue
         base_sha = policy_baselines.get(str(mount.resolve()))
         try:
             reverted = _revert_policy_writes(mount, base_sha)  # policy/ is PLATFORM-WRITE-ONLY (Q3 guard)

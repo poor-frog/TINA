@@ -21,12 +21,14 @@ tina-born workspaces) — so one code path serves both. Every error is token-red
 """
 from __future__ import annotations
 
+import base64
 import logging
 import re
 import subprocess
+import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Sequence
 
 from shared.adapters import GitPushError, push_with_token
 from shared.gitenv import pinned_git_env, scrubbed_git_env
@@ -42,16 +44,40 @@ SYNC_PUSH_REMOTE = "tina-sync"
 _HOME_REMOTES = ("origin", PUBLISH_REMOTE)
 
 
+_NETWORK_TIMEOUT_SEC = 60.0
+_LOCAL_TIMEOUT_SEC = 30.0
+
+
 class RemoteSyncError(RuntimeError):
     """A push/pull failed. The message is REDACTED of any access token (P15) so it is safe to surface."""
 
 
-def _redacted(text: str, token: Optional[str]) -> str:
-    return text.replace(token, "***") if token else text
+def _redacted(text: str, token: Optional[str], extra_secrets: Sequence[str] = ()) -> str:
+    out = text.replace(token, "***") if token else text
+    for secret in extra_secrets:
+        if secret:
+            out = out.replace(secret, "***")
+    return out
+
+
+def _append_git_config(env: dict[str, str], entries: Sequence[tuple[str, str]]) -> dict[str, str]:
+    if not entries:
+        return env
+    try:
+        idx = max(0, int(env.get("GIT_CONFIG_COUNT") or "0"))
+    except ValueError:
+        idx = 0
+    for key, val in entries:
+        env[f"GIT_CONFIG_KEY_{idx}"] = key
+        env[f"GIT_CONFIG_VALUE_{idx}"] = val
+        idx += 1
+    env["GIT_CONFIG_COUNT"] = str(idx)
+    return env
 
 
 def _git(ws: Path, *args: str, token: Optional[str] = None, check: bool = True,
-         url: Optional[str] = None) -> subprocess.CompletedProcess:
+         url: Optional[str] = None, extra_config: Sequence[tuple[str, str]] = (),
+         extra_secrets: Sequence[str] = (), timeout: Optional[float] = None) -> subprocess.CompletedProcess:
     """Run a git command in ``ws`` with a scrubbed env + prompts disabled; failures raise a token-redacted
     ``RemoteSyncError`` (unless ``check=False``, which returns the completed process for the caller to read).
 
@@ -59,12 +85,22 @@ def _git(ws: Path, *args: str, token: Optional[str] = None, check: bool = True,
     the home remote was written from a repository the subject supplied at attach time, so it is a
     caller-influenced URL even though it is read back out of ``.git/config``."""
     overrides = {"GIT_ASKPASS": "true", "GIT_TERMINAL_PROMPT": "0"}
-    proc = subprocess.run(
-        ["git", "-C", str(ws), *args], capture_output=True, text=True,
-        env=pinned_git_env(url, **overrides) if url is not None else scrubbed_git_env(**overrides),
-    )
+    env = pinned_git_env(url, **overrides) if url is not None else scrubbed_git_env(**overrides)
+    if extra_config:
+        _append_git_config(env, extra_config)
+    effective_timeout = timeout if timeout is not None else (_NETWORK_TIMEOUT_SEC if url is not None else _LOCAL_TIMEOUT_SEC)
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(ws), *args], capture_output=True, text=True,
+            env=env, timeout=effective_timeout,
+        )
+    except subprocess.TimeoutExpired:
+        op = args[0] if args else "op"
+        raise RemoteSyncError(
+            _redacted(f"git {op} timed out after {effective_timeout:.0f}s", token, extra_secrets)
+        ) from None
     if check and proc.returncode != 0:
-        raise RemoteSyncError(_redacted(f"git {' '.join(args)} failed: {proc.stderr.strip()}", token))
+        raise RemoteSyncError(_redacted(f"git {' '.join(args)} failed: {proc.stderr.strip()}", token, extra_secrets))
     return proc
 
 
@@ -206,14 +242,31 @@ def pull_origin(ws: str | Path, *, token: Optional[str] = None) -> PullResult:
     if not branch:
         raise RemoteSyncError("workspace is on a detached HEAD — check out a branch to pull")
     token = (token or "").strip() or None
-    auth_url = url
-    if token and "://" in url:
-        proto, rest = url.split("://", 1)
-        auth_url = f"{proto}://{token}@{rest}"
-    # Fetch from the URL directly (not a persisted remote) so the credential never lands anywhere.
-    fetch = _git(wsp, "fetch", "--quiet", auth_url, branch, token=token, check=False, url=url)
+    if token and any(ch in token for ch in ("\r", "\n", "\x00")):
+        raise ValueError("invalid GitHub access token")
+    if url.startswith("-") or branch.startswith("-"):
+        raise RemoteSyncError("invalid remote URL or branch name")
+    extra_config: list[tuple[str, str]] = []
+    extra_secrets: list[str] = []
+    if token:
+        parsed = urllib.parse.urlsplit(url)
+        if parsed.scheme.lower() in ("http", "https") and parsed.netloc:
+            hostport = parsed.netloc.rsplit("@", 1)[-1]
+            b64_cred = base64.b64encode(f"x-access-token:{token}".encode("utf-8")).decode("ascii")
+            extra_secrets.append(b64_cred)
+            extra_config.append((
+                f"http.{parsed.scheme.lower()}://{hostport}/.extraHeader",
+                f"Authorization: Basic {b64_cred}",
+            ))
+    # Authenticate via scoped GIT_CONFIG_* http.extraHeader (never in argv / .git/config) and terminate
+    # options with `--` so neither URL nor branch can be parsed as a git flag.
+    fetch = _git(
+        wsp, "fetch", "--quiet", "--", url, branch,
+        token=token, check=False, url=url,
+        extra_config=extra_config, extra_secrets=extra_secrets,
+    )
     if fetch.returncode != 0:
-        raise RemoteSyncError(_redacted(f"fetch from {remote} failed: {fetch.stderr.strip()}", token))
+        raise RemoteSyncError(_redacted(f"fetch from {remote} failed: {fetch.stderr.strip()}", token, extra_secrets))
     fetched = _git(wsp, "rev-parse", "FETCH_HEAD", token=token).stdout.strip()
     # Record the tracking ref so status stays coherent whether or not the merge fast-forwards.
     _git(wsp, "update-ref", f"refs/remotes/{remote}/{branch}", fetched, check=False)

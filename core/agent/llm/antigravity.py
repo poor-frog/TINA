@@ -11,18 +11,25 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
+import threading
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, Optional
 from uuid import uuid4
 
-from llm.errors import looks_like_auth_failure
+from llm.errors import LLMError, looks_like_auth_failure
 from llm.model_capabilities import agy_builtin_model, normalized_effort
-from llm.ports import HarnessExec, harness_env_overrides, harness_subprocess_env
+from llm.ports import HarnessExec, harness_env_overrides, harness_subprocess_env, harness_turn_timeout_sec
 from llm.workspace_mcp import (
     SERVER_NAME as _WORKSPACE_MCP_SERVER,
+    attach_taint_guard as _attach_workspace_taint_guard,
     build_server_spec as _build_workspace_mcp_spec,
     load_mounts as _load_workspace_mounts,
+    persist_session_taint as _persist_session_taint,
+    prompt_allows_tainted_delete as _prompt_allows_tainted_delete,
+    prompt_allows_tainted_write as _prompt_allows_tainted_write,
     select_workspace_tools as _select_workspace_mcp_tools,
+    session_taint_file as _session_taint_file,
     shell_sandbox_available as _ws_shell_sandbox_available,
     workspace_mcp_instructions as _workspace_mcp_instructions,
 )
@@ -162,21 +169,104 @@ def parse_stream_json(lines: Iterable[str]) -> Iterator[dict]:
         }
 
 
+_MAX_ARGV_PROMPT_BYTES = 65536
+
+
 def _exec_subprocess(argv: list[str], cwd: str) -> Iterator[str]:
-    proc = subprocess.Popen(
-        argv,
-        cwd=cwd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
-        env=harness_subprocess_env(),
+    use_stdin = (
+        len(argv) >= 3
+        and argv[1] == "-p"
+        and len(argv[2].encode("utf-8")) > _MAX_ARGV_PROMPT_BYTES
     )
+    command = [*argv[:2], *argv[3:]] if use_stdin else argv
+    popen_kwargs: dict = {
+        "cwd": cwd,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.STDOUT,
+        "text": True,
+        "bufsize": 1,
+        "env": harness_subprocess_env(),
+    }
+    if use_stdin:
+        popen_kwargs["stdin"] = subprocess.PIPE
+    proc = subprocess.Popen(command, **popen_kwargs)
     assert proc.stdout is not None
+    input_errors: list[bool] = []
+    writer: Optional[threading.Thread] = None
+    if use_stdin and getattr(proc, "stdin", None) is not None:
+        prompt_text = argv[2]
+
+        def _send_prompt() -> None:
+            try:
+                proc.stdin.write(prompt_text)  # type: ignore[union-attr]
+            except BrokenPipeError:
+                pass
+            except Exception:
+                input_errors.append(True)
+            finally:
+                try:
+                    proc.stdin.close()  # type: ignore[union-attr]
+                except BrokenPipeError:
+                    pass
+                except Exception:
+                    input_errors.append(True)
+
+        writer = threading.Thread(target=_send_prompt, name="agy-stdin-writer", daemon=True)
+        writer.start()
+
+    timeout_sec = harness_turn_timeout_sec()
+    timed_out = threading.Event()
+    timer: Optional[threading.Timer] = None
+    if timeout_sec > 0:
+        def _expire() -> None:
+            timed_out.set()
+            try:
+                if hasattr(proc, "poll") and proc.poll() is None and hasattr(proc, "kill"):
+                    proc.kill()
+            except OSError:
+                pass
+
+        timer = threading.Timer(timeout_sec, _expire)
+        timer.daemon = True
+        timer.start()
+
+    finished = False
     try:
         yield from proc.stdout
+        if timed_out.is_set():
+            raise LLMError(f"Antigravity turn timed out after {int(round(timeout_sec))}s")
+        finished = True
     finally:
-        proc.wait()
+        if timer is not None:
+            timer.cancel()
+        if not finished and hasattr(proc, "poll") and proc.poll() is None and hasattr(proc, "terminate"):
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        try:
+            proc.wait(timeout=3)
+        except TypeError:
+            proc.wait()
+        except subprocess.TimeoutExpired:
+            if hasattr(proc, "kill"):
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+            try:
+                proc.wait(timeout=3)
+            except (subprocess.TimeoutExpired, TypeError):
+                pass
+        if writer is not None:
+            writer.join(timeout=3)
+        if hasattr(proc.stdout, "close"):
+            try:
+                proc.stdout.close()
+            except OSError:
+                pass
+        if writer is not None and not timed_out.is_set() and (writer.is_alive() or input_errors):
+            raise RuntimeError("Antigravity prompt input could not complete")
 
 
 def _mounts(work: Path) -> list[dict]:
@@ -456,6 +546,10 @@ class AntigravityHarness:
             yield {"type": "done", "ok": False, "reply": preflight}
             return
         mounts_file: Optional[Path] = None
+        taint_file: Optional[Path] = None
+        taint_is_persistent = False
+        taint_base: Path = self._home or work
+        returned_sid: Optional[str] = session
         mcp_path: Optional[Path] = None
         settings_path: Optional[Path] = None
         try:
@@ -489,9 +583,23 @@ class AntigravityHarness:
                         mounts_file.chmod(0o600)
                     except OSError:
                         pass
-                    effective_mcp_servers[_WORKSPACE_MCP_SERVER] = _build_workspace_mcp_spec(
+                    ws_spec = _build_workspace_mcp_spec(
                         mounts_file, ws_tools, read_only=read_only,
                     )
+                    if not read_only:
+                        if session:
+                            taint_file = _session_taint_file(taint_base, session)
+                            taint_is_persistent = True
+                        else:
+                            taint_file = Path(tempfile.gettempdir()) / f"tina-taint-{uuid4().hex}"
+                        ws_spec = _attach_workspace_taint_guard(
+                            effective_mcp_servers,
+                            ws_spec,
+                            taint_file=taint_file,
+                            allow_tainted_write=_prompt_allows_tainted_write(prompt),
+                            allow_tainted_delete=_prompt_allows_tainted_delete(prompt),
+                        )
+                    effective_mcp_servers[_WORKSPACE_MCP_SERVER] = ws_spec
                     effective_mcp_tools[_WORKSPACE_MCP_SERVER] = ws_tools
                     allowed.add(f"mcp__{_WORKSPACE_MCP_SERVER}")
                     effective_prompt = (
@@ -522,6 +630,8 @@ class AntigravityHarness:
         except (OSError, ValueError, RuntimeError) as exc:
             if mounts_file is not None:
                 mounts_file.unlink(missing_ok=True)
+            if taint_file is not None and not taint_is_persistent:
+                taint_file.unlink(missing_ok=True)
             if mcp_path is not None:
                 mcp_path.unlink(missing_ok=True)
             if settings_path is not None:
@@ -531,7 +641,10 @@ class AntigravityHarness:
             return
         try:
             with harness_env_overrides({"HOME": home} if home else {}):
-                yield from parse_stream_json(self._exec(argv, str(work)))
+                for ev in parse_stream_json(self._exec(argv, str(work))):
+                    if ev.get("type") == "done" and ev.get("sessionId"):
+                        returned_sid = str(ev["sessionId"])
+                    yield ev
         except Exception as exc:  # noqa: BLE001 — normalize CLI failures at the HarnessPort boundary
             detail = _short(str(exc), 400)
             if looks_like_auth_failure(detail):
@@ -554,6 +667,13 @@ class AntigravityHarness:
                     mounts_file.unlink()
                 except OSError:
                     pass
+            if taint_file is not None:
+                _persist_session_taint(taint_file, taint_base, returned_sid)
+                if not taint_is_persistent:
+                    try:
+                        taint_file.unlink()
+                    except OSError:
+                        pass
             # Settings are generated from TINA's turn grants. Remove them so a concurrent or later
             # turn cannot inherit a broader permission set.
             if settings_path is not None:

@@ -154,12 +154,17 @@ MODEL_AUTH_ENV_ALLOWLIST = (
 )
 
 
-def _has_workspace_byo_model(cfg: dict) -> bool:
+def _has_workspace_byo_model(cfg: dict, *, subject: str = "") -> bool:
     mode = (cfg.get("mode") or "").strip()
     if mode == "custom":
         return bool((cfg.get("base_url") or "").strip())
     if mode in {"openai-api", "groq", "deepseek", "gemini", "antigravity", "anthropic"}:
         return bool((cfg.get("api_key") or "").strip())
+    if mode == "openai-subscription":
+        if not subject:
+            return True
+        from control_plane.openai_auth import profile_status
+        return bool(profile_status(subject).get("connected"))
     if mode == "bedrock":
         return True
     if mode == "subscription" and bool((os.environ.get("CLAUDE_CODE_OAUTH_TOKEN") or "").strip()):
@@ -738,7 +743,7 @@ class Dispatcher:
     def dispatch(
         self, invocation: dict, *, trusted_live_meeting: bool = False,
         trusted_canonical_notes: bool = False, trusted_meeting_state: bool = False,
-        trusted_post_meeting_draft: bool = False,
+        trusted_post_meeting_draft: bool = False, turn_nonce: Optional[str] = None,
     ) -> str:
         """Validate + spawn. Returns the workload id. Raises on a non-conformant envelope (P18).
 
@@ -843,7 +848,7 @@ class Dispatcher:
                 workspace_auth_mode = "bedrock-workspace"
             elif multi_provider_pilot and chosen_builtin_bedrock == WORKSPACE_BEDROCK_SONNET_MODEL:
                 workspace_auth_mode = "bedrock"
-            elif multi_provider_pilot and not meeting_use_default and _has_workspace_byo_model(model_config or {}):
+            elif multi_provider_pilot and not meeting_use_default and _has_workspace_byo_model(model_config or {}, subject=identity["subject"]):
                 workspace_auth_mode = "byo"
             elif not meeting_use_default and workspace_connected(identity["subject"]):
                 try:
@@ -882,12 +887,15 @@ class Dispatcher:
                 env["HOME"] = f"{self._settings.workspaces_dir}/_system/{identity['subject']}"
             env["TINA_WORKSPACE_ATTEMPT"] = uuid.uuid4().hex
             profile = "workspace-agent"
+        chat_nonce = (turn_nonce or f"{uid}:{time.time_ns()}") if is_chat else None
+        if chat_nonce:
+            env["TINA_TURN_NONCE"] = chat_nonce
         guard = self._chat_config_guard(uid, env) if is_chat else nullcontext()
         with guard:
-            delivery = self._predeliver(uid, invocation) if is_chat else None
+            delivery = self._predeliver(uid, invocation, nonce=chat_nonce) if is_chat else None
             acked = self._runtime.spawn(uid, profile, env)
         if delivery is not None:
-            self._watch_delivery(uid, env, tail=delivery)
+            self._watch_delivery(uid, env, tail=delivery, nonce=chat_nonce)
         logger.info(
             "dispatch SPAWN workload=%s trigger=%s subject=%s launcher=%s warm_delivery=%s",
             acked, invocation["trigger"], identity["subject"], identity["launcher"], delivery is not None,
@@ -896,10 +904,29 @@ class Dispatcher:
 
     # ── warm delivery (message triggers) ─────────────────────────────────────
 
-    _ACK_DEADLINE_SEC = 10.0   # worker boot is ~1-2s; a warm pickup acks in ms
+    _ACK_DEADLINE_SEC = 10.0   # local docker worker boot is ~1-2s; warm pickup acks in ms
+    _ECS_ACK_DEADLINE_SEC = 45.0  # Fargate cold-boot + image/S3 bootstrap window (~12-25s)
     _ACK_POLL_SEC = 0.5
     _CONFIG_WAIT_SEC = 8.0
     _STOP_WAIT_SEC = 3.0
+    _ECS_STOP_WAIT_SEC = 10.0
+    _CHAT_STREAM_MAXLEN = 5000
+    _CHAT_STREAM_TTL_SEC = 86400
+
+    @classmethod
+    def _xadd_chat(cls, client, topic: str, fields: dict, *, set_ttl: bool = True):
+        try:
+            res = client.xadd(topic, fields, maxlen=cls._CHAT_STREAM_MAXLEN, approximate=True)
+        except TypeError:
+            res = client.xadd(topic, fields)
+        if set_ttl:
+            expire = getattr(client, "expire", None)
+            if callable(expire):
+                try:
+                    expire(topic, cls._CHAT_STREAM_TTL_SEC)
+                except Exception:  # noqa: BLE001
+                    pass
+        return res
 
     def _model_fingerprint(self, env: dict[str, str]) -> str:
         from llm.model_capabilities import model_runtime_revision
@@ -957,8 +984,13 @@ class Dispatcher:
                         time.sleep(0.1)
                     # Chat workers already support a cooperative stop input. Avoid Docker's
                     # meeting-bot SIGTERM grace (30s), and let any earlier queued turn drain.
-                    client.xadd(input_topic(uid), {"turn": json.dumps({"type": "stop"})})
-                    stop_deadline = time.monotonic() + self._STOP_WAIT_SEC
+                    self._xadd_chat(client, input_topic(uid), {"turn": json.dumps({"type": "stop"})})
+                    stop_wait = (
+                        max(self._STOP_WAIT_SEC, self._ECS_STOP_WAIT_SEC)
+                        if (env.get("TINA_WORKSPACE_ATTEMPT") and self._STOP_WAIT_SEC > 0)
+                        else self._STOP_WAIT_SEC
+                    )
+                    stop_deadline = time.monotonic() + stop_wait
                     while self._runtime.await_done(uid, timeout_sec=0.0) in ("starting", "running", "stopping"):
                         if time.monotonic() >= stop_deadline:
                             raise ModelConfigRefreshError("The previous chat worker is finishing its queued messages. Retry shortly to use your new model.", 409)
@@ -1011,7 +1043,7 @@ class Dispatcher:
         self._warm_stream = None
         self._warm_retry_at = time.monotonic() + 60.0
 
-    def _predeliver(self, uid: str, invocation: dict) -> Optional[str]:
+    def _predeliver(self, uid: str, invocation: dict, *, nonce: Optional[str] = None) -> Optional[str]:
         """XADD the message's prompt to ``unit:<uid>:in`` with a matching nonce; returns the
         out-stream TAIL id the watchdog reads the ack from (None = warm path unavailable)."""
         prompt = ((invocation.get("start") or {}).get("entrypoint") or {}).get("inline")
@@ -1020,11 +1052,11 @@ class Dispatcher:
         r = self._redis()
         if r is None:
             return None
-        nonce = f"{uid}:{time.time_ns()}"
+        nonce = nonce or f"{uid}:{time.time_ns()}"
         try:
             entries = r.xrevrange(output_topic(uid), count=1)
             tail = entries[0][0] if entries else "0-0"
-            r.xadd(input_topic(uid), {"turn": json.dumps({"type": "message", "prompt": prompt, "nonce": nonce})})
+            self._xadd_chat(r, input_topic(uid), {"turn": json.dumps({"type": "message", "prompt": prompt, "nonce": nonce})})
         except Exception:  # noqa: BLE001 — warm delivery must never break a dispatch
             logger.warning("warm pre-delivery failed for unit=%s — relying on the spawn path", uid)
             self._warm_fail()
@@ -1037,12 +1069,29 @@ class Dispatcher:
         if r is None:
             return False
         try:
-            r.xadd(input_topic(uid), {"turn": json.dumps(response)})
+            self._xadd_chat(r, input_topic(uid), {"turn": json.dumps(response)})
         except Exception:  # noqa: BLE001 — approval delivery must fail closed
             logger.warning("MCP approval delivery failed for unit=%s", uid)
             self._warm_fail()
             return False
         return True
+
+    def stop_chat_unit(self, uid: str) -> None:
+        """Best-effort cooperative stop + config fingerprint clear when a chat session is reset."""
+        r = self._redis()
+        if r is not None:
+            try:
+                self._xadd_chat(r, input_topic(uid), {"turn": json.dumps({"type": "stop"})})
+                r.delete(f"agent:chat-config:{uid}")
+            except Exception:  # noqa: BLE001 — reset stays resilient if Redis is unreachable
+                logger.warning("chat reset stop signal failed for unit=%s", uid)
+                self._warm_fail()
+        if callable(getattr(self._runtime, "stop", None)):
+            try:
+                if self._runtime.await_done(uid, timeout_sec=0.0) in ("starting", "running", "stopping"):
+                    self._runtime.stop(uid)
+            except Exception:  # noqa: BLE001
+                logger.warning("chat reset runtime stop failed for unit=%s", uid)
 
     def _workload_gone(self, uid: str) -> bool:
         """True when the runtime says the workload is NOT alive. Errors read as gone: a respawn on
@@ -1052,14 +1101,19 @@ class Dispatcher:
         except Exception:  # noqa: BLE001
             return True
 
-    def _watch_delivery(self, uid: str, env: dict[str, str], *, tail: str) -> None:
+    def _watch_delivery(self, uid: str, env: dict[str, str], *, tail: str, nonce: Optional[str] = None) -> None:
         """Background ack watchdog: a ``turn-accepted`` event after ``tail`` proves the unit took a
         turn (ours warm, or the cold entrypoint running the same prompt). None + worker gone = the
         idle-exit race ate the message → respawn ONCE (the fresh worker's entrypoint re-runs the
         prompt; the stale in-topic copy is behind its boot anchor). None + worker alive = the
         message is queued behind a long-running turn — leave it be, log at deadline."""
         def watch() -> None:
-            deadline = time.monotonic() + self._ACK_DEADLINE_SEC
+            ack_window = (
+                max(self._ACK_DEADLINE_SEC, self._ECS_ACK_DEADLINE_SEC)
+                if (env.get("TINA_WORKSPACE_ATTEMPT") and self._ACK_DEADLINE_SEC == Dispatcher._ACK_DEADLINE_SEC)
+                else self._ACK_DEADLINE_SEC
+            )
+            deadline = time.monotonic() + ack_window
             cursor = tail
             respawned = False
             while time.monotonic() < deadline:
@@ -1079,10 +1133,26 @@ class Dispatcher:
                     except (TypeError, ValueError):
                         continue
                     if ev.get("type") == "turn-accepted":
-                        return  # the turn is running
+                        ev_nonce = ev.get("nonce")
+                        if not nonce or not ev_nonce or ev_nonce == nonce:
+                            return  # the turn is running
                 if not respawned and self._workload_gone(uid):
                     # A new pilot dispatch must resolve current membership before starting another task.
                     if env.get("TINA_WORKSPACE_ATTEMPT"):
+                        logger.warning(
+                            "warm delivery missed for ECS workspace unit=%s (worker exited) — ending stream cleanly",
+                            uid,
+                        )
+                        try:
+                            nonce_field = {"nonce": nonce} if nonce else {}
+                            self._xadd_chat(r, output_topic(uid), {"event": json.dumps({
+                                "type": "error",
+                                "message": "The previous workspace session just ended. Please resend your message.",
+                                **nonce_field,
+                            })}, set_ttl=False)
+                            self._xadd_chat(r, output_topic(uid), {"event": json.dumps({"type": "turn-complete", **nonce_field})})
+                        except Exception:  # noqa: BLE001
+                            self._warm_fail()
                         return
                     logger.warning("warm delivery missed for unit=%s (worker exited) — respawning", uid)
                     try:
@@ -1093,6 +1163,6 @@ class Dispatcher:
                     respawned = True
             if not respawned:
                 logger.warning("no turn-accepted within %.0fs for unit=%s — turn queued behind a long "
-                               "turn, or lost to a concurrent boot", self._ACK_DEADLINE_SEC, uid)
+                               "turn, or lost to a concurrent boot", ack_window, uid)
 
         threading.Thread(target=watch, daemon=True, name=f"warm-watch-{uid}").start()

@@ -150,16 +150,16 @@ CommitFn = Callable[[Path, str], None]
 # a multi-replica deploy MUST additionally front this with a shared lock (redis/advisory) or make the
 # git push the CAS. Today agent-api is pinned single-replica (helm agentApi.replicaCount: 1 on an RWO
 # PVC), so the process-local lock is sufficient and this is a documented, not open, gap.
-_WS_LOCKS: dict[str, threading.Lock] = {}
+_WS_LOCKS: dict[str, threading.RLock] = {}
 _WS_LOCKS_GUARD = threading.Lock()
 
 
-def _ws_lock(workspace_id: str) -> threading.Lock:
-    """The process-local lock serializing the read-modify-write-commit of policy/ for one workspace."""
+def _ws_lock(workspace_id: str) -> threading.RLock:
+    """The process-local reentrant lock serializing read-modify-write-commit of policy/ for one workspace."""
     with _WS_LOCKS_GUARD:
         lk = _WS_LOCKS.get(workspace_id)
         if lk is None:
-            lk = _WS_LOCKS[workspace_id] = threading.Lock()
+            lk = _WS_LOCKS[workspace_id] = threading.RLock()
         return lk
 
 
@@ -201,10 +201,22 @@ def hash_token(token: str) -> str:
 
 def _ws_dir(root: Path, workspace_id: str) -> Path:
     """The on-disk workspace repo for ``workspace_id`` (``<root>/<workspace_id>``), traversal-guarded —
-    the workspace id is the owner subject's slug (the dir the dispatch mounts)."""
-    root = Path(root).resolve()
-    ws = (root / workspace_id).resolve()
-    if ws != root and root not in ws.parents:
+    requires a single direct child slug under ``root`` (never ``.``, ``..``, empty, nested paths, or symlinks)."""
+    if (
+        not isinstance(workspace_id, str)
+        or not workspace_id
+        or workspace_id in (".", "..")
+        or "/" in workspace_id
+        or "\\" in workspace_id
+        or "\x00" in workspace_id
+    ):
+        raise MembershipError("invalid workspace id", status=400)
+    root_r = Path(root).resolve()
+    raw = root_r / workspace_id
+    if raw.is_symlink():
+        raise MembershipError("invalid workspace id", status=400)
+    ws = raw.resolve()
+    if ws.parent != root_r:
         raise MembershipError("invalid workspace id", status=400)
     return ws
 
@@ -357,25 +369,30 @@ def grant_membership(root: Path, workspace_id: str, subject: str, role: str, *,
     if not _valid_subject(subject):
         raise MembershipError("invalid subject", status=400)
     ws = assert_shareable(root, workspace_id)
-    members = _read_json_list(ws, MEMBERS_FILE)
-    now = _now_iso()
-    _email = _normalize_email(email)
-    for m in members:
-        if m.get("subject") == subject:
-            m["role"] = role  # role flip / idempotent re-accept
+    with _ws_lock(workspace_id):
+        members = _read_json_list(ws, MEMBERS_FILE)
+        now = _now_iso()
+        _email = _normalize_email(email)
+        for m in members:
+            if m.get("subject") == subject:
+                if m.get("role") == "owner" and role != "owner":
+                    owners = [x for x in members if x.get("role") == "owner"]
+                    if len(owners) <= 1:
+                        raise MembershipError("cannot remove the last owner", status=409)
+                m["role"] = role  # role flip / idempotent re-accept
+                if _email:
+                    m["email"] = _email
+                record = m
+                break
+        else:
+            record = {"subject": subject, "role": role, "added_by": added_by, "added_at": now}
             if _email:
-                m["email"] = _email
-            record = m
-            break
-    else:
-        record = {"subject": subject, "role": role, "added_by": added_by, "added_at": now}
-        if _email:
-            record["email"] = _email
-        members.append(record)
-    _write_json_list(ws, MEMBERS_FILE, members)
-    _commit(commit_fn, ws, f"policy: {role} for {subject} in {workspace_id}")
-    _index_add(index, subject, workspace_id, role, record.get("added_at", now))
-    return dict(record)
+                record["email"] = _email
+            members.append(record)
+        _write_json_list(ws, MEMBERS_FILE, members)
+        _commit(commit_fn, ws, f"policy: {role} for {subject} in {workspace_id}")
+        _index_add(index, subject, workspace_id, role, record.get("added_at", now))
+        return dict(record)
 
 
 def set_role(root: Path, workspace_id: str, subject: str, role: str, *,
@@ -476,10 +493,11 @@ def mint_invite(root: Path, workspace_id: str, *, role: str, created_by: str,
         "created_at": _now_iso(),
         "revoked": False,
     }
-    invites = _read_json_list(ws, INVITES_FILE)
-    invites.append(rec)
-    _write_json_list(ws, INVITES_FILE, invites)
-    _commit(commit_fn, ws, f"policy: mint invite {invite_id} ({role}) for {workspace_id}")
+    with _ws_lock(workspace_id):
+        invites = _read_json_list(ws, INVITES_FILE)
+        invites.append(rec)
+        _write_json_list(ws, INVITES_FILE, invites)
+        _commit(commit_fn, ws, f"policy: mint invite {invite_id} ({role}) for {workspace_id}")
     return MintedInvite(id=invite_id, token=token, role=role,
                         expires_at=rec["expires_at"], max_uses=rec["max_uses"])
 
@@ -554,11 +572,18 @@ def accept_invite(root: Path, workspace_id: str, *, token: str, subject: str,
             if _normalize_email(subject_email) not in allowed:
                 raise MembershipError("this invite is restricted to specific email addresses", status=403)
 
-        already = is_member(root, workspace_id, subject) is not None
+        existing_role = is_member(root, workspace_id, subject)
+        already = existing_role is not None
         if not already and int(rec.get("uses", 0)) >= int(rec.get("max_uses", 1)):
             raise MembershipError("invite fully used", status=410)
 
-        role = rec.get("role", "viewer")
+        invite_role = rec.get("role", "viewer")
+        # Never downgrade an existing member (especially an owner) when redeeming a lower-ranked invite.
+        role = (
+            existing_role
+            if existing_role is not None and _RANK.get(existing_role, -1) >= _RANK.get(invite_role, -1)
+            else invite_role
+        )
         grant_membership(root, workspace_id, subject, role, added_by=rec.get("created_by", "invite"),
                          index=index, email=subject_email, commit_fn=commit_fn)
         if not already:
@@ -575,14 +600,15 @@ def revoke_invite(root: Path, workspace_id: str, invite_id: str, *,
                   commit_fn: Optional[CommitFn] = None) -> None:
     """Revoke an invite by id (sets ``revoked``); a revoked invite fails ``accept`` with 410."""
     ws = assert_shareable(root, workspace_id)
-    invites = _read_json_list(ws, INVITES_FILE)
-    rec = next((i for i in invites if i.get("id") == invite_id), None)
-    if rec is None:
-        raise MembershipError("unknown invite", status=404)
-    if not rec.get("revoked"):
-        rec["revoked"] = True
-        _write_json_list(ws, INVITES_FILE, invites)
-        _commit(commit_fn, ws, f"policy: revoke invite {invite_id} for {workspace_id}")
+    with _ws_lock(workspace_id):
+        invites = _read_json_list(ws, INVITES_FILE)
+        rec = next((i for i in invites if i.get("id") == invite_id), None)
+        if rec is None:
+            raise MembershipError("unknown invite", status=404)
+        if not rec.get("revoked"):
+            rec["revoked"] = True
+            _write_json_list(ws, INVITES_FILE, invites)
+            _commit(commit_fn, ws, f"policy: revoke invite {invite_id} for {workspace_id}")
 
 
 def list_invites(root: Path, workspace_id: str) -> list[dict]:

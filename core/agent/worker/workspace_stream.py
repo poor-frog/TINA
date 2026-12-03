@@ -8,6 +8,8 @@ from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
 
 PORT = 8721
+_CHAT_STREAM_MAXLEN = 5000
+_CHAT_STREAM_TTL_SEC = 86400
 _LOCAL_REDIS_HOSTS = frozenset({'redis', 'localhost', '127.0.0.1', 'host.docker.internal'})
 _LOCAL_EMULATOR_HOSTS = frozenset({'floci', 'localhost', '127.0.0.1', 'host.docker.internal'})
 
@@ -118,8 +120,18 @@ def handler_for(client, inbox, outbox, *, transcript_stream=None, proc_stream=No
                       and type(data['ms']) is int and 1 <= data['ms'] <= 15000):
                     result = client.xread({inbox: data['after']}, count=1, block=data['ms'])
                 elif (self.path == '/event' and isinstance(data, dict) and set(data) == {'event'}
-                      and isinstance(data['event'], str) and isinstance(json.loads(data['event']), dict)):
-                    result = client.xadd(outbox, data)
+                      and isinstance(data['event'], str) and isinstance((ev_obj := json.loads(data['event'])), dict)):
+                    try:
+                        result = client.xadd(outbox, data, maxlen=_CHAT_STREAM_MAXLEN, approximate=True)
+                    except TypeError:
+                        result = client.xadd(outbox, data)
+                    if ev_obj.get('type') in ('turn-accepted', 'turn-complete', 'done', 'error'):
+                        expire = getattr(client, 'expire', None)
+                        if callable(expire):
+                            try:
+                                expire(outbox, _CHAT_STREAM_TTL_SEC)
+                            except Exception:
+                                pass
                 elif (transcript_stream and self.path == '/meeting-read'
                       and isinstance(data, dict) and set(data) == {'after', 'ms', 'count'}
                       and re.fullmatch(r'(?:0|\$|[0-9]{1,20}-[0-9]{1,20})', str(data['after']))

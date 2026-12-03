@@ -72,6 +72,35 @@ _SYSTEM_AUTHOR_EMAILS = {"platform@tina.local", "agent@tina"}
 _SYSTEM_AUTHOR_NAMES = {"tina-platform", "tina-agent"}
 
 
+_READ_AT_MAX_BYTES = 500_000
+_HISTORY_JSONL_MAX_BYTES = 2 * 1024 * 1024
+_HISTORY_JSONL_MAX_FILES = 10
+
+
+class WorkspaceFileTooLargeError(RuntimeError):
+    """Raised when ``WorkspaceReader.read_at`` encounters a file exceeding its text preview limit."""
+
+
+class WorkspaceBinaryFileError(RuntimeError):
+    """Raised when ``WorkspaceReader.read_at`` encounters binary / non-UTF-8 content."""
+
+
+def _read_jsonl_tail_text(path: Path, *, max_bytes: int = _HISTORY_JSONL_MAX_BYTES) -> str:
+    """Read up to the trailing ``max_bytes`` of a JSONL file without loading multi-GB histories into RAM."""
+    if path.is_symlink():
+        return ""
+    size = path.stat().st_size
+    with path.open("rb") as fh:
+        if size <= max_bytes:
+            return fh.read(max_bytes).decode("utf-8", errors="replace")
+        fh.seek(size - max_bytes)
+        data = fh.read(max_bytes)
+    # Drop the leading partial JSON line after seeking into the middle of the file.
+    if b"\n" in data:
+        data = data.split(b"\n", 1)[1]
+    return data.decode("utf-8", errors="replace")
+
+
 class WorkspaceReader:
     def __init__(self, workspaces_dir: str) -> None:
         self._root = Path(workspaces_dir)
@@ -163,13 +192,27 @@ class WorkspaceReader:
                             return {'hits': hits, 'scanned': scanned, 'bounded': True}
         return {'hits': hits, 'scanned': scanned, 'bounded': bounded}
 
-    def read_at(self, base: Path, path: str) -> Optional[str]:
-        """The text at ``path`` within the ``base`` workspace dir, or None if absent. Traversal-guarded."""
+    def read_at(self, base: Path, path: str, *, max_bytes: int = _READ_AT_MAX_BYTES) -> Optional[str]:
+        """The UTF-8 text at ``path`` within ``base``, bounded to ``max_bytes``, or None if absent."""
         ws = self._guard_under_root(base)
+        raw_path = ws / path
+        if raw_path.is_symlink():
+            raise ValueError("invalid path")
         f = self._workspace_child(ws, path)
         if f is None:
             raise ValueError("invalid path")
-        return f.read_text() if f.exists() and f.is_file() else None
+        if not f.exists() or not f.is_file():
+            return None
+        with f.open("rb") as fh:
+            raw = fh.read(max_bytes + 1)
+        if len(raw) > max_bytes:
+            raise WorkspaceFileTooLargeError(f"file exceeds {max_bytes} byte preview limit")
+        if b"\x00" in raw:
+            raise WorkspaceBinaryFileError("binary file cannot be read as UTF-8 text")
+        try:
+            return raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise WorkspaceBinaryFileError("file is not valid UTF-8 text") from exc
 
     @staticmethod
     def _workspace_child(ws: Path, relative: str | Path) -> Optional[Path]:
@@ -241,9 +284,9 @@ class WorkspaceReader:
                 sources = []
                 source_turns = set()
 
-            for path in safe_files:
+            for path in safe_files[-_HISTORY_JSONL_MAX_FILES:]:
                 try:
-                    raw = path.read_text(encoding="utf-8")
+                    raw = _read_jsonl_tail_text(path)
                 except OSError:
                     continue
                 records = []
@@ -457,7 +500,7 @@ class WorkspaceReader:
             codex_turns = self._codex_history(roots, sid)
             return codex_turns if codex_turns is not None else []
         try:
-            raw = path.read_text()
+            raw = _read_jsonl_tail_text(path)
         except OSError:
             return []
 

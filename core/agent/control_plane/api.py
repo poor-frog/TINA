@@ -20,6 +20,7 @@ honestly. Built lazily (PEP 562) so ``uvicorn control_plane.api:app`` wires the 
 """
 from __future__ import annotations
 
+import asyncio
 import os
 
 import hashlib
@@ -27,6 +28,8 @@ import hmac
 import json
 import logging
 import re
+import tempfile
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -44,6 +47,7 @@ from control_plane import schedule_digest as schedule_digest_mod
 from control_plane import routines as routines_mod
 from control_plane.config_preflight import NOT_CONFIGURED, capability_state, missing_capability_keys
 from shared import units
+from shared.adapters import WorkspaceBusyError
 from control_plane import workspace_routines as workspace_routines_mod
 from shared.agent_config import default_meeting_model, load_meeting_config
 from shared.seeding import resolve_seed_dir, seed_workspace, validate_seed
@@ -85,10 +89,17 @@ from control_plane.dispatch import (
 )
 from control_plane.events import event_to_invocation
 from shared.ports import SchedulerPort, StreamReader
-from control_plane.workspace_reader import WorkspaceReader
+from control_plane.workspace_reader import (
+    WorkspaceBinaryFileError,
+    WorkspaceFileTooLargeError,
+    WorkspaceReader,
+)
 
 logger = logging.getLogger("agent_api.api")
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+MAX_UPLOAD_FILES = 20
+MAX_UPLOAD_TOTAL_BYTES = 50 * 1024 * 1024
+_UPLOAD_CHUNK_BYTES = 256 * 1024
 MEETING_STREAM_TRANSCRIPT_REPLAY = 80
 MEETING_STREAM_OUTPUT_REPLAY = 160
 # How long the SSE keeps draining after session_end when the copilot HAS written notes but its
@@ -111,9 +122,30 @@ def _truncate_title(text: str, *, limit: int = 60) -> str:
     return title[: limit - 1] + "…" if len(title) > limit else title
 
 
+def _close_redis(client) -> None:
+    """Release a throwaway Redis client and its connection pool without breaking fake test clients."""
+    if client is None:
+        return
+    try:
+        close = getattr(client, "close", None)
+        if callable(close):
+            close()
+    except Exception:  # noqa: BLE001
+        pass
+    if type(client).__module__.startswith("redis."):
+        pool = getattr(client, "connection_pool", None)
+        disconnect = getattr(pool, "disconnect", None)
+        if callable(disconnect):
+            try:
+                disconnect()
+            except Exception:  # noqa: BLE001
+                pass
+
+
 def _stream_tail_id(redis_url: str | None, stream: str) -> str | None:
     if not redis_url:
         return None
+    r = None
     try:
         import redis
 
@@ -123,6 +155,8 @@ def _stream_tail_id(redis_url: str | None, stream: str) -> str | None:
     except Exception as exc:
         logger.warning("could not resolve transcript stream tail for %s: %s", stream, exc)
         return None
+    finally:
+        _close_redis(r)
 
 
 # How long a turn's start-cursor record lives — covers the client's whole resume window (its hard
@@ -140,6 +174,7 @@ def _record_chat_turn_head(redis_url: str | None, unit_id: str, turn_id: str, st
     back to today's behavior, it never breaks the turn."""
     if not redis_url:
         return
+    r = None
     try:
         import redis
 
@@ -148,12 +183,15 @@ def _record_chat_turn_head(redis_url: str | None, unit_id: str, turn_id: str, st
               ex=CHAT_TURN_HEAD_TTL_SEC)
     except Exception as exc:  # noqa: BLE001
         logger.warning("could not record chat turn head for %s: %s", unit_id, exc)
+    finally:
+        _close_redis(r)
 
 
 def _chat_turn_head(redis_url: str | None, unit_id: str, turn_id: str) -> str | None:
     """The recorded start cursor of the turn ``turn_id`` — or None when it isn't the current turn."""
     if not redis_url or not turn_id:
         return None
+    r = None
     try:
         import redis
 
@@ -164,6 +202,8 @@ def _chat_turn_head(redis_url: str | None, unit_id: str, turn_id: str) -> str | 
     except Exception as exc:  # noqa: BLE001
         logger.warning("could not read chat turn head for %s: %s", unit_id, exc)
         return None
+    finally:
+        _close_redis(r)
 
 
 class _Sessions:
@@ -303,7 +343,7 @@ class ChatContextBody(BaseModel):
 
 class ChatBody(BaseModel):
     model_config = {"extra": "forbid"}
-    prompt: str
+    prompt: str = Field(max_length=50000)
     research: bool = False
     # subject is DERIVED server-side from X-User-Id (P20) — kept here only so a client that still sends it
     # doesn't 422 (extra=forbid); the value is IGNORED. Dropped from the client in Stage 4.
@@ -611,6 +651,45 @@ def _model_creds_error_message() -> str:
 
 
 MEETING_CHAT_TRANSCRIPT_SEGMENTS = 400  # bound the live transcript folded into a meeting-chat prompt
+MEETING_CHAT_TRANSCRIPT_MAX_CHARS = 48_000
+MEETING_CHAT_SEGMENT_MAX_CHARS = 2_000
+_MEETING_STREAM_MAX_ENTRIES = 2000
+_TRANSCRIPT_OMITTED_BANNER = "[Earlier transcript omitted for length — showing the most recent segments]\n"
+
+
+def _bound_transcript_lines(lines: list[str], *, max_chars: int = MEETING_CHAT_TRANSCRIPT_MAX_CHARS) -> str:
+    """Keep the most recent transcript lines within ``max_chars`` so grounding never overflows context."""
+    if not lines:
+        return ""
+    total = sum(len(line) for line in lines) + max(0, len(lines) - 1)
+    if total <= max_chars:
+        return "\n".join(lines)
+    budget = max(256, max_chars - len(_TRANSCRIPT_OMITTED_BANNER))
+    kept_rev: list[str] = []
+    used = 0
+    for line in reversed(lines):
+        sep = 1 if kept_rev else 0
+        if used + sep + len(line) <= budget:
+            kept_rev.append(line)
+            used += sep + len(line)
+        else:
+            if not kept_rev:
+                kept_rev.append(line[: max(64, budget - 16)] + "...[truncated]")
+            break
+    kept_rev.reverse()
+    return _TRANSCRIPT_OMITTED_BANNER + "\n".join(kept_rev)
+
+
+def _read_bounded_stream_tail(client, key: str, *, max_entries: int = _MEETING_STREAM_MAX_ENTRIES) -> list:
+    """Read at most ``max_entries`` latest entries from a Redis stream in chronological order."""
+    xrevrange = getattr(client, "xrevrange", None)
+    if callable(xrevrange):
+        rows = xrevrange(key, count=max_entries)
+        return list(reversed(rows))
+    try:
+        return list(client.xrange(key, count=max_entries))
+    except TypeError:
+        return list(client.xrange(key))[-max_entries:]
 
 
 def _fold_meeting_transcript(redis_url: "str | None", stream_key: str, *, limit: int) -> str:
@@ -622,14 +701,17 @@ def _fold_meeting_transcript(redis_url: "str | None", stream_key: str, *, limit:
     last ``limit`` segments. Best-effort: returns "" when redis is unwired or the stream is empty."""
     if not redis_url:
         return ""
+    r = None
     try:
         import redis
 
         r = redis.from_url(redis_url, decode_responses=True)
-        rows = r.xrange(f"tc:meeting:{stream_key}")
+        rows = _read_bounded_stream_tail(r, f"tc:meeting:{stream_key}")
     except Exception as exc:  # noqa: BLE001 — grounding is best-effort; never fail the chat turn
         logger.warning("could not read transcript for %s: %s", stream_key, exc)
         return ""
+    finally:
+        _close_redis(r)
     order: list[str] = []
     seg_by_id: dict[str, dict] = {}
     for entry_id, fields in rows:
@@ -647,9 +729,11 @@ def _fold_meeting_transcript(redis_url: "str | None", stream_key: str, *, limit:
         text = (seg.get("text") or "").strip()
         if not text:
             continue
-        speaker = (seg.get("speaker") or "Speaker").strip()
+        if len(text) > MEETING_CHAT_SEGMENT_MAX_CHARS:
+            text = text[:MEETING_CHAT_SEGMENT_MAX_CHARS] + "…"
+        speaker = (seg.get("speaker") or "Speaker").strip()[:120]
         lines.append(f"{speaker}: {text}")
-    return "\n".join(lines)
+    return _bound_transcript_lines(lines)
 
 
 def _fold_meeting_processed(redis_url: "str | None", stream_key: str, *, limit: int) -> str:
@@ -660,14 +744,17 @@ def _fold_meeting_processed(redis_url: "str | None", stream_key: str, *, limit: 
     returns "" when redis is unwired, the stream is empty, or entries are malformed."""
     if not redis_url:
         return ""
+    r = None
     try:
         import redis
 
         r = redis.from_url(redis_url, decode_responses=True)
-        rows = r.xrange(f"proc:meeting:{stream_key}")
+        rows = _read_bounded_stream_tail(r, f"proc:meeting:{stream_key}")
     except Exception as exc:  # noqa: BLE001 — grounding is best-effort; never fail the chat turn
         logger.warning("could not read processed notes for %s: %s", stream_key, exc)
         return ""
+    finally:
+        _close_redis(r)
     order: list[str] = []
     note_by_id: dict[str, dict] = {}
     for entry_id, fields in rows:
@@ -690,9 +777,11 @@ def _fold_meeting_processed(redis_url: "str | None", stream_key: str, *, limit: 
         text = (note.get("text") or "").strip()
         if not text or note.get('stale'):
             continue
-        speaker = (note.get("speaker") or "Speaker").strip()
+        if len(text) > MEETING_CHAT_SEGMENT_MAX_CHARS:
+            text = text[:MEETING_CHAT_SEGMENT_MAX_CHARS] + "…"
+        speaker = (note.get("speaker") or "Speaker").strip()[:120]
         lines.append(f"{speaker}: {text}")
-    return "\n".join(lines)
+    return _bound_transcript_lines(lines)
 
 
 def _meeting_grounding(
@@ -747,8 +836,12 @@ def _meeting_grounding(
         lines = []
         for segment in (saved_segments or [])[-MEETING_CHAT_TRANSCRIPT_SEGMENTS:]:
             if isinstance(segment, dict) and isinstance(segment.get("text"), str) and segment["text"].strip():
-                lines.append(f'{segment.get("speaker") or "Speaker"}: {segment["text"].strip()}')
-        return "\n".join(lines)
+                text = segment["text"].strip()
+                if len(text) > MEETING_CHAT_SEGMENT_MAX_CHARS:
+                    text = text[:MEETING_CHAT_SEGMENT_MAX_CHARS] + "…"
+                speaker = str(segment.get("speaker") or "Speaker").strip()[:120]
+                lines.append(f"{speaker}: {text}")
+        return _bound_transcript_lines(lines)
 
     if phase == "prep":
         report("prep")
@@ -1313,13 +1406,14 @@ def create_app(
                 path.startswith("/api/workspace")
                 or path.startswith("/api/routines")
                 or path.startswith("/api/discussion-reviews")
+                or path == "/api/chat/reset"
                 or is_voice_write
             )
             subject = (request.headers.get("x-user-id") or "").strip()
             if not subject and settings is not None:
                 subject = (settings.agent_default_subject or "").strip()
 
-            # O(1) invite target resolution before preview/accept
+            # O(1) invite target resolution before preview/accept (never scan all shared/* on unauth preview)
             if path == "/api/workspace/invites/preview":
                 tok = (request.query_params.get("token") or "").strip()
                 if tok:
@@ -1327,14 +1421,19 @@ def create_app(
                 return await call_next(request)
 
             invite_target_ws: Optional[str] = None
-            if path == "/api/workspace/invites/accept" and method == "POST":
+            if path == "/api/workspace/invites/accept" and method == "POST" and subject and subject.isdecimal():
                 try:
                     raw = await request.body()
                     parsed = json.loads(raw) if raw else {}
                     tok = str(parsed.get("token") or "").strip()
                     if tok:
+                        def _sync_accept_invite(tok_hash: str):
+                            try:
+                                return s3_store.sync_invite_target(tok_hash, allow_legacy_scan=True)
+                            except TypeError:
+                                return s3_store.sync_invite_target(tok_hash)
                         invite_target_ws = await run_in_threadpool(
-                            s3_store.sync_invite_target, membership_mod.hash_token(tok),
+                            _sync_accept_invite, membership_mod.hash_token(tok),
                         )
                 except Exception:  # noqa: BLE001
                     pass
@@ -1384,6 +1483,7 @@ def create_app(
             include_sys = (
                 path.startswith("/api/sessions")
                 or path == "/api/chat"
+                or path == "/api/chat/reset"
                 or path == "/api/workspace/init"
                 or (request.query_params.get("slug") == "_system")
             )
@@ -1417,7 +1517,7 @@ def create_app(
                 s3_store.push_attach_state(subject)
                 targets: list[Path] = [wsr.root / subject]
                 # Workspace writes must not publish a cached copy of the worker's chat history.
-                if path == "/api/workspace/init":
+                if path in ("/api/workspace/init", "/api/chat/reset"):
                     targets.append(wsr.root / "_system" / subject)
                 att_dir = wsr.root / "_attached" / subject
                 if att_dir.is_dir():
@@ -1448,19 +1548,26 @@ def create_app(
 
             if is_write:
                 async_lock = getattr(s3_store, "async_distributed_lock", None)
-                if async_lock is not None:
-                    async with async_lock(f"subject:{subject}"):
+                try:
+                    if async_lock is not None:
+                        async with async_lock(f"subject:{subject}"):
+                            before = await run_in_threadpool(_pre_sync, True)
+                            response = await call_next(request)
+                            if response.status_code < 400:
+                                await run_in_threadpool(_post_push, before)
+                            return response
+                    with s3_store.distributed_lock(f"subject:{subject}"):
                         before = await run_in_threadpool(_pre_sync, True)
                         response = await call_next(request)
                         if response.status_code < 400:
                             await run_in_threadpool(_post_push, before)
                         return response
-                with s3_store.distributed_lock(f"subject:{subject}"):
-                    before = await run_in_threadpool(_pre_sync, True)
-                    response = await call_next(request)
-                    if response.status_code < 400:
-                        await run_in_threadpool(_post_push, before)
-                    return response
+                except WorkspaceBusyError:
+                    return JSONResponse(
+                        {"detail": "Workspace is busy with another write; retry shortly."},
+                        status_code=503,
+                        headers={"Retry-After": "1"},
+                    )
 
             await run_in_threadpool(_pre_sync, False)
             return await call_next(request)
@@ -2337,6 +2444,10 @@ def create_app(
         if stream_reader is None:
             raise HTTPException(status_code=501, detail="stream relay not wired")
         subject = subject_of(request)  # server-derived (P20); body.subject is ignored
+        # Strip any client-supplied sentinel before grounding so user text can never spoof
+        # the server-inserted boundary and smuggle instructions into system context.
+        if CONTEXT_SENTINEL in body.prompt:
+            body = body.model_copy(update={"prompt": body.prompt.replace(CONTEXT_SENTINEL, "")})
         research_command = re.match(r'^/research(?:\s|$)', body.prompt.strip(), re.IGNORECASE)
         if research_command and not body.prompt.strip()[research_command.end():].strip():
             raise HTTPException(422, 'Nhập chủ đề sau /research.')
@@ -2360,12 +2471,19 @@ def create_app(
             return meeting_get(base, subject, meeting_id, f"/transcripts/by-id/{meeting_id}",
                                workspace_ids=workspace_ids)
 
+        def list_workspace_mounts():
+            private_mounts = active_workspaces(wsr.root, subject)
+            try:
+                memberships = mindex.list(subject)
+            except Exception:  # noqa: BLE001 — unavailable membership index must not drop private workspaces
+                return private_mounts
+            return private_mounts + shared_active_mounts(wsr.root, subject, memberships)
+
         handoff = handoff_grounding(settings.meeting_api_url if settings else '',subject,session,body.prompt)
         ctx, tools, prompt = handoff if handoff is not None else _context_grounding(
             body, session, redis_url,
             schedule_rows=lambda: _schedule_source(subject),
-            workspace_mounts=lambda: (active_workspaces(wsr.root, subject)
-                                      + shared_active_mounts(wsr.root, subject, mindex.list(subject))),
+            workspace_mounts=list_workspace_mounts,
             meeting_document=read_meeting,
             on_meeting_source=meeting_source.append,
         )
@@ -2394,6 +2512,7 @@ def create_app(
             principal={"name": _email} if _email else None,
         )
         fresh_dispatch = False
+        stream_nonce: Optional[str] = None
         if resume:
             # Re-attach only — the warm unit id is deterministic from (subject, session); resume reads
             # its durable output Stream from the cursor. No new turn, no session re-title.
@@ -2436,8 +2555,12 @@ def create_app(
                 is_new = not any(r["session"] == session for r in sess.list(subject))
                 sess.upsert(subject, session,
                             title=_truncate_title(body.prompt) if is_new else None)
+                stream_nonce = f"{unit_id}:{time.time_ns()}"
                 try:
-                    unit_id = dispatcher.dispatch(inv)  # refresh immutable settings before warm delivery
+                    try:
+                        unit_id = dispatcher.dispatch(inv, turn_nonce=stream_nonce)  # refresh immutable settings before warm delivery
+                    except TypeError:
+                        unit_id = dispatcher.dispatch(inv)
                 except ModelConfigRefreshError as exc:
                     raise HTTPException(status_code=exc.status, detail=str(exc)) from None
                 if body.turn_id and start is not None:
@@ -2445,10 +2568,62 @@ def create_app(
                 resume = start
                 fresh_dispatch = True
 
-        def stream():
+        _rt = getattr(dispatcher, "_runtime", None)
+        _has_liveness = (
+            callable(getattr(_rt, "await_done", None))
+            and callable(getattr(dispatcher, "_workload_gone", None))
+        )
+        _is_alive = (lambda: not dispatcher._workload_gone(unit_id)) if _has_liveness else None
+        _stream_end = object()
+
+        def _next_chunk(gen):
+            return next(gen, _stream_end)
+
+        async def stream():
+            disconnected = threading.Event()
             if fresh_dispatch:
-                yield from _sse(meeting_source)
-            yield from _sse(stream_reader.read(unit_id, resume=resume))
+                for frame in _sse(meeting_source):
+                    yield frame
+            try:
+                reader_events = stream_reader.read(
+                    unit_id,
+                    resume=resume,
+                    nonce=stream_nonce,
+                    should_continue=lambda: not disconnected.is_set(),
+                    is_alive=_is_alive,
+                )
+            except TypeError:
+                if stream_nonce:
+                    try:
+                        reader_events = stream_reader.read(unit_id, resume=resume, nonce=stream_nonce)
+                    except TypeError:
+                        reader_events = stream_reader.read(unit_id, resume=resume)
+                else:
+                    reader_events = stream_reader.read(unit_id, resume=resume)
+            sse_gen = _sse(reader_events)
+            next_fut = None
+            try:
+                while True:
+                    if await request.is_disconnected():
+                        disconnected.set()
+                        break
+                    next_fut = asyncio.ensure_future(run_in_threadpool(_next_chunk, sse_gen))
+                    chunk = await asyncio.shield(next_fut)
+                    next_fut = None
+                    if chunk is _stream_end:
+                        break
+                    yield chunk
+            finally:
+                disconnected.set()
+                if next_fut is not None and not next_fut.done():
+                    try:
+                        await asyncio.wait_for(asyncio.shield(next_fut), timeout=2.5)
+                    except Exception:  # noqa: BLE001
+                        pass
+                try:
+                    await run_in_threadpool(sse_gen.close)
+                except Exception:  # noqa: BLE001
+                    pass
 
         return StreamingResponse(
             stream(),
@@ -2481,10 +2656,12 @@ def create_app(
 
     @app.post("/api/chat/reset")
     def chat_reset(body: ResetBody, request: Request):
-        """Drop a conversation thread: remove it from the index AND delete its continuity file so a
-        future turn on the same name starts a fresh conversation (not a resume of the old one)."""
+        """Drop a conversation thread: stop any warm worker, remove it from the index, AND delete its
+        continuity file so a future turn on the same name starts a fresh conversation (not a resume)."""
         subject = subject_of(request)
         session = body.session or units.DEFAULT_CHAT_SESSION
+        if callable(getattr(dispatcher, "stop_chat_unit", None)):
+            dispatcher.stop_chat_unit(units.chat_unit_id(subject, session))
         sess.drop(subject, session)
         try:
             wsr.drop_session(subject, session)
@@ -2516,7 +2693,8 @@ def create_app(
                     created = sess._redis.hget(sess._meta_key(subject, session), 'created')
                     if created:
                         start = f'{int(float(created) * 1000)}-0'
-                        rows = sess._redis.xrange(units.output_topic(units.chat_unit_id(subject, session)), min=start)
+                        topic = units.output_topic(units.chat_unit_id(subject, session))
+                        rows = list(reversed(sess._redis.xrevrange(topic, max='+', min=start, count=2000)))
                         for _, fields in rows:
                             try:
                                 event = json.loads(fields.get('event', '{}'))
@@ -2787,34 +2965,73 @@ def create_app(
             raise HTTPException(status_code=403, detail="selected workspace is not writable")
         if uploads.parent != worker_path:
             raise HTTPException(status_code=400, detail="invalid upload directory")
-        pending: list[tuple[Path, bytes, str, str]] = []
-        for file in files:
-            try:
-                content = await file.read()
-            finally:
-                await file.close()
-            if len(content) > MAX_UPLOAD_BYTES:
-                raise HTTPException(status_code=413, detail=f"{file.filename or 'upload'} exceeds 25MB")
-            safe_name = _upload_filename(file.filename)
-            digest = hashlib.sha256(content).hexdigest()
-            stored_name = f"{digest[:16]}-{safe_name}"
-            target = uploads / stored_name
-            if target.is_symlink():
-                raise HTTPException(status_code=400, detail="invalid upload filename")
-            target = target.resolve()
-            if target.parent != uploads:
-                raise HTTPException(status_code=400, detail="invalid filename")
-            pending.append((target, content, stored_name, f"uploads/{stored_name}"))
-        uploaded: list[dict[str, str]] = []
-        for target, content, stored_name, path in pending:
-            target.write_bytes(content)
-            uploaded.append({"name": stored_name, "path": path})
-        return {"files": uploaded}
+        staged: list[tuple[Path, Path, str, str]] = []
+        total_bytes = 0
+        try:
+            if len(files) > MAX_UPLOAD_FILES:
+                raise HTTPException(status_code=413, detail=f"at most {MAX_UPLOAD_FILES} files per upload")
+            for file in files:
+                hasher = hashlib.sha256()
+                file_bytes = 0
+                tmp_path: Optional[Path] = None
+                try:
+                    with tempfile.NamedTemporaryFile(dir=uploads, prefix=".upload-", suffix=".tmp", delete=False) as out:
+                        tmp_path = Path(out.name)
+                        while True:
+                            chunk = await file.read(_UPLOAD_CHUNK_BYTES)
+                            if not chunk:
+                                break
+                            file_bytes += len(chunk)
+                            total_bytes += len(chunk)
+                            if file_bytes > MAX_UPLOAD_BYTES:
+                                raise HTTPException(
+                                    status_code=413, detail=f"{file.filename or 'upload'} exceeds 25MB",
+                                )
+                            if total_bytes > MAX_UPLOAD_TOTAL_BYTES:
+                                raise HTTPException(
+                                    status_code=413, detail="total upload size exceeds 50MB",
+                                )
+                            hasher.update(chunk)
+                            out.write(chunk)
+                except Exception:
+                    if tmp_path is not None:
+                        tmp_path.unlink(missing_ok=True)
+                    raise
+                safe_name = _upload_filename(file.filename)
+                stored_name = f"{hasher.hexdigest()[:16]}-{safe_name}"
+                target = uploads / stored_name
+                if target.is_symlink():
+                    tmp_path.unlink(missing_ok=True)
+                    raise HTTPException(status_code=400, detail="invalid upload filename")
+                target = target.resolve()
+                if target.parent != uploads:
+                    tmp_path.unlink(missing_ok=True)
+                    raise HTTPException(status_code=400, detail="invalid filename")
+                staged.append((tmp_path, target, stored_name, f"uploads/{stored_name}"))
+            uploaded: list[dict[str, str]] = []
+            for tmp_path, target, stored_name, path in staged:
+                os.replace(tmp_path, target)
+                uploaded.append({"name": stored_name, "path": path})
+            return {"files": uploaded}
+        except Exception:
+            for tmp_path, _target, _name, _path in staged:
+                tmp_path.unlink(missing_ok=True)
+            raise
+        finally:
+            for file in files:
+                try:
+                    await file.close()
+                except Exception:  # noqa: BLE001
+                    pass
 
     @app.get("/api/workspace/file")
     def ws_file(request: Request, path: str, slug: Optional[str] = None):
         try:
             content = wsr.read_at(_read_target(request, slug), path)
+        except WorkspaceFileTooLargeError:
+            raise HTTPException(status_code=413, detail="file exceeds 500KB text preview limit")
+        except WorkspaceBinaryFileError:
+            raise HTTPException(status_code=415, detail="file is not valid UTF-8 text")
         except ValueError:
             raise HTTPException(status_code=400, detail="invalid path")
         if content is None:

@@ -9,7 +9,7 @@ Security boundary:
 """
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
@@ -147,16 +147,28 @@ class SyncCoordinator:
                 state, _changed = pull_workspace(
                     self.s3, self.bucket, prefix, kind, mpath, tmp_dir=self.tmp_dir,
                 )
-                mpath.parent.mkdir(parents=True, exist_ok=True)
+                mpath.mkdir(parents=True, exist_ok=True)
             finally:
                 if not writable and mpath.exists():
                     self._enforce_readonly(mpath)
             return str(mpath), state
 
+        first_error: Exception | None = None
         with self._lock:
             with ThreadPoolExecutor(max_workers=min(6, max(1, len(self._entries)))) as pool:
-                for key, state in pool.map(_pull_one, self._entries):
+                futures = [pool.submit(_pull_one, item) for item in self._entries]
+                for fut in as_completed(futures):
+                    try:
+                        key, state = fut.result()
+                    except Exception as exc:  # noqa: BLE001
+                        if first_error is None:
+                            first_error = exc
+                        else:
+                            log.warning("additional workspace bootstrap failure: %s", exc)
+                        continue
                     self._states[key] = state
+        if first_error is not None:
+            raise first_error
 
     def refresh(self) -> dict[str, Any]:
         """Fast HEAD check + pull for any mount that changed remotely while worker was warm."""
@@ -196,9 +208,19 @@ class SyncCoordinator:
             )
             return str(mpath), new_state, changed
 
+        first_error: Exception | None = None
         with self._lock:
             with ThreadPoolExecutor(max_workers=min(4, max(1, len(writable_entries)))) as pool:
-                for key, new_state, changed in pool.map(_push_one, writable_entries):
+                futures = [pool.submit(_push_one, item) for item in writable_entries]
+                for fut in as_completed(futures):
+                    try:
+                        key, new_state, changed = fut.result()
+                    except Exception as exc:  # noqa: BLE001
+                        if first_error is None:
+                            first_error = exc
+                        else:
+                            log.warning("additional workspace commit failure: %s", exc)
+                        continue
                     self._states[key] = new_state
                     if changed:
                         committed.append({
@@ -207,6 +229,8 @@ class SyncCoordinator:
                             "head_sha": new_state.head_sha,
                             "has_routines": new_state.has_routines,
                         })
+        if first_error is not None:
+            raise first_error
         return {"committed": committed, "drain_after_turn": self.drain_after_turn()}
 
 

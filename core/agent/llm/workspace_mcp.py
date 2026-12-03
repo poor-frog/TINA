@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import functools
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -25,6 +26,9 @@ from llm.bedrock_workspace import (
     _extract_title,
     _iter_workspace_files,
     _read_regular_file,
+    _split_prompt,
+    _user_requested_delete,
+    _user_requested_write,
     _wiki_parent,
     _wiki_tool,
 )
@@ -88,7 +92,14 @@ def select_workspace_tools(allowed: Iterable[str], *, read_only: bool) -> list[s
     return selected
 
 
-def build_server_spec(mounts_file: Path, tools: list[str], *, read_only: bool) -> dict:
+def build_server_spec(
+    mounts_file: Path,
+    tools: list[str],
+    *,
+    read_only: bool,
+    taint_file: Path | None = None,
+    taint_allow_write: bool = False,
+) -> dict:
     """Return the stdio MCP server descriptor launching workspace_mcp.py for one turn."""
     args = [
         "-B",
@@ -98,7 +109,78 @@ def build_server_spec(mounts_file: Path, tools: list[str], *, read_only: bool) -
     ]
     if read_only:
         args.append("--readonly")
+    if taint_file is not None:
+        args.extend(["--taint-file", str(taint_file)])
+    if taint_allow_write:
+        args.append("--taint-allow-write")
     return {"command": sys.executable, "args": args}
+
+
+def prompt_allows_tainted_write(prompt: str) -> bool:
+    """Return True only when authenticated user text after CONTEXT_SENTINEL requests a Knowledge edit."""
+    _, _, write_intent_text = _split_prompt(prompt)
+    return _user_requested_write(write_intent_text)
+
+
+def prompt_allows_tainted_delete(prompt: str) -> bool:
+    """Return True only when authenticated user text after CONTEXT_SENTINEL explicitly requests deletion."""
+    _, _, write_intent_text = _split_prompt(prompt)
+    return _user_requested_delete(write_intent_text)
+
+
+def session_taint_file(base_dir: Path, session_id: str) -> Path:
+    """Stable per-session external-web taint marker path under ``base_dir/.claude/tina-taint/``."""
+    digest = hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:24]
+    return base_dir / ".claude" / "tina-taint" / f"{digest}.taint"
+
+
+def persist_session_taint(taint_file: Path | None, base_dir: Path | None, session_id: str | None) -> None:
+    """Promote a newly-touched turn taint file into the persistent session marker once sessionId is known."""
+    if taint_file is None or base_dir is None or not session_id:
+        return
+    try:
+        if not taint_file.exists():
+            return
+        dest = session_taint_file(base_dir, session_id)
+        if dest.resolve() == taint_file.resolve():
+            return
+        dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        dest.touch(exist_ok=True)
+    except OSError:
+        pass
+
+
+def attach_taint_guard(
+    mcp_servers: dict[str, dict],
+    ws_spec: dict,
+    *,
+    taint_file: Path,
+    allow_tainted_write: bool,
+    allow_tainted_delete: bool | None = None,
+) -> dict:
+    """Couple tina-reach and tina-workspace via a taint marker (persisting across turns of a session)."""
+    eff_allow_delete = allow_tainted_write if allow_tainted_delete is None else allow_tainted_delete
+    has_reach = "tina-reach" in mcp_servers
+    already_tainted = taint_file.exists()
+    if not has_reach and not already_tainted:
+        return ws_spec
+    if has_reach:
+        reach = mcp_servers.get("tina-reach")
+        if isinstance(reach, dict) and isinstance(reach.get("args"), list):
+            if "--taint-file" not in reach["args"]:
+                try:
+                    taint_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                except OSError:
+                    pass
+                mcp_servers["tina-reach"] = {**reach, "args": [*reach["args"], "--taint-file", str(taint_file)]}
+    if allow_tainted_write and eff_allow_delete:
+        return ws_spec
+    ws_args = list(ws_spec.get("args") or [])
+    if "--taint-file" not in ws_args:
+        ws_args.extend(["--taint-file", str(taint_file)])
+    if allow_tainted_write and not eff_allow_delete and "--taint-allow-write" not in ws_args:
+        ws_args.append("--taint-allow-write")
+    return {**ws_spec, "args": ws_args}
 
 
 def workspace_mcp_instructions(
@@ -292,6 +374,8 @@ def handle(
     *,
     read_only: bool = False,
     state: dict | None = None,
+    external_taint: bool = False,
+    taint_allow_write: bool = False,
 ) -> dict:
     """Handle one MCP JSON-RPC request against authorized workspace mounts."""
     allowed_set = {
@@ -361,7 +445,8 @@ def handle(
                     "isError": True,
                 }
         try:
-            result = _wiki_tool(mounts, name, args, "", external_taint=False)
+            eff_taint = bool(external_taint and (name == "delete_wiki" or not taint_allow_write))
+            result = _wiki_tool(mounts, name, args, "", external_taint=eff_taint)
         except (ValueError, KeyError, TypeError, OSError) as exc:
             detail = str(exc).strip() or "Workspace tool action denied."
             return {
@@ -394,8 +479,11 @@ def main() -> None:
     parser.add_argument("--mounts-file", default=None)
     parser.add_argument("--tools", nargs="+", choices=sorted(TOOLS), required=True)
     parser.add_argument("--readonly", action="store_true")
+    parser.add_argument("--taint-file", default=None)
+    parser.add_argument("--taint-allow-write", action="store_true")
     args = parser.parse_args()
 
+    taint_path = Path(args.taint_file) if args.taint_file else None
     mounts = load_mounts(_load_raw_mounts(args.mounts_file), read_only=args.readonly)
     state = {"writes": 0}
     while line := sys.stdin.buffer.readline(_MAX_RPC_LINE_BYTES + 1):
@@ -409,7 +497,18 @@ def main() -> None:
             message = parsed
             if "id" not in message:
                 continue
-            response = {"result": handle(message, mounts, args.tools, read_only=args.readonly, state=state)}
+            tainted = bool(taint_path is not None and taint_path.exists())
+            response = {
+                "result": handle(
+                    message,
+                    mounts,
+                    args.tools,
+                    read_only=args.readonly,
+                    state=state,
+                    external_taint=tainted,
+                    taint_allow_write=args.taint_allow_write,
+                )
+            }
         except (ValueError, TypeError, AttributeError) as exc:
             response = {"error": {"code": -32602, "message": str(exc)[:200] or "Invalid workspace request"}}
         print(

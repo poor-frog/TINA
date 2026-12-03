@@ -425,14 +425,40 @@ class RedisStreamReader(StreamReader):
         self._block = block_ms
         self._giveup = idle_giveup_ms
 
-    def read(self, unit_id: str, *, resume: str | None = None):
-        yield from self._read(unit_id,resume=resume)
+    def read(
+        self,
+        unit_id: str,
+        *,
+        resume: str | None = None,
+        nonce: str | None = None,
+        should_continue=None,
+        is_alive=None,
+        dead_grace_ms: int = 10000,
+    ):
+        yield from self._read(
+            unit_id,
+            resume=resume,
+            nonce=nonce,
+            should_continue=should_continue,
+            is_alive=is_alive,
+            dead_grace_ms=dead_grace_ms,
+        )
 
     def read_cancelable(self, unit_id: str, *, resume: str | None = None, should_continue):
         """Read with a short poll interval so an owner-cancelled voice lease can stop its worker."""
-        yield from self._read(unit_id,resume=resume,should_continue=should_continue)
+        yield from self._read(unit_id, resume=resume, should_continue=should_continue, poll_cap_ms=250)
 
-    def _read(self, unit_id: str, *, resume: str | None = None, should_continue=None):
+    def _read(
+        self,
+        unit_id: str,
+        *,
+        resume: str | None = None,
+        should_continue=None,
+        nonce: str | None = None,
+        is_alive=None,
+        dead_grace_ms: int = 10000,
+        poll_cap_ms: int = 2000,
+    ):
         import redis
 
         client = redis.from_url(self._url, decode_responses=True)
@@ -446,30 +472,108 @@ class RedisStreamReader(StreamReader):
         # output arrived' failure was the reader giving up / the stream ending before any resume).
         last_id = resume or "$"
         waited = 0
-        block_ms = min(self._block,250) if should_continue else self._block
+        block_ms = min(self._block, poll_cap_ms) if (should_continue or is_alive) else self._block
+        waiting_for_nonce = bool(nonce)
+        active_turn_id: str | None = None
+        last_emit = time.monotonic()
+
+        def _drain_entries(resp_rows):
+            nonlocal last_id, waiting_for_nonce, active_turn_id
+            for _stream, entries in resp_rows:
+                for entry_id, fields in entries:
+                    last_id = entry_id
+                    ev = json.loads(fields.get("event", "{}"))
+                    ev_type = ev.get("type")
+                    ev_turn_id = ev.get("turn_id")
+                    ev_nonce = ev.get("nonce")
+                    if waiting_for_nonce:
+                        if ev_type == "turn-accepted" and (not ev_nonce or ev_nonce == nonce):
+                            waiting_for_nonce = False
+                            active_turn_id = ev_turn_id
+                            yield (ev, entry_id), False
+                        elif ev_nonce == nonce:
+                            yield (ev, entry_id), ev_type == "turn-complete"
+                        continue
+                    if active_turn_id is not None and ev_turn_id is not None and ev_turn_id != active_turn_id:
+                        continue
+                    # Surface the Stream id as the SSE cursor (``id:``) so a dropped view resumes here.
+                    # `turn-complete` is the worker's terminal marker — it comes AFTER `done` + `commit`,
+                    # so stopping on `done` would drop the commit. Close the view only on turn-complete.
+                    yield (ev, entry_id), ev_type == "turn-complete"
+
         try:
             while True:
-                if should_continue and not should_continue(): return
+                if should_continue and not should_continue():
+                    return
                 resp = client.xread({topic: last_id}, count=50, block=block_ms)
                 if not resp:
                     waited += block_ms
+                    if should_continue and not should_continue():
+                        return
+                    if is_alive is not None:
+                        grace = min(dead_grace_ms, 3000) if not waiting_for_nonce else dead_grace_ms
+                        if waited >= grace:
+                            try:
+                                alive = bool(is_alive())
+                            except Exception:  # noqa: BLE001
+                                alive = True
+                            if not alive:
+                                # Drain any final events written just before the worker exited.
+                                final_resp = client.xread({topic: last_id}, count=50, block=0)
+                                finished = False
+                                if final_resp:
+                                    for item, done_flag in _drain_entries(final_resp):
+                                        yield item
+                                        if done_flag:
+                                            finished = True
+                                            break
+                                if not finished:
+                                    meta = {}
+                                    if active_turn_id is not None:
+                                        meta["turn_id"] = active_turn_id
+                                    if nonce:
+                                        meta["nonce"] = nonce
+                                    yield (
+                                        {
+                                            "type": "error",
+                                            "message": "The assistant worker stopped unexpectedly. Please resend your message.",
+                                            **meta,
+                                        },
+                                        None,
+                                    )
+                                    yield ({"type": "turn-complete", **meta}, None)
+                                return
                     if waited >= self._giveup:
                         return
+                    last_emit = time.monotonic()
                     yield None  # idle tick → SSE ``: keepalive`` comment (bytes keep flowing mid-think)
                     continue
                 waited = 0
-                for _stream, entries in resp:
-                    for entry_id, fields in entries:
-                        last_id = entry_id
-                        ev = json.loads(fields.get("event", "{}"))
-                        # Surface the Stream id as the SSE cursor (``id:``) so a dropped view resumes here.
-                        yield (ev, entry_id)
-                        # `turn-complete` is the worker's terminal marker — it comes AFTER `done` + `commit`,
-                        # so stopping on `done` would drop the commit. Close the view only on turn-complete.
-                        if ev.get("type") == "turn-complete":
-                            return
+                yielded_any = False
+                for item, done_flag in _drain_entries(resp):
+                    yielded_any = True
+                    last_emit = time.monotonic()
+                    yield item
+                    if done_flag:
+                        return
+                # When another turn on the same session is streaming actively while we wait for our
+                # nonce/turn_id, emit periodic keepalives so proxies/ALBs do not drop an idle SSE view.
+                if not yielded_any and (time.monotonic() - last_emit) * 1000.0 >= block_ms:
+                    last_emit = time.monotonic()
+                    yield None
         finally:
-            client.close()
+            try:
+                client.close()
+            except Exception:  # noqa: BLE001
+                pass
+            if type(client).__module__.startswith("redis."):
+                pool = getattr(client, "connection_pool", None)
+                disconnect = getattr(pool, "disconnect", None)
+                if callable(disconnect):
+                    try:
+                        disconnect()
+                    except Exception:  # noqa: BLE001
+                        pass
 
 
 class SchedulerHttpClient(SchedulerPort):
