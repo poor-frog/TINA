@@ -40,7 +40,6 @@
   --mp-user-bubble-line: color-mix(in oklch, var(--tw-mint) 22%, transparent);
   --mp-user-bubble-ink: var(--tw-text);
   --mp-dur-micro: 120ms;
-  --mp-dur-short: 180ms;
 
   /* Bridge legacy terminal surface variables consumed by PlannedLiveAssistEditor & Markdown */
   --line: var(--tw-line);

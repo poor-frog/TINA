@@ -578,12 +578,19 @@ describe("MeetingPrepWorkspace & Brief status badges", () => {
 
   it("auto-syncs Goal & Agenda from Team brief without clicking, respects manual edits on reload, and adds new brief items incrementally", async () => {
     const boundMeeting: MeetingMock = { ...UPCOMING_MEETING, id: "511", workspace_id: "eng-syncs-a1b2" };
-    let currentReadme = [
+    let currentBrief = [
+      "---",
+      "type: meeting",
+      "id: brief-abc-defg-hij",
+      "---",
       "## Upcoming meeting: Weekly TINA Review",
       "- **Goal:** Lock Q4 launch readiness",
       "- **Suggested agenda:** (1) Review live state rollout; (2) Confirm voice agenda test; (3) Assign release owner.",
     ].join("\n");
-    mockReadWorkspaceFile.mockImplementation(async () => currentReadme);
+    mockListWorkspaceTree.mockResolvedValue(["README.md", "kg/entities/meeting/brief-abc-defg-hij.md"]);
+    mockReadWorkspaceFile.mockImplementation(async (path: string) =>
+      path === "kg/entities/meeting/brief-abc-defg-hij.md" ? currentBrief : "",
+    );
 
     let liveState: {
       configured: boolean;
@@ -667,7 +674,11 @@ describe("MeetingPrepWorkspace & Brief status badges", () => {
       goal: { text: "My custom edited goal", revision: 2 },
       items: liveState.items.slice(0, 2),
     };
-    currentReadme = [
+    currentBrief = [
+      "---",
+      "type: meeting",
+      "id: brief-abc-defg-hij",
+      "---",
       "## Upcoming meeting: Weekly TINA Review",
       "- **Goal:** Lock Q4 launch readiness",
       "- **Suggested agenda:** (1) Review live state rollout; (2) Confirm voice agenda test; (3) Assign release owner; (4) Confirm customer beta invite list.",
@@ -753,5 +764,158 @@ describe("MeetingPrepWorkspace & Brief status badges", () => {
     const [replyReq] = mockStreamChatTurn.mock.calls[1] as [{ prompt: string }];
     expect(replyReq.prompt).toContain('Update the team brief at "kg/entities/meeting/brief-abc-defg-hij.md"');
     expect(replyReq.prompt).toContain("do NOT overwrite README.md");
+  });
+
+  it("blocks README.md fallback once per-meeting briefs exist and never auto-syncs legacy README.md", async () => {
+    // 1. Legacy workspace with README.md only: renders legacy brief, marks it legacy, and does NOT auto-sync
+    const legacyMeeting: MeetingMock = { ...UPCOMING_MEETING, id: "513", native_id: undefined, workspace_id: "legacy-ws-1234" };
+    mockListWorkspaceTree.mockResolvedValue(["README.md"]);
+    mockReadWorkspaceFile.mockResolvedValue(
+      "## Upcoming meeting: Legacy Review\n- **Goal:** Legacy goal\n- **Suggested agenda:** (1) Legacy item one; (2) Legacy item two.",
+    );
+
+    const view = render(
+      <MeetingPrepWorkspace
+        meeting={legacyMeeting}
+        meetingsOnly={false}
+        firstName="Quang"
+        onBack={vi.fn()}
+        onUpdated={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText(/Legacy Review/i)).toBeTruthy();
+    expect(screen.getByText(/README\.md \(legacy\)/i)).toBeTruthy();
+    // Wait a tick and verify legacy README never auto-posted to Live State
+    await waitFor(() => {
+      expect(mockReadAllLiveMeetingState).toHaveBeenCalledWith("513", expect.anything());
+    });
+    expect(mockPostLiveMeetingStateAction).not.toHaveBeenCalled();
+
+    // 2. Migrated workspace with another meeting's brief-*.md: new meeting #514 must NOT inherit README.md
+    mockListWorkspaceTree.mockResolvedValue(["README.md", "kg/entities/meeting/brief-row-48.md"]);
+    view.rerender(
+      <MeetingPrepWorkspace
+        meeting={{ ...UPCOMING_MEETING, id: "514", native_id: undefined, title: "New Planning Sync", title_custom: "New Planning Sync", workspace_id: "migrated-ws-5678" }}
+        meetingsOnly={false}
+        firstName="Quang"
+        onBack={vi.fn()}
+        onUpdated={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText("No brief yet")).toBeTruthy();
+    expect(screen.queryByText(/Legacy Review/i)).toBeNull();
+  });
+
+  it("surfaces API errors honestly instead of silently falling back to No brief yet, and clears stale brief on workspace switch", async () => {
+    const meetingA: MeetingMock = { ...UPCOMING_MEETING, id: "515", workspace_id: "ws-alpha-1111" };
+    mockListWorkspaceTree.mockImplementation(async (opts?: { slug?: string }) => {
+      if (opts?.slug === "ws-alpha-1111") return ["kg/entities/meeting/brief-abc-defg-hij.md"];
+      throw new Error("500 upstream failure");
+    });
+    mockReadWorkspaceFile.mockResolvedValue("# Alpha Brief\n\nAlpha workspace details.");
+
+    const view = render(
+      <MeetingPrepWorkspace
+        meeting={meetingA}
+        meetingsOnly={false}
+        firstName="Quang"
+        onBack={vi.fn()}
+        onUpdated={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByText(/Alpha workspace details/i)).toBeTruthy();
+
+    // Switch workspace_id on the SAME meeting.id -> stale Alpha brief must clear and API error must render
+    view.rerender(
+      <MeetingPrepWorkspace
+        meeting={{ ...meetingA, workspace_id: "ws-beta-2222" }}
+        meetingsOnly={false}
+        firstName="Quang"
+        onBack={vi.fn()}
+        onUpdated={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByText(/Alpha workspace details/i)).toBeNull();
+    expect(await screen.findByText(/Could not read the shared brief/i)).toBeTruthy();
+  });
+
+  it("does not report false Brief ready for shared-workspace meetings without their own brief in HomeView", async () => {
+    mockListSharedMemberships.mockResolvedValue([{ workspace_id: "team-ws-9999", role: "owner" }]);
+    mockListWorkspaceTree.mockImplementation(async (opts?: { slug?: string }) => {
+      if (opts?.slug === "team-ws-9999") return ["README.md", "kg/entities/meeting/brief-row-601.md"];
+      return [];
+    });
+
+    const briefedShared: MeetingMock = {
+      ...UPCOMING_MEETING,
+      id: "601",
+      native_id: undefined,
+      title: "Team Review #1",
+      title_custom: "Team Review #1",
+      workspace_id: "team-ws-9999",
+    };
+    const emptyShared: MeetingMock = {
+      ...UPCOMING_MEETING,
+      id: "602",
+      native_id: undefined,
+      title: "Team Review #2",
+      title_custom: "Team Review #2",
+      workspace_id: "team-ws-9999",
+    };
+
+    render(
+      <HomeView
+        firstName="Quang"
+        userName="Quang Nguyen"
+        meetings={[briefedShared, emptyShared]}
+        meetingsOnly={false}
+        onOpenMeeting={vi.fn()}
+        onAskTina={vi.fn()}
+        onNavigate={vi.fn()}
+        onOpenCapture={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("tab", { name: /Upcoming/i }));
+    expect(await screen.findByText("Brief ready")).toBeTruthy();
+    expect(await screen.findByText("No brief yet")).toBeTruthy();
+  });
+
+  it("does not emit a false Auto-synced toast or persist seen ledger when Live State POST fails", async () => {
+    const toasts: string[] = [];
+    const onToast = (e: Event) => {
+      const detail = (e as CustomEvent<{ message?: string }>).detail;
+      if (detail?.message) toasts.push(detail.message);
+    };
+    window.addEventListener("tina:web-toast", onToast);
+    try {
+      const boundMeeting: MeetingMock = { ...UPCOMING_MEETING, id: "516", workspace_id: "eng-syncs-a1b2" };
+      mockListWorkspaceTree.mockResolvedValue(["kg/entities/meeting/brief-abc-defg-hij.md"]);
+      mockReadWorkspaceFile.mockResolvedValue(
+        "## Goal\nAlign [[TINA]] rollout\n## Suggested agenda\n- Review [[Live State]]\n",
+      );
+      mockReadAllLiveMeetingState.mockResolvedValue({ configured: true, goal: null, items: [] });
+      mockPostLiveMeetingStateAction.mockRejectedValue(new Error("Live State HTTP 500"));
+
+      render(
+        <MeetingPrepWorkspace
+          meeting={boundMeeting}
+          meetingsOnly={false}
+          firstName="Quang"
+          onBack={vi.fn()}
+          onUpdated={vi.fn()}
+        />,
+      );
+
+      expect(await screen.findByText(/Live State HTTP 500/i)).toBeTruthy();
+      expect(toasts).toEqual([]);
+      expect(window.localStorage.getItem("tina.prep.briefAutoSync.v1.516")).toBeNull();
+    } finally {
+      window.removeEventListener("tina:web-toast", onToast);
+    }
   });
 });

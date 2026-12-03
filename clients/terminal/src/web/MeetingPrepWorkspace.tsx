@@ -31,7 +31,9 @@ import {
   extractBriefGoalAndAgenda,
   extractSharedBriefText,
   findBriefNote,
+  hasPerMeetingBriefs,
   isExampleNote,
+  stripYamlFrontmatter,
   type ExtractedBriefPlan,
 } from "../surfaces/briefNote";
 import { stripContextBlocks } from "../surfaces/chat";
@@ -96,6 +98,14 @@ function readBriefAutoSyncLedger(meetingId: string): BriefAutoSyncLedger {
 function writeBriefAutoSyncLedger(meetingId: string, ledger: BriefAutoSyncLedger): void {
   try {
     window.localStorage.setItem(`${BRIEF_AUTOSYNC_KEY_PREFIX}${meetingId}`, JSON.stringify(ledger));
+  } catch {
+    /* ignore storage quota / private mode */
+  }
+}
+
+function clearBriefAutoSyncLedger(meetingId: string): void {
+  try {
+    window.localStorage.removeItem(`${BRIEF_AUTOSYNC_KEY_PREFIX}${meetingId}`);
   } catch {
     /* ignore storage quota / private mode */
   }
@@ -255,11 +265,13 @@ function BriefHeaderSyncButton({
 function BriefToLiveAgendaSync({
   meetingId,
   extracted,
+  allowAutoSync,
   previewOpen,
   onTogglePreview,
 }: {
   meetingId: string;
   extracted: ExtractedBriefPlan;
+  allowAutoSync: boolean;
   previewOpen: boolean;
   onTogglePreview: (open: boolean) => void;
 }) {
@@ -286,9 +298,10 @@ function BriefToLiveAgendaSync({
   const briefSig = `${meetingId}\n${extracted.goal ?? ""}\n${extracted.agenda.join("\n")}`;
 
   // Automatically sync extracted Goal & new Agenda items into Live State without requiring a click,
-  // while preserving manual edits (never overwriting a user-edited goal or re-adding previously seen items).
+  // while preserving manual edits (never overwriting a user-edited goal or re-adding previously seen items)
+  // and skipping legacy README.md fallbacks so unrelated meetings never cross-sync.
   useEffect(() => {
-    if (readOnly || !loaded || !hasAnything) return;
+    if (!allowAutoSync || readOnly || !loaded || !hasAnything) return;
     if (lastAutoSigRef.current === briefSig) return;
     lastAutoSigRef.current = briefSig;
 
@@ -312,28 +325,40 @@ function BriefToLiveAgendaSync({
 
     if (!goalToApply && agendaToApply.length === 0) return;
 
-    const nextSeen = Array.from(
-      new Set([
-        ...ledger.seenAgenda,
-        ...agendaToApply.map((item) => item.trim().toLowerCase()),
-      ]),
-    );
-    writeBriefAutoSyncLedger(meetingId, {
-      lastGoal: goalToApply ?? ledger.lastGoal,
-      seenAgenda: nextSeen,
-    });
-
+    let cancelled = false;
     const res = applyBriefSync({
       goal: goalToApply,
       agendaItems: agendaToApply,
     });
-    const parts: string[] = [];
-    if (res.goalApplied) parts.push("goal");
-    if (res.addedCount > 0) parts.push(`${res.addedCount} agenda ${res.addedCount === 1 ? "item" : "items"}`);
-    if (parts.length > 0) {
-      emitWebToast(`Auto-synced ${parts.join(" & ")} from brief`);
-    }
+    void res.done.then((outcome) => {
+      if (outcome.goalSaved || outcome.savedAgendaKeys.length > 0) {
+        const latestLedger = readBriefAutoSyncLedger(meetingId);
+        writeBriefAutoSyncLedger(meetingId, {
+          lastGoal: outcome.goalSaved && goalToApply ? goalToApply : latestLedger.lastGoal,
+          seenAgenda: Array.from(
+            new Set([...latestLedger.seenAgenda, ...outcome.savedAgendaKeys]),
+          ),
+        });
+      }
+      if (cancelled) return;
+      const parts: string[] = [];
+      if (outcome.goalSaved) parts.push("goal");
+      if (outcome.addedSaved > 0) {
+        parts.push(`${outcome.addedSaved} agenda ${outcome.addedSaved === 1 ? "item" : "items"}`);
+      }
+      if (parts.length > 0) {
+        emitWebToast(
+          outcome.persisted
+            ? `Auto-synced ${parts.join(" & ")} from brief`
+            : `Queued ${parts.join(" & ")} from brief for Live State`,
+        );
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [
+    allowAutoSync,
     readOnly,
     loaded,
     hasAnything,
@@ -370,27 +395,34 @@ function BriefToLiveAgendaSync({
 
   const handleApply = () => {
     const appliedGoal = effectiveIncludeGoal && extracted.goal ? extracted.goal : null;
-    const ledger = readBriefAutoSyncLedger(meetingId);
-    writeBriefAutoSyncLedger(meetingId, {
-      lastGoal: appliedGoal ?? ledger.lastGoal,
-      seenAgenda: Array.from(
-        new Set([
-          ...ledger.seenAgenda,
-          ...effectiveSelectedAgenda.map((item) => item.trim().toLowerCase()),
-        ]),
-      ),
-    });
     const res = applyBriefSync({
       goal: appliedGoal,
       agendaItems: effectiveSelectedAgenda,
     });
     onTogglePreview(false);
-    const parts: string[] = [];
-    if (res.goalApplied) parts.push("goal");
-    if (res.addedCount > 0) parts.push(`${res.addedCount} agenda ${res.addedCount === 1 ? "item" : "items"}`);
-    if (parts.length > 0) {
-      emitWebToast(`Synced ${parts.join(" & ")} to Live State`);
-    }
+    void res.done.then((outcome) => {
+      if (outcome.goalSaved || outcome.savedAgendaKeys.length > 0) {
+        const latestLedger = readBriefAutoSyncLedger(meetingId);
+        writeBriefAutoSyncLedger(meetingId, {
+          lastGoal: outcome.goalSaved && appliedGoal ? appliedGoal : latestLedger.lastGoal,
+          seenAgenda: Array.from(
+            new Set([...latestLedger.seenAgenda, ...outcome.savedAgendaKeys]),
+          ),
+        });
+      }
+      const parts: string[] = [];
+      if (outcome.goalSaved) parts.push("goal");
+      if (outcome.addedSaved > 0) {
+        parts.push(`${outcome.addedSaved} agenda ${outcome.addedSaved === 1 ? "item" : "items"}`);
+      }
+      if (parts.length > 0) {
+        emitWebToast(
+          outcome.persisted
+            ? `Synced ${parts.join(" & ")} to Live State`
+            : `Queued ${parts.join(" & ")} for Live State`,
+        );
+      }
+    });
   };
 
   return (
@@ -490,15 +522,6 @@ function platformSlugFor(platform: string): string {
   return platform === "Google Meet" ? "google_meet" : platform.toLowerCase().replace(/\s+/g, "_");
 }
 
-function stripYamlFrontmatter(raw: string): string {
-  const normalized = raw.replace(/\r\n/g, "\n");
-  if (!normalized.startsWith("---\n")) return raw;
-  const end = normalized.indexOf("\n---", 4);
-  if (end === -1) return raw;
-  const after = normalized.slice(end + 4).replace(/^\n+/, "");
-  return after || raw;
-}
-
 function summarizeKickoffPrompt(raw: string): string {
   const cleaned = stripContextBlocks(raw).trim();
   const replyIdx = cleaned.indexOf(BRIEF_REPLY_SENTINEL);
@@ -595,6 +618,8 @@ export function MeetingPrepWorkspace({
   const messagesRef = useRef<PrepChatMessage[]>(messages);
   messagesRef.current = messages;
   const hadBriefRef = useRef(false);
+  const sharedBriefWorkspaceRef = useRef<string | null>(null);
+  const hasSharedBriefRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -631,6 +656,8 @@ export function MeetingPrepWorkspace({
     setSharedBrief(null);
     setOwnBrief(null);
     hadBriefRef.current = false;
+    sharedBriefWorkspaceRef.current = null;
+    hasSharedBriefRef.current = false;
   }, [meeting.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Load bindable shared workspaces + personal workspace metadata
@@ -668,6 +695,8 @@ export function MeetingPrepWorkspace({
   // Poll shared workspace per-meeting brief (`kg/entities/meeting/brief-*.md`, with legacy README.md fallback)
   useEffect(() => {
     if (!meeting.workspace_id || meetingsOnly) {
+      sharedBriefWorkspaceRef.current = null;
+      hasSharedBriefRef.current = false;
       setSharedBriefState("none");
       setSharedBrief(null);
       return;
@@ -676,16 +705,22 @@ export function MeetingPrepWorkspace({
     let serial = 0;
     const slug = meeting.workspace_id;
     setBriefError("");
-    setSharedBrief((prev) => {
-      if (prev === null) setSharedBriefState("loading");
-      return prev;
-    });
+    if (sharedBriefWorkspaceRef.current !== slug) {
+      sharedBriefWorkspaceRef.current = slug;
+      hasSharedBriefRef.current = false;
+      hadBriefRef.current = false;
+      setSharedBrief(null);
+      setBriefExpanded(false);
+      setSharedBriefState("loading");
+    } else if (!hasSharedBriefRef.current) {
+      setSharedBriefState("loading");
+    }
 
     const load = async () => {
       const ticket = ++serial;
       try {
         // 1. Primary: per-meeting brief under kg/entities/meeting/ in the shared workspace
-        const files = await listWorkspaceTree({ slug }).catch(() => [] as string[]);
+        const files = await listWorkspaceTree({ slug });
         if (!alive || ticket !== serial) return;
         const matchedPath = findBriefNote(files, {
           title: headline,
@@ -696,6 +731,7 @@ export function MeetingPrepWorkspace({
           const text = await readWorkspaceFile(matchedPath, { slug });
           if (!alive || ticket !== serial) return;
           if (text?.trim() && !isExampleNote(text)) {
+            hasSharedBriefRef.current = true;
             setSharedBrief({ path: matchedPath, text, isLegacyReadme: false });
             setSharedBriefState("ready");
             setBriefError("");
@@ -707,15 +743,25 @@ export function MeetingPrepWorkspace({
           }
         }
 
-        // 2. Fallback: legacy shared workspace README.md brief
-        const readmeText = await readWorkspaceFile("README.md", { slug }).catch(() => "");
+        // 2. Legacy fallback: only read README.md when this workspace has not migrated to per-meeting briefs yet
+        if (hasPerMeetingBriefs(files)) {
+          hasSharedBriefRef.current = false;
+          setSharedBrief(null);
+          setSharedBriefState("none");
+          setBriefError("");
+          return;
+        }
+
+        const readmeText = await readWorkspaceFile("README.md", { slug });
         if (!alive || ticket !== serial) return;
         setBriefError("");
         const extracted = extractSharedBriefText(readmeText);
         if (!extracted) {
+          hasSharedBriefRef.current = false;
           setSharedBrief(null);
           setSharedBriefState("none");
         } else {
+          hasSharedBriefRef.current = true;
           setSharedBrief({ path: "README.md", text: extracted, isLegacyReadme: true });
           setSharedBriefState("ready");
           if (!hadBriefRef.current) {
@@ -726,7 +772,7 @@ export function MeetingPrepWorkspace({
       } catch {
         if (alive && ticket === serial) {
           setBriefError("Could not read the shared brief. Retry in a moment.");
-          setSharedBriefState("none");
+          if (!hasSharedBriefRef.current) setSharedBriefState("none");
         }
       }
     };
@@ -1547,6 +1593,7 @@ export function MeetingPrepWorkspace({
     try {
       await deletePlannedMeeting(meeting.id);
       writePlannedLiveAssistDraft(meeting.id, EMPTY_LIVE_ASSIST_DRAFT);
+      clearBriefAutoSyncLedger(meeting.id);
       refreshMeetings();
       notifyBriefChanged();
       onBack();
@@ -2100,6 +2147,7 @@ export function MeetingPrepWorkspace({
                             <span className={styles.briefDocTitle}>Team brief</span>
                             <span className={styles.briefDocMeta}>
                               {shortWorkspaceLabel(meeting.workspace_id)} / {sharedBrief.path}
+                              {sharedBrief.isLegacyReadme ? " (legacy)" : ""}
                             </span>
                           </span>
                         </span>
@@ -2404,6 +2452,7 @@ export function MeetingPrepWorkspace({
               <BriefToLiveAgendaSync
                 meetingId={meeting.id}
                 extracted={extractedBrief}
+                allowAutoSync={!(meeting.workspace_id && sharedBrief?.isLegacyReadme)}
                 previewOpen={syncPreviewOpen}
                 onTogglePreview={setSyncPreviewOpen}
               />

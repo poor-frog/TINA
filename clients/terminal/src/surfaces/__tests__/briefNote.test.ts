@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { briefNotePath, findBriefNote, isExampleNote } from "../briefNote";
+import {
+  briefNotePath,
+  extractBriefGoalAndAgenda,
+  findBriefNote,
+  hasPerMeetingBriefs,
+  isExampleNote,
+  stripYamlFrontmatter,
+} from "../briefNote";
 
 const TREE = [
   "README.md",
@@ -59,5 +66,35 @@ describe("isExampleNote", () => {
   it("passes real notes", () => {
     expect(isExampleNote("---\ntype: meeting\ntitle: Zenith SIG\n---\n\n# Brief\n")).toBe(false);
     expect(isExampleNote("# no frontmatter at all")).toBe(false);
+  });
+});
+
+describe("hasPerMeetingBriefs, stripYamlFrontmatter & wikilink stripping", () => {
+  it("detects workspaces that already store per-meeting brief files", () => {
+    expect(hasPerMeetingBriefs(["README.md", "kg/entities/meeting/index.md"])).toBe(false);
+    expect(hasPerMeetingBriefs(["README.md", "kg/entities/meeting/brief-row-48.md"])).toBe(true);
+  });
+
+  it("strips leading YAML frontmatter for both LF and CRLF inputs", () => {
+    expect(stripYamlFrontmatter("---\ntype: meeting\nid: brief-row-48\n---\n\n# Heading\nBody")).toBe("# Heading\nBody");
+    expect(stripYamlFrontmatter("---\r\ntype: meeting\r\n---\r\n# Heading")).toBe("# Heading");
+    expect(stripYamlFrontmatter("# Plain markdown")).toBe("# Plain markdown");
+  });
+
+  it("strips [[Wikilink]] and [[Target|Label]] syntax when extracting goal and agenda", () => {
+    const md = [
+      "## Objective",
+      "Align [[TINA]] rollout with [[kg/entities/person/kim-thiem|Kim Thiềm]].",
+      "## Suggested agenda",
+      "- Review [[Live State]] with [[Kim Thiềm]]",
+      "- Confirm [[docs/release|Release checklist]]",
+    ].join("\n");
+    expect(extractBriefGoalAndAgenda(md)).toEqual({
+      goal: "Align TINA rollout with Kim Thiềm.",
+      agenda: [
+        "Review Live State with Kim Thiềm",
+        "Confirm Release checklist",
+      ],
+    });
   });
 });

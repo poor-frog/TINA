@@ -24,7 +24,7 @@ import { resolveJoinError, type ServiceDenialPresentation } from "./serviceDenia
 import { ServiceDenialPanel } from "./ServiceDenialPanel";
 import { createPlannedMeeting, updatePlannedMeeting, deletePlannedMeeting, type PlannedMeetingRow } from "./plannedApi";
 import { createSharedWorkspace, listSharedMemberships, listWorkspaceTree, mintInvite, readWorkspaceFile, readActiveSet, type Membership } from "./workspaceApi";
-import { briefNotePath, extractSharedBriefText, findBriefNote, isExampleNote } from "./briefNote";
+import { briefNotePath, extractSharedBriefText, findBriefNote, hasPerMeetingBriefs, isExampleNote, stripYamlFrontmatter } from "./briefNote";
 import { meetingFocusFor } from './chatContext';
 import { manageTabDescriptor } from "./workspaceManage";
 import { defaultBotName } from "./defaultBotName";
@@ -33,10 +33,11 @@ import { requestChat } from "../canvas/actions";
 import { PlannedLiveAssistAgenda, PlannedLiveAssistGoal, PlannedLiveAssistProvider } from "./PlannedLiveAssistEditor";
 import { EMPTY_LIVE_ASSIST_DRAFT, LIVE_ASSIST_DRAFT_TAB_KEY, movePlannedLiveAssistDraft, writePlannedLiveAssistDraft } from "./liveMeetingStateApi";
 
-/** THE BRIEF (prep-v3, owner-locked): the workspace README rendered as the page's stage — ONE doc,
- *  team-facing, always the next occurrence's brief. A SEEDED stub never renders as content (bloat
- *  law 3); missing/seeded → honest empty state whose CTA names its output. The interview itself
- *  happens in the chat rail (no question UI here) — this block is the RESULT of that dialogue. */
+/** THE BRIEF (prep-v3): per-meeting Team Brief under `kg/entities/meeting/brief-<id>.md` in the
+ *  bound shared workspace (with legacy `README.md` fallback when the workspace has not migrated yet).
+ *  A SEEDED stub never renders as content (bloat law 3); missing/seeded → honest empty state whose
+ *  CTA names its output. The interview itself happens in the chat rail (no question UI here) — this
+ *  block is the RESULT of that dialogue. */
 // slug-aware doc tab (same shape as workspace.tsx docTab): opens a file from the BOUND workspace.
 const wsDocTab = (slug: string, path: string, title?: string) =>
   ({ id: `doc:${slug}:${path}`, title: title ?? (path.split("/").pop() ?? path), kind: "doc", params: { path, slug } });
@@ -53,7 +54,7 @@ function Brief({ slug, title, meeting }: { slug: string; title: string; meeting:
     const load = async () => {
       const ticket = ++serial;
       try {
-        const files = await listWorkspaceTree({ slug }).catch(() => [] as string[]);
+        const files = await listWorkspaceTree({ slug });
         if (!alive || ticket !== serial) return;
         const matchedPath = findBriefNote(files, { title, nativeId: meeting.native_id, meetingId: meeting.id });
         if (matchedPath) {
@@ -66,7 +67,13 @@ function Brief({ slug, title, meeting }: { slug: string; title: string; meeting:
             return;
           }
         }
-        const t = await readWorkspaceFile("README.md", { slug }).catch(() => "");
+        if (hasPerMeetingBriefs(files)) {
+          setError('');
+          setDoc(null);
+          setState("none");
+          return;
+        }
+        const t = await readWorkspaceFile("README.md", { slug });
         if (!alive || ticket !== serial) return;
         setError('');
         // a fresh workspace's untouched seeded README is system exhaust, not a brief
@@ -127,7 +134,7 @@ function Brief({ slug, title, meeting }: { slug: string; title: string; meeting:
         </button>
       </div>
       <div className={styles.briefBody}>
-        <MdxDoc style={{ fontSize: "var(--ui-type-label)", lineHeight: 1.6 }}>{doc.text}</MdxDoc>
+        <MdxDoc style={{ fontSize: "var(--ui-type-label)", lineHeight: 1.6 }}>{stripYamlFrontmatter(doc.text)}</MdxDoc>
       </div>
     </div>
   );
@@ -194,7 +201,7 @@ function OwnBrief({ note, onSteer }: { note: OwnBriefNote; onSteer: () => void }
         </button>
       </div>
       <div className={styles.briefBody}>
-        <MdxDoc style={{ fontSize: "var(--ui-type-label)", lineHeight: 1.6 }}>{note.text}</MdxDoc>
+        <MdxDoc style={{ fontSize: "var(--ui-type-label)", lineHeight: 1.6 }}>{stripYamlFrontmatter(note.text)}</MdxDoc>
       </div>
     </div>
   );
@@ -344,8 +351,9 @@ function MeetingPrepTab({ params }: TabProps) {
       refreshMeetings();
       // Creating the shared workspace IS a scaffolding run (prep-v3 ruling, owner 2026-07-09):
       // the agent must know the workspace is brand-new and exists to collaborate with the other
-      // participants around this meeting — its README is the team brief. Any brief already built
-      // in the user's own workspace is the starting point, not discarded.
+      // participants around this meeting — writing this meeting's team brief under kg/entities/meeting/
+      // while keeping README.md as the workspace overview. Any brief already built in the user's own
+      // workspace is the starting point, not discarded.
       const carry = ownBrief
         ? ` I already have a brief for this meeting in my own workspace at ${ownBrief.workspacePath}/${ownBrief.path} — carry its content over as the starting brief, then keep improving it.`
         : "";

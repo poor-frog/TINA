@@ -61,6 +61,21 @@ export function findBriefNote(
   return best?.file ?? null;
 }
 
+/** True when a workspace already stores per-meeting briefs under `kg/entities/meeting/brief-*.md`. */
+export function hasPerMeetingBriefs(files: string[]): boolean {
+  return files.some((f) => f.startsWith(`${MEETING_DIR}brief-`) && f.endsWith(".md"));
+}
+
+/** Strip a leading YAML frontmatter block (`---\n...\n---`) so Markdown/MDX renderers display only the brief body. */
+export function stripYamlFrontmatter(raw: string): string {
+  const normalized = raw.replace(/\r\n/g, "\n");
+  if (!normalized.startsWith("---\n")) return raw;
+  const end = normalized.indexOf("\n---", 4);
+  if (end === -1) return raw;
+  const after = normalized.slice(end + 4).replace(/^\n+/, "");
+  return after || raw;
+}
+
 /** A note whose frontmatter carries `example: true` is seeded demo data, never a brief. */
 export function isExampleNote(text: string): boolean {
   if (!text.startsWith("---")) return false;
@@ -119,6 +134,8 @@ function stripMarkdownInline(raw: string): string {
     .replace(/(^|[^*])\*([^*]+)\*(?!\*)/g, "$1$2")
     .replace(/(^|[\s([{-])_([^_]+)_(?=$|[\s.,;:!?)}\]-])/g, "$1$2")
     .replace(/`([^`]+)`/g, "$1")
+    .replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2")
+    .replace(/\[\[([^\]]+)\]\]/g, "$1")
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
     .trim();
 }

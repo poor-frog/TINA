@@ -29,7 +29,7 @@ TINA Terminal workbench at `/terminal`.
 - **Meeting Workspace (`MeetingDetailView.tsx` + `MeetingExecutiveSummary.tsx` + `MeetingPrepWorkspace.tsx` + `meetingPrepWorkspace.module.css` + `MeetingSmartSearch.tsx` + `MeetingSidePanel.tsx` + `CitedAnswerBlock.tsx` + `MeetingReviewCards.tsx` + `meetingKnowledgeClient.ts` + `MeetingBottomPlayer.tsx` + `meetingDetail.module.css`)**:
   For upcoming/planned meetings (`phase === "prep"`), mounts the 2-column **Pre-meeting Brief Studio**
   (`MeetingPrepWorkspace.tsx`): editable meeting setup, attendees, workspace binding & invite sharing,
-  live-updating Private (`kg/entities/meeting/brief-*.md` via `briefNote.ts`) or Shared (`README.md`)
+  live-updating Private or Shared per-meeting (`kg/entities/meeting/brief-*.md` via `briefNote.ts`, with legacy `README.md` fallback)
   Brief hero stage with `Open in Knowledge`, `PlannedLiveAssistGoal`/`PlannedLiveAssistAgenda`, and an
   inline persisted **Brief Assistant** SSE chat (`brief-${meetingId}`) wired with `meetingPrep` grounding
   and instant post-commit S3-settled brief refresh. For live and recorded meetings, mounts the

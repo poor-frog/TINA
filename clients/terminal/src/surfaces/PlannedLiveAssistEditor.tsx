@@ -12,6 +12,21 @@ import {
   type PlannedLiveAssistDraft,
 } from "./liveMeetingStateApi";
 
+export interface BriefSyncOutcome {
+  ok: boolean;
+  persisted: boolean;
+  goalSaved: boolean;
+  addedSaved: number;
+  savedAgendaKeys: string[];
+}
+
+export interface BriefSyncResult {
+  goalApplied: boolean;
+  addedCount: number;
+  persisted: boolean;
+  done: Promise<BriefSyncOutcome>;
+}
+
 interface PlanContextValue {
   state: LiveMeetingStateSnapshot | null;
   draft: PlannedLiveAssistDraft;
@@ -24,7 +39,7 @@ interface PlanContextValue {
   setGoal: (text: string) => void;
   addAgenda: (text: string) => void;
   editAgenda: (id: string, text: string, revision: number) => Promise<void>;
-  applyBriefSync: (payload: { goal?: string | null; agendaItems: string[] }) => { goalApplied: boolean; addedCount: number };
+  applyBriefSync: (payload: { goal?: string | null; agendaItems: string[] }) => BriefSyncResult;
   retryPending: () => Promise<void>;
 }
 
@@ -77,6 +92,9 @@ export function PlannedLiveAssistProvider({
   const agendaTimers = useRef(new Map<string, number>());
   const saveQueue = useRef(Promise.resolve());
   const syncing = useRef(false);
+  const activeMeetingIdRef = useRef(meetingId);
+  activeMeetingIdRef.current = meetingId;
+  const inFlightPostsRef = useRef(0);
   const inFlightGoal = useRef<string | null>(null);
   const inFlightAgendaIds = useRef(new Set<string>());
 
@@ -95,20 +113,27 @@ export function PlannedLiveAssistProvider({
     let alive = true;
     const controller = new AbortController();
     const localDraft = readPlannedLiveAssistDraft(draftKey);
+    activeMeetingIdRef.current = meetingId;
     stateRef.current = null;
+    inFlightGoal.current = null;
+    inFlightAgendaIds.current.clear();
+    inFlightPostsRef.current = 0;
     setState(null);
     setLoadedMeetingId(null);
+    setBusy(false);
     setError("");
     draftRef.current = localDraft;
     setDraftState(localDraft);
     if (meetingId) {
       void readAllLiveMeetingState(meetingId, controller.signal).then((next) => {
-        if (alive) {
+        if (alive && activeMeetingIdRef.current === meetingId) {
           replaceState(next);
           setLoadedMeetingId(meetingId);
         }
       }).catch((reason: unknown) => {
-        if (alive && !controller.signal.aborted) setError(reason instanceof Error ? reason.message : "Could not load Live Assist state");
+        if (alive && !controller.signal.aborted && activeMeetingIdRef.current === meetingId) {
+          setError(reason instanceof Error ? reason.message : "Could not load Live Assist state");
+        }
       });
     }
     return () => {
@@ -121,25 +146,38 @@ export function PlannedLiveAssistProvider({
   }, [meetingId, draftKey, replaceState]);
 
   const post = useCallback((action: string, payload: unknown) => {
-    if (!meetingId) return Promise.reject(new Error("Save the meeting before saving Live Assist state"));
+    const targetMeetingId = meetingId;
+    if (!targetMeetingId) return Promise.reject(new Error("Save the meeting before saving Live Assist state"));
+    inFlightPostsRef.current += 1;
     setBusy(true);
     setError("");
     const queued = saveQueue.current.then(async () => {
       let currentPayload = payload;
       if (action === "edit" && payload && typeof payload === "object" && "id" in payload) {
         const edit = payload as { id: string; expected_revision?: number };
-        const latest = edit.id === "goal" ? stateRef.current?.goal : stateRef.current?.items?.find((item) => item.id === edit.id);
+        const latest = activeMeetingIdRef.current === targetMeetingId
+          ? (edit.id === "goal" ? stateRef.current?.goal : stateRef.current?.items?.find((item) => item.id === edit.id))
+          : undefined;
         currentPayload = { ...edit, expected_revision: latest?.revision ?? edit.expected_revision ?? 0 };
       }
-      const next = await postLiveMeetingStateAction(meetingId, action, currentPayload);
-      replaceState(next);
+      const next = await postLiveMeetingStateAction(targetMeetingId, action, currentPayload);
+      if (activeMeetingIdRef.current === targetMeetingId) {
+        replaceState(next);
+      }
       return next;
     });
     saveQueue.current = queued.then(() => undefined, () => undefined);
     return queued.catch((reason: unknown) => {
-      setError(reason instanceof Error ? reason.message : "Could not save Live Assist state");
+      if (activeMeetingIdRef.current === targetMeetingId) {
+        setError(reason instanceof Error ? reason.message : "Could not save Live Assist state");
+      }
       throw reason;
-    }).finally(() => setBusy(false));
+    }).finally(() => {
+      if (activeMeetingIdRef.current === targetMeetingId) {
+        inFlightPostsRef.current = Math.max(0, inFlightPostsRef.current - 1);
+        if (inFlightPostsRef.current === 0) setBusy(false);
+      }
+    });
   }, [meetingId, replaceState]);
 
   const retryPending = useCallback(async () => {
@@ -153,30 +191,40 @@ export function PlannedLiveAssistProvider({
         inFlightGoal.current = goal;
         try {
           await post("edit", { id: "goal", expected_revision: stateRef.current.goal?.revision || 0, patch: { text: goal } });
-          if (draftRef.current.goal === goal) replaceDraft({ ...draftRef.current, goal: null });
+          if (activeMeetingIdRef.current === currentMeetingId && draftRef.current.goal === goal) {
+            replaceDraft({ ...draftRef.current, goal: null });
+          }
         } finally {
           if (inFlightGoal.current === goal) inFlightGoal.current = null;
         }
+        if (activeMeetingIdRef.current !== currentMeetingId) return;
         pending = draftRef.current;
       }
       for (const item of [...pending.agendaItems]) {
+        if (activeMeetingIdRef.current !== currentMeetingId) return;
         if (inFlightAgendaIds.current.has(item.id)) continue;
         inFlightAgendaIds.current.add(item.id);
         try {
           await post("add", { type: "agenda", text: item.text, details: {} });
-          replaceDraft({ ...draftRef.current, agendaItems: draftRef.current.agendaItems.filter((candidate) => candidate.id !== item.id) });
+          if (activeMeetingIdRef.current === currentMeetingId) {
+            replaceDraft({ ...draftRef.current, agendaItems: draftRef.current.agendaItems.filter((candidate) => candidate.id !== item.id) });
+          }
         } finally {
           inFlightAgendaIds.current.delete(item.id);
         }
       }
+      if (activeMeetingIdRef.current !== currentMeetingId) return;
       pending = draftRef.current;
       for (const item of [...pending.agendaEdits]) {
+        if (activeMeetingIdRef.current !== currentMeetingId) return;
         const timer = agendaTimers.current.get(item.id);
         if (timer !== undefined) window.clearTimeout(timer);
         agendaTimers.current.delete(item.id);
         const revision = stateRef.current?.items?.find((candidate) => candidate.id === item.id)?.revision ?? item.revision;
         await post("edit", { id: item.id, expected_revision: revision, patch: { text: item.text } });
-        replaceDraft({ ...draftRef.current, agendaEdits: draftRef.current.agendaEdits.filter((candidate) => candidate.id !== item.id) });
+        if (activeMeetingIdRef.current === currentMeetingId) {
+          replaceDraft({ ...draftRef.current, agendaEdits: draftRef.current.agendaEdits.filter((candidate) => candidate.id !== item.id) });
+        }
       }
     } catch { /* The draft remains saved locally and can be retried. */ }
     finally { syncing.current = false; }
@@ -187,6 +235,7 @@ export function PlannedLiveAssistProvider({
   }, [meetingId, state?.configured, retryPending]);
 
   const setGoal = useCallback((text: string) => {
+    const targetMeetingId = meetingId;
     const current = draftRef.current;
     replaceDraft({ ...current, goal: text });
     if (!stateRef.current?.configured) {
@@ -197,31 +246,41 @@ export function PlannedLiveAssistProvider({
     goalTimer.current = window.setTimeout(() => {
       goalTimer.current = null;
       const currentState = stateRef.current;
-      if (!currentState?.configured) return;
+      if (activeMeetingIdRef.current !== targetMeetingId || !currentState?.configured) return;
       const revision = currentState.goal?.revision || 0;
       void post("edit", { id: "goal", expected_revision: revision, patch: { text } }).then(() => {
-        if (draftRef.current.goal === text) replaceDraft({ ...draftRef.current, goal: null });
+        if (activeMeetingIdRef.current === targetMeetingId && draftRef.current.goal === text) {
+          replaceDraft({ ...draftRef.current, goal: null });
+        }
       }).catch(() => {});
     }, 450);
-  }, [ensureRow, post, replaceDraft]);
+  }, [ensureRow, meetingId, post, replaceDraft]);
 
-  const addAgenda = useCallback((text: string) => {
+  const enqueueAddAgenda = useCallback((text: string): Promise<boolean> => {
+    const targetMeetingId = meetingId;
     const id = typeof crypto !== "undefined" && "randomUUID" in crypto
       ? crypto.randomUUID()
       : `draft-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    if (stateRef.current?.configured && meetingId) {
+    if (stateRef.current?.configured && targetMeetingId) {
       replaceDraft({ ...draftRef.current, agendaItems: [...draftRef.current.agendaItems, { id, text }] });
       inFlightAgendaIds.current.add(id);
-      void post("add", { type: "agenda", text, details: {} }).then(() => {
-        replaceDraft({ ...draftRef.current, agendaItems: draftRef.current.agendaItems.filter((item) => item.id !== id) });
-      }).catch(() => {}).finally(() => {
+      return post("add", { type: "agenda", text, details: {} }).then(() => {
+        if (activeMeetingIdRef.current === targetMeetingId) {
+          replaceDraft({ ...draftRef.current, agendaItems: draftRef.current.agendaItems.filter((item) => item.id !== id) });
+        }
+        return true;
+      }).catch(() => false).finally(() => {
         inFlightAgendaIds.current.delete(id);
       });
-      return;
     }
     replaceDraft({ ...draftRef.current, agendaItems: [...draftRef.current.agendaItems, { id, text }] });
     void ensureRow().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not save the planned meeting"));
+    return Promise.resolve(false);
   }, [ensureRow, meetingId, post, replaceDraft]);
+
+  const addAgenda = useCallback((text: string) => {
+    void enqueueAddAgenda(text);
+  }, [enqueueAddAgenda]);
 
   const editAgenda = useCallback(async (id: string, text: string, revision: number) => {
     if (!stateRef.current?.configured || !meetingId || draftRef.current.agendaItems.some((item) => item.id === id)) {
@@ -241,13 +300,18 @@ export function PlannedLiveAssistProvider({
     replaceDraft({ ...draftRef.current, agendaEdits });
     const previousTimer = agendaTimers.current.get(id);
     if (previousTimer !== undefined) window.clearTimeout(previousTimer);
+    const targetMeetingId = meetingId;
     const timer = window.setTimeout(() => {
       agendaTimers.current.delete(id);
+      if (activeMeetingIdRef.current !== targetMeetingId) return;
       const current = draftRef.current.agendaEdits.find((item) => item.id === id);
       if (!current) return;
       const latestRevision = stateRef.current?.items?.find((item) => item.id === id)?.revision ?? current.revision;
       void post("edit", { id, expected_revision: latestRevision, patch: { text: current.text } }).then(() => {
-        if (draftRef.current.agendaEdits.find((item) => item.id === id)?.text === current.text) {
+        if (
+          activeMeetingIdRef.current === targetMeetingId &&
+          draftRef.current.agendaEdits.find((item) => item.id === id)?.text === current.text
+        ) {
           replaceDraft({ ...draftRef.current, agendaEdits: draftRef.current.agendaEdits.filter((item) => item.id !== id) });
         }
       }).catch(() => {});
@@ -266,9 +330,19 @@ export function PlannedLiveAssistProvider({
   const goal = draft.goal ?? state?.goal?.text ?? "";
 
   const applyBriefSync = useCallback(
-    (payload: { goal?: string | null; agendaItems: string[] }) => {
-      if (readOnly) return { goalApplied: false, addedCount: 0 };
+    (payload: { goal?: string | null; agendaItems: string[] }): BriefSyncResult => {
+      if (readOnly) {
+        return {
+          goalApplied: false,
+          addedCount: 0,
+          persisted: false,
+          done: Promise.resolve({ ok: false, persisted: false, goalSaved: false, addedSaved: 0, savedAgendaKeys: [] }),
+        };
+      }
+      const targetMeetingId = meetingId;
+      const persisted = Boolean(stateRef.current?.configured && targetMeetingId);
       let goalApplied = false;
+      let goalPromise: Promise<boolean> = Promise.resolve(false);
       const nextGoal = payload.goal?.trim() ?? "";
       if (nextGoal) {
         if (goalTimer.current !== null) {
@@ -276,12 +350,15 @@ export function PlannedLiveAssistProvider({
           goalTimer.current = null;
         }
         replaceDraft({ ...draftRef.current, goal: nextGoal });
-        if (stateRef.current?.configured && meetingId) {
-          const revision = stateRef.current.goal?.revision || 0;
+        if (persisted) {
+          const revision = stateRef.current?.goal?.revision || 0;
           inFlightGoal.current = nextGoal;
-          void post("edit", { id: "goal", expected_revision: revision, patch: { text: nextGoal } }).then(() => {
-            if (draftRef.current.goal === nextGoal) replaceDraft({ ...draftRef.current, goal: null });
-          }).catch(() => {}).finally(() => {
+          goalPromise = post("edit", { id: "goal", expected_revision: revision, patch: { text: nextGoal } }).then(() => {
+            if (activeMeetingIdRef.current === targetMeetingId && draftRef.current.goal === nextGoal) {
+              replaceDraft({ ...draftRef.current, goal: null });
+            }
+            return true;
+          }).catch(() => false).finally(() => {
             if (inFlightGoal.current === nextGoal) inFlightGoal.current = null;
           });
         } else {
@@ -299,18 +376,38 @@ export function PlannedLiveAssistProvider({
         ...draftRef.current.agendaItems.map((item) => item.text.trim().toLowerCase()),
       ]);
       let addedCount = 0;
+      const agendaTasks: Array<{ key: string; promise: Promise<boolean> }> = [];
       for (const raw of payload.agendaItems) {
         const text = raw.trim();
         if (!text) continue;
         const key = text.toLowerCase();
         if (existing.has(key)) continue;
         existing.add(key);
-        addAgenda(text);
+        agendaTasks.push({ key, promise: enqueueAddAgenda(text) });
         addedCount++;
       }
-      return { goalApplied, addedCount };
+
+      const done: Promise<BriefSyncOutcome> = persisted
+        ? Promise.all([
+            goalPromise,
+            Promise.all(agendaTasks.map(async (task) => ({ key: task.key, saved: await task.promise }))),
+          ]).then(([goalSaved, agendaResults]) => {
+            const savedAgendaKeys = agendaResults.filter((r) => r.saved).map((r) => r.key);
+            const addedSaved = savedAgendaKeys.length;
+            const ok = (!goalApplied || goalSaved) && addedSaved === agendaTasks.length && (goalSaved || addedSaved > 0);
+            return { ok, persisted: true, goalSaved, addedSaved, savedAgendaKeys };
+          })
+        : Promise.resolve({
+            ok: goalApplied || addedCount > 0,
+            persisted: false,
+            goalSaved: goalApplied,
+            addedSaved: addedCount,
+            savedAgendaKeys: agendaTasks.map((t) => t.key),
+          });
+
+      return { goalApplied, addedCount, persisted, done };
     },
-    [addAgenda, ensureRow, meetingId, post, readOnly, replaceDraft],
+    [enqueueAddAgenda, ensureRow, meetingId, post, readOnly, replaceDraft],
   );
 
   const loaded = Boolean(meetingId && loadedMeetingId === meetingId && state !== null);
