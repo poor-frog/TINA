@@ -1,8 +1,9 @@
 "use client";
 /** MeetingPrepWorkspace — Full Pre-meeting Brief Studio inside Web `/meetings/[meetingId]`.
  *  Unites editable meeting setup, attendees, workspace binding/invite sharing, live-updating
- *  Private (`kg/entities/meeting/brief-*.md`) or Team (`README.md`) Brief stage, Planned Live
- *  Assist Goal & Draft Agenda, and an inline live Brief Assistant SSE chat synced to the Brief. */
+ *  Private or Shared per-meeting (`kg/entities/meeting/brief-*.md`, with legacy `README.md`
+ *  fallback) Brief stage, Planned Live Assist Goal & Draft Agenda, and an inline live Brief
+ *  Assistant SSE chat synced to the Brief. */
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { WebIcon } from "./Icons";
 import { AgentActivitySteps } from "./AgentActivitySteps";
@@ -105,6 +106,12 @@ interface OwnBriefNote {
   text: string;
   slug: string;
   workspacePath: string;
+}
+
+interface SharedBriefNote {
+  path: string;
+  text: string;
+  isLegacyReadme: boolean;
 }
 
 interface PrepChatMessage {
@@ -559,10 +566,10 @@ export function MeetingPrepWorkspace({
   const [inviteLink, setInviteLink] = useState<string | null>(null);
   const [copiedInvite, setCopiedInvite] = useState(false);
 
-  // Brief state (shared README vs private brief note)
+  // Brief state (shared per-meeting brief + legacy README fallback vs private brief note)
   const [briefRefreshTick, setBriefRefreshTick] = useState(0);
   const [sharedBriefState, setSharedBriefState] = useState<"loading" | "none" | "ready">("loading");
-  const [sharedBriefText, setSharedBriefText] = useState<string | null>(null);
+  const [sharedBrief, setSharedBrief] = useState<SharedBriefNote | null>(null);
   const [ownBrief, setOwnBrief] = useState<OwnBriefNote | null>(null);
   const [ownBriefLoading, setOwnBriefLoading] = useState(false);
   const [briefError, setBriefError] = useState("");
@@ -621,6 +628,8 @@ export function MeetingPrepWorkspace({
     setBriefChatStarted(false);
     setSyncPreviewOpen(false);
     setBriefExpanded(false);
+    setSharedBrief(null);
+    setOwnBrief(null);
     hadBriefRef.current = false;
   }, [meeting.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -656,44 +665,70 @@ export function MeetingPrepWorkspace({
     );
   }, []);
 
-  // Poll shared workspace README.md when bound
+  // Poll shared workspace per-meeting brief (`kg/entities/meeting/brief-*.md`, with legacy README.md fallback)
   useEffect(() => {
     if (!meeting.workspace_id || meetingsOnly) {
       setSharedBriefState("none");
-      setSharedBriefText(null);
+      setSharedBrief(null);
       return;
     }
     let alive = true;
     let serial = 0;
     const slug = meeting.workspace_id;
     setBriefError("");
-    if (sharedBriefText === null) setSharedBriefState("loading");
+    setSharedBrief((prev) => {
+      if (prev === null) setSharedBriefState("loading");
+      return prev;
+    });
 
-    const load = () => {
+    const load = async () => {
       const ticket = ++serial;
-      return readWorkspaceFile("README.md", { slug })
-        .then((text) => {
+      try {
+        // 1. Primary: per-meeting brief under kg/entities/meeting/ in the shared workspace
+        const files = await listWorkspaceTree({ slug }).catch(() => [] as string[]);
+        if (!alive || ticket !== serial) return;
+        const matchedPath = findBriefNote(files, {
+          title: headline,
+          nativeId: meeting.native_id,
+          meetingId: meeting.id,
+        });
+        if (matchedPath) {
+          const text = await readWorkspaceFile(matchedPath, { slug });
           if (!alive || ticket !== serial) return;
-          setBriefError("");
-          const extracted = extractSharedBriefText(text);
-          if (!extracted) {
-            setSharedBriefText(null);
-            setSharedBriefState("none");
-          } else {
-            setSharedBriefText(extracted);
+          if (text?.trim() && !isExampleNote(text)) {
+            setSharedBrief({ path: matchedPath, text, isLegacyReadme: false });
             setSharedBriefState("ready");
+            setBriefError("");
             if (!hadBriefRef.current) {
               hadBriefRef.current = true;
               notifyBriefChanged();
             }
+            return;
           }
-        })
-        .catch(() => {
-          if (alive && ticket === serial) {
-            setBriefError("Could not read the shared brief. Retry in a moment.");
-            setSharedBriefState("none");
+        }
+
+        // 2. Fallback: legacy shared workspace README.md brief
+        const readmeText = await readWorkspaceFile("README.md", { slug }).catch(() => "");
+        if (!alive || ticket !== serial) return;
+        setBriefError("");
+        const extracted = extractSharedBriefText(readmeText);
+        if (!extracted) {
+          setSharedBrief(null);
+          setSharedBriefState("none");
+        } else {
+          setSharedBrief({ path: "README.md", text: extracted, isLegacyReadme: true });
+          setSharedBriefState("ready");
+          if (!hadBriefRef.current) {
+            hadBriefRef.current = true;
+            notifyBriefChanged();
           }
-        });
+        }
+      } catch {
+        if (alive && ticket === serial) {
+          setBriefError("Could not read the shared brief. Retry in a moment.");
+          setSharedBriefState("none");
+        }
+      }
     };
 
     void load();
@@ -707,7 +742,7 @@ export function MeetingPrepWorkspace({
       window.clearInterval(interval);
       window.removeEventListener("focus", refresh);
     };
-  }, [meeting.id, meeting.workspace_id, meetingsOnly, briefRefreshTick]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [meeting.id, meeting.native_id, meeting.workspace_id, headline, meetingsOnly, briefRefreshTick]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Poll private brief note when unbound
   useEffect(() => {
@@ -1292,21 +1327,28 @@ export function MeetingPrepWorkspace({
     }
   }, [chatBusy, headline, meeting.id, meeting.native_id, meetingsOnly, ownBrief, readOnly, sendBriefPrompt, title]);
 
-  // Canonical Shared Workspace README brief
+  // Canonical Shared Workspace per-meeting brief (`kg/entities/meeting/brief-<id>.md`)
   const askForSharedBrief = useCallback(
     async (slug: string) => {
       if (meetingsOnly || chatBusy) return;
       const name = title.trim() || headline;
-      const prompt = `Prepare the brief for "${name}" in the ${slug} workspace README — who's attending (research them in our records), what happened last time, open follow-ups, and a suggested agenda. Read the existing README first: if it is still the default "Your workspace / Personal workspace" starter template, replace that boilerplate with a clean team brief; otherwise preserve existing user edits and update it. Ask me what you can't know from records.`;
+      const targetPath =
+        (sharedBrief && !sharedBrief.isLegacyReadme ? sharedBrief.path : null) ||
+        briefNotePath({ meetingId: meeting.id, nativeId: meeting.native_id });
+      const noteId = targetPath.split("/").pop()!.replace(/\.md$/, "");
+      const legacyNote = sharedBrief?.isLegacyReadme
+        ? ` There is also legacy brief content in README.md — carry over any details relevant to ${JSON.stringify(name)} into ${JSON.stringify(targetPath)} and leave README.md untouched as the workspace overview.`
+        : "";
+      const prompt = `Prepare the brief for ${JSON.stringify(name)} at relative path ${JSON.stringify(targetPath)} in the shared workspace ${JSON.stringify(slug)} (audience = everyone in the workspace; keep private notes out unless I confirm). Include who's attending (research them in our records), objective/goal, what happened last time, open follow-ups, and a suggested agenda. For a NEW file use YAML frontmatter type: meeting, id: ${JSON.stringify(noteId)}, title: ${JSON.stringify(name)}, and meeting_id: ${meeting.id}. Read ${JSON.stringify(targetPath)} first if it exists and preserve team edits. Do NOT overwrite README.md.${legacyNote} Ask me what you can't know from records.`;
       setBriefChatStarted(true);
       await sendBriefPrompt(prompt, {
-        displayText: sharedBriefText
+        displayText: sharedBrief
           ? `Update team brief in ${shortWorkspaceLabel(slug)}`
           : `Draft team brief in ${shortWorkspaceLabel(slug)}`,
         workspaceOverride: slug,
       });
     },
-    [chatBusy, headline, meetingsOnly, sendBriefPrompt, sharedBriefText, title],
+    [chatBusy, headline, meeting.id, meeting.native_id, meetingsOnly, sendBriefPrompt, sharedBrief, title],
   );
 
   const workspaceLabel = useCallback(
@@ -1408,7 +1450,10 @@ export function MeetingPrepWorkspace({
       const carry = ownBrief
         ? ` I already have a brief for this meeting in my own workspace at ${ownBrief.workspacePath}/${ownBrief.path} — carry its content over as the starting brief, then keep improving it.`
         : "";
-      const prompt = `I just created the shared workspace "${ws.workspace_id}" for the meeting "${title.trim() || headline}" — it is brand-new (empty) and exists so the other participants and I can collaborate on this meeting and its series. Scaffold it now: write its README as the team brief (audience = everyone in the room, so keep my private context out unless I confirm it), set up whatever structure the series needs, and interview me for what you can't know from my records.${carry} Write early and keep updating as we talk — the README renders live on the meeting page.`;
+      const meetingTitle = title.trim() || headline;
+      const targetPath = briefNotePath({ meetingId: meeting.id, nativeId: meeting.native_id });
+      const noteId = targetPath.split("/").pop()!.replace(/\.md$/, "");
+      const prompt = `I just created the shared workspace "${ws.workspace_id}" for the meeting "${meetingTitle}" — it is brand-new and exists so the other participants and I can collaborate on this meeting and future team meetings. Write this meeting's team brief at relative path ${JSON.stringify(targetPath)} (with YAML frontmatter type: meeting, id: ${JSON.stringify(noteId)}, title: ${JSON.stringify(meetingTitle)}, meeting_id: ${meeting.id}; audience = everyone in the room, so keep my private context out unless I confirm it), keep README.md as a concise workspace overview, and interview me for what you can't know from my records.${carry} Write early and keep updating as we talk — the brief renders live on the meeting page and appears under Meetings in Knowledge.`;
       if (mountedRef.current) setBriefChatStarted(true);
       await sendBriefPrompt(prompt, {
         displayText: `Create & scaffold team brief in ${shortWorkspaceLabel(ws.workspace_id)}`,
@@ -1519,9 +1564,16 @@ export function MeetingPrepWorkspace({
       if (!userText || chatBusy) return;
       const name = title.trim() || headline;
       if (meeting.workspace_id) {
+        const targetPath =
+          (sharedBrief && !sharedBrief.isLegacyReadme ? sharedBrief.path : null) ||
+          briefNotePath({ meetingId: meeting.id, nativeId: meeting.native_id });
+        const noteId = targetPath.split("/").pop()!.replace(/\.md$/, "");
+        const legacyNote = sharedBrief?.isLegacyReadme
+          ? ` Also read any relevant legacy context in README.md and fold it into ${JSON.stringify(targetPath)} without overwriting README.md.`
+          : "";
         const wirePrompt = [
-          `Update the team brief at "README.md" in the shared workspace ${JSON.stringify(meeting.workspace_id)} immediately with ALL details I just provided below.`,
-          `Read the existing README.md first, preserve team edits, and write/update the complete structured brief (Objective, Attendees, Agenda, Key Points, Action Items & Deadlines) right now — do NOT leave empty placeholder headings and do NOT block or wait on web search.`,
+          `Update the team brief at ${JSON.stringify(targetPath)} in the shared workspace ${JSON.stringify(meeting.workspace_id)} immediately with ALL details I just provided below.`,
+          `Read ${JSON.stringify(targetPath)} first (or create it with YAML frontmatter type: meeting, id: ${JSON.stringify(noteId)}, title: ${JSON.stringify(name)}, meeting_id: ${meeting.id} if missing), preserve team edits, do NOT overwrite README.md, and write/update the complete structured brief (Objective, Attendees, Agenda, Key Points, Action Items & Deadlines) right now — do NOT leave empty placeholder headings and do NOT block or wait on web search.${legacyNote}`,
           `Reply in the exact language of my message below summarizing what you updated.`,
           "",
           BRIEF_REPLY_SENTINEL,
@@ -1544,7 +1596,7 @@ export function MeetingPrepWorkspace({
       setBriefChatStarted(true);
       void sendBriefPrompt(wirePrompt, { displayText: userText });
     },
-    [chatBusy, headline, meeting.id, meeting.native_id, meeting.workspace_id, ownBrief, sendBriefPrompt, title],
+    [chatBusy, headline, meeting.id, meeting.native_id, meeting.workspace_id, ownBrief, sendBriefPrompt, sharedBrief, title],
   );
 
   const handleChatSubmit = (e: FormEvent) => {
@@ -1579,7 +1631,7 @@ export function MeetingPrepWorkspace({
   const hasDetectedLink = !!(meeting.native_id || parsedLink);
   const ensureRow = useCallback(async () => meeting.id, [meeting.id]);
 
-  const activeBriefText = meeting.workspace_id ? sharedBriefText : ownBrief?.text ?? null;
+  const activeBriefText = meeting.workspace_id ? sharedBrief?.text ?? null : ownBrief?.text ?? null;
   const extractedBrief = useMemo(
     () => extractBriefGoalAndAgenda(activeBriefText),
     [activeBriefText],
@@ -2022,7 +2074,7 @@ export function MeetingPrepWorkspace({
             {!meetingsOnly && (
               <section
                 className={`${styles.briefStage} ${
-                  (!meeting.workspace_id && !ownBrief) || (meeting.workspace_id && !sharedBriefText)
+                  (!meeting.workspace_id && !ownBrief) || (meeting.workspace_id && !sharedBrief)
                     ? styles.briefStageEmpty
                     : ""
                 }`}
@@ -2030,24 +2082,24 @@ export function MeetingPrepWorkspace({
                 data-testid="meeting-brief-stage"
               >
                 {meeting.workspace_id ? (
-                  sharedBriefState === "loading" && !sharedBriefText ? (
+                  sharedBriefState === "loading" && !sharedBrief ? (
                     <div className={styles.briefProgressBanner}>
                       <div className={styles.briefProgressLeft}>
                         <span className={styles.pulseDot} aria-hidden="true" />
-                        <span className={styles.briefLead}>Checking team brief in workspace README…</span>
+                        <span className={styles.briefLead}>Checking team brief in workspace…</span>
                       </div>
                     </div>
-                  ) : sharedBriefText ? (
+                  ) : sharedBrief ? (
                     <>
                       <div className={styles.briefDocHead}>
-                        <span className={styles.briefDocSource}>
+                        <span className={styles.briefDocSource} title={sharedBrief.path}>
                           <span className={styles.briefDocMark} aria-hidden="true">
                             <WebIcon name="bookOpen" size={14} />
                           </span>
                           <span className={styles.briefDocTitleGroup}>
                             <span className={styles.briefDocTitle}>Team brief</span>
                             <span className={styles.briefDocMeta}>
-                              {shortWorkspaceLabel(meeting.workspace_id)} / README.md
+                              {shortWorkspaceLabel(meeting.workspace_id)} / {sharedBrief.path}
                             </span>
                           </span>
                         </span>
@@ -2069,7 +2121,7 @@ export function MeetingPrepWorkspace({
                             <button
                               type="button"
                               className={styles.btnGhost}
-                              onClick={() => onOpenKnowledgeDoc("README.md", meeting.workspace_id!)}
+                              onClick={() => onOpenKnowledgeDoc(sharedBrief.path, meeting.workspace_id!)}
                             >
                               <WebIcon name="externalLink" size={13} />
                               <span>Open in Knowledge</span>
@@ -2087,7 +2139,7 @@ export function MeetingPrepWorkspace({
                         </div>
                       </div>
                       {(() => {
-                        const cleanShared = stripYamlFrontmatter(sharedBriefText);
+                        const cleanShared = stripYamlFrontmatter(sharedBrief.text);
                         const collapsible =
                           cleanShared.length > 900 || cleanShared.split("\n").length > 14;
                         return (
@@ -2393,7 +2445,7 @@ export function MeetingPrepWorkspace({
                 </span>
               </div>
             </div>
-            {(ownBrief || sharedBriefText) && (
+            {(ownBrief || sharedBrief) && (
               <span className={styles.detectedPill}>
                 <WebIcon name="check" size={11} />
                 <span>Brief ready</span>
@@ -2425,7 +2477,7 @@ export function MeetingPrepWorkspace({
                     <WebIcon name="tinaAsk" size={14} />
                     <span>
                       {meeting.workspace_id
-                        ? sharedBriefText
+                        ? sharedBrief
                           ? "Update the team brief"
                           : "Draft the team brief"
                         : ownBrief

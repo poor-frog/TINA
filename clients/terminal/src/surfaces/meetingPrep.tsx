@@ -43,40 +43,62 @@ const wsDocTab = (slug: string, path: string, title?: string) =>
 
 function Brief({ slug, title, meeting }: { slug: string; title: string; meeting: MeetingMock }) {
   const layout = useService(LayoutServiceId);
-  const [text, setText] = useState<string | null>(null);
-  const [state, setState] = useState<"readme" | "none" | "loading">("loading");
+  const [doc, setDoc] = useState<{ path: string; text: string; isLegacyReadme: boolean } | null>(null);
+  const [state, setState] = useState<"ready" | "none" | "loading">("loading");
   const [error, setError] = useState('');
   useEffect(() => {
     let alive = true;
     let serial = 0;
-    setState("loading"); setText(null); setError('');
-    const load = () => {
+    setState("loading"); setDoc(null); setError('');
+    const load = async () => {
       const ticket = ++serial;
-      return readWorkspaceFile("README.md", { slug })
-      .then((t) => {
+      try {
+        const files = await listWorkspaceTree({ slug }).catch(() => [] as string[]);
+        if (!alive || ticket !== serial) return;
+        const matchedPath = findBriefNote(files, { title, nativeId: meeting.native_id, meetingId: meeting.id });
+        if (matchedPath) {
+          const text = await readWorkspaceFile(matchedPath, { slug });
+          if (!alive || ticket !== serial) return;
+          if (text?.trim() && !isExampleNote(text)) {
+            setError('');
+            setDoc({ path: matchedPath, text, isLegacyReadme: false });
+            setState("ready");
+            return;
+          }
+        }
+        const t = await readWorkspaceFile("README.md", { slug }).catch(() => "");
         if (!alive || ticket !== serial) return;
         setError('');
         // a fresh workspace's untouched seeded README is system exhaust, not a brief
         const extracted = extractSharedBriefText(t);
-        if (!extracted) setState("none");
-        else { setText(extracted); setState("readme"); }
-      })
-      .catch(() => { if (alive && ticket === serial) setError('Could not read the shared brief. Retry by returning to this window.'); });
+        if (!extracted) { setDoc(null); setState("none"); }
+        else { setDoc({ path: "README.md", text: extracted, isLegacyReadme: true }); setState("ready"); }
+      } catch {
+        if (alive && ticket === serial) setError('Could not read the shared brief. Retry by returning to this window.');
+      }
     };
     void load();
     const refresh = () => { if (document.visibilityState === 'visible') void load(); };
     const interval = window.setInterval(refresh, OWN_BRIEF_POLL_MS);
     window.addEventListener('focus', refresh);
     return () => { alive = false; window.clearInterval(interval); window.removeEventListener('focus', refresh); };
-  }, [slug]);
+  }, [slug, title, meeting.id, meeting.native_id]);
   const askForBrief = () => {
     try {
-      requestChat({ focus: { ...meetingFocusFor(meeting), workspace_id: slug }, prompt: `Prepare the brief for "${title}" in the ${slug} workspace README — who's attending (research them in our records), what happened last time, open follow-ups, and a suggested agenda. Read the existing README first: if it is still the default "Your workspace / Personal workspace" starter template, replace that boilerplate with a clean team brief; otherwise preserve existing user edits and update it. Ask me what you can't know from records.` });
+      const targetPath = (doc && !doc.isLegacyReadme ? doc.path : null) || briefNotePath({ meetingId: meeting.id, nativeId: meeting.native_id });
+      const noteId = targetPath.split("/").pop()!.replace(/\.md$/, "");
+      const legacyNote = doc?.isLegacyReadme
+        ? ` There is also legacy brief content in README.md — carry over any details relevant to ${JSON.stringify(title)} into ${JSON.stringify(targetPath)} and leave README.md untouched as the workspace overview.`
+        : "";
+      requestChat({
+        focus: { ...meetingFocusFor(meeting), workspace_id: slug },
+        prompt: `Prepare the brief for ${JSON.stringify(title)} at relative path ${JSON.stringify(targetPath)} in the shared workspace ${JSON.stringify(slug)} — who's attending (research them in our records), objective/goal, what happened last time, open follow-ups, and a suggested agenda. For a NEW file use YAML frontmatter type: meeting, id: ${JSON.stringify(noteId)}, title: ${JSON.stringify(title)}, and meeting_id: ${meeting.id}. Read ${JSON.stringify(targetPath)} first if it exists and preserve team edits. Do NOT overwrite README.md.${legacyNote} Ask me what you can't know from records.`,
+      });
       setError('');
     } catch (e) { setError((e as Error).message); }
   };
   if (state === "loading") return error ? <p className={styles.error} role="alert">{error}</p> : null;
-  if (state === "none" || !text) {
+  if (state === "none" || !doc) {
     return (
       <div className={styles.briefEmpty}>
         {error && <p className={styles.error} role="alert">{error}</p>}
@@ -93,10 +115,10 @@ function Brief({ slug, title, meeting }: { slug: string; title: string; meeting:
       {error && <p className={styles.error} role="alert">{error}</p>}
       <div className={styles.briefHeader}>
         <span className={styles.briefSource}>
-          Team brief in workspace README
+          Team brief · {doc.path}
         </span>
         <span className={styles.briefHeaderSpacer} />
-        <button type="button" onClick={() => layout.openTab(wsDocTab(slug, "README.md"))}
+        <button type="button" onClick={() => layout.openTab(wsDocTab(slug, doc.path))}
           title="Open as a document" className={styles.briefLink}>
           open
         </button>
@@ -105,7 +127,7 @@ function Brief({ slug, title, meeting }: { slug: string; title: string; meeting:
         </button>
       </div>
       <div className={styles.briefBody}>
-        <MdxDoc style={{ fontSize: "var(--ui-type-label)", lineHeight: 1.6 }}>{text}</MdxDoc>
+        <MdxDoc style={{ fontSize: "var(--ui-type-label)", lineHeight: 1.6 }}>{doc.text}</MdxDoc>
       </div>
     </div>
   );
@@ -327,8 +349,11 @@ function MeetingPrepTab({ params }: TabProps) {
       const carry = ownBrief
         ? ` I already have a brief for this meeting in my own workspace at ${ownBrief.workspacePath}/${ownBrief.path} — carry its content over as the starting brief, then keep improving it.`
         : "";
+      const meetingTitle = m.title_custom || title || headline;
+      const targetPath = briefNotePath({ meetingId: id, nativeId: m.native_id });
+      const noteId = targetPath.split("/").pop()!.replace(/\.md$/, "");
       requestChat({ focus: { ...meetingFocusFor({ ...m, id, live_status: 'idle' }), workspace_id: ws.workspace_id },
-        prompt: `I just created the shared workspace "${ws.workspace_id}" for the meeting "${m.title_custom || title || headline}" — it is brand-new (empty) and exists so the other participants and I can collaborate on this meeting and its series. Scaffold it now: write its README as the team brief (audience = everyone in the room, so keep my private context out unless I confirm it), set up whatever structure the series needs, and interview me for what you can't know from my records.${carry} Write early and keep updating as we talk — the README renders live on the meeting page.` });
+        prompt: `I just created the shared workspace "${ws.workspace_id}" for the meeting "${meetingTitle}" — it is brand-new and exists so the other participants and I can collaborate on this meeting and future team meetings. Write this meeting's team brief at relative path ${JSON.stringify(targetPath)} (with YAML frontmatter type: meeting, id: ${JSON.stringify(noteId)}, title: ${JSON.stringify(meetingTitle)}, meeting_id: ${id}; audience = everyone in the room, so keep my private context out unless I confirm it), keep README.md as a concise workspace overview, and interview me for what you can't know from my records.${carry} Write early and keep updating as we talk — the brief renders live on the meeting page and appears under Meetings in Knowledge.` });
     } catch (e) { if (mounted.current) setErr(presentError(e).headline); }
     finally { if (mounted.current) setBusy(false); }
   };

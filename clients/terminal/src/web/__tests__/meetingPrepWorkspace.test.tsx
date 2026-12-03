@@ -699,4 +699,59 @@ describe("MeetingPrepWorkspace & Brief status badges", () => {
     expect(within(preview).getByText(/\(replaces current goal\)/i)).toBeTruthy();
     expect(within(preview).getByRole("button", { name: "Apply to Live Agenda (1)" })).toBeTruthy();
   });
+
+  it("stores and reads shared Team Brief per meeting under kg/entities/meeting/ instead of overwriting README.md", async () => {
+    const onOpenKnowledgeDoc = vi.fn();
+    const boundMeeting: MeetingMock = { ...UPCOMING_MEETING, id: "512", workspace_id: "eng-syncs-a1b2" };
+    mockListWorkspaceTree.mockResolvedValue(["README.md", "kg/entities/meeting/brief-abc-defg-hij.md"]);
+    mockReadWorkspaceFile.mockImplementation(async (path: string) => {
+      if (path === "kg/entities/meeting/brief-abc-defg-hij.md") {
+        return "---\ntype: meeting\nid: brief-abc-defg-hij\ntitle: Q4 Architecture Review\nmeeting_id: 512\n---\n# Q4 Architecture Team Brief\n\nDedicated shared meeting doc.";
+      }
+      return "# Engineering Syncs Overview\n\nGeneral team README that must not be overwritten.";
+    });
+    mockStreamChatTurn.mockImplementation(async (req: unknown, cb: ChatStreamCallbacks) => {
+      cb.onStarting();
+      cb.onReply?.("Updated the per-meeting team brief.");
+      return { sawVisibleOutput: true, terminal: true, aborted: false, req };
+    });
+
+    render(
+      <MeetingPrepWorkspace
+        meeting={boundMeeting}
+        meetingsOnly={false}
+        firstName="Quang"
+        onBack={vi.fn()}
+        onOpenKnowledgeDoc={onOpenKnowledgeDoc}
+        onUpdated={vi.fn()}
+      />,
+    );
+
+    // Loads per-meeting kg file rather than workspace README.md
+    expect(await screen.findByText(/Dedicated shared meeting doc/i)).toBeTruthy();
+    expect(screen.queryByText(/General team README/i)).toBeNull();
+
+    // Open in Knowledge points to the exact per-meeting file under Meetings
+    fireEvent.click(screen.getByRole("button", { name: /Open in Knowledge/i }));
+    expect(onOpenKnowledgeDoc).toHaveBeenCalledWith("kg/entities/meeting/brief-abc-defg-hij.md", "eng-syncs-a1b2");
+
+    // Update via chat & follow-up reply both target kg/entities/meeting/brief-abc-defg-hij.md and protect README.md
+    fireEvent.click(screen.getByRole("button", { name: /Update via chat/i }));
+    await waitFor(() => {
+      expect(mockStreamChatTurn).toHaveBeenCalledTimes(1);
+    });
+    const [updateReq] = mockStreamChatTurn.mock.calls[0] as [{ prompt: string }];
+    expect(updateReq.prompt).toContain('"kg/entities/meeting/brief-abc-defg-hij.md"');
+    expect(updateReq.prompt).toContain("Do NOT overwrite README.md");
+
+    const composer = screen.getByLabelText("Reply to Brief Assistant");
+    fireEvent.change(composer, { target: { value: "Thêm mục chốt lịch release thứ 6." } });
+    fireEvent.submit(composer.closest("form")!);
+    await waitFor(() => {
+      expect(mockStreamChatTurn).toHaveBeenCalledTimes(2);
+    });
+    const [replyReq] = mockStreamChatTurn.mock.calls[1] as [{ prompt: string }];
+    expect(replyReq.prompt).toContain('Update the team brief at "kg/entities/meeting/brief-abc-defg-hij.md"');
+    expect(replyReq.prompt).toContain("do NOT overwrite README.md");
+  });
 });
