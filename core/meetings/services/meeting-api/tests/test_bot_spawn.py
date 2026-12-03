@@ -247,6 +247,61 @@ async def test_voice_pilot_shares_only_transcript_and_only_in_named_rooms(monkey
     assert ('TINA_VOICE_TOKEN' in runtime.specs[2]['env']) is (',' in pilot_rooms)
 
 
+async def test_live_assist_defaults_on_for_new_and_legacy_meetings_and_preserves_explicit_pause(monkeypatch):
+    from meeting_api.collector.live_assist import fresh
+    repo, runtime = InMemoryMeetingRepo(), FakeRuntimeClient()
+
+    # 1. Brand-new bot-spawned meeting with transcription enabled starts with Live State ON.
+    await request_bot(repo, runtime, user_id=USER, platform='google_meet', native_meeting_id='live-default-on',
+                      transcribe_enabled=True, token_secret=SECRET)
+    row_on = next(m for m in repo._meetings.values() if m['native_meeting_id'] == 'live-default-on')
+    assert row_on['data']['live_assist']['enabled'] is True
+    assert row_on['data']['live_assist']['ever_enabled'] is True
+
+    # 2. Recording-only meeting (transcribe_enabled=False) does not force Live State ON.
+    await request_bot(repo, runtime, user_id=USER, platform='google_meet', native_meeting_id='live-no-tx',
+                      transcribe_enabled=False, token_secret=SECRET)
+    row_no_tx = next(m for m in repo._meetings.values() if m['native_meeting_id'] == 'live-no-tx')
+    assert 'live_assist' not in row_no_tx['data']
+
+    # 3. Claiming a planned meeting preserves existing planned Goal/Agenda and explicit pause.
+    paused_state = fresh(enabled=True)
+    paused_state['enabled'] = False
+    paused_state['goal']['text'] = 'Saved planned goal'
+    repo._meetings[901] = {
+        'id': 901, 'user_id': USER, 'platform': 'google_meet', 'native_meeting_id': 'plan-paused',
+        'platform_specific_id': 'plan-paused', 'status': 'scheduled', 'bot_container_id': None,
+        'start_time': None, 'end_time': None, 'data': {'live_assist': paused_state},
+        'created_at': '2026-06-20T09:00:00Z', 'updated_at': '2026-06-20T09:00:00Z',
+    }
+    await request_bot(repo, runtime, user_id=USER, platform='google_meet', native_meeting_id='plan-paused',
+                      transcribe_enabled=True, token_secret=SECRET)
+    assert repo._meetings[901]['data']['live_assist']['enabled'] is False
+    assert repo._meetings[901]['data']['live_assist']['goal']['text'] == 'Saved planned goal'
+
+    # 4. Claiming a legacy planned meeting (created before default-on, ever_enabled unset) turns Live State ON.
+    repo._meetings[902] = {
+        'id': 902, 'user_id': USER, 'platform': 'google_meet', 'native_meeting_id': 'plan-legacy',
+        'platform_specific_id': 'plan-legacy', 'status': 'idle', 'bot_container_id': None,
+        'start_time': None, 'end_time': None, 'data': {'live_assist': fresh(enabled=False)},
+        'created_at': '2026-06-20T09:00:00Z', 'updated_at': '2026-06-20T09:00:00Z',
+    }
+    await request_bot(repo, runtime, user_id=USER, platform='google_meet', native_meeting_id='plan-legacy',
+                      transcribe_enabled=True, token_secret=SECRET)
+    assert repo._meetings[902]['data']['live_assist']['enabled'] is True
+    assert repo._meetings[902]['data']['live_assist']['ever_enabled'] is True
+
+    # 5. Reopening a legacy completed meeting enables Live State; reopening a paused meeting keeps pause.
+    row_no_tx['status'] = 'completed'
+    await request_bot(repo, runtime, user_id=USER, platform='google_meet', native_meeting_id='live-no-tx',
+                      transcribe_enabled=True, token_secret=SECRET, continue_meeting=True)
+    assert row_no_tx['data']['live_assist']['enabled'] is True
+    repo._meetings[901]['status'] = 'completed'
+    await request_bot(repo, runtime, user_id=USER, platform='google_meet', native_meeting_id='plan-paused',
+                      transcribe_enabled=True, token_secret=SECRET, continue_meeting=True)
+    assert repo._meetings[901]['data']['live_assist']['enabled'] is False
+
+
 def test_iso_utc_marks_naive_utc_with_z():
     # Meeting time columns are naive but hold UTC. Serializing must emit a Z marker so a browser
     # parses it as UTC and renders local — a bare isoformat is read as LOCAL (the 6h-skew bug).

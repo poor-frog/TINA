@@ -757,7 +757,7 @@ class InMemoryTranscriptStore:
         if self._dup_non_terminal(user_id, platform, native_meeting_id):
             return {"error": "duplicate"}
         from .live_assist import fresh
-        data: dict = {"auto_join": bool(auto_join), 'live_assist': fresh()}
+        data: dict = {"auto_join": bool(auto_join), 'live_assist': fresh(enabled=True)}
         if title:
             data["title"] = title
         if scheduled_at:

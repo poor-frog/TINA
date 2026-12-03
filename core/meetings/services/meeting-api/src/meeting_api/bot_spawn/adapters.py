@@ -457,6 +457,9 @@ class SqlAlchemyMeetingRepo:
 
         meeting_data = dict(data or {})
         meeting_data.setdefault("canonical_notes", {"enabled": True, "windows": {}})
+        if meeting_data.get("transcribe_enabled", True) is not False:
+            from ..collector.live_assist import fresh as fresh_live_assist
+            meeting_data.setdefault("live_assist", fresh_live_assist(enabled=True))
         async with self._session_factory() as db:
             m = Meeting(
                 user_id=user_id, platform=platform, platform_specific_id=native_meeting_id,
@@ -552,6 +555,14 @@ class SqlAlchemyMeetingRepo:
             if claimable is not None:
                 planned = dict(claimable.data) if isinstance(claimable.data, dict) else {}
                 planned.setdefault("canonical_notes", {"enabled": True, "windows": {}})
+                spawn_data = dict(data or {})
+                existing_live = planned.get("live_assist")
+                if (spawn_data.get("transcribe_enabled", True) is not False
+                        and (not isinstance(existing_live, dict) or not existing_live.get("ever_enabled"))):
+                    from ..collector.live_assist import fresh as fresh_live_assist
+                    planned["live_assist"] = fresh_live_assist(enabled=True)
+                if isinstance(planned.get("live_assist"), dict) and planned["live_assist"].get("ever_enabled"):
+                    spawn_data.pop("live_assist", None)
                 # A THIS-REQUEST dispatch supersedes an earlier stop ON THE PLAN. Legacy zombie rows
                 # exist (a scheduled row a rev-193 DELETE flagged but never terminalized), and
                 # claiming one with the flag still on it would make the spawn fence abort the very
@@ -561,7 +572,7 @@ class SqlAlchemyMeetingRepo:
                 claimable.status = "requested"
                 claimable.end_time = None
                 claimable.bot_container_id = None
-                claimable.data = {**planned, **dict(data or {})}
+                claimable.data = {**planned, **spawn_data}
                 flag_modified(claimable, "data")
                 await db.commit()
                 await db.refresh(claimable)
@@ -569,6 +580,9 @@ class SqlAlchemyMeetingRepo:
             # 3. insert — still inside the same txn/lock, so check+insert is atomic.
             meeting_data = dict(data or {})
             meeting_data.setdefault("canonical_notes", {"enabled": True, "windows": {}})
+            if meeting_data.get("transcribe_enabled", True) is not False:
+                from ..collector.live_assist import fresh as fresh_live_assist
+                meeting_data.setdefault("live_assist", fresh_live_assist(enabled=True))
             m = Meeting(
                 user_id=user_id, platform=platform, platform_specific_id=native_meeting_id,
                 status="requested", data=meeting_data,

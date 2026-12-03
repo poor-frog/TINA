@@ -758,6 +758,10 @@ async def request_bot(
             }
         if "canonical_notes" not in (reused_row.get("data") or {}):
             policy_patch["canonical_notes"] = {"enabled": True, "windows": {}}
+        existing_live = (reused_row.get("data") or {}).get("live_assist")
+        if transcribe_enabled and (not isinstance(existing_live, dict) or not existing_live.get("ever_enabled")):
+            from ..collector.live_assist import fresh as fresh_live_assist
+            policy_patch["live_assist"] = fresh_live_assist(enabled=True)
         if (voice_assistant_capable and transcribe_enabled
                 and not (reused_row.get('data') or {}).get('voice_assistant')):
             from ..lifecycle.voice import new_meeting_voice_policy

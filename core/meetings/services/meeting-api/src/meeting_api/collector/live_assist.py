@@ -184,9 +184,9 @@ def summary_evidence(job, by_id):
     return refs
 
 
-def fresh(now=None):
+def fresh(now=None, *, enabled=False):
     stamp = time.time() if now is None else now
-    return {'version': VERSION, 'enabled': False, 'revision': 0, 'epoch': 0,
+    state = {'version': VERSION, 'enabled': bool(enabled), 'revision': 0, 'epoch': 0,
             'metadata': {'created_at': stamp, 'updated_at': stamp, 'participants': []}, 'last_processed_segment_id': None,
             'config': {'fast_seconds': 30, 'reason_seconds': 120, 'eagerness': 'normal',
                        'timezone': 'UTC', 'timezone_source': 'default', 'approval': 'host', 'approvers': [], 'quorum': 1},
@@ -194,6 +194,9 @@ def fresh(now=None):
             'summaries': {'current': '', 'meeting': '', 'revision': 0}, 'covered': {}, 'reason_covered': {}, 'source_seen': {},
             'jobs': {}, 'inflight': {}, 'documents': {}, 'proposals': {}, 'closed_proposals': {}, 'sequence': 0, 'reasoned_sequence': 0,
             'last_reason_at': 0, 'boundary_sequence': 0, 'final': 'pending', 'policy': BASELINE.copy(), 'active_topic': None, 'suggested_topics': {}}
+    if enabled:
+        state['ever_enabled'] = True
+    return state
 
 
 def event(state, actor, kind, change, now):
