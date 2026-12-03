@@ -2041,12 +2041,14 @@ export function MeetingPrepWorkspace({
                     <>
                       <div className={styles.briefDocHead}>
                         <span className={styles.briefDocSource}>
-                          <span className={styles.briefDocTitle}>
+                          <span className={styles.briefDocMark} aria-hidden="true">
                             <WebIcon name="bookOpen" size={14} />
-                            <span>Team brief</span>
                           </span>
-                          <span className={styles.briefDocMeta}>
-                            {shortWorkspaceLabel(meeting.workspace_id)} / README.md
+                          <span className={styles.briefDocTitleGroup}>
+                            <span className={styles.briefDocTitle}>Team brief</span>
+                            <span className={styles.briefDocMeta}>
+                              {shortWorkspaceLabel(meeting.workspace_id)} / README.md
+                            </span>
                           </span>
                         </span>
                         <div className={styles.briefDocActions}>
@@ -2157,11 +2159,13 @@ export function MeetingPrepWorkspace({
                   <>
                     <div className={styles.briefDocHead}>
                       <span className={styles.briefDocSource} title={ownBrief.path}>
-                        <span className={styles.briefDocTitle}>
+                        <span className={styles.briefDocMark} aria-hidden="true">
                           <WebIcon name="fileText" size={14} />
-                          <span>Your brief for this meeting</span>
                         </span>
-                        <span className={styles.briefDocMeta}>My Space</span>
+                        <span className={styles.briefDocTitleGroup}>
+                          <span className={styles.briefDocTitle}>Your brief for this meeting</span>
+                          <span className={styles.briefDocMeta}>My Space</span>
+                        </span>
                       </span>
                       <div className={styles.briefDocActions}>
                         <button
