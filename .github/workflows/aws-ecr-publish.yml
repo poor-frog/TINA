@@ -53,7 +53,7 @@ concurrency:
 
 jobs:
   plan:
-    if: github.repository == 'poor-frog/TINA' && vars.AWS_ECR_ROLE_ARN != ''
+    if: github.repository == 'poor-frog/TINA' && vars.TINA_ECR_ROLE_ARN != '' && vars.TINA_ECR_ACCOUNT_ID != ''
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -256,7 +256,8 @@ jobs:
       - name: Configure AWS credentials via OIDC
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ vars.AWS_ECR_ROLE_ARN }}
+          role-to-assume: ${{ vars.TINA_ECR_ROLE_ARN }}
+          allowed-account-ids: ${{ vars.TINA_ECR_ACCOUNT_ID }}
           aws-region: ${{ vars.AWS_REGION || 'us-east-1' }}
 
       - name: Login to Amazon ECR

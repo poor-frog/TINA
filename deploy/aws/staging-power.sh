@@ -1,45 +1,69 @@
 #!/usr/bin/env bash
 # TINA AWS Staging power manager (sleep / sleep-heavy / wake / wake-lite / status)
-# Cuts Fargate + RDS compute costs by ~70-85% when not actively developing or demoing.
+# Discovers account-specific resources without changing the resource definitions.
 set -euo pipefail
 
-PROFILE="${AWS_PROFILE:-tina}"
+PROFILE="${AWS_PROFILE:-tina-new}"
 REGION="${AWS_REGION:-us-east-1}"
-CLUSTER="${TINA_ECS_CLUSTER:-tina-foundation-ecs}"
-RDS_ID="${TINA_RDS_ID:-tina-staging-datastores-postgres-spq5zinq2xpt}"
-STAGE_URL="${TINA_STAGE_URL:-https://meettina.site}"
-VIEGEM_SERVICE="tina-staging-viegem-Worker-nut0O2V84HHi"
-VOICE_SERVICE="tina-staging-voice-Voice-EupmDBNUiPdR"
-
-CORE_SERVICES=(
-  "tina-staging-workspace-s3-EgressProxyService-s0ihtPvdiwuy"
-  "tina-staging-runtime-RuntimeService-Kr54KSaE2MBt"
-  "tina-staging-core-CoreService-T35xZMVtCjVY"
-)
-
-APP_SERVICES=(
-  "tina-staging-agent-api-AgentApi-oonumHoasGVD"
-  "tina-staging-terminal-TerminalService-H2dZpi6pYvyl"
-  "tina-staging-agent-reach-AgentReach-MUL0sRjnrIdD"
-  "tina-staging-flows-Service-WQRXwCLllb5T"
-  "tina-staging-flows-MailboxService-ufA7pkpOokDE"
-  "tina-staging-mcp-Mcp-UgUIUOWAvf0V"
-)
-
-HEAVY_SPEECH_SERVICES=(
-  "$VIEGEM_SERVICE"
-  "$VOICE_SERVICE"
-)
-
-ALL_SERVICES=("${CORE_SERVICES[@]}" "${APP_SERVICES[@]}" "${HEAVY_SPEECH_SERVICES[@]}")
-
-ALB_TARGET_GROUPS=(
-  "tina-s-Gatew-N466SHIRPQXJ"
-  "tina-s-Termi-GL2OUZ6IXAZD"
-)
+EXPECTED_ACCOUNT="${TINA_AWS_ACCOUNT_ID:-}"
+CLUSTER=""
+RDS_ID=""
+STAGE_URL=""
 
 aws_cmd() {
-  aws --profile "$PROFILE" --region "$REGION" "$@"
+  aws --profile "$PROFILE" --region "$REGION" --no-cli-pager "$@"
+}
+
+stack_output() {
+  local stack="$1" key="$2" value
+  value="$(aws_cmd cloudformation describe-stacks --stack-name "$stack" \
+    --query "Stacks[0].Outputs[?OutputKey=='$key'].OutputValue | [0]" --output text)"
+  [[ -n "$value" && "$value" != None ]] || { echo "Missing $stack output: $key" >&2; return 1; }
+  printf '%s\n' "$value"
+}
+
+stack_resource() {
+  local stack="$1" logical_id="$2" value
+  value="$(aws_cmd cloudformation describe-stack-resource --stack-name "$stack" \
+    --logical-resource-id "$logical_id" --query 'StackResourceDetail.PhysicalResourceId' --output text)"
+  [[ -n "$value" && "$value" != None ]] || { echo "Missing $stack resource: $logical_id" >&2; return 1; }
+  printf '%s\n' "$value"
+}
+
+discover() {
+  local account
+  account="$(aws_cmd sts get-caller-identity --query Account --output text)"
+  if [[ "$cmd" != status && ! "$EXPECTED_ACCOUNT" =~ ^[0-9]{12}$ ]]; then
+    echo 'Set TINA_AWS_ACCOUNT_ID to the destination account ID before changing power state.' >&2
+    exit 1
+  fi
+  if [[ -n "$EXPECTED_ACCOUNT" && "$account" != "$EXPECTED_ACCOUNT" ]]; then
+    echo "AWS profile $PROFILE does not match the expected account." >&2
+    exit 1
+  fi
+  echo "AWS profile: $PROFILE (account ending in ${account: -4})"
+  CLUSTER="$(stack_output tina-foundation ClusterName)"
+  RDS_ID="$(stack_resource tina-staging-datastores Postgres)"
+  STAGE_URL="$(stack_output tina-staging-terminal StageUrl)"
+  VIEGEM_SERVICE="$(stack_output tina-staging-viegem ServiceName)"
+  VOICE_SERVICE="$(stack_output tina-staging-voice ServiceName)"
+  HEAVY_SPEECH_SERVICES=("$VIEGEM_SERVICE" "$VOICE_SERVICE")
+  local proxy runtime core agent terminal reach flows mailbox mcp gateway_targets terminal_targets
+  proxy="$(stack_output tina-staging-workspace-s3 EgressProxyServiceName)"
+  runtime="$(stack_output tina-staging-runtime RuntimeServiceName)"
+  core="$(stack_output tina-staging-core ServiceName)"
+  agent="$(stack_output tina-staging-agent-api ServiceName)"
+  terminal="$(stack_output tina-staging-terminal TerminalServiceName)"
+  reach="$(stack_output tina-staging-agent-reach ServiceName)"
+  flows="$(stack_output tina-staging-flows ServiceName)"
+  mailbox="$(stack_output tina-staging-flows MailboxServiceName)"
+  mcp="$(stack_output tina-staging-mcp ServiceName)"
+  gateway_targets="$(stack_output tina-staging-mcp GatewayTargetGroupArn)"
+  terminal_targets="$(stack_output tina-staging-terminal TargetGroupArn)"
+  CORE_SERVICES=("$proxy" "$runtime" "$core")
+  APP_SERVICES=("$agent" "$terminal" "$reach" "$flows" "$mailbox" "$mcp")
+  ALL_SERVICES=("${CORE_SERVICES[@]}" "${APP_SERVICES[@]}" "${HEAVY_SPEECH_SERVICES[@]}")
+  ALB_TARGET_GROUPS=("$gateway_targets" "$terminal_targets")
 }
 
 usage() {
@@ -48,10 +72,10 @@ Usage: deploy/aws/staging-power.sh <command> [--keep-rds]
 
 Commands:
   status       Show running/desired counts for all 11 ECS services, container/ALB health, ephemeral tasks, and RDS state.
-  sleep        Scale all 11 ECS services to 0, stop idle ephemeral workspace tasks, and stop RDS (unless --keep-rds).
+  sleep        Scale all 11 ECS services to 0, wait for them to stop, and stop RDS (unless --keep-rds).
   sleep-heavy  Scale only heavy speech services (VieGem + Voice) to 0; keep web/chat/wiki live.
   wake         Start RDS (if stopped), restore all 11 ECS services to their CloudFormation desired counts, wait until stable, and verify health.
-  wake-lite    Start RDS (if stopped), wake 9 web/agent services (leave VieGem + Voice at 0), wait until stable, and verify health.
+  wake-lite    Start RDS (if stopped), wake 9 web/agent services (leave VieGem + Voice unchanged), wait until stable, and verify health.
 EOF
 }
 
@@ -60,7 +84,7 @@ cfn_desired_count() {
   val="$(aws_cmd cloudformation describe-stacks --stack-name "$stack" \
     --query "Stacks[0].Parameters[?ParameterKey=='DesiredCount'].ParameterValue | [0]" \
     --output text 2>/dev/null || true)"
-  if [[ "$val" =~ ^[0-9]+$ && "$val" -gt 0 ]]; then
+  if [[ "$val" =~ ^[0-9]+$ ]]; then
     echo "$val"
   else
     echo "$fallback"
@@ -74,7 +98,7 @@ desired_count_for() {
       if [[ -n "${TINA_VIEGEM_DESIRED:-}" ]]; then
         echo "$TINA_VIEGEM_DESIRED"
       else
-        cfn_desired_count "tina-staging-viegem" 2
+        cfn_desired_count "tina-staging-viegem" 1
       fi
       ;;
     "$VOICE_SERVICE")
@@ -111,8 +135,12 @@ check_container_health() {
     echo "  No running tasks."
     return
   fi
+  local py_cmd="python3"
+  if ! command -v python3 >/dev/null 2>&1 || ! python3 -c 'import sys' >/dev/null 2>&1; then
+    py_cmd="python"
+  fi
   # shellcheck disable=SC2086
-  aws_cmd ecs describe-tasks --cluster "$CLUSTER" --tasks $task_arns --output json | python3 -c '
+  aws_cmd ecs describe-tasks --cluster "$CLUSTER" --tasks $task_arns --output json | "$py_cmd" -c '
 import json, sys
 tasks = json.load(sys.stdin).get("tasks", [])
 issues = []
@@ -145,13 +173,10 @@ if issues:
 
 check_alb_health() {
   echo "== ALB Target Group Health =="
-  for tg_name in "${ALB_TARGET_GROUPS[@]}"; do
-    local tg_arn
-    tg_arn="$(aws_cmd elbv2 describe-target-groups --names "$tg_name" --query "TargetGroups[0].TargetGroupArn" --output text 2>/dev/null || true)"
-    if [[ -z "$tg_arn" || "$tg_arn" == "None" ]]; then
-      printf "  %-30s -> not found\n" "$tg_name"
-      continue
-    fi
+  local tg_arn tg_name
+  for tg_arn in "${ALB_TARGET_GROUPS[@]}"; do
+    tg_name="${tg_arn##*targetgroup/}"
+    tg_name="${tg_name%%/*}"
     local summary
     summary="$(aws_cmd elbv2 describe-target-health --target-group-arn "$tg_arn" \
       --query "TargetHealthDescriptions[].join(':', [Target.Id, to_string(Target.Port), TargetHealth.State])" \
@@ -185,22 +210,21 @@ show_status() {
     --output table
 }
 
-stop_ephemeral_tasks() {
-  for fam in tina-staging-ws-ephemeral tina-staging-ws-nova; do
-    local arns
-    arns="$(aws_cmd ecs list-tasks --cluster "$CLUSTER" --family "$fam" --desired-status RUNNING --query "taskArns[]" --output text)"
-    for arn in $arns; do
-      if [[ -n "$arn" && "$arn" != "None" ]]; then
-        echo "  Stopping ephemeral task $arn"
-        aws_cmd ecs stop-task --cluster "$CLUSTER" --task "$arn" --reason "staging-power sleep" >/dev/null
-      fi
-    done
+require_idle() {
+  local family tasks
+  for family in tina-staging-ws-ephemeral tina-staging-ws-nova tina-staging-bot; do
+    tasks="$(aws_cmd ecs list-tasks --cluster "$CLUSTER" --family "$family" \
+      --desired-status RUNNING --query 'length(taskArns)' --output text)"
+    if [[ "$tasks" != 0 ]]; then
+      echo "Finish the active $family tasks before putting TINA to sleep." >&2
+      return 1
+    fi
   done
-  local active_bots
-  active_bots="$(aws_cmd ecs list-tasks --cluster "$CLUSTER" --family tina-staging-bot --desired-status RUNNING --query "length(taskArns)" --output text)"
-  if [[ "$active_bots" =~ ^[0-9]+$ && "$active_bots" -gt 0 ]]; then
-    echo "  NOTE: ${active_bots} active tina-staging-bot task(s) left running (leave live meetings manually if needed)."
-  fi
+}
+
+wait_for_app_services() {
+  aws_cmd ecs wait services-stable --cluster "$CLUSTER" --services "${CORE_SERVICES[@]}" "${APP_SERVICES[@]}"
+  aws_cmd ecs wait services-stable --cluster "$CLUSTER" --services "${HEAVY_SPEECH_SERVICES[@]}"
 }
 
 ensure_rds_started() {
@@ -249,9 +273,13 @@ verify_services() {
     aws_cmd ecs wait services-stable --cluster "$CLUSTER" --services "${HEAVY_SPEECH_SERVICES[@]}"
   fi
   local root_code auth_code
-  root_code="$(curl -sS -o /dev/null -w '%{http_code}' "${STAGE_URL}/")"
-  auth_code="$(curl -sS -o /dev/null -w '%{http_code}' "${STAGE_URL}/api/auth/me")"
+  root_code="$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' "${STAGE_URL}/")"
+  auth_code="$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' "${STAGE_URL}/api/auth/me")"
   echo "== Edge health check: GET ${STAGE_URL}/ -> ${root_code} | /api/auth/me -> ${auth_code} =="
+  [[ "$root_code" == 200 && "$auth_code" == 401 ]] || {
+    echo 'TINA web health check did not return the expected responses.' >&2
+    return 1
+  }
 }
 
 cmd="${1:-}"
@@ -261,21 +289,28 @@ if [[ "${2:-}" == "--keep-rds" ]]; then
 fi
 
 case "$cmd" in
+  status|sleep|sleep-heavy|wake|wake-lite) discover ;;
+  *) usage; exit 1 ;;
+esac
+
+case "$cmd" in
   status)
     show_status
     ;;
   sleep)
+    require_idle
     echo "== Scaling all 11 ECS services to 0 =="
     scale_list 0 "${ALL_SERVICES[@]}"
-    stop_ephemeral_tasks
+    wait_for_app_services
     if [[ "$keep_rds" == "false" ]]; then
       stop_rds_if_available
     else
       echo "== Keeping RDS running (--keep-rds) =="
     fi
-    echo "Staging is now sleeping. Run '$0 wake' ~3 minutes before demo."
+    echo "Sleep requested. Run '$0 wake' before using TINA again."
     ;;
   sleep-heavy)
+    require_idle
     echo "== Scaling heavy speech services (VieGem + Voice) to 0 =="
     scale_list 0 "${HEAVY_SPEECH_SERVICES[@]}"
     echo "Heavy speech services stopped (saves ~50% Fargate cost). Web/Agent/Wiki remain online."
@@ -291,7 +326,7 @@ case "$cmd" in
     ;;
   wake-lite)
     ensure_rds_started
-    echo "== Waking core + app services (leaving VieGem + Voice at 0) =="
+    echo "== Waking core + app services (leaving VieGem + Voice unchanged) =="
     scale_list restore "${CORE_SERVICES[@]}" "${APP_SERVICES[@]}"
     verify_services false
     show_status

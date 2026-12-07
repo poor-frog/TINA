@@ -313,20 +313,23 @@ callbacks, MCP public origins, and Chrome Extension CORS stay fixed across rebui
 
 ## GitHub Actions to Amazon ECR (OIDC)
 
-[`staging-github-ecr.yml`](staging-github-ecr.yml) creates the GitHub Actions OIDC provider and a least-privilege IAM role (`tina-staging-github-ecr-ecr-publisher`) scoped to `poor-frog/TINA` on `main` with push access limited to `tina-staging/*` and `tina-foundation/*`. Store `PublisherRoleArn` in the repository variable `AWS_ECR_ROLE_ARN` to enable [`.github/workflows/aws-ecr-publish.yml`](../../.github/workflows/aws-ecr-publish.yml) for native ARM64 builds. Run [`apply-ecr-lifecycle.sh`](apply-ecr-lifecycle.sh) to retain the newest 20 images per `tina-*` ECR repository and expire orphaned untagged manifests after 7 days.
+[`staging-github-ecr.yml`](staging-github-ecr.yml) provisions the publisher role scoped to `poor-frog/TINA` on `main`. Set repository variables `TINA_ECR_ROLE_ARN` to the destination stack's `PublisherRoleArn` and `TINA_ECR_ACCOUNT_ID` to that AWS account ID. The ARM64 workflow checks the AWS account before publishing. Mirror any pinned patch base images by digest to the destination ECR first. GitHub Packages (GHCR) and Amazon ECR publish separate images. ECS uses the digest specified in its CloudFormation stack, so publishing a new tag leaves the running task definition on its current image until it is updated.
 
-## Staging power management (sleep / wake cost control)
+## Staging power management
 
-Use [`staging-power.sh`](staging-power.sh) to scale staging Fargate services down when
-idle and restore them before demos or evaluations:
+The script defaults to the `tina-new` AWS CLI profile and uses CloudFormation to find the cluster, ECS services, database and URL. Set `TINA_AWS_ACCOUNT_ID` to the destination account ID before running a command that changes state.
 
 ```sh
-./deploy/aws/staging-power.sh status       # show all 11 ECS services, active sandboxes, and RDS state
-./deploy/aws/staging-power.sh sleep-heavy  # stop VieGem + Voice (4 vCPU / 16 GiB); keep web/chat/wiki live
-./deploy/aws/staging-power.sh sleep        # scale all 11 services to 0 and stop RDS (~70-85% compute savings)
-./deploy/aws/staging-power.sh wake         # start RDS + wake all 11 services and verify CloudFront health
-./deploy/aws/staging-power.sh wake-lite    # start RDS + wake 9 web/agent services (leave VieGem/Voice at 0)
+export AWS_PROFILE=tina-new
+export TINA_AWS_ACCOUNT_ID='<destination-account-id>'
+./deploy/aws/staging-power.sh status
+./deploy/aws/staging-power.sh sleep        # scale ECS to zero, wait, then stop RDS
+./deploy/aws/staging-power.sh wake         # start RDS, restore ECS and check the web endpoint
+./deploy/aws/staging-power.sh sleep-heavy  # stop VieGem and Voice while keeping the web up
+./deploy/aws/staging-power.sh wake-lite    # start RDS and web/agent services
 ```
+
+Finish meetings and workspace jobs before sleeping. NAT, Valkey, ALB and storage can still accrue charges while ECS and RDS are stopped.
 
 ---
 
