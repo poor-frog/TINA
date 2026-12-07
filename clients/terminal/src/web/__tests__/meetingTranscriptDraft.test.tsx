@@ -111,7 +111,7 @@ describe("MeetingSidePanel — draft -> final visual progression", () => {
     expect(finalRow?.getAttribute("data-draft")).toBe("false");
     expect(screen.getByText("Draft")).toBeTruthy();
     expect(screen.getByText("thắc mắc tại sao phụ nữ…")).toBeTruthy();
-    expect(screen.getByText("Chờ đoạn nói hoàn tất…")).toBeTruthy();
+    expect(screen.getByText("Waiting for utterance to finish…")).toBeTruthy();
 
     // Finalize seg-2 in place (same id, completed: true)
     const finalizedLines: TranscriptLine[] = [
@@ -122,7 +122,7 @@ describe("MeetingSidePanel — draft -> final visual progression", () => {
 
     expect(container.querySelector('[data-segment-id="seg-2"]')?.getAttribute("data-draft")).toBe("false");
     expect(screen.queryByText("Draft")).toBeNull();
-    expect(screen.queryByText("Chờ đoạn nói hoàn tất…")).toBeNull();
+    expect(screen.queryByText("Waiting for utterance to finish…")).toBeNull();
     expect(screen.getByText("thắc mắc tại sao phụ nữ ở đây ít người biết chạy xe")).toBeTruthy();
   });
 });
