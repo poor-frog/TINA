@@ -835,7 +835,7 @@ describe("WebShell production UI (Option A & Option B)", () => {
     expect(await screen.findByRole("option", { name: "eng-syncs" })).toBeTruthy();
     expect(screen.queryByRole("option", { name: "read-only" })).toBeNull();
     expect(screen.getByText(/Recording access is managed separately/)).toBeTruthy();
-    fireEvent.change(screen.getByLabelText("Shared workspace"), { target: { value: "eng-syncs" } });
+    fireEvent.change(screen.getByLabelText("Workspace"), { target: { value: "shared:eng-syncs" } });
     fireEvent.click(screen.getByRole("button", { name: "Save workspace" }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/meetings/102/workspace", expect.objectContaining({
       method: "PUT",
@@ -1514,7 +1514,7 @@ describe("WebShell production UI (Option A & Option B)", () => {
         return baseFetch(input, init);
       }) as typeof fetch;
 
-      render(<WebShell initialMeetingId="109" />);
+      const { unmount } = render(<WebShell initialMeetingId="109" />);
 
       const sendAgainBtn = await screen.findByRole("button", { name: "Send bot again" });
       fireEvent.click(sendAgainBtn);
@@ -1523,7 +1523,10 @@ describe("WebShell production UI (Option A & Option B)", () => {
         expect(window.location.pathname).toBe("/meetings/110");
       });
       expect(await screen.findByRole("button", { name: "Stop bot" })).toBeTruthy();
-      expect(sseUrls.some((url) => url.includes("meeting_id=110"))).toBe(true);
+      await waitFor(() => {
+        expect(sseUrls.some((url) => url.includes("meeting_id=110"))).toBe(true);
+      });
+      unmount();
     } finally {
       mockFetchMeetingById.mockResolvedValue(null);
       globalThis.EventSource = origEventSource;
