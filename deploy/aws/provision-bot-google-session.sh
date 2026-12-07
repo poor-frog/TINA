@@ -13,17 +13,17 @@
 #   ./deploy/aws/provision-bot-google-session.sh
 #
 # Optional overrides:
-#   AWS_PROFILE=tina AWS_REGION=us-east-1 \
-#   BOT_IMAGE=283904064998.dkr.ecr.us-east-1.amazonaws.com/tina-foundation/bot:hardened-8eabec10 \
-#   BOT_S3_BUCKET=tina-foundation-stagingrecordings-susispk8fjdt \
+#   AWS_PROFILE=tina-new AWS_REGION=us-east-1 \
+#   BOT_IMAGE=982471469412.dkr.ecr.us-east-1.amazonaws.com/tina-foundation/bot:hardened-8eabec10 \
+#   BOT_S3_BUCKET=tina-foundation-stagingrecordings-ksnibrppafxu \
 #   BOT_USERDATA_S3_PATH=userdata/staging-bot-1 \
 #   NOVNC_PORT=6080 \
 #   ./deploy/aws/provision-bot-google-session.sh
 set -euo pipefail
 
-AWS_PROFILE="${AWS_PROFILE:-tina}"
+AWS_PROFILE="${AWS_PROFILE:-tina-new}"
 AWS_REGION="${AWS_REGION:-us-east-1}"
-BOT_S3_BUCKET="${BOT_S3_BUCKET:-tina-foundation-stagingrecordings-susispk8fjdt}"
+BOT_S3_BUCKET="${BOT_S3_BUCKET:-tina-foundation-stagingrecordings-ksnibrppafxu}"
 BOT_USERDATA_S3_PATH="${BOT_USERDATA_S3_PATH:-userdata/staging-bot-1}"
 BOT_S3_ENDPOINT="${BOT_S3_ENDPOINT:-https://s3.${AWS_REGION}.amazonaws.com}"
 BOT_STACK_NAME="${BOT_STACK_NAME:-tina-staging-bot}"
@@ -37,7 +37,7 @@ if [ -z "${BOT_IMAGE}" ]; then
     --query "Stacks[0].Parameters[?ParameterKey=='BotImage'].ParameterValue | [0]" \
     --output text 2>/dev/null || true)"
   if [ -z "${BOT_IMAGE}" ] || [ "${BOT_IMAGE}" = "None" ]; then
-    BOT_IMAGE="283904064998.dkr.ecr.us-east-1.amazonaws.com/tina-foundation/bot:hardened-8eabec10"
+    BOT_IMAGE="982471469412.dkr.ecr.us-east-1.amazonaws.com/tina-foundation/bot:hardened-8eabec10"
   fi
 fi
 
