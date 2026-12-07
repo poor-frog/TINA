@@ -109,7 +109,9 @@ describe("PostMeetingDraft component", () => {
     ).toBeTruthy();
 
     const docSelect = screen.getByLabelText("Reference document") as HTMLSelectElement;
-    expect(docSelect.value).toBe("notes/roadmap.md");
+    await waitFor(() => {
+      expect(docSelect.value).toBe("notes/roadmap.md");
+    });
 
     const retryBtn = screen.getByRole("button", { name: "Regenerate draft" }) as HTMLButtonElement;
     expect(retryBtn.disabled).toBe(false);
