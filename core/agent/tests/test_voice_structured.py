@@ -411,6 +411,36 @@ def test_resolve_voice_model_env_and_local_completion_model_isolation(monkeypatc
     assert openai_default_env['TINA_LLM_PROVIDER'] == 'openai-responses'
     assert openai_default_env['TINA_LLM_MODEL'] == 'gpt-5-mini'
 
+    # Connected per-user ChatGPT subscription resolves to chatgpt-plan with live ACCESS_TOKEN
+    from control_plane import openai_auth
+    monkeypatch.setattr(openai_auth, 'access_token', lambda subj: f'tok-{subj}' if subj == 'u2' else (_ for _ in ()).throw(openai_auth.ChatGPTAuthError('disconnected')))
+    sub_env = meeting_voice_completion.resolve_voice_model_env(
+        {'mode': 'openai-subscription', 'model': 'gpt-6-luna', 'meeting_model': 'gpt-6-luna'},
+        subject='u2',
+    )
+    assert sub_env == {
+        'TINA_LLM_PROVIDER': 'chatgpt-plan',
+        'ACCESS_TOKEN': 'tok-u2',
+        'TINA_LLM_MODEL': 'gpt-6-luna',
+    }
+    assert meeting_voice_completion.resolve_voice_model_env({'mode': 'openai-subscription'}, subject='u999') == {}
+
+    # Default openai-compat carries base_url/api_key when not overridden, and strips them when overridden
+    monkeypatch.setenv('TINA_LLM_PROVIDER', 'openai-compat')
+    monkeypatch.setenv('TINA_LLM_BASE_URL', 'http://ollama.local:11434/v1')
+    monkeypatch.setenv('TINA_LLM_API_KEY', 'ollama-local-key')
+    seen_envs.clear()
+    meeting_voice_completion.complete(payload, {'mode': 'voice'}, 'redis://fixture', model_env=None)
+    assert seen_envs[0]['TINA_LLM_BASE_URL'] == 'http://ollama.local:11434/v1'
+    assert seen_envs[0]['TINA_LLM_API_KEY'] == 'ollama-local-key'
+
+    meeting_voice_completion.complete(payload, {'mode': 'voice'}, 'redis://fixture', model_env=sub_env)
+    assert seen_envs[1]['TINA_LLM_PROVIDER'] == 'chatgpt-plan'
+    assert seen_envs[1]['ACCESS_TOKEN'] == 'tok-u2'
+    assert 'TINA_LLM_BASE_URL' not in seen_envs[1]
+    assert 'TINA_LLM_API_KEY' not in seen_envs[1]
+    assert 'AWS_CONTAINER_CREDENTIALS_RELATIVE_URI' not in seen_envs[1]
+
 
 def test_structured_output_unsupported_handles_gemini_array_and_groq_model_rejection():
     # Bug #2: Gemini OpenAI-compat wraps 400 INVALID_ARGUMENT schema rejections in a JSON list
@@ -1533,7 +1563,7 @@ def test_format_repair_hardening_and_web_telemetry_forwarding(monkeypatch, caplo
     assert [s['id'] for s in repair_prompts[0]['sources']] == ['s0', 's1']
     assert any('"type": "voice_format_error"' in r.message and '"spoken_budget"' in r.message for r in caplog.records)
 
-    # 4. agent_reach read_pages caps per-page timeout at 4.0s while keeping search at <= 10s.
+    # 4. agent_reach read_pages caps per-page timeout at 6.0s while keeping search at <= 10s.
     timeouts = []
     def fake_query(channel, action, text, **kw):
         timeouts.append((action, kw['timeout']))
@@ -1545,7 +1575,7 @@ def test_format_repair_hardening_and_web_telemetry_forwarding(monkeypatch, caplo
         lambda _: '{"approved":true}',
     )
     assert ans['text'] == 'React 19.2.'
-    assert any(a == 'read' and t <= 4.0 for a, t in timeouts)
+    assert any(a == 'read' and t <= 6.0 for a, t in timeouts)
 
     # 5. _log_worker_timings forwards web stages, voice_web_result, and voice_format_error without private text.
     caplog.clear()

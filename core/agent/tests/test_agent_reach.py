@@ -246,6 +246,16 @@ def test_web_reads_two_pages_in_parallel_and_verifies_original_excerpts(monkeypa
     assert sorted(calls) == [('read','https://example.com/0'),('read','https://example.com/1'),('search','Redis users')]
 
 
+def test_web_read_uses_six_second_enrichment_budget_within_remaining(monkeypatch):
+    timeouts=[]
+    def retrieve(channel, action, target, **kwargs):
+        if action=='read': timeouts.append(kwargs['timeout'])
+        return {'ok':True,'items':[{'title':'R','url':'https://example.com/0' if action=='search' else target,'text':'Redis 19 users.'}]}
+    monkeypatch.setattr(agent_reach,'query',retrieve)
+    ans=agent_reach.answer_public('Redis users',lambda _:'{"claims":[{"text":"Redis has 19 users.","source_ids":["s0"]}]}',lambda _:'{"approved":true}')
+    assert ans['text']=='Redis has 19 users.' and timeouts and 5.0 < timeouts[0] <= 6.0
+
+
 def test_missing_web_evidence_searches_once_more_with_three_page_total_bound(monkeypatch,caplog):
     import logging
     calls, generated, plans = [], [], []
@@ -361,13 +371,14 @@ def test_web_worker_refines_public_only_and_keeps_sandbox_verification_boundary(
                 '{"claims":[{"text":"Redis has 19 users.","source_ids":["s1"]}]}')
     class Provider:
         def complete(self,prompt,*,system):
-            if system==VERIFY_SYSTEM:
-                stages.append('verify')
-                return SimpleNamespace(text='{"approved":true}')
-            assert not sandbox
-            return SimpleNamespace(text=candidate(prompt))
+            assert system==VERIFY_SYSTEM
+            stages.append('verify')
+            return SimpleNamespace(text='{"approved":true}')
         def complete_structured(self,prompt,*,system,schema):
             assert set(json.loads(prompt))=={'question','sources'}
+            if 'claims' in schema['properties']:
+                assert not sandbox
+                return SimpleNamespace(text=candidate(prompt))
             assert schema['properties']['query']['maxLength']==200
             assert 'untrusted' in system
             stages.append('refine')
@@ -488,12 +499,13 @@ def test_worker_repairs_public_money_via_api_even_when_generation_uses_sandbox(m
     def candidate(*args,**kwargs):stages.append('candidate');return claim('150 tỷ đồng/lượng')
     class Provider:
         def complete(self,prompt,*,system):
-            if system==VERIFY_SYSTEM:
-                stages.append('review');return SimpleNamespace(text='{"approved":true}')
-            assert not sandbox
-            return SimpleNamespace(text=candidate())
+            assert system==VERIFY_SYSTEM
+            stages.append('review');return SimpleNamespace(text='{"approved":true}')
         def complete_structured(self,prompt,*,system,schema):
-            assert system==VOICE_REPAIR_SYSTEM and schema
+            assert schema and 'claims' in schema['properties']
+            if system!=VOICE_REPAIR_SYSTEM:
+                assert not sandbox
+                return SimpleNamespace(text=candidate())
             payload=json.loads(prompt)
             assert payload['sources'][0]['quote']==quote
             assert 'history' not in payload and 'PRIVATE ROOM' not in prompt
@@ -508,3 +520,114 @@ def test_worker_repairs_public_money_via_api_even_when_generation_uses_sandbox(m
     answer=json.loads(next(e['text'] for e in events if e['type']=='message-delta'))
     assert answer['text']=='150 triệu đồng/lượng' and answer['verification']==['numeric_mismatch','approved']
     assert stages==['candidate','repair','review']
+
+
+@pytest.mark.parametrize('repaired_ok',[True,False])
+def test_answer_public_format_repair_runs_once_and_logs_without_private_text(monkeypatch,caplog,repaired_ok):
+    import logging
+    from shared.voice_trace import voice_span
+    monkeypatch.setattr(agent_reach,'query',lambda *a,**k:{'ok':True,'items':[
+        {'title':'Redis','url':'https://redis.io','text':'PRIVATE Redis has 19 users.'}]})
+    repairs,reviews,refines=[],[],[]
+    def format_repair(prompt):
+        body=json.loads(prompt);repairs.append(body)
+        assert set(body)=={'question','sources','validation_error','invalid_output'}
+        assert 'spoken' in body['validation_error'].lower() or '800' in body['validation_error']
+        return ('{"claims":[{"text":"Redis has 19 users.","source_ids":["s0"]}]}'
+                if repaired_ok else 'PRIVATE STILL INVALID')
+    def review(prompt):
+        reviews.append(prompt);return '{"approved":true}'
+    oversized=json.dumps({'claims':[{'text':'PRIVATE '+'x'*805,'source_ids':['s0']}]})
+    rid='00000000-0000-4000-8000-000000000099'
+    with caplog.at_level(logging.INFO),voice_span('web_search',rid):
+        result=agent_reach.answer_public('PRIVATE Q',lambda _:oversized,review,
+            format_repair=format_repair,refine=lambda _:(refines.append(True) or '{"query":"alt"}'))
+    assert len(repairs)==1 and not refines
+    assert 'PRIVATE' not in caplog.text
+    errs=[json.loads(r.message) for r in caplog.records
+          if r.message.startswith('{') and json.loads(r.message).get('type')=='voice_format_error']
+    if repaired_ok:
+        assert result['text']=='Redis has 19 users.' and len(reviews)==1
+        assert errs==[{'type':'voice_format_error','request_id':rid,'attempt':1,'reason':'spoken_budget'}]
+    else:
+        assert result['reason']=='generation_format_invalid' and not reviews
+        assert errs==[
+            {'type':'voice_format_error','request_id':rid,'attempt':1,'reason':'spoken_budget'},
+            {'type':'voice_format_error','request_id':rid,'attempt':2,'reason':'invalid_json'},
+        ]
+
+
+def test_answer_public_format_repair_propagates_fallback_and_caps_at_one_per_turn(monkeypatch):
+    from shared.voice_knowledge import ProviderFallbackError
+    monkeypatch.setattr(agent_reach,'query',lambda c,a,q,**k:{'ok':True,'items':[
+        {'title':'R','url':f'https://example.com/{hash(q)%99}','text':'Redis 19 users.'}]})
+    def raise_fallback(_): raise ProviderFallbackError('rate_limited')
+    with pytest.raises(ProviderFallbackError):
+        agent_reach.answer_public('public',lambda _:'not json',lambda _:'{"approved":true}',format_repair=raise_fallback)
+    repair_calls=[]
+    def repair_to_empty(_): repair_calls.append(True); return '{"claims":[]}'
+    result=agent_reach.answer_public('public',lambda _:'not json',lambda _:'{"approved":true}',
+        format_repair=repair_to_empty,refine=lambda _:'{"query":"public refined"}')
+    assert result['reason']=='generation_format_invalid' and len(repair_calls)==1
+
+
+@pytest.mark.parametrize('sandbox',[False,True])
+def test_voice_web_worker_enforces_schema_and_repairs_invalid_format_outside_sandbox(monkeypatch,caplog,sandbox):
+    import logging,time
+    from types import SimpleNamespace
+    from worker import engine
+    from shared.meeting_knowledge import PREFIX
+    from shared.voice_knowledge import VOICE_SYSTEM,VOICE_FORMAT_SYSTEM,VERIFY_SYSTEM
+    rid='00000000-0000-4000-8000-000000000042'
+    monkeypatch.setenv('TINA_AGENT_REACH_URL','http://reach:8080')
+    monkeypatch.setenv('TINA_CHAT_SESSION','meeting-knowledge-'+rid)
+    monkeypatch.setenv('REDIS_URL','redis://synthetic')
+    monkeypatch.setattr('redis.from_url',lambda *a,**k:SimpleNamespace(get=lambda _:'session:turn',close=lambda:None))
+    monkeypatch.setattr(agent_reach,'query',lambda *a,**k:{'ok':True,'items':[
+        {'title':'CMC','url':'https://example.com/btc','text':'Bitcoin is 1.4 billion VND.'}]})
+    stages=[]
+    def sandbox_cand(prompt,system,schema,**k):
+        assert sandbox and system==VOICE_SYSTEM and 'claims' in schema['properties']
+        stages.append('sandbox_gen')
+        return 'not json'
+    class Provider:
+        def complete(self,prompt,*,system):
+            assert system==VERIFY_SYSTEM
+            stages.append('verify')
+            return SimpleNamespace(text='{"approved":true}')
+        def complete_structured(self,prompt,*,system,schema):
+            assert 'claims' in schema['properties']
+            assert schema['properties']['clarification']=={'type':'null'}
+            assert schema['properties']['claims']['items']['properties']['source_ids']['items']['enum']==['s0']
+            if system==VOICE_SYSTEM:
+                assert not sandbox
+                stages.append('structured_gen')
+                return SimpleNamespace(text='not json')
+            assert system==VOICE_FORMAT_SYSTEM
+            body=json.loads(prompt)
+            assert 'history' not in body and body['invalid_output']=='not json'
+            stages.append('format_repair')
+            return SimpleNamespace(text='{"claims":[{"text":"Bitcoin is 1.4 billion VND.","source_ids":["s0"]}],"clarification":"","follow_up":null,"tool_calls":null}')
+    monkeypatch.setattr(engine,'completion_from_env',lambda **k:Provider())
+    monkeypatch.setattr('worker.voice_sandbox.complete',sandbox_cand)
+    events=[];stream=SimpleNamespace(xadd=lambda _,b:events.append(json.loads(b['event'])),expire=lambda *a:None)
+    rid='00000000-0000-4000-8000-000000000042'
+    payload={'request_id':rid,'voice_turn':{'meeting_id':1,'holder':'session:turn'},'text':json.dumps({
+        'mode':'voice_web','question':'Bitcoin price?','use_sandbox_agent':sandbox,
+        'retrieval_deadline_ms':int(time.time()*1000)+30000})}
+    with caplog.at_level(logging.INFO):
+        engine._run_meeting_knowledge(stream,'out',{'entrypoint':{'inline':PREFIX+json.dumps(payload)}})
+    answer=json.loads(next(e['text'] for e in events if e['type']=='message-delta'))
+    assert answer['text']=='Bitcoin is 1.4 billion VND.' and answer['verification']==['approved']
+    assert stages==(['sandbox_gen','format_repair','verify'] if sandbox else ['structured_gen','format_repair','verify'])
+    assert any('"type": "voice_format_error"' in r.message and '"invalid_json"' in r.message for r in caplog.records)
+
+
+def test_answer_public_normalizes_empty_optionals_without_format_repair(monkeypatch):
+    monkeypatch.setattr(agent_reach,'query',lambda *a,**k:{'ok':True,'items':[
+        {'title':'Redis','url':'https://redis.io','text':'Redis has 19 users.'}]})
+    raw=json.dumps({'claims':[{'text':'Redis has 19 users.','source_ids':['s0']}],
+                    'clarification':'','follow_up':'None','tool_calls':[]})
+    result=agent_reach.answer_public('Redis users',lambda _:raw,lambda _:'{"approved":true}',
+        format_repair=lambda _:pytest.fail('Expected normalize_empty_voice_answer to prevent format_repair'))
+    assert result['text']=='Redis has 19 users.' and result['verification']==['approved']

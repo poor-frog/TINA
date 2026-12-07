@@ -45,13 +45,17 @@ def test_refined_scope_reaches_map_selection_and_verification_as_one_question():
 
 
 @pytest.mark.parametrize('question', ['Tổng hợp toàn bộ quyết định trong cuộc họp.',
-    'Tóm tắt cuộc họp', 'Summarize the entire meeting', 'Tổng hợp các công việc trong cuộc họp'])
+    'Tóm tắt cuộc họp', 'Summarize the entire meeting', 'Tổng hợp các công việc trong cuộc họp',
+    'Tổng hợp những gì tôi đã nói trong cuộc họp này',
+    'Tóm tắt lại những điều mọi người đã bàn trong buổi họp',
+    'Summarize what I said in this meeting'])
 def test_full_recap_intents_include_decisions_and_tasks(question):
     assert wants_summary(question)
 
 
 @pytest.mark.parametrize('question', ['Cách tóm tắt cuộc họp?', 'Tóm tắt 5 phút vừa rồi', 'Ai phụ trách demo?',
-    'Tổng hợp quyết định đã duyệt trong cuộc họp', 'Summarize saved decisions in this meeting'])
+    'Tổng hợp quyết định đã duyệt trong cuộc họp', 'Summarize saved decisions in this meeting',
+    'Trước đó tôi đã nói những gì?', 'Tóm tắt những gì tôi nói 5 phút vừa rồi trong cuộc họp'])
 def test_local_questions_do_not_trigger_whole_meeting_work(question):
     assert not wants_summary(question)
 

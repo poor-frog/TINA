@@ -6,7 +6,7 @@ class VoiceOutputFormatError(ValueError):
     """A voice candidate still has an invalid shape after its one format repair."""
 
 
-def voice_schema(mode, sources=(), *, tools=()):
+def voice_schema(mode, sources=(), *, tools=(), allow_clarification=True):
     if mode == 'asr_repair':
         return object_schema({
             'question': {'type': 'string', 'minLength': 1, 'maxLength': 500},
@@ -34,7 +34,8 @@ def voice_schema(mode, sources=(), *, tools=()):
         'claims': {'type': 'array', 'maxItems': 3 if ids else 0, 'items': object_schema({
             'text': {'type': 'string', 'maxLength': 500},
             'source_ids': {'type': 'array', 'minItems': 1, 'maxItems': 6, 'items': source_id}})},
-        'clarification': {'type': ['string', 'null'], 'maxLength': 200},
+        'clarification': ({'type': ['string', 'null'], 'maxLength': 200}
+                          if allow_clarification else {'type': 'null'}),
         'follow_up': {'type': ['string', 'null'], 'maxLength': 200},
         'tool_calls': calls | {'type': ['array', 'null']} if tools else {'type': 'null'},
     })

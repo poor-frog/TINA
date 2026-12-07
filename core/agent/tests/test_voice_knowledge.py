@@ -311,6 +311,36 @@ def test_intent_router_does_not_turn_compound_meeting_questions_into_social_repl
     assert voice_route('Tìm trên web về lịch sử TINA')[0]=='web'
 
 
+def test_standalone_clock_questions_route_to_deterministic_vietnam_time():
+    from datetime import datetime, timezone
+    from shared.voice_knowledge import assistant_intent, assistant_reply, voice_route
+
+    # 2026-12-03 18:01 UTC == 2026-12-04 01:01 Friday in Asia/Ho_Chi_Minh.
+    fixed_utc = datetime(2026, 12, 3, 18, 1, tzinfo=timezone.utc)
+    policy = {'include_transcript': True, 'documents': [], 'allow_web_search': True}
+
+    for q in ('TINA ơi, hôm nay là thứ mấy?', 'Cho tôi hỏi hôm nay ngày bao nhiêu vậy',
+              'Hôm nay là thứ mấy rồi ạ?', 'Cho tôi hỏi là hôm nay thứ mấy vậy bạn?',
+              'What day is it today?', "Today's date"):
+        assert assistant_intent(q) == 'date'
+        assert voice_route(q)[0] == 'assistant'
+
+    for q in ('Bây giờ là mấy giờ rồi?', 'Mấy giờ rồi ạ?', 'What time is it now?', 'What is the time?'):
+        assert assistant_intent(q) == 'time'
+        assert voice_route(q)[0] == 'assistant'
+
+    assert assistant_reply('hôm nay là thứ mấy', policy, now=fixed_utc) == 'Hôm nay là thứ Sáu, ngày 04/12/2026.'
+    assert assistant_reply('What day is it today?', policy, now=fixed_utc) == 'Today is Friday, December 4, 2026 (Vietnam time).'
+    assert assistant_reply('Bây giờ là mấy giờ rồi?', policy, now=fixed_utc) == 'Bây giờ là 01:01 (giờ Việt Nam).'
+    assert assistant_reply('What time is it now?', policy, now=fixed_utc) == 'It is 01:01 Vietnam time.'
+    assert assistant_reply('What is the time?', policy, now=fixed_utc) == 'It is 01:01 Vietnam time.'
+
+    for non_clock in ('Hôm nay là ngày âm lịch mấy?', 'Cuộc họp tiếp theo thứ mấy?', 'Deadline hôm nay là ngày mấy?',
+                      'Giá bitcoin của hôm nay là bao nhiêu', 'Hôm nay thời tiết thế nào?'):
+        assert assistant_intent(non_clock) is None
+        assert voice_route(non_clock)[0] == 'meeting'
+
+
 def test_repair_keeps_supported_part_and_asks_for_missing_detail_after_reverification():
     from shared.voice_knowledge import verify_voice_reply
     raw=json.dumps({'claims':[{'text':'Lan làm demo, hạn 10/11.','source_ids':['s0']}]})

@@ -71,13 +71,17 @@ def public_request(question):
     return 'web', 'search', question
 
 
-def answer_public(question, complete, review, *, repair=None, refine=None, current=lambda: True, deadline=None):
-    from shared.voice_knowledge import ProviderFallbackError, validate_voice_answer, verify_voice_reply
+def answer_public(question, complete, review, *, repair=None, format_repair=None, refine=None, current=lambda: True, deadline=None):
+    from shared.voice_knowledge import (
+        ProviderFallbackError, normalize_empty_voice_answer, validate_voice_answer, verify_voice_reply,
+        voice_format_category, voice_format_hint,
+    )
     from shared.voice_prices import gold_request, price_answer, CLARIFICATION
     from shared.voice_trace import voice_span, voice_trace_id, log as voice_log
     deadline = min(deadline if deadline is not None else float('inf'), time.monotonic() + 50)
     sources = []
     rounds = pages_read = pages_failed = 0
+    format_repaired = False
     def remaining():
         if current() is False: raise RuntimeError('Voice turn cancelled')
         value = deadline - time.monotonic()
@@ -106,8 +110,8 @@ def answer_public(question, complete, review, *, repair=None, refine=None, curre
         try:
             with voice_span('web_read') as metrics:
                 attempted.update(item['url'] for item in targets)
-                # Cap best-effort page enrichment at 4s so one slow site never stalls voice playback.
-                tasks = {pool.submit(copy_context().run, lambda op=public_request(item['url']): retrieve(op, max_timeout=4.0)): item for item in targets}
+                # Cap best-effort page enrichment at 6s so slower reads complete without stalling voice playback.
+                tasks = {pool.submit(copy_context().run, lambda op=public_request(item['url']): retrieve(op, max_timeout=6.0)): item for item in targets}
                 pending = set(tasks)
                 while pending:
                     remaining()
@@ -173,9 +177,45 @@ def answer_public(question, complete, review, *, repair=None, refine=None, curre
             except Exception:
                 return result_for('llm_unavailable')
             remaining()
+            if isinstance(raw, str) and len(raw) <= 50000:
+                raw = normalize_empty_voice_answer(raw)
             try: proposed = validate_voice_answer(raw,sources)
-            except (ValueError,TypeError,AttributeError):
-                return result_for('generation_format_invalid')
+            except (ValueError,TypeError,AttributeError) as format_exc:
+                voice_log.info('%s', json.dumps({
+                    'type': 'voice_format_error',
+                    'request_id': voice_trace_id.get(),
+                    'attempt': 1,
+                    'reason': voice_format_category(format_exc),
+                }))
+                if format_repair is None or format_repaired or remaining() < 1:
+                    return result_for('generation_format_invalid')
+                format_repaired = True
+                repair_prompt = json.dumps({
+                    'question': question,
+                    'sources': sources,
+                    'validation_error': voice_format_hint(format_exc, sources),
+                    'invalid_output': raw[:50000] if isinstance(raw, str) else '',
+                }, ensure_ascii=False)
+                try: raw = format_repair(repair_prompt)
+                except ProviderFallbackError:
+                    raise
+                except Exception:
+                    remaining()
+                    return result_for('generation_format_invalid')
+                remaining()
+                try:
+                    if not isinstance(raw, str) or len(raw) > 50000:
+                        raise ValueError('Knowledge answer too large')
+                    raw = normalize_empty_voice_answer(raw)
+                    proposed = validate_voice_answer(raw, sources)
+                except (ValueError, TypeError, AttributeError) as repair_exc:
+                    voice_log.info('%s', json.dumps({
+                        'type': 'voice_format_error',
+                        'request_id': voice_trace_id.get(),
+                        'attempt': 2,
+                        'reason': voice_format_category(repair_exc),
+                    }))
+                    return result_for('generation_format_invalid')
             if proposed['claims']: break
         if round_index or refine is None or operation != ('web', 'search', question) or remaining() < 15:
             return result_for('web_answer_empty' if sources else 'web_no_sources')

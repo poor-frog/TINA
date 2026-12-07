@@ -13,6 +13,7 @@ from typing import Callable
 from fastapi import HTTPException
 
 from control_plane.meeting_voice_completion import (
+    _PROVIDER_SECRET_ENV_KEYS,
     _VOICE_MODEL_ENV_KEYS,
     can_fallback_to_bedrock,
     fallback_reason_from_stderr,
@@ -33,13 +34,18 @@ def _stderr_tail(raw: str | None) -> str:
 
 
 def _build_subprocess_env(model_env: dict[str, str] | None, *, extra: dict[str, str]) -> dict[str, str]:
-    env = {key: os.environ[key] for key in (
+    base_keys = [
         "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_DEFAULT_REGION", "AWS_REGION",
         "PATH", "PYTHONPATH", "TINA_LLM_PROVIDER", "TINA_LLM_MODEL",
         "TINA_STATE_FAST_MODEL", "TINA_STATE_REASON_MODEL",
-    ) if key in os.environ}
+    ]
+    if (os.environ.get("TINA_LLM_PROVIDER") or "").strip() != "bedrock-converse":
+        base_keys.extend(("TINA_LLM_BASE_URL", "TINA_LLM_API_KEY"))
+    env = {key: os.environ[key] for key in base_keys if key in os.environ}
     env.update(HOME="/tmp", TINA_LOCAL_COMPLETION_POOL="1", **extra)
     if model_env:
+        for secret_key in _PROVIDER_SECRET_ENV_KEYS:
+            env.pop(secret_key, None)
         for key, value in model_env.items():
             if key in _VOICE_MODEL_ENV_KEYS and value:
                 env[key] = value

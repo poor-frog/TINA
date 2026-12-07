@@ -661,7 +661,8 @@ def _run_meeting_knowledge(stream, out_topic: str, start: dict) -> None:
         PREFIX, RECAP_SYSTEM, SYSTEM, recap_schema, validate_answer, validate_recap_answer,
     )
     from shared.voice_knowledge import (VOICE_SYSTEM, VOICE_TOOLS, VOICE_PLAN_SYSTEM, VOICE_INTENT_SYSTEM, VOICE_SOURCE_SYSTEM, VOICE_REPAIR_SYSTEM, VOICE_FORMAT_SYSTEM, GENERAL_SYSTEM, VERIFY_SYSTEM,
-        ProviderFallbackError, normalize_empty_voice_answer, validate_voice_answer, verify_voice_reply, voice_tool_calls)
+        ProviderFallbackError, normalize_empty_voice_answer, validate_voice_answer, verify_voice_reply,
+        voice_format_category, voice_format_hint, voice_tool_calls)
     from shared.voice_asr_repair import VOICE_ASR_REPAIR_SYSTEM
     from shared.voice_summary import MAP_SYSTEM, SELECT_SYSTEM
     from shared.voice_task_flow import TASK_FLOW_SYSTEM, TaskPatch
@@ -743,7 +744,7 @@ def _run_meeting_knowledge(stream, out_topic: str, start: dict) -> None:
             check_current()
             if str(mode).startswith('voice') and len(result) <= 50000:
                 result = _strip_json_fence(result)
-                if mode == 'voice':
+                if mode == 'voice' or (mode == 'voice_web' and system in (VOICE_SYSTEM, VOICE_REPAIR_SYSTEM, VOICE_FORMAT_SYSTEM)):
                     result = normalize_empty_voice_answer(result)
             return result
         def _record_cache_usage(completion, span_metrics):
@@ -901,10 +902,10 @@ def _run_meeting_knowledge(stream, out_topic: str, start: dict) -> None:
                     if remaining <= 0: raise TimeoutError('Voice retrieval budget exhausted')
                     data = json.loads(prompt)
                     prices = data.get('mode') == 'gold_prices'
-                    repairing = system == VOICE_REPAIR_SYSTEM
+                    repairing = system in (VOICE_REPAIR_SYSTEM, VOICE_FORMAT_SYSTEM)
                     schema = ({'type':'object','properties':{'query':{'type':['string','null'],'maxLength':200}},
                                'required':['query'],'additionalProperties':False} if refining else
-                              voice_schema('answer', data['sources']) if source.get('use_sandbox_agent') is True or repairing else None)
+                              voice_schema('answer', data['sources'], allow_clarification=False))
                     if prices:
                         system = PRICE_SYSTEM
                         schema = price_schema(data['sources'])
@@ -924,6 +925,7 @@ def _run_meeting_knowledge(stream, out_topic: str, start: dict) -> None:
                             lambda prompt: web_complete(prompt,VOICE_SYSTEM),
                             web_review,
                             repair=lambda prompt:web_complete(prompt,VOICE_REPAIR_SYSTEM),
+                            format_repair=lambda prompt:web_complete(prompt,VOICE_FORMAT_SYSTEM),
                             refine=lambda prompt: web_complete(prompt,
                                 'Return only JSON {"query":string|null}. The public question could not be answered from these web excerpts. '
                                 'Suggest one short public search query for the missing information, or null if another search will not help. '
@@ -974,43 +976,6 @@ def _run_meeting_knowledge(stream, out_topic: str, start: dict) -> None:
             if len(raw) > 50000:
                 raise ValueError('Knowledge answer too large')
             if mode == 'voice':
-                def _voice_format_hint(exc: Exception, sources_list: list) -> str:
-                    msg = str(exc)
-                    if not sources_list:
-                        return ('No supplied sources are available (sources is empty). '
-                                'Return {"claims":[]} with no claims and no follow_up, or one short clarification ending with "?".')
-                    valid_ids = ', '.join(s['id'] for s in sources_list)
-                    if 'spoken budget' in msg:
-                        return ('Too many claims or characters. Merge related facts into at most 3 short claims '
-                                'totaling at most 800 characters; each claim may cite up to 6 valid source_ids.')
-                    if 'Invalid citation' in msg:
-                        return (f'Every claim must include 1 to 6 valid source_ids strictly from [{valid_ids}]. '
-                                'Never invent IDs or use an empty source_ids list; return {"claims":[]} if unsupported.')
-                    if 'clarification' in msg:
-                        return ('clarification must be used only when claims is empty, be at most 200 characters, '
-                                'and end with "?".')
-                    if 'follow-up' in msg:
-                        return ('follow_up must be used only when claims is non-empty, be at most 200 characters, '
-                                'and end with "?".')
-                    if 'tool' in msg.lower():
-                        return 'Do not call tools; set tool_calls to null and return final claims, clarification, or {"claims":[]}.'
-                    return (f'Return one valid JSON object matching the required schema with at most 3 short claims '
-                            f'(<= 800 chars total) citing strictly [{valid_ids}], or return {{"claims":[]}} if unsupported.')
-                def _voice_format_category(exc: Exception) -> str:
-                    msg = str(exc)
-                    if isinstance(exc, json.JSONDecodeError):
-                        return 'invalid_json'
-                    if 'spoken budget' in msg:
-                        return 'spoken_budget'
-                    if 'Invalid citation' in msg:
-                        return 'invalid_citation'
-                    if 'clarification' in msg:
-                        return 'invalid_clarification'
-                    if 'follow-up' in msg:
-                        return 'invalid_follow_up'
-                    if 'tool' in msg.lower():
-                        return 'tool_calls_disallowed'
-                    return 'invalid_answer'
                 try:
                     calls = voice_tool_calls(raw)
                     if calls is None:
@@ -1023,14 +988,14 @@ def _run_meeting_knowledge(stream, out_topic: str, start: dict) -> None:
                         'type': 'voice_format_error',
                         'request_id': trace_id,
                         'attempt': 1,
-                        'reason': _voice_format_category(format_exc),
+                        'reason': voice_format_category(format_exc),
                     }))
                     repair_sources = generation_source['sources']
                     try:
                         raw = checked_completion(json.dumps({'question': source['question'],
                             'sources': repair_sources, 'history': source.get('history', []),
                             'dialogue_context':source.get('dialogue_context'),
-                            'validation_error': _voice_format_hint(format_exc, repair_sources),
+                            'validation_error': voice_format_hint(format_exc, repair_sources),
                             'invalid_output': raw}, ensure_ascii=False), VOICE_FORMAT_SYSTEM)
                         validate_voice_answer(raw, answer_sources)
                         if voice_tool_calls(raw) is not None:
@@ -1040,7 +1005,7 @@ def _run_meeting_knowledge(stream, out_topic: str, start: dict) -> None:
                             'type': 'voice_format_error',
                             'request_id': trace_id,
                             'attempt': 2,
-                            'reason': _voice_format_category(repair_exc),
+                            'reason': voice_format_category(repair_exc),
                         }))
                         if empty_rank:
                             # Rerank already confirmed no matching retrieval sources; degrade safely to

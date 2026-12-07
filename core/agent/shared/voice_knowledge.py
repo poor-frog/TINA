@@ -3,7 +3,9 @@ import json
 import math
 import re
 import unicodedata
+from datetime import datetime
 from itertools import zip_longest
+from zoneinfo import ZoneInfo
 
 from .meeting_knowledge import digest, validate_answer
 from .voice_lexical import terms, lexical_rankings, weighted_rrf
@@ -285,6 +287,10 @@ def voice_failure(reason, *, kind='meeting'):
     return {'text': FAILURES[reason], 'sources': [], 'answer_kind': kind, 'reason': reason}
 
 
+_VN_TZ = ZoneInfo('Asia/Ho_Chi_Minh')
+_VN_WEEKDAYS = ('thứ Hai', 'thứ Ba', 'thứ Tư', 'thứ Năm', 'thứ Sáu', 'thứ Bảy', 'Chủ Nhật')
+
+
 def assistant_intent(question):
     text = unicodedata.normalize('NFKC', question).casefold().strip()
     text = re.sub(r'^(?:hey tina|tina ơi|tina)[, :]*', '', text)
@@ -302,18 +308,41 @@ def assistant_intent(question):
                 r'(?:tạo|đặt|lên lịch) (?:cuộc hẹn|lịch hẹn|lịch họp)|(?:tạo|xóa|sửa) (?:ticket|issue)|'
                 r'send (?:an? )?(?:email|message)|(?:create|delete|update) (?:an? )?(?:event|ticket|issue))\b', text):
         return 'action'
+    clock = re.sub(r'^(?:(?:cho (?:tôi|mình|em|anh|chị) (?:hỏi|biết)|hỏi chút|(?:please )?tell me)(?:\s+là)?\s+)', '', text)
+    clock = re.sub(r'(?:\s+(?:vậy|thế|nhỉ|nhé|nha|ạ|với|bạn|em|anh|chị|please))+$', '', clock).strip()
+    if re.fullmatch(
+        r'(?:(?:hôm nay|ngày hôm nay|bữa nay)(?:\s+là)?\s+(?:thứ\s+mấy(?:\s+ngày\s+(?:mấy|bao nhiêu))?|'
+        r'(?:ngày\s+(?:mấy|bao nhiêu)|mùng\s+mấy)(?:\s+tháng\s+(?:mấy|bao nhiêu))?(?:\s+dương lịch)?(?:\s+thứ\s+mấy)?)(?:\s+rồi)?|'
+        r'what day(?: of the week)? is(?: it)?(?:\s+today)?|what day is today|'
+        r"what(?:'s| is)(?:\s+the|\s+today's)?\s+date(?:\s+today)?|what date is(?: it)?(?:\s+today)?|today's date)",
+        clock,
+    ):
+        return 'date'
+    if re.fullmatch(
+        r'(?:(?:bây giờ|lúc này|hiện tại)(?:\s+là)?\s+mấy\s+giờ(?:\s+rồi)?|mấy\s+giờ\s+rồi|'
+        r"what(?:'s| is) the time(?:\s+(?:right )?now)?|what time is it(?:\s+(?:right )?now)?|current time)",
+        clock,
+    ):
+        return 'time'
     return None
 
 
-def assistant_reply(question, policy, *, intent=None):
+def assistant_reply(question, policy, *, intent=None, now=None):
     intent = intent or assistant_intent(question)
-    english = bool(re.search(r'\b(?:who|what|how|hello|hi|thanks|thank|send|create|delete|update)\b', question.casefold()))
+    english = bool(re.search(r'\b(?:who|what|how|hello|hi|thanks|thank|send|create|delete|update|today|date|time|current)\b', question.casefold()))
     if intent == 'identity':
         return 'I am TINA, the voice assistant in this meeting.' if english else 'Tôi là TINA, trợ lý giọng nói trong cuộc họp này.'
     if intent == 'greeting':
         return 'Hello! How can I help?' if english else 'Chào bạn, tôi có thể giúp gì cho bạn?'
     if intent == 'thanks':
         return "You're welcome." if english else 'Không có gì, bạn nhé.'
+    if intent in ('date', 'time'):
+        current = (now or datetime.now(_VN_TZ)).astimezone(_VN_TZ)
+        if intent == 'time':
+            return (f'It is {current:%H:%M} Vietnam time.' if english
+                    else f'Bây giờ là {current:%H:%M} (giờ Việt Nam).')
+        return (f'Today is {current:%A, %B} {current.day}, {current:%Y} (Vietnam time).' if english
+                else f'Hôm nay là {_VN_WEEKDAYS[current.weekday()]}, ngày {current:%d/%m/%Y}.')
     sources = []
     if policy.get('include_transcript'): sources.append('this meeting transcript' if english else 'transcript của cuộc họp này')
     if policy.get('documents'): sources.append('the shared documents' if english else 'tài liệu được chia sẻ')
@@ -798,6 +827,47 @@ def validate_voice_answer(raw, sources):
     if len(result['claims']) > 3 or len(' '.join(c['text'] for c in result['claims']) + (follow_up or '')) > 800:
         raise ValueError('Voice answer exceeds spoken budget')
     return result
+
+
+def voice_format_hint(exc: Exception, sources_list: list) -> str:
+    msg = str(exc)
+    if not sources_list:
+        return ('No supplied sources are available (sources is empty). '
+                'Return {"claims":[]} with no claims and no follow_up, or one short clarification ending with "?".')
+    valid_ids = ', '.join(s['id'] for s in sources_list)
+    if 'spoken budget' in msg:
+        return ('Too many claims or characters. Merge related facts into at most 3 short claims '
+                'totaling at most 800 characters; each claim may cite up to 6 valid source_ids.')
+    if 'Invalid citation' in msg:
+        return (f'Every claim must include 1 to 6 valid source_ids strictly from [{valid_ids}]. '
+                'Never invent IDs or use an empty source_ids list; return {"claims":[]} if unsupported.')
+    if 'clarification' in msg:
+        return ('clarification must be used only when claims is empty, be at most 200 characters, '
+                'and end with "?".')
+    if 'follow-up' in msg:
+        return ('follow_up must be used only when claims is non-empty, be at most 200 characters, '
+                'and end with "?".')
+    if 'tool' in msg.lower():
+        return 'Do not call tools; set tool_calls to null and return final claims, clarification, or {"claims":[]}.'
+    return (f'Return one valid JSON object matching the required schema with at most 3 short claims '
+            f'(<= 800 chars total) citing strictly [{valid_ids}], or return {{"claims":[]}} if unsupported.')
+
+
+def voice_format_category(exc: Exception) -> str:
+    msg = str(exc)
+    if isinstance(exc, json.JSONDecodeError):
+        return 'invalid_json'
+    if 'spoken budget' in msg:
+        return 'spoken_budget'
+    if 'Invalid citation' in msg:
+        return 'invalid_citation'
+    if 'clarification' in msg:
+        return 'invalid_clarification'
+    if 'follow-up' in msg:
+        return 'invalid_follow_up'
+    if 'tool' in msg.lower():
+        return 'tool_calls_disallowed'
+    return 'invalid_answer'
 
 
 _VERIFY_SOURCE_FIELDS = (

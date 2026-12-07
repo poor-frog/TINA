@@ -277,10 +277,13 @@ atexit.register(_warm_pool.shutdown)
 
 
 def _build_default_worker_env(redis_url: str) -> dict[str, str]:
-    worker_env = {key: os.environ[key] for key in (
+    base_keys = [
         "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_DEFAULT_REGION", "AWS_REGION",
         "PATH", "PYTHONPATH", "TINA_LLM_PROVIDER", "TINA_LLM_MODEL", "TINA_VOICE_REPAIR_MODEL",
-    ) if key in os.environ}
+    ]
+    if (os.environ.get("TINA_LLM_PROVIDER") or "").strip() != "bedrock-converse":
+        base_keys.extend(("TINA_LLM_BASE_URL", "TINA_LLM_API_KEY"))
+    worker_env = {key: os.environ[key] for key in base_keys if key in os.environ}
     worker_env.update(REDIS_URL=redis_url, HOME="/tmp")
     return worker_env
 
@@ -426,12 +429,24 @@ _VOICE_MODEL_ENV_KEYS = (
     "TINA_LLM_MODEL",
     "TINA_LLM_BASE_URL",
     "TINA_LLM_API_KEY",
+    "ACCESS_TOKEN",
     "OPENAI_API_KEY",
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
     "ANTHROPIC_BASE_URL",
     "AWS_REGION",
     "AWS_DEFAULT_REGION",
+    "AWS_BEARER_TOKEN_BEDROCK",
+)
+
+_PROVIDER_SECRET_ENV_KEYS = (
+    "TINA_LLM_BASE_URL",
+    "TINA_LLM_API_KEY",
+    "ACCESS_TOKEN",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
     "AWS_BEARER_TOKEN_BEDROCK",
 )
 
@@ -457,8 +472,27 @@ def resolve_voice_model_env(model_config: dict | None, *, allowlist: str = "", s
         ):
             return {"TINA_LLM_PROVIDER": "bedrock-converse", "TINA_LLM_MODEL": chosen}
         return {}
-    if mode in ("openai-subscription", "antigravity"):
+    if mode == "antigravity":
         return {}
+    if mode == "openai-subscription":
+        if not subject:
+            return {}
+        from control_plane.dispatch import _allowlisted
+        from control_plane.openai_auth import ChatGPTAuthError, access_token
+        try:
+            token = access_token(subject)
+        except ChatGPTAuthError:
+            return {}
+        chosen = (model_config.get("meeting_model") or model_config.get("model") or "").strip()
+        if chosen and not _allowlisted(chosen, allowlist):
+            chosen = ""
+        result: dict[str, str] = {
+            "TINA_LLM_PROVIDER": "chatgpt-plan",
+            "ACCESS_TOKEN": token,
+        }
+        if chosen:
+            result["TINA_LLM_MODEL"] = chosen
+        return result
     from control_plane.dispatch import overlay_model_config
     staged: dict[str, str] = {}
     overlay_model_config(staged, model_config, allowlist=allowlist, subject=subject)
@@ -571,10 +605,14 @@ def complete(payload: dict, source: dict, redis_url: str, *, chatgpt_plan=False,
                 log.warning("ChatGPT plan connection is unavailable")
                 _store_provider_issue(redis_url, payload["voice_turn"], "reconnect_required")
                 raise HTTPException(503, "Reconnect ChatGPT for the staging voice pilot") from exc
+            for secret_key in _PROVIDER_SECRET_ENV_KEYS:
+                env.pop(secret_key, None)
             env.update(ACCESS_TOKEN=token, TINA_LLM_PROVIDER="chatgpt-plan", TINA_CHATGPT_VOICE_PILOT="1",
                        TINA_LLM_MODEL=os.environ["TINA_CHATGPT_VOICE_MODEL"])
             env.pop("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", None)
         elif effective_model_env:
+            for secret_key in _PROVIDER_SECRET_ENV_KEYS:
+                env.pop(secret_key, None)
             for key, value in effective_model_env.items():
                 if key in _VOICE_MODEL_ENV_KEYS and value:
                     env[key] = value
