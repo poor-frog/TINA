@@ -53,22 +53,45 @@ def changed_entity_files(work_dir: str | Path, base_sha: Optional[str] = None) -
     return sorted(paths)
 
 
+def _first_symlink_ancestor(work_root: Path, rel_path: Path) -> Optional[Path]:
+    """Return the first symlink component strictly inside ``work_root`` along ``rel_path``'s parents."""
+    cur = work_root
+    for part in rel_path.parts[:-1]:
+        cur = cur / part
+        if cur.is_symlink():
+            return cur
+    return None
+
+
 def revalidate_entities(work_dir: str | Path, paths: Optional[Iterable[str]] = None) -> list[tuple[str, str]]:
     """Validate each changed entity's frontmatter against workspace.v1. Returns (path, error) violations."""
     work = Path(work_dir)
+    work_r = work.resolve()
     targets = list(paths) if paths is not None else changed_entity_files(work)
     violations: list[tuple[str, str]] = []
     for rel in targets:
-        if not _ENTITY_RE.match(rel) or Path(rel).is_absolute() or ".." in Path(rel).parts:
+        rel_path = Path(rel)
+        if not _ENTITY_RE.match(rel) or rel_path.is_absolute() or ".." in rel_path.parts:
             continue
-        f = work / rel
+        if _first_symlink_ancestor(work_r, rel_path) is not None:
+            violations.append((rel, "entity ancestor directories cannot be symlinks"))
+            continue
+        f = work_r / rel_path
         if f.is_symlink():
             violations.append((rel, "entity files cannot be symlinks"))
             continue
         if not f.exists():  # deleted — nothing to validate
             continue
         try:
-            frontmatter, _body = parse_entity(f.read_text())
+            resolved = f.resolve()
+        except (OSError, RuntimeError):
+            violations.append((rel, "entity path could not be resolved safely"))
+            continue
+        if work_r not in resolved.parents:
+            violations.append((rel, "entity path escapes workspace root"))
+            continue
+        try:
+            frontmatter, _body = parse_entity(resolved.read_text(encoding="utf-8"))
             contracts.validate_entity_frontmatter(frontmatter)
         except Exception as e:  # schema/YAML/IO failures must all block this write
             violations.append((rel, str(e).splitlines()[0]))
@@ -80,27 +103,48 @@ def restore_entity_files(work_dir: str | Path, base_sha: Optional[str], paths: I
     import shutil
 
     work = Path(work_dir)
+    work_r = work.resolve()
     for rel in sorted(set(paths)):
         path = Path(rel)
         if not _ENTITY_RE.match(rel) or path.is_absolute() or ".." in path.parts:
             continue
-        target = work / path
+        # Never traverse through a symlinked ancestor directory to unlink, rmtree, or checkout outside work_dir.
+        sym_ancestor = _first_symlink_ancestor(work_r, path)
+        if sym_ancestor is not None:
+            sym_rel = sym_ancestor.relative_to(work_r).as_posix()
+            try:
+                _git(work_r, "rm", "-f", "--cached", "--ignore-unmatch", "--", sym_rel)
+            except RuntimeError:
+                pass
+            sym_ancestor.unlink(missing_ok=True)
+        target = work_r / path
         had_baseline = False
         if base_sha:
             try:
-                _git(work, "cat-file", "-e", f"{base_sha}:{rel}")
+                _git(work_r, "cat-file", "-e", f"{base_sha}:{rel}")
             except RuntimeError:
                 pass
             else:
-                _git(work, "checkout", base_sha, "--", rel)
+                _git(work_r, "checkout", base_sha, "--", rel)
                 had_baseline = True
         if had_baseline:
             continue
         try:
-            _git(work, "rm", "-f", "--cached", "--ignore-unmatch", "--", rel)
+            _git(work_r, "rm", "-f", "--cached", "--ignore-unmatch", "--", rel)
         except RuntimeError:
             pass
-        if target.is_symlink() or target.is_file():
+        if _first_symlink_ancestor(work_r, path) is not None:
+            continue
+        if target.is_symlink():
+            target.unlink(missing_ok=True)
+            continue
+        try:
+            resolved = target.resolve()
+        except (OSError, RuntimeError):
+            continue
+        if work_r not in resolved.parents:
+            continue
+        if target.is_file():
             target.unlink(missing_ok=True)
         elif target.is_dir():
             shutil.rmtree(target)

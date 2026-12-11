@@ -260,6 +260,33 @@ async def test_gmeet_lane_confirmed_segment_still_waits_out_the_hold(store, bus,
     assert await flush_meeting_segments(redis_c, store, 1, now=LATER) == 1  # settles normally
 
 
+async def test_confirmed_threshold_override_flushes_completed_early_while_pending_keeps_30s(store, bus, redis_c, monkeypatch):
+    """Opt-in IMMUTABILITY_THRESHOLD_CONFIRMED flushes completed=True rows after 2s while
+    keeping completed=False drafts on the full 30s IMMUTABILITY_THRESHOLD."""
+    from datetime import datetime, timedelta, timezone
+    from meeting_api.collector import db_writer as dw
+
+    monkeypatch.setattr(dw, "IMMUTABILITY_THRESHOLD_CONFIRMED", 2.0)
+    t0 = datetime(2026, 12, 3, 18, 0, 0, tzinfo=timezone.utc)
+    confirmed_seg = {**_seg("ch-1:10:100", 1.0, "final sentence", completed=True), "source": "glow-bound", "updated_at": t0.isoformat()}
+    pending_seg = {**_seg("ch-1:10:200", 2.0, "still speaking", completed=False), "source": "glow-bound", "updated_at": t0.isoformat()}
+    await redis_c.sadd(ACTIVE_MEETINGS_KEY, "1")
+    await redis_c.hset(segments_hash_key(1), "ch-1:10:100", json.dumps(confirmed_seg))
+    await redis_c.hset(segments_hash_key(1), "ch-1:10:200", json.dumps(pending_seg))
+
+    # At +1s: neither confirmed (needs 2s) nor pending (needs 30s) flushes.
+    assert await db_writer_tick(redis_c, store, now=t0 + timedelta(seconds=1)) == 0
+    # At +3s: confirmed flushes cleanly, pending stays protected in Redis!
+    assert await db_writer_tick(redis_c, store, now=t0 + timedelta(seconds=3)) == 1
+    assert _durable_texts(store) == ["final sentence"]
+    assert await redis_c.hlen(segments_hash_key(1)) == 1
+    # Finalize (threshold 0) still never raises above 0.
+    assert dw.threshold_for(confirmed_seg, 0.0) == 0.0
+    # At +31s: pending finally settles if still present.
+    assert await db_writer_tick(redis_c, store, now=t0 + timedelta(seconds=31)) == 1
+    assert _durable_texts(store) == ["final sentence", "still speaking"]
+
+
 async def test_legacy_mixed_lane_confirmed_segment_keeps_the_hold(store, bus, redis_c):
     """A source=merged row without a CSRC speaker key is Zoom/Jitsi legacy traffic and remains
     outside the Teams-only release blast radius."""

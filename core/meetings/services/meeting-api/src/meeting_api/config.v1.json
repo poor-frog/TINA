@@ -427,7 +427,9 @@
       "class": "defaulted",
       "default": "10",
       "description": "db-writer cadence (seconds) — each tick flushes immutable live segments from the redis hash meeting:{id}:segments into the transcriptions table (the restored 0.10 flush loop)",
-      "targets": []
+      "targets": [
+        "compose"
+      ]
     },
     {
       "key": "BACKGROUND_TASK_INTERVAL",
@@ -463,6 +465,15 @@
       "default": "0",
       "description": "the hold (seconds) for a CONFIRMED Teams CSRC segment (source=merged plus speaker_key=csrc:<id>), whose drafts are explicitly retractable. Never raises the hold above IMMUTABILITY_THRESHOLD; pending Teams rows and every other lane keep the full hold",
       "targets": []
+    },
+    {
+      "key": "IMMUTABILITY_THRESHOLD_CONFIRMED",
+      "class": "defaulted",
+      "default": "30",
+      "description": "optional shorter hold (seconds) for any CONFIRMED (completed=True) segment before flushing to postgres. Never raises above IMMUTABILITY_THRESHOLD; pending drafts (completed=False) always keep the full IMMUTABILITY_THRESHOLD so rotated drafts cleared via empty text never orphan rows",
+      "targets": [
+        "compose"
+      ]
     },
     {
       "key": "REDIS_SEGMENT_TTL",

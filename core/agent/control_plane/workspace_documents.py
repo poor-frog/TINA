@@ -239,8 +239,19 @@ def register(app, subject_of, read_target, private_write_target, reader):
         try:
             with workspace_write_lock(base):
                 target = target_for(base, body.path)
-                if not target.is_file() or sha(target.read_bytes()) != body.expected_sha256:
+                if not target.is_file():
                     raise HTTPException(409, 'Document changed. Reload before deleting.')
+                raw = target.read_bytes()
+                if sha(raw) != body.expected_sha256:
+                    raise HTTPException(409, 'Document changed. Reload before deleting.')
+                if body.path.startswith('kg/entities/task/') and Path(body.path).name not in ('index.md', 'log.md'):
+                    try:
+                        fm, _ = parse_entity(raw.decode('utf-8'))
+                        if isinstance(fm, dict):
+                            from control_plane.meeting_task_sync import record_dismissed_meeting_task
+                            record_dismissed_meeting_task(base, fm)
+                    except Exception:  # noqa: BLE001
+                        pass
                 target.unlink()
                 return {'deleted': body.path}
         except WorkspaceBusyError as exc:

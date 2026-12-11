@@ -4374,7 +4374,7 @@
      "access": "read"
     }
    ],
-   "description": "Through existing authenticated Gateway workspace proxy: related docs, bounded multi-meeting answers, source-meeting quotes/audio, freshness warnings and revision-guarded fact reviews."
+   "description": "Through existing authenticated Gateway workspace proxy: related docs, bounded multi-meeting answers, source-meeting quotes/audio, freshness warnings and revision-guarded fact reviews. For Smart Search, Agent API uses a service-authenticated owner-scoped lookup of the requested transcript rows without building whole-meeting memory. It checks IDs, revisions and content hashes, rechecks sources before saving, and stores the original selection with the answer for scoped retry."
   },
   {
    "unique-id": "agent-api-writes-discussion-reviews",

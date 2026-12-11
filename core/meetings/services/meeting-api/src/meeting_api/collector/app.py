@@ -31,14 +31,17 @@ gateway's contextvars (the cross-hop trace ``test_tracing.py`` asserts).
 """
 from __future__ import annotations
 
-from typing import Any, Callable, Optional
+from typing import Annotated, Any, Callable, Optional
 
 import json
+import hmac
+import os
 import re
 import httpx
 
 from fastapi import APIRouter, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 
 from .meeting_link import parse_meeting_url
 from .obs import TraceMiddleware as _DefaultTraceMiddleware
@@ -49,6 +52,13 @@ from .refinement import RefinementOptions, RefinementApply
 from .speakers import SpeakerUpdate
 from .diarization import DiarizationOptions, DiarizationApply
 from .alignment import BotAligner
+
+
+class CanonicalSelection(BaseModel):
+    model_config = {'extra': 'forbid'}
+    segment_ids: list[Annotated[str, Field(min_length=1, max_length=512)]] = Field(
+        min_length=1, max_length=2000,
+    )
 
 
 # The two INTENT states the USER owns (pre-FSM). The user dropdown is the source of truth for
@@ -151,8 +161,6 @@ def build_router(
     async def assist_call(meeting_id, request, action, payload=None):
         user = 0 if action in ('retry', 'policy') and request.headers.get('x-user-id') == '0' else _resolve_user_id(request.headers.get('x-user-id'))
         if action in ('claim', 'validate', 'result', 'retry', 'policy', 'drain', 'research-context', 'ingest-documents', 'metric-context'):
-            import os
-            import hmac
             secret = os.environ.get('INTERNAL_API_SECRET', '')
             if not secret or not hmac.compare_digest(request.headers.get('x-internal-secret', ''), secret):
                 raise HTTPException(403, 'Internal processing capability required')
@@ -255,6 +263,21 @@ def build_router(
     @router.get("/transcripts/by-id/{meeting_id}/canonical")
     async def canonical_transcript(meeting_id: int, x_user_id: Optional[str] = Header(default=None)):
         return (await memory_view(meeting_id, x_user_id))["canonical"]
+
+    @router.post("/internal/meeting-knowledge/{meeting_id}/canonical-selection")
+    async def canonical_selection(meeting_id: int, body: CanonicalSelection, request: Request):
+        secret = os.environ.get("INTERNAL_API_SECRET", "")
+        if not secret or not hmac.compare_digest(request.headers.get("x-internal-secret", ""), secret):
+            raise HTTPException(403, "Internal transcript capability required")
+        try:
+            result = await store.get_canonical_selection(
+                _resolve_user_id(request.headers.get("x-user-id")), meeting_id, body.segment_ids,
+            )
+        except ValueError as exc:
+            raise HTTPException(413, "The selected transcript exceeds the source size limit") from exc
+        if result is None:
+            raise HTTPException(404, "Meeting not found")
+        return result
 
     @router.get("/transcripts/by-id/{meeting_id}/memory")
     async def meeting_memory(meeting_id: int, x_user_id: Optional[str] = Header(default=None)):

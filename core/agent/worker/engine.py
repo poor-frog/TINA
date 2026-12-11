@@ -47,7 +47,7 @@ from llm import (
     provider_host,
     run_harness_turn,
 )
-from llm.errors import _AUTH_SIGNATURE_RE  # noqa: F401 — re-exported for the worker.worker shim
+from llm.errors import LLMError, _AUTH_SIGNATURE_RE  # noqa: F401 — re-exported for the worker.worker shim
 from shared.seeding import resolve_seed_dir, seed_workspace, validate_seed
 from shared.units import DICTATION_POLISH_PREFIX, DICTATION_TRANSLATE_PREFIX
 from shared.translation_prompt import (
@@ -658,7 +658,7 @@ def _run_meeting_knowledge(stream, out_topic: str, start: dict) -> None:
     from shared.voice_evidence import evidence_pack
     from shared.voice_trace import voice_span
     from shared.meeting_knowledge import (
-        PREFIX, RECAP_SYSTEM, SYSTEM, recap_schema, validate_answer, validate_recap_answer,
+        PREFIX, RECAP_SYSTEM, SYSTEM, recap_schema, recap_system_prompt, validate_answer, validate_recap_answer,
     )
     from shared.voice_knowledge import (VOICE_SYSTEM, VOICE_TOOLS, VOICE_PLAN_SYSTEM, VOICE_INTENT_SYSTEM, VOICE_SOURCE_SYSTEM, VOICE_REPAIR_SYSTEM, VOICE_FORMAT_SYSTEM, GENERAL_SYSTEM, VERIFY_SYSTEM,
         ProviderFallbackError, normalize_empty_voice_answer, validate_voice_answer, verify_voice_reply,
@@ -825,7 +825,8 @@ def _run_meeting_knowledge(stream, out_topic: str, start: dict) -> None:
             validate_answer(text, answer_sources)
         elif mode == 'post_meeting_recap':
             schema = recap_schema(answer_sources)
-            text = generate(provider, payload['text'], RECAP_SYSTEM, schema, use_harness=False)
+            system_prompt = recap_system_prompt(source.get('meeting_type'))
+            text = generate(provider, payload['text'], system_prompt, schema, use_harness=False)
             validate_recap_answer(text, answer_sources)
         elif mode == 'voice_summary_select':
             text = generate(completion_from_env(timeout=15), payload['text'], SELECT_SYSTEM)
@@ -1148,14 +1149,24 @@ def _run_dictation_translate(stream, out_topic: str, start: dict) -> None:
         ] or None
         raw_speaker = payload.get("speaker")
         speaker = str(raw_speaker).strip()[:120] if isinstance(raw_speaker, str) and raw_speaker.strip() else None
+        raw_meta = payload.get("meeting_context")
+        meeting_context = raw_meta if isinstance(raw_meta, dict) else None
+        raw_following = payload.get("following")
+        following = raw_following if isinstance(raw_following, list) else None
         if _TRANSLATION_BATCH_SEPARATOR in text:
             parts = [part for part in text.split(_TRANSLATION_BATCH_SEPARATOR)]
             if not parts or any(not p.strip() for p in parts) or len(parts) > 8:
                 raise ValueError("invalid batch translation payload")
-            translated_parts = _translate_phrase_batch(comp, parts, language_name, model, context=context, speaker=speaker)
+            translated_parts = _translate_phrase_batch(
+                comp, parts, language_name, model,
+                context=context, speaker=speaker, meeting_context=meeting_context, following=following,
+            )
             translated = _TRANSLATION_BATCH_SEPARATOR.join(translated_parts)
         else:
-            translated = _translate_single_phrase(comp, text, language_name, model, context=context, speaker=speaker)
+            translated = _translate_single_phrase(
+                comp, text, language_name, model,
+                context=context, speaker=speaker, meeting_context=meeting_context, following=following,
+            )
         event = {"type": "message-delta", "text": translated}
     except Exception as exc:  # noqa: BLE001 — do not log transcript or provider response text
         from llm.errors import emit_provider_fallback_marker
@@ -1170,6 +1181,31 @@ def _run_dictation_translate(stream, out_topic: str, start: dict) -> None:
 
 
 # ── the harness loop (redis + the turn injected) ─────────────────────────────────────────────────
+
+_CHAT_STREAM_MAXLEN = 5000
+_CHAT_STREAM_TTL_SEC = 86400
+
+
+def _emit_chat_event(stream: _Stream, out_topic: str, payload: dict, *, refresh_ttl: bool = False) -> bool:
+    """Publish a chat event with bounded stream retention; returns False if the stream sidecar/Redis failed."""
+    fields = {"event": json.dumps(payload)}
+    try:
+        try:
+            stream.xadd(out_topic, fields, maxlen=_CHAT_STREAM_MAXLEN, approximate=True)
+        except TypeError:
+            stream.xadd(out_topic, fields)
+        if refresh_ttl:
+            expire = getattr(stream, "expire", None)
+            if callable(expire):
+                try:
+                    expire(out_topic, _CHAT_STREAM_TTL_SEC)
+                except Exception:  # noqa: BLE001
+                    pass
+        return True
+    except Exception as exc:  # noqa: BLE001 — sidecar crash must not prevent worker exit/drain
+        log.warning("failed to publish event type=%s to %s: %s", payload.get("type"), out_topic, exc)
+        return False
+
 
 def serve(stream: _Stream, *, out_topic: str, in_topic: str, turn: TurnFn, start: dict, idle_ms: int,
           sync_client=None) -> None:
@@ -1196,23 +1232,49 @@ def serve(stream: _Stream, *, out_topic: str, in_topic: str, turn: TurnFn, start
         ack: dict = {"type": "turn-accepted", "turn_id": turn_id}
         if nonce:
             ack["nonce"] = nonce
-        stream.xadd(out_topic, {"event": json.dumps(ack)})
+        if not _emit_chat_event(stream, out_topic, ack, refresh_ttl=True):
+            drain_requested = True
+            return
         approval_port = McpApprovalBroker(stream, out_topic, cursor, turn_id=turn_id)
-        for ev in turn(prompt, approval_port):
-            stream.xadd(out_topic, {"event": json.dumps({**ev, "turn_id": turn_id})})
-        if sync_client is not None:
-            try:
-                res = sync_client.commit()
-                if isinstance(res, dict) and res.get("drain_after_turn"):
+        turn_failed = False
+        try:
+            for ev in turn(prompt, approval_port):
+                if not _emit_chat_event(stream, out_topic, {**ev, "turn_id": turn_id}):
                     drain_requested = True
-            except Exception as exc:  # noqa: BLE001
-                log.exception("workspace sync commit failed after %s", turn_id)
-                stream.xadd(out_topic, {"event": json.dumps({
-                    "type": "error",
-                    "message": f"Workspace sync to S3 failed: {exc}",
-                    "turn_id": turn_id,
-                })})
-        stream.xadd(out_topic, {"event": json.dumps({"type": "turn-complete", "turn_id": turn_id})})
+                    turn_failed = True
+                    break
+        except Exception as exc:  # noqa: BLE001 — always terminate the turn so SSE never hangs
+            turn_failed = True
+            log.exception("worker turn %s failed", turn_id)
+            message = (
+                str(exc).strip()[:240]
+                if isinstance(exc, LLMError) and str(exc).strip()
+                else f"The assistant worker encountered an unexpected error ({type(exc).__name__}). Retry shortly."
+            )
+            if not _emit_chat_event(stream, out_topic, {
+                "type": "error",
+                "message": message,
+                "turn_id": turn_id,
+            }, refresh_ttl=True):
+                drain_requested = True
+        finally:
+            if not turn_failed and sync_client is not None:
+                try:
+                    res = sync_client.commit()
+                    if isinstance(res, dict) and res.get("drain_after_turn"):
+                        drain_requested = True
+                except Exception as exc:  # noqa: BLE001
+                    log.exception("workspace sync commit failed after %s", turn_id)
+                    if not _emit_chat_event(stream, out_topic, {
+                        "type": "error",
+                        "message": f"Workspace sync to S3 failed: {exc}",
+                        "turn_id": turn_id,
+                    }, refresh_ttl=True):
+                        drain_requested = True
+            if not _emit_chat_event(
+                stream, out_topic, {"type": "turn-complete", "turn_id": turn_id}, refresh_ttl=True,
+            ):
+                drain_requested = True
 
     last = "$"
     xrevrange = getattr(stream, "xrevrange", None)
@@ -1226,7 +1288,8 @@ def serve(stream: _Stream, *, out_topic: str, in_topic: str, turn: TurnFn, start
 
     first = start_prompt(start)
     if first:
-        run_message(first, "t0")
+        first_nonce = (os.environ.get("TINA_TURN_NONCE") or "").strip() or None
+        run_message(first, "t0", nonce=first_nonce)
         if drain_requested:
             return
 

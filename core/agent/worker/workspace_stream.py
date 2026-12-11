@@ -4,10 +4,33 @@ import os
 import re
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
 
 PORT = 8721
+_CHAT_STREAM_MAXLEN = 5000
+_CHAT_STREAM_TTL_SEC = 86400
+_LOCAL_REDIS_HOSTS = frozenset({'redis', 'localhost', '127.0.0.1', 'host.docker.internal'})
+_LOCAL_EMULATOR_HOSTS = frozenset({'floci', 'localhost', '127.0.0.1', 'host.docker.internal'})
+
+
+def _valkey_url(host: str, password: str) -> str:
+    """Return strict TLS Valkey URL on AWS; opt-in plaintext ONLY for local Compose + Floci."""
+    if (
+        (os.environ.get('TINA_WORKSPACE_STREAM_INSECURE_LOCAL') or '').strip().lower() in {'1', 'true', 'yes'}
+        and host.strip().lower() in _LOCAL_REDIS_HOSTS
+    ):
+        raw_ep = (os.environ.get('AWS_ENDPOINT_URL') or '').strip()
+        if raw_ep:
+            parsed = urlsplit(raw_ep)
+            if (
+                parsed.scheme == 'http'
+                and parsed.username is None
+                and parsed.password is None
+                and (parsed.hostname or '').lower() in _LOCAL_EMULATOR_HOSTS
+            ):
+                return f'redis://{host.strip()}:6379/0'
+    return f"rediss://:{quote(password, safe='')}@{host}:6379/0?ssl_check_hostname=True&ssl_cert_reqs=required"
 
 
 def topics(owner, unit):
@@ -97,8 +120,18 @@ def handler_for(client, inbox, outbox, *, transcript_stream=None, proc_stream=No
                       and type(data['ms']) is int and 1 <= data['ms'] <= 15000):
                     result = client.xread({inbox: data['after']}, count=1, block=data['ms'])
                 elif (self.path == '/event' and isinstance(data, dict) and set(data) == {'event'}
-                      and isinstance(data['event'], str) and isinstance(json.loads(data['event']), dict)):
-                    result = client.xadd(outbox, data)
+                      and isinstance(data['event'], str) and isinstance((ev_obj := json.loads(data['event'])), dict)):
+                    try:
+                        result = client.xadd(outbox, data, maxlen=_CHAT_STREAM_MAXLEN, approximate=True)
+                    except TypeError:
+                        result = client.xadd(outbox, data)
+                    if ev_obj.get('type') in ('turn-accepted', 'turn-complete', 'done', 'error'):
+                        expire = getattr(client, 'expire', None)
+                        if callable(expire):
+                            try:
+                                expire(outbox, _CHAT_STREAM_TTL_SEC)
+                            except Exception:
+                                pass
                 elif (transcript_stream and self.path == '/meeting-read'
                       and isinstance(data, dict) and set(data) == {'after', 'ms', 'count'}
                       and re.fullmatch(r'(?:0|\$|[0-9]{1,20}-[0-9]{1,20})', str(data['after']))
@@ -139,8 +172,8 @@ def main():
     transcript_stream, proc_stream, cursor_key = meeting_topics(
         os.environ.get('TINA_TRANSCRIPT_STREAM'), os.environ.get('TINA_MEETING_NUMERIC_ID'),
     )
-    password = quote(os.environ.pop('VALKEY_PASSWORD'), safe='')
-    url = f"rediss://:{password}@{os.environ['VALKEY_HOST']}:6379/0?ssl_check_hostname=True&ssl_cert_reqs=required"
+    password = os.environ.pop('VALKEY_PASSWORD')
+    url = _valkey_url(os.environ['VALKEY_HOST'], password)
     with redis.from_url(url, decode_responses=True, socket_timeout=20, socket_connect_timeout=3) as client:
         client.ping()
         handler = handler_for(

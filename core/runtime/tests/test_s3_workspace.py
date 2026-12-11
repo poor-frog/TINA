@@ -352,3 +352,69 @@ def test_ecs_backend_nova_wildcard_authorizes_any_numeric_owner(monkeypatch):
     # Non-numeric owner is still rejected even under wildcard
     with pytest.raises(ValueError, match="Nova is not authorized"):
         backend.start(uid, Runnable(image=WORKER_IMAGE, command=["python", "-m", "worker"]), {**env, "TINA_OWNER": "evil"})
+
+
+def test_s3_ephemeral_inline_env_fallback_scopes_sync_creds_only_on_local_emulator(monkeypatch):
+    ecs = Mock()
+
+    def describe_td(taskDefinition):
+        if taskDefinition == BOT_DEF:
+            return {"taskDefinition": {
+                "requiresCompatibilities": ["FARGATE"], "networkMode": "awsvpc",
+                "cpu": "2048", "memory": "4096",
+                "containerDefinitions": [{"name": "bot", "image": BOT_IMAGE}],
+            }}
+        return {"taskDefinition": {
+            "requiresCompatibilities": ["FARGATE"], "networkMode": "awsvpc",
+            "cpu": "1024", "memory": "2048",
+            "containerDefinitions": [
+                {"name": "init-perms", "image": WORKER_IMAGE, "essential": False},
+                {"name": "worker", "image": WORKER_IMAGE},
+                {"name": "sync", "image": WORKER_IMAGE},
+                {"name": "stream", "image": WORKER_IMAGE},
+            ],
+        }}
+
+    ecs.describe_task_definition.side_effect = describe_td
+    ecs.run_task.return_value = {"tasks": [{"taskArn": TASK_ARN, "lastStatus": "PROVISIONING"}]}
+    sts = Mock()
+    sts.assume_role.return_value = {"Credentials": {
+        "AccessKeyId": "ASIA_LOCAL_KEY",
+        "SecretAccessKey": "SECRET_LOCAL_KEY",
+        "SessionToken": "SESSION_LOCAL_TOKEN",
+        "Expiration": datetime.now(timezone.utc) + timedelta(minutes=15),
+    }}
+    cfg = S3WorkspaceConfig(
+        task_definition=EPH_DEF,
+        security_group="sg-0123456789abcdef0",
+        broker_role_arn="arn:aws:iam::123456789012:role/BrokerRole",
+        bucket="tina-ws-bucket",
+        kms_key_arn="arn:aws:kms:us-east-1:123456789012:key/data-key",
+    )
+    backend = ECSBackend(
+        ecs=ecs, s3=Mock(), cluster="tina", task_definition=BOT_DEF,
+        subnets=["subnet-1"], security_groups=["sg-app"], bucket="inv-bucket",
+        s3_workspace=S3WorkspaceLauncher(ecs=ecs, sts=sts, config=cfg),
+    )
+    uid = "agent-42-chat-local"
+    mounts = [{"path": "/workspaces/_system/42", "write": True}, {"path": "/workspaces/42", "write": True}]
+    env = {
+        "TINA_WORKSPACE_ATTEMPT": "e" * 32, "TINA_WORKSPACE_STORAGE": "s3",
+        "TINA_OWNER": "42", "TINA_UNIT_ID": uid, "TINA_CHAT_SESSION": "local",
+        "TINA_UNIT_TRIGGER": "message", "TINA_UNIT_IN_TOPIC": f"unit:{uid}:in",
+        "TINA_UNIT_OUT_TOPIC": f"unit:{uid}:out", "TINA_WORKSPACE_PATH": "/workspaces/42",
+        "TINA_RUNNER": "codex", "TINA_CODEX_AUTH_MODE": "chatgpt-plan",
+        "TINA_MOUNTS": json.dumps(mounts),
+    }
+
+    monkeypatch.setenv("RUNTIME_ECS_INLINE_ENV_FALLBACK", "1")
+    monkeypatch.setenv("AWS_ENDPOINT_URL", "http://floci:4566")
+    backend.start(uid, Runnable(image=WORKER_IMAGE, command=["python", "-m", "worker"]), env)
+
+    overrides = {c["name"]: c for c in ecs.run_task.call_args.kwargs["overrides"]["containerOverrides"]}
+    worker_env = {e["name"]: e["value"] for e in overrides["worker"]["environment"]}
+    sync_env = {e["name"]: e["value"] for e in overrides["sync"]["environment"]}
+    assert worker_env["TINA_OWNER"] == "42"
+    assert "AWS_SESSION_TOKEN" not in worker_env
+    assert sync_env["AWS_SESSION_TOKEN"] == "SESSION_LOCAL_TOKEN"
+    assert overrides["sync"]["environmentFiles"][0]["type"] == "s3"

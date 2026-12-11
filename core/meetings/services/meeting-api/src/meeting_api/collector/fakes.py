@@ -206,6 +206,17 @@ class InMemoryTranscriptStore:
             raise CorrectionConflict('Stop capture before source synchronization')
         return export_bot(meeting['data'], {'id': meeting_id, 'platform': meeting['platform'], 'native_meeting_id': meeting['native_meeting_id']}, await self.get_transcript_document(user_id, meeting_id))
 
+    async def get_canonical_selection(self, user_id, meeting_id, segment_ids):
+        from .memory import project_selection
+
+        meeting = self._meetings.get(meeting_id)
+        if not meeting or meeting["user_id"] != user_id or meeting["data"].get("artifact_deletion"):
+            return None
+        identity = {"id": meeting_id, "status": meeting["status"], "platform": meeting["platform"],
+                    "native_meeting_id": meeting["native_meeting_id"]}
+        rows = [meeting["segments"][sid] for sid in set(segment_ids) if sid in meeting["segments"]]
+        return project_selection(identity, meeting["data"], rows)
+
     async def get_meeting_memory(self, user_id, meeting_id):
         import copy
         from .memory import persist

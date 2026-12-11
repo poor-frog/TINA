@@ -20,6 +20,7 @@ honestly. Built lazily (PEP 562) so ``uvicorn control_plane.api:app`` wires the 
 """
 from __future__ import annotations
 
+import asyncio
 import os
 
 import hashlib
@@ -27,6 +28,8 @@ import hmac
 import json
 import logging
 import re
+import tempfile
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -44,6 +47,7 @@ from control_plane import schedule_digest as schedule_digest_mod
 from control_plane import routines as routines_mod
 from control_plane.config_preflight import NOT_CONFIGURED, capability_state, missing_capability_keys
 from shared import units
+from shared.adapters import WorkspaceBusyError
 from control_plane import workspace_routines as workspace_routines_mod
 from shared.agent_config import default_meeting_model, load_meeting_config
 from shared.seeding import resolve_seed_dir, seed_workspace, validate_seed
@@ -85,10 +89,17 @@ from control_plane.dispatch import (
 )
 from control_plane.events import event_to_invocation
 from shared.ports import SchedulerPort, StreamReader
-from control_plane.workspace_reader import WorkspaceReader
+from control_plane.workspace_reader import (
+    WorkspaceBinaryFileError,
+    WorkspaceFileTooLargeError,
+    WorkspaceReader,
+)
 
 logger = logging.getLogger("agent_api.api")
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+MAX_UPLOAD_FILES = 20
+MAX_UPLOAD_TOTAL_BYTES = 50 * 1024 * 1024
+_UPLOAD_CHUNK_BYTES = 256 * 1024
 MEETING_STREAM_TRANSCRIPT_REPLAY = 80
 MEETING_STREAM_OUTPUT_REPLAY = 160
 # How long the SSE keeps draining after session_end when the copilot HAS written notes but its
@@ -111,9 +122,30 @@ def _truncate_title(text: str, *, limit: int = 60) -> str:
     return title[: limit - 1] + "…" if len(title) > limit else title
 
 
+def _close_redis(client) -> None:
+    """Release a throwaway Redis client and its connection pool without breaking fake test clients."""
+    if client is None:
+        return
+    try:
+        close = getattr(client, "close", None)
+        if callable(close):
+            close()
+    except Exception:  # noqa: BLE001
+        pass
+    if type(client).__module__.startswith("redis."):
+        pool = getattr(client, "connection_pool", None)
+        disconnect = getattr(pool, "disconnect", None)
+        if callable(disconnect):
+            try:
+                disconnect()
+            except Exception:  # noqa: BLE001
+                pass
+
+
 def _stream_tail_id(redis_url: str | None, stream: str) -> str | None:
     if not redis_url:
         return None
+    r = None
     try:
         import redis
 
@@ -123,6 +155,8 @@ def _stream_tail_id(redis_url: str | None, stream: str) -> str | None:
     except Exception as exc:
         logger.warning("could not resolve transcript stream tail for %s: %s", stream, exc)
         return None
+    finally:
+        _close_redis(r)
 
 
 # How long a turn's start-cursor record lives — covers the client's whole resume window (its hard
@@ -140,6 +174,7 @@ def _record_chat_turn_head(redis_url: str | None, unit_id: str, turn_id: str, st
     back to today's behavior, it never breaks the turn."""
     if not redis_url:
         return
+    r = None
     try:
         import redis
 
@@ -148,12 +183,15 @@ def _record_chat_turn_head(redis_url: str | None, unit_id: str, turn_id: str, st
               ex=CHAT_TURN_HEAD_TTL_SEC)
     except Exception as exc:  # noqa: BLE001
         logger.warning("could not record chat turn head for %s: %s", unit_id, exc)
+    finally:
+        _close_redis(r)
 
 
 def _chat_turn_head(redis_url: str | None, unit_id: str, turn_id: str) -> str | None:
     """The recorded start cursor of the turn ``turn_id`` — or None when it isn't the current turn."""
     if not redis_url or not turn_id:
         return None
+    r = None
     try:
         import redis
 
@@ -164,6 +202,8 @@ def _chat_turn_head(redis_url: str | None, unit_id: str, turn_id: str) -> str | 
     except Exception as exc:  # noqa: BLE001
         logger.warning("could not read chat turn head for %s: %s", unit_id, exc)
         return None
+    finally:
+        _close_redis(r)
 
 
 class _Sessions:
@@ -303,7 +343,7 @@ class ChatContextBody(BaseModel):
 
 class ChatBody(BaseModel):
     model_config = {"extra": "forbid"}
-    prompt: str
+    prompt: str = Field(max_length=50000)
     research: bool = False
     # subject is DERIVED server-side from X-User-Id (P20) — kept here only so a client that still sends it
     # doesn't 422 (extra=forbid); the value is IGNORED. Dropped from the client in Stage 4.
@@ -545,6 +585,18 @@ class MeetingProcess(BaseModel):
     subject: Optional[str] = None  # DERIVED from X-User-Id (P20); ignored if sent.
 
 
+class PostMeetingRecapRequest(BaseModel):
+    """Optional request payload for user-initiated post-meeting recap regeneration."""
+    model_config = {"extra": "forbid"}
+    meeting_type: Optional[str] = Field(default=None, max_length=40)
+
+
+class SyncMeetingTasksRequest(BaseModel):
+    """Optional request payload for idempotent backfill of completed meeting action items."""
+    model_config = {"extra": "forbid"}
+    slug: Optional[str] = Field(default=None, max_length=120)
+
+
 # The meeting copilot's start brief. The in-container worker drives per-beat extraction with its own
 # CARD_PROMPT; this is the envelope's entrypoint (continuity = the session file in the workspace).
 _MEETING_BRIEF = (
@@ -611,6 +663,45 @@ def _model_creds_error_message() -> str:
 
 
 MEETING_CHAT_TRANSCRIPT_SEGMENTS = 400  # bound the live transcript folded into a meeting-chat prompt
+MEETING_CHAT_TRANSCRIPT_MAX_CHARS = 48_000
+MEETING_CHAT_SEGMENT_MAX_CHARS = 2_000
+_MEETING_STREAM_MAX_ENTRIES = 2000
+_TRANSCRIPT_OMITTED_BANNER = "[Earlier transcript omitted for length — showing the most recent segments]\n"
+
+
+def _bound_transcript_lines(lines: list[str], *, max_chars: int = MEETING_CHAT_TRANSCRIPT_MAX_CHARS) -> str:
+    """Keep the most recent transcript lines within ``max_chars`` so grounding never overflows context."""
+    if not lines:
+        return ""
+    total = sum(len(line) for line in lines) + max(0, len(lines) - 1)
+    if total <= max_chars:
+        return "\n".join(lines)
+    budget = max(256, max_chars - len(_TRANSCRIPT_OMITTED_BANNER))
+    kept_rev: list[str] = []
+    used = 0
+    for line in reversed(lines):
+        sep = 1 if kept_rev else 0
+        if used + sep + len(line) <= budget:
+            kept_rev.append(line)
+            used += sep + len(line)
+        else:
+            if not kept_rev:
+                kept_rev.append(line[: max(64, budget - 16)] + "...[truncated]")
+            break
+    kept_rev.reverse()
+    return _TRANSCRIPT_OMITTED_BANNER + "\n".join(kept_rev)
+
+
+def _read_bounded_stream_tail(client, key: str, *, max_entries: int = _MEETING_STREAM_MAX_ENTRIES) -> list:
+    """Read at most ``max_entries`` latest entries from a Redis stream in chronological order."""
+    xrevrange = getattr(client, "xrevrange", None)
+    if callable(xrevrange):
+        rows = xrevrange(key, count=max_entries)
+        return list(reversed(rows))
+    try:
+        return list(client.xrange(key, count=max_entries))
+    except TypeError:
+        return list(client.xrange(key))[-max_entries:]
 
 
 def _fold_meeting_transcript(redis_url: "str | None", stream_key: str, *, limit: int) -> str:
@@ -622,14 +713,17 @@ def _fold_meeting_transcript(redis_url: "str | None", stream_key: str, *, limit:
     last ``limit`` segments. Best-effort: returns "" when redis is unwired or the stream is empty."""
     if not redis_url:
         return ""
+    r = None
     try:
         import redis
 
         r = redis.from_url(redis_url, decode_responses=True)
-        rows = r.xrange(f"tc:meeting:{stream_key}")
+        rows = _read_bounded_stream_tail(r, f"tc:meeting:{stream_key}")
     except Exception as exc:  # noqa: BLE001 — grounding is best-effort; never fail the chat turn
         logger.warning("could not read transcript for %s: %s", stream_key, exc)
         return ""
+    finally:
+        _close_redis(r)
     order: list[str] = []
     seg_by_id: dict[str, dict] = {}
     for entry_id, fields in rows:
@@ -647,9 +741,11 @@ def _fold_meeting_transcript(redis_url: "str | None", stream_key: str, *, limit:
         text = (seg.get("text") or "").strip()
         if not text:
             continue
-        speaker = (seg.get("speaker") or "Speaker").strip()
+        if len(text) > MEETING_CHAT_SEGMENT_MAX_CHARS:
+            text = text[:MEETING_CHAT_SEGMENT_MAX_CHARS] + "…"
+        speaker = (seg.get("speaker") or "Speaker").strip()[:120]
         lines.append(f"{speaker}: {text}")
-    return "\n".join(lines)
+    return _bound_transcript_lines(lines)
 
 
 def _fold_meeting_processed(redis_url: "str | None", stream_key: str, *, limit: int) -> str:
@@ -660,14 +756,17 @@ def _fold_meeting_processed(redis_url: "str | None", stream_key: str, *, limit: 
     returns "" when redis is unwired, the stream is empty, or entries are malformed."""
     if not redis_url:
         return ""
+    r = None
     try:
         import redis
 
         r = redis.from_url(redis_url, decode_responses=True)
-        rows = r.xrange(f"proc:meeting:{stream_key}")
+        rows = _read_bounded_stream_tail(r, f"proc:meeting:{stream_key}")
     except Exception as exc:  # noqa: BLE001 — grounding is best-effort; never fail the chat turn
         logger.warning("could not read processed notes for %s: %s", stream_key, exc)
         return ""
+    finally:
+        _close_redis(r)
     order: list[str] = []
     note_by_id: dict[str, dict] = {}
     for entry_id, fields in rows:
@@ -690,9 +789,11 @@ def _fold_meeting_processed(redis_url: "str | None", stream_key: str, *, limit: 
         text = (note.get("text") or "").strip()
         if not text or note.get('stale'):
             continue
-        speaker = (note.get("speaker") or "Speaker").strip()
+        if len(text) > MEETING_CHAT_SEGMENT_MAX_CHARS:
+            text = text[:MEETING_CHAT_SEGMENT_MAX_CHARS] + "…"
+        speaker = (note.get("speaker") or "Speaker").strip()[:120]
         lines.append(f"{speaker}: {text}")
-    return "\n".join(lines)
+    return _bound_transcript_lines(lines)
 
 
 def _meeting_grounding(
@@ -747,8 +848,12 @@ def _meeting_grounding(
         lines = []
         for segment in (saved_segments or [])[-MEETING_CHAT_TRANSCRIPT_SEGMENTS:]:
             if isinstance(segment, dict) and isinstance(segment.get("text"), str) and segment["text"].strip():
-                lines.append(f'{segment.get("speaker") or "Speaker"}: {segment["text"].strip()}')
-        return "\n".join(lines)
+                text = segment["text"].strip()
+                if len(text) > MEETING_CHAT_SEGMENT_MAX_CHARS:
+                    text = text[:MEETING_CHAT_SEGMENT_MAX_CHARS] + "…"
+                speaker = str(segment.get("speaker") or "Speaker").strip()[:120]
+                lines.append(f"{speaker}: {text}")
+        return _bound_transcript_lines(lines)
 
     if phase == "prep":
         report("prep")
@@ -1055,6 +1160,59 @@ def _pooled_translate_http_client():
     return _DIRECT_TRANSLATE_HTTP_CLIENT
 
 
+_BEDROCK_MODEL_PREFIXES = (
+    "amazon.",
+    "anthropic.",
+    "us.",
+    "global.",
+    "eu.",
+    "apac.",
+    "meta.",
+    "mistral.",
+    "cohere.",
+    "ai21.",
+    "deepseek.",
+)
+
+
+def _is_bedrock_model_id(model_id: str) -> bool:
+    """Return True when ``model_id`` looks like an AWS Bedrock dotted model or inference-profile ID."""
+    lower = model_id.strip().lower()
+    return "/" not in lower and lower.startswith(_BEDROCK_MODEL_PREFIXES)
+
+
+def _compatible_translation_model(provider: str, base_model: str | None, *, draft: bool) -> str | None:
+    """Pick a Live Translate model override only when it matches the active provider's ID format.
+
+    Prevents platform defaults like ``TINA_TRANSLATION_DRAFT_MODEL=amazon.nova-micro-v1:0`` from
+    overriding BYOK subjects using OpenAI, Groq, Anthropic, or ChatGPT Subscription models.
+    """
+    from shared.translation_draft import (
+        translation_draft_model_override,
+        translation_model_override,
+    )
+
+    candidates = (
+        [translation_draft_model_override(), translation_model_override()]
+        if draft
+        else [translation_model_override()]
+    )
+    for candidate in candidates:
+        if not candidate:
+            continue
+        is_bedrock = _is_bedrock_model_id(candidate)
+        if provider == "bedrock-converse":
+            if is_bedrock:
+                return candidate
+        elif provider == "anthropic":
+            if not is_bedrock and candidate.lower().startswith("claude"):
+                return candidate
+        else:
+            if not is_bedrock and not candidate.lower().startswith("claude"):
+                return candidate
+    return base_model
+
+
 def _direct_translate_completion(
     dispatcher: Dispatcher,
     subject: str,
@@ -1063,8 +1221,16 @@ def _direct_translate_completion(
     target_language: str | None,
     context: list[dict] | None = None,
     speaker: str | None = None,
+    meeting_context: dict | None = None,
+    following: list[str] | None = None,
+    draft: bool = False,
 ) -> str | None:
-    """Fast-path live translation directly over HTTP CompletionPort (no worker container cold-start).
+    """Fast-path live translation directly over HTTP/Bedrock CompletionPort (no worker cold-start).
+
+    Applies Cicada-inspired latency optimizations:
+    - Provider-aware thinking/reasoning suppression (``disable_thinking=True``) + tight ``max_tokens``.
+    - Priority concurrency & 429 cooldown gating (``PRIORITY_TRANSLATE`` ahead of background notes).
+    - Optional ephemeral ``draft=True`` mode for unfinished live tails (short timeout, silent None on failure).
 
     Returns ``None`` when the subject's effective provider is CLI-backed (e.g. ``claude-cli``) or
     lacks direct HTTP endpoint/credentials in ``agent-api``, allowing the caller to fall back
@@ -1074,17 +1240,37 @@ def _direct_translate_completion(
     from llm.errors import completion_failure_code
     from llm.openai_compat import OpenAICompatCompletion
     from llm.openai_responses import OpenAIResponsesCompletion
+    from shared.llm_priority_gate import PRIORITY_TRANSLATE, default_provider_gate, scope_for_url
     from shared.translation_prompt import (
         TRANSLATION_BATCH_SEPARATOR,
         TRANSLATION_LANGUAGES,
+        translate_draft_fragment,
         translate_phrase_batch,
         translate_single_phrase,
+    )
+    from shared.translation_draft import (
+        default_google_draft_translator,
+        draft_provider_mode,
+        translation_provider_mode,
     )
     from shared.translation_text import TRANSLATION_FAILURE_STATUS
 
     language_name = TRANSLATION_LANGUAGES.get(target_language) if isinstance(target_language, str) else None
     if not language_name or not isinstance(text, str) or not text.strip() or len(text) > 10000:
+        if draft:
+            return None
         raise HTTPException(status_code=400, detail="Invalid translation input")
+
+    # Cicada ultra-fast Google-only mode for finalized live translation (~400ms vs ~8-10s heavy LLM).
+    # Falls through gracefully to the configured LLM if gtx is transiently rate-limited/unavailable.
+    if not draft and translation_provider_mode() == "google":
+        parts = text.split(TRANSLATION_BATCH_SEPARATOR) if TRANSLATION_BATCH_SEPARATOR in text else [text]
+        if parts and len(parts) <= 8 and all(p.strip() for p in parts):
+            translated_parts = default_google_draft_translator().translate_batch(
+                parts, source="auto", target=target_language or "en",
+            )
+            if translated_parts is not None and len(translated_parts) == len(parts):
+                return TRANSLATION_BATCH_SEPARATOR.join(translated_parts)
 
     settings = dispatcher.settings
     env: dict[str, str] = {}
@@ -1113,7 +1299,11 @@ def _direct_translate_completion(
             env[key] = val
 
     provider = (env.get("TINA_LLM_PROVIDER") or "").strip() or "openai-compat"
-    model = (env.get("TINA_MEETING_MODEL") or env.get("TINA_LLM_MODEL") or "").strip() or None
+    base_model = (env.get("TINA_MEETING_MODEL") or env.get("TINA_LLM_MODEL") or "").strip() or None
+    model = _compatible_translation_model(provider, base_model, draft=draft)
+    req_timeout = 5.0 if draft else 30.0
+    max_toks = 160 if draft else 768
+    gate_scope = f"provider:{provider}"
     comp = None
     if provider == "openai-compat":
         base_url = (env.get("TINA_LLM_BASE_URL") or env.get("ANTHROPIC_BASE_URL") or "").strip()
@@ -1125,9 +1315,8 @@ def _direct_translate_completion(
         ).strip()
         if not base_url:
             return None
-        # Groq reasoning models (e.g. openai/gpt-oss-120b) default to medium reasoning (~2-4s);
-        # setting reasoning_effort="low" keeps translation fluent while cutting latency to <0.5s.
-        extra_kwargs: dict = {}
+        gate_scope = scope_for_url(base_url, fallback=gate_scope)
+        extra_kwargs: dict = {"disable_thinking": True}
         if "api.groq.com" in base_url.lower() and model and "gpt-oss" in model.lower():
             extra_kwargs["reasoning_effort"] = "low"
         try:
@@ -1135,14 +1324,14 @@ def _direct_translate_completion(
                 base_url=base_url,
                 api_key=api_key,
                 model=model,
-                timeout=30.0,
+                timeout=req_timeout,
                 client=_pooled_translate_http_client(),
-                temperature=0.2,
-                max_tokens=768,
+                temperature=0.0 if draft else 0.2,
+                max_tokens=max_toks,
                 **extra_kwargs,
             )
         except TypeError:
-            comp = OpenAICompatCompletion(base_url=base_url, api_key=api_key, model=model, timeout=30.0)
+            comp = OpenAICompatCompletion(base_url=base_url, api_key=api_key, model=model, timeout=req_timeout)
     elif provider == "openai-responses":
         base_url = (env.get("TINA_LLM_BASE_URL") or "https://api.openai.com/v1").strip()
         api_key = (
@@ -1153,7 +1342,15 @@ def _direct_translate_completion(
         ).strip()
         if not api_key:
             return None
-        comp = OpenAIResponsesCompletion(base_url=base_url, api_key=api_key, model=model, timeout=30.0)
+        gate_scope = scope_for_url(base_url, fallback=gate_scope)
+        try:
+            comp = OpenAIResponsesCompletion(
+                base_url=base_url, api_key=api_key, model=model, timeout=req_timeout,
+                client=_pooled_translate_http_client(),
+                max_output_tokens=max_toks, disable_thinking=True,
+            )
+        except TypeError:
+            comp = OpenAIResponsesCompletion(base_url=base_url, api_key=api_key, model=model, timeout=req_timeout)
     elif provider == "anthropic":
         base_url = (env.get("TINA_LLM_BASE_URL") or "https://api.anthropic.com").strip()
         api_key = (
@@ -1164,7 +1361,19 @@ def _direct_translate_completion(
         ).strip()
         if not api_key:
             return None
-        comp = AnthropicCompletion(base_url=base_url, api_key=api_key, model=model, timeout=30.0)
+        gate_scope = scope_for_url(base_url, fallback=gate_scope)
+        comp = AnthropicCompletion(base_url=base_url, api_key=api_key, model=model, timeout=req_timeout)
+    elif provider == "bedrock-converse":
+        if not model:
+            return None
+        from llm.bedrock_converse import BedrockConverseCompletion
+        gate_scope = "bedrock-converse"
+        try:
+            comp = BedrockConverseCompletion(
+                model=model, timeout=req_timeout, max_tokens=max_toks, temperature=0.0,
+            )
+        except TypeError:
+            comp = BedrockConverseCompletion(model=model, timeout=req_timeout)
     else:
         return None
 
@@ -1178,25 +1387,71 @@ def _direct_translate_completion(
         if isinstance(item, dict) and item.get("source") and item.get("translated")
     ] or None
     clean_speaker = str(speaker).strip()[:120] if isinstance(speaker, str) and speaker.strip() else None
+    clean_meta = meeting_context if isinstance(meeting_context, dict) else None
+    clean_following = following if isinstance(following, list) and following else None
 
     def _run_translation_with(adapter, target_model):
+        if draft:
+            glossary = clean_meta.get("glossary") if isinstance(clean_meta, dict) else None
+            return translate_draft_fragment(
+                adapter, text, language_name, target_model, glossary=glossary, speaker=clean_speaker,
+            )
         if TRANSLATION_BATCH_SEPARATOR in text:
             parts = text.split(TRANSLATION_BATCH_SEPARATOR)
             if not parts or any(not p.strip() for p in parts) or len(parts) > 8:
                 raise ValueError("invalid batch translation payload")
             translated_parts = translate_phrase_batch(
-                adapter, parts, language_name, target_model, context=clean_context, speaker=clean_speaker,
+                adapter, parts, language_name, target_model,
+                context=clean_context, speaker=clean_speaker,
+                meeting_context=clean_meta, following=clean_following,
             )
             return TRANSLATION_BATCH_SEPARATOR.join(translated_parts)
         return translate_single_phrase(
-            adapter, text, language_name, target_model, context=clean_context, speaker=clean_speaker,
+            adapter, text, language_name, target_model,
+            context=clean_context, speaker=clean_speaker,
+            meeting_context=clean_meta, following=clean_following,
         )
 
+    def _google_final_fallback() -> str | None:
+        if draft or draft_provider_mode() != "google":
+            return None
+        parts = text.split(TRANSLATION_BATCH_SEPARATOR) if TRANSLATION_BATCH_SEPARATOR in text else [text]
+        if not parts or len(parts) > 8 or not all(p.strip() for p in parts):
+            return None
+        translated_parts = default_google_draft_translator().translate_batch(
+            parts, source="auto", target=target_language or "en",
+        )
+        if translated_parts is not None and len(translated_parts) == len(parts):
+            return TRANSLATION_BATCH_SEPARATOR.join(translated_parts)
+        return None
+
+    gate = default_provider_gate()
+    gate_timeout = 1.5 if draft else 15.0
     try:
-        return _run_translation_with(comp, model)
+        with gate.slot(gate_scope, PRIORITY_TRANSLATE, timeout=gate_timeout) as acquired:
+            if not acquired:
+                if draft:
+                    return None
+                google_res = _google_final_fallback()
+                if google_res is not None:
+                    logger.warning(
+                        "direct live translation gate busy provider=%s; falling back to Google gtx",
+                        provider,
+                    )
+                    return google_res
+                raise HTTPException(status_code=429, detail="Live translation provider is busy")
+            return _run_translation_with(comp, model)
+    except HTTPException:
+        if draft:
+            return None
+        raise
     except Exception as exc:  # noqa: BLE001 — do not expose transcript or provider response text
-        logger.warning("direct live translation failed provider=%s error=%s", provider, type(exc).__name__)
+        logger.warning("direct live translation failed provider=%s draft=%s error=%s", provider, draft, type(exc).__name__)
         code = completion_failure_code(exc)
+        if code == "rate_limit":
+            gate.note_rate_limit(gate_scope, 3.0)
+        if draft:
+            return None
         if (
             code in ("auth", "rate_limit")
             and provider != "bedrock-converse"
@@ -1209,11 +1464,23 @@ def _direct_translate_completion(
             try:
                 from llm.bedrock_converse import BedrockConverseCompletion
                 fallback_model = (os.environ.get("TINA_LLM_MODEL") or "").strip() or None
-                bedrock_comp = BedrockConverseCompletion(model=fallback_model, timeout=30.0)
+                try:
+                    bedrock_comp = BedrockConverseCompletion(
+                        model=fallback_model, timeout=30.0, max_tokens=max_toks, temperature=0.0,
+                    )
+                except TypeError:
+                    bedrock_comp = BedrockConverseCompletion(model=fallback_model, timeout=30.0)
                 return _run_translation_with(bedrock_comp, fallback_model)
             except Exception as fallback_exc:  # noqa: BLE001
                 logger.warning("direct live translation Bedrock fallback failed error=%s", type(fallback_exc).__name__)
                 code = completion_failure_code(fallback_exc)
+        google_res = _google_final_fallback()
+        if google_res is not None:
+            logger.warning(
+                "direct live translation LLM fallback exhausted provider=%s reason=%s; using Google gtx",
+                provider, code,
+            )
+            return google_res
         status = TRANSLATION_FAILURE_STATUS.get(code, 503) if isinstance(code, str) else 503
         raise HTTPException(status_code=status, detail="Live translation could not complete") from exc
     finally:
@@ -1224,6 +1491,37 @@ def _direct_translate_completion(
                     client.close()
                 except Exception:  # noqa: BLE001
                     pass
+
+
+def _direct_draft_translation(
+    dispatcher: Dispatcher,
+    subject: str,
+    *,
+    text: str,
+    target_language: str = "en",
+    speaker: str | None = None,
+    meeting_context: dict | None = None,
+) -> str | None:
+    """Ephemeral fast live-tail draft translation per TINA_TRANSLATION_DRAFT_PROVIDER (llm|google|off)."""
+    from shared.translation_draft import default_google_draft_translator, draft_provider_mode
+
+    mode = draft_provider_mode()
+    if mode == "off":
+        return None
+    if mode == "google":
+        translated = default_google_draft_translator().translate(text, source="auto", target=target_language)
+        if translated:
+            return translated
+        # Fall back cleanly to fast LLM draft if Google gtx is in 429 cooldown so unflushed Redis turns stay live.
+    return _direct_translate_completion(
+        dispatcher,
+        subject,
+        text=text,
+        target_language=target_language,
+        speaker=speaker,
+        meeting_context=meeting_context,
+        draft=True,
+    )
 
 
 def create_app(
@@ -1296,7 +1594,11 @@ def create_app(
                 "/api/internal/meeting-voice",
                 "/api/discussion-reviews",
             )
-            if not path.startswith(sync_prefixes) or path.startswith("/api/workspace/git-token"):
+            if (
+                not path.startswith(sync_prefixes)
+                or path.startswith("/api/workspace/git-token")
+                or re.fullmatch(r"/api/workspace/meeting-knowledge/[1-9]\d*/recap", path)
+            ):
                 return await call_next(request)
             if path.startswith("/api/internal/meeting-voice"):
                 expected_secret = os.environ.get("TINA_INTERNAL_API_SECRET", "")
@@ -1313,13 +1615,14 @@ def create_app(
                 path.startswith("/api/workspace")
                 or path.startswith("/api/routines")
                 or path.startswith("/api/discussion-reviews")
+                or path == "/api/chat/reset"
                 or is_voice_write
             )
             subject = (request.headers.get("x-user-id") or "").strip()
             if not subject and settings is not None:
                 subject = (settings.agent_default_subject or "").strip()
 
-            # O(1) invite target resolution before preview/accept
+            # O(1) invite target resolution before preview/accept (never scan all shared/* on unauth preview)
             if path == "/api/workspace/invites/preview":
                 tok = (request.query_params.get("token") or "").strip()
                 if tok:
@@ -1327,14 +1630,19 @@ def create_app(
                 return await call_next(request)
 
             invite_target_ws: Optional[str] = None
-            if path == "/api/workspace/invites/accept" and method == "POST":
+            if path == "/api/workspace/invites/accept" and method == "POST" and subject and subject.isdecimal():
                 try:
                     raw = await request.body()
                     parsed = json.loads(raw) if raw else {}
                     tok = str(parsed.get("token") or "").strip()
                     if tok:
+                        def _sync_accept_invite(tok_hash: str):
+                            try:
+                                return s3_store.sync_invite_target(tok_hash, allow_legacy_scan=True)
+                            except TypeError:
+                                return s3_store.sync_invite_target(tok_hash)
                         invite_target_ws = await run_in_threadpool(
-                            s3_store.sync_invite_target, membership_mod.hash_token(tok),
+                            _sync_accept_invite, membership_mod.hash_token(tok),
                         )
                 except Exception:  # noqa: BLE001
                     pass
@@ -1358,6 +1666,7 @@ def create_app(
                 "/api/workspace/push", "/api/workspace/pull", "/api/workspace/publish",
                 "/api/workspace/document", "/api/workspace/document/move",
                 "/api/workspace/document/move/preview", "/api/workspace/document/delete",
+                "/api/workspace/tasks/sync-meetings",
             ):
                 try:
                     raw = await request.body()
@@ -1377,13 +1686,14 @@ def create_app(
                                           "git-remote-status", "init", "active", "attached",
                                           "shared", "purpose", "new", "upload", "activate", "deactivate",
                                           "rename", "swap", "publish", "push", "pull", "members", "invites",
-                                          "meeting-knowledge")
+                                          "meeting-knowledge", "tasks")
                         and not cand.startswith(".") and not cand.startswith("_") and not cand.isdecimal()):
                     extra_shared.add(cand)
 
             include_sys = (
                 path.startswith("/api/sessions")
                 or path == "/api/chat"
+                or path == "/api/chat/reset"
                 or path == "/api/workspace/init"
                 or (request.query_params.get("slug") == "_system")
             )
@@ -1417,7 +1727,7 @@ def create_app(
                 s3_store.push_attach_state(subject)
                 targets: list[Path] = [wsr.root / subject]
                 # Workspace writes must not publish a cached copy of the worker's chat history.
-                if path == "/api/workspace/init":
+                if path in ("/api/workspace/init", "/api/chat/reset"):
                     targets.append(wsr.root / "_system" / subject)
                 att_dir = wsr.root / "_attached" / subject
                 if att_dir.is_dir():
@@ -1448,19 +1758,26 @@ def create_app(
 
             if is_write:
                 async_lock = getattr(s3_store, "async_distributed_lock", None)
-                if async_lock is not None:
-                    async with async_lock(f"subject:{subject}"):
+                try:
+                    if async_lock is not None:
+                        async with async_lock(f"subject:{subject}"):
+                            before = await run_in_threadpool(_pre_sync, True)
+                            response = await call_next(request)
+                            if response.status_code < 400:
+                                await run_in_threadpool(_post_push, before)
+                            return response
+                    with s3_store.distributed_lock(f"subject:{subject}"):
                         before = await run_in_threadpool(_pre_sync, True)
                         response = await call_next(request)
                         if response.status_code < 400:
                             await run_in_threadpool(_post_push, before)
                         return response
-                with s3_store.distributed_lock(f"subject:{subject}"):
-                    before = await run_in_threadpool(_pre_sync, True)
-                    response = await call_next(request)
-                    if response.status_code < 400:
-                        await run_in_threadpool(_post_push, before)
-                    return response
+                except WorkspaceBusyError:
+                    return JSONResponse(
+                        {"detail": "Workspace is busy with another write; retry shortly."},
+                        status_code=503,
+                        headers={"Retry-After": "1"},
+                    )
 
             await run_in_threadpool(_pre_sync, False)
             return await call_next(request)
@@ -1664,6 +1981,8 @@ def create_app(
         target_language: str | None = None,
         context: list[dict] | None = None,
         speaker: str | None = None,
+        meeting_context: dict | None = None,
+        following: list[str] | None = None,
     ) -> str:
         label = {'polish': 'Text polish', 'translate': 'Live translation', 'knowledge': 'Meeting answer', 'discussion': 'Discussion review'}[task]
         if dispatcher is None or stream_reader is None:
@@ -1677,6 +1996,8 @@ def create_app(
                 target_language=target_language,
                 context=context,
                 speaker=speaker,
+                meeting_context=meeting_context,
+                following=following,
             )
             if direct is not None:
                 return direct
@@ -1737,6 +2058,10 @@ def create_app(
             payload["context"] = context[:2]
         if speaker:
             payload["speaker"] = speaker[:120]
+        if meeting_context:
+            payload["meeting_context"] = meeting_context
+        if following:
+            payload["following"] = following[:2]
         inline = prefix + json.dumps(payload, ensure_ascii=False)
         knowledge_mode = str(source.get("mode", "")) if task == "knowledge" and not ecs_draft else ""
         if (os.environ.get("TINA_LOCAL_COMPLETION_POOL") == "1"
@@ -1874,19 +2199,413 @@ def create_app(
             raise HTTPException(status_code=503, detail=f"{label} is unavailable")
         return output
 
-    @app.post("/internal/post-meeting/report/{meeting_id}", include_in_schema=False)
-    def post_meeting_report(meeting_id: int, request: Request):
-        """Generate a report only from the completed meeting's canonical transcript."""
+    def _build_recap_annotate_body(
+        report: str,
+        insights: dict,
+        *,
+        meeting_type_override: Optional[str] = None,
+    ) -> dict:
+        """Sanitize and pack post-meeting recap insights into meeting-api's 16KB metadata ceiling."""
+        import math as _math
+
+        annotate_body: dict = {"summary": report}
+        metadata: dict = {}
+        placeholder_meta = {
+            "", "none", "null", "n/a", "na", "unknown", "tbd",
+            "unassigned", "unspecified", "không rõ", "chưa rõ",
+        }
+
+        def _clean_tag(val) -> str:
+            if not isinstance(val, str):
+                return ""
+            cleaned = " ".join(val.split()).strip(" :–—-@")[:80]
+            return "" if cleaned.casefold() in placeholder_meta else cleaned
+
+        def _clean_ms(val) -> Optional[int]:
+            if (not isinstance(val, bool) and isinstance(val, (int, float))
+                    and _math.isfinite(val) and val >= 0):
+                return int(round(val))
+            return None
+
+        if meeting_type_override is not None:
+            metadata["tina_meeting_type"] = None if meeting_type_override == "general" else meeting_type_override
+
+        if isinstance(insights.get("chapters"), list):
+            clean_chapters = []
+            for ch in insights["chapters"][:8]:
+                if not isinstance(ch, dict):
+                    continue
+                ch_title = " ".join(str(ch.get("title") or "").split())[:80]
+                ch_summary = " ".join(str(ch.get("summary") or "").split())[:400]
+                if not ch_title or not ch_summary:
+                    continue
+                item: dict = {"title": ch_title, "summary": ch_summary}
+                start_ms = _clean_ms(ch.get("start_ms"))
+                if start_ms is not None:
+                    item["start_ms"] = start_ms
+                seg = ch.get("segment_id")
+                if isinstance(seg, str) and seg.strip():
+                    item["segment_id"] = seg.strip()[:120]
+                clean_chapters.append(item)
+            metadata["tina_chapters"] = clean_chapters if clean_chapters else None
+
+        if isinstance(insights.get("decisions"), list):
+            clean_decisions = []
+            for dec in insights["decisions"][:8]:
+                if not isinstance(dec, dict):
+                    continue
+                dec_text = " ".join(str(dec.get("text") or "").split())[:400]
+                if not dec_text:
+                    continue
+                item = {"text": dec_text}
+                owner = _clean_tag(dec.get("owner"))
+                if owner:
+                    item["owner"] = owner
+                start_ms = _clean_ms(dec.get("start_ms"))
+                if start_ms is not None:
+                    item["start_ms"] = start_ms
+                seg = dec.get("segment_id")
+                if isinstance(seg, str) and seg.strip():
+                    item["segment_id"] = seg.strip()[:120]
+                clean_decisions.append(item)
+            metadata["tina_decisions"] = clean_decisions if clean_decisions else None
+
+        if isinstance(insights.get("action_item_records"), list):
+            clean_actions = []
+            for act in insights["action_item_records"][:8]:
+                if not isinstance(act, dict):
+                    continue
+                act_text = " ".join(str(act.get("text") or "").split())[:400]
+                if not act_text:
+                    continue
+                item = {"text": act_text}
+                owner = _clean_tag(act.get("owner"))
+                if owner:
+                    item["owner"] = owner
+                due = _clean_tag(act.get("due"))
+                if due:
+                    item["due"] = due
+                start_ms = _clean_ms(act.get("start_ms"))
+                if start_ms is not None:
+                    item["start_ms"] = start_ms
+                seg = act.get("segment_id")
+                if isinstance(seg, str) and seg.strip():
+                    item["segment_id"] = seg.strip()[:120]
+                clean_actions.append(item)
+            metadata["tina_action_items"] = clean_actions if clean_actions else None
+
+        if isinstance(insights.get("summary_claims"), list):
+            clean_claims = []
+            for cl in insights["summary_claims"][:8]:
+                if not isinstance(cl, dict):
+                    continue
+                cl_text = " ".join(str(cl.get("text") or "").split())[:180]
+                if not cl_text:
+                    continue
+                item = {"text": cl_text}
+                cl_title = " ".join(str(cl.get("title") or "").split()).strip(" :–—-")[:80]
+                if cl_title:
+                    item["title"] = cl_title
+                start_ms = _clean_ms(cl.get("start_ms"))
+                if start_ms is not None:
+                    item["start_ms"] = start_ms
+                seg = cl.get("segment_id")
+                if isinstance(seg, str) and seg.strip():
+                    item["segment_id"] = seg.strip()[:120]
+                clean_claims.append(item)
+            metadata["tina_summary_claims"] = clean_claims if clean_claims else None
+
+        if isinstance(insights.get("question_records"), list):
+            clean_questions = []
+            for q in insights["question_records"][:8]:
+                if not isinstance(q, dict):
+                    continue
+                q_text = " ".join(str(q.get("text") or "").split())[:400]
+                if not q_text:
+                    continue
+                q_status = "answered" if str(q.get("status") or "").strip().lower() == "answered" else "open"
+                item = {"text": q_text, "status": q_status}
+                if q_status == "answered":
+                    ans = " ".join(str(q.get("answer_summary") or "").split())[:400]
+                    if ans and ans.casefold() not in placeholder_meta:
+                        item["answer_summary"] = ans
+                start_ms = _clean_ms(q.get("start_ms"))
+                if start_ms is not None:
+                    item["start_ms"] = start_ms
+                seg = q.get("segment_id")
+                if isinstance(seg, str) and seg.strip():
+                    item["segment_id"] = seg.strip()[:120]
+                clean_questions.append(item)
+            metadata["tina_questions"] = clean_questions if clean_questions else None
+
+        if "sentiment" in insights:
+            raw_sent = insights.get("sentiment")
+            if isinstance(raw_sent, dict):
+                try:
+                    p_raw = raw_sent.get("positive_pct")
+                    n_raw = raw_sent.get("neutral_pct")
+                    g_raw = raw_sent.get("negative_pct")
+                    if any(
+                        isinstance(v, bool) or not isinstance(v, (int, float)) or not _math.isfinite(v)
+                        for v in (p_raw, n_raw, g_raw)
+                    ):
+                        raise ValueError("bad pct")
+                    pos_i = max(0, min(100, int(round(p_raw))))
+                    neu_i = max(0, min(100, int(round(n_raw))))
+                    neg_i = max(0, min(100, int(round(g_raw))))
+                    tot = pos_i + neu_i + neg_i
+                    if tot <= 0:
+                        pos_i, neu_i, neg_i = 0, 100, 0
+                    elif tot != 100:
+                        neu_i = max(0, 100 - pos_i - neg_i)
+                        if pos_i + neu_i + neg_i != 100:
+                            pos_i = max(0, 100 - neg_i)
+                            neu_i = 0
+                    clean_moments = []
+                    for mom in (raw_sent.get("moments") or [])[:8]:
+                        if not isinstance(mom, dict):
+                            continue
+                        pol = str(mom.get("polarity") or "").strip().lower()
+                        if pol not in ("positive", "negative"):
+                            continue
+                        reason = " ".join(str(mom.get("reason") or "").split())[:180]
+                        if not reason:
+                            continue
+                        item = {"polarity": pol, "reason": reason}
+                        start_ms = _clean_ms(mom.get("start_ms"))
+                        if start_ms is not None:
+                            item["start_ms"] = start_ms
+                        seg = mom.get("segment_id")
+                        if isinstance(seg, str) and seg.strip():
+                            item["segment_id"] = seg.strip()[:120]
+                        clean_moments.append(item)
+                    metadata["tina_sentiment"] = {
+                        "positive_pct": pos_i,
+                        "neutral_pct": neu_i,
+                        "negative_pct": neg_i,
+                        "moments": clean_moments,
+                    }
+                except ValueError:
+                    metadata["tina_sentiment"] = None
+            else:
+                metadata["tina_sentiment"] = None
+
+        if metadata:
+            def _meta_bytes(obj: dict) -> int:
+                return len(json.dumps(obj).encode("utf-8"))
+
+            if _meta_bytes(metadata) > 14_000:
+                for cap in (200, 120):
+                    if _meta_bytes(metadata) <= 14_000:
+                        break
+                    for mkey, fields in (
+                        ("tina_chapters", ("summary",)),
+                        ("tina_questions", ("answer_summary", "text")),
+                        ("tina_action_items", ("text",)),
+                        ("tina_decisions", ("text",)),
+                        ("tina_summary_claims", ("text",)),
+                    ):
+                        rows = metadata.get(mkey)
+                        if not isinstance(rows, list):
+                            continue
+                        for row in rows:
+                            for fname in fields:
+                                if isinstance(row.get(fname), str) and len(row[fname]) > cap:
+                                    row[fname] = row[fname][:cap].rstrip()
+                    sent_meta = metadata.get("tina_sentiment")
+                    if isinstance(sent_meta, dict) and isinstance(sent_meta.get("moments"), list):
+                        for mom in sent_meta["moments"]:
+                            if isinstance(mom, dict) and isinstance(mom.get("reason"), str) and len(mom["reason"]) > cap:
+                                mom["reason"] = mom["reason"][:cap].rstrip()
+                for drop_key in ("tina_sentiment", "tina_summary_claims", "tina_questions", "tina_chapters"):
+                    if _meta_bytes(metadata) <= 14_000:
+                        break
+                    if metadata.get(drop_key) is not None:
+                        metadata[drop_key] = None
+            if metadata:
+                annotate_body["metadata"] = metadata
+        return annotate_body
+
+    def _run_post_meeting_recap(
+        meeting_id: int,
+        request: Request,
+        subject: str,
+        *,
+        allowed_statuses: tuple[str, ...],
+        meeting_type_override: Optional[str] = None,
+        reject_empty_claims: bool = False,
+    ) -> tuple[str, dict, str, str, Optional[str]]:
+        """Generate grounded executive summary + chapters/decisions/actions/questions from canonical transcript."""
         from control_plane.meeting_knowledge import meeting_get
         from shared.meeting_knowledge import (
             count_transcript_questions,
             digest,
+            ground_recap_action_items,
             ground_recap_chapters,
+            ground_recap_claims,
+            ground_recap_decisions,
+            ground_recap_questions,
+            ground_recap_sentiment,
+            normalize_meeting_type,
             pack_recap_excerpts,
             sources_for,
             validate_recap_answer,
         )
 
+        base = settings.meeting_api_url
+        meeting_type_box = ["general"]
+        meeting_meta_box: dict[str, Optional[str]] = {"title": None, "workspace_id": None}
+
+        def read_sources():
+            row = meeting_get(base, subject, meeting_id, f"/meetings/{meeting_id}")
+            if (str(row.get("user_id")) != subject or row.get("shared") is True
+                    or (row.get("data") or {}).get("artifact_deletion")):
+                raise HTTPException(404, "Meeting unavailable")
+            if row.get("status") not in allowed_statuses:
+                raise HTTPException(409, "Meeting is not completed")
+            data_obj = row.get("data") or {}
+            raw_title = str(data_obj.get("title") or "").strip()
+            native_id = str(row.get("native_meeting_id") or "").strip()
+            platform_raw = str(row.get("platform") or "").strip()
+            platform_label = "Google Meet" if platform_raw == "google_meet" else platform_raw
+            meeting_meta_box["title"] = (
+                raw_title
+                or (f"{platform_label} · {native_id}" if native_id and platform_label else native_id)
+                or f"Meeting {meeting_id}"
+            )
+            ws_id = str(data_obj.get("workspace_id") or "").strip()
+            meeting_meta_box["workspace_id"] = ws_id or None
+            if meeting_type_override is not None:
+                meeting_type_box[0] = normalize_meeting_type(meeting_type_override)
+            else:
+                meta = data_obj.get("metadata")
+                if isinstance(meta, dict):
+                    meeting_type_box[0] = normalize_meeting_type(meta.get("tina_meeting_type"))
+            canonical = meeting_get(base, subject, meeting_id, f"/transcripts/by-id/{meeting_id}/canonical")
+            return sources_for(canonical, {})
+
+        original = read_sources()
+        if not original:
+            raise HTTPException(422, "Meeting has no transcript")
+        # Pack consecutive transcript segments into bounded chronological excerpts with
+        # server-side start_ms/segment_id metadata for deterministic chapter grounding.
+        excerpts, excerpt_meta = pack_recap_excerpts(original)
+        if sum(len(x["quote"]) for x in excerpts) > 48000 or len(excerpts) > 40:
+            raise HTTPException(413, "Meeting transcript exceeds the report budget")
+        meeting_type = meeting_type_box[0]
+        payload = {
+            "mode": "post_meeting_recap",
+            "question": ("Write a crisp, active-voice executive summary and chronological topic chapters "
+                         "in the dominant spoken language of the transcript. Cover key outcomes, confirmed "
+                         "decisions, explicit next actions with owners/deadlines, open questions, and 2-6 "
+                         "chronological topic chapters. Avoid passive meta-reporting such as 'was asked about' "
+                         "or 'was discussed'. Omit anything the transcript does not establish."),
+            "sources": excerpts,
+        }
+        if meeting_type != "general":
+            payload["meeting_type"] = meeting_type
+        raw = _transcript_completion(
+            request, text=json.dumps(payload, ensure_ascii=False), task="knowledge",
+        )
+        try:
+            recap = validate_recap_answer(raw, excerpts)
+        except (ValueError, TypeError, KeyError) as exc:
+            raise HTTPException(502, "Meeting report could not be validated") from exc
+        if digest(read_sources()) != digest(original):
+            raise HTTPException(409, "Transcript changed while generating its report")
+        claims = recap["claims"][:8]
+        grounded_claims = ground_recap_claims(claims, excerpt_meta, max_items=8)
+        grounded_chapters = ground_recap_chapters(recap.get("chapters") or [], excerpt_meta)
+        grounded_decisions = ground_recap_decisions(recap.get("decisions") or [], excerpt_meta)
+        grounded_action_items = ground_recap_action_items(recap.get("action_items") or [], excerpt_meta)
+        grounded_questions = ground_recap_questions(recap.get("questions") or [], excerpt_meta)
+        grounded_sentiment = ground_recap_sentiment(recap.get("sentiment"), excerpt_meta)
+        action_item_texts = [item["text"] for item in grounded_action_items[:6]]
+        question_texts = [item["text"] for item in grounded_questions[:6]]
+        transcript_questions = count_transcript_questions(original)
+        question_count = max(len(grounded_questions), transcript_questions)
+        if not claims:
+            if reject_empty_claims:
+                raise HTTPException(
+                    422,
+                    "Not enough grounded transcript content to generate a recap.",
+                )
+            fallback_report = (
+                "Tina ch\u01b0a t\u1ea1o \u0111\u01b0\u1ee3c t\xf3m t\u1eaft c\xf3 c\u0103n c\u1ee9 t\u1eeb b\u1ea3n ch\xe9p l\u1eddi. "
+                "M\u1edf trang cu\u1ed9c h\u1ecdp \u0111\u1ec3 xem b\u1ea3n ch\xe9p l\u1eddi v\xe0 b\u1ea3n ghi n\u1ebfu c\xf3."
+            )
+            return fallback_report, {
+                "question_count": question_count,
+                "action_item_count": len(grounded_action_items),
+                "topics": recap["topics"][:8],
+                "overview": [],
+                "summary_claims": [],
+                "decisions": grounded_decisions,
+                "action_items": action_item_texts,
+                "action_item_records": grounded_action_items,
+                "questions": question_texts,
+                "question_records": grounded_questions,
+                "chapters": grounded_chapters,
+                "sentiment": grounded_sentiment,
+            }, meeting_type, meeting_meta_box["title"] or f"Meeting {meeting_id}", meeting_meta_box["workspace_id"]
+        lines: list[str] = []
+        overview: list[dict[str, str]] = []
+        for claim in claims:
+            topic = claim.get("topic", "").strip()
+            text = claim["text"].strip()
+            if topic and not text.casefold().startswith(topic.casefold()):
+                lines.append(f"- **{topic}:** {text}")
+            else:
+                lines.append(f"- {text}")
+            overview.append({"title": topic, "text": text})
+        report = "\n".join(lines)[:6000]
+        insights = {
+            "question_count": question_count,
+            "action_item_count": len(grounded_action_items),
+            "topics": recap["topics"][:8],
+            "overview": overview[:8],
+            "summary_claims": grounded_claims,
+            "decisions": grounded_decisions,
+            "action_items": action_item_texts,
+            "action_item_records": grounded_action_items,
+            "questions": question_texts,
+            "question_records": grounded_questions,
+            "chapters": grounded_chapters,
+            "sentiment": grounded_sentiment,
+        }
+        return report, insights, meeting_type, meeting_meta_box["title"] or f"Meeting {meeting_id}", meeting_meta_box["workspace_id"]
+
+    def _sync_recap_tasks_best_effort(
+        *,
+        subject: str,
+        meeting_id: int,
+        meeting_title: str,
+        workspace_id: Optional[str],
+        insights: dict,
+    ) -> int:
+        action_records = insights.get("action_item_records") if isinstance(insights, dict) else None
+        if not isinstance(action_records, list) or not action_records:
+            return 0
+        try:
+            from control_plane.meeting_task_sync import sync_meeting_action_items_to_workspace
+
+            res = sync_meeting_action_items_to_workspace(
+                wsr,
+                subject,
+                meeting_id=meeting_id,
+                meeting_title=meeting_title,
+                workspace_id=workspace_id,
+                action_items=action_records,
+                s3_store=s3_store,
+            )
+            return len(res.get("created") or [])
+        except Exception:  # noqa: BLE001
+            logger.warning("Best-effort auto-sync of meeting %s action items failed", meeting_id, exc_info=True)
+            return 0
+
+    @app.post("/internal/post-meeting/report/{meeting_id}", include_in_schema=False)
+    def post_meeting_report(meeting_id: int, request: Request):
+        """Generate a report only from the completed meeting's canonical transcript."""
         secret = settings.internal_api_secret.get_secret_value() if settings is not None else ""
         supplied = request.headers.get("x-internal-secret", "")
         if not secret or not hmac.compare_digest(secret.encode(), supplied.encode()):
@@ -1901,86 +2620,131 @@ def create_app(
         request.scope["headers"] = headers + [(b"x-gateway-verified", b"post-meeting-internal")]
         request = Request(request.scope)
         subject = subject_of(request)
-        base = settings.meeting_api_url
-
-        def read_sources():
-            row = meeting_get(base, subject, meeting_id, f"/meetings/{meeting_id}")
-            if (str(row.get("user_id")) != subject or row.get("shared") is True
-                    or (row.get("data") or {}).get("artifact_deletion")):
-                raise HTTPException(404, "Meeting unavailable")
-            if row.get("status") != "completed":
-                raise HTTPException(409, "Meeting is not completed")
-            canonical = meeting_get(base, subject, meeting_id, f"/transcripts/by-id/{meeting_id}/canonical")
-            return sources_for(canonical, {})
-
-        original = read_sources()
-        if not original:
-            raise HTTPException(422, "Meeting has no transcript")
-        # Pack consecutive transcript segments into bounded chronological excerpts with
-        # server-side start_ms/segment_id metadata for deterministic chapter grounding.
-        excerpts, excerpt_meta = pack_recap_excerpts(original)
-        if sum(len(x["quote"]) for x in excerpts) > 48000 or len(excerpts) > 40:
-            raise HTTPException(413, "Meeting transcript exceeds the report budget")
-        payload = {
-            "mode": "post_meeting_recap",
-            "question": ("Write a crisp, active-voice executive summary and chronological topic chapters "
-                         "in the dominant spoken language of the transcript. Cover key outcomes, confirmed "
-                         "decisions, explicit next actions with owners/deadlines, open questions, and 2-6 "
-                         "chronological topic chapters. Avoid passive meta-reporting such as 'was asked about' "
-                         "or 'was discussed'. Omit anything the transcript does not establish."),
-            "sources": excerpts,
-        }
-        raw = _transcript_completion(
-            request, text=json.dumps(payload, ensure_ascii=False), task="knowledge",
+        report, insights, _, meeting_title, workspace_id = _run_post_meeting_recap(
+            meeting_id,
+            request,
+            subject,
+            allowed_statuses=("completed",),
+            reject_empty_claims=False,
         )
+        _sync_recap_tasks_best_effort(
+            subject=subject,
+            meeting_id=meeting_id,
+            meeting_title=meeting_title,
+            workspace_id=workspace_id,
+            insights=insights,
+        )
+        return {"report": report, "insights": insights}
+
+    @app.post("/api/workspace/meeting-knowledge/{meeting_id}/recap")
+    def regenerate_post_meeting_recap(
+        meeting_id: int,
+        request: Request,
+        body: Optional[PostMeetingRecapRequest] = Body(default=None),
+    ):
+        """Owner-facing endpoint to (re)generate and persist a grounded post-meeting recap."""
+        from control_plane.meeting_knowledge import meeting_get
+        from shared.meeting_knowledge import MEETING_TYPE_PRESETS
+
+        if meeting_id <= 0:
+            raise HTTPException(400, "Invalid meeting")
+        subject = subject_of(request)
+        explicit_type: Optional[str] = None
+        if body is not None and body.meeting_type is not None:
+            raw_type = re.sub(r"[-\s]+", "_", body.meeting_type.strip().lower())
+            if raw_type not in MEETING_TYPE_PRESETS:
+                raise HTTPException(422, f"Unsupported meeting type: {body.meeting_type}")
+            explicit_type = raw_type
+
+        report, insights, meeting_type, meeting_title, workspace_id = _run_post_meeting_recap(
+            meeting_id,
+            request,
+            subject,
+            allowed_statuses=("completed", "stopped"),
+            meeting_type_override=explicit_type,
+            reject_empty_claims=True,
+        )
+        annotate_body = _build_recap_annotate_body(
+            report,
+            insights,
+            meeting_type_override=explicit_type,
+        )
+        base = settings.meeting_api_url
         try:
-            recap = validate_recap_answer(raw, excerpts)
-        except (ValueError, TypeError, KeyError) as exc:
-            raise HTTPException(502, "Meeting report could not be validated") from exc
-        if digest(read_sources()) != digest(original):
-            raise HTTPException(409, "Transcript changed while generating its report")
-        claims = recap["claims"]
-        grounded_chapters = ground_recap_chapters(recap.get("chapters") or [], excerpt_meta)
-        transcript_questions = count_transcript_questions(original)
-        question_count = max(len(recap["questions"]), transcript_questions)
-        if not claims:
-            # A valid empty result conveys no meeting facts. Let the normal follow-up deliver
-            # the authorized artifact links with an explicit status in place of a summary.
-            return {
-                "report": ("Tina ch\u01b0a t\u1ea1o \u0111\u01b0\u1ee3c t\xf3m t\u1eaft c\xf3 c\u0103n c\u1ee9 t\u1eeb b\u1ea3n ch\xe9p l\u1eddi. "
-                           "M\u1edf trang cu\u1ed9c h\u1ecdp \u0111\u1ec3 xem b\u1ea3n ch\xe9p l\u1eddi v\xe0 b\u1ea3n ghi n\u1ebfu c\xf3."),
-                "insights": {
-                    "question_count": question_count,
-                    "action_item_count": len(recap["action_items"]),
-                    "topics": recap["topics"][:8],
-                    "overview": [],
-                    "action_items": [item["text"] for item in recap["action_items"][:6]],
-                    "questions": [item["text"] for item in recap["questions"][:6]],
-                    "chapters": grounded_chapters,
-                },
+            meeting_get(base, subject, meeting_id, f"/meetings/{meeting_id}/annotate", json_body=annotate_body)
+        except HTTPException as exc:
+            if exc.status_code != 413 or "metadata" not in annotate_body:
+                raise
+            # meeting-api merges metadata key-wise (None deletes a key; omitting keeps stale blobs).
+            core_meta = {
+                "tina_sentiment": None,
+                "tina_chapters": None,
+                "tina_summary_claims": None,
+                "tina_questions": None,
             }
-        lines: list[str] = []
-        overview: list[dict[str, str]] = []
-        for claim in claims:
-            topic = claim.get("topic", "").strip()
-            text = claim["text"].strip()
-            if topic and not text.casefold().startswith(topic.casefold()):
-                lines.append(f"- **{topic}:** {text}")
-            else:
-                lines.append(f"- {text}")
-            overview.append({"title": topic, "text": text})
-        report = "\n".join(lines)[:6000]
+            for k in ("tina_decisions", "tina_action_items", "tina_meeting_type"):
+                if k in annotate_body["metadata"]:
+                    core_meta[k] = annotate_body["metadata"][k]
+            saved_fallback = False
+            if core_meta != annotate_body["metadata"]:
+                try:
+                    meeting_get(
+                        base,
+                        subject,
+                        meeting_id,
+                        f"/meetings/{meeting_id}/annotate",
+                        json_body={"summary": report, "metadata": core_meta},
+                    )
+                    saved_fallback = True
+                except HTTPException as retry_exc:
+                    if retry_exc.status_code != 413:
+                        raise
+            if not saved_fallback:
+                clear_meta: dict[str, object] = {
+                    "tina_sentiment": None,
+                    "tina_chapters": None,
+                    "tina_summary_claims": None,
+                    "tina_questions": None,
+                    "tina_decisions": None,
+                    "tina_action_items": None,
+                }
+                if "tina_meeting_type" in annotate_body["metadata"]:
+                    clear_meta["tina_meeting_type"] = annotate_body["metadata"]["tina_meeting_type"]
+                try:
+                    meeting_get(
+                        base,
+                        subject,
+                        meeting_id,
+                        f"/meetings/{meeting_id}/annotate",
+                        json_body={"summary": report, "metadata": clear_meta},
+                    )
+                    saved_fallback = True
+                except HTTPException as clear_exc:
+                    if clear_exc.status_code != 413:
+                        raise
+            if not saved_fallback:
+                meeting_get(
+                    base,
+                    subject,
+                    meeting_id,
+                    f"/meetings/{meeting_id}/annotate",
+                    json_body={"summary": report},
+                )
+        synced_tasks = _sync_recap_tasks_best_effort(
+            subject=subject,
+            meeting_id=meeting_id,
+            meeting_title=meeting_title,
+            workspace_id=workspace_id,
+            insights=insights,
+        )
         return {
+            "meeting_id": meeting_id,
+            "meeting_type": meeting_type,
+            "summary": report,
             "report": report,
-            "insights": {
-                "question_count": question_count,
-                "action_item_count": len(recap["action_items"]),
-                "topics": recap["topics"][:8],
-                "overview": overview[:6],
-                "action_items": [item["text"] for item in recap["action_items"][:6]],
-                "questions": [item["text"] for item in recap["questions"][:6]],
-                "chapters": grounded_chapters,
-            },
+            "insights": insights,
+            "saved": True,
+            "synced_tasks": synced_tasks,
         }
 
     @app.post("/api/dictation/polish")
@@ -1992,19 +2756,66 @@ def create_app(
     @app.post("/api/dictation/translate")
     def translate_dictation(body: DictationTranslateBody, request: Request):
         """Translate confirmed transcript text through the user's tool-less CompletionPort."""
+        user_terms, _ = translation_store.get_glossary(subject_of(request))
+        meeting_ctx = {"glossary": user_terms} if user_terms else None
         translated = _transcript_completion(
             request, text=body.text, task="translate", target_language=body.target_language,
+            meeting_context=meeting_ctx,
         )
         return {"translated_text": translated}
 
     from control_plane.meeting_translation import register as register_meeting_translation
-    def _translate_meeting_phrase(request: Request, text: str, *, context: list[dict] | None = None, speaker: str = '') -> str:
-        return _transcript_completion(request, text=text, task='translate', target_language='en',
-                                      context=context, speaker=speaker)
+    def _translate_meeting_phrase(
+        request: Request,
+        text: str,
+        *,
+        context: list[dict] | None = None,
+        speaker: str = '',
+        meeting_context: dict | None = None,
+        following: list[str] | None = None,
+    ) -> str:
+        return _transcript_completion(
+            request, text=text, task='translate', target_language='en',
+            context=context, speaker=speaker, meeting_context=meeting_context, following=following,
+        )
     _translate_meeting_phrase.supports_batch = True  # type: ignore[attr-defined]
     _translate_meeting_phrase.supports_context = True  # type: ignore[attr-defined]
-    register_meeting_translation(app, subject_of, wsr.root, settings.meeting_api_url if settings else '',
-                                 _translate_meeting_phrase)
+    _translate_meeting_phrase.supports_meeting_context = True  # type: ignore[attr-defined]
+
+    def _draft_meeting_phrase(
+        request: Request,
+        text: str,
+        *,
+        speaker: str = '',
+        meeting_context: dict | None = None,
+    ) -> str | None:
+        if dispatcher is None:
+            return None
+        return _direct_draft_translation(
+            dispatcher,
+            subject_of(request),
+            text=text,
+            target_language='en',
+            speaker=speaker,
+            meeting_context=meeting_context,
+        )
+
+    from shared.translation_draft import default_google_draft_translator, draft_provider_mode
+
+    def _draft_meeting_batch(request: Request, texts: list[str]) -> list[str] | None:
+        if draft_provider_mode() != "google":
+            return None
+        return default_google_draft_translator().translate_batch(texts, source="auto", target="en")
+
+    translation_store = register_meeting_translation(
+        app, subject_of, wsr.root, settings.meeting_api_url if settings else '',
+        _translate_meeting_phrase,
+        draft_complete=_draft_meeting_phrase if direct_translate else None,
+        draft_batch_complete=_draft_meeting_batch if direct_translate else None,
+        draft_enabled_check=lambda: draft_provider_mode() != "off",
+        draft_independent_check=lambda: draft_provider_mode() == "google" and not default_google_draft_translator().in_backoff,
+        redis_url=redis_url,
+    )
 
     @app.get("/api/models/openai/workspace-status", include_in_schema=False)
     def openai_workspace_status(request: Request):
@@ -2337,6 +3148,10 @@ def create_app(
         if stream_reader is None:
             raise HTTPException(status_code=501, detail="stream relay not wired")
         subject = subject_of(request)  # server-derived (P20); body.subject is ignored
+        # Strip any client-supplied sentinel before grounding so user text can never spoof
+        # the server-inserted boundary and smuggle instructions into system context.
+        if CONTEXT_SENTINEL in body.prompt:
+            body = body.model_copy(update={"prompt": body.prompt.replace(CONTEXT_SENTINEL, "")})
         research_command = re.match(r'^/research(?:\s|$)', body.prompt.strip(), re.IGNORECASE)
         if research_command and not body.prompt.strip()[research_command.end():].strip():
             raise HTTPException(422, 'Nhập chủ đề sau /research.')
@@ -2360,12 +3175,19 @@ def create_app(
             return meeting_get(base, subject, meeting_id, f"/transcripts/by-id/{meeting_id}",
                                workspace_ids=workspace_ids)
 
+        def list_workspace_mounts():
+            private_mounts = active_workspaces(wsr.root, subject)
+            try:
+                memberships = mindex.list(subject)
+            except Exception:  # noqa: BLE001 — unavailable membership index must not drop private workspaces
+                return private_mounts
+            return private_mounts + shared_active_mounts(wsr.root, subject, memberships)
+
         handoff = handoff_grounding(settings.meeting_api_url if settings else '',subject,session,body.prompt)
         ctx, tools, prompt = handoff if handoff is not None else _context_grounding(
             body, session, redis_url,
             schedule_rows=lambda: _schedule_source(subject),
-            workspace_mounts=lambda: (active_workspaces(wsr.root, subject)
-                                      + shared_active_mounts(wsr.root, subject, mindex.list(subject))),
+            workspace_mounts=list_workspace_mounts,
             meeting_document=read_meeting,
             on_meeting_source=meeting_source.append,
         )
@@ -2394,6 +3216,7 @@ def create_app(
             principal={"name": _email} if _email else None,
         )
         fresh_dispatch = False
+        stream_nonce: Optional[str] = None
         if resume:
             # Re-attach only — the warm unit id is deterministic from (subject, session); resume reads
             # its durable output Stream from the cursor. No new turn, no session re-title.
@@ -2436,8 +3259,12 @@ def create_app(
                 is_new = not any(r["session"] == session for r in sess.list(subject))
                 sess.upsert(subject, session,
                             title=_truncate_title(body.prompt) if is_new else None)
+                stream_nonce = f"{unit_id}:{time.time_ns()}"
                 try:
-                    unit_id = dispatcher.dispatch(inv)  # refresh immutable settings before warm delivery
+                    try:
+                        unit_id = dispatcher.dispatch(inv, turn_nonce=stream_nonce)  # refresh immutable settings before warm delivery
+                    except TypeError:
+                        unit_id = dispatcher.dispatch(inv)
                 except ModelConfigRefreshError as exc:
                     raise HTTPException(status_code=exc.status, detail=str(exc)) from None
                 if body.turn_id and start is not None:
@@ -2445,10 +3272,62 @@ def create_app(
                 resume = start
                 fresh_dispatch = True
 
-        def stream():
+        _rt = getattr(dispatcher, "_runtime", None)
+        _has_liveness = (
+            callable(getattr(_rt, "await_done", None))
+            and callable(getattr(dispatcher, "_workload_gone", None))
+        )
+        _is_alive = (lambda: not dispatcher._workload_gone(unit_id)) if _has_liveness else None
+        _stream_end = object()
+
+        def _next_chunk(gen):
+            return next(gen, _stream_end)
+
+        async def stream():
+            disconnected = threading.Event()
             if fresh_dispatch:
-                yield from _sse(meeting_source)
-            yield from _sse(stream_reader.read(unit_id, resume=resume))
+                for frame in _sse(meeting_source):
+                    yield frame
+            try:
+                reader_events = stream_reader.read(
+                    unit_id,
+                    resume=resume,
+                    nonce=stream_nonce,
+                    should_continue=lambda: not disconnected.is_set(),
+                    is_alive=_is_alive,
+                )
+            except TypeError:
+                if stream_nonce:
+                    try:
+                        reader_events = stream_reader.read(unit_id, resume=resume, nonce=stream_nonce)
+                    except TypeError:
+                        reader_events = stream_reader.read(unit_id, resume=resume)
+                else:
+                    reader_events = stream_reader.read(unit_id, resume=resume)
+            sse_gen = _sse(reader_events)
+            next_fut = None
+            try:
+                while True:
+                    if await request.is_disconnected():
+                        disconnected.set()
+                        break
+                    next_fut = asyncio.ensure_future(run_in_threadpool(_next_chunk, sse_gen))
+                    chunk = await asyncio.shield(next_fut)
+                    next_fut = None
+                    if chunk is _stream_end:
+                        break
+                    yield chunk
+            finally:
+                disconnected.set()
+                if next_fut is not None and not next_fut.done():
+                    try:
+                        await asyncio.wait_for(asyncio.shield(next_fut), timeout=2.5)
+                    except Exception:  # noqa: BLE001
+                        pass
+                try:
+                    await run_in_threadpool(sse_gen.close)
+                except Exception:  # noqa: BLE001
+                    pass
 
         return StreamingResponse(
             stream(),
@@ -2481,10 +3360,12 @@ def create_app(
 
     @app.post("/api/chat/reset")
     def chat_reset(body: ResetBody, request: Request):
-        """Drop a conversation thread: remove it from the index AND delete its continuity file so a
-        future turn on the same name starts a fresh conversation (not a resume of the old one)."""
+        """Drop a conversation thread: stop any warm worker, remove it from the index, AND delete its
+        continuity file so a future turn on the same name starts a fresh conversation (not a resume)."""
         subject = subject_of(request)
         session = body.session or units.DEFAULT_CHAT_SESSION
+        if callable(getattr(dispatcher, "stop_chat_unit", None)):
+            dispatcher.stop_chat_unit(units.chat_unit_id(subject, session))
         sess.drop(subject, session)
         try:
             wsr.drop_session(subject, session)
@@ -2516,7 +3397,8 @@ def create_app(
                     created = sess._redis.hget(sess._meta_key(subject, session), 'created')
                     if created:
                         start = f'{int(float(created) * 1000)}-0'
-                        rows = sess._redis.xrange(units.output_topic(units.chat_unit_id(subject, session)), min=start)
+                        topic = units.output_topic(units.chat_unit_id(subject, session))
+                        rows = list(reversed(sess._redis.xrevrange(topic, max='+', min=start, count=2000)))
                         for _, fields in rows:
                             try:
                                 event = json.loads(fields.get('event', '{}'))
@@ -2743,6 +3625,97 @@ def create_app(
     from control_plane.workspace_documents import register as register_workspace_documents
     register_workspace_documents(app, subject_of, _read_target, _document_write_target, wsr)
 
+    @app.post("/api/workspace/tasks/sync-meetings")
+    def sync_workspace_meeting_tasks(
+        request: Request,
+        body: Optional[SyncMeetingTasksRequest] = Body(default=None),
+    ):
+        """Idempotently backfill meeting AI action items into kg/entities/task/*.md for the target workspace."""
+        from control_plane.meeting_knowledge import meeting_get
+        from control_plane.meeting_task_sync import MAX_SYNC_ITEMS_PER_MEETING, sync_meeting_action_items_at
+        from shared.adapters import WorkspaceBusyError, workspace_write_lock
+
+        subject = subject_of(request)
+        raw_slug = body.slug if body is not None else None
+        slug = raw_slug.strip() if isinstance(raw_slug, str) and raw_slug.strip() else None
+        target_base = _document_write_target(request, slug)
+
+        meeting_api_base = settings.meeting_api_url if settings else ""
+        if not meeting_api_base:
+            return {"synced": 0, "meetings_checked": 0, "created_paths": []}
+        try:
+            listing = meeting_get(
+                meeting_api_base,
+                subject,
+                0,
+                "/meetings?status=completed&limit=30",
+                workspace_ids=(slug,) if slug else (),
+            )
+        except HTTPException:
+            return {"synced": 0, "meetings_checked": 0, "created_paths": []}
+        rows = listing.get("meetings") if isinstance(listing, dict) else listing
+        if not isinstance(rows, list):
+            return {"synced": 0, "meetings_checked": 0, "created_paths": []}
+
+        created_paths: list[str] = []
+        meetings_checked = 0
+        try:
+            target_base.mkdir(parents=True, exist_ok=True)
+            with workspace_write_lock(target_base):
+                for row in rows:
+                    if meetings_checked >= 25 or not isinstance(row, dict):
+                        continue
+                    raw_id = row.get("id")
+                    if not str(raw_id or "").isdecimal() or int(raw_id) <= 0:
+                        continue
+                    mid = int(raw_id)
+                    status = str(row.get("status") or "").strip().lower()
+                    if status not in ("completed", "stopped"):
+                        continue
+                    data_obj = row.get("data") or {}
+                    if not isinstance(data_obj, dict) or data_obj.get("artifact_deletion"):
+                        continue
+                    row_ws = str(data_obj.get("workspace_id") or "").strip() or None
+                    if slug:
+                        if row_ws != slug:
+                            continue
+                    else:
+                        if row_ws is not None or row.get("shared") is True:
+                            continue
+                        row_uid = row.get("user_id")
+                        if row_uid is not None and str(row_uid) != subject:
+                            continue
+                    meta = data_obj.get("metadata")
+                    raw_actions = meta.get("tina_action_items") if isinstance(meta, dict) else None
+                    if not isinstance(raw_actions, list) or not raw_actions:
+                        continue
+                    meetings_checked += 1
+                    raw_title = str(data_obj.get("title") or "").strip()
+                    native_id = str(row.get("native_meeting_id") or "").strip()
+                    platform_raw = str(row.get("platform") or "").strip()
+                    platform_label = "Google Meet" if platform_raw == "google_meet" else platform_raw
+                    meeting_title = (
+                        raw_title
+                        or (f"{platform_label} · {native_id}" if native_id and platform_label else native_id)
+                        or f"Meeting {mid}"
+                    )
+                    res = sync_meeting_action_items_at(
+                        target_base,
+                        meeting_id=mid,
+                        meeting_title=meeting_title,
+                        action_items=raw_actions[:MAX_SYNC_ITEMS_PER_MEETING],
+                        acquire_lock=False,
+                    )
+                    created_paths.extend(res.get("created") or [])
+        except WorkspaceBusyError as exc:
+            raise HTTPException(409, "Workspace is busy. Retry shortly.") from exc
+
+        return {
+            "synced": len(created_paths),
+            "meetings_checked": meetings_checked,
+            "created_paths": created_paths,
+        }
+
     from control_plane.discussion_review import register as register_discussion_review
     register_discussion_review(app, subject_of, _private_write_target, wsr, settings.meeting_api_url if settings else '',
                                lambda request, text: _transcript_completion(request, text=text, task='discussion'))
@@ -2787,34 +3760,73 @@ def create_app(
             raise HTTPException(status_code=403, detail="selected workspace is not writable")
         if uploads.parent != worker_path:
             raise HTTPException(status_code=400, detail="invalid upload directory")
-        pending: list[tuple[Path, bytes, str, str]] = []
-        for file in files:
-            try:
-                content = await file.read()
-            finally:
-                await file.close()
-            if len(content) > MAX_UPLOAD_BYTES:
-                raise HTTPException(status_code=413, detail=f"{file.filename or 'upload'} exceeds 25MB")
-            safe_name = _upload_filename(file.filename)
-            digest = hashlib.sha256(content).hexdigest()
-            stored_name = f"{digest[:16]}-{safe_name}"
-            target = uploads / stored_name
-            if target.is_symlink():
-                raise HTTPException(status_code=400, detail="invalid upload filename")
-            target = target.resolve()
-            if target.parent != uploads:
-                raise HTTPException(status_code=400, detail="invalid filename")
-            pending.append((target, content, stored_name, f"uploads/{stored_name}"))
-        uploaded: list[dict[str, str]] = []
-        for target, content, stored_name, path in pending:
-            target.write_bytes(content)
-            uploaded.append({"name": stored_name, "path": path})
-        return {"files": uploaded}
+        staged: list[tuple[Path, Path, str, str]] = []
+        total_bytes = 0
+        try:
+            if len(files) > MAX_UPLOAD_FILES:
+                raise HTTPException(status_code=413, detail=f"at most {MAX_UPLOAD_FILES} files per upload")
+            for file in files:
+                hasher = hashlib.sha256()
+                file_bytes = 0
+                tmp_path: Optional[Path] = None
+                try:
+                    with tempfile.NamedTemporaryFile(dir=uploads, prefix=".upload-", suffix=".tmp", delete=False) as out:
+                        tmp_path = Path(out.name)
+                        while True:
+                            chunk = await file.read(_UPLOAD_CHUNK_BYTES)
+                            if not chunk:
+                                break
+                            file_bytes += len(chunk)
+                            total_bytes += len(chunk)
+                            if file_bytes > MAX_UPLOAD_BYTES:
+                                raise HTTPException(
+                                    status_code=413, detail=f"{file.filename or 'upload'} exceeds 25MB",
+                                )
+                            if total_bytes > MAX_UPLOAD_TOTAL_BYTES:
+                                raise HTTPException(
+                                    status_code=413, detail="total upload size exceeds 50MB",
+                                )
+                            hasher.update(chunk)
+                            out.write(chunk)
+                except Exception:
+                    if tmp_path is not None:
+                        tmp_path.unlink(missing_ok=True)
+                    raise
+                safe_name = _upload_filename(file.filename)
+                stored_name = f"{hasher.hexdigest()[:16]}-{safe_name}"
+                target = uploads / stored_name
+                if target.is_symlink():
+                    tmp_path.unlink(missing_ok=True)
+                    raise HTTPException(status_code=400, detail="invalid upload filename")
+                target = target.resolve()
+                if target.parent != uploads:
+                    tmp_path.unlink(missing_ok=True)
+                    raise HTTPException(status_code=400, detail="invalid filename")
+                staged.append((tmp_path, target, stored_name, f"uploads/{stored_name}"))
+            uploaded: list[dict[str, str]] = []
+            for tmp_path, target, stored_name, path in staged:
+                os.replace(tmp_path, target)
+                uploaded.append({"name": stored_name, "path": path})
+            return {"files": uploaded}
+        except Exception:
+            for tmp_path, _target, _name, _path in staged:
+                tmp_path.unlink(missing_ok=True)
+            raise
+        finally:
+            for file in files:
+                try:
+                    await file.close()
+                except Exception:  # noqa: BLE001
+                    pass
 
     @app.get("/api/workspace/file")
     def ws_file(request: Request, path: str, slug: Optional[str] = None):
         try:
             content = wsr.read_at(_read_target(request, slug), path)
+        except WorkspaceFileTooLargeError:
+            raise HTTPException(status_code=413, detail="file exceeds 500KB text preview limit")
+        except WorkspaceBinaryFileError:
+            raise HTTPException(status_code=415, detail="file is not valid UTF-8 text")
         except ValueError:
             raise HTTPException(status_code=400, detail="invalid path")
         if content is None:

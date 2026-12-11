@@ -358,6 +358,10 @@ Resources:
             - !If [WithVoicePilot, {Name: TINA_VOICE_TURN_SHADOW, Value: !Ref VoiceTurnShadow}, !Ref 'AWS::NoValue']
             - !If [WithVoicePilot, {Name: TINA_VOICE_TURN_CONTROL, Value: !Ref VoiceTurnControl}, !Ref 'AWS::NoValue']
             - !If [WithFlows, {Name: TINA_FLOWS_API_URL, Value: !Ref FlowsApiUrl}, !Ref 'AWS::NoValue']
+            - Name: DB_WRITER_INTERVAL_S
+              Value: '2'
+            - Name: IMMUTABILITY_THRESHOLD_CONFIRMED
+              Value: '2'
           Secrets:
             - {Name: DB_PASSWORD, ValueFrom: !Ref CoreDbPassword}
             - {Name: VALKEY_PASSWORD, ValueFrom: !Ref ValkeySecretArn}

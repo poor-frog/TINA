@@ -1,4 +1,5 @@
 import json
+from hashlib import sha256
 from copy import deepcopy
 from types import SimpleNamespace
 
@@ -21,10 +22,16 @@ def setup(tmp_path, monkeypatch):
     canonical = {'segments': [{'segment_id': 'seg-1', 'revision': 0, 'text': 'Minh sẽ gửi demo.',
                                'speaker_name': 'Lan', 'speaker_revision': 0, 'start_ms': 12000, 'end_ms': 15000}]}
     calls = []
-    def fetch(_base, subject, mid, path):
+    def fetch(_base, subject, mid, path, *, json_body=None):
         if subject != 'owner' or mid != 1:
             raise HTTPException(404, 'Meeting unavailable')
-        if path.endswith('/canonical'): return deepcopy(canonical)
+        if path.endswith('/canonical-selection'):
+            return {'segments': deepcopy([segment for segment in canonical['segments']
+                                          if segment['segment_id'] in json_body['segment_ids']])}
+        if path.endswith('/canonical'):
+            if canonical.get('whole_unavailable'):
+                raise HTTPException(413, 'The transcript exceeds the source size limit')
+            return deepcopy(canonical)
         if path.endswith('/memory'):
             seg = canonical['segments'][0] if canonical['segments'] else None
             return {'facts': [{'id': '00000000-0000-0000-0000-000000000001', 'type': 'action_item',
@@ -42,6 +49,11 @@ def setup(tmp_path, monkeypatch):
 
 
 ROOT = '/api/workspace/meeting-knowledge/1'
+
+
+def selection(segment):
+    return {'segment_id': segment['segment_id'], 'revision': segment['revision'],
+            'text_sha256': sha256(segment['text'].encode()).hexdigest()}
 
 def test_post_meeting_draft_uses_both_sources_without_saving(setup, monkeypatch):
     client, _, base, calls = setup
@@ -379,6 +391,85 @@ def test_question_citations_and_explicit_create_only_apply(setup):
     page.write_text('User edit')
     assert client.post(url).status_code == 409
     assert page.read_text() == 'User edit'
+
+
+def test_filtered_question_is_limited_to_authorized_selected_transcript_segments(setup):
+    client, canonical, _, calls = setup
+    canonical['segments'].append(canonical['segments'][0] | {
+        'segment_id': 'seg-2', 'text': 'The price is 500 USD.', 'start_ms': 16000, 'end_ms': 18000,
+    })
+    source = selection(canonical['segments'][1])
+    payload = {'question': 'Summarize the filtered transcript.', 'transcript_segments': [source, source]}
+
+    assert client.post(ROOT + '/ask', json=payload, headers={'x-user-id': 'stranger'}).status_code == 404
+    assert client.post(ROOT + '/ask', json=payload | {'meeting_ids': [2]}).status_code == 422
+    assert client.post(ROOT + '/ask', json=payload | {'transcript_segments': []}).status_code == 422
+    assert client.post(ROOT + '/ask', json=payload | {
+        'transcript_segments': [source, source | {'segment_id': 'unknown'}],
+    }).status_code == 409
+    assert client.post(ROOT + '/ask', json=payload | {
+        'transcript_segments': [source, source | {'revision': 1}],
+    }).status_code == 422
+    canonical['segments'][1]['revision'] = 1
+    assert client.post(ROOT + '/ask', json=payload).status_code == 409
+    assert not calls
+
+    canonical['segments'][1]['revision'] = 0
+    canonical['segments'][1]['text'] = 'The price is 501 USD.'
+    changed = client.post(ROOT + '/ask', json=payload)
+    assert changed.status_code == 409
+    assert changed.json()['detail']['code'] == 'transcript_selection_changed'
+    assert not calls
+
+    canonical['segments'][1]['text'] = 'The price is 500 USD.'
+    canonical['whole_unavailable'] = True
+    result = client.post(ROOT + '/ask', json=payload)
+    assert result.status_code == 200
+    assert [source['segment_id'] for source in calls[0]['sources']] == ['seg-2']
+    assert [source['segment_id'] for source in result.json()['sources']] == ['seg-2']
+    assert result.json()['coverage']['available'] == 1
+    answer_url = ROOT + '/answers/' + result.json()['id']
+    assert client.get(answer_url).json()['transcript_segments'] == [source]
+    assert client.get(ROOT).json()['answers'][0]['transcript_segments'] == [source]
+    assert client.post(answer_url + '/apply').status_code == 200
+
+
+def test_filtered_summary_samples_the_entire_selection_and_reports_coverage(setup):
+    client, canonical, _, calls = setup
+    canonical['segments'].extend(
+        canonical['segments'][0] | {
+            'segment_id': f'seg-{index}', 'text': 'Minh sẽ gửi demo. ' + 'Later discussion. ' * 100,
+            'start_ms': index * 16000, 'end_ms': index * 16000 + 1000,
+        }
+        for index in range(2, 81)
+    )
+    result = client.post(ROOT + '/ask', json={
+        'question': 'Summarize the selected excerpts.',
+        'transcript_segments': [selection(x) for x in canonical['segments']],
+    })
+    assert result.status_code == 200
+    used = calls[0]['sources']
+    assert len(used) == 40
+    assert [used[0]['segment_id'], used[-1]['segment_id']] == ['seg-1', 'seg-80']
+    assert result.json()['coverage'] == {'selected': 40, 'available': 80, 'bounded': True}
+
+
+def test_filtered_summary_does_not_save_if_a_selected_segment_changes_during_inference(setup, monkeypatch):
+    client, canonical, base, calls = setup
+    validate = api.validate_answer
+
+    def validate_after_edit(raw, sources):
+        canonical['segments'][0].update(revision=1, text='Minh sẽ gửi demo vào thứ Sáu.')
+        return validate(raw, sources)
+
+    monkeypatch.setattr(api, 'validate_answer', validate_after_edit)
+    result = client.post(ROOT + '/ask', json={
+        'question': 'Summarize the selected excerpt.',
+        'transcript_segments': [selection(canonical['segments'][0])],
+    })
+    assert result.status_code == 409
+    assert len(calls) == 1
+    assert not list((base / '.meeting-knowledge' / '1').glob('*.json'))
 
 
 @pytest.mark.parametrize('field,value', [('text', 'Restored original'), ('revision', 1),

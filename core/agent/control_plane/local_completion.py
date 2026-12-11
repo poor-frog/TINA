@@ -18,6 +18,13 @@ from control_plane.meeting_voice_completion import (
     can_fallback_to_bedrock,
     fallback_reason_from_stderr,
 )
+from shared.llm_priority_gate import (
+    PRIORITY_NOTES,
+    PRIORITY_TRANSLATE,
+    default_provider_gate,
+    local_pool_gate,
+    provider_scope_from_env,
+)
 
 log = logging.getLogger(__name__)
 _pool_slots = BoundedSemaphore(2)
@@ -92,16 +99,24 @@ def dispatch_background_meeting_job(
                     s3_sync_owner()
                 except Exception:  # noqa: BLE001 — fall soft to default meeting config
                     log.warning("background S3 workspace hydration skipped for owner=%s", owner)
-            result = subprocess.run(
-                [sys.executable, "-m", "worker.local_completion"],
-                input=json.dumps({"task": task, "inline": inline}, ensure_ascii=False),
-                text=True, encoding="utf-8",
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                cwd="/tmp", env=env,
-                timeout=max(5.0, float(timeout_seconds)),
-            )
+            provider_gate = default_provider_gate()
+            provider_scope = provider_scope_from_env(env)
+            with provider_gate.slot(provider_scope, PRIORITY_NOTES, timeout=15.0) as got_host:
+                if not got_host:
+                    log.warning("background meeting job yielded to higher-priority host traffic task=%s unit=%s", task, unit_id)
+                    return
+                result = subprocess.run(
+                    [sys.executable, "-m", "worker.local_completion"],
+                    input=json.dumps({"task": task, "inline": inline}, ensure_ascii=False),
+                    text=True, encoding="utf-8",
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    cwd="/tmp", env=env,
+                    timeout=max(5.0, float(timeout_seconds)),
+                )
             if result.returncode and fallback_eligible:
                 reason = fallback_reason_from_stderr(getattr(result, "stderr", None))
+                if reason == "rate_limit":
+                    provider_gate.note_rate_limit(provider_scope, 3.0)
                 if reason is not None:
                     log.warning(
                         "background meeting job external provider failed task=%s unit=%s reason=%s; falling back to Amazon Bedrock",
@@ -150,20 +165,30 @@ def complete(
 ) -> str:
     if task not in _SUPPORTED_TASKS:
         raise HTTPException(400, f"Unsupported completion task: {task}")
-    if not _pool_slots.acquire(blocking=False):
+    # Cicada-inspired priority gate: live translate/polish wait briefly and jump ahead of queued
+    # background notes/recap/discussion tasks; lower-priority jobs fail fast if the pool is full.
+    gate = local_pool_gate()
+    priority = PRIORITY_TRANSLATE if task in ("translate", "polish") else PRIORITY_NOTES
+    wait_timeout = 8.0 if priority == PRIORITY_TRANSLATE else 0.0
+    if not gate.acquire("local-pool", priority, timeout=wait_timeout):
         raise HTTPException(429, f"{label} is busy; retry shortly")
     env = _build_subprocess_env(model_env, extra={"TINA_CHAT_SESSION": session_id})
+    provider_gate = default_provider_gate()
+    provider_scope = provider_scope_from_env(env)
     fallback_eligible = can_fallback_to_bedrock(model_env)
     payload_json = json.dumps({"task": task, "inline": inline}, ensure_ascii=False)
     try:
-        result = subprocess.run(
-            [sys.executable, "-m", "worker.local_completion"],
-            input=payload_json,
-            text=True, encoding="utf-8",
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            cwd="/tmp", env=env,
-            timeout=max(1.0, float(timeout_seconds)),
-        )
+        with provider_gate.slot(provider_scope, priority, timeout=10.0) as got_host:
+            if not got_host:
+                raise HTTPException(429, f"{label} is busy; retry shortly")
+            result = subprocess.run(
+                [sys.executable, "-m", "worker.local_completion"],
+                input=payload_json,
+                text=True, encoding="utf-8",
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                cwd="/tmp", env=env,
+                timeout=max(1.0, float(timeout_seconds)),
+            )
         if fallback_eligible:
             reason = fallback_reason_from_stderr(getattr(result, "stderr", None))
             envelope_err = None
@@ -178,6 +203,8 @@ def complete(
                 except ValueError:
                     pass
             fallback_reason = reason or envelope_err
+            if fallback_reason == "rate_limit":
+                provider_gate.note_rate_limit(provider_scope, 3.0)
             if fallback_reason is not None and (
                 result.returncode
                 or not result.stdout
@@ -200,7 +227,7 @@ def complete(
     except subprocess.TimeoutExpired as exc:
         raise HTTPException(504, f"{label} timed out") from exc
     finally:
-        _pool_slots.release()
+        gate.release("local-pool")
     if result.returncode or not result.stdout:
         log.warning("local completion failed task=%s returncode=%s err=%s",
                     task, result.returncode, _stderr_tail(getattr(result, "stderr", None)))

@@ -109,23 +109,31 @@ IMMUTABILITY_THRESHOLD = float(os.environ.get("IMMUTABILITY_THRESHOLD", "30"))
 IMMUTABILITY_THRESHOLD_TEAMS_CSRC_CONFIRMED = float(
     os.environ.get("IMMUTABILITY_THRESHOLD_TEAMS_CSRC_CONFIRMED", "0")
 )
+# Optional shorter hold (seconds) for any CONFIRMED (completed=True) segment. Drafts
+# (completed=False) ALWAYS keep the full IMMUTABILITY_THRESHOLD (30s) so rotated Google Meet
+# pending drafts cleared via empty-text onSegmentPending("") never flush as orphaned rows.
+# Defaults to 30s to preserve legacy hold behavior unless explicitly tuned by the operator.
+IMMUTABILITY_THRESHOLD_CONFIRMED = float(
+    os.environ.get("IMMUTABILITY_THRESHOLD_CONFIRMED", "30")
+)
 
 
 def threshold_for(seg: dict, default_threshold: float) -> float:
     """The hold this ONE segment must serve before it may become durable.
 
     ``default_threshold`` is the caller's threshold (the global one, or 0 at finalize) and is
-    returned unchanged for every other lane. Only a CONFIRMED Teams CSRC segment — whose drafts
-    are explicitly retracted — is allowed the shorter hold, and never a longer one than the caller
-    asked for.
+    never raised. Pending drafts (``completed != True``) always keep ``default_threshold`` so
+    in-place draft rotation cannot orphan rows in Postgres.
     """
     try:
-        is_teams_csrc = (
-            seg.get("source") == "merged"
-            and str(seg.get("speaker_key", "")).startswith("csrc:")
-        )
-        if seg.get("completed") is True and is_teams_csrc:
-            return min(default_threshold, IMMUTABILITY_THRESHOLD_TEAMS_CSRC_CONFIRMED)
+        if seg.get("completed") is True:
+            is_teams_csrc = (
+                seg.get("source") == "merged"
+                and str(seg.get("speaker_key", "")).startswith("csrc:")
+            )
+            if is_teams_csrc:
+                return min(default_threshold, max(0.0, IMMUTABILITY_THRESHOLD_TEAMS_CSRC_CONFIRMED))
+            return min(default_threshold, max(0.0, IMMUTABILITY_THRESHOLD_CONFIRMED))
     except AttributeError:  # not a mapping — the caller's threshold stands
         pass
     return default_threshold

@@ -1,5 +1,6 @@
 """Owner-scoped meeting questions and explicitly reviewed, create-only Wiki pages."""
 import json
+import hashlib
 import hmac
 import math
 import os
@@ -44,11 +45,21 @@ from shared.voice_recovery import clarification_attempts
 from shared.voice_calculate import calculate_source, calculation_from_key
 
 
+class TranscriptSelection(BaseModel):
+    model_config = {'extra': 'forbid'}
+    segment_id: str = Field(min_length=1, max_length=512)
+    revision: int = Field(strict=True, ge=0)
+    text_sha256: str = Field(pattern=r'^[0-9a-f]{64}$')
+
+
 class Question(BaseModel):
     model_config = {'extra': 'forbid'}
     question: str = Field(min_length=1, max_length=2000)
     documents: list[str] = Field(default_factory=list, max_length=8)
     meeting_ids: list[PositiveInt] = Field(default_factory=list, max_length=4)
+    transcript_segments: list[TranscriptSelection] | None = Field(
+        default=None, min_length=1, max_length=2000,
+    )
     catch_up: StrictBool = False
     notes_preview: StrictBool = False
     assistant: StrictBool = False
@@ -195,17 +206,21 @@ class DecisionFlowQuestion(VoiceQuestion):
     recover_prompt:StrictBool=False
 
 
-def meeting_get(base, subject, meeting_id, suffix, *, workspace_ids=()):
+def meeting_get(base, subject, meeting_id, suffix, *, workspace_ids=(), json_body=None):
     if not base:
         raise HTTPException(503, 'Meeting service is not configured')
     headers = {'X-User-Id': subject}
     if workspace_ids:
         headers['X-User-Workspaces'] = ','.join(workspace_ids)
-    if suffix.startswith('/internal/meeting-voice/'):
+    if suffix.startswith(('/internal/meeting-voice/', '/internal/meeting-knowledge/')):
         secret = os.environ.get('TINA_INTERNAL_API_SECRET', '')
         if not secret: raise HTTPException(503, 'Internal voice credential is missing')
         headers['X-Internal-Secret'] = secret
-    req = urllib.request.Request(base.rstrip('/') + suffix, headers=headers)
+    data = None
+    if json_body is not None:
+        headers['Content-Type'] = 'application/json'
+        data = json.dumps(json_body).encode('utf-8')
+    req = urllib.request.Request(base.rstrip('/') + suffix, headers=headers, data=data)
     try:
         with urllib.request.urlopen(req, timeout=15) as response:
             data = response.read(4_000_001)
@@ -213,6 +228,10 @@ def meeting_get(base, subject, meeting_id, suffix, *, workspace_ids=()):
                 raise HTTPException(413, 'Meeting is too large')
             return json.loads(data)
     except urllib.error.HTTPError as exc:
+        if suffix.endswith(('/canonical', '/memory', '/canonical-selection')) and exc.code in (413, 422):
+            raise HTTPException(413, 'The transcript exceeds the source size limit') from exc
+        if suffix.endswith('/annotate') and exc.code == 413:
+            raise HTTPException(413, 'Meeting metadata exceeds size limit') from exc
         raise HTTPException(404 if exc.code in (403, 404) else 503, 'Meeting unavailable') from exc
     except (OSError, ValueError) as exc:
         raise HTTPException(503, 'Could not read meeting sources; retry shortly') from exc
@@ -377,6 +396,28 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
         if path is None or not path.is_file() or path.is_symlink():
             raise HTTPException(404, 'Answer not found')
         return json.loads(path.read_text())
+
+    def selected_transcript(request, meeting_id, segment_ids):
+        ids = list(dict.fromkeys(segment_ids))
+        if not ids:
+            return {'segments': []}
+        return meeting_get(meeting_api_url, subject_of(request), meeting_id,
+                           f'/internal/meeting-knowledge/{meeting_id}/canonical-selection',
+                           json_body={'segment_ids': ids})
+
+    def cited_transcript(request, meeting_id, answer):
+        return selected_transcript(request, meeting_id, [
+            source['segment_id'] for source in answer['sources'] if source['kind'] == 'transcript'
+        ])
+
+    def load_stored_answer(request, meeting_id, answer_id, slug=None):
+        row = meeting_get(meeting_api_url, subject_of(request), meeting_id, f'/meetings/{meeting_id}')
+        base = read_target(request, slug)
+        answer = stored(base, meeting_id, answer_id)
+        if answer.get('transcript_segments'):
+            return base, answer, sources_for(cited_transcript(request, meeting_id, answer), {})
+        _, canonical, documents = load(request, meeting_id, slug, meeting_row=row, base=base)
+        return base, answer, sources_for(canonical, documents)
 
     def page_path(meeting_id, answer_id):
         return f'wiki/meetings/{meeting_id}/{answer_id}.md'
@@ -1618,7 +1659,15 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
         if facts_only:
             base, _, _ = load(request, meeting_id, with_canonical=False, transcript_only=True)
             return {'facts': facts(request, meeting_id, base)}
-        base, canonical, documents = load(request, meeting_id)
+        try:
+            base, canonical, documents = load(request, meeting_id)
+            whole_transcript = True
+        except HTTPException as exc:
+            if exc.status_code != 413:
+                raise
+            base, canonical, documents = load(request, meeting_id, with_canonical=False)
+            whole_transcript = False
+        current = sources_for(canonical, documents)
         folder = reader._workspace_child(base, f'.meeting-knowledge/{meeting_id}')
         answers = []
         if folder and folder.is_dir() and not folder.is_symlink():
@@ -1626,10 +1675,14 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
                 if path.is_symlink() or not re.fullmatch(r'[0-9a-f]{32}', path.stem):
                     continue
                 answer = stored(base, meeting_id, path.stem)
-                answers.append(view(request, base, meeting_id, answer, sources_for(canonical, documents)))
+                if whole_transcript:
+                    answers.append(view(request, base, meeting_id, answer, current))
+                elif answer.get('transcript_segments'):
+                    answers.append(view(request, base, meeting_id, answer,
+                                        sources_for(cited_transcript(request, meeting_id, answer), {})))
         return {'documents': [{'path': path, 'title': Path(path).stem} for path in documents],
                 'answers': answers, 'segment_count': len(canonical.get('segments', [])),
-                'facts': facts(request, meeting_id, base)}
+                'facts': facts(request, meeting_id, base) if whole_transcript else []}
 
     @app.post('/api/workspace/meeting-knowledge/{meeting_id}/facts/review')
     def review_fact(request: Request, meeting_id: int, body: FactReview):
@@ -1712,6 +1765,13 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
     def ask(request: Request, meeting_id: int, body: Question):
         if not body.question.strip():
             raise HTTPException(422, 'Enter a question')
+        selection = body.transcript_segments or []
+        requested = {segment.segment_id: (segment.revision, segment.text_sha256) for segment in selection}
+        if any(requested[segment.segment_id] != (segment.revision, segment.text_sha256) for segment in selection):
+            raise HTTPException(422, 'A selected segment has conflicting source versions')
+        if requested and (body.documents or body.meeting_ids or body.catch_up or body.notes_preview
+                          or body.assistant or body.reply_to or body.draft_document_workspace is not None):
+            raise HTTPException(422, 'Selected transcript segments use only this meeting')
         if body.draft_document_workspace is not None:
             if (len(body.documents) != 1 or body.assistant or body.notes_preview
                     or body.catch_up or body.reply_to or body.meeting_ids):
@@ -1755,14 +1815,17 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
                                  'bounded': len(selected) < len(sources) or any(len(s['quote']) > 1200 for s in sampled)}}
         if body.reply_to and (body.catch_up or body.documents or body.meeting_ids):
             raise HTTPException(422, 'Follow-up uses only this meeting transcript')
-        transcript_only = body.catch_up or (body.reply_to is not None and not body.assistant)
+        transcript_only = bool(requested) or body.catch_up or (body.reply_to is not None and not body.assistant)
         meeting_row = None
         if body.catch_up:
             if body.documents or body.meeting_ids:
                 raise HTTPException(422, 'Catch Up uses only this meeting transcript')
             requested_at_ms = int(time.time() * 1000)
             meeting_row = meeting_get(meeting_api_url, subject_of(request), meeting_id, f'/meetings/{meeting_id}')
-        base, canonical, documents = load(request, meeting_id, meeting_row=meeting_row, transcript_only=transcript_only)
+        base, canonical, documents = load(request, meeting_id, meeting_row=meeting_row,
+                                          with_canonical=not requested, transcript_only=transcript_only)
+        if requested:
+            canonical = selected_transcript(request, meeting_id, requested)
         if any(path not in documents for path in body.documents):
             raise HTTPException(422, 'Choose documents linked to this meeting')
         additional = list(dict.fromkeys(mid for mid in body.meeting_ids if mid != meeting_id))
@@ -1779,6 +1842,13 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
         else:
             candidates = scoped_sources(request, meeting_id,
                                         sources_for(canonical, {path: documents[path] for path in body.documents}), additional)
+        if requested:
+            candidates = [source for source in candidates if source.get('segment_id') in requested]
+            actual = {source['segment_id']: (
+                source['revision'], hashlib.sha256(source['quote'].encode('utf-8')).hexdigest(),
+            ) for source in candidates}
+            if actual != requested:
+                raise HTTPException(409, {'code': 'transcript_selection_changed'})
         parent = None
         previous_turn = None
         ranking_context = ''
@@ -1803,7 +1873,14 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
             previous_turn = {'question': parent['question'][:500],
                              'claims': [claim['text'][:400] for claim in parent['claims'][:4]]}
             ranking_context = ' '.join([previous_turn['question'], *previous_turn['claims']])
-        if body.assistant:
+        if requested:
+            count = min(40, len(candidates))
+            quote_limit = min(2400, 48000 // count)
+            # Reserve space for excerpts across the interval, including its last segment.
+            sampled = [candidates[i * (len(candidates) - 1) // max(1, count - 1)] for i in range(count)]
+            selected = select_sources([source | {'quote': source['quote'][:quote_limit]} for source in sampled], '')
+            bounded = count < len(candidates) or any(len(source['quote']) > quote_limit for source in sampled)
+        elif body.assistant:
             from shared.meeting_knowledge import assistant_sources
             selected, bounded = assistant_sources(candidates, question, ranking_context)
         else:
@@ -1828,6 +1905,10 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
                       created_at=datetime.now(timezone.utc).isoformat(),
                       coverage={'selected': len(selected), 'available': len(candidates),
                                 'bounded': bounded})
+        if requested:
+            answer['transcript_segments'] = list({
+                segment.segment_id: segment.model_dump() for segment in selection
+            }.values())
         if body.assistant:
             answer['assistant'] = True
             answer['assistant_documents'] = parent.get('assistant_documents', []) if parent else body.documents
@@ -1836,11 +1917,16 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
         if parent is not None:
             answer['reply_to'] = body.reply_to
         # Re-read after inference: a delayed answer may already refer to an edited transcript.
-        latest_base, latest, docs = load(request, meeting_id, transcript_only=transcript_only)
+        latest_base, latest, docs = load(request, meeting_id, with_canonical=not requested,
+                                         transcript_only=transcript_only)
+        if requested:
+            latest = selected_transcript(request, meeting_id, requested)
         request.state.knowledge_sources = {}
         if latest_base != base:
             raise HTTPException(409, 'Workspace changed. Ask again in the current workspace.')
         latest_sources = sources_for(latest, docs)
+        if requested and stale({'sources': candidates}, latest_sources):
+            raise HTTPException(409, {'code': 'transcript_selection_changed'})
         if parent is not None and stale(parent, latest_sources):
             raise HTTPException(409, {'code': 'reply_to_stale'})
         directory = safe_dir(reader, base, f'.meeting-knowledge/{meeting_id}')
@@ -1856,15 +1942,13 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
 
     @app.get('/api/workspace/meeting-knowledge/{meeting_id}/answers/{answer_id}')
     def answer_state(request: Request, meeting_id: int, answer_id: str, slug: str | None = None):
-        base, canonical, documents = load(request, meeting_id, slug)
-        answer = stored(base, meeting_id, answer_id)
-        return view(request, base, meeting_id, answer, sources_for(canonical, documents))
+        base, answer, current = load_stored_answer(request, meeting_id, answer_id, slug)
+        return view(request, base, meeting_id, answer, current)
 
     @app.post('/api/workspace/meeting-knowledge/{meeting_id}/answers/{answer_id}/apply')
     def apply(request: Request, meeting_id: int, answer_id: str):
-        base, canonical, documents = load(request, meeting_id)
-        answer = stored(base, meeting_id, answer_id)
-        current = scoped_sources(request, meeting_id, sources_for(canonical, documents), answer.get('meeting_ids', []))
+        base, answer, sources = load_stored_answer(request, meeting_id, answer_id)
+        current = scoped_sources(request, meeting_id, sources, answer.get('meeting_ids', []))
         if not answer['claims'] or stale(answer, current):
             raise HTTPException(409, 'Sources changed or evidence is missing. Ask again before saving.')
         content = wiki_page(answer, meeting_id)

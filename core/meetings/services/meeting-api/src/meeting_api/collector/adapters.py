@@ -588,6 +588,29 @@ class SqlAlchemyTranscriptStore:
                 await db.commit()
             return result
 
+    async def get_canonical_selection(self, user_id, meeting_id, segment_ids):
+        from sqlalchemy import select
+        from .memory import project_selection
+        from .models import Meeting, Transcription
+
+        async with self._session_factory() as db:
+            meeting = (await db.execute(select(Meeting).where(
+                Meeting.id == meeting_id, Meeting.user_id == user_id,
+            ).with_for_update())).scalars().first()
+            if not meeting or (meeting.data or {}).get("artifact_deletion"):
+                return None
+            rows = (await db.execute(select(Transcription).where(
+                Transcription.meeting_id == meeting_id, Transcription.segment_id.in_(segment_ids),
+            ))).scalars().all()
+            segments = [
+                {"segment_id": row.segment_id, "start": row.start_time, "end": row.end_time,
+                 "text": row.text, "speaker": row.speaker, "session_uid": row.session_uid}
+                for row in rows
+            ]
+            identity = {"id": meeting.id, "status": meeting.status, "platform": meeting.platform,
+                        "native_meeting_id": meeting.platform_specific_id}
+            return project_selection(identity, meeting.data or {}, segments)
+
     async def get_meeting_memory(self, user_id, meeting_id):
         import asyncio
         import copy

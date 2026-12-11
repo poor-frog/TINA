@@ -32,10 +32,35 @@ GIT_REPO_DISCOVERY_VARS = (
 )
 
 
+_HARDENED_GIT_CONFIG = (
+    ("core.hooksPath", "/dev/null"),
+    ("core.fsmonitor", "false"),
+    ("core.sshCommand", "ssh"),
+    ("core.pager", "cat"),
+    ("diff.external", ""),
+    ("credential.helper", ""),
+)
+
+
+def _append_hardened_git_config(env: dict[str, str]) -> None:
+    """Append high-precedence GIT_CONFIG_* overrides neutralizing repo-local hooks/fsmonitor/helpers."""
+    try:
+        idx = max(0, int(env.get("GIT_CONFIG_COUNT") or "0"))
+    except ValueError:
+        idx = 0
+    for key, val in _HARDENED_GIT_CONFIG:
+        env[f"GIT_CONFIG_KEY_{idx}"] = key
+        env[f"GIT_CONFIG_VALUE_{idx}"] = val
+        idx += 1
+    env["GIT_CONFIG_COUNT"] = str(idx)
+
+
 def scrubbed_git_env(**overrides: str) -> dict[str, str]:
     """The child env for a git subprocess: ``os.environ`` minus every repo-discovery redirect,
-    plus ``overrides`` (e.g. ``GIT_ASKPASS="true"``). Guarantees cwd-based repo discovery."""
+    plus hardened repo-local config overrides and caller ``overrides``. Guarantees cwd-based repo
+    discovery and prevents untrusted ``.git/config`` or ``.git/hooks`` code execution."""
     env = {k: v for k, v in os.environ.items() if k not in GIT_REPO_DISCOVERY_VARS}
+    _append_hardened_git_config(env)
     env.update(overrides)
     return env
 

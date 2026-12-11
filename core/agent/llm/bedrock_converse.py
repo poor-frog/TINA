@@ -3,8 +3,10 @@
 import hashlib
 import json
 import os
+import random
 import re
 import threading
+import time
 
 from llm.errors import (
     LLMAuthError,
@@ -23,18 +25,69 @@ _CLIENT_CACHE_LOCK = threading.Lock()
 _MAX_CACHED_CLIENTS = 16
 
 
+_RETRYABLE_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
+_RETRYABLE_ERROR_CODES = frozenset({
+    "ThrottlingException",
+    "TooManyRequestsException",
+    "ServiceUnavailableException",
+    "InternalServerException",
+    "ModelTimeoutException",
+    "RequestTimeout",
+    "RequestTimeoutException",
+})
+
+
+def _env_hash(name: str) -> str:
+    val = os.environ.get(name) or ""
+    return hashlib.sha256(val.encode("utf-8")).hexdigest()[:16] if val else ""
+
+
+def _is_retryable_bedrock_error(exc: Exception) -> bool:
+    response = getattr(exc, "response", None)
+    if not isinstance(response, dict):
+        return False
+    status = (response.get("ResponseMetadata") or {}).get("HTTPStatusCode")
+    code = str((response.get("Error") or {}).get("Code") or "")
+    return status in _RETRYABLE_STATUS_CODES or code in _RETRYABLE_ERROR_CODES
+
+
+def converse_with_retry(
+    client,
+    request: dict,
+    *,
+    max_attempts: int = 3,
+    base_delay: float = 0.25,
+) -> dict:
+    """Invoke ``client.converse(**request)`` with bounded exponential backoff + jitter on 429/5xx."""
+    attempts = max(1, int(max_attempts))
+    for attempt in range(attempts):
+        try:
+            return client.converse(**request)
+        except Exception as exc:
+            if attempt >= attempts - 1 or not _is_retryable_bedrock_error(exc):
+                raise
+            delay = min(2.0, base_delay * (2 ** attempt)) + random.uniform(0.0, 0.15)
+            time.sleep(delay)
+    raise AssertionError("unreachable")
+
+
 def _cached_bedrock_client(timeout: float):
     connect_timeout = round(min(3.0, float(timeout)), 2)
     read_timeout = round(float(timeout), 2)
-    bearer = os.environ.get("AWS_BEARER_TOKEN_BEDROCK") or ""
-    bearer_hash = hashlib.sha256(bearer.encode("utf-8")).hexdigest()[:16] if bearer else ""
     key = (
         connect_timeout,
         read_timeout,
         os.environ.get("AWS_REGION") or "",
         os.environ.get("AWS_DEFAULT_REGION") or "",
+        os.environ.get("AWS_ENDPOINT_URL") or "",
+        os.environ.get("AWS_ENDPOINT_URL_BEDROCK_RUNTIME") or "",
+        os.environ.get("AWS_PROFILE") or "",
         os.environ.get("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI") or "",
-        bearer_hash,
+        os.environ.get("AWS_CONTAINER_CREDENTIALS_FULL_URI") or "",
+        _env_hash("AWS_ACCESS_KEY_ID"),
+        _env_hash("AWS_SECRET_ACCESS_KEY"),
+        _env_hash("AWS_SESSION_TOKEN"),
+        _env_hash("AWS_BEARER_TOKEN_BEDROCK"),
     )
     with _CLIENT_CACHE_LOCK:
         cached = _CLIENT_CACHE.get(key)
@@ -45,10 +98,12 @@ def _cached_bedrock_client(timeout: float):
         from botocore.config import Config
     except ImportError as exc:
         raise LLMConfigError("Bedrock Converse requires the AWS SDK") from exc
+    # Keep botocore retries at max_attempts=1 so converse_with_retry owns the single retry/backoff layer
+    # (prevents 3x3=9 retry amplification on persistent 429/503 responses).
     client = boto3.client("bedrock-runtime", config=Config(
         connect_timeout=connect_timeout,
         read_timeout=read_timeout,
-        retries={"total_max_attempts": 1},
+        retries={"max_attempts": 1, "mode": "standard"},
     ))
     with _CLIENT_CACHE_LOCK:
         if len(_CLIENT_CACHE) >= _MAX_CACHED_CLIENTS:
@@ -241,11 +296,13 @@ def _bedrock_max_tokens(default: int = 4096) -> int:
 class BedrockConverseCompletion:
     name = "bedrock-converse"
 
-    def __init__(self, *, model=None, timeout=120.0, client=None):
+    def __init__(self, *, model=None, timeout=120.0, client=None, max_tokens=None, temperature=None):
         if client is None:
             client = _cached_bedrock_client(timeout)
         self.client = client
         self.model = (model or "").strip() or os.environ.get("TINA_LLM_MODEL", "")
+        self._max_tokens = int(max_tokens) if isinstance(max_tokens, int) and max_tokens > 0 else None
+        self._temperature = float(temperature) if isinstance(temperature, (int, float)) else None
 
     def _target_model(self, model=None):
         target = (model or "").strip() or self.model
@@ -278,13 +335,13 @@ class BedrockConverseCompletion:
                 if use_cache else [{"text": system}]
             )
         try:
-            response = self.client.converse(**request)
+            response = converse_with_retry(self.client, request)
         except Exception as exc:
             if use_cache and _bedrock_cache_unsupported(exc):
                 request["toolConfig"]["tools"][0]["toolSpec"]["inputSchema"]["json"] = schema
                 request["system"] = [{"text": system}]
                 try:
-                    response = self.client.converse(**request)
+                    response = converse_with_retry(self.client, request)
                 except Exception as retry_exc:
                     if _bedrock_structured_unsupported(retry_exc):
                         raise LLMStructuredOutputUnsupported("Bedrock model does not support structured tool output") from retry_exc
@@ -319,7 +376,10 @@ class BedrockConverseCompletion:
         request = {
             "modelId": target,
             "messages": [{"role": "user", "content": [{"text": prompt}]}],
-            "inferenceConfig": {"maxTokens": _bedrock_max_tokens(), "temperature": 0.0},
+            "inferenceConfig": {
+                "maxTokens": self._max_tokens if self._max_tokens is not None else _bedrock_max_tokens(),
+                "temperature": self._temperature if self._temperature is not None else 0.0,
+            },
         }
         if system:
             request["system"] = (
@@ -327,12 +387,12 @@ class BedrockConverseCompletion:
                 if use_cache else [{"text": system}]
             )
         try:
-            response = self.client.converse(**request)
+            response = converse_with_retry(self.client, request)
         except Exception as exc:
             if use_cache and _bedrock_cache_unsupported(exc):
                 request["system"] = [{"text": system}]
                 try:
-                    response = self.client.converse(**request)
+                    response = converse_with_retry(self.client, request)
                 except Exception as retry_exc:
                     status = getattr(retry_exc, "response", {}).get("ResponseMetadata", {}).get("HTTPStatusCode")
                     error = LLMAuthError if status in (401, 403) else LLMError

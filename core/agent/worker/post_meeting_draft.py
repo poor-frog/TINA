@@ -2,12 +2,12 @@
 import json
 import os
 import signal
-from urllib.parse import quote
 
 import redis
 
 from shared.meeting_knowledge import PREFIX
 from worker.engine import _run_meeting_knowledge, start_prompt
+from worker.workspace_stream import _valkey_url
 
 
 def main() -> None:
@@ -27,8 +27,8 @@ def main() -> None:
         raise ValueError("Draft requires transcript and document sources")
 
     host = os.environ["VALKEY_HOST"]
-    password = quote(os.environ.pop("VALKEY_PASSWORD"), safe="")
-    url = f"rediss://:{password}@{host}:6379/0?ssl_check_hostname=True&ssl_cert_reqs=required"
+    password = os.environ.pop("VALKEY_PASSWORD")
+    url = _valkey_url(host, password)
     with redis.from_url(url, decode_responses=True, socket_timeout=5, socket_connect_timeout=5) as client:
         _run_meeting_knowledge(client, os.environ["TINA_UNIT_OUT_TOPIC"], start)
 

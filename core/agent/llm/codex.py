@@ -15,19 +15,25 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, Optional
 from uuid import uuid4
 
 from llm.errors import LLMError, looks_like_auth_failure
 from llm.model_capabilities import groq_chat_model_error, normalized_effort
-from llm.ports import harness_subprocess_env
+from llm.ports import harness_subprocess_env, harness_turn_timeout_sec
 from llm.citations import render_citations, web_sources
 from llm.workspace_mcp import (
     SERVER_NAME as _WORKSPACE_MCP_SERVER,
+    attach_taint_guard as _attach_workspace_taint_guard,
     build_server_spec as _build_workspace_mcp_spec,
     load_mounts as _load_workspace_mounts,
+    persist_session_taint as _persist_session_taint,
+    prompt_allows_tainted_delete as _prompt_allows_tainted_delete,
+    prompt_allows_tainted_write as _prompt_allows_tainted_write,
     select_workspace_tools as _select_workspace_mcp_tools,
+    session_taint_file as _session_taint_file,
     shell_sandbox_available as _ws_shell_sandbox_available,
     workspace_mcp_instructions as _workspace_mcp_instructions,
 )
@@ -586,6 +592,10 @@ class CodexHarness:
         gated_servers = set(gated_mcp_servers)
         shell_disabled = bool(allowed) and not _shell_sandbox_available()
         mounts_file: Optional[Path] = None
+        taint_file: Optional[Path] = None
+        taint_is_persistent = False
+        taint_base: Path = self._codex_home.parent if self._codex_home is not None else work
+        thread_id: Optional[str] = session
         effective_allowed = set(allowed)
         effective_mcp_servers = mcp_servers
         effective_mcp_tools = dict(mcp_tools) if mcp_tools else {}
@@ -618,9 +628,23 @@ class CodexHarness:
                     effective_mcp_servers = loaded_servers
                 else:
                     effective_mcp_servers = dict(effective_mcp_servers)
-                effective_mcp_servers[_WORKSPACE_MCP_SERVER] = _build_workspace_mcp_spec(
+                ws_spec = _build_workspace_mcp_spec(
                     mounts_file, ws_tools, read_only=read_only,
                 )
+                if not read_only:
+                    if session:
+                        taint_file = _session_taint_file(taint_base, session)
+                        taint_is_persistent = True
+                    else:
+                        taint_file = Path(tempfile.gettempdir()) / f"tina-taint-{uuid4().hex}"
+                    ws_spec = _attach_workspace_taint_guard(
+                        effective_mcp_servers,
+                        ws_spec,
+                        taint_file=taint_file,
+                        allow_tainted_write=_prompt_allows_tainted_write(prompt),
+                        allow_tainted_delete=_prompt_allows_tainted_delete(prompt),
+                    )
+                effective_mcp_servers[_WORKSPACE_MCP_SERVER] = ws_spec
                 effective_mcp_tools[_WORKSPACE_MCP_SERVER] = ws_tools
                 effective_allowed.add(f"mcp__{_WORKSPACE_MCP_SERVER}")
                 ws_guidance = _workspace_mcp_instructions(ws_mounts, ws_tools, read_only=read_only)
@@ -647,6 +671,8 @@ class CodexHarness:
         except OSError as exc:
             if mounts_file is not None:
                 mounts_file.unlink(missing_ok=True)
+            if taint_file is not None and not taint_is_persistent:
+                taint_file.unlink(missing_ok=True)
             if config_path is not None:
                 config_path.unlink(missing_ok=True)
             yield {"type": "done", "ok": False, "reply": f"Could not start Codex app-server: {exc}"}
@@ -670,19 +696,63 @@ class CodexHarness:
             )
             stderr_thread.start()
 
+        timeout_sec = harness_turn_timeout_sec()
+        timed_out = threading.Event()
+        timer_lock = threading.Lock()
+        timer_state: dict = {"timer": None, "remaining": timeout_sec, "started": 0.0}
+
+        def _expire_turn() -> None:
+            timed_out.set()
+            try:
+                if proc.poll() is None:
+                    proc.kill()
+            except OSError:
+                pass
+
+        def _start_timer() -> None:
+            if timeout_sec <= 0:
+                return
+            with timer_lock:
+                rem = float(timer_state["remaining"])
+                if rem <= 0:
+                    _expire_turn()
+                    return
+                t = threading.Timer(rem, _expire_turn)
+                t.daemon = True
+                timer_state["timer"] = t
+                timer_state["started"] = time.monotonic()
+                t.start()
+
+        def _pause_timer() -> None:
+            with timer_lock:
+                t = timer_state["timer"]
+                if t is not None:
+                    t.cancel()
+                    timer_state["timer"] = None
+                    elapsed = max(0.0, time.monotonic() - float(timer_state["started"]))
+                    timer_state["remaining"] = max(0.0, float(timer_state["remaining"]) - elapsed)
+
+        _start_timer()
         request_id = 0
 
         def send(message: dict) -> None:
             if proc.stdin is None:
                 raise LLMError("Codex app-server stdin is unavailable")
-            proc.stdin.write(json.dumps(message, separators=(",", ":")) + "\n")
-            proc.stdin.flush()
+            try:
+                proc.stdin.write(json.dumps(message, separators=(",", ":")) + "\n")
+                proc.stdin.flush()
+            except BrokenPipeError as exc:
+                if timed_out.is_set():
+                    raise LLMError(f"Codex turn timed out after {int(round(timeout_sec))}s") from exc
+                raise LLMError("Codex app-server closed stdin unexpectedly") from exc
 
         def receive_until(response_id: int) -> dict:
             assert proc.stdout is not None
             while True:
                 raw = proc.stdout.readline()
                 if not raw:
+                    if timed_out.is_set():
+                        raise LLMError(f"Codex turn timed out after {int(round(timeout_sec))}s")
                     code = proc.poll()
                     raise LLMError(f"Codex app-server exited before response (status {code})")
                 try:
@@ -769,13 +839,18 @@ class CodexHarness:
 
             reply_parts: list[str] = []
             structured_reply: Optional[str] = None
-            saw_delta = False
+            streamed_item_ids: set[str] = set()
+            active_delta_item: Optional[str] = None
+            saw_unkeyed_delta = False
+            need_msg_sep = False
             started_tools: set[str] = set()
             sources: list[dict] = []
             assert proc.stdout is not None
             while True:
                 raw = proc.stdout.readline()
                 if not raw:
+                    if timed_out.is_set():
+                        raise LLMError(f"Codex turn timed out after {int(round(timeout_sec))}s")
                     raise LLMError("Codex app-server closed the stream before turn/completed")
                 try:
                     message = json.loads(raw)
@@ -806,7 +881,11 @@ class CodexHarness:
                             "parameters": display[:20] if isinstance(display, list) else [],
                             "turn_id": params.get("turnId"),
                         }
-                        approved = approval_handler(request)
+                        _pause_timer()
+                        try:
+                            approved = approval_handler(request)
+                        finally:
+                            _start_timer()
                     send({
                         "id": message["id"],
                         "result": {
@@ -819,25 +898,60 @@ class CodexHarness:
                     item = params.get("item") or {}
                     event = self._tool_call_event(item)
                     if event:
+                        saw_unkeyed_delta = False
+                        active_delta_item = None
+                        if reply_parts:
+                            need_msg_sep = True
                         started_tools.add(event["callId"])
                         yield event
                 elif method == "item/agentMessage/delta":
                     delta = params.get("delta")
                     if isinstance(delta, str) and delta:
-                        saw_delta = True
-                        reply_parts.append(delta)
-                        yield {"type": "message-delta", "text": delta}
+                        item_id = params.get("itemId") or params.get("item_id")
+                        if isinstance(item_id, str) and item_id:
+                            if active_delta_item is not None and active_delta_item != item_id and reply_parts:
+                                need_msg_sep = True
+                            streamed_item_ids.add(item_id)
+                            active_delta_item = item_id
+                        else:
+                            saw_unkeyed_delta = True
+                        emit = delta
+                        if need_msg_sep and reply_parts:
+                            if not reply_parts[-1].endswith("\n") and not delta.startswith("\n"):
+                                emit = "\n\n" + delta
+                            need_msg_sep = False
+                        reply_parts.append(emit)
+                        yield {"type": "message-delta", "text": emit}
                 elif method == "item/completed":
                     item = params.get("item") or {}
                     if output_schema is not None and item.get('type') == 'agentMessage' and item.get('phase') != 'commentary':
                         structured_reply = self._content_text(item)
                     sources = [*sources, *web_sources(item)][:50]
-                    if item.get("type") == "agentMessage" and not saw_delta:
-                        text = self._content_text(item)
-                        if text:
-                            reply_parts.append(text)
-                            yield {"type": "message-delta", "text": text}
+                    if item.get("type") == "agentMessage":
+                        item_id = item.get("id")
+                        already_streamed = (
+                            (isinstance(item_id, str) and item_id in streamed_item_ids)
+                            or (saw_unkeyed_delta and not (isinstance(item_id, str) and item_id and streamed_item_ids))
+                        )
+                        if not already_streamed:
+                            text = self._content_text(item)
+                            if text:
+                                emit = text
+                                if need_msg_sep and reply_parts:
+                                    if not reply_parts[-1].endswith("\n") and not text.startswith("\n"):
+                                        emit = "\n\n" + text
+                                    need_msg_sep = False
+                                reply_parts.append(emit)
+                                yield {"type": "message-delta", "text": emit}
+                        saw_unkeyed_delta = False
+                        active_delta_item = None
+                        if reply_parts:
+                            need_msg_sep = True
                     else:
+                        saw_unkeyed_delta = False
+                        active_delta_item = None
+                        if reply_parts:
+                            need_msg_sep = True
                         call_id = item.get("id")
                         if isinstance(call_id, str) and call_id not in started_tools:
                             event = self._tool_call_event(item)
@@ -885,19 +999,30 @@ class CodexHarness:
             yield {"type": "done", "reply": reply, "ok": False,
                    **({"detail": detail} if detail else {})}
         finally:
+            _pause_timer()
             try:
-                if proc.stdin:
+                if proc.stdin and hasattr(proc.stdin, "close"):
                     proc.stdin.close()
-                proc.terminate()
+            except OSError:
+                pass
+            try:
+                if not hasattr(proc, "poll") or proc.poll() is None:
+                    proc.terminate()
                 proc.wait(timeout=3)
             except Exception:
                 try:
                     proc.kill()
+                    proc.wait(timeout=3)
+                except Exception:
+                    pass
+            if proc.stdout is not None and hasattr(proc.stdout, "close"):
+                try:
+                    proc.stdout.close()
                 except OSError:
                     pass
             if stderr_thread is not None:
                 stderr_thread.join(timeout=0.5)
-            if stderr_pipe is not None:
+            if stderr_pipe is not None and hasattr(stderr_pipe, "close"):
                 try:
                     stderr_pipe.close()
                 except OSError:
@@ -912,3 +1037,10 @@ class CodexHarness:
                     mounts_file.unlink()
                 except OSError:
                     pass
+            if taint_file is not None:
+                _persist_session_taint(taint_file, taint_base, thread_id)
+                if not taint_is_persistent:
+                    try:
+                        taint_file.unlink()
+                    except OSError:
+                        pass

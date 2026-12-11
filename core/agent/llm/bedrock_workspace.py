@@ -9,7 +9,7 @@ import stat
 import tempfile
 from uuid import uuid4
 
-from llm.bedrock_converse import BedrockConverseCompletion
+from llm.bedrock_converse import BedrockConverseCompletion, converse_with_retry
 from llm.errors import LLMError
 
 log = logging.getLogger("tina.bedrock_workspace")
@@ -55,16 +55,81 @@ _EXPLICIT_ENGLISH_REQ_RE = re.compile(
 
 def _prefers_vietnamese_reply(text: str) -> bool:
     return bool(text and _VI_DIACRITIC_RE.search(text) and not _EXPLICIT_ENGLISH_REQ_RE.search(text))
-_WRITE_INTENT_RE = re.compile(
-    r"(?:/wiki-create\b|"
-    r"(?<!\w)(?:create|add|save|write|update|edit|append|modify|store|record|insert|put|log|draft|"
-    r"delete|remove|rename|move)(?!\w)|"
-    r"(?<!\w)(?:(?<!cấu\s)(?<!đào\s)(?<!chế\s)(?<!nhân\s)tạo|thêm|"
-    r"lưu\s+(?:lại|vào|thành|trang|file|ghi\s+chú|bài|nội\s+dung|kết\s+quả|giúp)|"
-    r"ghi\s+(?:lại|vào|chú|thêm|ra|giúp)|cập\s+nhật|chỉnh\s+sửa|sửa|viết|bổ\s+sung|chèn|đưa\s+vào|nối\s+thêm|"
-    r"x[oó]a|g[oỡ]\s+b[oỏ]|lo[aạ]i\s+b[oỏ]|d[oọ]n\s+d[eẹ]p|đổi\s+tên|doi\s+ten|di\s+chuyển|di\s+chuyen)(?!\w))",
+_CLAUSE_SPLIT_RE = re.compile(
+    r"[.!?\n;]+|\b(?:rồi|sau\s+đó|và\s+sau\s+đó|then|and\s+then)\b",
     re.IGNORECASE,
 )
+_EXPLAIN_FRAMING_RE = re.compile(
+    r"(?<!\w)(?:how\s+to|ways?\s+to|guide\s+to|explain\s+how\s+to|"
+    r"cách|hướng\s+dẫn|giải\s+thích\s+cách)(?!\w)",
+    re.IGNORECASE,
+)
+_NOUN_READ_PREFIX_RE = re.compile(
+    r"(?<!\w)(?:latest|recent|new|release|build|change|audit|error|the|this|that|a|an|its|their|"
+    r"xem|đọc|tóm\s+tắt|tìm\s+hiểu|bản|cấu|đào|chế|nhân)\s*$",
+    re.IGNORECASE,
+)
+_WIKI_TARGET_SRC = (
+    r"(?:wiki|knowledge|workspace|notes?|(?<!web\s)pages?|docs?|documents?|files?|briefs?|entit(?:y|ies)|"
+    r"entr(?:y|ies)|readme(?:\.md)?|"
+    r"(?:kg|wiki|notes|docs|sources|concepts)/|"
+    r"ghi\s+chú|trang(?!\s+web\b)|tài\s+liệu|tệp|hồ\s+sơ|mục|dòng)"
+)
+_COMPOSE_VERBS = frozenset({"create", "write", "draft", "tạo", "viết", "soạn"})
+_SOURCE_PREP_RE = re.compile(r"(?<!\w)(?:of|about|from|của|về|từ)(?!\w)", re.IGNORECASE)
+_DEST_PREP_RE = re.compile(r"(?<!\w)(?:to|into|in|at|vào|lên|trong)(?!\w)", re.IGNORECASE)
+_GAP_WORDS = r"(?:\s+[^\s,!?;.\n]+){0,5}\s+"
+_EN_WRITE_TARGET_RE = re.compile(
+    r"(?<!\w)(?P<verb>create|add|save|write|update|edit|append|modify|store|record|insert|put|"
+    r"draft|rename|move|delete|remove)(?!\w)"
+    + r"(?:" + _GAP_WORDS + r"(?P<target>" + _WIKI_TARGET_SRC + r")|\s+(?:it|this|that)\s+(?:to|into|in)\b)",
+    re.IGNORECASE,
+)
+_EN_LOG_TARGET_RE = re.compile(
+    r"(?<!\w)(?P<verb>log)(?!\w)\s+(?:it|this|that|the\b[^.!?\n;]{0,40})\s+(?:to|into|in)\s+"
+    + r"(?:my\s+|the\s+)?" + _WIKI_TARGET_SRC,
+    re.IGNORECASE,
+)
+_VI_PERSIST_IDIOM_RE = re.compile(
+    r"(?<!\w)(?P<verb>lưu\s+(?:lại|vào|thành|về|giúp)|"
+    r"ghi\s+(?:lại|vào|thêm|ra|giúp)|"
+    r"ghi\s+chú\s+(?:lại|vào|thêm|giúp)|"
+    r"đưa\s+vào\s+" + _WIKI_TARGET_SRC + r"|"
+    r"nối\s+thêm(?:\s+vào)?\s+" + _WIKI_TARGET_SRC + r")",
+    re.IGNORECASE,
+)
+_VI_WRITE_TARGET_RE = re.compile(
+    r"(?<!\w)(?P<verb>lưu(?!\s+ý\b)|tạo|thêm|cập\s+nhật|chỉnh\s+sửa|sửa|viết|soạn|bổ\s+sung|chèn|"
+    r"x[oó]a|g[oỡ]\s+b[oỏ]|lo[aạ]i\s+b[oỏ]|d[oọ]n\s+d[eẹ]p|đổi\s+tên|doi\s+ten|di\s+chuyển|di\s+chuyen)(?!\w)"
+    + _GAP_WORDS + r"(?P<target>" + _WIKI_TARGET_SRC + r")",
+    re.IGNORECASE,
+)
+_DELETE_TARGET_RE = re.compile(
+    r"(?<!\w)(?P<verb>delete|remove|x[oó]a|g[oỡ]\s+b[oỏ]|lo[aạ]i\s+b[oỏ]|d[oọ]n\s+d[eẹ]p)(?!\w)"
+    + _GAP_WORDS + _WIKI_TARGET_SRC,
+    re.IGNORECASE,
+)
+
+
+def _match_action_clause(user_input: str, patterns: tuple[re.Pattern, ...]) -> bool:
+    for clause in _CLAUSE_SPLIT_RE.split(user_input):
+        clause = clause.strip()
+        if not clause:
+            continue
+        for pat in patterns:
+            for m in pat.finditer(clause):
+                before = clause[: m.start()]
+                if _EXPLAIN_FRAMING_RE.search(before):
+                    continue
+                if _NOUN_READ_PREFIX_RE.search(before):
+                    continue
+                verb = (m.groupdict().get("verb") or "").strip().lower()
+                if verb in _COMPOSE_VERBS and "target" in m.groupdict() and m.group("target"):
+                    gap = clause[m.end("verb") : m.start("target")]
+                    if _SOURCE_PREP_RE.search(gap) and not _DEST_PREP_RE.search(gap):
+                        continue
+                return True
+    return False
 
 
 def _strip_thinking(text: str) -> str:
@@ -91,16 +156,30 @@ def _split_prompt(prompt: str) -> tuple[str, str, str]:
       untrusted or unsegmented prompts cannot authorize writes after external web taint.
     """
     if _CONTEXT_SENTINEL in prompt:
-        prefix, _, tail = prompt.rpartition(_CONTEXT_SENTINEL)
-        user_text = tail.strip()
+        prefix, _, tail = prompt.partition(_CONTEXT_SENTINEL)
+        user_text = tail.replace(_CONTEXT_SENTINEL, "").strip()
         return _strip_worker_preambles(prefix), user_text, user_text
     cleaned = _strip_worker_preambles(prompt)
     return "", cleaned or prompt.strip(), ""
 
 
 def _user_requested_write(user_input: str) -> bool:
-    """Return True when the user's own prompt explicitly asks to create, save, edit, move, or delete content."""
-    return bool(user_input and _WRITE_INTENT_RE.search(user_input))
+    """Return True when the user's own prompt explicitly asks to write/edit/save Knowledge content."""
+    if not user_input:
+        return False
+    if re.search(r"/wiki-create\b", user_input, re.IGNORECASE):
+        return True
+    return _match_action_clause(
+        user_input,
+        (_VI_PERSIST_IDIOM_RE, _EN_WRITE_TARGET_RE, _EN_LOG_TARGET_RE, _VI_WRITE_TARGET_RE),
+    )
+
+
+def _user_requested_delete(user_input: str) -> bool:
+    """Return True only when the user's own prompt explicitly asks to delete/remove Knowledge content."""
+    if not user_input:
+        return False
+    return _match_action_clause(user_input, (_DELETE_TARGET_RE,))
 
 
 def _slugify_label(raw: str) -> str:
@@ -397,8 +476,14 @@ def _wiki_tool(mounts, name, args, user_input, *, external_taint: bool = False):
     if writing:
         if mount.get("write") is not True or is_global:
             raise ValueError("This workspace is read-only.")
-        if external_taint and not _user_requested_write(user_input):
-            raise ValueError("Write denied: external web content cannot trigger Knowledge edits without a user request.")
+        if external_taint:
+            if name == "delete_wiki":
+                if not _user_requested_delete(user_input):
+                    raise ValueError(
+                        "Delete denied: external web content cannot trigger Knowledge deletion without an explicit delete request."
+                    )
+            elif not _user_requested_write(user_input):
+                raise ValueError("Write denied: external web content cannot trigger Knowledge edits without a user request.")
         if name in ("create_wiki", "update_wiki"):
             text = args.get("text")
             if not isinstance(text, str) or not text.strip():
@@ -556,16 +641,80 @@ def _reach_tool_specs() -> list[dict]:
     return specs
 
 
+_MAX_TOOL_RESULT_TOTAL_CHARS = 140_000
+
+
+def _fit_tool_result(value: dict, remaining_chars: int) -> tuple[dict, int, bool]:
+    """Bound a tool result payload so cumulative turn tool results stay within ``_MAX_TOOL_RESULT_TOTAL_CHARS``.
+
+    Returns ``(bounded_value, serialized_len, budget_exceeded)``.
+    """
+    raw = json.dumps(value, ensure_ascii=False)
+    if len(raw) <= remaining_chars:
+        return value, len(raw), False
+    if remaining_chars < 512 or not isinstance(value, dict):
+        omitted = {
+            "error": "Tool result omitted: turn context budget reached. Answer the user using information already gathered.",
+            "truncated": True,
+        }
+        return omitted, len(json.dumps(omitted, ensure_ascii=False)), True
+    trimmed = dict(value)
+    trimmed["truncated"] = True
+    trimmed["note"] = "Tool result truncated to stay within turn context budget."
+    # Shrink common bulky fields first (`text`, `items`, `matches`, `files`).
+    if isinstance(trimmed.get("text"), str):
+        overhead = len(json.dumps({**trimmed, "text": ""}, ensure_ascii=False))
+        allowed_text = max(200, remaining_chars - overhead - 32)
+        trimmed["text"] = trimmed["text"][:allowed_text] + "\n...[truncated]"
+    for list_key in ("items", "matches", "files"):
+        if isinstance(trimmed.get(list_key), list):
+            kept = []
+            for item in trimmed[list_key]:
+                cand = {**trimmed, list_key: [*kept, item]}
+                if len(json.dumps(cand, ensure_ascii=False)) <= remaining_chars:
+                    kept.append(item)
+                else:
+                    break
+            trimmed[list_key] = kept
+    final_raw = json.dumps(trimmed, ensure_ascii=False)
+    if len(final_raw) <= remaining_chars:
+        return trimmed, len(final_raw), False
+    omitted = {
+        "error": "Tool result omitted: turn context budget reached. Answer the user using information already gathered.",
+        "truncated": True,
+    }
+    return omitted, len(json.dumps(omitted, ensure_ascii=False)), True
+
+
 class BedrockWorkspaceHarness:
     name = "bedrock-workspace"
 
     def prepare(self, work, chat_root=None):
-        self.history = (chat_root or work) / ".claude" / "tina-bedrock"
+        base = Path(chat_root or work).resolve()
+        self._history_base = base
+        self.history = base / ".claude" / "tina-bedrock"
+
+    def _validate_history_dir(self) -> Path:
+        claude_dir = self.history.parent
+        if claude_dir.is_symlink() or self.history.is_symlink():
+            raise ValueError("Invalid Workspace history directory.")
+        base = getattr(self, "_history_base", None)
+        hist_r = self.history.resolve()
+        if base is not None:
+            expected = (Path(base).resolve() / ".claude" / "tina-bedrock")
+            if hist_r != expected:
+                raise ValueError("Invalid Workspace history directory.")
+        return hist_r
 
     def transcript_bytes(self, work, session_id):
         if _SESSION.fullmatch(session_id):
-            file = work / ".claude" / "tina-bedrock" / (session_id + ".json")
-            if file.is_file() and not file.is_symlink():
+            base = Path(work).resolve()
+            claude_dir = base / ".claude"
+            hist_dir = claude_dir / "tina-bedrock"
+            if claude_dir.is_symlink() or hist_dir.is_symlink():
+                return 0
+            file = hist_dir / (session_id + ".json")
+            if file.is_file() and not file.is_symlink() and file.resolve().parent == hist_dir.resolve():
                 return file.stat().st_size
         return 0
 
@@ -578,8 +727,9 @@ class BedrockWorkspaceHarness:
             try:
                 if not _SESSION.fullmatch(session):
                     raise ValueError()
-                file = self.history / (session + ".json")
-                if file.resolve() != file or file.stat().st_size > 300000:
+                hist_r = self._validate_history_dir()
+                file = hist_r / (session + ".json")
+                if file.is_symlink() or file.resolve().parent != hist_r or file.stat().st_size > 300000:
                     raise ValueError()
                 rows = json.loads(file.read_text())
                 if not isinstance(rows, list) or any(
@@ -645,7 +795,9 @@ class BedrockWorkspaceHarness:
         messages.append({"role": "user", "content": [{"text": user_turn_text or prompt}]})
         text = ""
         writes_used = 0
-        external_taint = False
+        tool_result_chars = 0
+        # Carry external web taint across turns while a tainted turn remains in the active context window.
+        external_taint = any(bool(row.get("external_taint")) for row in rows[-8:] if isinstance(row, dict))
         last_stop_reason = ""
         tool_outcomes: list[tuple[str, str]] = []
         mutation_summaries: list[str] = []
@@ -708,7 +860,7 @@ class BedrockWorkspaceHarness:
                 }
                 if tools:
                     request["toolConfig"] = {"tools": tools}
-                return client.converse(**request)
+                return converse_with_retry(client, request)
 
             for step in range(_MAX_TOOL_STEPS):
                 response = _converse_once()
@@ -787,6 +939,11 @@ class BedrockWorkspaceHarness:
                     except (AttributeError, KeyError, OSError, TypeError, ValueError, LLMError) as tool_err:
                         detail = str(tool_err).strip() or "Tool action unavailable or denied."
                         value, status = {"error": detail[:240]}, "error"
+                    remaining_budget = max(0, _MAX_TOOL_RESULT_TOTAL_CHARS - tool_result_chars)
+                    value, used_chars, budget_exceeded = _fit_tool_result(value, remaining_budget)
+                    tool_result_chars += used_chars
+                    if budget_exceeded:
+                        status = "error"
                     tool_outcomes.append((name, status))
                     yield {"type": "tool-call", "tool": name}
                     results.append({"toolResult": {"toolUseId": call["toolUseId"],
@@ -844,16 +1001,17 @@ class BedrockWorkspaceHarness:
                 yield {"type": "done", "ok": False, "reply": "Bedrock did not finish the Workspace turn."}
                 return
         session = session or "bedrock-" + uuid4().hex
-        if self.history.resolve() != self.history:
-            raise ValueError("Invalid Workspace history directory.")
-        self.history.mkdir(mode=0o700, parents=True, exist_ok=True)
-        rows += [{"role": "user", "text": user_turn_text[:_MAX_BYTES]},
-                 {"role": "agent", "text": text[:_MAX_BYTES]}]
-        with tempfile.NamedTemporaryFile(dir=self.history, mode="w", encoding="utf-8", delete=False) as stream:
+        hist_r = self._validate_history_dir()
+        hist_r.mkdir(mode=0o700, parents=True, exist_ok=True)
+        agent_row: dict = {"role": "agent", "text": text[:_MAX_BYTES]}
+        if external_taint:
+            agent_row["external_taint"] = True
+        rows += [{"role": "user", "text": user_turn_text[:_MAX_BYTES]}, agent_row]
+        with tempfile.NamedTemporaryFile(dir=hist_r, mode="w", encoding="utf-8", delete=False) as stream:
             temporary = Path(stream.name)
             json.dump(rows[-16:], stream, ensure_ascii=False)
         try:
-            temporary.replace(self.history / (session + ".json"))
+            temporary.replace(hist_r / (session + ".json"))
         finally:
             temporary.unlink(missing_ok=True)
         yield {"type": "message-delta", "text": text}

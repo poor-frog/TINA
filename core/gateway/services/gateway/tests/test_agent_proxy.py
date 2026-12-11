@@ -31,6 +31,23 @@ def test_meeting_knowledge_long_job_preserves_json_errors_and_owner():
     assert downstream.last['url'] == 'http://agent-api/api/workspace/meeting-knowledge/42/ask'
 
 
+def test_meeting_knowledge_recap_long_job_streams_and_injects_owner():
+    client, downstream = _client(
+        FakeDownstream(
+            status_code=200,
+            body={'buffered': True},
+            stream_chunks=[b'{"saved":true,"meeting_type":"tech_review"}'],
+        )
+    )
+    response = client.post('/agent/workspace/meeting-knowledge/42/recap',
+                           headers={**AUTH, 'x-user-id': '999'}, json={'meeting_type': 'tech_review'})
+    assert response.status_code == 200
+    # Returning stream_chunks (not body) proves /recap bypassed the 30s buffered _forward leg.
+    assert response.json() == {'saved': True, 'meeting_type': 'tech_review'}
+    assert downstream.last['headers']['x-user-id'] == '7'
+    assert downstream.last['url'] == 'http://agent-api/api/workspace/meeting-knowledge/42/recap'
+
+
 def test_discussion_review_long_job_preserves_json_errors_and_owner():
     client, downstream = _client(FakeDownstream(status_code=409, stream_chunks=[b'{"detail":"Transcript changed"}']))
     response = client.post('/agent/discussion-reviews/42', headers={**AUTH, 'x-user-id': '999'}, json={'agenda': 'Retry'})

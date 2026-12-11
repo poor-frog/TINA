@@ -227,7 +227,7 @@ _EXTENSION_ROUTES = {
     "GET": re.compile(
         r"/(?:meetings(?:/[1-9]\d*(?:/voice-assistant(?:/sources/[^/]+)?)?)?"
         r"|transcripts/by-id/[1-9]\d*(?:/processed-notes|/speakers)?"
-        r"|agent/(?:meeting-translations/[1-9]\d*|workspace/meeting-knowledge/[1-9]\d*))"
+        r"|agent/(?:meeting-translations/[1-9]\d*(?:/stream)?|workspace/meeting-knowledge/[1-9]\d*))"
     ),
     "POST": re.compile(
         r"/(?:bots|agent/(?:meeting-translations/[1-9]\d*|workspace/meeting-knowledge/[1-9]\d*"
@@ -1076,8 +1076,10 @@ def create_app(
 
         @app.api_route("/agent/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
         async def agent_proxy(path: str, request: Request):
+            if request.method == 'GET' and re.fullmatch(r'meeting-translations/[1-9]\d*/stream', path):
+                return await _forward_stream_verbatim('GET', _agent(path), request)
             # Isolated model jobs have a server-side deadline; preserve JSON/errors past cold start.
-            if request.method == 'POST' and (re.fullmatch(r'workspace/meeting-knowledge/[1-9]\d*/ask', path)
+            if request.method == 'POST' and (re.fullmatch(r'workspace/meeting-knowledge/[1-9]\d*/(?:ask|recap)', path)
                                              or re.fullmatch(r'discussion-reviews/[1-9]\d*', path)):
                 return await _forward_stream_verbatim('POST', _agent(path), request)
             return await _forward(request.method, _agent(path), request)

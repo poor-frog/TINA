@@ -592,6 +592,8 @@ services:
       - MINIO_SECRET_KEY=${MINIO_SECRET_KEY:-tina-secret-key}
       - MINIO_BUCKET=${MINIO_BUCKET:-tina}
       - MINIO_SECURE=${MINIO_SECURE:-false}
+      - DB_WRITER_INTERVAL_S=${DB_WRITER_INTERVAL_S:-10}
+      - IMMUTABILITY_THRESHOLD_CONFIRMED=${IMMUTABILITY_THRESHOLD_CONFIRMED:-30}
       - LOG_LEVEL=${LOG_LEVEL:-info}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8080/health').status==200 else 1)"]

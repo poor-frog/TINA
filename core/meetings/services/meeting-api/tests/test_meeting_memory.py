@@ -88,6 +88,25 @@ def test_window_limits_and_late_arrivals():
 
 
 @pytest.mark.asyncio
+async def test_canonical_selection_reads_only_requested_segments_from_an_oversized_meeting(monkeypatch):
+    client, store, _, _, _ = await fixture(monkeypatch)
+    monkeypatch.setenv('INTERNAL_API_SECRET', 'test-canonical-selection-secret')
+    meeting = store._meetings[1]
+    meeting['segments'].update({str(i): segment(str(i), i * 3) for i in range(2001)})
+    headers = {'x-internal-secret': 'test-canonical-selection-secret'}
+    path = '/internal/meeting-knowledge/1/canonical-selection'
+    async with client:
+        assert (await client.get('/transcripts/by-id/1/canonical')).status_code == 422
+        assert (await client.post(path, json={'segment_ids': ['2000']})).status_code == 403
+        assert (await client.post(path, json={'segment_ids': ['2000']},
+                                  headers=headers | {'x-user-id': '8'})).status_code == 404
+        response = await client.post(path, json={'segment_ids': ['2000']}, headers=headers)
+        assert response.status_code == 200
+        assert [item['segment_id'] for item in response.json()['segments']] == ['2000']
+        assert 'canonical_transcript' not in meeting['data']
+
+
+@pytest.mark.asyncio
 async def test_owner_endpoints_alignment_rename_edit_restore_and_deletion(monkeypatch):
     client, store, _, _, _ = await fixture(monkeypatch)
     data = store._meetings[1]['data']

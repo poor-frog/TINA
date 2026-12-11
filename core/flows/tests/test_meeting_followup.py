@@ -401,3 +401,283 @@ def test_followup_falls_back_to_summary_only_when_metadata_hits_413(world, monke
     assert attempts[1] == {"summary": "- **Phát hành:** Chốt lịch phát hành thứ Sáu."}
 
 
+def test_followup_persists_grounded_decisions_and_action_items_metadata(world, monkeypatch):
+    from flows_steps import common
+
+    reg, channel, ctx, _, _ = world
+    writes = []
+
+    def http_capture(method, url, headers, body=None):
+        if method == "GET" and url.endswith("/admin/users/7"):
+            return 200, {"id": 7, "email": "anna@bank.test"}
+        assert method == "POST" and url.endswith("/meetings/41/annotate")
+        writes.append(body)
+        return 200, {}
+
+    monkeypatch.setattr(common, "http", http_capture)
+    ctx.prior["process_meeting"] = {
+        "report": "- **Phát hành:** Chốt lịch phát hành thứ Sáu.",
+        "insights": {
+            "decisions": [
+                {
+                    "text": "Chốt dùng AWS S3 cho staging.",
+                    "owner": "Linh",
+                    "start_ms": 95_000.0,
+                    "segment_id": "seg-42",
+                },
+                {"text": "   "},
+            ],
+            "action_item_records": [
+                {
+                    "text": "Gửi bản dựng staging cho QA.",
+                    "owner": "Minh",
+                    "due": "Thứ Năm",
+                    "start_ms": 120_000.4,
+                    "segment_id": "seg-50",
+                },
+                "ignore-non-dict",
+            ],
+            "action_items": ["Gửi bản dựng staging cho QA."],
+        },
+    }
+    result = reg.steps["email_meeting_followup"](ctx)
+    assert isinstance(result, Done) and result.result["sent"] == 2
+    assert writes == [
+        {
+            "summary": "- **Phát hành:** Chốt lịch phát hành thứ Sáu.",
+            "metadata": {
+                "tina_decisions": [
+                    {
+                        "text": "Chốt dùng AWS S3 cho staging.",
+                        "owner": "Linh",
+                        "start_ms": 95_000,
+                        "segment_id": "seg-42",
+                    },
+                ],
+                "tina_action_items": [
+                    {
+                        "text": "Gửi bản dựng staging cho QA.",
+                        "owner": "Minh",
+                        "due": "Thứ Năm",
+                        "start_ms": 120_000,
+                        "segment_id": "seg-50",
+                    },
+                ],
+            },
+        }
+    ]
+    html = channel.sent[0]["html_body"]
+    assert "Gửi bản dựng staging cho QA. (Minh · Thứ Năm)" in html
+
+
+def test_followup_clears_stale_recap_metadata_when_rerun_returns_empty_lists(world, monkeypatch):
+    from flows_steps import common
+
+    reg, _, ctx, _, _ = world
+    writes = []
+
+    def http_capture(method, url, headers, body=None):
+        if method == "GET" and url.endswith("/admin/users/7"):
+            return 200, {"id": 7, "email": "anna@bank.test"}
+        assert method == "POST" and url.endswith("/meetings/41/annotate")
+        writes.append(body)
+        return 200, {}
+
+    monkeypatch.setattr(common, "http", http_capture)
+    ctx.prior["process_meeting"] = {
+        "report": "- **Tổng kết:** Không có quyết định mới.",
+        "insights": {
+            "chapters": [],
+            "decisions": [],
+            "action_item_records": [],
+            "summary_claims": [],
+            "question_records": [],
+        },
+    }
+    result = reg.steps["email_meeting_followup"](ctx)
+    assert isinstance(result, Done)
+    assert writes == [
+        {
+            "summary": "- **Tổng kết:** Không có quyết định mới.",
+            "metadata": {
+                "tina_chapters": None,
+                "tina_decisions": None,
+                "tina_action_items": None,
+                "tina_summary_claims": None,
+                "tina_questions": None,
+            },
+        }
+    ]
+
+
+def test_followup_persists_summary_claims_and_questions_metadata(world, monkeypatch):
+    from flows_steps import common
+
+    reg, _, ctx, _, _ = world
+    writes = []
+
+    def http_capture(method, url, headers, body=None):
+        if method == "GET" and url.endswith("/admin/users/7"):
+            return 200, {"id": 7, "email": "anna@bank.test"}
+        assert method == "POST" and url.endswith("/meetings/41/annotate")
+        writes.append(body)
+        return 200, {}
+
+    monkeypatch.setattr(common, "http", http_capture)
+    ctx.prior["process_meeting"] = {
+        "report": "- **Hạ tầng:** Chốt chuyển sang AWS S3.",
+        "insights": {
+            "summary_claims": [
+                {"title": "Hạ tầng", "text": "Chốt chuyển sang AWS S3.", "start_ms": 95_000.0, "segment_id": "seg-42"},
+            ],
+            "question_records": [
+                {"text": "Ai duyệt ngân sách?", "status": "open", "start_ms": 110_000, "segment_id": "seg-45"},
+                {
+                    "text": "Dùng vùng nào?",
+                    "status": "answered",
+                    "answer_summary": "Chốt us-east-1.",
+                    "start_ms": 95_000,
+                    "segment_id": "seg-42",
+                },
+            ],
+        },
+    }
+    result = reg.steps["email_meeting_followup"](ctx)
+    assert isinstance(result, Done)
+    assert writes == [
+        {
+            "summary": "- **Hạ tầng:** Chốt chuyển sang AWS S3.",
+            "metadata": {
+                "tina_summary_claims": [
+                    {"title": "Hạ tầng", "text": "Chốt chuyển sang AWS S3.", "start_ms": 95_000, "segment_id": "seg-42"},
+                ],
+                "tina_questions": [
+                    {"text": "Ai duyệt ngân sách?", "status": "open", "start_ms": 110_000, "segment_id": "seg-45"},
+                    {
+                        "text": "Dùng vùng nào?",
+                        "status": "answered",
+                        "answer_summary": "Chốt us-east-1.",
+                        "start_ms": 95_000,
+                        "segment_id": "seg-42",
+                    },
+                ],
+            },
+        }
+    ]
+
+
+def test_followup_compacts_large_vietnamese_recap_metadata_under_16kb_cap(world, monkeypatch):
+    import json
+    from flows_steps import common
+
+    reg, _, ctx, _, _ = world
+    writes = []
+
+    def http_capture(method, url, headers, body=None):
+        if method == "GET" and url.endswith("/admin/users/7"):
+            return 200, {"id": 7, "email": "anna@bank.test"}
+        assert method == "POST" and url.endswith("/meetings/41/annotate")
+        writes.append(body)
+        return 200, {}
+
+    monkeypatch.setattr(common, "http", http_capture)
+    long_vi = "Thảo luận chi tiết kiến trúc triển khai hệ thống phân tích cuộc họp tiếng Việt với độ trễ thấp và lưu trữ an toàn trên hạ tầng mới. " * 3
+    ctx.prior["process_meeting"] = {
+        "report": "- **Tổng kết:** Cuộc họp dài tiếng Việt.",
+        "insights": {
+            "chapters": [{"title": f"Chương {i}", "summary": long_vi, "start_ms": i * 1000, "segment_id": f"c{i}"} for i in range(8)],
+            "decisions": [{"text": f"Quyết định {i}: {long_vi}", "owner": "Linh", "start_ms": i * 1000, "segment_id": f"d{i}"} for i in range(8)],
+            "action_item_records": [{"text": f"Hành động {i}: {long_vi}", "owner": "Minh", "due": "Thứ Sáu", "start_ms": i * 1000, "segment_id": f"a{i}"} for i in range(8)],
+            "summary_claims": [{"title": f"Ý chính {i}", "text": f"Kết luận {i}: {long_vi}", "start_ms": i * 1000, "segment_id": f"s{i}"} for i in range(6)],
+            "question_records": [{"text": f"Câu hỏi {i}: {long_vi}", "status": "answered", "answer_summary": long_vi, "start_ms": i * 1000, "segment_id": f"q{i}"} for i in range(8)],
+        },
+    }
+    result = reg.steps["email_meeting_followup"](ctx)
+    assert isinstance(result, Done)
+    assert len(writes) == 1
+    meta = writes[0]["metadata"]
+    assert len(json.dumps(meta).encode("utf-8")) <= 14_000
+    assert "tina_decisions" in meta and len(meta["tina_decisions"]) == 8
+    assert "tina_action_items" in meta and len(meta["tina_action_items"]) == 8
+
+
+def test_followup_413_retries_core_decisions_and_actions_before_dropping_all(world, monkeypatch):
+    from flows_steps import common
+
+    reg, _, ctx, _, _ = world
+    attempts = []
+
+    def http_tight(method, url, headers, body=None):
+        if method == "GET" and url.endswith("/admin/users/7"):
+            return 200, {"id": 7, "email": "anna@bank.test"}
+        assert method == "POST" and url.endswith("/meetings/41/annotate")
+        attempts.append(body)
+        # Reject full 5-key payload with 413, accept compact core (decisions + action_items) on 2nd try.
+        if body and isinstance(body.get("metadata"), dict) and "tina_chapters" in body["metadata"]:
+            return 413, {"detail": "metadata too large"}
+        return 200, {}
+
+    monkeypatch.setattr(common, "http", http_tight)
+    ctx.prior["process_meeting"] = {
+        "report": "- **Phát hành:** Chốt lịch.",
+        "insights": {
+            "chapters": [{"title": "Mở đầu", "summary": "Tóm tắt mở đầu.", "start_ms": 1000, "segment_id": "s1"}],
+            "decisions": [{"text": "Chốt lịch thứ Sáu.", "owner": "Linh", "start_ms": 2000, "segment_id": "s2"}],
+            "action_item_records": [{"text": "Gửi bản dựng QA.", "owner": "Minh", "due": "Thứ Năm", "start_ms": 3000, "segment_id": "s3"}],
+        },
+    }
+    result = reg.steps["email_meeting_followup"](ctx)
+    assert isinstance(result, Done)
+    assert len(attempts) == 2
+    assert set(attempts[1]["metadata"].keys()) == {"tina_decisions", "tina_action_items"}
+
+
+def test_followup_persists_sentiment_metadata(world, monkeypatch):
+    from flows_steps import common
+
+    reg, _, ctx, _, _ = world
+    writes = []
+
+    def http_capture(method, url, headers, body=None):
+        if method == "GET" and url.endswith("/admin/users/7"):
+            return 200, {"id": 7, "email": "anna@bank.test"}
+        assert method == "POST" and url.endswith("/meetings/41/annotate")
+        writes.append(body)
+        return 200, {}
+
+    monkeypatch.setattr(common, "http", http_capture)
+    ctx.prior["process_meeting"] = {
+        "report": "- **Tiến độ:** Đồng thuận lịch phát hành.",
+        "insights": {
+            "sentiment": {
+                "positive_pct": 60,
+                "neutral_pct": 30,
+                "negative_pct": 10,
+                "moments": [
+                    {"polarity": "positive", "reason": "Nhóm chốt xong mục tiêu Q4.", "start_ms": 15_000, "segment_id": "seg-2"},
+                    {"polarity": "negative", "reason": "Lo ngại trễ hạn kiểm thử.", "start_ms": 95_000, "segment_id": "seg-9"},
+                ],
+            },
+        },
+    }
+    result = reg.steps["email_meeting_followup"](ctx)
+    assert isinstance(result, Done)
+    assert writes == [
+        {
+            "summary": "- **Tiến độ:** Đồng thuận lịch phát hành.",
+            "metadata": {
+                "tina_sentiment": {
+                    "positive_pct": 60,
+                    "neutral_pct": 30,
+                    "negative_pct": 10,
+                    "moments": [
+                        {"polarity": "positive", "reason": "Nhóm chốt xong mục tiêu Q4.", "start_ms": 15_000, "segment_id": "seg-2"},
+                        {"polarity": "negative", "reason": "Lo ngại trễ hạn kiểm thử.", "start_ms": 95_000, "segment_id": "seg-9"},
+                    ],
+                },
+            },
+        }
+    ]
+
+
+

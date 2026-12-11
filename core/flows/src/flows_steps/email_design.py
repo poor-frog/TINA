@@ -112,12 +112,30 @@ def _normalize_topics(insights: dict[str, Any] | None) -> list[str]:
 
 
 def _normalize_action_items(insights: dict[str, Any] | None) -> list[str]:
-    raw_actions = insights.get("action_items") if isinstance(insights, dict) else None
+    if not isinstance(insights, dict):
+        return []
+    raw_actions = insights.get("action_item_records")
+    if not isinstance(raw_actions, list) or not raw_actions:
+        raw_actions = insights.get("action_items")
     if not isinstance(raw_actions, list):
         return []
     out: list[str] = []
     for item in raw_actions:
-        text = _clip(str(item if isinstance(item, str) else ""), 240)
+        if isinstance(item, dict):
+            base = _clip(str(item.get("text") or ""), 200)
+            if not base:
+                continue
+            tags: list[str] = []
+            owner = _clip(str(item.get("owner") or ""), 40)
+            due = _clip(str(item.get("due") or ""), 40)
+            low = base.casefold()
+            if owner and owner.casefold() not in low:
+                tags.append(owner)
+            if due and due.casefold() not in low:
+                tags.append(due)
+            text = _clip(f"{base} ({' · '.join(tags)})" if tags else base, 240)
+        else:
+            text = _clip(str(item if isinstance(item, str) else ""), 240)
         if text:
             out.append(text)
             if len(out) >= 4:

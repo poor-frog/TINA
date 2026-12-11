@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime
+import json
 import math
 import re
 from urllib.parse import quote, urlencode, urlsplit
@@ -112,10 +113,18 @@ def send(ctx):
         raise StepError("Cannot send meeting follow-up without a summary", retryable=False)
     if not ctx.scratch.get("summary_saved"):
         annotate_body: dict = {"summary": report}
-        raw_chapters = insights.get("chapters") if isinstance(insights, dict) else None
-        if isinstance(raw_chapters, list):
+        metadata: dict = {}
+        _placeholder_meta = {"", "none", "null", "n/a", "na", "unknown", "tbd", "unassigned", "unspecified", "không rõ", "chưa rõ"}
+
+        def _clean_meta_tag(val) -> str:
+            if not isinstance(val, str):
+                return ""
+            cleaned = " ".join(val.split()).strip(" :–—-@")[:80]
+            return "" if cleaned.casefold() in _placeholder_meta else cleaned
+
+        if isinstance(insights, dict) and isinstance(insights.get("chapters"), list):
             clean_chapters = []
-            for ch in raw_chapters[:8]:
+            for ch in insights["chapters"][:8]:
                 if not isinstance(ch, dict):
                     continue
                 ch_title = " ".join(str(ch.get("title") or "").split())[:80]
@@ -131,17 +140,204 @@ def send(ctx):
                 if isinstance(segment_id, str) and segment_id.strip():
                     item["segment_id"] = segment_id.strip()[:120]
                 clean_chapters.append(item)
-            if clean_chapters:
-                annotate_body["metadata"] = {"tina_chapters": clean_chapters}
+            metadata["tina_chapters"] = clean_chapters if clean_chapters else None
+        if isinstance(insights, dict) and isinstance(insights.get("decisions"), list):
+            clean_decisions = []
+            for dec in insights["decisions"][:8]:
+                if not isinstance(dec, dict):
+                    continue
+                dec_text = " ".join(str(dec.get("text") or "").split())[:400]
+                if not dec_text:
+                    continue
+                item = {"text": dec_text}
+                owner = _clean_meta_tag(dec.get("owner"))
+                if owner:
+                    item["owner"] = owner
+                start_ms = dec.get("start_ms")
+                if (not isinstance(start_ms, bool) and isinstance(start_ms, (int, float))
+                        and math.isfinite(start_ms) and start_ms >= 0):
+                    item["start_ms"] = int(round(start_ms))
+                segment_id = dec.get("segment_id")
+                if isinstance(segment_id, str) and segment_id.strip():
+                    item["segment_id"] = segment_id.strip()[:120]
+                clean_decisions.append(item)
+            metadata["tina_decisions"] = clean_decisions if clean_decisions else None
+        if isinstance(insights, dict) and isinstance(insights.get("action_item_records"), list):
+            clean_actions = []
+            for act in insights["action_item_records"][:8]:
+                if not isinstance(act, dict):
+                    continue
+                act_text = " ".join(str(act.get("text") or "").split())[:400]
+                if not act_text:
+                    continue
+                item = {"text": act_text}
+                owner = _clean_meta_tag(act.get("owner"))
+                if owner:
+                    item["owner"] = owner
+                due = _clean_meta_tag(act.get("due"))
+                if due:
+                    item["due"] = due
+                start_ms = act.get("start_ms")
+                if (not isinstance(start_ms, bool) and isinstance(start_ms, (int, float))
+                        and math.isfinite(start_ms) and start_ms >= 0):
+                    item["start_ms"] = int(round(start_ms))
+                segment_id = act.get("segment_id")
+                if isinstance(segment_id, str) and segment_id.strip():
+                    item["segment_id"] = segment_id.strip()[:120]
+                clean_actions.append(item)
+            metadata["tina_action_items"] = clean_actions if clean_actions else None
+        if isinstance(insights, dict) and isinstance(insights.get("summary_claims"), list):
+            clean_claims = []
+            for cl in insights["summary_claims"][:8]:
+                if not isinstance(cl, dict):
+                    continue
+                # Store a compact 180-char prefix for citation binding so long Vietnamese recaps stay well
+                # under meeting-api's 16KB ASCII-escaped metadata ceiling.
+                cl_text = " ".join(str(cl.get("text") or "").split())[:180]
+                if not cl_text:
+                    continue
+                item = {"text": cl_text}
+                cl_title = " ".join(str(cl.get("title") or "").split()).strip(" :–—-")[:80]
+                if cl_title:
+                    item["title"] = cl_title
+                start_ms = cl.get("start_ms")
+                if (not isinstance(start_ms, bool) and isinstance(start_ms, (int, float))
+                        and math.isfinite(start_ms) and start_ms >= 0):
+                    item["start_ms"] = int(round(start_ms))
+                segment_id = cl.get("segment_id")
+                if isinstance(segment_id, str) and segment_id.strip():
+                    item["segment_id"] = segment_id.strip()[:120]
+                clean_claims.append(item)
+            metadata["tina_summary_claims"] = clean_claims if clean_claims else None
+        if isinstance(insights, dict) and isinstance(insights.get("question_records"), list):
+            clean_questions = []
+            for q in insights["question_records"][:8]:
+                if not isinstance(q, dict):
+                    continue
+                q_text = " ".join(str(q.get("text") or "").split())[:400]
+                if not q_text:
+                    continue
+                q_status = "answered" if str(q.get("status") or "").strip().lower() == "answered" else "open"
+                item = {"text": q_text, "status": q_status}
+                if q_status == "answered":
+                    ans = " ".join(str(q.get("answer_summary") or "").split())[:400]
+                    if ans and ans.casefold() not in _placeholder_meta:
+                        item["answer_summary"] = ans
+                start_ms = q.get("start_ms")
+                if (not isinstance(start_ms, bool) and isinstance(start_ms, (int, float))
+                        and math.isfinite(start_ms) and start_ms >= 0):
+                    item["start_ms"] = int(round(start_ms))
+                segment_id = q.get("segment_id")
+                if isinstance(segment_id, str) and segment_id.strip():
+                    item["segment_id"] = segment_id.strip()[:120]
+                clean_questions.append(item)
+            metadata["tina_questions"] = clean_questions if clean_questions else None
+        if isinstance(insights, dict) and "sentiment" in insights:
+            raw_sent = insights.get("sentiment")
+            if isinstance(raw_sent, dict):
+                p_raw = raw_sent.get("positive_pct")
+                n_raw = raw_sent.get("neutral_pct")
+                g_raw = raw_sent.get("negative_pct")
+                if all(
+                    not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v)
+                    for v in (p_raw, n_raw, g_raw)
+                ):
+                    pos_i = max(0, min(100, int(round(p_raw))))
+                    neu_i = max(0, min(100, int(round(n_raw))))
+                    neg_i = max(0, min(100, int(round(g_raw))))
+                    tot = pos_i + neu_i + neg_i
+                    if tot <= 0:
+                        pos_i, neu_i, neg_i = 0, 100, 0
+                    elif tot != 100:
+                        neu_i = max(0, 100 - pos_i - neg_i)
+                        if pos_i + neu_i + neg_i != 100:
+                            pos_i = max(0, 100 - neg_i)
+                            neu_i = 0
+                    clean_moments = []
+                    for mom in (raw_sent.get("moments") or [])[:8]:
+                        if not isinstance(mom, dict):
+                            continue
+                        pol = str(mom.get("polarity") or "").strip().lower()
+                        if pol not in ("positive", "negative"):
+                            continue
+                        reason = " ".join(str(mom.get("reason") or "").split())[:180]
+                        if not reason:
+                            continue
+                        item = {"polarity": pol, "reason": reason}
+                        start_ms = mom.get("start_ms")
+                        if (not isinstance(start_ms, bool) and isinstance(start_ms, (int, float))
+                                and math.isfinite(start_ms) and start_ms >= 0):
+                            item["start_ms"] = int(round(start_ms))
+                        segment_id = mom.get("segment_id")
+                        if isinstance(segment_id, str) and segment_id.strip():
+                            item["segment_id"] = segment_id.strip()[:120]
+                        clean_moments.append(item)
+                    metadata["tina_sentiment"] = {
+                        "positive_pct": pos_i,
+                        "neutral_pct": neu_i,
+                        "negative_pct": neg_i,
+                        "moments": clean_moments,
+                    }
+                else:
+                    metadata["tina_sentiment"] = None
+            else:
+                metadata["tina_sentiment"] = None
+        if metadata:
+            # meeting-api's check_metadata_bounds caps merged metadata at 16KB using json.dumps (ensure_ascii=True,
+            # so Vietnamese accented characters count as 6 bytes each). Fit inside a 14KB budget proactively by
+            # trimming verbose text before dropping lowest-priority keys, rather than hitting 413 and losing all 5.
+            def _meta_bytes(obj: dict) -> int:
+                return len(json.dumps(obj).encode("utf-8"))
+
+            if _meta_bytes(metadata) > 14_000:
+                for cap in (200, 120):
+                    if _meta_bytes(metadata) <= 14_000:
+                        break
+                    for mkey, fields in (
+                        ("tina_chapters", ("summary",)),
+                        ("tina_questions", ("answer_summary", "text")),
+                        ("tina_action_items", ("text",)),
+                        ("tina_decisions", ("text",)),
+                        ("tina_summary_claims", ("text",)),
+                    ):
+                        rows = metadata.get(mkey)
+                        if not isinstance(rows, list):
+                            continue
+                        for row in rows:
+                            for fname in fields:
+                                if isinstance(row.get(fname), str) and len(row[fname]) > cap:
+                                    row[fname] = row[fname][:cap].rstrip()
+                    sent_meta = metadata.get("tina_sentiment")
+                    if isinstance(sent_meta, dict) and isinstance(sent_meta.get("moments"), list):
+                        for mom in sent_meta["moments"]:
+                            if isinstance(mom, dict) and isinstance(mom.get("reason"), str) and len(mom["reason"]) > cap:
+                                mom["reason"] = mom["reason"][:cap].rstrip()
+                for drop_key in ("tina_sentiment", "tina_summary_claims", "tina_questions", "tina_chapters"):
+                    if _meta_bytes(metadata) <= 14_000:
+                        break
+                    if metadata.get(drop_key) is not None:
+                        metadata.pop(drop_key, None)
+            if metadata:
+                annotate_body["metadata"] = metadata
         status, _ = common.http(
             "POST", f"{common.meetings_door()}/meetings/{mid}/annotate",
             {"X-API-Key": common.user_api_key(uid)}, annotate_body)
         if status == 413 and "metadata" in annotate_body:
-            # Never let optional chapter metadata block saving the summary or sending follow-up mail
-            # if the meeting already carries near-16KB caller metadata.
-            status, _ = common.http(
-                "POST", f"{common.meetings_door()}/meetings/{mid}/annotate",
-                {"X-API-Key": common.user_api_key(uid)}, {"summary": report})
+            # If caller's pre-existing metadata leaves too little room for all 5 recap keys, try saving
+            # only the core decisions + action items before falling back to summary-only.
+            core_meta = {
+                k: annotate_body["metadata"][k]
+                for k in ("tina_decisions", "tina_action_items")
+                if k in annotate_body["metadata"]
+            }
+            if core_meta and core_meta != annotate_body["metadata"]:
+                status, _ = common.http(
+                    "POST", f"{common.meetings_door()}/meetings/{mid}/annotate",
+                    {"X-API-Key": common.user_api_key(uid)}, {"summary": report, "metadata": core_meta})
+            if status == 413:
+                status, _ = common.http(
+                    "POST", f"{common.meetings_door()}/meetings/{mid}/annotate",
+                    {"X-API-Key": common.user_api_key(uid)}, {"summary": report})
         if status != 200:
             raise StepError("Cannot save meeting summary", retryable=status >= 500)
         ctx.scratch["summary_saved"] = True

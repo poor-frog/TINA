@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+from urllib.parse import urlsplit
 
 from botocore.exceptions import ClientError
 
@@ -20,7 +21,7 @@ from .workspace_tasks import WorkspaceTask, parse_workspace_request, select_work
 _WORKSPACE_ALLOWED_ENV_FIELDS = frozenset({
     "HOME", "TINA_OWNER", "TINA_UNIT_ID", "TINA_UNIT_TRIGGER", "TINA_UNIT_IN_TOPIC",
     "TINA_UNIT_OUT_TOPIC", "TINA_START", "TINA_MOUNTS", "TINA_WORKSPACE_PATH",
-    "TINA_CHAT_SESSION", "TINA_RUNNER", "TINA_CODEX_AUTH_MODE",
+    "TINA_CHAT_SESSION", "TINA_TURN_NONCE", "TINA_RUNNER", "TINA_CODEX_AUTH_MODE",
     "TINA_AGENT_MODEL", "TINA_AGENT_EFFORT",
     "TINA_LLM_PROVIDER", "TINA_LLM_MODEL", "TINA_LLM_BASE_URL", "TINA_LLM_API_KEY",
     "TINA_PRINCIPAL_NAME", "TINA_PRINCIPAL_EMAIL", "TINA_AGENT_REACH_URL", "TINA_UNIT_TOOLS",
@@ -40,7 +41,7 @@ _WORKSPACE_ALLOWED_ENV_FIELDS = frozenset({
 _NOVA_FIELDS = frozenset({
     "TINA_OWNER", "TINA_UNIT_ID", "TINA_UNIT_TRIGGER", "TINA_UNIT_IN_TOPIC",
     "TINA_UNIT_OUT_TOPIC", "TINA_START", "TINA_MOUNTS", "TINA_WORKSPACE_PATH",
-    "TINA_CHAT_SESSION", "TINA_RUNNER", "TINA_PRINCIPAL_NAME", "TINA_PRINCIPAL_EMAIL",
+    "TINA_CHAT_SESSION", "TINA_TURN_NONCE", "TINA_RUNNER", "TINA_PRINCIPAL_NAME", "TINA_PRINCIPAL_EMAIL",
     "TINA_AGENT_REACH_URL", "TINA_UNIT_TOOLS",
 })
 _NOVA_MODEL = "amazon.nova-lite-v1:0"
@@ -115,6 +116,33 @@ def _encode_dotenv(env: dict[str, str]) -> bytes:
     ):
         raise ValueError("Fargate workload environment requires single-line dotenv values")
     return "".join(f"{name}={value}\n" for name, value in sorted(env.items())).encode()
+
+
+_LOCAL_EMULATOR_HOSTS = frozenset({"floci", "localhost", "127.0.0.1", "host.docker.internal"})
+
+
+def _inline_env_fallback_enabled() -> bool:
+    """Opt-in fallback for local AWS emulators (e.g. Floci) that do not fetch S3 environmentFiles.
+
+    Fail-closed on real AWS: requires BOTH explicit RUNTIME_ECS_INLINE_ENV_FALLBACK=1 AND an
+    http:// AWS_ENDPOINT_URL pointing to a local emulator host (never unset, never amazonaws.com).
+    """
+    if (os.environ.get("RUNTIME_ECS_INLINE_ENV_FALLBACK") or "").strip().lower() not in {"1", "true", "yes"}:
+        return False
+    raw_ep = (os.environ.get("AWS_ENDPOINT_URL") or "").strip()
+    if not raw_ep:
+        return False
+    parsed = urlsplit(raw_ep)
+    return (
+        parsed.scheme == "http"
+        and parsed.username is None
+        and parsed.password is None
+        and (parsed.hostname or "").lower() in _LOCAL_EMULATOR_HOSTS
+    )
+
+
+def _inline_env_pairs(env: dict[str, str]) -> list[dict[str, str]]:
+    return [{"name": k, "value": v} for k, v in sorted(env.items())]
 
 
 class ECSBackend:
@@ -242,6 +270,7 @@ class ECSBackend:
         sidecar = []
         sync_key: str | None = None
         sync_payload: bytes | None = None
+        sync_env: dict[str, str] | None = None
         if env.get("TINA_WORKSPACE_ATTEMPT"):
             allow_multi = self.dynamic_workspace is not None or self.s3_workspace is not None
             native_nova = env.get("TINA_RUNNER") == "bedrock-workspace"
@@ -367,6 +396,18 @@ class ECSBackend:
         owner_tag = (env.get("TINA_OWNER") or "").strip()
         if owner_tag:
             tags.append({"key": "tina:runtime-owner", "value": owner_tag})
+        primary_override: dict = {
+            "name": container,
+            "environmentFiles": [
+                {"type": "s3", "value": f"arn:{self.partition}:s3:::{self.bucket}/{key}"},
+            ],
+        }
+        if _inline_env_fallback_enabled():
+            primary_override["environment"] = _inline_env_pairs(env)
+            if sync_env is not None:
+                for entry in sidecar:
+                    if entry.get("name") == "sync":
+                        entry["environment"] = _inline_env_pairs(sync_env)
         response = self.ecs.run_task(
             cluster=self.cluster, taskDefinition=definition,
             launchType="FARGATE", platformVersion="1.4.0", count=1,
@@ -374,9 +415,7 @@ class ECSBackend:
             networkConfiguration={"awsvpcConfiguration": {
                 "subnets": self.subnets, "securityGroups": security_groups, "assignPublicIp": "DISABLED",
             }},
-            overrides={"containerOverrides": [{"name": container, "environmentFiles": [
-                {"type": "s3", "value": f"arn:{self.partition}:s3:::{self.bucket}/{key}"},
-            ]}, *sidecar]},
+            overrides={"containerOverrides": [primary_override, *sidecar]},
             tags=tags,
         )
         if container == "worker" and response.get("failures") and not response.get("tasks"):

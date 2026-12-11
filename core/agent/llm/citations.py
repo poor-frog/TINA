@@ -6,6 +6,9 @@ import json
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 _REF = re.compile(r'turn\d+(?:search|view|fetch)\d+')
+_SAFE_ASCII_HOST_RE = re.compile(r'^[A-Za-z0-9.-]+$')
+_SAFE_IPV6_NETLOC_RE = re.compile(r'^\[[0-9A-Fa-f:.]+\](?::[0-9]{1,5})?$')
+_UNSAFE_NETLOC_CHARS = frozenset('()[]<>"\'`{}@ \t\r\n\\')
 _INLINE = re.compile(
     r'(?P<ticks>`+)(?!`)[\s\S]*?(?<!`)(?P=ticks)(?!`)'
     r'|!?\[[^\]\n]*\]\((?:[^()\n]|\([^()\n]*\))*\)'
@@ -23,10 +26,19 @@ def safe_web_source(value):
     try:
         parsed = urlsplit(url)
         if (parsed.scheme.lower() not in ('http', 'https') or not parsed.hostname
-                or parsed.username is not None or any(c.isspace() for c in parsed.netloc)):
+                or parsed.username is not None or parsed.password is not None):
             return None
         parsed.port  # Validate malformed and out-of-range ports before displaying a link.
-    except ValueError:
+        if parsed.netloc.startswith('['):
+            if not _SAFE_IPV6_NETLOC_RE.fullmatch(parsed.netloc):
+                return None
+        else:
+            if any(c in _UNSAFE_NETLOC_CHARS for c in parsed.netloc):
+                return None
+            ascii_host = parsed.hostname.encode('idna').decode('ascii')
+            if not _SAFE_ASCII_HOST_RE.fullmatch(ascii_host):
+                return None
+    except (ValueError, UnicodeError):
         return None
     safe = "/:@!$&'*+,;=%-._~"
     url = urlunsplit((parsed.scheme, parsed.netloc, quote(parsed.path, safe=safe),

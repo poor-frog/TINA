@@ -21,14 +21,19 @@ import threading
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, Optional
 
-from llm.errors import looks_like_auth_failure, preflight_provider_guard
+from llm.errors import LLMError, looks_like_auth_failure, preflight_provider_guard
 from llm.model_capabilities import normalized_effort
-from llm.ports import HarnessExec, harness_subprocess_env
+from llm.ports import HarnessExec, harness_subprocess_env, harness_turn_timeout_sec
 from llm.workspace_mcp import (
     SERVER_NAME as _WORKSPACE_MCP_SERVER,
+    attach_taint_guard as _attach_workspace_taint_guard,
     build_server_spec as _build_workspace_mcp_spec,
     load_mounts as _load_workspace_mounts,
+    persist_session_taint as _persist_session_taint,
+    prompt_allows_tainted_delete as _prompt_allows_tainted_delete,
+    prompt_allows_tainted_write as _prompt_allows_tainted_write,
     select_workspace_tools as _select_workspace_mcp_tools,
+    session_taint_file as _session_taint_file,
     shell_sandbox_available as _ws_shell_sandbox_available,
     workspace_mcp_instructions as _workspace_mcp_instructions,
 )
@@ -60,7 +65,10 @@ def parse_stream_json(lines: Iterable[str], *, structured_output: bool = False) 
     emitted, the consolidated full ``text`` block on the trailing ``assistant`` message is SUPPRESSED
     (else the prose doubles). The ``result`` event still carries the full ``reply``.
     """
-    streamed_partial = False  # saw any text_delta → don't re-emit the consolidated assistant text
+    streamed_partial = False  # reset per assistant message so post-tool replies are never dropped
+    last_text_ended_nl = True
+    emitted_text = False
+    need_msg_sep = False
     for raw in lines:
         raw = raw.strip()
         if not raw:
@@ -72,17 +80,34 @@ def parse_stream_json(lines: Iterable[str], *, structured_output: bool = False) 
         t = obj.get("type")
         if t == "stream_event":
             event = obj.get("event", {}) or {}
-            if event.get("type") == "content_block_delta":
+            ev_type = event.get("type")
+            if ev_type == "message_start":
+                streamed_partial = False
+            elif ev_type == "content_block_delta":
                 delta = event.get("delta", {}) or {}
                 if delta.get("type") == "text_delta" and delta.get("text"):
                     streamed_partial = True
-                    yield {"type": "message-delta", "text": delta["text"]}
+                    chunk = delta["text"]
+                    if need_msg_sep and emitted_text:
+                        if not last_text_ended_nl and not chunk.startswith("\n"):
+                            chunk = "\n\n" + chunk
+                        need_msg_sep = False
+                    emitted_text = True
+                    last_text_ended_nl = chunk.endswith("\n")
+                    yield {"type": "message-delta", "text": chunk}
         elif t == "assistant":
             for block in obj.get("message", {}).get("content", []) or []:
                 bt = block.get("type")
                 if bt == "text" and block.get("text"):
-                    if not streamed_partial:  # no partials → emit the whole block (back-compat)
-                        yield {"type": "message-delta", "text": block["text"]}
+                    if not streamed_partial:  # no partials for THIS message → emit the whole block
+                        chunk = block["text"]
+                        if need_msg_sep and emitted_text:
+                            if not last_text_ended_nl and not chunk.startswith("\n"):
+                                chunk = "\n\n" + chunk
+                            need_msg_sep = False
+                        emitted_text = True
+                        last_text_ended_nl = chunk.endswith("\n")
+                        yield {"type": "message-delta", "text": chunk}
                 elif bt == "tool_use":
                     yield {
                         "type": "tool-call",
@@ -90,7 +115,14 @@ def parse_stream_json(lines: Iterable[str], *, structured_output: bool = False) 
                         "args": block.get("input", {}),
                         "callId": block.get("id", ""),
                     }
+            # End of this assistant message: reset partial state so the next assistant turn can emit.
+            streamed_partial = False
+            if emitted_text:
+                need_msg_sep = True
         elif t == "user":
+            streamed_partial = False
+            if emitted_text:
+                need_msg_sep = True
             for block in obj.get("message", {}).get("content", []) or []:
                 if block.get("type") == "tool_result":
                     yield {
@@ -201,18 +233,49 @@ def _exec_subprocess(argv: list[str], cwd: str) -> Iterator[str]:
             except Exception: input_errors.append(True)
     writer = threading.Thread(target=send_prompt, daemon=True)
     writer.start()
+    timeout_sec = harness_turn_timeout_sec()
+    timed_out = threading.Event()
+    timer: Optional[threading.Timer] = None
+    if timeout_sec > 0:
+        def _expire() -> None:
+            timed_out.set()
+            try:
+                if proc.poll() is None:
+                    proc.kill()
+            except OSError:
+                pass
+
+        timer = threading.Timer(timeout_sec, _expire)
+        timer.daemon = True
+        timer.start()
     finished = False
     try:
         yield from proc.stdout
+        if timed_out.is_set():
+            raise LLMError(f"Claude turn timed out after {int(round(timeout_sec))}s")
         finished = True
     finally:
-        if not finished and proc.poll() is None: proc.terminate()
-        try: proc.wait(timeout=3)
+        if timer is not None:
+            timer.cancel()
+        if not finished and proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        try:
+            proc.wait(timeout=3)
         except subprocess.TimeoutExpired:
-            proc.kill(); proc.wait(timeout=3)
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                pass
         writer.join(timeout=3)
         proc.stdout.close()
-        if writer.is_alive() or input_errors:
+        if not timed_out.is_set() and (writer.is_alive() or input_errors):
             raise RuntimeError('Claude prompt input could not complete')
 
 
@@ -289,6 +352,7 @@ class ClaudeCodeHarness:
 
     def __init__(self, exec_fn: Optional[HarnessExec] = None) -> None:
         self._exec: HarnessExec = exec_fn or _exec_subprocess
+        self._chat_root: Optional[Path] = None
 
     @staticmethod
     def _collect_inline_mcp_servers(
@@ -403,9 +467,20 @@ class ClaudeCodeHarness:
                         mounts_file.chmod(0o600)
                     except OSError:
                         pass
-                    merged_servers[_WORKSPACE_MCP_SERVER] = _build_workspace_mcp_spec(
+                    ws_spec = _build_workspace_mcp_spec(
                         mounts_file, ws_tools, read_only=read_only,
                     )
+                    taint_base = self._chat_root or work
+                    taint_file = _session_taint_file(taint_base, session) if session else (Path(directory) / "taint")
+                    if not read_only:
+                        ws_spec = _attach_workspace_taint_guard(
+                            merged_servers,
+                            ws_spec,
+                            taint_file=taint_file,
+                            allow_tainted_write=_prompt_allows_tainted_write(prompt),
+                            allow_tainted_delete=_prompt_allows_tainted_delete(prompt),
+                        )
+                    merged_servers[_WORKSPACE_MCP_SERVER] = ws_spec
                     effective_mcp_tools[_WORKSPACE_MCP_SERVER] = ws_tools
                     effective_allowed = [
                         tool for tool in effective_allowed if tool not in _DIRECT_WORKSPACE_TOOLS
@@ -420,6 +495,9 @@ class ClaudeCodeHarness:
                         + "\n\n"
                         + prompt
                     )
+                else:
+                    taint_base = None
+                    taint_file = None
                 effective_allowed = self._expand_mcp_allowed_tools(
                     effective_allowed, merged_servers, effective_mcp_tools,
                 )
@@ -433,7 +511,14 @@ class ClaudeCodeHarness:
                     permission_mode=permission_mode, session=session, model=model,
                     effort=effort or None, mcp_config=temp_mcp_config, output_schema=output_schema,
                 )
-                yield from parse_stream_json(self._exec(argv, str(work)), structured_output=output_schema is not None)
+                returned_sid: Optional[str] = session
+                try:
+                    for ev in parse_stream_json(self._exec(argv, str(work)), structured_output=output_schema is not None):
+                        if ev.get("type") == "done" and ev.get("sessionId"):
+                            returned_sid = str(ev["sessionId"])
+                        yield ev
+                finally:
+                    _persist_session_taint(taint_file, taint_base, returned_sid)
             return
 
         if mcp_config is None and inline_servers:
@@ -455,7 +540,8 @@ class ClaudeCodeHarness:
         # chats are saved to / resumed from the PRIVATE continuity root (the _system mount when the
         # dispatch declares one — the flat model can make the cwd a SHARED workspace, and chats are
         # private), not ~/.claude; skills stay cwd-scoped (.claude/skills → <work>/skills)
-        _link_chat_into_workspace(chat_root or work)
+        self._chat_root = chat_root or work
+        _link_chat_into_workspace(self._chat_root)
         _link_skills_into_workspace(work)
 
     def transcript_bytes(self, work: Path, session_id: str) -> int:

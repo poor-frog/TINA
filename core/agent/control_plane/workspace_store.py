@@ -20,6 +20,7 @@ import time
 from typing import Any, AsyncIterator, Iterator, Optional
 import uuid
 
+from shared.adapters import WorkspaceBusyError
 from shared.s3_workspace import (
     SyncState,
     _is_not_found,
@@ -63,7 +64,9 @@ class S3WorkspaceStore:
         self._states: dict[str, SyncState] = {}
         self._checked_at: dict[str, float] = {}
         self._state_etags: dict[str, tuple[Optional[str], float]] = {}
+        self._state_snapshots: dict[str, dict[str, Any]] = {}
         self._draft_etags: dict[tuple[str, str], tuple[Optional[str], float]] = {}
+        self._legacy_invites_scanned = False
         self.root.mkdir(parents=True, exist_ok=True)
 
     @classmethod
@@ -102,9 +105,15 @@ class S3WorkspaceStore:
             return self._redis_client
 
     @staticmethod
-    def _try_acquire_lock(client: Any, lock_key: str, token: str) -> Optional[bool]:
+    def _lock_ttl_ms(timeout: float, ttl: Optional[float] = None) -> int:
+        if ttl is not None:
+            return max(5_000, int(ttl * 1000))
+        return max(30_000, int(max(timeout, 0.0) * 1000) + 10_000)
+
+    @staticmethod
+    def _try_acquire_lock(client: Any, lock_key: str, token: str, *, ttl_ms: int = 30000) -> Optional[bool]:
         try:
-            return bool(client.set(lock_key, token, nx=True, px=30000))
+            return bool(client.set(lock_key, token, nx=True, px=ttl_ms))
         except Exception:  # noqa: BLE001
             return None
 
@@ -120,19 +129,20 @@ class S3WorkspaceStore:
             pass
 
     @contextlib.contextmanager
-    def distributed_lock(self, key: str, *, timeout: float = 25.0) -> Iterator[None]:
-        """Cross-replica Valkey mutex (falls back to in-process lock when Redis unavailable)."""
+    def distributed_lock(self, key: str, *, timeout: float = 25.0, ttl: Optional[float] = None) -> Iterator[None]:
+        """Cross-replica Valkey mutex — fails CLOSED (WorkspaceBusyError) on contention timeout."""
         client = self._redis()
         if client is None:
             yield
             return
         lock_key = f"tina:ws-lock:{key}"
         token = uuid.uuid4().hex
+        ttl_ms = self._lock_ttl_ms(timeout, ttl)
         deadline = time.monotonic() + timeout
         acquired = False
         timed_out = False
         while time.monotonic() < deadline:
-            status = self._try_acquire_lock(client, lock_key, token)
+            status = self._try_acquire_lock(client, lock_key, token, ttl_ms=ttl_ms)
             if status is True:
                 acquired = True
                 break
@@ -142,7 +152,8 @@ class S3WorkspaceStore:
         else:
             timed_out = True
         if timed_out and not acquired:
-            log.warning("distributed_lock timeout key=%s timeout=%.1fs", key, timeout)
+            log.warning("distributed_lock timeout key=%s timeout=%.1fs ttl_ms=%d", key, timeout, ttl_ms)
+            raise WorkspaceBusyError(f"distributed lock busy after {timeout:.1f}s: {key}")
         try:
             yield
         finally:
@@ -150,20 +161,23 @@ class S3WorkspaceStore:
                 self._release_lock(client, lock_key, token)
 
     @contextlib.asynccontextmanager
-    async def async_distributed_lock(self, key: str, *, timeout: float = 25.0) -> AsyncIterator[None]:
-        """Non-blocking cross-replica Valkey mutex for async middleware without stalling the event loop."""
+    async def async_distributed_lock(
+        self, key: str, *, timeout: float = 25.0, ttl: Optional[float] = None,
+    ) -> AsyncIterator[None]:
+        """Non-blocking cross-replica Valkey mutex — fails CLOSED (WorkspaceBusyError) on timeout."""
         client = await asyncio.to_thread(self._redis)
         if client is None:
             yield
             return
         lock_key = f"tina:ws-lock:{key}"
         token = uuid.uuid4().hex
+        ttl_ms = self._lock_ttl_ms(timeout, ttl)
         deadline = time.monotonic() + timeout
         acquired = False
         timed_out = False
         while time.monotonic() < deadline:
             acquire_task = asyncio.create_task(
-                asyncio.to_thread(self._try_acquire_lock, client, lock_key, token),
+                asyncio.to_thread(self._try_acquire_lock, client, lock_key, token, ttl_ms=ttl_ms),
             )
             try:
                 status = await asyncio.shield(acquire_task)
@@ -185,7 +199,8 @@ class S3WorkspaceStore:
         else:
             timed_out = True
         if timed_out and not acquired:
-            log.warning("async_distributed_lock timeout key=%s timeout=%.1fs", key, timeout)
+            log.warning("async_distributed_lock timeout key=%s timeout=%.1fs ttl_ms=%d", key, timeout, ttl_ms)
+            raise WorkspaceBusyError(f"distributed lock busy after {timeout:.1f}s: {key}")
         try:
             yield
         finally:
@@ -222,11 +237,24 @@ class S3WorkspaceStore:
             etag = resp.get("ETag")
             dest = self._state_file(subject)
             dest.parent.mkdir(parents=True, exist_ok=True)
-            tmp = dest.with_suffix(".json.tmp")
-            tmp.write_bytes(body)
-            os.replace(tmp, dest)
+            tmp = dest.with_suffix(f".{uuid.uuid4().hex[:8]}.tmp")
+            try:
+                tmp.write_bytes(body)
+                os.replace(tmp, dest)
+            finally:
+                if tmp.exists():
+                    tmp.unlink(missing_ok=True)
+            parsed_snap: Optional[dict[str, Any]] = None
+            try:
+                doc = json.loads(body.decode("utf-8"))
+                if isinstance(doc, dict):
+                    parsed_snap = doc
+            except (UnicodeDecodeError, ValueError):
+                pass
             with self._lock:
                 self._state_etags[subject] = (etag, time.monotonic())
+                if parsed_snap is not None:
+                    self._state_snapshots[subject] = parsed_snap
         except Exception as exc:
             code, status = _s3_error_code(exc)
             if status == 304 or code == "304":
@@ -236,8 +264,62 @@ class S3WorkspaceStore:
             if _is_not_found(exc):
                 with self._lock:
                     self._state_etags[subject] = (None, time.monotonic())
+                    self._state_snapshots.pop(subject, None)
                 return
             raise
+
+    @staticmethod
+    def _atomic_write_bytes(dest: Path, raw: bytes) -> None:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_suffix(f".{uuid.uuid4().hex[:8]}.tmp")
+        try:
+            tmp.write_bytes(raw)
+            os.replace(tmp, dest)
+        finally:
+            if tmp.exists():
+                tmp.unlink(missing_ok=True)
+
+    @staticmethod
+    def _merge_attach_state(
+        base: Optional[dict[str, Any]],
+        local: dict[str, Any],
+        remote: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Three-way merge attach ``state.json`` on S3 CAS 412 so concurrent replicas keep disjoint slots."""
+        merged = dict(remote)
+        remote_slots = remote.get("slots") if isinstance(remote.get("slots"), dict) else {}
+        local_slots = local.get("slots") if isinstance(local.get("slots"), dict) else {}
+        if isinstance(base, dict):
+            base_slots = base.get("slots") if isinstance(base.get("slots"), dict) else {}
+            removed = set(base_slots) - set(local_slots)
+            merged_slots = {k: v for k, v in remote_slots.items() if k not in removed}
+            for k, v in local_slots.items():
+                if k not in base_slots or base_slots[k] != v:
+                    merged_slots[k] = v
+            if merged_slots or "slots" in local or "slots" in remote:
+                merged["slots"] = merged_slots
+            if isinstance(local.get("active_set"), list) and isinstance(remote.get("active_set"), list):
+                base_as = base.get("active_set") if isinstance(base.get("active_set"), list) else []
+                removed_as = set(base_as) - set(local["active_set"])
+                merged_as = [s for s in remote["active_set"] if s not in removed_as]
+                for s in local["active_set"]:
+                    if s not in base_as and s not in merged_as:
+                        merged_as.append(s)
+                merged["active_set"] = merged_as
+            for k, v in local.items():
+                if k in ("slots", "active_set"):
+                    continue
+                if base.get(k) != v:
+                    merged[k] = v
+        else:
+            merged_slots = dict(remote_slots)
+            merged_slots.update(local_slots)
+            if merged_slots or "slots" in local or "slots" in remote:
+                merged["slots"] = merged_slots
+            for k, v in local.items():
+                if k != "slots":
+                    merged[k] = v
+        return merged
 
     def push_attach_state(self, subject: str) -> None:
         if not subject or not subject.isdecimal():
@@ -245,18 +327,68 @@ class S3WorkspaceStore:
         src = self._state_file(subject)
         if not src.exists():
             return
-        body = src.read_bytes()
         s3_key = f"users/{subject}/attached/state.json"
-        put_kwargs: dict[str, Any] = {
-            "Bucket": self.bucket,
-            "Key": s3_key,
-            "Body": body,
-            "ContentType": "application/json",
-            **_kms_kwargs(self.kms_key_id),
-        }
-        resp = self.s3.put_object(**put_kwargs)
-        with self._lock:
-            self._state_etags[subject] = (resp.get("ETag"), time.monotonic())
+        for attempt in range(_MAX_STATE_CAS):
+            body = src.read_bytes()
+            with self._lock:
+                cached_etag, _ = self._state_etags.get(subject, (None, 0.0))
+                base_snap = self._state_snapshots.get(subject)
+            put_kwargs: dict[str, Any] = {
+                "Bucket": self.bucket,
+                "Key": s3_key,
+                "Body": body,
+                "ContentType": "application/json",
+                **_kms_kwargs(self.kms_key_id),
+            }
+            if cached_etag is None:
+                put_kwargs["IfNoneMatch"] = "*"
+            else:
+                put_kwargs["IfMatch"] = cached_etag
+            try:
+                resp = self.s3.put_object(**put_kwargs)
+                parsed_doc: Optional[dict[str, Any]] = None
+                try:
+                    doc = json.loads(body.decode("utf-8"))
+                    if isinstance(doc, dict):
+                        parsed_doc = doc
+                except (UnicodeDecodeError, ValueError):
+                    pass
+                with self._lock:
+                    self._state_etags[subject] = (resp.get("ETag"), time.monotonic())
+                    if parsed_doc is not None:
+                        self._state_snapshots[subject] = parsed_doc
+                return
+            except Exception as exc:
+                if not _is_precondition_failed(exc) or attempt == _MAX_STATE_CAS - 1:
+                    raise
+                log.info("S3 CAS conflict on attach state %s (attempt %d/%d) — merging",
+                         subject, attempt + 1, _MAX_STATE_CAS)
+                remote_resp = self.s3.get_object(Bucket=self.bucket, Key=s3_key)
+                remote_etag = remote_resp.get("ETag")
+                remote_raw = remote_resp["Body"].read()
+                if remote_raw == body:
+                    try:
+                        same_doc = json.loads(remote_raw.decode("utf-8"))
+                    except (UnicodeDecodeError, ValueError):
+                        same_doc = None
+                    with self._lock:
+                        self._state_etags[subject] = (remote_etag, time.monotonic())
+                        if isinstance(same_doc, dict):
+                            self._state_snapshots[subject] = same_doc
+                    return
+                try:
+                    local_doc = json.loads(body.decode("utf-8"))
+                    remote_doc = json.loads(remote_raw.decode("utf-8"))
+                except (UnicodeDecodeError, ValueError):
+                    local_doc, remote_doc = None, None
+                if isinstance(local_doc, dict) and isinstance(remote_doc, dict):
+                    merged = self._merge_attach_state(base_snap, local_doc, remote_doc)
+                    self._atomic_write_bytes(src, json.dumps(merged, indent=2, sort_keys=True).encode("utf-8"))
+                    with self._lock:
+                        self._state_snapshots[subject] = remote_doc
+                with self._lock:
+                    self._state_etags[subject] = (remote_etag, time.monotonic())
+                time.sleep(0.03 * (attempt + 1))
 
     # ── post-meeting draft latest.json sync ──────────────────────────────────
 
@@ -313,23 +445,71 @@ class S3WorkspaceStore:
                 return
             raise
 
+    @staticmethod
+    def _remote_draft_supersedes(local_doc: dict[str, Any], remote_doc: dict[str, Any]) -> bool:
+        """True if remote ``latest.json`` represents a newer job or already-terminal state for the same job."""
+        local_id = local_doc.get("id")
+        remote_id = remote_doc.get("id")
+        if local_id and remote_id and local_id == remote_id:
+            return local_doc.get("status") == "running" and remote_doc.get("status") in ("completed", "failed")
+        local_exp = local_doc.get("expires_at")
+        remote_exp = remote_doc.get("expires_at")
+        if isinstance(local_exp, (int, float)) and isinstance(remote_exp, (int, float)):
+            return remote_exp > local_exp
+        return False
+
     def push_post_meeting_draft(self, subject: str, meeting_id: int | str, src: Path) -> None:
-        """Persist owner-scoped post-meeting draft state durably to KMS-encrypted S3."""
+        """Persist owner-scoped post-meeting draft state durably to KMS-encrypted S3 with CAS IfMatch."""
         s3_key = self._post_meeting_draft_key(subject, meeting_id)
         if s3_key is None or not src.exists():
             return
         cache_key = (subject, str(meeting_id).strip())
-        body = src.read_bytes()
-        put_kwargs: dict[str, Any] = {
-            "Bucket": self.bucket,
-            "Key": s3_key,
-            "Body": body,
-            "ContentType": "application/json",
-            **_kms_kwargs(self.kms_key_id),
-        }
-        resp = self.s3.put_object(**put_kwargs)
-        with self._lock:
-            self._draft_etags[cache_key] = (resp.get("ETag"), time.monotonic())
+        for attempt in range(_MAX_STATE_CAS):
+            body = src.read_bytes()
+            with self._lock:
+                cached_etag, _ = self._draft_etags.get(cache_key, (None, 0.0))
+            put_kwargs: dict[str, Any] = {
+                "Bucket": self.bucket,
+                "Key": s3_key,
+                "Body": body,
+                "ContentType": "application/json",
+                **_kms_kwargs(self.kms_key_id),
+            }
+            if cached_etag is None:
+                put_kwargs["IfNoneMatch"] = "*"
+            else:
+                put_kwargs["IfMatch"] = cached_etag
+            try:
+                resp = self.s3.put_object(**put_kwargs)
+                with self._lock:
+                    self._draft_etags[cache_key] = (resp.get("ETag"), time.monotonic())
+                return
+            except Exception as exc:
+                if not _is_precondition_failed(exc) or attempt == _MAX_STATE_CAS - 1:
+                    raise
+                log.info("S3 CAS conflict on post-meeting draft %s/%s (attempt %d/%d)",
+                         subject, meeting_id, attempt + 1, _MAX_STATE_CAS)
+                remote_resp = self.s3.get_object(Bucket=self.bucket, Key=s3_key)
+                remote_etag = remote_resp.get("ETag")
+                remote_raw = remote_resp["Body"].read()
+                if remote_raw == body:
+                    with self._lock:
+                        self._draft_etags[cache_key] = (remote_etag, time.monotonic())
+                    return
+                try:
+                    local_doc = json.loads(body.decode("utf-8"))
+                    remote_doc = json.loads(remote_raw.decode("utf-8"))
+                except (UnicodeDecodeError, ValueError):
+                    local_doc, remote_doc = None, None
+                if isinstance(local_doc, dict) and isinstance(remote_doc, dict):
+                    if self._remote_draft_supersedes(local_doc, remote_doc):
+                        self._atomic_write_bytes(src, remote_raw)
+                        with self._lock:
+                            self._draft_etags[cache_key] = (remote_etag, time.monotonic())
+                        return
+                with self._lock:
+                    self._draft_etags[cache_key] = (remote_etag, time.monotonic())
+                time.sleep(0.03 * (attempt + 1))
 
     # ── workspace directory sync ──────────────────────────────────────────────
 
@@ -408,17 +588,36 @@ class S3WorkspaceStore:
             **_kms_kwargs(self.kms_key_id),
         )
 
-    def sync_invite_target(self, token_hash: str) -> Optional[str]:
+    def sync_invite_target(self, token_hash: str, *, allow_legacy_scan: bool = False) -> Optional[str]:
+        if (
+            not isinstance(token_hash, str)
+            or len(token_hash) != 64
+            or any(ch not in "0123456789abcdef" for ch in token_hash)
+        ):
+            return None
         try:
             resp = self.s3.get_object(Bucket=self.bucket, Key=f"_invites/{token_hash}.json")
-            wid = str(json.loads(resp["Body"].read().decode("utf-8")).get("workspace_id") or "")
-            if wid:
+            wid = str(json.loads(resp["Body"].read().decode("utf-8")).get("workspace_id") or "").strip()
+            if (
+                wid
+                and "/" not in wid
+                and "\\" not in wid
+                and not wid.startswith((".", "_"))
+                and not wid.isdecimal()
+            ):
                 self.ensure_synced(self.root / wid, force=True)
                 return wid
+            return None
         except Exception as exc:
             if not _is_not_found(exc):
                 raise
-        # Fallback for pre-indexed shared wikis: sync all shared/* prefixes once
+        # Never fan out across all tenants' shared/* prefixes on unauthenticated preview misses.
+        if not allow_legacy_scan:
+            return None
+        with self._lock:
+            if self._legacy_invites_scanned:
+                return None
+            self._legacy_invites_scanned = True
         for wid in self.list_shared_workspaces():
             self.ensure_synced(self.root / wid, force=False)
         return None

@@ -18,7 +18,7 @@ def digest(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()).hexdigest()
 
 
-def canonical(meeting, data, rows):
+def canonical(meeting, data, rows, *, include_words=True):
     """Only durable finalized rows enter memory; temporary captions never become evidence."""
     if len(rows) > 2000 or sum(len(s.get("text", "")) for s in rows) > 500_000:
         raise ValueError("Meeting memory is limited to 2000 segments and 500000 source characters")
@@ -27,7 +27,7 @@ def canonical(meeting, data, rows):
               **{key: data.get(key) for key in ("transcript_edits", "speaker_registry", "recordings", "transcript_alignment", "transcript_diarization")}}
     source_revision = digest(source)
     previous = data.get("canonical_transcript") or {}
-    if previous.get("source_revision") == source_revision:
+    if include_words and previous.get("source_revision") == source_revision:
         return previous
     rows = sorted((s for s in rows if s.get("segment_id") and s.get("completed", True)
                    and all(type(s.get(k)) in (int, float) and math.isfinite(s[k]) for k in ("start", "end"))
@@ -36,7 +36,7 @@ def canonical(meeting, data, rows):
     doc = document({"id": meeting["id"], "status": meeting["status"], "segments": segments,
                     "recordings": data.get("recordings") or []}, data.get("transcript_edits") or {},
                    {s["segment_id"]: s.get("session_uid") for s in rows})
-    aligned = copy.deepcopy(data.get("transcript_alignment") or {})
+    aligned = copy.deepcopy(data.get("transcript_alignment") or {}) if include_words else {}
     entries = {s["speaker_id"]: s for s in view(data, meeting["id"])["speakers"]}
     if aligned.get("status") == "completed":
         attribute_alignment(meeting["id"], doc,
@@ -122,16 +122,28 @@ def project(meeting, data, rows):
     return {"canonical": canon, "memory": memory}
 
 
-def persist(meeting, data, rows):
-    """Called under the meeting lock; publish projection metadata in the same transaction."""
-    from uuid import uuid4
+def _observed_rows(meeting, data, rows):
     from .diarization import apply_assignments
     rows = copy.deepcopy([s for s in rows if s.get("completed", True)])
     observe(data, meeting, rows)
     job = data.get("transcript_diarization") or {}
     if job.get("status") == "completed" and job.get("applied_at"):
         apply_assignments(data, meeting, job, None)
-    result = project(meeting, data, rows)
+    return rows
+
+
+def project_selection(meeting, data, rows):
+    snapshot = copy.deepcopy(data)
+    segments = canonical(meeting, snapshot, _observed_rows(meeting, snapshot, rows), include_words=False)['segments']
+    keys = ('segment_id', 'text', 'revision', 'speaker_id', 'speaker_name', 'speaker_revision',
+            'start_ms', 'end_ms', 'audio')
+    return {'segments': [{key: segment[key] for key in keys} for segment in segments]}
+
+
+def persist(meeting, data, rows):
+    """Called under the meeting lock; publish projection metadata in the same transaction."""
+    from uuid import uuid4
+    result = project(meeting, data, _observed_rows(meeting, data, rows))
     if data.get("canonical_transcript", {}).get("source_revision") != result["canonical"]["source_revision"]:
         data["canonical_transcript"] = result["canonical"]
         data["transcript_outbox"] = [*(data.get("transcript_outbox") or []), {
