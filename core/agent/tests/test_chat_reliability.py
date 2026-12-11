@@ -407,6 +407,7 @@ def test_codex_turn_timeout_kills_and_reaps_hung_process(tmp_path: Path, monkeyp
         spawned.append(proc)
         return proc
 
+    monkeypatch.setattr("llm.codex.shutil.which", lambda _: "/usr/bin/codex")
     monkeypatch.setattr("llm.codex.subprocess.Popen", _sleep_popen)
     harness = CodexHarness()
     harness.prepare(work)
