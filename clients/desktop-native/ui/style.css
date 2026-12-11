@@ -1224,6 +1224,11 @@ dialog.settings-dialog::backdrop {
   border-color: var(--accent);
 }
 
+.settings-search input:focus-visible,
+.history-search:focus-visible {
+  outline: none;
+}
+
 .settings-search svg {
   width: 15px;
   height: 15px;

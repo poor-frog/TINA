@@ -115,4 +115,133 @@ const prioritized = prioritizeSegmentIds(longMeeting);
 assert.equal(prioritized.length, 128);
 assert.equal(prioritized[0], 'seg-22');
 assert.equal(prioritized[127], 'seg-149');
+
+// Verify live partial ASR (`live:*`) draft pairing: exact match, smooth growing prefix, and strict rejection after finalize.
+{
+  const livePartialGroup: TranslationGroup = {
+    group_id: 'live:p1',
+    members: [{ segment_id: 'p1', source_text: 'Hôm nay chúng ta', revision: 0 }],
+    source_text: 'Hôm nay chúng ta',
+    translated_text: 'Today we',
+    ready: false,
+    status: 'waiting',
+    speaker_id: 'nam',
+    speaker_name: 'Nam',
+    start_ms: Date.parse('2026-11-03T08:00:05Z'),
+    end_ms: Date.parse('2026-11-03T08:00:06Z'),
+  };
+  const exactPartial = [{ segment_id: 'p1', text: 'Hôm nay chúng ta', completed: false, speaker_id: 'nam', absolute_start_time: '2026-11-03T08:00:05Z' }];
+  const exactProjected = translationSegments(exactPartial, [livePartialGroup]);
+  assert.equal(exactProjected[0].segment_id, 'p1');
+  assert.equal(exactProjected[0].translation?.text, 'Today we');
+  assert.equal(exactProjected[0].translation?.ready, false);
+
+  const growingPartial = [{ segment_id: 'p1', text: 'Hôm nay chúng ta sẽ triển khai', completed: false, speaker_id: 'nam', absolute_start_time: '2026-11-03T08:00:05Z' }];
+  const growingProjected = translationSegments(growingPartial, [livePartialGroup]);
+  assert.equal(growingProjected[0].text, 'Hôm nay chúng ta sẽ triển khai');
+  assert.equal(growingProjected[0].translation?.text, 'Today we');
+
+  // Unflushed Redis finalized segment (`completed: true`) matches `live:*` on exact text,
+  // rejects mismatching text, and yields immediately once a durable canonical `phrase:*` arrives.
+  const finalizedMismatch = [{ segment_id: 'p1', text: 'Hôm nay chúng ta sẽ triển khai.', completed: true, speaker_id: 'nam', absolute_start_time: '2026-11-03T08:00:05Z' }];
+  assert.equal(translationSegments(finalizedMismatch, [livePartialGroup])[0].translation, undefined);
+
+  const finalizedExact = [{ segment_id: 'p1', text: 'Hôm nay chúng ta', completed: true, speaker_id: 'nam', absolute_start_time: '2026-11-03T08:00:05Z' }];
+  const unflushedProjected = translationSegments(finalizedExact, [livePartialGroup]);
+  assert.equal(unflushedProjected[0].translation?.text, 'Today we');
+  assert.equal(unflushedProjected[0].translation?.ready, false);
+
+  const durableGroup: TranslationGroup = {
+    ...livePartialGroup,
+    group_id: 'phrase:p1',
+    translated_text: 'Today we (final)',
+    ready: true,
+    status: 'complete',
+  };
+  const superseded = translationSegments(finalizedExact, [livePartialGroup, durableGroup]);
+  assert.equal(superseded[0].segment_id, 'phrase:p1');
+  assert.equal(superseded[0].translation?.text, 'Today we (final)');
+  assert.equal(superseded[0].translation?.ready, true);
+}
+
+// Verify SSE push mode: Bearer auth header (no query token), transcript wake-up, immediate POST without GET poll, clean stop on done.
+{
+  const enc = new TextEncoder();
+  const seenUrls: string[] = [];
+  const streamStates: boolean[] = [];
+  let wakes = 0;
+  let postCount = 0;
+  let streamAuth = '';
+  let finished!: () => void;
+  const donePromise = new Promise<void>(resolve => { finished = resolve; });
+  const initialSnap: TranslationSnapshot = {
+    version: 'meeting-translation.v2', meeting_id: 6, status: 'pending',
+    total: 1, completed: 0, retry_after: 0, can_advance: true,
+    groups: [{ ...phrase, status: 'pending', translated_text: null }],
+  };
+  const finalSnap: TranslationSnapshot = {
+    version: 'meeting-translation.v2', meeting_id: 6, status: 'complete',
+    total: 1, completed: 1, retry_after: 0, can_advance: false,
+    groups: [{ ...phrase, status: 'complete', translated_text: phrase.translated_text }],
+  };
+  globalThis.fetch = async (input, init = {}) => {
+    const url = String(input);
+    seenUrls.push(`${init.method || 'GET'} ${url}`);
+    if (url.endsWith('/stream')) {
+      streamAuth = (init.headers as Record<string, string>)['Authorization'] || '';
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(enc.encode(': keepalive\r'));
+          controller.enqueue(enc.encode('\n\r'));
+          controller.enqueue(enc.encode(`\ndata: ${JSON.stringify({ type: 'transcript' })}\r\n\r\n`));
+          controller.enqueue(enc.encode(`data: ${JSON.stringify({ type: 'translation', snapshot: initialSnap })}\n\n`));
+          setTimeout(() => {
+            controller.enqueue(enc.encode(`data: ${JSON.stringify({ type: 'done', reason: 'terminal' })}\n\n`));
+            controller.close();
+          }, 25);
+        },
+      });
+      return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+    }
+    if (init.method === 'POST') {
+      postCount++;
+      return Response.json(finalSnap);
+    }
+    return Response.json(finalSnap);
+  };
+  const scheduledDelays: number[] = [];
+  const origSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = ((fn: (...args: any[]) => void, ms?: number, ...args: any[]) => {
+    if (typeof ms === 'number' && ms >= 300) scheduledDelays.push(ms);
+    return origSetTimeout(fn, ms, ...args);
+  }) as typeof setTimeout;
+  try {
+    let handle!: ReturnType<typeof watchTranslation>;
+    handle = watchTranslation(
+      connection, 6,
+      state => {
+        // Redundant nudge immediately after SSE translation push must NOT trigger a GET poll.
+        if (state.completed === 0) handle.nudge();
+        if (state.completed === 1) finished();
+      },
+      () => assert.fail('Unexpected SSE error'),
+      false, () => [],
+      {
+        stream: true,
+        onTranscriptWake: () => { wakes++; },
+        onStreamState: connected => { streamStates.push(connected); },
+      },
+    );
+    await donePromise;
+    await new Promise(resolve => origSetTimeout(resolve, 40));
+    handle();
+    assert.equal(streamAuth, 'Bearer tina-test-only');
+    assert.ok(seenUrls.every(u => !u.includes('tina-test-only')), 'Bearer token must never enter URL');
+    assert.equal(wakes, 1);
+    assert.equal(postCount, 1);
+    assert.ok(streamStates.includes(true));
+    assert.equal(seenUrls.filter(u => u === 'GET http://127.0.0.1:18056/agent/meeting-translations/6').length, 0, 'SSE + immediate nudge should advance directly without GET poll');
+    assert.equal(scheduledDelays.at(-1), 10000, 'terminal done event must keep slow 10s poll instead of reverting to 350ms');
+  } finally { globalThis.setTimeout = origSetTimeout; globalThis.fetch = original; }
+}
 console.log('translation isolated retries and revision checks passed');

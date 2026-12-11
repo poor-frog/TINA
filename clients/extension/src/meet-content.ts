@@ -1,6 +1,11 @@
 import { ACCOUNT_KEY } from './extension-session';
 import { detectMeeting } from './meeting';
 import { readMeetAvatars } from './meet-avatars';
+import { LANGUAGE_STORAGE_KEY, parseTranscriptLanguage, type TranscriptLanguage } from './translation';
+import {
+  SILENCE_HIDE_MS, SUBTITLE_BAR_ENABLED_KEY, cycleSubtitleMode, formatFloatingLines,
+  isMeetPresenting, matchSubtitleShortcut, subtitleModeLabel, type FloatingSubtitle,
+} from './subtitle-bar';
 
 const COACHMARK_KEY = 'meetPanelCoachmarkDismissed';
 const LAUNCHER_POSITION_KEY = 'meetLauncherPosition';
@@ -16,9 +21,22 @@ try { (window as any).__tinaMeetOverlayTeardown?.(); } catch { /* previous build
 let currentMeetId: string | null = null;
 const meetAvatarCache = new Map<string, string>();
 let buttonHost: HTMLDivElement | null = null;
+let subtitleHost: HTMLDivElement | null = null;
 let panelFrame: HTMLIFrameElement | null = null;
 let panelOpen = false;
 let latestCaption: MiniCaption | null = null;
+let latestSubtitle: FloatingSubtitle | null = null;
+let subtitleBarEnabled = true;
+let subtitleMode: TranscriptLanguage = 'bilingual';
+let subtitleSilenceHidden = true;
+let subtitleModeToast = '';
+let meetPresenting = false;
+let lastPresentingCheck = 0;
+let subtitleSilenceTimer: ReturnType<typeof setTimeout> | undefined;
+let subtitleToastTimer: ReturnType<typeof setTimeout> | undefined;
+let subtitleGhostRaf = 0;
+let lastPointerX = -1;
+let lastPointerY = -1;
 let thoughtResizeObserver: ResizeObserver | null = null;
 let observer: MutationObserver | null = null;
 let routeTimer: ReturnType<typeof setInterval> | undefined;
@@ -173,8 +191,205 @@ function dismissCoachmark(): void {
 }
 
 function applyLauncherTheme(theme: unknown): void {
-  if (!buttonHost) return;
-  buttonHost.dataset.theme = theme === 'dark' ? 'dark' : 'light';
+  const resolved = theme === 'dark' ? 'dark' : 'light';
+  if (buttonHost) buttonHost.dataset.theme = resolved;
+  if (subtitleHost) subtitleHost.dataset.theme = resolved;
+}
+
+function updateSubtitleGhosting(): void {
+  subtitleGhostRaf = 0;
+  const bar = subtitleHost?.shadowRoot?.querySelector<HTMLElement>('.subtitle-bar');
+  const actions = subtitleHost?.shadowRoot?.querySelector<HTMLElement>('.bar-actions');
+  if (!bar || bar.hidden) return;
+  const overActions = !!actions && (() => {
+    const r = actions.getBoundingClientRect();
+    return lastPointerX >= r.left && lastPointerX <= r.right && lastPointerY >= r.top && lastPointerY <= r.bottom;
+  })();
+  if (overActions) {
+    bar.removeAttribute('data-ghost');
+    return;
+  }
+  const rect = bar.getBoundingClientRect();
+  const inside = lastPointerX >= rect.left && lastPointerX <= rect.right
+    && lastPointerY >= rect.top && lastPointerY <= rect.bottom;
+  if (inside) bar.setAttribute('data-ghost', 'true');
+  else bar.removeAttribute('data-ghost');
+}
+
+function onSubtitlePointerMove(event: PointerEvent): void {
+  lastPointerX = event.clientX;
+  lastPointerY = event.clientY;
+  if (!subtitleHost || disposed || subtitleGhostRaf) return;
+  subtitleGhostRaf = requestAnimationFrame(updateSubtitleGhosting);
+}
+
+function refreshPresentingState(force = false): boolean {
+  const now = Date.now();
+  if (!force && now - lastPresentingCheck < 800) return meetPresenting;
+  lastPresentingCheck = now;
+  const next = isMeetPresenting(document);
+  if (next !== meetPresenting) {
+    meetPresenting = next;
+    renderSubtitleBar();
+  }
+  return meetPresenting;
+}
+
+function showSubtitleToast(label: string): void {
+  subtitleModeToast = label;
+  if (subtitleToastTimer) clearTimeout(subtitleToastTimer);
+  subtitleToastTimer = setTimeout(() => {
+    subtitleModeToast = '';
+    renderSubtitleBar();
+  }, 1500);
+  renderSubtitleBar();
+}
+
+function cycleFloatingSubtitleMode(): void {
+  subtitleMode = cycleSubtitleMode(subtitleMode);
+  try {
+    void chrome.storage.local.set({ [LANGUAGE_STORAGE_KEY]: subtitleMode }).catch(handleExtensionContextError);
+  } catch (error) { handleExtensionContextError(error); }
+  showSubtitleToast(`Phụ đề: ${subtitleModeLabel(subtitleMode)}`);
+}
+
+function setFloatingSubtitleBarEnabled(next: boolean, announce = false): void {
+  subtitleBarEnabled = next;
+  try {
+    void chrome.storage.local.set({ [SUBTITLE_BAR_ENABLED_KEY]: next }).catch(handleExtensionContextError);
+  } catch (error) { handleExtensionContextError(error); }
+  if (next && latestSubtitle) {
+    subtitleSilenceHidden = false;
+    resetSubtitleSilenceTimer();
+  }
+  if (announce && next) showSubtitleToast('Đã bật phụ đề nổi');
+  else renderSubtitleBar();
+  renderThoughtBubble();
+}
+
+function resetSubtitleSilenceTimer(): void {
+  if (subtitleSilenceTimer) clearTimeout(subtitleSilenceTimer);
+  subtitleSilenceTimer = setTimeout(() => {
+    subtitleSilenceHidden = true;
+    renderSubtitleBar();
+  }, SILENCE_HIDE_MS);
+}
+
+function onSubtitleKeydown(event: KeyboardEvent): void {
+  if (!currentMeetId || disposed) return;
+  const action = matchSubtitleShortcut(event);
+  if (!action) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (action === 'cycle-mode') cycleFloatingSubtitleMode();
+  else setFloatingSubtitleBarEnabled(!subtitleBarEnabled, true);
+}
+
+function mountSubtitleBar(): void {
+  if (!currentMeetId || disposed || subtitleHost?.isConnected) return;
+  const host = document.createElement('div');
+  host.dataset.tinaSubtitleBar = 'true';
+  host.dataset.theme = buttonHost?.dataset.theme || 'dark';
+  const shadow = host.attachShadow({ mode: 'open' });
+  shadow.innerHTML = `
+    <style>
+      :host { all: initial; position: fixed; left: 50%; bottom: 86px; transform: translateX(-50%); z-index: 2147483645; pointer-events: none; width: min(780px, calc(100vw - 36px)); font-family: system-ui, -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; --sb-bg: rgb(14 26 26 / .86); --sb-border: rgb(185 236 218 / .18); --sb-ink: #F5FBF8; --sb-sub: rgb(214 236 226 / .74); --sb-accent: #91D7BE; --sb-pill-bg: rgb(255 255 255 / .09); --sb-pill-hover: rgb(255 255 255 / .18); }
+      :host([data-theme="light"]) { --sb-bg: rgb(250 252 250 / .90); --sb-border: rgb(23 107 91 / .18); --sb-ink: #132F2B; --sb-sub: #46615A; --sb-accent: #176B5B; --sb-pill-bg: rgb(23 107 91 / .08); --sb-pill-hover: rgb(23 107 91 / .16); }
+      * { box-sizing: border-box; }
+      .subtitle-bar { pointer-events: none; display: grid; gap: 6px; padding: 11px 16px 12px; border-radius: 16px; border: 1px solid var(--sb-border); background: var(--sb-bg); color: var(--sb-ink); backdrop-filter: blur(22px) saturate(160%); -webkit-backdrop-filter: blur(22px) saturate(160%); box-shadow: 0 12px 34px rgb(0 0 0 / .30); transition: opacity 180ms ease, transform 180ms ease; }
+      .subtitle-bar[hidden] { display: none; }
+      .subtitle-bar[data-ghost="true"] { opacity: .16; }
+      .bar-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 22px; }
+      .speaker-row { display: inline-flex; align-items: center; gap: 7px; min-width: 0; font-size: 11.5px; font-weight: 650; color: var(--sb-accent); letter-spacing: .01em; }
+      .live-badge { font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 999px; background: var(--sb-pill-bg); color: var(--sb-accent); }
+      .live-badge[hidden] { display: none; }
+      .bar-actions { pointer-events: auto; display: inline-flex; align-items: center; gap: 5px; flex-shrink: 0; }
+      .pill { border: 1px solid var(--sb-border); background: var(--sb-pill-bg); color: var(--sb-ink); border-radius: 999px; padding: 2px 9px; font: 600 11px/1.6 system-ui, sans-serif; cursor: pointer; transition: background 140ms ease, border-color 140ms ease; }
+      .pill:hover { background: var(--sb-pill-hover); }
+      .pill[data-flash="true"] { border-color: var(--sb-accent); background: var(--sb-pill-hover); color: var(--sb-accent); }
+      .pill:focus-visible { outline: 2px solid var(--sb-accent); outline-offset: 2px; }
+      .secondary { margin: 0; font-size: 13px; line-height: 1.4; color: var(--sb-sub); overflow-wrap: anywhere; }
+      .secondary[hidden] { display: none; }
+      .primary { margin: 0; font-size: 17px; font-weight: 550; line-height: 1.42; color: var(--sb-ink); overflow-wrap: anywhere; }
+      .primary[data-draft="true"] { opacity: .82; font-style: italic; }
+      .toast-only { margin: 0; font-size: 13px; font-weight: 600; color: var(--sb-accent); text-align: center; }
+      .toast-only[hidden] { display: none; }
+    </style>
+    <aside class="subtitle-bar" role="status" aria-live="polite" aria-label="Phụ đề nổi trực tiếp TINA" hidden>
+      <div class="bar-head">
+        <span class="speaker-row">
+          <span class="speaker-name"></span>
+          <span class="live-badge" hidden>Live</span>
+        </span>
+        <div class="bar-actions">
+          <button type="button" class="pill mode-btn" title="Đổi chế độ phụ đề (Ctrl+Alt+S)"></button>
+          <button type="button" class="pill hide-btn" title="Ẩn phụ đề nổi (Ctrl+Alt+H)">Ẩn</button>
+        </div>
+      </div>
+      <p class="secondary" hidden></p>
+      <p class="primary"></p>
+      <p class="toast-only" hidden></p>
+    </aside>`;
+  shadow.querySelector('.mode-btn')!.addEventListener('click', () => cycleFloatingSubtitleMode());
+  shadow.querySelector('.hide-btn')!.addEventListener('click', () => setFloatingSubtitleBarEnabled(false));
+  document.documentElement.append(host);
+  subtitleHost = host;
+  renderSubtitleBar();
+}
+
+function renderSubtitleBar(): void {
+  const shadow = subtitleHost?.shadowRoot;
+  const bar = shadow?.querySelector<HTMLElement>('.subtitle-bar');
+  if (!bar || !shadow) return;
+  const modeBtn = shadow.querySelector<HTMLButtonElement>('.mode-btn')!;
+  modeBtn.textContent = subtitleModeLabel(subtitleMode);
+  if (subtitleModeToast) modeBtn.dataset.flash = 'true';
+  else delete modeBtn.dataset.flash;
+
+  if (disposed || !currentMeetId || meetPresenting) {
+    bar.hidden = true;
+    bar.removeAttribute('data-ghost');
+    return;
+  }
+  const rendered = subtitleBarEnabled && !subtitleSilenceHidden
+    ? formatFloatingLines(latestSubtitle, subtitleMode)
+    : null;
+  const showToast = !rendered && !!subtitleModeToast;
+  if (!rendered && !showToast) {
+    bar.hidden = true;
+    bar.removeAttribute('data-ghost');
+    return;
+  }
+
+  const head = shadow.querySelector<HTMLElement>('.bar-head')!;
+  const speakerEl = shadow.querySelector<HTMLElement>('.speaker-name')!;
+  const badgeEl = shadow.querySelector<HTMLElement>('.live-badge')!;
+  const secondaryEl = shadow.querySelector<HTMLElement>('.secondary')!;
+  const primaryEl = shadow.querySelector<HTMLElement>('.primary')!;
+  const toastEl = shadow.querySelector<HTMLElement>('.toast-only')!;
+
+  if (showToast) {
+    head.hidden = true;
+    secondaryEl.hidden = true;
+    primaryEl.hidden = true;
+    toastEl.hidden = false;
+    toastEl.textContent = subtitleModeToast;
+    bar.hidden = false;
+    return;
+  }
+
+  head.hidden = false;
+  toastEl.hidden = true;
+  primaryEl.hidden = false;
+  speakerEl.textContent = rendered!.speaker || 'TINA Live';
+  badgeEl.hidden = !rendered!.isDraft;
+  badgeEl.textContent = rendered!.isFallbackOriginal ? 'Đang dịch…' : 'Live';
+  secondaryEl.hidden = !rendered!.secondary;
+  secondaryEl.textContent = rendered!.secondary;
+  primaryEl.textContent = rendered!.primary;
+  if (rendered!.isDraft) primaryEl.dataset.draft = 'true';
+  else delete primaryEl.dataset.draft;
+  bar.hidden = false;
 }
 
 function renderThoughtBubble(): void {
@@ -182,7 +397,7 @@ function renderThoughtBubble(): void {
   const bubble = shadow?.querySelector<HTMLElement>('.thought');
   if (!bubble) return;
   const sttEl = bubble.querySelector<HTMLElement>('.thought-stt');
-  const hasContent = !panelOpen && !disposed && !!latestCaption?.stt;
+  const hasContent = !panelOpen && !disposed && !subtitleBarEnabled && !!latestCaption?.stt;
   bubble.hidden = !hasContent;
   if (!hasContent || !latestCaption || !sttEl) return;
   shadow?.querySelector('.coachmark')?.setAttribute('hidden', '');
@@ -237,9 +452,13 @@ function destroyPanelFrame(): void {
   panelFrame = null;
   panelGesture = null;
   latestCaption = null;
+  latestSubtitle = null;
+  subtitleSilenceHidden = true;
+  if (subtitleSilenceTimer) { clearTimeout(subtitleSilenceTimer); subtitleSilenceTimer = undefined; }
   window.removeEventListener('resize', sizePanelFrame);
   buttonHost?.shadowRoot?.querySelector('.tina-button')?.setAttribute('aria-expanded', 'false');
   renderThoughtBubble();
+  renderSubtitleBar();
 }
 
 function closePanel(): void {
@@ -289,7 +508,13 @@ function retireInvalidatedContext(): void {
   observer = null;
   meetAvatarCache.clear();
   destroyPanelFrame();
+  subtitleHost?.remove();
+  subtitleHost = null;
+  if (subtitleToastTimer) { clearTimeout(subtitleToastTimer); subtitleToastTimer = undefined; }
+  if (subtitleGhostRaf) { cancelAnimationFrame(subtitleGhostRaf); subtitleGhostRaf = 0; }
   window.removeEventListener('message', onPanelMessage);
+  window.removeEventListener('keydown', onSubtitleKeydown, true);
+  window.removeEventListener('pointermove', onSubtitlePointerMove);
   const shadow = buttonHost?.shadowRoot;
   const button = shadow?.querySelector<HTMLButtonElement>('.tina-button');
   if (button) {
@@ -440,9 +665,13 @@ function mountButton(): void {
     shadow.querySelector('.dismiss')!.addEventListener('click', dismissCoachmark);
     buttonHost = host;
     try {
-      void chrome.storage.local.get([COACHMARK_KEY, LAUNCHER_POSITION_KEY, ACCOUNT_KEY, 'theme']).then(stored => {
+      void chrome.storage.local.get([COACHMARK_KEY, LAUNCHER_POSITION_KEY, ACCOUNT_KEY, 'theme', LANGUAGE_STORAGE_KEY, SUBTITLE_BAR_ENABLED_KEY]).then(stored => {
         if (disposed || buttonHost !== host) return;
         applyLauncherTheme(stored.theme);
+        subtitleMode = parseTranscriptLanguage(stored[LANGUAGE_STORAGE_KEY], subtitleMode);
+        if (typeof stored[SUBTITLE_BAR_ENABLED_KEY] === 'boolean') {
+          subtitleBarEnabled = stored[SUBTITLE_BAR_ENABLED_KEY];
+        }
         const position = stored[LAUNCHER_POSITION_KEY];
         if (typeof position?.x === 'number' && Number.isFinite(position.x)
             && typeof position?.y === 'number' && Number.isFinite(position.y)) {
@@ -451,46 +680,74 @@ function mountButton(): void {
         }
         if (stored[COACHMARK_KEY] !== true && !latestCaption?.stt) shadow.querySelector('.coachmark')?.removeAttribute('hidden');
         if (stored[ACCOUNT_KEY] && currentMeetId && !panelFrame) ensurePanelFrame();
+        renderSubtitleBar();
+        renderThoughtBubble();
       }).catch(handleExtensionContextError);
     } catch (error) { handleExtensionContextError(error); }
   }
 
   positionLauncher();
+  mountSubtitleBar();
   renderThoughtBubble();
 }
 
-function updateRoute(): void {
+function updateRoute(checkPresenting = false): void {
   const meeting = detectMeeting(location.href);
   const next = meeting?.platform === 'google_meet' ? meeting.nativeMeetingId : null;
   if (next !== currentMeetId) {
     destroyPanelFrame();
     meetAvatarCache.clear();
     panelBounds = null;
+    meetPresenting = false;
+    lastPresentingCheck = 0;
     buttonHost?.remove(); buttonHost = null;
+    subtitleHost?.remove(); subtitleHost = null;
     currentMeetId = next;
   }
   if (!currentMeetId || disposed) return;
   if (!buttonHost?.isConnected) mountButton();
   else if (launcherPosition === null && buttonHost.parentElement !== launcherParent()) positionLauncher();
+  if (!subtitleHost?.isConnected) mountSubtitleBar();
+  if (checkPresenting) refreshPresentingState(true);
 }
 
 function onStorageChanged(changes: Record<string, chrome.storage.StorageChange>, area: string): void {
   if (area !== 'local' || disposed) return;
   if (changes.theme) applyLauncherTheme(changes.theme.newValue);
+  if (changes[LANGUAGE_STORAGE_KEY]) {
+    subtitleMode = parseTranscriptLanguage(changes[LANGUAGE_STORAGE_KEY].newValue, subtitleMode);
+    renderSubtitleBar();
+  }
+  if (changes[SUBTITLE_BAR_ENABLED_KEY] && typeof changes[SUBTITLE_BAR_ENABLED_KEY].newValue === 'boolean') {
+    subtitleBarEnabled = changes[SUBTITLE_BAR_ENABLED_KEY].newValue;
+    if (subtitleBarEnabled && latestSubtitle) {
+      subtitleSilenceHidden = false;
+      resetSubtitleSilenceTimer();
+    }
+    renderSubtitleBar();
+    renderThoughtBubble();
+  }
   if (changes[ACCOUNT_KEY]?.newValue && currentMeetId && !panelFrame) ensurePanelFrame();
 }
 
 function teardown(): void {
   disposed = true;
   if (routeTimer) clearInterval(routeTimer);
+  if (subtitleSilenceTimer) { clearTimeout(subtitleSilenceTimer); subtitleSilenceTimer = undefined; }
+  if (subtitleToastTimer) { clearTimeout(subtitleToastTimer); subtitleToastTimer = undefined; }
+  if (subtitleGhostRaf) { cancelAnimationFrame(subtitleGhostRaf); subtitleGhostRaf = 0; }
   observer?.disconnect();
   thoughtResizeObserver?.disconnect();
   thoughtResizeObserver = null;
   meetAvatarCache.clear();
   destroyPanelFrame();
   buttonHost?.remove();
+  subtitleHost?.remove();
+  subtitleHost = null;
   window.removeEventListener('message', onPanelMessage);
   window.removeEventListener('resize', positionLauncher);
+  window.removeEventListener('keydown', onSubtitleKeydown, true);
+  window.removeEventListener('pointermove', onSubtitlePointerMove);
   try { chrome.storage.onChanged.removeListener(onStorageChanged); } catch { /* context already gone */ }
 }
 
@@ -509,7 +766,30 @@ function onPanelMessage(event: MessageEvent): void {
     } else {
       latestCaption = null;
     }
+    const rawSub = message.subtitle;
+    if (rawSub && typeof rawSub === 'object' && typeof rawSub.stt === 'string' && rawSub.stt.trim()) {
+      latestSubtitle = {
+        stt: rawSub.stt.trim().slice(0, 1000),
+        speaker: typeof rawSub.speaker === 'string' ? rawSub.speaker.trim().slice(0, 80) : '',
+        translation: typeof rawSub.translation === 'string' && rawSub.translation.trim()
+          ? rawSub.translation.trim().slice(0, 1000)
+          : null,
+        isDraft: rawSub.isDraft === true,
+      };
+      subtitleSilenceHidden = false;
+      resetSubtitleSilenceTimer();
+    } else if (latestCaption) {
+      latestSubtitle = { stt: latestCaption.stt, speaker: '', translation: null, isDraft: false };
+      subtitleSilenceHidden = false;
+      resetSubtitleSilenceTimer();
+    } else {
+      latestSubtitle = null;
+      subtitleSilenceHidden = true;
+      if (subtitleSilenceTimer) { clearTimeout(subtitleSilenceTimer); subtitleSilenceTimer = undefined; }
+    }
+    refreshPresentingState(false);
     renderThoughtBubble();
+    renderSubtitleBar();
     return;
   }
   if (message.type === 'read-avatars' && currentMeetId && message.meet === currentMeetId
@@ -553,8 +833,10 @@ function onPanelMessage(event: MessageEvent): void {
 (window as any).__tinaMeetOverlayTeardown = teardown;
 window.addEventListener('message', onPanelMessage);
 window.addEventListener('resize', positionLauncher);
+window.addEventListener('keydown', onSubtitleKeydown, true);
+window.addEventListener('pointermove', onSubtitlePointerMove, { passive: true });
 try { chrome.storage.onChanged.addListener(onStorageChanged); } catch (error) { handleExtensionContextError(error); }
-updateRoute();
-observer = new MutationObserver(updateRoute);
+updateRoute(true);
+observer = new MutationObserver(() => updateRoute(false));
 observer.observe(document.documentElement, { childList: true, subtree: true });
-routeTimer = setInterval(updateRoute, 1000);
+routeTimer = setInterval(() => updateRoute(true), 1000);

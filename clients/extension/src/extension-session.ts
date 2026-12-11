@@ -1,8 +1,34 @@
+declare const __TINA_DEFAULT_TERMINAL__: string | undefined;
+declare const __TINA_DEFAULT_GATEWAY__: string | undefined;
+
 export const ACCOUNT_KEY = 'tinaExtensionAccount';
 export const SESSION_MESSAGE = 'tina-extension-session';
-export const DEFAULT_GATEWAY = 'https://meettina.site/extension-api';
-export const DEFAULT_TERMINAL = 'https://meettina.site';
+export const DEFAULT_TERMINAL =
+  typeof __TINA_DEFAULT_TERMINAL__ === 'string' && __TINA_DEFAULT_TERMINAL__.trim()
+    ? __TINA_DEFAULT_TERMINAL__.trim().replace(/\/+$/, '')
+    : 'https://meettina.site';
+export const DEFAULT_GATEWAY =
+  typeof __TINA_DEFAULT_GATEWAY__ === 'string' && __TINA_DEFAULT_GATEWAY__.trim()
+    ? __TINA_DEFAULT_GATEWAY__.trim().replace(/\/+$/, '')
+    : 'https://meettina.site/extension-api';
 export const OAUTH_VALUE = /^[A-Za-z0-9_-]{43}$/;
+
+export function isLoopbackEndpoint(value: string): boolean {
+  try {
+    const url = new URL(value.trim());
+    return (url.protocol === 'http:' || url.protocol === 'https:')
+      && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+export function resolveEndpoint(stored: unknown, fallback: string): string {
+  const candidate = typeof stored === 'string' ? stored.trim() : '';
+  if (!candidate) return fallback;
+  if (isLoopbackEndpoint(fallback) && !isLoopbackEndpoint(candidate)) return fallback;
+  return candidate;
+}
 
 export interface ExtensionAccount {
   id: string; email: string; key: string; gateway: string; terminal: string;

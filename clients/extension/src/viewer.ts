@@ -2,10 +2,10 @@ import { createVoiceActivity } from './voice-activity-view';
 import { createTranscriptFeed } from './transcript-feed';
 import { detectMeeting, type MeetingRef } from './meeting';
 import {
-  botFetch, hasOwnedBotInRoom, listBotMeetings, watchBotTranscript, readBotVoiceSources,
-  type BotConnection, type BotMeeting,
+  botFetch, hasOwnedBotInRoom, listBotMeetings, noopBotTranscriptHandle, watchBotTranscript, readBotVoiceSources,
+  type BotConnection, type BotMeeting, type BotTranscriptHandle,
 } from './bot-transcript';
-import { ACCOUNT_KEY, DEFAULT_GATEWAY, DEFAULT_TERMINAL, sessionCommand, storedAccount } from './extension-session';
+import { ACCOUNT_KEY, DEFAULT_GATEWAY, DEFAULT_TERMINAL, isLoopbackEndpoint, resolveEndpoint, sessionCommand, storedAccount } from './extension-session';
 import type { TranscriptSegment } from './transcript-rendering';
 import type { VoiceReply } from './voice-replies';
 import {
@@ -35,7 +35,7 @@ let meetings: BotMeeting[] = [];
 let selected: BotMeeting | null = null;
 let segments: TranscriptSegment[] = [];
 let replies: VoiceReply[] = [];
-let stopWatching = () => {};
+let stopWatching: BotTranscriptHandle = noopBotTranscriptHandle();
 let listRequest: AbortController | null = null;
 let scope = 0;
 let theme: 'light' | 'dark' = 'light';
@@ -81,6 +81,7 @@ function renderTranslationControls(): void {
 
 function startTranslation(retry = false): void {
   stopTranslation(); stopTranslation = Object.assign(() => {}, { nudge: () => {} });
+  stopWatching.setPushActive(false);
   renderTranslationControls();
   if (!selected || language === 'vi') return;
   const token = scope, id = selected.id;
@@ -90,7 +91,15 @@ function startTranslation(retry = false): void {
   }, () => {
     if (scope !== token || selected?.id !== id) return;
     translationError = true; renderTranscript();
-  }, retry, () => prioritizeSegmentIds(segments));
+  }, retry, () => prioritizeSegmentIds(segments), {
+    stream: true,
+    onTranscriptWake: () => {
+      if (scope === token && selected?.id === id) stopWatching.nudge();
+    },
+    onStreamState: active => {
+      if (scope === token && selected?.id === id) stopWatching.setPushActive(active);
+    },
+  });
 }
 
 $('transcriptLanguage').addEventListener('change', () => {
@@ -359,14 +368,13 @@ function stopCurrentWatch(clear = false): number {
   scope++;
   stopTranslation(); stopTranslation = Object.assign(() => {}, { nudge: () => {} }); translation = null; translationError = false;
   lastConfirmedDigest = '';
-  stopWatching(); stopWatching = () => {}; voiceActivityView.reset();
+  stopWatching(); stopWatching = noopBotTranscriptHandle(); voiceActivityView.reset();
   if (clear) clearTranscript();
   return scope;
 }
 
 function watchMeeting(meeting: BotMeeting, token: number): void {
   selected = meeting;
-  startTranslation();
   updateDestinations();
   $('meetingTitle').textContent = meeting.title;
   $('meetingMeta').textContent = `${meeting.platform.replace(/_/g, ' ')}, ${meeting.status}`;
@@ -386,9 +394,12 @@ function watchMeeting(meeting: BotMeeting, token: number): void {
     }
     segments = rows;
     replies = voice;
-    const confirmedDigest = rows.filter(r => r.completed !== false && r.segment_id).map(r => `${r.segment_id}:${r.text}`).join('|');
-    if (confirmedDigest !== lastConfirmedDigest) {
-      lastConfirmedDigest = confirmedDigest;
+    const liveDigest = rows
+      .filter(r => r.segment_id && r.text?.trim())
+      .map(r => `${r.segment_id}:${r.completed !== false ? '1' : '0'}:${r.text}`)
+      .join('|');
+    if (liveDigest !== lastConfirmedDigest) {
+      lastConfirmedDigest = liveDigest;
       stopTranslation.nudge();
     }
     if (meeting.platform === 'google_meet') {
@@ -405,6 +416,7 @@ function watchMeeting(meeting: BotMeeting, token: number): void {
     $('transcriptStatus').textContent = message;
   };
   stopWatching = watchBotTranscript({ ...config }, meeting, onUpdate, onError);
+  startTranslation();
 }
 
 async function refreshMeetings(preserve = true): Promise<void> {
@@ -548,10 +560,14 @@ async function init(): Promise<void> {
   const stored = await chrome.storage.local.get([...fields, ACCOUNT_KEY, 'theme', 'transcriptSource', LANGUAGE_STORAGE_KEY]);
   config.account = storedAccount(stored[ACCOUNT_KEY]);
   for (const field of fields) {
-    const value = stored[field];
-    config[field] = typeof value === 'string' ? value : defaults[field];
+    config[field] = resolveEndpoint(stored[field], defaults[field]);
     if (config.account && field === 'terminalUrl') config[field] = config.account.terminal;
     if (config.account && field === 'botGatewayUrl') config[field] = config.account.gateway;
+  }
+  if (isLoopbackEndpoint(DEFAULT_TERMINAL)) {
+    document.querySelector('section[aria-labelledby="connectionsHeading"]')?.removeAttribute('hidden');
+    ($('terminalUrl') as HTMLInputElement).placeholder = DEFAULT_TERMINAL;
+    ($('botGatewayUrl') as HTMLInputElement).placeholder = DEFAULT_GATEWAY;
   }
   if (stored.transcriptSource !== 'bot') void chrome.storage.local.set({ transcriptSource: 'bot' });
   language = parseTranscriptLanguage(stored[LANGUAGE_STORAGE_KEY]);
@@ -567,7 +583,9 @@ async function init(): Promise<void> {
 
 function bindSettings(): void {
   for (const field of fields) $(field).addEventListener('change', () => {
-    config[field] = ($(field) as HTMLInputElement).value.trim();
+    const input = $(field) as HTMLInputElement;
+    config[field] = input.value.trim() || defaults[field];
+    input.value = config[field];
     void chrome.storage.local.set({ [field]: config[field] });
     renderSendBot();
     setStatus('Settings saved', 'ready');

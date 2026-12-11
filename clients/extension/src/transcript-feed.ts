@@ -210,15 +210,21 @@ export function createTranscriptFeed(feed: HTMLElement, root: HTMLElement, lates
             }
             span.classList.add('segment-bilingual');
             const result = segment.translation?.text;
+            const isDraft = !!result && (
+              segment.translation?.ready === false
+              || (segment.translation?.status !== undefined && segment.translation.status !== 'complete')
+            );
             let pendingTranslation = segment.completed === false ? 'Chờ đoạn nói hoàn tất…' : paused ? 'Chưa dịch được · bản gốc vẫn được giữ' : segment.translation?.ready ? 'Đang dịch…' : 'Đang gom câu…';
             if (segment.completed !== false && segment.translation?.status === 'failed') pendingTranslation = 'Chưa dịch được đoạn này · bấm Thử lại';
             if (segment.completed !== false && segment.translation?.status === 'retrying') pendingTranslation = 'Đoạn này đang chờ thử lại…';
             const acrossVoiceReply = segment.translation?.acrossVoiceReply === true;
             text(original, display.text.trim()); original.hidden = language === 'en' && !!result && !acrossVoiceReply;
             english.box.hidden = acrossVoiceReply && !result;
-            text(english.badge, acrossVoiceReply ? 'EN · Cả cụm' : 'EN');
-            english.badge.setAttribute('aria-hidden', String(!acrossVoiceReply));
+            text(english.badge, acrossVoiceReply ? 'EN · Cả cụm' : isDraft ? 'EN · Live' : 'EN');
+            english.badge.setAttribute('aria-hidden', String(!acrossVoiceReply && !isDraft));
             english.box.dataset.ready = String(!!result);
+            if (isDraft) english.box.dataset.draft = 'true';
+            else delete english.box.dataset.draft;
             text(english.body, result || pendingTranslation);
           }
           const sourceId = segment.translation?.sourceIds?.find(sourceId => pinSources?.has(sourceId)) ?? segment.segment_id;

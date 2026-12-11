@@ -1,8 +1,7 @@
 // Lucian UX/UI Prompt #416 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#416
 import { createTranscriptFeed } from './transcript-feed';
-import { createTranscriptSearch } from './meet-transcript-search';
-import { botFetch, hasOwnedBotInRoom, listBotMeetings, readBotProcessedNotes, readBotRecap, readBotSpeakerLinks, readBotTranscript, stopBotMeeting, watchBotTranscript, type BotConnection, type BotMeeting, type BotProcessedNotes, type BotSpeakerLink } from './bot-transcript';
-import { ACCOUNT_KEY, DEFAULT_GATEWAY, DEFAULT_TERMINAL, sessionCommand, storedAccount } from './extension-session';
+import { botFetch, hasOwnedBotInRoom, listBotMeetings, noopBotTranscriptHandle, readBotProcessedNotes, readBotRecap, readBotSpeakerLinks, readBotTranscript, stopBotMeeting, watchBotTranscript, type BotConnection, type BotMeeting, type BotProcessedNotes, type BotSpeakerLink, type BotTranscriptHandle } from './bot-transcript';
+import { ACCOUNT_KEY, DEFAULT_GATEWAY, DEFAULT_TERMINAL, resolveEndpoint, sessionCommand, storedAccount } from './extension-session';
 import { meetAvatarUrl } from './meet-avatars';
 import type { TranscriptSegment } from './transcript-rendering';
 import type { VoiceReply } from './voice-replies';
@@ -11,6 +10,7 @@ import {
   type TranscriptLanguage, type TranslationHandle, type TranslationSnapshot,
 } from './translation';
 import { currentGoogleMeetBot, isOwnedActiveBot, isTerminalBotStatus, latestMiniCaption } from './meet-panel-state';
+import { SUBTITLE_BAR_ENABLED_KEY, latestFloatingSubtitle } from './subtitle-bar';
 import { createVoiceActivity } from './voice-activity-view';
 import { createMeetAsk, requestNotesPreview } from './meet-ask';
 import { createMeetFacts } from './meet-facts';
@@ -22,7 +22,6 @@ const meetId = new URLSearchParams(location.search).get('meet')?.trim() || '';
 const validMeetId = /^[a-z]{3}-[a-z]{4}-[a-z]{3}$/i.test(meetId);
 const parentOrigin = new URLSearchParams(location.search).get('parentOrigin') || '';
 const feed = createTranscriptFeed($('feed'), $('transcriptTurns'), $('latestBtn') as HTMLButtonElement);
-const transcriptSearch = createTranscriptSearch($('transcriptSearch'), feed.searchRows, feed.focusSegment);
 const voiceActivityView = createVoiceActivity($('voiceActivity'));
 const askPanel = createMeetAsk();
 const factsPanel = createMeetFacts($('notesFacts'));
@@ -42,7 +41,7 @@ let replies: VoiceReply[] = [];
 let translation: TranslationSnapshot | null = null;
 let translationError = false;
 let language: TranscriptLanguage = 'bilingual';
-let stopWatching = () => {};
+let stopWatching: BotTranscriptHandle = noopBotTranscriptHandle();
 let stopTranslation: TranslationHandle = Object.assign(() => {}, { nudge: () => {} });
 let lastConfirmedDigest = '';
 let listRequest: AbortController | null = null;
@@ -71,15 +70,25 @@ let sendBotState: 'idle' | 'sending' | 'sent' | 'error' = 'idle';
 let sendBotMessage = '';
 let sendBotResetTimer: ReturnType<typeof setTimeout> | undefined;
 let lastMiniCaptionPayload = '';
+let subtitleBarEnabled = true;
+
+function syncSubtitleBarToggle(): void {
+  const btn = document.getElementById('toggleSubtitleBar') as HTMLButtonElement | null;
+  if (!btn) return;
+  btn.setAttribute('aria-pressed', String(subtitleBarEnabled));
+  btn.title = subtitleBarEnabled
+    ? 'Đang bật phụ đề nổi · Bấm để ẩn (Ctrl+Alt+H · Đổi chế độ Ctrl+Alt+S)'
+    : 'Đang tắt phụ đề nổi · Bấm để bật (Ctrl+Alt+H · Đổi chế độ Ctrl+Alt+S)';
+}
 
 function emitMiniCaption(): void {
-  const caption = selected && !isTerminalBotStatus(selected.status)
-    ? latestMiniCaption(segments, translation?.groups ?? [])
-    : null;
-  const serialized = JSON.stringify(caption);
+  const active = Boolean(selected && !isTerminalBotStatus(selected.status));
+  const caption = active ? latestMiniCaption(segments, translation?.groups ?? []) : null;
+  const subtitle = active ? latestFloatingSubtitle(segments, translation?.groups ?? []) : null;
+  const serialized = JSON.stringify({ caption, subtitle });
   if (serialized === lastMiniCaptionPayload) return;
   lastMiniCaptionPayload = serialized;
-  postPanelMessage('live-caption', { meet: meetId, caption });
+  postPanelMessage('live-caption', { meet: meetId, caption, subtitle });
 }
 
 function setBotStatus(message: string, state: 'loading' | 'active' | 'joining' | 'stopping' | 'ended' | 'error'): void {
@@ -337,7 +346,6 @@ function render(): void {
     busy: id => writingPins.has(id),
     toggle: togglePin,
   }, speakerPhoto);
-  transcriptSearch.refresh(hasConfirmedTranscript());
   if (activePanelView === 'notes') renderPins();
   renderTranslationStatus();
   emitMiniCaption();
@@ -354,14 +362,13 @@ function clearWatchers(): void {
   listRequest?.abort(); listRequest = null;
   if (retryTimer) clearTimeout(retryTimer);
   retryTimer = undefined;
-  stopWatching(); stopWatching = () => {};
+  stopWatching(); stopWatching = noopBotTranscriptHandle();
   stopTranslation(); stopTranslation = Object.assign(() => {}, { nudge: () => {} });
   lastConfirmedDigest = '';
   speakerLinkRequest?.abort(); speakerLinkRequest = null;
   speakerLinkKey = ''; speakerLinks.clear(); avatarUrls.clear(); lastAvatarRequest = -Infinity;
   selected = null; segments = []; replies = []; translation = null; translationError = false; stopping = false;
   feed.reset();
-  transcriptSearch.reset();
   voiceActivityView.reset();
   renderNotes();
   renderFooterActions();
@@ -370,6 +377,7 @@ function clearWatchers(): void {
 
 function startTranslation(retry = false): void {
   stopTranslation(); stopTranslation = Object.assign(() => {}, { nudge: () => {} });
+  stopWatching.setPushActive(false);
   translation = null; translationError = false;
   if (!selected || language === 'vi') { render(); return; }
   const token = scope, meetingId = selected.id;
@@ -379,7 +387,15 @@ function startTranslation(retry = false): void {
   }, () => {
     if (disposed || token !== scope || selected?.id !== meetingId) return;
     translationError = true; render();
-  }, retry, () => prioritizeSegmentIds(segments));
+  }, retry, () => prioritizeSegmentIds(segments), {
+    stream: true,
+    onTranscriptWake: () => {
+      if (!disposed && token === scope && selected?.id === meetingId) stopWatching.nudge();
+    },
+    onStreamState: active => {
+      if (!disposed && token === scope && selected?.id === meetingId) stopWatching.setPushActive(active);
+    },
+  });
   render();
 }
 
@@ -392,16 +408,18 @@ function watch(meeting: BotMeeting, token: number): void {
   $('emptyTitle').textContent = isTerminalBotStatus(meeting.status) ? 'Transcript đã lưu' : 'Transcript trực tiếp';
   $('emptyMessage').textContent = 'Đang chờ transcript từ TINA Bot…';
   render();
-  startTranslation();
   stopWatching = watchBotTranscript(config, meeting, (rows, nextStatus, nextReplies = [], voiceStatus) => {
     if (disposed || token !== scope || selected?.id !== meeting.id) return;
     const previousStatus = selected.status;
     const hadConfirmed = hasConfirmedTranscript();
     selected = { ...meeting, status: nextStatus };
     segments = rows; replies = nextReplies;
-    const confirmedDigest = rows.filter(r => r.completed !== false && r.segment_id).map(r => `${r.segment_id}:${r.text}`).join('|');
-    if (confirmedDigest !== lastConfirmedDigest) {
-      lastConfirmedDigest = confirmedDigest;
+    const liveDigest = rows
+      .filter(r => r.segment_id && r.text?.trim())
+      .map(r => `${r.segment_id}:${r.completed !== false ? '1' : '0'}:${r.text}`)
+      .join('|');
+    if (liveDigest !== lastConfirmedDigest) {
+      lastConfirmedDigest = liveDigest;
       stopTranslation.nudge();
     }
     void syncSpeakerLinks(meeting.id, rows);
@@ -421,7 +439,7 @@ function watch(meeting: BotMeeting, token: number): void {
     setBotStatus(ownedStopping ? 'Đang dừng Bot' : current.label, ownedStopping ? 'stopping' : current.state);
     // The transcript and voice history finish independently when reopening a saved meeting.
     if (isTerminalBotStatus(nextStatus) && isTerminalBotStatus(previousStatus) && voiceStatus !== undefined) {
-      stopWatching(); stopWatching = () => {};
+      stopWatching(); stopWatching = noopBotTranscriptHandle();
     }
     render();
     if (activePanelView === 'notes') {
@@ -445,6 +463,7 @@ function watch(meeting: BotMeeting, token: number): void {
       renderNotes();
     }
   });
+  startTranslation();
   if (activePanelView === 'notes') startNotesPolling();
   if (activePanelView === 'ask') askPanel.open(config, meeting.id);
 }
@@ -815,7 +834,6 @@ function startNotesPolling(): void {
 
 function selectPanelView(view: PanelView): void {
   if (view === activePanelView) return;
-  if (view !== 'transcript') transcriptSearch.close();
   const forward = panelViews.indexOf(view) > panelViews.indexOf(activePanelView);
   const thumb = $('panelTabThumb');
   const previous = thumb.getBoundingClientRect();
@@ -864,13 +882,17 @@ async function connect(): Promise<void> {
   $('emptyMessage').textContent = 'TINA đang kiểm tra Bot trong phòng Meet này.';
   setBotStatus('Kiểm tra Bot', 'loading'); render();
   try {
-    const stored = await chrome.storage.local.get([ACCOUNT_KEY, 'botGatewayUrl', 'terminalUrl', 'theme', LANGUAGE_STORAGE_KEY]);
+    const stored = await chrome.storage.local.get([ACCOUNT_KEY, 'botGatewayUrl', 'terminalUrl', 'theme', LANGUAGE_STORAGE_KEY, SUBTITLE_BAR_ENABLED_KEY]);
     if (controller.signal.aborted || token !== scope) return;
     language = parseTranscriptLanguage(stored[LANGUAGE_STORAGE_KEY], language);
     ($('language') as HTMLSelectElement).value = language;
+    if (typeof stored[SUBTITLE_BAR_ENABLED_KEY] === 'boolean') {
+      subtitleBarEnabled = stored[SUBTITLE_BAR_ENABLED_KEY];
+    }
+    syncSubtitleBarToggle();
     const account = storedAccount(stored[ACCOUNT_KEY]);
-    config = { account, botGatewayUrl: account?.gateway || stored.botGatewayUrl || DEFAULT_GATEWAY };
-    terminalUrl = account?.terminal || stored.terminalUrl || DEFAULT_TERMINAL;
+    config = { account, botGatewayUrl: account?.gateway || resolveEndpoint(stored.botGatewayUrl, DEFAULT_GATEWAY) };
+    terminalUrl = account?.terminal || resolveEndpoint(stored.terminalUrl, DEFAULT_TERMINAL);
     renderFooterActions();
     applyPanelTheme(stored.theme);
     if (!config.account) {
@@ -998,6 +1020,11 @@ $('panelHeader').addEventListener('pointerdown', event => {
   void chrome.storage.local.set({ [LANGUAGE_STORAGE_KEY]: language });
   render(); startTranslation();
 });
+document.getElementById('toggleSubtitleBar')?.addEventListener('click', () => {
+  subtitleBarEnabled = !subtitleBarEnabled;
+  syncSubtitleBarToggle();
+  void chrome.storage.local.set({ [SUBTITLE_BAR_ENABLED_KEY]: subtitleBarEnabled });
+});
 ($('refreshBot') as HTMLButtonElement).addEventListener('click', () => void connect());
 ($('retryTranslation') as HTMLButtonElement).addEventListener('click', () => startTranslation(true));
 ($('stopBot') as HTMLButtonElement).addEventListener('click', () => {
@@ -1017,6 +1044,10 @@ chrome.storage.onChanged.addListener((changes, area) => {
       render();
       startTranslation();
     }
+  }
+  if (changes[SUBTITLE_BAR_ENABLED_KEY] && typeof changes[SUBTITLE_BAR_ENABLED_KEY].newValue === 'boolean') {
+    subtitleBarEnabled = changes[SUBTITLE_BAR_ENABLED_KEY].newValue;
+    syncSubtitleBarToggle();
   }
   if (changes[ACCOUNT_KEY] || changes.terminalUrl || changes.botGatewayUrl) {
     if (changes[ACCOUNT_KEY]) {

@@ -5,7 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <link rel="stylesheet" href="assets/tina-tokens.css" />
   <link rel="stylesheet" href="assets/meet-panel-lucian.css" />
-  <link rel="stylesheet" href="assets/meet-transcript-search.css" />
   <title>TINA meeting transcript</title>
   <style>
     :root { color-scheme: light; --background: var(--canvas); --foreground: var(--ink); --muted-foreground: var(--muted); --border: var(--line); --subtle-bg: var(--subtle); }
@@ -92,6 +91,7 @@
     .segment-english[data-ready="true"] { border-left-color: var(--brand); color: var(--foreground); }
     .segment-english[data-ready="false"] .segment-english-text { font-style: italic; font-size: 11px; }
     .segment-lang-badge { display: inline-block; margin-right: 6px; color: var(--brand); font-size: 10px; font-weight: 700; letter-spacing: 0.03em; user-select: none; -webkit-user-select: none; }
+    .subtitle-toggle[aria-pressed="true"] { border-color: var(--brand); background: var(--subtle-bg); color: var(--brand); font-weight: 700; }
     #latestBtn { position: sticky; bottom: 4px; display: block; margin: 0 auto; min-height: 32px; padding: 0 12px; border: 1px solid var(--control-line); border-radius: 999px; background: var(--surface); color: var(--brand); }
     .notes-toolbar { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-2); padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--border); }
     .notes-toolbar h2 { margin: 0; font-size: 14px; font-weight: 650; }
@@ -229,6 +229,7 @@
         <option value="vi">Tiếng Việt</option>
         <option value="en">English</option>
       </select>
+      <button id="toggleSubtitleBar" class="button subtitle-toggle" type="button" aria-pressed="true" title="Bật/tắt phụ đề nổi (Ctrl+Alt+H · Đổi chế độ Ctrl+Alt+S)">CC</button>
       <button id="refreshBot" class="button icon-only" type="button" aria-label="Làm mới" title="Làm mới" hidden>
         <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <path d="M3 12a9 9 0 0 1 15.4-6.4L21 8m0-5v5h-5m5 4a9 9 0 0 1-15.4 6.4L3 16m0 5v-5h5"/>
@@ -237,20 +238,6 @@
       <button id="retryTranslation" class="button" type="button" hidden>Thử lại bản dịch</button>
     </div>
     <div id="translationStatus" role="status" aria-live="polite"></div>
-    <div id="transcriptSearch" class="u429" hidden>
-      <div class="u429-w">
-        <label class="u429-f">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg>
-          <input class="u429-in" type="text" role="combobox" aria-label="Tìm trong transcript" aria-controls="transcriptSearchResults" aria-autocomplete="list" aria-expanded="false" placeholder="Tìm câu nói hoặc người nói" autocomplete="off" spellcheck="false" disabled>
-          <kbd class="u429-kb" aria-hidden="true"></kbd>
-        </label>
-        <div class="u429-dd" inert>
-          <span class="u429-pill" aria-hidden="true"></span>
-          <div class="u429-lb" id="transcriptSearchResults" role="listbox" aria-label="Kết quả tìm transcript"></div>
-        </div>
-      </div>
-      <p class="visually-hidden u429-live" role="status"></p>
-    </div>
     <p id="pinFeedback" class="note-feedback" role="status" hidden></p>
     <div id="stopConfirm" class="stop-confirm" hidden>
       <span>Dừng các phiên TINA Bot đang chạy cho phòng này. Transcript đã lưu vẫn giữ nguyên.</span>

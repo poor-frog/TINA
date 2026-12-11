@@ -251,15 +251,34 @@ export async function readBotSpeakerLinks(config: BotConnection, meetingId: numb
   return links;
 }
 
-// shortcut: poll full snapshots; use an exact-row delta feed when transcript size or concurrent viewers justify it.
+export type BotTranscriptHandle = (() => void) & {
+  nudge: () => void;
+  setPushActive: (active: boolean) => void;
+};
+
+export function noopBotTranscriptHandle(): BotTranscriptHandle {
+  return Object.assign(() => {}, { nudge: () => {}, setPushActive: (_active: boolean) => {} });
+}
+
+// shortcut: poll full snapshots (slowed to 4s heartbeat when SSE push is active, nudged immediately on Redis wake-up).
 /** Exact-row snapshots include Redis drafts and canonical edits, independently of Agent availability. */
 export function watchBotTranscript(config: BotConnection, meeting: BotMeeting,
-  update: (rows: TranscriptSegment[], status: string, replies?: VoiceReply[], voiceStatus?: unknown) => void, error: (message: string, denied: boolean) => void): () => void {
+  update: (rows: TranscriptSegment[], status: string, replies?: VoiceReply[], voiceStatus?: unknown) => void, error: (message: string, denied: boolean) => void): BotTranscriptHandle {
   const request = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let replies: VoiceReply[] = [], voiceInFlight = false;
   let voiceStatus: unknown;
   let snapshot: { rows: TranscriptSegment[]; status: string } | undefined;
+  let polling = false;
+  let queuedNudge = false;
+  let pushActive = false;
+  const terminalStatuses = new Set(['completed', 'failed', 'stopped', 'ended', 'past']);
+  const liveDelay = () => (pushActive ? 4000 : 450);
+  const schedule = (delay: number) => {
+    if (request.signal.aborted) return;
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(poll, delay);
+  };
   const refreshVoice = async () => {
     voiceInFlight = true;
     try {
@@ -273,11 +292,18 @@ export function watchBotTranscript(config: BotConnection, meeting: BotMeeting,
     }
   };
   const poll = async () => {
+    if (polling || request.signal.aborted) {
+      queuedNudge = true;
+      return;
+    }
+    polling = true;
     let retry = 1500;
     try {
       const body = await read(config, `/transcripts/by-id/${meeting.id}`, request.signal);
       const rows = botSegments(body, meeting);
       snapshot = { rows, status: typeof body.status === 'string' ? body.status : meeting.status };
+      const isLive = !terminalStatuses.has(snapshot.status.toLowerCase());
+      retry = isLive ? liveDelay() : 1500;
       if (!request.signal.aborted) {
         update(rows, snapshot.status, replies, voiceStatus);
         if (meeting.platform === 'google_meet' && !voiceInFlight) void refreshVoice();
@@ -288,11 +314,33 @@ export function watchBotTranscript(config: BotConnection, meeting: BotMeeting,
       error(failure instanceof Error ? failure.message : 'Transcript unavailable.', denied);
       if (denied) { request.abort(); return; }
       retry = 3000;
+    } finally {
+      polling = false;
     }
-    if (!request.signal.aborted) timer = setTimeout(poll, retry);
+    if (!request.signal.aborted) {
+      if (queuedNudge) {
+        queuedNudge = false;
+        schedule(0);
+      } else {
+        schedule(retry);
+      }
+    }
   };
   void poll();
-  return () => { request.abort(); if (timer) clearTimeout(timer); };
+  const handle = (() => { request.abort(); if (timer) clearTimeout(timer); }) as BotTranscriptHandle;
+  handle.nudge = () => {
+    if (request.signal.aborted) return;
+    if (polling) { queuedNudge = true; return; }
+    schedule(0);
+  };
+  handle.setPushActive = (active: boolean) => {
+    if (pushActive === active || request.signal.aborted) return;
+    pushActive = active;
+    if (!polling && snapshot && !terminalStatuses.has(snapshot.status.toLowerCase())) {
+      schedule(liveDelay());
+    }
+  };
+  return handle;
 }
 
 /** Read-only Desktop archive snapshots; exact platform/native IDs avoid cross-store numeric IDs. */

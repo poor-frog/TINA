@@ -7,8 +7,23 @@ import { deflateRawSync } from 'node:zlib';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const WATCH = process.argv.includes('--watch');
 const RELEASE = process.argv.includes('--release');
+const LOCAL = process.argv.includes('--local');
 const UNPACKED = process.argv.includes('--unpacked');
 const PACK = process.argv.includes('--pack');
+if (RELEASE && LOCAL) {
+  throw new Error('Cannot combine --release and --local.');
+}
+const defaultTerminal = (
+  process.env.TINA_EXTENSION_TERMINAL_URL
+  || (LOCAL ? 'http://127.0.0.1:23000' : 'https://meettina.site')
+).trim().replace(/\/+$/, '');
+const defaultGateway = (
+  process.env.TINA_EXTENSION_GATEWAY_URL
+  || (LOCAL ? `${defaultTerminal}/extension-api` : 'https://meettina.site/extension-api')
+).trim().replace(/\/+$/, '');
+if (RELEASE && (!defaultTerminal.startsWith('https://') || !defaultGateway.startsWith('https://'))) {
+  throw new Error('Release builds require HTTPS terminal and gateway endpoints.');
+}
 const RELEASE_HOSTS = ['https://meettina.site/*', 'https://meet.google.com/*'];
 // Public RSA SubjectPublicKeyInfo from Chrome Web Store for MeetTina (not a secret).
 // Pins unpacked installs across all machines/folders to ID: fcogeajjhhcadbnamadikkefdfmaaiil.
@@ -136,7 +151,8 @@ const postBuild = {
       const version = `${now.getFullYear()}.${now.getMonth() + 1}.${now.getDate()}.${minuteOfDay}`;
       const manifest = JSON.parse(readFileSync('manifest.json', 'utf8'));
       manifest.version = version;
-      manifest.version_name = `${RELEASE ? (UNPACKED ? 'unpacked' : 'release') : 'viewer'} ${now.toLocaleString('en-US', { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })}`;
+      const buildKind = RELEASE ? (UNPACKED ? 'unpacked' : 'release') : (LOCAL ? 'local' : 'viewer');
+      manifest.version_name = `${buildKind} ${now.toLocaleString('en-US', { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false })}`;
       if (RELEASE) {
         if (manifest.description.length > 132) {
           throw new Error(`Chrome Web Store manifest description must be <= 132 chars (got ${manifest.description.length}).`);
@@ -149,7 +165,9 @@ const postBuild = {
         delete manifest.key;
       }
       writeFileSync(`${outdir}/manifest.json`, JSON.stringify(manifest, null, 2));
-      const modeLabel = RELEASE ? (UNPACKED ? ', unpacked-pinned' : ', release') : ', dev-pinned';
+      const modeLabel = RELEASE
+        ? (UNPACKED ? ', unpacked-pinned' : ', release')
+        : (LOCAL ? `, local-pinned (${defaultTerminal})` : ', dev-pinned');
       console.log(`Built MeetTina → ${outdir}/ (${manifest.version}${modeLabel}${WATCH ? ', watching…' : ''})`);
       if (PACK) {
         mkdirSync(releaseDir, { recursive: true });
@@ -180,6 +198,10 @@ const ctx = await context({
     welcome: 'src/welcome.ts',
   },
   outdir, bundle: true, format: 'iife', target: 'es2020', logLevel: 'silent', plugins: [postBuild],
+  define: {
+    __TINA_DEFAULT_TERMINAL__: JSON.stringify(defaultTerminal),
+    __TINA_DEFAULT_GATEWAY__: JSON.stringify(defaultGateway),
+  },
 });
 if (WATCH) await ctx.watch();
 else { await ctx.rebuild(); await ctx.dispose(); }

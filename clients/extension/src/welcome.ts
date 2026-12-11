@@ -1,6 +1,7 @@
 import { listBotMeetings, type BotMeeting } from './bot-transcript';
 import {
-  ACCOUNT_KEY, DEFAULT_GATEWAY, DEFAULT_TERMINAL, safeProfileImage, sessionCommand, sessionEndpoints, storedAccount,
+  ACCOUNT_KEY, DEFAULT_GATEWAY, DEFAULT_TERMINAL, isLoopbackEndpoint, resolveEndpoint,
+  safeProfileImage, sessionCommand, sessionEndpoints, storedAccount,
   type ExtensionAccount,
 } from './extension-session';
 
@@ -50,6 +51,14 @@ function renderAccount(value: unknown) {
   }
   document.querySelector<HTMLInputElement>('#terminalUrl')!.value = account?.terminal ?? '';
   document.querySelector<HTMLInputElement>('#botGatewayUrl')!.value = account?.gateway ?? '';
+  const connections = document.querySelector<HTMLElement>('.workspace-connections');
+  if (connections) {
+    connections.hidden = !(isLoopbackEndpoint(DEFAULT_TERMINAL) || (account && isLoopbackEndpoint(account.terminal)));
+  }
+  const connectionHint = document.querySelector<HTMLElement>('#connectionHint');
+  if (connectionHint && account && isLoopbackEndpoint(DEFAULT_TERMINAL) && !isLoopbackEndpoint(account.terminal)) {
+    connectionHint.textContent = `Connected to ${account.terminal}. Sign out to switch to local server (${DEFAULT_TERMINAL}).`;
+  }
   if (sameSession) return;
   meetingList.replaceChildren();
   showView('home');
@@ -223,8 +232,12 @@ themeSwitch.addEventListener('click', async () => {
 
 void chrome.storage.local.get([ACCOUNT_KEY, 'terminalUrl', 'botGatewayUrl', 'theme']).then(values => {
   applyTheme(values.theme);
-  terminal = typeof values.terminalUrl === 'string' && values.terminalUrl.trim() ? values.terminalUrl : DEFAULT_TERMINAL;
-  gateway = typeof values.botGatewayUrl === 'string' && values.botGatewayUrl.trim() ? values.botGatewayUrl : DEFAULT_GATEWAY;
+  terminal = resolveEndpoint(values.terminalUrl, DEFAULT_TERMINAL);
+  gateway = resolveEndpoint(values.botGatewayUrl, DEFAULT_GATEWAY);
+  const signInNote = document.querySelector<HTMLElement>('#signInNote');
+  if (signInNote && isLoopbackEndpoint(terminal)) {
+    signInNote.textContent = `Local server: ${terminal}`;
+  }
   renderAccount(values[ACCOUNT_KEY]);
   signIn.disabled = false;
 }).catch(() => setStatus('Could not load TINA settings. Reopen the extension to try again.', true));
