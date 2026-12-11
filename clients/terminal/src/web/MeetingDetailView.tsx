@@ -89,7 +89,7 @@ import { presentError, readApiFailure } from "../surfaces/apiClient";
 import { canSetMeetingWorkspace, MeetingWorkspaceDialog } from "./MeetingWorkspaceDialog";
 import { terminalMeetingPath } from "../app/meetingRoute";
 import { meetingDurationMins } from "./meetingsFilter";
-import { buildMeetingNotesFilename, buildMeetingNotesMarkdown } from "./meetingNotesExport";
+import { formatMeetingNotesFilename, serializeMeetingNotesExport } from "./meetingNotesExport";
 import type { WebUser } from "./useWebIdentity";
 import type { CaptureModalMode } from "./TopBar";
 import styles from "./meetingDetail.module.css";
@@ -2696,7 +2696,7 @@ export function MeetingDetailView({
   };
 
   const buildCurrentNotesExport = () =>
-    buildMeetingNotesMarkdown({
+    serializeMeetingNotesExport({
       title,
       meetingCode,
       hostName,
@@ -2749,7 +2749,7 @@ export function MeetingDetailView({
     setExportMenuOpen(false);
     try {
       const markdown = buildCurrentNotesExport();
-      const filename = buildMeetingNotesFilename(title, meetingCode);
+      const filename = formatMeetingNotesFilename(title, meetingCode);
       const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement("a");

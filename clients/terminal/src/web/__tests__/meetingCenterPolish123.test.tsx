@@ -57,7 +57,7 @@ vi.mock("../../canvas/MeetingTranslation", () => ({
   useMeetingTranslation: () => ({ snapshot: null, error: null, retry: vi.fn() }),
 }));
 
-import { buildMeetingNotesFilename, buildMeetingNotesMarkdown } from "../meetingNotesExport";
+import { formatMeetingNotesFilename, serializeMeetingNotesExport } from "../meetingNotesExport";
 import { MeetingExecutiveSummary } from "../MeetingExecutiveSummary";
 import { MeetingDetailView } from "../MeetingDetailView";
 import type { MeetingMock } from "../../surfaces/meetingModel";
@@ -137,7 +137,7 @@ describe("Center Pane UX Polish — Items 1, 2, 3", () => {
   });
 
   it("serializes full meeting notes cleanly to Markdown and produces safe Vietnamese-friendly .md filenames", () => {
-    const md = buildMeetingNotesMarkdown({
+    const md = serializeMeetingNotesExport({
       title: "Họp định kỳ TINA",
       meetingCode: "bha-zisu-nha",
       hostName: "Quang Thanh",
@@ -168,10 +168,10 @@ describe("Center Pane UX Polish — Items 1, 2, 3", () => {
     expect(md).toContain("- [Answered] Keep Transcript label?\n  - Yes.");
     expect(md).toContain("- [00:10] **Release Plan** — Reviewed checklist.");
 
-    expect(buildMeetingNotesFilename("Họp định kỳ Đợt 3!", "bha-zisu-nha")).toBe(
+    expect(formatMeetingNotesFilename("Họp định kỳ Đợt 3!", "bha-zisu-nha")).toBe(
       "hop-dinh-ky-dot-3-bha-zisu-nha.md",
     );
-    expect(buildMeetingNotesFilename("   ", "")).toBe("meeting-notes.md");
+    expect(formatMeetingNotesFilename("   ", "")).toBe("meeting-notes.md");
   });
 
   it("Item 1: guards manually edited summary before Regenerate and shows in-body progress during regeneration", () => {

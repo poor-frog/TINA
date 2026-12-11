@@ -41,7 +41,7 @@ export interface MeetingNotesExportInput {
 }
 
 /** Build a clean Markdown document suitable for pasting into Slack, Notion, Email, or saving as `.md`. */
-export function buildMeetingNotesMarkdown(input: MeetingNotesExportInput): string {
+export function serializeMeetingNotesExport(input: MeetingNotesExportInput): string {
   const sections: string[] = [];
   const heading = (input.title || "Meeting Notes").trim();
   sections.push(`# ${heading}`);
@@ -116,7 +116,7 @@ export function buildMeetingNotesMarkdown(input: MeetingNotesExportInput): strin
 }
 
 /** Generate a filesystem-safe `.md` filename from a meeting title and optional meeting code. */
-export function buildMeetingNotesFilename(title: string, meetingCode?: string): string {
+export function formatMeetingNotesFilename(title: string, meetingCode?: string): string {
   const slugify = (raw: string) =>
     raw
       .replace(/[đĐ]/g, "d")
