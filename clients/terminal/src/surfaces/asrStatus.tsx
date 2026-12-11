@@ -1,6 +1,12 @@
 "use client";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Icon } from "../ui-kit";
+import {
+  LucianStatusBars,
+  type StatusBarCell,
+  type StatusComponentRow,
+  type StatusIncidentNote,
+} from "../web/lucian/LucianStatusBars";
 import { presentError } from "./apiClient";
 import type { AsrStatusResult } from "../lib/asrStatus";
 import { browserAsrTimings, serverAsrTimings, subscribeAsrTimings, timingPercentiles } from "../lib/asrTelemetry";
@@ -50,6 +56,136 @@ export function AsrStatusPanel() {
   }, []);
 
   const service = error ? null : data?.service;
+
+  const statusRows = useMemo<StatusComponentRow[]>(() => {
+    if (!service) return [];
+    const chronological = [...service.recent].slice(0, 30).reverse();
+    const requestBars: StatusBarCell[] = chronological.map((sample) => {
+      const isErr = sample.http_status >= 400;
+      const isWarn =
+        !isErr &&
+        ((sample.queue_ms != null && sample.queue_ms > 500) ||
+          (sample.total_ms != null && sample.total_ms >= 2500));
+      return {
+        id: sample.request_id,
+        tone: isErr ? "err" : isWarn ? "warn" : "ok",
+        heading: `#${sample.request_id.slice(0, 8)} · ${new Date(sample.at_ms).toLocaleTimeString()}`,
+        detail: `HTTP ${sample.http_status} · ${sample.source} · queue ${ms(sample.queue_ms)} · total ${ms(sample.total_ms)}`,
+      };
+    });
+
+    const anomalous = chronological
+      .filter(
+        (s) =>
+          s.http_status >= 400 ||
+          (s.queue_ms != null && s.queue_ms > 500) ||
+          (s.total_ms != null && s.total_ms >= 2500),
+      )
+      .reverse()
+      .slice(0, 5);
+
+    const requestNotes: StatusIncidentNote[] =
+      anomalous.length > 0
+        ? anomalous.map((sample) => ({
+            id: `inc-${sample.request_id}`,
+            tone: sample.http_status >= 400 ? "err" : "warn",
+            text: `${new Date(sample.at_ms).toLocaleTimeString()} · ${sample.source} (#${sample.request_id.slice(0, 8)}) — HTTP ${sample.http_status}, total ${ms(sample.total_ms)}`,
+            tag: sample.http_status >= 400 ? `HTTP ${sample.http_status}` : "Slow",
+          }))
+        : [
+            {
+              id: "inc-clean",
+              tone: chronological.length > 0 ? "ok" : "muted",
+              text:
+                chronological.length > 0
+                  ? `No errors or elevated latency across the latest ${chronological.length} measured requests`
+                  : "Waiting for measured transcription requests",
+            },
+          ];
+
+    const slotCount = Math.max(
+      1,
+      Math.min(24, Math.max(service.queue.capacity, service.queue.active + service.queue.waiting)),
+    );
+    const queueBars: StatusBarCell[] = Array.from({ length: slotCount }, (_, idx) => {
+      if (idx < service.queue.active) {
+        return {
+          id: `slot-${idx}`,
+          tone: "ok",
+          heading: `Worker slot ${idx + 1}`,
+          detail: "Running active transcription",
+        };
+      }
+      if (idx < service.queue.active + service.queue.waiting) {
+        return {
+          id: `slot-${idx}`,
+          tone: "warn",
+          heading: `Queued slot ${idx + 1}`,
+          detail: `Waiting for admission (deadline ${ms(service.queue.wait_limit_ms)})`,
+        };
+      }
+      return {
+        id: `slot-${idx}`,
+        tone: "muted",
+        heading: `Capacity slot ${idx + 1}`,
+        detail: "Available admission capacity",
+      };
+    });
+
+    const queueNotes: StatusIncidentNote[] = [
+      {
+        id: "queue-detail",
+        tone: service.queue.waiting > 0 ? "warn" : "ok",
+        text: `${service.queue.active} running · ${service.queue.waiting} waiting / ${service.queue.capacity} admitted · deadline ${ms(service.queue.wait_limit_ms)}`,
+        tag: service.queue.waiting > 0 ? "Queued" : "Admitting",
+      },
+      ...(service.model.device !== service.model.requested_device
+        ? [
+            {
+              id: "device-mismatch",
+              tone: "warn" as const,
+              text: `Running on ${service.model.device.toUpperCase()} (requested ${service.model.requested_device.toUpperCase()})`,
+              tag: "Fallback",
+            },
+          ]
+        : []),
+    ];
+
+    const okPct =
+      service.requests.total > 0
+        ? `${(((service.requests.total - service.requests.errors) / service.requests.total) * 100).toFixed(1)}%`
+        : "No samples";
+
+    return [
+      {
+        id: "asr-worker",
+        name: `ASR Pipeline · ${service.model.asr_model}`,
+        metric: okPct,
+        leftAxis: chronological.length > 0 ? `Oldest (${chronological.length} recent)` : "",
+        rightAxis: chronological.length > 0 ? "Latest" : "",
+        bars: requestBars,
+        notes: requestNotes,
+      },
+      {
+        id: "asr-queue",
+        name: "Queue Admission",
+        metric: `${service.queue.active} running · ${service.queue.waiting} waiting / ${service.queue.capacity}`,
+        leftAxis: "Active & queued slots",
+        rightAxis: `Deadline ${ms(service.queue.wait_limit_ms)}`,
+        bars: queueBars,
+        notes: queueNotes,
+      },
+    ];
+  }, [service]);
+
+  const statusTone = data?.state === "ready" ? "ok" : data?.state === "unreachable" ? "err" : "warn";
+  const statusBadge =
+    service && service.requests.total > 0
+      ? `${(((service.requests.total - service.requests.errors) / service.requests.total) * 100).toFixed(1)}% ok`
+      : service
+        ? "0 requests"
+        : undefined;
+
   return (
     <section className={styles.page} aria-label="ASR status">
       <header className={styles.header}>
@@ -64,10 +200,13 @@ export function AsrStatusPanel() {
       {error && <div className={styles.error} role="alert">{error}</div>}
       {!data && busy && <p role="status" aria-busy="true">Loading ASR diagnostics…</p>}
       {data && !error && <>
-        <div className={styles.summary} role="status">
-          <strong className={data.state === "ready" ? styles.ready : styles.warning}>{stateLabel[data.state]}</strong>
-          <span>{data.backend} · checked {new Date(data.checked_at_ms).toLocaleTimeString()}</span>
-        </div>
+        <LucianStatusBars
+          tone={statusTone}
+          headline={stateLabel[data.state]}
+          subtitle={`${data.backend} · checked ${new Date(data.checked_at_ms).toLocaleTimeString()}`}
+          badge={statusBadge}
+          rows={statusRows}
+        />
         {!service && <p className={styles.empty}>
           {data.state === "unsupported" ? "The selected backend does not expose compatible diagnostics. No measurements have been inferred."
             : data.state === "unconfigured" ? "Choose a transcription backend in Settings → Models → Transcription."
@@ -83,10 +222,6 @@ export function AsrStatusPanel() {
           </dd></div>
           <div><dt>Requests since start</dt><dd>{service.requests.total} · {service.requests.errors} errors</dd></div>
         </dl>
-        <div className={styles.summary}>
-          <span><strong>{service.queue.active}</strong> running · <strong>{service.queue.waiting}</strong> waiting / {service.queue.capacity} admitted</span>
-          <span>Queue deadline {ms(service.queue.wait_limit_ms)}</span>
-        </div>
         <h3>ASR timings</h3>
         <p>p50 / p95 over the latest {service.recent.length} requests across clients. Empty cells mean no measured samples.</p>
         <div className={styles.scroll}>

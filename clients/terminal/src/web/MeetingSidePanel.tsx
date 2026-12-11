@@ -5,13 +5,14 @@
  *     clickable transcript audio citations, Save-to-Wiki staleness checks, and `?answer=` deep links).
  *  2. Transcript: real durable + live transcript chronologically interleaved with real
  *     Voice Agent TTS ("TINA Agent") replies from `/api/meetings/{id}/voice-assistant`
- *     (matching TINA Chrome Extension), with search, speaker/question/topic/TINA filters,
+ *     (matching TINA Chrome Extension), with search, speaker/Smart Search/topic/TINA filters,
  *     bilingual VI/EN/Song ngữ translation, source citations, and audio sync. */
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { wikiAnswerIdFromSearch } from "../app/meetingRoute";
 import { WebIcon } from "./Icons";
 import { AgentActivitySteps } from "./AgentActivitySteps";
 import { LucianThinkingText } from "./lucian/LucianThinkingText";
+import { LucianToolApprovalCard } from "./lucian/LucianToolApprovalCard";
 import { LucianSelectionTooltip } from "./lucian/LucianSelectionTooltip";
 import { LucianVoiceOrb, type VoiceOrbState } from "./lucian/LucianVoiceOrb";
 import { LucianReadAloud } from "./lucian/LucianReadAloud";
@@ -31,7 +32,7 @@ import {
   type SlashCommandId,
 } from "./lucian/LucianSlashPicker";
 import { useChatComposerPickers } from "./lucian/useChatComposerPickers";
-import { buildMentionCatalog, chatStreamTimeoutMessage, saveReplyToKnowledge } from "./chatComposerUtils";
+import { buildMentionCatalog, saveReplyToKnowledge } from "./chatComposerUtils";
 import {
   extractSessionTurns,
   isInflightCompletedInHistory,
@@ -40,15 +41,13 @@ import {
   readScopedSession,
   writeScopedInflightTurn,
   writeScopedSession,
-  type InflightAskTurn,
 } from "./askSessionPersistence";
 import { emitWebToast } from "./lucian/webToast";
 import { Markdown } from "../ui-kit/Markdown";
 import { stripContextBlocks } from "../surfaces/chat";
-import { streamChatTurn, type ChatPhase } from "../surfaces/chatStream";
 import { sessionHistory } from "../surfaces/sessionsApi";
-import { presentError } from "../surfaces/apiClient";
 import { listWorkspaceTree } from "../surfaces/workspaceApi";
+import { useResumableChatStream } from "./useResumableChatStream";
 import { VoiceReplySources } from "../surfaces/VoiceReplySources";
 import type { MeetingWikiCitation } from "../surfaces/meetingWikiSource";
 import { CitedAnswerBlock, CitedSourceDialog } from "./CitedAnswerBlock";
@@ -58,6 +57,9 @@ import {
   fetchCitedAnswerState,
   fetchMeetingKnowledgeSnapshot,
   isNumericMeetingId,
+  MAX_CITED_TRANSCRIPT_SEGMENTS,
+  TranscriptSelectionChangedError,
+  type CitedTranscriptSegment,
   type CitedAnswerData,
   type LinkedKnowledgeDoc,
 } from "./meetingKnowledgeClient";
@@ -65,6 +67,7 @@ import { meetingPhase, type MeetingMock, type TranscriptLine } from "../surfaces
 import type { ProcessedNoteDTO } from "../surfaces/liveMeetings";
 import type { TranscriptLanguage, TranslationSnapshot } from "../canvas/MeetingTranslation";
 import { projectTranslationGroups } from "../canvas/translationGroups";
+import type { ToolApprovalDecision, ToolApprovalState } from "../workbench/toolApproval";
 import styles from "./meetingDetail.module.css";
 
 const MEETING_SLASH_IDS: readonly SlashCommandId[] = [
@@ -111,7 +114,9 @@ interface SideMessage {
   role: "user" | "agent";
   text: string;
   ops?: string[];
+  approvals?: ToolApprovalState[];
   error?: string;
+  reviewTranscript?: boolean;
   stopped?: boolean;
   mentions?: MentionTarget[];
   citedAnswer?: CitedAnswerData;
@@ -119,6 +124,7 @@ interface SideMessage {
     question: string;
     documents: string[];
     meetingIds: number[];
+    transcriptSegments?: CitedTranscriptSegment[];
     mentions?: MentionTarget[];
   };
 }
@@ -139,6 +145,57 @@ const QUICK_CHIPS = [
 ];
 
 const CHAT_ONLY_SLASH_RE = /^\/(research|prep|brief|draft|routine)(?:\s|$)/i;
+const EMPTY_MENTION_CATALOG: MentionTarget[] = [];
+const TRANSCRIPT_WINDOW_STEP = 200;
+const NOOP_SUBSCRIBE = () => () => undefined;
+
+export interface PlaybackClock {
+  get: () => number | undefined;
+  subscribe: (listener: () => void) => () => void;
+}
+
+const ActiveKaraokeText = memo(function ActiveKaraokeText({
+  text,
+  textClassName,
+  rowStartSec,
+  playbackClock,
+  fallbackAudioVirtualSec,
+  highlighted,
+}: {
+  text: string;
+  textClassName: string;
+  rowStartSec: number;
+  playbackClock?: PlaybackClock;
+  fallbackAudioVirtualSec?: number;
+  highlighted: boolean;
+}) {
+  const virtualSec = useSyncExternalStore(
+    playbackClock ? playbackClock.subscribe : NOOP_SUBSCRIBE,
+    () => (playbackClock ? playbackClock.get() : fallbackAudioVirtualSec),
+    () => fallbackAudioVirtualSec,
+  );
+  if (typeof virtualSec !== "number" || !Number.isFinite(virtualSec)) {
+    return (
+      <p className={`${textClassName} u220-s ${highlighted ? "is-hl" : ""}`}>
+        {text}
+      </p>
+    );
+  }
+  const progress = Math.max(
+    0.05,
+    Math.min(1, (virtualSec - rowStartSec) / Math.max(2, text.split(/\s+/).length * 0.42)),
+  );
+  return (
+    <LucianReadAloud
+      text={text}
+      textClassName={textClassName}
+      showControls={false}
+      externalProgress={progress}
+      isExternallyPlaying={true}
+      highlighted={highlighted}
+    />
+  );
+});
 
 function defaultMeetingSessionId(meetingId: string): string {
   return `meeting-${meetingId}`;
@@ -155,10 +212,19 @@ function formatTimeMs(ms: number): string {
 }
 
 function formatEpochShort(seconds: number): string {
-  if (!Number.isFinite(seconds)) return "";
-  const dt = new Date(seconds > 1_000_000_000 ? seconds * 1000 : seconds * 1000);
-  if (!Number.isFinite(dt.getTime())) return "";
-  return dt.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+  if (!Number.isFinite(seconds) || seconds < 0) return "";
+  if (seconds > 1_000_000_000) {
+    const dt = new Date(seconds * 1000);
+    if (!Number.isFinite(dt.getTime())) return "";
+    return dt.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+  }
+  const total = Math.floor(seconds);
+  const hours = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  return hours > 0
+    ? `${String(hours).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`
+    : `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
 function normalizeSortMs(tsMs: number | undefined, meetingStartMs: number | undefined, fallbackOrder: number): number {
@@ -173,21 +239,26 @@ function normalizeSortMs(tsMs: number | undefined, meetingStartMs: number | unde
   return fallbackOrder;
 }
 
+type SegmentTimelineItem = {
+  kind: "segment";
+  key: string;
+  sortMs: number;
+  order: number;
+  segmentId?: string;
+  revision?: number;
+  memberIds: string[];
+  memberIdsJson: string;
+  speaker: string;
+  time: string;
+  rawText: string;
+  primaryText: string;
+  secondaryText: string;
+  isDraft: boolean;
+  playable: boolean;
+};
+
 type TimelineItem =
-  | {
-      kind: "segment";
-      key: string;
-      sortMs: number;
-      order: number;
-      segmentId?: string;
-      memberIds: string[];
-      speaker: string;
-      time: string;
-      primaryText: string;
-      secondaryText: string;
-      isDraft: boolean;
-      playable: boolean;
-    }
+  | SegmentTimelineItem
   | {
       kind: "voice-reply";
       key: string;
@@ -197,6 +268,103 @@ type TimelineItem =
       displayText: string;
       partial: boolean;
     };
+
+const TranscriptSegmentRow = memo(function TranscriptSegmentRow({
+  item,
+  isActive,
+  isJumped,
+  isRowHighlighted,
+  meetingStartMs,
+  language,
+  playbackClock,
+  audioVirtualSec,
+  onSegmentClick,
+}: {
+  item: SegmentTimelineItem;
+  isActive: boolean;
+  isJumped: boolean;
+  isRowHighlighted: boolean;
+  meetingStartMs?: number;
+  language: TranscriptLanguage;
+  playbackClock?: PlaybackClock;
+  audioVirtualSec?: number;
+  onSegmentClick?: (segmentId: string) => void;
+}) {
+  const displayPrimary =
+    item.isDraft && item.primaryText && !/(?:…|\.\.\.)$/.test(item.primaryText.trimEnd())
+      ? `${item.primaryText.trimEnd()}…`
+      : item.primaryText;
+  const rowStartSec =
+    typeof meetingStartMs === "number" && Number.isFinite(meetingStartMs) && item.sortMs >= meetingStartMs
+      ? (item.sortMs - meetingStartMs) / 1000
+      : item.sortMs / 1000;
+  const textClassName = `${styles.transcriptText} ${item.isDraft ? styles.transcriptTextDraft : ""}`;
+
+  return (
+    <div
+      data-quote-key={item.key}
+      data-segment-id={item.segmentId}
+      data-transcript-segments={item.memberIdsJson}
+      data-draft={item.isDraft ? "true" : "false"}
+      tabIndex={-1}
+      className={`${styles.transcriptRow} ${item.isDraft ? styles.transcriptRowDraft : ""} ${item.playable ? styles.transcriptRowClickable : ""} ${isActive || isJumped ? styles.transcriptRowActive : ""}`}
+      onClick={() => {
+        const sel = typeof window.getSelection === "function" ? window.getSelection() : null;
+        if (sel && !sel.isCollapsed) return;
+        if (item.playable && item.segmentId && onSegmentClick) {
+          onSegmentClick(item.segmentId);
+        }
+      }}
+    >
+      <div className={styles.transcriptRowHead}>
+        <span className={styles.transcriptSpeakerGroup}>
+          <span className={styles.transcriptSpeaker}>{item.speaker}</span>
+          {item.isDraft && (
+            <span className={styles.transcriptDraftBadge} role="status" aria-label="Live draft">
+              <span className={styles.transcriptDraftDot} aria-hidden="true" />
+              <span>Draft</span>
+            </span>
+          )}
+        </span>
+        {item.time && (
+          <button
+            type="button"
+            className={styles.transcriptTime}
+            disabled={!item.playable}
+            aria-label={`Jump to ${item.time}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (item.playable && item.segmentId && onSegmentClick) {
+                onSegmentClick(item.segmentId);
+              }
+            }}
+          >
+            {item.time}
+          </button>
+        )}
+      </div>
+      {isActive ? (
+        <ActiveKaraokeText
+          text={displayPrimary}
+          textClassName={textClassName}
+          rowStartSec={rowStartSec}
+          playbackClock={playbackClock}
+          fallbackAudioVirtualSec={audioVirtualSec}
+          highlighted={isRowHighlighted}
+        />
+      ) : (
+        <p className={`${textClassName} u220-s ${isRowHighlighted ? "is-hl" : ""}`}>
+          {displayPrimary}
+        </p>
+      )}
+      {item.secondaryText ? (
+        <p className={styles.transcriptTranslated}>{item.secondaryText}</p>
+      ) : item.isDraft && language !== "vi" ? (
+        <p className={styles.transcriptDraftHint}>Waiting for utterance to finish…</p>
+      ) : null}
+    </div>
+  );
+});
 
 export function MeetingSidePanel({
   meetingId,
@@ -216,14 +384,15 @@ export function MeetingSidePanel({
   translationError,
   onRetryTranslation,
   speakerFilter,
-  questionsOnly,
+  smartFilter,
   trackerFilter,
   onClearSpeaker,
-  onClearQuestions,
   onClearTracker,
   playableSegmentIds,
   activeSegmentId,
   audioVirtualSec,
+  playbackClock,
+  scrollToSegment,
   onSegmentClick,
   pendingPrompt,
   onConsumePendingPrompt,
@@ -248,16 +417,22 @@ export function MeetingSidePanel({
   translationError: string;
   onRetryTranslation: () => void;
   speakerFilter: string;
-  questionsOnly: boolean;
+  smartFilter?: {
+    label: string;
+    lines: ReadonlySet<TranscriptLine>;
+    emptyMessage?: string;
+    onClear: () => void;
+  };
   trackerFilter: string;
   onClearSpeaker: () => void;
-  onClearQuestions: () => void;
   onClearTracker: () => void;
   playableSegmentIds: ReadonlySet<string>;
   activeSegmentId: string | null;
   audioVirtualSec?: number;
+  playbackClock?: PlaybackClock;
+  scrollToSegment?: { segmentId: string; seq: number } | null;
   onSegmentClick?: (segmentId: string) => void;
-  pendingPrompt: string | null;
+  pendingPrompt: string | { text: string; forceChat?: boolean } | null;
   onConsumePendingPrompt: () => void;
   hidden?: boolean;
   expanded?: boolean;
@@ -281,8 +456,6 @@ export function MeetingSidePanel({
   } | null>(null);
   const [messages, setMessages] = useState<SideMessage[]>([]);
   const [draft, setDraft] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [phase, setPhase] = useState<ChatPhase | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [savedId, setSavedId] = useState<string | null>(null);
   const [savingIds, setSavingIds] = useState<Record<string, boolean>>({});
@@ -296,16 +469,23 @@ export function MeetingSidePanel({
   const [openSourceReplyId, setOpenSourceReplyId] = useState<string | null>(null);
   const [showLatest, setShowLatest] = useState(false);
   const [highlightedKeys, setHighlightedKeys] = useState<Record<string, boolean>>({});
+  const highlightedKeysRef = useRef(highlightedKeys);
+  highlightedKeysRef.current = highlightedKeys;
+  const [transcriptWindowSize, setTranscriptWindowSize] = useState(TRANSCRIPT_WINDOW_STEP);
+  const [jumpedSegmentKey, setJumpedSegmentKey] = useState<string | null>(null);
+  const [internalScrollReq, setInternalScrollReq] = useState<{ segmentId: string; seq: number } | null>(null);
 
   const scope = meetingAskScope(meetingId);
   const sessionRef = useRef(readScopedSession(scope) ?? defaultMeetingSessionId(meetingId));
-  const abortRef = useRef<AbortController | null>(null);
   const historyRef = useRef<AbortController | null>(null);
-  const inflightRef = useRef<InflightAskTurn | null>(null);
+  const chatBodyRef = useRef<HTMLDivElement>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
+  const chatFollowingRef = useRef(true);
   const transcriptRef = useRef<HTMLDivElement>(null);
   const draftInputRef = useRef<HTMLTextAreaElement>(null);
   const followingRef = useRef(true);
+  const internalScrollSeqRef = useRef(0);
+  const handledScrollKeyRef = useRef("");
   const messagesRef = useRef<SideMessage[]>([]);
   const meetingIdRef = useRef(meetingId);
   meetingIdRef.current = meetingId;
@@ -320,6 +500,39 @@ export function MeetingSidePanel({
   const savingIdsRef = useRef<Record<string, boolean>>({});
   const submitRef = useRef<() => void>(() => undefined);
   const instantSlashRef = useRef<(cmd: SlashCommandDef) => void>(() => undefined);
+
+  const {
+    busy,
+    setBusy,
+    phase,
+    setPhase,
+    abortRef,
+    inflightRef,
+    persistedTurnCountRef,
+    runStream: runSideChatStream,
+    respondToApproval: respondToStreamApproval,
+  } = useResumableChatStream<SideMessage>({
+    setMessages,
+    messagesRef,
+    rejectedMessage: "Request was rejected by workspace policy.",
+    modelFailureFallback: "Model inference failed.",
+    onCommit: () => {
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("tina:tasks-changed"));
+      }
+    },
+    onTurnComplete: ({ sawTurnError, aborted }) => {
+      if (!aborted && (hiddenRef.current || sideTabRef.current !== "ask")) {
+        emitWebToast({
+          message: sawTurnError
+            ? "Ask Tina encountered an error"
+            : "Tina finished replying in Ask Tina",
+          tone: sawTurnError ? "error" : "success",
+        });
+      }
+    },
+    isScopeStillActive: (expectedMeetingId) => !expectedMeetingId || meetingIdRef.current === expectedMeetingId,
+  });
 
   useEffect(() => {
     messagesRef.current = messages;
@@ -350,6 +563,7 @@ export function MeetingSidePanel({
   }, [linkedDocs, workspaceDocs]);
 
   const mentionCatalog = useMemo(() => {
+    if (meetingsOnly || sideTab !== "ask") return EMPTY_MENTION_CATALOG;
     const extraPeople: Array<{ name?: string | null; email?: string | null }> = [];
     for (const attendee of meeting?.attendees ?? []) {
       extraPeople.push({ name: attendee.name, email: attendee.email });
@@ -393,7 +607,7 @@ export function MeetingSidePanel({
       else nonMeetings.push(item);
     }
     return [...nonMeetings, ...meetingItems];
-  }, [citeMode, lines, linkedDocs, meeting?.attendees, meeting?.participants, mergedWorkspaceDocs, otherMeetings]);
+  }, [citeMode, lines, linkedDocs, meeting?.attendees, meeting?.participants, meetingsOnly, mergedWorkspaceDocs, otherMeetings, sideTab]);
 
   const handlePickMentionExtra = useCallback((item: MentionTarget) => {
     if (item.kind === "schedule") setIncludeSchedule(true);
@@ -421,203 +635,6 @@ export function MeetingSidePanel({
   const closePickersRef = useRef(closePickers);
   closePickersRef.current = closePickers;
 
-  const runSideChatStream = useCallback(
-    async (params: {
-      scopeKey: string;
-      session: string;
-      agentId: string;
-      prompt: string;
-      displayPrompt: string;
-      active: unknown;
-      context?: Parameters<typeof streamChatTurn>[0]["context"];
-      research?: boolean;
-      priorTurnCount: number;
-      initialPartialText?: string;
-      initialOps?: string[];
-      resumeTurnId?: string;
-      initialLastEventId?: string | null;
-    }) => {
-      const {
-        scopeKey,
-        session,
-        agentId,
-        prompt,
-        displayPrompt,
-        active,
-        context,
-        research,
-        priorTurnCount,
-        initialPartialText = "",
-        initialOps = [],
-        resumeTurnId,
-        initialLastEventId = null,
-      } = params;
-      setBusy(true);
-      setPhase(resumeTurnId ? "reconnecting" : "connecting");
-
-      const controller = new AbortController();
-      abortRef.current = controller;
-      let sawTurnError = false;
-
-      const persistInflight = (patch: Partial<InflightAskTurn>) => {
-        if (controller.signal.aborted || abortRef.current !== controller) return;
-        const base = inflightRef.current;
-        if (!base) return;
-        const next: InflightAskTurn = {
-          ...base,
-          ...patch,
-          partialText: (patch.partialText ?? base.partialText).slice(0, 120_000),
-          ops: (patch.ops ?? base.ops).slice(0, 64),
-        };
-        inflightRef.current = next;
-        writeScopedInflightTurn(scopeKey, next);
-      };
-
-      try {
-        const result = await streamChatTurn(
-          {
-            prompt,
-            session,
-            active,
-            research,
-            context,
-          },
-          {
-            onTurnStart: (turnId) => {
-              if (controller.signal.aborted || abortRef.current !== controller) return;
-              const snapshot: InflightAskTurn = {
-                session,
-                turnId,
-                lastEventId: initialLastEventId,
-                prompt,
-                displayPrompt,
-                active,
-                context,
-                research,
-                priorTurnCount,
-                partialText: initialPartialText,
-                ops: [...initialOps],
-                startedAt: Date.now(),
-              };
-              inflightRef.current = snapshot;
-              writeScopedInflightTurn(scopeKey, snapshot);
-            },
-            onCursor: (eventId) => {
-              persistInflight({ lastEventId: eventId });
-            },
-            onStarting: () => {
-              if (!controller.signal.aborted) setPhase("connecting");
-            },
-            onStatus: (nextPhase) => {
-              if (!controller.signal.aborted) setPhase(nextPhase);
-            },
-            onDelta: (delta) => {
-              if (controller.signal.aborted) return;
-              setMessages((prev) =>
-                prev.map((m) => (m.id === agentId ? { ...m, text: m.text + delta } : m)),
-              );
-              if (inflightRef.current) {
-                persistInflight({ partialText: inflightRef.current.partialText + delta });
-              }
-            },
-            onTool: (op) => {
-              if (controller.signal.aborted) return;
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === agentId
-                    ? { ...m, ops: [...(m.ops ?? []), op] }
-                    : m,
-                ),
-              );
-              if (inflightRef.current) {
-                persistInflight({ ops: [...inflightRef.current.ops, op] });
-              }
-            },
-            onCommit: () => undefined,
-            onRejected: () => {
-              if (!controller.signal.aborted) {
-                sawTurnError = true;
-                setMessages((prev) =>
-                  prev.map((m) =>
-                    m.id === agentId ? { ...m, error: "Request was rejected by workspace policy." } : m,
-                  ),
-                );
-              }
-            },
-            onModelFailure: (reply) => {
-              if (!controller.signal.aborted) {
-                sawTurnError = true;
-                setMessages((prev) =>
-                  prev.map((m) => (m.id === agentId ? { ...m, error: reply || "Model inference failed." } : m)),
-                );
-              }
-            },
-            onReply: (reply) => {
-              if (controller.signal.aborted) return;
-              setMessages((prev) =>
-                prev.map((m) => (m.id === agentId ? { ...m, text: reply || m.text } : m)),
-              );
-              if (reply) persistInflight({ partialText: reply });
-            },
-            onError: (message) => {
-              if (controller.signal.aborted) return;
-              sawTurnError = true;
-              setMessages((prev) =>
-                prev.map((m) => (m.id === agentId ? { ...m, error: message } : m)),
-              );
-            },
-          },
-          {
-            signal: controller.signal,
-            turnId: resumeTurnId,
-            initialLastEventId,
-          },
-        );
-        if (result && !result.aborted && !result.terminal && !controller.signal.aborted) {
-          sawTurnError = true;
-          const timeoutMsg = chatStreamTimeoutMessage(result.sawVisibleOutput, result.lastHttpStatus);
-          setMessages((prev) =>
-            prev.map((m) => (m.id === agentId && !m.error ? { ...m, error: timeoutMsg } : m)),
-          );
-        }
-      } catch (err) {
-        if (!controller.signal.aborted) {
-          sawTurnError = true;
-          const msg = presentError(err).headline;
-          setMessages((prev) =>
-            prev.map((m) => (m.id === agentId ? { ...m, error: msg } : m)),
-          );
-        }
-      } finally {
-        if (abortRef.current === controller) {
-          if (controller.signal.aborted) {
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === agentId && !m.text && !m.error && !(m.ops && m.ops.length > 0)
-                  ? { ...m, stopped: true }
-                  : m,
-              ),
-            );
-          }
-          abortRef.current = null;
-          inflightRef.current = null;
-          writeScopedInflightTurn(scopeKey, null);
-          setBusy(false);
-          setPhase(null);
-          if (!controller.signal.aborted && (hiddenRef.current || sideTabRef.current !== "ask")) {
-            emitWebToast({
-              message: sawTurnError
-                ? "Ask Tina encountered an error"
-                : "Tina finished replying in Ask Tina",
-              tone: sawTurnError ? "error" : "success",
-            });
-          }
-        }
-      }
-    },
-    [],
-  );
-
   // Hydrate per-meeting Ask Tina history and seamlessly resume any in-flight SSE turn across tab switches / F5
   useEffect(() => {
     // Detach abortRef BEFORE aborting so finally keeps sessionStorage intact for the previous meeting
@@ -630,6 +647,7 @@ export function MeetingSidePanel({
 
     const activeSessionId = readScopedSession(scope) ?? defaultMeetingSessionId(meetingId);
     sessionRef.current = activeSessionId;
+    persistedTurnCountRef.current = 0;
     setMessages([]);
     setDraft("");
     setMentionedItems([]);
@@ -664,6 +682,7 @@ export function MeetingSidePanel({
 
     void (async () => {
       let mapped: SideMessage[] = [];
+      let historyFailed = false;
       try {
         const res = await sessionHistory(activeSessionId, histController.signal);
         if (histController.signal.aborted) return;
@@ -672,14 +691,17 @@ export function MeetingSidePanel({
           role: t.role === "user" ? "user" : "agent",
           text: stripContextBlocks(t.text || ""),
         }));
+        persistedTurnCountRef.current = mapped.length;
       } catch {
         if (histController.signal.aborted) return;
+        historyFailed = true;
       } finally {
         if (historyRef.current === histController) historyRef.current = null;
       }
       if (histController.signal.aborted) return;
 
       if (matchingInflight) {
+        if (historyFailed) return;
         if (isInflightCompletedInHistory(mapped, matchingInflight)) {
           setMessages(mapped);
           writeScopedInflightTurn(scope, null);
@@ -701,6 +723,7 @@ export function MeetingSidePanel({
             role: "agent",
             text: initialPartialText,
             ops: [...initialOps],
+            approvals: [],
           },
         ]);
         void runSideChatStream({
@@ -716,6 +739,7 @@ export function MeetingSidePanel({
           initialPartialText,
           initialOps,
           resumeTurnId: matchingInflight.turnId,
+          resumeStartedAt: matchingInflight.startedAt,
           initialLastEventId: matchingInflight.lastEventId,
         });
         return;
@@ -755,8 +779,26 @@ export function MeetingSidePanel({
   }, []);
 
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView?.({ behavior: "smooth", block: "end" });
-  }, [messages, phase]);
+    setTranscriptWindowSize(TRANSCRIPT_WINDOW_STEP);
+    setJumpedSegmentKey(null);
+    chatFollowingRef.current = true;
+  }, [meetingId]);
+
+  // Never leave an open citation dialog trapped inside a hidden `<aside aria-hidden="true">`.
+  useEffect(() => {
+    if (!hidden) return;
+    inspectSerialRef.current++;
+    setActiveSourceModal(null);
+  }, [hidden]);
+
+  useEffect(() => {
+    if (!chatFollowingRef.current) return;
+    if (chatBodyRef.current) {
+      chatBodyRef.current.scrollTop = chatBodyRef.current.scrollHeight;
+    } else {
+      chatEndRef.current?.scrollIntoView?.({ behavior: busy ? "auto" : "smooth", block: "end" });
+    }
+  }, [busy, messages, phase]);
 
   const saveSideReply = useCallback(
     async (replyText: string, msgId?: string) => {
@@ -789,7 +831,24 @@ export function MeetingSidePanel({
     [meeting?.title, meeting?.title_custom],
   );
 
-  const syncCitedAnswerIntoState = useCallback((updated: CitedAnswerData) => {
+  const resolveSourceFromAnswer = (
+    answer: CitedAnswerData,
+    fallback: MeetingWikiCitation,
+  ): MeetingWikiCitation => {
+    const matched = answer.sources.find((s) => s.id === fallback.id);
+    if (matched) return matched;
+    // Backend redacted/revoked this source — never continue showing the pre-refresh quote or audio.
+    return {
+      id: fallback.id,
+      kind: fallback.kind,
+      quote: "This cited source is no longer available because access to the underlying meeting or document was revoked.",
+      audio_available: false,
+    };
+  };
+
+  const syncCitedAnswerIntoState = useCallback((updated: CitedAnswerData, expectedMeetingId?: string) => {
+    const targetMeetingId = expectedMeetingId ?? meetingIdRef.current;
+    if (meetingIdRef.current !== targetMeetingId) return;
     setSavedCitedAnswers((prev) => {
       const idx = prev.findIndex((a) => a.id === updated.id);
       if (idx < 0) return [updated, ...prev];
@@ -809,7 +868,9 @@ export function MeetingSidePanel({
       return changed ? next : prev;
     });
     setActiveSourceModal((cur) =>
-      cur && cur.answer.id === updated.id ? { ...cur, answer: updated } : cur,
+      cur && cur.answer.id === updated.id
+        ? { ...cur, answer: updated, source: resolveSourceFromAnswer(updated, cur.source) }
+        : cur,
     );
   }, []);
 
@@ -827,7 +888,7 @@ export function MeetingSidePanel({
         setSelectedLinkedDocs((cur) => cur.filter((p) => snapshot.documents.some((d) => d.path === p)));
         setSavedCitedAnswers(snapshot.answers);
         setKnowledgeVerified(true);
-        setKnowledgeError("");
+        setKnowledgeError(snapshot.linkedAnswerError ?? "");
         const byId = new Map(snapshot.answers.map((a) => [a.id, a]));
         setMessages((prev) => {
           let changed = false;
@@ -944,8 +1005,12 @@ export function MeetingSidePanel({
         const fresh = await fetchCitedAnswerState(meetingId, answer.id);
         if (meetingIdRef.current !== meetingId || ticket !== inspectSerialRef.current) return;
         setKnowledgeVerified(true);
-        syncCitedAnswerIntoState(fresh);
-        setActiveSourceModal({ answer: fresh, source: citation, verifying: false });
+        syncCitedAnswerIntoState(fresh, meetingId);
+        setActiveSourceModal({
+          answer: fresh,
+          source: resolveSourceFromAnswer(fresh, citation),
+          verifying: false,
+        });
       } catch {
         if (meetingIdRef.current !== meetingId || ticket !== inspectSerialRef.current) return;
         setKnowledgeVerified(false);
@@ -995,123 +1060,139 @@ export function MeetingSidePanel({
       mentions?: MentionTarget[];
       explicitDocuments?: string[];
       explicitMeetingIds?: number[];
+      transcriptSegments?: CitedTranscriptSegment[];
     }) => {
-      if (!isNumericMeetingId(meetingId)) {
+        if (!isNumericMeetingId(meetingId)) {
         emitWebToast({
           message: "Source-cited mode is available only for meetings with a transcript.",
           tone: "info",
         });
         return;
       }
+      if (abortRef.current) return;
 
-      const mentions = params.mentions ?? [];
-      let documents: string[];
-      let meetingIds: number[];
-
-      if (params.explicitDocuments !== undefined && params.explicitMeetingIds !== undefined) {
-        documents = params.explicitDocuments;
-        meetingIds = params.explicitMeetingIds;
-      } else {
-        const rawMeetingIds = Array.from(
-          new Set(
-            mentions
-              .filter(
-                (m) =>
-                  m.kind === "meeting" &&
-                  m.meetingId &&
-                  isNumericMeetingId(String(m.meetingId)) &&
-                  String(m.meetingId) !== meetingId,
-              )
-              .map((m) => Number(m.meetingId)),
-          ),
-        );
-        if (rawMeetingIds.length > MAX_CITED_EXTRA_MEETINGS) {
-          emitWebToast({
-            message: `Cite mode compares up to ${MAX_CITED_EXTRA_MEETINGS} additional meetings; using the first ${MAX_CITED_EXTRA_MEETINGS}.`,
-            tone: "info",
-          });
-        }
-        meetingIds = rawMeetingIds.slice(0, MAX_CITED_EXTRA_MEETINGS);
-
-        let effectiveLinkedDocs = linkedDocs;
-        const mentionedDocs = mentions
-          .filter((m) => Boolean(m.docPath))
-          .map((m) => m.docPath!);
-        if (mentionedDocs.length > 0 && !knowledgeLoadedRef.current) {
-          const snap = await loadKnowledgeSnapshot(pinnedAnswerId);
-          if (meetingIdRef.current !== meetingId) return;
-          if (snap) effectiveLinkedDocs = snap.documents;
-        }
-        const linkedSet = new Set(effectiveLinkedDocs.map((d) => d.path));
-        const validMentionDocs = mentionedDocs.filter((p) => linkedSet.has(p));
-        const unlinkedCount = mentionedDocs.length - validMentionDocs.length;
-        if (unlinkedCount > 0) {
-          emitWebToast({
-            message: "Cite mode only checks documents linked to this meeting.",
-            tone: "info",
-          });
-        }
-        documents = Array.from(new Set([...selectedLinkedDocs, ...validMentionDocs]));
-      }
-
-      onSideTabChange("ask");
-      const userId = `u-${Date.now()}`;
-      const agentId = `a-${Date.now() + 1}`;
-      const citedRequest = {
-        question: params.question,
-        documents,
-        meetingIds,
-        mentions: mentions.length ? mentions : undefined,
-      };
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: userId,
-          role: "user",
-          text: params.displayPrompt,
-          mentions: mentions.length ? mentions : undefined,
-        },
-        {
-          id: agentId,
-          role: "agent",
-          text: "",
-          ops: ["Checking transcript & cited sources…"],
-          citedRequest,
-        },
-      ]);
-      setDraft("");
-      setMentionedItems([]);
-      closePickers();
-
+      // Claim the active stream lock BEFORE any async snapshot fetch so concurrent submits cannot
+      // race, overwrite abortRef, or strand orphaned agent bubbles.
       const controller = new AbortController();
       abortRef.current = controller;
       setBusy(true);
       setPhase("connecting");
+
+      let agentId: string | null = null;
+      let citedRequest: SideMessage["citedRequest"];
       try {
+        const mentions = params.mentions ?? [];
+        let documents: string[];
+        let meetingIds: number[];
+
+        if (params.explicitDocuments !== undefined && params.explicitMeetingIds !== undefined) {
+          documents = params.explicitDocuments;
+          meetingIds = params.explicitMeetingIds;
+        } else {
+          const rawMeetingIds = Array.from(
+            new Set(
+              mentions
+                .filter(
+                  (m) =>
+                    m.kind === "meeting" &&
+                    m.meetingId &&
+                    isNumericMeetingId(String(m.meetingId)) &&
+                    String(m.meetingId) !== meetingId,
+                )
+                .map((m) => Number(m.meetingId)),
+            ),
+          );
+          if (rawMeetingIds.length > MAX_CITED_EXTRA_MEETINGS) {
+            emitWebToast({
+              message: `Cite mode compares up to ${MAX_CITED_EXTRA_MEETINGS} additional meetings; using the first ${MAX_CITED_EXTRA_MEETINGS}.`,
+              tone: "info",
+            });
+          }
+          meetingIds = rawMeetingIds.slice(0, MAX_CITED_EXTRA_MEETINGS);
+
+          let effectiveLinkedDocs = linkedDocs;
+          const mentionedDocs = mentions
+            .filter((m) => Boolean(m.docPath))
+            .map((m) => m.docPath!);
+          if (mentionedDocs.length > 0 && !knowledgeLoadedRef.current) {
+            const snap = await loadKnowledgeSnapshot(pinnedAnswerId);
+            if (controller.signal.aborted || abortRef.current !== controller || meetingIdRef.current !== meetingId) {
+              return;
+            }
+            if (snap) effectiveLinkedDocs = snap.documents;
+          }
+          const linkedSet = new Set(effectiveLinkedDocs.map((d) => d.path));
+          const validMentionDocs = mentionedDocs.filter((p) => linkedSet.has(p));
+          const unlinkedCount = mentionedDocs.length - validMentionDocs.length;
+          if (unlinkedCount > 0) {
+            emitWebToast({
+              message: "Cite mode only checks documents linked to this meeting.",
+              tone: "info",
+            });
+          }
+          documents = Array.from(new Set([...selectedLinkedDocs, ...validMentionDocs]));
+        }
+
+        onSideTabChange("ask");
+        const userId = `u-${Date.now()}`;
+        agentId = `a-${Date.now() + 1}`;
+        citedRequest = {
+          question: params.question,
+          documents,
+          meetingIds,
+          transcriptSegments: params.transcriptSegments,
+          mentions: mentions.length ? mentions : undefined,
+        };
+        const createdAgentId = agentId;
+        const createdCitedRequest = citedRequest;
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: userId,
+            role: "user",
+            text: params.displayPrompt,
+            mentions: mentions.length ? mentions : undefined,
+          },
+          {
+            id: createdAgentId,
+            role: "agent",
+            text: "",
+            ops: ["Checking transcript & cited sources…"],
+            citedRequest: createdCitedRequest,
+          },
+        ]);
+        if (!params.transcriptSegments) {
+          setDraft("");
+          setMentionedItems([]);
+        }
+        closePickers();
+
         const answer = await askMeetingCitedQuestion(
           meetingId,
-          { question: params.question, documents, meeting_ids: meetingIds },
+          { question: params.question, documents, meeting_ids: meetingIds, transcript_segments: params.transcriptSegments },
           controller.signal,
         );
-        if (abortRef.current !== controller || meetingIdRef.current !== meetingId) return;
+        if (controller.signal.aborted || abortRef.current !== controller || meetingIdRef.current !== meetingId) return;
         setKnowledgeVerified(true);
         setKnowledgeError("");
         setMessages((prev) =>
           prev.map((m) =>
-            m.id === agentId ? { ...m, ops: [], citedAnswer: answer, citedRequest } : m,
+            m.id === createdAgentId ? { ...m, ops: [], citedAnswer: answer, citedRequest: createdCitedRequest } : m,
           ),
         );
         setSavedCitedAnswers((prev) => [answer, ...prev.filter((a) => a.id !== answer.id)]);
       } catch (err) {
-        if (abortRef.current !== controller || meetingIdRef.current !== meetingId) return;
-        const aborted = err instanceof DOMException && err.name === "AbortError";
+        if (abortRef.current !== controller || meetingIdRef.current !== meetingId || !agentId) return;
+        const targetAgentId = agentId;
+        const aborted = controller.signal.aborted || (err instanceof DOMException && err.name === "AbortError");
         setMessages((prev) =>
           prev.map((m) =>
-            m.id === agentId
+            m.id === targetAgentId
               ? {
                   ...m,
                   ops: [],
                   stopped: aborted || undefined,
+                  reviewTranscript: !aborted && err instanceof TranscriptSelectionChangedError,
                   error: aborted
                     ? undefined
                     : err instanceof Error
@@ -1142,6 +1223,7 @@ export function MeetingSidePanel({
     active?.abort();
     const nextId = freshMeetingSessionId(meetingId);
     sessionRef.current = nextId;
+    persistedTurnCountRef.current = 0;
     writeScopedSession(scope, nextId);
     setMessages([]);
     setDraft("");
@@ -1162,10 +1244,12 @@ export function MeetingSidePanel({
         forceChat?: boolean;
         citedDocuments?: string[];
         citedMeetingIds?: number[];
+        citedTranscriptSegments?: CitedTranscriptSegment[];
       },
     ) => {
       const prompt = raw.trim();
       if (!prompt || abortRef.current || meetingsOnly) return;
+      chatFollowingRef.current = true;
 
       const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
       const compiled = compileSlashPrompt(prompt, {
@@ -1227,6 +1311,7 @@ export function MeetingSidePanel({
           mentions: opts?.mentions,
           explicitDocuments: opts?.citedDocuments,
           explicitMeetingIds: opts?.citedMeetingIds,
+          transcriptSegments: opts?.citedTranscriptSegments,
         });
         return;
       }
@@ -1238,7 +1323,7 @@ export function MeetingSidePanel({
       const wirePrompt = [compiled.wirePrompt, mentionCtx.contextBlock].filter(Boolean).join("\n\n");
 
       onSideTabChange("ask");
-      const priorTurnCount = messagesRef.current.length;
+      const priorTurnCount = persistedTurnCountRef.current;
       const userId = `u-${Date.now()}`;
       const agentId = `a-${Date.now() + 1}`;
       writeScopedSession(scope, sessionRef.current);
@@ -1250,7 +1335,7 @@ export function MeetingSidePanel({
           text: compiled.displayPrompt,
           mentions: opts?.mentions?.length ? opts.mentions : undefined,
         },
-        { id: agentId, role: "agent", text: "", ops: [] },
+        { id: agentId, role: "agent", text: "", ops: [], approvals: [] },
       ]);
       setDraft("");
       setMentionedItems([]);
@@ -1307,10 +1392,26 @@ export function MeetingSidePanel({
 
   useEffect(() => {
     if (!pendingPrompt) return;
-    const text = pendingPrompt;
+    const text = typeof pendingPrompt === "string" ? pendingPrompt : pendingPrompt.text;
+    const forceChat = typeof pendingPrompt === "string" ? false : Boolean(pendingPrompt.forceChat);
     onConsumePendingPrompt();
-    void sendPrompt(text);
-  }, [pendingPrompt, onConsumePendingPrompt, sendPrompt]);
+    if (abortRef.current) {
+      setDraft(text);
+      onSideTabChange("ask");
+      emitWebToast({
+        message: "Finish or stop the current reply first — prompt placed in composer.",
+        tone: "info",
+      });
+      return;
+    }
+    void sendPrompt(text, forceChat ? { forceChat: true } : undefined);
+  }, [pendingPrompt, onConsumePendingPrompt, onSideTabChange, sendPrompt]);
+
+  const respondToApproval = useCallback(
+    (approvalId: string, decision: ToolApprovalDecision) =>
+      respondToStreamApproval(approvalId, decision, sessionRef.current, meetingIdRef.current),
+    [respondToStreamApproval],
+  );
 
   const copyReply = async (id: string, text: string) => {
     try {
@@ -1356,10 +1457,23 @@ export function MeetingSidePanel({
     submitSide();
   };
 
+  const smartFilterLabel = smartFilter?.label;
+  const smartFilterLines = smartFilter?.lines;
+
+  useEffect(() => {
+    if (!smartFilterLabel) return;
+    setTranscriptQuery("");
+    setTinaOnly(false);
+    if (transcriptRef.current) transcriptRef.current.scrollTop = 0;
+  }, [smartFilterLabel]);
+
   const projectedLines = useMemo(() => {
+    if (smartFilterLines) {
+      return projectTranslationGroups(lines.filter((line) => smartFilterLines.has(line)), []);
+    }
     const groups = language !== "vi" ? (translationSnapshot?.groups ?? []) : [];
     return projectTranslationGroups(lines, groups);
-  }, [lines, language, translationSnapshot?.groups]);
+  }, [lines, language, smartFilterLines, translationSnapshot?.groups]);
 
   // Interleave transcript turns and Voice Agent TTS ("TINA Agent") replies chronologically
   const timelineItems = useMemo<TimelineItem[]>(() => {
@@ -1367,27 +1481,29 @@ export function MeetingSidePanel({
     const tracker = trackerFilter.trim().toLowerCase();
     const items: TimelineItem[] = [];
 
-    if (!tinaOnly) {
-      if (showProcessed && language === "vi" && processedNotes.length > 0) {
+    if (!tinaOnly || smartFilterLines) {
+      if (!smartFilterLines && showProcessed && language === "vi" && processedNotes.length > 0) {
         processedNotes
           .filter((n) => !n.withdrawn)
           .forEach((n, index) => {
             const speaker = (n.speaker || "Speaker").trim();
             const text = n.text || "";
             if (speakerFilter && speaker !== speakerFilter) return;
-            if (questionsOnly && !text.includes("?")) return;
             if (tracker && !text.toLowerCase().includes(tracker)) return;
             if (needle && !`${speaker} ${n.chapter || ""} ${text}`.toLowerCase().includes(needle)) return;
             const noteMs = n.tsMs ?? (typeof n.t === "number" ? n.t * 1000 : undefined);
+            const noteMemberIds = n.id ? [n.id] : [];
             items.push({
               kind: "segment",
               key: n.id || `note-${index}`,
               sortMs: normalizeSortMs(noteMs, meetingStartMs, index),
               order: index,
               segmentId: n.id,
-              memberIds: n.id ? [n.id] : [],
+              memberIds: noteMemberIds,
+              memberIdsJson: JSON.stringify(noteMemberIds),
               speaker: n.speaker || n.chapter || "Notes",
               time: n.t != null ? formatEpochShort(n.t) : "",
+              rawText: text,
               primaryText: text,
               secondaryText: "",
               isDraft: false,
@@ -1399,7 +1515,6 @@ export function MeetingSidePanel({
           const speaker = (seg.speaker || "Speaker").trim();
           const combined = `${speaker} ${seg.text} ${seg.translation?.text || ""}`.toLowerCase();
           if (speakerFilter && speaker !== speakerFilter) return;
-          if (questionsOnly && !seg.text.includes("?")) return;
           if (tracker && !combined.includes(tracker)) return;
           if (needle && !combined.includes(needle)) return;
           const isDraft = seg.completed === false;
@@ -1414,9 +1529,12 @@ export function MeetingSidePanel({
             sortMs: normalizeSortMs(seg.tsMs, meetingStartMs, index),
             order: index,
             segmentId: playableId,
+            revision: seg.revision ?? 0,
             memberIds,
+            memberIdsJson: JSON.stringify(memberIds),
             speaker: seg.speaker || "Speaker",
             time: seg.t || "",
+            rawText: seg.text,
             primaryText,
             secondaryText,
             isDraft,
@@ -1427,7 +1545,7 @@ export function MeetingSidePanel({
     }
 
     // Interleave Voice Agent TTS ("TINA Agent") replies by created_at_ms
-    const includeReplies = tinaOnly || (!speakerFilter && !questionsOnly);
+    const includeReplies = !smartFilterLines && (tinaOnly || !speakerFilter);
     if (includeReplies) {
       voiceReplies.forEach((reply, idx) => {
         const partial = reply.state === "stopped" && reply.played_text != null;
@@ -1457,8 +1575,8 @@ export function MeetingSidePanel({
     playableSegmentIds,
     processedNotes,
     projectedLines,
-    questionsOnly,
     showProcessed,
+    smartFilterLines,
     speakerFilter,
     tinaOnly,
     trackerFilter,
@@ -1466,10 +1584,66 @@ export function MeetingSidePanel({
     voiceReplies,
   ]);
 
+  const visibleFilterSegments = smartFilterLines
+    ? timelineItems.flatMap((item) =>
+        item.kind === "segment" && !item.isDraft && item.segmentId && item.revision !== undefined && item.rawText.trim()
+          ? [{ segment_id: item.segmentId, revision: item.revision, text: item.rawText }]
+          : [],
+      )
+    : [];
+
+  const reviewTranscript = () => {
+    onSideTabChange("transcript");
+    window.dispatchEvent(new CustomEvent("tina:transcript-corrected", { detail: { meetingId } }));
+  };
+
+  const savedAnswerNeedsReview = (answer: CitedAnswerData) => answer.transcript_segments?.length
+    ? answer.stale
+    // Older Smart Search answers did not store the filter. Their citations are only a subset.
+    : answer.question.startsWith("Tóm tắt các đoạn đã lọc theo “");
+
+  const retrySavedAnswer = (answer: CitedAnswerData) => {
+    if (savedAnswerNeedsReview(answer)) {
+      reviewTranscript();
+      return;
+    }
+    void sendPrompt(answer.question, {
+      forceCite: true,
+      citedDocuments: answer.transcript_segments ? [] : retryDocumentsForAnswer(answer),
+      citedMeetingIds: answer.transcript_segments ? [] : answer.meeting_ids ?? [],
+      citedTranscriptSegments: answer.transcript_segments,
+    });
+  };
+
+  const askAboutFilteredTranscript = async () => {
+    if (!smartFilter || !visibleFilterSegments.length || busy) return;
+    if (visibleFilterSegments.length > MAX_CITED_TRANSCRIPT_SEGMENTS) {
+      emitWebToast({
+        message: `Narrow the transcript search to ${MAX_CITED_TRANSCRIPT_SEGMENTS} matching segments or fewer.`,
+        tone: "info",
+      });
+      return;
+    }
+    try {
+      const encoder = new TextEncoder();
+      const scope = await Promise.all(visibleFilterSegments.map(async ({ text, ...source }) => {
+        const hash = await crypto.subtle.digest("SHA-256", encoder.encode(text));
+        const text_sha256 = Array.from(new Uint8Array(hash), (value) => value.toString(16).padStart(2, "0")).join("");
+        return { ...source, text_sha256 };
+      }));
+      if (meetingIdRef.current !== meetingId) return;
+      void sendPrompt(
+        `Tóm tắt các đoạn đã lọc theo “${smartFilter.label.slice(0, 200)}”. Trích dẫn từng ý chính và chỉ nêu người phụ trách, ngày giờ hoặc số liệu nếu có trong các đoạn nguồn.`,
+        { forceCite: true, citedDocuments: [], citedMeetingIds: [], citedTranscriptSegments: scope },
+      );
+    } catch {
+      emitWebToast({ message: "Could not verify the selected transcript text.", tone: "error" });
+    }
+  };
   const lastTimelineItem = timelineItems[timelineItems.length - 1];
   const lastTimelineTail =
     lastTimelineItem?.kind === "segment"
-      ? `${lastTimelineItem.key}:${lastTimelineItem.primaryText.length}:${lastTimelineItem.isDraft ? "d" : "f"}`
+      ? `${lastTimelineItem.key}:${lastTimelineItem.primaryText.length}:${lastTimelineItem.secondaryText.length}:${lastTimelineItem.isDraft ? "d" : "f"}`
       : lastTimelineItem?.key ?? "";
 
   useEffect(() => {
@@ -1479,8 +1653,80 @@ export function MeetingSidePanel({
   }, [timelineItems.length, lastTimelineTail, isLive, sideTab]);
 
   const effectiveTab = meetingsOnly ? "transcript" : sideTab;
+
+  // Scroll the transcript panel to a jumped segment (from Notes/Tasks/Chapters/CitedSourceDialog)
+  const activeScrollReq = useMemo(() => {
+    if (!scrollToSegment && !internalScrollReq) return null;
+    if (!scrollToSegment) return { ...internalScrollReq!, source: "int" as const };
+    if (!internalScrollReq) return { ...scrollToSegment, source: "ext" as const };
+    return internalScrollReq.seq > scrollToSegment.seq
+      ? { ...internalScrollReq, source: "int" as const }
+      : { ...scrollToSegment, source: "ext" as const };
+  }, [internalScrollReq, scrollToSegment]);
+
+  useEffect(() => {
+    if (!activeScrollReq || effectiveTab !== "transcript" || hidden) return;
+    const reqKey = `${activeScrollReq.source}:${activeScrollReq.seq}:${activeScrollReq.segmentId}`;
+    if (handledScrollKeyRef.current === reqKey) return;
+    const targetIdx = timelineItems.findIndex(
+      (item) =>
+        item.kind === "segment" &&
+        (item.segmentId === activeScrollReq.segmentId || item.memberIds.includes(activeScrollReq.segmentId)),
+    );
+    if (targetIdx < 0) return;
+    const neededWindow = timelineItems.length - targetIdx;
+    if (!transcriptQuery && timelineItems.length > transcriptWindowSize && neededWindow > transcriptWindowSize) {
+      setTranscriptWindowSize(neededWindow);
+      return;
+    }
+    const matched = timelineItems[targetIdx];
+    handledScrollKeyRef.current = reqKey;
+    followingRef.current = false;
+    setJumpedSegmentKey(matched.key);
+    const container = transcriptRef.current;
+    if (container) {
+      const targetEl = Array.from(container.querySelectorAll<HTMLElement>("[data-quote-key]")).find(
+        (node) => node.dataset.quoteKey === matched.key,
+      );
+      targetEl?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+    }
+    const timer = window.setTimeout(() => {
+      setJumpedSegmentKey((cur) => (cur === matched.key ? null : cur));
+    }, 2400);
+    return () => window.clearTimeout(timer);
+  }, [activeScrollReq, effectiveTab, hidden, timelineItems, transcriptQuery, transcriptWindowSize]);
+
+  const renderedTimeline = useMemo(() => {
+    if (transcriptQuery || timelineItems.length <= transcriptWindowSize) return timelineItems;
+    return timelineItems.slice(timelineItems.length - transcriptWindowSize);
+  }, [timelineItems, transcriptQuery, transcriptWindowSize]);
+  const hiddenEarlierCount = timelineItems.length - renderedTimeline.length;
+
   const voiceApiBase = `/api/meetings/${encodeURIComponent(meetingId)}/voice-assistant`;
   const totalBadgeCount = lines.length + voiceReplies.length;
+  const sideTabs = useMemo(
+    () => [
+      ...(!meetingsOnly
+        ? [
+            {
+              id: "ask" as const,
+              label: "Ask Tina",
+              icon: (
+                <span className={styles.tinaOrb} aria-hidden="true">
+                  <WebIcon name="tinaAsk" size={11} />
+                </span>
+              ),
+            },
+          ]
+        : []),
+      {
+        id: "transcript" as const,
+        label: "Transcript",
+        count: totalBadgeCount,
+      },
+    ],
+    [meetingsOnly, totalBadgeCount],
+  );
   const latestVoiceReply = voiceReplies[voiceReplies.length - 1];
   const voiceOrbState: VoiceOrbState =
     latestVoiceReply?.state === "started"
@@ -1490,8 +1736,14 @@ export function MeetingSidePanel({
         : isLive
           ? "listen"
           : "idle";
-  const toggleHighlightKey = useCallback((key: string) => {
-    setHighlightedKeys((cur) => ({ ...cur, [key]: !cur[key] }));
+  const toggleHighlightKey = useCallback((key: string): boolean => {
+    const nextVal = !highlightedKeysRef.current[key];
+    setHighlightedKeys((cur) => {
+      const next = { ...cur, [key]: nextVal };
+      highlightedKeysRef.current = next;
+      return next;
+    });
+    return nextVal;
   }, []);
 
   return (
@@ -1507,26 +1759,7 @@ export function MeetingSidePanel({
           ariaLabel="Meeting side panel"
           value={effectiveTab}
           onChange={(next) => onSideTabChange(next)}
-          tabs={[
-            ...(!meetingsOnly
-              ? [
-                  {
-                    id: "ask" as const,
-                    label: "Ask Tina",
-                    icon: (
-                      <span className={styles.tinaOrb} aria-hidden="true">
-                        <WebIcon name="tinaAsk" size={11} />
-                      </span>
-                    ),
-                  },
-                ]
-              : []),
-            {
-              id: "transcript" as const,
-              label: "Transcript",
-              count: totalBadgeCount,
-            },
-          ]}
+          tabs={sideTabs}
         />
 
         <div className={styles.sideHeaderActions}>
@@ -1571,7 +1804,14 @@ export function MeetingSidePanel({
 
           return (
             <>
-              <div className={styles.sideBody}>
+              <div
+                className={styles.sideBody}
+                ref={chatBodyRef}
+                onScroll={(e) => {
+                  const el = e.currentTarget;
+                  chatFollowingRef.current = el.scrollHeight - el.clientHeight - el.scrollTop < 64;
+                }}
+              >
                 {pinnedAnswer && (
                   <div className={`${styles.chatBubble} ${styles.chatBubbleAgent}`}>
                     <div className={styles.bubbleHead}>
@@ -1582,6 +1822,7 @@ export function MeetingSidePanel({
                     </div>
                     <div className={styles.bubbleBody}>
                       <CitedAnswerBlock
+                        key={`${meetingId}:${pinnedAnswer.id}`}
                         meetingId={meetingId}
                         answer={pinnedAnswer}
                         verified={knowledgeVerified}
@@ -1590,14 +1831,9 @@ export function MeetingSidePanel({
                         busy={busy}
                         onDismiss={dismissPinnedAnswer}
                         onInspectCitation={(ans, cit) => void inspectCitation(ans, cit)}
-                        onAnswerUpdated={syncCitedAnswerIntoState}
-                        onRetry={() =>
-                          void sendPrompt(pinnedAnswer.question, {
-                            forceCite: true,
-                            citedDocuments: retryDocumentsForAnswer(pinnedAnswer),
-                            citedMeetingIds: pinnedAnswer.meeting_ids ?? [],
-                          })
-                        }
+                        onAnswerUpdated={(updated) => syncCitedAnswerIntoState(updated, meetingId)}
+                        onRetry={() => retrySavedAnswer(pinnedAnswer)}
+                        retryLabel={savedAnswerNeedsReview(pinnedAnswer) ? "Review transcript" : undefined}
                       />
                     </div>
                   </div>
@@ -1641,14 +1877,9 @@ export function MeetingSidePanel({
                             showQuestion
                             busy={busy}
                             onInspectCitation={(target, cit) => void inspectCitation(target, cit)}
-                            onAnswerUpdated={syncCitedAnswerIntoState}
-                            onRetry={() =>
-                              void sendPrompt(ans.question, {
-                                forceCite: true,
-                                citedDocuments: retryDocumentsForAnswer(ans),
-                                citedMeetingIds: ans.meeting_ids ?? [],
-                              })
-                            }
+                            onAnswerUpdated={(updated) => syncCitedAnswerIntoState(updated, meetingId)}
+                            onRetry={() => retrySavedAnswer(ans)}
+                            retryLabel={savedAnswerNeedsReview(ans) ? "Review transcript" : undefined}
                           />
                         ))}
                       </div>
@@ -1705,12 +1936,17 @@ export function MeetingSidePanel({
                       const isStreamingThis = busy && msg.role === "agent" && idx === messages.length - 1;
                       const retryPrevious = () => {
                         if (busy) return;
+                        if (msg.reviewTranscript || (msg.citedRequest?.transcriptSegments && msg.citedAnswer?.stale)) {
+                          reviewTranscript();
+                          return;
+                        }
                         if (msg.citedRequest) {
                           void sendPrompt(msg.citedRequest.question, {
                             mentions: msg.citedRequest.mentions,
                             forceCite: true,
                             citedDocuments: msg.citedRequest.documents,
                             citedMeetingIds: msg.citedRequest.meetingIds,
+                            citedTranscriptSegments: msg.citedRequest.transcriptSegments,
                           });
                           return;
                         }
@@ -1749,21 +1985,35 @@ export function MeetingSidePanel({
                               />
                             )}
 
+                            {msg.approvals && msg.approvals.length > 0 && (
+                              <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: msg.text ? 8 : 0 }}>
+                                {msg.approvals.map((approval) => (
+                                  <LucianToolApprovalCard
+                                    key={approval.approval_id}
+                                    approval={approval}
+                                    onDecision={(id, decision) => void respondToApproval(id, decision)}
+                                  />
+                                ))}
+                              </div>
+                            )}
+
                             {msg.citedAnswer ? (
                               <CitedAnswerBlock
+                                key={`${meetingId}:${msg.citedAnswer.id}`}
                                 meetingId={meetingId}
                                 answer={msg.citedAnswer}
                                 verified={knowledgeVerified}
                                 busy={busy}
                                 onInspectCitation={(ans, cit) => void inspectCitation(ans, cit)}
-                                onAnswerUpdated={syncCitedAnswerIntoState}
+                                onAnswerUpdated={(updated) => syncCitedAnswerIntoState(updated, meetingId)}
                                 onRetry={retryPrevious}
+                                retryLabel={msg.citedRequest?.transcriptSegments && msg.citedAnswer.stale ? "Review transcript" : undefined}
                               />
                             ) : msg.text ? (
                               <div className={styles.bubbleProse}>
                                 <Markdown>{msg.text}</Markdown>
                               </div>
-                            ) : isStreamingThis && !msg.error && !(msg.ops && msg.ops.length > 0) ? (
+                            ) : isStreamingThis && !msg.error && !(msg.ops && msg.ops.length > 0) && !(msg.approvals && msg.approvals.length > 0) ? (
                               <LucianThinkingText
                                 compact
                                 label={
@@ -1801,7 +2051,7 @@ export function MeetingSidePanel({
                                 {!busy && (
                                   <button type="button" className={styles.bubbleRetryBtn} onClick={retryPrevious}>
                                     <WebIcon name="refresh" size={11} />
-                                    <span>Retry</span>
+                                    <span>{msg.reviewTranscript ? "Review transcript" : "Retry"}</span>
                                   </button>
                                 )}
                               </div>
@@ -1913,13 +2163,16 @@ export function MeetingSidePanel({
                     ref={draftInputRef}
                     value={draft}
                     onChange={(e) => {
+                      if (busy) return;
                       const next = e.target.value;
                       setDraft(next);
                       pickers.syncPickers(next, e.target.selectionStart ?? next.length);
                     }}
-                    onClick={(e) => pickers.syncPickers(e.currentTarget.value, e.currentTarget.selectionStart ?? 0)}
+                    onClick={(e) => {
+                      if (!busy) pickers.syncPickers(e.currentTarget.value, e.currentTarget.selectionStart ?? 0);
+                    }}
                     onKeyUp={(e) => {
-                      if (/^(ArrowLeft|ArrowRight|Home|End)$/.test(e.key)) {
+                      if (!busy && /^(ArrowLeft|ArrowRight|Home|End)$/.test(e.key)) {
                         pickers.syncPickers(e.currentTarget.value, e.currentTarget.selectionStart ?? 0);
                       }
                     }}
@@ -1941,8 +2194,12 @@ export function MeetingSidePanel({
                           : undefined
                     }
                     aria-activedescendant={pickers.activeDescendantId}
-                    disabled={busy}
-                    onKeyDown={pickers.handleKeyDown}
+                    readOnly={busy}
+                    aria-busy={busy || undefined}
+                    onKeyDown={(e) => {
+                      if (busy) return;
+                      pickers.handleKeyDown(e);
+                    }}
                   />
                   <div className={styles.composerBar}>
                     <div className={styles.composerTools}>
@@ -2048,7 +2305,10 @@ export function MeetingSidePanel({
                       : "Say “Tina ơi” in the meeting"
                   }
                   onClick={() => {
-                    if (voiceReplies.length > 0) setTinaOnly((v) => !v);
+                    if (voiceReplies.length > 0) {
+                      smartFilter?.onClear();
+                      setTinaOnly((v) => !v);
+                    }
                   }}
                 />
               </div>
@@ -2056,7 +2316,7 @@ export function MeetingSidePanel({
 
             <div className={styles.transcriptMetaRow}>
               <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                {voiceReplies.length > 0 && (
+                {voiceReplies.length > 0 && !smartFilter && (
                   <button
                     type="button"
                     className={`${styles.ghostBtn} ${tinaOnly ? styles.ghostBtnActive : ""}`}
@@ -2074,10 +2334,28 @@ export function MeetingSidePanel({
                     <WebIcon name="close" size={12} />
                   </button>
                 )}
-                {questionsOnly && (
-                  <button type="button" className={styles.activeFilterPill} onClick={onClearQuestions}>
-                    <span>Questions</span>
+                {smartFilter && (
+                  <button
+                    type="button"
+                    className={styles.activeFilterPill}
+                    aria-label={`Clear ${smartFilter.label} filter`}
+                    title="Showing matching source transcript segments"
+                    onClick={smartFilter.onClear}
+                  >
+                    <span>{smartFilter.label}</span>
                     <WebIcon name="close" size={12} />
+                  </button>
+                )}
+                {smartFilter && !meetingsOnly && isNumericMeetingId(meetingId) && visibleFilterSegments.length > 0 && (
+                  <button
+                    type="button"
+                    className={`${styles.ghostBtn} ${styles.smartFilterAskBtn}`}
+                    aria-label={`Summarize ${smartFilter.label} with Ask Tina`}
+                    disabled={busy}
+                    onClick={() => void askAboutFilteredTranscript()}
+                  >
+                    <WebIcon name="sparkleSmall" size={12} />
+                    <span>Ask Tina</span>
                   </button>
                 )}
                 {trackerFilter && (
@@ -2088,7 +2366,7 @@ export function MeetingSidePanel({
                 )}
               </div>
 
-              {processedNotes.length > 0 && language === "vi" && !tinaOnly && (
+              {processedNotes.length > 0 && language === "vi" && !tinaOnly && !smartFilter && (
                 <button
                   type="button"
                   className={`${styles.ghostBtn} ${showProcessed ? styles.ghostBtnActive : ""}`}
@@ -2116,7 +2394,7 @@ export function MeetingSidePanel({
               )}
             </div>
 
-            {language !== "vi" && (translationError || translationSnapshot) && (
+            {!smartFilter && language !== "vi" && (translationError || translationSnapshot) && (
               <div className={styles.translationNotice}>
                 <span role="status">
                   {translationError
@@ -2155,202 +2433,159 @@ export function MeetingSidePanel({
                 meetingsOnly
                   ? undefined
                   : (quote) => {
-                      void sendPrompt(`Explain and follow up on this quote from the meeting: "${quote}"`);
+                      const prompt = `Explain and follow up on this quote from the meeting: "${quote}"`;
+                      if (abortRef.current) {
+                        setDraft(prompt);
+                        onSideTabChange("ask");
+                        emitWebToast({
+                          message: "Finish or stop the current reply first — prompt placed in composer.",
+                          tone: "info",
+                        });
+                        return;
+                      }
+                      void sendPrompt(prompt);
                     }
               }
               onToggleHighlight={toggleHighlightKey}
             />
             {timelineItems.length === 0 ? (
               <div className={styles.transcriptEmpty}>
-                {transcriptQuery || speakerFilter || questionsOnly || trackerFilter || tinaOnly
+                {smartFilter?.emptyMessage ?? (transcriptQuery || speakerFilter || smartFilter || trackerFilter || tinaOnly
                   ? "No transcript lines match the current filters."
                   : isLive
                     ? "Waiting for live transcript segments…"
-                    : "No transcript is available for this meeting yet."}
+                    : "No transcript is available for this meeting yet.")}
               </div>
             ) : (
-              timelineItems.map((item) => {
-                if (item.kind === "voice-reply") {
-                  const { reply, displayText, partial } = item;
-                  const stateLabel = VOICE_STATE_LABEL[reply.state] || "Unconfirmed";
-                  const kindLabel = reply.answer_kind ? VOICE_KIND_LABEL[reply.answer_kind] : "";
-                  const safeLinks = (reply.links ?? []).filter((link) => /^https?:\/\//i.test(link.url));
-                  const sourcesOpen = openSourceReplyId === reply.request_id;
-                  const playbackWarning = partial
-                    ? "Showing only sentences played in full."
-                    : ["stopped", "failed", "unconfirmed"].includes(reply.state)
-                      ? "TINA may not have finished speaking this reply."
-                      : "";
-
-                  return (
-                    <article
-                      key={item.key}
-                      data-quote-key={item.key}
-                      aria-label="TINA Agent"
-                      className={styles.voiceReplyRow}
+              <>
+                {hiddenEarlierCount > 0 && (
+                  <div style={{ display: "flex", justifyContent: "center", padding: "6px 0 10px" }}>
+                    <button
+                      type="button"
+                      className={styles.ghostBtn}
+                      onClick={() => setTranscriptWindowSize((cur) => cur + TRANSCRIPT_WINDOW_STEP)}
                     >
-                      <header className={styles.voiceReplyHead}>
-                        <span className={styles.voiceReplyName}>
-                          <span className={styles.tinaOrb} aria-hidden="true">
-                            <WebIcon name="mic" size={11} />
-                          </span>
-                          <span>TINA Agent</span>
-                        </span>
-                        <span role="status" className={styles.voiceReplyMeta}>
-                          {stateLabel}
-                        </span>
-                        {kindLabel && <span className={styles.voiceReplyMeta}>{kindLabel}</span>}
-                        {Number.isFinite(reply.created_at_ms) && (
-                          <time
-                            dateTime={new Date(reply.created_at_ms).toISOString()}
-                            className={styles.voiceReplyTime}
-                          >
-                            {formatTimeMs(reply.created_at_ms)}
-                          </time>
-                        )}
-                      </header>
-
-                      <LucianReadAloud
-                        text={displayText}
-                        textClassName={styles.voiceReplyText}
-                        showControls={!(partial && !reply.played_text?.trim())}
-                        audioUrl={
-                          partial && !reply.played_text?.trim()
-                            ? undefined
-                            : `${voiceApiBase}/audio/${encodeURIComponent(reply.request_id)}`
-                        }
-                        highlighted={Boolean(highlightedKeys[item.key])}
-                      />
-
-                      {safeLinks.length > 0 && (
-                        <div className={styles.voiceReplyLinks}>
-                          {safeLinks.map((link) => (
-                            <a
-                              key={link.url}
-                              href={link.url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className={styles.voiceReplyLink}
-                            >
-                              {link.title}
-                            </a>
-                          ))}
-                        </div>
-                      )}
-
-                      {(reply.source_count || playbackWarning) && (
-                        <div className={styles.voiceReplyFooter}>
-                          {!!reply.source_count && (
-                            <button
-                              type="button"
-                              className={styles.voiceSourceBtn}
-                              aria-expanded={sourcesOpen}
-                              onClick={() =>
-                                setOpenSourceReplyId((cur) => (cur === reply.request_id ? null : reply.request_id))
-                              }
-                            >
-                              <span>{sourcesOpen ? "Hide sources" : `Sources (${reply.source_count})`}</span>
-                            </button>
-                          )}
-                          {playbackWarning && <p className={styles.voiceReplyNote}>{playbackWarning}</p>}
-                        </div>
-                      )}
-
-                      {sourcesOpen && (
-                        <VoiceReplySources
-                          key={`${meetingId}:${reply.request_id}`}
-                          base={voiceApiBase}
-                          requestId={reply.request_id}
-                        />
-                      )}
-                    </article>
-                  );
-                }
-
-                const isActive =
-                  !!activeSegmentId &&
-                  (item.segmentId === activeSegmentId || item.memberIds.includes(activeSegmentId));
-                const displayPrimary =
-                  item.isDraft && item.primaryText && !/(?:…|\.\.\.)$/.test(item.primaryText.trimEnd())
-                    ? `${item.primaryText.trimEnd()}…`
-                    : item.primaryText;
-                const isRowHighlighted = Boolean(highlightedKeys[item.key]);
-                const rowStartSec =
-                  typeof meetingStartMs === "number" && Number.isFinite(meetingStartMs) && item.sortMs >= meetingStartMs
-                    ? (item.sortMs - meetingStartMs) / 1000
-                    : item.sortMs / 1000;
-                const activeAudioProgress =
-                  isActive && typeof audioVirtualSec === "number" && Number.isFinite(audioVirtualSec)
-                    ? Math.max(0.05, Math.min(1, (audioVirtualSec - rowStartSec) / Math.max(2, displayPrimary.split(/\s+/).length * 0.42)))
-                    : undefined;
-                return (
-                  <div
-                    key={item.key}
-                    data-quote-key={item.key}
-                    data-segment-id={item.segmentId}
-                    data-transcript-segments={JSON.stringify(item.memberIds)}
-                    data-draft={item.isDraft ? "true" : "false"}
-                    tabIndex={-1}
-                    className={`${styles.transcriptRow} ${item.isDraft ? styles.transcriptRowDraft : ""} ${item.playable ? styles.transcriptRowClickable : ""} ${isActive ? styles.transcriptRowActive : ""}`}
-                    onClick={() => {
-                      const sel = typeof window.getSelection === "function" ? window.getSelection() : null;
-                      if (sel && !sel.isCollapsed) return;
-                      if (item.playable && item.segmentId && onSegmentClick) {
-                        onSegmentClick(item.segmentId);
-                      }
-                    }}
-                  >
-                    <div className={styles.transcriptRowHead}>
-                      <span className={styles.transcriptSpeakerGroup}>
-                        <span className={styles.transcriptSpeaker}>{item.speaker}</span>
-                        {item.isDraft && (
-                          <span className={styles.transcriptDraftBadge} role="status" aria-label="Live draft">
-                            <span className={styles.transcriptDraftDot} aria-hidden="true" />
-                            <span>Draft</span>
-                          </span>
-                        )}
-                      </span>
-                      {item.time && (
-                        <button
-                          type="button"
-                          className={styles.transcriptTime}
-                          disabled={!item.playable}
-                          aria-label={`Jump to ${item.time}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (item.playable && item.segmentId && onSegmentClick) {
-                              onSegmentClick(item.segmentId);
-                            }
-                          }}
-                        >
-                          {item.time}
-                        </button>
-                      )}
-                    </div>
-                    {activeAudioProgress !== undefined ? (
-                      <LucianReadAloud
-                        text={displayPrimary}
-                        textClassName={`${styles.transcriptText} ${item.isDraft ? styles.transcriptTextDraft : ""}`}
-                        showControls={false}
-                        externalProgress={activeAudioProgress}
-                        isExternallyPlaying={true}
-                        highlighted={isRowHighlighted}
-                      />
-                    ) : (
-                      <p
-                        className={`${styles.transcriptText} ${item.isDraft ? styles.transcriptTextDraft : ""} u220-s ${isRowHighlighted ? "is-hl" : ""}`}
-                      >
-                        {displayPrimary}
-                      </p>
-                    )}
-                    {item.secondaryText ? (
-                      <p className={styles.transcriptTranslated}>{item.secondaryText}</p>
-                    ) : item.isDraft && language !== "vi" ? (
-                      <p className={styles.transcriptDraftHint}>Waiting for utterance to finish…</p>
-                    ) : null}
+                      Show earlier transcript ({hiddenEarlierCount} more)
+                    </button>
                   </div>
-                );
-              })
+                )}
+                {renderedTimeline.map((item) => {
+                  if (item.kind === "voice-reply") {
+                    const { reply, displayText, partial } = item;
+                    const stateLabel = VOICE_STATE_LABEL[reply.state] || "Unconfirmed";
+                    const kindLabel = reply.answer_kind ? VOICE_KIND_LABEL[reply.answer_kind] : "";
+                    const safeLinks = (reply.links ?? []).filter((link) => /^https?:\/\//i.test(link.url));
+                    const sourcesOpen = openSourceReplyId === reply.request_id;
+                    const playbackWarning = partial
+                      ? "Showing only sentences played in full."
+                      : ["stopped", "failed", "unconfirmed"].includes(reply.state)
+                        ? "TINA may not have finished speaking this reply."
+                        : "";
+
+                    return (
+                      <article
+                        key={item.key}
+                        data-quote-key={item.key}
+                        aria-label="TINA Agent"
+                        className={styles.voiceReplyRow}
+                      >
+                        <header className={styles.voiceReplyHead}>
+                          <span className={styles.voiceReplyName}>
+                            <span className={styles.tinaOrb} aria-hidden="true">
+                              <WebIcon name="mic" size={11} />
+                            </span>
+                            <span>TINA Agent</span>
+                          </span>
+                          <span role="status" className={styles.voiceReplyMeta}>
+                            {stateLabel}
+                          </span>
+                          {kindLabel && <span className={styles.voiceReplyMeta}>{kindLabel}</span>}
+                          {Number.isFinite(reply.created_at_ms) && (
+                            <time
+                              dateTime={new Date(reply.created_at_ms).toISOString()}
+                              className={styles.voiceReplyTime}
+                            >
+                              {formatTimeMs(reply.created_at_ms)}
+                            </time>
+                          )}
+                        </header>
+
+                        <LucianReadAloud
+                          text={displayText}
+                          textClassName={styles.voiceReplyText}
+                          showControls={!(partial && !reply.played_text?.trim())}
+                          audioUrl={
+                            partial && !reply.played_text?.trim()
+                              ? undefined
+                              : `${voiceApiBase}/audio/${encodeURIComponent(reply.request_id)}`
+                          }
+                          highlighted={Boolean(highlightedKeys[item.key])}
+                        />
+
+                        {safeLinks.length > 0 && (
+                          <div className={styles.voiceReplyLinks}>
+                            {safeLinks.map((link) => (
+                              <a
+                                key={link.url}
+                                href={link.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className={styles.voiceReplyLink}
+                              >
+                                {link.title}
+                              </a>
+                            ))}
+                          </div>
+                        )}
+
+                        {(reply.source_count || playbackWarning) && (
+                          <div className={styles.voiceReplyFooter}>
+                            {!!reply.source_count && (
+                              <button
+                                type="button"
+                                className={styles.voiceSourceBtn}
+                                aria-expanded={sourcesOpen}
+                                onClick={() =>
+                                  setOpenSourceReplyId((cur) => (cur === reply.request_id ? null : reply.request_id))
+                                }
+                              >
+                                <span>{sourcesOpen ? "Hide sources" : `Sources (${reply.source_count})`}</span>
+                              </button>
+                            )}
+                            {playbackWarning && <p className={styles.voiceReplyNote}>{playbackWarning}</p>}
+                          </div>
+                        )}
+
+                        {sourcesOpen && (
+                          <VoiceReplySources
+                            key={`${meetingId}:${reply.request_id}`}
+                            base={voiceApiBase}
+                            requestId={reply.request_id}
+                          />
+                        )}
+                      </article>
+                    );
+                  }
+
+                  const isActive =
+                    !!activeSegmentId &&
+                    (item.segmentId === activeSegmentId || item.memberIds.includes(activeSegmentId));
+                  return (
+                    <TranscriptSegmentRow
+                      key={item.key}
+                      item={item}
+                      isActive={isActive}
+                      isJumped={jumpedSegmentKey === item.key}
+                      isRowHighlighted={Boolean(highlightedKeys[item.key])}
+                      meetingStartMs={meetingStartMs}
+                      language={language}
+                      playbackClock={playbackClock}
+                      audioVirtualSec={audioVirtualSec}
+                      onSegmentClick={onSegmentClick}
+                    />
+                  );
+                })}
+              </>
             )}
           </div>
         </>
@@ -2365,14 +2600,11 @@ export function MeetingSidePanel({
           inspectSerialRef.current++;
           setActiveSourceModal(null);
         }}
-        onJumpToSegment={
-          onSegmentClick
-            ? (segId) => {
-                onSideTabChange("transcript");
-                onSegmentClick(segId);
-              }
-            : undefined
-        }
+        onJumpToSegment={(segId) => {
+          onSideTabChange("transcript");
+          setInternalScrollReq({ segmentId: segId, seq: ++internalScrollSeqRef.current });
+          onSegmentClick?.(segId);
+        }}
       />
     </aside>
   );

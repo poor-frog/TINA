@@ -22,9 +22,12 @@ import {
 } from "../googleCalendarLink";
 import { GOOGLE_CALENDAR_PROVIDER, GOOGLE_CALENDAR_AUTHORIZATION_PARAMS, GOOGLE_CALENDAR_SCOPES } from "../../../../lib/googleCalendar";
 
-const isGoogleEnabled = () => !!(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
-const isMicrosoftEnabled = () =>
-  !!(process.env.MICROSOFT_CLIENT_ID && process.env.MICROSOFT_CLIENT_SECRET);
+const isGoogleEnabled = () => Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
+const isMicrosoftEnabled = () => Boolean(process.env.MICROSOFT_CLIENT_ID && process.env.MICROSOFT_CLIENT_SECRET);
+
+export function getLandingProviders() {
+  return { google: isGoogleEnabled(), microsoft: isMicrosoftEnabled() };
+}
 
 /** Secure cookies behind HTTPS, mirroring the login route's isSecureRequest(). */
 export function isSecureRequest(): boolean {

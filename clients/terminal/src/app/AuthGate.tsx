@@ -11,7 +11,7 @@ import { ExtensionWelcome } from "../web/ExtensionWelcome";
 import landingStyles from "../web/tinaLanding.module.css";
 
 type Status = "checking" | "out" | "in";
-type Providers = { google: boolean; microsoft: boolean };
+export type LandingProviders = { google: boolean; microsoft: boolean };
 const CALENDAR_DISMISSED_KEY = "tina.calendar-welcome-dismissed";
 
 type WelcomeProfile = { calendarWelcome?: unknown; extensionWelcome?: unknown; extensionStoreUrl?: unknown };
@@ -44,10 +44,20 @@ function saveWelcomeProgress(value: string) {
   } catch { /* Still advance this tab when storage is unavailable. */ }
 }
 
-export function AuthGate({ children, calendarWelcome = false }: { children: React.ReactNode; calendarWelcome?: boolean }) {
+export function AuthGate({
+  children,
+  calendarWelcome = false,
+  initialLandingProviders,
+}: {
+  children: React.ReactNode;
+  calendarWelcome?: boolean;
+  initialLandingProviders?: LandingProviders;
+}) {
   const [status, setStatus] = useState<Status>("checking");
   const [welcome, setWelcome] = useState<WelcomeOffer | null>(null);
-  const [providers, setProviders] = useState<Providers>({ google: false, microsoft: false });
+  const [providers, setProviders] = useState<LandingProviders>(
+    initialLandingProviders ?? { google: false, microsoft: false },
+  );
   const [adminExists, setAdminExists] = useState(true);
   const [showDebug, setShowDebug] = useState(false);
   const [email, setEmail] = useState("");
@@ -67,10 +77,10 @@ export function AuthGate({ children, calendarWelcome = false }: { children: Reac
       })
       .catch(() => active && setStatus("out"));
     fetch("/api/auth/providers", { cache: "no-store" })
-      .then((r) => (r.ok ? r.json() : {}))
-      .then((p: Record<string, unknown>) =>
-        active && setProviders({ google: !!p.google, microsoft: !!p.microsoft }),
-      )
+      .then((r) => r.ok ? r.json() : null)
+      .then((p: Record<string, unknown> | null) => {
+        if (active && p) setProviders({ google: !!p.google, microsoft: !!p.microsoft });
+      })
       .catch(() => undefined);
     fetch("/api/auth/instance", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : { admin_exists: true }))
@@ -130,7 +140,9 @@ export function AuthGate({ children, calendarWelcome = false }: { children: Reac
     }} />;
   }
   if (status === "in") return <>{children}</>;
-  if (status === "checking") return <div className={`tina-landing ${landingStyles.checking}`} />;
+  if (status === "checking" && !initialLandingProviders) {
+    return <div className={`tina-landing ${landingStyles.checking}`} />;
+  }
 
   const claiming = !adminExists;
   const directLoginAvailable = process.env.NODE_ENV === "development" || process.env.NODE_ENV === "test";

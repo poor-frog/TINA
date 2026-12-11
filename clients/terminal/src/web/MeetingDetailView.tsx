@@ -3,40 +3,46 @@
  *  architecture, 100% wired to TINA's real APIs: durable + live transcripts, Live Assist state,
  *  Meeting Memory facts, Discussion Review signals, bilingual translation, multi-fragment audio
  *  playback, grounded Ask Tina SSE streaming, Share session, inline Rename, BotControls, and tools. */
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ButtonHTMLAttributes, type FormEvent } from "react";
-import { TextSearch } from "lucide-react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from "react";
+import { ChevronsRight } from "lucide-react";
 import { wikiAnswerIdFromSearch } from "../app/meetingRoute";
 import { WebIcon } from "./Icons";
 import { WebAvatar } from "./Avatar";
 import { Markdown } from "../ui-kit/Markdown";
 import { computeSpeakerStats, formatTalkDuration } from "./SpeakerTalkTime";
 import { MeetingSmartSearch, type DiscussionSignalSummary } from "./MeetingSmartSearch";
+import { buildSmartFilterMatches, buildSmartTopics, isRealChapterTitle, SMART_FILTER_LABELS, type SmartFilter } from "./meetingSmartFilters";
 import { MeetingSidePanel, type MeetingVoiceReply } from "./MeetingSidePanel";
 import { MeetingPrepWorkspace } from "./MeetingPrepWorkspace";
 import { ChatGPTPlanNotice, type ChatGPTPlanIssue } from "../surfaces/ChatGPTPlanNotice";
-import { MeetingBottomPlayer, type MeetingBottomPlayerHandle } from "./MeetingBottomPlayer";
+import {
+  MeetingBottomPlayer,
+  type MeetingBottomPlayerHandle,
+  type PlayerSentimentMarker,
+} from "./MeetingBottomPlayer";
 import { LucianSelectionTooltip } from "./lucian/LucianSelectionTooltip";
+import { LucianThinkingText } from "./lucian/LucianThinkingText";
 import type { ChapterRailItem } from "./lucian/LucianChapterRail";
 import { LiveAssistRunningView } from "../surfaces/LiveAssistRunningView";
 import { MeetingMemory } from "../surfaces/MeetingMemory";
 import { SpeakerRegistry } from "../surfaces/SpeakerRegistry";
 import { TranscriptReview } from "../surfaces/TranscriptReview";
 import { PostMeetingDraft } from "./PostMeetingDraft";
-import { MeetingExecutiveSummary } from "./MeetingExecutiveSummary";
-import { MeetingFactReviewsCard, MeetingVoiceDraftsCard } from "./MeetingReviewCards";
+import { MeetingExecutiveSummary, type SummaryCitationItem } from "./MeetingExecutiveSummary";
+import { MeetingPersonalNotes } from "./MeetingPersonalNotes";
+import { emitWebToast } from "./lucian/webToast";
 import { DiscussionReview } from "../surfaces/DiscussionReview";
 import { LiveMeetingState } from "../surfaces/LiveMeetingState";
-import {
-  EMPTY_LIVE_ASSIST_DRAFT,
-  mergeLiveMeetingState,
-  postLiveMeetingStateAction,
-  readAllLiveMeetingState,
-  readLiveMeetingState,
-  readPlannedLiveAssistDraft,
-  writePlannedLiveAssistDraft,
-  type LiveMeetingStateSnapshot,
-  type PlannedLiveAssistDraft,
-} from "../surfaces/liveMeetingStateApi";
+import type { LiveMeetingStateSnapshot } from "../surfaces/liveMeetingStateApi";
 import {
   BotControls,
   MeetingNotFound,
@@ -46,28 +52,58 @@ import {
   meetingWhenLabel,
   presentMeetingActionFailure,
 } from "../surfaces/meeting";
-import { meetingPhase, type MeetingAudioRecording, type MeetingChapterRecord, type MeetingMock, type TranscriptLine } from "../surfaces/meetingModel";
 import {
-  fetchDurableTranscript,
+  MEETING_TYPE_PRESETS,
+  meetingPhase,
+  type MeetingChapterRecord,
+  type MeetingMock,
+  type MeetingSentimentMoment,
+  type MeetingSentimentPolarity,
+  type MeetingTypePreset,
+  type TranscriptLine,
+} from "../surfaces/meetingModel";
+import { recapActionItemId } from "../surfaces/meetingCarryover";
+import {
   fetchMeetingById,
   refreshMeetings,
   seedLiveMeetingFromResponse,
   type ProcessedNoteDTO,
 } from "../surfaces/liveMeetings";
 import { useMeetingLive, type LiveSegment } from "../surfaces/meetingLive";
-import { DURABLE_REFETCH_ATTEMPTS, DURABLE_REFETCH_DELAY_MS, pinSubscriptionUid } from "../canvas/useMeeting";
+import { pinSubscriptionUid } from "../canvas/useMeeting";
 import { useMeetingTranslation, type TranscriptLanguage } from "../canvas/MeetingTranslation";
-import type { MeetingAudioFragment, MeetingAudioPosition } from "../canvas/MeetingAudioPlayer";
+import type { MeetingAudioPosition } from "../canvas/MeetingAudioPlayer";
+import { useDurableTranscript } from "./useDurableTranscript";
+import { useLiveAssistState } from "./useLiveAssistState";
+import { useMeetingWorkspaceTasks } from "./useMeetingWorkspaceTasks";
+import {
+  MeetingActionItemsSection,
+  type MeetingActionItemRow,
+  type MeetingDecisionRow,
+  type MeetingQuestionRow,
+} from "./MeetingActionItemsSection";
 import { streamChatTurn } from "../surfaces/chatStream";
 import { meetingAskScope, readScopedInflightTurn } from "./askSessionPersistence";
-import { chatStreamTimeoutMessage } from "./chatComposerUtils";
+import { chatStreamTimeoutMessage, saveReplyToKnowledge } from "./chatComposerUtils";
 import { presentError, readApiFailure } from "../surfaces/apiClient";
 import { canSetMeetingWorkspace, MeetingWorkspaceDialog } from "./MeetingWorkspaceDialog";
 import { terminalMeetingPath } from "../app/meetingRoute";
 import { meetingDurationMins } from "./meetingsFilter";
+import { buildMeetingNotesFilename, buildMeetingNotesMarkdown } from "./meetingNotesExport";
 import type { WebUser } from "./useWebIdentity";
 import type { CaptureModalMode } from "./TopBar";
 import styles from "./meetingDetail.module.css";
+
+const NO_TOPIC_LINES: ReadonlySet<TranscriptLine> = new Set();
+const EMPTY_SMART_TOPICS: ReadonlyMap<string, { title: string; lines: ReadonlySet<TranscriptLine> }> = new Map();
+const EMPTY_SMART_MATCHES: Record<SmartFilter, ReadonlySet<TranscriptLine>> = {
+  questions: NO_TOPIC_LINES,
+  tasks: NO_TOPIC_LINES,
+  metrics: NO_TOPIC_LINES,
+  pricing: NO_TOPIC_LINES,
+  dates: NO_TOPIC_LINES,
+  topics: NO_TOPIC_LINES,
+};
 
 interface MemoryFactDTO {
   id: string;
@@ -76,24 +112,100 @@ interface MemoryFactDTO {
   evidence?: Array<{ segment_id?: string; speaker_name?: string; start_ms?: number; quote?: string }>;
 }
 
-interface ActionItemRow {
-  id: string;
-  text: string;
-  done: boolean;
-  assignee?: string;
-  source: "live-state" | "memory" | "meeting" | "local";
-  revision?: number;
-  segmentId?: string;
-}
+type ActionItemRow = MeetingActionItemRow;
 
 interface LocalMeetingPrefs {
-  starred: boolean;
-  reviewed: boolean;
-  localTasks: Array<{ id: string; text: string; done: boolean; assignee: string }>;
+  localTasks: Array<{ id: string; text: string; done: boolean; assignee: string; due?: string }>;
   doneIds: string[];
+  editedSummaryText?: string;
 }
 
-const DEFAULT_PREFS: LocalMeetingPrefs = { starred: false, reviewed: false, localTasks: [], doneIds: [] };
+const DEFAULT_PREFS: LocalMeetingPrefs = { localTasks: [], doneIds: [] };
+const TRANSCRIPT_LANG_STORAGE_KEY = "tina.web.transcriptLanguage";
+
+type SkillRunState = { text: string; loading: boolean; error?: string; status?: string };
+
+function readStoredTranscriptLanguage(): TranscriptLanguage | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(TRANSCRIPT_LANG_STORAGE_KEY);
+    if (raw === "bilingual" || raw === "vi" || raw === "en") return raw;
+  } catch {
+    /* ignore storage error */
+  }
+  return null;
+}
+
+function writeStoredTranscriptLanguage(lang: TranscriptLanguage) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(TRANSCRIPT_LANG_STORAGE_KEY, lang);
+  } catch {
+    /* ignore storage error */
+  }
+}
+
+const SKILL_STORAGE_PREFIX = "tina.web.meetingSkills.";
+const SKILL_STORAGE_LRU_KEY = "tina.web.meetingSkills.__lru";
+const MAX_STORED_SKILL_MEETINGS = 10;
+
+function readStoredSkillOutputs(meetingId: string): Record<string, SkillRunState> {
+  if (typeof window === "undefined" || !meetingId) return {};
+  try {
+    const raw = window.sessionStorage.getItem(`${SKILL_STORAGE_PREFIX}${meetingId}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, { text?: unknown }>;
+    if (!parsed || typeof parsed !== "object") return {};
+    const restored: Record<string, SkillRunState> = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      if (value && typeof value.text === "string" && value.text.trim()) {
+        restored[key] = { text: value.text, loading: false };
+      }
+    }
+    return restored;
+  } catch {
+    return {};
+  }
+}
+
+function writeStoredSkillOutputs(meetingId: string, outputs: Record<string, SkillRunState>) {
+  if (typeof window === "undefined" || !meetingId) return;
+  try {
+    const persistable: Record<string, { text: string }> = {};
+    for (const [key, value] of Object.entries(outputs)) {
+      if (!value.loading && value.text.trim()) {
+        persistable[key] = { text: value.text };
+      }
+    }
+    const storageKey = `${SKILL_STORAGE_PREFIX}${meetingId}`;
+    const rawLru = window.sessionStorage.getItem(SKILL_STORAGE_LRU_KEY);
+    let lru: string[] = [];
+    if (rawLru) {
+      try {
+        const parsed = JSON.parse(rawLru);
+        if (Array.isArray(parsed)) lru = parsed.filter((id): id is string => typeof id === "string");
+      } catch {
+        lru = [];
+      }
+    }
+    if (Object.keys(persistable).length === 0) {
+      window.sessionStorage.removeItem(storageKey);
+      lru = lru.filter((id) => id !== meetingId);
+    } else {
+      window.sessionStorage.setItem(storageKey, JSON.stringify(persistable));
+      lru = [meetingId, ...lru.filter((id) => id !== meetingId)];
+      while (lru.length > MAX_STORED_SKILL_MEETINGS) {
+        const evicted = lru.pop();
+        if (evicted && evicted !== meetingId) {
+          window.sessionStorage.removeItem(`${SKILL_STORAGE_PREFIX}${evicted}`);
+        }
+      }
+    }
+    window.sessionStorage.setItem(SKILL_STORAGE_LRU_KEY, JSON.stringify(lru));
+  } catch {
+    /* ignore storage error */
+  }
+}
 
 const MEETING_SKILLS = [
   {
@@ -126,20 +238,63 @@ const MEETING_SKILLS = [
   },
 ] as const;
 
+const CUSTOM_SKILL_ID = "custom-skill";
+
+const CUSTOM_SKILL_PRESETS = [
+  {
+    id: "slack-update",
+    label: "Slack Update",
+    prompt:
+      "Write a short, punchy Slack channel update summarizing this meeting's outcome, key decisions, and next steps with owners.",
+  },
+  {
+    id: "jira-tickets",
+    label: "Jira / Linear Tickets",
+    prompt:
+      "Turn every concrete engineering or product follow-up from this meeting into structured Jira/Linear ticket drafts with Title, Context, Acceptance Criteria, and Suggested Owner.",
+  },
+  {
+    id: "risk-matrix",
+    label: "Risk Matrix",
+    prompt:
+      "Identify all risks, open blockers, dependencies, and unanswered questions discussed in this meeting in a concise Markdown table with Risk, Impact, and Mitigation.",
+  },
+  {
+    id: "client-recap",
+    label: "Client Recap",
+    prompt:
+      "Write a polished, client-ready meeting recap highlighting goals aligned on, confirmed deliverables, timeline, and next meeting topics.",
+  },
+] as const;
+
 function readMeetingPrefs(id: string): LocalMeetingPrefs {
   if (typeof window === "undefined") return DEFAULT_PREFS;
   try {
     const parsed = JSON.parse(window.localStorage.getItem(`tina.web.meetingPrefs.${id}`) || "null");
     if (!parsed || typeof parsed !== "object") return DEFAULT_PREFS;
     return {
-      starred: parsed.starred === true,
-      reviewed: parsed.reviewed === true,
       localTasks: Array.isArray(parsed.localTasks) ? parsed.localTasks : [],
       doneIds: Array.isArray(parsed.doneIds) ? parsed.doneIds : [],
+      editedSummaryText: typeof parsed.editedSummaryText === "string" ? parsed.editedSummaryText : undefined,
     };
   } catch {
     return DEFAULT_PREFS;
   }
+}
+
+function readMeetingPrefsWithFallback(primaryId: string, fallbackId?: string): LocalMeetingPrefs {
+  if (typeof window === "undefined") return DEFAULT_PREFS;
+  try {
+    if (window.localStorage.getItem(`tina.web.meetingPrefs.${primaryId}`) !== null) {
+      return readMeetingPrefs(primaryId);
+    }
+    if (fallbackId && fallbackId !== primaryId && window.localStorage.getItem(`tina.web.meetingPrefs.${fallbackId}`) !== null) {
+      return readMeetingPrefs(fallbackId);
+    }
+  } catch {
+    /* ignore storage error */
+  }
+  return DEFAULT_PREFS;
 }
 
 function writeMeetingPrefs(id: string, next: LocalMeetingPrefs) {
@@ -151,21 +306,11 @@ function writeMeetingPrefs(id: string, next: LocalMeetingPrefs) {
   }
 }
 
-const NON_TOPIC_CHAPTER_TITLES = new Set([
-  "live transcript",
-  "transcript",
-  "discussion",
-  "notes",
-  "live digest",
-  "general",
-  "speaker",
-  "unknown speaker",
-]);
-
 function chapterOffsetSec(tsMs?: number, firstMs?: number): number | null {
   if (typeof tsMs !== "number" || !Number.isFinite(tsMs)) return null;
   if (tsMs > 100_000_000_000) {
-    if (typeof firstMs === "number" && Number.isFinite(firstMs) && tsMs >= firstMs) {
+    if (typeof firstMs !== "number" || !Number.isFinite(firstMs) || firstMs <= 100_000_000_000) return null;
+    if (tsMs >= firstMs) {
       return Math.max(0, Math.floor((tsMs - firstMs) / 1000));
     }
     return 0;
@@ -198,16 +343,6 @@ export interface MeetingOutlineChapter {
   segmentId?: string;
 }
 
-function isRealChapterTitle(chapter?: string, speaker?: string): boolean {
-  const clean = (chapter || "").trim();
-  if (!clean) return false;
-  const lowered = clean.toLowerCase();
-  if (NON_TOPIC_CHAPTER_TITLES.has(lowered)) return false;
-  const speakerLower = (speaker || "").trim().toLowerCase();
-  if (speakerLower && lowered === speakerLower) return false;
-  return true;
-}
-
 /** Build chronological outline chapters ONLY from genuine AI topic chapters, authentic durable
  *  topic chapters, or Live Assist milestones. Never dumps raw sentence-by-sentence `copilot-notes`
  *  (`cleaned_transcript` with empty/generic chapters) into Chapters & Outline or the audio player rail. */
@@ -225,8 +360,8 @@ export function buildMeetingOutlineChapters(opts: {
 }): MeetingOutlineChapter[] {
   const { durableNotes, aiChapters = [], liveAssistItems = [], firstTsMs } = opts;
 
-  // Derive epoch anchor when lines lacked tsMs so epoch-stamped chapters/notes/items still compute accurate relative offsets
-  let anchorMs = firstTsMs;
+  // Derive epoch anchor when lines lacked epoch tsMs so epoch-stamped chapters/notes/items still compute accurate relative offsets
+  let anchorMs = typeof firstTsMs === "number" && firstTsMs > 100_000_000_000 ? firstTsMs : undefined;
   if (anchorMs === undefined) {
     for (const ch of aiChapters) {
       const raw = ch.start_ms;
@@ -266,10 +401,10 @@ export function buildMeetingOutlineChapters(opts: {
     seenTitles.add(titleKey);
     seenSummaries.add(sumKey);
     const offsetSec = chapterOffsetSec(typeof ch.start_ms === "number" ? ch.start_ms : undefined, anchorMs);
-    const seconds = offsetSec ?? 0;
+    const seconds = offsetSec ?? -1;
     candidates.push({
-      id: `ai-ch-${i}-${ch.segment_id || seconds}`,
-      time: formatClockFromSec(seconds),
+      id: `ai-ch-${i}-${ch.segment_id || (offsetSec ?? i)}`,
+      time: offsetSec != null ? formatClockFromSec(offsetSec) : "",
       seconds,
       title,
       summary: summary.length > 320 ? `${summary.slice(0, 317).trimEnd()}…` : summary,
@@ -322,7 +457,7 @@ export function buildMeetingOutlineChapters(opts: {
       group = {
         id: entry.note.id,
         title: entry.title,
-        seconds: entry.offsetSec ?? 0,
+        seconds: entry.offsetSec ?? -1,
         sortSec: entry.sortSec,
         order: entry.order,
         segmentId: entry.segmentId,
@@ -351,7 +486,7 @@ export function buildMeetingOutlineChapters(opts: {
     seenSummaries.add(sumKey);
     candidates.push({
       id: group.id,
-      time: formatClockFromSec(group.seconds),
+      time: group.seconds >= 0 ? formatClockFromSec(group.seconds) : "",
       seconds: group.seconds,
       title: group.title,
       summary,
@@ -372,10 +507,10 @@ export function buildMeetingOutlineChapters(opts: {
     if (seenSummaries.has(norm)) continue;
     seenSummaries.add(norm);
     const offsetSec = chapterOffsetSec(item.evidence?.[0]?.start_ms, anchorMs);
-    const seconds = offsetSec ?? 0;
+    const seconds = offsetSec ?? -1;
     candidates.push({
       id: item.id,
-      time: formatClockFromSec(seconds),
+      time: offsetSec != null ? formatClockFromSec(offsetSec) : "",
       seconds,
       title: item.type === "agenda" ? "Topic" : "Decision",
       summary,
@@ -527,7 +662,6 @@ export function MeetingDetailView({
   onOpenMeeting,
   onOpenMobileNav,
   onOpenCapture,
-  accountMenuTrigger,
 }: {
   meetingId: string;
   meetings: MeetingMock[];
@@ -543,7 +677,6 @@ export function MeetingDetailView({
   onOpenMeeting?: (meetingId: string) => void;
   onOpenMobileNav?: () => void;
   onOpenCapture?: (mode?: CaptureModalMode) => void;
-  accountMenuTrigger?: ButtonHTMLAttributes<HTMLButtonElement>;
 }) {
   const [detail, setDetail] = useState<{ id: string; row: MeetingMock | null; error?: string }>();
   const [detailAttempt, setDetailAttempt] = useState(0);
@@ -553,7 +686,7 @@ export function MeetingDetailView({
   const fetched = detail?.id === meetingId ? detail : undefined;
   const m = listed ?? fetched?.row ?? undefined;
   const resolvedId = m?.id ?? meetingId;
-  const phase = m ? meetingPhase(m) : "live";
+  const phase: "loading" | "prep" | "live" | "post" = m ? meetingPhase(m) : "loading";
   const isLive = phase === "live";
 
   // ── Layout & tab state ──
@@ -562,6 +695,12 @@ export function MeetingDetailView({
     if (!meetingsOnly && readScopedInflightTurn(meetingAskScope(resolvedId))) return "ask";
     return isLive ? "transcript" : "ask";
   });
+  const userPickedSideTabRef = useRef(false);
+  const initialPhaseResolvedRef = useRef<string | null>(m ? resolvedId : null);
+  const selectSideTab = useCallback((next: "ask" | "transcript") => {
+    userPickedSideTabRef.current = true;
+    setSideTab(next);
+  }, []);
   const [smartSearchOpen, setSmartSearchOpen] = useState(false);
   const [fullscreenDoc, setFullscreenDoc] = useState(false);
   const [fullscreenSide, setFullscreenSide] = useState(false);
@@ -573,39 +712,84 @@ export function MeetingDetailView({
     setSmartSearchOpen(!smartSearchVisible);
   };
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
-  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
 
   // ── Filters synced between Smart Search & Transcript ──
   const [speakerFilter, setSpeakerFilter] = useState("");
-  const [questionsOnly, setQuestionsOnly] = useState(false);
+  const [smartFilter, setSmartFilter] = useState<SmartFilter | null>(null);
+  const [sentimentFilter, setSentimentFilter] = useState<MeetingSentimentPolarity | null>(null);
+  const [smartTopic, setSmartTopic] = useState<{ key: string; title: string } | null>(null);
   const [trackerFilter, setTrackerFilter] = useState("");
   const [language, setLanguage] = useState<TranscriptLanguage>("bilingual");
-  const [pendingAskPrompt, setPendingAskPrompt] = useState<string | null>(null);
+  const updateLanguage = useCallback((next: TranscriptLanguage) => {
+    setLanguage(next);
+    writeStoredTranscriptLanguage(next);
+  }, []);
+  const [meetingTypeOverride, setMeetingTypeOverride] = useState<{ id: string; value: MeetingTypePreset } | null>(null);
+  const [savingMeetingType, setSavingMeetingType] = useState(false);
+  const [templateChangedPrompt, setTemplateChangedPrompt] = useState<{
+    meetingId: string;
+    preset: MeetingTypePreset;
+    label: string;
+  } | null>(null);
+  const [confirmRegenerateSeq, setConfirmRegenerateSeq] = useState(0);
+  const [pendingAskPrompt, setPendingAskPrompt] = useState<{ text: string; forceChat?: boolean } | null>(null);
+  const askTinaWithPrompt = useCallback(
+    (prompt: string, opts?: { forceChat?: boolean }) => {
+      setFullscreenDoc(false);
+      selectSideTab("ask");
+      setPendingAskPrompt({ text: prompt, forceChat: opts?.forceChat });
+    },
+    [selectSideTab],
+  );
 
-  // ── Rename / Delete / Copy / Process states ──
+  // ── Rename / Delete / Copy / Export / Process states ──
   const [renameOpen, setRenameOpen] = useState(false);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
   const [renameDraft, setRenameDraft] = useState("");
   const [renameBusy, setRenameBusy] = useState(false);
   const [renameError, setRenameError] = useState<string | null>(null);
+  const [titleOverride, setTitleOverride] = useState<{ id: string; title: string } | null>(null);
+  const [inlineRenameOpen, setInlineRenameOpen] = useState(false);
+  const [inlineRenameDraft, setInlineRenameDraft] = useState("");
+  const [inlineRenameBusy, setInlineRenameBusy] = useState(false);
+  const [inlineRenameError, setInlineRenameError] = useState<string | null>(null);
+  const inlineRenameAbortRef = useRef<AbortController | null>(null);
+  const inlineTitleBtnRef = useRef<HTMLButtonElement | null>(null);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
+  const exportMenuBtnRef = useRef<HTMLButtonElement | null>(null);
+  const [copiedFullNotes, setCopiedFullNotes] = useState(false);
+  const copyFullNotesTimerRef = useRef<number | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [summaryOverride, setSummaryOverride] = useState<{ id: string; text: string } | null>(null);
+  const [personalNotesOverride, setPersonalNotesOverride] = useState<{ id: string; text: string } | null>(null);
   const [copiedTranscript, setCopiedTranscript] = useState(false);
   const [processingBusy, setProcessingBusy] = useState(false);
   const [newTaskDraft, setNewTaskDraft] = useState("");
+  const [newTaskAssignee, setNewTaskAssignee] = useState("");
+  const [newTaskDue, setNewTaskDue] = useState("");
   const [taskFilter, setTaskFilter] = useState<"all" | "pending" | "done">("all");
   const [prefs, setPrefs] = useState<LocalMeetingPrefs>(DEFAULT_PREFS);
 
   // ── AI Skills execution state ──
-  const [skillOutputs, setSkillOutputs] = useState<Record<string, { text: string; loading: boolean; error?: string }>>({});
+  const [skillOutputs, setSkillOutputs] = useState<Record<string, SkillRunState>>({});
+  const skillOutputsRef = useRef(skillOutputs);
+  skillOutputsRef.current = skillOutputs;
+  const skillPriorTextRef = useRef<Record<string, string>>({});
+  const [customSkillPrompt, setCustomSkillPrompt] = useState("");
+  const [expandedSkills, setExpandedSkills] = useState<Record<string, boolean>>({});
   const [copiedSkillId, setCopiedSkillId] = useState<string | null>(null);
+  const [savingSkillIds, setSavingSkillIds] = useState<Record<string, boolean>>({});
+  const savingSkillIdsRef = useRef<Record<string, boolean>>({});
+  const skillCopyTimerRef = useRef<number | null>(null);
+  const recapAbortRef = useRef<AbortController | null>(null);
+  const recapInFlightRef = useRef(false);
+  const meetingTypeSerialRef = useRef(0);
+  const docTabsIdPrefix = useId();
+  const docTabRefs = useRef<Partial<Record<"notes" | "skills" | "tasks" | "live-assist", HTMLButtonElement | null>>>({});
 
   // ── Real data feeds: durable transcript + live WS stream + memory + discussion review + recordings ──
-  const [durableLines, setDurableLines] = useState<TranscriptLine[]>([]);
-  const [durableNotes, setDurableNotes] = useState<ProcessedNoteDTO[]>([]);
-  const [recordings, setRecordings] = useState<MeetingAudioRecording[]>([]);
-  const [refreshingTranscript, setRefreshingTranscript] = useState(false);
   const [memoryFacts, setMemoryFacts] = useState<MemoryFactDTO[]>([]);
   const [discussionSignals, setDiscussionSignals] = useState<DiscussionSignalSummary | null>(null);
   const [voiceReplies, setVoiceReplies] = useState<MeetingVoiceReply[]>([]);
@@ -616,15 +800,55 @@ export function MeetingDetailView({
   const pinRef = useRef({ id: "", uid: "" });
   pinRef.current = pinSubscriptionUid(pinRef.current, resolvedId, m?.session_uid);
   const liveStream = useMeetingLive(resolvedId, pinRef.current.uid);
-  const confirmedLiveCountRef = useRef(0);
-  confirmedLiveCountRef.current = liveStream.transcript.filter((s) => s.completed !== false).length;
+  const confirmedLiveCount = liveStream.transcript.filter((s) => s.completed !== false).length;
+  const canPlayMeetingAudio = phase === "post";
 
-  // ── Audio fragments + playback sync ──
-  const [audioFragments, setAudioFragments] = useState<MeetingAudioFragment[]>([]);
-  const [audioLoading, setAudioLoading] = useState(false);
-  const [audioMessage, setAudioMessage] = useState("");
-  const [playbackPosition, setPlaybackPosition] = useState<MeetingAudioPosition | null>(null);
+  const {
+    durableLines,
+    durableNotes,
+    refreshingTranscript,
+    loadDurable,
+    audioFragments,
+    audioLoading,
+    audioMessage,
+  } = useDurableTranscript({
+    meetingId,
+    resolvedId,
+    isLive,
+    canPlayMeetingAudio,
+    liveEnded: liveStream.ended,
+    confirmedLiveCount,
+  });
+
+  // ── Playback sync (ref-backed clock avoids 4Hz root re-renders) ──
+  const [activeSegmentId, setActiveSegmentId] = useState<string | null>(null);
+  const [activeChapterId, setActiveChapterId] = useState<string | null>(null);
+  const playerChaptersRef = useRef<ChapterRailItem[]>([]);
   const [playbackActive, setPlaybackActive] = useState(false);
+  const [audioPlaying, setAudioPlaying] = useState(false);
+  const [scrollToSegment, setScrollToSegment] = useState<{ segmentId: string; seq: number } | null>(null);
+  const pendingUrlSegmentRef = useRef<{ meetingId: string; segmentId: string } | null>(null);
+  const jumpSeqRef = useRef(0);
+  const playbackPosRef = useRef<MeetingAudioPosition | null>(null);
+  const playbackVirtualSecRef = useRef<number | undefined>(undefined);
+  const playbackClockListenersRef = useRef<Set<() => void>>(new Set());
+  const playbackClock = useMemo(
+    () => ({
+      get: () => playbackVirtualSecRef.current,
+      subscribe: (listener: () => void) => {
+        playbackClockListenersRef.current.add(listener);
+        return () => {
+          playbackClockListenersRef.current.delete(listener);
+        };
+      },
+    }),
+    [],
+  );
+  const notifyPlaybackClock = useCallback((nextVirtualSec: number | undefined) => {
+    if (playbackVirtualSecRef.current === nextVirtualSec) return;
+    playbackVirtualSecRef.current = nextVirtualSec;
+    for (const listener of playbackClockListenersRef.current) listener();
+  }, []);
   const playerRef = useRef<MeetingBottomPlayerHandle>(null);
 
   // ── Mounted TINA power tool dialog refs ──
@@ -633,34 +857,174 @@ export function MeetingDetailView({
   const reviewOpenRef = useRef<(() => void) | null>(null);
   const discussionOpenRef = useRef<(() => void) | null>(null);
   const moreRef = useRef<HTMLDivElement>(null);
-  const toolsRef = useRef<HTMLDivElement>(null);
   const notesScrollRef = useRef<HTMLDivElement>(null);
+  const mountedRef = useRef(true);
+  const activeResolvedIdRef = useRef(resolvedId);
+  activeResolvedIdRef.current = resolvedId;
+  const skillAbortsRef = useRef<Map<string, AbortController>>(new Map());
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const storedLang = readStoredTranscriptLanguage();
+    if (storedLang) setLanguage(storedLang);
+    const skillAborts = skillAbortsRef.current;
+    return () => {
+      mountedRef.current = false;
+      recapAbortRef.current?.abort();
+      recapAbortRef.current = null;
+      recapInFlightRef.current = false;
+      inlineRenameAbortRef.current?.abort();
+      inlineRenameAbortRef.current = null;
+      for (const ctrl of skillAborts.values()) ctrl.abort();
+      skillAborts.clear();
+      if (skillCopyTimerRef.current !== null) {
+        window.clearTimeout(skillCopyTimerRef.current);
+        skillCopyTimerRef.current = null;
+      }
+      if (copyFullNotesTimerRef.current !== null) {
+        window.clearTimeout(copyFullNotesTimerRef.current);
+        copyFullNotesTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // Reset per-meeting UI state when switching meetings
   useEffect(() => {
-    setPrefs(readMeetingPrefs(meetingId));
+    recapAbortRef.current?.abort();
+    recapAbortRef.current = null;
+    recapInFlightRef.current = false;
+    inlineRenameAbortRef.current?.abort();
+    inlineRenameAbortRef.current = null;
+    meetingTypeSerialRef.current += 1;
+    for (const ctrl of skillAbortsRef.current.values()) ctrl.abort();
+    skillAbortsRef.current.clear();
+    skillPriorTextRef.current = {};
+    savingSkillIdsRef.current = {};
+
+    setPrefs(readMeetingPrefsWithFallback(resolvedId, meetingId));
     setDocTab("notes");
+    userPickedSideTabRef.current = false;
+    initialPhaseResolvedRef.current = m ? resolvedId : null;
     setSpeakerFilter("");
-    setQuestionsOnly(false);
+    setSmartFilter(null);
+    setSentimentFilter(null);
+    setSmartTopic(null);
     setTrackerFilter("");
-    setSkillOutputs({});
+    setProcessingBusy(false);
+    setSavingMeetingType(false);
+    setTemplateChangedPrompt(null);
+    setInlineRenameOpen(false);
+    setInlineRenameDraft("");
+    setInlineRenameBusy(false);
+    setInlineRenameError(null);
+    setExportMenuOpen(false);
+    setCopiedFullNotes(false);
+    setNewTaskDraft("");
+    setNewTaskAssignee("");
+    setNewTaskDue("");
+    setTaskFilter("all");
+    setSkillOutputs(readStoredSkillOutputs(resolvedId));
+    setCustomSkillPrompt("");
+    setExpandedSkills({});
+    setCopiedSkillId(null);
+    setSavingSkillIds({});
     setMemoryFacts([]);
     setDiscussionSignals(null);
     setVoiceReplies([]);
     setChatgptPlanIssue(null);
     setMoreMenuOpen(false);
-    setToolsMenuOpen(false);
     setFullscreenDoc(false);
     setFullscreenSide(false);
     setRenameOpen(false);
     setWorkspaceOpen(false);
     setPlaybackActive(false);
-    setPlaybackPosition(null);
-  }, [meetingId]);
+    setAudioPlaying(false);
+    playbackPosRef.current = null;
+    setActiveSegmentId(null);
+    setActiveChapterId(null);
+    setScrollToSegment(null);
+    notifyPlaybackClock(undefined);
+  }, [meetingId, notifyPlaybackClock]);
+
+  // Keep prefs & cached AI Skill outputs synced when `meetingId` (e.g. native_id) resolves to canonical numeric `resolvedId`
+  useEffect(() => {
+    setPrefs(readMeetingPrefsWithFallback(resolvedId, meetingId));
+    if (!resolvedId) return;
+    setSkillOutputs((cur) => {
+      if (Object.keys(cur).length > 0) return cur;
+      const hydrated = readStoredSkillOutputs(resolvedId);
+      return Object.keys(hydrated).length > 0 ? hydrated : cur;
+    });
+  }, [resolvedId, meetingId]);
+
+  // Persist settled (non-loading) AI Skill outputs outside React state updaters with LRU bound
+  const skillPersistSignature = useMemo(() => {
+    const settled: Array<[string, string]> = [];
+    for (const [id, run] of Object.entries(skillOutputs)) {
+      if (!run.loading && run.text.trim()) {
+        settled.push([id, run.text]);
+      }
+    }
+    return JSON.stringify(settled);
+  }, [skillOutputs]);
+
+  useEffect(() => {
+    if (!resolvedId) return;
+    writeStoredSkillOutputs(resolvedId, skillOutputsRef.current);
+  }, [resolvedId, skillPersistSignature]);
+
+  // Apply default sideTab once a loading meeting resolves (never overriding an explicit user choice or Ask deep-link)
+  useEffect(() => {
+    if (phase === "loading") return;
+    if (initialPhaseResolvedRef.current === resolvedId) return;
+    initialPhaseResolvedRef.current = resolvedId;
+    if (userPickedSideTabRef.current) return;
+    if (!meetingsOnly && readScopedInflightTurn(meetingAskScope(resolvedId))) {
+      setSideTab("ask");
+      return;
+    }
+    if (typeof window !== "undefined") {
+      const search = window.location.search;
+      const params = new URLSearchParams(search);
+      if (params.get("segment")?.trim() || pendingUrlSegmentRef.current?.meetingId === meetingId) {
+        setSideTab("transcript");
+        return;
+      }
+      if (!meetingsOnly && (wikiAnswerIdFromSearch(search) || params.get("askTina") === "1")) {
+        setSideTab("ask");
+        return;
+      }
+    }
+    setSideTab(phase === "live" ? "transcript" : "ask");
+  }, [meetingId, meetingsOnly, phase, resolvedId]);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
+    if (pendingUrlSegmentRef.current && pendingUrlSegmentRef.current.meetingId !== meetingId) {
+      pendingUrlSegmentRef.current = null;
+    }
     const url = new URL(window.location.href);
+    const linkedSegment = url.searchParams.get("segment")?.trim();
+    if (linkedSegment) {
+      pendingUrlSegmentRef.current = { meetingId, segmentId: linkedSegment };
+      userPickedSideTabRef.current = true;
+      setSideTab("transcript");
+      setScrollToSegment({ segmentId: linkedSegment, seq: ++jumpSeqRef.current });
+      url.searchParams.delete("segment");
+      try {
+        window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+      } catch {
+        /* ignore sandboxed history */
+      }
+      return;
+    }
+    if (pendingUrlSegmentRef.current?.meetingId === meetingId) {
+      // Survives React Strict Mode double-mount after `?segment=` was already cleaned from URL.
+      userPickedSideTabRef.current = true;
+      setSideTab("transcript");
+      setScrollToSegment({ segmentId: pendingUrlSegmentRef.current.segmentId, seq: ++jumpSeqRef.current });
+      return;
+    }
     if (!meetingsOnly && wikiAnswerIdFromSearch(url.search)) setSideTab("ask");
     if (url.searchParams.get("askTina") === "1") {
       setSideTab("ask");
@@ -675,15 +1039,13 @@ export function MeetingDetailView({
 
   // Close popovers on outside click / Escape
   useEffect(() => {
-    if (!moreMenuOpen && !toolsMenuOpen) return;
+    if (!moreMenuOpen) return;
     const onDown = (e: MouseEvent) => {
       if (moreRef.current && !moreRef.current.contains(e.target as Node)) setMoreMenuOpen(false);
-      if (toolsRef.current && !toolsRef.current.contains(e.target as Node)) setToolsMenuOpen(false);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setMoreMenuOpen(false);
-        setToolsMenuOpen(false);
       }
     };
     document.addEventListener("mousedown", onDown);
@@ -692,14 +1054,53 @@ export function MeetingDetailView({
       document.removeEventListener("mousedown", onDown);
       window.removeEventListener("keydown", onKey);
     };
-  }, [moreMenuOpen, toolsMenuOpen]);
+  }, [moreMenuOpen]);
 
-  // Allow Escape to exit expanded focus mode when not inside a modal, popover, or text input.
+  // Close inline rename modal on Escape (unless actively saving)
+  useEffect(() => {
+    if (!renameOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !renameBusy) {
+        e.preventDefault();
+        setRenameOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [renameBusy, renameOpen]);
+
+  // Close export popover on outside click / Escape
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setExportMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setExportMenuOpen(false);
+        exportMenuBtnRef.current?.focus();
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [exportMenuOpen]);
+
+  // Allow Escape to exit expanded focus mode when not inside a visible modal, popover, or text input.
   useEffect(() => {
     if (!fullscreenSide && !fullscreenDoc) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented || renameOpen || moreMenuOpen || toolsMenuOpen) return;
-      if (document.querySelector("dialog[open]")) return;
+      if (e.key !== "Escape" || e.defaultPrevented || renameOpen || inlineRenameOpen || moreMenuOpen || exportMenuOpen) return;
+      const hasVisibleDialog = Array.from(document.querySelectorAll("dialog[open]")).some(
+        (dialog) => !dialog.closest('[aria-hidden="true"]'),
+      );
+      if (hasVisibleDialog) return;
       const tag = (document.activeElement as HTMLElement | null)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       setFullscreenSide(false);
@@ -707,7 +1108,7 @@ export function MeetingDetailView({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [fullscreenSide, fullscreenDoc, renameOpen, moreMenuOpen, toolsMenuOpen]);
+  }, [fullscreenSide, fullscreenDoc, renameOpen, inlineRenameOpen, moreMenuOpen, exportMenuOpen]);
 
   // Fetch single meeting detail if not yet in live meetings list
   useEffect(() => {
@@ -725,71 +1126,6 @@ export function MeetingDetailView({
     );
     return () => controller.abort();
   }, [needsDetail, meetingId, detailAttempt]);
-
-  // Fetch real durable transcript + processed notes + recording descriptors
-  const loadDurable = useCallback(async () => {
-    if (!resolvedId) return null;
-    setRefreshingTranscript(true);
-    try {
-      const durable = await fetchDurableTranscript(resolvedId);
-      setDurableLines(durable.lines);
-      setDurableNotes(durable.notes);
-      setRecordings(durable.recordings ?? []);
-      return durable;
-    } finally {
-      setRefreshingTranscript(false);
-    }
-  }, [resolvedId]);
-
-  useEffect(() => {
-    void loadDurable();
-    const onCorrected = (event: Event) => {
-      const target = (event as CustomEvent).detail?.meetingId;
-      if (target == null || String(target) === resolvedId) void loadDurable();
-    };
-    window.addEventListener("tina:transcript-corrected", onCorrected);
-    return () => window.removeEventListener("tina:transcript-corrected", onCorrected);
-  }, [loadDurable, resolvedId]);
-
-  useEffect(() => {
-    if (!isLive) return;
-    const timer = window.setInterval(() => {
-      if (!document.hidden) void loadDurable();
-    }, 12_000);
-    return () => window.clearInterval(timer);
-  }, [isLive, loadDurable]);
-
-  // Stop catch-up: when a live meeting ends (phase flips to post or SSE emits meeting-end),
-  // immediately refresh durable transcript and retry boundedly until DB catches up to live rows.
-  const sawLiveRef = useRef(false);
-  useEffect(() => {
-    sawLiveRef.current = false;
-  }, [resolvedId]);
-  useEffect(() => {
-    if (isLive) {
-      sawLiveRef.current = true;
-      return;
-    }
-    if (!sawLiveRef.current && !liveStream.ended) return;
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const catchUp = (attempt: number) => {
-      void loadDurable().then((next) => {
-        if (cancelled) return;
-        const durableConfirmed = (next?.lines ?? []).filter((l) => l.completed !== false).length;
-        if (durableConfirmed < confirmedLiveCountRef.current && attempt < DURABLE_REFETCH_ATTEMPTS) {
-          timer = setTimeout(() => {
-            if (!cancelled) catchUp(attempt + 1);
-          }, DURABLE_REFETCH_DELAY_MS);
-        }
-      });
-    };
-    catchUp(0);
-    return () => {
-      cancelled = true;
-      if (timer) clearTimeout(timer);
-    };
-  }, [isLive, liveStream.ended, loadDurable]);
 
   const [memoryRefreshTick, setMemoryRefreshTick] = useState(0);
   const reloadMemoryFacts = useCallback(() => {
@@ -949,180 +1285,56 @@ export function MeetingDetailView({
 
   // ── Real-time Live Assist / Final Meeting State ──
   const liveAssistMeetingId = m && (phase === "live" || phase === "post") ? String(m.id) : "";
-  const [liveAssistState, setLiveAssistState] = useState<LiveMeetingStateSnapshot | null>(null);
-  const liveAssistEnabled = !!(m && phase === "live" && liveAssistState?.enabled);
-  const liveAssistStateRef = useRef<LiveMeetingStateSnapshot | null>(null);
-  const [liveAssistError, setLiveAssistError] = useState("");
-  const [liveAssistBusy, setLiveAssistBusyState] = useState(false);
-  const liveAssistBusyRef = useRef(false);
-  const liveAssistRequestSerial = useRef(0);
-  const [liveAssistSyncedAt, setLiveAssistSyncedAt] = useState<number | null>(null);
-  const [liveAssistDraft, setLiveAssistDraft] = useState<PlannedLiveAssistDraft>({
-    ...EMPTY_LIVE_ASSIST_DRAFT,
-    agendaItems: [],
-    agendaEdits: [],
+  const {
+    state: liveAssistState,
+    enabled: liveAssistEnabled,
+    error: liveAssistError,
+    busy: liveAssistBusy,
+    syncedAt: liveAssistSyncedAt,
+    draft: liveAssistDraft,
+    enable: enableLiveAssist,
+    retryDraft: retryLiveAssistDraft,
+    runAction: liveAssistAction,
+  } = useLiveAssistState({
+    meetingId: liveAssistMeetingId,
+    phase,
+    onEnabled: () => setDocTab("live-assist"),
   });
 
-  const publishLiveAssistState = useCallback(
-    (next: LiveMeetingStateSnapshot, mergeHistory = true, refreshed = true) => {
-      const published = mergeHistory ? mergeLiveMeetingState(liveAssistStateRef.current, next) : next;
-      liveAssistStateRef.current = published;
-      setLiveAssistState(published);
-      if (refreshed) setLiveAssistSyncedAt(Date.now());
-    },
-    [],
-  );
-
+  // Never strand the user on a blank pane when a live meeting ends while viewing Live Assist.
   useEffect(() => {
-    liveAssistStateRef.current = null;
-    setLiveAssistState(null);
-    setLiveAssistError("");
-    setLiveAssistSyncedAt(null);
-    if (!liveAssistMeetingId) {
-      setLiveAssistDraft({ ...EMPTY_LIVE_ASSIST_DRAFT, agendaItems: [], agendaEdits: [] });
-      return;
+    if ((docTab === "live-assist" && !liveAssistEnabled) || (docTab === "skills" && meetingsOnly)) {
+      setDocTab("notes");
     }
-    setLiveAssistDraft(readPlannedLiveAssistDraft(liveAssistMeetingId));
-    const controller = new AbortController();
-    const refresh = async () => {
-      if (liveAssistBusyRef.current) return;
-      const ticket = ++liveAssistRequestSerial.current;
-      try {
-        const previous = liveAssistStateRef.current;
-        let next = previous
-          ? await readLiveMeetingState(liveAssistMeetingId, controller.signal)
-          : await readAllLiveMeetingState(liveAssistMeetingId, controller.signal);
-        let reloadHistory = !previous;
-        if (
-          previous &&
-          next.configured &&
-          (!previous.configured ||
-            previous.archive_count !== next.archive_count ||
-            (!previous.source_notice && !!next.source_notice))
-        ) {
-          next = await readAllLiveMeetingState(liveAssistMeetingId, controller.signal);
-          reloadHistory = true;
-        }
-        if (!controller.signal.aborted && ticket === liveAssistRequestSerial.current) {
-          publishLiveAssistState(next, !reloadHistory);
-          setLiveAssistError("");
-        }
-      } catch (reason) {
-        if (!controller.signal.aborted && ticket === liveAssistRequestSerial.current && phase === "live") {
-          setLiveAssistError(reason instanceof Error ? reason.message : "Could not load Live Assist state");
-        }
-      }
-    };
-    void refresh();
-    const timer = phase === "live" ? window.setInterval(() => void refresh(), 5000) : null;
-    return () => {
-      controller.abort();
-      if (timer != null) window.clearInterval(timer);
-      liveAssistRequestSerial.current++;
-    };
-  }, [liveAssistMeetingId, phase, publishLiveAssistState]);
+  }, [docTab, liveAssistEnabled, meetingsOnly]);
 
-  const setLiveAssistBusy = (value: boolean) => {
-    liveAssistBusyRef.current = value;
-    setLiveAssistBusyState(value);
-  };
-
-  const syncLiveAssistDraft = async (id: string, initial: LiveMeetingStateSnapshot) => {
-    let current = initial;
-    let pending = readPlannedLiveAssistDraft(id);
-    setLiveAssistDraft(pending);
-    const commit = async (action: string, payload: unknown) => {
-      liveAssistRequestSerial.current++;
-      current = await postLiveMeetingStateAction(id, action, payload);
-      publishLiveAssistState(current, true, false);
-    };
-    if (pending.goal !== null) {
-      const goal = pending.goal;
-      await commit("edit", { id: "goal", expected_revision: current.goal?.revision || 0, patch: { text: goal } });
-      pending = { ...pending, goal: null };
-      writePlannedLiveAssistDraft(id, pending);
-      setLiveAssistDraft(pending);
-    }
-    for (const item of [...pending.agendaItems]) {
-      await commit("add", { type: "agenda", text: item.text, details: {} });
-      pending = { ...pending, agendaItems: pending.agendaItems.filter((candidate) => candidate.id !== item.id) };
-      writePlannedLiveAssistDraft(id, pending);
-      setLiveAssistDraft(pending);
-    }
-    for (const item of [...pending.agendaEdits]) {
-      const revision = current.items?.find((candidate) => candidate.id === item.id)?.revision ?? item.revision;
-      await commit("edit", { id: item.id, expected_revision: revision, patch: { text: item.text } });
-      pending = { ...pending, agendaEdits: pending.agendaEdits.filter((candidate) => candidate.id !== item.id) };
-      writePlannedLiveAssistDraft(id, pending);
-      setLiveAssistDraft(pending);
-    }
-  };
-
-  const enableLiveAssist = async () => {
-    const id = liveAssistMeetingId;
-    const current = liveAssistStateRef.current;
-    if (!id || !current?.can_configure || current.enabled || liveAssistBusyRef.current) return;
-    setLiveAssistBusy(true);
-    setLiveAssistError("");
-    try {
-      liveAssistRequestSerial.current++;
-      const enabled = await postLiveMeetingStateAction(id, "configure", {
-        enabled: true,
-        ...(!current.configured ? { timezone: Intl.DateTimeFormat().resolvedOptions().timeZone } : {}),
-      });
-      publishLiveAssistState(enabled, true, false);
-      setDocTab("live-assist");
-      await syncLiveAssistDraft(id, enabled);
-    } catch (reason) {
-      setLiveAssistError(reason instanceof Error ? reason.message : "Could not enable Live Assist");
-    } finally {
-      setLiveAssistBusy(false);
-    }
-  };
-
-  const retryLiveAssistDraft = async () => {
-    const id = liveAssistMeetingId;
-    const current = liveAssistStateRef.current;
-    if (!id || !current?.configured || liveAssistBusyRef.current) return;
-    setLiveAssistBusy(true);
-    setLiveAssistError("");
-    try {
-      await syncLiveAssistDraft(id, current);
-    } catch (reason) {
-      setLiveAssistError(reason instanceof Error ? reason.message : "Could not sync planned Live Assist edits");
-    } finally {
-      setLiveAssistBusy(false);
-    }
-  };
-
-  const liveAssistAction = async (action: string, payload: unknown) => {
-    const id = liveAssistMeetingId;
-    if (!id || liveAssistBusyRef.current) return false;
-    setLiveAssistBusy(true);
-    setLiveAssistError("");
-    try {
-      liveAssistRequestSerial.current++;
-      publishLiveAssistState(await postLiveMeetingStateAction(id, action, payload), true, false);
-      const request =
-        payload && typeof payload === "object"
-          ? (payload as { id?: string; type?: string; text?: string; patch?: { text?: string; status?: string } })
-          : {};
-      if (action === "edit" && request.id && request.patch?.status === "withdrawn" && liveAssistStateRef.current) {
-        const next = {
-          ...liveAssistStateRef.current,
-          items: (liveAssistStateRef.current.items || []).filter((item) => item.id !== request.id),
-        };
-        liveAssistStateRef.current = next;
-        setLiveAssistState(next);
-      }
-      return true;
-    } catch (reason) {
-      setLiveAssistError(reason instanceof Error ? reason.message : "Could not save Live Assist state");
-      return false;
-    } finally {
-      setLiveAssistBusy(false);
-    }
-  };
+  // ── Backend Workspace Task Store (`kg/entities/task/*.md`) synced with `/tasks` ──
+  const meetingTitleForTasks = m
+    ? m.title_custom ?? (m.native_id ?? m.title).replace(/^Google Meet · /, "")
+    : `Meeting ${resolvedId}`;
+  const {
+    backendEnabled: workspaceTasksEnabled,
+    readOnly: workspaceTasksReadOnly,
+    tasks: workspaceTasks,
+    adding: addingWorkspaceTask,
+    busyIds: busyWorkspaceTaskIds,
+    reload: reloadWorkspaceTasks,
+    createTask: createWorkspaceTask,
+    toggleWorkspaceTask,
+    promoteAndToggleActionItem,
+    updateWorkspaceTask,
+    renameWorkspaceTask,
+    deleteWorkspaceTask,
+  } = useMeetingWorkspaceTasks({
+    meetingId: resolvedId,
+    meetingTitle: meetingTitleForTasks,
+    workspaceId: m?.workspace_id,
+    meetingsOnly,
+    meetingResolved: Boolean(m),
+    shared: Boolean(m?.shared),
+  });
+  const liveAssistWritable = Boolean(liveAssistState?.configured && !liveAssistState.readonly);
+  const actionItemsReadOnly = Boolean(workspaceTasksReadOnly && !liveAssistWritable);
 
   // Merge durable transcript lines with live SSE segments by segment_id (preserving draft -> final)
   const allLines: TranscriptLine[] = useMemo(
@@ -1137,97 +1349,12 @@ export function MeetingDetailView({
     [durableLines, isLive, liveStream.connected, liveStream.ended, liveStream.retractedIds, liveStream.transcript, m?.transcript],
   );
 
-  // Bilingual translation hook (only prioritize finalized segments; skip planned/prep meetings)
+  // Bilingual translation hook (only prioritize finalized segments; skip planned/loading meetings)
   const translation = useMeetingTranslation(
-    phase === "prep" ? "" : resolvedId,
+    phase === "prep" || phase === "loading" ? "" : resolvedId,
     language,
     allLines.filter((seg) => !!seg.id && seg.completed !== false).map((seg) => seg.id!),
   );
-
-  // Resolve real multi-fragment audio URLs for completed meetings
-  const canPlayMeetingAudio = phase === "post";
-  const recordingsSignature = useMemo(
-    () =>
-      recordings
-        .filter((r) => ["completed", "in_progress"].includes(r.status) && !!r.playback_url?.audio)
-        .map((r) => `${r.id}:${r.status}:${r.audio_start_ms ?? ""}:${r.created_at ?? ""}`)
-        .sort()
-        .join("|"),
-    [recordings],
-  );
-  const recordingsRef = useRef(recordings);
-  recordingsRef.current = recordings;
-
-  useEffect(() => {
-    if (!canPlayMeetingAudio) {
-      setAudioFragments([]);
-      setAudioMessage("");
-      setAudioLoading(false);
-      return;
-    }
-    const candidates = recordingsRef.current
-      .filter((rec) => ["completed", "in_progress"].includes(rec.status) && !!rec.playback_url?.audio)
-      .sort((a, b) => (a.created_at ?? "").localeCompare(b.created_at ?? ""));
-    let cancelled = false;
-    setAudioFragments([]);
-    setAudioMessage("");
-    setAudioLoading(candidates.length > 0);
-    if (!candidates.length) {
-      setAudioMessage("No audio recording");
-      return () => {
-        cancelled = true;
-      };
-    }
-
-    void Promise.all(
-      candidates.map(async (recording) => {
-        const response = await fetch(`/api/recordings/${recording.id}/master?type=audio`, { cache: "no-store" });
-        if (response.status === 404) return null;
-        if (!response.ok) throw new Error(`Recording request failed (${response.status})`);
-        const master = (await response.json()) as {
-          raw_url?: string;
-          url?: string;
-          download_url?: string;
-          duration_seconds?: number | null;
-        };
-        const mediaUrl = master.raw_url || master.url || master.download_url || "";
-        let src = "";
-        if (mediaUrl.startsWith("/recordings/")) {
-          if (!mediaUrl.startsWith(`/recordings/${recording.id}/media/`)) {
-            throw new Error("Invalid recording path");
-          }
-          src = `/api${mediaUrl}`;
-        } else if (/^https?:\/\//.test(mediaUrl)) {
-          src = mediaUrl;
-        }
-        if (!src) return null;
-        const fileDuration = recording.media_files?.find((f) => f.type === "audio")?.duration_seconds;
-        return {
-          src,
-          duration: master.duration_seconds ?? fileDuration ?? 0,
-          ...(recording.session_uid ? { sessionUid: recording.session_uid } : {}),
-          ...(recording.audio_start_ms != null ? { audioStartMs: recording.audio_start_ms } : {}),
-          ...(recording.created_at ? { createdAt: recording.created_at } : {}),
-        } satisfies MeetingAudioFragment;
-      }),
-    )
-      .then((results) => {
-        if (cancelled) return;
-        const resolved = results.filter((f): f is MeetingAudioFragment => f !== null);
-        setAudioFragments(resolved);
-        if (!resolved.length) setAudioMessage("Recording finalizing…");
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) setAudioMessage(err instanceof Error ? err.message : "Could not load recording");
-      })
-      .finally(() => {
-        if (!cancelled) setAudioLoading(false);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [recordingsSignature, canPlayMeetingAudio, resolvedId]);
 
   // Compute segment <-> audio seek mapping
   const segmentAudioSeeks = useMemo(() => {
@@ -1262,19 +1389,28 @@ export function MeetingDetailView({
 
   const playableSegmentIds = useMemo(() => new Set(segmentAudioSeeks.keys()), [segmentAudioSeeks]);
 
-  const activeSegmentId = useMemo(() => {
-    if (!playbackActive || !playbackPosition) return null;
-    const fragment = audioFragments[playbackPosition.fragmentIndex];
+  const allLinesRef = useRef(allLines);
+  allLinesRef.current = allLines;
+  const audioFragmentsRef = useRef(audioFragments);
+  audioFragmentsRef.current = audioFragments;
+  const segmentAudioSeeksRef = useRef(segmentAudioSeeks);
+  segmentAudioSeeksRef.current = segmentAudioSeeks;
+
+  const computeActiveSegmentIdForPosition = useCallback((pos: MeetingAudioPosition | null): string | null => {
+    if (!pos) return null;
+    const fragments = audioFragmentsRef.current;
+    const fragment = fragments[pos.fragmentIndex];
     if (!fragment) return null;
     const playbackMs =
       typeof fragment.audioStartMs === "number" && Number.isFinite(fragment.audioStartMs)
-        ? fragment.audioStartMs + playbackPosition.secondsInFragment * 1000
-        : playbackPosition.virtualTime * 1000;
-    const playable = allLines.filter(
+        ? fragment.audioStartMs + pos.secondsInFragment * 1000
+        : pos.virtualTime * 1000;
+    const seeks = segmentAudioSeeksRef.current;
+    const playable = allLinesRef.current.filter(
       (seg) =>
         seg.id &&
-        segmentAudioSeeks.has(seg.id) &&
-        segmentAudioSeeks.get(seg.id)?.fragmentIndex === playbackPosition.fragmentIndex &&
+        seeks.has(seg.id) &&
+        seeks.get(seg.id)?.fragmentIndex === pos.fragmentIndex &&
         typeof seg.tsMs === "number",
     );
     for (let i = playable.length - 1; i >= 0; i--) {
@@ -1289,7 +1425,55 @@ export function MeetingDetailView({
       }
     }
     return null;
-  }, [allLines, audioFragments, playbackActive, playbackPosition, segmentAudioSeeks]);
+  }, []);
+
+  const computeActiveChapterIdForPosition = useCallback((pos: MeetingAudioPosition | null): string | null => {
+    if (!pos) return null;
+    const chapters = playerChaptersRef.current;
+    if (!chapters.length) return null;
+    const sec = pos.virtualTime;
+    for (let i = chapters.length - 1; i >= 0; i--) {
+      if (chapters[i].seconds <= sec + 0.5) {
+        return chapters[i].id;
+      }
+    }
+    return null;
+  }, []);
+
+  useEffect(() => {
+    if (!playbackActive || !playbackPosRef.current) {
+      setActiveSegmentId(null);
+      setActiveChapterId(null);
+      notifyPlaybackClock(undefined);
+      return;
+    }
+    const nextId = computeActiveSegmentIdForPosition(playbackPosRef.current);
+    setActiveSegmentId((prev) => (prev === nextId ? prev : nextId));
+    const nextChapter = computeActiveChapterIdForPosition(playbackPosRef.current);
+    setActiveChapterId((prev) => (prev === nextChapter ? prev : nextChapter));
+    notifyPlaybackClock(playbackPosRef.current.virtualTime);
+  }, [
+    allLines,
+    audioFragments,
+    computeActiveChapterIdForPosition,
+    computeActiveSegmentIdForPosition,
+    notifyPlaybackClock,
+    playbackActive,
+    segmentAudioSeeks,
+  ]);
+
+  const handlePlaybackPosition = useCallback(
+    (pos: MeetingAudioPosition) => {
+      playbackPosRef.current = pos;
+      setPlaybackActive((prev) => (prev ? prev : true));
+      notifyPlaybackClock(pos.virtualTime);
+      const nextId = computeActiveSegmentIdForPosition(pos);
+      setActiveSegmentId((prev) => (prev === nextId ? prev : nextId));
+      const nextChapter = computeActiveChapterIdForPosition(pos);
+      setActiveChapterId((prev) => (prev === nextChapter ? prev : nextChapter));
+    },
+    [computeActiveChapterIdForPosition, computeActiveSegmentIdForPosition, notifyPlaybackClock],
+  );
 
   const seekSegment = useCallback(
     (segmentId: string) => {
@@ -1301,67 +1485,27 @@ export function MeetingDetailView({
     [segmentAudioSeeks],
   );
 
-  // Aggregate real Action Items, Questions, Decisions, and Outline chapters
-  const actionItems: ActionItemRow[] = useMemo(() => {
-    const rows: ActionItemRow[] = [];
-    const seen = new Set<string>();
-    const pushUnique = (row: ActionItemRow) => {
-      const key = row.text.trim().toLowerCase();
-      if (!key || seen.has(key)) return;
-      seen.add(key);
-      rows.push(row);
-    };
-
-    for (const item of liveAssistState?.items ?? []) {
-      if (item.type === "task") {
-        const assigneeRaw = item.details?.assignees_text;
-        const assignee = Array.isArray(assigneeRaw) ? assigneeRaw.join(", ") : assigneeRaw;
-        pushUnique({
-          id: item.id,
-          text: item.text,
-          done: item.status === "completed" || item.status === "cancelled",
-          assignee: assignee || undefined,
-          source: "live-state",
-          revision: item.revision,
-          segmentId: item.evidence?.[0]?.segment_id,
-        });
+  const jumpToTranscriptSegment = useCallback(
+    (segmentId?: string, fallbackSeconds?: number) => {
+      setFullscreenDoc(false);
+      userPickedSideTabRef.current = true;
+      setSideTab("transcript");
+      if (segmentId) {
+        setScrollToSegment({ segmentId, seq: ++jumpSeqRef.current });
+        if (canPlayMeetingAudio && audioFragments.length && segmentAudioSeeks.has(segmentId)) {
+          seekSegment(segmentId);
+        }
+      } else if (typeof fallbackSeconds === "number" && fallbackSeconds >= 0 && audioFragments.length) {
+        setPlaybackActive(true);
+        if (playerRef.current?.seekVirtual) {
+          playerRef.current.seekVirtual(fallbackSeconds, true);
+        } else {
+          playerRef.current?.seekToFragment(0, fallbackSeconds);
+        }
       }
-    }
-
-    for (const fact of memoryFacts) {
-      if (fact.type === "action_item") {
-        pushUnique({
-          id: `mem-${fact.id}`,
-          text: fact.text,
-          done: prefs.doneIds.includes(`mem-${fact.id}`),
-          assignee: fact.evidence?.[0]?.speaker_name,
-          source: "memory",
-          segmentId: fact.evidence?.[0]?.segment_id,
-        });
-      }
-    }
-
-    for (const act of m?.actions ?? []) {
-      pushUnique({
-        id: `act-${act.id}`,
-        text: act.label,
-        done: prefs.doneIds.includes(`act-${act.id}`),
-        source: "meeting",
-      });
-    }
-
-    for (const local of prefs.localTasks) {
-      pushUnique({
-        id: local.id,
-        text: local.text,
-        done: local.done,
-        assignee: local.assignee,
-        source: "local",
-      });
-    }
-
-    return rows;
-  }, [liveAssistState?.items, m?.actions, memoryFacts, prefs.doneIds, prefs.localTasks]);
+    },
+    [audioFragments.length, canPlayMeetingAudio, seekSegment, segmentAudioSeeks],
+  );
 
   const firstTsMs = useMemo(() => {
     let min: number | undefined;
@@ -1373,13 +1517,173 @@ export function MeetingDetailView({
     return min;
   }, [allLines]);
 
+  // Aggregate real Action Items, Questions, Decisions, and Outline chapters
+  const actionItems: ActionItemRow[] = useMemo(() => {
+    const rows: ActionItemRow[] = [];
+    const byKey = new Map<string, ActionItemRow>();
+    const byPath = new Map<string, ActionItemRow>();
+    const claimedPaths = new Set<string>();
+    const wsByActionId = new Map(
+      workspaceTasks
+        .filter((t) => Boolean(t.sourceActionId))
+        .map((t) => [t.sourceActionId!, t] as const),
+    );
+    const wsByTitle = new Map(
+      workspaceTasks.map((t) => [t.title.trim().toLowerCase(), t] as const),
+    );
+
+    const pushUnique = (row: ActionItemRow) => {
+      const key = row.text.trim().toLowerCase();
+      if (!key) return;
+      const existing = (row.taskPath ? byPath.get(row.taskPath) : undefined) ?? byKey.get(key);
+      if (existing) {
+        if (row.id !== existing.id) {
+          existing.aliasIds = existing.aliasIds ? [...existing.aliasIds, row.id] : [row.id];
+        }
+        if (row.taskPath && !existing.taskPath) {
+          existing.taskPath = row.taskPath;
+          existing.done = row.done;
+          existing.text = row.text;
+          byPath.set(row.taskPath, existing);
+        } else if (!existing.taskPath && row.done) {
+          existing.done = true;
+        }
+        if (!existing.due && row.due) existing.due = row.due;
+        if (row.assignee && (!existing.assignee || (existing.source === "memory" && row.source === "recap"))) {
+          existing.assignee = row.assignee;
+        }
+        if (!existing.segmentId && row.segmentId) existing.segmentId = row.segmentId;
+        if (!existing.time && row.time) existing.time = row.time;
+        return;
+      }
+      byKey.set(key, row);
+      if (row.taskPath) byPath.set(row.taskPath, row);
+      rows.push(row);
+    };
+
+    for (const item of liveAssistState?.items ?? []) {
+      if (item.type === "task") {
+        const assigneeRaw = item.details?.assignees_text;
+        const assignee = Array.isArray(assigneeRaw) ? assigneeRaw.join(", ") : assigneeRaw;
+        const offsetSec = chapterOffsetSec(item.evidence?.[0]?.start_ms, firstTsMs);
+        const ws = liveAssistState?.readonly
+          ? wsByActionId.get(item.id) ?? wsByTitle.get(item.text.trim().toLowerCase())
+          : undefined;
+        if (ws) claimedPaths.add(ws.path);
+        pushUnique({
+          id: item.id,
+          text: ws?.title || item.text,
+          done: ws ? ws.done : item.status === "completed" || item.status === "cancelled",
+          assignee: ws?.assignee || assignee || undefined,
+          due: ws?.due,
+          source: "live-state",
+          revision: item.revision,
+          taskPath: ws?.path,
+          segmentId: item.evidence?.[0]?.segment_id,
+          time: offsetSec != null ? formatClockFromSec(offsetSec) : undefined,
+        });
+      }
+    }
+
+    for (const fact of memoryFacts) {
+      if (fact.type === "action_item") {
+        const id = `mem-${fact.id}`;
+        const ws = wsByActionId.get(id) ?? wsByTitle.get(fact.text.trim().toLowerCase());
+        if (ws) claimedPaths.add(ws.path);
+        const offsetSec = chapterOffsetSec(fact.evidence?.[0]?.start_ms, firstTsMs);
+        pushUnique({
+          id,
+          text: ws?.title || fact.text,
+          done: ws ? ws.done : prefs.doneIds.includes(id),
+          assignee: ws?.assignee || fact.evidence?.[0]?.speaker_name,
+          due: ws?.due,
+          source: "memory",
+          taskPath: ws?.path,
+          segmentId: fact.evidence?.[0]?.segment_id,
+          time: offsetSec != null ? formatClockFromSec(offsetSec) : undefined,
+        });
+      }
+    }
+
+    for (const [idx, item] of (m?.action_items ?? []).entries()) {
+      const id = recapActionItemId(item, idx);
+      const ws = wsByActionId.get(id) ?? wsByTitle.get(item.text.trim().toLowerCase());
+      if (ws) claimedPaths.add(ws.path);
+      const offsetSec = chapterOffsetSec(item.start_ms ?? undefined, firstTsMs);
+      pushUnique({
+        id,
+        text: ws?.title || item.text,
+        done: ws ? ws.done : prefs.doneIds.includes(id),
+        assignee: ws ? ws.assignee : (item.owner || undefined),
+        due: ws ? ws.due : (item.due || undefined),
+        source: "recap",
+        taskPath: ws?.path,
+        segmentId: item.segment_id || undefined,
+        time: offsetSec != null ? formatClockFromSec(offsetSec) : undefined,
+      });
+    }
+
+    for (const act of m?.actions ?? []) {
+      const id = `act-${act.id}`;
+      const ws = wsByActionId.get(id) ?? wsByTitle.get(act.label.trim().toLowerCase());
+      if (ws) claimedPaths.add(ws.path);
+      pushUnique({
+        id,
+        text: ws?.title || act.label,
+        done: ws ? ws.done : prefs.doneIds.includes(id),
+        assignee: ws?.assignee,
+        due: ws?.due,
+        source: "meeting",
+        taskPath: ws?.path,
+      });
+    }
+
+    for (const wt of workspaceTasks) {
+      if (claimedPaths.has(wt.path) || byPath.has(wt.path)) continue;
+      const row: ActionItemRow = {
+        id: wt.id,
+        aliasIds: wt.sourceActionId ? [wt.sourceActionId] : undefined,
+        text: wt.title,
+        done: wt.done,
+        assignee: wt.assignee,
+        due: wt.due,
+        source: "workspace",
+        taskPath: wt.path,
+      };
+      byPath.set(wt.path, row);
+      const key = wt.title.trim().toLowerCase();
+      if (key && !byKey.has(key)) byKey.set(key, row);
+      rows.push(row);
+    }
+
+    for (const local of prefs.localTasks) {
+      pushUnique({
+        id: local.id,
+        text: local.text,
+        done: local.done,
+        assignee: local.assignee || undefined,
+        due: local.due || undefined,
+        source: "local",
+      });
+    }
+
+    return rows;
+  }, [firstTsMs, liveAssistState?.items, liveAssistState?.readonly, m?.action_items, m?.actions, memoryFacts, prefs.doneIds, prefs.localTasks, workspaceTasks]);
+
   const decisions = useMemo(() => {
     const list: Array<{ id: string; text: string; speaker?: string; segmentId?: string; time?: string }> = [];
-    const seen = new Set<string>();
+    const byKey = new Map<string, { id: string; text: string; speaker?: string; segmentId?: string; time?: string }>();
     const pushDecision = (row: { id: string; text: string; speaker?: string; segmentId?: string; time?: string }) => {
       const key = row.text.trim().toLowerCase();
-      if (!key || seen.has(key)) return;
-      seen.add(key);
+      if (!key) return;
+      const existing = byKey.get(key);
+      if (existing) {
+        if (!existing.speaker && row.speaker) existing.speaker = row.speaker;
+        if (!existing.segmentId && row.segmentId) existing.segmentId = row.segmentId;
+        if (!existing.time && row.time) existing.time = row.time;
+        return;
+      }
+      byKey.set(key, row);
       list.push(row);
     };
     for (const item of liveAssistState?.items ?? []) {
@@ -1407,14 +1711,92 @@ export function MeetingDetailView({
         });
       }
     }
+    for (const [idx, rec] of (m?.decisions ?? []).entries()) {
+      const offsetSec = chapterOffsetSec(rec.start_ms ?? undefined, firstTsMs);
+      pushDecision({
+        id: rec.segment_id ? `recap-dec-${rec.segment_id}-${idx}` : `recap-dec-${idx}`,
+        text: rec.text,
+        speaker: rec.owner || undefined,
+        segmentId: rec.segment_id || undefined,
+        time: offsetSec != null ? formatClockFromSec(offsetSec) : undefined,
+      });
+    }
     return list;
-  }, [firstTsMs, liveAssistState?.items, memoryFacts]);
+  }, [firstTsMs, liveAssistState?.items, m?.decisions, memoryFacts]);
 
-  const questionCount = useMemo(() => {
-    const stateQs = (liveAssistState?.items ?? []).filter((item) => item.type === "question").length;
-    const transcriptQs = allLines.filter((l) => (l.text || "").includes("?")).length;
-    return Math.max(stateQs, transcriptQs);
-  }, [allLines, liveAssistState?.items]);
+  const summaryCitations: SummaryCitationItem[] = useMemo(() => {
+    if (!m?.summary_claims?.length) return [];
+    return m.summary_claims.map((cl) => {
+      const offsetSec = chapterOffsetSec(cl.start_ms ?? undefined, firstTsMs);
+      return {
+        title: cl.title || undefined,
+        text: cl.text,
+        segmentId: cl.segment_id || undefined,
+        time: offsetSec != null ? formatClockFromSec(offsetSec) : undefined,
+      };
+    });
+  }, [firstTsMs, m?.summary_claims]);
+
+  const meetingQuestions = useMemo(() => {
+    if (!m?.questions?.length) return [];
+    const list = m.questions.map((q, idx) => {
+      const offsetSec = chapterOffsetSec(q.start_ms ?? undefined, firstTsMs);
+      return {
+        id: q.segment_id ? `recap-q-${q.segment_id}-${idx}` : `recap-q-${idx}`,
+        text: q.text,
+        status: q.status,
+        answerSummary: q.answer_summary || undefined,
+        segmentId: q.segment_id || undefined,
+        time: offsetSec != null ? formatClockFromSec(offsetSec) : undefined,
+        sortMs: typeof q.start_ms === "number" && Number.isFinite(q.start_ms) ? q.start_ms : Number.MAX_SAFE_INTEGER,
+        order: idx,
+      };
+    });
+    list.sort((a, b) => {
+      const sa = a.status === "open" ? 0 : 1;
+      const sb = b.status === "open" ? 0 : 1;
+      if (sa !== sb) return sa - sb;
+      if (a.sortMs !== b.sortMs) return a.sortMs - b.sortMs;
+      return a.order - b.order;
+    });
+    return list;
+  }, [firstTsMs, m?.questions]);
+
+  const openQuestionCount = useMemo(
+    () => meetingQuestions.filter((q) => q.status === "open").length,
+    [meetingQuestions],
+  );
+
+  const smartFiltersNeeded = smartSearchVisible || smartFilter !== null || smartTopic !== null;
+  const smartTopics = useMemo(
+    () => (smartFiltersNeeded ? buildSmartTopics(allLines, durableNotes, m?.chapters ?? []) : EMPTY_SMART_TOPICS),
+    [allLines, durableNotes, m?.chapters, smartFiltersNeeded],
+  );
+  const smartMatches = useMemo(() => {
+    if (!smartFiltersNeeded) return EMPTY_SMART_MATCHES;
+    const questionIds = new Set<string | undefined>();
+    const taskIds = new Set(memoryFacts
+      .filter((fact) => fact.type === "action_item")
+      .flatMap((fact) => fact.evidence?.map((item) => item.segment_id) ?? []));
+    for (const q of m?.questions ?? []) {
+      if (q.segment_id) questionIds.add(q.segment_id);
+    }
+    for (const act of m?.action_items ?? []) {
+      if (act.segment_id) taskIds.add(act.segment_id);
+    }
+    for (const item of liveAssistState?.items ?? []) {
+      if (item.stale) continue;
+      const ids = item.type === "question" ? questionIds : item.type === "task" ? taskIds : null;
+      if (ids) for (const evidence of item.evidence ?? []) ids.add(evidence.segment_id);
+    }
+    return {
+      ...buildSmartFilterMatches(allLines, questionIds, taskIds, phase === "post"),
+      topics: new Set(Array.from(smartTopics.values()).flatMap((topic) => Array.from(topic.lines))),
+    };
+  }, [allLines, liveAssistState?.items, m?.action_items, m?.questions, memoryFacts, phase, smartFiltersNeeded, smartTopics]);
+  const topicSelection = smartFilter === "topics" ? smartTopic : null;
+  const selectedTopic = topicSelection ? smartTopics.get(topicSelection.key) : undefined;
+  const hasSmartTranscript = allLines.some((line) => line.completed !== false && line.text.trim());
 
   const outlineChapters = useMemo(
     () =>
@@ -1427,7 +1809,24 @@ export function MeetingDetailView({
     [durableNotes, firstTsMs, liveAssistState?.items, m?.chapters],
   );
 
-  const speakerStats = useMemo(() => computeSpeakerStats(allLines), [allLines]);
+  const questionSegmentIds = useMemo(() => {
+    const ids = new Set<string | undefined>();
+    for (const q of m?.questions ?? []) {
+      if (q.segment_id) ids.add(q.segment_id);
+    }
+    for (const item of liveAssistState?.items ?? []) {
+      if (item.stale || item.type !== "question") continue;
+      for (const evidence of item.evidence ?? []) {
+        if (evidence.segment_id) ids.add(evidence.segment_id);
+      }
+    }
+    return ids;
+  }, [liveAssistState?.items, m?.questions]);
+
+  const speakerStats = useMemo(
+    () => computeSpeakerStats(allLines, { questionSegmentIds }),
+    [allLines, questionSegmentIds],
+  );
   const fallbackDurationSec = useMemo(() => {
     const mins = m ? meetingDurationMins(m) : null;
     if (mins != null && mins > 0) return mins * 60;
@@ -1435,14 +1834,182 @@ export function MeetingDetailView({
   }, [m, speakerStats.totalDurationMs]);
 
   const playerChapters = useMemo<ChapterRailItem[]>(() => {
-    return outlineChapters.slice(0, 12).map((ch) => ({
-      id: ch.id,
-      title: ch.title,
-      time: ch.time,
-      seconds: ch.seconds,
-      segmentId: ch.segmentId,
-    }));
-  }, [outlineChapters]);
+    const lineSecBySegment = new Map<string, number>();
+    for (const line of allLines) {
+      if (!line.id) continue;
+      const off = chapterOffsetSec(line.tsMs, firstTsMs);
+      if (off != null) lineSecBySegment.set(line.id, off);
+    }
+    const items: ChapterRailItem[] = [];
+    for (const ch of outlineChapters) {
+      const resolvedSec =
+        ch.seconds >= 0 ? ch.seconds : ch.segmentId ? (lineSecBySegment.get(ch.segmentId) ?? -1) : -1;
+      if (resolvedSec < 0) continue;
+      items.push({
+        id: ch.id,
+        title: ch.title,
+        time: ch.time || formatClockFromSec(resolvedSec),
+        seconds: resolvedSec,
+        segmentId: ch.segmentId,
+      });
+    }
+    return items.sort((a, b) => a.seconds - b.seconds).slice(0, 12);
+  }, [allLines, firstTsMs, outlineChapters]);
+  playerChaptersRef.current = playerChapters;
+
+  const sentimentLinesByPolarity = useMemo<Record<MeetingSentimentPolarity, ReadonlySet<TranscriptLine>>>(() => {
+    const pos = new Set<TranscriptLine>();
+    const neg = new Set<TranscriptLine>();
+    const moments = m?.sentiment?.moments ?? [];
+    if (moments.length === 0 || allLines.length === 0) {
+      return { positive: pos, negative: neg };
+    }
+    const lineById = new Map<string, TranscriptLine>();
+    const lineSecPairs: Array<{ line: TranscriptLine; sec: number }> = [];
+    for (const line of allLines) {
+      if (line.completed === false) continue;
+      if (line.id) lineById.set(line.id, line);
+      const off = chapterOffsetSec(line.tsMs, firstTsMs);
+      if (off != null) lineSecPairs.push({ line, sec: off });
+    }
+    for (const moment of moments) {
+      const targetSet = moment.polarity === "positive" ? pos : neg;
+      const byId = moment.segment_id ? lineById.get(moment.segment_id) : undefined;
+      if (byId) {
+        targetSet.add(byId);
+        continue;
+      }
+      const mSec = chapterOffsetSec(moment.start_ms ?? undefined, firstTsMs);
+      if (mSec == null || lineSecPairs.length === 0) continue;
+      let closest: TranscriptLine | null = null;
+      let closestDist = 15;
+      for (const pair of lineSecPairs) {
+        const dist = Math.abs(pair.sec - mSec);
+        if (dist <= closestDist) {
+          closestDist = dist;
+          closest = pair.line;
+        }
+      }
+      if (closest) targetSet.add(closest);
+    }
+    return { positive: pos, negative: neg };
+  }, [allLines, firstTsMs, m?.sentiment]);
+
+  const playerSentimentMarkers = useMemo<PlayerSentimentMarker[]>(() => {
+    const moments = m?.sentiment?.moments ?? [];
+    if (moments.length === 0) return [];
+    const lineSecBySegment = new Map<string, number>();
+    for (const line of allLines) {
+      if (!line.id) continue;
+      const off = chapterOffsetSec(line.tsMs, firstTsMs);
+      if (off != null) lineSecBySegment.set(line.id, off);
+    }
+    const markers: PlayerSentimentMarker[] = [];
+    for (const [idx, moment] of moments.entries()) {
+      const byStart = chapterOffsetSec(moment.start_ms ?? undefined, firstTsMs);
+      const bySeg = moment.segment_id ? lineSecBySegment.get(moment.segment_id) : undefined;
+      const resolvedSec = byStart ?? bySeg ?? -1;
+      if (resolvedSec < 0) continue;
+      markers.push({
+        id: moment.segment_id ? `sent-${moment.polarity}-${moment.segment_id}-${idx}` : `sent-${moment.polarity}-${idx}`,
+        seconds: resolvedSec,
+        time: formatClockFromSec(resolvedSec),
+        polarity: moment.polarity,
+        reason: moment.reason,
+        segmentId: moment.segment_id || undefined,
+      });
+    }
+    return markers.sort((a, b) => a.seconds - b.seconds).slice(0, 10);
+  }, [allLines, firstTsMs, m?.sentiment]);
+
+  const jumpToSentimentMoment = useCallback(
+    (moment: MeetingSentimentMoment | PlayerSentimentMarker) => {
+      const segId =
+        "segmentId" in moment
+          ? moment.segmentId
+          : "segment_id" in moment
+            ? moment.segment_id || undefined
+            : undefined;
+      const resolvedSec =
+        "seconds" in moment
+          ? moment.seconds
+          : chapterOffsetSec(moment.start_ms ?? undefined, firstTsMs) ?? -1;
+      if (segId) {
+        jumpToTranscriptSegment(segId, resolvedSec >= 0 ? resolvedSec : undefined);
+      } else if (resolvedSec >= 0 && audioFragments.length) {
+        setPlaybackActive(true);
+        if (playerRef.current?.seekVirtual) {
+          playerRef.current.seekVirtual(resolvedSec, true);
+        } else {
+          playerRef.current?.seekToFragment(0, resolvedSec);
+        }
+      }
+    },
+    [audioFragments.length, firstTsMs, jumpToTranscriptSegment],
+  );
+
+  const assigneeSuggestions = useMemo(() => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const add = (raw?: string | null) => {
+      const clean = (raw || "").trim();
+      const low = clean.toLowerCase();
+      if (!clean || low === "speaker" || low === "unknown speaker" || low === "account" || low === "host") return;
+      if (seen.has(low)) return;
+      seen.add(low);
+      out.push(clean);
+    };
+    for (const p of m?.participants ?? []) add(p.name);
+    for (const s of speakerStats.speakers) add(s.speaker);
+    if (!m?.shared) add(user?.name);
+    return out;
+  }, [m?.participants, m?.shared, speakerStats.speakers, user?.name]);
+
+  useEffect(() => {
+    if (!playbackActive || !playbackPosRef.current) return;
+    const nextChapter = computeActiveChapterIdForPosition(playbackPosRef.current);
+    setActiveChapterId((prev) => (prev === nextChapter ? prev : nextChapter));
+  }, [computeActiveChapterIdForPosition, playbackActive, playerChapters]);
+
+  const serverSummaryText = isLive
+    ? liveAssistState?.summaries?.meeting || m?.summary || m?.notes || ""
+    : m?.summary || liveAssistState?.summaries?.meeting || m?.notes || "";
+
+  useEffect(() => {
+    setMeetingTypeOverride((cur) => {
+      if (!cur) return null;
+      if (cur.id !== resolvedId) return null;
+      if ((m?.meeting_type ?? "general") === cur.value) return null;
+      return cur;
+    });
+  }, [resolvedId, m?.meeting_type]);
+
+  useEffect(() => {
+    setSummaryOverride((cur) => {
+      if (!cur) return null;
+      if (cur.id !== resolvedId) return null;
+      if (serverSummaryText === cur.text) return null;
+      return cur;
+    });
+  }, [resolvedId, serverSummaryText]);
+
+  useEffect(() => {
+    setTitleOverride((cur) => {
+      if (!cur) return null;
+      if (cur.id !== resolvedId) return null;
+      if ((m?.title_custom ?? "").trim() === cur.title) return null;
+      return cur;
+    });
+  }, [resolvedId, m?.title_custom]);
+
+  useEffect(() => {
+    setPersonalNotesOverride((cur) => {
+      if (!cur) return null;
+      if (cur.id !== resolvedId) return null;
+      if ((m?.personal_notes ?? "").trim() === cur.text.trim()) return null;
+      return cur;
+    });
+  }, [resolvedId, m?.personal_notes]);
 
   const resolution = meetingResolution(m, byId ? !!fetched : listLoaded);
 
@@ -1490,18 +2057,40 @@ export function MeetingDetailView({
   }
 
   const headerState = meetingHeaderState(m, wsConnected);
-  const title = m ? m.title_custom ?? (m.native_id ?? m.title).replace(/^Google Meet · /, "") : "Meeting";
+  const baseTitle = m ? m.title_custom ?? (m.native_id ?? m.title).replace(/^Google Meet · /, "") : "Meeting";
+  const title = titleOverride && titleOverride.id === resolvedId ? titleOverride.title : baseTitle;
+  const canRenameMeeting = Boolean(m && !m.shared);
   const meetingCode = m?.native_id || m?.id || meetingId;
-  const hostName = m?.participants[0]?.name || speakerStats.speakers[0]?.speaker || user?.name || m?.platform || "Host";
+  const isGenericPersonName = (raw?: string | null) => {
+    const clean = (raw || "").trim().toLowerCase();
+    return !clean || clean === "speaker" || clean === "unknown speaker" || clean === "account" || clean === "host";
+  };
+  const candidateParticipant = m?.participants.find((p) => !isGenericPersonName(p.name))?.name?.trim() || "";
+  const candidateSpeaker = speakerStats.speakers.find((s) => !isGenericPersonName(s.speaker))?.speaker?.trim() || "";
+  const candidateUser = !m?.shared && !isGenericPersonName(user?.name) ? (user?.name || "").trim() : "";
+  const personHostName = candidateParticipant || candidateSpeaker || candidateUser;
+  const hostIsPerson = Boolean(personHostName);
+  const hostName = personHostName || m?.platform?.trim() || "Host";
   const whenText = m ? meetingWhenLabel(m) : "";
   const durationLabel =
-    fallbackDurationSec > 0 ? formatTalkDuration(fallbackDurationSec * 1000) : m?.platform || "";
-  const baseSummaryText = isLive
-    ? liveAssistState?.summaries?.meeting || m?.summary || m?.notes || ""
-    : m?.summary || liveAssistState?.summaries?.meeting || m?.notes || "";
+    fallbackDurationSec > 0
+      ? formatTalkDuration(fallbackDurationSec * 1000)
+      : hostIsPerson
+        ? m?.platform || ""
+        : "";
   const summaryText =
-    summaryOverride && summaryOverride.id === resolvedId ? summaryOverride.text : baseSummaryText;
+    summaryOverride && summaryOverride.id === resolvedId ? summaryOverride.text : serverSummaryText;
+  const personalNotesText =
+    personalNotesOverride && personalNotesOverride.id === resolvedId
+      ? personalNotesOverride.text
+      : (m?.personal_notes ?? "");
+  const isSummaryManuallyEdited = Boolean(
+    prefs.editedSummaryText && summaryText.trim() && prefs.editedSummaryText === summaryText.trim(),
+  );
   const canEditSummary = Boolean(m && !m.shared && /^[1-9]\d*$/.test(resolvedId));
+  const canRegenerateRecap = Boolean(
+    canEditSummary && !meetingsOnly && (m?.live_status === "completed" || m?.live_status === "stopped"),
+  );
   const canDelete =
     !!m &&
     m.status === "past" &&
@@ -1517,8 +2106,18 @@ export function MeetingDetailView({
     });
   };
 
+  const syncLocalDoneIds = (relatedIds: string[], nextDone: boolean) => {
+    updatePrefs((cur) => ({
+      ...cur,
+      doneIds: nextDone
+        ? Array.from(new Set([...cur.doneIds, ...relatedIds]))
+        : cur.doneIds.filter((id) => !relatedIds.includes(id)),
+    }));
+  };
+
   const toggleActionItem = (item: ActionItemRow) => {
-    if (item.source === "live-state" && liveAssistState?.configured && !liveAssistState.readonly) {
+    if (actionItemsReadOnly) return;
+    if (item.source === "live-state" && liveAssistWritable) {
       void liveAssistAction("edit", {
         id: item.id,
         expected_revision: item.revision ?? 0,
@@ -1533,51 +2132,349 @@ export function MeetingDetailView({
       }));
       return;
     }
-    updatePrefs((cur) => ({
-      ...cur,
-      doneIds: cur.doneIds.includes(item.id)
-        ? cur.doneIds.filter((id) => id !== item.id)
-        : [...cur.doneIds, item.id],
-    }));
-  };
-
-  const addActionItem = async (e: FormEvent) => {
-    e.preventDefault();
-    const text = newTaskDraft.trim();
-    if (!text) return;
-    setNewTaskDraft("");
-    if (liveAssistState?.configured && !liveAssistState.readonly) {
-      await liveAssistAction("add", { type: "task", text, details: {} });
+    const nextDone = !item.done;
+    const relatedIds = [item.id, ...(item.aliasIds ?? [])];
+    if (workspaceTasksEnabled) {
+      const existingWs = item.taskPath ? workspaceTasks.find((t) => t.path === item.taskPath) : undefined;
+      void (existingWs
+        ? toggleWorkspaceTask(existingWs, nextDone)
+        : promoteAndToggleActionItem(item, nextDone)
+      ).then((ok) => {
+        if (ok) syncLocalDoneIds(relatedIds, nextDone);
+      });
       return;
     }
+    syncLocalDoneIds(relatedIds, nextDone);
+  };
+
+  const createQuickActionItem = async (
+    rawText: string,
+    opts?: { assignee?: string; due?: string; toastLabel?: string; segmentId?: string },
+  ): Promise<boolean> => {
+    if (actionItemsReadOnly) return false;
+    const text = rawText.trim();
+    if (!text) return false;
+    const cleanAssignee = opts?.assignee?.trim().replace(/^@+/, "").trim() || undefined;
+    const cleanDue = opts?.due?.trim() || undefined;
+    if (liveAssistWritable) {
+      const ok = await liveAssistAction("add", {
+        type: "task",
+        text,
+        details: {
+          ...(cleanAssignee ? { owner: cleanAssignee } : {}),
+          ...(cleanDue ? { due: cleanDue } : {}),
+        },
+      });
+      if (ok) {
+        if (taskFilter === "done") setTaskFilter("all");
+        if (opts?.toastLabel) emitWebToast({ message: opts.toastLabel, tone: "success" });
+      }
+      return ok;
+    }
+    if (workspaceTasksEnabled) {
+      const created = await createWorkspaceTask(text, {
+        assignee: cleanAssignee ?? (user?.name || undefined),
+        due: cleanDue,
+        segmentId: opts?.segmentId,
+      });
+      if (created) {
+        if (taskFilter === "done") setTaskFilter("all");
+        if (opts?.toastLabel) emitWebToast({ message: opts.toastLabel, tone: "success" });
+      }
+      return Boolean(created);
+    }
+    if (taskFilter === "done") setTaskFilter("all");
     updatePrefs((cur) => ({
       ...cur,
       localTasks: [
         ...cur.localTasks,
-        { id: `local-${Date.now()}`, text, done: false, assignee: user?.name || hostName },
+        {
+          id: `local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          text,
+          done: false,
+          assignee: cleanAssignee ?? (user?.name || hostName),
+          ...(cleanDue ? { due: cleanDue } : {}),
+        },
       ],
     }));
+    if (opts?.toastLabel) emitWebToast({ message: opts.toastLabel, tone: "success" });
+    return true;
   };
 
-  const generateAiNotes = async () => {
-    if (!resolvedId || processingBusy) return;
-    setProcessingBusy(true);
-    try {
-      await fetch("/api/meeting/process", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ meeting_id: resolvedId, native_id: m?.native_id ?? resolvedId, on: true }),
-      });
-      window.dispatchEvent(new CustomEvent("tina:transcript-corrected", { detail: { meetingId: resolvedId } }));
-      void loadDurable();
-    } finally {
-      setProcessingBusy(false);
+  const addActionItem = async (e: FormEvent) => {
+    e.preventDefault();
+    if (actionItemsReadOnly) return;
+    const text = newTaskDraft.trim();
+    if (!text) return;
+    const ok = await createQuickActionItem(text, {
+      assignee: newTaskAssignee,
+      due: newTaskDue,
+    });
+    if (ok) {
+      setNewTaskDraft("");
+      setNewTaskAssignee("");
+      setNewTaskDue("");
     }
   };
 
-  const runMeetingSkill = async (skill: (typeof MEETING_SKILLS)[number]) => {
+  const updateActionItem = async (
+    item: ActionItemRow,
+    patch: { text: string; assignee?: string; due?: string },
+  ): Promise<boolean> => {
+    if (actionItemsReadOnly) return false;
+    if (item.taskPath && workspaceTasksEnabled) {
+      return updateWorkspaceTask(item.taskPath, {
+        title: patch.text,
+        assignee: patch.assignee ?? "",
+        due: patch.due ?? "",
+      });
+    }
+    if (item.source === "local") {
+      updatePrefs((cur) => ({
+        ...cur,
+        localTasks: cur.localTasks.map((t) =>
+          t.id === item.id
+            ? {
+                ...t,
+                text: patch.text,
+                assignee: patch.assignee ?? "",
+                due: patch.due || undefined,
+              }
+            : t,
+        ),
+      }));
+      return true;
+    }
+    return false;
+  };
+
+  const renameActionItem = async (item: ActionItemRow, nextText: string): Promise<boolean> => {
+    if (actionItemsReadOnly || !item.taskPath || !workspaceTasksEnabled) return false;
+    return renameWorkspaceTask(item.taskPath, nextText);
+  };
+
+  const deleteActionItem = async (item: ActionItemRow): Promise<boolean> => {
+    if (actionItemsReadOnly) return false;
+    if (item.taskPath && workspaceTasksEnabled) {
+      const ok = await deleteWorkspaceTask(item.taskPath);
+      if (ok) {
+        syncLocalDoneIds([item.id, ...(item.aliasIds ?? [])], false);
+      }
+      return ok;
+    }
+    if (item.source === "local") {
+      updatePrefs((cur) => ({
+        ...cur,
+        localTasks: cur.localTasks.filter((t) => t.id !== item.id),
+      }));
+      return true;
+    }
+    return false;
+  };
+
+  const activeMeetingType: MeetingTypePreset =
+    meetingTypeOverride && meetingTypeOverride.id === resolvedId
+      ? meetingTypeOverride.value
+      : (m?.meeting_type ?? "general");
+  const activeMeetingTypePreset =
+    MEETING_TYPE_PRESETS.find((p) => p.id === activeMeetingType) ?? MEETING_TYPE_PRESETS[0];
+
+  const updateMeetingType = async (next: MeetingTypePreset) => {
+    if (!canEditSummary || savingMeetingType || next === activeMeetingType) return;
+    const targetId = resolvedId;
+    const prev = activeMeetingType;
+    const serial = ++meetingTypeSerialRef.current;
+    setMeetingTypeOverride({ id: targetId, value: next });
+    setSavingMeetingType(true);
+    try {
+      const res = await fetch(`/api/meetings/${encodeURIComponent(targetId)}/annotate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ metadata: { tina_meeting_type: next === "general" ? null : next } }),
+      });
+      if (!res.ok) throw await readApiFailure(res);
+      refreshMeetings();
+      if (!mountedRef.current || activeResolvedIdRef.current !== targetId || serial !== meetingTypeSerialRef.current) {
+        return;
+      }
+      const label = MEETING_TYPE_PRESETS.find((p) => p.id === next)?.label ?? next;
+      if (phase === "post" && canRegenerateRecap) {
+        setTemplateChangedPrompt({ meetingId: targetId, preset: next, label });
+      }
+      emitWebToast({
+        message: `Template set to ${label}.`,
+        tone: "success",
+      });
+      if (needsDetail) setDetailAttempt((a) => a + 1);
+    } catch (err) {
+      if (!mountedRef.current || activeResolvedIdRef.current !== targetId || serial !== meetingTypeSerialRef.current) {
+        return;
+      }
+      setMeetingTypeOverride((cur) => (cur && cur.id === targetId ? { id: targetId, value: prev } : cur));
+      emitWebToast({ message: presentError(err).headline || "Could not update meeting template.", tone: "error" });
+    } finally {
+      if (mountedRef.current && serial === meetingTypeSerialRef.current) {
+        setSavingMeetingType(false);
+      }
+    }
+  };
+
+  const generateAiNotes = async () => {
+    if (!resolvedId || !canRegenerateRecap || processingBusy || recapInFlightRef.current) return;
+    const targetId = resolvedId;
+    recapAbortRef.current?.abort();
+    const controller = new AbortController();
+    recapAbortRef.current = controller;
+    recapInFlightRef.current = true;
+    setTemplateChangedPrompt(null);
+    setProcessingBusy(true);
+    try {
+      const res = await fetch(`/api/workspace/meeting-knowledge/${encodeURIComponent(targetId)}/recap`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ meeting_type: activeMeetingType }),
+        signal: controller.signal,
+      });
+      if (!res.ok) throw await readApiFailure(res);
+      const data = (await res.json()) as { summary?: string; report?: string; synced_tasks?: number };
+      const nextSummary = (data.summary || data.report || "").trim();
+      window.dispatchEvent(new CustomEvent("tina:transcript-corrected", { detail: { meetingId: targetId } }));
+      window.dispatchEvent(new CustomEvent("tina:tasks-changed", { detail: { source: "meeting-recap", meetingId: targetId } }));
+      refreshMeetings();
+      if (controller.signal.aborted || !mountedRef.current || activeResolvedIdRef.current !== targetId) return;
+      if (nextSummary) {
+        setSummaryOverride({ id: targetId, text: nextSummary });
+      }
+      updatePrefs((cur) => (cur.editedSummaryText ? { ...cur, editedSummaryText: undefined } : cur));
+      emitWebToast({
+        message:
+          data.synced_tasks && data.synced_tasks > 0
+            ? `Updated summary and synced ${data.synced_tasks} action item${data.synced_tasks === 1 ? "" : "s"} to Tasks.`
+            : "Updated executive summary, chapters, decisions, and action items.",
+        tone: "success",
+      });
+      if (needsDetail) setDetailAttempt((a) => a + 1);
+      reloadMemoryFacts();
+      void reloadWorkspaceTasks();
+      void loadDurable();
+    } catch (err) {
+      if (controller.signal.aborted || !mountedRef.current || activeResolvedIdRef.current !== targetId) return;
+      emitWebToast({
+        message: presentError(err).headline || "Could not generate meeting recap.",
+        tone: "error",
+      });
+    } finally {
+      if (recapAbortRef.current === controller) {
+        recapAbortRef.current = null;
+        recapInFlightRef.current = false;
+        if (mountedRef.current) setProcessingBusy(false);
+      }
+    }
+  };
+
+  const requestRegenerateAiNotes = () => {
+    if (!canRegenerateRecap || processingBusy) return;
+    setTemplateChangedPrompt(null);
+    if (isSummaryManuallyEdited) {
+      setConfirmRegenerateSeq((n) => n + 1);
+      return;
+    }
+    void generateAiNotes();
+  };
+
+  const stopMeetingSkill = (skillId: string) => {
+    skillAbortsRef.current.get(skillId)?.abort();
+    skillAbortsRef.current.delete(skillId);
+    const prior = skillPriorTextRef.current[skillId] ?? "";
+    delete skillPriorTextRef.current[skillId];
+    setSkillOutputs((prev) => {
+      const existing = prev[skillId];
+      if (!existing) return prev;
+      return {
+        ...prev,
+        [skillId]: {
+          ...existing,
+          text: existing.text.trim() ? existing.text : prior,
+          loading: false,
+          status: undefined,
+        },
+      };
+    });
+  };
+
+  const copySkillOutput = async (skillId: string, text: string) => {
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
+      await navigator.clipboard.writeText(text);
+      if (!mountedRef.current) return;
+      setCopiedSkillId(skillId);
+      if (skillCopyTimerRef.current !== null) window.clearTimeout(skillCopyTimerRef.current);
+      skillCopyTimerRef.current = window.setTimeout(() => {
+        skillCopyTimerRef.current = null;
+        if (mountedRef.current) setCopiedSkillId(null);
+      }, 1800);
+    } catch {
+      emitWebToast({ message: "Could not copy skill output to clipboard.", tone: "error" });
+    }
+  };
+
+  const saveSkillOutputToWiki = async (skill: { id: string; title: string }, text: string) => {
+    if (!text.trim() || savingSkillIdsRef.current[skill.id]) return;
+    const targetId = resolvedId;
+    savingSkillIdsRef.current[skill.id] = true;
+    setSavingSkillIds((prev) => ({ ...prev, [skill.id]: true }));
+    try {
+      const { path } = await saveReplyToKnowledge({
+        replyText: text,
+        titleHint: `${title} - ${skill.title}`,
+      });
+      if (!mountedRef.current || activeResolvedIdRef.current !== targetId) return;
+      emitWebToast({ message: `Saved to Knowledge: ${path}`, tone: "success" });
+    } catch (err) {
+      if (!mountedRef.current || activeResolvedIdRef.current !== targetId) return;
+      emitWebToast({
+        message: err instanceof Error ? err.message : "Could not save skill output to Knowledge.",
+        tone: "error",
+      });
+    } finally {
+      delete savingSkillIdsRef.current[skill.id];
+      if (mountedRef.current) {
+        setSavingSkillIds((prev) => {
+          if (!prev[skill.id]) return prev;
+          const next = { ...prev };
+          delete next[skill.id];
+          return next;
+        });
+      }
+    }
+  };
+
+  const runMeetingSkill = async (skill: { id: string; title: string; prompt: string }) => {
     if (meetingsOnly) return;
-    setSkillOutputs((prev) => ({ ...prev, [skill.id]: { text: "", loading: true } }));
+    const targetId = resolvedId;
+    skillAbortsRef.current.get(skill.id)?.abort();
+    const controller = new AbortController();
+    skillAbortsRef.current.set(skill.id, controller);
+    const isActive = () =>
+      !controller.signal.aborted &&
+      mountedRef.current &&
+      activeResolvedIdRef.current === targetId &&
+      skillAbortsRef.current.get(skill.id) === controller;
+
+    const priorText = skillOutputsRef.current[skill.id]?.text ?? "";
+    skillPriorTextRef.current[skill.id] = priorText;
+
+    const updateSkillState = (updater: (cur: SkillRunState | undefined) => SkillRunState) => {
+      setSkillOutputs((prev) => ({ ...prev, [skill.id]: updater(prev[skill.id]) }));
+    };
+
+    const restoreOrKeep = (curText: string | undefined) => {
+      const text = curText?.trim() ? curText : (skillPriorTextRef.current[skill.id] ?? "");
+      delete skillPriorTextRef.current[skill.id];
+      return text;
+    };
+
+    updateSkillState(() => ({ text: "", loading: true, status: "Reading meeting transcript…" }));
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
     const activeContext = m
       ? {
@@ -1588,13 +2485,44 @@ export function MeetingDetailView({
           status: m.live_status,
           title,
         }
-      : { kind: "meeting" as const, meeting_id: resolvedId, native_id: resolvedId };
-    const controller = new AbortController();
+      : { kind: "meeting" as const, meeting_id: targetId, native_id: targetId };
+    const coachingMetricsAddon =
+      skill.id === "coaching" && speakerStats.speakers.length > 0
+        ? `\n\nMeasured transcript telemetry (ground your coaching tips in these exact figures):\n${speakerStats.speakers
+            .map((s) => {
+              const mono = s.longestMonologue ? formatTalkDuration(s.longestMonologue.durationMs) : "0s";
+              const pace = s.wpm > 0 ? `${s.wpm} wpm` : "pace N/A";
+              return `- ${s.speaker}: ${s.sharePct}% share (${formatTalkDuration(s.durationMs)}), ${pace}, ${s.conversationTurns} turns, longest monologue ${mono}, ${s.questionsAsked} questions asked, ${s.fillerCount} filler words${speakerStats.hasMeasuredOverlaps ? `, ${s.overlapsInitiated} overlaps initiated` : ""}`;
+            })
+            .join("\n")}${
+            speakerStats.hasMeasuredOverlaps
+              ? `\nTotal cross-speaker overlaps: ${speakerStats.overlapCount}`
+              : ""
+          }${
+            m?.sentiment
+              ? `\nMeeting sentiment breakdown: ${m.sentiment.positive_pct}% positive, ${m.sentiment.neutral_pct}% neutral, ${m.sentiment.negative_pct}% negative`
+              : ""
+          }`
+        : "";
+    const baseSkillPrompt = activeMeetingTypePreset.briefGuidance
+      ? `${skill.prompt} (${activeMeetingTypePreset.briefGuidance})`
+      : skill.prompt;
+    const skillPrompt = `${baseSkillPrompt}${coachingMetricsAddon}`;
+    const skillSession = `skill-${targetId}-${skill.id}`;
     try {
+      // Option 2A: reuse one fixed session per (meeting, skill) and reset cleanly before regenerating.
+      await fetch("/api/chat/reset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session: skillSession }),
+        signal: controller.signal,
+      }).catch(() => undefined);
+      if (!isActive()) return;
+
       const result = await streamChatTurn(
         {
-          prompt: skill.prompt,
-          session: `skill-${resolvedId}-${skill.id}-${Date.now().toString(36)}`,
+          prompt: skillPrompt,
+          session: skillSession,
           active: activeContext,
           context: {
             tz,
@@ -1604,72 +2532,97 @@ export function MeetingDetailView({
         },
         {
           onStarting: () => undefined,
-          onTool: () => undefined,
+          onTool: (op) => {
+            if (!isActive()) return;
+            updateSkillState((cur) => ({
+              text: cur?.text ?? "",
+              loading: true,
+              status: op || "Analyzing meeting context…",
+            }));
+          },
           onCommit: () => undefined,
           onRejected: () => {
-            setSkillOutputs((prev) => ({
-              ...prev,
-              [skill.id]: { text: prev[skill.id]?.text ?? "", loading: false, error: "Request was rejected." },
+            if (!isActive()) return;
+            updateSkillState((cur) => ({
+              text: restoreOrKeep(cur?.text),
+              loading: false,
+              error: "Request was rejected.",
             }));
           },
           onModelFailure: (reply) => {
-            setSkillOutputs((prev) => ({
-              ...prev,
-              [skill.id]: { text: prev[skill.id]?.text ?? "", loading: false, error: reply || "Model inference failed." },
+            if (!isActive()) return;
+            updateSkillState((cur) => ({
+              text: restoreOrKeep(cur?.text),
+              loading: false,
+              error: reply || "Model inference failed.",
             }));
           },
           onDelta: (delta) => {
-            setSkillOutputs((prev) => ({
-              ...prev,
-              [skill.id]: { text: (prev[skill.id]?.text ?? "") + delta, loading: true },
+            if (!isActive()) return;
+            updateSkillState((cur) => ({
+              text: (cur?.text ?? "") + delta,
+              loading: true,
             }));
           },
           onReply: (reply) => {
-            setSkillOutputs((prev) => ({
-              ...prev,
-              [skill.id]: { text: reply || prev[skill.id]?.text || "", loading: false },
+            if (!isActive()) return;
+            delete skillPriorTextRef.current[skill.id];
+            updateSkillState((cur) => ({
+              text: reply || cur?.text || "",
+              loading: false,
             }));
           },
           onError: (errMsg) => {
-            setSkillOutputs((prev) => ({
-              ...prev,
-              [skill.id]: { text: prev[skill.id]?.text ?? "", loading: false, error: errMsg },
+            if (!isActive()) return;
+            updateSkillState((cur) => ({
+              text: restoreOrKeep(cur?.text),
+              loading: false,
+              error: errMsg,
             }));
           },
         },
         { signal: controller.signal },
       );
+      if (!isActive()) return;
       const timedOut = Boolean(result && !result.aborted && !result.terminal && !controller.signal.aborted);
-      setSkillOutputs((prev) => ({
-        ...prev,
-        [skill.id]: {
-          ...prev[skill.id],
-          loading: false,
-          ...(timedOut && !prev[skill.id]?.error
-            ? { error: chatStreamTimeoutMessage(Boolean(result?.sawVisibleOutput), result?.lastHttpStatus) }
-            : {}),
-        },
+      updateSkillState((cur) => ({
+        text: timedOut ? restoreOrKeep(cur?.text) : (cur?.text?.trim() ? cur.text : restoreOrKeep(cur?.text)),
+        loading: false,
+        error:
+          cur?.error ||
+          (timedOut
+            ? chatStreamTimeoutMessage(Boolean(result?.sawVisibleOutput), result?.lastHttpStatus)
+            : undefined),
       }));
     } catch (err) {
-      setSkillOutputs((prev) => ({
-        ...prev,
-        [skill.id]: { text: "", loading: false, error: presentError(err).headline },
+      if (!isActive()) return;
+      updateSkillState((cur) => ({
+        text: restoreOrKeep(cur?.text),
+        loading: false,
+        error: presentError(err).headline,
       }));
+    } finally {
+      if (skillAbortsRef.current.get(skill.id) === controller) {
+        skillAbortsRef.current.delete(skill.id);
+      }
     }
   };
 
   const submitRename = async (e: FormEvent) => {
     e.preventDefault();
-    if (!m || !renameDraft.trim() || renameBusy) return;
+    const clean = renameDraft.trim();
+    if (!m || !clean || renameBusy) return;
+    const targetId = m.id;
     setRenameBusy(true);
     setRenameError(null);
     try {
-      const res = await fetch(`/api/meetings/${encodeURIComponent(m.id)}/annotate`, {
+      const res = await fetch(`/api/meetings/${encodeURIComponent(targetId)}/annotate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: renameDraft.trim() }),
+        body: JSON.stringify({ title: clean }),
       });
       if (!res.ok) throw await readApiFailure(res);
+      setTitleOverride({ id: resolvedId, title: clean });
       refreshMeetings();
       if (needsDetail) setDetailAttempt((a) => a + 1);
       setRenameOpen(false);
@@ -1680,16 +2633,158 @@ export function MeetingDetailView({
     }
   };
 
+  const openInlineRename = () => {
+    if (!canRenameMeeting) return;
+    setInlineRenameDraft(title);
+    setInlineRenameError(null);
+    setInlineRenameOpen(true);
+  };
+
+  const cancelInlineRename = () => {
+    if (inlineRenameBusy) return;
+    setInlineRenameOpen(false);
+    setInlineRenameError(null);
+    window.setTimeout(() => inlineTitleBtnRef.current?.focus(), 0);
+  };
+
+  const submitInlineRename = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!m || !canRenameMeeting || inlineRenameBusy || inlineRenameAbortRef.current) return;
+    const clean = inlineRenameDraft.trim();
+    if (!clean) {
+      setInlineRenameError("Meeting title cannot be empty.");
+      return;
+    }
+    if (clean === title.trim()) {
+      setInlineRenameOpen(false);
+      setInlineRenameError(null);
+      window.setTimeout(() => inlineTitleBtnRef.current?.focus(), 0);
+      return;
+    }
+    const targetId = m.id;
+    const targetResolvedId = resolvedId;
+    const controller = new AbortController();
+    inlineRenameAbortRef.current = controller;
+    setInlineRenameBusy(true);
+    setInlineRenameError(null);
+    try {
+      const res = await fetch(`/api/meetings/${encodeURIComponent(targetId)}/annotate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: clean }),
+        signal: controller.signal,
+      });
+      if (!res.ok) throw await readApiFailure(res);
+      refreshMeetings();
+      if (controller.signal.aborted || !mountedRef.current || activeResolvedIdRef.current !== targetResolvedId) return;
+      setTitleOverride({ id: targetResolvedId, title: clean });
+      setInlineRenameOpen(false);
+      emitWebToast({ message: "Meeting title updated.", tone: "success" });
+      if (needsDetail) setDetailAttempt((a) => a + 1);
+      window.setTimeout(() => inlineTitleBtnRef.current?.focus(), 0);
+    } catch (err) {
+      if (controller.signal.aborted || !mountedRef.current || activeResolvedIdRef.current !== targetResolvedId) return;
+      setInlineRenameError(presentMeetingActionFailure(err));
+    } finally {
+      if (inlineRenameAbortRef.current === controller) {
+        inlineRenameAbortRef.current = null;
+        if (mountedRef.current && activeResolvedIdRef.current === targetResolvedId) {
+          setInlineRenameBusy(false);
+        }
+      }
+    }
+  };
+
+  const buildCurrentNotesExport = () =>
+    buildMeetingNotesMarkdown({
+      title,
+      meetingCode,
+      hostName,
+      whenText,
+      durationLabel,
+      templateLabel: activeMeetingTypePreset.label,
+      summaryText,
+      personalNotes: personalNotesText,
+      actionItems: actionItems.map((item) => ({
+        text: item.text,
+        done: item.done,
+        assignee: item.assignee,
+        due: item.due,
+      })),
+      decisions: decisions.map((d) => ({
+        text: d.text,
+        speaker: d.speaker,
+      })),
+      questions: meetingQuestions.map((q) => ({
+        text: q.text,
+        status: q.status,
+        answerSummary: q.answerSummary,
+      })),
+      chapters: outlineChapters.map((ch) => ({
+        title: ch.title,
+        summary: ch.summary,
+        time: ch.time,
+      })),
+    });
+
+  const copyFullMeetingNotes = async () => {
+    setExportMenuOpen(false);
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
+      await navigator.clipboard.writeText(buildCurrentNotesExport());
+      if (!mountedRef.current) return;
+      setCopiedFullNotes(true);
+      emitWebToast({ message: "Copied full meeting notes as Markdown.", tone: "success" });
+      if (copyFullNotesTimerRef.current !== null) window.clearTimeout(copyFullNotesTimerRef.current);
+      copyFullNotesTimerRef.current = window.setTimeout(() => {
+        copyFullNotesTimerRef.current = null;
+        if (mountedRef.current) setCopiedFullNotes(false);
+      }, 1800);
+    } catch {
+      emitWebToast({ message: "Could not copy meeting notes to clipboard.", tone: "error" });
+    }
+  };
+
+  const downloadMeetingNotesMarkdown = () => {
+    setExportMenuOpen(false);
+    try {
+      const markdown = buildCurrentNotesExport();
+      const filename = buildMeetingNotesFilename(title, meetingCode);
+      const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = filename;
+      anchor.style.display = "none";
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      emitWebToast({ message: `Downloaded ${filename}`, tone: "success" });
+    } catch {
+      emitWebToast({ message: "Could not download Markdown file.", tone: "error" });
+    }
+  };
+
   const deleteMeeting = async () => {
     if (!m || !canDelete || deleting) return;
+    if (
+      typeof window !== "undefined" &&
+      !window.confirm("Delete this meeting? This removes its transcript and notes permanently.")
+    ) {
+      return;
+    }
+    const targetId = m.id;
     setDeleting(true);
     try {
-      const response = await fetch(`/api/meetings/${encodeURIComponent(m.id)}`, { method: "DELETE" });
+      const response = await fetch(`/api/meetings/${encodeURIComponent(targetId)}`, { method: "DELETE" });
       if (!response.ok) throw await readApiFailure(response);
       refreshMeetings();
-      onBack();
+      if (mountedRef.current) onBack();
+    } catch (err) {
+      emitWebToast({ message: presentMeetingActionFailure(err), tone: "error" });
     } finally {
-      setDeleting(false);
+      if (mountedRef.current) setDeleting(false);
     }
   };
 
@@ -1741,13 +2836,41 @@ export function MeetingDetailView({
   const visibleTasks = actionItems.filter((t) =>
     taskFilter === "pending" ? !t.done : taskFilter === "done" ? t.done : true,
   );
-  const keywordChips = Array.from(
-    new Set([
-      ...(m?.mentioned ?? []),
-      ...(m?.docs?.map((d) => d.title || d.path.split("/").pop()?.replace(/\.md$/, "") || "") ?? []),
-      ...(m?.participants.map((p) => p.name) ?? []),
-    ]),
-  ).filter(Boolean);
+  type EntityChip =
+    | { key: string; kind: "participant"; label: string }
+    | { key: string; kind: "doc"; label: string; docPath: string; workspace?: string }
+    | { key: string; kind: "topic"; label: string };
+  const entityChips: EntityChip[] = (() => {
+    const chips: EntityChip[] = [];
+    const seenParticipants = new Set<string>();
+    const seenDocs = new Set<string>();
+    const seenTopics = new Set<string>();
+    for (const p of m?.participants ?? []) {
+      const name = (p.name || "").trim();
+      const norm = name.toLowerCase();
+      if (!name || seenParticipants.has(norm)) continue;
+      seenParticipants.add(norm);
+      chips.push({ key: `participant:${norm}`, kind: "participant", label: name });
+    }
+    if (!meetingsOnly && onOpenKnowledgeDoc) {
+      for (const d of m?.docs ?? []) {
+        if (!d.path) continue;
+        const label = (d.title || d.path.split("/").pop()?.replace(/\.md$/i, "") || "").trim();
+        const docKey = `${d.workspace || ""}:${d.path}`;
+        if (!label || seenDocs.has(docKey)) continue;
+        seenDocs.add(docKey);
+        chips.push({ key: `doc:${docKey}`, kind: "doc", label, docPath: d.path, workspace: d.workspace || undefined });
+      }
+    }
+    for (const raw of m?.mentioned ?? []) {
+      const topic = (raw || "").trim();
+      const norm = topic.toLowerCase();
+      if (!topic || seenTopics.has(norm) || seenParticipants.has(norm)) continue;
+      seenTopics.add(norm);
+      chips.push({ key: `topic:${norm}`, kind: "topic", label: topic });
+    }
+    return chips;
+  })();
 
   return (
     <div className={`${styles.shell} tina-web-embedded-surface`}>
@@ -1944,21 +3067,6 @@ export function MeetingDetailView({
               </div>
             )}
           </div>
-
-          {phase !== "prep" && (
-            <button
-              type="button"
-              className={`${styles.ghostBtn} ${styles.smartSearchToggle} ${smartSearchVisible ? styles.ghostBtnActive : ""}`}
-              aria-label={smartSearchVisible ? "Hide Smart Search" : "Show Smart Search"}
-              aria-expanded={smartSearchVisible}
-              aria-controls={smartSearchVisible ? smartSearchId : undefined}
-              title={smartSearchVisible ? "Hide Smart Search" : "Show Smart Search"}
-              onClick={toggleSmartSearch}
-            >
-              <TextSearch size={16} strokeWidth={1.6} aria-hidden="true" />
-              <span>Smart Search</span>
-            </button>
-          )}
         </div>
 
         <div className={styles.topBarRight}>
@@ -2005,17 +3113,6 @@ export function MeetingDetailView({
               </button>
             </>
           )}
-
-          {user && accountMenuTrigger && (
-            <button
-              {...accountMenuTrigger}
-              type="button"
-              className={styles.iconBtn}
-              aria-label="Account menu"
-            >
-              <WebAvatar name={user.name} image={user.image} size={26} />
-            </button>
-          )}
         </div>
       </header>
 
@@ -2030,8 +3127,10 @@ export function MeetingDetailView({
         <MeetingPrepWorkspace
           key={m.id}
           meeting={m}
+          allMeetings={meetings}
           meetingsOnly={meetingsOnly}
           firstName={user?.firstName || "there"}
+          userEmail={user?.email}
           autoStartBrief={autoStartBrief}
           onConsumeAutoStartBrief={onConsumeAutoStartBrief}
           onBack={onBack}
@@ -2048,36 +3147,90 @@ export function MeetingDetailView({
             {/* Zone 1: Left Smart Search + Speaker Talk Time */}
             {smartSearchVisible && (
               <MeetingSmartSearch
+                key={resolvedId}
                 id={smartSearchId}
                 meeting={m}
                 lines={allLines}
+                speakerStats={speakerStats}
                 liveAssistState={liveAssistState}
-                taskCount={actionItems.length}
-                questionCount={questionCount}
+                matches={smartMatches}
+                hasTranscript={hasSmartTranscript}
+                showPostFilters={phase === "post"}
                 decisionCount={decisions.length}
                 discussionSignals={discussionSignals}
                 isLive={isLive}
                 refreshing={refreshingTranscript}
                 activeSpeaker={speakerFilter}
-                questionsOnly={questionsOnly}
+                activeFilter={smartFilter}
+                activeSentiment={sentimentFilter}
+                currentUserName={user?.name}
+                topics={smartTopics}
+                activeTopic={topicSelection?.key ?? ""}
                 activeTracker={trackerFilter}
                 onRefresh={() => void loadDurable()}
-                onSelectTasks={() => setDocTab("tasks")}
-                onToggleQuestions={() => {
-                  setQuestionsOnly((v) => {
-                    const next = !v;
-                    if (next) setSideTab("transcript");
-                    return next;
-                  });
+                onClose={toggleSmartSearch}
+                onSelectDecisions={() => {
+                  setDocTab("tasks");
+                  window.setTimeout(() => {
+                    const target = notesScrollRef.current?.querySelector('[data-section="key-decisions"]');
+                    if (target && typeof target.scrollIntoView === "function") {
+                      const reduced =
+                        typeof window.matchMedia === "function" &&
+                        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+                      target.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
+                    }
+                  }, 40);
+                }}
+                onSelectFilter={(filter) => {
+                  setSmartFilter(smartFilter === filter ? null : filter);
+                  setSentimentFilter(null);
+                  setSmartTopic(null);
+                  if (smartFilter !== filter) {
+                    setSpeakerFilter("");
+                    setTrackerFilter("");
+                    setSideTab("transcript");
+                  }
+                }}
+                onSelectSentiment={(polarity) => {
+                  const next = sentimentFilter === polarity ? null : polarity;
+                  setSentimentFilter(next);
+                  if (next) {
+                    setSmartFilter(null);
+                    setSmartTopic(null);
+                    setSpeakerFilter("");
+                    setTrackerFilter("");
+                    setSideTab("transcript");
+                  }
+                }}
+                onSelectTopic={(topic) => {
+                  const nextTopic = smartTopics.get(topic);
+                  if (!nextTopic) return;
+                  setSmartTopic(topic === smartTopic?.key ? null : { key: topic, title: nextTopic.title });
+                  setSentimentFilter(null);
+                  setSpeakerFilter("");
+                  setTrackerFilter("");
+                  setSideTab("transcript");
                 }}
                 onSelectSpeaker={(spk) => {
                   setSpeakerFilter(spk);
-                  if (spk) setSideTab("transcript");
+                  if (spk) {
+                    setSmartFilter(null);
+                    setSentimentFilter(null);
+                    setSmartTopic(null);
+                    setSideTab("transcript");
+                  }
                 }}
                 onSelectTracker={(kw) => {
                   setTrackerFilter(kw);
-                  if (kw) setSideTab("transcript");
+                  if (kw) {
+                    setSmartFilter(null);
+                    setSentimentFilter(null);
+                    setSmartTopic(null);
+                    setSideTab("transcript");
+                  }
                 }}
+                onJumpToSegment={(segmentId) => jumpToTranscriptSegment(segmentId)}
+                onJumpToMoment={jumpToSentimentMoment}
               />
             )}
 
@@ -2085,129 +3238,82 @@ export function MeetingDetailView({
             {!fullscreenSide && (
             <section className={styles.centerMain} aria-label="Meeting notes workspace">
               <div className={styles.centerTabsRow}>
+                {!smartSearchVisible ? (
+                  <button
+                    type="button"
+                    className={`${styles.ghostBtn} ${styles.smartSearchToggle}`}
+                    aria-label="Show Smart Search"
+                    aria-expanded={false}
+                    title="Show Smart Search"
+                    onClick={toggleSmartSearch}
+                  >
+                    <ChevronsRight size={20} strokeWidth={1.6} aria-hidden="true" />
+                  </button>
+                ) : (
+                  <span aria-hidden="true" />
+                )}
                 <div className={styles.docTabList} role="tablist" aria-label="Meeting document tabs">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={docTab === "notes"}
-                    className={styles.docTabBtn}
-                    onClick={() => setDocTab("notes")}
-                  >
-                    <span>Notes</span>
-                  </button>
-                  {!meetingsOnly && (
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={docTab === "skills"}
-                      className={styles.docTabBtn}
-                      onClick={() => setDocTab("skills")}
-                    >
-                      <span>AI Skills</span>
-                      <span className={styles.tabBadge}>{MEETING_SKILLS.length}</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={docTab === "tasks"}
-                    className={styles.docTabBtn}
-                    onClick={() => setDocTab("tasks")}
-                  >
-                    <span>Action Items</span>
-                    <span className={styles.tabBadge}>{openTaskCount}</span>
-                  </button>
-                  {liveAssistEnabled && (
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={docTab === "live-assist"}
-                      className={styles.docTabBtn}
-                      onClick={() => setDocTab("live-assist")}
-                    >
-                      <span>Live Assist</span>
-                    </button>
-                  )}
+                  {(() => {
+                    type DocTabId = "notes" | "skills" | "tasks" | "live-assist";
+                    const tabs: Array<{ id: DocTabId; label: string; badge?: number }> = [
+                      { id: "notes", label: "Notes" },
+                      ...(!meetingsOnly
+                        ? [{ id: "skills" as const, label: "AI Skills", badge: MEETING_SKILLS.length }]
+                        : []),
+                      { id: "tasks", label: "Action Items", badge: openTaskCount },
+                      ...(liveAssistEnabled ? [{ id: "live-assist" as const, label: "Live Assist" }] : []),
+                    ];
+                    const onTabKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, currentId: DocTabId) => {
+                      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+                      const index = tabs.findIndex((t) => t.id === currentId);
+                      if (index < 0) return;
+                      let nextIndex = -1;
+                      if (event.key === "ArrowRight") nextIndex = (index + 1) % tabs.length;
+                      else if (event.key === "ArrowLeft") nextIndex = (index - 1 + tabs.length) % tabs.length;
+                      else if (event.key === "Home") nextIndex = 0;
+                      else if (event.key === "End") nextIndex = tabs.length - 1;
+                      if (nextIndex < 0) return;
+                      event.preventDefault();
+                      const nextId = tabs[nextIndex].id;
+                      setDocTab(nextId);
+                      docTabRefs.current[nextId]?.focus();
+                    };
+                    return tabs.map((tab) => {
+                      const active = docTab === tab.id;
+                      return (
+                        <button
+                          key={tab.id}
+                          ref={(node) => {
+                            docTabRefs.current[tab.id] = node;
+                          }}
+                          id={`${docTabsIdPrefix}-tab-${tab.id}`}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          aria-controls={active ? `${docTabsIdPrefix}-panel-${tab.id}` : undefined}
+                          tabIndex={active ? 0 : -1}
+                          className={styles.docTabBtn}
+                          onClick={() => setDocTab(tab.id)}
+                          onKeyDown={(event) => onTabKeyDown(event, tab.id)}
+                        >
+                          <span>{tab.label}</span>
+                          {tab.badge !== undefined && <span className={styles.tabBadge}>{tab.badge}</span>}
+                        </button>
+                      );
+                    });
+                  })()}
                 </div>
 
                 <div className={styles.centerToolsRight}>
-                  {phase === "post" && resolvedId && (
+                  {phase === "post" && resolvedId && liveAssistState?.configured && (
                     <LiveMeetingState
                       key={`state-${resolvedId}`}
                       meetingId={resolvedId}
                       meetingTitle={title}
-                      onSourceJump={(segId) => {
-                        setSideTab("transcript");
-                        seekSegment(segId);
-                      }}
+                      label="Meeting snapshot"
+                      onSourceJump={(segId) => jumpToTranscriptSegment(segId)}
                     />
                   )}
-                  <div className={styles.menuWrap} ref={toolsRef}>
-                    <button
-                      type="button"
-                      className={styles.iconBtn}
-                      aria-label="Meeting tools"
-                      title="Meeting tools"
-                      aria-expanded={toolsMenuOpen}
-                      onClick={() => setToolsMenuOpen((v) => !v)}
-                    >
-                      <WebIcon name="sliders" size={15} />
-                    </button>
-                    {toolsMenuOpen && (
-                      <div className={styles.menuPop} role="menu" aria-label="Meeting analysis tools">
-                        {phase === "post" && (
-                          <button
-                            type="button"
-                            role="menuitem"
-                            className={styles.menuItem}
-                            onClick={() => {
-                              setToolsMenuOpen(false);
-                              discussionOpenRef.current?.();
-                            }}
-                          >
-                            <WebIcon name="fileText" size={14} />
-                            <span>Discussion review</span>
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className={styles.menuItem}
-                          onClick={() => {
-                            setToolsMenuOpen(false);
-                            memoryOpenRef.current?.();
-                          }}
-                        >
-                          <WebIcon name="sparkleSmall" size={14} />
-                          <span>Meeting memory</span>
-                        </button>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className={styles.menuItem}
-                          onClick={() => {
-                            setToolsMenuOpen(false);
-                            speakersOpenRef.current?.();
-                          }}
-                        >
-                          <WebIcon name="users" size={14} />
-                          <span>Speaker identities</span>
-                        </button>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className={styles.menuItem}
-                          onClick={() => {
-                            setToolsMenuOpen(false);
-                            reviewOpenRef.current?.();
-                          }}
-                        >
-                          <WebIcon name="listChecks" size={14} />
-                          <span>Review transcript</span>
-                        </button>
-                      </div>
-                    )}
-                  </div>
                   <button
                     type="button"
                     className={`${styles.iconBtn} ${fullscreenDoc ? styles.iconBtnActive : ""}`}
@@ -2223,8 +3329,13 @@ export function MeetingDetailView({
                 </div>
               </div>
 
-              {docTab === "live-assist" && liveAssistEnabled && liveAssistState ? (
-                <div className={styles.liveAssistPane}>
+              {docTab === "live-assist" && liveAssistEnabled && liveAssistState && (
+                <div
+                  role="tabpanel"
+                  id={`${docTabsIdPrefix}-panel-live-assist`}
+                  aria-labelledby={`${docTabsIdPrefix}-tab-live-assist`}
+                  className={styles.liveAssistPane}
+                >
                   <LiveAssistRunningView
                     key={resolvedId}
                     meetingId={resolvedId}
@@ -2236,18 +3347,32 @@ export function MeetingDetailView({
                     pendingDraft={liveAssistDraft}
                     onAction={liveAssistAction}
                     onRetryDraft={() => void retryLiveAssistDraft()}
+                    embedded
                   />
                 </div>
-              ) : (
-                <div ref={notesScrollRef} className={styles.docScroll}>
+              )}
+
+              <div
+                ref={notesScrollRef}
+                className={styles.docScroll}
+                hidden={docTab === "live-assist" && liveAssistEnabled && Boolean(liveAssistState)}
+              >
                   <LucianSelectionTooltip
                     containerRef={notesScrollRef}
                     onAskQuote={
                       meetingsOnly
                         ? undefined
                         : (quote) => {
-                            setPendingAskPrompt(`Explain and follow up on this note: "${quote}"`);
-                            setSideTab("ask");
+                            askTinaWithPrompt(`Explain and follow up on this note: "${quote}"`);
+                          }
+                    }
+                    onCreateTask={
+                      actionItemsReadOnly
+                        ? undefined
+                        : (quote) => {
+                            void createQuickActionItem(quote, {
+                              toastLabel: "Added selection as an action item.",
+                            });
                           }
                     }
                   />
@@ -2256,237 +3381,424 @@ export function MeetingDetailView({
                     <div>
                       <div className={styles.docTitleRow}>
                         <div className={styles.docTitleGroup}>
-                          <h1 className={styles.docTitle}>{title}</h1>
+                          {inlineRenameOpen && canRenameMeeting ? (
+                            <form
+                              className={styles.inlineTitleForm}
+                              onSubmit={(e) => void submitInlineRename(e)}
+                            >
+                              <div className={styles.inlineTitleRow}>
+                                <input
+                                  type="text"
+                                  className={styles.inlineTitleInput}
+                                  aria-label="Edit meeting title"
+                                  maxLength={200}
+                                  value={inlineRenameDraft}
+                                  disabled={inlineRenameBusy}
+                                  autoFocus
+                                  onChange={(e) => {
+                                    setInlineRenameDraft(e.target.value);
+                                    if (inlineRenameError) setInlineRenameError(null);
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Escape") {
+                                      e.preventDefault();
+                                      cancelInlineRename();
+                                    }
+                                  }}
+                                />
+                                <div className={styles.inlineTitleActions}>
+                                  <button
+                                    type="submit"
+                                    className={styles.primaryBtn}
+                                    disabled={inlineRenameBusy || !inlineRenameDraft.trim()}
+                                  >
+                                    {inlineRenameBusy ? "Saving…" : "Save"}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className={styles.ghostBtn}
+                                    disabled={inlineRenameBusy}
+                                    onClick={cancelInlineRename}
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              </div>
+                              {inlineRenameError && (
+                                <p role="alert" className={styles.inlineTitleError}>
+                                  {inlineRenameError}
+                                </p>
+                              )}
+                            </form>
+                          ) : (
+                            <h1 className={styles.docTitle}>
+                              {canRenameMeeting ? (
+                                <button
+                                  ref={inlineTitleBtnRef}
+                                  type="button"
+                                  className={styles.docTitleBtn}
+                                  title="Click to rename meeting"
+                                  onClick={openInlineRename}
+                                >
+                                  <span>{title}</span>
+                                  <span className={styles.docTitleEditHint} aria-hidden="true">
+                                    <WebIcon name="edit" size={14} />
+                                  </span>
+                                </button>
+                              ) : (
+                                title
+                              )}
+                            </h1>
+                          )}
                           <span className={styles.meetingCode}>#{meetingCode}</span>
                         </div>
-                        {audioFragments.length > 0 && (
-                          <button
-                            type="button"
-                            className={styles.ghostBtn}
-                            onClick={() => playerRef.current?.togglePlay()}
-                          >
-                            <WebIcon name="video" size={15} />
-                            <span>Recording</span>
-                          </button>
-                        )}
+                        <div className={styles.docTitleActions}>
+                          <div className={styles.menuWrap} ref={exportMenuRef}>
+                            <button
+                              ref={exportMenuBtnRef}
+                              type="button"
+                              className={styles.ghostBtn}
+                              aria-haspopup="menu"
+                              aria-expanded={exportMenuOpen}
+                              title="Copy or download full meeting notes as Markdown"
+                              onClick={() => setExportMenuOpen((v) => !v)}
+                            >
+                              <WebIcon name={copiedFullNotes ? "check" : "download"} size={14} />
+                              <span>{copiedFullNotes ? "Copied" : "Export"}</span>
+                            </button>
+                            {exportMenuOpen && (
+                              <div
+                                className={`${styles.menuPop} ${styles.summaryMenuPop}`}
+                                role="menu"
+                                aria-label="Export meeting notes"
+                              >
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  className={styles.menuItem}
+                                  onClick={() => void copyFullMeetingNotes()}
+                                >
+                                  <WebIcon name="copy" size={14} />
+                                  <span>Copy full notes (Markdown)</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  className={styles.menuItem}
+                                  onClick={downloadMeetingNotesMarkdown}
+                                >
+                                  <WebIcon name="download" size={14} />
+                                  <span>Download .md file</span>
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                          {audioFragments.length > 0 && (
+                            <button
+                              type="button"
+                              className={`${styles.ghostBtn} ${audioPlaying ? styles.ghostBtnActive : ""}`}
+                              aria-pressed={audioPlaying}
+                              onClick={() => playerRef.current?.togglePlay()}
+                            >
+                              <WebIcon name={audioPlaying ? "pause" : "play"} size={14} />
+                              <span>{audioPlaying ? "Pause audio" : "Play audio"}</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
 
                       <div className={styles.docMeta} style={{ marginTop: 12 }}>
-                        <span className={styles.docMetaHost}>
-                          <WebAvatar name={hostName} size={20} />
-                          <span>{hostName}</span>
-                        </span>
-                        {whenText && (
-                          <>
-                            <span className={styles.docMetaSep} aria-hidden="true" />
-                            <span>{whenText}</span>
-                          </>
-                        )}
-                        {durationLabel && (
-                          <>
-                            <span className={styles.docMetaSep} aria-hidden="true" />
-                            <span>{durationLabel}</span>
-                          </>
-                        )}
-                        <span className={styles.docMetaSep} aria-hidden="true" />
-                        <label className={styles.langSelectWrap}>
-                          <WebIcon name="globe" size={14} />
-                          <select
-                            aria-label="Transcript language"
-                            className={styles.langSelect}
-                            value={language}
-                            onChange={(e) => setLanguage(e.currentTarget.value as TranscriptLanguage)}
-                          >
-                            <option value="bilingual">Bilingual (VI / EN)</option>
-                            <option value="vi">Vietnamese</option>
-                            <option value="en">English</option>
-                          </select>
-                        </label>
+                        <div className={styles.docMetaFacts}>
+                          <span className={styles.docMetaHost}>
+                            {hostIsPerson ? (
+                              <WebAvatar name={hostName} size={20} />
+                            ) : (
+                              <WebIcon name="video" size={14} />
+                            )}
+                            <span>{hostName}</span>
+                          </span>
+                          {whenText && <span className={styles.docMetaFact}>{whenText}</span>}
+                          {durationLabel && <span className={styles.docMetaFact}>{durationLabel}</span>}
+                        </div>
+                        <div className={styles.docMetaControls}>
+                          <label className={styles.langSelectWrap}>
+                            <WebIcon name="globe" size={14} />
+                            <span className={styles.langSelectLabel}>Transcript:</span>
+                            <select
+                              aria-label="Transcript language"
+                              className={styles.langSelect}
+                              value={language}
+                              onChange={(e) => updateLanguage(e.currentTarget.value as TranscriptLanguage)}
+                            >
+                              <option value="bilingual">Bilingual (VI / EN)</option>
+                              <option value="vi">Vietnamese</option>
+                              <option value="en">English</option>
+                            </select>
+                          </label>
+                          {canEditSummary && (
+                            <label className={styles.langSelectWrap}>
+                              <WebIcon name="sparkleSmall" size={14} />
+                              <span className={styles.langSelectLabel}>Template:</span>
+                              <select
+                                aria-label="Meeting type preset"
+                                className={styles.langSelect}
+                                value={activeMeetingType}
+                                disabled={savingMeetingType}
+                                onChange={(e) => void updateMeetingType(e.currentTarget.value as MeetingTypePreset)}
+                              >
+                                {MEETING_TYPE_PRESETS.map((preset) => (
+                                  <option key={preset.id} value={preset.id}>
+                                    {preset.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                          )}
+                        </div>
                       </div>
                     </div>
 
-                    {/* TAB: NOTES */}
+                    <div
+                      role={docTab === "live-assist" ? undefined : "tabpanel"}
+                      id={docTab === "live-assist" ? undefined : `${docTabsIdPrefix}-panel-${docTab}`}
+                      aria-labelledby={docTab === "live-assist" ? undefined : `${docTabsIdPrefix}-tab-${docTab}`}
+                      className={styles.docTabPanel}
+                    >
+                    {/* Keep MeetingExecutiveSummary mounted across Notes <-> Action Items <-> AI Skills <-> Live Assist so unsaved edit drafts persist */}
+                    <div hidden={docTab !== "notes"}>
+                      {templateChangedPrompt &&
+                        templateChangedPrompt.meetingId === resolvedId &&
+                        canRegenerateRecap &&
+                        !processingBusy && (
+                          <div className={styles.templateNudgeBar} role="status">
+                            <div className={styles.templateNudgeText}>
+                              <WebIcon name="sparkleSmall" size={14} />
+                              <span>
+                                Template updated to <strong>{templateChangedPrompt.label}</strong>. Refresh notes with this template?
+                              </span>
+                            </div>
+                            <div className={styles.templateNudgeActions}>
+                              <button
+                                type="button"
+                                className={styles.primaryBtn}
+                                onClick={requestRegenerateAiNotes}
+                              >
+                                Regenerate with {templateChangedPrompt.label}
+                              </button>
+                              <button
+                                type="button"
+                                className={styles.ghostBtn}
+                                onClick={() => setTemplateChangedPrompt(null)}
+                              >
+                                Dismiss
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      <MeetingExecutiveSummary
+                        key={resolvedId}
+                        meetingId={resolvedId}
+                        meetingTitle={title}
+                        summaryText={summaryText}
+                        citations={summaryCitations}
+                        phase={phase === "loading" ? "post" : phase}
+                        isLive={isLive}
+                        meetingsOnly={meetingsOnly}
+                        canEdit={canEditSummary}
+                        canRegenerate={canRegenerateRecap}
+                        processingBusy={processingBusy}
+                        manuallyEdited={isSummaryManuallyEdited}
+                        confirmRegenerateRequestSeq={confirmRegenerateSeq}
+                        meetingTypeGuidance={activeMeetingTypePreset.briefGuidance || undefined}
+                        onGenerateAiNotes={() => void generateAiNotes()}
+                        onAskRewrite={(prompt) => askTinaWithPrompt(prompt, { forceChat: true })}
+                        onSummarySaved={(next) => {
+                          setSummaryOverride({ id: resolvedId, text: next });
+                          updatePrefs((cur) => ({ ...cur, editedSummaryText: next.trim() }));
+                          refreshMeetings();
+                          if (needsDetail) setDetailAttempt((a) => a + 1);
+                        }}
+                        onSeekSegment={(segmentId) => jumpToTranscriptSegment(segmentId)}
+                      />
+                      <MeetingPersonalNotes
+                        key={`personal-notes-${resolvedId}`}
+                        meetingId={resolvedId}
+                        notes={personalNotesText}
+                        canEdit={canEditSummary}
+                        onSaved={(nextNotes) => {
+                          setPersonalNotesOverride({ id: resolvedId, text: nextNotes });
+                          refreshMeetings();
+                          if (needsDetail) setDetailAttempt((a) => a + 1);
+                        }}
+                      />
+                    </div>
+
+                    {(docTab === "notes" || docTab === "tasks") && (
+                      <MeetingActionItemsSection
+                        key={`actions-section-${resolvedId}`}
+                        mode={docTab}
+                        resolvedId={resolvedId}
+                        meetingsOnly={meetingsOnly}
+                        isLive={isLive}
+                        actionItems={actionItems}
+                        visibleTasks={visibleTasks}
+                        openTaskCount={openTaskCount}
+                        taskFilter={taskFilter}
+                        onTaskFilterChange={setTaskFilter}
+                        newTaskDraft={newTaskDraft}
+                        onNewTaskDraftChange={setNewTaskDraft}
+                        newTaskAssignee={newTaskAssignee}
+                        onNewTaskAssigneeChange={setNewTaskAssignee}
+                        newTaskDue={newTaskDue}
+                        onNewTaskDueChange={setNewTaskDue}
+                        assigneeSuggestions={assigneeSuggestions}
+                        addingTask={addingWorkspaceTask || liveAssistBusy}
+                        busyTaskIds={busyWorkspaceTaskIds}
+                        readOnly={actionItemsReadOnly}
+                        onToggleActionItem={toggleActionItem}
+                        onAddActionItem={(e) => void addActionItem(e)}
+                        onUpdateActionItem={updateActionItem}
+                        onRenameActionItem={renameActionItem}
+                        onDeleteActionItem={deleteActionItem}
+                        decisions={decisions as MeetingDecisionRow[]}
+                        questions={meetingQuestions as MeetingQuestionRow[]}
+                        openQuestionCount={openQuestionCount}
+                        onJumpToSegment={(segmentId) => jumpToTranscriptSegment(segmentId)}
+                        onAskQuestion={
+                          meetingsOnly
+                            ? undefined
+                            : (question) =>
+                                askTinaWithPrompt(
+                                  `Based on this meeting transcript, help answer or propose next steps for this open question: "${question.text}"`,
+                                )
+                        }
+                        onCreateTaskFromQuestion={
+                          actionItemsReadOnly
+                            ? undefined
+                            : async (question) => {
+                                await createQuickActionItem(`Follow up: ${question.text}`, {
+                                  toastLabel: "Created action item from open question.",
+                                  segmentId: question.segmentId,
+                                });
+                              }
+                        }
+                        onFactReviewed={reloadMemoryFacts}
+                      />
+                    )}
+
                     {docTab === "notes" && (
                       <>
-                        {/* AI Executive Summary Card */}
-                        <MeetingExecutiveSummary
-                          meetingId={resolvedId}
-                          meetingTitle={title}
-                          summaryText={summaryText}
-                          phase={phase}
-                          isLive={isLive}
-                          meetingsOnly={meetingsOnly}
-                          canEdit={canEditSummary}
-                          processingBusy={processingBusy}
-                          onGenerateAiNotes={() => void generateAiNotes()}
-                          onAskRewrite={(prompt) => {
-                            setSideTab("ask");
-                            setPendingAskPrompt(prompt);
-                          }}
-                          onSummarySaved={(next) => {
-                            setSummaryOverride({ id: resolvedId, text: next });
-                            refreshMeetings();
-                            if (needsDetail) setDetailAttempt((a) => a + 1);
-                          }}
-                        />
-
-                        {!meetingsOnly && /^[1-9]\d*$/.test(resolvedId) && (
-                          <MeetingVoiceDraftsCard
-                            key={`voice-drafts-notes-${resolvedId}`}
-                            meetingId={resolvedId}
-                            isLive={isLive}
-                          />
-                        )}
-
-                        {/* Action Items Section */}
-                        <section className={styles.docSection} aria-label="Action items">
-                          <div className={styles.docSectionHead}>
-                            <h3>Action Items</h3>
-                            <span className={styles.countTag}>{openTaskCount} pending</span>
-                          </div>
-
-                          {actionItems.length > 0 && (
-                            <div className={styles.taskList}>
-                              {actionItems.map((item) => (
-                                <div
-                                  key={item.id}
-                                  className={`${styles.taskRow} ${item.done ? styles.taskRowDone : ""}`}
-                                >
-                                  <button
-                                    type="button"
-                                    className={`${styles.taskCheck} ${item.done ? styles.taskCheckChecked : ""}`}
-                                    aria-label={item.done ? "Mark pending" : "Mark done"}
-                                    onClick={() => toggleActionItem(item)}
-                                  >
-                                    {item.done && <WebIcon name="check" size={12} />}
-                                  </button>
-                                  <div className={styles.taskBody}>
-                                    <span className={styles.taskText} onClick={() => toggleActionItem(item)}>
-                                      {item.text}
-                                    </span>
-                                  </div>
-                                  {item.assignee && <span className={styles.taskAssignee}>@{item.assignee}</span>}
-                                </div>
-                              ))}
-                            </div>
-                          )}
-
-                          <form className={styles.addTaskForm} onSubmit={(e) => void addActionItem(e)}>
-                            <input
-                              type="text"
-                              className={styles.addTaskInput}
-                              aria-label="Add new action item"
-                              placeholder="Add new action item…"
-                              value={newTaskDraft}
-                              onChange={(e) => setNewTaskDraft(e.target.value)}
-                            />
-                            <button type="submit" className={styles.primaryBtn} disabled={!newTaskDraft.trim()}>
-                              Add
-                            </button>
-                          </form>
-                        </section>
-
-                        {/* Key Decisions (auto-hidden when empty) */}
-                        {decisions.length > 0 && (
-                          <section className={styles.docSection} aria-label="Key decisions">
-                            <div className={styles.docSectionHead}>
-                              <h3>Key Decisions</h3>
-                              <span className={styles.countTag}>{decisions.length}</span>
-                            </div>
-                            <div className={styles.taskList}>
-                              {decisions.map((d) => (
-                                <div key={d.id} className={styles.taskRow}>
-                                  {d.segmentId ? (
-                                    <button
-                                      type="button"
-                                      className={styles.outlineTime}
-                                      aria-label={`Jump to decision at ${d.time || "transcript"}`}
-                                      onClick={() => {
-                                        setSideTab("transcript");
-                                        seekSegment(d.segmentId!);
-                                      }}
-                                    >
-                                      <WebIcon name="play" size={10} />
-                                      <span>{d.time || "Jump"}</span>
-                                    </button>
-                                  ) : (
-                                    <span className={styles.dot} style={{ marginTop: 6 }} aria-hidden="true" />
-                                  )}
-                                  <div className={styles.taskBody}>
-                                    <span className={styles.taskText}>{d.text}</span>
-                                  </div>
-                                  {d.speaker && <span className={styles.taskAssignee}>@{d.speaker}</span>}
-                                </div>
-                              ))}
-                            </div>
-                          </section>
-                        )}
-
-                        {!meetingsOnly && /^[1-9]\d*$/.test(resolvedId) && (
-                          <MeetingFactReviewsCard
-                            key={`fact-reviews-notes-${resolvedId}`}
-                            meetingId={resolvedId}
-                            onSeekSegment={(segmentId) => {
-                              setSideTab("transcript");
-                              seekSegment(segmentId);
-                            }}
-                            onFactReviewed={reloadMemoryFacts}
-                          />
-                        )}
-
                         {/* Chapters & Outline */}
                         {outlineChapters.length > 0 && (
                           <section className={styles.docSection} aria-label="Chapters and outline">
                             <div className={styles.docSectionHead}>
-                              <h3>Chapters &amp; Outline</h3>
+                              <h2>Chapters &amp; Outline</h2>
                               <span className={styles.countTag}>{outlineChapters.length}</span>
                             </div>
                             <div className={styles.outlineTimeline}>
-                              {outlineChapters.map((chapter) => (
-                                <div key={chapter.id} className={styles.outlineRow}>
-                                  <button
-                                    type="button"
-                                    className={styles.outlineTime}
-                                    onClick={() => {
-                                      setSideTab("transcript");
-                                      if (chapter.segmentId && playableSegmentIds.has(chapter.segmentId)) {
-                                        seekSegment(chapter.segmentId);
-                                      } else {
-                                        playerRef.current?.seekToFragment(0, chapter.seconds);
-                                      }
-                                    }}
+                              {outlineChapters.map((chapter, idx) => {
+                                const isPlayingChapter = Boolean(
+                                  playbackActive &&
+                                    (activeChapterId === chapter.id ||
+                                      (activeSegmentId && chapter.segmentId === activeSegmentId)),
+                                );
+                                return (
+                                  <div
+                                    key={chapter.id}
+                                    className={`${styles.outlineRow} ${isPlayingChapter ? styles.outlineRowActive : ""}`}
+                                    aria-current={isPlayingChapter ? "true" : undefined}
                                   >
-                                    <WebIcon name="play" size={10} />
-                                    <span>{chapter.time}</span>
-                                  </button>
-                                  <div className={styles.outlineContent}>
-                                    <strong>{chapter.title}</strong>
-                                    <p>{chapter.summary}</p>
+                                    {chapter.time || chapter.segmentId ? (
+                                      <button
+                                        type="button"
+                                        className={styles.outlineTime}
+                                        onClick={() =>
+                                          jumpToTranscriptSegment(
+                                            chapter.segmentId,
+                                            chapter.seconds >= 0 ? chapter.seconds : undefined,
+                                          )
+                                        }
+                                      >
+                                        <WebIcon name="play" size={10} />
+                                        <span>{chapter.time || "Jump"}</span>
+                                      </button>
+                                    ) : (
+                                      <span className={styles.outlineIndex} aria-hidden="true">
+                                        {String(idx + 1).padStart(2, "0")}
+                                      </span>
+                                    )}
+                                    <div className={styles.outlineContent}>
+                                      <div className={styles.outlineTitleRow}>
+                                        <strong>{chapter.title}</strong>
+                                        {isPlayingChapter && (
+                                          <span className={styles.outlinePlayingBadge}>Playing</span>
+                                        )}
+                                      </div>
+                                      <p>{chapter.summary}</p>
+                                    </div>
                                   </div>
-                                </div>
-                              ))}
+                                );
+                              })}
                             </div>
                           </section>
                         )}
 
                         {/* Keywords & Connected Entities */}
-                        {keywordChips.length > 0 && (
+                        {entityChips.length > 0 && (
                           <section className={styles.docSection} aria-label="Keywords and participants">
                             <div className={styles.docSectionHead}>
-                              <h3>Participants &amp; Tracked Topics</h3>
+                              <h2>Participants &amp; Tracked Topics</h2>
                             </div>
                             <div className={styles.keywordWrap}>
-                              {keywordChips.map((chip) => (
+                              {entityChips.map((chip) => (
                                 <button
-                                  key={chip}
+                                  key={chip.key}
                                   type="button"
                                   className={styles.keywordChip}
+                                  title={
+                                    chip.kind === "participant"
+                                      ? `Filter transcript by speaker ${chip.label}`
+                                      : chip.kind === "doc"
+                                        ? `Open document ${chip.docPath}`
+                                        : `Filter transcript mentions of ${chip.label}`
+                                  }
                                   onClick={() => {
-                                    setTrackerFilter(chip);
-                                    setSideTab("transcript");
+                                    if (chip.kind === "participant") {
+                                      setFullscreenDoc(false);
+                                      setTrackerFilter("");
+                                      setSmartFilter(null);
+                                      setSentimentFilter(null);
+                                      setSmartTopic(null);
+                                      setSpeakerFilter(chip.label);
+                                      selectSideTab("transcript");
+                                    } else if (chip.kind === "doc") {
+                                      if (onOpenKnowledgeDoc) {
+                                        onOpenKnowledgeDoc(chip.docPath, chip.workspace);
+                                      }
+                                    } else {
+                                      setFullscreenDoc(false);
+                                      setSpeakerFilter("");
+                                      setSmartFilter(null);
+                                      setSentimentFilter(null);
+                                      setSmartTopic(null);
+                                      setTrackerFilter(chip.label);
+                                      selectSideTab("transcript");
+                                    }
                                   }}
                                 >
-                                  <span>#{chip}</span>
+                                  {chip.kind === "participant" ? (
+                                    <>
+                                      <WebIcon name="users" size={12} />
+                                      <span>{chip.label}</span>
+                                    </>
+                                  ) : chip.kind === "doc" ? (
+                                    <>
+                                      <WebIcon name="fileText" size={12} />
+                                      <span>{chip.label}</span>
+                                    </>
+                                  ) : (
+                                    <span>#{chip.label}</span>
+                                  )}
                                 </button>
                               ))}
                             </div>
@@ -2500,7 +3812,7 @@ export function MeetingDetailView({
                       <div className={styles.docSection}>
                         <div className={styles.docSectionHead}>
                           <div>
-                            <h3>AI Apps &amp; Skills for this Meeting</h3>
+                            <h2>AI Apps &amp; Skills for this Meeting</h2>
                             <p style={{ margin: "4px 0 0", fontSize: 13, color: "var(--tw-text-3)" }}>
                               Run grounded TINA analysis on this meeting transcript to generate structured outputs.
                             </p>
@@ -2510,48 +3822,227 @@ export function MeetingDetailView({
                         <div className={styles.skillsGrid}>
                           {MEETING_SKILLS.map((skill) => {
                             const run = skillOutputs[skill.id];
+                            const isExpanded = Boolean(expandedSkills[skill.id]);
                             return (
                               <article key={skill.id} className={styles.skillCard}>
                                 <span className={styles.skillMeta}>{skill.category}</span>
-                                <h4>{skill.title}</h4>
+                                <h3>{skill.title}</h3>
                                 <p>{skill.description}</p>
                                 {run?.error && (
                                   <div role="alert" style={{ fontSize: 12.5, color: "var(--tw-danger)" }}>
                                     {run.error}
                                   </div>
                                 )}
+                                {run?.loading && !run?.text && (
+                                  <div className={styles.skillThinking} role="status">
+                                    <LucianThinkingText
+                                      label={run.status || "Analyzing meeting transcript…"}
+                                      compact
+                                    />
+                                  </div>
+                                )}
                                 {run?.text && (
-                                  <div className={styles.skillOutput}>
+                                  <div
+                                    className={`${styles.skillOutput} ${isExpanded ? styles.skillOutputExpanded : ""}`}
+                                    data-expanded={isExpanded ? "true" : "false"}
+                                  >
                                     <Markdown>{run.text}</Markdown>
                                   </div>
                                 )}
                                 <div className={styles.skillFooter}>
-                                  <button
-                                    type="button"
-                                    className={run?.text ? styles.ghostBtn : styles.primaryBtn}
-                                    disabled={run?.loading}
-                                    onClick={() => void runMeetingSkill(skill)}
-                                  >
-                                    <span>{run?.loading ? "Running…" : run?.text ? "Regenerate" : "Run skill"}</span>
-                                  </button>
-                                  {run?.text && (
+                                  {run?.loading ? (
                                     <button
                                       type="button"
                                       className={styles.ghostBtn}
-                                      onClick={() => {
-                                        void navigator.clipboard.writeText(run.text);
-                                        setCopiedSkillId(skill.id);
-                                        window.setTimeout(() => setCopiedSkillId(null), 1800);
-                                      }}
+                                      onClick={() => stopMeetingSkill(skill.id)}
                                     >
-                                      <WebIcon name={copiedSkillId === skill.id ? "check" : "copy"} size={13} />
-                                      <span>{copiedSkillId === skill.id ? "Copied" : "Copy"}</span>
+                                      <span>Stop</span>
                                     </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      className={run?.text ? styles.ghostBtn : styles.primaryBtn}
+                                      onClick={() => void runMeetingSkill(skill)}
+                                    >
+                                      <span>{run?.text ? "Regenerate" : "Run skill"}</span>
+                                    </button>
+                                  )}
+                                  {run?.text && !run.loading && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        className={styles.ghostBtn}
+                                        aria-expanded={isExpanded}
+                                        onClick={() =>
+                                          setExpandedSkills((prev) => ({
+                                            ...prev,
+                                            [skill.id]: !prev[skill.id],
+                                          }))
+                                        }
+                                      >
+                                        <WebIcon name={isExpanded ? "minimize" : "maximize"} size={13} />
+                                        <span>{isExpanded ? "Collapse" : "Expand"}</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className={styles.ghostBtn}
+                                        onClick={() => void copySkillOutput(skill.id, run.text)}
+                                      >
+                                        <WebIcon name={copiedSkillId === skill.id ? "check" : "copy"} size={13} />
+                                        <span>{copiedSkillId === skill.id ? "Copied" : "Copy"}</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className={styles.ghostBtn}
+                                        disabled={Boolean(savingSkillIds[skill.id])}
+                                        onClick={() => void saveSkillOutputToWiki(skill, run.text)}
+                                      >
+                                        <span>{savingSkillIds[skill.id] ? "Saving…" : "Save to Wiki"}</span>
+                                      </button>
+                                    </>
                                   )}
                                 </div>
                               </article>
                             );
                           })}
+
+                          {/* Custom Skill card — reusable grounded prompt with quick templates */}
+                          {(() => {
+                            const customRun = skillOutputs[CUSTOM_SKILL_ID];
+                            const customExpanded = Boolean(expandedSkills[CUSTOM_SKILL_ID]);
+                            const cleanPrompt = customSkillPrompt.trim();
+                            return (
+                              <article
+                                className={`${styles.skillCard} ${styles.customSkillCard}`}
+                                aria-label="Custom AI skill"
+                              >
+                                <span className={styles.skillMeta}>Custom</span>
+                                <h3>Run a Custom Skill</h3>
+                                <p>
+                                  Pick a quick template or write your own prompt to analyze this meeting transcript.
+                                </p>
+                                <div className={styles.customSkillPresets} role="group" aria-label="Quick skill presets">
+                                  {CUSTOM_SKILL_PRESETS.map((preset) => (
+                                    <button
+                                      key={preset.id}
+                                      type="button"
+                                      className={styles.customSkillChip}
+                                      disabled={Boolean(customRun?.loading)}
+                                      onClick={() => setCustomSkillPrompt(preset.prompt)}
+                                    >
+                                      {preset.label}
+                                    </button>
+                                  ))}
+                                </div>
+                                <textarea
+                                  className={styles.customSkillTextarea}
+                                  aria-label="Custom skill prompt"
+                                  rows={3}
+                                  maxLength={1500}
+                                  value={customSkillPrompt}
+                                  disabled={Boolean(customRun?.loading)}
+                                  placeholder="e.g. Extract all customer objections and draft a response matrix…"
+                                  onChange={(e) => setCustomSkillPrompt(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && cleanPrompt && !customRun?.loading) {
+                                      e.preventDefault();
+                                      void runMeetingSkill({
+                                        id: CUSTOM_SKILL_ID,
+                                        title: "Custom Analysis",
+                                        prompt: cleanPrompt,
+                                      });
+                                    }
+                                  }}
+                                />
+                                {customRun?.error && (
+                                  <div role="alert" style={{ fontSize: 12.5, color: "var(--tw-danger)" }}>
+                                    {customRun.error}
+                                  </div>
+                                )}
+                                {customRun?.loading && !customRun?.text && (
+                                  <div className={styles.skillThinking} role="status">
+                                    <LucianThinkingText
+                                      label={customRun.status || "Analyzing meeting transcript…"}
+                                      compact
+                                    />
+                                  </div>
+                                )}
+                                {customRun?.text && (
+                                  <div
+                                    className={`${styles.skillOutput} ${customExpanded ? styles.skillOutputExpanded : ""}`}
+                                    data-expanded={customExpanded ? "true" : "false"}
+                                  >
+                                    <Markdown>{customRun.text}</Markdown>
+                                  </div>
+                                )}
+                                <div className={styles.skillFooter}>
+                                  {customRun?.loading ? (
+                                    <button
+                                      type="button"
+                                      className={styles.ghostBtn}
+                                      onClick={() => stopMeetingSkill(CUSTOM_SKILL_ID)}
+                                    >
+                                      <span>Stop</span>
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      className={customRun?.text ? styles.ghostBtn : styles.primaryBtn}
+                                      disabled={!cleanPrompt}
+                                      onClick={() =>
+                                        void runMeetingSkill({
+                                          id: CUSTOM_SKILL_ID,
+                                          title: "Custom Analysis",
+                                          prompt: cleanPrompt,
+                                        })
+                                      }
+                                    >
+                                      <span>{customRun?.text ? "Run again" : "Run custom skill"}</span>
+                                    </button>
+                                  )}
+                                  {customRun?.text && !customRun.loading && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        className={styles.ghostBtn}
+                                        aria-expanded={customExpanded}
+                                        onClick={() =>
+                                          setExpandedSkills((prev) => ({
+                                            ...prev,
+                                            [CUSTOM_SKILL_ID]: !prev[CUSTOM_SKILL_ID],
+                                          }))
+                                        }
+                                      >
+                                        <WebIcon name={customExpanded ? "minimize" : "maximize"} size={13} />
+                                        <span>{customExpanded ? "Collapse" : "Expand"}</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className={styles.ghostBtn}
+                                        onClick={() => void copySkillOutput(CUSTOM_SKILL_ID, customRun.text)}
+                                      >
+                                        <WebIcon name={copiedSkillId === CUSTOM_SKILL_ID ? "check" : "copy"} size={13} />
+                                        <span>{copiedSkillId === CUSTOM_SKILL_ID ? "Copied" : "Copy"}</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className={styles.ghostBtn}
+                                        disabled={Boolean(savingSkillIds[CUSTOM_SKILL_ID])}
+                                        onClick={() =>
+                                          void saveSkillOutputToWiki(
+                                            { id: CUSTOM_SKILL_ID, title: "Custom Analysis" },
+                                            customRun.text,
+                                          )
+                                        }
+                                      >
+                                        <span>{savingSkillIds[CUSTOM_SKILL_ID] ? "Saving…" : "Save to Wiki"}</span>
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
+                              </article>
+                            );
+                          })()}
                         </div>
 
                         {phase === "post" && /^[1-9]\d*$/.test(resolvedId) && (
@@ -2559,130 +4050,9 @@ export function MeetingDetailView({
                         )}
                       </div>
                     )}
-
-                    {/* TAB: ACTION ITEMS */}
-                    {docTab === "tasks" && (
-                      <div className={styles.docSection}>
-                        {!meetingsOnly && /^[1-9]\d*$/.test(resolvedId) && (
-                          <MeetingVoiceDraftsCard
-                            key={`voice-drafts-tasks-${resolvedId}`}
-                            meetingId={resolvedId}
-                            isLive={isLive}
-                          />
-                        )}
-
-                        <div className={styles.docSectionHead}>
-                          <h3>All Action Items ({actionItems.length})</h3>
-                          <div className={styles.docTabList}>
-                            {(["all", "pending", "done"] as const).map((f) => (
-                              <button
-                                key={f}
-                                type="button"
-                                className={styles.docTabBtn}
-                                aria-selected={taskFilter === f}
-                                onClick={() => setTaskFilter(f)}
-                              >
-                                {f === "all" ? "All" : f === "pending" ? "Pending" : "Done"}
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-
-                        {visibleTasks.length === 0 ? (
-                          <p style={{ margin: 0, fontSize: 13.5, color: "var(--tw-text-3)" }}>
-                            No action items in this view yet. Add one below or ask Tina to extract action items.
-                          </p>
-                        ) : (
-                          <div className={styles.taskList}>
-                            {visibleTasks.map((item) => (
-                              <div
-                                key={item.id}
-                                className={`${styles.taskRow} ${item.done ? styles.taskRowDone : ""}`}
-                              >
-                                <button
-                                  type="button"
-                                  className={`${styles.taskCheck} ${item.done ? styles.taskCheckChecked : ""}`}
-                                  aria-label={item.done ? "Mark pending" : "Mark done"}
-                                  onClick={() => toggleActionItem(item)}
-                                >
-                                  {item.done && <WebIcon name="check" size={12} />}
-                                </button>
-                                <div className={styles.taskBody}>
-                                  <span className={styles.taskText} onClick={() => toggleActionItem(item)}>
-                                    {item.text}
-                                  </span>
-                                </div>
-                                {item.assignee && <span className={styles.taskAssignee}>@{item.assignee}</span>}
-                              </div>
-                            ))}
-                          </div>
-                        )}
-
-                        <form className={styles.addTaskForm} onSubmit={(e) => void addActionItem(e)}>
-                          <input
-                            type="text"
-                            className={styles.addTaskInput}
-                            aria-label="Add new action item"
-                            placeholder="Add new action item…"
-                            value={newTaskDraft}
-                            onChange={(e) => setNewTaskDraft(e.target.value)}
-                          />
-                          <button type="submit" className={styles.primaryBtn} disabled={!newTaskDraft.trim()}>
-                            Add
-                          </button>
-                        </form>
-
-                        {decisions.length > 0 && (
-                          <div className={styles.docSection} style={{ marginTop: 12 }}>
-                            <div className={styles.docSectionHead}>
-                              <h3>Key Decisions ({decisions.length})</h3>
-                            </div>
-                            <div className={styles.taskList}>
-                              {decisions.map((d) => (
-                                <div key={d.id} className={styles.taskRow}>
-                                  {d.segmentId ? (
-                                    <button
-                                      type="button"
-                                      className={styles.outlineTime}
-                                      aria-label={`Jump to decision at ${d.time || "transcript"}`}
-                                      onClick={() => {
-                                        setSideTab("transcript");
-                                        seekSegment(d.segmentId!);
-                                      }}
-                                    >
-                                      <WebIcon name="play" size={10} />
-                                      <span>{d.time || "Jump"}</span>
-                                    </button>
-                                  ) : (
-                                    <span className={styles.dot} style={{ marginTop: 6 }} aria-hidden="true" />
-                                  )}
-                                  <div className={styles.taskBody}>
-                                    <span className={styles.taskText}>{d.text}</span>
-                                  </div>
-                                  {d.speaker && <span className={styles.taskAssignee}>@{d.speaker}</span>}
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-
-                        {!meetingsOnly && /^[1-9]\d*$/.test(resolvedId) && (
-                          <MeetingFactReviewsCard
-                            key={`fact-reviews-tasks-${resolvedId}`}
-                            meetingId={resolvedId}
-                            defaultExpanded
-                            onSeekSegment={(segmentId) => {
-                              setSideTab("transcript");
-                              seekSegment(segmentId);
-                            }}
-                            onFactReviewed={reloadMemoryFacts}
-                          />
-                        )}
-                      </div>
-                    )}
+                    </div>
                   </div>
                 </div>
-              )}
             </section>
             )}
 
@@ -2694,7 +4064,7 @@ export function MeetingDetailView({
               firstName={user?.firstName || "there"}
               meetingsOnly={meetingsOnly}
               sideTab={sideTab}
-              onSideTabChange={setSideTab}
+              onSideTabChange={selectSideTab}
               lines={allLines}
               processedNotes={durableNotes}
               voiceReplies={voiceReplies}
@@ -2705,14 +4075,29 @@ export function MeetingDetailView({
               translationError={translation.error}
               onRetryTranslation={translation.retry}
               speakerFilter={speakerFilter}
-              questionsOnly={questionsOnly}
+              smartFilter={smartFilter ? {
+                label: topicSelection ? `Key Topics · ${topicSelection.title}` : SMART_FILTER_LABELS[smartFilter],
+                lines: topicSelection ? selectedTopic?.lines ?? NO_TOPIC_LINES : smartMatches[smartFilter],
+                emptyMessage: topicSelection && !selectedTopic
+                  ? "This topic no longer has transcript sources. Choose another topic or clear the filter."
+                  : undefined,
+                onClear: () => {
+                  setSmartFilter(null);
+                  setSmartTopic(null);
+                },
+              } : sentimentFilter ? {
+                label: sentimentFilter === "positive" ? "Sentiment · Positive" : "Sentiment · Negative",
+                lines: sentimentLinesByPolarity[sentimentFilter],
+                emptyMessage: "No matching transcript segments for these sentiment moments.",
+                onClear: () => setSentimentFilter(null),
+              } : undefined}
               trackerFilter={trackerFilter}
               onClearSpeaker={() => setSpeakerFilter("")}
-              onClearQuestions={() => setQuestionsOnly(false)}
               onClearTracker={() => setTrackerFilter("")}
               playableSegmentIds={playableSegmentIds}
               activeSegmentId={activeSegmentId}
-              audioVirtualSec={playbackActive ? playbackPosition?.virtualTime : undefined}
+              playbackClock={playbackClock}
+              scrollToSegment={scrollToSegment}
               onSegmentClick={canPlayMeetingAudio && audioFragments.length ? seekSegment : undefined}
               pendingPrompt={pendingAskPrompt}
               onConsumePendingPrompt={() => setPendingAskPrompt(null)}
@@ -2733,26 +4118,25 @@ export function MeetingDetailView({
             audioMessage={audioMessage}
             isLive={isLive}
             fallbackDurationSec={fallbackDurationSec}
-            starred={prefs.starred}
-            reviewed={prefs.reviewed}
             copiedTranscript={copiedTranscript}
-            smartSearchOpen={smartSearchVisible}
             chapters={playerChapters}
+            sentimentMarkers={playerSentimentMarkers}
             onSelectChapter={(ch) => {
-              if (ch.segmentId && canPlayMeetingAudio && audioFragments.length) {
-                seekSegment(ch.segmentId);
+              if (ch.segmentId) {
+                jumpToTranscriptSegment(ch.segmentId, ch.seconds);
               } else if (ch.seconds >= 0 && audioFragments.length) {
-                playerRef.current?.seekToFragment(0, ch.seconds);
+                setPlaybackActive(true);
+                if (playerRef.current?.seekVirtual) {
+                  playerRef.current.seekVirtual(ch.seconds, true);
+                } else {
+                  playerRef.current?.seekToFragment(0, ch.seconds);
+                }
               }
             }}
-            onToggleStar={() => updatePrefs((cur) => ({ ...cur, starred: !cur.starred }))}
-            onToggleReviewed={() => updatePrefs((cur) => ({ ...cur, reviewed: !cur.reviewed }))}
+            onSelectSentimentMarker={jumpToSentimentMoment}
             onCopyTranscript={() => void copyFullTranscript()}
-            onToggleSmartSearch={toggleSmartSearch}
-            onPositionChange={(pos) => {
-              setPlaybackPosition(pos);
-              setPlaybackActive(true);
-            }}
+            onPositionChange={handlePlaybackPosition}
+            onPlayingChange={setAudioPlaying}
           />
         </>
       )}

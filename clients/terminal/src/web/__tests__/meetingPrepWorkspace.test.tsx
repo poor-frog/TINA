@@ -918,4 +918,235 @@ describe("MeetingPrepWorkspace & Brief status badges", () => {
       window.removeEventListener("tina:web-toast", onToast);
     }
   });
+
+  it("saves Meeting Type Preset via annotate metadata and pushes Carry-over items into Draft Agenda in one click", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("{}", { status: 200 }));
+    try {
+      mockReadAllLiveMeetingState.mockResolvedValue({ configured: true, goal: null, items: [] });
+      mockPostLiveMeetingStateAction.mockResolvedValue({ configured: true, goal: null, items: [] });
+
+      const previousMeeting: MeetingMock = {
+        ...UPCOMING_MEETING,
+        id: "499",
+        status: "past",
+        live_status: "completed",
+        title: "Weekly TINA Review #14",
+        title_custom: "Weekly TINA Review #14",
+        when: "Dec 1 · 10:00 AM",
+        action_items: [
+          { text: "Cập nhật bộ lọc Prompt Injection", owner: "Minh", due: "Thứ Sáu", segment_id: "seg-1" },
+        ],
+        questions: [
+          { text: "Ai duyệt ngân sách quý tới?", status: "open", segment_id: "seg-2" },
+        ],
+      };
+
+      const onUpdated = vi.fn();
+      const onOpenMeeting = vi.fn();
+      render(
+        <MeetingPrepWorkspace
+          meeting={UPCOMING_MEETING}
+          allMeetings={[UPCOMING_MEETING, previousMeeting]}
+          meetingsOnly={false}
+          firstName="Quang"
+          onBack={vi.fn()}
+          onOpenMeeting={onOpenMeeting}
+          onUpdated={onUpdated}
+        />,
+      );
+
+      // 1. Carry-over card surfaces unfinished action item & open question from the previous meeting.
+      const carryoverRegion = await screen.findByRole("region", { name: "Carry-over from previous meeting" });
+      expect(carryoverRegion.textContent).toContain("Weekly TINA Review #14");
+      expect(carryoverRegion.textContent).toContain("Cập nhật bộ lọc Prompt Injection");
+      expect(carryoverRegion.textContent).toContain("@Minh");
+      expect(carryoverRegion.textContent).toContain("Ai duyệt ngân sách quý tới?");
+
+      // 2. Clicking "Add 2 to Draft Agenda" pushes both carry-over items into Planned Live Assist.
+      const addAgendaBtn = within(carryoverRegion).getByRole("button", { name: /Add 2 to Draft Agenda/i });
+      fireEvent.click(addAgendaBtn);
+      await waitFor(() => {
+        expect(mockPostLiveMeetingStateAction).toHaveBeenCalledWith(
+          UPCOMING_MEETING.id,
+          "add",
+          expect.objectContaining({
+            type: "agenda",
+            text: "Follow up: Cập nhật bộ lọc Prompt Injection (@Minh · Thứ Sáu)",
+          }),
+        );
+      });
+
+      // 3. Selecting a Meeting Type Preset persists `tina_meeting_type` via /annotate.
+      const techBtn = screen.getByRole("button", { name: "Tech Review" });
+      fireEvent.click(techBtn);
+      await waitFor(() => {
+        expect(fetchSpy).toHaveBeenCalledWith(
+          `/api/meetings/${UPCOMING_MEETING.id}/annotate`,
+          expect.objectContaining({
+            method: "POST",
+            body: JSON.stringify({ metadata: { tina_meeting_type: "tech_review" } }),
+          }),
+        );
+      });
+      expect(onUpdated).toHaveBeenCalled();
+
+      // 4. Clicking "Suggest a focused agenda" injects both preset guidance and carry-over context.
+      mockStreamChatTurn.mockClear();
+      fireEvent.click(screen.getByRole("button", { name: /Suggest a focused agenda/i }));
+      await waitFor(() => expect(mockStreamChatTurn).toHaveBeenCalledTimes(1));
+      const sentPrompt = String(mockStreamChatTurn.mock.calls[0]?.[0]?.prompt ?? "");
+      expect(sentPrompt).toContain("Meeting template (Tech Review):");
+      expect(sentPrompt).toContain("Cập nhật bộ lọc Prompt Injection");
+      expect(sentPrompt).toContain("Ai duyệt ngân sách quý tới?");
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("emits an error toast instead of a false success toast when carry-over Live State POST fails", async () => {
+    const toasts: Array<{ message?: string; tone?: string }> = [];
+    const onToast = (e: Event) => {
+      const detail = (e as CustomEvent<{ message?: string; tone?: string }>).detail;
+      if (detail?.message) toasts.push(detail);
+    };
+    window.addEventListener("tina:web-toast", onToast);
+    try {
+      mockReadAllLiveMeetingState.mockResolvedValue({ configured: true, goal: null, items: [] });
+      mockPostLiveMeetingStateAction.mockRejectedValue(new Error("Live State HTTP 500"));
+
+      const previousMeeting: MeetingMock = {
+        ...UPCOMING_MEETING,
+        id: "498",
+        status: "past",
+        live_status: "completed",
+        title: "Weekly TINA Review #13",
+        title_custom: "Weekly TINA Review #13",
+        action_items: [{ text: "Rà soát quyền S3", owner: "Huy", segment_id: "seg-8" }],
+      };
+
+      render(
+        <MeetingPrepWorkspace
+          meeting={UPCOMING_MEETING}
+          allMeetings={[UPCOMING_MEETING, previousMeeting]}
+          meetingsOnly={false}
+          firstName="Quang"
+          onBack={vi.fn()}
+          onUpdated={vi.fn()}
+        />,
+      );
+
+      const carryoverRegion = await screen.findByRole("region", { name: "Carry-over from previous meeting" });
+      fireEvent.click(within(carryoverRegion).getByRole("button", { name: /Add 1 to Draft Agenda/i }));
+      await waitFor(() => {
+        expect(toasts.some((t) => t.tone === "error" && /Could not sync carry-over items/i.test(t.message || ""))).toBe(true);
+      });
+      expect(toasts.some((t) => t.tone === "success")).toBe(false);
+    } finally {
+      window.removeEventListener("tina:web-toast", onToast);
+    }
+  });
+
+  it("mints attendee-restricted invites, clears invite link on workspace switch, and blocks invalid edited links in sendBotNow", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ id: 501 }), { status: 200 }));
+    try {
+      const boundA: MeetingMock = { ...UPCOMING_MEETING, id: "520", workspace_id: "ws-alpha" };
+      const { rerender } = render(
+        <MeetingPrepWorkspace
+          meeting={boundA}
+          meetingsOnly={false}
+          firstName="Quang"
+          onBack={vi.fn()}
+          onUpdated={vi.fn()}
+        />,
+      );
+
+      // 1. Share with attendees mints a restricted invite bound to meeting attendees.
+      fireEvent.click(screen.getByRole("button", { name: /Share with attendees/i }));
+      const inviteInput = (await screen.findByLabelText("Workspace invite link")) as HTMLInputElement;
+      expect(inviteInput.value).toContain("/?invite=tok_brief_99");
+      expect(mockMintInvite).toHaveBeenCalledWith(
+        expect.objectContaining({
+          workspace_id: "ws-alpha",
+          mode: "restricted",
+          allowed_emails: ["quang@tina.ai", "jane@acme.io"],
+        }),
+      );
+
+      // 2. Switching to Workspace B immediately hides Workspace A's invite link.
+      rerender(
+        <MeetingPrepWorkspace
+          meeting={{ ...boundA, workspace_id: "ws-beta" }}
+          meetingsOnly={false}
+          firstName="Quang"
+          onBack={vi.fn()}
+          onUpdated={vi.fn()}
+        />,
+      );
+      expect(screen.queryByLabelText("Workspace invite link")).toBeNull();
+
+      // 3. Typing an invalid meeting URL and clicking "Send bot now" refuses dispatch instead of falling back to stale native_id.
+      const urlInput = screen.getByLabelText("Meeting link") as HTMLInputElement;
+      fireEvent.change(urlInput, { target: { value: "not-a-valid-meeting-url" } });
+      fireEvent.click(screen.getByRole("button", { name: /Send bot now/i }));
+      expect(await screen.findByRole("alert")).toBeTruthy();
+      expect(fetchSpy).not.toHaveBeenCalledWith("/api/bots", expect.anything());
+
+      // 4. Typing a valid edited URL saves the planned meeting URL BEFORE dispatching POST /api/bots.
+      const callOrder: string[] = [];
+      mockUpdatePlannedMeeting.mockImplementationOnce(async () => {
+        callOrder.push("patch");
+        return {};
+      });
+      fetchSpy.mockImplementationOnce(async (input) => {
+        if (String(input) === "/api/bots") callOrder.push("bot");
+        return new Response(JSON.stringify({ id: 520 }), { status: 200 });
+      });
+      fireEvent.change(urlInput, { target: { value: "https://meet.google.com/xyz-abcd-efg" } });
+      fireEvent.click(screen.getByRole("button", { name: /Send bot now/i }));
+      await waitFor(() => expect(callOrder).toEqual(["patch", "bot"]));
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("P1 #7: disables Brief Assistant reply in readOnly meetings and resolves private workspace slug instead of hardcoding personal", async () => {
+    mockReadActiveSet.mockResolvedValue({
+      subject: "u",
+      active: [{ slug: "my-custom-space", path: "/ws/my-custom-space", role: "private", write: true, primary: true }],
+    });
+    mockStreamChatTurn.mockResolvedValue({ reply: "Updated brief." });
+
+    // 1. Read-only shared meeting disables Brief Assistant textarea & send button
+    const ro = render(
+      <MeetingPrepWorkspace
+        meeting={{ ...UPCOMING_MEETING, shared: true }}
+        meetingsOnly={false}
+        firstName="Quang"
+        onBack={vi.fn()}
+        onUpdated={vi.fn()}
+      />,
+    );
+    const roTextarea = screen.getByLabelText("Reply to Brief Assistant") as HTMLTextAreaElement;
+    expect(roTextarea.disabled).toBe(true);
+    ro.unmount();
+
+    // 2. Editable private meeting resolves real private slug ("my-custom-space"), never hardcoded "personal"
+    render(
+      <MeetingPrepWorkspace
+        meeting={{ ...UPCOMING_MEETING, workspace_id: undefined }}
+        meetingsOnly={false}
+        firstName="Quang"
+        onBack={vi.fn()}
+        onUpdated={vi.fn()}
+      />,
+    );
+    const textarea = screen.getByLabelText("Reply to Brief Assistant") as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "Focus on Q4 launch risks" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send message to Brief Assistant" }));
+
+    await waitFor(() => expect(mockStreamChatTurn).toHaveBeenCalledTimes(1));
+    const promptSent = mockStreamChatTurn.mock.calls[0][0].prompt as string;
+    expect(promptSent).toContain('"my-custom-space"');
+    expect(promptSent).not.toContain('"personal"');
+  });
 });

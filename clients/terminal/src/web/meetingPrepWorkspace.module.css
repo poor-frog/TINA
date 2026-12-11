@@ -1487,3 +1487,166 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* ── Meeting Type Preset Strip & Carry-Over Card ─────────────────────────── */
+
+.presetBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.presetPills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.presetPill {
+  padding: 4px 10px;
+  border: 1px solid var(--mp-line-strong);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--mp-ink-2);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color var(--mp-dur-micro) ease, border-color var(--mp-dur-micro) ease, color var(--mp-dur-micro) ease;
+}
+
+.presetPill:hover:not(:disabled) {
+  border-color: var(--mp-accent-line);
+  color: var(--mp-ink);
+}
+
+.presetPillActive {
+  background: var(--mp-accent-tint);
+  border-color: var(--mp-accent-line);
+  color: var(--mp-mint);
+  font-weight: 600;
+}
+
+.presetPill:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.presetHint {
+  font-size: 12px;
+  color: var(--mp-ink-3);
+}
+
+.carryoverBox {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--mp-accent-line);
+  border-radius: 10px;
+  background: var(--mp-accent-tint);
+}
+
+.carryoverHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.carryoverTitleGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.carryoverTitle {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--mp-ink);
+}
+
+.carryoverLink {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--mp-mint);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.carryoverReason {
+  font-size: 11.5px;
+  color: var(--mp-ink-3);
+}
+
+.carryoverDoneBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border: 1px solid var(--mp-line-strong);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--mp-mint);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.carryoverGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.carryoverGroupLabel {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--mp-ink-3);
+}
+
+.carryoverList {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.carryoverItem {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--mp-ink-2);
+}
+
+.carryoverItemText {
+  min-width: 0;
+  flex: 1;
+}
+
+.carryoverMeta {
+  font-size: 11.5px;
+  color: var(--mp-mint);
+  white-space: nowrap;
+}
+
+.carryoverOpenTag {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: color-mix(in oklch, var(--warn) 16%, var(--tw-card));
+  color: var(--warn);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}

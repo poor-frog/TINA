@@ -14,6 +14,7 @@ import { registerEngineCommands } from "../workbench/commands";
 import { Workbench } from "../workbench/Workbench";
 import { registry } from "../contributions";
 import { AppGates } from "./AppGates";
+import "../web/lucian/lucianTokens.css";
 import "../surfaces";
 
 const container = createContainer([

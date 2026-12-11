@@ -62,7 +62,7 @@ export function WebTopBar({
           >
             <WebIcon name="menu" size={18} />
           </button>
-          <span>{title}</span>
+          {title && <span>{title}</span>}
           {!wsConnected && (
             <span style={{ fontSize: 11.5, color: "var(--tw-text-4)" }} title="Live meeting updates reconnecting">
               · syncing…

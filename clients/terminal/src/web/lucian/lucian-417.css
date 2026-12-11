@@ -1,0 +1,142 @@
+/* Lucian UX/UI Prompt #417 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#417 */
+
+/* Sliding spring active highlight pill shared by primary sidebar nav and Ask Tina session list */
+.u417-pl {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: var(--ph, 36px);
+  border-radius: 9px;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0;
+  background: var(--ux-accent-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ux-accent) 22%, transparent);
+  transform: translateY(var(--py, 0px));
+  transition:
+    transform .55s cubic-bezier(.3, 1.45, .5, 1),
+    height .32s var(--ux-ease),
+    opacity .2s var(--ux-ease);
+}
+
+.u417-pl.is-visible {
+  opacity: 1;
+}
+
+.u417-pl::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 8px;
+  bottom: 8px;
+  width: 2.5px;
+  border-radius: 99px;
+  background: var(--ux-accent);
+  opacity: 0.9;
+}
+
+/* Primary sidebar variant: calm studio tint without inset border or left bar */
+.u417-pl.u417-pl-nav {
+  background: rgba(145, 215, 190, 0.11);
+  box-shadow: none;
+}
+
+.u417-pl.u417-pl-nav::before {
+  display: none;
+}
+
+html[data-theme="light"] .u417-pl.u417-pl-nav {
+  background: rgba(23, 107, 91, 0.11);
+}
+
+/* #417 Collapsible sidebar spring width & label melt choreography */
+.u417-sb {
+  transition: width .6s cubic-bezier(.3, 1.3, .45, 1);
+  will-change: width;
+}
+
+.u417-lb {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition:
+    opacity .3s var(--ux-ease) .12s,
+    transform .45s var(--ux-ease) .1s;
+}
+
+.u417-sb.is-rail .u417-lb {
+  opacity: 0;
+  transform: translateX(-8px);
+  pointer-events: none;
+  transition: opacity .15s, transform .25s;
+}
+
+.u417-it {
+  position: relative;
+  z-index: 1;
+}
+
+.u417-it svg {
+  transition: transform .45s var(--ux-spring), color .2s;
+}
+
+.u417-it:active svg {
+  transform: scale(.85);
+}
+
+.u417-bd {
+  animation: u417-pop .5s cubic-bezier(.3, 1.8, .5, 1);
+}
+
+.u417-sb.is-rail .u417-bd {
+  position: absolute;
+  right: auto;
+  left: 24px;
+  top: 3px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  font-size: 9px;
+  line-height: 15px;
+  text-align: center;
+  background: var(--ux-accent);
+  color: var(--ux-accent-ink);
+  box-shadow: 0 0 0 2px var(--tw-chrome, var(--ux-surface-2));
+  animation: u417-pop2 .5s cubic-bezier(.3, 1.8, .5, 1);
+}
+
+@keyframes u417-pop {
+  from {
+    transform: scale(.3);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+
+@keyframes u417-pop2 {
+  from {
+    transform: scale(.3);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .u417-sb,
+  .u417-pl,
+  .u417-lb,
+  .u417-it svg {
+    transition: none !important;
+  }
+  .u417-bd,
+  .u417-sb.is-rail .u417-bd {
+    animation: none !important;
+  }
+}

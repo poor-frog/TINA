@@ -1,0 +1,205 @@
+/* Lucian UX/UI Prompt #401 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#401 */
+
+.u401 {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+}
+
+.u401-b {
+  --u401-bg: #131314;
+  --u401-bd: #8E918F;
+  --u401-fg: #E3E3E3;
+  --u401-sh: rgba(0, 0, 0, .65);
+  position: relative;
+  isolation: isolate;
+  min-height: 40px;
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  padding: 8px 18px 8px 13px;
+  border: 1px solid var(--u401-bd);
+  border-radius: 999px;
+  background: var(--u401-bg);
+  color: var(--u401-fg);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 550;
+  line-height: 1.25;
+  letter-spacing: 0;
+  white-space: normal;
+  text-align: left;
+  cursor: pointer;
+  box-shadow: 0 0 0 0 transparent;
+  transition:
+    transform .5s var(--ux-spring, cubic-bezier(.3, 1.35, .45, 1)),
+    box-shadow .3s var(--ux-ease, cubic-bezier(.22, .8, .22, 1)),
+    opacity .2s var(--ux-ease, cubic-bezier(.22, .8, .22, 1));
+}
+
+html[data-theme="light"] .u401-b {
+  --u401-bg: #FFFFFF;
+  --u401-bd: #747775;
+  --u401-fg: #1F1F1F;
+  --u401-sh: rgba(60, 64, 67, .28);
+}
+
+.u401-b::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  background: var(--u401-fg);
+  opacity: 0;
+  transition: opacity .2s;
+}
+
+.u401-b:hover:not(:disabled) {
+  transform: translateY(-1.5px);
+  box-shadow: 0 1px 2px var(--u401-sh), 0 8px 18px -8px var(--u401-sh);
+}
+
+.u401-b:hover:not(:disabled)::after {
+  opacity: .06;
+}
+
+.u401-b:active:not(:disabled) {
+  transform: translateY(0) scale(.96, .94);
+  transition-duration: .12s, .2s, .2s;
+  box-shadow: 0 1px 2px var(--u401-sh);
+}
+
+.u401-b:active:not(:disabled)::after {
+  opacity: .1;
+}
+
+.u401-b:disabled {
+  opacity: .58;
+  cursor: default;
+}
+
+.u401 .u401-b:focus-visible {
+  outline: 2px solid var(--ux-accent, var(--accent));
+  outline-offset: 3px;
+}
+
+.u401-b[aria-busy="true"],
+.u401-b.is-ok {
+  cursor: default;
+}
+
+.u401-ic {
+  position: relative;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  margin-right: 10px;
+}
+
+.u401-ic svg {
+  position: absolute;
+  inset: 0;
+  width: 20px;
+  height: 20px;
+  overflow: visible;
+}
+
+.u401-g {
+  transition: transform .5s var(--ux-spring, cubic-bezier(.3, 1.35, .45, 1)), opacity .25s;
+}
+
+.u401-arc {
+  opacity: 0;
+  transform: scale(.35) rotate(-120deg);
+  transition: transform .55s var(--ux-spring, cubic-bezier(.3, 1.35, .45, 1)), opacity .2s;
+}
+
+.u401-arc g {
+  transform-origin: 10px 10px;
+  animation: u401-spin .9s linear infinite;
+}
+
+.u401-arc circle {
+  fill: none;
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-dasharray: 8.6 41.7;
+  transition: stroke-dasharray .35s var(--ux-ease, cubic-bezier(.22, .8, .22, 1));
+}
+
+.u401-ck {
+  opacity: 0;
+  transform: scale(.4);
+  transition: transform .5s var(--ux-spring, cubic-bezier(.3, 1.35, .45, 1)), opacity .2s;
+}
+
+.u401-ck path {
+  fill: none;
+  stroke: #34A853;
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 18;
+  stroke-dashoffset: 18;
+  transition: stroke-dashoffset .4s var(--ux-ease, cubic-bezier(.22, .8, .22, 1)) .08s;
+}
+
+@keyframes u401-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.u401-b.is-busy .u401-g,
+.u401-b.is-ok .u401-g {
+  opacity: 0;
+  transform: scale(.3) rotate(90deg);
+}
+
+.u401-b.is-busy .u401-arc {
+  opacity: 1;
+  transform: none;
+}
+
+.u401-b.is-ok .u401-arc {
+  opacity: 0;
+  transform: scale(1.5);
+}
+
+.u401-b.is-ok .u401-arc circle {
+  stroke-dasharray: 0 50.3;
+}
+
+.u401-b.is-ok .u401-ck {
+  opacity: 1;
+  transform: none;
+}
+
+.u401-b.is-ok .u401-ck path {
+  stroke-dashoffset: 0;
+}
+
+.u401-lb {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .u401-arc g {
+    animation: none;
+  }
+
+  .u401-b,
+  .u401-b::after,
+  .u401-g,
+  .u401-arc,
+  .u401-arc circle,
+  .u401-ck,
+  .u401-ck path {
+    transition-duration: 0.001ms !important;
+    transition-delay: 0s !important;
+  }
+}

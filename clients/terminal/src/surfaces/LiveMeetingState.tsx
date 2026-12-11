@@ -8,8 +8,8 @@ import styles from './meetingToolDialogs.module.css';
 const statuses: Record<string, string[]> = { question: ['open', 'answered', 'deferred', 'withdrawn'], agenda: ['pending', 'in_progress', 'completed', 'deferred', 'uncertain'], task: ['proposed', 'accepted', 'in_progress', 'blocked', 'completed', 'cancelled', 'uncertain'], conclusion: ['proposed', 'tentative', 'agreed', 'contested', 'unresolved', 'deferred', 'superseded'] };
 const statusText = (value: string) => value.charAt(0).toUpperCase() + value.slice(1).replaceAll('_', ' ');
 
-export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanced = false }: {
-  meetingId: string; meetingTitle?: string; onSourceJump?: (segmentId: string) => void; advanced?: boolean;
+export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanced = false, label }: {
+  meetingId: string; meetingTitle?: string; onSourceJump?: (segmentId: string) => void; advanced?: boolean; label?: string;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const body = useRef<HTMLDivElement>(null);
@@ -38,17 +38,80 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
   const pending = useRef(false);
   const requestedAt = useRef(0);
   const reportedRevision = useRef<number | null>(null);
+  const diagnosticsAbort = useRef<AbortController | null>(null);
+
+  const [timezoneInput, setTimezoneInput] = useState('');
+  const [approversInput, setApproversInput] = useState('');
+  const [quorumInput, setQuorumInput] = useState('1');
+
+  const resetTransientUi = useCallback(() => {
+    diagnosticsAbort.current?.abort();
+    diagnosticsAbort.current = null;
+    setDraft(null);
+    setError('');
+    setProfile(null);
+    setQuery('');
+    setResearchNotice('');
+    setArchiveQuery('');
+    setActivityOffset(0);
+  }, []);
 
   useEffect(() => {
     loadedFor.current = '';
-    publishData(null); setDraft(null); setError(''); setProfile(null); setOperator(false); setQuery(''); setResearchNotice(''); setArchiveQuery(''); setActivityOffset(0); reportedRevision.current = null;
-  }, [base, publishData]);
+    pending.current = false;
+    setBusy(false);
+    publishData(null);
+    setOperator(false);
+    resetTransientUi();
+    reportedRevision.current = null;
+  }, [base, publishData, resetTransientUi]);
+
+  useEffect(() => {
+    const el = dialog.current;
+    if (!opened) {
+      if (el?.open) el.close();
+      return;
+    }
+    if (el && !el.open) {
+      el.showModal();
+    }
+    if (body.current) body.current.scrollTop = 0;
+  }, [opened]);
 
   useEffect(() => {
     if (!opened) return;
     const abort = new AbortController();
+    void fetch('/api/admin/me', { signal: abort.signal, cache: 'no-store' })
+      .then((r) => {
+        if (!abort.signal.aborted) setOperator(r.ok);
+      })
+      .catch(() => {
+        if (!abort.signal.aborted) setOperator(false);
+      });
+    return () => {
+      abort.abort();
+    };
+  }, [opened, base]);
+
+  useEffect(() => {
+    if (!opened) return;
+    const abort = new AbortController();
+    let timer: number | undefined;
+    const scheduleNext = (latest: State | null) => {
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+        timer = undefined;
+      }
+      if (abort.signal.aborted) return;
+      // Completed readonly snapshots are immutable — do not poll forever every 5 seconds.
+      if (latest?.readonly && (!latest.configured || !latest.final || latest.final === 'complete')) return;
+      timer = window.setTimeout(() => { void refresh(); }, 5000);
+    };
     async function refresh() {
-      if (pending.current) return;
+      if (pending.current) {
+        scheduleNext(snapshotRef.current);
+        return;
+      }
       const ticket = ++serial.current;
       try {
         requestedAt.current = performance.now();
@@ -59,17 +122,28 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
           value = await readAllLiveMeetingState(meetingId, abort.signal, activityOffset);
           reloadHistory = true;
         }
-        if (!abort.signal.aborted && ticket === serial.current) {
+        if (abort.signal.aborted) return;
+        if (ticket === serial.current) {
+          const next = reloadHistory ? value : mergeLiveMeetingState(previous, value);
           loadedFor.current = base;
-          publishData(reloadHistory ? value : mergeLiveMeetingState(previous, value));
+          publishData(next);
           setError('');
+          scheduleNext(next);
+        } else {
+          // A mutation superseded this in-flight poll — keep polling alive against latest snapshot.
+          scheduleNext(snapshotRef.current);
         }
-      } catch (e) { if (!abort.signal.aborted) setError(e instanceof Error ? e.message : 'State unavailable'); }
+      } catch (e) {
+        if (!abort.signal.aborted) {
+          if (ticket === serial.current) {
+            setError(e instanceof Error ? e.message : 'State unavailable');
+          }
+          scheduleNext(snapshotRef.current);
+        }
+      }
     }
     void refresh();
-    void fetch('/api/admin/me', { signal: abort.signal }).then(r => { if (!abort.signal.aborted) setOperator(r.ok); }).catch(() => {});
-    const timer = window.setInterval(refresh, 5000);
-    return () => { abort.abort(); serial.current++; window.clearInterval(timer); };
+    return () => { abort.abort(); serial.current++; if (timer !== undefined) window.clearTimeout(timer); };
   }, [base, activityOffset, meetingId, opened, publishData]);
 
   useEffect(() => {
@@ -99,7 +173,7 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
       if (ticket !== serial.current) return;
       let next = action === 'remove-source'
         ? await readAllLiveMeetingState(meetingId)
-        : mergeLiveMeetingState(snapshot, value as State);
+        : mergeLiveMeetingState(snapshotRef.current, value as State);
       if (action === 'edit' && payload && typeof payload === 'object' && (payload as { patch?: { status?: string } }).patch?.status === 'withdrawn') {
         const id = (payload as { id?: string }).id;
         next = { ...next, items: (next.items || []).filter((item) => item.id !== id) };
@@ -113,12 +187,29 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
   }
 
   async function diagnostics(retry = false) {
+    diagnosticsAbort.current?.abort();
+    const controller = new AbortController();
+    diagnosticsAbort.current = controller;
+    const ticket = serial.current;
     setError('');
     try {
-      const response = await fetch(`/api/admin/meeting-state/${encodeURIComponent(meetingId)}`, { method: retry ? 'POST' : 'GET', cache: 'no-store' });
+      const response = await fetch(`/api/admin/meeting-state/${encodeURIComponent(meetingId)}`, {
+        method: retry ? 'POST' : 'GET',
+        cache: 'no-store',
+        signal: controller.signal,
+      });
       if (!response.ok) throw new Error('Operator diagnostics unavailable');
-      setProfile(await response.json());
-    } catch (e) { setError(e instanceof Error ? e.message : 'Diagnostics unavailable'); }
+      const payload = await response.json();
+      if (!controller.signal.aborted && ticket === serial.current) {
+        setProfile(payload);
+      }
+    } catch (e) {
+      if (!controller.signal.aborted && ticket === serial.current) {
+        setError(e instanceof Error ? e.message : 'Diagnostics unavailable');
+      }
+    } finally {
+      if (diagnosticsAbort.current === controller) diagnosticsAbort.current = null;
+    }
   }
 
   async function research(event: React.FormEvent) {
@@ -160,9 +251,17 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
     });
   }
 
-  const title = advanced ? 'Advanced controls' : 'Live State';
+  const title = label || (advanced ? 'Advanced controls' : 'Live State');
   const DialogIcon = advanced ? SlidersHorizontal : FileText;
   const config = data?.config;
+  const configTz = config?.timezone ?? '';
+  const configApproversKey = config ? config.approvers.join(',') : '';
+  const configQuorum = config?.quorum ?? 1;
+  useEffect(() => {
+    setTimezoneInput(configTz);
+    setApproversInput(configApproversKey);
+    setQuorumInput(String(configQuorum));
+  }, [configTz, configApproversKey, configQuorum]);
   const stages = [
     { role: 'fast', name: 'Fast model', label: 'Extraction', text: 'Extracts agenda items, decisions, actions, and questions from finalized speech.' },
     { role: 'reason', name: 'Reasoning model', label: 'Reasoning', text: 'Reconciles extracted items and updates summaries and relationships.' },
@@ -269,10 +368,9 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
   return <>
     <button type="button" className={styles.trigger} aria-haspopup="dialog" onClick={() => {
       setOpened(true);
-      dialog.current?.showModal();
-      if (body.current) body.current.scrollTop = 0;
     }}><DialogIcon size={16} aria-hidden="true" />{title}</button>
-    <dialog ref={dialog} onClose={() => setOpened(false)} aria-labelledby={titleId} className={`${styles.dialog} ${advanced ? styles.advanced : ''}`}>
+    <dialog ref={dialog} onClose={() => { setOpened(false); resetTransientUi(); }} aria-labelledby={titleId} className={`${styles.dialog} ${advanced ? styles.advanced : ''}`}>
+      {opened && <>
       <header className={styles.header}>
         <span className={styles.headerIcon}><DialogIcon size={20} aria-hidden="true" /></span>
         <div><h2 id={titleId}>{title}</h2><p>{meetingTitle && `${meetingTitle} · `}{advanced ? 'Live Assist' : 'Final meeting snapshot'}</p></div>
@@ -311,10 +409,31 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
             <legend><h3>Meeting setup</h3></legend>
             <div className={styles.fieldGrid}>
               <label>Eagerness<select value={config.eagerness} onChange={e => void operation('configure', { eagerness: e.target.value })}>{['low', 'normal', 'high'].map(v => <option key={v} value={v}>{statusText(v)}</option>)}</select></label>
-              <label>Timezone<input defaultValue={config.timezone} onBlur={e => { if (e.target.value !== config.timezone) void operation('configure', { timezone: e.target.value }); }} /></label>
+              <label>Timezone<input value={timezoneInput} onChange={e => setTimezoneInput(e.target.value)} onBlur={() => { const next = timezoneInput.trim(); if (next && next !== config.timezone) void operation('configure', { timezone: next }); else setTimezoneInput(config.timezone); }} /></label>
               <label>AI-conflict approval<select value={config.approval} onChange={e => void operation('configure', { approval: e.target.value })}>{['host', 'named', 'any', 'quorum', 'unanimous'].map(v => <option key={v} value={v}>{statusText(v)}</option>)}</select></label>
-              <label>Named approver account IDs<input defaultValue={config.approvers.join(',')} onBlur={e => { const values = e.target.value.trim() ? e.target.value.split(',').map(v => Number(v.trim())) : []; if (JSON.stringify(values) !== JSON.stringify(config.approvers)) void operation('configure', { approvers: values }); }} /></label>
-              {config.approval === 'quorum' && <label>Required approvals<input type="number" min={1} max={100} defaultValue={config.quorum} onBlur={e => { const value = Number(e.target.value); if (value !== config.quorum) void operation('configure', { quorum: value }); }} /></label>}
+              <label>Named approver account IDs<input value={approversInput} onChange={e => setApproversInput(e.target.value)} onBlur={() => {
+                const rawParts = approversInput.split(',').map(v => v.trim()).filter(Boolean);
+                if (rawParts.some(part => !/^[1-9]\d*$/.test(part))) {
+                  setError('Named approver account IDs must be positive integers separated by commas.');
+                  setApproversInput(config.approvers.join(','));
+                  return;
+                }
+                const values = Array.from(new Set(rawParts.map(Number)));
+                if (JSON.stringify(values) !== JSON.stringify(config.approvers)) {
+                  void operation('configure', { approvers: values });
+                } else {
+                  setApproversInput(config.approvers.join(','));
+                }
+              }} /></label>
+              {config.approval === 'quorum' && <label>Required approvals<input type="number" min={1} max={100} value={quorumInput} onChange={e => setQuorumInput(e.target.value)} onBlur={() => {
+                const parsed = Number.parseInt(quorumInput.trim(), 10);
+                if (!Number.isInteger(parsed) || parsed < 1 || parsed > 100) {
+                  setError('Required approvals must be a whole number between 1 and 100.');
+                  setQuorumInput(String(config.quorum));
+                  return;
+                }
+                if (parsed !== config.quorum) void operation('configure', { quorum: parsed });
+              }} /></label>}
             </div>
           </fieldset>}
           {advanced
@@ -358,6 +477,7 @@ export function LiveMeetingState({ meetingId, meetingTitle, onSourceJump, advanc
         {data?.configured && <a className={styles.button} href={`${base}/export`} download="meeting-state.md"><Download size={16} aria-hidden="true" />Export current state</a>}
         <form method="dialog"><button className={styles.button}>{advanced ? 'Done' : 'Close'}</button></form>
       </footer>
+      </>}
     </dialog>
   </>;
 }

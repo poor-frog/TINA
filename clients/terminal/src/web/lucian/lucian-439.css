@@ -14,9 +14,9 @@
   width: 100%;
   padding: 12px 14px;
   border-radius: 14px;
-  background: var(--ux-surface);
-  background: light-dark(var(--ux-surface), var(--ux-surface-2));
-  box-shadow: 0 0 0 1px var(--ux-line);
+  background: var(--ux-surface, var(--panel));
+  background: light-dark(var(--ux-surface, var(--panel)), var(--ux-surface-2, var(--panel2, var(--panel))));
+  box-shadow: 0 0 0 1px var(--ux-line, var(--line));
 }
 
 .u439-c.is-chat {
@@ -26,10 +26,38 @@
   padding: 14px 16px;
 }
 
+.u439-c.is-session {
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  background: transparent;
+  box-shadow: none;
+}
+
+.u439-c.is-session .u439-lines {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.u439-c.is-session .u439-lines .a {
+  height: 11px;
+  border-radius: 5px;
+}
+
+.u439-c.is-session .u439-lines .b {
+  flex: none;
+  width: 28px;
+  height: 9px;
+  border-radius: 4px;
+  opacity: 0.65;
+}
+
 .u439-sk i {
   display: block;
   border-radius: 7px;
-  background: var(--ux-surface-3);
+  background: var(--ux-surface-3, var(--line2, var(--panel2)));
   background-image: linear-gradient(100deg, transparent 30%, light-dark(rgba(255, 255, 255, .75), rgba(255, 255, 255, .07)) 50%, transparent 70%);
   background-size: 220% 100%;
   background-repeat: no-repeat;

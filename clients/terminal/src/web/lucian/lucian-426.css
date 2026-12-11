@@ -1,0 +1,70 @@
+/* Lucian UX/UI Prompt #426 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#426 */
+
+.u426-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ux-ink);
+  --u426-row-h: 26px;
+  --u426-font-size: 21px;
+}
+
+.u426-inline.u426-sm {
+  --u426-row-h: 20px;
+  --u426-font-size: 14px;
+}
+
+.u426-inline .u426-n {
+  display: inline-flex;
+  align-items: center;
+  height: var(--u426-row-h);
+  font-size: var(--u426-font-size);
+  line-height: var(--u426-row-h);
+  font-weight: 700;
+  letter-spacing: -.025em;
+  font-variant-numeric: tabular-nums;
+}
+
+.u426-inline .u426-n i {
+  font-style: normal;
+}
+
+.u426-inline .u426-col {
+  display: block;
+  height: var(--u426-row-h);
+  overflow: hidden;
+}
+
+.u426-inline .u426-col span {
+  display: flex;
+  flex-direction: column;
+  transform: translateY(calc(var(--d, 0) * var(--u426-row-h) * -1));
+  transition: transform 1.3s cubic-bezier(.25, 1.12, .4, 1);
+  transition-delay: calc(var(--k, 0) * 70ms);
+}
+
+.u426-inline .u426-col span b {
+  display: block;
+  height: var(--u426-row-h);
+  padding: 0 .5px;
+  font-weight: inherit;
+  text-align: center;
+}
+
+.u426-inline-cap {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: var(--ux-ink-3);
+  white-space: nowrap;
+}
+
+.u426-inline.is-live .u426-n {
+  color: var(--ux-mint);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .u426-inline .u426-col span {
+    transition: none !important;
+  }
+}

@@ -1,0 +1,122 @@
+/* Lucian UX/UI Prompt #003 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#003 */
+
+.u003-compact {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+
+.u003-btn {
+  --p: 0;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 90px;
+  height: 24px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 999px;
+  overflow: hidden;
+  isolation: isolate;
+  background: transparent;
+  color: var(--ux-ink-3, var(--t3));
+  box-shadow: inset 0 0 0 1px transparent;
+  font-size: 11px;
+  font-weight: 560;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  transition:
+    transform .5s var(--ux-spring, cubic-bezier(.3, 1.35, .45, 1)),
+    opacity .4s var(--ux-ease, cubic-bezier(.22, .8, .22, 1)),
+    background-color .2s var(--ux-ease, cubic-bezier(.22, .8, .22, 1)),
+    color .2s var(--ux-ease, cubic-bezier(.22, .8, .22, 1)),
+    box-shadow .2s var(--ux-ease, cubic-bezier(.22, .8, .22, 1));
+}
+
+.u003-btn:hover:not(:disabled),
+.u003-btn:focus-visible:not(:disabled),
+.u003-btn.is-holding,
+.u003-btn.is-hinting {
+  background: color-mix(in srgb, var(--ux-danger, var(--danger, #e11d48)) 12%, var(--ux-surface, var(--panel)));
+  color: var(--ux-danger, var(--danger, #e11d48));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ux-danger, var(--danger, #e11d48)) 40%, transparent);
+}
+
+.u003-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.u003-btn:focus-visible {
+  outline: 2px solid var(--ux-danger, var(--danger, #e11d48));
+  outline-offset: 2px;
+}
+
+.u003-lab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.u003-lab svg {
+  width: 11.5px;
+  height: 11.5px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.u003-fill {
+  position: absolute;
+  inset: 0;
+  padding: 0 9px;
+  background: var(--ux-danger, var(--danger, #e11d48));
+  color: var(--ux-accent-ink, #ffffff);
+  clip-path: inset(0 calc(100% - var(--p) * 100%) 0 0 round 999px);
+}
+
+.u003-btn.is-holding {
+  transform: scale(.97);
+  animation: u003-shake .12s linear infinite;
+  animation-play-state: var(--shake, paused);
+}
+
+@keyframes u003-shake {
+  0%, 100% {
+    translate: 0 0;
+  }
+  25% {
+    translate: -.6px .3px;
+  }
+  75% {
+    translate: .6px -.3px;
+  }
+}
+
+.u003-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .u003-btn {
+    transition: none !important;
+    animation: none !important;
+  }
+}

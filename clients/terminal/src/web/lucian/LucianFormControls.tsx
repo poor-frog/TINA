@@ -9,20 +9,29 @@ export function LucianSwitch({
   onChange,
   label,
   hint,
+  ariaLabel,
+  title,
+  size = "compact",
+  tabIndex,
   className = "",
 }: {
   checked: boolean;
   disabled?: boolean;
   onChange: ChangeEventHandler<HTMLInputElement>;
-  label: ReactNode;
+  label?: ReactNode;
   hint?: ReactNode;
+  ariaLabel?: string;
+  title?: string;
+  size?: "compact" | "default";
+  tabIndex?: number;
   className?: string;
 }) {
   const [pressed, setPressed] = useState(false);
 
   return (
     <label
-      className={`ux u433-inline u433-row u433-sw-row ${pressed ? "is-press" : ""} ${disabled ? "is-disabled" : ""} ${className}`}
+      className={`ux u433-inline u433-row u433-sw-row ${size === "default" ? "u433-sw-lg" : ""} ${pressed ? "is-press" : ""} ${disabled ? "is-disabled" : ""} ${className}`}
+      title={title}
       onPointerDown={(e) => {
         if (e.button === 0 && !disabled) setPressed(true);
       }}
@@ -34,8 +43,11 @@ export function LucianSwitch({
         className="u433-in"
         type="checkbox"
         role="switch"
+        aria-checked={checked}
+        aria-label={ariaLabel}
         checked={checked}
         disabled={disabled}
+        tabIndex={tabIndex}
         onChange={onChange}
         onKeyDown={(e) => {
           if (e.key === " " && !disabled) setPressed(true);
@@ -43,7 +55,7 @@ export function LucianSwitch({
         onKeyUp={() => setPressed(false)}
       />
       <span className="u433-sw" aria-hidden="true" />
-      <span>{label}</span>
+      {label ? <span>{label}</span> : null}
       {hint}
     </label>
   );
@@ -54,12 +66,14 @@ export function LucianCheckbox({
   disabled = false,
   onChange,
   children,
+  tabIndex,
   className = "",
 }: {
   checked: boolean;
   disabled?: boolean;
   onChange: ChangeEventHandler<HTMLInputElement>;
   children: ReactNode;
+  tabIndex?: number;
   className?: string;
 }) {
   return (
@@ -69,6 +83,7 @@ export function LucianCheckbox({
         type="checkbox"
         checked={checked}
         disabled={disabled}
+        tabIndex={tabIndex}
         onChange={onChange}
       />
       <span className="u433-cb" aria-hidden="true">

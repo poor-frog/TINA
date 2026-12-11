@@ -99,30 +99,49 @@ function renderInlineText(text: string): ReactNode {
   });
 }
 
+export interface SummaryCitationItem {
+  title?: string;
+  text: string;
+  segmentId?: string;
+  time?: string;
+}
+
 export function MeetingExecutiveSummary({
   meetingId,
   meetingTitle,
   summaryText,
+  citations,
   phase,
   isLive,
   meetingsOnly,
   canEdit,
+  canRegenerate = true,
   processingBusy,
+  manuallyEdited = false,
+  confirmRegenerateRequestSeq = 0,
+  meetingTypeGuidance,
   onGenerateAiNotes,
   onAskRewrite,
   onSummarySaved,
+  onSeekSegment,
 }: {
   meetingId: string;
   meetingTitle: string;
   summaryText: string;
+  citations?: SummaryCitationItem[];
   phase: "prep" | "live" | "post";
   isLive: boolean;
   meetingsOnly: boolean;
   canEdit: boolean;
+  canRegenerate?: boolean;
   processingBusy: boolean;
+  manuallyEdited?: boolean;
+  confirmRegenerateRequestSeq?: number;
+  meetingTypeGuidance?: string;
   onGenerateAiNotes: () => void;
   onAskRewrite: (prompt: string) => void;
   onSummarySaved: (nextSummary: string) => void;
+  onSeekSegment?: (segmentId: string) => void;
 }) {
   const [copied, setCopied] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -132,15 +151,87 @@ export function MeetingExecutiveSummary({
   const [editError, setEditError] = useState("");
   const [savingWiki, setSavingWiki] = useState(false);
   const [savedWiki, setSavedWiki] = useState(false);
+  const [summaryMenuOpen, setSummaryMenuOpen] = useState(false);
+  const [confirmRegenerate, setConfirmRegenerate] = useState(false);
   const savingWikiRef = useRef(false);
+  const mountedRef = useRef(true);
+  const activeMeetingIdRef = useRef(meetingId);
+  activeMeetingIdRef.current = meetingId;
+  const editAbortRef = useRef<AbortController | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const wikiTimerRef = useRef<number | null>(null);
+  const summaryMenuRef = useRef<HTMLDivElement | null>(null);
+  const summaryMenuBtnRef = useRef<HTMLButtonElement | null>(null);
+  const lastConfirmSeqRef = useRef(confirmRegenerateRequestSeq);
   const errorId = useId();
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      editAbortRef.current?.abort();
+      editAbortRef.current = null;
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      if (wikiTimerRef.current !== null) window.clearTimeout(wikiTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    editAbortRef.current?.abort();
+    editAbortRef.current = null;
+    savingWikiRef.current = false;
     setEditing(false);
     setEditError("");
+    setSaveEditBusy(false);
+    setSavingWiki(false);
     setExpanded(false);
     setSavedWiki(false);
+    setCopied(false);
+    setSummaryMenuOpen(false);
+    setConfirmRegenerate(false);
   }, [meetingId]);
+
+  useEffect(() => {
+    if (processingBusy || editing) {
+      setSummaryMenuOpen(false);
+      setConfirmRegenerate(false);
+    }
+  }, [processingBusy, editing]);
+
+  useEffect(() => {
+    if (!manuallyEdited) setConfirmRegenerate(false);
+  }, [manuallyEdited]);
+
+  useEffect(() => {
+    if (confirmRegenerateRequestSeq !== lastConfirmSeqRef.current) {
+      lastConfirmSeqRef.current = confirmRegenerateRequestSeq;
+      if (manuallyEdited && !processingBusy && !editing) {
+        setConfirmRegenerate(true);
+      }
+    }
+  }, [confirmRegenerateRequestSeq, manuallyEdited, processingBusy, editing]);
+
+  useEffect(() => {
+    if (!summaryMenuOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (summaryMenuRef.current && !summaryMenuRef.current.contains(event.target as Node)) {
+        setSummaryMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setSummaryMenuOpen(false);
+        summaryMenuBtnRef.current?.focus();
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [summaryMenuOpen]);
 
   const parsed = useMemo(() => parseExecutiveSummary(summaryText), [summaryText]);
   const isLongTopics = parsed.kind === "topics" && parsed.items.length > COLLAPSED_TOPIC_LIMIT;
@@ -152,8 +243,13 @@ export function MeetingExecutiveSummary({
     if (!summaryText) return;
     try {
       await navigator.clipboard.writeText(summaryText);
+      if (!mountedRef.current) return;
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        if (mountedRef.current) setCopied(false);
+      }, 1800);
     } catch {
       emitWebToast({ message: "Could not copy the summary to clipboard.", tone: "error" });
     }
@@ -161,6 +257,7 @@ export function MeetingExecutiveSummary({
 
   const handleSaveWiki = async () => {
     if (!summaryText.trim() || savingWikiRef.current) return;
+    const targetMeetingId = meetingId;
     savingWikiRef.current = true;
     setSavingWiki(true);
     try {
@@ -168,50 +265,158 @@ export function MeetingExecutiveSummary({
         replyText: summaryText,
         titleHint: `${meetingTitle} - Executive Summary`,
       });
+      if (!mountedRef.current || activeMeetingIdRef.current !== targetMeetingId) return;
       setSavedWiki(true);
       emitWebToast({ message: `Saved summary to Knowledge: ${path}`, tone: "success" });
-      window.setTimeout(() => setSavedWiki(false), 2200);
+      if (wikiTimerRef.current !== null) window.clearTimeout(wikiTimerRef.current);
+      wikiTimerRef.current = window.setTimeout(() => {
+        wikiTimerRef.current = null;
+        if (mountedRef.current && activeMeetingIdRef.current === targetMeetingId) setSavedWiki(false);
+      }, 2200);
     } catch (err) {
+      if (!mountedRef.current || activeMeetingIdRef.current !== targetMeetingId) return;
       emitWebToast({
         message: err instanceof Error ? err.message : "Could not save summary to Knowledge.",
         tone: "error",
       });
     } finally {
-      savingWikiRef.current = false;
-      setSavingWiki(false);
+      if (mountedRef.current && activeMeetingIdRef.current === targetMeetingId) {
+        savingWikiRef.current = false;
+        setSavingWiki(false);
+      }
     }
   };
 
   const openEditor = () => {
+    setSummaryMenuOpen(false);
+    setConfirmRegenerate(false);
     setEditDraft(summaryText);
     setEditError("");
     setEditing(true);
   };
 
+  const handleRegenerateClick = () => {
+    setSummaryMenuOpen(false);
+    if (processingBusy) return;
+    if (manuallyEdited) {
+      setConfirmRegenerate(true);
+      return;
+    }
+    onGenerateAiNotes();
+  };
+
   const submitEdit = async () => {
-    if (saveEditBusy) return;
+    if (saveEditBusy || editAbortRef.current) return;
     const trimmed = editDraft.trim();
+    if (!trimmed && summaryText.trim()) {
+      setEditError("Summary cannot be empty. Edit the text or click Cancel.");
+      return;
+    }
     if (trimmed.length > MAX_SUMMARY_CHARS) {
       setEditError(`Summary cannot exceed ${MAX_SUMMARY_CHARS} characters.`);
       return;
     }
+    const targetMeetingId = meetingId;
+    const controller = new AbortController();
+    editAbortRef.current = controller;
     setSaveEditBusy(true);
     setEditError("");
     try {
-      const res = await fetch(`/api/meetings/${encodeURIComponent(meetingId)}/annotate`, {
+      const res = await fetch(`/api/meetings/${encodeURIComponent(targetMeetingId)}/annotate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ summary: trimmed }),
+        signal: controller.signal,
       });
       if (!res.ok) throw await readApiFailure(res);
+      if (controller.signal.aborted || !mountedRef.current || activeMeetingIdRef.current !== targetMeetingId) return;
       onSummarySaved(trimmed);
       setEditing(false);
     } catch (err) {
-      setEditError(presentMeetingActionFailure(err));
+      if (controller.signal.aborted || !mountedRef.current || activeMeetingIdRef.current !== targetMeetingId) return;
+      const failureMessage = presentMeetingActionFailure(err);
+      setEditError(failureMessage);
+      emitWebToast({ message: failureMessage, tone: "error" });
     } finally {
-      setSaveEditBusy(false);
+      if (editAbortRef.current === controller) {
+        editAbortRef.current = null;
+        if (mountedRef.current && activeMeetingIdRef.current === targetMeetingId) setSaveEditBusy(false);
+      }
     }
   };
+
+  const normalizeCitationText = (raw: string) =>
+    raw
+      .replace(/\*\*/g, "")
+      .replace(/`/g, "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .toLowerCase();
+
+  const normalizedCitations = useMemo(() => {
+    const list: Array<{ norm: string; cite: SummaryCitationItem }> = [];
+    const seen = new Set<string>();
+    for (const c of citations ?? []) {
+      if (!c.segmentId || !c.text.trim()) continue;
+      const norm = normalizeCitationText(c.text);
+      if (!norm || seen.has(norm)) continue;
+      seen.add(norm);
+      list.push({ norm, cite: c });
+    }
+    return list;
+  }, [citations]);
+
+  const citationForTopic = (item: ExecutiveSummaryTopic): SummaryCitationItem | undefined => {
+    if (!onSeekSegment || normalizedCitations.length === 0) return undefined;
+    const candidates = [normalizeCitationText(item.body)];
+    if (item.topic) {
+      candidates.push(normalizeCitationText(`${item.topic}: ${item.body}`));
+      candidates.push(normalizeCitationText(`${item.topic} ${item.body}`));
+    }
+    // 1. Exact normalized match first.
+    for (const cand of candidates) {
+      if (!cand) continue;
+      const exact = normalizedCitations.find((entry) => entry.norm === cand);
+      if (exact) return exact.cite;
+    }
+    // 2. Prefix match handles long claims whose persisted metadata text was capped for 16KB safety.
+    for (const cand of candidates) {
+      if (!cand) continue;
+      const prefix = normalizedCitations.find(
+        (entry) =>
+          (entry.norm.length >= 24 && cand.startsWith(entry.norm)) ||
+          (cand.length >= 24 && entry.norm.startsWith(cand)),
+      );
+      if (prefix) return prefix.cite;
+    }
+    return undefined;
+  };
+
+  const markdownStripCitations = useMemo(() => {
+    if (parsed.kind !== "markdown" || normalizedCitations.length === 0) return [];
+    const normMd = normalizeCitationText(
+      parsed.markdown
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+        .replace(/^#{1,6}\s+/gm, "")
+        .replace(/^[-*•]\s+/gm, ""),
+    );
+    const matched: SummaryCitationItem[] = [];
+    const seenStrip = new Set<string>();
+    for (const { norm, cite } of normalizedCitations) {
+      const titleNorm = cite.title ? normalizeCitationText(cite.title) : "";
+      const prefix = norm.length >= 24 ? norm.slice(0, 24) : norm;
+      const appearsInSummary =
+        (norm && normMd.includes(norm)) ||
+        (prefix.length >= 16 && normMd.includes(prefix)) ||
+        (titleNorm.length >= 3 && normMd.includes(titleNorm));
+      if (!appearsInSummary) continue;
+      const stripKey = `${cite.segmentId}:${titleNorm}`;
+      if (seenStrip.has(stripKey)) continue;
+      seenStrip.add(stripKey);
+      matched.push(cite);
+    }
+    return matched;
+  }, [normalizedCitations, parsed]);
 
   const visibleTopics =
     parsed.kind === "topics"
@@ -241,38 +446,79 @@ export function MeetingExecutiveSummary({
                 <button
                   type="button"
                   className={styles.summaryActBtn}
+                  disabled={processingBusy}
                   onClick={openEditor}
                 >
                   Edit
                 </button>
               )}
-              {!meetingsOnly && (
+              {phase === "post" && canEdit && canRegenerate && !meetingsOnly && (
                 <button
                   type="button"
                   className={styles.summaryActBtn}
-                  disabled={savingWiki}
-                  onClick={() => void handleSaveWiki()}
+                  disabled={processingBusy}
+                  title="Regenerate grounded summary, chapters, decisions, and action items from the transcript"
+                  onClick={handleRegenerateClick}
                 >
-                  {savingWiki ? "Saving…" : savedWiki ? "Saved" : "Save to Wiki"}
+                  {processingBusy ? "Regenerating…" : "Regenerate"}
                 </button>
               )}
               {!meetingsOnly && (
-                <button
-                  type="button"
-                  className={styles.summaryActBtn}
-                  title="Ask Tina to rewrite this executive summary"
-                  onClick={() =>
-                    onAskRewrite(
-                      "Rewrite the executive summary for this meeting in clear, concise English with structured topics (- **Topic:** summary), key decisions, and next steps.",
-                    )
-                  }
-                >
-                  Rewrite
-                </button>
+                <div className={styles.menuWrap} ref={summaryMenuRef}>
+                  <button
+                    ref={summaryMenuBtnRef}
+                    type="button"
+                    className={`${styles.summaryActBtn} ${styles.summaryMoreBtn}`}
+                    aria-label="More summary actions"
+                    aria-haspopup="menu"
+                    aria-expanded={summaryMenuOpen}
+                    title="More summary actions"
+                    disabled={processingBusy}
+                    onClick={() => setSummaryMenuOpen((v) => !v)}
+                  >
+                    <WebIcon name="moreHorizontal" size={14} />
+                  </button>
+                  {summaryMenuOpen && (
+                    <div
+                      className={`${styles.menuPop} ${styles.summaryMenuPop}`}
+                      role="menu"
+                      aria-label="More summary actions"
+                    >
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className={styles.menuItem}
+                        disabled={processingBusy}
+                        onClick={() => {
+                          setSummaryMenuOpen(false);
+                          onAskRewrite(
+                            `Rewrite the executive summary for this meeting in the meeting's primary language (or clear, concise English if mixed) with structured topics (- **Topic:** summary), key decisions, and next steps.${meetingTypeGuidance ? ` ${meetingTypeGuidance}` : ""}`,
+                          );
+                        }}
+                      >
+                        <WebIcon name="sparkleSmall" size={14} />
+                        <span>Rewrite with Ask Tina</span>
+                      </button>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className={styles.menuItem}
+                        disabled={savingWiki || processingBusy}
+                        onClick={() => {
+                          setSummaryMenuOpen(false);
+                          void handleSaveWiki();
+                        }}
+                      >
+                        <WebIcon name={savedWiki ? "check" : "bookOpen"} size={14} />
+                        <span>{savingWiki ? "Saving…" : savedWiki ? "Saved to Wiki" : "Save to Wiki"}</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
               )}
             </>
           )}
-          {phase === "post" && !summaryText && !editing && (
+          {phase === "post" && canEdit && canRegenerate && !meetingsOnly && !summaryText && !editing && (
             <button
               type="button"
               className={styles.ghostBtn}
@@ -284,6 +530,40 @@ export function MeetingExecutiveSummary({
           )}
         </div>
       </div>
+
+      {processingBusy && !editing && (
+        <div className={styles.summaryRegenStatus} role="status" aria-live="polite">
+          <span className={styles.summaryRegenDot} aria-hidden="true" />
+          <span>Regenerating grounded summary, chapters, decisions, and action items…</span>
+        </div>
+      )}
+
+      {confirmRegenerate && manuallyEdited && !editing && !processingBusy && (
+        <div className={styles.summaryConfirmBar} role="region" aria-label="Confirm summary regeneration">
+          <p className={styles.summaryConfirmText}>
+            You edited this summary manually. Regenerating will replace it with a fresh AI recap from the transcript.
+          </p>
+          <div className={styles.summaryConfirmActions}>
+            <button
+              type="button"
+              className={styles.primaryBtn}
+              onClick={() => {
+                setConfirmRegenerate(false);
+                onGenerateAiNotes();
+              }}
+            >
+              Replace summary
+            </button>
+            <button
+              type="button"
+              className={styles.ghostBtn}
+              onClick={() => setConfirmRegenerate(false)}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
 
       {editing ? (
         <div className={styles.summaryEditWrap}>
@@ -300,6 +580,16 @@ export function MeetingExecutiveSummary({
             onChange={(e) => {
               setEditDraft(e.target.value);
               if (editError) setEditError("");
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && !saveEditBusy) {
+                e.preventDefault();
+                setEditing(false);
+                setEditError("");
+              } else if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !saveEditBusy) {
+                e.preventDefault();
+                void submitEdit();
+              }
             }}
           />
           <div className={styles.summaryEditFoot}>
@@ -334,25 +624,58 @@ export function MeetingExecutiveSummary({
         </div>
       ) : summaryText ? (
         parsed.kind === "topics" ? (
-          <div className={styles.summaryBriefBody}>
+          <div
+            className={`${styles.summaryBriefBody} ${processingBusy ? styles.summaryBriefBusy : ""}`}
+            aria-busy={processingBusy || undefined}
+          >
             {parsed.lead && <p className={styles.summaryLead}>{renderInlineText(parsed.lead)}</p>}
             {useDefinitionList ? (
               <dl className={styles.summaryTopicList}>
-                {visibleTopics.map((item, idx) => (
-                  <div key={idx} className={styles.summaryTopicRow}>
-                    <dt className={styles.summaryTopicTitle}>{item.topic}</dt>
-                    <dd className={styles.summaryTopicBody}>{renderInlineText(item.body)}</dd>
-                  </div>
-                ))}
+                {visibleTopics.map((item, idx) => {
+                  const cite = citationForTopic(item);
+                  return (
+                    <div key={idx} className={styles.summaryTopicRow}>
+                      <dt className={styles.summaryTopicTitle}>{item.topic}</dt>
+                      <dd className={styles.summaryTopicBody}>
+                        <span>{renderInlineText(item.body)}</span>
+                        {cite?.segmentId && onSeekSegment && (
+                          <button
+                            type="button"
+                            className={styles.summaryCiteBtn}
+                            aria-label={`Jump to source at ${cite.time || "transcript"}`}
+                            onClick={() => onSeekSegment(cite.segmentId!)}
+                          >
+                            <WebIcon name="play" size={9} />
+                            <span>{cite.time || "Jump"}</span>
+                          </button>
+                        )}
+                      </dd>
+                    </div>
+                  );
+                })}
               </dl>
             ) : (
               <ul className={styles.summaryPlainList}>
-                {visibleTopics.map((item, idx) => (
-                  <li key={idx} className={styles.summaryPlainItem}>
-                    {item.topic && <strong className={styles.summaryInlineTopic}>{item.topic}: </strong>}
-                    {renderInlineText(item.body)}
-                  </li>
-                ))}
+                {visibleTopics.map((item, idx) => {
+                  const cite = citationForTopic(item);
+                  return (
+                    <li key={idx} className={styles.summaryPlainItem}>
+                      {item.topic && <strong className={styles.summaryInlineTopic}>{item.topic}: </strong>}
+                      {renderInlineText(item.body)}
+                      {cite?.segmentId && onSeekSegment && (
+                        <button
+                          type="button"
+                          className={styles.summaryCiteBtn}
+                          aria-label={`Jump to source at ${cite.time || "transcript"}`}
+                          onClick={() => onSeekSegment(cite.segmentId!)}
+                        >
+                          <WebIcon name="play" size={9} />
+                          <span>{cite.time || "Jump"}</span>
+                        </button>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             )}
             {isLongTopics && (
@@ -367,12 +690,15 @@ export function MeetingExecutiveSummary({
                     ? "Show less"
                     : `Show ${hiddenTopicCount} more ${hiddenTopicCount === 1 ? "topic" : "topics"}`}
                 </span>
-                <WebIcon name={expanded ? "chevronDown" : "chevronRight"} size={12} />
+                <WebIcon name={expanded ? "chevronUp" : "chevronDown"} size={12} />
               </button>
             )}
           </div>
         ) : (
-          <div className={styles.summaryBriefBody}>
+          <div
+            className={`${styles.summaryBriefBody} ${processingBusy ? styles.summaryBriefBusy : ""}`}
+            aria-busy={processingBusy || undefined}
+          >
             <div
               className={`${styles.summaryMarkdown} ${
                 isLongMarkdown && !expanded ? styles.summaryMarkdownCollapsed : ""
@@ -388,8 +714,25 @@ export function MeetingExecutiveSummary({
                 onClick={() => setExpanded((v) => !v)}
               >
                 <span>{expanded ? "Show less" : "Show full summary"}</span>
-                <WebIcon name={expanded ? "chevronDown" : "chevronRight"} size={12} />
+                <WebIcon name={expanded ? "chevronUp" : "chevronDown"} size={12} />
               </button>
+            )}
+            {onSeekSegment && markdownStripCitations.length > 0 && (
+              <div className={styles.summaryCitationStrip} aria-label="Summary source timestamps">
+                <span className={styles.summaryCitationLabel}>Sources:</span>
+                {markdownStripCitations.map((cite, idx) => (
+                  <button
+                    key={`${cite.segmentId}-${idx}`}
+                    type="button"
+                    className={styles.summaryCiteBtn}
+                    aria-label={`Jump to source${cite.title ? ` (${cite.title})` : ""} at ${cite.time || "transcript"}`}
+                    onClick={() => onSeekSegment(cite.segmentId!)}
+                  >
+                    <WebIcon name="play" size={9} />
+                    <span>{cite.title ? `${cite.time || "Jump"} · ${cite.title}` : cite.time || "Jump"}</span>
+                  </button>
+                ))}
+              </div>
             )}
           </div>
         )

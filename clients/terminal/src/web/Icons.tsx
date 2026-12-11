@@ -99,18 +99,33 @@ const ICONS: Record<WebIconName, ReactElement | LucideIcon> = {
   home: House,
   tinaAsk: (
     <>
-      <path d="M6 3h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H9l-5 3V5a2 2 0 0 1 2-2Z" />
-      <path d="M12 7.4 13.15 10.25 16 11.4 13.15 12.55 12 15.4 10.85 12.55 8 11.4 10.85 10.25Z" />
+      <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+      <path d="M19 3v4" />
+      <path d="M21 5h-4" />
     </>
   ),
   video: Video,
   tasks: (
     <>
-      <path d="M4 7h10M4 12h7M4 17h10" />
-      <path d="m15.5 16.5 1.8 1.8 3.2-3.6" />
+      <rect x="3" y="5" width="6" height="6" rx="1" />
+      <path d="m3 17 2 2 4-4" />
+      <path d="M13 6h8" />
+      <path d="M13 12h8" />
+      <path d="M13 18h8" />
     </>
   ),
-  skills: <path d="M12 3.5 13.7 9l5.5 1.7-5.5 1.7L12 18l-1.7-5.6L4.8 10.7 10.3 9 12 3.5Z" />,
+  skills: (
+    <>
+      <path d="M12 2v4" />
+      <path d="m16.2 7.8 2.9-2.9" />
+      <path d="M18 12h4" />
+      <path d="m16.2 16.2 2.9 2.9" />
+      <path d="M12 18v4" />
+      <path d="m4.9 19.1 2.9-2.9" />
+      <path d="M2 12h4" />
+      <path d="m4.9 4.9 2.9 2.9" />
+    </>
+  ),
   settings: Settings,
   search: Search,
   capture: (

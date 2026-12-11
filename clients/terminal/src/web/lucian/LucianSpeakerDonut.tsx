@@ -18,7 +18,7 @@ export function LucianSpeakerDonut({
   activeSpeaker,
   onSelectSpeaker,
 }: {
-  speakers: SpeakerTalkStat[];
+  speakers: Array<Pick<SpeakerTalkStat, "speaker" | "durationMs" | "sharePct" | "words" | "wpm" | "turns" | "color">>;
   activeSpeaker: string;
   onSelectSpeaker: (speaker: string) => void;
 }) {
@@ -88,6 +88,43 @@ export function LucianSpeakerDonut({
   }, [hoveredIdx, includedTotalMs]);
 
   if (speakers.length === 0) return null;
+
+  // Single-speaker compact mode: avoids a 176x176 monochrome ring and filters speaker on click
+  if (speakers.length === 1) {
+    const solo = speakers[0];
+    const isFilterSelected = activeSpeaker === solo.speaker;
+    return (
+      <div className="ux u097 u097-single" data-testid="lucian-speaker-donut">
+        <button
+          type="button"
+          className={`u097-soloCard ${isFilterSelected ? "is-filter" : ""}`}
+          style={{ "--c": solo.color } as React.CSSProperties}
+          aria-pressed={isFilterSelected}
+          title={
+            isFilterSelected
+              ? `Clear speaker filter (${solo.speaker})`
+              : `Filter transcript by ${solo.speaker}`
+          }
+          onClick={() => onSelectSpeaker(isFilterSelected ? "" : solo.speaker)}
+        >
+          <div className="u097-soloTop">
+            <span className="u097-soloWho">
+              <i aria-hidden="true" />
+              <span className="u097-nm">{solo.speaker}</span>
+            </span>
+            <span className="u097-soloDur">{formatTalkDuration(solo.durationMs)}</span>
+          </div>
+          <div className="u097-soloBar" aria-hidden="true">
+            <span style={{ background: solo.color }} />
+          </div>
+          <div className="u097-soloMeta">
+            <span>1 speaker · 100%</span>
+            <span>{solo.wpm || 0} wpm</span>
+          </div>
+        </button>
+      </div>
+    );
+  }
 
   const includedCount = includedFlags.filter(Boolean).length;
 
@@ -168,7 +205,7 @@ export function LucianSpeakerDonut({
                     : undefined,
                 }}
                 onPointerEnter={() => setHoveredIdx(idx)}
-                onClick={() => toggleInclude(speaker.speaker)}
+                onClick={() => onSelectSpeaker(activeSpeaker === speaker.speaker ? "" : speaker.speaker)}
               />
             );
           })}

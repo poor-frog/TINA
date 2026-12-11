@@ -211,7 +211,7 @@ export function compileSlashPrompt(
     if (!rest) {
       return {
         kind: "error",
-        message: "Nhập chủ đề sau /research, ví dụ: /research So sánh các phương án kiến trúc hiện tại.",
+        message: "Add a topic after /research, e.g. /research Compare our current architecture options.",
       };
     }
     return { kind: "prompt", wirePrompt: trimmed, displayPrompt: trimmed, research: true };
@@ -221,7 +221,7 @@ export function compileSlashPrompt(
     if (!rest) {
       return {
         kind: "error",
-        message: "Nhập lịch và yêu cầu sau /routine, ví dụ: /routine Mỗi sáng thứ 2 lúc 9:00, tổng hợp việc tồn đọng.",
+        message: "Add a schedule and prompt after /routine, e.g. /routine Every Monday at 9:00, summarize open tasks.",
       };
     }
     return {
@@ -234,61 +234,66 @@ export function compileSlashPrompt(
 
   if (cmd === "recap" || cmd === "summary") {
     const scopeHint = opts.meetingTitle
-      ? `cuộc họp "${opts.meetingTitle}"`
-      : "cuộc họp gần nhất hoặc cuộc họp được đề cập";
-    const extra = rest ? ` Trọng tâm bổ sung: ${rest}` : "";
+      ? `the meeting "${opts.meetingTitle}"`
+      : "the latest or referenced meeting";
+    const extra = rest ? ` Additional focus: ${rest}` : "";
     return {
       kind: "prompt",
       displayPrompt: trimmed,
       research: false,
       wirePrompt:
-        `Hãy tổng kết ${scopeHint} theo cấu trúc rõ ràng gồm: (1) Tổng quan & chủ đề chính, ` +
-        `(2) Các quyết định đã chốt, (3) Việc cần làm (Action items kèm người phụ trách & hạn nếu có), ` +
-        `và (4) Câu hỏi mở / rủi ro. Chỉ dựa trên dữ liệu có căn cứ, không suy diễn.${extra}`,
+        `Summarize ${scopeHint} in a clear structure covering: (1) Overview & main topics, ` +
+        `(2) Confirmed decisions, (3) Action items (with owners & due dates if stated), ` +
+        `and (4) Open questions / risks. Ground strictly in available evidence without speculation, ` +
+        `and respond in the user's language.${extra}`,
     };
   }
 
   if (cmd === "prep" || cmd === "brief") {
     const scopeHint = opts.meetingTitle
-      ? `cuộc họp "${opts.meetingTitle}"`
-      : "cuộc họp sắp tới (hoặc chủ đề được nhắc)";
-    const extra = rest ? ` Yêu cầu cụ thể: ${rest}` : "";
+      ? `the meeting "${opts.meetingTitle}"`
+      : "the upcoming meeting (or referenced topic)";
+    const extra = rest ? ` Specific request: ${rest}` : "";
     return {
       kind: "prompt",
       displayPrompt: trimmed,
       research: false,
       wirePrompt:
-        `Hãy soạn Pre-meeting Brief cho ${scopeHint}, gồm: mục tiêu buổi họp, bối cảnh liên quan từ các cuộc họp ` +
-        `và tài liệu Knowledge trước đó, đề xuất agenda gọn, và danh sách câu hỏi/quyết định cần chốt.${extra}`,
+        `Prepare a Pre-meeting Brief for ${scopeHint}, including: meeting objective, relevant context ` +
+        `from prior meetings and Knowledge documents, a concise proposed agenda, and key questions/decisions ` +
+        `to resolve. Respond in the user's language.${extra}`,
     };
   }
 
   if (cmd === "tasks" || cmd === "actions") {
-    const extra = rest ? ` Yêu cầu cụ thể: ${rest}` : "";
+    const extra = rest ? ` Specific request: ${rest}` : "";
     return {
       kind: "prompt",
       displayPrompt: trimmed,
       research: false,
       wirePrompt:
-        `Hãy rà soát các việc cần làm đang mở trong workspace và/hoặc trích xuất các action items mới từ ngữ cảnh cuộc họp/tài liệu hiện tại ` +
-        `(liệt kê rõ người phụ trách, mức ưu tiên, hạn chót nếu có và đề xuất bước tiếp theo).${extra}`,
+        `Review open tasks in the workspace and/or extract new action items from the current meeting/document ` +
+        `context (list owners, priorities, due dates where available, and suggested next steps). ` +
+        `Respond in the user's language.${extra}`,
     };
   }
 
   if (cmd === "draft") {
     const targetHint = opts.meetingTitle
-      ? `dựa trên cuộc họp "${opts.meetingTitle}"`
+      ? `based on the meeting "${opts.meetingTitle}"`
       : opts.docPath
-        ? `dựa trên tài liệu "${opts.docPath}"`
-        : "dựa trên ngữ cảnh hiện có";
+        ? `based on the document "${opts.docPath}"`
+        : "based on the available context";
     const extra = rest
       ? rest
-      : "một email follow-up chuyên nghiệp và súc tích tóm tắt quyết định cùng các bước tiếp theo";
+      : "a concise, professional follow-up email summarizing key decisions and next steps";
     return {
       kind: "prompt",
       displayPrompt: trimmed,
       research: false,
-      wirePrompt: `Hãy soạn thảo ${extra} (${targetHint}). Trình bày rõ ràng, sẵn sàng gửi hoặc lưu ngay.`,
+      wirePrompt:
+        `Draft ${extra} (${targetHint}). Present it clearly so it is ready to send or save, ` +
+        `and respond in the user's language.`,
     };
   }
 

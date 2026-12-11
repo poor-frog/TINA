@@ -113,15 +113,17 @@ describe("MeetingExecutiveSummary component", () => {
     expect(section.querySelector("code")?.textContent).toBe("Redis");
     expect(section.querySelector("strong")?.textContent).toBe("S3");
 
-    // 1. Save to Wiki
-    fireEvent.click(screen.getByRole("button", { name: /^Save to Wiki$/i }));
+    // 1. Save to Wiki (inside More summary actions overflow menu)
+    fireEvent.click(screen.getByRole("button", { name: "More summary actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Save to Wiki$/i }));
     await waitFor(() => expect(mockSaveWorkspaceDocument).toHaveBeenCalledTimes(1));
     const savedArg = mockSaveWorkspaceDocument.mock.calls[0]?.[0] as { path: string; content: string };
     expect(savedArg.path).toMatch(/^notes\/.*\.md$/);
     expect(savedArg.content).toContain("Product demo");
 
-    // 2. Rewrite via Ask Tina in English
-    fireEvent.click(screen.getByRole("button", { name: /^Rewrite$/i }));
+    // 2. Rewrite via Ask Tina in English (inside More summary actions overflow menu)
+    fireEvent.click(screen.getByRole("button", { name: "More summary actions" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Rewrite with Ask Tina$/i }));
     expect(onAskRewrite).toHaveBeenCalledWith(expect.stringContaining("English"));
 
     // 3. Inline Edit & Save via POST /api/meetings/67/annotate

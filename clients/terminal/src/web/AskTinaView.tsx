@@ -3,9 +3,8 @@
  *  MCP Tool Approval cards (`/api/chat/approval`), confirmed `/routine` creation, Copy/Share
  *  message actions, parsed context pills, and searchable `/api/sessions` history. */
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent } from "react";
-import { BookCheck, BookPlus, Check, Clock, Copy, PanelRightClose, PanelRightOpen, Paperclip } from "lucide-react";
+import { BookCheck, BookPlus, Paperclip } from "lucide-react";
 import { WebIcon } from "./Icons";
-import "./ask-action-icons.css";
 import { RoutineCreateDialog } from "./RoutineCreateDialog";
 import { AgentActivitySteps } from "./AgentActivitySteps";
 import { LucianThinkingText } from "./lucian/LucianThinkingText";
@@ -13,6 +12,11 @@ import { LucianToolApprovalCard } from "./lucian/LucianToolApprovalCard";
 import { LucianVoiceInputButton } from "./lucian/LucianVoiceInputButton";
 import { animatePromptSend, LucianPromptAction, LucianPromptBox } from "./lucian/LucianPromptBox";
 import { LucianSkeletonList } from "./lucian/LucianSkeletonCard";
+import { LucianExpandingSearchBar, highlightSearchMatch } from "./lucian/LucianExpandingSearchBar";
+import { LucianSessionHighlight } from "./lucian/LucianSessionHighlight";
+import { LucianUndoDeletePill, type PendingUndoDelete } from "./lucian/LucianUndoDeletePill";
+import { LucianHoldToDelete } from "./lucian/LucianHoldToDelete";
+import { LucianSessionContextMenu, type SessionContextMenuTarget } from "./lucian/LucianSessionContextMenu";
 import {
   LucianMentionChips,
   LucianMentionPopover,
@@ -47,14 +51,14 @@ import {
   syncAskSessionUrl,
   writeInflightAskTurn,
   writeStoredAskSession,
-  type InflightAskTurn,
 } from "./askSessionPersistence";
 import { emitWebToast } from "./lucian/webToast";
 import { Markdown } from "../ui-kit/Markdown";
 import { startStreamingDictation, type StreamingDictation } from "../ui-kit/micDictation";
 import { deleteSession, listSessions, sessionHistory, type SessionSummary } from "../surfaces/sessionsApi";
 import { listWorkspaceTree, readActiveSet } from "../surfaces/workspaceApi";
-import { streamChatTurn, type ChatPhase, type MeetingGrounding } from "../surfaces/chatStream";
+import type { MeetingGrounding } from "../surfaces/chatStream";
+import { useResumableChatStream } from "./useResumableChatStream";
 import { isRoutineCommand, routineDescription, stripContextBlocks } from "../surfaces/chat";
 import { ApiError, presentError } from "../surfaces/apiClient";
 import type { FocusPayload, MeetingFocus } from "../surfaces/chatContext";
@@ -148,6 +152,26 @@ function conversationTitle(title?: string | null): string {
 
 export type AskActivityStatus = "idle" | "busy" | "approval";
 
+function TinaBrandMark({ width = 22, height = 24 }: { width?: number; height?: number }) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      width={width}
+      height={height}
+      viewBox="0 0 104 112"
+      aria-hidden="true"
+      className="tina-web-brand-mark"
+    >
+      <g fill="#176B5B">
+        <path d="M22 12h52c10 0 18 8 18 18v34c0 10-8 18-18 18H42L22 98V82C12 82 4 74 4 64V30c0-10 8-18 18-18Z" />
+      </g>
+      <g stroke="#FFFFFF">
+        <path d="M29 35h38M48 35v30" fill="none" strokeWidth="9" strokeLinecap="round" />
+      </g>
+    </svg>
+  );
+}
+
 export function AskTinaView({
   meetings,
   initialPrompt,
@@ -175,44 +199,112 @@ export function AskTinaView({
   const [draft, setDraft] = useState("");
   const [selectedMeetingId, setSelectedMeetingId] = useState<string>("");
   const [includeSchedule, setIncludeSchedule] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const includeScheduleRef = useRef(includeSchedule);
+  includeScheduleRef.current = includeSchedule;
   const [uploading, setUploading] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
-  const [phase, setPhase] = useState<ChatPhase | null>(null);
   const [dictating, setDictating] = useState(false);
   const [sessionError, setSessionError] = useState<string | null>(null);
+  const [sessionHistoryFailed, setSessionHistoryFailed] = useState(false);
   const [sessionListError, setSessionListError] = useState<string | null>(null);
   const [sessionListLoading, setSessionListLoading] = useState(true);
   const [actionFeedback, setActionFeedback] = useState<Record<string, string>>({});
   const [savingMsgIds, setSavingMsgIds] = useState<Record<string, boolean>>({});
-  const [confirmDeleteSession, setConfirmDeleteSession] = useState<string | null>(null);
   const [deletingSessions, setDeletingSessions] = useState<Record<string, boolean>>({});
-  const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [clearingAll, setClearingAll] = useState(false);
-  const [fullHistoryCollapsed, setFullHistoryCollapsed] = useState(false);
+  const [pendingUndoDelete, setPendingUndoDelete] = useState<PendingUndoDelete | null>(null);
+  const pendingUndoDeleteRef = useRef<PendingUndoDelete | null>(null);
+  pendingUndoDeleteRef.current = pendingUndoDelete;
+  const [restoredSessionId, setRestoredSessionId] = useState<string | null>(null);
+  const [undoAnnouncement, setUndoAnnouncement] = useState<{ text: string; seq: number }>({
+    text: "",
+    seq: 0,
+  });
+  const [contextMenu, setContextMenu] = useState<SessionContextMenuTarget | null>(null);
+  const undoTokenRef = useRef(0);
+  const deletedWasActiveRef = useRef<string | null>(null);
+  const restoredTimerRef = useRef<number | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const longPressResetTimerRef = useRef<number | null>(null);
+  const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
+  const longPressTriggeredRef = useRef<{ sessionId: string; at: number } | null>(null);
+  const feedbackTimersRef = useRef<Map<string, number>>(new Map());
+  const [narrowHistoryViewport, setNarrowHistoryViewport] = useState<boolean>(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(max-width: 960px)").matches
+      : false,
+  );
+  const [fullHistoryCollapsed, setFullHistoryCollapsed] = useState<boolean>(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(max-width: 960px)").matches
+      : false,
+  );
   const [homeHistoryOpen, setHomeHistoryOpen] = useState(false);
-  const [animateDockIcon, setAnimateDockIcon] = useState(false);
   const inHomePanel = Boolean(homePanel);
   const sidebarCollapsed = inHomePanel ? !homeHistoryOpen : fullHistoryCollapsed;
+  const mobileHistoryDrawer = !inHomePanel && narrowHistoryViewport && !fullHistoryCollapsed;
   const historyOverlay = inHomePanel && homeHistoryOpen;
   const historyId = useId();
+  const scopeMenuId = useId();
   const historyToggleRef = useRef<HTMLButtonElement>(null);
+  const fullHistoryToggleRef = useRef<HTMLButtonElement>(null);
   const historySearchRef = useRef<HTMLInputElement>(null);
+  const historyNewBtnRef = useRef<HTMLButtonElement>(null);
+  const sessionListRef = useRef<HTMLDivElement>(null);
   const panelTitleRef = useRef<HTMLHeadingElement>(null);
+  const scopeTriggerRef = useRef<HTMLButtonElement>(null);
+  const scopeMenuRef = useRef<HTMLDivElement>(null);
+  const sessionListSeqRef = useRef(0);
+  const draftRef = useRef(draft);
+  draftRef.current = draft;
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mql = window.matchMedia("(max-width: 960px)");
+    const onChange = (e: MediaQueryListEvent) => {
+      setNarrowHistoryViewport(e.matches);
+      if (e.matches) setFullHistoryCollapsed(true);
+    };
+    setNarrowHistoryViewport(mql.matches);
+    if (mql.matches) setFullHistoryCollapsed(true);
+    mql.addEventListener?.("change", onChange);
+    return () => mql.removeEventListener?.("change", onChange);
+  }, []);
 
   useEffect(() => {
     if (inHomePanel) panelTitleRef.current?.focus({ preventScroll: true });
-    else {
-      setHomeHistoryOpen(false);
-      setAnimateDockIcon(false);
-    }
+    else setHomeHistoryOpen(false);
   }, [inHomePanel]);
 
   useEffect(() => {
-    if (historyOverlay) historySearchRef.current?.focus({ preventScroll: true });
-  }, [historyOverlay]);
+    if (!historyOverlay) return;
+    const target = sessionQuery.trim() ? historySearchRef.current : historyNewBtnRef.current;
+    target?.focus({ preventScroll: true });
+  }, [historyOverlay]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!mobileHistoryDrawer) return;
+    const target = sessionQuery.trim() ? historySearchRef.current : historyNewBtnRef.current;
+    target?.focus({ preventScroll: true });
+  }, [mobileHistoryDrawer]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    const feedbackTimers = feedbackTimersRef.current;
+    return () => {
+      if (restoredTimerRef.current !== null) window.clearTimeout(restoredTimerRef.current);
+      if (longPressTimerRef.current !== null) window.clearTimeout(longPressTimerRef.current);
+      if (longPressResetTimerRef.current !== null) window.clearTimeout(longPressResetTimerRef.current);
+      feedbackTimers.forEach((timerId) => window.clearTimeout(timerId));
+      feedbackTimers.clear();
+      const pending = pendingUndoDeleteRef.current;
+      if (pending) {
+        pendingUndoDeleteRef.current = null;
+        void deleteSession(pending.id).catch(() => {});
+      }
+    };
+  }, []);
   const [scopeMenuOpen, setScopeMenuOpen] = useState(false);
   const [showScrollDown, setShowScrollDown] = useState(false);
   const [workspaceDocs, setWorkspaceDocs] = useState<string[]>([]);
@@ -220,10 +312,12 @@ export function AskTinaView({
   const [mentionedTargets, setMentionedTargets] = useState<MentionTarget[]>([]);
   const [routineRequest, setRoutineRequest] = useState<string | null>(null);
 
-  const abortRef = useRef<AbortController | null>(null);
   const historyRef = useRef<AbortController | null>(null);
   const initialPromptSessionRef = useRef<{ prompt: AskTinaPrompt; session: string } | null>(null);
   const dictRef = useRef<StreamingDictation | null>(null);
+  const stoppingDictRef = useRef<StreamingDictation | null>(null);
+  const micStartTokenRef = useRef(0);
+  const micStartingRef = useRef(false);
   const endRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const isNearBottomRef = useRef(true);
@@ -238,26 +332,84 @@ export function AskTinaView({
   isActiveRef.current = isActive;
   const activeSessionRef = useRef<string>(activeSession);
   activeSessionRef.current = activeSession;
-  const inflightRef = useRef<InflightAskTurn | null>(null);
   const savingMsgIdsRef = useRef<Record<string, boolean>>({});
   const submitComposerRef = useRef<() => void>(() => undefined);
   const sendInstantSlashRef = useRef<(cmd: SlashCommandDef) => void>(() => undefined);
 
   const loadSessionList = useCallback(() => {
+    const seq = ++sessionListSeqRef.current;
     setSessionListLoading(true);
     void listSessions()
       .then((rows) => {
-        setSessions(rows);
+        if (seq !== sessionListSeqRef.current) return;
+        // Hide ephemeral single-shot Meeting AI Skill runs (`skill-*`) so they don't clutter Ask Tina history.
+        setSessions(rows.filter((row) => !row.session.startsWith("skill-")));
         setSessionListError(null);
       })
       .catch((err: unknown) => {
+        if (seq !== sessionListSeqRef.current) return;
         const { headline } = presentError(err);
         const unavailable = err instanceof ApiError && err.status === 404 &&
           err.detail === "agent endpoints are disabled in meetings mode";
         setSessionListError(unavailable ? "Chat history is unavailable for this account." : headline);
       })
-      .finally(() => setSessionListLoading(false));
+      .finally(() => {
+        if (seq === sessionListSeqRef.current) setSessionListLoading(false);
+      });
   }, []);
+
+  const {
+    busy,
+    setBusy,
+    phase,
+    setPhase,
+    abortRef,
+    inflightRef,
+    persistedTurnCountRef,
+    runStream: runChatStream,
+    respondToApproval: respondToStreamApproval,
+    stopStream,
+    abortPreservingInflight,
+  } = useResumableChatStream<ChatMessage>({
+    setMessages,
+    messagesRef,
+    writeInflight: (_scopeKey, snapshot) => writeInflightAskTurn(snapshot),
+    rejectedMessage: "Workspace governance rejected changes from this turn.",
+    modelFailureFallback: "Model inference failed. Check Settings → Models.",
+    isScopeStillActive: (expectedSession) => !expectedSession || activeSessionRef.current === expectedSession,
+    onApprovalRequest: () => {
+      if (!isActiveRef.current) {
+        emitWebToast({ message: "Tina needs your approval in Ask Tina", tone: "info" });
+      }
+    },
+    onApprovalResolved: (resolved) => {
+      emitWebToast({
+        message:
+          resolved.outcome === "approved"
+            ? "Tool action approved"
+            : resolved.outcome === "denied"
+              ? "Tool action denied"
+              : `Tool approval ${resolved.outcome}`,
+        tone: resolved.outcome === "approved" ? "success" : "info",
+      });
+    },
+    onCommit: () => {
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("tina:tasks-changed"));
+      }
+    },
+    onTurnComplete: ({ sawTurnError, aborted }) => {
+      loadSessionList();
+      if (!aborted && !isActiveRef.current) {
+        emitWebToast({
+          message: sawTurnError
+            ? "Ask Tina encountered an error"
+            : "Tina finished replying in Ask Tina",
+          tone: sawTurnError ? "error" : "success",
+        });
+      }
+    },
+  });
 
   useEffect(() => {
     loadSessionList();
@@ -276,32 +428,48 @@ export function AskTinaView({
       .catch(() => undefined);
     return () => {
       mounted = false;
-      abortRef.current?.abort();
-      abortRef.current = null;
+      micStartTokenRef.current += 1;
+      micStartingRef.current = false;
+      abortPreservingInflight();
       historyRef.current?.abort();
       historyRef.current = null;
       dictRef.current?.cancel();
+      dictRef.current = null;
+      stoppingDictRef.current?.cancel();
+      stoppingDictRef.current = null;
       for (const att of attachmentsRef.current) {
         if (att.previewUrl) URL.revokeObjectURL(att.previewUrl);
       }
     };
-  }, [loadSessionList]);
+  }, [abortPreservingInflight, loadSessionList]);
 
   useEffect(() => {
     if (!scopeMenuOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
+    const focusTimer = window.setTimeout(() => {
+      const selected =
+        scopeMenuRef.current?.querySelector<HTMLButtonElement>('[role="option"][aria-selected="true"]') ??
+        scopeMenuRef.current?.querySelector<HTMLButtonElement>('[role="option"]');
+      selected?.focus({ preventScroll: true });
+    }, 0);
+    const onPointerDown = (e: PointerEvent) => {
       if (scopeWrapRef.current && !scopeWrapRef.current.contains(e.target as Node)) {
         setScopeMenuOpen(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setScopeMenuOpen(false);
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        setScopeMenuOpen(false);
+        scopeTriggerRef.current?.focus({ preventScroll: true });
+      }
     };
-    window.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown, true);
     return () => {
-      window.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
+      window.clearTimeout(focusTimer);
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [scopeMenuOpen]);
 
@@ -322,27 +490,32 @@ export function AskTinaView({
 
   useEffect(() => {
     if (!isNearBottomRef.current) return;
-    endRef.current?.scrollIntoView?.({ behavior: "smooth", block: "end" });
-  }, [messages, phase]);
+    endRef.current?.scrollIntoView?.({ behavior: busy ? "auto" : "smooth", block: "end" });
+  }, [busy, messages, phase]);
 
   useEffect(() => {
     const el = composerRef.current;
-    if (!el) return;
+    if (!el || !isActive) return;
     const previousHeight = el.offsetHeight;
     el.style.transition = "none";
     el.style.height = "auto";
     const height = Math.min(el.scrollHeight, 180);
-    el.style.height = previousHeight + "px";
+    if (height === previousHeight || previousHeight === 0) {
+      el.style.height = height > 0 ? `${height}px` : "";
+      el.style.transition = "";
+      return;
+    }
+    el.style.height = `${previousHeight}px`;
     void el.offsetHeight;
     el.style.transition = "";
-    el.style.height = height + "px";
+    el.style.height = `${height}px`;
   }, [draft, isActive]);
 
   const filteredSessions = useMemo(() => {
     const q = sessionQuery.trim().toLowerCase();
     if (!q) return sessions;
     return sessions.filter((s) =>
-      `${conversationTitle(s.title)} ${s.session} ${formatSessionStamp(s.last_active || s.created)}`
+      `${conversationTitle(s.title)} ${formatSessionStamp(s.last_active || s.created)}`
         .toLowerCase()
         .includes(q),
     );
@@ -367,12 +540,22 @@ export function AskTinaView({
     [meetings, selectedMeetingId],
   );
 
-  const latestRecording = meetings.reduce<MeetingMock | undefined>((latest, meeting) => {
-    if (meeting.status !== "past" || !meeting.has_recording) return latest;
-    const stamp = meeting.end_time ?? meeting.start_time ?? "";
-    const latestStamp = latest?.end_time ?? latest?.start_time ?? "";
-    return !latest || stamp > latestStamp ? meeting : latest;
-  }, undefined);
+  const latestRecording = useMemo(
+    () =>
+      meetings.reduce<MeetingMock | undefined>((latest, meeting) => {
+        if (meeting.status !== "past" || !meeting.has_recording) return latest;
+        if (!latest) return meeting;
+        const rawStamp = meeting.end_time ?? meeting.start_time ?? "";
+        const rawLatest = latest.end_time ?? latest.start_time ?? "";
+        const ts = Date.parse(rawStamp);
+        const latestTs = Date.parse(rawLatest);
+        if (Number.isFinite(ts) && Number.isFinite(latestTs)) {
+          return ts > latestTs ? meeting : latest;
+        }
+        return rawStamp > rawLatest ? meeting : latest;
+      }, undefined),
+    [meetings],
+  );
 
   const suggestedMeeting = selectedMeeting ?? latestRecording;
 
@@ -427,7 +610,7 @@ export function AskTinaView({
     const next: PendingAttachment[] = [];
     for (const file of incoming) {
       if (file.size > MAX_COMPOSER_FILE_BYTES) {
-        emitWebToast({ message: `File “${file.name}” vượt quá giới hạn 25 MB.`, tone: "error" });
+        emitWebToast({ message: `File “${file.name}” exceeds the 25 MB limit.`, tone: "error" });
         continue;
       }
       const isImage = file.type.startsWith("image/");
@@ -442,37 +625,93 @@ export function AskTinaView({
       });
     }
     if (next.length === 0) return;
-    setAttachments((prev) => {
-      const remaining = Math.max(0, MAX_COMPOSER_FILES - prev.length);
-      if (remaining === 0) {
-        for (const a of next) if (a.previewUrl) URL.revokeObjectURL(a.previewUrl);
-        emitWebToast({ message: `Tối đa ${MAX_COMPOSER_FILES} tệp đính kèm mỗi lượt gửi.`, tone: "info" });
-        return prev;
-      }
-      const kept = next.slice(0, remaining);
-      for (const extra of next.slice(remaining)) {
-        if (extra.previewUrl) URL.revokeObjectURL(extra.previewUrl);
-      }
-      return [...prev, ...kept];
-    });
+    const prev = attachmentsRef.current;
+    const remaining = Math.max(0, MAX_COMPOSER_FILES - prev.length);
+    if (remaining === 0) {
+      for (const a of next) if (a.previewUrl) URL.revokeObjectURL(a.previewUrl);
+      emitWebToast({ message: `Up to ${MAX_COMPOSER_FILES} attachments per message.`, tone: "info" });
+      return;
+    }
+    const kept = next.slice(0, remaining);
+    const dropped = next.slice(remaining);
+    for (const extra of dropped) {
+      if (extra.previewUrl) URL.revokeObjectURL(extra.previewUrl);
+    }
+    if (dropped.length > 0) {
+      emitWebToast({
+        message: `Up to ${MAX_COMPOSER_FILES} attachments per message. Added ${kept.length} of ${next.length}.`,
+        tone: "info",
+      });
+    }
+    const updated = [...prev, ...kept];
+    attachmentsRef.current = updated;
+    setAttachments(updated);
   }, []);
 
   const removeAttachment = useCallback((id: string) => {
-    setAttachments((prev) => {
-      const found = prev.find((a) => a.id === id);
-      if (found?.previewUrl) URL.revokeObjectURL(found.previewUrl);
-      return prev.filter((a) => a.id !== id);
-    });
+    const prev = attachmentsRef.current;
+    const found = prev.find((a) => a.id === id);
+    if (!found) return;
+    if (found.previewUrl) URL.revokeObjectURL(found.previewUrl);
+    const updated = prev.filter((a) => a.id !== id);
+    attachmentsRef.current = updated;
+    setAttachments(updated);
   }, []);
 
   const clearAttachments = useCallback(() => {
-    setAttachments((prev) => {
-      for (const a of prev) {
-        if (a.previewUrl) URL.revokeObjectURL(a.previewUrl);
-      }
-      return [];
-    });
+    const prev = attachmentsRef.current;
+    for (const a of prev) {
+      if (a.previewUrl) URL.revokeObjectURL(a.previewUrl);
+    }
+    attachmentsRef.current = [];
+    setAttachments([]);
   }, []);
+
+  const switchSession = useCallback((sessionId: string, opts?: { persist?: boolean }) => {
+    const persist = opts?.persist ?? false;
+    inflightRef.current = null;
+    persistedTurnCountRef.current = 0;
+    writeInflightAskTurn(null);
+    abortRef.current?.abort();
+    abortRef.current = null;
+    historyRef.current?.abort();
+    historyRef.current = null;
+    setActiveSession(sessionId);
+    setSessionPersisted(persist);
+    if (persist) {
+      writeStoredAskSession(sessionId);
+      if (isActiveRef.current) syncAskSessionUrl(sessionId);
+    } else {
+      writeStoredAskSession(null);
+      if (isActiveRef.current) syncAskSessionUrl(null);
+    }
+    setMessages([]);
+    setSessionError(null);
+    setSessionHistoryFailed(false);
+    setBusy(false);
+    setPhase(null);
+    setHistoryLoading(false);
+  }, [abortRef, inflightRef, persistedTurnCountRef, setBusy, setPhase]);
+
+  const startFreshConversation = useCallback(
+    (opts?: { toast?: string }) => {
+      const nextId = newSessionId();
+      setContextMenu(null);
+      switchSession(nextId);
+      setDraft("");
+      setSelectedMeetingId("");
+      includeScheduleRef.current = false;
+      setIncludeSchedule(false);
+      setMentionedTargets([]);
+      clearAttachments();
+      closePickersRef.current();
+      if (opts?.toast) {
+        emitWebToast({ message: opts.toast, tone: "info" });
+      }
+      return nextId;
+    },
+    [clearAttachments, switchSession],
+  );
 
   const activeConversationTitle = useMemo(() => {
     const match = sessions.find((s) => s.session === activeSession);
@@ -485,7 +724,10 @@ export function AskTinaView({
 
   const setTransientFeedback = useCallback((msgId: string, label: string) => {
     setActionFeedback((cur) => ({ ...cur, [msgId]: label }));
-    window.setTimeout(() => {
+    const existing = feedbackTimersRef.current.get(msgId);
+    if (existing !== undefined) window.clearTimeout(existing);
+    const timerId = window.setTimeout(() => {
+      feedbackTimersRef.current.delete(msgId);
       setActionFeedback((cur) => {
         if (cur[msgId] !== label) return cur;
         const next = { ...cur };
@@ -493,6 +735,7 @@ export function AskTinaView({
         return next;
       });
     }, 2200);
+    feedbackTimersRef.current.set(msgId, timerId);
   }, []);
 
   const saveMessageToKnowledge = useCallback(
@@ -508,7 +751,7 @@ export function AskTinaView({
             : undefined;
         const { path } = await saveReplyToKnowledge({ replyText, titleHint });
         if (msgId) setTransientFeedback(msgId, "Saved");
-        emitWebToast({ message: `Đã lưu vào Knowledge: ${path}`, tone: "success" });
+        emitWebToast({ message: `Saved to Knowledge: ${path}`, tone: "success" });
         void listWorkspaceTree()
           .then((files) => {
             if (Array.isArray(files)) setWorkspaceDocs(files);
@@ -526,247 +769,6 @@ export function AskTinaView({
       }
     },
     [activeConversationTitle, setTransientFeedback],
-  );
-
-  const runChatStream = useCallback(
-    async (params: {
-      session: string;
-      agentId: string;
-      prompt: string;
-      displayPrompt: string;
-      active: unknown;
-      context?: Parameters<typeof streamChatTurn>[0]["context"];
-      research?: boolean;
-      priorTurnCount: number;
-      initialPartialText?: string;
-      initialOps?: string[];
-      resumeTurnId?: string;
-      initialLastEventId?: string | null;
-    }) => {
-      const {
-        session,
-        agentId,
-        prompt,
-        displayPrompt,
-        active,
-        context,
-        research,
-        priorTurnCount,
-        initialPartialText = "",
-        initialOps = [],
-        resumeTurnId,
-        initialLastEventId = null,
-      } = params;
-      setBusy(true);
-      setPhase(resumeTurnId ? "reconnecting" : "connecting");
-
-      const controller = new AbortController();
-      abortRef.current = controller;
-
-      let sawTurnError = false;
-      const persistInflight = (patch: Partial<InflightAskTurn>) => {
-        if (controller.signal.aborted || abortRef.current !== controller) return;
-        const base = inflightRef.current;
-        if (!base) return;
-        const next: InflightAskTurn = {
-          ...base,
-          ...patch,
-          partialText: (patch.partialText ?? base.partialText).slice(0, 120_000),
-          ops: (patch.ops ?? base.ops).slice(0, 64),
-        };
-        inflightRef.current = next;
-        writeInflightAskTurn(next);
-      };
-
-      try {
-        const result = await streamChatTurn(
-          {
-            prompt,
-            session,
-            active,
-            research,
-            context,
-          },
-          {
-            onTurnStart: (turnId) => {
-              if (controller.signal.aborted || abortRef.current !== controller) return;
-              const snapshot: InflightAskTurn = {
-                session,
-                turnId,
-                lastEventId: initialLastEventId,
-                prompt,
-                displayPrompt,
-                active,
-                context,
-                research,
-                priorTurnCount,
-                partialText: initialPartialText,
-                ops: [...initialOps],
-                startedAt: Date.now(),
-              };
-              inflightRef.current = snapshot;
-              writeInflightAskTurn(snapshot);
-            },
-            onCursor: (eventId) => {
-              persistInflight({ lastEventId: eventId });
-            },
-            onStarting: () => {
-              if (!controller.signal.aborted) setPhase("connecting");
-            },
-            onStatus: (nextPhase) => {
-              if (!controller.signal.aborted) setPhase(nextPhase);
-            },
-            onDelta: (chunk) => {
-              setMessages((prev) =>
-                prev.map((m) => (m.id === agentId ? { ...m, text: m.text + chunk } : m)),
-              );
-              if (inflightRef.current) {
-                persistInflight({ partialText: inflightRef.current.partialText + chunk });
-              }
-            },
-            onReply: (replyText) => {
-              setMessages((prev) =>
-                prev.map((m) => (m.id === agentId ? { ...m, text: replyText } : m)),
-              );
-              persistInflight({ partialText: replyText });
-            },
-            onMeetingGrounding: (grounding) => {
-              setMessages((prev) => prev.map((m) => (m.id === agentId ? { ...m, grounding } : m)));
-            },
-            onTool: (tool) => {
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === agentId ? { ...m, ops: [...(m.ops ?? []), tool] } : m,
-                ),
-              );
-              if (inflightRef.current) {
-                persistInflight({ ops: [...inflightRef.current.ops, tool] });
-              }
-            },
-            onApprovalRequest: (request) => {
-              setMessages((prev) =>
-                prev.map((m) => {
-                  if (m.id !== agentId) return m;
-                  if (m.approvals?.some((a) => a.approval_id === request.approval_id)) return m;
-                  return {
-                    ...m,
-                    approvals: [...(m.approvals ?? []), { ...request, status: "pending" }],
-                  };
-                }),
-              );
-              if (!isActiveRef.current) {
-                emitWebToast({ message: "Tina needs your approval in Ask Tina", tone: "info" });
-              }
-            },
-            onApprovalResolved: (resolved) => {
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === agentId
-                    ? {
-                        ...m,
-                        approvals: m.approvals?.map((a) =>
-                          a.approval_id === resolved.approval_id
-                            ? { ...a, status: resolved.outcome, error: undefined }
-                            : a,
-                        ),
-                      }
-                    : m,
-                ),
-              );
-              emitWebToast({
-                message:
-                  resolved.outcome === "approved"
-                    ? "Tool action approved"
-                    : resolved.outcome === "denied"
-                      ? "Tool action denied"
-                      : `Tool approval ${resolved.outcome}`,
-                tone: resolved.outcome === "approved" ? "success" : "info",
-              });
-            },
-            onCommit: (sha) => {
-              setMessages((prev) =>
-                prev.map((m) => (m.id === agentId ? { ...m, commit: sha || "saved" } : m)),
-              );
-              window.dispatchEvent(new Event("tina:tasks-changed"));
-            },
-            onRejected: () => {
-              sawTurnError = true;
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === agentId
-                    ? { ...m, error: "Workspace governance rejected changes from this turn." }
-                    : m,
-                ),
-              );
-            },
-            onModelFailure: (reply) => {
-              sawTurnError = true;
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === agentId
-                    ? { ...m, error: reply || "Model inference failed. Check Settings → Models." }
-                    : m,
-                ),
-              );
-            },
-            onError: (msg) => {
-              sawTurnError = true;
-              setMessages((prev) =>
-                prev.map((m) => (m.id === agentId ? { ...m, error: msg } : m)),
-              );
-            },
-          },
-          {
-            signal: controller.signal,
-            turnId: resumeTurnId,
-            initialLastEventId,
-          },
-        );
-        if (result && !result.aborted && !result.terminal && !controller.signal.aborted) {
-          sawTurnError = true;
-          const timeoutMsg = chatStreamTimeoutMessage(result.sawVisibleOutput, result.lastHttpStatus);
-          setMessages((prev) =>
-            prev.map((m) => (m.id === agentId && !m.error ? { ...m, error: timeoutMsg } : m)),
-          );
-        }
-      } catch (err) {
-        if (!controller.signal.aborted) {
-          sawTurnError = true;
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === agentId ? { ...m, error: presentError(err).headline } : m,
-            ),
-          );
-        }
-      } finally {
-        if (abortRef.current === controller) {
-          if (controller.signal.aborted) {
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === agentId && !m.text && !m.error && !(m.ops && m.ops.length > 0) && !(m.approvals && m.approvals.length > 0)
-                  ? { ...m, stopped: true }
-                  : m,
-              ),
-            );
-          }
-          abortRef.current = null;
-          inflightRef.current = null;
-          writeInflightAskTurn(null);
-          setBusy(false);
-          setPhase(null);
-          loadSessionList();
-          if (!controller.signal.aborted && !isActiveRef.current) {
-            emitWebToast({
-              message: sawTurnError
-                ? "Ask Tina encountered an error"
-                : "Tina finished replying in Ask Tina",
-              tone: sawTurnError ? "error" : "success",
-            });
-          }
-        }
-      }
-    },
-    [loadSessionList],
   );
 
   const sendMessage = useCallback(
@@ -798,40 +800,30 @@ export function AskTinaView({
       });
       if (compiled.kind === "instant") {
         if (compiled.commandId === "new") {
-          inflightRef.current = null;
-          writeInflightAskTurn(null);
-          writeStoredAskSession(null);
-          if (isActiveRef.current) syncAskSessionUrl(null);
-          setSessionPersisted(false);
-          setActiveSession(newSessionId());
-          setMessages([]);
-          setSessionError(null);
-          setBusy(false);
-          setPhase(null);
-          setHistoryLoading(false);
-          clearAttachments();
-          setMentionedTargets([]);
-          setIncludeSchedule(false);
-          emitWebToast({ message: "Đã mở cuộc trò chuyện mới", tone: "info" });
+          startFreshConversation({ toast: "Started a new conversation" });
         } else if (compiled.commandId === "schedule") {
-          setIncludeSchedule((cur) => {
-            const next = !cur;
-            if (!next) {
-              setMentionedTargets((prev) => prev.filter((m) => m.kind !== "schedule"));
-            }
-            emitWebToast({
-              message: next ? "Đã bật ngữ cảnh lịch họp hôm nay" : "Đã tắt ngữ cảnh lịch họp hôm nay",
-              tone: "info",
-            });
-            return next;
+          const next = !includeScheduleRef.current;
+          includeScheduleRef.current = next;
+          setIncludeSchedule(next);
+          if (!next) {
+            setMentionedTargets((prev) => prev.filter((m) => m.kind !== "schedule"));
+          }
+          emitWebToast({
+            message: next ? "Today's schedule context enabled" : "Today's schedule context disabled",
+            tone: "info",
           });
         } else if (compiled.commandId === "save") {
           const lastAgent = [...messagesRef.current].reverse().find((m) => m.role === "agent" && m.text.trim());
           if (!lastAgent) {
-            emitWebToast({ message: "Chưa có câu trả lời nào của Tina để lưu.", tone: "info" });
+            emitWebToast({ message: "No Tina reply to save yet.", tone: "info" });
           } else {
             void saveMessageToKnowledge(lastAgent.text, lastAgent.id);
           }
+        } else if (compiled.commandId === "cite") {
+          emitWebToast({
+            message: "Use /cite inside a meeting panel for transcript citations.",
+            tone: "info",
+          });
         }
         return;
       }
@@ -868,7 +860,7 @@ export function AskTinaView({
           }
         : focusOverride;
       const effectiveFocus: FocusPayload | null = meetingContext ?? mentionCtx.fallbackFocus ?? null;
-      const priorTurnCount = messagesRef.current.length;
+      const priorTurnCount = persistedTurnCountRef.current;
       const userId = `u-${Date.now()}`;
       const agentId = `a-${Date.now() + 1}`;
       setSessionPersisted(true);
@@ -894,6 +886,7 @@ export function AskTinaView({
         meetingContext?.status === "scheduled";
 
       await runChatStream({
+        scopeKey: "ask-tina",
         session: activeSession,
         agentId,
         prompt: wirePrompt,
@@ -913,92 +906,56 @@ export function AskTinaView({
         },
       });
     },
-    [activeSession, clearAttachments, includeSchedule, meetings, runChatStream, saveMessageToKnowledge, selectedMeetingId],
+    [activeSession, includeSchedule, meetings, runChatStream, saveMessageToKnowledge, selectedMeetingId, startFreshConversation],
   );
 
-  const respondToApproval = async (approvalId: string, decision: ToolApprovalDecision) => {
-    const turn = messagesRef.current.find(
-      (m) => m.role === "agent" && m.approvals?.some((a) => a.approval_id === approvalId),
-    );
-    const approval = turn?.approvals?.find((a) => a.approval_id === approvalId);
-    if (!turn || !approval || approval.status !== "pending") return;
+  const respondToApproval = (approvalId: string, decision: ToolApprovalDecision) =>
+    respondToStreamApproval(approvalId, decision, activeSession, activeSession);
 
-    setMessages((prev) =>
-      prev.map((m) =>
-        m.id === turn.id
-          ? {
-              ...m,
-              approvals: m.approvals?.map((a) =>
-                a.approval_id === approvalId ? { ...a, status: "submitting", error: undefined } : a,
-              ),
-            }
-          : m,
-      ),
-    );
-
+  const openSession = useCallback(async (sessionId: string) => {
+    if (pendingUndoDeleteRef.current?.id === sessionId) {
+      pendingUndoDeleteRef.current = null;
+      setPendingUndoDelete(null);
+    }
+    switchSession(sessionId, { persist: true });
+    const controller = new AbortController();
+    historyRef.current = controller;
+    setHistoryLoading(true);
     try {
-      const response = await fetch("/api/chat/approval", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          session: activeSession,
-          approval_id: approvalId,
-          turn_id: approval.turn_id,
-          decision,
-        }),
-      });
-      if (!response.ok) throw new Error(`Approval response failed (${response.status})`);
-    } catch {
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === turn.id
-            ? {
-                ...m,
-                approvals: m.approvals?.map((a) =>
-                  a.approval_id === approvalId && a.status === "submitting"
-                    ? { ...a, status: "pending", error: "Could not send your decision. Try again." }
-                    : a,
-                ),
-              }
-            : m,
-        ),
+      const hist = await sessionHistory(sessionId, controller.signal);
+      if (controller.signal.aborted) return;
+      persistedTurnCountRef.current = hist.turns.length;
+      setSessionHistoryFailed(false);
+      setMessages(
+        hist.turns.map((t, idx) => ({
+          id: `${sessionId}-${idx}`,
+          role: t.role === "user" ? "user" : "agent",
+          text: stripContextBlocks(t.text || ""),
+          commit: typeof t.commit === "string" ? t.commit : undefined,
+        })),
       );
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setSessionHistoryFailed(true);
+        setSessionError(presentError(err).headline);
+      }
+    } finally {
+      if (historyRef.current === controller) {
+        historyRef.current = null;
+        setHistoryLoading(false);
+      }
     }
-  };
+  }, [switchSession]);
 
-  const switchSession = useCallback((sessionId: string, opts?: { persist?: boolean }) => {
-    const persist = opts?.persist ?? false;
-    inflightRef.current = null;
-    writeInflightAskTurn(null);
-    abortRef.current?.abort();
-    abortRef.current = null;
-    historyRef.current?.abort();
-    historyRef.current = null;
-    setActiveSession(sessionId);
-    setSessionPersisted(persist);
-    if (persist) {
-      writeStoredAskSession(sessionId);
-      if (isActiveRef.current) syncAskSessionUrl(sessionId);
-    } else {
-      writeStoredAskSession(null);
-      if (isActiveRef.current) syncAskSessionUrl(null);
-    }
-    setMessages([]);
-    setSessionError(null);
-    setBusy(false);
-    setPhase(null);
-    setHistoryLoading(false);
-  }, []);
-
-  const handleDeleteSession = async (sessionId: string) => {
+  const handleDeleteSession = useCallback(async (sessionId: string) => {
     if (deletingSessions[sessionId] || clearingAll) return;
     setDeletingSessions((cur) => ({ ...cur, [sessionId]: true }));
     setSessionError(null);
     try {
       await deleteSession(sessionId);
+      sessionListSeqRef.current += 1;
       setSessions((prev) => prev.filter((row) => row.session !== sessionId));
-      setConfirmDeleteSession((cur) => (cur === sessionId ? null : cur));
-      if (activeSession === sessionId) {
+      if (activeSessionRef.current === sessionId) {
         switchSession(newSessionId());
       }
       emitWebToast({ message: "Conversation deleted", tone: "info" });
@@ -1011,32 +968,122 @@ export function AskTinaView({
         return next;
       });
     }
-  };
+  }, [clearingAll, deletingSessions, switchSession]);
+
+  const commitPendingDelete = useCallback(
+    (sessionId: string) => {
+      if (pendingUndoDeleteRef.current?.id === sessionId) {
+        pendingUndoDeleteRef.current = null;
+        setPendingUndoDelete(null);
+      }
+      if (deletedWasActiveRef.current === sessionId) {
+        deletedWasActiveRef.current = null;
+      }
+      void handleDeleteSession(sessionId);
+    },
+    [handleDeleteSession],
+  );
+
+  const stageDeleteSession = useCallback(
+    (sessionId: string, title: string, viaKeyboard: boolean) => {
+      if (deletingSessions[sessionId] || clearingAll) return;
+      const previous = pendingUndoDeleteRef.current;
+      if (previous && previous.id !== sessionId) {
+        pendingUndoDeleteRef.current = null;
+        void handleDeleteSession(previous.id);
+      }
+      setContextMenu(null);
+      setRestoredSessionId((cur) => (cur === sessionId ? null : cur));
+      deletedWasActiveRef.current = activeSession === sessionId ? sessionId : null;
+      if (activeSession === sessionId) {
+        switchSession(newSessionId());
+      }
+      const nextPending: PendingUndoDelete = {
+        id: sessionId,
+        title,
+        token: ++undoTokenRef.current,
+        keyboard: viaKeyboard,
+      };
+      pendingUndoDeleteRef.current = nextPending;
+      setPendingUndoDelete(nextPending);
+      setUndoAnnouncement((cur) => ({
+        text: `${title} deleted. You can undo for 5 seconds`,
+        seq: cur.seq + 1,
+      }));
+    },
+    [activeSession, clearingAll, deletingSessions, handleDeleteSession, switchSession],
+  );
+
+  const handleUndoDelete = useCallback(
+    (sessionId: string, viaKeyboard: boolean) => {
+      const current = pendingUndoDeleteRef.current;
+      if (!current || current.id !== sessionId) return;
+      pendingUndoDeleteRef.current = null;
+      setPendingUndoDelete(null);
+      setRestoredSessionId(sessionId);
+      setUndoAnnouncement((cur) => ({
+        text: `${current.title} restored`,
+        seq: cur.seq + 1,
+      }));
+      if (restoredTimerRef.current !== null) window.clearTimeout(restoredTimerRef.current);
+      restoredTimerRef.current = window.setTimeout(() => {
+        setRestoredSessionId((cur) => (cur === sessionId ? null : cur));
+        restoredTimerRef.current = null;
+      }, 800);
+
+      if (deletedWasActiveRef.current === sessionId && messagesRef.current.length === 0) {
+        deletedWasActiveRef.current = null;
+        void openSession(sessionId);
+      } else {
+        deletedWasActiveRef.current = null;
+      }
+
+      if (viaKeyboard) {
+        window.requestAnimationFrame(() => {
+          const rows = sessionListRef.current?.querySelectorAll<HTMLButtonElement>(".tina-web-session-row");
+          if (!rows) return;
+          for (let i = 0; i < rows.length; i += 1) {
+            if (rows[i]?.dataset.sessionId === sessionId) {
+              rows[i]?.focus({ preventScroll: true });
+              break;
+            }
+          }
+        });
+      }
+    },
+    [openSession],
+  );
 
   const handleClearAllSessions = async () => {
     if (clearingAll || sessions.length === 0) return;
+    pendingUndoDeleteRef.current = null;
+    setPendingUndoDelete(null);
+    setContextMenu(null);
     const targets = sessions.map((s) => s.session);
     setClearingAll(true);
     setSessionError(null);
     try {
-      const results = await Promise.allSettled(
-        targets.map(async (id) => {
-          await deleteSession(id);
-          return id;
-        }),
-      );
       const deletedIds = new Set<string>();
       let firstError: unknown = null;
-      for (const res of results) {
-        if (res.status === "fulfilled") {
-          deletedIds.add(res.value);
-        } else if (firstError === null) {
-          firstError = res.reason;
-        }
-      }
+      let cursor = 0;
+      const workerCount = Math.min(4, targets.length);
+      await Promise.all(
+        Array.from({ length: workerCount }, async () => {
+          while (cursor < targets.length) {
+            const id = targets[cursor++];
+            try {
+              await deleteSession(id);
+              deletedIds.add(id);
+            } catch (err) {
+              if (firstError === null) firstError = err;
+            }
+          }
+        }),
+      );
       if (deletedIds.size > 0) {
+        sessionListSeqRef.current += 1;
         setSessions((prev) => prev.filter((row) => !deletedIds.has(row.session)));
-        if (deletedIds.has(activeSession)) {
+        if (deletedIds.has(activeSessionRef.current)) {
           switchSession(newSessionId());
         }
         emitWebToast({
@@ -1044,8 +1091,6 @@ export function AskTinaView({
           tone: "info",
         });
       }
-      setConfirmClearAll(false);
-      setConfirmDeleteSession(null);
       if (firstError !== null) {
         setSessionError(presentError(firstError).headline);
         loadSessionList();
@@ -1055,33 +1100,14 @@ export function AskTinaView({
     }
   };
 
-  const openSession = useCallback(async (sessionId: string) => {
-    switchSession(sessionId, { persist: true });
-    const controller = new AbortController();
-    historyRef.current = controller;
-    setHistoryLoading(true);
-    try {
-      const hist = await sessionHistory(sessionId, controller.signal);
-      if (controller.signal.aborted) return;
-      setMessages(
-        hist.turns.map((t, idx) => ({
-          id: `${sessionId}-${idx}`,
-          role: t.role === "user" ? "user" : "agent",
-          text: stripContextBlocks(t.text || ""),
-          commit: typeof t.commit === "string" ? t.commit : undefined,
-        })),
-      );
-    } catch (err) {
-      if (!controller.signal.aborted) setSessionError(presentError(err).headline);
-    } finally {
-      if (historyRef.current === controller) {
-        historyRef.current = null;
-        setHistoryLoading(false);
-      }
-    }
-  }, [switchSession]);
-
   const cancelMic = useCallback(() => {
+    micStartTokenRef.current += 1;
+    micStartingRef.current = false;
+    if (stoppingDictRef.current) {
+      const stopping = stoppingDictRef.current;
+      stoppingDictRef.current = null;
+      stopping.cancel();
+    }
     if (!dictRef.current) {
       setDictating(false);
       return;
@@ -1103,16 +1129,21 @@ export function AskTinaView({
     }
   }, [activeSession, sessionPersisted, isActive]);
 
-  // Pause mic/popovers when navigating away; restore scroll when returning to Ask Tina
+  // Pause mic/popovers & commit pending undo delete when navigating away; restore scroll on return
   useEffect(() => {
     if (!isActive) {
       cancelMic();
       setScopeMenuOpen(false);
+      setContextMenu(null);
       closePickersRef.current();
+      const pending = pendingUndoDeleteRef.current;
+      if (pending) {
+        commitPendingDelete(pending.id);
+      }
     } else if (isNearBottomRef.current) {
       endRef.current?.scrollIntoView?.({ block: "end" });
     }
-  }, [isActive, cancelMic]);
+  }, [isActive, cancelMic, commitPendingDelete]);
 
   // Report background reply / pending tool-approval status to WebSidebar
   const hasPendingApproval = useMemo(
@@ -1147,6 +1178,7 @@ export function AskTinaView({
       try {
         const hist = await sessionHistory(bootSession, controller.signal);
         if (controller.signal.aborted) return;
+        persistedTurnCountRef.current = hist.turns.length;
         mapped = hist.turns.map((t, idx) => ({
           id: `${bootSession}-${idx}`,
           role: t.role === "user" ? "user" : "agent",
@@ -1168,6 +1200,7 @@ export function AskTinaView({
       if (matchingInflight) {
         const lastTurn = mapped[mapped.length - 1];
         const completedInHistory =
+          !historyFailed &&
           mapped.length >= matchingInflight.priorTurnCount + 2 &&
           lastTurn?.role === "agent" &&
           Boolean(lastTurn.text.trim());
@@ -1197,6 +1230,7 @@ export function AskTinaView({
         ];
         setMessages(resumedMessages);
         void runChatStream({
+          scopeKey: "ask-tina",
           session: bootSession,
           agentId,
           prompt: matchingInflight.prompt,
@@ -1208,6 +1242,7 @@ export function AskTinaView({
           initialPartialText,
           initialOps,
           resumeTurnId: matchingInflight.turnId,
+          resumeStartedAt: matchingInflight.startedAt,
           initialLastEventId: matchingInflight.lastEventId,
         });
         return;
@@ -1220,8 +1255,17 @@ export function AskTinaView({
         if (isActiveRef.current) syncAskSessionUrl(null);
         setSessionPersisted(false);
         setActiveSession(newSessionId());
+      } else if (historyFailed) {
+        setSessionHistoryFailed(true);
+        setSessionError("Could not load this conversation.");
       }
     })();
+    return () => {
+      controller.abort();
+      if (historyRef.current === controller) {
+        historyRef.current = null;
+      }
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -1230,15 +1274,9 @@ export function AskTinaView({
     if (initialPrompt.startNew) {
       const started = initialPromptSessionRef.current;
       if (started?.prompt !== initialPrompt) {
-        const session = newSessionId();
-        initialPromptSessionRef.current = { prompt: initialPrompt, session };
         // Send after the new session and cleared context have rendered.
-        switchSession(session);
-        setDraft("");
-        setSelectedMeetingId("");
-        setIncludeSchedule(false);
-        setMentionedTargets([]);
-        clearAttachments();
+        const session = startFreshConversation();
+        initialPromptSessionRef.current = { prompt: initialPrompt, session };
         return;
       }
       if (started.session !== activeSession) return;
@@ -1257,7 +1295,7 @@ export function AskTinaView({
     } else if (text.trim()) {
       void sendMessage(text, resolvedMeetingId, focus, { mentions });
     }
-  }, [activeSession, busy, clearAttachments, historyLoading, initialPrompt, isActive, onConsumeInitialPrompt, sendMessage, switchSession]);
+  }, [activeSession, busy, historyLoading, initialPrompt, isActive, onConsumeInitialPrompt, sendMessage, startFreshConversation]);
 
   // Follow browser Back/Forward navigation across ?nav=ask&session=...
   useEffect(() => {
@@ -1271,34 +1309,64 @@ export function AskTinaView({
     return () => window.removeEventListener("popstate", onPopState);
   }, [openSession]);
 
-  const toggleMic = async () => {
+  const toggleMic = useCallback(async () => {
+    if (micStartingRef.current) {
+      cancelMic();
+      return;
+    }
     if (dictRef.current) {
       const active = dictRef.current;
       dictRef.current = null;
+      const stopToken = ++micStartTokenRef.current;
+      stoppingDictRef.current = active;
       setDictating(false);
-      const finalText = await active.stop().catch(() => "");
-      if (finalText.trim()) setDraft(finalText.trim());
+      try {
+        const finalText = await active.stop().catch(() => "");
+        if (micStartTokenRef.current === stopToken && finalText.trim()) {
+          setDraft(finalText.trim());
+        }
+      } finally {
+        if (stoppingDictRef.current === active) stoppingDictRef.current = null;
+      }
       return;
     }
+    const token = ++micStartTokenRef.current;
+    micStartingRef.current = true;
+    setDictating(true);
     try {
-      setDictating(true);
-      dictRef.current = await startStreamingDictation({
+      const handle = await startStreamingDictation({
         onUpdate: (confirmed, pending) => {
+          if (micStartTokenRef.current !== token) return;
           const text = [confirmed, pending].filter(Boolean).join(" ").trim();
           if (text) setDraft(text);
         },
         onError: (msg) => {
+          if (micStartTokenRef.current !== token) return;
           setSessionError(msg);
           emitWebToast({ message: msg, tone: "error" });
         },
       });
+      if (micStartTokenRef.current !== token) {
+        handle.cancel();
+        return;
+      }
+      dictRef.current = handle;
     } catch (err) {
+      if (micStartTokenRef.current !== token) return;
       setDictating(false);
       const msg = err instanceof Error ? err.message : "Microphone dictation is unavailable.";
       setSessionError(msg);
       emitWebToast({ message: msg, tone: "error" });
+    } finally {
+      if (micStartTokenRef.current === token) {
+        micStartingRef.current = false;
+      }
     }
-  };
+  }, [cancelMic]);
+
+  const handleToggleMic = useCallback(() => {
+    void toggleMic();
+  }, [toggleMic]);
 
   const copyMessage = async (msgId: string, text: string) => {
     try {
@@ -1410,6 +1478,7 @@ export function AskTinaView({
     const text = draft;
     const mentionsSnapshot = mentionedTargets;
     const pendingFiles = attachments.map((a) => a.file);
+    const sessionAtSubmit = activeSessionRef.current;
 
     let uploadedFiles: UploadedWorkspaceFile[] = [];
     if (pendingFiles.length > 0) {
@@ -1430,13 +1499,17 @@ export function AskTinaView({
         return;
       }
       setUploading(false);
+      if (activeSessionRef.current !== sessionAtSubmit) {
+        return;
+      }
       clearAttachments();
     }
 
     animatePromptSend(composerRef.current, text);
-    setDraft("");
+    if (draftRef.current === text) setDraft("");
     pickers.closePickers();
     setMentionedTargets([]);
+    setSessionHistoryFailed(false);
     void sendMessage(text, undefined, undefined, { mentions: mentionsSnapshot, uploadedFiles });
   }, [
     attachments,
@@ -1463,7 +1536,7 @@ export function AskTinaView({
     void submitComposer();
   };
 
-  const emptyConversation = !historyLoading && messages.length === 0;
+  const emptyConversation = !historyLoading && messages.length === 0 && !sessionHistoryFailed;
   const draftStarter = (text: string) => {
     setDraft(text);
     pickers.closePickers();
@@ -1481,199 +1554,457 @@ export function AskTinaView({
 
   const lastMessageId = messages[messages.length - 1]?.id;
 
+  const starterCards = (
+    <div className="tina-web-ask-starter-grid" role="group" aria-label="Suggested prompts">
+      <button
+        type="button"
+        className="tina-web-ask-starter-card"
+        data-i="0"
+        aria-labelledby={`${starterId}-summary`}
+        aria-describedby={`${starterId}-summary-description`}
+        onClick={() => {
+          if (suggestedMeeting) {
+            void sendMessage("What decisions and action items came out of this meeting?", suggestedMeeting.id);
+          } else {
+            draftStarter("Summarize my latest meeting with key decisions and next steps.");
+          }
+        }}
+      >
+        <img className="tina-web-ask-starter-art" src="/ask-cards/recap.jpg" alt="" draggable={false} />
+        <span className="tina-web-ask-starter-scrim" aria-hidden="true" />
+        <span className="tina-web-ask-starter-copy">
+          <strong id={`${starterId}-summary`}>
+            {suggestedMeeting
+              ? selectedMeeting
+                ? "Summarize this meeting"
+                : `Summarize ${suggestedMeeting.title_custom || suggestedMeeting.title}`
+              : "Recap latest meeting"}
+          </strong>
+          <span id={`${starterId}-summary-description`}>Key decisions &amp; next steps</span>
+        </span>
+      </button>
+      <button
+        type="button"
+        className="tina-web-ask-starter-card"
+        data-i="1"
+        aria-labelledby={`${starterId}-follow-ups`}
+        aria-describedby={`${starterId}-follow-ups-description`}
+        onClick={() => draftStarter("What follow-up actions were agreed on, and who owns them?")}
+      >
+        <img className="tina-web-ask-starter-art" src="/ask-cards/actions.jpg" alt="" draggable={false} />
+        <span className="tina-web-ask-starter-scrim" aria-hidden="true" />
+        <span className="tina-web-ask-starter-copy">
+          <strong id={`${starterId}-follow-ups`}>Find follow-up actions</strong>
+          <span id={`${starterId}-follow-ups-description`}>Open tasks &amp; owners</span>
+        </span>
+      </button>
+      <button
+        type="button"
+        className="tina-web-ask-starter-card"
+        data-i="2"
+        aria-labelledby={`${starterId}-wiki`}
+        aria-describedby={`${starterId}-wiki-description`}
+        onClick={() => draftStarter("Search our workspace wiki for recent decisions and cite the source pages.")}
+      >
+        <img className="tina-web-ask-starter-art" src="/ask-cards/wiki.jpg" alt="" draggable={false} />
+        <span className="tina-web-ask-starter-scrim" aria-hidden="true" />
+        <span className="tina-web-ask-starter-copy">
+          <strong id={`${starterId}-wiki`}>Search workspace wiki</strong>
+          <span id={`${starterId}-wiki-description`}>Decisions with citations</span>
+        </span>
+      </button>
+      <button
+        type="button"
+        className="tina-web-ask-starter-card"
+        data-i="3"
+        aria-labelledby={`${starterId}-routine`}
+        aria-describedby={`${starterId}-routine-description`}
+        onClick={() => setRoutineRequest("")}
+      >
+        <img className="tina-web-ask-starter-art" src="/ask-cards/routine.jpg" alt="" draggable={false} />
+        <span className="tina-web-ask-starter-scrim" aria-hidden="true" />
+        <span className="tina-web-ask-starter-copy">
+          <strong id={`${starterId}-routine`}>Schedule a routine</strong>
+          <span id={`${starterId}-routine-description`}>Automated recurring digest</span>
+        </span>
+      </button>
+    </div>
+  );
+
+  const showConversationTitle =
+    !emptyConversation &&
+    activeConversationTitle &&
+    activeConversationTitle !== "New conversation" &&
+    activeConversationTitle !== "Ask Tina";
+
+  const isSessionHidden = useCallback(
+    (sessionId: string) =>
+      pendingUndoDelete?.id === sessionId || Boolean(deletingSessions[sessionId]),
+    [deletingSessions, pendingUndoDelete],
+  );
+
+  const visibleSessionsCount = useMemo(
+    () => sessions.filter((s) => !isSessionHidden(s.session)).length,
+    [isSessionHidden, sessions],
+  );
+
+  const visibleFilteredCount = useMemo(
+    () => filteredSessions.filter((s) => !isSessionHidden(s.session)).length,
+    [filteredSessions, isSessionHidden],
+  );
+
+  const activeSessionInList = useMemo(() => {
+    if (isSessionHidden(activeSession)) return null;
+    return filteredSessions.some((s) => s.session === activeSession) ? activeSession : null;
+  }, [activeSession, filteredSessions, isSessionHidden]);
+
+  const highlightLayoutKey = `${filteredSessions.length}:${sessionQuery}:${pendingUndoDelete?.id ?? ""}:${Object.keys(deletingSessions).join(",")}:${restoredSessionId ?? ""}:${sidebarCollapsed ? "0" : "1"}`;
+
+  const focusAdjacentSessionRow = useCallback((currentSessionId: string | null, delta: 1 | -1) => {
+    const container = sessionListRef.current;
+    if (!container) return;
+    const rows = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(".u470-r:not(.is-gone) .tina-web-session-row"),
+    );
+    if (rows.length === 0) return;
+    if (!currentSessionId) {
+      const target = delta > 0 ? rows[0] : rows[rows.length - 1];
+      target?.focus();
+      return;
+    }
+    const idx = rows.findIndex((r) => r.dataset.sessionId === currentSessionId);
+    if (idx < 0) return;
+    const next = rows[idx + delta];
+    next?.focus();
+  }, []);
+
+  const handleOpenSessionFromSidebar = useCallback(
+    (sessionId: string) => {
+      setContextMenu(null);
+      if (!homePanel || activeSession !== sessionId) void openSession(sessionId);
+      if (homePanel) {
+        setHomeHistoryOpen(false);
+        historyToggleRef.current?.focus({ preventScroll: true });
+      } else if (narrowHistoryViewport) {
+        setFullHistoryCollapsed(true);
+        fullHistoryToggleRef.current?.focus({ preventScroll: true });
+      }
+    },
+    [activeSession, homePanel, narrowHistoryViewport, openSession],
+  );
+
+  const handleCopySessionLink = useCallback((sessionId: string) => {
+    const url =
+      typeof window !== "undefined"
+        ? `${window.location.origin}/?nav=ask&session=${encodeURIComponent(sessionId)}`
+        : `/?nav=ask&session=${encodeURIComponent(sessionId)}`;
+    void navigator.clipboard?.writeText(url).then(
+      () => emitWebToast({ message: "Conversation link copied", tone: "success" }),
+      () => emitWebToast({ message: "Could not copy link", tone: "error" }),
+    );
+  }, []);
+
+  const handleCopySessionTitle = useCallback((title: string) => {
+    void navigator.clipboard?.writeText(title).then(
+      () => emitWebToast({ message: "Title copied", tone: "success" }),
+      () => emitWebToast({ message: "Could not copy title", tone: "error" }),
+    );
+  }, []);
+
   const renderSessionRow = (s: SessionSummary) => {
     const stamp = formatSessionStamp(s.last_active || s.created);
     const label = conversationTitle(s.title);
     const isDeleting = Boolean(deletingSessions[s.session]);
-    const isConfirming = confirmDeleteSession === s.session;
+    const isGone = isSessionHidden(s.session);
+    const isBack = restoredSessionId === s.session;
+    const isActiveRow = activeSession === s.session && !isGone;
+    const isMenuOpen = contextMenu?.sessionId === s.session;
+
+    const openRowContextMenu = (
+      x: number,
+      y: number,
+      viaKeyboard: boolean,
+      returnFocusEl: HTMLElement | null,
+    ) => {
+      setContextMenu({
+        sessionId: s.session,
+        title: label,
+        x,
+        y,
+        viaKeyboard,
+        returnFocusEl,
+      });
+    };
+
     return (
       <div
         key={s.session}
-        className={`tina-web-session-item ${activeSession === s.session ? "active" : ""} ${isConfirming ? "confirming" : ""}`}
+        className={`u470-r ${isGone ? "is-gone" : ""} ${isBack ? "is-back" : ""}`}
+        aria-hidden={isGone || undefined}
       >
-        <button
-          type="button"
-          className={`tina-web-session-row ${activeSession === s.session ? "active" : ""}`}
-          onClick={() => {
-            setConfirmDeleteSession(null);
-            setConfirmClearAll(false);
-            if (!homePanel || activeSession !== s.session) void openSession(s.session);
-            if (homePanel) {
-              setHomeHistoryOpen(false);
-              historyToggleRef.current?.focus({ preventScroll: true });
-            }
-          }}
-        >
-          <span className="tina-web-session-icon" aria-hidden="true">
-            <WebIcon name="tinaAsk" size={13} />
-          </span>
-          <span className="tina-web-session-copy">
-            <strong>{label}</strong>
-            {stamp && <small>{stamp}</small>}
-          </span>
-        </button>
-
-        {isConfirming ? (
-          <div className="tina-web-session-confirm" role="group" aria-label={`Confirm delete ${label}`}>
-            <button
-              type="button"
-              className="tina-web-session-confirm-del"
-              disabled={isDeleting}
-              onClick={() => void handleDeleteSession(s.session)}
-            >
-              {isDeleting ? "…" : "Delete"}
-            </button>
-            <button
-              type="button"
-              className="tina-web-session-confirm-cancel"
-              aria-label="Cancel delete"
-              disabled={isDeleting}
-              onClick={() => setConfirmDeleteSession(null)}
-            >
-              <WebIcon name="close" size={12} />
-            </button>
-          </div>
-        ) : (
-          <button
-            type="button"
-            className="tina-web-session-delete-btn"
-            aria-label={`Delete conversation ${label}`}
-            title="Delete conversation"
-            disabled={isDeleting || clearingAll}
-            onClick={() => {
-              setConfirmClearAll(false);
-              setConfirmDeleteSession(s.session);
+        <div>
+          <div
+            data-session-row-id={s.session}
+            className={`u470-in tina-web-session-item ${isActiveRow ? "active" : ""} ${isMenuOpen ? "is-ctx" : ""}`}
+            onContextMenu={(e) => {
+              if (isGone || isDeleting || clearingAll) return;
+              e.preventDefault();
+              openRowContextMenu(
+                e.clientX,
+                e.clientY,
+                false,
+                e.currentTarget.querySelector<HTMLElement>(".tina-web-session-row"),
+              );
+            }}
+            onPointerDown={(e) => {
+              if (e.pointerType !== "touch" || isGone || isDeleting || clearingAll) return;
+              const cx = e.clientX;
+              const cy = e.clientY;
+              longPressOriginRef.current = { x: cx, y: cy };
+              longPressTriggeredRef.current = null;
+              if (longPressResetTimerRef.current !== null) {
+                window.clearTimeout(longPressResetTimerRef.current);
+                longPressResetTimerRef.current = null;
+              }
+              const rowEl = e.currentTarget.querySelector<HTMLElement>(".tina-web-session-row");
+              if (longPressTimerRef.current !== null) window.clearTimeout(longPressTimerRef.current);
+              longPressTimerRef.current = window.setTimeout(() => {
+                longPressTriggeredRef.current = { sessionId: s.session, at: Date.now() };
+                openRowContextMenu(cx, cy, false, rowEl);
+                longPressTimerRef.current = null;
+              }, 480);
+            }}
+            onPointerUp={() => {
+              longPressOriginRef.current = null;
+              if (longPressTimerRef.current !== null) {
+                window.clearTimeout(longPressTimerRef.current);
+                longPressTimerRef.current = null;
+              }
+              if (longPressTriggeredRef.current) {
+                if (longPressResetTimerRef.current !== null) {
+                  window.clearTimeout(longPressResetTimerRef.current);
+                }
+                longPressResetTimerRef.current = window.setTimeout(() => {
+                  longPressTriggeredRef.current = null;
+                  longPressResetTimerRef.current = null;
+                }, 400);
+              }
+            }}
+            onPointerCancel={() => {
+              longPressOriginRef.current = null;
+              longPressTriggeredRef.current = null;
+              if (longPressTimerRef.current !== null) {
+                window.clearTimeout(longPressTimerRef.current);
+                longPressTimerRef.current = null;
+              }
+              if (longPressResetTimerRef.current !== null) {
+                window.clearTimeout(longPressResetTimerRef.current);
+                longPressResetTimerRef.current = null;
+              }
+            }}
+            onPointerMove={(e) => {
+              const origin = longPressOriginRef.current;
+              if (!origin || longPressTimerRef.current === null) return;
+              if (Math.hypot(e.clientX - origin.x, e.clientY - origin.y) > 10) {
+                window.clearTimeout(longPressTimerRef.current);
+                longPressTimerRef.current = null;
+                longPressOriginRef.current = null;
+              }
             }}
           >
-            <WebIcon name="trash" size={13} />
-          </button>
-        )}
+            <button
+              type="button"
+              data-session-id={s.session}
+              className={`tina-web-session-row ${isActiveRow ? "active" : ""}`}
+              aria-current={isActiveRow ? "page" : undefined}
+              tabIndex={isGone ? -1 : 0}
+              disabled={isGone || isDeleting || clearingAll}
+              title={label}
+              onClick={(e) => {
+                const triggered = longPressTriggeredRef.current;
+                if (triggered) {
+                  longPressTriggeredRef.current = null;
+                  if (longPressResetTimerRef.current !== null) {
+                    window.clearTimeout(longPressResetTimerRef.current);
+                    longPressResetTimerRef.current = null;
+                  }
+                  if (triggered.sessionId === s.session && Date.now() - triggered.at < 1000) {
+                    e.preventDefault();
+                    return;
+                  }
+                }
+                handleOpenSessionFromSidebar(s.session);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                  e.preventDefault();
+                  focusAdjacentSessionRow(s.session, e.key === "ArrowDown" ? 1 : -1);
+                  return;
+                }
+                if ((e.shiftKey && e.key === "F10") || e.key === "ContextMenu") {
+                  e.preventDefault();
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  openRowContextMenu(rect.right - 12, rect.bottom + 4, true, e.currentTarget);
+                }
+              }}
+            >
+              <span className="tina-web-session-title">
+                {highlightSearchMatch(label, sessionQuery)}
+              </span>
+              {stamp && <small className="tina-web-session-stamp">{stamp}</small>}
+            </button>
+
+            <button
+              type="button"
+              className="u038-more tina-web-session-more-btn"
+              aria-label={`More actions for ${label}`}
+              aria-haspopup="menu"
+              aria-expanded={isMenuOpen}
+              title="Conversation actions"
+              tabIndex={isGone ? -1 : 0}
+              disabled={isGone || isDeleting || clearingAll}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (isMenuOpen) {
+                  setContextMenu(null);
+                  return;
+                }
+                const rect = e.currentTarget.getBoundingClientRect();
+                openRowContextMenu(rect.right, rect.bottom + 4, e.detail === 0, e.currentTarget);
+              }}
+            >
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <circle cx="3.5" cy="8" r="1.4" />
+                <circle cx="8" cy="8" r="1.4" />
+                <circle cx="12.5" cy="8" r="1.4" />
+              </svg>
+            </button>
+          </div>
+        </div>
       </div>
     );
   };
 
   return (
-    <div className="tina-web-ask" data-home-panel={inHomePanel || undefined}>
+    <div
+      className="tina-web-ask"
+      data-home-panel={inHomePanel || undefined}
+      data-sidebar-open={!sidebarCollapsed || undefined}
+    >
+      {mobileHistoryDrawer && (
+        <div
+          className="tina-web-ask-sessions-backdrop"
+          aria-hidden="true"
+          onClick={() => {
+            setFullHistoryCollapsed(true);
+            fullHistoryToggleRef.current?.focus({ preventScroll: true });
+          }}
+        />
+      )}
       <aside
         id={historyId}
-        className={`tina-web-ask-sessions ${sidebarCollapsed ? "collapsed" : ""}`}
+        className={`tina-web-ask-sessions ${sidebarCollapsed ? "collapsed" : ""} ${mobileHistoryDrawer ? "is-mobile-drawer" : ""}`}
         aria-label="Chat sessions"
         aria-hidden={sidebarCollapsed || undefined}
         inert={sidebarCollapsed}
-        onKeyDown={homePanel ? (event) => {
-          if (event.key !== "Escape") return;
-          event.stopPropagation();
-          setHomeHistoryOpen(false);
-          historyToggleRef.current?.focus({ preventScroll: true });
-        } : undefined}
+        onKeyDown={
+          homePanel
+            ? (event) => {
+                if (event.key !== "Escape") return;
+                event.stopPropagation();
+                setHomeHistoryOpen(false);
+                historyToggleRef.current?.focus({ preventScroll: true });
+              }
+            : mobileHistoryDrawer
+              ? (event) => {
+                  if (event.key !== "Escape") return;
+                  event.stopPropagation();
+                  setFullHistoryCollapsed(true);
+                  fullHistoryToggleRef.current?.focus({ preventScroll: true });
+                }
+              : undefined
+        }
       >
-        <button
-          type="button"
-          className="tina-web-ask-new-btn"
-          onClick={() => {
-            switchSession(newSessionId());
+        <LucianExpandingSearchBar
+          value={sessionQuery}
+          onChange={setSessionQuery}
+          inputRef={historySearchRef}
+          newButtonRef={historyNewBtnRef}
+          onNavigateList={(dir) => focusAdjacentSessionRow(null, dir)}
+          onNewConversation={() => {
+            startFreshConversation();
             if (homePanel) {
               setHomeHistoryOpen(false);
               historyToggleRef.current?.focus({ preventScroll: true });
+            } else if (narrowHistoryViewport) {
+              setFullHistoryCollapsed(true);
+              fullHistoryToggleRef.current?.focus({ preventScroll: true });
             }
           }}
-        >
-          <WebIcon name="plus" size={15} />
-          <span>New conversation</span>
-        </button>
-
-        <label className="tina-web-settings-search tina-web-ask-search">
-          <WebIcon name="search" size={14} />
-          <input
-            ref={historySearchRef}
-            type="search"
-            aria-label="Search conversations"
-            placeholder="Search chats…"
-            value={sessionQuery}
-            onChange={(e) => setSessionQuery(e.target.value)}
-          />
-          {sessionQuery && (
-            <button
-              type="button"
-              aria-label="Clear chat search"
-              className="tina-web-ask-clear-btn"
-              onClick={() => setSessionQuery("")}
-            >
-              <WebIcon name="close" size={12} />
-            </button>
-          )}
-        </label>
+        />
 
         <div className="tina-web-ask-sessions-head">
           <div className="tina-web-channels-title">
             {sessionQuery.trim()
-              ? `Matches (${filteredSessions.length})`
-              : `Recent conversations (${sessions.length})`}
+              ? `Matches (${visibleFilteredCount})`
+              : `Recent (${visibleSessionsCount})`}
           </div>
-          {!sessionQuery.trim() && sessions.length > 0 && (
-            confirmClearAll ? (
-              <div className="tina-web-session-confirm" role="group" aria-label="Confirm clear all conversations">
-                <button
-                  type="button"
-                  className="tina-web-session-confirm-del"
-                  disabled={clearingAll}
-                  onClick={() => void handleClearAllSessions()}
-                >
-                  {clearingAll ? "Clearing…" : "Delete all"}
-                </button>
-                <button
-                  type="button"
-                  className="tina-web-session-confirm-cancel"
-                  aria-label="Cancel clear all"
-                  disabled={clearingAll}
-                  onClick={() => setConfirmClearAll(false)}
-                >
-                  <WebIcon name="close" size={12} />
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                className="tina-web-ask-clear-all-btn"
-                aria-label="Clear all conversations"
-                title="Delete all old conversations"
-                disabled={clearingAll}
-                onClick={() => {
-                  setConfirmDeleteSession(null);
-                  setConfirmClearAll(true);
-                }}
-              >
-                Clear all
-              </button>
-            )
+          {!sessionQuery.trim() && visibleSessionsCount > 0 && (
+            <LucianHoldToDelete
+              label="Clear all"
+              holdLabel="Hold to clear"
+              busyLabel="Clearing…"
+              ariaLabel="Hold to clear all conversations"
+              title="Hold to clear all conversations"
+              busy={clearingAll}
+              onConfirm={handleClearAllSessions}
+            />
           )}
         </div>
 
         <div
+          ref={sessionListRef}
           className="tina-web-ask-session-list"
+          onScroll={() => {
+            if (contextMenu) setContextMenu(null);
+          }}
           onKeyDown={(e) => {
             if (e.key === "Escape") {
-              setConfirmDeleteSession(null);
-              setConfirmClearAll(false);
+              setContextMenu(null);
             }
           }}
         >
+          <LucianSessionHighlight
+            containerRef={sessionListRef}
+            activeId={activeSessionInList}
+            layoutKey={highlightLayoutKey}
+          />
+
           {sessionQuery.trim()
             ? filteredSessions.map(renderSessionRow)
-            : groupedSessions.map((group) => (
-                <div key={group.bucket} role="group" aria-label={group.bucket}>
-                  <div className="tina-web-ask-session-group-label">{group.bucket}</div>
-                  {group.items.map(renderSessionRow)}
-                </div>
-              ))}
+            : groupedSessions.map((group) => {
+                const allGone = group.items.every((item) => isSessionHidden(item.session));
+                return (
+                  <div
+                    key={group.bucket}
+                    className={`tina-web-ask-session-group ${allGone ? "is-empty" : ""}`}
+                    role="group"
+                    aria-label={group.bucket}
+                    aria-hidden={allGone || undefined}
+                  >
+                    <div className="tina-web-ask-session-group-label">{group.bucket}</div>
+                    {group.items.map(renderSessionRow)}
+                  </div>
+                );
+              })}
 
           {!sidebarCollapsed && historyIssue}
           {!sessionListError && sessionListLoading && sessions.length === 0 && (
-            <div role="status" className="tina-web-ask-sessions-empty">Loading conversations…</div>
+            <LucianSkeletonList count={5} variant="session" label="Loading conversations…" />
           )}
-          {!sessionListError && !sessionListLoading && filteredSessions.length === 0 && (
+          {!sessionListError && !sessionListLoading && visibleFilteredCount === 0 && (
             <div className="tina-web-ask-sessions-empty">
-              {sessions.length === 0
+              {visibleSessionsCount === 0
                 ? "Conversations appear here after your first question."
                 : "No conversations match that search."}
             </div>
@@ -1681,20 +2012,53 @@ export function AskTinaView({
         </div>
       </aside>
 
-      <section className="tina-web-ask-main" data-empty={emptyConversation || undefined}>
-        <header className="tina-web-ask-topbar">
+      <LucianUndoDeletePill
+        pending={pendingUndoDelete}
+        announcement={undoAnnouncement.text}
+        announcementKey={undoAnnouncement.seq}
+        onUndo={handleUndoDelete}
+        onCommit={commitPendingDelete}
+      />
+
+      <LucianSessionContextMenu
+        target={contextMenu}
+        onClose={(refocus) => {
+          const returnEl = contextMenu?.returnFocusEl ?? null;
+          setContextMenu(null);
+          if (refocus && returnEl) {
+            returnEl.focus({ preventScroll: true });
+          }
+        }}
+        onOpen={handleOpenSessionFromSidebar}
+        onCopyLink={handleCopySessionLink}
+        onCopyTitle={handleCopySessionTitle}
+        onDelete={stageDeleteSession}
+      />
+
+      <section
+        className="tina-web-ask-main"
+        data-empty={emptyConversation || undefined}
+        data-home-panel={inHomePanel || undefined}
+      >
+        {emptyConversation && !homePanel && (
+          <div className="tina-web-ask-blur-bg" aria-hidden="true" />
+        )}
+        <div className="tina-web-ask-topbar" role="toolbar" aria-label="Ask Tina conversation controls">
           <div className="tina-web-ask-topbar-left">
             {homePanel ? (
               <h2 ref={panelTitleRef} tabIndex={-1} className="tina-web-home-ask-title">
-                <WebIcon name="tinaAsk" size={17} /> Ask Tina
+                <TinaBrandMark width={18} height={20} />
+                <span>Ask Tina</span>
               </h2>
             ) : (
               <>
                 <button
+                  ref={fullHistoryToggleRef}
                   type="button"
                   className="tina-web-ask-topbar-btn"
                   aria-label="Toggle chat history"
                   aria-pressed={!sidebarCollapsed}
+                  aria-controls={historyId}
                   title={sidebarCollapsed ? "Show chat history" : "Hide chat history"}
                   onClick={() => setFullHistoryCollapsed((v) => !v)}
                 >
@@ -1706,12 +2070,21 @@ export function AskTinaView({
                     className="tina-web-ask-topbar-btn"
                     aria-label="Start new conversation"
                     title="New conversation"
-                    onClick={() => switchSession(newSessionId())}
+                    onClick={() => startFreshConversation()}
                   >
                     <WebIcon name="plus" size={16} />
                   </button>
                 )}
-                <span className="tina-web-ask-topbar-title">{activeConversationTitle}</span>
+                <div className="tina-web-ask-topbar-brand">
+                  <TinaBrandMark />
+                  <span className="tina-web-ask-topbar-title">Ask Tina</span>
+                  {showConversationTitle && (
+                    <>
+                      <span className="tina-web-ask-topbar-sep" aria-hidden="true">/</span>
+                      <span className="tina-web-ask-topbar-conv">{activeConversationTitle}</span>
+                    </>
+                  )}
+                </div>
               </>
             )}
           </div>
@@ -1736,18 +2109,12 @@ export function AskTinaView({
                 <button ref={historyToggleRef} type="button" className="tina-web-ask-topbar-btn"
                   aria-label="Chat history" aria-expanded={historyOverlay} aria-controls={historyId}
                   title="Chat history" onClick={() => setHomeHistoryOpen((open) => !open)}>
-                  <Clock size={17} strokeWidth={1.6} aria-hidden="true" className="tina-web-ask-history-icon" />
+                  <WebIcon name="clock" size={17} />
                 </button>
                 <button type="button" className="tina-web-ask-topbar-btn tina-web-home-ask-dock"
-                  data-animate-icon={animateDockIcon || undefined}
                   aria-label={homePanel.docked ? "Move chat above composer" : "Dock chat on right"}
-                  title={homePanel.docked ? "Move above composer" : "Dock on right"} onClick={() => {
-                    setAnimateDockIcon(true);
-                    homePanel.onToggleDock();
-                  }}>
-                  {homePanel.docked
-                    ? <PanelRightClose size={17} strokeWidth={1.6} aria-hidden="true" />
-                    : <PanelRightOpen size={17} strokeWidth={1.6} aria-hidden="true" />}
+                  title={homePanel.docked ? "Move above composer" : "Dock on right"} onClick={homePanel.onToggleDock}>
+                  <WebIcon name="sidebar" size={17} />
                 </button>
                 <button type="button" className="tina-web-ask-topbar-btn"
                   aria-label="Minimize Ask Tina" title="Minimize" onClick={homePanel.onMinimize}>
@@ -1756,7 +2123,7 @@ export function AskTinaView({
               </>
             )}
           </div>
-        </header>
+        </div>
 
         <div ref={scrollRef} className="tina-web-ask-scroll" inert={historyOverlay} onScroll={handleThreadScroll}>
           <div className="tina-web-ask-thread">
@@ -1772,66 +2139,35 @@ export function AskTinaView({
               <div className="tina-web-ask-loading" style={{ padding: "12px 0" }}>
                 <LucianSkeletonList count={3} variant="chat" label="Loading conversation…" />
               </div>
+            ) : sessionHistoryFailed && messages.length === 0 ? (
+              <div className="tina-web-ask-history-issue">
+                <span>Could not load conversation history.</span>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button type="button" onClick={() => void openSession(activeSession)}>
+                    Retry loading
+                  </button>
+                  <button type="button" onClick={() => startFreshConversation()}>
+                    Start new conversation
+                  </button>
+                </div>
+              </div>
             ) : messages.length === 0 ? (
               <div className="tina-web-ask-hero">
                 {(!homePanel || selectedMeeting) && (
                   <h1 className="tina-web-ask-hero-title">
-                    {selectedMeeting ? "Ask about this meeting" : "Ask Tina"}
+                    {selectedMeeting ? (
+                      <>Ask <em>Tina</em> about this meeting</>
+                    ) : (
+                      <>Ask <em>Tina</em> anything across your meetings</>
+                    )}
                   </h1>
                 )}
                 <p className="tina-web-ask-hero-sub">
                   {selectedMeeting
-                    ? "Ask about what was said or decided in this meeting."
-                    : "Ask questions about your meeting transcripts and workspace documents."}
+                    ? "Ask about what was said, decided, or assigned in this meeting."
+                    : "Distill decisions, review open tasks, search your workspace wiki, or schedule briefings."}
                 </p>
-                <div className="tina-web-ask-starter-grid" role="group" aria-label="Suggested prompts">
-                  {suggestedMeeting && (
-                    <button
-                      type="button"
-                      className="tina-web-ask-starter-card tina-web-ask-starter-meeting"
-                      aria-labelledby={`${starterId}-summary`}
-                      aria-describedby={`${starterId}-summary-description`}
-                      onClick={() => void sendMessage("What decisions and action items came out of this meeting?", suggestedMeeting.id)}
-                    >
-                      <WebIcon name="fileText" size={18} />
-                      <span className="tina-web-ask-starter-copy">
-                        <strong id={`${starterId}-summary`}>
-                          {selectedMeeting ? "Summarize this meeting" : `Summarize ${suggestedMeeting.title_custom || suggestedMeeting.title}`}
-                        </strong>
-                        <span id={`${starterId}-summary-description`}>Get the key decisions and next steps.</span>
-                      </span>
-                      <WebIcon name="chevronRight" size={16} />
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="tina-web-ask-starter-card"
-                    aria-labelledby={`${starterId}-follow-ups`}
-                    aria-describedby={`${starterId}-follow-ups-description`}
-                    onClick={() => draftStarter("What follow-up actions were agreed on, and who owns them?")}
-                  >
-                    <WebIcon name="listChecks" size={18} />
-                    <span className="tina-web-ask-starter-copy">
-                      <strong id={`${starterId}-follow-ups`}>Find follow-up actions</strong>
-                      <span id={`${starterId}-follow-ups-description`}>Review next steps and their owners.</span>
-                    </span>
-                    <WebIcon name="chevronRight" size={16} />
-                  </button>
-                  <button
-                    type="button"
-                    className="tina-web-ask-starter-card"
-                    aria-labelledby={`${starterId}-routine`}
-                    aria-describedby={`${starterId}-routine-description`}
-                    onClick={() => setRoutineRequest("")}
-                  >
-                    <WebIcon name="skills" size={18} />
-                    <span className="tina-web-ask-starter-copy">
-                      <strong id={`${starterId}-routine`}>Schedule a routine</strong>
-                      <span id={`${starterId}-routine-description`}>Choose a schedule for a recurring task.</span>
-                    </span>
-                    <WebIcon name="chevronRight" size={16} />
-                  </button>
-                </div>
+                {homePanel && starterCards}
               </div>
             ) : (
               messages.map((msg, msgIndex) => {
@@ -1978,9 +2314,7 @@ export function AskTinaView({
                             title="Copy response"
                             onClick={() => void copyMessage(msg.id, msg.text)}
                           >
-                            {actionFeedback[msg.id] === "Copied"
-                              ? <Check size={13} strokeWidth={1.6} aria-hidden="true" className="tina-web-ask-copy-confirmed" />
-                              : <Copy size={13} strokeWidth={1.6} aria-hidden="true" />}
+                            <WebIcon name={actionFeedback[msg.id] === "Copied" ? "check" : "copy"} size={13} />
                             <span>{actionFeedback[msg.id] === "Copied" ? "Copied" : "Copy"}</span>
                           </button>
                           <button
@@ -2041,19 +2375,18 @@ export function AskTinaView({
           </div>
         </div>
 
-        {showScrollDown && messages.length > 0 && (
-          <button
-            type="button"
-            className="tina-web-ask-scroll-down"
-            aria-label="Scroll to latest message"
-            title="Scroll to latest message"
-            onClick={scrollToBottom}
-          >
-            <WebIcon name="chevronDown" size={16} />
-          </button>
-        )}
-
         <div className="tina-web-ask-footer" inert={historyOverlay}>
+          {showScrollDown && messages.length > 0 && (
+            <button
+              type="button"
+              className="tina-web-ask-scroll-down"
+              aria-label="Scroll to latest message"
+              title="Scroll to latest message"
+              onClick={scrollToBottom}
+            >
+              <WebIcon name="chevronDown" size={16} />
+            </button>
+          )}
           <LucianPromptBox
             busy={busy}
             className={`tina-web-ask-form ${dragOver ? "is-drag-over" : ""}`}
@@ -2198,12 +2531,20 @@ export function AskTinaView({
                 )}
                 <div ref={scopeWrapRef} className="tina-web-ask-scope-popover-wrap">
                   <button
+                    ref={scopeTriggerRef}
                     type="button"
                     className={`tina-web-ask-scope-trigger ${selectedMeeting ? "active" : ""}`}
                     aria-label="Ground on meeting"
                     aria-haspopup="listbox"
                     aria-expanded={scopeMenuOpen}
+                    aria-controls={scopeMenuOpen ? scopeMenuId : undefined}
                     onClick={() => setScopeMenuOpen((v) => !v)}
+                    onKeyDown={(e) => {
+                      if ((e.key === "ArrowDown" || e.key === "ArrowUp") && !scopeMenuOpen) {
+                        e.preventDefault();
+                        setScopeMenuOpen(true);
+                      }
+                    }}
                   >
                     <WebIcon name={selectedMeeting ? "video" : "layers"} size={13} />
                     <span className="tina-web-ask-scope-label">
@@ -2215,7 +2556,34 @@ export function AskTinaView({
                   </button>
 
                   {scopeMenuOpen && (
-                    <div className="tina-web-ask-scope-menu" role="listbox" aria-label="Context scope">
+                    <div
+                      ref={scopeMenuRef}
+                      id={scopeMenuId}
+                      className="tina-web-ask-scope-menu"
+                      role="listbox"
+                      aria-label="Context scope"
+                      onKeyDown={(e) => {
+                        const options = Array.from(
+                          scopeMenuRef.current?.querySelectorAll<HTMLButtonElement>('[role="option"]') ?? [],
+                        );
+                        if (options.length === 0) return;
+                        const cur = options.indexOf(document.activeElement as HTMLButtonElement);
+                        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+                          e.preventDefault();
+                          const delta = e.key === "ArrowDown" ? 1 : -1;
+                          const next = options[(cur + delta + options.length) % options.length];
+                          next?.focus();
+                        } else if (e.key === "Home") {
+                          e.preventDefault();
+                          options[0]?.focus();
+                        } else if (e.key === "End") {
+                          e.preventDefault();
+                          options[options.length - 1]?.focus();
+                        } else if (e.key === "Tab") {
+                          setScopeMenuOpen(false);
+                        }
+                      }}
+                    >
                       <button
                         type="button"
                         role="option"
@@ -2224,6 +2592,7 @@ export function AskTinaView({
                         onClick={() => {
                           setSelectedMeetingId("");
                           setScopeMenuOpen(false);
+                          scopeTriggerRef.current?.focus({ preventScroll: true });
                         }}
                       >
                         <WebIcon name="layers" size={13} />
@@ -2233,7 +2602,7 @@ export function AskTinaView({
 
                       {meetings.length > 0 && (
                         <>
-                          <div className="tina-web-ask-scope-section">Recent meetings</div>
+                          <div className="tina-web-ask-scope-section" role="presentation">Recent meetings</div>
                           {meetings.slice(0, 20).map((m) => {
                             const isSelected = m.id === selectedMeetingId;
                             return (
@@ -2246,6 +2615,7 @@ export function AskTinaView({
                                 onClick={() => {
                                   setSelectedMeetingId(m.id);
                                   setScopeMenuOpen(false);
+                                  scopeTriggerRef.current?.focus({ preventScroll: true });
                                 }}
                               >
                                 <WebIcon name="video" size={13} />
@@ -2280,23 +2650,25 @@ export function AskTinaView({
                 <LucianVoiceInputButton
                   recording={dictating}
                   disabled={historyLoading}
-                  onToggle={() => void toggleMic()}
+                  onToggle={handleToggleMic}
                   onCancel={cancelMic}
                 />
                 <LucianPromptAction
                   busy={busy}
                   uploading={uploading}
                   disabled={(!draft.trim() && attachments.length === 0) || uploading || historyLoading}
-                  onStop={() => {
-                    inflightRef.current = null;
-                    writeInflightAskTurn(null);
-                    abortRef.current?.abort();
-                  }}
+                  onStop={() => stopStream("ask-tina")}
                 />
               </div>
             </div>
           </LucianPromptBox>
         </div>
+
+        {emptyConversation && !homePanel && (
+          <div className="tina-web-ask-collage-dock" inert={historyOverlay}>
+            {starterCards}
+          </div>
+        )}
       </section>
       {routineRequest !== null && (
         <RoutineCreateDialog

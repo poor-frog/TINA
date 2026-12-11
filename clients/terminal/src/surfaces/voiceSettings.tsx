@@ -1,5 +1,8 @@
 "use client";
 import { useEffect, useId, useRef, useState } from 'react';
+import { Mic } from 'lucide-react';
+import { LucianAudioPreviewPlayer } from '../web/lucian/LucianAudioPreviewPlayer';
+import { LucianRadioCards } from '../web/lucian/LucianRadioCards';
 import styles from './voiceSettings.module.css';
 
 interface Services {
@@ -146,36 +149,28 @@ export function VoiceSettings({
         </button>
       </section>
 
-      {audioUrl&&<div className={styles.previewBox}>
-        <audio ref={audio} controls src={audioUrl} aria-label="TINA voice preview" className={styles.audio}/>
-        <p className={styles.helper}>Preview plays in your browser only.</p>
-      </div>}
+      {audioUrl&&<LucianAudioPreviewPlayer
+        src={audioUrl}
+        audioRef={audio}
+        title={selectedVoice}
+        subtitle="Preview plays in your browser only."
+        ariaLabel="TINA voice preview"
+      />}
 
       <section className={styles.voicePickerCard} aria-label="Choose agent voice">
         <div className={styles.voicePickerHead}>
           <h2>Choose how TINA sounds</h2>
           <p className={styles.lead}>Pick a voice for your meeting assistant, then preview how it introduces itself.</p>
         </div>
-        <div className={styles.voiceGrid} role="radiogroup" aria-label="Voice preset">
-          {voiceOptions.map(option=>{
-            const selected=speechVoice===option.value;
-            const disabled=!loaded||busy||(profilesDisabled&&option.value!=='auto');
-            return <button key={option.value} type="button" role="radio" aria-checked={selected}
-              disabled={disabled}
-              className={`${styles.voiceCard} ${selected?styles.voiceCardSelected:''}`}
-              onClick={()=>setSpeechVoice(option.value)}>
-              <div className={styles.voiceCardTop}>
-                <span className={styles.voiceCardName}>{option.label}</span>
-                {selected&&<span className={styles.voiceCheck} aria-hidden="true">✓</span>}
-              </div>
-              <div className={styles.voiceCardMeta}>
-                {option.isDefault&&<span className={styles.voiceTagDefault}>Default</span>}
-                {option.region&&<span className={styles.voiceTag}>{option.region}</span>}
-                {!option.isDefault&&!option.region&&<span className={styles.voiceTag}>Voice preset</span>}
-              </div>
-            </button>;
-          })}
-        </div>
+        <LucianRadioCards ariaLabel="Voice preset" value={speechVoice} onChange={setSpeechVoice}
+          disabled={!loaded || busy} options={voiceOptions.map(option => ({
+            value: option.value,
+            label: option.label,
+            icon: <Mic />,
+            disabled: profilesDisabled && option.value !== 'auto',
+            description: option.region || (option.isDefault ? undefined : 'Voice preset'),
+            badge: option.isDefault ? <span className={styles.voiceTagDefault}>Default</span> : undefined,
+          }))} />
         {profilesDisabled&&<p role="status" className={styles.helper}>Speech profiles are not configured on this deployment.</p>}
         {services&&!services.voice_pipeline_configured&&<p role="status" className={styles.helper}>Voice assistant is currently disabled in deployment settings.</p>}
       </section>
@@ -227,7 +222,15 @@ export function VoiceSettings({
           <button type="button" className={styles.primary} disabled={!loaded||busy||previewBusy||!services?.tts.ready||!!pronunciationError} onClick={preview}>{previewBusy?'Preparing preview…':'Preview voice'}</button>
         </div>
         <p className={styles.helper}>Preview plays in your browser only.</p>
-        {audioUrl&&<audio ref={audio} controls src={audioUrl} aria-label="TINA voice preview" className={styles.audio}/>}
+        {audioUrl&&<div style={{marginTop:12}}>
+          <LucianAudioPreviewPlayer
+            src={audioUrl}
+            audioRef={audio}
+            title={selectedVoice}
+            subtitle="Local WAV preview"
+            ariaLabel="TINA voice preview"
+          />
+        </div>}
         <details className={styles.disclosure}>
           <summary>Pronunciations <span>{terms.split('\n').filter(line=>line.trim()).length} / 32</span></summary>
           <label htmlFor={`${prefix}-pronunciations`}>Pronunciation overrides</label>

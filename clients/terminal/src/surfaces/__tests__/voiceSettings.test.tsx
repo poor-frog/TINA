@@ -312,8 +312,8 @@ it('voiceOnly mode shows only voice selection and preview while preserving exist
   const pauseSpy=vi.spyOn(HTMLMediaElement.prototype,'pause').mockImplementation(()=>{});
   try{
     render(<VoiceSettings voiceOnly />);
-    const maiAnhRadio=await screen.findByRole('radio',{name:/Mai Anh/i});
-    await waitFor(()=>expect((maiAnhRadio as HTMLButtonElement).disabled).toBe(false));
+    const maiAnhRadio=await screen.findByRole<HTMLInputElement>('radio',{name:/Mai Anh/i});
+    await waitFor(()=>expect(maiAnhRadio.disabled).toBe(false));
 
     // Hides Behavior/Meeting tabs, bot defaults dropdown, pronunciations, and wake diagnostics
     expect(screen.queryByRole('tab',{name:'Behavior'})).toBeNull();
@@ -325,7 +325,7 @@ it('voiceOnly mode shows only voice selection and preview while preserving exist
 
     // Selecting a voice card enables Save and preserves existing prepare_new_bots + pronunciations
     fireEvent.click(maiAnhRadio);
-    expect(maiAnhRadio.getAttribute('aria-checked')).toBe('true');
+    expect(maiAnhRadio.checked).toBe(true);
     fireEvent.click(screen.getByRole('button',{name:'Preview voice'}));
     expect(await screen.findByLabelText('TINA voice preview')).toBeTruthy();
 

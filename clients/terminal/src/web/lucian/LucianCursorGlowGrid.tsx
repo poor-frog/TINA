@@ -1,6 +1,6 @@
 "use client";
 // Lucian UX/UI Prompt #228 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#228
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type ButtonHTMLAttributes, type ReactNode } from "react";
 import "./lucian-228.css";
 
 export interface CursorGlowCardItem {
@@ -142,5 +142,143 @@ export function LucianCursorGlowGrid({
         </div>
       </div>
     </div>
+  );
+}
+
+/** #228 cross-gap spotlight grid adapted for theme-aware (Dark + Light) interactive button cards on Home. */
+export function LucianSpotlightGrid({
+  children,
+  className,
+  ariaLabel,
+  testId = "lucian-home-spotlight-grid",
+}: {
+  children: ReactNode;
+  className?: string;
+  ariaLabel?: string;
+  testId?: string;
+}) {
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+
+    const rm =
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let clientPt = { x: -500, y: -500, has: false };
+    let o = 0;
+    let oT = 0;
+    let raf = 0;
+    let last = 0;
+    let cards: HTMLElement[] = Array.from(root.querySelectorAll<HTMLElement>("[data-u228-card]"));
+
+    const refreshCards = () => {
+      cards = Array.from(root.querySelectorAll<HTMLElement>("[data-u228-card]"));
+    };
+
+    const apply = () => {
+      if (cards.length === 0 || cards.some((el) => !el.isConnected)) {
+        refreshCards();
+      }
+      const rb = root.getBoundingClientRect();
+      const k = root.offsetWidth / (rb.width || 1) || 1;
+      const px = clientPt.has ? (clientPt.x - rb.left) * k : -500;
+      const py = clientPt.has ? (clientPt.y - rb.top) * k : -500;
+      for (const el of cards) {
+        const r = el.getBoundingClientRect();
+        const lx = px - (r.left - rb.left) * k;
+        const ly = py - (r.top - rb.top) * k;
+        el.style.setProperty("--cx", `${lx.toFixed(1)}px`);
+        el.style.setProperty("--cy", `${ly.toFixed(1)}px`);
+        el.style.setProperty("--o", o.toFixed(3));
+        const inner = el.firstElementChild as HTMLElement | null;
+        if (inner) {
+          inner.style.setProperty("--cx", `${(lx - 1.5).toFixed(1)}px`);
+          inner.style.setProperty("--cy", `${(ly - 1.5).toFixed(1)}px`);
+          inner.style.setProperty("--o", o.toFixed(3));
+        }
+      }
+    };
+
+    const frame = (now: number) => {
+      raf = 0;
+      if (!root.isConnected) return;
+      const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
+      last = now;
+      o += (oT - o) * (rm ? 1 : Math.min(1, dt * (oT ? 8 : 2.5)));
+      apply();
+      if (Math.abs(oT - o) > 0.005) {
+        raf = window.requestAnimationFrame(frame);
+      }
+    };
+
+    const kick = () => {
+      if (!raf) {
+        last = typeof performance !== "undefined" ? performance.now() : Date.now();
+        raf = window.requestAnimationFrame(frame);
+      }
+    };
+
+    const onEnter = () => {
+      refreshCards();
+    };
+
+    const onMove = (e: PointerEvent) => {
+      if (e.pointerType === "touch") return;
+      clientPt = { x: e.clientX, y: e.clientY, has: true };
+      oT = 1;
+      kick();
+    };
+
+    const onLeave = () => {
+      oT = 0;
+      kick();
+    };
+
+    root.addEventListener("pointerenter", onEnter);
+    root.addEventListener("pointermove", onMove);
+    root.addEventListener("pointerleave", onLeave);
+    apply();
+
+    return () => {
+      if (raf) window.cancelAnimationFrame(raf);
+      root.removeEventListener("pointerenter", onEnter);
+      root.removeEventListener("pointermove", onMove);
+      root.removeEventListener("pointerleave", onLeave);
+    };
+  }, []);
+
+  return (
+    <div
+      ref={rootRef}
+      className={["ux", "u228-home", className].filter(Boolean).join(" ")}
+      aria-label={ariaLabel}
+      data-testid={testId}
+    >
+      {children}
+    </div>
+  );
+}
+
+export function LucianSpotlightCard({
+  children,
+  className,
+  innerClassName,
+  ...props
+}: ButtonHTMLAttributes<HTMLButtonElement> & {
+  innerClassName?: string;
+}) {
+  return (
+    <button
+      type="button"
+      data-u228-card=""
+      {...props}
+      className={["u228-hc", className].filter(Boolean).join(" ")}
+    >
+      <span className={["u228-hin", innerClassName].filter(Boolean).join(" ")}>
+        {children}
+      </span>
+    </button>
   );
 }

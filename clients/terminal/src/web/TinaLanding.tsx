@@ -625,25 +625,10 @@ export function TinaLanding({
               </article>
             </div>
 
+            <h3 className={styles.workflowHeading}>{copy.how.workflowHeading}</h3>
             <div className={styles.howInteractiveRow}>
               <LucianAutomationFlow lang={lang} onRunComplete={() => setKgPulseKey((k) => k + 1)} />
               <LandingKnowledgeGraphCard lang={lang} pulseKey={kgPulseKey} />
-            </div>
-
-            <div className={styles.proofBanner}>
-              <strong>
-                {copy.how.proofPrefix}
-                <span className={styles.proofHighlight}>{copy.how.proofHighlight1}</span>
-                {copy.how.proofMid}
-                <span className={styles.proofHighlight}>{copy.how.proofHighlight2}</span>.
-              </strong>
-              <button
-                type="button"
-                className={`${styles.button} ${styles.buttonLime}`}
-                onClick={triggerPrimarySignIn}
-              >
-                <span>{copy.how.proofCta}</span>
-              </button>
             </div>
           </div>
         </section>
@@ -664,17 +649,6 @@ export function TinaLanding({
 
             <LucianBentoGrid lang={lang} />
 
-            <div className={styles.cardGrid3}>
-              {copy.useCases.surfaces.map((surface) => (
-                <article key={surface.tag} className={`${styles.modeCard} ${styles.inkCard}`}>
-                  <span className={styles.miniLabel}>{surface.tag}</span>
-                  <h3>{surface.title}</h3>
-                  <p>{surface.body}</p>
-                  <span className={styles.bestFor}>{surface.bestFor}</span>
-                </article>
-              ))}
-            </div>
-
             <div className={styles.casesBlock}>
               <h3 className={styles.casesSubhead}>{copy.useCases.casesHeading}</h3>
               <LucianCursorGlowGrid items={copy.useCases.cases} ariaLabel={copy.useCases.casesHeading} />
@@ -693,6 +667,7 @@ export function TinaLanding({
                 {copy.privacy.titleSerif}
               </h2>
               <p className={styles.sectionSub}>{copy.privacy.sub}</p>
+              <a className={styles.privacyPolicyLink} href="/privacy">{copy.privacy.policyLink} <span aria-hidden="true">↗</span></a>
             </div>
 
             <div className={styles.privacyLayout}>
@@ -831,7 +806,7 @@ export function TinaLanding({
               <h4>{copy.footer.col2}</h4>
               <ul>
                 <li><a href="#privacy">{copy.nav.privacy}</a></li>
-                <li><a href="/privacy">Privacy Policy</a></li>
+                <li><a href="/privacy">{copy.privacy.policyLink}</a></li>
                 <li><a href="#platforms">{copy.privacy.platformsLabel}</a></li>
                 <li><a href="#faq">{copy.nav.faq}</a></li>
               </ul>

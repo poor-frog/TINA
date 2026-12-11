@@ -56,8 +56,6 @@
   width: 100%;
   min-width: 0;
   border: 0;
-  outline: 2px solid transparent;
-  outline-offset: -3px;
   color: var(--t1);
   background: transparent;
   font: inherit;
@@ -65,7 +63,7 @@
 }
 .search input::placeholder { color: var(--t3); opacity: 1; }
 .search:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
-.search input:focus-visible { outline-color: var(--focus); }
+.search input:focus-visible { outline: none; }
 .searchStatus { color: var(--t3); font-size: 12px; }
 
 .refresh,

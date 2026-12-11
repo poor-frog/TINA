@@ -1,0 +1,129 @@
+/* Lucian UX/UI Prompt #355 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#355 */
+
+.u355-st {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 28px;
+  max-width: 100%;
+  padding: 4px 10px 4px 7px;
+  border-radius: 999px;
+  background: var(--ux-surface-2, var(--panel2));
+  box-shadow: inset 0 0 0 1px var(--ux-line, var(--line));
+  font-size: 12px;
+  font-weight: 560;
+  line-height: 1.35;
+  color: var(--ux-ink-2, var(--t2));
+  transition: background-color .3s var(--ux-ease, cubic-bezier(.22, .8, .22, 1)), color .3s;
+}
+
+.u355-st svg {
+  flex: none;
+  width: 22px;
+  height: 18px;
+  overflow: visible;
+}
+
+.u355-cl {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linejoin: round;
+}
+
+.u355-d {
+  fill: currentColor;
+  opacity: 0;
+}
+
+.u355-st[data-s="saving"] .u355-d {
+  opacity: 1;
+  animation: u355-bob .9s ease-in-out infinite;
+}
+
+.u355-st[data-s="saving"] .u355-d:nth-of-type(2) {
+  animation-delay: .15s;
+}
+
+.u355-st[data-s="saving"] .u355-d:nth-of-type(3) {
+  animation-delay: .3s;
+}
+
+@keyframes u355-bob {
+  50% {
+    transform: translateY(-2.5px);
+  }
+}
+
+.u355-ok {
+  fill: none;
+  stroke: var(--ux-mint, var(--green, #10b981));
+  stroke-width: 2.1;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 12;
+  stroke-dashoffset: 12;
+  transition: stroke-dashoffset .35s var(--ux-ease, cubic-bezier(.22, .8, .22, 1));
+}
+
+.u355-st[data-s="saved"] .u355-ok {
+  stroke-dashoffset: 0;
+}
+
+.u355-sl {
+  stroke: var(--ux-danger, var(--danger, #e11d48));
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-dasharray: 30;
+  stroke-dashoffset: 30;
+  transition: stroke-dashoffset .35s var(--ux-ease, cubic-bezier(.22, .8, .22, 1));
+}
+
+.u355-st[data-s="error"] .u355-sl {
+  stroke-dashoffset: 0;
+}
+
+.u355-st[data-s="error"] {
+  background: color-mix(in srgb, var(--ux-danger, var(--danger, #e11d48)) 12%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ux-danger, var(--danger, #e11d48)) 32%, transparent);
+  color: var(--ux-danger, var(--danger, #e11d48));
+}
+
+.u355-sy {
+  fill: none;
+  stroke: var(--ux-accent, var(--accent));
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: 50% 50%;
+}
+
+.u355-st[data-s="sync"] .u355-sy {
+  opacity: 1;
+  animation: u355-spin .8s linear infinite;
+}
+
+@keyframes u355-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.u355-tx {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .u355-st[data-s="saving"] .u355-d,
+  .u355-st[data-s="sync"] .u355-sy {
+    animation: none;
+  }
+
+  .u355-st,
+  .u355-ok,
+  .u355-sl {
+    transition-duration: 0.001ms !important;
+  }
+}

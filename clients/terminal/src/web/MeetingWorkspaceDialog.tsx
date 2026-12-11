@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { ApiError, getJson, presentError } from "../surfaces/apiClient";
 import {
   createSharedWorkspace,
@@ -29,7 +29,9 @@ export function MeetingWorkspaceDialog({ meeting, onClose, onSaved }: {
   onSaved: (workspace: string | null) => void;
 }) {
   const current = meeting.workspace_id ?? "";
+  const titleId = useId();
   const modal = useRef<HTMLDialogElement>(null);
+  const mountedRef = useRef(true);
   const [selection, setSelection] = useState(current ? `shared:${current}` : "");
   const [choices, setChoices] = useState<WorkspaceChoice[] | null>(null);
   const [saving, setSaving] = useState(false);
@@ -39,41 +41,76 @@ export function MeetingWorkspaceDialog({ meeting, onClose, onSaved }: {
   const [saveError, setSaveError] = useState("");
 
   useEffect(() => {
+    setSelection(current ? `shared:${current}` : "");
+    setCreating(false);
+    setNewName("");
+    setSaveError("");
+  }, [meeting.id, current]);
+
+  useEffect(() => {
+    mountedRef.current = true;
     const element = modal.current;
-    element?.showModal();
+    if (element && !element.open) {
+      try {
+        element.showModal();
+      } catch {
+        /* ignore dialog state errors in detached trees */
+      }
+    }
     let active = true;
-    void Promise.all([
-      listSharedMemberships().catch(() => []),
-      readAttachedWorkspaces().catch(() => null),
-      readActiveSet().catch(() => null),
-    ])
-      .then(([memberships, attached, activeSet]) => {
-        if (!active) return;
-        const primarySlug = activeSet?.active.find((m) => m.primary)?.slug ?? "seed";
-        const sharedChoices: WorkspaceChoice[] = memberships
-          .filter(({ role }) => role === "owner" || role === "contributor")
-          .map(({ workspace_id: id }) => ({
-            value: `shared:${id}`,
-            id,
-            label: attached?.slots[id]?.name?.trim() || id,
-            kind: "shared",
-          }));
-        const slotChoices: WorkspaceChoice[] = Object.entries(attached?.slots ?? {})
-          .filter(([slug, slot]) => slug !== "seed" && slug !== primarySlug && !slot.archived && !sharedChoices.some((c) => c.id === slug))
-          .map(([slug, slot]) => ({
-            value: `slot:${slug}`,
-            id: slug,
-            label: slot.name?.trim() || slug,
-            kind: "slot",
-          }));
-        setChoices([...sharedChoices, ...slotChoices]);
-      })
-      .catch((error: unknown) => {
-        if (active) setLoadError(presentError(error).headline);
+    void Promise.allSettled([
+      listSharedMemberships(),
+      readAttachedWorkspaces(),
+      readActiveSet(),
+    ]).then(([membershipsRes, attachedRes, activeSetRes]) => {
+      if (!active || !mountedRef.current) return;
+      const allFailed =
+        membershipsRes.status === "rejected" &&
+        attachedRes.status === "rejected" &&
+        activeSetRes.status === "rejected";
+      if (allFailed) {
+        setLoadError(presentError(membershipsRes.reason).headline);
+        setChoices((prev) => prev ?? []);
+        return;
+      }
+      const memberships = membershipsRes.status === "fulfilled" ? membershipsRes.value : [];
+      const attached = attachedRes.status === "fulfilled" ? attachedRes.value : null;
+      const activeSet = activeSetRes.status === "fulfilled" ? activeSetRes.value : null;
+      if (membershipsRes.status === "rejected" && attached === null) {
+        setLoadError(presentError(membershipsRes.reason).headline);
+      } else {
+        setLoadError("");
+      }
+      const primarySlug = activeSet?.active.find((m) => m.primary)?.slug ?? "seed";
+      const sharedChoices: WorkspaceChoice[] = memberships
+        .filter(({ role }) => role === "owner" || role === "contributor")
+        .map(({ workspace_id: id }) => ({
+          value: `shared:${id}`,
+          id,
+          label: attached?.slots[id]?.name?.trim() || id,
+          kind: "shared",
+        }));
+      const slotChoices: WorkspaceChoice[] = Object.entries(attached?.slots ?? {})
+        .filter(([slug, slot]) => slug !== "seed" && slug !== primarySlug && !slot.archived && !sharedChoices.some((c) => c.id === slug))
+        .map(([slug, slot]) => ({
+          value: `slot:${slug}`,
+          id: slug,
+          label: slot.name?.trim() || slug,
+          kind: "slot",
+        }));
+      const loaded = [...sharedChoices, ...slotChoices];
+      // Preserve any newly created workspace added via "+ New workspace" while initial load was in flight.
+      setChoices((prev) => {
+        if (!prev || prev.length === 0) return loaded;
+        const loadedValues = new Set(loaded.map((c) => c.value));
+        const extra = prev.filter((c) => !loadedValues.has(c.value));
+        return [...loaded, ...extra];
       });
+    });
     return () => {
       active = false;
-      element?.close();
+      mountedRef.current = false;
+      if (element?.open) element.close();
     };
   }, []);
 
@@ -88,20 +125,24 @@ export function MeetingWorkspaceDialog({ meeting, onClose, onSaved }: {
     setSaveError("");
     try {
       const created = await createSharedWorkspace(trimmed.slice(0, 60));
+      if (!mountedRef.current) return;
       const added: WorkspaceChoice = {
         value: `shared:${created.workspace_id}`,
         id: created.workspace_id,
         label: created.name || trimmed,
         kind: "shared",
       };
-      setChoices((prev) => [...(prev ?? []), added]);
+      setChoices((prev) => {
+        const base = prev ?? [];
+        return base.some((c) => c.value === added.value) ? base : [...base, added];
+      });
       setSelection(added.value);
       setNewName("");
       setCreating(false);
     } catch (error) {
-      setSaveError(presentError(error).headline);
+      if (mountedRef.current) setSaveError(presentError(error).headline);
     } finally {
-      setSaving(false);
+      if (mountedRef.current) setSaving(false);
     }
   };
 
@@ -119,20 +160,38 @@ export function MeetingWorkspaceDialog({ meeting, onClose, onSaved }: {
       } else if (selection.startsWith("slot:")) {
         const slug = selection.slice("slot:".length);
         const promoted = await shareEnableWorkspace(slug);
+        if (!mountedRef.current) return;
         targetWorkspaceId = promoted.workspace_id;
         label = choices?.find(({ value }) => value === selection)?.label ?? targetWorkspaceId;
+        // Immediately reflect the promoted shared workspace in choices/selection so a retry after a
+        // PUT failure binds the shared workspace instead of attempting to promote the slot twice.
+        const promotedValue = `shared:${promoted.workspace_id}`;
+        setChoices((prev) =>
+          (prev ?? []).map((c) =>
+            c.value === selection
+              ? { value: promotedValue, id: promoted.workspace_id, label: label ?? promoted.workspace_id, kind: "shared" }
+              : c,
+          ),
+        );
+        setSelection(promotedValue);
       }
-      const result = await getJson<{ workspace_id: string | null }>(`/api/meetings/${meeting.id}/workspace`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ workspace_id: targetWorkspaceId, expected_workspace_id: current || null }),
-      });
+      const result = await getJson<{ workspace_id: string | null }>(
+        `/api/meetings/${encodeURIComponent(meeting.id)}/workspace`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ workspace_id: targetWorkspaceId, expected_workspace_id: current || null }),
+        },
+      );
+      if (!mountedRef.current) return;
       onSaved(result.workspace_id ? (label ?? result.workspace_id) : null);
     } catch (error) {
+      if (!mountedRef.current) return;
       setSaveError(error instanceof ApiError && error.status === 403
         ? "You need contributor or owner access to the selected workspace."
         : presentError(error).headline);
-      setSaving(false);
+    } finally {
+      if (mountedRef.current) setSaving(false);
     }
   };
 
@@ -140,12 +199,12 @@ export function MeetingWorkspaceDialog({ meeting, onClose, onSaved }: {
     <dialog
       className="tina-web-modal tina-web-meeting-workspace-dialog"
       ref={modal}
-      aria-labelledby="meeting-workspace-dialog-title"
+      aria-labelledby={titleId}
       onCancel={(event) => { event.preventDefault(); if (!saving) onClose(); }}
     >
       <form onSubmit={(event) => void save(event)}>
         <div className="tina-web-modal-head">
-          <h2 id="meeting-workspace-dialog-title">{current ? "Change workspace" : "Add to workspace"}</h2>
+          <h2 id={titleId}>{current ? "Change workspace" : "Add to workspace"}</h2>
         </div>
         <div className="tina-web-modal-body">
           <p>{meeting.title_custom ?? meeting.title}</p>

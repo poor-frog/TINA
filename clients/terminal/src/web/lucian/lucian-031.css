@@ -1,0 +1,248 @@
+/* Lucian UX/UI Prompt #031 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#031 */
+
+.u031-f {
+  --u031-row-h: 42px;
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+
+.u031-lab {
+  display: block;
+  margin: 0 2px 6px;
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--ux-ink-3, var(--t3));
+}
+
+.u031-btn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 42px;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 11px;
+  background: var(--ux-surface-2, var(--panel2));
+  color: var(--ux-ink, var(--t1));
+  text-align: left;
+  cursor: pointer;
+  box-shadow: inset 0 0 0 1px var(--ux-line-2, var(--line2, var(--line)));
+  transition: box-shadow .25s var(--ux-ease, cubic-bezier(.22, .8, .22, 1)), background-color .25s;
+}
+
+.u031-btn:hover:not(:disabled) {
+  box-shadow: inset 0 0 0 1.5px var(--ux-ink-3, var(--t3));
+}
+
+.u031-btn:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
+
+.u031-btn:focus-visible,
+.u031-f.is-open .u031-btn[aria-expanded="true"] {
+  outline: 0;
+  background: var(--ux-surface, var(--panel));
+  box-shadow:
+    inset 0 0 0 1.5px var(--ux-accent, var(--accent)),
+    0 0 0 4px var(--ux-accent-soft, rgba(145, 215, 190, 0.16));
+}
+
+.u031-flag {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  font-size: 10px;
+  font-weight: 760;
+  letter-spacing: .01em;
+  color: #ffffff;
+  background: var(--c, linear-gradient(140deg, #176b5b, #2fa388));
+}
+
+.u031-v {
+  flex: 1;
+  min-width: 0;
+}
+
+.u031-v b {
+  display: block;
+  font-size: 13px;
+  font-weight: 640;
+  line-height: 1.25;
+  color: var(--ux-ink, var(--t1));
+}
+
+.u031-v small {
+  display: block;
+  font-size: 11px;
+  line-height: 1.25;
+  color: var(--ux-ink-3, var(--t3));
+}
+
+.u031-car {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  fill: none;
+  stroke: var(--ux-ink-3, var(--t3));
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform .45s var(--ux-spring, cubic-bezier(.3, 1.35, .45, 1));
+}
+
+.u031-btn[aria-expanded="true"] .u031-car {
+  transform: rotate(180deg);
+}
+
+.u031-list {
+  position: absolute;
+  z-index: 30;
+  left: 0;
+  right: 0;
+  top: calc(100% + 6px);
+  margin: 0;
+  padding: 5px;
+  list-style: none;
+  border-radius: 14px;
+  background: var(--ux-surface, var(--panel));
+  box-shadow:
+    0 0 0 1px var(--ux-line-2, var(--line2, var(--line))),
+    0 22px 44px -18px var(--ux-shadow-strong, rgba(0, 0, 0, 0.5));
+  transform-origin: 50% 0;
+  outline: none;
+  display: none;
+  pointer-events: none;
+}
+
+.u031-list.is-up {
+  top: auto;
+  bottom: calc(100% + 6px);
+  transform-origin: 50% 100%;
+}
+
+.u031-list.is-open {
+  display: block;
+  pointer-events: auto;
+  animation: u031-unfold .38s var(--ux-spring, cubic-bezier(.3, 1.35, .45, 1));
+}
+
+.u031-list.is-open.is-up {
+  animation-name: u031-unfold-up;
+}
+
+@keyframes u031-unfold {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scaleY(.92);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes u031-unfold-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scaleY(.92);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.u031-hl {
+  position: absolute;
+  left: 5px;
+  right: 5px;
+  top: 5px;
+  height: var(--u031-row-h);
+  border-radius: 9px;
+  background: var(--ux-surface-2, var(--panel2));
+  transform: translateY(calc(var(--i, 0) * var(--u031-row-h)));
+  transition: transform .35s var(--ux-spring, cubic-bezier(.3, 1.35, .45, 1));
+  pointer-events: none;
+}
+
+.u031-o {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: var(--u031-row-h);
+  padding: 0 9px;
+  border-radius: 9px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ux-ink, var(--t1));
+}
+
+.u031-o .u031-flag {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  font-size: 9.5px;
+}
+
+.u031-o-copy {
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  overflow: hidden;
+}
+
+.u031-o-copy span {
+  white-space: nowrap;
+}
+
+.u031-o-copy small {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ux-ink-3, var(--t3));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.u031-ck {
+  margin-left: auto;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: var(--ux-accent, var(--accent));
+  stroke-width: 2.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0;
+  transform: scale(.4);
+  transition: opacity .2s, transform .4s var(--ux-spring, cubic-bezier(.3, 1.35, .45, 1));
+}
+
+.u031-o[aria-selected="true"] .u031-ck {
+  opacity: 1;
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .u031-list.is-open,
+  .u031-list.is-open.is-up {
+    animation: none;
+  }
+
+  .u031-btn,
+  .u031-car,
+  .u031-hl,
+  .u031-ck {
+    transition-duration: 0.001ms !important;
+  }
+}

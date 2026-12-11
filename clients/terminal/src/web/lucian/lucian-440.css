@@ -1,0 +1,327 @@
+/* Lucian UX/UI Prompt #440 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#440 */
+
+.u440 {
+  position: relative;
+  width: 100%;
+  max-width: 100%;
+  min-height: 248px;
+  padding: 26px 16px 30px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  color: var(--ux-ink, var(--t1));
+}
+
+.u440-ill {
+  position: relative;
+}
+
+.u440-il {
+  width: 152px;
+  height: 114px;
+  overflow: visible;
+  animation: u440-float 3.2s ease-in-out infinite;
+}
+
+@keyframes u440-float {
+  50% {
+    transform: translateY(-6px);
+  }
+}
+
+.u440-il .sh {
+  fill: var(--ux-ink, var(--t1));
+  opacity: .08;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: u440-sh 3.2s ease-in-out infinite;
+}
+
+@keyframes u440-sh {
+  50% {
+    transform: scaleX(.86);
+    opacity: .05;
+  }
+}
+
+.u440-il .bk {
+  fill: color-mix(in srgb, var(--ux-accent, var(--accent)) 38%, var(--ux-surface, var(--panel)));
+}
+
+.u440-il .fr {
+  fill: var(--ux-accent, var(--accent));
+}
+
+.u440-il .fh {
+  fill: #fff;
+  opacity: .16;
+}
+
+.u440-il .doc rect.p {
+  fill: var(--ux-surface, var(--panel));
+  stroke: var(--ux-line-2, var(--line2, var(--line)));
+  stroke-width: 1.2;
+}
+
+.u440-il .doc .ln {
+  fill: var(--ux-line-2, var(--line2, var(--line)));
+}
+
+.u440-il .doc .hd {
+  fill: var(--ux-mint, var(--green, #10b981));
+}
+
+.u440-il .doc {
+  opacity: 0;
+  transform: translateY(-110px) rotate(-10deg);
+  transform-box: view-box;
+  transform-origin: 80px 50px;
+}
+
+.u440-il .fol {
+  transform-box: view-box;
+  transform-origin: 80px 112px;
+}
+
+.u440-il .sp {
+  fill: var(--ux-warn, var(--warn, #d97706));
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: u440-tw 2.4s ease-in-out infinite;
+}
+
+.u440-il .sp:nth-of-type(2) {
+  animation-delay: -.8s;
+  fill: var(--ux-mint, var(--green, #10b981));
+}
+
+.u440-il .sp:nth-of-type(3) {
+  animation-delay: -1.6s;
+  fill: var(--ux-accent-2, var(--accent));
+}
+
+@keyframes u440-tw {
+  0%, 100% {
+    transform: scale(.6);
+    opacity: .35;
+  }
+  50% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.u440.is-done .u440-il .doc {
+  animation: u440-drop .8s cubic-bezier(.4, 0, .6, 1) forwards;
+}
+
+@keyframes u440-drop {
+  0% {
+    opacity: 0;
+    transform: translateY(-110px) rotate(-10deg);
+  }
+  20% {
+    opacity: 1;
+  }
+  62% {
+    transform: translateY(6px) rotate(2deg);
+  }
+  80% {
+    transform: translateY(-3px) rotate(-1deg);
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.u440.is-done .u440-il .fol {
+  animation: u440-bump .9s cubic-bezier(.3, 1.4, .5, 1) .38s;
+}
+
+@keyframes u440-bump {
+  0% {
+    transform: none;
+  }
+  25% {
+    transform: scale(1.06, .9);
+  }
+  55% {
+    transform: scale(.97, 1.04);
+  }
+  100% {
+    transform: none;
+  }
+}
+
+.u440-burst {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0;
+  height: 0;
+}
+
+.u440-burst i {
+  position: absolute;
+  left: -3px;
+  top: -3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--c);
+  opacity: 0;
+}
+
+.u440.is-done .u440-burst i {
+  animation: u440-pop .7s cubic-bezier(.2, .8, .3, 1) .42s forwards;
+}
+
+@keyframes u440-pop {
+  0% {
+    opacity: 1;
+    transform: rotate(var(--a)) translateY(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: rotate(var(--a)) translateY(-58px) scale(.4);
+  }
+}
+
+.u440-h {
+  display: grid;
+  margin: 12px 0 6px;
+}
+
+.u440-h b {
+  grid-area: 1 / 1;
+  font-size: 16.5px;
+  font-weight: 650;
+  letter-spacing: -.02em;
+  color: var(--ux-ink, var(--t1));
+  transition: opacity .25s var(--ux-ease, cubic-bezier(.2, .8, .2, 1)), transform .45s cubic-bezier(.3, 1.4, .5, 1), filter .25s;
+}
+
+.u440-h b + b {
+  opacity: 0;
+  transform: translateY(8px);
+  filter: blur(3px);
+}
+
+.u440.is-done .u440-h b:first-child {
+  opacity: 0;
+  transform: translateY(-8px);
+  filter: blur(3px);
+}
+
+.u440.is-done .u440-h b + b {
+  opacity: 1;
+  transform: none;
+  filter: none;
+  transition-delay: .45s;
+}
+
+.u440-sub {
+  margin: 0 0 16px;
+  max-width: 400px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ux-ink-3, var(--t3));
+}
+
+.u440-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+}
+
+.u440-go {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 40px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--ux-accent, var(--accent));
+  color: var(--ux-accent-ink, var(--on-accent, #ffffff));
+  font-size: 13.5px;
+  font-weight: 650;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .2), 0 10px 22px -12px var(--ux-accent, var(--accent));
+  transform: scale(var(--k, 1));
+  transition: transform .45s cubic-bezier(.34, 1.7, .5, 1), box-shadow .2s var(--ux-ease, cubic-bezier(.2, .8, .2, 1));
+}
+
+.u440-go:hover {
+  --k: 1.03;
+}
+
+.u440-go:active {
+  --k: .94;
+  transition: transform .1s var(--ux-ease, cubic-bezier(.2, .8, .2, 1));
+}
+
+.u440-go svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.u440 .u440-go:focus-visible,
+.u440 .u440-sec:focus-visible {
+  outline: 2px solid var(--ux-accent, var(--accent));
+  outline-offset: 3px;
+}
+
+.u440-sec {
+  display: inline-flex;
+  align-items: center;
+  height: 40px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid var(--ux-line-2, var(--line2, var(--line)));
+  background: var(--ux-surface-2, var(--panel2, var(--panel)));
+  color: var(--ux-ink-2, var(--t2));
+  font-size: 13px;
+  font-weight: 550;
+  transition: background-color .16s var(--ux-ease, cubic-bezier(.2, .8, .2, 1)), color .16s var(--ux-ease, cubic-bezier(.2, .8, .2, 1)), border-color .16s var(--ux-ease, cubic-bezier(.2, .8, .2, 1));
+}
+
+.u440-sec:hover {
+  background: var(--ux-surface-3, var(--panel));
+  color: var(--ux-ink, var(--t1));
+}
+
+.u440-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .u440-il,
+  .u440-il .sh,
+  .u440-il .sp,
+  .u440.is-done .u440-il .doc,
+  .u440.is-done .u440-il .fol,
+  .u440.is-done .u440-burst i {
+    animation: none !important;
+  }
+  .u440-h b,
+  .u440-go,
+  .u440-sec {
+    transition: none !important;
+  }
+}

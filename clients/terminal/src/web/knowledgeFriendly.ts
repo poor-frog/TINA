@@ -297,7 +297,10 @@ function unquoteYaml(raw: string): string {
 }
 
 export function formatYamlScalar(value: string): string {
-  const clean = value.replace(/\r?\n/g, " ").trim();
+  const clean = value
+    .replace(/[\r\n\t\u0085\u2028\u2029]+/g, " ")
+    .replace(/[\x00-\x1f\x7f]/g, "")
+    .trim();
   if (!clean) return '""';
   const needsQuotes =
     /[:#[\]{}&*!|>'"%@`?,]/.test(clean) ||
@@ -405,12 +408,20 @@ export function patchFrontmatterField(raw: string, key: string, value: string): 
   const trimmedVal = value.trim();
 
   let found = false;
+  let skipContinuation = false;
   const nextLines: string[] = [];
   for (const line of lines) {
+    if (skipContinuation) {
+      if (/^\s+\S/.test(line)) {
+        continue;
+      }
+      skipContinuation = false;
+    }
     if (!/^\s/.test(line) && !line.trim().startsWith("#")) {
       const idx = line.indexOf(":");
       if (idx > 0 && line.slice(0, idx).trim().toLowerCase() === keyLower) {
         found = true;
+        skipContinuation = true;
         if (trimmedVal) {
           nextLines.push(`${line.slice(0, idx).trim()}: ${formatYamlScalar(trimmedVal)}`);
         }

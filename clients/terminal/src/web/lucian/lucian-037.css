@@ -1,0 +1,302 @@
+/* Lucian UX/UI Prompt #037 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#037 */
+
+.u037-wrap {
+  position: relative;
+  width: 100%;
+  color: var(--ux-ink);
+}
+
+.u037-chip {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--ux-surface-2);
+  color: var(--ux-ink);
+  text-align: left;
+  box-shadow: inset 0 0 0 1px var(--ux-line);
+  cursor: pointer;
+  transition: transform .35s var(--ux-spring), box-shadow .2s var(--ux-ease), background-color .2s var(--ux-ease);
+}
+
+.u037-chip:hover {
+  background: var(--ux-surface-3);
+  box-shadow: inset 0 0 0 1px var(--ux-line-2);
+}
+
+.u037-chip:active {
+  transform: scale(.985);
+}
+
+.u037-chip:focus-visible {
+  outline: 2px solid var(--ux-accent);
+  outline-offset: 2px;
+}
+
+.u037-ws {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  background: var(--c, var(--ux-accent-soft));
+  color: var(--ux-accent);
+  transition: background-color .35s var(--ux-ease);
+}
+
+.u037-ws.is-shared {
+  background: color-mix(in srgb, #38bdf8 18%, transparent);
+  color: #38bdf8;
+}
+
+.u037-ws.is-global {
+  background: color-mix(in srgb, var(--ux-warn) 18%, transparent);
+  color: var(--ux-warn);
+}
+
+.u037-chip-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.u037-chip b {
+  display: block;
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.25;
+  color: var(--ux-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.u037-chip small {
+  display: block;
+  margin-top: 1px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ux-ink-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.u037-car {
+  margin-left: auto;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: var(--ux-ink-3);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform .45s var(--ux-spring);
+}
+
+.u037-wrap.is-open .u037-car {
+  transform: rotate(180deg);
+}
+
+.u037-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 45;
+  max-height: min(440px, 68dvh);
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: 15px;
+  background: var(--ux-surface);
+  box-shadow: 0 0 0 1px var(--ux-line-2), 0 24px 48px -20px var(--ux-shadow-strong);
+  transform-origin: 24px 0%;
+  opacity: 0;
+  transform: translateY(-8px) scale(.94);
+  visibility: hidden;
+  pointer-events: none;
+  transition: opacity .18s var(--ux-ease), transform .4s var(--ux-spring), visibility 0s .4s;
+}
+
+.u037-wrap.is-open .u037-menu {
+  opacity: 1;
+  transform: none;
+  visibility: visible;
+  pointer-events: auto;
+  transition: opacity .2s var(--ux-ease), transform .48s var(--ux-spring);
+}
+
+.u037-sec {
+  margin: 6px 8px 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: .05em;
+  text-transform: uppercase;
+  color: var(--ux-ink-3);
+}
+
+.u037-list {
+  position: relative;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.u037-hl {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: var(--h, 34px);
+  border-radius: 9px;
+  background: var(--ux-surface-2);
+  transform: translateY(var(--y, 0px));
+  opacity: 0;
+  transition: transform .3s var(--ux-spring), height .3s var(--ux-spring), opacity .18s var(--ux-ease);
+  pointer-events: none;
+}
+
+.u037-list.is-hl .u037-hl {
+  opacity: 1;
+}
+
+.u037-it {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 9px;
+  background: none;
+  color: var(--ux-ink);
+  font-size: 13px;
+  font-weight: 550;
+  text-align: left;
+  cursor: pointer;
+  opacity: 0;
+  transform: translateY(6px);
+  transition: opacity .22s var(--ux-ease), transform .42s var(--ux-spring);
+}
+
+.u037-wrap.is-open .u037-it {
+  opacity: 1;
+  transform: none;
+  transition-delay: calc(var(--i, 0) * 28ms);
+}
+
+.u037-it:focus-visible {
+  outline: 2px solid var(--ux-accent);
+  outline-offset: -2px;
+}
+
+.u037-it.is-muted {
+  color: var(--ux-ink-2);
+}
+
+.u037-it.is-accent {
+  color: var(--ux-accent);
+  font-weight: 600;
+}
+
+.u037-it.out {
+  color: var(--ux-danger);
+}
+
+.u037-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--ux-line-2);
+}
+
+.u037-dot.is-mounted {
+  background: var(--ux-mint);
+}
+
+.u037-dot.is-global {
+  background: var(--ux-warn);
+}
+
+.u037-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.u037-tag {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--ux-surface-3);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ux-ink-3);
+}
+
+.u037-tag.is-shared {
+  background: color-mix(in srgb, #38bdf8 16%, transparent);
+  color: #38bdf8;
+}
+
+.u037-tag.is-global {
+  background: color-mix(in srgb, var(--ux-warn) 16%, transparent);
+  color: var(--ux-warn);
+}
+
+html[data-theme="light"] .u037-tag.is-shared,
+html[data-theme="light"] .u037-ws.is-shared {
+  color: #0369a1;
+}
+
+html[data-theme="light"] .u037-tag.is-global,
+html[data-theme="light"] .u037-ws.is-global {
+  color: #b45309;
+}
+
+.u037-ck {
+  margin-left: auto;
+  flex: none;
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: var(--ux-accent);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0;
+  transform: scale(.4);
+  transition: opacity .2s var(--ux-ease), transform .4s var(--ux-spring);
+}
+
+.u037-it[aria-current="true"] .u037-ck {
+  opacity: 1;
+  transform: none;
+}
+
+.u037-sep {
+  height: 1px;
+  margin: 6px 8px;
+  background: var(--ux-line);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .u037-menu,
+  .u037-it,
+  .u037-hl,
+  .u037-ck,
+  .u037-car,
+  .u037-chip,
+  .u037-ws {
+    transition: none !important;
+  }
+}

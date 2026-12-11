@@ -2,7 +2,7 @@
 /** Shared authentication, invite, setup, and onboarding gates used by both the
  *  Production User UI (`/`, `/meetings/[meetingId]`) and TINA Terminal (`/terminal`). */
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
-import { AuthGate } from "./AuthGate";
+import { AuthGate, type LandingProviders } from "./AuthGate";
 import { OnboardingGate } from "./OnboardingGate";
 import { SetupGate } from "./SetupGate";
 import { acceptInvite, acceptTranscriptShare, previewInvite, type InvitePreview } from "../surfaces/workspaceApi";
@@ -115,13 +115,21 @@ function InviteConsent({
   );
 }
 
-export function AppGates({ children, calendarWelcome }: { children: ReactNode; calendarWelcome?: boolean }) {
+export function AppGates({
+  children,
+  calendarWelcome,
+  initialLandingProviders,
+}: {
+  children: ReactNode;
+  calendarWelcome?: boolean;
+  initialLandingProviders?: LandingProviders;
+}) {
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
-  if (!mounted) return <div style={{ height: "100vh", background: "var(--bg)" }} />;
+  if (!mounted && !initialLandingProviders) return <div style={{ height: "100vh", background: "var(--bg)" }} />;
 
   return (
-    <AuthGate calendarWelcome={calendarWelcome}>
+    <AuthGate calendarWelcome={calendarWelcome} initialLandingProviders={initialLandingProviders}>
       <InviteGate>
         <SetupGate>
           <OnboardingGate>{children}</OnboardingGate>

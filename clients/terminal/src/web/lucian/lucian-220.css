@@ -53,6 +53,22 @@
   transform: translate(-50%, calc(-100% - 8px)) scale(1);
 }
 
+.u220-tip.is-below {
+  transform: translate(-50%, 0) scale(.85);
+  transform-origin: 50% 0%;
+}
+
+.u220-tip.is-below.is-on {
+  transform: translate(-50%, 0) scale(1);
+}
+
+.u220-tip.is-below::after {
+  top: -5px;
+  bottom: auto;
+  border-top: 0;
+  border-bottom: 5px solid var(--ux-ink);
+}
+
 .u220-tip button {
   height: 28px;
   min-width: 30px;

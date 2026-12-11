@@ -17,7 +17,7 @@ TINA Terminal workbench at `/terminal`.
 - **Zero duplicate backend logic**: Reuses `server.mjs` (`/ws`), `/api/*` proxies, `AppGates`
   (auth/invites/setup/onboarding), `useLiveMeetings`, `MeetingCanvasView` (live transcript +
   bilingual translation + audio), `LiveAssistRunningView` + `liveMeetingStateApi`, `MeetingKnowledge`,
-  `SpeakerTalkTimePanel` (computed from `fetchDurableTranscript`), `streamChatTurn` + `/api/chat/approval`,
+  `computeSpeakerStats` (computed from `fetchDurableTranscript`), `streamChatTurn` + `/api/chat/approval`,
   `RoutinesBoard`, `SharedWorkspacesPanel` (`workspaceApi`), and the real Settings panels
   (`CalendarConnectionsPanel`, `ModelsSection`, `VoiceSettings`, `TokensPanel`, `GitHubTokenCard`, `AsrStatusPanel`).
 - **Meetings Notebook (`MeetingsView.tsx` + `meetingsFilter.ts` + `useOwnBriefIndex.ts`)**: Date-grouped list (Live Now,
@@ -36,12 +36,15 @@ TINA Terminal workbench at `/terminal`.
   3-column + bottom-player detail workspace: dedicated breadcrumb top bar (`#My Meetings / <code> •••`,
   inline Rename, Share session, BotControls, Enable live assist), left **Smart Search** rail (real AI
   Filters, Discussion Review / transcript metrics, interactive Speaker Talk Time with WPM & share rings,
-  Topic Trackers), center **Notes / AI Skills / Action Items / Live Assist** document (AI Executive
+  Key Topics from transcript-grounded chapters and Topic Trackers), center **Notes / AI Skills / Action Items / Live Assist** document (AI Executive
   Summary, checklist, auto-hiding `MeetingVoiceDraftsCard` & `MeetingFactReviewsCard` owner/fact review
   cards, Chapters & Outline timeline from real processed notes, one-click grounded AI Skills, and mounted
   TINA power tools), right **Ask Tina / Transcript** panel (streaming meeting-scoped chat with integrated
   `Trích nguồn` / `/cite` source-cited Wiki Q&A, cross-meeting `@Meeting` mentions, audio citation dialog,
-  Save-to-Wiki staleness checks & `?answer=` deep links via `CitedAnswerBlock`, bilingual VI/EN translation,
+  Save-to-Wiki staleness checks & `?answer=` deep links via `CitedAnswerBlock`, and filtered summaries
+  bound to visible segment IDs, revisions and content hashes, with the original scope retained for Retry
+  and stale selections returned to the transcript for review. Long selections are sampled across the timeline
+  and coverage shown on the cited answer, bilingual VI/EN translation,
   chronologically interleaved `TINA Agent` Voice TTS replies from `/api/meetings/{id}/voice-assistant` with
   expandable `VoiceReplySources` citations, search & audio-synced rows), and docked bottom studio audio scrubber.
 - **Ask Tina (`AskTinaView.tsx` + `chatComposerUtils.ts`)**: Full-page SSE assistant with real MCP

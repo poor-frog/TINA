@@ -1,7 +1,8 @@
 "use client";
 /** EmailNotificationsCard — Per-user email notification toggles in Settings → Account,
  *  persisted to admin-api `/internal/users/{id}/settings` via `/api/person-settings`. */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { LucianSwitch } from "./lucian/LucianFormControls";
 import { emitWebToast } from "./lucian/webToast";
 
 interface EmailPrefs {
@@ -19,8 +20,10 @@ export function EmailNotificationsCard({ email = "" }: { email?: string }) {
   const [loading, setLoading] = useState(true);
   const [savingKey, setSavingKey] = useState<keyof EmailPrefs | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
+    mountedRef.current = true;
     let active = true;
     void fetch("/api/person-settings", { cache: "no-store" })
       .then(async (res) => {
@@ -44,6 +47,7 @@ export function EmailNotificationsCard({ email = "" }: { email?: string }) {
       });
     return () => {
       active = false;
+      mountedRef.current = false;
     };
   }, []);
 
@@ -66,16 +70,28 @@ export function EmailNotificationsCard({ email = "" }: { email?: string }) {
         throw new Error(detail.error || `Failed to save (HTTP ${res.status})`);
       }
       const saved = (await res.json()) as Partial<EmailPrefs>;
+      if (!mountedRef.current) return;
       setPrefs({
-        mail_minutes: typeof saved.mail_minutes === "boolean" ? saved.mail_minutes : nextValue,
-        mail_rsvp: typeof saved.mail_rsvp === "boolean" ? saved.mail_rsvp : previous.mail_rsvp,
+        mail_minutes:
+          typeof saved.mail_minutes === "boolean"
+            ? saved.mail_minutes
+            : key === "mail_minutes"
+              ? nextValue
+              : previous.mail_minutes,
+        mail_rsvp:
+          typeof saved.mail_rsvp === "boolean"
+            ? saved.mail_rsvp
+            : key === "mail_rsvp"
+              ? nextValue
+              : previous.mail_rsvp,
       });
       emitWebToast("Email preferences saved");
     } catch (err) {
+      if (!mountedRef.current) return;
       setPrefs(previous);
       setError((err as Error).message || "Could not save email preference.");
     } finally {
-      setSavingKey(null);
+      if (mountedRef.current) setSavingKey(null);
     }
   };
 
@@ -96,17 +112,13 @@ export function EmailNotificationsCard({ email = "" }: { email?: string }) {
           <h3>Post-meeting summary email</h3>
           <p>Receive a meeting summary and recording link right after your meeting finishes.</p>
         </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={prefs.mail_minutes}
-          aria-label="Post-meeting summary email"
-          className={`tina-web-switch ${prefs.mail_minutes ? "on" : ""}`}
+        <LucianSwitch
+          size="default"
+          checked={prefs.mail_minutes}
+          ariaLabel="Post-meeting summary email"
           disabled={loading || savingKey !== null}
-          onClick={() => void toggle("mail_minutes")}
-        >
-          <span className="tina-web-switch-thumb" aria-hidden="true" />
-        </button>
+          onChange={() => void toggle("mail_minutes")}
+        />
       </div>
 
       <div className="tina-web-account-action">
@@ -114,17 +126,13 @@ export function EmailNotificationsCard({ email = "" }: { email?: string }) {
           <h3>Calendar invite RSVP</h3>
           <p>Automatically reply Yes when TINA is invited to a calendar meeting.</p>
         </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={prefs.mail_rsvp}
-          aria-label="Calendar invite RSVP"
-          className={`tina-web-switch ${prefs.mail_rsvp ? "on" : ""}`}
+        <LucianSwitch
+          size="default"
+          checked={prefs.mail_rsvp}
+          ariaLabel="Calendar invite RSVP"
           disabled={loading || savingKey !== null}
-          onClick={() => void toggle("mail_rsvp")}
-        >
-          <span className="tina-web-switch-thumb" aria-hidden="true" />
-        </button>
+          onChange={() => void toggle("mail_rsvp")}
+        />
       </div>
 
       {error && (

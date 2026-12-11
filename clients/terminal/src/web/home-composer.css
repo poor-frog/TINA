@@ -26,6 +26,11 @@
   background: var(--tw-card);
 }
 
+.tina-web .u233-bx > .tina-web-composer.u452 {
+  width: 100%;
+  border: 0;
+}
+
 .tina-web .tina-web-composer.u452:focus-within {
   border-color: var(--ux-accent);
 }
@@ -35,9 +40,19 @@
   outline-offset: 2px;
 }
 
+.tina-web .u233-bx > .tina-web-composer.u452:has(.u452-ta:focus-visible) {
+  outline: none;
+}
+
+.tina-web .u233-bx:has(.u452-ta:focus-visible) {
+  outline: 2px solid var(--ux-accent);
+  outline-offset: 3px;
+}
+
 .tina-web .tina-web-composer .u452-ta {
   align-self: center;
   flex: 1;
+  width: 100%;
   min-width: 0;
   min-height: 22px;
   max-height: 66px;

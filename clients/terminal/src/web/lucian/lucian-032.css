@@ -1,0 +1,127 @@
+/* Lucian UX/UI Prompt #032 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#032 */
+
+.u032-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--ux-page) 74%, transparent);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  animation: u032-fade .18s var(--ux-ease) both;
+}
+
+@keyframes u032-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+.u032-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: min(420px, calc(100vw - 32px));
+  min-height: 216px;
+  padding: 28px 24px;
+  border-radius: 26px;
+  background: color-mix(in srgb, var(--ux-accent) 7%, var(--ux-surface));
+  color: var(--ux-ink);
+  text-align: center;
+  box-shadow: 0 28px 56px -22px var(--ux-shadow-strong);
+  transform: scale(1.03);
+  animation: u032-pop-in .45s var(--ux-spring) both;
+}
+
+@keyframes u032-pop-in {
+  from {
+    opacity: 0;
+    transform: scale(.94);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1.03);
+  }
+}
+
+.u032-dash {
+  position: absolute;
+  left: 1px;
+  top: 1px;
+  width: calc(100% - 2px);
+  height: calc(100% - 2px);
+  overflow: visible;
+  pointer-events: none;
+}
+
+.u032-dash rect {
+  fill: none;
+  stroke: var(--ux-accent);
+  stroke-width: 2;
+  stroke-dasharray: 8 7;
+  animation: u032-march .9s linear infinite;
+}
+
+@keyframes u032-march {
+  to {
+    stroke-dashoffset: -30;
+  }
+}
+
+.u032-orb {
+  width: 60px;
+  height: 60px;
+  border-radius: 20px;
+  display: grid;
+  place-items: center;
+  color: var(--ux-accent-ink);
+  background: var(--ux-grad);
+  box-shadow: 0 16px 28px -14px var(--ux-shadow-strong);
+  transform: translateY(-8px) scale(1.08) rotate(-6deg);
+  transition: transform .5s var(--ux-spring);
+}
+
+.u032-orb svg {
+  width: 28px;
+  height: 28px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.u032-card b {
+  margin-top: 12px;
+  font-size: 16px;
+  font-weight: 720;
+  letter-spacing: -.02em;
+  color: var(--ux-ink);
+}
+
+.u032-card b em {
+  font-style: normal;
+  color: var(--ux-accent);
+}
+
+.u032-card small {
+  margin-top: 6px;
+  font-size: 12.5px;
+  color: var(--ux-ink-3);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .u032-overlay,
+  .u032-card,
+  .u032-dash rect {
+    animation: none !important;
+  }
+  .u032-orb {
+    transform: none;
+  }
+}

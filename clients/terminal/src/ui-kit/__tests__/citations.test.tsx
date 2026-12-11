@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { OPEN_ENTITY_EVENT } from '../../canvas/actions';
 import { Markdown } from '../Markdown';
 
 afterEach(cleanup);
@@ -86,4 +87,37 @@ it('falls back to a standard list when items include extra commentary or non-HTT
   expect(container.querySelector('details')).toBeNull();
   expect(container.querySelector('ul')).toBeTruthy();
   expect(screen.getByText(/see section 2/)).toBeTruthy();
+});
+
+it('renders internal links and entity paths as keyboard-accessible typed inline citation chips', () => {
+  const opened: unknown[] = [];
+  const onOpen = (event: Event) => opened.push((event as CustomEvent).detail);
+  window.addEventListener(OPEN_ENTITY_EVENT, onOpen);
+  try {
+    render(
+      <Markdown>
+        {'See [Meeting note](kg/entities/meeting/weekly.md), [Call](/meetings/51), and `kg/entities/person/jane.md`.'}
+      </Markdown>,
+    );
+
+    const meetingChip = screen.getByRole('link', { name: 'Meeting note' });
+    expect(meetingChip.getAttribute('data-kind')).toBe('meeting');
+    expect(meetingChip.getAttribute('tabindex')).toBe('0');
+    expect(meetingChip.getAttribute('title')).toBe('kg/entities/meeting/weekly.md');
+
+    fireEvent.keyDown(meetingChip, { key: 'Enter' });
+    expect(opened).toContainEqual(expect.objectContaining({ path: 'kg/entities/meeting/weekly.md' }));
+
+    const callLink = screen.getByRole('link', { name: 'Call' });
+    expect(callLink.tagName).toBe('A');
+    expect(callLink.getAttribute('href')).toBe('/meetings/51');
+    expect(callLink.getAttribute('data-kind')).toBe('meeting');
+
+    const personChip = screen.getByRole('link', { name: 'kg/entities/person/jane.md' });
+    expect(personChip.getAttribute('data-kind')).toBe('person');
+    fireEvent.click(personChip);
+    expect(opened).toContainEqual(expect.objectContaining({ path: 'kg/entities/person/jane.md' }));
+  } finally {
+    window.removeEventListener(OPEN_ENTITY_EVENT, onOpen);
+  }
 });

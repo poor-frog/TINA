@@ -490,6 +490,18 @@ export async function deleteWorkspaceDocument(opts: {
   });
 }
 
+export async function syncMeetingTasksToWorkspace(opts?: {
+  slug?: string;
+}): Promise<{ synced: number; meetings_checked: number; created_paths: string[] }> {
+  return getJson(`/api/workspace/tasks/sync-meetings`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      slug: opts?.slug ?? null,
+    }),
+  });
+}
+
 export interface WorkspaceSearchHit {
   path: string;
   line: number;

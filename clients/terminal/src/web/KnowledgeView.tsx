@@ -23,6 +23,21 @@ import { WebIcon } from "./Icons";
 import { KnowledgeGraphCanvas } from "./KnowledgeGraphCanvas";
 import { KnowledgeCopilotDrawer } from "./KnowledgeCopilotDrawer";
 import { KnowledgeDocEditor } from "./KnowledgeDocEditor";
+import { LucianSpaceSwitcher, type SpaceSwitcherSection } from "./lucian/LucianSpaceSwitcher";
+import { LucianBreadcrumb, type BreadcrumbStep } from "./lucian/LucianBreadcrumb";
+import { LucianScrollToc } from "./lucian/LucianScrollToc";
+import { LucianSelectionTooltip } from "./lucian/LucianSelectionTooltip";
+import { LucianSkeletonList } from "./lucian/LucianSkeletonCard";
+import { LucianEmptyState } from "./lucian/LucianEmptyState";
+import { LucianGlidingTooltipGroup } from "./lucian/LucianGlidingTooltip";
+import { LucianSlidingTabs, type SlidingTabOption } from "./lucian/LucianSlidingTabs";
+import { LucianMorphingNewMenu, type MorphingMenuAction } from "./lucian/LucianMorphingNewMenu";
+import { LucianUploadDropOverlay } from "./lucian/LucianUploadDropOverlay";
+import { LucianUploadProgressPanel, type UploadTaskItem } from "./lucian/LucianUploadProgressPanel";
+import { LucianTypeNameConfirm } from "./lucian/LucianTypeNameConfirm";
+import { LucianActivityChangelog } from "./lucian/LucianActivityChangelog";
+import { LucianCopyInvite } from "./lucian/LucianCopyInvite";
+import { LucianCheckbox, LucianSwitch } from "./lucian/LucianFormControls";
 import { readKnowledgeCopilotOpen, writeKnowledgeCopilotOpen } from "./askSessionPersistence";
 import {
   CATEGORY_BY_ID,
@@ -102,6 +117,39 @@ import {
 import styles from "./knowledgeView.module.css";
 
 type KnowledgeTab = "documents" | "graph" | "sync";
+
+const CONTEXT_RAIL_TABS: ReadonlyArray<SlidingTabOption<"outline" | "sources">> = [
+  { id: "outline", label: "Outline" },
+  { id: "sources", label: "Sources" },
+];
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to execCommand fallback below
+    }
+  }
+  if (typeof document === "undefined" || typeof document.execCommand !== "function") return false;
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.setAttribute("readonly", "");
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } catch {
+    ok = false;
+  } finally {
+    document.body.removeChild(ta);
+  }
+  return ok;
+}
 
 function MeetingSourceList({ check, meeting, limit }: {
   check: ReturnType<typeof useMeetingWikiSource>;
@@ -442,9 +490,61 @@ export function KnowledgeView({
   const [navIndex, setNavIndex] = useState<number>(-1);
   const navigatingHistoryRef = useRef(false);
 
-  // Drag & drop upload state
+  // Drag & drop upload state + #075 per-file upload progress queue
   const [dragActive, setDragActive] = useState(false);
   const dragDepthRef = useRef(0);
+  const [uploadTasks, setUploadTasks] = useState<UploadTaskItem[]>([]);
+  const [uploadPanelHovered, setUploadPanelHovered] = useState(false);
+  const uploadTasksRef = useRef<UploadTaskItem[]>([]);
+  uploadTasksRef.current = uploadTasks;
+  const uploadIntervalsRef = useRef<Map<string, number>>(new Map());
+  const uploadDismissTimerRef = useRef<number>(0);
+  const pendingUploadsRef = useRef(0);
+
+  useEffect(() => {
+    const intervals = uploadIntervalsRef.current;
+    return () => {
+      for (const timerId of intervals.values()) window.clearInterval(timerId);
+      intervals.clear();
+      if (uploadDismissTimerRef.current) window.clearTimeout(uploadDismissTimerRef.current);
+    };
+  }, []);
+
+  // Guard against missed dragleave events (fast pointer exit, outside drop, or Esc) so #032 overlay never sticks
+  useEffect(() => {
+    if (!dragActive) return;
+    const clearDrag = () => {
+      dragDepthRef.current = 0;
+      setDragActive(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") clearDrag();
+    };
+    window.addEventListener("dragend", clearDrag);
+    window.addEventListener("drop", clearDrag);
+    window.addEventListener("blur", clearDrag);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("dragend", clearDrag);
+      window.removeEventListener("drop", clearDrag);
+      window.removeEventListener("blur", clearDrag);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [dragActive]);
+
+  // Auto-dismiss completed upload panel after 6s only when every item succeeded AND user isn't hovering/focusing it
+  useEffect(() => {
+    if (uploadDismissTimerRef.current) {
+      window.clearTimeout(uploadDismissTimerRef.current);
+      uploadDismissTimerRef.current = 0;
+    }
+    if (!uploadPanelHovered && uploadTasks.length > 0 && uploadTasks.every((t) => t.status === "ok")) {
+      uploadDismissTimerRef.current = window.setTimeout(() => {
+        uploadDismissTimerRef.current = 0;
+        setUploadTasks((prev) => (prev.every((t) => t.status === "ok") ? [] : prev));
+      }, 6000);
+    }
+  }, [uploadPanelHovered, uploadTasks]);
 
   // ── Modals: Create Page & Rename/Move Page ───────────────────────────
   const [newDocOpen, setNewDocOpen] = useState(false);
@@ -463,24 +563,46 @@ export function KnowledgeView({
 
   // ── Activity, Settings & Advanced GitHub Sync state ──────────────────
   const [gitState, setGitState] = useState<GitState | null>(null);
+  const [gitLoading, setGitLoading] = useState(false);
+  const [gitError, setGitError] = useState<string | null>(null);
+  const gitRequestRef = useRef(0);
   const [remoteStatus, setRemoteStatus] = useState<GitRemoteStatus | null>(null);
   const [gitToken, setGitToken] = useState<SavedGitToken>({ set: false, masked: null });
   const [advancedSyncOpen, setAdvancedSyncOpen] = useState(false);
   const [expandedSha, setExpandedSha] = useState<string | null>(null);
   const [showDiffSha, setShowDiffSha] = useState<string | null>(null);
   const [diffsBySha, setDiffsBySha] = useState<Record<string, string>>({});
+  const [diffErrorsBySha, setDiffErrorsBySha] = useState<Record<string, string>>({});
+  const diffWorkspaceRef = useRef<string | undefined>(undefined);
   const [purpose, setPurpose] = useState("");
   const [purposeDraft, setPurposeDraft] = useState("");
   const [renameDraft, setRenameDraft] = useState("");
   const [publishRepoName, setPublishRepoName] = useState("");
   const [publishPrivate, setPublishPrivate] = useState(true);
   const [inviteLink, setInviteLink] = useState<string | null>(null);
+  const [inviteCopied, setInviteCopied] = useState(false);
+  const inviteCopyTimerRef = useRef<number>(0);
+
+  useEffect(() => {
+    setInviteCopied(false);
+    if (inviteCopyTimerRef.current) {
+      window.clearTimeout(inviteCopyTimerRef.current);
+      inviteCopyTimerRef.current = 0;
+    }
+    return () => {
+      if (inviteCopyTimerRef.current) {
+        window.clearTimeout(inviteCopyTimerRef.current);
+        inviteCopyTimerRef.current = 0;
+      }
+    };
+  }, [inviteLink]);
 
   // ── Global status banners ────────────────────────────────────────────
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const docScrollRef = useRef<HTMLDivElement>(null);
   const docProseRef = useRef<HTMLDivElement>(null);
 
   // Automatically expand Advanced GitHub Sync when Developer view is enabled
@@ -801,12 +923,18 @@ export function KnowledgeView({
 
   useEffect(() => {
     if (!activeWs) return;
+    gitRequestRef.current += 1;
+    diffWorkspaceRef.current = activeWs.id;
     setEditing(false);
     setInviteLink(null);
     setSpaceMembers([]);
+    setGitState(null);
+    setGitError(null);
+    setGitLoading(false);
     setExpandedSha(null);
     setShowDiffSha(null);
     setDiffsBySha({});
+    setDiffErrorsBySha({});
     void loadTreeAndMeta(activeWs, Boolean(pendingDeepLinkRef.current?.doc));
   }, [activeWs?.id, activeWs?.slug, activeWs?.slotSlug]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -948,9 +1076,14 @@ export function KnowledgeView({
 
   // ── Load Activity & GitHub Sync when on Activity & Settings view ─────
   const loadGitAndSync = useCallback(async (ws: WorkspaceEntry) => {
+    const req = ++gitRequestRef.current;
+    setGitLoading(true);
+    setGitError(null);
     const opts = ws.slug ? { slug: ws.slug } : undefined;
-    const [g, rs, tok, members] = await Promise.all([
-      readWorkspaceGit(opts).catch(() => null),
+    const [gitOutcome, rs, tok, members] = await Promise.all([
+      readWorkspaceGit(opts)
+        .then((data) => ({ ok: true as const, data }))
+        .catch((err: unknown) => ({ ok: false as const, message: presentError(err).headline })),
       ws.kind === "global" ? Promise.resolve(null) : gitRemoteStatus(opts).catch(() => null),
       ws.kind === "global"
         ? Promise.resolve({ set: false, masked: null })
@@ -959,16 +1092,28 @@ export function KnowledgeView({
         ? listWorkspaceMembers(ws.slug).catch(() => [])
         : Promise.resolve([]),
     ]);
-    setGitState(g);
+    if (req !== gitRequestRef.current) return;
+    if (gitOutcome.ok) {
+      setGitState(gitOutcome.data);
+      setGitError(null);
+    } else {
+      setGitError(gitOutcome.message);
+    }
     setRemoteStatus(rs);
     setGitToken(tok);
     setSpaceMembers(members);
+    setGitLoading(false);
   }, []);
 
   useEffect(() => {
     if (activeTab === "sync" && activeWs) {
       void loadGitAndSync(activeWs);
+      return () => {
+        gitRequestRef.current += 1;
+      };
     }
+    gitRequestRef.current += 1;
+    setGitLoading(false);
   }, [activeTab, activeWs, loadGitAndSync]);
 
   // Refresh after inline Ask Tina commits edits
@@ -1271,24 +1416,137 @@ export function KnowledgeView({
     }
   };
 
+  const runSingleFileUpload = useCallback(
+    async (task: UploadTaskItem): Promise<{ ok: boolean; count: number; error?: string }> => {
+      const prevTimer = uploadIntervalsRef.current.get(task.id);
+      if (prevTimer) window.clearInterval(prevTimer);
+      const tickId = window.setInterval(() => {
+        setUploadTasks((prev) =>
+          prev.map((item) =>
+            item.id === task.id && item.status === "uploading"
+              ? { ...item, progress: Math.min(0.88, item.progress + (0.88 - item.progress) * 0.28) }
+              : item,
+          ),
+        );
+      }, 180);
+      uploadIntervalsRef.current.set(task.id, tickId);
+
+      try {
+        const res = await uploadWorkspaceFiles([task.file], task.slug ? { slug: task.slug } : undefined);
+        const activeTick = uploadIntervalsRef.current.get(task.id);
+        if (activeTick) {
+          window.clearInterval(activeTick);
+          uploadIntervalsRef.current.delete(task.id);
+        }
+        setUploadTasks((prev) =>
+          prev.map((item) =>
+            item.id === task.id ? { ...item, status: "ok", progress: 1, error: undefined } : item,
+          ),
+        );
+        return { ok: true, count: Math.max(1, res.files.length) };
+      } catch (err) {
+        const activeTick = uploadIntervalsRef.current.get(task.id);
+        if (activeTick) {
+          window.clearInterval(activeTick);
+          uploadIntervalsRef.current.delete(task.id);
+        }
+        const headline = presentError(err).headline;
+        setUploadTasks((prev) =>
+          prev.map((item) =>
+            item.id === task.id ? { ...item, status: "bad", error: headline } : item,
+          ),
+        );
+        return { ok: false, count: 0, error: headline };
+      }
+    },
+    [],
+  );
+
   const performUpload = useCallback(
     async (fileList: File[]) => {
       if (!fileList.length || !activeWs || activeWs.readOnly) return;
+      const targetWs = activeWs;
+      pendingUploadsRef.current += 1;
       setBusy(true);
       setError(null);
       setNotice(null);
+      const now = Date.now();
+      const batch: UploadTaskItem[] = fileList.map((file, idx) => ({
+        id: `up-${now}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+        file,
+        name: file.name,
+        size: file.size,
+        workspaceName: targetWs.name,
+        workspaceId: targetWs.id,
+        slug: targetWs.slug,
+        progress: 0.14,
+        status: "uploading",
+      }));
+      // Keep every active or failed task visible (never silently drop retryable files); cap only finished history
+      setUploadTasks((prev) => {
+        const keepActiveOrFailed = prev.filter((item) => item.status !== "ok");
+        const keepRecentDone = prev.filter((item) => item.status === "ok").slice(0, 6);
+        return [...batch, ...keepActiveOrFailed, ...keepRecentDone];
+      });
       try {
-        const res = await uploadWorkspaceFiles(fileList, activeWs.slug ? { slug: activeWs.slug } : undefined);
-        invalidateDocLinkCaches();
-        await loadTreeAndMeta(activeWs, true);
-        setNotice(`Uploaded ${res.files.length} file(s) to ${activeWs.name}.`);
-      } catch (err) {
-        setError(presentError(err).headline);
+        const UPLOAD_CONCURRENCY = 3;
+        const results: Array<{ ok: boolean; count: number; error?: string }> = new Array(batch.length);
+        let cursor = 0;
+        const worker = async () => {
+          while (cursor < batch.length) {
+            const idx = cursor++;
+            results[idx] = await runSingleFileUpload(batch[idx]);
+          }
+        };
+        await Promise.all(
+          Array.from({ length: Math.min(UPLOAD_CONCURRENCY, batch.length) }, () => worker()),
+        );
+        const uploadedCount = results.reduce((sum, r) => sum + (r?.ok ? r.count : 0), 0);
+        const firstErr = results.find((r) => r && !r.ok)?.error;
+        if (uploadedCount > 0) {
+          invalidateDocLinkCaches();
+          await loadTreeAndMeta(targetWs, true);
+          setNotice(`Uploaded ${uploadedCount} file(s) to ${targetWs.name}.`);
+        }
+        if (firstErr && uploadedCount === 0) {
+          setError(firstErr);
+        }
       } finally {
-        setBusy(false);
+        pendingUploadsRef.current = Math.max(0, pendingUploadsRef.current - 1);
+        if (pendingUploadsRef.current === 0) setBusy(false);
       }
     },
-    [activeWs, loadTreeAndMeta],
+    [activeWs, loadTreeAndMeta, runSingleFileUpload],
+  );
+
+  const handleRetryUpload = useCallback(
+    async (taskId: string) => {
+      const target = uploadTasksRef.current.find((item) => item.id === taskId);
+      if (!target || target.status === "uploading") return;
+      pendingUploadsRef.current += 1;
+      setBusy(true);
+      setError(null);
+      setUploadTasks((prev) =>
+        prev.map((item) =>
+          item.id === taskId ? { ...item, status: "uploading", progress: 0.14, error: undefined } : item,
+        ),
+      );
+      try {
+        const result = await runSingleFileUpload({ ...target, status: "uploading", progress: 0.14, error: undefined });
+        if (result.ok) {
+          invalidateDocLinkCaches();
+          const matchingWs = workspaces.find((w) => w.id === target.workspaceId);
+          if (matchingWs) await loadTreeAndMeta(matchingWs, true);
+          setNotice(`Uploaded ${result.count} file(s) to ${target.workspaceName}.`);
+        } else if (result.error) {
+          setError(result.error);
+        }
+      } finally {
+        pendingUploadsRef.current = Math.max(0, pendingUploadsRef.current - 1);
+        if (pendingUploadsRef.current === 0) setBusy(false);
+      }
+    },
+    [loadTreeAndMeta, runSingleFileUpload, workspaces],
   );
 
   const handleUploadChange = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -1519,13 +1777,23 @@ export function KnowledgeView({
     }
   };
 
-  const loadDiffIfNeeded = async (sha: string) => {
-    if (diffsBySha[sha] || !activeWs) return;
+  const loadDiffIfNeeded = async (sha: string, force = false) => {
+    if ((!force && diffsBySha[sha]) || !activeWs) return;
+    const targetWsId = activeWs.id;
+    const targetSlug = activeWs.slug;
+    setDiffErrorsBySha((prev) => {
+      if (!prev[sha]) return prev;
+      const next = { ...prev };
+      delete next[sha];
+      return next;
+    });
     try {
-      const res = await readWorkspaceGitDiff({ sha, slug: activeWs.slug });
+      const res = await readWorkspaceGitDiff({ sha, slug: targetSlug });
+      if (diffWorkspaceRef.current !== targetWsId) return;
       setDiffsBySha((prev) => ({ ...prev, [sha]: res.diff || "(no diff)" }));
     } catch (err) {
-      setDiffsBySha((prev) => ({ ...prev, [sha]: `Could not load details: ${presentError(err).headline}` }));
+      if (diffWorkspaceRef.current !== targetWsId) return;
+      setDiffErrorsBySha((prev) => ({ ...prev, [sha]: presentError(err).headline }));
     }
   };
 
@@ -1541,13 +1809,31 @@ export function KnowledgeView({
     }
   };
 
-  const scrollToHeading = (headingText: string) => {
+  const scrollToHeading = (headingText: string, headingIndex?: number) => {
     const container = docProseRef.current;
     if (!container) return;
+    const norm = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
     const candidates = Array.from(container.querySelectorAll<HTMLElement>("h1, h2, h3, h4"));
-    const match = candidates.find(
-      (el) => (el.textContent || "").trim().toLowerCase() === headingText.toLowerCase(),
-    );
+    let match: HTMLElement | undefined;
+    if (typeof headingIndex === "number" && headingIndex >= 0 && headingIndex < outlineHeadings.length) {
+      let cursor = 0;
+      for (let i = 0; i <= headingIndex; i++) {
+        const needle = norm(outlineHeadings[i].text);
+        let found: HTMLElement | undefined;
+        for (let j = cursor; j < candidates.length; j++) {
+          if (norm(candidates[j].textContent || "") === needle) {
+            found = candidates[j];
+            cursor = j + 1;
+            break;
+          }
+        }
+        if (i === headingIndex) match = found;
+      }
+    }
+    if (!match) {
+      const needle = norm(headingText);
+      match = candidates.find((el) => norm(el.textContent || "") === needle);
+    }
     match?.scrollIntoView?.({ behavior: "smooth", block: "start" });
   };
 
@@ -1601,9 +1887,18 @@ export function KnowledgeView({
     !isFilePreview &&
     Boolean(parsedDoc);
 
-  const privateSpaces = workspaces.filter((w) => w.kind === "personal" || w.kind === "extra");
-  const teamSpaces = workspaces.filter((w) => w.kind === "shared");
-  const globalSpace = workspaces.find((w) => w.kind === "global");
+  const privateSpaces = useMemo(
+    () => workspaces.filter((w) => w.kind === "personal" || w.kind === "extra"),
+    [workspaces],
+  );
+  const teamSpaces = useMemo(
+    () => workspaces.filter((w) => w.kind === "shared"),
+    [workspaces],
+  );
+  const globalSpace = useMemo(
+    () => workspaces.find((w) => w.kind === "global"),
+    [workspaces],
+  );
   const sharedOwnerCount = useMemo(
     () => spaceMembers.filter((m) => m.role === "owner").length,
     [spaceMembers],
@@ -1680,6 +1975,306 @@ export function KnowledgeView({
     [userVisibleFiles],
   );
 
+  const spaceSwitcherSections = useMemo<SpaceSwitcherSection[]>(() => {
+    const selectSpace = (wsId: string) => {
+      if (!confirmDiscardDraft()) return;
+      setSelectedWsId(wsId);
+      setActiveTab("documents");
+      setSelectedPath(null);
+      setWsMenuOpen(false);
+      setMobileRailOpen(false);
+    };
+
+    const sections: SpaceSwitcherSection[] = [
+      {
+        id: "private",
+        title: "Private",
+        items: privateSpaces.map((ws) => ({
+          id: ws.id,
+          label: ws.name,
+          active: ws.id === activeWs?.id,
+          dotKind: ws.mounted ? "mounted" : "paused",
+          onSelect: () => selectSpace(ws.id),
+        })),
+      },
+    ];
+
+    if (teamSpaces.length > 0) {
+      sections.push({
+        id: "team",
+        title: "Team Spaces",
+        items: teamSpaces.map((ws) => ({
+          id: ws.id,
+          label: ws.name,
+          active: ws.id === activeWs?.id,
+          dotKind: ws.mounted ? "mounted" : "paused",
+          tag: ws.roleLabel,
+          tagTone: "shared",
+          onSelect: () => selectSpace(ws.id),
+        })),
+      });
+    }
+
+    if (globalSpace) {
+      sections.push({
+        id: "library",
+        title: "Library",
+        items: [
+          {
+            id: globalSpace.id,
+            label: globalSpace.name,
+            active: globalSpace.id === activeWs?.id,
+            dotKind: "global",
+            tag: "View only",
+            tagTone: "global",
+            onSelect: () => selectSpace(globalSpace.id),
+          },
+        ],
+      });
+    }
+
+    const mutableManageItems: Array<SpaceSwitcherSection["items"][number]> = [];
+    if (activeWs && activeWs.kind !== "global") {
+      mutableManageItems.push({
+        id: "action:settings",
+        label: "Space settings",
+        icon: "sliders",
+        tone: "muted",
+        onSelect: () => {
+          if (!confirmDiscardDraft()) return;
+          setWsMenuOpen(false);
+          setActiveTab("sync");
+          setMobileRailOpen(false);
+        },
+      });
+    }
+    if (archivedSpaces.length > 0) {
+      mutableManageItems.push({
+        id: "action:archived",
+        label: "Archived spaces",
+        icon: "rotateCcw",
+        tag: String(archivedSpaces.length),
+        tone: "muted",
+        onSelect: () => {
+          if (!confirmDiscardDraft()) return;
+          setWsMenuOpen(false);
+          setActiveTab("sync");
+          setMobileRailOpen(false);
+          window.setTimeout(() => {
+            archivedSectionRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+          }, 40);
+        },
+      });
+    }
+    if (canDeleteActiveSpace && activeWs) {
+      mutableManageItems.push({
+        id: "action:delete",
+        label: "Delete this space",
+        icon: "trash",
+        tone: "danger",
+        onSelect: () => {
+          if (!confirmDiscardDraft()) return;
+          setWsMenuOpen(false);
+          setMobileRailOpen(false);
+          openLifecycleModal({
+            action: "delete",
+            kind: activeWs.kind === "shared" ? "shared" : "extra",
+            slug: activeWs.kind === "shared" ? activeWs.slug! : activeWs.slotSlug!,
+            name: activeWs.name,
+            rawName: activeWs.rawName,
+          });
+        },
+      });
+    }
+    if (canLeaveActiveSpace && activeWs) {
+      mutableManageItems.push({
+        id: "action:leave",
+        label: "Leave this space",
+        icon: "logout",
+        tone: "danger",
+        onSelect: () => {
+          if (!confirmDiscardDraft()) return;
+          setWsMenuOpen(false);
+          setMobileRailOpen(false);
+          openLifecycleModal({
+            action: "leave",
+            workspaceId: activeWs.slug!,
+            name: activeWs.name,
+          });
+        },
+      });
+    }
+    if (mutableManageItems.length > 0) {
+      sections.push({
+        id: "manage",
+        dividerBefore: true,
+        items: mutableManageItems,
+      });
+    }
+
+    sections.push({
+      id: "create",
+      dividerBefore: true,
+      items: [
+        {
+          id: "action:create",
+          label: "Create new space",
+          icon: "plus",
+          tone: "accent",
+          onSelect: () => {
+            setWsMenuOpen(false);
+            setCreateWsOpen(true);
+          },
+        },
+      ],
+    });
+
+    return sections;
+  }, [
+    activeWs,
+    archivedSpaces.length,
+    canDeleteActiveSpace,
+    canLeaveActiveSpace,
+    confirmDiscardDraft,
+    globalSpace,
+    openLifecycleModal,
+    privateSpaces,
+    teamSpaces,
+  ]);
+
+  const breadcrumbSteps = useMemo<BreadcrumbStep[]>(() => {
+    const goHome = () => {
+      if (!confirmDiscardDraft()) return;
+      setActiveTab("documents");
+      setSelectedPath(null);
+      setEditing(false);
+    };
+    const steps: BreadcrumbStep[] = [
+      {
+        id: `ws:${activeWs?.id ?? "personal"}`,
+        label: activeWs?.name || "My Space",
+        onClick: activeTab !== "documents" || Boolean(selectedPath) ? goHome : undefined,
+      },
+    ];
+    if (activeTab === "graph") {
+      steps.push({ id: "tab:graph", label: "Connections Map" });
+    } else if (activeTab === "sync") {
+      steps.push({ id: "tab:sync", label: "Activity & Settings" });
+    } else if (activeTab === "documents" && selectedPath) {
+      if (devView) {
+        const segs = selectedPath.split("/").filter(Boolean);
+        segs.forEach((seg, idx) => {
+          const isLast = idx === segs.length - 1;
+          const dirPath = segs.slice(0, idx + 1).join("/");
+          steps.push({
+            id: `path:${dirPath}`,
+            label: seg,
+            title: isLast ? selectedPath : dirPath,
+            onClick: isLast
+              ? undefined
+              : () => {
+                  setExpandedDirs((prev) => {
+                    const next = new Set(prev);
+                    for (let k = 0; k <= idx; k++) {
+                      next.add(segs.slice(0, k + 1).join("/"));
+                    }
+                    return next;
+                  });
+                  setMobileRailOpen(true);
+                },
+          });
+        });
+      } else {
+        if (openPageCategory) {
+          steps.push({
+            id: `cat:${openPageCategory.id}`,
+            label: openPageCategory.label,
+          });
+        }
+        steps.push({
+          id: `doc:${selectedPath}`,
+          label: openPageTitle || friendlyPageTitle(selectedPath),
+          title: openPageTitle || selectedPath,
+        });
+      }
+    }
+    return steps;
+  }, [
+    activeTab,
+    activeWs?.id,
+    activeWs?.name,
+    confirmDiscardDraft,
+    devView,
+    openPageCategory,
+    openPageTitle,
+    selectedPath,
+  ]);
+
+  const morphingNewActions = useMemo<MorphingMenuAction[]>(
+    () => [
+      {
+        id: "wiki",
+        label: "Wiki note",
+        hint: "Page",
+        doneLabel: "Wiki ready",
+        icon: "fileText",
+        tone: "blue",
+        onSelect: () => {
+          setNewDocKind("wiki");
+          setNewDocOpen(true);
+        },
+      },
+      {
+        id: "project",
+        label: "Project",
+        hint: "Brief",
+        doneLabel: "Project ready",
+        icon: "folder",
+        tone: "amber",
+        onSelect: () => {
+          setNewDocKind("project");
+          setNewDocOpen(true);
+        },
+      },
+      {
+        id: "person",
+        label: "Person",
+        hint: "Profile",
+        doneLabel: "Person ready",
+        icon: "user",
+        tone: "violet",
+        onSelect: () => {
+          setNewDocKind("person");
+          setNewDocOpen(true);
+        },
+      },
+      {
+        id: "task",
+        label: "Task",
+        hint: "Checklist",
+        doneLabel: "Task ready",
+        icon: "checkSquare",
+        tone: "mint",
+        onSelect: () => {
+          setNewDocKind("task");
+          setNewDocOpen(true);
+        },
+      },
+      {
+        id: "upload",
+        label: "Upload file",
+        hint: "PDF, MD",
+        doneLabel: "Choose file",
+        icon: "upload",
+        tone: "accent",
+        onSelect: () => {
+          fileInputRef.current?.click();
+        },
+      },
+    ],
+    [],
+  );
+
   return (
     <div
       className={`${styles.shell} ${dragActive ? styles.dropActive : ""}`}
@@ -1698,225 +2293,37 @@ export function KnowledgeView({
       />
 
       {dragActive && activeWs && !activeWs.readOnly && (
-        <div className={styles.dropOverlay} aria-hidden="true">
-          <div className={styles.dropBadge}>
-            <WebIcon name="upload" size={20} />
-            <span>Drop files to add them to {activeWs.name}</span>
-          </div>
-        </div>
+        <LucianUploadDropOverlay workspaceName={activeWs.name} />
       )}
 
       {/* ── Left Notion-Style Library Sidebar ── */}
       <aside className={`${styles.rail} ${mobileRailOpen ? styles.railOpen : ""}`} aria-label="Knowledge library">
-        {/* Compact Workspace Switcher Dropdown */}
+        {/* #037 Spring Space Switcher Menu */}
         <div className={styles.railTop}>
-          <div className={styles.wsPickerWrap} onClick={(e) => e.stopPropagation()}>
-            <button
-              type="button"
-              className={styles.wsPickerBtn}
-              aria-haspopup="menu"
-              aria-expanded={wsMenuOpen}
-              aria-label={`Switch space, current space ${activeWs?.name || "My Space"}`}
-              onClick={() => setWsMenuOpen((v) => !v)}
-            >
-              <span
-                className={`${styles.wsAvatar} ${
+          <LucianSpaceSwitcher
+            open={wsMenuOpen}
+            onOpenChange={(next) => {
+              setWsMenuOpen(next);
+              if (next) setPageMenuOpen(false);
+            }}
+            activeName={activeWs?.name || "My Space"}
+            activeMeta={activeWs?.roleLabel || "Private"}
+            activeKind={activeWs?.kind || "personal"}
+            activeId={activeWs?.id || "personal"}
+            triggerIcon={
+              <WebIcon
+                name={
                   activeWs?.kind === "global"
-                    ? styles.wsAvatarGlobal
+                    ? "bookOpen"
                     : activeWs?.kind === "shared"
-                      ? styles.wsAvatarShared
-                      : ""
-                }`}
-              >
-                <WebIcon
-                  name={
-                    activeWs?.kind === "global"
-                      ? "bookOpen"
-                      : activeWs?.kind === "shared"
-                        ? "users"
-                        : "layers"
-                  }
-                  size={13}
-                />
-              </span>
-              <span className={styles.wsPickerText}>
-                <span className={styles.wsPickerName}>{activeWs?.name || "My Space"}</span>
-                <span className={styles.wsPickerMeta}>{activeWs?.roleLabel || "Private"}</span>
-              </span>
-              <WebIcon name="chevronDown" size={14} />
-            </button>
-
-            {wsMenuOpen && (
-              <div className={styles.wsDropdown} role="menu" aria-label="Spaces menu">
-                <div className={styles.wsDropdownGroup}>Private</div>
-                {privateSpaces.map((ws) => (
-                  <button
-                    key={ws.id}
-                    type="button"
-                    role="menuitem"
-                    aria-current={ws.id === activeWs?.id ? "true" : undefined}
-                    className={`${styles.wsDropdownItem} ${ws.id === activeWs?.id ? styles.wsDropdownItemActive : ""}`}
-                    onClick={() => {
-                      if (!confirmDiscardDraft()) return;
-                      setSelectedWsId(ws.id);
-                      setActiveTab("documents");
-                      setSelectedPath(null);
-                      setWsMenuOpen(false);
-                      setMobileRailOpen(false);
-                    }}
-                  >
-                    <span className={`${styles.wsDot} ${ws.mounted ? styles.wsDotMounted : ""}`} />
-                    <span className={styles.wsName}>{ws.name}</span>
-                    {ws.id === activeWs?.id && <WebIcon name="check" size={13} />}
-                  </button>
-                ))}
-
-                {teamSpaces.length > 0 && (
-                  <>
-                    <div className={styles.wsDropdownGroup}>Team Spaces</div>
-                    {teamSpaces.map((ws) => (
-                      <button
-                        key={ws.id}
-                        type="button"
-                        role="menuitem"
-                        aria-current={ws.id === activeWs?.id ? "true" : undefined}
-                        className={`${styles.wsDropdownItem} ${ws.id === activeWs?.id ? styles.wsDropdownItemActive : ""}`}
-                        onClick={() => {
-                          if (!confirmDiscardDraft()) return;
-                          setSelectedWsId(ws.id);
-                          setActiveTab("documents");
-                          setSelectedPath(null);
-                          setWsMenuOpen(false);
-                          setMobileRailOpen(false);
-                        }}
-                      >
-                        <span className={`${styles.wsDot} ${ws.mounted ? styles.wsDotMounted : ""}`} />
-                        <span className={styles.wsName}>{ws.name}</span>
-                        <span className={`${styles.wsTag} ${styles.wsTagShared}`}>{ws.roleLabel}</span>
-                      </button>
-                    ))}
-                  </>
-                )}
-
-                {globalSpace && (
-                  <>
-                    <div className={styles.wsDropdownGroup}>Library</div>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      aria-current={globalSpace.id === activeWs?.id ? "true" : undefined}
-                      className={`${styles.wsDropdownItem} ${globalSpace.id === activeWs?.id ? styles.wsDropdownItemActive : ""}`}
-                      onClick={() => {
-                        if (!confirmDiscardDraft()) return;
-                        setSelectedWsId(globalSpace.id);
-                        setActiveTab("documents");
-                        setSelectedPath(null);
-                        setWsMenuOpen(false);
-                        setMobileRailOpen(false);
-                      }}
-                    >
-                      <span className={`${styles.wsDot} ${styles.wsDotGlobal}`} />
-                      <span className={styles.wsName}>{globalSpace.name}</span>
-                      <span className={`${styles.wsTag} ${styles.wsTagGlobal}`}>View only</span>
-                    </button>
-                  </>
-                )}
-
-                <div className={styles.wsDropdownDivider} />
-                {activeWs && activeWs.kind !== "global" && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className={styles.wsDropdownActionMuted}
-                    onClick={() => {
-                      if (!confirmDiscardDraft()) return;
-                      setWsMenuOpen(false);
-                      setActiveTab("sync");
-                      setMobileRailOpen(false);
-                    }}
-                  >
-                    <WebIcon name="sliders" size={13} />
-                    <span>Space settings</span>
-                  </button>
-                )}
-                {archivedSpaces.length > 0 && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className={styles.wsDropdownActionMuted}
-                    onClick={() => {
-                      if (!confirmDiscardDraft()) return;
-                      setWsMenuOpen(false);
-                      setActiveTab("sync");
-                      setMobileRailOpen(false);
-                      window.setTimeout(() => {
-                        archivedSectionRef.current?.scrollIntoView?.({ behavior: "smooth", block: "start" });
-                      }, 40);
-                    }}
-                  >
-                    <WebIcon name="rotateCcw" size={13} />
-                    <span className={styles.wsName}>Archived spaces</span>
-                    <span className={styles.wsTag}>{archivedSpaces.length}</span>
-                  </button>
-                )}
-                {canDeleteActiveSpace && activeWs && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className={styles.wsDropdownActionDanger}
-                    onClick={() => {
-                      if (!confirmDiscardDraft()) return;
-                      setWsMenuOpen(false);
-                      setMobileRailOpen(false);
-                      openLifecycleModal({
-                        action: "delete",
-                        kind: activeWs.kind === "shared" ? "shared" : "extra",
-                        slug: activeWs.kind === "shared" ? activeWs.slug! : activeWs.slotSlug!,
-                        name: activeWs.name,
-                        rawName: activeWs.rawName,
-                      });
-                    }}
-                  >
-                    <WebIcon name="trash" size={13} />
-                    <span>Delete this space</span>
-                  </button>
-                )}
-                {canLeaveActiveSpace && activeWs && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    className={styles.wsDropdownActionDanger}
-                    onClick={() => {
-                      if (!confirmDiscardDraft()) return;
-                      setWsMenuOpen(false);
-                      setMobileRailOpen(false);
-                      openLifecycleModal({
-                        action: "leave",
-                        workspaceId: activeWs.slug!,
-                        name: activeWs.name,
-                      });
-                    }}
-                  >
-                    <WebIcon name="logout" size={13} />
-                    <span>Leave this space</span>
-                  </button>
-                )}
-                <div className={styles.wsDropdownDivider} />
-                <button
-                  type="button"
-                  role="menuitem"
-                  className={styles.wsDropdownAction}
-                  onClick={() => {
-                    setWsMenuOpen(false);
-                    setCreateWsOpen(true);
-                  }}
-                >
-                  <WebIcon name="plus" size={13} />
-                  <span>Create new space</span>
-                </button>
-              </div>
-            )}
-          </div>
+                      ? "users"
+                      : "layers"
+                }
+                size={14}
+              />
+            }
+            sections={spaceSwitcherSections}
+          />
 
           {/* Single Unified Smart Search */}
           <form
@@ -1960,18 +2367,17 @@ export function KnowledgeView({
           {/* Primary Actions Row */}
           {!overview && !activeWs.readOnly && (
             <div className={styles.railPrimaryActions}>
-              <button
-                type="button"
-                className={`${styles.btn} ${styles.btnPrimary}`}
-                style={{ flex: 1, justifyContent: "center" }}
-                onClick={() => {
-                  setNewDocKind("wiki");
-                  setNewDocOpen(true);
+              <LucianMorphingNewMenu
+                label="New page"
+                align="left"
+                compact
+                items={morphingNewActions}
+                onBeforeOpen={() => {
+                  setWsMenuOpen(false);
+                  setPageMenuOpen(false);
                 }}
-              >
-                <WebIcon name="plus" size={13} />
-                <span>New page</span>
-              </button>
+                testId="knowledge-rail-new-menu"
+              />
               <button
                 type="button"
                 className={styles.btn}
@@ -2071,9 +2477,9 @@ export function KnowledgeView({
               <div className={styles.railDivider} />
 
               {treeLoading || wsLoading ? (
-                <p className={styles.cardSub} style={{ padding: "10px 8px" }}>
-                  Loading library…
-                </p>
+                <div style={{ padding: "6px 4px" }}>
+                  <LucianSkeletonList count={4} variant="session" label="Loading navigation…" />
+                </div>
               ) : devView ? (
                 <>
                   <div className={styles.railGroupTitle}>
@@ -2146,22 +2552,18 @@ export function KnowledgeView({
             <span className={styles.treeLabel}>Activity &amp; Settings</span>
           </button>
 
-          <button
-            type="button"
-            role="switch"
-            aria-checked={devView}
+          <LucianSwitch
+            checked={devView}
+            onChange={toggleDevView}
             className={styles.devSwitchRow}
-            onClick={toggleDevView}
             title="Show raw file paths, Markdown/YAML, and Git details"
-          >
-            <span className={styles.devSwitchLabel}>
-              <WebIcon name="terminal" size={12} />
-              <span>Developer view</span>
-            </span>
-            <span className={`${styles.switchTrack} ${devView ? styles.switchTrackOn : ""}`} aria-hidden="true">
-              <span className={styles.switchThumb} />
-            </span>
-          </button>
+            label={
+              <span className={styles.devSwitchLabel}>
+                <WebIcon name="terminal" size={12} />
+                <span>Developer view</span>
+              </span>
+            }
+          />
         </div>
       </aside>
 
@@ -2178,12 +2580,17 @@ export function KnowledgeView({
               <WebIcon name="sidebar" size={15} />
             </button>
 
-            <div className={styles.historyBtns}>
+            <LucianGlidingTooltipGroup
+              className={styles.historyBtns}
+              placement="bottom"
+              testId="knowledge-history-tooltips"
+            >
               <button
                 type="button"
                 className={styles.iconGhostBtn}
                 aria-label="Back in reading history"
-                title="Back (Alt+←)"
+                data-u437-tip="Back"
+                data-u437-keys="Alt|←"
                 disabled={!canGoBack}
                 onClick={() => goHistory(-1)}
               >
@@ -2193,64 +2600,28 @@ export function KnowledgeView({
                 type="button"
                 className={styles.iconGhostBtn}
                 aria-label="Forward in reading history"
-                title="Forward (Alt+→)"
+                data-u437-tip="Forward"
+                data-u437-keys="Alt|→"
                 disabled={!canGoForward}
                 onClick={() => goHistory(1)}
               >
                 <WebIcon name="chevronRight" size={13} />
               </button>
-            </div>
+            </LucianGlidingTooltipGroup>
 
-            <nav className={styles.humanBreadcrumb} aria-label="Location">
-              <button
-                type="button"
-                className={styles.crumbBtn}
-                onClick={() => {
-                  if (!confirmDiscardDraft()) return;
-                  setActiveTab("documents");
-                  setSelectedPath(null);
-                  setEditing(false);
-                }}
-              >
-                {activeWs?.name || "My Space"}
-              </button>
-
-              {activeTab === "graph" && (
-                <>
-                  <span className={styles.crumbSep}>/</span>
-                  <span className={styles.crumbCurrent}>Connections Map</span>
-                </>
-              )}
-
-              {activeTab === "sync" && (
-                <>
-                  <span className={styles.crumbSep}>/</span>
-                  <span className={styles.crumbCurrent}>Activity &amp; Settings</span>
-                </>
-              )}
-
-              {activeTab === "documents" && selectedPath && (
-                <>
-                  {openPageCategory && (
-                    <>
-                      <span className={styles.crumbSep}>/</span>
-                      <span className={styles.crumbSection}>{openPageCategory.label}</span>
-                    </>
-                  )}
-                  <span className={styles.crumbSep}>/</span>
-                  <span className={styles.crumbCurrent} title={devView ? selectedPath : openPageTitle || undefined}>
-                    {devView ? selectedPath : openPageTitle}
-                  </span>
-                </>
-              )}
-            </nav>
+            <LucianBreadcrumb ariaLabel="Location" items={breadcrumbSteps} />
           </div>
 
-          <div className={styles.topBarActions}>
+          <LucianGlidingTooltipGroup
+            className={styles.topBarActions}
+            placement="bottom"
+            testId="knowledge-action-tooltips"
+          >
             <button
               type="button"
               className={`${styles.btn} ${copilotOpen ? styles.btnPrimary : ""}`}
               aria-pressed={copilotOpen}
+              data-u437-tip={copilotOpen ? "Hide Ask Tina" : "Ask Tina about this space"}
               onClick={() => setCopilotOpen((v) => !v)}
             >
               <WebIcon name="tinaAsk" size={14} />
@@ -2261,6 +2632,7 @@ export function KnowledgeView({
               <button
                 type="button"
                 className={`${styles.btn} ${styles.btnPrimary}`}
+                data-u437-tip="Edit page"
                 onClick={() => {
                   setDraft(doc.content);
                   setEditing(true);
@@ -2279,6 +2651,7 @@ export function KnowledgeView({
                   aria-label="Page actions"
                   aria-haspopup="menu"
                   aria-expanded={pageMenuOpen}
+                  data-u437-tip={pageMenuOpen ? undefined : "Page options"}
                   onClick={() => setPageMenuOpen((v) => !v)}
                 >
                   <WebIcon name="moreHorizontal" size={16} />
@@ -2336,7 +2709,7 @@ export function KnowledgeView({
                 )}
               </div>
             )}
-          </div>
+          </LucianGlidingTooltipGroup>
         </header>
 
         {(error || notice) && (
@@ -2376,10 +2749,16 @@ export function KnowledgeView({
                         <button type="button" className={styles.btn} onClick={() => fileInputRef.current?.click()}>
                           <WebIcon name="upload" size={14} /> Upload file
                         </button>
-                        <button type="button" className={[styles.btn, styles.btnPrimary].join(" ")}
-                          onClick={() => { setNewDocKind("wiki"); setNewDocOpen(true); }}>
-                          <WebIcon name="plus" size={14} /> New page
-                        </button>
+                        <LucianMorphingNewMenu
+                          label="New page"
+                          align="right"
+                          items={morphingNewActions}
+                          onBeforeOpen={() => {
+                            setWsMenuOpen(false);
+                            setPageMenuOpen(false);
+                          }}
+                          testId="knowledge-hero-new-menu"
+                        />
                       </div>
                     )}
                   </header>
@@ -2412,7 +2791,7 @@ export function KnowledgeView({
                         onClick={() => { setMeetingNotesOnly(!meetingNotesOnly); setLibraryLimit(24); }}>Meeting notes</button>
                     </div>
                     {libraryLoading ? (
-                      <p className={styles.sourceHint} role="status">Loading library…</p>
+                      <LucianSkeletonList count={4} variant="row" label="Loading library…" />
                     ) : error && !userVisibleFiles.length ? (
                       <button type="button" className={styles.btn} onClick={() => void loadTreeAndMeta(activeWs)}>
                         Retry loading documents
@@ -2448,13 +2827,28 @@ export function KnowledgeView({
                             onClick={() => setLibraryLimit(libraryLimit + 24)}>Show more documents</button>
                         )}
                       </>
+                    ) : !searchingContent && !query && !meetingNotesOnly && !activeWs.readOnly ? (
+                      <div className={styles.emptyLibraryWrap}>
+                        <LucianEmptyState
+                          title="This space is empty"
+                          doneTitle="Opening new page…"
+                          description="Start with a page or upload files so Tina can organize notes and cite them."
+                          actionLabel="Create first page"
+                          onAction={() => {
+                            setNewDocKind("wiki");
+                            setNewDocOpen(true);
+                          }}
+                          secondaryLabel="Upload a file"
+                          onSecondaryAction={() => fileInputRef.current?.click()}
+                          testId="knowledge-empty-state"
+                        />
+                      </div>
                     ) : (
                       <p className={styles.sourceHint} role="status">
                         {searchingContent ? "Searching inside pages…"
                           : query ? "No documents match your search."
                           : meetingNotesOnly ? "No meeting notes in this space."
-                          : activeWs.readOnly ? "There are no documents in this space yet."
-                          : "Start with a page or upload a file."}
+                          : "There are no documents in this space yet."}
                       </p>
                     )}
                   </section>
@@ -2484,10 +2878,10 @@ export function KnowledgeView({
             ) : (
               /* ── CLEAN PAGE READER / EDITOR / UPLOADED FILE VIEW ── */
               <div className={styles.docBodySplit}>
-                <div className={styles.docScroll}>
+                <div ref={docScrollRef} className={styles.docScroll}>
                   <div className={styles.docInner} style={editing ? { maxWidth: 960 } : undefined}>
                     {docLoading || loadedDocKey !== `${activeWs.slug ?? ""}/${selectedPath}` ? (
-                      <p className={styles.cardSub}>Opening page…</p>
+                      <LucianSkeletonList count={4} variant="chat" label="Opening page…" />
                     ) : isFilePreview ? (
                       <div className={styles.fileCard}>
                         <div className={styles.fileCardHead}>
@@ -2623,6 +3017,15 @@ export function KnowledgeView({
                             </DocMetaContext.Provider>
                           </DocNavContext.Provider>
                         </div>
+                        <LucianSelectionTooltip
+                          containerRef={docProseRef}
+                          onAskQuote={(quote) => {
+                            setCopilotSeedPrompt(
+                              `About "${parsedDoc.displayTitle}":\n> ${quote}\n\nExplain or summarize the context around this excerpt.`,
+                            );
+                            setCopilotOpen(true);
+                          }}
+                        />
                       </>
                     ) : (
                       <p className={styles.cardSub}>This page could not be opened.</p>
@@ -2633,14 +3036,33 @@ export function KnowledgeView({
                 {showOutlineRail && (
                   <aside ref={contextRef} tabIndex={-1} className={styles.outlineRail} aria-label="Page context">
                     <div className={styles.contextActions}>
-                      <button type="button" className={styles.contextButton} aria-pressed={contextView === "outline"}
-                        onClick={() => setContextView(contextView === "outline" ? null : "outline")}>Outline</button>
-                      {selectedSource?.meeting && (
-                        <button type="button" className={styles.contextButton} aria-pressed={contextView === "sources"}
-                          onClick={() => setContextView(contextView === "sources" ? null : "sources")}>Sources</button>
+                      {selectedSource?.meeting ? (
+                        <div className={styles.contextTabs}>
+                          <LucianSlidingTabs<"outline" | "sources">
+                            ariaLabel="Page context view"
+                            value={contextView === "sources" ? "sources" : "outline"}
+                            onChange={(next) => setContextView(next)}
+                            tabs={CONTEXT_RAIL_TABS}
+                          />
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          className={styles.contextButton}
+                          aria-pressed={contextView === "outline"}
+                          onClick={() => setContextView(contextView === "outline" ? null : "outline")}
+                        >
+                          Outline
+                        </button>
                       )}
-                      <button type="button" className={styles.contextButton} aria-label="Ask Tina about this page"
-                        onClick={() => setCopilotOpen(true)}>Ask Tina</button>
+                      <button
+                        type="button"
+                        className={styles.contextButton}
+                        aria-label="Ask Tina about this page"
+                        onClick={() => setCopilotOpen(true)}
+                      >
+                        Ask Tina
+                      </button>
                     </div>
                     {contextView === "sources" && selectedSource?.meeting && (
                       <section className={styles.outlineSection} aria-label="Transcript sources">
@@ -2649,21 +3071,17 @@ export function KnowledgeView({
                           : <p className={styles.sourceHint}>Open the source meeting to browse its transcript.</p>}
                       </section>
                     )}
-                    {contextView === "outline" && (
+                    {(contextView === "outline" || (selectedSource?.meeting && contextView !== "sources")) && (
                       <div className={styles.contextContent}>
                         {outlineHeadings.length > 0 && (
                           <div className={styles.outlineSection}>
-                            <div className={styles.outlineHead}>On this page</div>
-                            {outlineHeadings.map((h, i) => (
-                              <button
-                                key={`${h.text}-${i}`}
-                                type="button"
-                                className={`${styles.outlineItem} ${h.level === 3 ? styles.outlineSub : ""}`}
-                                onClick={() => scrollToHeading(h.text)}
-                              >
-                                {h.text}
-                              </button>
-                            ))}
+                            <LucianScrollToc
+                              headings={outlineHeadings}
+                              scrollContainerRef={docScrollRef}
+                              contentRef={docProseRef}
+                              docKey={selectedPath}
+                              onSelectHeading={scrollToHeading}
+                            />
                           </div>
                         )}
 
@@ -2745,17 +3163,12 @@ export function KnowledgeView({
                           When on, Tina automatically searches pages here during meetings and chat.
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={activeWs.mounted}
-                        aria-label="Let Tina read this space"
-                        className={`${styles.switchTrack} ${activeWs.mounted ? styles.switchTrackOn : ""}`}
+                      <LucianSwitch
+                        checked={activeWs.mounted}
                         disabled={busy}
-                        onClick={() => handleToggleMount(activeWs)}
-                      >
-                        <span className={styles.switchThumb} />
-                      </button>
+                        ariaLabel="Let Tina read this space"
+                        onChange={() => void handleToggleMount(activeWs)}
+                      />
                     </div>
 
                     <form
@@ -2811,7 +3224,7 @@ export function KnowledgeView({
                     )}
                   </section>
 
-                  {/* Card 2: Share with Team */}
+                  {/* Section 2: Share with Team */}
                   <section className={styles.card}>
                     <div className={styles.cardHead}>
                       <div>
@@ -2882,243 +3295,32 @@ export function KnowledgeView({
                         </div>
 
                         {inviteLink && (
-                          <div className={styles.inlineForm}>
-                            <input
-                              type="text"
-                              readOnly
-                              className={styles.input}
-                              style={{ flex: 1 }}
-                              value={inviteLink}
-                              aria-label="Share invite link"
-                            />
-                            <button
-                              type="button"
-                              className={styles.btn}
-                              onClick={() => {
-                                void navigator.clipboard?.writeText(inviteLink);
+                          <LucianCopyInvite
+                            value={inviteLink}
+                            copied={inviteCopied}
+                            ariaLabel="Share invite link"
+                            onClick={() => {
+                              void copyTextToClipboard(inviteLink).then((ok) => {
+                                if (!ok) {
+                                  setInviteCopied(false);
+                                  setError(
+                                    "Could not copy automatically. Select the invite link field and copy it manually.",
+                                  );
+                                  return;
+                                }
+                                setError(null);
+                                setInviteCopied(true);
                                 setNotice("Copied invite link to clipboard.");
-                              }}
-                            >
-                              <WebIcon name="copy" size={13} />
-                              <span>Copy</span>
-                            </button>
-                          </div>
+                                if (inviteCopyTimerRef.current) window.clearTimeout(inviteCopyTimerRef.current);
+                                inviteCopyTimerRef.current = window.setTimeout(() => {
+                                  inviteCopyTimerRef.current = 0;
+                                  setInviteCopied(false);
+                                }, 2000);
+                              });
+                            }}
+                          />
                         )}
                       </>
-                    )}
-                  </section>
-
-                  {/* Card 3: Space Lifecycle & Danger Zone */}
-                  <section
-                    className={`${styles.card} ${activeWs.kind !== "personal" ? styles.cardDanger : ""}`}
-                    aria-label={activeWs.kind === "personal" ? "Space lifecycle" : "Danger Zone"}
-                  >
-                    <div className={styles.cardHead}>
-                      <div>
-                        <h3 className={styles.cardTitle}>
-                          <WebIcon
-                            name={activeWs.kind === "personal" ? "shield" : "alertTriangle"}
-                            size={15}
-                          />
-                          <span>{activeWs.kind === "personal" ? "Space Lifecycle" : "Danger Zone"}</span>
-                        </h3>
-                        <p className={styles.cardSub}>
-                          {activeWs.kind === "personal"
-                            ? "Manage archiving and permanent deletion rules for this space."
-                            : activeWs.kind === "shared"
-                              ? "Manage team access, leave this space, or permanently delete it."
-                              : "Archive this space to hide it without losing data, or permanently delete it."}
-                        </p>
-                      </div>
-                    </div>
-
-                    {activeWs.kind === "personal" && (
-                      <div className={styles.protectedNotice}>
-                        <WebIcon name="info" size={15} />
-                        <div>
-                          <div className={styles.dangerRowTitle}>Default personal space cannot be deleted</div>
-                          <p className={styles.cardSub}>
-                            My Space is your baseline personal library and is protected from archiving or deletion.
-                            Additional private spaces and team spaces can be archived, unshared, left, or deleted anytime.
-                          </p>
-                        </div>
-                      </div>
-                    )}
-
-                    {activeWs.kind === "extra" && activeWs.slotSlug && (
-                      <div className={styles.dangerList}>
-                        <div className={styles.dangerRow}>
-                          <div className={styles.dangerRowMeta}>
-                            <div className={styles.dangerRowTitle}>Archive space</div>
-                            <p className={styles.cardSub}>
-                              Hide this space from your library and pause Tina access while keeping all pages and
-                              history. Restore or delete it anytime under Archived Spaces.
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            className={styles.btn}
-                            disabled={busy}
-                            onClick={() => handleArchiveSpace(activeWs)}
-                          >
-                            <WebIcon name="pause" size={13} />
-                            <span>Archive space</span>
-                          </button>
-                        </div>
-
-                        <div className={styles.dangerRow}>
-                          <div className={styles.dangerRowMeta}>
-                            <div className={styles.dangerRowTitle}>Delete space</div>
-                            <p className={styles.cardSub}>
-                              Permanently remove &ldquo;{activeWs.name}&rdquo; along with all pages, uploaded files, and
-                              version history. This cannot be undone.
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            className={`${styles.btn} ${styles.btnDanger}`}
-                            disabled={busy}
-                            onClick={() =>
-                              openLifecycleModal({
-                                action: "delete",
-                                kind: "extra",
-                                slug: activeWs.slotSlug!,
-                                name: activeWs.name,
-                                rawName: activeWs.rawName,
-                              })
-                            }
-                          >
-                            <WebIcon name="trash" size={13} />
-                            <span>Delete space</span>
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {activeWs.kind === "shared" && activeWs.slug && (
-                      <div className={styles.dangerList}>
-                        {activeWs.role === "owner" ? (
-                          <>
-                            <div className={styles.dangerRow}>
-                              <div className={styles.dangerRowMeta}>
-                                <div className={styles.dangerRowTitle}>Stop sharing (Convert to Private)</div>
-                                <p className={styles.cardSub}>
-                                  Revoke access for all teammates and move this space back into your private spaces. All
-                                  pages and history stay intact.
-                                </p>
-                              </div>
-                              <button
-                                type="button"
-                                className={styles.btn}
-                                disabled={busy}
-                                onClick={() =>
-                                  openLifecycleModal({
-                                    action: "unshare",
-                                    workspaceId: activeWs.slug!,
-                                    name: activeWs.name,
-                                    rawName: activeWs.rawName,
-                                  })
-                                }
-                              >
-                                <WebIcon name="user" size={13} />
-                                <span>Stop sharing</span>
-                              </button>
-                            </div>
-
-                            <div className={styles.dangerRow}>
-                              <div className={styles.dangerRowMeta}>
-                                <div className={styles.dangerRowTitle}>Leave space</div>
-                                <p className={styles.cardSub}>
-                                  {canOwnerLeaveShared
-                                    ? "Remove yourself from this team space. Other owners and members keep access."
-                                    : "You are the sole owner of this space. Add another owner in Settings → Team before leaving, or stop sharing / delete it instead."}
-                                </p>
-                              </div>
-                              <button
-                                type="button"
-                                className={styles.btn}
-                                disabled={busy || !canOwnerLeaveShared}
-                                title={
-                                  canOwnerLeaveShared
-                                    ? "Remove yourself from this team space"
-                                    : "Assign another owner before leaving, or stop sharing / delete this space"
-                                }
-                                onClick={() =>
-                                  openLifecycleModal({
-                                    action: "leave",
-                                    workspaceId: activeWs.slug!,
-                                    name: activeWs.name,
-                                  })
-                                }
-                              >
-                                <WebIcon name="logout" size={13} />
-                                <span>Leave space</span>
-                              </button>
-                            </div>
-
-                            <div className={styles.dangerRow}>
-                              <div className={styles.dangerRowMeta}>
-                                <div className={styles.dangerRowTitle}>Delete team space</div>
-                                <p className={styles.cardSub}>
-                                  Immediately revoke access for all teammates and permanently delete &ldquo;
-                                  {activeWs.name}&rdquo; including all pages, uploaded files, and version history.
-                                </p>
-                              </div>
-                              <button
-                                type="button"
-                                className={`${styles.btn} ${styles.btnDanger}`}
-                                disabled={busy}
-                                onClick={() =>
-                                  openLifecycleModal({
-                                    action: "delete",
-                                    kind: "shared",
-                                    slug: activeWs.slug!,
-                                    name: activeWs.name,
-                                    rawName: activeWs.rawName,
-                                  })
-                                }
-                              >
-                                <WebIcon name="trash" size={13} />
-                                <span>Delete space</span>
-                              </button>
-                            </div>
-                          </>
-                        ) : (
-                          <>
-                            <div className={styles.dangerRow}>
-                              <div className={styles.dangerRowMeta}>
-                                <div className={styles.dangerRowTitle}>Leave space</div>
-                                <p className={styles.cardSub}>
-                                  Remove yourself from &ldquo;{activeWs.name}&rdquo;. Other teammates keep access and no
-                                  pages are deleted.
-                                </p>
-                              </div>
-                              <button
-                                type="button"
-                                className={`${styles.btn} ${styles.btnDanger}`}
-                                disabled={busy}
-                                onClick={() =>
-                                  openLifecycleModal({
-                                    action: "leave",
-                                    workspaceId: activeWs.slug!,
-                                    name: activeWs.name,
-                                  })
-                                }
-                              >
-                                <WebIcon name="logout" size={13} />
-                                <span>Leave space</span>
-                              </button>
-                            </div>
-
-                            <div className={styles.protectedNotice}>
-                              <WebIcon name="info" size={15} />
-                              <p className={styles.cardSub}>
-                                Only a space owner can stop sharing or permanently delete a team space.
-                              </p>
-                            </div>
-                          </>
-                        )}
-                      </div>
                     )}
                   </section>
                 </>
@@ -3135,117 +3337,109 @@ export function KnowledgeView({
                 </section>
               )}
 
-              {/* Conditional Card: Archived Spaces */}
-              {archivedSpaces.length > 0 && (
-                <section
-                  ref={archivedSectionRef}
-                  className={styles.card}
-                  aria-label="Archived spaces"
-                >
-                  <div className={styles.cardHead}>
-                    <div>
-                      <h3 className={styles.cardTitle}>
-                        <WebIcon name="rotateCcw" size={15} />
-                        <span>Archived Spaces</span>
-                      </h3>
-                      <p className={styles.cardSub}>
-                        Archived private spaces are hidden from your sidebar and paused from Tina access. Restore a space
-                        to continue using it, or delete it permanently.
-                      </p>
-                    </div>
-                    <span className={styles.wsTag}>{archivedSpaces.length}</span>
-                  </div>
-
-                  <div className={styles.archivedList}>
-                    {archivedSpaces.map((entry) => (
-                      <div key={entry.slotSlug} className={styles.archivedRow}>
-                        <div className={styles.archivedMeta}>
-                          <span className={styles.dangerRowTitle}>{entry.name}</span>
-                          {devView && <span className={styles.sha}>{entry.slotSlug}</span>}
-                        </div>
-                        <div className={styles.archivedActions}>
-                          <button
-                            type="button"
-                            className={styles.btn}
-                            disabled={busy}
-                            onClick={() => handleRestoreArchivedSpace(entry)}
-                          >
-                            <WebIcon name="rotateCcw" size={13} />
-                            <span>Restore</span>
-                          </button>
-                          <button
-                            type="button"
-                            className={`${styles.btn} ${styles.btnDanger}`}
-                            disabled={busy}
-                            onClick={() =>
-                              openLifecycleModal({
-                                action: "delete",
-                                kind: "archived",
-                                slug: entry.slotSlug,
-                                name: entry.name,
-                                rawName: entry.rawName,
-                              })
-                            }
-                          >
-                            <WebIcon name="trash" size={13} />
-                            <span>Delete</span>
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </section>
-              )}
-
-              {/* Card 3: Recent Activity */}
-              <section className={styles.card}>
+              {/* Section 3: Recent Activity (4 states: loading, error, empty, full) */}
+              <section className={styles.card} aria-label="Recent Activity">
                 <div className={styles.cardHead}>
                   <div>
                     <h3 className={styles.cardTitle}>
                       <WebIcon name="clock" size={15} />
                       <span>Recent Activity</span>
                     </h3>
-                    <p className={styles.cardSub}>
-                      {gitState
-                        ? devView
-                          ? `Branch ${gitState.branch} · ${gitState.commits.length} recent commit(s)`
-                          : `${gitState.commits.length} recent update(s) saved in this space`
-                        : "Loading recent updates…"}
-                    </p>
+                    <div className={styles.cardSub}>
+                      {gitLoading && !gitState ? (
+                        "Checking recent updates…"
+                      ) : gitError && !gitState ? (
+                        "Could not load recent updates"
+                      ) : gitState ? (
+                        devView ? (
+                          <span className={styles.syncMetaRow}>
+                            <span className={styles.sha}>{gitState.branch}</span>
+                            <span>{gitState.commits.length} recent commit(s)</span>
+                          </span>
+                        ) : (
+                          `${gitState.commits.length} recent update(s) saved in this space`
+                        )
+                      ) : (
+                        "Checking recent updates…"
+                      )}
+                    </div>
                   </div>
-                  <button type="button" className={styles.btn} onClick={() => void loadGitAndSync(activeWs)}>
+                  <button
+                    type="button"
+                    className={styles.btn}
+                    disabled={gitLoading}
+                    onClick={() => void loadGitAndSync(activeWs)}
+                  >
                     <WebIcon name="refresh" size={13} />
-                    <span>Refresh</span>
+                    <span>{gitLoading ? "Refreshing…" : "Refresh"}</span>
                   </button>
                 </div>
 
-                <div className={styles.commitList}>
-                  {(gitState?.commits ?? []).map((commit) => {
-                    const open = expandedSha === commit.sha;
-                    const diffVisible = devView || showDiffSha === commit.sha;
-                    const actor =
-                      commit.kind === "member"
-                        ? commit.author || "Teammate"
-                        : commit.kind === "system"
-                          ? "Tina"
-                          : "You";
-                    return (
-                      <div key={commit.sha} className={styles.commitCard}>
+                {!gitState && !gitError ? (
+                  <LucianSkeletonList count={3} variant="row" label="Loading recent updates" />
+                ) : gitError && !gitState ? (
+                  <div className={styles.activityErrorBox} role="alert" data-testid="activity-error-state">
+                    <div className={styles.activityErrorCopy}>
+                      <div className={styles.dangerRowTitle}>Unable to load activity history</div>
+                      <p className={styles.cardSub}>{gitError}</p>
+                    </div>
+                    <button
+                      type="button"
+                      className={styles.btn}
+                      onClick={() => void loadGitAndSync(activeWs)}
+                    >
+                      <WebIcon name="refresh" size={13} />
+                      <span>Retry</span>
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    {gitError && (
+                      <div className={styles.activityErrorBox} role="alert" data-testid="activity-refresh-error">
+                        <div className={styles.activityErrorCopy}>
+                          <div className={styles.dangerRowTitle}>Could not refresh latest updates</div>
+                          <p className={styles.cardSub}>{gitError}</p>
+                        </div>
                         <button
                           type="button"
-                          className={styles.commitHead}
-                          onClick={() => void handleToggleCommitRow(commit.sha)}
-                          aria-expanded={open}
+                          className={styles.btn}
+                          disabled={gitLoading}
+                          onClick={() => void loadGitAndSync(activeWs)}
                         >
-                          <span className={styles.treeLabel}>{commit.msg}</span>
-                          <span className={styles.commitMeta}>
-                            <span>{actor}</span>
-                            {devView && <span className={styles.sha}>{commit.sha.slice(0, 7)}</span>}
-                            <span>{commit.when}</span>
-                          </span>
+                          <WebIcon name="refresh" size={13} />
+                          <span>Retry</span>
                         </button>
-                        {open && (
-                          <div className={styles.commitBody}>
+                      </div>
+                    )}
+                    <LucianActivityChangelog
+                      key={activeWs.id}
+                      commits={gitState?.commits ?? []}
+                      expandedSha={expandedSha}
+                      devView={devView}
+                      onToggleCommit={(sha) => void handleToggleCommitRow(sha)}
+                      emptySlot={
+                        <div className={styles.activityEmptyWrap}>
+                          <LucianEmptyState
+                            testId="activity-empty-state"
+                            title="No saved updates yet"
+                            description="Pages you create, edit, or upload in this space will appear on this timeline."
+                            actionLabel={activeWs.readOnly ? "Browse documents" : "Create a page"}
+                            onAction={() => {
+                              if (activeWs.readOnly) {
+                                setActiveTab("documents");
+                              } else {
+                                setNewDocKind("wiki");
+                                setNewDocOpen(true);
+                              }
+                            }}
+                          />
+                        </div>
+                      }
+                      renderExpandedBody={(commit) => {
+                        const diffVisible = devView || showDiffSha === commit.sha;
+                        const diffErr = diffErrorsBySha[commit.sha];
+                        return (
+                          <>
                             {commit.files && commit.files.length > 0 && (
                               <div className={styles.chipRow} style={{ padding: "8px 12px", marginTop: 0 }}>
                                 {commit.files.map((fp) => (
@@ -3261,7 +3455,7 @@ export function KnowledgeView({
                               </div>
                             )}
                             {!diffVisible ? (
-                              <div style={{ padding: "0 12px 10px" }}>
+                              <div style={{ padding: "8px 12px 10px" }}>
                                 <button
                                   type="button"
                                   className={styles.tinyBtn}
@@ -3273,6 +3467,17 @@ export function KnowledgeView({
                                   Show technical diff
                                 </button>
                               </div>
+                            ) : diffErr ? (
+                              <div className={styles.diffErrorRow} role="alert" data-testid="activity-diff-error">
+                                <span>Could not load diff: {diffErr}</span>
+                                <button
+                                  type="button"
+                                  className={styles.tinyBtn}
+                                  onClick={() => void loadDiffIfNeeded(commit.sha, true)}
+                                >
+                                  Retry diff
+                                </button>
+                              </div>
                             ) : (
                               <pre className={styles.diffPre}>
                                 {diffsBySha[commit.sha]
@@ -3280,42 +3485,44 @@ export function KnowledgeView({
                                   : "Loading diff…"}
                               </pre>
                             )}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                  {gitState && gitState.commits.length === 0 && (
-                    <p className={styles.cardSub}>No saved updates yet in this space.</p>
-                  )}
-                </div>
+                          </>
+                        );
+                      }}
+                    />
+                  </>
+                )}
               </section>
 
-              {/* Card 4: Collapsible Advanced · GitHub Sync */}
+              {/* Section 4: Collapsible GitHub Sync (Advanced) */}
               {activeWs.kind !== "global" && (
-                <section className={styles.card}>
-                  <button
-                    type="button"
-                    className={styles.accordionBtn}
-                    aria-expanded={advancedSyncOpen}
-                    onClick={() => setAdvancedSyncOpen((v) => !v)}
-                  >
-                    <div style={{ textAlign: "left" }}>
-                      <h3 className={styles.cardTitle}>
-                        <WebIcon name="github" size={15} />
-                        <span>Advanced · GitHub Sync</span>
-                      </h3>
-                      <p className={styles.cardSub} style={{ marginTop: 2 }}>
-                        {remoteStatus?.has_home
-                          ? `Connected to ${remoteStatus.url} (${remoteStatus.ahead} ahead / ${remoteStatus.behind} behind)`
-                          : "Optional: back up or sync this space with a GitHub repository."}
-                      </p>
-                    </div>
-                    <WebIcon name={advancedSyncOpen ? "chevronUp" : "chevronDown"} size={15} />
-                  </button>
+                <section className={styles.card} aria-label="GitHub Sync">
+                  <div className={styles.accordionHead}>
+                    <h3 className={styles.accordionHeading}>
+                      <button
+                        type="button"
+                        className={styles.accordionBtn}
+                        aria-expanded={advancedSyncOpen}
+                        aria-controls="github-sync-panel"
+                        aria-describedby="github-sync-desc"
+                        onClick={() => setAdvancedSyncOpen((v) => !v)}
+                      >
+                        <span className={styles.cardTitle}>
+                          <WebIcon name="github" size={15} />
+                          <span>GitHub Sync</span>
+                          <span className={styles.syncCardTag}>Advanced</span>
+                        </span>
+                        <WebIcon name={advancedSyncOpen ? "chevronUp" : "chevronDown"} size={15} />
+                      </button>
+                    </h3>
+                    <p id="github-sync-desc" className={styles.cardSub}>
+                      {remoteStatus?.has_home
+                        ? `Connected to ${remoteStatus.url} (${remoteStatus.ahead} ahead / ${remoteStatus.behind} behind)`
+                        : "Optional: back up or sync this space with a GitHub repository."}
+                    </p>
+                  </div>
 
                   {advancedSyncOpen && (
-                    <div className={styles.accordionBody}>
+                    <div id="github-sync-panel" className={styles.accordionBody}>
                       <div className={styles.inlineForm}>
                         <span className={styles.wsTag}>
                           {gitToken.set ? `GitHub connected (${gitToken.masked})` : "No GitHub token"}
@@ -3404,14 +3611,13 @@ export function KnowledgeView({
                             value={publishRepoName}
                             onChange={(e) => setPublishRepoName(e.target.value)}
                           />
-                          <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5 }}>
-                            <input
-                              type="checkbox"
-                              checked={publishPrivate}
-                              onChange={(e) => setPublishPrivate(e.target.checked)}
-                            />
-                            <span>Private repository</span>
-                          </label>
+                          <LucianCheckbox
+                            checked={publishPrivate}
+                            disabled={busy}
+                            onChange={(e) => setPublishPrivate(e.target.checked)}
+                          >
+                            Private repository
+                          </LucianCheckbox>
                           <button
                             type="submit"
                             className={`${styles.btn} ${styles.btnPrimary}`}
@@ -3426,10 +3632,299 @@ export function KnowledgeView({
                   )}
                 </section>
               )}
+
+              {/* Section 5 (Conditional): Archived Spaces */}
+              {archivedSpaces.length > 0 && (
+                <section
+                  ref={archivedSectionRef}
+                  className={styles.card}
+                  aria-label="Archived spaces"
+                >
+                  <div className={styles.cardHead}>
+                    <div>
+                      <h3 className={styles.cardTitle}>
+                        <WebIcon name="rotateCcw" size={15} />
+                        <span>Archived Spaces</span>
+                      </h3>
+                      <p className={styles.cardSub}>
+                        Archived private spaces are hidden from your sidebar and paused from Tina access. Restore a space
+                        to continue using it, or delete it permanently.
+                      </p>
+                    </div>
+                    <span className={styles.wsTag}>{archivedSpaces.length}</span>
+                  </div>
+
+                  <div className={styles.archivedList}>
+                    {archivedSpaces.map((entry) => (
+                      <div key={entry.slotSlug} className={styles.archivedRow}>
+                        <div className={styles.archivedMeta}>
+                          <span className={styles.dangerRowTitle}>{entry.name}</span>
+                          {devView && <span className={styles.sha}>{entry.slotSlug}</span>}
+                        </div>
+                        <div className={styles.archivedActions}>
+                          <button
+                            type="button"
+                            className={styles.btn}
+                            disabled={busy}
+                            onClick={() => handleRestoreArchivedSpace(entry)}
+                          >
+                            <WebIcon name="rotateCcw" size={13} />
+                            <span>Restore</span>
+                          </button>
+                          <button
+                            type="button"
+                            className={`${styles.btn} ${styles.btnDanger}`}
+                            disabled={busy}
+                            onClick={() =>
+                              openLifecycleModal({
+                                action: "delete",
+                                kind: "archived",
+                                slug: entry.slotSlug,
+                                name: entry.name,
+                                rawName: entry.rawName,
+                              })
+                            }
+                          >
+                            <WebIcon name="trash" size={13} />
+                            <span>Delete</span>
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {/* Section 6 (Bottom anchor): Space Lifecycle & Danger Zone */}
+              {activeWs.kind !== "global" && (
+                <section
+                  className={`${styles.card} ${activeWs.kind !== "personal" ? styles.cardDanger : ""}`}
+                  aria-label={activeWs.kind === "personal" ? "Space lifecycle" : "Danger Zone"}
+                >
+                  <div className={styles.cardHead}>
+                    <div>
+                      <h3 className={styles.cardTitle}>
+                        <WebIcon
+                          name={activeWs.kind === "personal" ? "shield" : "alertTriangle"}
+                          size={15}
+                        />
+                        <span>{activeWs.kind === "personal" ? "Space Lifecycle" : "Danger Zone"}</span>
+                      </h3>
+                      <p className={styles.cardSub}>
+                        {activeWs.kind === "personal"
+                          ? "Manage archiving and permanent deletion rules for this space."
+                          : activeWs.kind === "shared"
+                            ? "Manage team access, leave this space, or permanently delete it."
+                            : "Archive this space to hide it without losing data, or permanently delete it."}
+                      </p>
+                    </div>
+                  </div>
+
+                  {activeWs.kind === "personal" && (
+                    <div className={styles.protectedNotice}>
+                      <WebIcon name="info" size={15} />
+                      <div>
+                        <div className={styles.dangerRowTitle}>Default personal space cannot be deleted</div>
+                        <p className={styles.cardSub}>
+                          My Space is your baseline personal library and is protected from archiving or deletion.
+                          Additional private spaces and team spaces can be archived, unshared, left, or deleted anytime.
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {activeWs.kind === "extra" && activeWs.slotSlug && (
+                    <div className={styles.dangerList}>
+                      <div className={styles.dangerRow}>
+                        <div className={styles.dangerRowMeta}>
+                          <div className={styles.dangerRowTitle}>Archive space</div>
+                          <p className={styles.cardSub}>
+                            Hide this space from your library and pause Tina access while keeping all pages and
+                            history. Restore or delete it anytime under Archived Spaces.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          className={styles.btn}
+                          disabled={busy}
+                          onClick={() => handleArchiveSpace(activeWs)}
+                        >
+                          <WebIcon name="pause" size={13} />
+                          <span>Archive space</span>
+                        </button>
+                      </div>
+
+                      <div className={styles.dangerRow}>
+                        <div className={styles.dangerRowMeta}>
+                          <div className={styles.dangerRowTitle}>Delete space</div>
+                          <p className={styles.cardSub}>
+                            Permanently remove &ldquo;{activeWs.name}&rdquo; along with all pages, uploaded files, and
+                            version history. This cannot be undone.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          className={`${styles.btn} ${styles.btnDanger}`}
+                          disabled={busy}
+                          onClick={() =>
+                            openLifecycleModal({
+                              action: "delete",
+                              kind: "extra",
+                              slug: activeWs.slotSlug!,
+                              name: activeWs.name,
+                              rawName: activeWs.rawName,
+                            })
+                          }
+                        >
+                          <WebIcon name="trash" size={13} />
+                          <span>Delete space</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {activeWs.kind === "shared" && activeWs.slug && (
+                    <div className={styles.dangerList}>
+                      {activeWs.role === "owner" ? (
+                        <>
+                          <div className={styles.dangerRow}>
+                            <div className={styles.dangerRowMeta}>
+                              <div className={styles.dangerRowTitle}>Stop sharing (Convert to Private)</div>
+                              <p className={styles.cardSub}>
+                                Revoke access for all teammates and move this space back into your private spaces. All
+                                pages and history stay intact.
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              className={styles.btn}
+                              disabled={busy}
+                              onClick={() =>
+                                openLifecycleModal({
+                                  action: "unshare",
+                                  workspaceId: activeWs.slug!,
+                                  name: activeWs.name,
+                                  rawName: activeWs.rawName,
+                                })
+                              }
+                            >
+                              <WebIcon name="user" size={13} />
+                              <span>Stop sharing</span>
+                            </button>
+                          </div>
+
+                          <div className={styles.dangerRow}>
+                            <div className={styles.dangerRowMeta}>
+                              <div className={styles.dangerRowTitle}>Leave space</div>
+                              <p className={styles.cardSub}>
+                                {canOwnerLeaveShared
+                                  ? "Remove yourself from this team space. Other owners and members keep access."
+                                  : "You are the sole owner of this space. Add another owner in Settings → Team before leaving, or stop sharing / delete it instead."}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              className={styles.btn}
+                              disabled={busy || !canOwnerLeaveShared}
+                              title={
+                                canOwnerLeaveShared
+                                  ? "Remove yourself from this team space"
+                                  : "Assign another owner before leaving, or stop sharing / delete this space"
+                              }
+                              onClick={() =>
+                                openLifecycleModal({
+                                  action: "leave",
+                                  workspaceId: activeWs.slug!,
+                                  name: activeWs.name,
+                                })
+                              }
+                            >
+                              <WebIcon name="logout" size={13} />
+                              <span>Leave space</span>
+                            </button>
+                          </div>
+
+                          <div className={styles.dangerRow}>
+                            <div className={styles.dangerRowMeta}>
+                              <div className={styles.dangerRowTitle}>Delete team space</div>
+                              <p className={styles.cardSub}>
+                                Immediately revoke access for all teammates and permanently delete &ldquo;
+                                {activeWs.name}&rdquo; including all pages, uploaded files, and version history.
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              className={`${styles.btn} ${styles.btnDanger}`}
+                              disabled={busy}
+                              onClick={() =>
+                                openLifecycleModal({
+                                  action: "delete",
+                                  kind: "shared",
+                                  slug: activeWs.slug!,
+                                  name: activeWs.name,
+                                  rawName: activeWs.rawName,
+                                })
+                              }
+                            >
+                              <WebIcon name="trash" size={13} />
+                              <span>Delete space</span>
+                            </button>
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div className={styles.dangerRow}>
+                            <div className={styles.dangerRowMeta}>
+                              <div className={styles.dangerRowTitle}>Leave space</div>
+                              <p className={styles.cardSub}>
+                                Remove yourself from &ldquo;{activeWs.name}&rdquo;. Other teammates keep access and no
+                                pages are deleted.
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              className={`${styles.btn} ${styles.btnDanger}`}
+                              disabled={busy}
+                              onClick={() =>
+                                openLifecycleModal({
+                                  action: "leave",
+                                  workspaceId: activeWs.slug!,
+                                  name: activeWs.name,
+                                })
+                              }
+                            >
+                              <WebIcon name="logout" size={13} />
+                              <span>Leave space</span>
+                            </button>
+                          </div>
+
+                          <div className={styles.protectedNotice}>
+                            <WebIcon name="info" size={15} />
+                            <p className={styles.cardSub}>
+                              Only a space owner can stop sharing or permanently delete a team space.
+                            </p>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </section>
+              )}
             </div>
           </div>
         )}
       </section>
+
+      {/* ── #075 Floating Per-File Upload Progress Panel ── */}
+      <LucianUploadProgressPanel
+        items={uploadTasks}
+        onRetry={(id) => void handleRetryUpload(id)}
+        onDismiss={() => {
+          setUploadPanelHovered(false);
+          setUploadTasks([]);
+        }}
+        onHoverChange={setUploadPanelHovered}
+      />
 
       {/* ── Right Docked Inline Ask Tina Drawer ── */}
       {activeWs && (
@@ -3727,13 +4222,22 @@ export function KnowledgeView({
             onSubmit={handleConfirmLifecycleModal}
           >
             <h3 className={styles.modalTitle}>
-              {lifecycleModal.action === "delete"
-                ? lifecycleModal.kind === "shared"
-                  ? `Delete team space "${lifecycleModal.name}"?`
-                  : `Delete "${lifecycleModal.name}"?`
-                : lifecycleModal.action === "unshare"
-                  ? `Stop sharing "${lifecycleModal.name}"?`
-                  : `Leave "${lifecycleModal.name}"?`}
+              {lifecycleModal.action === "delete" ? (
+                <span className="u269-head">
+                  <i className="u269-badge" aria-hidden="true">
+                    !
+                  </i>
+                  <span>
+                    {lifecycleModal.kind === "shared"
+                      ? `Delete team space "${lifecycleModal.name}"?`
+                      : `Delete "${lifecycleModal.name}"?`}
+                  </span>
+                </span>
+              ) : lifecycleModal.action === "unshare" ? (
+                `Stop sharing "${lifecycleModal.name}"?`
+              ) : (
+                `Leave "${lifecycleModal.name}"?`
+              )}
             </h3>
 
             {lifecycleModal.action === "delete" && (
@@ -3745,24 +4249,16 @@ export function KnowledgeView({
                       : "Every page, uploaded file, and version history in this space will be permanently deleted. This action cannot be undone."}
                   </span>
                 </div>
-                <label className={styles.fieldLabel}>
-                  <span>
-                    Type <strong>{lifecycleModal.name}</strong> to confirm permanent deletion
-                  </span>
-                  <input
-                    type="text"
-                    className={styles.input}
-                    aria-label="Confirm space name"
-                    placeholder={lifecycleModal.name}
-                    value={deleteConfirmInput}
-                    onChange={(e) => {
-                      setDeleteConfirmInput(e.target.value);
-                      setLifecycleError(null);
-                    }}
-                    disabled={busy}
-                    autoFocus
-                  />
-                </label>
+                <LucianTypeNameConfirm
+                  expectedName={lifecycleModal.name}
+                  value={deleteConfirmInput}
+                  disabled={busy}
+                  inputAriaLabel="Confirm space name"
+                  onChange={(next) => {
+                    setDeleteConfirmInput(next);
+                    setLifecycleError(null);
+                  }}
+                />
               </>
             )}
 

@@ -123,6 +123,8 @@ export type ChatStreamOptions = {
   /** no bytes for this long on an OPEN stream ⇒ treat it as STALLED and reconnect from the cursor (the
    *  fix for a silently-broken SSE that would otherwise freeze until the hard cap) */
   idleReconnectMs?: number;
+  /** cap on waiting for initial HTTP response headers before aborting the attempt and retrying */
+  connectTimeoutMs?: number;
   /** injected for tests so a fake clock/no real wait is possible */
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
@@ -150,6 +152,7 @@ const DEFAULT_MAX_RECONNECT_BACKOFF_MS = 8000;
 const DEFAULT_MAX_CONSECUTIVE_SERVER_ERRORS = 5;
 const DEFAULT_HEARTBEAT_MS = 3500;       // "still working…" cadence during a quiet read
 const DEFAULT_IDLE_RECONNECT_MS = 18000; // an OPEN-but-silent stream this long ⇒ stalled → reconnect
+const DEFAULT_CONNECT_TIMEOUT_MS = 25000; // cap waiting for response headers before retrying
 
 /** Split accumulated SSE text into complete lines, returning [lines, remainder]. */
 function takeLines(buf: string): [string[], string] {
@@ -196,6 +199,7 @@ export async function streamChatTurn(
   const maxConsecutiveServerErrors = Math.max(1, opts.maxConsecutiveServerErrors ?? DEFAULT_MAX_CONSECUTIVE_SERVER_ERRORS);
   const heartbeatMs = opts.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
   const idleReconnectMs = opts.idleReconnectMs ?? DEFAULT_IDLE_RECONNECT_MS;
+  const connectTimeoutMs = opts.connectTimeoutMs ?? Math.max(idleReconnectMs, DEFAULT_CONNECT_TIMEOUT_MS);
 
   let sawVisibleOutput = false;
   let terminal = false;
@@ -221,12 +225,15 @@ export async function streamChatTurn(
   ): Promise<{ done: boolean; value?: Uint8Array } | "stalled"> => {
     let hb: ReturnType<typeof setInterval> | undefined;
     let to: ReturnType<typeof setTimeout> | undefined;
+    const readPromise = reader.read();
+    // Prevent unhandled promise rejection if the idle timeout wins before reader.cancel() settles.
+    readPromise.catch(() => { /* handled via race or cancelled on stall */ });
     try {
       const guard = new Promise<"stalled">((resolve) => {
         hb = setInterval(() => cb.onStatus?.(sawVisibleOutput ? "working" : "connecting"), heartbeatMs);
         to = setTimeout(() => resolve("stalled"), idleReconnectMs);
       });
-      return await Promise.race([reader.read(), guard]);
+      return await Promise.race([readPromise, guard]);
     } finally {
       if (hb !== undefined) clearInterval(hb);
       if (to !== undefined) clearTimeout(to);
@@ -236,84 +243,84 @@ export async function streamChatTurn(
   const drainOnce = async (): Promise<"closed" | "terminal"> => {
     // On a RECONNECT, Last-Event-ID makes agent-api re-attach to the SAME warm unit and resume from the
     // cursor — NO second turn is dispatched. The first attempt sends no cursor (fresh dispatch).
-    let r: Response;
+    const attemptCtrl = new AbortController();
+    const onOuterAbort = () => attemptCtrl.abort(signal.reason);
+    if (signal.aborted) {
+      attemptCtrl.abort(signal.reason);
+    } else {
+      signal.addEventListener("abort", onOuterAbort, { once: true });
+    }
+
+    let connectTimer: ReturnType<typeof setTimeout> | undefined;
+    let connectTimedOut = false;
     try {
-      r = await fetchImpl("/api/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...(lastEventId ? { "Last-Event-ID": lastEventId } : {}) },
-        body: JSON.stringify({ prompt: req.prompt, session: req.session, active: req.active, context: req.context, research: req.research, turn_id: turnId }),
-        signal,
-      });
-    } catch (e) {
-      if (signal.aborted) throw e;      // user stop → propagate
-      return "closed";                  // the POST itself failed (a network blip) → resume from the cursor
-    }
-    if (!r.ok) {
-      // 4xx is a real client/terminal error — surface it, don't retry for the whole hard cap.
-      // A 5xx may be a transient gateway/upstream blip — retry with exponential backoff up to a
-      // bounded consecutive-5xx cap so deterministic server failures surface promptly with status.
-      if (r.status < 500) {
-        terminal = true;
-        const msg =
-          r.status === 429
-            ? "Too many requests — please wait a moment and try again. (429)"
-            : `Chat request failed (${r.status})`;
-        cb.onError(msg);
-        return "terminal";
-      }
-      lastHttpStatus = r.status;
-      consecutiveServerErrors += 1;
-      if (consecutiveServerErrors >= maxConsecutiveServerErrors) {
-        terminal = true;
-        sawVisibleOutput = true;
-        cb.onError(`Chat service error (${r.status}) — please try again in a moment.`);
-        return "terminal";
-      }
-      return "closed";
-    }
-    consecutiveServerErrors = 0;
-    lastHttpStatus = undefined;
-    const reader = r.body?.getReader();
-    if (!reader) return "closed";
-    const dec = new TextDecoder();
-    let buf = "";
-    for (;;) {
-      let res: { done: boolean; value?: Uint8Array } | "stalled";
+      let r: Response;
       try {
-        res = await readOrStall(reader);
+        if (connectTimeoutMs > 0) {
+          connectTimer = setTimeout(() => {
+            connectTimedOut = true;
+            attemptCtrl.abort();
+          }, connectTimeoutMs);
+        }
+        r = await fetchImpl("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...(lastEventId ? { "Last-Event-ID": lastEventId } : {}) },
+          body: JSON.stringify({ prompt: req.prompt, session: req.session, active: req.active, context: req.context, research: req.research, turn_id: turnId }),
+          signal: attemptCtrl.signal,
+        });
       } catch (e) {
-        if (signal.aborted) throw e;    // user stop → propagate
-        // A mid-stream read/network error (reader.read() rejected) is NOT the end of the turn — the worker
-        // is still running server-side and its output Stream is durable. Reconnect from the cursor instead
-        // of surfacing a raw "network error"; the outer loop's hard cap bounds the retries.
-        cb.onStatus?.("reconnecting");
-        try { await reader.cancel("stream-error"); } catch { /* ignore */ }
-        return terminal ? "terminal" : "closed";
+        if (signal.aborted) throw e;      // user stop → propagate
+        if (connectTimedOut) cb.onStatus?.("stalled");
+        return "closed";                  // the POST itself failed / timed out → resume from the cursor
+      } finally {
+        if (connectTimer !== undefined) {
+          clearTimeout(connectTimer);
+          connectTimer = undefined;
+        }
       }
-      if (res === "stalled") {
-        // Open stream, no bytes for idleReconnectMs → force a reconnect from the cursor rather than hang.
-        cb.onStatus?.("stalled");
-        try { await reader.cancel("idle"); } catch { /* ignore */ }
-        return terminal ? "terminal" : "closed";
+      if (!r.ok) {
+        // 4xx is a real client/terminal error — surface it, don't retry for the whole hard cap.
+        // A 5xx may be a transient gateway/upstream blip — retry with exponential backoff up to a
+        // bounded consecutive-5xx cap so deterministic server failures surface promptly with status.
+        if (r.status < 500) {
+          terminal = true;
+          const msg =
+            r.status === 429
+              ? "Too many requests — please wait a moment and try again. (429)"
+              : `Chat request failed (${r.status})`;
+          cb.onError(msg);
+          return "terminal";
+        }
+        lastHttpStatus = r.status;
+        consecutiveServerErrors += 1;
+        if (consecutiveServerErrors >= maxConsecutiveServerErrors) {
+          terminal = true;
+          sawVisibleOutput = true;
+          cb.onError(`Chat service error (${r.status}) — please try again in a moment.`);
+          return "terminal";
+        }
+        return "closed";
       }
-      const { value: chunk, done } = res;
-      if (done) return terminal ? "terminal" : "closed";
-      if (chunk && chunk.byteLength > 0) consecutiveRetries = 0;
-      buf += dec.decode(chunk, { stream: true });
-      const [lines, remainder] = takeLines(buf);
-      buf = remainder;
-      for (const line of lines) {
+      consecutiveServerErrors = 0;
+      lastHttpStatus = undefined;
+      const reader = r.body?.getReader();
+      if (!reader) return "closed";
+      const dec = new TextDecoder();
+      let buf = "";
+
+      const processLine = (rawLine: string) => {
+        const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
         if (line.startsWith("id: ")) {
           const nextId = line.slice(4).trim();
           if (nextId) {
             lastEventId = nextId;
             cb.onCursor?.(nextId);
           }
-          continue;
+          return;
         }
-        if (!line.startsWith("data: ")) continue;
+        if (!line.startsWith("data: ")) return;
         let ev: ChatStreamEvent;
-        try { ev = JSON.parse(line.slice(6)); } catch { continue; }
+        try { ev = JSON.parse(line.slice(6)); } catch { return; }
         switch (ev.type) {
           case "meeting-grounding":
             if (typeof ev.meeting_id === "string" && typeof ev.title === "string" &&
@@ -335,7 +342,7 @@ export async function streamChatTurn(
           case "tool-call":
             sawVisibleOutput = true; cb.onTool(ev.tool ?? "tool");
             break;
-          case "tool-approval-request":
+          case "tool-approval-request": {
             const approval = parseToolApprovalRequest(ev);
             if (approval) {
               sawVisibleOutput = true;
@@ -343,6 +350,7 @@ export async function streamChatTurn(
               cb.onApprovalRequest?.(approval);
             }
             break;
+          }
           case "tool-approval-resolved": {
             const approval = parseToolApprovalResolved(ev);
             if (approval) {
@@ -374,8 +382,51 @@ export async function streamChatTurn(
           default:
             break;
         }
+      };
+
+      for (;;) {
+        let res: { done: boolean; value?: Uint8Array } | "stalled";
+        try {
+          res = await readOrStall(reader);
+        } catch (e) {
+          if (signal.aborted) throw e;    // user stop → propagate
+          // A mid-stream read/network error (reader.read() rejected) is NOT the end of the turn — the worker
+          // is still running server-side and its output Stream is durable. Reconnect from the cursor instead
+          // of surfacing a raw "network error"; the outer loop's hard cap bounds the retries.
+          cb.onStatus?.("reconnecting");
+          try { await reader.cancel("stream-error"); } catch { /* ignore */ }
+          attemptCtrl.abort();
+          return terminal ? "terminal" : "closed";
+        }
+        if (res === "stalled") {
+          // Open stream, no bytes for idleReconnectMs → force a reconnect from the cursor rather than hang.
+          cb.onStatus?.("stalled");
+          try { await reader.cancel("idle"); } catch { /* ignore */ }
+          attemptCtrl.abort();
+          return terminal ? "terminal" : "closed";
+        }
+        const { value: chunk, done } = res;
+        if (done) {
+          buf += dec.decode();
+          if (buf) {
+            for (const tailLine of buf.split("\n")) processLine(tailLine);
+            buf = "";
+            cb.onProgress?.();
+          }
+          return terminal ? "terminal" : "closed";
+        }
+        if (chunk && chunk.byteLength > 0) consecutiveRetries = 0;
+        buf += dec.decode(chunk, { stream: true });
+        const [lines, remainder] = takeLines(buf);
+        buf = remainder;
+        for (const line of lines) {
+          processLine(line);
+        }
+        cb.onProgress?.();
       }
-      cb.onProgress?.();
+    } finally {
+      if (connectTimer !== undefined) clearTimeout(connectTimer);
+      signal.removeEventListener("abort", onOuterAbort);
     }
   };
 

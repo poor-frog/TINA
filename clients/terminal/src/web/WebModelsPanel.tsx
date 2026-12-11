@@ -5,6 +5,7 @@
  *  ChatGPTModelInput, and TranscriptionPicker. */
 import { useCallback, useEffect, useId, useMemo, useState, type CSSProperties } from "react";
 import { WebIcon } from "./Icons";
+import { LucianRadioCards } from "./lucian/LucianRadioCards";
 import { LucianUnsavedBar } from "./lucian/LucianUnsavedBar";
 import { presentError } from "../surfaces/apiClient";
 import { ChatGPTModelInput } from "../surfaces/chatGPTModelInput";
@@ -142,9 +143,9 @@ const LEGACY_PROVIDERS: readonly ProviderMeta[] = [
   },
 ];
 
-const PROVIDER_GROUPS: Array<{ id: ProviderGroup; label: string; hint: string; cols: 1 | 2 | 3 }> = [
-  { id: "managed", label: "Built-in default", hint: "Amazon Bedrock managed by TINA — works out of the box", cols: 1 },
-  { id: "api", label: "Bring your own API key", hint: "Connect OpenAI, Google Gemini, or Groq for Chat & Voice Agent", cols: 3 },
+const PROVIDER_GROUPS: Array<{ id: ProviderGroup; label: string; hint: string }> = [
+  { id: "managed", label: "Built-in default", hint: "Amazon Bedrock managed by TINA — works out of the box" },
+  { id: "api", label: "Bring your own API key", hint: "Connect OpenAI, Google Gemini, or Groq for Chat & Voice Agent" },
 ];
 
 const BUILTIN_BEDROCK_MODELS = [
@@ -669,78 +670,21 @@ function AgentProviderForm({
           {loading && <span className={styles.loadingNote}>Loading…</span>}
         </div>
 
-        <div className={styles.groups}>
-          {PROVIDER_GROUPS.map((group) => {
-            const items = PROVIDERS.filter((p) => p.group === group.id);
-            return (
-              <div key={group.id} className={styles.group}>
+        <LucianRadioCards ariaLabel="AI provider" value={mode} onChange={(next) => updateField("mode", next)}
+          options={PROVIDER_GROUPS.flatMap((group) => PROVIDERS.filter((provider) => provider.group === group.id)
+            .map((provider, index) => ({
+              value: provider.id,
+              label: provider.name,
+              icon: <ProviderLogo provider={provider} />,
+              description: provider.summary,
+              badge: provider.badge && <span className={styles.pillTag}>{provider.badge}</span>,
+              heading: index === 0 && (
                 <div className={styles.groupHead}>
                   <span className={styles.groupLabel}>{group.label}</span>
                   <span className={styles.groupHint}>{group.hint}</span>
                 </div>
-                <div
-                  className={
-                    group.cols === 1
-                      ? styles.matrixOne
-                      : group.cols === 2
-                        ? styles.matrixTwo
-                        : styles.matrixThree
-                  }
-                  role="radiogroup"
-                  aria-label={`${group.label} providers`}
-                >
-                  {items.map((provider) => {
-                    const selected = mode === provider.id;
-                    const isChatGptConnected =
-                      provider.id === "openai-subscription" && scope === "personal" && chatGptStatus.connected;
-                    return (
-                      <button
-                        key={provider.id || "default"}
-                        type="button"
-                        role="radio"
-                        aria-checked={selected}
-                        className={`${styles.providerCell} ${selected ? styles.providerCellSelected : ""} ${
-                          provider.id === "antigravity" ? styles.providerCellMuted : ""
-                        }`}
-                        onClick={() => updateField("mode", provider.id)}
-                      >
-                        <span className={styles.providerIconSlot}>
-                          <ProviderLogo provider={provider} />
-                        </span>
-                        <span className={styles.providerCopy}>
-                          <span className={styles.providerNameRow}>
-                            <span className={styles.providerName}>{provider.name}</span>
-                            <span
-                              className={`${styles.providerMeta} ${isChatGptConnected ? styles.providerMetaConnected : ""}`}
-                            >
-                              {isChatGptConnected ? (
-                                <span className={styles.pillConnected}>Connected</span>
-                              ) : provider.badge ? (
-                                <span
-                                  className={`${styles.pillTag} ${
-                                    provider.badge === "Unsupported" ? styles.pillWarn : ""
-                                  }`}
-                                >
-                                  {provider.badge}
-                                </span>
-                              ) : null}
-                              {selected && (
-                                <span className={styles.providerCheck} aria-hidden="true">
-                                  <WebIcon name="check" size={14} />
-                                </span>
-                              )}
-                            </span>
-                          </span>
-                          <span className={styles.providerDesc}>{provider.summary}</span>
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            );
-          })}
-        </div>
+              ),
+            })))} />
       </section>
 
       {/* Step 2: Authentication */}

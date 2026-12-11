@@ -16,6 +16,7 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { OPEN_ENTITY_EVENT } from "../canvas/actions";
 import { Icon } from "./index";
+import styles from "./docLinks.module.css";
 
 // ── contexts ─────────────────────────────────────────────────────────────────────
 /** `slug` (when the key is PRESENT) pins the target workspace — including `undefined`
@@ -226,6 +227,74 @@ export function Wikilink({ title }: { title: string }) {
   );
 }
 
+export type DocLinkKind = "meeting" | "person" | "task" | "org" | "doc";
+
+/** Classify a workspace or meeting link target so inline citation chips show the right icon & subtle tint. */
+export function classifyDocLinkKind(href: string, labelText?: string): DocLinkKind {
+  if (/^\/meetings\/\d+/.test(href) || /(?:^|\/)(?:kg\/entities\/)?meetings?\//i.test(href)) {
+    return "meeting";
+  }
+  if (/(?:^|\/)kg\/entities\/person\//i.test(href)) return "person";
+  if (/(?:^|\/)kg\/entities\/task\//i.test(href)) return "task";
+  if (/(?:^|\/)kg\/entities\/(?:company|organization)\//i.test(href)) return "org";
+  if (labelText && /\bmeeting\b/i.test(labelText)) return "meeting";
+  return "doc";
+}
+
+function formatDocChipTooltip(rawPath: string): string {
+  const worker = fromWorkerPath(rawPath);
+  if (worker) return worker.slug ? `${worker.slug}/${worker.path}` : worker.path;
+  return rawPath;
+}
+
+function DocLinkIcon({ kind }: { kind: DocLinkKind }) {
+  switch (kind) {
+    case "meeting":
+      return (
+        <svg className={styles.icon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <rect x="2.5" y="5.5" width="13.5" height="13" rx="2.5" />
+          <path d="m16 10.2 5.2-3a.6.6 0 0 1 .8.55v8.5a.6.6 0 0 1-.8.55L16 13.8" />
+        </svg>
+      );
+    case "person":
+      return (
+        <svg className={styles.icon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="12" cy="8.5" r="3.6" />
+          <path d="M5 19.5a7 7 0 0 1 14 0" />
+        </svg>
+      );
+    case "task":
+      return (
+        <svg className={styles.icon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <rect x="3.5" y="3.5" width="17" height="17" rx="3.5" />
+          <path d="m8.2 12.2 2.5 2.6 5.2-5.4" />
+        </svg>
+      );
+    case "org":
+      return (
+        <svg className={styles.icon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <rect x="4" y="3.5" width="16" height="17" rx="2" />
+          <path d="M9 8h2M13 8h2M9 12h2M13 12h2M10 20.5v-4h4v4" />
+        </svg>
+      );
+    default:
+      return (
+        <svg className={styles.icon} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M14.5 3.5H7a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8.5L14.5 3.5Z" />
+          <path d="M14 3.5V9h5M8.5 13h7M8.5 16.5h4.5" />
+        </svg>
+      );
+  }
+}
+
+function DocLinkArrow() {
+  return (
+    <svg className={styles.arrow} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M7 17 17 7M9.5 7H17v7.5" />
+    </svg>
+  );
+}
+
 /** Workspace-internal link (schemeless href) — navigates the doc pane in place (or opens
  *  a tab outside one), resolving relative hrefs against the linking doc. Both renderers
  *  (MdxDoc's `a` mapping and the plain-Markdown fallback) emit this for internal links. */
@@ -233,13 +302,63 @@ export function InternalLink({ href, children }: { href: string; children?: Reac
   const meta = useContext(DocMetaContext);
   const openEntity = useOpenEntity();
   if (/^\/meetings\/\d+(?:\?answer=[0-9a-f]{32})?$/.test(href)) {
-    return <a href={href} style={{ color: 'var(--blue)', textDecoration: 'underline' }}>{children}</a>;
+    return (
+      <a href={href} className={styles.chip} data-kind="meeting" title={href}>
+        <DocLinkIcon kind="meeting" />
+        <span className={styles.label}>{children}</span>
+        <DocLinkArrow />
+      </a>
+    );
   }
   // absolute = a worker-visible mount path — pass verbatim; resolveDocRef translates it
   const path = href.startsWith("/") ? href : normalizeDocPath(href.replace(/^\.\//, ""), meta.path);
+  const labelText = typeof children === "string" ? children : undefined;
+  const kind = classifyDocLinkKind(path, labelText);
   return (
-    <span role="link" onClick={() => openEntity({ path })}
-      style={{ color: "var(--blue)", textDecoration: "underline", cursor: "pointer" }}>{children}</span>
+    <span
+      role="link"
+      tabIndex={0}
+      className={styles.chip}
+      data-kind={kind}
+      title={formatDocChipTooltip(path)}
+      onClick={() => openEntity({ path })}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          openEntity({ path });
+        }
+      }}
+    >
+      <DocLinkIcon kind={kind} />
+      <span className={styles.label}>{children}</span>
+      <DocLinkArrow />
+    </span>
+  );
+}
+
+/** Clickable inline workspace-path code chip (`kg/entities/...md`, `notes/...md`) matching InternalLink styling. */
+export function EntityPathChip({ code }: { code: string }) {
+  const openEntity = useOpenEntity();
+  const kind = classifyDocLinkKind(code);
+  return (
+    <span
+      role="link"
+      tabIndex={0}
+      className={`${styles.chip} ${styles.chipMono}`}
+      data-kind={kind}
+      title={formatDocChipTooltip(code)}
+      onClick={() => openEntity({ path: code })}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          openEntity({ path: code });
+        }
+      }}
+    >
+      <DocLinkIcon kind={kind} />
+      <code className={styles.label}>{code}</code>
+      <DocLinkArrow />
+    </span>
   );
 }
 

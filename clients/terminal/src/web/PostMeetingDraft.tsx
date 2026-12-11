@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { WebIcon } from "./Icons";
 import styles from "./meetingDetail.module.css";
 
@@ -58,9 +58,12 @@ export function formatDraftDocumentLabel(docPath: string): string {
   const datePrefix = dateMatch ? dateMatch[1] : "";
   let body = dateMatch ? dateMatch[2] : stem;
 
-  // Trim auto-generated 4-hex disambiguation suffix on long note slugs.
-  if (body.length >= 16) {
-    body = body.replace(/-[0-9a-f]{4}$/i, "");
+  // Trim auto-generated 4-char disambiguation suffix on dated note slugs without stripping 4-digit years (-2025, -2026).
+  if (datePrefix && body.length >= 16) {
+    body = body.replace(/-(?!(?:19|20)\d{2}$)[0-9a-f]{4}$/i, "");
+  } else if (body.length >= 16) {
+    // Only strip non-year hex suffixes that include at least one hex letter a-f.
+    body = body.replace(/-(?=[0-9a-f]*[a-f])[0-9a-f]{4}$/i, "");
   }
 
   let readable = body.replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim();
@@ -93,14 +96,34 @@ export function PostMeetingDraft({ meetingId }: { meetingId: string }) {
   const [error, setError] = useState("");
   const [source, setSource] = useState<Source | null>(null);
   const [copied, setCopied] = useState(false);
+  const copiedTimerRef = useRef<number | null>(null);
+  const submittingRef = useRef(false);
+  const submitAbortRef = useRef<AbortController | null>(null);
+  const jobRef = useRef<Job | null>(job);
+  jobRef.current = job;
+
+  useEffect(() => {
+    return () => {
+      submitAbortRef.current?.abort();
+      submitAbortRef.current = null;
+      submittingRef.current = false;
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const refresh = useCallback(async (signal: AbortSignal) => {
     try {
       const response = await fetch(url, { signal, cache: "no-store" });
       if ([401, 403, 404, 409].includes(response.status)) {
-        setWorkspaces(null);
-        setJob(null);
-        setSource(null);
+        if (!signal.aborted) {
+          setWorkspaces(null);
+          setJob(null);
+          setSource(null);
+          setError("");
+        }
         return;
       }
       if (!response.ok) throw new Error();
@@ -108,6 +131,7 @@ export function PostMeetingDraft({ meetingId }: { meetingId: string }) {
       if (signal.aborted || !Array.isArray(result.workspaces)) return;
       setWorkspaces(result.workspaces);
       setJob(result.job);
+      setError("");
       setWorkspace((value) => value || result.job?.workspace || result.workspaces[0]?.slug || "");
     } catch {
       if (!signal.aborted) setError("Could not load draft status.");
@@ -115,17 +139,41 @@ export function PostMeetingDraft({ meetingId }: { meetingId: string }) {
   }, [url]);
 
   useEffect(() => {
+    submitAbortRef.current?.abort();
+    submitAbortRef.current = null;
+    submittingRef.current = false;
+    setWorkspaces(null);
+    setWorkspace("");
+    setDocuments(null);
+    setPath("");
+    setJob(null);
+    setSubmitting(false);
+    setError("");
+    setSource(null);
+    setCopied(false);
+    if (copiedTimerRef.current !== null) {
+      window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = null;
+    }
     const controller = new AbortController();
     void refresh(controller.signal);
     return () => controller.abort();
   }, [refresh]);
 
+  // Single-flight polling while a draft job is running so slow responses never overlap.
   useEffect(() => {
     if (job?.status !== "running") return;
     const controller = new AbortController();
-    const interval = window.setInterval(() => void refresh(controller.signal), 2500);
+    let timer: number | undefined;
+    const poll = async () => {
+      await refresh(controller.signal);
+      if (!controller.signal.aborted) {
+        timer = window.setTimeout(() => void poll(), 2500);
+      }
+    };
+    timer = window.setTimeout(() => void poll(), 2500);
     return () => {
-      window.clearInterval(interval);
+      if (timer) window.clearTimeout(timer);
       controller.abort();
     };
   }, [job?.status, refresh]);
@@ -144,6 +192,10 @@ export function PostMeetingDraft({ meetingId }: { meetingId: string }) {
         if (controller.signal.aborted) return;
         const filtered = filterDraftDocuments(Array.isArray(result.documents) ? result.documents : []);
         setDocuments(filtered);
+        const currentJob = jobRef.current;
+        if (currentJob?.path && currentJob.workspace === workspace && filtered.includes(currentJob.path)) {
+          setPath((current) => current || currentJob.path || "");
+        }
         setError("");
       })
       .catch(() => {
@@ -165,27 +217,43 @@ export function PostMeetingDraft({ meetingId }: { meetingId: string }) {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (submitting || job?.status === "running" || !path) return;
+    if (submittingRef.current || submitting || job?.status === "running" || !path) return;
+    submittingRef.current = true;
+    const controller = new AbortController();
+    submitAbortRef.current = controller;
     setSubmitting(true);
     setError("");
     setSource(null);
     setCopied(false);
+    if (copiedTimerRef.current !== null) {
+      window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = null;
+    }
     try {
       const response = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ workspace, path }),
+        signal: controller.signal,
       });
+      if (controller.signal.aborted) return;
       if (!response.ok) {
         setError(submitErrorMessage(response.status));
         return;
       }
       const result: { job: Job } = await response.json();
+      if (controller.signal.aborted) return;
       setJob(result.job);
     } catch {
-      setError("Could not reach the draft service. Try again in a few seconds.");
+      if (!controller.signal.aborted) {
+        setError("Could not reach the draft service. Try again in a few seconds.");
+      }
     } finally {
-      setSubmitting(false);
+      if (submitAbortRef.current === controller) {
+        submitAbortRef.current = null;
+        submittingRef.current = false;
+        setSubmitting(false);
+      }
     }
   }
 
@@ -193,10 +261,24 @@ export function PostMeetingDraft({ meetingId }: { meetingId: string }) {
     const answer = job?.answer;
     if (!answer) return;
     try {
-      await navigator.clipboard.writeText(answer.claims.map((claim) =>
-        `- ${claim.text} ${claim.source_ids.map((id) => `[${answer.sources.findIndex((item) => item.id === id) + 1}]`).join(" ")}`,
-      ).join("\n"));
+      await navigator.clipboard.writeText(
+        answer.claims
+          .map((claim) => {
+            const refs = claim.source_ids
+              .map((id) => answer.sources.findIndex((item) => item.id === id))
+              .filter((idx) => idx >= 0)
+              .map((idx) => `[${idx + 1}]`)
+              .join(" ");
+            return refs ? `- ${claim.text} ${refs}` : `- ${claim.text}`;
+          })
+          .join("\n"),
+      );
       setCopied(true);
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = window.setTimeout(() => {
+        copiedTimerRef.current = null;
+        setCopied(false);
+      }, 1800);
     } catch {
       setError("Could not copy automatically. Select the draft text to copy it.");
     }
@@ -216,7 +298,7 @@ export function PostMeetingDraft({ meetingId }: { meetingId: string }) {
       <div className={styles.summaryHead}>
         <div>
           <span className={styles.skillMeta}>Document comparison</span>
-          <h4>Post-meeting draft</h4>
+          <h3>Post-meeting draft</h3>
         </div>
         {!!answer?.claims.length && (
           <button type="button" className={styles.ghostBtn} onClick={() => void copy()}>
@@ -229,7 +311,15 @@ export function PostMeetingDraft({ meetingId }: { meetingId: string }) {
         <form className={styles.draftForm} onSubmit={(event) => void submit(event)}>
           <label>
             Workspace
-            <select value={workspace} onChange={(event) => setWorkspace(event.currentTarget.value)} disabled={busy}>
+            <select
+              value={workspace}
+              onChange={(event) => {
+                setWorkspace(event.currentTarget.value);
+                setSource(null);
+                setCopied(false);
+              }}
+              disabled={busy}
+            >
               {workspaces.map((item) => <option key={item.slug} value={item.slug}>{item.name || item.slug}</option>)}
             </select>
           </label>
@@ -237,33 +327,43 @@ export function PostMeetingDraft({ meetingId }: { meetingId: string }) {
             Reference document
             <select value={path} onChange={(event) => setPath(event.currentTarget.value)} disabled={busy || !documents?.length}>
               <option value="">{documents === null ? "Loading documents…" : documents.length ? "Select a document" : "No Markdown documents found"}</option>
-              {documents?.map((item) => (
-                <option key={item} value={item} title={item}>
-                  {formatDraftDocumentLabel(item)}
-                </option>
-              ))}
+              {(() => {
+                if (!documents?.length) return null;
+                const rawLabels = documents.map((item) => formatDraftDocumentLabel(item));
+                const counts = new Map<string, number>();
+                for (const lbl of rawLabels) counts.set(lbl, (counts.get(lbl) ?? 0) + 1);
+                return documents.map((item, idx) => {
+                  const base = rawLabels[idx];
+                  const label = (counts.get(base) ?? 0) > 1 ? `${base} — ${item}` : base;
+                  return (
+                    <option key={item} value={item} title={item}>
+                      {label}
+                    </option>
+                  );
+                });
+              })()}
             </select>
           </label>
           <button type="submit" className={styles.primaryBtn} disabled={busy || !path}>{submitLabel}</button>
         </form>
-      ) : <p className={styles.summaryText}>Requires a workspace with at least one readable Markdown document.</p>}
-      {busy && <p role="status" className={styles.summaryText}>Generating draft (usually takes 15 to 30 seconds). You can leave this page and check back shortly.</p>}
+      ) : <p className={styles.citedMetaText}>Requires a workspace with at least one readable Markdown document.</p>}
+      {busy && <p role="status" className={styles.citedMetaText}>Generating draft (usually takes 15 to 30 seconds). You can leave this page and check back shortly.</p>}
       {job?.status === "failed" && !busy && (
-        <p role="status" className={styles.summaryText}>
+        <p role="status" className={styles.citedWarnText}>
           {job.path
             ? `Could not generate draft for “${formatDraftDocumentLabel(job.path)}” (the document may have changed, lacked matching context, or the job timed out). Pick another document or click Regenerate draft.`
             : "Could not generate draft (insufficient context or job timed out). Pick another document and try again."}
         </p>
       )}
-      {error && <p role="alert" className={styles.summaryText}>{error}</p>}
+      {error && <p role="alert" className={styles.citedErrorText}>{error}</p>}
       {answer && (
         <>
           {job?.path && (
-            <p className={styles.summaryText} title={job.path}>
+            <p className={styles.citedMetaText} title={job.path}>
               Reference document: {formatDraftDocumentLabel(job.path)}
             </p>
           )}
-          {!answer.claims.length && <p className={styles.summaryText}>Not enough matching evidence across the meeting and document to build a draft.</p>}
+          {!answer.claims.length && <p className={styles.citedMetaText}>Not enough matching evidence across the meeting and document to build a draft.</p>}
           <ul className={styles.draftClaims}>
             {answer.claims.map((claim, index) => (
               <li key={index}>

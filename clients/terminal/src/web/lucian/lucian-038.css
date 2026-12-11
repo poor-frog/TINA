@@ -1,0 +1,176 @@
+/* Lucian UX/UI Prompt #038 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#038 */
+
+.u038-more {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  padding: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ux-ink-3);
+  display: grid;
+  place-items: center;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .18s var(--ux-ease), background-color .18s var(--ux-ease), color .18s var(--ux-ease);
+}
+
+.u038-more:hover,
+.u038-more:focus-visible,
+.u038-more[aria-expanded="true"] {
+  background: var(--ux-surface-3);
+  color: var(--ux-ink);
+}
+
+.u038-more:focus-visible {
+  outline: 2px solid var(--ux-accent);
+  outline-offset: 1px;
+}
+
+.u038-more svg {
+  width: 15px;
+  height: 15px;
+  fill: currentColor;
+}
+
+.u038-menu {
+  position: fixed;
+  z-index: 80;
+  width: 200px;
+  padding: 6px;
+  border-radius: 16px;
+  background: var(--ux-surface);
+  box-shadow:
+    0 0 0 1px var(--ux-line-2),
+    0 24px 48px -20px var(--ux-shadow-strong);
+  overflow: hidden;
+  height: var(--mh, auto);
+  opacity: 0;
+  transform: scale(.85);
+  visibility: hidden;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  transition:
+    opacity .15s var(--ux-ease),
+    transform .35s var(--ux-spring),
+    height .4s var(--ux-spring),
+    visibility 0s .35s;
+}
+
+.u038-menu.is-open {
+  opacity: 1;
+  transform: none;
+  visibility: visible;
+  pointer-events: auto;
+  transition:
+    opacity .15s var(--ux-ease),
+    transform .4s var(--ux-spring),
+    height .4s var(--ux-spring);
+}
+
+.u038-track {
+  display: flex;
+  width: 376px;
+  gap: 0;
+  transition: transform .45s var(--ux-spring);
+}
+
+.u038-menu.is-sub .u038-track {
+  transform: translateX(-188px);
+}
+
+.u038-p {
+  width: 188px;
+  flex: none;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  transition: opacity .3s;
+}
+
+.u038-menu.is-sub .u038-p:first-child,
+.u038-menu:not(.is-sub) .u038-p + .u038-p {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.u038-back {
+  color: var(--ux-ink-2) !important;
+  font-weight: 700 !important;
+}
+
+.u038-mi {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 10px;
+  background: none;
+  color: var(--ux-ink);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+  transition: background-color .15s var(--ux-ease);
+}
+
+.u038-mi:hover,
+.u038-mi:focus-visible,
+.u038-mi[aria-expanded="true"] {
+  background: var(--ux-surface-2);
+  outline: none;
+}
+
+.u038-mi svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  color: var(--ux-ink-2);
+}
+
+.u038-mi kbd {
+  margin-left: auto;
+  font-family: inherit;
+  font-size: 11px;
+  color: var(--ux-ink-3);
+}
+
+.u038-mi .u038-ar {
+  margin-left: auto;
+  width: 13px;
+  height: 13px;
+}
+
+.u038-mi.danger,
+.u038-mi.danger svg {
+  color: var(--ux-danger);
+}
+
+.u038-mi.danger:hover,
+.u038-mi.danger:focus-visible {
+  background: color-mix(in srgb, var(--ux-danger) 12%, transparent);
+}
+
+.u038-sep {
+  height: 1px;
+  margin: 5px 8px;
+  background: var(--ux-line);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .u038-more,
+  .u038-menu,
+  .u038-track,
+  .u038-p {
+    transition: none !important;
+  }
+}

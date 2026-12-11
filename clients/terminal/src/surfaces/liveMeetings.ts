@@ -5,7 +5,7 @@
  *  Live meetings carry a `session_uid` so the tab subscribes to the copilot stream; past meetings open a
  *  recorded view whose transcript is fetched on demand from `GET /api/transcripts/{platform}/{native}`. */
 import { useSyncExternalStore } from "react";
-import type { MeetingAudioRecording, MeetingAutoRetry, MeetingChapterRecord, MeetingMock, TranscriptLine } from "./meetingModel";
+import type { MeetingActionItemRecord, MeetingAudioRecording, MeetingAutoRetry, MeetingChapterRecord, MeetingDecisionRecord, MeetingMock, MeetingQuestionRecord, MeetingSentimentMoment, MeetingSentimentSummary, MeetingSummaryClaimRecord, MeetingTypePreset, TranscriptLine } from "./meetingModel";
 import { onGatewayWSConnected, onMeetingStatus } from "./gatewayWS";
 import { ApiError, getJson } from "./apiClient";
 
@@ -24,7 +24,17 @@ interface MeetingRowDTO {
     docs?: { workspace: string; path: string; title?: string; kind?: string }[];
     participants?: string[];
     notes?: string;
-    metadata?: { tina_summary?: string; tina_chapters?: unknown[] };
+    metadata?: {
+      tina_summary?: string;
+      tina_summary_claims?: unknown[];
+      tina_chapters?: unknown[];
+      tina_decisions?: unknown[];
+      tina_action_items?: unknown[];
+      tina_questions?: unknown[];
+      tina_sentiment?: unknown;
+      tina_meeting_type?: unknown;
+      tina_personal_notes?: unknown;
+    };
     summary?: string;
     languages?: string[];
     calendar_sources?: { name?: string }[];
@@ -215,6 +225,211 @@ function parseMeetingChapters(raw: unknown): MeetingChapterRecord[] | undefined 
   return chapters.length > 0 ? chapters : undefined;
 }
 
+export function parseMeetingDecisions(raw: unknown): MeetingDecisionRecord[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const decisions: MeetingDecisionRecord[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const text = typeof rec.text === "string" ? rec.text.trim() : "";
+    if (!text) continue;
+    const key = text.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const owner = typeof rec.owner === "string" && rec.owner.trim() ? rec.owner.trim() : undefined;
+    const startMs =
+      typeof rec.start_ms === "number" && Number.isFinite(rec.start_ms) && rec.start_ms >= 0
+        ? rec.start_ms
+        : undefined;
+    const segmentId =
+      typeof rec.segment_id === "string" && rec.segment_id.trim()
+        ? rec.segment_id.trim()
+        : undefined;
+    decisions.push({
+      text,
+      ...(owner ? { owner } : {}),
+      ...(startMs !== undefined ? { start_ms: startMs } : {}),
+      ...(segmentId ? { segment_id: segmentId } : {}),
+    });
+    if (decisions.length >= 12) break;
+  }
+  return decisions.length > 0 ? decisions : undefined;
+}
+
+export function parseMeetingActionItems(raw: unknown): MeetingActionItemRecord[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const items: MeetingActionItemRecord[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const rec = entry as Record<string, unknown>;
+    const text = typeof rec.text === "string" ? rec.text.trim() : "";
+    if (!text) continue;
+    const key = text.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const owner = typeof rec.owner === "string" && rec.owner.trim() ? rec.owner.trim() : undefined;
+    const due = typeof rec.due === "string" && rec.due.trim() ? rec.due.trim() : undefined;
+    const startMs =
+      typeof rec.start_ms === "number" && Number.isFinite(rec.start_ms) && rec.start_ms >= 0
+        ? rec.start_ms
+        : undefined;
+    const segmentId =
+      typeof rec.segment_id === "string" && rec.segment_id.trim()
+        ? rec.segment_id.trim()
+        : undefined;
+    items.push({
+      text,
+      ...(owner ? { owner } : {}),
+      ...(due ? { due } : {}),
+      ...(startMs !== undefined ? { start_ms: startMs } : {}),
+      ...(segmentId ? { segment_id: segmentId } : {}),
+    });
+    if (items.length >= 12) break;
+  }
+  return items.length > 0 ? items : undefined;
+}
+
+export function parseMeetingSummaryClaims(raw: unknown): MeetingSummaryClaimRecord[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const claims: MeetingSummaryClaimRecord[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const rec = entry as Record<string, unknown>;
+    const text = typeof rec.text === "string" ? rec.text.trim() : "";
+    if (!text) continue;
+    const key = text.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const title = typeof rec.title === "string" && rec.title.trim() ? rec.title.trim() : undefined;
+    const startMs =
+      typeof rec.start_ms === "number" && Number.isFinite(rec.start_ms) && rec.start_ms >= 0
+        ? rec.start_ms
+        : undefined;
+    const segmentId =
+      typeof rec.segment_id === "string" && rec.segment_id.trim()
+        ? rec.segment_id.trim()
+        : undefined;
+    claims.push({
+      ...(title ? { title } : {}),
+      text,
+      ...(startMs !== undefined ? { start_ms: startMs } : {}),
+      ...(segmentId ? { segment_id: segmentId } : {}),
+    });
+    if (claims.length >= 12) break;
+  }
+  return claims.length > 0 ? claims : undefined;
+}
+
+export function parseMeetingQuestions(raw: unknown): MeetingQuestionRecord[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const questions: MeetingQuestionRecord[] = [];
+  const seen = new Set<string>();
+  for (const entry of raw) {
+    if (!entry || typeof entry !== "object") continue;
+    const rec = entry as Record<string, unknown>;
+    const text = typeof rec.text === "string" ? rec.text.trim() : "";
+    if (!text) continue;
+    const key = text.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const status: "open" | "answered" =
+      typeof rec.status === "string" && rec.status.trim().toLowerCase() === "answered"
+        ? "answered"
+        : "open";
+    const answerSummary =
+      status === "answered" && typeof rec.answer_summary === "string" && rec.answer_summary.trim()
+        ? rec.answer_summary.trim()
+        : undefined;
+    const startMs =
+      typeof rec.start_ms === "number" && Number.isFinite(rec.start_ms) && rec.start_ms >= 0
+        ? rec.start_ms
+        : undefined;
+    const segmentId =
+      typeof rec.segment_id === "string" && rec.segment_id.trim()
+        ? rec.segment_id.trim()
+        : undefined;
+    questions.push({
+      text,
+      status,
+      ...(answerSummary ? { answer_summary: answerSummary } : {}),
+      ...(startMs !== undefined ? { start_ms: startMs } : {}),
+      ...(segmentId ? { segment_id: segmentId } : {}),
+    });
+    if (questions.length >= 12) break;
+  }
+  return questions.length > 0 ? questions : undefined;
+}
+
+export function parseMeetingSentiment(raw: unknown): MeetingSentimentSummary | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const pRaw = rec.positive_pct;
+  const nRaw = rec.neutral_pct;
+  const gRaw = rec.negative_pct;
+  if (
+    typeof pRaw !== "number" || !Number.isFinite(pRaw)
+    || typeof nRaw !== "number" || !Number.isFinite(nRaw)
+    || typeof gRaw !== "number" || !Number.isFinite(gRaw)
+  ) {
+    return undefined;
+  }
+  const vals = [pRaw, nRaw, gRaw].map((v) => Math.max(0, Math.min(100, v)));
+  const total = vals[0] + vals[1] + vals[2];
+  let positive_pct = 0;
+  let neutral_pct = 100;
+  let negative_pct = 0;
+  if (total > 0) {
+    const scaled = vals.map((v) => (v * 100) / total);
+    const floors = scaled.map((v) => Math.floor(v));
+    const remainder = 100 - (floors[0] + floors[1] + floors[2]);
+    const order = [0, 1, 2].sort((a, b) => (scaled[b] - floors[b]) - (scaled[a] - floors[a]) || a - b);
+    for (let i = 0; i < remainder; i++) floors[order[i]] += 1;
+    [positive_pct, neutral_pct, negative_pct] = floors;
+  }
+  const moments: MeetingSentimentMoment[] = [];
+  const seen = new Set<string>();
+  if (Array.isArray(rec.moments)) {
+    for (const entry of rec.moments) {
+      if (!entry || typeof entry !== "object") continue;
+      const m = entry as Record<string, unknown>;
+      const polRaw = typeof m.polarity === "string" ? m.polarity.trim().toLowerCase() : "";
+      if (polRaw !== "positive" && polRaw !== "negative") continue;
+      const reason = typeof m.reason === "string" ? m.reason.trim() : "";
+      if (!reason) continue;
+      const startMs =
+        typeof m.start_ms === "number" && Number.isFinite(m.start_ms) && m.start_ms >= 0
+          ? m.start_ms
+          : undefined;
+      const segmentId =
+        typeof m.segment_id === "string" && m.segment_id.trim()
+          ? m.segment_id.trim()
+          : undefined;
+      const dedupeKey = `${polRaw}:${segmentId ? `seg:${segmentId}` : `txt:${reason.toLowerCase()}`}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      moments.push({
+        polarity: polRaw,
+        reason,
+        ...(startMs !== undefined ? { start_ms: startMs } : {}),
+        ...(segmentId ? { segment_id: segmentId } : {}),
+      });
+      if (moments.length >= 10) break;
+    }
+  }
+  return { positive_pct, neutral_pct, negative_pct, moments };
+}
+
+const VALID_MEETING_TYPES = new Set<MeetingTypePreset>(["general", "standup", "client", "tech_review", "one_on_one"]);
+
+export function parseMeetingTypePreset(raw: unknown): MeetingTypePreset | undefined {
+  if (typeof raw !== "string") return undefined;
+  const key = raw.trim().toLowerCase().replace(/[-\s]+/g, "_") as MeetingTypePreset;
+  return VALID_MEETING_TYPES.has(key) ? key : undefined;
+}
+
 function toMock(d: MeetingRowDTO): MeetingMock {
   const raw = displayStatus(d);
   const live = LIVE_STATUSES.has(d.status);
@@ -254,9 +469,19 @@ function toMock(d: MeetingRowDTO): MeetingMock {
     calendar_uid: d.data?.calendar_uid ?? undefined,
     attendees: d.data?.attendees ?? undefined,
     notes: d.data?.notes ?? undefined,
+    personal_notes:
+      typeof d.data?.metadata?.tina_personal_notes === "string"
+        ? d.data.metadata.tina_personal_notes
+        : undefined,
     summary: typeof d.data?.summary === "string" ? d.data.summary
       : typeof d.data?.metadata?.tina_summary === "string" ? d.data.metadata.tina_summary : undefined,
+    summary_claims: parseMeetingSummaryClaims(d.data?.metadata?.tina_summary_claims),
     chapters: parseMeetingChapters(d.data?.metadata?.tina_chapters),
+    decisions: parseMeetingDecisions(d.data?.metadata?.tina_decisions),
+    action_items: parseMeetingActionItems(d.data?.metadata?.tina_action_items),
+    questions: parseMeetingQuestions(d.data?.metadata?.tina_questions),
+    sentiment: parseMeetingSentiment(d.data?.metadata?.tina_sentiment),
+    meeting_type: parseMeetingTypePreset(d.data?.metadata?.tina_meeting_type),
     languages: d.data?.languages ?? undefined,
     calendar_sources: (d.data?.calendar_sources ?? []).filter((source): source is { name: string } => !!source && typeof source.name === "string").map((source) => ({ name: source.name })),
     status_transition: statusTransitions,
@@ -311,8 +536,16 @@ async function snapshot() {
       attendees: item.attendees,
       participants: item.participants,
       notes: item.notes,
+      personalNotes: item.personal_notes,
       summary: item.summary,
+      meetingType: item.meeting_type,
+      summaryClaims: item.summary_claims,
       chapters: item.chapters,
+      decisions: item.decisions,
+      actionItems: item.action_items,
+      questions: item.questions,
+      sentiment: item.sentiment,
+      docs: item.docs,
       languages: item.languages,
       calendarSources: item.calendar_sources,
       statusTransitions: item.status_transition,
@@ -399,9 +632,16 @@ function epochMs(seconds?: number | null): number | undefined {
  *  several rows on the same link always read the latest — the notes of an OLDER row vanished. Fetching
  *  by the exact row id returns THAT row's segments + processed notes, never a sibling's (and never
  *  another tenant's). `meetingId` is the row id the mock now carries as `id`. */
-export async function fetchDurableTranscript(meetingId: string, strict = false): Promise<DurableTranscript> {
+export async function fetchDurableTranscript(
+  meetingId: string,
+  strict = false,
+  signal?: AbortSignal,
+): Promise<DurableTranscript> {
   try {
-    const r = await fetch(`/api/transcripts/by-id/${encodeURIComponent(meetingId)}`, { cache: "no-store" });
+    const r = await fetch(`/api/transcripts/by-id/${encodeURIComponent(meetingId)}`, {
+      cache: "no-store",
+      signal,
+    });
     if (!r.ok) throw new Error("Canonical transcript is unavailable");
     const body = (await r.json()) as TranscriptResponseDTO;
     const list = body.segments || [];

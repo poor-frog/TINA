@@ -723,12 +723,17 @@ export function KnowledgeCopilotDrawer({
     [docPath, workspaceName, slug, isReadOnly, session, scope, includeSchedule, resetCopilotChat, runCopilotStream, saveCopilotReply],
   );
 
-  // Auto-send seeded prompts (e.g., "Ask Tina to summarize this file" or from Connections Map)
+  // Auto-send seeded prompts (e.g., "Ask Tina to summarize this file", quote selections, or Connections Map).
+  // If a reply is already streaming, preserve the seeded prompt in the composer instead of dropping it silently.
   useEffect(() => {
     if (!open || !initialPrompt) return;
     const text = initialPrompt;
     onConsumeInitialPrompt?.();
-    void sendPrompt(text);
+    if (abortRef.current) {
+      setInput((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${text}` : text));
+    } else {
+      void sendPrompt(text);
+    }
   }, [open, initialPrompt, onConsumeInitialPrompt, sendPrompt]);
 
   const targetLabel = docTitle || (docPath ? friendlyPageTitle(docPath) : workspaceName);

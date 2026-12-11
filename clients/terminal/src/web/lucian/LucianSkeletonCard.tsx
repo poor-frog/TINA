@@ -8,7 +8,7 @@ export function LucianSkeletonList({
   label = "Loading…",
 }: {
   count?: number;
-  variant?: "row" | "chat";
+  variant?: "row" | "chat" | "session";
   label?: string;
 }) {
   return (
@@ -22,11 +22,16 @@ export function LucianSkeletonList({
       {Array.from({ length: count }, (_, idx) => (
         <article
           key={idx}
-          className={`u439-c ${variant === "chat" ? "is-chat" : ""}`}
+          className={`u439-c ${variant === "chat" ? "is-chat" : variant === "session" ? "is-session" : ""}`}
           aria-hidden="true"
           style={{ "--d": `${(idx * 0.1).toFixed(2)}s` } as React.CSSProperties}
         >
-          {variant === "row" ? (
+          {variant === "session" ? (
+            <div className="u439-lines">
+              <i className="a" style={{ width: `${56 + ((idx * 19) % 28)}%` }} />
+              <i className="b" />
+            </div>
+          ) : variant === "row" ? (
             <>
               <i className="u439-av-sk" />
               <div className="u439-lines">

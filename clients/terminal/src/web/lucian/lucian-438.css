@@ -1,0 +1,195 @@
+/* Lucian UX/UI Prompt #438 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#438 */
+
+.u438 {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.u438-b {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  padding: 0 13px;
+  border: 1px solid var(--ux-line-2, var(--line2, var(--line)));
+  border-radius: 9px;
+  background: var(--ux-surface-2, var(--panel2));
+  color: var(--ux-ink, var(--t1));
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: -.01em;
+  white-space: nowrap;
+  cursor: pointer;
+  transform: scale(var(--k, 1));
+  transition:
+    background-color .35s var(--ux-ease, cubic-bezier(.22, .8, .22, 1)),
+    border-color .35s var(--ux-ease, cubic-bezier(.22, .8, .22, 1)),
+    color .35s var(--ux-ease, cubic-bezier(.22, .8, .22, 1)),
+    box-shadow .3s var(--ux-ease, cubic-bezier(.22, .8, .22, 1)),
+    transform .5s cubic-bezier(.34, 1.7, .5, 1),
+    opacity .2s var(--ux-ease, cubic-bezier(.22, .8, .22, 1));
+}
+
+.u438-b.is-primary {
+  border-color: transparent;
+  background: var(--ux-accent, var(--accent));
+  color: var(--ux-accent-ink, var(--on-accent, #ffffff));
+  box-shadow: 0 8px 18px -12px var(--ux-accent, var(--accent));
+}
+
+.u438-b:hover:not(:disabled) {
+  --k: 1.02;
+  border-color: var(--ux-ink-3, var(--t3));
+}
+
+.u438-b.is-primary:hover:not(:disabled) {
+  border-color: transparent;
+}
+
+.u438-b.is-down:not(:disabled) {
+  --k: .94;
+  transition-duration: .35s, .35s, .35s, .3s, .12s, .2s;
+}
+
+.u438-b:disabled {
+  opacity: .55;
+  cursor: default;
+}
+
+.u438 .u438-b:focus-visible {
+  outline: 2px solid var(--ux-accent, var(--accent));
+  outline-offset: 2px;
+}
+
+.u438-l {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  transition:
+    opacity .22s var(--ux-ease, cubic-bezier(.22, .8, .22, 1)),
+    filter .22s var(--ux-ease, cubic-bezier(.22, .8, .22, 1)),
+    transform .3s var(--ux-ease, cubic-bezier(.22, .8, .22, 1));
+}
+
+.u438-b[data-s="busy"] .u438-l,
+.u438-b[data-s="ok"] .u438-l {
+  opacity: 0;
+  filter: blur(3px);
+  transform: scale(.9);
+}
+
+.u438-sp,
+.u438-ck {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 16px;
+  height: 16px;
+  margin: -8px 0 0 -8px;
+  opacity: 0;
+  transform: scale(.4);
+  transition:
+    opacity .2s var(--ux-ease, cubic-bezier(.22, .8, .22, 1)),
+    transform .4s cubic-bezier(.34, 1.6, .5, 1);
+  pointer-events: none;
+}
+
+.u438-sp {
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, currentColor 28%, transparent);
+  border-top-color: currentColor;
+  animation: u438-spin .75s linear infinite;
+}
+
+@keyframes u438-spin {
+  to {
+    rotate: 360deg;
+  }
+}
+
+.u438-b[data-s="busy"] .u438-sp {
+  opacity: 1;
+  transform: none;
+  transition-delay: .12s;
+}
+
+.u438-ck {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.u438-ck path {
+  stroke-dasharray: 20;
+  stroke-dashoffset: 20;
+  transition: stroke-dashoffset .38s var(--ux-ease, cubic-bezier(.22, .8, .22, 1)) .1s;
+}
+
+.u438-b[data-s="ok"] {
+  border-color: transparent;
+  background: var(--ux-mint, var(--green, #10b981));
+  color: var(--ux-accent-ink, #062013);
+  box-shadow: 0 8px 18px -10px var(--ux-mint, #10b981);
+  animation: u438-pop .5s cubic-bezier(.34, 1.7, .5, 1);
+}
+
+@keyframes u438-pop {
+  40% {
+    transform: scale(1.07);
+  }
+}
+
+.u438-b[data-s="ok"] .u438-ck {
+  opacity: 1;
+  transform: none;
+}
+
+.u438-b[data-s="ok"] .u438-ck path {
+  stroke-dashoffset: 0;
+}
+
+.u438-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: 0 0 0 2px var(--ux-mint, var(--green, #10b981));
+  opacity: 0;
+  pointer-events: none;
+}
+
+.u438-b[data-s="ok"] .u438-ring {
+  animation: u438-ring .7s var(--ux-ease, cubic-bezier(.22, .8, .22, 1)) .08s;
+}
+
+@keyframes u438-ring {
+  0% {
+    opacity: .65;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.32);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .u438-sp,
+  .u438-b[data-s="ok"],
+  .u438-b[data-s="ok"] .u438-ring {
+    animation: none !important;
+  }
+
+  .u438-b,
+  .u438-l,
+  .u438-sp,
+  .u438-ck,
+  .u438-ck path {
+    transition-duration: 0.001ms !important;
+    transition-delay: 0s !important;
+  }
+}

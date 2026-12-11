@@ -645,4 +645,56 @@ describe("streamChatTurn — 5xx handling & exponential backoff", () => {
     expect(result.aborted).toBe(true);
     expect(Date.now() - t0).toBeLessThan(1000);
   });
+
+  it("flushes a final SSE event without trailing newline on EOF", async () => {
+    const fetchImpl = vi.fn().mockResolvedValueOnce(sseResponse([
+      `id: 9-0\ndata: ${JSON.stringify({ type: "done", ok: true, reply: "Final without newline" })}`,
+    ]));
+    const { state, cb } = recorder();
+    Object.assign(cb, { onReply: (reply: string) => { state.text = reply; } });
+
+    const result = await streamChatTurn(
+      { prompt: "hi", session: "s-eof", active: undefined },
+      cb,
+      { fetchImpl: fetchImpl as unknown as typeof fetch, signal: new AbortController().signal, ...noWait },
+    );
+
+    expect(state.text).toBe("Final without newline");
+    expect(result.terminal).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("aborts a hung initial fetch on connectTimeoutMs and recovers on retry", async () => {
+    const fetchImpl = vi.fn()
+      .mockImplementationOnce((_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+        }),
+      )
+      .mockResolvedValueOnce(sseResponse([
+        ev({ type: "message-delta", text: "connected" }, "1-0"),
+        ev({ type: "turn-complete" }, "2-0"),
+      ]));
+    const { state, cb } = recorder();
+    const statuses: (string | null)[] = [];
+    cb.onStatus = (p) => statuses.push(p);
+
+    const result = await streamChatTurn(
+      { prompt: "hi", session: "s-connect-timeout", active: undefined },
+      cb,
+      {
+        fetchImpl: fetchImpl as unknown as typeof fetch,
+        signal: new AbortController().signal,
+        connectTimeoutMs: 15,
+        idleReconnectMs: 1000,
+        reconnectBackoffMs: 0,
+        now: () => Date.now(),
+      },
+    );
+
+    expect(state.text).toBe("connected");
+    expect(result.terminal).toBe(true);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(statuses).toContain("stalled");
+  });
 });

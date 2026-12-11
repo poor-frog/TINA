@@ -55,10 +55,23 @@ function agreedPrefixLen(prev: SttWord[], cur: SttWord[]): number {
 }
 
 export async function startStreamingDictation(opts: StreamingDictationOptions = {}): Promise<StreamingDictation> {
+  if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+    throw new Error("Microphone dictation requires a secure context (HTTPS or localhost).");
+  }
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-  const ctx = new AudioContext({ sampleRate: SAMPLE_RATE });
-  const source = ctx.createMediaStreamSource(stream);
-  const proc = ctx.createScriptProcessor(4096, 1, 1);
+  let audioCtx: AudioContext | null = null;
+  let source: MediaStreamAudioSourceNode;
+  let proc: ScriptProcessorNode;
+  try {
+    audioCtx = new AudioContext({ sampleRate: SAMPLE_RATE });
+    source = audioCtx.createMediaStreamSource(stream);
+    proc = audioCtx.createScriptProcessor(4096, 1, 1);
+  } catch (err) {
+    stream.getTracks().forEach((t) => t.stop());
+    void audioCtx?.close().catch(() => { /* best-effort */ });
+    throw err;
+  }
+  const ctx = audioCtx;
 
   const chunks: Float32Array[] = [];
   let totalSamples = 0;

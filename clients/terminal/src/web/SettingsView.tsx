@@ -2,23 +2,29 @@
 /** SettingsView — Production Personal / Team Settings Hub with URL query sync
  *  (`?nav=settings&settingsWorkspace=personal|team&settingsSection=<id>`).
  *  100% wired to real TINA APIs & panels — zero mock toggles or placeholder billing controls. */
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { hideModelSettings as hideModelSettingsEnv } from "../app/mode";
 import { applyTheme, useTheme, type Theme } from "../app/theme";
 import { CalendarConnectionsPanel } from "../surfaces/calendarConnections";
 import { VoiceSettings } from "../surfaces/voiceSettings";
 import { AsrStatusPanel } from "../surfaces/asrStatus";
 import { GitHubTokenCard, TokensPanel } from "../surfaces/tokens";
+import { WordListCard } from "../surfaces/WordListCard";
 import { WebAvatar } from "./Avatar";
 import { WebIcon, type WebIconName } from "./Icons";
 import { SharedWorkspacesPanel } from "./SharedWorkspacesPanel";
 import { EmailNotificationsCard } from "./EmailNotificationsCard";
+import { LucianDayNightSwitch } from "./lucian/LucianDayNightSwitch";
+import { highlightSearchMatch } from "./lucian/LucianExpandingSearchBar";
+import { LucianSessionHighlight } from "./lucian/LucianSessionHighlight";
+import { LucianSlidingTabs, type SlidingTabOption } from "./lucian/LucianSlidingTabs";
 import { WebModelsPanel } from "./WebModelsPanel";
 import type { WebUser } from "./useWebIdentity";
 
 export type SettingsWorkspace = "personal" | "team";
 export type SettingsSectionId =
   | "calendar"
+  | "word-list"
   | "models"
   | "voice"
   | "tokens"
@@ -60,6 +66,15 @@ const SECTIONS: readonly SectionDef[] = [
     description: "Connect Google or Outlook to see upcoming meetings. Enable Auto-join for the calendars where you want TINA to join.",
     icon: "calendar",
     keywords: "calendar google microsoft outlook schedule auto join meeting recording",
+  },
+  {
+    id: "word-list",
+    workspace: "personal",
+    group: "Meetings",
+    label: "Word List & Glossary",
+    description: "Save names, product terms, and homophone fixes so live translation and ASR refinement spell them accurately in every meeting.",
+    icon: "listChecks",
+    keywords: "word list glossary vocabulary terms homophone translation subtitles asr spelling",
   },
   {
     id: "models",
@@ -222,7 +237,17 @@ export function SettingsView({
   const [workspace, setWorkspace] = useState<SettingsWorkspace>(initial.workspace);
   const [section, setSection] = useState<SettingsSectionId>(initial.section);
   const [search, setSearch] = useState("");
-  const [theme, toggleTheme] = useTheme();
+  const [theme] = useTheme();
+  const settingsNavRef = useRef<HTMLElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const workspaceTabs = useMemo<ReadonlyArray<SlidingTabOption<SettingsWorkspace>>>(
+    () => [
+      { id: "personal", label: "Personal", icon: <WebIcon name="user" size={13} /> },
+      { id: "team", label: "Team", icon: <WebIcon name="users" size={13} /> },
+    ],
+    [],
+  );
 
   // If the URL requested an admin section before `isAdmin` resolved, honor it once `isAdmin` flips true.
   useEffect(() => {
@@ -319,24 +344,34 @@ export function SettingsView({
 
   const handleSearchChange = (value: string) => {
     setSearch(value);
-    const trimmed = value.trim().toLowerCase();
-    if (!trimmed) return;
-    const match = availableSections.find((item) =>
-      `${item.label} ${item.group} ${item.description} ${item.keywords} ${item.workspace}`
-        .toLowerCase()
-        .includes(trimmed),
-    );
-    if (match) {
-      setWorkspace(match.workspace);
-      setSection(match.id);
-    }
   };
 
+  const darkRadioRef = useRef<HTMLButtonElement | null>(null);
+  const lightRadioRef = useRef<HTMLButtonElement | null>(null);
+
   const setThemeDirect = (nextTheme: Theme) => {
-    if (theme !== nextTheme) {
-      toggleTheme();
-    } else {
-      applyTheme(nextTheme);
+    applyTheme(nextTheme);
+  };
+
+  const handleThemeRadioKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+      e.preventDefault();
+      const next: Theme = theme === "dark" ? "light" : "dark";
+      setThemeDirect(next);
+      (next === "dark" ? darkRadioRef : lightRadioRef).current?.focus();
+    } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const next: Theme = theme === "dark" ? "light" : "dark";
+      setThemeDirect(next);
+      (next === "dark" ? darkRadioRef : lightRadioRef).current?.focus();
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      setThemeDirect("dark");
+      darkRadioRef.current?.focus();
+    } else if (e.key === "End") {
+      e.preventDefault();
+      setThemeDirect("light");
+      lightRadioRef.current?.focus();
     }
   };
 
@@ -344,8 +379,14 @@ export function SettingsView({
     switch (id) {
       case "calendar":
         return (
-          <div className="tina-web-settings-card tina-web-settings-embed">
+          <div className="tina-web-settings-stack">
             <CalendarConnectionsPanel />
+          </div>
+        );
+      case "word-list":
+        return (
+          <div className="tina-web-settings-stack">
+            <WordListCard />
           </div>
         );
       case "models":
@@ -372,19 +413,27 @@ export function SettingsView({
         return (
           <div className="tina-web-settings-stack">
             <section className="tina-web-settings-card">
-              <div className="tina-web-settings-card-head">
+              <div className="tina-web-settings-card-head tina-web-theme-head">
                 <div>
                   <h3>Color theme</h3>
                   <p>Applies immediately across the TINA Production app and TINA Terminal.</p>
                 </div>
+                <LucianDayNightSwitch
+                  checked={theme === "dark"}
+                  ariaLabel="Dark mode"
+                  onChange={(nextIsDark) => setThemeDirect(nextIsDark ? "dark" : "light")}
+                />
               </div>
               <div className="tina-web-theme-grid" role="radiogroup" aria-label="Color theme">
                 <button
+                  ref={darkRadioRef}
                   type="button"
                   role="radio"
                   aria-checked={theme === "dark"}
+                  tabIndex={theme === "dark" ? 0 : -1}
                   className={`tina-web-theme-option ${theme === "dark" ? "selected" : ""}`}
                   onClick={() => setThemeDirect("dark")}
+                  onKeyDown={handleThemeRadioKeyDown}
                 >
                   <span className="tina-web-theme-preview dark" aria-hidden="true">
                     <span className="tina-web-theme-bar" />
@@ -398,11 +447,14 @@ export function SettingsView({
                   </span>
                 </button>
                 <button
+                  ref={lightRadioRef}
                   type="button"
                   role="radio"
                   aria-checked={theme === "light"}
+                  tabIndex={theme === "light" ? 0 : -1}
                   className={`tina-web-theme-option ${theme === "light" ? "selected" : ""}`}
                   onClick={() => setThemeDirect("light")}
+                  onKeyDown={handleThemeRadioKeyDown}
                 >
                   <span className="tina-web-theme-preview light" aria-hidden="true">
                     <span className="tina-web-theme-bar" />
@@ -491,46 +543,104 @@ export function SettingsView({
     }
   };
 
+  const stepVisibleSection = useCallback(
+    (direction: 1 | -1) => {
+      if (visibleSections.length === 0) return;
+      const idx = visibleSections.findIndex((item) => item.id === activeDef.id);
+      const nextIdx = idx === -1 ? 0 : (idx + direction + visibleSections.length) % visibleSections.length;
+      const target = visibleSections[nextIdx];
+      if (!target) return;
+      pendingAdminSectionRef.current = null;
+      setWorkspace(target.workspace);
+      setSection(target.id);
+      const rowBtn = settingsNavRef.current?.querySelector<HTMLButtonElement>(
+        `[data-session-row-id="${target.id}"]`,
+      );
+      rowBtn?.focus({ preventScroll: false });
+    },
+    [activeDef.id, visibleSections],
+  );
+
+  const navLayoutKey = `${workspace}:${query}:${visibleSections.map((s) => s.id).join(",")}`;
+
   return (
     <div className="tina-web-settings-shell tina-web-embedded-surface">
       <aside className="tina-web-settings-rail" aria-label="Settings navigation">
         <div className="tina-web-settings-rail-head">
           <h2>Settings</h2>
-          <div className="tina-web-ws-switcher" role="tablist" aria-label="Settings workspace scope">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={workspace === "personal"}
-              className={`tina-web-ws-tab ${workspace === "personal" ? "active" : ""}`}
-              onClick={() => selectWorkspace("personal")}
-            >
-              <WebIcon name="user" size={13} />
-              <span>Personal</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={workspace === "team"}
-              className={`tina-web-ws-tab ${workspace === "team" ? "active" : ""}`}
-              onClick={() => selectWorkspace("team")}
-            >
-              <WebIcon name="users" size={13} />
-              <span>Team</span>
-            </button>
+          <div className="tina-web-ws-switcher-wrap">
+            <LucianSlidingTabs
+              tabs={workspaceTabs}
+              value={workspace}
+              onChange={selectWorkspace}
+              ariaLabel="Settings workspace scope"
+              fullWidth
+            />
           </div>
           <label className="tina-web-settings-search">
             <WebIcon name="search" size={14} />
             <input
+              ref={searchInputRef}
               type="search"
               aria-label="Search settings"
               placeholder="Search settings…"
               value={search}
               onChange={(e) => handleSearchChange(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape" && search) {
+                  e.preventDefault();
+                  setSearch("");
+                } else if (e.key === "Enter" && query && visibleSections.length > 0) {
+                  e.preventDefault();
+                  selectSection(visibleSections[0]!);
+                } else if (e.key === "ArrowDown" && visibleSections.length > 0) {
+                  e.preventDefault();
+                  stepVisibleSection(1);
+                } else if (e.key === "ArrowUp" && visibleSections.length > 0) {
+                  e.preventDefault();
+                  stepVisibleSection(-1);
+                }
+              }}
             />
+            {search.length > 0 && (
+              <button
+                type="button"
+                className="tina-web-settings-search-clear"
+                aria-label="Clear settings search"
+                title="Clear search"
+                onClick={() => {
+                  setSearch("");
+                  searchInputRef.current?.focus();
+                }}
+              >
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+                  <path d="M7 7l10 10M17 7L7 17" />
+                </svg>
+              </button>
+            )}
           </label>
         </div>
 
-        <nav className="tina-web-settings-nav" aria-label="Settings sections">
+        <nav
+          ref={settingsNavRef}
+          className="tina-web-settings-nav"
+          aria-label="Settings sections"
+          onKeyDown={(e) => {
+            if (e.key === "ArrowDown") {
+              e.preventDefault();
+              stepVisibleSection(1);
+            } else if (e.key === "ArrowUp") {
+              e.preventDefault();
+              stepVisibleSection(-1);
+            }
+          }}
+        >
+          <LucianSessionHighlight
+            containerRef={settingsNavRef}
+            activeId={visibleSections.some((item) => item.id === activeDef.id) ? activeDef.id : null}
+            layoutKey={navLayoutKey}
+            testId="lucian-settings-highlight"
+          />
           {groupedSections.map((group) => (
             <div key={group.label} className="tina-web-settings-group">
               <div className="tina-web-settings-group-title">{group.label}</div>
@@ -540,12 +650,13 @@ export function SettingsView({
                   <button
                     key={item.id}
                     type="button"
+                    data-session-row-id={item.id}
                     aria-current={active ? "page" : undefined}
-                    className={`tina-web-settings-item ${active ? "active" : ""}`}
+                    className={`tina-web-settings-item u417-it ${active ? "active" : ""}`}
                     onClick={() => selectSection(item)}
                   >
                     <WebIcon name={item.icon} size={15} />
-                    <span>{item.label}</span>
+                    <span>{highlightSearchMatch(item.label, search)}</span>
                     {item.adminOnly && <span className="tina-web-admin-chip">Admin</span>}
                   </button>
                 );

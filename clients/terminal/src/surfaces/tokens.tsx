@@ -6,20 +6,32 @@
  *  the user server-side from the auth cookies — no user_id ever leaves this component (P20). The
  *  minted token value is shown ONCE (copy it now); it is never listed again.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Icon } from "../ui-kit";
 import { copyText } from "../ui-kit/ContextMenu";
+import { LucianCopyInvite } from "../web/lucian/LucianCopyInvite";
+import { LucianCheckbox } from "../web/lucian/LucianFormControls";
+import { LucianHoldToDelete } from "../web/lucian/LucianHoldToDelete";
+import { LucianSelectListbox, type SelectListboxOption } from "../web/lucian/LucianSelectListbox";
 import { listTokens, createToken, revokeToken, TOKEN_SCOPES, type TokenInfo, type TokenScope, type MintedToken } from "./tokensApi";
 import { getGitToken, setGitToken, type SavedGitToken } from "./workspaceApi";
 import { presentError } from "./apiClient";
 
-const EXPIRIES: Array<{ label: string; seconds?: number }> = [
-  { label: "never expires" },
-  { label: "1 hour", seconds: 3600 },
-  { label: "24 hours", seconds: 86400 },
-  { label: "30 days", seconds: 30 * 86400 },
-  { label: "90 days", seconds: 90 * 86400 },
+const EXPIRIES: Array<{ label: string; description: string; badge: string; gradient: string; seconds?: number }> = [
+  { label: "Never expires", description: "Stays active until revoked", badge: "∞", gradient: "linear-gradient(140deg,#176b5b,#2fa388)" },
+  { label: "1 hour", description: "Short-lived test token", badge: "1h", gradient: "linear-gradient(140deg,#3B95E3,#6366F1)", seconds: 3600 },
+  { label: "24 hours", description: "Single-day automation", badge: "1d", gradient: "linear-gradient(140deg,#0EA5E9,#22C3A6)", seconds: 86400 },
+  { label: "30 days", description: "Recommended for CLI & MCP", badge: "30d", gradient: "linear-gradient(140deg,#D6731E,#E59A38)", seconds: 30 * 86400 },
+  { label: "90 days", description: "Quarterly key rotation", badge: "90d", gradient: "linear-gradient(140deg,#8B6CFF,#DD649F)", seconds: 90 * 86400 },
 ];
+
+const EXPIRY_OPTIONS: ReadonlyArray<SelectListboxOption<number>> = EXPIRIES.map((item, idx) => ({
+  value: idx,
+  label: item.label,
+  description: item.description,
+  badge: item.badge,
+  badgeGradient: item.gradient,
+}));
 
 const fmtDate = (iso?: string | null) => (iso ? new Date(iso).toLocaleDateString() : null);
 
@@ -27,31 +39,43 @@ const fmtDate = (iso?: string | null) => (iso ? new Date(iso).toLocaleDateString
 const SCOPE_LABELS: Record<string, string> = { bot: "Join meetings", tx: "Read transcripts", browser: "Browse web" };
 const scopeLabel = (s: string) => SCOPE_LABELS[s] ?? s;
 
-function TokenRow({ token, onRevoke }: { token: TokenInfo; onRevoke: (id: number) => void }) {
-  const [confirming, setConfirming] = useState(false);
+function TokenRow({
+  token,
+  revoking,
+  disabled,
+  onRevoke,
+}: {
+  token: TokenInfo;
+  revoking: boolean;
+  disabled: boolean;
+  onRevoke: (id: number) => Promise<void>;
+}) {
   const created = fmtDate(token.created_at);
   const expires = fmtDate(token.expires_at);
+  const label = token.name || `token #${token.id}`;
   return (
-    <div style={{ padding: "7px 9px", borderRadius: 6, display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: "var(--t2)" }}>
+    <div style={{ padding: "8px 10px", borderRadius: 8, display: "flex", alignItems: "center", gap: 10, fontSize: 12.5, color: "var(--t2)" }}>
       <Icon name="key" size={13} />
-      <div style={{ minWidth: 0, flex: 1, lineHeight: 1.3 }}>
-        <div style={{ color: "var(--t1)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-          {token.name || `token #${token.id}`}
+      <div style={{ minWidth: 0, flex: 1, lineHeight: 1.35 }}>
+        <div style={{ color: "var(--t1)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: 550 }}>
+          {label}
         </div>
         <div style={{ fontSize: 11, color: "var(--t3)" }}>
           {token.scopes.map(scopeLabel).join(" · ")}{created ? ` · created ${created}` : ""}{expires ? ` · expires ${expires}` : ""}
         </div>
       </div>
-      {confirming ? (
-        <>
-          <button onClick={() => onRevoke(token.id)} style={{ background: "none", border: "none", color: "var(--danger)", cursor: "pointer", fontSize: 11.5, padding: 2 }}>revoke</button>
-          <button onClick={() => setConfirming(false)} style={{ background: "none", border: "none", color: "var(--t3)", cursor: "pointer", fontSize: 11.5, padding: 2 }}>keep</button>
-        </>
-      ) : (
-        <button title="Revoke token" onClick={() => setConfirming(true)} style={{ background: "none", border: "none", color: "var(--t3)", cursor: "pointer", display: "flex", padding: 2 }}>
-          <Icon name="x" size={13} />
-        </button>
-      )}
+      <LucianHoldToDelete
+        label="Revoke"
+        holdLabel="Hold to revoke"
+        busyLabel="Revoking…"
+        ariaLabel={`Hold to revoke ${label}`}
+        title="Hold to revoke token"
+        shortTapAnnouncement={`Press and hold for 1 second to revoke ${label}.`}
+        holdMs={1000}
+        busy={revoking}
+        disabled={disabled}
+        onConfirm={() => onRevoke(token.id)}
+      />
     </div>
   );
 }
@@ -59,19 +83,31 @@ function TokenRow({ token, onRevoke }: { token: TokenInfo; onRevoke: (id: number
 /** The one-time reveal: shown right after a mint, then gone forever (the list never carries the value). */
 function MintedTokenCard({ minted, onDismiss }: { minted: MintedToken; onDismiss: () => void }) {
   const [copied, setCopied] = useState(false);
-  const copy = () => { copyText(minted.token); setCopied(true); };
+  const resetTimer = useRef<number | null>(null);
+  useEffect(() => () => { if (resetTimer.current !== null) window.clearTimeout(resetTimer.current); }, []);
+  const copy = () => {
+    copyText(minted.token);
+    setCopied(true);
+    if (resetTimer.current !== null) window.clearTimeout(resetTimer.current);
+    resetTimer.current = window.setTimeout(() => setCopied(false), 2200);
+  };
   return (
-    <div style={{ margin: "8px 4px", padding: 10, borderRadius: 8, border: "1px solid var(--line)", background: "var(--panel2)" }}>
-      <div style={{ fontSize: 11.5, color: "var(--t2)", marginBottom: 6 }}>
-        Token created — copy it now, it will <b>not</b> be shown again.
-      </div>
-      <code style={{ display: "block", fontSize: 11, color: "var(--t1)", wordBreak: "break-all", marginBottom: 8 }}>{minted.token}</code>
-      <div style={{ display: "flex", gap: 8 }}>
-        <button onClick={copy} style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 11.5, padding: "3px 8px", borderRadius: 6, border: "1px solid var(--line)", background: "transparent", color: "var(--t1)", cursor: "pointer" }}>
-          <Icon name="copy" size={12} />{copied ? "copied" : "copy"}
+    <div style={{ margin: "8px 4px 12px", padding: 12, borderRadius: 10, border: "1px solid var(--line)", background: "var(--panel2)", display: "grid", gap: 10 }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+        <div style={{ fontSize: 12, color: "var(--t2)" }}>
+          Token created — copy it now, it will <b>not</b> be shown again.
+        </div>
+        <button type="button" onClick={onDismiss} style={{ fontSize: 11.5, padding: "3px 8px", borderRadius: 6, border: "none", background: "transparent", color: "var(--t3)", cursor: "pointer" }}>
+          Done
         </button>
-        <button onClick={onDismiss} style={{ fontSize: 11.5, padding: "3px 8px", borderRadius: 6, border: "none", background: "transparent", color: "var(--t3)", cursor: "pointer" }}>done</button>
       </div>
+      <LucianCopyInvite
+        value={minted.token}
+        copied={copied}
+        onClick={copy}
+        ariaLabel="Created API token"
+        copyLabel="Copy token"
+      />
     </div>
   );
 }
@@ -101,25 +137,39 @@ function CreateTokenForm({ onCreated }: { onCreated: (t: MintedToken) => void })
     }
   };
 
-  const field = { width: "100%", fontSize: 12, padding: "5px 8px", borderRadius: 6, border: "1px solid var(--line)", background: "var(--panel2)", color: "var(--t1)" } as const;
+  const field = { width: "100%", fontSize: 12.5, padding: "8px 10px", borderRadius: 8, border: "1px solid var(--line)", background: "var(--panel2)", color: "var(--t1)" } as const;
   return (
-    <div style={{ margin: "4px 4px 10px", padding: 10, borderRadius: 8, border: "1px solid var(--line)" }}>
-      <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Name (optional)" style={{ ...field, marginBottom: 8 }} />
-      <div style={{ display: "flex", gap: 10, marginBottom: 8 }}>
+    <div style={{ margin: "4px 4px 12px", padding: 12, borderRadius: 10, border: "1px solid var(--line)", display: "grid", gap: 10 }}>
+      <input value={name} onChange={(e) => setName(e.target.value)} aria-label="Token name" placeholder="Name (optional)" style={field} />
+      <div style={{ display: "flex", flexWrap: "wrap", gap: "10px 16px" }} role="group" aria-label="Token scopes">
         {TOKEN_SCOPES.map((s) => (
-          <label key={s} title={`scope: ${s}`} style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 12, color: "var(--t2)", cursor: "pointer" }}>
-            <input type="checkbox" checked={scopes.includes(s)} onChange={() => toggle(s)} />{scopeLabel(s)}
-          </label>
+          <div key={s} title={`scope: ${s}`}>
+            <LucianCheckbox
+              checked={scopes.includes(s)}
+              disabled={busy}
+              onChange={() => toggle(s)}
+              className="u433-cb-inline"
+            >
+              {scopeLabel(s)}
+            </LucianCheckbox>
+          </div>
         ))}
       </div>
-      <select value={expiryIdx} onChange={(e) => setExpiryIdx(Number(e.target.value))} style={{ ...field, marginBottom: 8 }}>
-        {EXPIRIES.map((e, i) => <option key={e.label} value={i}>{e.label}</option>)}
-      </select>
-      {error && <div role="alert" style={{ fontSize: 11.5, color: "var(--danger)", marginBottom: 8 }}>⚠ {error}</div>}
-      <button onClick={() => void submit()} disabled={busy || scopes.length === 0}
-        style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 12, padding: "4px 10px", borderRadius: 6, border: "1px solid var(--line)", background: "var(--panel2)", color: "var(--t1)", cursor: busy || scopes.length === 0 ? "default" : "pointer", opacity: busy || scopes.length === 0 ? 0.6 : 1 }}>
-        <Icon name="plus" size={12} />{busy ? "creating…" : "Create token"}
-      </button>
+      <LucianSelectListbox
+        label="Expiration"
+        ariaLabel="Token expiration"
+        options={EXPIRY_OPTIONS}
+        value={expiryIdx}
+        disabled={busy}
+        onChange={setExpiryIdx}
+      />
+      {error && <div role="alert" style={{ fontSize: 11.5, color: "var(--danger)" }}>⚠ {error}</div>}
+      <div>
+        <button type="button" onClick={() => void submit()} disabled={busy || scopes.length === 0}
+          style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12.5, fontWeight: 600, padding: "7px 12px", borderRadius: 8, border: "1px solid var(--line)", background: "var(--panel2)", color: "var(--t1)", cursor: busy || scopes.length === 0 ? "default" : "pointer", opacity: busy || scopes.length === 0 ? 0.55 : 1 }}>
+          <Icon name="plus" size={12} />{busy ? "Creating…" : "Create token"}
+        </button>
+      </div>
     </div>
   );
 }
@@ -166,20 +216,44 @@ export function GitHubTokenCard() {
       </div>
       {error && <div role="alert" style={{ fontSize: 11.5, color: "var(--danger)", marginBottom: 8 }}>⚠ {error}</div>}
       {state?.set && !showForm && (
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
           <Icon name="key" size={13} style={{ color: "var(--accent)" }} />
-          <span style={{ flex: 1, fontSize: 12.5, color: "var(--t2)", fontFamily: "var(--mono)" }}>{state.masked}</span>
-          <button disabled={busy} onClick={() => { setEditing(true); setValue(""); }} style={btn}>Replace</button>
-          <button disabled={busy} onClick={() => void clear()} style={{ ...btn, color: "var(--danger)" }}>Clear</button>
+          <span style={{ flex: 1, minWidth: 120, fontSize: 12.5, color: "var(--t2)", fontFamily: "var(--mono)" }}>{state.masked}</span>
+          <button type="button" disabled={busy} onClick={() => { setEditing(true); setValue(""); }} style={btn}>Replace</button>
+          <LucianHoldToDelete
+            label="Clear"
+            holdLabel="Hold to clear"
+            busyLabel="Clearing…"
+            ariaLabel="Hold to clear saved GitHub token"
+            title="Hold to clear saved GitHub token"
+            shortTapAnnouncement="Press and hold for 1 second to clear your saved GitHub token."
+            holdMs={1000}
+            disabled={busy}
+            busy={busy}
+            onConfirm={clear}
+          />
         </div>
       )}
       {showForm && (
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          <input type="password" autoFocus value={value} placeholder="ghp_… (fine-grained PAT)" disabled={busy}
-            onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void save(); if (e.key === "Escape") { setEditing(false); setValue(""); } }} style={field} />
+          <input
+            type="password"
+            autoFocus
+            autoComplete="new-password"
+            aria-label="GitHub personal access token"
+            value={value}
+            placeholder="ghp_… (fine-grained PAT)"
+            disabled={busy}
+            onChange={(e) => setValue(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void save();
+              if (e.key === "Escape") { setEditing(false); setValue(""); }
+            }}
+            style={field}
+          />
           <div style={{ display: "flex", gap: 8 }}>
-            <button disabled={busy || !value.trim()} onClick={() => void save()} style={{ ...btn, background: "var(--accent)", color: "var(--on-accent)", border: "none", opacity: busy || !value.trim() ? 0.5 : 1 }}>{busy ? "Saving…" : "Save token"}</button>
-            {state?.set && <button disabled={busy} onClick={() => { setEditing(false); setValue(""); }} style={btn}>Cancel</button>}
+            <button type="button" disabled={busy || !value.trim()} onClick={() => void save()} style={{ ...btn, background: "var(--accent)", color: "var(--on-accent)", border: "none", opacity: busy || !value.trim() ? 0.5 : 1 }}>{busy ? "Saving…" : "Save token"}</button>
+            {state?.set && <button type="button" disabled={busy} onClick={() => { setEditing(false); setValue(""); }} style={btn}>Cancel</button>}
           </div>
         </div>
       )}
@@ -190,24 +264,49 @@ export function GitHubTokenCard() {
 export function TokensPanel() {
   const [tokens, setTokens] = useState<TokenInfo[]>([]);
   const [minted, setMinted] = useState<MintedToken | null>(null);
+  const [revokingId, setRevokingId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);  // fail-loud (P18)
 
-  const refresh = useCallback(() => {
-    void listTokens().then((t) => { setTokens(t); setError(null); }).catch((e: unknown) => setError(presentError(e).headline));
+  const refresh = useCallback(async () => {
+    try {
+      const t = await listTokens();
+      setTokens(t);
+      setError(null);
+    } catch (e: unknown) {
+      setError(`Couldn’t load tokens — ${presentError(e).headline}`);
+    }
   }, []);
-  useEffect(() => refresh(), [refresh]);
+  useEffect(() => { void refresh(); }, [refresh]);
 
-  const onCreated = (t: MintedToken) => { setMinted(t); refresh(); };
-  const onRevoke = (id: number) => {
-    void revokeToken(id).then(refresh).catch((e: unknown) => setError(presentError(e).headline));
+  const onCreated = (t: MintedToken) => { setMinted(t); void refresh(); };
+  const onRevoke = async (id: number) => {
+    if (revokingId !== null) return;
+    setRevokingId(id);
+    setError(null);
+    try {
+      await revokeToken(id);
+      await refresh();
+    } catch (e: unknown) {
+      setError(`Couldn’t revoke token — ${presentError(e).headline}`);
+    } finally {
+      setRevokingId(null);
+    }
   };
 
   return (
     <div style={{ padding: "8px" }}>
-      {error && <div role="alert" style={{ fontSize: 12, color: "var(--danger)", padding: "6px 9px" }}>⚠ Couldn’t load tokens — {error}</div>}
+      {error && <div role="alert" style={{ fontSize: 12, color: "var(--danger)", padding: "6px 9px" }}>⚠ {error}</div>}
       {minted && <MintedTokenCard minted={minted} onDismiss={() => setMinted(null)} />}
       <CreateTokenForm onCreated={onCreated} />
-      {tokens.map((t) => <TokenRow key={t.id} token={t} onRevoke={onRevoke} />)}
+      {tokens.map((t) => (
+        <TokenRow
+          key={t.id}
+          token={t}
+          revoking={revokingId === t.id}
+          disabled={revokingId !== null}
+          onRevoke={onRevoke}
+        />
+      ))}
       {tokens.length === 0 && !error && <div style={{ padding: "8px 4px", color: "var(--t3)", fontSize: 12 }}>No API tokens yet.</div>}
     </div>
   );

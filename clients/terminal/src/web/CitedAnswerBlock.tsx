@@ -26,6 +26,7 @@ export function CitedAnswerBlock({
   onInspectCitation,
   onAnswerUpdated,
   onRetry,
+  retryLabel,
 }: {
   meetingId: string;
   answer: CitedAnswerData;
@@ -37,14 +38,26 @@ export function CitedAnswerBlock({
   onInspectCitation: (answer: CitedAnswerData, citation: MeetingWikiCitation) => void;
   onAnswerUpdated: (updated: CitedAnswerData) => void;
   onRetry?: () => void;
+  retryLabel?: string;
 }) {
   const openDoc = useOpenEntity();
   const [confirmSave, setConfirmSave] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState("");
   const [copied, setCopied] = useState(false);
+  const saveAbortRef = useRef<AbortController | null>(null);
 
   const outdated = !verified || answer.stale;
+
+  useEffect(() => {
+    setConfirmSave(false);
+    setSaveError("");
+    setCopied(false);
+    return () => {
+      saveAbortRef.current?.abort();
+      saveAbortRef.current = null;
+    };
+  }, [meetingId, answer.id]);
 
   const handleCopy = async () => {
     try {
@@ -59,10 +72,14 @@ export function CitedAnswerBlock({
 
   const handleSaveWiki = async () => {
     if (saving || outdated) return;
+    saveAbortRef.current?.abort();
+    const controller = new AbortController();
+    saveAbortRef.current = controller;
     setSaving(true);
     setSaveError("");
     try {
-      const applied = await applyCitedAnswerToWiki(meetingId, answer.id);
+      const applied = await applyCitedAnswerToWiki(meetingId, answer.id, controller.signal);
+      if (controller.signal.aborted) return;
       invalidateDocLinkCaches();
       setConfirmSave(false);
       let nextAnswer: CitedAnswerData = {
@@ -70,10 +87,11 @@ export function CitedAnswerBlock({
         saved_path: applied.path ?? answer.saved_path,
       };
       try {
-        nextAnswer = await fetchCitedAnswerState(meetingId, answer.id);
+        nextAnswer = await fetchCitedAnswerState(meetingId, answer.id, controller.signal);
       } catch {
         // Keep optimistic saved_path if immediate follow-up read fails
       }
+      if (controller.signal.aborted) return;
       onAnswerUpdated(nextAnswer);
       emitWebToast({
         message: nextAnswer.saved_path
@@ -82,16 +100,20 @@ export function CitedAnswerBlock({
         tone: "success",
       });
     } catch (err) {
+      if (controller.signal.aborted) return;
       const msg = err instanceof Error ? err.message : "Could not save to Wiki.";
       setSaveError(msg);
       try {
-        const refreshed = await fetchCitedAnswerState(meetingId, answer.id);
-        onAnswerUpdated(refreshed);
+        const refreshed = await fetchCitedAnswerState(meetingId, answer.id, controller.signal);
+        if (!controller.signal.aborted) onAnswerUpdated(refreshed);
       } catch {
         // keep current state
       }
     } finally {
-      setSaving(false);
+      if (saveAbortRef.current === controller) {
+        saveAbortRef.current = null;
+        setSaving(false);
+      }
     }
   };
 
@@ -222,12 +244,12 @@ export function CitedAnswerBlock({
           <button
             type="button"
             className={styles.bubbleActBtn}
-            aria-label="Retry with citations"
+            aria-label={retryLabel ?? "Retry with citations"}
             disabled={busy || saving}
             onClick={onRetry}
           >
             <WebIcon name="refresh" size={12} />
-            <span>Retry</span>
+            <span>{retryLabel ?? "Retry"}</span>
           </button>
         )}
       </div>

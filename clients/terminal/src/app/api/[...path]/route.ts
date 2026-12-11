@@ -38,6 +38,31 @@ async function upstreamFor(path: string, search: string): Promise<{ url: string;
   return { url: `${base}${search}`, headers: { "X-API-Key": await resolveApiKey() } };
 }
 
+function pumpSseStream(upstreamBody: ReadableStream<Uint8Array>, abort: AbortController, cleanup: () => void): ReadableStream<Uint8Array> {
+  const reader = upstreamBody.getReader();
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          cleanup();
+          controller.close();
+          return;
+        }
+        controller.enqueue(value);
+      } catch (err) {
+        cleanup();
+        controller.error(err);
+      }
+    },
+    cancel(reason) {
+      cleanup();
+      abort.abort(reason);
+      reader.cancel(reason).catch(() => {});
+    },
+  });
+}
+
 async function forward(req: NextRequest, params: Promise<{ path: string[] }>): Promise<Response> {
   const { path } = await params;
   if (path.some(seg => !seg || seg === "." || seg === ".." || /[/%\\?#]/.test(seg))) {
@@ -54,7 +79,20 @@ async function forward(req: NextRequest, params: Promise<{ path: string[] }>): P
   const requestHeaders = { ...headers } as Record<string, string>;
   const rangeHeader = req.headers.get("range");
   if (rangeHeader) requestHeaders.Range = rangeHeader;
-  const init: RequestInit = { method: req.method, headers: requestHeaders, cache: "no-store" };
+  // Tie client disconnect abort only to idempotent GET requests (including SSE streams), never mutating writes.
+  let getAbort: AbortController | undefined;
+  let cleanupAbort = () => {};
+  if (req.method === "GET" && req.signal) {
+    getAbort = new AbortController();
+    const onClientGone = () => getAbort?.abort();
+    if (req.signal.aborted) {
+      getAbort.abort();
+    } else {
+      req.signal.addEventListener("abort", onClientGone, { once: true });
+      cleanupAbort = () => req.signal.removeEventListener("abort", onClientGone);
+    }
+  }
+  const init: RequestInit = { method: req.method, headers: requestHeaders, cache: "no-store", ...(getAbort ? { signal: getAbort.signal } : {}) };
   if (req.method !== "GET" && req.method !== "DELETE") {
     const body = await req.text();
     if (body) {
@@ -67,7 +105,9 @@ async function forward(req: NextRequest, params: Promise<{ path: string[] }>): P
     const upstream = await fetch(url, init);
     const contentType = upstream.headers.get("Content-Type") || "";
     if (contentType.includes("text/event-stream")) {
-      return new Response(upstream.body, {
+      const body = upstream.body && getAbort ? pumpSseStream(upstream.body, getAbort, cleanupAbort) : upstream.body;
+      if (!body) cleanupAbort();
+      return new Response(body, {
         status: upstream.status,
         headers: {
           "Content-Type": "text/event-stream",
@@ -77,6 +117,7 @@ async function forward(req: NextRequest, params: Promise<{ path: string[] }>): P
         },
       });
     }
+    cleanupAbort();
 
     // 204/205/304 are null-body statuses: new Response(body, …) throws for them (undici),
     // which would land in the catch below and turn a successful DELETE into a 502.
@@ -98,6 +139,7 @@ async function forward(req: NextRequest, params: Promise<{ path: string[] }>): P
       headers: { "Content-Type": "application/json", "Cache-Control": "no-cache" },
     });
   } catch (err) {
+    cleanupAbort();
     // upstream unreachable (gateway down / DNS). FAIL-LOUD (P18): return a real error body + 502 so the
     // client surfaces "backend unreachable" — never a silent empty {} that masquerades as "no data".
     const detail = err instanceof Error && err.message ? err.message : "upstream unreachable";

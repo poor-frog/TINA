@@ -298,20 +298,7 @@
   color: var(--m-ink-3);
 }
 
-/* ---------- Tactile individual rounded provider cards ---------- */
-
-.groups {
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-}
-
-.group {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
+/* ---------- Provider groups ---------- */
 .groupHead {
   display: flex;
   align-items: baseline;
@@ -332,87 +319,6 @@
   font-size: 12px;
   color: var(--m-ink-4);
 }
-
-.matrixOne,
-.matrixThree,
-.matrixTwo {
-  display: grid;
-  gap: 10px;
-}
-
-.matrixOne {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-.matrixThree {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-
-.matrixTwo {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-.providerCell {
-  position: relative;
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  width: 100%;
-  min-width: 0;
-  min-height: 78px;
-  padding: 13px 14px;
-  border: 1px solid var(--m-line);
-  border-radius: 13px;
-  background: var(--m-bg);
-  color: var(--m-ink);
-  text-align: left;
-  cursor: pointer;
-  transition:
-    background-color 140ms ease,
-    border-color 140ms ease,
-    box-shadow 140ms ease,
-    transform 140ms ease;
-}
-
-.providerCellMuted {
-  opacity: 0.76;
-}
-
-.providerCell:active {
-  background: var(--m-surface-hover);
-  transform: translateY(0);
-}
-
-.providerCellSelected {
-  opacity: 1;
-  background: linear-gradient(
-    135deg,
-    color-mix(in oklch, var(--m-accent) 16%, var(--m-surface)),
-    color-mix(in oklch, var(--m-accent) 7%, var(--m-bg))
-  );
-  border-color: var(--m-selected-ring);
-  box-shadow:
-    0 0 0 1px color-mix(in oklch, var(--m-accent) 42%, transparent),
-    0 10px 24px -14px color-mix(in oklch, var(--m-accent) 65%, transparent);
-  z-index: 1;
-}
-
-.providerIconSlot {
-  display: grid;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-  border: 1px solid var(--m-line-soft);
-  background: var(--m-surface);
-  flex: none;
-}
-
-.providerCellSelected .providerIconSlot {
-  border-color: color-mix(in oklch, var(--m-ok) 36%, var(--m-line));
-  background: color-mix(in oklch, var(--m-accent) 18%, var(--m-chrome));
-}
-
 .logo {
   width: 18px;
   height: 18px;
@@ -436,64 +342,6 @@
 :global(html[data-theme="light"]) .logoAwsLight {
   filter: invert(1) hue-rotate(180deg);
 }
-
-.providerCopy {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-  flex: 1;
-}
-
-.providerNameRow {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  min-width: 0;
-}
-
-.providerName {
-  font-size: 13.5px;
-  font-weight: 600;
-  line-height: 1.3;
-  color: var(--m-ink);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.providerDesc {
-  font-size: 12px;
-  line-height: 1.42;
-  color: var(--m-ink-3);
-}
-
-.providerMeta {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex: none;
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--m-ink-3);
-  white-space: nowrap;
-}
-
-.providerMetaConnected {
-  color: var(--m-ok);
-}
-
-.pillConnected {
-  padding: 2px 7px;
-  border-radius: 999px;
-  font-size: 10.5px;
-  font-weight: 600;
-  color: var(--m-ok);
-  background: var(--m-ok-bg);
-  border: 1px solid var(--m-ok-line);
-}
-
 .pillTag {
   padding: 2px 7px;
   border-radius: 999px;
@@ -503,23 +351,6 @@
   background: var(--m-chrome);
   border: 1px solid var(--m-line-soft);
 }
-
-.pillWarn {
-  color: var(--m-warn);
-  border-color: color-mix(in oklch, var(--m-warn) 35%, var(--m-line));
-}
-
-.providerCheck {
-  width: 20px;
-  height: 20px;
-  border-radius: 999px;
-  display: grid;
-  place-items: center;
-  background: var(--m-accent);
-  color: #ffffff;
-  flex: none;
-}
-
 /* ---------- Flat inline authentication band ---------- */
 
 .authPanel {
@@ -1114,12 +945,6 @@
     transform: translateY(-1px);
   }
 
-  .providerCell:hover:not(.providerCellSelected) {
-    background: var(--m-surface-hover);
-    border-color: var(--m-line-strong);
-    transform: translateY(-1px);
-  }
-
   .input:hover:not(:disabled),
   .select:hover:not(:disabled) {
     border-color: var(--m-ink-3);
@@ -1165,12 +990,6 @@
   outline-offset: 2px;
 }
 
-.providerCell:focus-visible {
-  outline: 2px solid var(--m-focus);
-  outline-offset: -2px;
-  z-index: 2;
-}
-
 .input:focus-visible,
 .select:focus-visible {
   outline-color: var(--m-focus);
@@ -1181,8 +1000,6 @@
 
 @media (max-width: 760px) {
   .overviewGrid,
-  .matrixThree,
-  .matrixTwo,
   .fieldGrid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -1195,7 +1012,6 @@
 @media (prefers-reduced-motion: reduce) {
   .tabBtn,
   .inlineLink,
-  .providerCell,
   .input,
   .select,
   .secretToggle,

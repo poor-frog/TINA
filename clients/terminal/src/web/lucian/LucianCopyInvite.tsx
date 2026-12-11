@@ -7,11 +7,15 @@ export function LucianCopyInvite({
   copied,
   onClick,
   ariaLabel = "Workspace invite link",
+  copyLabel = "Copy invite",
+  copiedLabel = "Copied",
 }: {
   value: string;
   copied: boolean;
   onClick: () => void;
   ariaLabel?: string;
+  copyLabel?: string;
+  copiedLabel?: string;
 }) {
   return (
     <div className={`ux u008-inline ${copied ? "is-copied" : ""}`}>
@@ -34,7 +38,7 @@ export function LucianCopyInvite({
             <path d="M5.5 12.5l4.2 4.2L18.5 8" />
           </svg>
         </span>
-        <span>{copied ? "Copied" : "Copy invite"}</span>
+        <span>{copied ? copiedLabel : copyLabel}</span>
       </button>
     </div>
   );

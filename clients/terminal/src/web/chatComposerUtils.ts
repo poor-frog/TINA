@@ -2,6 +2,7 @@
 /** Shared pure helpers for Chat Composers across AskTinaView, KnowledgeCopilotDrawer,
  *  and MeetingSidePanel: unified `@` mention catalog, workspace file upload, and `/save` export. */
 import type { MeetingMock } from "../surfaces/meetingModel";
+import { presentError, readApiFailure } from "../surfaces/apiClient";
 import { saveWorkspaceDocument } from "../surfaces/workspaceApi";
 import type { MentionTarget } from "./lucian/LucianMentionPicker";
 
@@ -50,7 +51,7 @@ export function friendlyMentionFileLabel(path: string): string {
     return base
       .replace(/\.md$/i, "")
       .replace(/[-_]+/g, " ")
-      .replace(/\b\w/g, (c) => c.toUpperCase())
+      .replace(/(^|\s)(\p{L})/gu, (_m, sep: string, ch: string) => sep + ch.toLocaleUpperCase())
       .trim();
   }
   return base.trim();
@@ -324,18 +325,30 @@ export async function uploadComposerFiles(files: File[]): Promise<UploadedWorksp
   }
   const res = await fetch("/api/workspace/upload", { method: "POST", body: form });
   if (!res.ok) {
-    let detail = `Upload failed (${res.status})`;
-    try {
-      const data = (await res.json()) as { detail?: string; error?: string };
-      if (data.detail) detail = data.detail;
-      else if (data.error) detail = data.error;
-    } catch {
-      /* keep HTTP status message */
+    const apiErr = await readApiFailure(res, "/api/workspace/upload");
+    const body = apiErr.body as { detail?: unknown; error?: unknown } | null;
+    const rawDetail = body?.detail ?? body?.error;
+    let message = "";
+    if (typeof rawDetail === "string" && rawDetail.trim()) {
+      message = rawDetail.trim();
+    } else if (Array.isArray(rawDetail)) {
+      const msgs = rawDetail
+        .map((item) =>
+          item && typeof item === "object" && typeof (item as { msg?: unknown }).msg === "string"
+            ? (item as { msg: string }).msg.trim()
+            : "",
+        )
+        .filter(Boolean);
+      if (msgs.length > 0) message = msgs.join("; ");
     }
-    throw new Error(detail);
+    throw new Error(message || presentError(apiErr).headline || `Upload failed (${res.status})`);
   }
-  const data = (await res.json()) as { files?: UploadedWorkspaceFile[] };
-  return Array.isArray(data.files) ? data.files : [];
+  const data = (await res.json().catch(() => ({}))) as { files?: UploadedWorkspaceFile[] };
+  const uploaded = Array.isArray(data.files) ? data.files : [];
+  if (uploaded.length === 0) {
+    throw new Error("Upload completed without returning file paths. Please try again.");
+  }
+  return uploaded;
 }
 
 function slugifyTitle(value: string): string {
@@ -357,7 +370,7 @@ export async function saveReplyToKnowledge(opts: {
 }): Promise<{ path: string }> {
   const cleanReply = opts.replyText.trim();
   if (!cleanReply) {
-    throw new Error("Không có nội dung phản hồi nào của Tina để lưu.");
+    throw new Error("No Tina response to save yet.");
   }
   const firstHeading = cleanReply
     .split("\n")
@@ -377,7 +390,7 @@ export async function saveReplyToKnowledge(opts: {
     "---",
     "",
   ].join("\n");
-  await saveWorkspaceDocument({
+  const saved = await saveWorkspaceDocument({
     path: filePath,
     content: `${frontmatter}${cleanReply}\n`,
     expected_sha256: null,
@@ -385,6 +398,9 @@ export async function saveReplyToKnowledge(opts: {
     commit: true,
     commit_message: `Save Ask Tina reply: ${title}`,
   });
+  if (saved?.commit_error) {
+    throw new Error(`Saved note to ${filePath}, but workspace commit failed: ${saved.commit_error}`);
+  }
   return { path: filePath };
 }
 

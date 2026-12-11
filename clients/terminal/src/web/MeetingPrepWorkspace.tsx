@@ -6,9 +6,6 @@
  *  Assistant SSE chat synced to the Brief. */
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { WebIcon } from "./Icons";
-import { AgentActivitySteps } from "./AgentActivitySteps";
-import { LucianThinkingText } from "./lucian/LucianThinkingText";
-import { LucianToolApprovalCard } from "./lucian/LucianToolApprovalCard";
 import { LucianPrepStepper } from "./lucian/LucianPrepStepper";
 import { LucianCheckbox, LucianSwitch } from "./lucian/LucianFormControls";
 import { LucianCopyInvite } from "./lucian/LucianCopyInvite";
@@ -19,31 +16,33 @@ import {
   prepAskScope,
   readScopedInflightTurn,
   writeScopedInflightTurn,
-  type InflightAskTurn,
 } from "./askSessionPersistence";
 import { notifyBriefChanged } from "./useOwnBriefIndex";
-import { chatStreamTimeoutMessage } from "./chatComposerUtils";
 import { Markdown } from "../ui-kit/Markdown";
 import { DateTimePicker } from "../ui-kit/DateTimePicker";
 import { presentError, readApiFailure } from "../surfaces/apiClient";
 import {
   briefNotePath,
   extractBriefGoalAndAgenda,
-  extractSharedBriefText,
-  findBriefNote,
-  hasPerMeetingBriefs,
-  isExampleNote,
   stripYamlFrontmatter,
   type ExtractedBriefPlan,
 } from "../surfaces/briefNote";
 import { stripContextBlocks } from "../surfaces/chat";
 import { browserTz, meetingFocusFor, type MeetingFocus } from "../surfaces/chatContext";
-import { streamChatTurn, type ChatPhase } from "../surfaces/chatStream";
 import { defaultBotName } from "../surfaces/defaultBotName";
 import { refreshMeetings, seedLiveMeetingFromResponse } from "../surfaces/liveMeetings";
 import { EMPTY_LIVE_ASSIST_DRAFT, writePlannedLiveAssistDraft } from "../surfaces/liveMeetingStateApi";
 import { meetingUrlFor, parseMeetingInput } from "../surfaces/meetingId";
-import type { MeetingMock } from "../surfaces/meetingModel";
+import {
+  MEETING_TYPE_PRESETS,
+  type MeetingMock,
+  type MeetingTypePreset,
+} from "../surfaces/meetingModel";
+import {
+  extractMeetingCarryover,
+  formatCarryoverBriefContext,
+  type MeetingCarryover,
+} from "../surfaces/meetingCarryover";
 import { deletePlannedMeeting, updatePlannedMeeting } from "../surfaces/plannedApi";
 import {
   PlannedLiveAssistAgenda,
@@ -57,20 +56,19 @@ import { sessionHistory } from "../surfaces/sessionsApi";
 import {
   createSharedWorkspace,
   listSharedMemberships,
-  listWorkspaceTree,
   mintInvite,
   readActiveSet,
   readAttachedWorkspaces,
-  readWorkspaceFile,
   shareEnableWorkspace,
   type Membership,
   type WorkspaceSlot,
 } from "../surfaces/workspaceApi";
-import type { ToolApprovalDecision, ToolApprovalState } from "../workbench/toolApproval";
+import type { ToolApprovalDecision } from "../workbench/toolApproval";
+import { useResumableChatStream } from "./useResumableChatStream";
+import { useMeetingBriefPolling } from "./useMeetingBriefPolling";
+import { BriefAssistantRail, type PrepChatMessage } from "./BriefAssistantRail";
 import styles from "./meetingPrepWorkspace.module.css";
 
-const BRIEF_POLL_MS = 12_000;
-const S3_SYNC_SETTLE_DELAYS_MS = [1_800, 4_200] as const;
 const BRIEF_REPLY_SENTINEL = "<!--tina:brief-reply-->";
 const BRIEF_AUTOSYNC_KEY_PREFIX = "tina.prep.briefAutoSync.v1.";
 
@@ -109,31 +107,6 @@ function clearBriefAutoSyncLedger(meetingId: string): void {
   } catch {
     /* ignore storage quota / private mode */
   }
-}
-
-interface OwnBriefNote {
-  path: string;
-  text: string;
-  slug: string;
-  workspacePath: string;
-}
-
-interface SharedBriefNote {
-  path: string;
-  text: string;
-  isLegacyReadme: boolean;
-}
-
-interface PrepChatMessage {
-  id: string;
-  role: "user" | "agent";
-  text: string;
-  displayText?: string;
-  ops?: string[];
-  approvals?: ToolApprovalState[];
-  commit?: string;
-  error?: string;
-  stopped?: boolean;
 }
 
 function shortWorkspaceLabel(workspaceId: string): string {
@@ -294,6 +267,17 @@ function BriefToLiveAgendaSync({
   const [selectedAgenda, setSelectedAgenda] = useState<string[]>([]);
   const seedSigRef = useRef<string>("");
   const lastAutoSigRef = useRef<string>("");
+  const syncInFlightSigRef = useRef<string>("");
+  const cardMountedRef = useRef(true);
+  const cardMeetingIdRef = useRef(meetingId);
+  cardMeetingIdRef.current = meetingId;
+
+  useEffect(() => {
+    cardMountedRef.current = true;
+    return () => {
+      cardMountedRef.current = false;
+    };
+  }, []);
 
   const briefSig = `${meetingId}\n${extracted.goal ?? ""}\n${extracted.agenda.join("\n")}`;
 
@@ -302,8 +286,7 @@ function BriefToLiveAgendaSync({
   // and skipping legacy README.md fallbacks so unrelated meetings never cross-sync.
   useEffect(() => {
     if (!allowAutoSync || readOnly || !loaded || !hasAnything) return;
-    if (lastAutoSigRef.current === briefSig) return;
-    lastAutoSigRef.current = briefSig;
+    if (lastAutoSigRef.current === briefSig || syncInFlightSigRef.current === briefSig) return;
 
     const ledger = readBriefAutoSyncLedger(meetingId);
     const seenSet = new Set(ledger.seenAgenda.map((item) => item.trim().toLowerCase()));
@@ -323,40 +306,51 @@ function BriefToLiveAgendaSync({
       return Boolean(key) && !existingKeys.has(key) && !seenSet.has(key);
     });
 
-    if (!goalToApply && agendaToApply.length === 0) return;
+    if (!goalToApply && agendaToApply.length === 0) {
+      lastAutoSigRef.current = briefSig;
+      return;
+    }
 
-    let cancelled = false;
+    const targetMeetingId = meetingId;
+    const targetSig = briefSig;
+    syncInFlightSigRef.current = targetSig;
     const res = applyBriefSync({
       goal: goalToApply,
       agendaItems: agendaToApply,
     });
-    void res.done.then((outcome) => {
-      if (outcome.goalSaved || outcome.savedAgendaKeys.length > 0) {
-        const latestLedger = readBriefAutoSyncLedger(meetingId);
-        writeBriefAutoSyncLedger(meetingId, {
-          lastGoal: outcome.goalSaved && goalToApply ? goalToApply : latestLedger.lastGoal,
-          seenAgenda: Array.from(
-            new Set([...latestLedger.seenAgenda, ...outcome.savedAgendaKeys]),
-          ),
-        });
-      }
-      if (cancelled) return;
-      const parts: string[] = [];
-      if (outcome.goalSaved) parts.push("goal");
-      if (outcome.addedSaved > 0) {
-        parts.push(`${outcome.addedSaved} agenda ${outcome.addedSaved === 1 ? "item" : "items"}`);
-      }
-      if (parts.length > 0) {
-        emitWebToast(
-          outcome.persisted
-            ? `Auto-synced ${parts.join(" & ")} from brief`
-            : `Queued ${parts.join(" & ")} from brief for Live State`,
-        );
-      }
-    });
-    return () => {
-      cancelled = true;
-    };
+    void res.done
+      .then((outcome) => {
+        if (syncInFlightSigRef.current === targetSig) syncInFlightSigRef.current = "";
+        if (outcome.ok) {
+          lastAutoSigRef.current = targetSig;
+        }
+        if (outcome.goalSaved || outcome.savedAgendaKeys.length > 0) {
+          const latestLedger = readBriefAutoSyncLedger(targetMeetingId);
+          writeBriefAutoSyncLedger(targetMeetingId, {
+            lastGoal: outcome.goalSaved && goalToApply ? goalToApply : latestLedger.lastGoal,
+            seenAgenda: Array.from(
+              new Set([...latestLedger.seenAgenda, ...outcome.savedAgendaKeys]),
+            ),
+          });
+        }
+        // Only suppress toast if the card actually unmounted or switched meetings (not when optimistic goal/agenda state re-runs the effect).
+        if (!cardMountedRef.current || cardMeetingIdRef.current !== targetMeetingId) return;
+        const parts: string[] = [];
+        if (outcome.goalSaved) parts.push("goal");
+        if (outcome.addedSaved > 0) {
+          parts.push(`${outcome.addedSaved} agenda ${outcome.addedSaved === 1 ? "item" : "items"}`);
+        }
+        if (parts.length > 0) {
+          emitWebToast(
+            outcome.persisted
+              ? `Auto-synced ${parts.join(" & ")} from brief`
+              : `Queued ${parts.join(" & ")} from brief for Live State`,
+          );
+        }
+      })
+      .catch(() => {
+        if (syncInFlightSigRef.current === targetSig) syncInFlightSigRef.current = "";
+      });
   }, [
     allowAutoSync,
     readOnly,
@@ -541,10 +535,151 @@ function summarizeKickoffPrompt(raw: string): string {
   return cleaned;
 }
 
+function CarryoverFromPreviousCard({
+  carryover,
+  onOpenMeeting,
+}: {
+  carryover: MeetingCarryover | null;
+  onOpenMeeting?: (meetingId: string) => void;
+}) {
+  const { agendas, busy, readOnly, applyBriefSync } = usePlannedLiveAssistPlan();
+  const [appliedCount, setAppliedCount] = useState<number | null>(null);
+
+  useEffect(() => {
+    setAppliedCount(null);
+  }, [carryover?.sourceMeetingId]);
+
+  if (!carryover) return null;
+
+  const existingKeys = new Set(agendas.map((a) => a.text.trim().toLowerCase()));
+  const pendingSuggestions = carryover.agendaSuggestions.filter(
+    (item) => !existingKeys.has(item.trim().toLowerCase()),
+  );
+  const reasonLabel =
+    carryover.matchReason === "same-link"
+      ? "Recurring link"
+      : carryover.matchReason === "same-series"
+        ? "Previous in series"
+        : "Same attendees";
+
+  const addCarryoverToAgenda = async () => {
+    if (readOnly || busy || pendingSuggestions.length === 0) return;
+    const requested = pendingSuggestions.length;
+    const res = applyBriefSync({ goal: null, agendaItems: pendingSuggestions });
+    const outcome = await res.done;
+    const saved = outcome.savedAgendaKeys.length;
+    if (saved > 0) {
+      setAppliedCount(saved);
+      if (saved < requested) {
+        emitWebToast({
+          message: `Added ${saved} of ${requested} carry-over items — ${requested - saved} failed to sync.`,
+          tone: "error",
+        });
+      } else {
+        emitWebToast({
+          message: outcome.persisted
+            ? `Added ${saved} carry-over item${saved === 1 ? "" : "s"} to Draft Agenda.`
+            : `Queued ${saved} carry-over item${saved === 1 ? "" : "s"} for Draft Agenda.`,
+          tone: "success",
+        });
+      }
+    } else if (outcome.persisted && res.addedCount > 0) {
+      emitWebToast({
+        message: "Could not sync carry-over items to Live State — saved locally to retry.",
+        tone: "error",
+      });
+    }
+  };
+
+  return (
+    <div className={styles.carryoverBox} role="region" aria-label="Carry-over from previous meeting">
+      <div className={styles.carryoverHead}>
+        <div className={styles.carryoverTitleGroup}>
+          <span className={styles.carryoverTitle}>
+            Carry-over from{" "}
+            {onOpenMeeting ? (
+              <button
+                type="button"
+                className={styles.carryoverLink}
+                onClick={() => onOpenMeeting(carryover.sourceMeetingId)}
+              >
+                {carryover.sourceTitle}
+              </button>
+            ) : (
+              <strong>{carryover.sourceTitle}</strong>
+            )}
+          </span>
+          <span className={styles.carryoverReason}>
+            {reasonLabel}
+            {carryover.sourceWhen ? ` · ${carryover.sourceWhen}` : ""}
+          </span>
+        </div>
+        {!readOnly && carryover.agendaSuggestions.length > 0 && (
+          <button
+            type="button"
+            className={pendingSuggestions.length > 0 ? styles.btnGhost : styles.carryoverDoneBtn}
+            disabled={busy || pendingSuggestions.length === 0}
+            onClick={() => void addCarryoverToAgenda()}
+          >
+            <WebIcon name={pendingSuggestions.length > 0 ? "plus" : "check"} size={12} />
+            <span>
+              {pendingSuggestions.length > 0
+                ? `Add ${pendingSuggestions.length} to Draft Agenda`
+                : appliedCount
+                  ? "Added to agenda"
+                  : "In draft agenda"}
+            </span>
+          </button>
+        )}
+      </div>
+
+      {carryover.openActions.length > 0 && (
+        <div className={styles.carryoverGroup}>
+          <span className={styles.carryoverGroupLabel}>
+            Unfinished action items ({carryover.openActions.length})
+          </span>
+          <ul className={styles.carryoverList}>
+            {carryover.openActions.map((act, idx) => (
+              <li key={idx} className={styles.carryoverItem}>
+                <span className={styles.carryoverItemText}>{act.text}</span>
+                {(act.owner || act.due) && (
+                  <span className={styles.carryoverMeta}>
+                    {act.owner ? `@${act.owner}` : ""}
+                    {act.owner && act.due ? " · " : ""}
+                    {act.due || ""}
+                  </span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {carryover.openQuestions.length > 0 && (
+        <div className={styles.carryoverGroup}>
+          <span className={styles.carryoverGroupLabel}>
+            Unresolved questions ({carryover.openQuestions.length})
+          </span>
+          <ul className={styles.carryoverList}>
+            {carryover.openQuestions.map((q, idx) => (
+              <li key={idx} className={styles.carryoverItem}>
+                <span className={styles.carryoverItemText}>{q.text}</span>
+                <span className={styles.carryoverOpenTag}>Open</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function MeetingPrepWorkspace({
   meeting,
+  allMeetings,
   meetingsOnly,
   firstName,
+  userEmail,
   autoStartBrief = false,
   onConsumeAutoStartBrief,
   onBack,
@@ -553,8 +688,10 @@ export function MeetingPrepWorkspace({
   onUpdated,
 }: {
   meeting: MeetingMock;
+  allMeetings?: readonly MeetingMock[];
   meetingsOnly: boolean;
   firstName: string;
+  userEmail?: string;
   autoStartBrief?: boolean;
   onConsumeAutoStartBrief?: () => void;
   onBack: () => void;
@@ -572,7 +709,30 @@ export function MeetingPrepWorkspace({
   const [meetingUrl, setMeetingUrl] = useState(meeting.meeting_url ?? "");
   const [scheduledAt, setScheduledAt] = useState(meeting.scheduled_at ?? "");
   const [autoJoin, setAutoJoin] = useState(meeting.auto_join !== false);
+  const [meetingType, setMeetingType] = useState<MeetingTypePreset>(meeting.meeting_type ?? "general");
+  const [savingMeetingType, setSavingMeetingType] = useState(false);
   const [savingField, setSavingField] = useState(false);
+
+  useEffect(() => {
+    setMeetingType(meeting.meeting_type ?? "general");
+  }, [meeting.id, meeting.meeting_type]);
+
+  const activePreset = useMemo(
+    () => MEETING_TYPE_PRESETS.find((p) => p.id === meetingType) ?? MEETING_TYPE_PRESETS[0],
+    [meetingType],
+  );
+
+  const carryover = useMemo(
+    () => extractMeetingCarryover(meeting, allMeetings ?? [], { currentUserEmail: userEmail }),
+    [allMeetings, meeting, userEmail],
+  );
+
+  const presetPromptClause = activePreset.briefGuidance
+    ? ` Meeting template (${activePreset.label}): ${activePreset.briefGuidance}`
+    : "";
+  const carryoverPromptClause = carryover
+    ? ` Carry-over items from the previous meeting:\n${formatCarryoverBriefContext(carryover)}`
+    : "";
   const [savedNotice, setSavedNotice] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -586,56 +746,85 @@ export function MeetingPrepWorkspace({
   const [creatingWorkspace, setCreatingWorkspace] = useState(false);
   const [newWorkspaceName, setNewWorkspaceName] = useState("");
   const [moreOpen, setMoreOpen] = useState(false);
-  const [inviteLink, setInviteLink] = useState<string | null>(null);
+  const [inviteLink, setInviteLink] = useState<{ workspaceId: string; url: string } | null>(null);
   const [copiedInvite, setCopiedInvite] = useState(false);
 
-  // Brief state (shared per-meeting brief + legacy README fallback vs private brief note)
-  const [briefRefreshTick, setBriefRefreshTick] = useState(0);
-  const [sharedBriefState, setSharedBriefState] = useState<"loading" | "none" | "ready">("loading");
-  const [sharedBrief, setSharedBrief] = useState<SharedBriefNote | null>(null);
-  const [ownBrief, setOwnBrief] = useState<OwnBriefNote | null>(null);
-  const [ownBriefLoading, setOwnBriefLoading] = useState(false);
-  const [briefError, setBriefError] = useState("");
+  // Brief UI state + polling hook (shared per-meeting brief + legacy README fallback vs private brief note)
   const [briefChatStarted, setBriefChatStarted] = useState(false);
   const [syncPreviewOpen, setSyncPreviewOpen] = useState(false);
   const [briefExpanded, setBriefExpanded] = useState(false);
 
-  // Inline Brief Assistant chat state
+  const {
+    sharedBriefState,
+    sharedBrief,
+    ownBrief,
+    ownBriefLoading,
+    briefError,
+    scheduleBriefRefresh,
+  } = useMeetingBriefPolling({
+    meetingId: meeting.id,
+    nativeId: meeting.native_id,
+    workspaceId: meeting.workspace_id,
+    headline,
+    readOnly,
+    meetingsOnly,
+    onResetExpanded: () => setBriefExpanded(false),
+  });
+
+  // Inline Brief Assistant chat state (powered by shared `useResumableChatStream`)
   const [messages, setMessages] = useState<PrepChatMessage[]>([]);
   const [draft, setDraft] = useState("");
-  const [chatBusy, setChatBusy] = useState(false);
-  const [chatPhase, setChatPhase] = useState<ChatPhase | null>(null);
-  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
-  const abortRef = useRef<AbortController | null>(null);
+  const activeMeetingIdRef = useRef(meeting.id);
+  activeMeetingIdRef.current = meeting.id;
+  const activeWorkspaceIdRef = useRef(meeting.workspace_id ?? null);
+  activeWorkspaceIdRef.current = meeting.workspace_id ?? null;
+  const sendingBotRef = useRef(false);
   const historyRef = useRef<AbortController | null>(null);
-  const inflightRef = useRef<InflightAskTurn | null>(null);
-  const settleTimersRef = useRef<number[]>([]);
   const savedTimerRef = useRef<number | null>(null);
-  const chatEndRef = useRef<HTMLDivElement>(null);
-  const composerRef = useRef<HTMLTextAreaElement>(null);
   const messagesRef = useRef<PrepChatMessage[]>(messages);
   messagesRef.current = messages;
-  const hadBriefRef = useRef(false);
-  const sharedBriefWorkspaceRef = useRef<string | null>(null);
-  const hasSharedBriefRef = useRef(false);
+
+  const {
+    busy: chatBusy,
+    setBusy: setChatBusy,
+    phase: chatPhase,
+    setPhase: setChatPhase,
+    abortRef,
+    inflightRef,
+    persistedTurnCountRef,
+    runStream: runBriefStream,
+    respondToApproval: respondToStreamApproval,
+    stopStream: stopBriefStream,
+    abortPreservingInflight,
+  } = useResumableChatStream<PrepChatMessage>({
+    setMessages,
+    messagesRef,
+    rejectedMessage: "Workspace governance rejected changes from this turn.",
+    modelFailureFallback: "Model inference failed. Check Settings → AI Models.",
+    onCommit: () => {
+      notifyBriefChanged();
+      scheduleBriefRefresh(true);
+    },
+    onReply: ({ sawTools, sawCommit }) => {
+      if (sawTools || sawCommit) {
+        scheduleBriefRefresh(true);
+      }
+    },
+    isScopeStillActive: (expectedMeetingId) => !expectedMeetingId || activeMeetingIdRef.current === expectedMeetingId,
+  });
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      // Null abortRef before aborting so unmount preserves sessionStorage in-flight turn across tab switch / F5
-      const active = abortRef.current;
-      abortRef.current = null;
-      active?.abort();
+      abortPreservingInflight();
       historyRef.current?.abort();
       historyRef.current = null;
-      for (const timer of settleTimersRef.current) window.clearTimeout(timer);
-      settleTimersRef.current = [];
       if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current);
     };
-  }, []);
+  }, [abortPreservingInflight]);
 
   // Re-seed editable fields only when meeting ID changes
   useEffect(() => {
@@ -644,6 +833,7 @@ export function MeetingPrepWorkspace({
     setScheduledAt(meeting.scheduled_at ?? "");
     setAutoJoin(meeting.auto_join !== false);
     setInviteLink(null);
+    setCopiedInvite(false);
     setRebindOpen(false);
     setCreatingWorkspace(false);
     setNewWorkspaceName("");
@@ -653,12 +843,13 @@ export function MeetingPrepWorkspace({
     setBriefChatStarted(false);
     setSyncPreviewOpen(false);
     setBriefExpanded(false);
-    setSharedBrief(null);
-    setOwnBrief(null);
-    hadBriefRef.current = false;
-    sharedBriefWorkspaceRef.current = null;
-    hasSharedBriefRef.current = false;
   }, [meeting.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Never keep an invite link minted for a different workspace when the meeting is rebound/unbound.
+  useEffect(() => {
+    setInviteLink((cur) => (cur && cur.workspaceId === (meeting.workspace_id ?? "") ? cur : null));
+    setCopiedInvite(false);
+  }, [meeting.id, meeting.workspace_id]);
 
   // Load bindable shared workspaces + personal workspace metadata
   const loadShares = useCallback(() => {
@@ -681,417 +872,6 @@ export function MeetingPrepWorkspace({
   useEffect(() => {
     loadShares();
   }, [loadShares]);
-
-  const scheduleBriefRefresh = useCallback((immediate = true) => {
-    if (immediate) setBriefRefreshTick((t) => t + 1);
-    for (const timer of settleTimersRef.current) window.clearTimeout(timer);
-    settleTimersRef.current = S3_SYNC_SETTLE_DELAYS_MS.map((delayMs) =>
-      window.setTimeout(() => {
-        if (mountedRef.current) setBriefRefreshTick((t) => t + 1);
-      }, delayMs),
-    );
-  }, []);
-
-  // Poll shared workspace per-meeting brief (`kg/entities/meeting/brief-*.md`, with legacy README.md fallback)
-  useEffect(() => {
-    if (!meeting.workspace_id || meetingsOnly) {
-      sharedBriefWorkspaceRef.current = null;
-      hasSharedBriefRef.current = false;
-      setSharedBriefState("none");
-      setSharedBrief(null);
-      return;
-    }
-    let alive = true;
-    let serial = 0;
-    const slug = meeting.workspace_id;
-    setBriefError("");
-    if (sharedBriefWorkspaceRef.current !== slug) {
-      sharedBriefWorkspaceRef.current = slug;
-      hasSharedBriefRef.current = false;
-      hadBriefRef.current = false;
-      setSharedBrief(null);
-      setBriefExpanded(false);
-      setSharedBriefState("loading");
-    } else if (!hasSharedBriefRef.current) {
-      setSharedBriefState("loading");
-    }
-
-    const load = async () => {
-      const ticket = ++serial;
-      try {
-        // 1. Primary: per-meeting brief under kg/entities/meeting/ in the shared workspace
-        const files = await listWorkspaceTree({ slug });
-        if (!alive || ticket !== serial) return;
-        const matchedPath = findBriefNote(files, {
-          title: headline,
-          nativeId: meeting.native_id,
-          meetingId: meeting.id,
-        });
-        if (matchedPath) {
-          const text = await readWorkspaceFile(matchedPath, { slug });
-          if (!alive || ticket !== serial) return;
-          if (text?.trim() && !isExampleNote(text)) {
-            hasSharedBriefRef.current = true;
-            setSharedBrief({ path: matchedPath, text, isLegacyReadme: false });
-            setSharedBriefState("ready");
-            setBriefError("");
-            if (!hadBriefRef.current) {
-              hadBriefRef.current = true;
-              notifyBriefChanged();
-            }
-            return;
-          }
-        }
-
-        // 2. Legacy fallback: only read README.md when this workspace has not migrated to per-meeting briefs yet
-        if (hasPerMeetingBriefs(files)) {
-          hasSharedBriefRef.current = false;
-          setSharedBrief(null);
-          setSharedBriefState("none");
-          setBriefError("");
-          return;
-        }
-
-        const readmeText = await readWorkspaceFile("README.md", { slug });
-        if (!alive || ticket !== serial) return;
-        setBriefError("");
-        const extracted = extractSharedBriefText(readmeText);
-        if (!extracted) {
-          hasSharedBriefRef.current = false;
-          setSharedBrief(null);
-          setSharedBriefState("none");
-        } else {
-          hasSharedBriefRef.current = true;
-          setSharedBrief({ path: "README.md", text: extracted, isLegacyReadme: true });
-          setSharedBriefState("ready");
-          if (!hadBriefRef.current) {
-            hadBriefRef.current = true;
-            notifyBriefChanged();
-          }
-        }
-      } catch {
-        if (alive && ticket === serial) {
-          setBriefError("Could not read the shared brief. Retry in a moment.");
-          if (!hasSharedBriefRef.current) setSharedBriefState("none");
-        }
-      }
-    };
-
-    void load();
-    const refresh = () => {
-      if (document.visibilityState === "visible") void load();
-    };
-    const interval = window.setInterval(refresh, BRIEF_POLL_MS);
-    window.addEventListener("focus", refresh);
-    return () => {
-      alive = false;
-      window.clearInterval(interval);
-      window.removeEventListener("focus", refresh);
-    };
-  }, [meeting.id, meeting.native_id, meeting.workspace_id, headline, meetingsOnly, briefRefreshTick]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Poll private brief note when unbound
-  useEffect(() => {
-    if (meeting.workspace_id || readOnly || meetingsOnly) {
-      setOwnBrief(null);
-      setOwnBriefLoading(false);
-      return;
-    }
-    let alive = true;
-    let serial = 0;
-    setBriefError("");
-    setOwnBriefLoading((prev) => prev || ownBrief === null);
-
-    const look = async () => {
-      const ticket = ++serial;
-      try {
-        const mounts = (await readActiveSet()).active.filter((mount) => mount.role === "private" && mount.write);
-        const trees = await Promise.all(
-          mounts.map(async (mount) => ({ mount, files: await listWorkspaceTree({ slug: mount.slug }) })),
-        );
-        const canonical = [
-          briefNotePath({ meetingId: meeting.id }),
-          briefNotePath({ meetingId: meeting.id, nativeId: meeting.native_id }),
-        ];
-        const rank = (files: string[]) => {
-          const position = canonical.findIndex((path) => files.includes(path));
-          return position < 0 ? 2 : position;
-        };
-        const ordered = trees.sort((a, b) => rank(a.files) - rank(b.files));
-        for (const { mount, files } of ordered) {
-          const path = findBriefNote(files, {
-            title: headline,
-            nativeId: meeting.native_id,
-            meetingId: meeting.id,
-          });
-          if (!path) continue;
-          const text = await readWorkspaceFile(path, { slug: mount.slug });
-          if (!text?.trim() || isExampleNote(text)) continue;
-          if (alive && ticket === serial) {
-            setOwnBrief({ path, text, slug: mount.slug, workspacePath: mount.path });
-            setOwnBriefLoading(false);
-            setBriefError("");
-            if (!hadBriefRef.current) {
-              hadBriefRef.current = true;
-              notifyBriefChanged();
-            }
-          }
-          return;
-        }
-        if (alive && ticket === serial) {
-          setOwnBrief(null);
-          setOwnBriefLoading(false);
-          setBriefError("");
-        }
-      } catch {
-        if (alive && ticket === serial) {
-          setOwnBriefLoading(false);
-          setBriefError("Could not check your private brief. Retry in a moment.");
-        }
-      }
-    };
-
-    void look();
-    const refresh = () => {
-      if (document.visibilityState === "visible") void look();
-    };
-    const interval = window.setInterval(refresh, BRIEF_POLL_MS);
-    window.addEventListener("focus", refresh);
-    return () => {
-      alive = false;
-      window.clearInterval(interval);
-      window.removeEventListener("focus", refresh);
-    };
-  }, [meeting.id, meeting.native_id, meeting.workspace_id, headline, readOnly, meetingsOnly, briefRefreshTick]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const runBriefStream = useCallback(
-    async (params: {
-      scopeKey: string;
-      session: string;
-      agentId: string;
-      prompt: string;
-      displayPrompt: string;
-      active: unknown;
-      context?: Parameters<typeof streamChatTurn>[0]["context"];
-      priorTurnCount: number;
-      initialPartialText?: string;
-      initialOps?: string[];
-      resumeTurnId?: string;
-      initialLastEventId?: string | null;
-    }) => {
-      const {
-        scopeKey,
-        session,
-        agentId,
-        prompt,
-        displayPrompt,
-        active,
-        context,
-        priorTurnCount,
-        initialPartialText = "",
-        initialOps = [],
-        resumeTurnId,
-        initialLastEventId = null,
-      } = params;
-
-      setChatBusy(true);
-      setChatPhase(resumeTurnId ? "reconnecting" : "connecting");
-
-      const controller = new AbortController();
-      abortRef.current = controller;
-
-      const persistInflight = (patch: Partial<InflightAskTurn>) => {
-        if (controller.signal.aborted || abortRef.current !== controller) return;
-        const base = inflightRef.current;
-        if (!base) return;
-        const next: InflightAskTurn = {
-          ...base,
-          ...patch,
-          partialText: (patch.partialText ?? base.partialText).slice(0, 120_000),
-          ops: (patch.ops ?? base.ops).slice(0, 64),
-        };
-        inflightRef.current = next;
-        writeScopedInflightTurn(scopeKey, next);
-      };
-
-      let sawTools = initialOps.length > 0;
-      let sawCommit = false;
-
-      try {
-        const result = await streamChatTurn(
-          {
-            prompt,
-            session,
-            active,
-            context,
-          },
-          {
-            onTurnStart: (turnId) => {
-              if (controller.signal.aborted || abortRef.current !== controller) return;
-              const snapshot: InflightAskTurn = {
-                session,
-                turnId,
-                lastEventId: initialLastEventId,
-                prompt,
-                displayPrompt,
-                active,
-                context,
-                priorTurnCount,
-                partialText: initialPartialText,
-                ops: [...initialOps],
-                startedAt: Date.now(),
-              };
-              inflightRef.current = snapshot;
-              writeScopedInflightTurn(scopeKey, snapshot);
-            },
-            onCursor: (eventId) => {
-              persistInflight({ lastEventId: eventId });
-            },
-            onStarting: () => {
-              if (!controller.signal.aborted) setChatPhase("connecting");
-            },
-            onStatus: (nextPhase) => {
-              if (!controller.signal.aborted) setChatPhase(nextPhase);
-            },
-            onDelta: (chunk) => {
-              if (controller.signal.aborted) return;
-              setMessages((prev) =>
-                prev.map((m) => (m.id === agentId ? { ...m, text: m.text + chunk } : m)),
-              );
-              if (inflightRef.current) {
-                persistInflight({ partialText: inflightRef.current.partialText + chunk });
-              }
-            },
-            onTool: (op) => {
-              sawTools = true;
-              if (controller.signal.aborted) return;
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === agentId ? { ...m, ops: [...(m.ops ?? []), op] } : m,
-                ),
-              );
-              if (inflightRef.current) {
-                persistInflight({ ops: [...inflightRef.current.ops, op] });
-              }
-            },
-            onApprovalRequest: (request) => {
-              if (controller.signal.aborted) return;
-              setMessages((prev) =>
-                prev.map((m) => {
-                  if (m.id !== agentId) return m;
-                  if (m.approvals?.some((a) => a.approval_id === request.approval_id)) return m;
-                  return {
-                    ...m,
-                    approvals: [...(m.approvals ?? []), { ...request, status: "pending" }],
-                  };
-                }),
-              );
-            },
-            onApprovalResolved: (resolved) => {
-              if (controller.signal.aborted) return;
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === agentId
-                    ? {
-                        ...m,
-                        approvals: m.approvals?.map((a) =>
-                          a.approval_id === resolved.approval_id
-                            ? { ...a, status: resolved.outcome, error: undefined }
-                            : a,
-                        ),
-                      }
-                    : m,
-                ),
-              );
-            },
-            onCommit: (sha) => {
-              sawCommit = true;
-              if (controller.signal.aborted) return;
-              setMessages((prev) =>
-                prev.map((m) => (m.id === agentId ? { ...m, commit: sha || "saved" } : m)),
-              );
-              notifyBriefChanged();
-              scheduleBriefRefresh(true);
-            },
-            onReply: (reply) => {
-              if (controller.signal.aborted) return;
-              setMessages((prev) =>
-                prev.map((m) => (m.id === agentId ? { ...m, text: reply || m.text } : m)),
-              );
-              if (reply) persistInflight({ partialText: reply });
-              if (sawTools || sawCommit) {
-                scheduleBriefRefresh(true);
-              }
-            },
-            onRejected: () => {
-              if (controller.signal.aborted) return;
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === agentId
-                    ? { ...m, error: "Workspace governance rejected changes from this turn." }
-                    : m,
-                ),
-              );
-            },
-            onModelFailure: (reply) => {
-              if (controller.signal.aborted) return;
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === agentId
-                    ? { ...m, error: reply || "Model inference failed. Check Settings → AI Models." }
-                    : m,
-                ),
-              );
-            },
-            onError: (message) => {
-              if (controller.signal.aborted) return;
-              setMessages((prev) =>
-                prev.map((m) => (m.id === agentId ? { ...m, error: message } : m)),
-              );
-            },
-          },
-          {
-            signal: controller.signal,
-            turnId: resumeTurnId,
-            initialLastEventId,
-          },
-        );
-        if (result && !result.aborted && !result.terminal && !controller.signal.aborted) {
-          const timeoutMsg = chatStreamTimeoutMessage(result.sawVisibleOutput, result.lastHttpStatus);
-          setMessages((prev) =>
-            prev.map((m) => (m.id === agentId && !m.error ? { ...m, error: timeoutMsg } : m)),
-          );
-        }
-      } catch (e) {
-        if (!controller.signal.aborted) {
-          const msg = presentError(e).headline;
-          setMessages((prev) =>
-            prev.map((m) => (m.id === agentId ? { ...m, error: msg } : m)),
-          );
-        }
-      } finally {
-        if (abortRef.current === controller) {
-          abortRef.current = null;
-          inflightRef.current = null;
-          writeScopedInflightTurn(scopeKey, null);
-          if (mountedRef.current) {
-            if (controller.signal.aborted) {
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m.id === agentId && !m.text && !m.error && !(m.ops && m.ops.length > 0) && !(m.approvals && m.approvals.length > 0)
-                    ? { ...m, stopped: true }
-                    : m,
-                ),
-              );
-            }
-            setChatBusy(false);
-            setChatPhase(null);
-          }
-        }
-      }
-    },
-    [scheduleBriefRefresh],
-  );
 
   // Hydrate persisted Brief Assistant session history for this meeting and resume any in-flight turn
   useEffect(() => {
@@ -1116,6 +896,7 @@ export function MeetingPrepWorkspace({
 
     void (async () => {
       let hydrated: PrepChatMessage[] = [];
+      let historyFailed = false;
       try {
         const raw = await sessionHistory(sessionId, controller.signal);
         if (!alive || controller.signal.aborted) return;
@@ -1131,21 +912,24 @@ export function MeetingPrepWorkspace({
               commit: typeof entry.commit === "string" ? entry.commit : undefined,
             };
           });
+        persistedTurnCountRef.current = hydrated.length;
       } catch {
         if (!alive || controller.signal.aborted) return;
+        historyFailed = true;
       } finally {
         if (historyRef.current === controller) historyRef.current = null;
       }
       if (!alive || controller.signal.aborted) return;
 
       if (matchingInflight) {
-        if (isInflightCompletedInHistory(hydrated, matchingInflight)) {
+        if (!historyFailed && isInflightCompletedInHistory(hydrated, matchingInflight)) {
           setMessages(hydrated);
           setBriefChatStarted(true);
           writeScopedInflightTurn(prepScope, null);
           scheduleBriefRefresh(true);
           return;
         }
+        if (historyFailed) return;
         const hasTrailingUser =
           hydrated.length >= matchingInflight.priorTurnCount + 1 &&
           hydrated[hydrated.length - 1]?.role === "user";
@@ -1185,6 +969,7 @@ export function MeetingPrepWorkspace({
           initialPartialText,
           initialOps,
           resumeTurnId: matchingInflight.turnId,
+          resumeStartedAt: matchingInflight.startedAt,
           initialLastEventId: matchingInflight.lastEventId,
         });
         return;
@@ -1202,10 +987,6 @@ export function MeetingPrepWorkspace({
       if (historyRef.current === controller) historyRef.current = null;
     };
   }, [sessionId, prepScope, meetingsOnly, runBriefStream, scheduleBriefRefresh]);
-
-  useEffect(() => {
-    chatEndRef.current?.scrollIntoView?.({ behavior: "smooth", block: "end" });
-  }, [messages, chatPhase]);
 
   const markSaved = useCallback(() => {
     setSavedNotice(true);
@@ -1234,6 +1015,29 @@ export function MeetingPrepWorkspace({
     [meeting.id, readOnly, onUpdated, markSaved],
   );
 
+  const selectMeetingType = async (next: MeetingTypePreset) => {
+    if (readOnly || savingMeetingType || next === meetingType) return;
+    const prev = meetingType;
+    setMeetingType(next);
+    if (!/^[1-9]\d*$/.test(meeting.id)) return;
+    setSavingMeetingType(true);
+    try {
+      const res = await fetch(`/api/meetings/${encodeURIComponent(meeting.id)}/annotate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ metadata: { tina_meeting_type: next === "general" ? null : next } }),
+      });
+      if (!res.ok) throw await readApiFailure(res);
+      onUpdated();
+      if (mountedRef.current) markSaved();
+    } catch (e) {
+      if (mountedRef.current) setMeetingType(prev);
+      emitWebToast({ message: presentError(e).headline || "Could not update meeting template.", tone: "error" });
+    } finally {
+      if (mountedRef.current) setSavingMeetingType(false);
+    }
+  };
+
   // Send a prompt to the inline Brief Assistant with exact `meetingPrep` grounding
   const sendBriefPrompt = useCallback(
     async (
@@ -1246,7 +1050,7 @@ export function MeetingPrepWorkspace({
       historyRef.current?.abort();
       historyRef.current = null;
 
-      const priorTurnCount = messagesRef.current.length;
+      const priorTurnCount = Math.max(persistedTurnCountRef.current, messagesRef.current.length);
       const displayPrompt = options?.displayText ?? summarizeKickoffPrompt(wirePrompt);
       const userId = `u-${Date.now()}`;
       const agentId = `a-${Date.now() + 1}`;
@@ -1294,65 +1098,23 @@ export function MeetingPrepWorkspace({
     [meeting, meetingsOnly, prepScope, runBriefStream, sessionId, title],
   );
 
-  const respondToApproval = async (approvalId: string, decision: ToolApprovalDecision) => {
-    const turn = messagesRef.current.find(
-      (m) => m.role === "agent" && m.approvals?.some((a) => a.approval_id === approvalId),
-    );
-    const approval = turn?.approvals?.find((a) => a.approval_id === approvalId);
-    if (!turn || !approval || approval.status !== "pending") return;
-
-    setMessages((prev) =>
-      prev.map((m) =>
-        m.id === turn.id
-          ? {
-              ...m,
-              approvals: m.approvals?.map((a) =>
-                a.approval_id === approvalId ? { ...a, status: "submitting", error: undefined } : a,
-              ),
-            }
-          : m,
-      ),
-    );
-
-    try {
-      const response = await fetch("/api/chat/approval", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          session: sessionId,
-          approval_id: approvalId,
-          turn_id: approval.turn_id,
-          decision,
-        }),
-      });
-      if (!response.ok) throw new Error(`Approval failed (${response.status})`);
-    } catch {
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === turn.id
-            ? {
-                ...m,
-                approvals: m.approvals?.map((a) =>
-                  a.approval_id === approvalId && a.status === "submitting"
-                    ? { ...a, status: "pending", error: "Could not send your decision. Try again." }
-                    : a,
-                ),
-              }
-            : m,
-        ),
-      );
-    }
-  };
+  const respondToApproval = useCallback(
+    (approvalId: string, decision: ToolApprovalDecision) =>
+      respondToStreamApproval(approvalId, decision, sessionId, activeMeetingIdRef.current),
+    [respondToStreamApproval, sessionId],
+  );
 
   // Canonical Frame-6 Private Brief interview
   const startBriefChat = useCallback(async () => {
     if (meetingsOnly || readOnly || chatBusy) return;
+    const targetMeetingId = meeting.id;
     setBusyAction(true);
     setErr(null);
     try {
       const name = title.trim() || headline;
       const nid = meeting.native_id;
       const mounts = (await readActiveSet()).active.filter((mount) => mount.role === "private" && mount.write);
+      if (!mountedRef.current || activeMeetingIdRef.current !== targetMeetingId) return;
       const mount = ownBrief
         ? mounts.find((m) => m.slug === ownBrief.slug)
         : mounts.find((m) => m.primary) || mounts[0];
@@ -1361,17 +1123,17 @@ export function MeetingPrepWorkspace({
       }
       const path = ownBrief?.path || briefNotePath({ meetingId: meeting.id, nativeId: nid });
       const noteId = path.split("/").pop()!.replace(/\.md$/, "");
-      const prompt = `Interview me to build the brief for ${JSON.stringify(name)} — ask what you can't know from my records (who's in the room, what I want out of it, what the notetaker should listen for). Write the brief at relative path ${JSON.stringify(path)} (full mount path ${JSON.stringify(`${mount.path}/${path}`)}) in my PRIVATE workspace ${JSON.stringify(mount.slug)}. Do not write this private brief into any shared workspace. For a NEW file use frontmatter type: meeting, id: ${JSON.stringify(noteId)}, title: ${JSON.stringify(name)}, and meeting_id: ${meeting.id}. Read the existing file first and preserve user edits and frontmatter; continue it rather than replacing it. Write the note EARLY and fold every detail I provide immediately into the file — do not leave empty placeholder sections or block on web search.`;
-      if (mountedRef.current) setBriefChatStarted(true);
+      const prompt = `Interview me to build the brief for ${JSON.stringify(name)} — ask what you can't know from my records (who's in the room, what I want out of it, what the notetaker should listen for).${presetPromptClause}${carryoverPromptClause} Write the brief at relative path ${JSON.stringify(path)} (full mount path ${JSON.stringify(`${mount.path}/${path}`)}) in my PRIVATE workspace ${JSON.stringify(mount.slug)}. Do not write this private brief into any shared workspace. For a NEW file use frontmatter type: meeting, id: ${JSON.stringify(noteId)}, title: ${JSON.stringify(name)}, and meeting_id: ${meeting.id}. Read the existing file first and preserve user edits and frontmatter; continue it rather than replacing it. Write the note EARLY and fold every detail I provide immediately into the file — do not leave empty placeholder sections or block on web search.`;
+      setBriefChatStarted(true);
       await sendBriefPrompt(prompt, {
         displayText: ownBrief ? `Update brief for “${name}”` : `Start brief interview for “${name}”`,
       });
     } catch (e) {
-      if (mountedRef.current) setErr(presentError(e).headline);
+      if (mountedRef.current && activeMeetingIdRef.current === targetMeetingId) setErr(presentError(e).headline);
     } finally {
       if (mountedRef.current) setBusyAction(false);
     }
-  }, [chatBusy, headline, meeting.id, meeting.native_id, meetingsOnly, ownBrief, readOnly, sendBriefPrompt, title]);
+  }, [carryoverPromptClause, chatBusy, headline, meeting.id, meeting.native_id, meetingsOnly, ownBrief, presetPromptClause, readOnly, sendBriefPrompt, title]);
 
   // Canonical Shared Workspace per-meeting brief (`kg/entities/meeting/brief-<id>.md`)
   const askForSharedBrief = useCallback(
@@ -1385,7 +1147,7 @@ export function MeetingPrepWorkspace({
       const legacyNote = sharedBrief?.isLegacyReadme
         ? ` There is also legacy brief content in README.md — carry over any details relevant to ${JSON.stringify(name)} into ${JSON.stringify(targetPath)} and leave README.md untouched as the workspace overview.`
         : "";
-      const prompt = `Prepare the brief for ${JSON.stringify(name)} at relative path ${JSON.stringify(targetPath)} in the shared workspace ${JSON.stringify(slug)} (audience = everyone in the workspace; keep private notes out unless I confirm). Include who's attending (research them in our records), objective/goal, what happened last time, open follow-ups, and a suggested agenda. For a NEW file use YAML frontmatter type: meeting, id: ${JSON.stringify(noteId)}, title: ${JSON.stringify(name)}, and meeting_id: ${meeting.id}. Read ${JSON.stringify(targetPath)} first if it exists and preserve team edits. Do NOT overwrite README.md.${legacyNote} Ask me what you can't know from records.`;
+      const prompt = `Prepare the brief for ${JSON.stringify(name)} at relative path ${JSON.stringify(targetPath)} in the shared workspace ${JSON.stringify(slug)} (audience = everyone in the workspace; keep private notes out unless I confirm). Include who's attending (research them in our records), objective/goal, what happened last time, open follow-ups, and a suggested agenda.${presetPromptClause}${carryoverPromptClause} For a NEW file use YAML frontmatter type: meeting, id: ${JSON.stringify(noteId)}, title: ${JSON.stringify(name)}, and meeting_id: ${meeting.id}. Read ${JSON.stringify(targetPath)} first if it exists and preserve team edits. Do NOT overwrite README.md.${legacyNote} Ask me what you can't know from records.`;
       setBriefChatStarted(true);
       await sendBriefPrompt(prompt, {
         displayText: sharedBrief
@@ -1394,7 +1156,7 @@ export function MeetingPrepWorkspace({
         workspaceOverride: slug,
       });
     },
-    [chatBusy, headline, meeting.id, meeting.native_id, meetingsOnly, sendBriefPrompt, sharedBrief, title],
+    [carryoverPromptClause, chatBusy, headline, meeting.id, meeting.native_id, meetingsOnly, presetPromptClause, sendBriefPrompt, sharedBrief, title],
   );
 
   const workspaceLabel = useCallback(
@@ -1483,30 +1245,34 @@ export function MeetingPrepWorkspace({
   // Create shared workspace + bind + scaffold team brief
   const createAndBind = async () => {
     if (meetingsOnly || readOnly || busyAction) return;
+    const targetMeetingId = meeting.id;
     setBusyAction(true);
     setErr(null);
     try {
       const name = (title.trim() || headline || "meeting-prep").slice(0, 60);
       const ws = await createSharedWorkspace(name);
-      await updatePlannedMeeting(meeting.id, { workspace_id: ws.workspace_id });
+      await updatePlannedMeeting(targetMeetingId, { workspace_id: ws.workspace_id });
       onUpdated();
       loadShares();
       notifyBriefChanged();
       emitWebToast(`Created shared workspace “${shortWorkspaceLabel(ws.workspace_id)}”`);
+      if (!mountedRef.current || activeMeetingIdRef.current !== targetMeetingId) return;
       const carry = ownBrief
         ? ` I already have a brief for this meeting in my own workspace at ${ownBrief.workspacePath}/${ownBrief.path} — carry its content over as the starting brief, then keep improving it.`
         : "";
       const meetingTitle = title.trim() || headline;
-      const targetPath = briefNotePath({ meetingId: meeting.id, nativeId: meeting.native_id });
+      const targetPath = briefNotePath({ meetingId: targetMeetingId, nativeId: meeting.native_id });
       const noteId = targetPath.split("/").pop()!.replace(/\.md$/, "");
-      const prompt = `I just created the shared workspace "${ws.workspace_id}" for the meeting "${meetingTitle}" — it is brand-new and exists so the other participants and I can collaborate on this meeting and future team meetings. Write this meeting's team brief at relative path ${JSON.stringify(targetPath)} (with YAML frontmatter type: meeting, id: ${JSON.stringify(noteId)}, title: ${JSON.stringify(meetingTitle)}, meeting_id: ${meeting.id}; audience = everyone in the room, so keep my private context out unless I confirm it), keep README.md as a concise workspace overview, and interview me for what you can't know from my records.${carry} Write early and keep updating as we talk — the brief renders live on the meeting page and appears under Meetings in Knowledge.`;
-      if (mountedRef.current) setBriefChatStarted(true);
+      // Avoid leaking private carry-over tasks into a newly created shared workspace.
+      const sharedCarryoverClause = "";
+      const prompt = `I just created the shared workspace "${ws.workspace_id}" for the meeting "${meetingTitle}" — it is brand-new and exists so the other participants and I can collaborate on this meeting and future team meetings. Write this meeting's team brief at relative path ${JSON.stringify(targetPath)} (with YAML frontmatter type: meeting, id: ${JSON.stringify(noteId)}, title: ${JSON.stringify(meetingTitle)}, meeting_id: ${targetMeetingId}; audience = everyone in the room, so keep my private context out unless I confirm it), keep README.md as a concise workspace overview, and interview me for what you can't know from my records.${presetPromptClause}${sharedCarryoverClause}${carry} Write early and keep updating as we talk — the brief renders live on the meeting page and appears under Meetings in Knowledge.`;
+      setBriefChatStarted(true);
       await sendBriefPrompt(prompt, {
         displayText: `Create & scaffold team brief in ${shortWorkspaceLabel(ws.workspace_id)}`,
         workspaceOverride: ws.workspace_id,
       });
     } catch (e) {
-      if (mountedRef.current) setErr(presentError(e).headline);
+      if (mountedRef.current && activeMeetingIdRef.current === targetMeetingId) setErr(presentError(e).headline);
     } finally {
       if (mountedRef.current) setBusyAction(false);
     }
@@ -1524,40 +1290,75 @@ export function MeetingPrepWorkspace({
   }, [autoStartBrief, meetingsOnly, readOnly, meeting.workspace_id, onConsumeAutoStartBrief, askForSharedBrief, startBriefChat]);
 
   const shareWorkspace = async () => {
-    if (!meeting.workspace_id || busyAction) return;
+    const targetWorkspaceId = meeting.workspace_id;
+    if (!targetWorkspaceId || busyAction) return;
     setBusyAction(true);
     setErr(null);
     try {
+      const attendeeEmails = Array.from(
+        new Set(
+          (meeting.attendees ?? [])
+            .map((a) => (a?.email || "").trim().toLowerCase())
+            .filter((email) => email.includes("@")),
+        ),
+      );
+      const restricted = attendeeEmails.length > 0;
       const inv = await mintInvite({
-        workspace_id: meeting.workspace_id,
+        workspace_id: targetWorkspaceId,
         role: "contributor",
-        mode: "open",
+        mode: restricted ? "restricted" : "open",
+        ...(restricted ? { allowed_emails: attendeeEmails } : {}),
         expires_in_sec: 7 * 86400,
-        max_uses: 50,
+        max_uses: restricted ? Math.max(attendeeEmails.length * 2, 10) : 10,
       });
-      setInviteLink(`${window.location.origin}/?invite=${inv.token}`);
+      if (!mountedRef.current || activeWorkspaceIdRef.current !== targetWorkspaceId) return;
+      setInviteLink({ workspaceId: targetWorkspaceId, url: `${window.location.origin}/?invite=${inv.token}` });
     } catch (e) {
-      setErr(presentError(e).headline);
+      if (mountedRef.current) setErr(presentError(e).headline);
     } finally {
-      setBusyAction(false);
+      if (mountedRef.current) setBusyAction(false);
     }
   };
 
   const sendBotNow = async () => {
-    const parsed = parseMeetingInput(meetingUrl || meeting.native_id || "");
-    const targetNativeId = parsed?.native_meeting_id || meeting.native_id;
+    if (busyAction || sendingBotRef.current) return;
+    const targetMeetingId = meeting.id;
+    const typedUrl = meetingUrl.trim();
+    const persistedUrl = (meeting.meeting_url ?? "").trim();
+    const urlChanged = typedUrl !== persistedUrl;
+
+    // If the user explicitly typed a non-empty URL, validate it strictly instead of silently
+    // falling back to a stale native_id on an invalid link.
+    const parsed = typedUrl ? parseMeetingInput(typedUrl) : parseMeetingInput(meeting.native_id || "");
+    if (typedUrl && !parsed) {
+      setErr("Add a valid Google Meet, Zoom, Teams, Jitsi, or Discord link first.");
+      return;
+    }
+    if (!typedUrl && urlChanged && persistedUrl) {
+      setErr("Add a valid Google Meet, Zoom, Teams, Jitsi, or Discord link first.");
+      return;
+    }
+    const targetNativeId = parsed?.native_meeting_id || (!urlChanged ? meeting.native_id : undefined);
     const targetPlatform = parsed?.platform || platformSlugFor(meeting.platform);
     if (!targetNativeId) {
       setErr("Add a valid Google Meet, Zoom, Teams, Jitsi, or Discord link first.");
       return;
     }
+
+    sendingBotRef.current = true;
     setBusyAction(true);
     setErr(null);
     setDenial(null);
     try {
       const urlToSend = parsed
-        ? meetingUrlFor(parsed, meetingUrl || meeting.native_id || "")
+        ? meetingUrlFor(parsed, typedUrl || meeting.native_id || "")
         : meeting.meeting_url || undefined;
+      // Persist an edited link onto the planned row BEFORE POST /api/bots so bot spawn claims
+      // this planned row in place instead of racing onBlur and creating an orphan duplicate row.
+      if (urlChanged && !readOnly && /^[1-9]\d*$/.test(targetMeetingId)) {
+        await updatePlannedMeeting(targetMeetingId, { meeting_url: urlToSend || null });
+        if (!mountedRef.current || activeMeetingIdRef.current !== targetMeetingId) return;
+      }
       const r = await fetch("/api/bots", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1570,17 +1371,20 @@ export function MeetingPrepWorkspace({
       });
       if (!r.ok) throw await readApiFailure(r, "/api/bots");
       const body = await r.json().catch(() => null);
+      if (!mountedRef.current || activeMeetingIdRef.current !== targetMeetingId) return;
       const targetId = seedLiveMeetingFromResponse(body);
       onUpdated();
       emitWebToast("TINA bot dispatched to meeting");
-      if (targetId && targetId !== meeting.id) {
+      if (targetId && targetId !== targetMeetingId) {
         onOpenMeeting?.(targetId);
       }
     } catch (e) {
+      if (!mountedRef.current || activeMeetingIdRef.current !== targetMeetingId) return;
       const state = resolveJoinError(e);
       if (state.kind === "denial") setDenial(state.presentation);
       else setErr(state.headline);
     } finally {
+      sendingBotRef.current = false;
       if (mountedRef.current) setBusyAction(false);
     }
   };
@@ -1606,9 +1410,10 @@ export function MeetingPrepWorkspace({
   };
 
   const submitBriefReply = useCallback(
-    (rawInput: string) => {
+    async (rawInput: string) => {
       const userText = rawInput.trim();
-      if (!userText || chatBusy) return;
+      if (!userText || chatBusy || readOnly) return;
+      const targetMeetingId = meeting.id;
       const name = title.trim() || headline;
       if (meeting.workspace_id) {
         const targetPath =
@@ -1630,7 +1435,21 @@ export function MeetingPrepWorkspace({
         return;
       }
       const targetPath = ownBrief?.path || briefNotePath({ meetingId: meeting.id, nativeId: meeting.native_id });
-      const targetSlug = ownBrief?.slug || "personal";
+      let targetSlug = ownBrief?.slug || "";
+      if (!targetSlug) {
+        try {
+          const mounts = (await readActiveSet()).active.filter((mount) => mount.role === "private" && mount.write);
+          if (!mountedRef.current || activeMeetingIdRef.current !== targetMeetingId) return;
+          const resolvedMount = mounts.find((m) => m.primary) || mounts[0];
+          targetSlug = resolvedMount?.slug || "";
+        } catch {
+          if (!mountedRef.current || activeMeetingIdRef.current !== targetMeetingId) return;
+        }
+      }
+      if (!targetSlug) {
+        setErr("Enable a private writable workspace before updating a private brief.");
+        return;
+      }
       const noteId = targetPath.split("/").pop()!.replace(/\.md$/, "");
       const wirePrompt = [
         `Update the meeting brief at ${JSON.stringify(targetPath)} in my private workspace ${JSON.stringify(targetSlug)} immediately with ALL details I just provided below.`,
@@ -1643,29 +1462,13 @@ export function MeetingPrepWorkspace({
       setBriefChatStarted(true);
       void sendBriefPrompt(wirePrompt, { displayText: userText });
     },
-    [chatBusy, headline, meeting.id, meeting.native_id, meeting.workspace_id, ownBrief, sendBriefPrompt, sharedBrief, title],
+    [chatBusy, headline, meeting.id, meeting.native_id, meeting.workspace_id, ownBrief, readOnly, sendBriefPrompt, sharedBrief, title],
   );
 
-  const handleChatSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    submitBriefReply(draft);
-  };
-
-  const copyMessage = async (id: string, text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedMsgId(id);
-      emitWebToast("Copied response to clipboard");
-      window.setTimeout(() => setCopiedMsgId((cur) => (cur === id ? null : cur)), 1800);
-    } catch {
-      /* ignore clipboard error */
-    }
-  };
-
   const copyInvite = async () => {
-    if (!inviteLink) return;
+    if (!inviteLink || inviteLink.workspaceId !== (meeting.workspace_id ?? "")) return;
     try {
-      await navigator.clipboard.writeText(inviteLink);
+      await navigator.clipboard.writeText(inviteLink.url);
       setCopiedInvite(true);
       emitWebToast("Workspace invite link copied");
       window.setTimeout(() => setCopiedInvite(false), 1800);
@@ -1734,7 +1537,7 @@ export function MeetingPrepWorkspace({
                         }
                       }}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter") e.currentTarget.blur();
+                        if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) e.currentTarget.blur();
                       }}
                     />
                   )}
@@ -1846,7 +1649,7 @@ export function MeetingPrepWorkspace({
                         }
                       }}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter") e.currentTarget.blur();
+                        if (e.key === "Enter" && !e.nativeEvent.isComposing && e.keyCode !== 229) e.currentTarget.blur();
                       }}
                     />
                     {hasDetectedLink && (
@@ -2072,15 +1875,43 @@ export function MeetingPrepWorkspace({
                 </div>
               )}
 
-              {inviteLink && (
+              {inviteLink && inviteLink.workspaceId === (meeting.workspace_id ?? "") && (
                 <div className={styles.sheetDrawer}>
                   <LucianCopyInvite
-                    value={inviteLink}
+                    value={inviteLink.url}
                     copied={copiedInvite}
                     onClick={() => void copyInvite()}
                   />
                 </div>
               )}
+
+              <div className={`${styles.propRow} ${styles.propRowTop}`} aria-label="Meeting template">
+                <span className={styles.propKey}>
+                  <WebIcon name="sparkleSmall" size={14} />
+                  <span>Template</span>
+                </span>
+                <div className={styles.presetBlock}>
+                  <div className={styles.presetPills} role="group" aria-label="Meeting type preset">
+                    {MEETING_TYPE_PRESETS.map((preset) => {
+                      const active = preset.id === meetingType;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          className={`${styles.presetPill} ${active ? styles.presetPillActive : ""}`}
+                          aria-pressed={active}
+                          disabled={readOnly || savingMeetingType}
+                          title={preset.hint}
+                          onClick={() => void selectMeetingType(preset.id)}
+                        >
+                          {preset.shortLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <span className={styles.presetHint}>{activePreset.hint}</span>
+                </div>
+              </div>
 
               {(meeting.attendees?.length ?? 0) > 0 && (
                 <div className={`${styles.propRow} ${styles.propRowTop}`} aria-label="Attendees">
@@ -2456,6 +2287,7 @@ export function MeetingPrepWorkspace({
                 previewOpen={syncPreviewOpen}
                 onTogglePreview={setSyncPreviewOpen}
               />
+              <CarryoverFromPreviousCard carryover={carryover} onOpenMeeting={onOpenMeeting} />
               <PlannedLiveAssistGoal />
               <PlannedLiveAssistAgenda />
             </section>
@@ -2479,264 +2311,42 @@ export function MeetingPrepWorkspace({
 
       {/* ── Right Rail: Live Brief Assistant Chat ─────────────────────────── */}
       {!meetingsOnly && (
-        <aside className={styles.chatRail} aria-label="Brief Assistant chat">
-          <div className={styles.chatHead}>
-            <div className={styles.chatHeadTitle}>
-              <span className={styles.tinaOrb} aria-hidden="true">
-                <WebIcon name="tinaAsk" size={13} />
-              </span>
-              <div className={styles.chatHeadText}>
-                <strong>Brief Assistant</strong>
-                <span>
-                  {meeting.workspace_id
-                    ? `Team brief · ${shortWorkspaceLabel(meeting.workspace_id)}`
-                    : "Private brief · My Space"}
-                </span>
-              </div>
-            </div>
-            {(ownBrief || sharedBrief) && (
-              <span className={styles.detectedPill}>
-                <WebIcon name="check" size={11} />
-                <span>Brief ready</span>
-              </span>
-            )}
-          </div>
-
-          <div className={styles.chatBody}>
-            {messages.length === 0 ? (
-              <div className={styles.chatHero}>
-                <span className={styles.chatHeroIcon} aria-hidden="true">
-                  <WebIcon name="sparkleSmall" size={20} />
-                </span>
-                <h3>Prep with TINA, {firstName}</h3>
-                <p>
-                  Answer a few quick questions and watch your meeting brief appear live on the left.
-                </p>
-                <div className={styles.starterList}>
-                  <button
-                    type="button"
-                    className={`${styles.starterBtn} ${styles.starterBtnPrimary}`}
-                    disabled={busyAction || chatBusy || readOnly}
-                    onClick={() =>
-                      meeting.workspace_id
-                        ? void askForSharedBrief(meeting.workspace_id)
-                        : void startBriefChat()
-                    }
-                  >
-                    <WebIcon name="tinaAsk" size={14} />
-                    <span>
-                      {meeting.workspace_id
-                        ? sharedBrief
-                          ? "Update the team brief"
-                          : "Draft the team brief"
-                        : ownBrief
-                          ? "Update this brief"
-                          : "Start brief interview"}
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    className={styles.starterBtn}
-                    disabled={chatBusy}
-                    onClick={() =>
-                      void sendBriefPrompt(
-                        `Research the attendees and prior context in my knowledge base for "${headline}" and summarize what I should know before the meeting.`,
-                        { displayText: "Research attendees & past context" },
-                      )
-                    }
-                  >
-                    <WebIcon name="users" size={14} />
-                    <span>Research attendees</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={styles.starterBtn}
-                    disabled={chatBusy}
-                    onClick={() =>
-                      void sendBriefPrompt(
-                        `Suggest a focused 30-minute agenda and 3 key questions for "${headline}".`,
-                        { displayText: "Suggest a focused agenda" },
-                      )
-                    }
-                  >
-                    <WebIcon name="listChecks" size={14} />
-                    <span>Suggest a focused agenda</span>
-                  </button>
-                </div>
-              </div>
-            ) : (
-              messages.map((msg, idx) => {
-                const isStreamingThis = chatBusy && msg.role === "agent" && idx === messages.length - 1;
-                const retryPrev = () => {
-                  if (chatBusy) return;
-                  for (let i = idx - 1; i >= 0; i--) {
-                    const prev = messages[i];
-                    if (prev?.role === "user") {
-                      void sendBriefPrompt(prev.text, { displayText: prev.displayText });
-                      return;
-                    }
-                  }
-                };
-
-                if (msg.role === "user") {
-                  return (
-                    <div key={msg.id} className={`${styles.chatBubble} ${styles.chatBubbleUser}`}>
-                      {msg.displayText || msg.text}
-                    </div>
-                  );
-                }
-
-                return (
-                  <div key={msg.id} className={`${styles.chatBubble} ${styles.chatBubbleAgent}`}>
-                    <div className={styles.bubbleHead}>
-                      <span className={styles.tinaOrb} aria-hidden="true" style={{ width: 18, height: 18 }}>
-                        <WebIcon name="tinaAsk" size={10} />
-                      </span>
-                      <span>Tina AI</span>
-                      {msg.commit && (
-                        <span className={styles.commitPill}>
-                          <WebIcon name="check" size={10} />
-                          <span>Brief updated</span>
-                        </span>
-                      )}
-                    </div>
-
-                    {msg.ops && msg.ops.length > 0 && (
-                      <AgentActivitySteps ops={msg.ops} streaming={isStreamingThis && !msg.text} compact />
-                    )}
-
-                    {msg.approvals && msg.approvals.length > 0 && (
-                      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                        {msg.approvals.map((approval) => (
-                          <LucianToolApprovalCard
-                            key={approval.approval_id}
-                            approval={approval}
-                            onDecision={(id, decision) => void respondToApproval(id, decision)}
-                          />
-                        ))}
-                      </div>
-                    )}
-
-                    {msg.text ? (
-                      <div className={styles.bubbleProse}>
-                        <Markdown>{msg.text}</Markdown>
-                      </div>
-                    ) : isStreamingThis && !msg.error && !(msg.ops && msg.ops.length > 0) && !(msg.approvals && msg.approvals.length > 0) ? (
-                      <LucianThinkingText
-                        compact
-                        label={
-                          chatPhase === "reconnecting"
-                            ? "Reconnecting…"
-                            : chatPhase === "stalled"
-                              ? "Still working…"
-                              : chatPhase === "connecting"
-                                ? "Reading meeting context…"
-                                : "Drafting brief…"
-                        }
-                        lines={[
-                          `Preparing brief for ${headline}`,
-                          "Checking past meetings, people & workspace notes",
-                        ]}
-                      />
-                    ) : msg.stopped && !msg.error && !(msg.ops && msg.ops.length > 0) && !(msg.approvals && msg.approvals.length > 0) ? (
-                      <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: "var(--tw-text-3)" }}>
-                        <span>Response stopped.</span>
-                        {!chatBusy && (
-                          <button type="button" className={styles.btnGhost} onClick={retryPrev}>
-                            Retry
-                          </button>
-                        )}
-                      </div>
-                    ) : null}
-
-                    {msg.error && (
-                      <div
-                        className={styles.errorAlert}
-                        role="alert"
-                        style={{ padding: "8px 10px", ...(msg.text ? { marginTop: 8 } : {}) }}
-                      >
-                        <WebIcon name="alertTriangle" size={14} />
-                        <span style={{ flex: 1 }}>{msg.error}</span>
-                        {!chatBusy && (
-                          <button type="button" className={styles.btnGhost} onClick={retryPrev}>
-                            Retry
-                          </button>
-                        )}
-                      </div>
-                    )}
-
-                    {msg.text && !isStreamingThis && (
-                      <div className={styles.bubbleFooter}>
-                        <button
-                          type="button"
-                          className={styles.bubbleActionBtn}
-                          onClick={() => void copyMessage(msg.id, msg.text)}
-                        >
-                          <WebIcon name={copiedMsgId === msg.id ? "check" : "copy"} size={12} />
-                          <span>{copiedMsgId === msg.id ? "Copied" : "Copy"}</span>
-                        </button>
-                        <button
-                          type="button"
-                          className={styles.bubbleActionBtn}
-                          disabled={chatBusy}
-                          onClick={retryPrev}
-                        >
-                          <WebIcon name="refresh" size={12} />
-                          <span>Retry</span>
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                );
-              })
-            )}
-            <div ref={chatEndRef} />
-          </div>
-
-          <div className={styles.chatFoot}>
-            <form className={styles.composer} onSubmit={handleChatSubmit}>
-              <textarea
-                ref={composerRef}
-                rows={1}
-                value={draft}
-                disabled={chatBusy}
-                aria-label="Reply to Brief Assistant"
-                placeholder="Share goals, attendees, or edits for the brief…"
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey) {
-                    e.preventDefault();
-                    submitBriefReply(draft);
-                  }
-                }}
-              />
-              {chatBusy ? (
-                <button
-                  type="button"
-                  className={styles.stopBtn}
-                  aria-label="Stop generating"
-                  onClick={() => {
-                    inflightRef.current = null;
-                    writeScopedInflightTurn(prepScope, null);
-                    abortRef.current?.abort();
-                  }}
-                >
-                  <WebIcon name="stop" size={11} />
-                  <span>Stop</span>
-                </button>
-              ) : (
-                <button
-                  type="submit"
-                  className={styles.sendBtn}
-                  disabled={!draft.trim()}
-                  aria-label="Send message to Brief Assistant"
-                >
-                  <WebIcon name="sendUp" size={14} />
-                </button>
-              )}
-            </form>
-          </div>
-        </aside>
+        <BriefAssistantRail
+          meetingId={meeting.id}
+          workspaceId={meeting.workspace_id}
+          firstName={firstName}
+          headline={headline}
+          hasOwnBrief={Boolean(ownBrief)}
+          hasSharedBrief={Boolean(sharedBrief)}
+          readOnly={readOnly}
+          busyAction={busyAction}
+          chatBusy={chatBusy}
+          chatPhase={chatPhase}
+          messages={messages}
+          draft={draft}
+          onDraftChange={setDraft}
+          onStartPrimaryBrief={() =>
+            meeting.workspace_id
+              ? void askForSharedBrief(meeting.workspace_id)
+              : void startBriefChat()
+          }
+          onResearchAttendees={() =>
+            void sendBriefPrompt(
+              `Research the attendees and prior context in my knowledge base for "${headline}" and summarize what I should know before the meeting.`,
+              { displayText: "Research attendees & past context" },
+            )
+          }
+          onSuggestAgenda={() =>
+            void sendBriefPrompt(
+              `Suggest a focused 30-minute agenda and 3 key questions for "${headline}".${presetPromptClause}${carryoverPromptClause}`,
+              { displayText: "Suggest a focused agenda" },
+            )
+          }
+          onSubmitReply={(text) => void submitBriefReply(text)}
+          onStop={() => stopBriefStream(prepScope)}
+          onRetryPrompt={(prompt, displayText) => void sendBriefPrompt(prompt, { displayText })}
+          onApprovalDecision={(id, decision) => void respondToApproval(id, decision)}
+        />
       )}
     </div>
   );

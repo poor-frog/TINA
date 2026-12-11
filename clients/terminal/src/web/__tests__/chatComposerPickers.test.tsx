@@ -1,7 +1,7 @@
 /** Unit and integration tests for `@` mention catalog/filtering/context grounding,
  *  `/` slash commands, composer file attachments, and inline drawer/sidepanel parity. */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react";
 import {
   LucianMentionPopover,
   compileMentionContext,
@@ -18,8 +18,15 @@ import {
 import {
   buildMentionCatalog,
   formatAttachmentsPrompt,
+  friendlyMentionFileLabel,
   parsePromptContextBlocks,
+  saveReplyToKnowledge,
+  uploadComposerFiles,
 } from "../chatComposerUtils";
+import { LucianThinkingText } from "../lucian/LucianThinkingText";
+import { LucianUndoDeletePill } from "../lucian/LucianUndoDeletePill";
+import { LucianVoiceInputButton } from "../lucian/LucianVoiceInputButton";
+import { Markdown } from "../../ui-kit/Markdown";
 import type { MeetingMock } from "../../surfaces/meetingModel";
 import type { ChatStreamCallbacks } from "../../surfaces/chatStream";
 
@@ -400,10 +407,8 @@ describe("chatComposerPickers — component integration", () => {
         translationError=""
         onRetryTranslation={() => undefined}
         speakerFilter=""
-        questionsOnly={false}
         trackerFilter=""
         onClearSpeaker={() => undefined}
-        onClearQuestions={() => undefined}
         onClearTracker={() => undefined}
         playableSegmentIds={new Set()}
         activeSegmentId={null}
@@ -666,5 +671,184 @@ describe("chatComposerPickers — component integration", () => {
       />,
     );
     expect(pop.scrollTop).toBeGreaterThan(0);
+  });
+
+  it("renders Markdown links with escaped parentheses without crashing", () => {
+    const { container } = render(
+      <Markdown>{"See [Article](https://en.wikipedia.org/wiki/Foo_\\(bar\\)) for details."}</Markdown>,
+    );
+    const link = container.querySelector("a");
+    expect(link).not.toBeNull();
+    expect(link?.textContent).toBe("Article");
+    expect(link?.getAttribute("href")).toBe("https://en.wikipedia.org/wiki/Foo_(bar)");
+  });
+
+  it("cancels pending tool approvals and clears sidebar activity status when Stop is clicked", async () => {
+    const statuses: string[] = [];
+    mockStreamChatTurn.mockImplementation(
+      (_payload: unknown, callbacks: ChatStreamCallbacks, { signal }: { signal: AbortSignal }) => {
+        callbacks.onApprovalRequest?.({
+          type: "tool-approval-request",
+          approval_id: "appr-stop-1",
+          turn_id: "t-1",
+          server: "tina-email-send",
+          tool: "send",
+          title: "Send email",
+          description: "Send follow-up email",
+          message: "Allow sending?",
+          parameters: [],
+          expires_at: Date.now() + 60_000,
+        });
+        return new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+      },
+    );
+
+    render(
+      <AskTinaView
+        meetings={SAMPLE_MEETINGS}
+        initialPrompt={null}
+        onConsumeInitialPrompt={() => undefined}
+        onActivityChange={(status) => statuses.push(status)}
+      />,
+    );
+
+    const textarea = screen.getByLabelText("Message Ask Tina");
+    fireEvent.change(textarea, { target: { value: "Send follow-up" } });
+    fireEvent.submit(textarea.closest("form")!);
+
+    expect(await screen.findByRole("button", { name: "Approve once" })).toBeTruthy();
+    expect(statuses[statuses.length - 1]).toBe("approval");
+
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+
+    expect(await screen.findByText("Approval cancelled")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Approve once" })).toBeNull();
+    await waitFor(() => expect(statuses[statuses.length - 1]).toBe("idle"));
+  });
+
+  it("keeps LucianVoiceInputButton timer running when onToggle changes identity on parent rerenders", () => {
+    vi.useFakeTimers();
+    try {
+      const { rerender } = render(
+        <LucianVoiceInputButton recording onToggle={() => undefined} onCancel={() => undefined} />,
+      );
+      act(() => {
+        vi.advanceTimersByTime(1500);
+      });
+      rerender(
+        <LucianVoiceInputButton recording onToggle={() => undefined} onCancel={() => undefined} />,
+      );
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(screen.getByText("0:02")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("formats FastAPI array upload errors cleanly, rejects empty upload responses, and surfaces save commit_error", async () => {
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ detail: [{ loc: ["body", "files"], msg: "Unsupported file type" }] }), {
+          status: 422,
+          headers: { "Content-Type": "application/json" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ files: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+
+    const file = new File(["hello"], "test.txt", { type: "text/plain" });
+    await expect(uploadComposerFiles([file])).rejects.toThrow("Unsupported file type");
+    await expect(uploadComposerFiles([file])).rejects.toThrow(/without returning file paths/i);
+
+    mockSaveWorkspaceDocument.mockResolvedValueOnce({
+      sha256: "abc",
+      commit: null,
+      commit_error: "workspace locked",
+    });
+    await expect(saveReplyToKnowledge({ replyText: "Key summary" })).rejects.toThrow(/workspace locked/);
+  });
+
+  it("clears attachments, mentions, and schedule when starting a new conversation from sidebar", async () => {
+    render(
+      <AskTinaView
+        meetings={SAMPLE_MEETINGS}
+        initialPrompt={null}
+        onConsumeInitialPrompt={() => undefined}
+      />,
+    );
+    await waitFor(() => expect(mockListWorkspaceTree).toHaveBeenCalled());
+
+    const textarea = screen.getByLabelText("Message Ask Tina") as HTMLTextAreaElement;
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(fileInput, { target: { files: [new File(["pdf"], "spec.pdf", { type: "application/pdf" })] } });
+    expect(await screen.findByText("spec.pdf")).toBeTruthy();
+
+    fireEvent.change(textarea, { target: { value: "/schedule", selectionStart: 9 } });
+    fireEvent.keyDown(textarea, { key: "Escape" });
+    fireEvent.submit(textarea.closest("form")!);
+    expect(await screen.findByText(/Schedule: today/i)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "New conversation" }));
+    expect(screen.queryByText("spec.pdf")).toBeNull();
+    expect(screen.queryByText(/Schedule: today/i)).toBeNull();
+    expect(textarea.value).toBe("");
+  });
+
+  it("capitalizes Vietnamese markdown filenames without splitting diacritics, settles LucianThinkingText on done, and re-arms Undo fallback after hover", () => {
+    expect(friendlyMentionFileLabel("notes/kế-hoạch-dự-án.md")).toBe("Kế Hoạch Dự Án");
+    expect(friendlyMentionFileLabel("notes/architecture.md")).toBe("Architecture");
+
+    // LucianThinkingText: spin animation is preserved long enough for done=true to run the 750ms settle animation
+    const cancelSpy = vi.fn();
+    const animateSpy = vi.fn(() => ({ currentTime: 600, cancel: cancelSpy } as unknown as Animation));
+    const origAnimate = SVGElement.prototype.animate;
+    SVGElement.prototype.animate = animateSpy;
+    try {
+      const { rerender, unmount } = render(<LucianThinkingText label="Thinking…" done={false} />);
+      expect(animateSpy).toHaveBeenCalledTimes(1);
+      rerender(<LucianThinkingText label="Thinking…" done />);
+      expect(animateSpy).toHaveBeenCalledTimes(2);
+      expect(cancelSpy).toHaveBeenCalled();
+      unmount();
+    } finally {
+      SVGElement.prototype.animate = origAnimate;
+    }
+
+    // LucianUndoDeletePill: fallback timer re-arms on pointerLeave after firing while paused on hover
+    vi.useFakeTimers();
+    const origRaf = window.requestAnimationFrame;
+    window.requestAnimationFrame = vi.fn(() => 0);
+    try {
+      const onCommit = vi.fn();
+      render(
+        <LucianUndoDeletePill
+          pending={{ id: "s-hover", title: "Hover test", token: 1 }}
+          durationMs={500}
+          announcement=""
+          onUndo={() => undefined}
+          onCommit={onCommit}
+        />,
+      );
+      const pill = screen.getByTestId("lucian-undo-delete-pill");
+      fireEvent.pointerEnter(pill);
+      act(() => {
+        vi.advanceTimersByTime(700);
+      });
+      expect(onCommit).not.toHaveBeenCalled();
+      fireEvent.pointerLeave(pill);
+      act(() => {
+        vi.advanceTimersByTime(600);
+      });
+      expect(onCommit).toHaveBeenCalledWith("s-hover");
+    } finally {
+      window.requestAnimationFrame = origRaf;
+      vi.useRealTimers();
+    }
   });
 });

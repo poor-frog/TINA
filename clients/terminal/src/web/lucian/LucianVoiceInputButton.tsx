@@ -32,6 +32,10 @@ export function LucianVoiceInputButton({
 }: LucianVoiceInputButtonProps) {
   const [elapsedSec, setElapsedSec] = useState(0);
   const waveRef = useRef<HTMLSpanElement>(null);
+  const onToggleRef = useRef(onToggle);
+  onToggleRef.current = onToggle;
+  const onCancelRef = useRef(onCancel);
+  onCancelRef.current = onCancel;
 
   useEffect(() => {
     const waveEl = waveRef.current;
@@ -55,7 +59,7 @@ export function LucianVoiceInputButton({
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
-        (onCancel ?? onToggle)();
+        (onCancelRef.current ?? onToggleRef.current)();
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -90,7 +94,7 @@ export function LucianVoiceInputButton({
       window.removeEventListener("keydown", onKeyDown);
       if (raf) window.cancelAnimationFrame(raf);
     };
-  }, [recording, onCancel, onToggle]);
+  }, [recording]);
 
   return (
     <div className="ux u457" data-testid="lucian-voice-input">

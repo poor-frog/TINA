@@ -16,6 +16,14 @@ import { meetingSourceClock as clock } from "../surfaces/meetingWikiSource";
 import { invalidateDocLinkCaches, useOpenEntity } from "../ui-kit/docLinks";
 import styles from "./meetingDetail.module.css";
 
+async function readJsonSafe<T>(response: Response): Promise<T | null> {
+  try {
+    return (await response.json()) as T;
+  } catch {
+    return null;
+  }
+}
+
 interface VoiceDraft {
   id: string;
   kind: "task" | "decision";
@@ -106,9 +114,9 @@ function VoiceDraftItem({
           due: due || null,
         }),
       });
-      const value = (await response.json()) as { detail?: unknown };
+      const value = await readJsonSafe<{ detail?: unknown }>(response);
       if (!response.ok) {
-        throw new Error(typeof value.detail === "string" ? value.detail : "Could not save draft.");
+        throw new Error(typeof value?.detail === "string" ? value.detail : "Could not save draft.");
       }
       if (!active.current) return;
       if (status === "approved" && draft.kind === "task") {
@@ -517,9 +525,10 @@ function FactReviewRow({
   const status = item.review?.status || "pending";
   const hasUnsavedDraft = text !== base.text;
 
-  async function submitReview(nextStatus: "approved" | "discarded" | "pending") {
+  async function submitReview(nextStatus: "approved" | "discarded" | "pending", useEditedText = editing) {
     if (busy || !verified || item.stale || conflict) return;
-    if (!text.trim()) {
+    const payloadText = useEditedText ? text : current.text;
+    if (!payloadText.trim()) {
       setError("Enter text before saving this item.");
       return;
     }
@@ -533,14 +542,16 @@ function FactReviewRow({
           fact_id: item.fact.id,
           expected_fingerprint: item.fingerprint,
           expected_revision: base.revision,
-          text,
+          text: payloadText,
           status: nextStatus,
         }),
       });
-      const result = (await r.json()) as { revision?: number; text?: string; detail?: string };
-      if (!r.ok) throw new Error(result.detail || "Could not save review.");
-      const nextRev = typeof result.revision === "number" ? result.revision : base.revision + 1;
-      const nextText = typeof result.text === "string" ? result.text : text;
+      const result = await readJsonSafe<{ revision?: number; text?: string; detail?: unknown }>(r);
+      if (!r.ok) {
+        throw new Error(typeof result?.detail === "string" ? result.detail : "Could not save review.");
+      }
+      const nextRev = typeof result?.revision === "number" ? result.revision : base.revision + 1;
+      const nextText = typeof result?.text === "string" ? result.text : payloadText;
       setBase({ revision: nextRev, text: nextText });
       setText(nextText);
       setEditing(false);
@@ -812,9 +823,15 @@ export function MeetingFactReviewsCard({
       window.removeEventListener("tina:transcript-corrected", onRevision);
       window.removeEventListener("focus", refresh);
     };
-  }, [defaultExpanded, load, meetingId, valid]);
+    // Intentionally omit defaultExpanded so switching Notes <-> Action Items never wipes in-progress drafts.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [load, meetingId, valid]);
 
-  if (!valid || items.length === 0) return null;
+  useEffect(() => {
+    if (defaultExpanded) setExpanded(true);
+  }, [defaultExpanded]);
+
+  if (!valid || (items.length === 0 && !loadError)) return null;
 
   const pendingCount = items.filter((it) => (it.review?.status || "pending") === "pending").length;
 
@@ -824,28 +841,37 @@ export function MeetingFactReviewsCard({
   };
 
   const countLabel =
-    pendingCount > 0
-      ? pendingCount === items.length
-        ? `${pendingCount} pending`
-        : `${pendingCount} of ${items.length} pending`
-      : `${items.length} reviewed`;
+    items.length === 0 && loadError
+      ? "Sync error"
+      : pendingCount > 0
+        ? pendingCount === items.length
+          ? `${pendingCount} pending`
+          : `${pendingCount} of ${items.length} pending`
+        : `${items.length} reviewed`;
 
   return (
     <section className={styles.docSection} aria-label="Decisions and tasks to review">
       <div className={styles.docSectionHead}>
-        <button
-          type="button"
-          className={styles.reviewSectionToggle}
-          aria-expanded={expanded}
-          onClick={() => setExpanded((v) => !v)}
-        >
-          <WebIcon name={expanded ? "chevronDown" : "chevronRight"} size={14} />
-          <h2>Decisions &amp; tasks</h2>
-        </button>
+        <h2 className={styles.reviewSectionHeading}>
+          <button
+            type="button"
+            className={styles.reviewSectionToggle}
+            aria-expanded={expanded}
+            onClick={() => setExpanded((v) => !v)}
+          >
+            <WebIcon name={expanded ? "chevronDown" : "chevronRight"} size={14} />
+            <span>Decisions &amp; tasks</span>
+          </button>
+        </h2>
         <span className={pendingCount > 0 ? styles.reviewCountPending : styles.reviewCount}>
           {countLabel}
         </span>
       </div>
+      {(expanded || pendingCount > 0) && (
+        <p className={styles.citedMetaText}>
+          Extracted from transcript for review — approving saves to meeting memory.
+        </p>
+      )}
 
       {loadError && (
         <p role="alert" className={styles.citedWarnText}>

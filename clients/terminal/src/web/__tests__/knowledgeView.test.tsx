@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, render, screen, fireEvent, waitFor, cleanup, within } from "@testing-library/react";
 import { KnowledgeView } from "../KnowledgeView";
+import { LucianGlidingTooltipGroup } from "../lucian/LucianGlidingTooltip";
+import { LucianScrollToc } from "../lucian/LucianScrollToc";
 import {
   buildNewPageTemplate,
   categorizePath,
@@ -724,7 +726,7 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
 
     // Advanced GitHub Sync is collapsed by default for non-tech users
     expect(screen.queryByText(/GitHub connected/i)).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: /Advanced · GitHub Sync/i }));
+    fireEvent.click(screen.getByRole("button", { name: /GitHub Sync/i }));
     expect(screen.getByText(/GitHub connected \(••••9f2a\)/i)).toBeTruthy();
 
     // Turning ON Developer view reveals raw file tree (CLAUDE.md), commit SHA, and unified diff
@@ -750,12 +752,12 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
       expect(screen.getByRole("heading", { name: "My Space" })).toBeTruthy();
     });
 
-    // Open "Create a new page" modal
+    // Open #475 Morphing New menu -> pick Person -> opens "Create a new page" modal preselected to Person
     fireEvent.click(screen.getByRole("button", { name: /^New page$/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Person/i }));
     const dialog = await screen.findByRole("dialog", { name: /Create new page/i });
 
-    // Select Person template and try an already-existing person ("Alice") -> inline error INSIDE dialog
-    fireEvent.click(within(dialog).getByRole("button", { name: /Person/i }));
+    // Try an already-existing person ("Alice") -> inline error INSIDE dialog
     const titleInput = within(dialog).getByLabelText("Page title");
     fireEvent.change(titleInput, { target: { value: "Alice" } });
     fireEvent.click(within(dialog).getByRole("button", { name: /Create page/i }));
@@ -1017,5 +1019,890 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
       expect(screen.queryByRole("dialog", { name: /Leave Team Gamma/i })).toBeNull();
     });
     expect(state.calls.some((c) => c.method === "POST" && c.url.endsWith("/api/workspace/team-gamma/leave"))).toBe(true);
+  });
+
+  it("delivers Lucian Package A across Knowledge Hub (#037 switcher, #415 breadcrumb fold, #275 TOC, #437 tooltips, #039 tabs, #220 quote)", async () => {
+    render(<KnowledgeView onAskTina={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "My Space" })).toBeTruthy();
+    });
+
+    // #037 Space Switcher keyboard navigation: open -> ArrowDown -> Escape restores trigger focus
+    const switcher = screen.getByTestId("lucian-space-switcher");
+    const trigger = within(switcher).getByRole("button", { name: /Switch space/i });
+    fireEvent.click(trigger);
+    expect(switcher.className).toContain("is-open");
+    fireEvent.keyDown(switcher, { key: "ArrowDown" });
+    expect(document.activeElement?.getAttribute("role")).toBe("menuitem");
+    fireEvent.keyDown(switcher, { key: "Escape" });
+    expect(switcher.className).not.toContain("is-open");
+    expect(document.activeElement).toBe(trigger);
+
+    // Open Space Home (2 headings: Architecture + Next Steps) -> #275 Scroll TOC + #437 tooltips + #220 quote tooltip
+    fireEvent.click(screen.getAllByRole("button", { name: /Space Home/i })[0]);
+    const toc = await screen.findByTestId("lucian-scroll-toc");
+    expect(within(toc).getByText("On this page")).toBeTruthy();
+    const archBtn = within(toc).getByRole("button", { name: "Architecture" });
+    const nextBtn = within(toc).getByRole("button", { name: "Next Steps" });
+    expect(archBtn.getAttribute("aria-current")).toBe("true");
+    fireEvent.click(nextBtn);
+    expect(nextBtn.getAttribute("aria-current")).toBe("true");
+
+    // #437 Gliding tooltips on history & page actions
+    expect(screen.getByTestId("knowledge-history-tooltips")).toBeTruthy();
+    const actionTips = screen.getByTestId("knowledge-action-tooltips");
+    const editBtn = within(actionTips).getByRole("button", { name: /^Edit$/i });
+    expect(editBtn.getAttribute("data-u437-tip")).toBe("Edit page");
+    fireEvent.pointerOver(editBtn, { pointerType: "mouse" });
+    await waitFor(() => {
+      const tip = within(actionTips).getByRole("tooltip", { hidden: true });
+      expect(tip.className).toContain("is-on");
+      expect(tip.textContent).toContain("Edit page");
+    });
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(within(actionTips).getByRole("tooltip", { hidden: true }).className).not.toContain("is-on");
+    });
+
+    // #220 Selection quote-share tooltip on Markdown reader -> Ask Tina opens Copilot with quote
+    const mdxDoc = screen.getByTestId("mdx-doc");
+    const textNode = mdxDoc.firstChild;
+    expect(textNode).toBeTruthy();
+    const fakeRect = { top: 220, bottom: 242, left: 160, right: 320, width: 160, height: 22, x: 160, y: 220, toJSON: () => ({}) };
+    const fakeRange = {
+      getClientRects: () => [fakeRect],
+      getBoundingClientRect: () => fakeRect,
+    };
+    const selSpy = vi.spyOn(window, "getSelection").mockReturnValue({
+      isCollapsed: false,
+      rangeCount: 1,
+      anchorNode: textNode,
+      focusNode: textNode,
+      toString: () => "Welcome to TINA Knowledge Hub",
+      getRangeAt: () => fakeRange,
+      removeAllRanges: vi.fn(),
+    } as unknown as Selection);
+    fireEvent.mouseUp(mdxDoc);
+    const quoteTip = await screen.findByRole("toolbar", { name: "Quote tools" });
+    fireEvent.click(within(quoteTip).getByRole("button", { name: /Ask Tina/i }));
+    selSpy.mockRestore();
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Ask Tina assistant/i)).toBeTruthy();
+    });
+    // Close copilot to continue checking Breadcrumb & Editor tabs
+    fireEvent.click(within(actionTips).getByRole("button", { name: /^Ask Tina$/i }));
+
+    // #415 Breadcrumb folds deep Developer-view paths (>= 4 steps) behind `…` and expands on click
+    fireEvent.click(screen.getAllByRole("button", { name: /Alice/i })[0]);
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Alice Nguyen" })).toBeTruthy();
+    });
+    const crumbNav = screen.getByTestId("lucian-breadcrumb");
+    expect(within(crumbNav).queryByRole("button", { name: /Show .* hidden/i })).toBeNull();
+    fireEvent.click(screen.getByRole("switch", { name: /Developer view/i }));
+    const expandMoreBtn = await within(crumbNav).findByRole("button", { name: /Show 3 hidden steps/i });
+    expect(expandMoreBtn.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(expandMoreBtn);
+    expect(within(crumbNav).getByRole("button", { name: "entities" })).toBeTruthy();
+
+    // #039 Sliding pill tabs inside KnowledgeDocEditor (Write / Split / Preview / Raw)
+    fireEvent.click(within(actionTips).getByRole("button", { name: /^Edit$/i }));
+    const modeTablist = screen.getByRole("tablist", { name: "Editor view mode" });
+    const previewTab = within(modeTablist).getByRole("tab", { name: "Preview" });
+    const rawTab = within(modeTablist).getByRole("tab", { name: "Raw" });
+    expect(within(modeTablist).getByRole("tab", { name: "Write" }).getAttribute("aria-selected")).toBe("true");
+    fireEvent.click(previewTab);
+    expect(previewTab.getAttribute("aria-selected")).toBe("true");
+    fireEvent.click(rawTab);
+    expect(rawTab.getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("renders #439 skeletons while loading and #440 empty state with CTAs for an empty editable space", async () => {
+    const fallback = vi.mocked(fetch).getMockImplementation()!;
+    let resolveTree!: (res: Response) => void;
+    const pendingTree = new Promise<Response>((resolve) => {
+      resolveTree = resolve;
+    });
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.includes("/api/workspace/tree") && !url.includes("slug=")) {
+        return pendingTree;
+      }
+      return fallback(input, init);
+    });
+
+    render(<KnowledgeView onAskTina={vi.fn()} />);
+    // #439 Skeleton list appears while workspace library is loading
+    const skeletons = await screen.findAllByTestId("lucian-skeleton-list");
+    expect(skeletons.length).toBeGreaterThan(0);
+
+    // Resolve with only system files -> empty editable space shows #440 LucianEmptyState
+    resolveTree(Response.json({ files: ["CLAUDE.md"] }));
+    const emptyState = await screen.findByTestId("knowledge-empty-state");
+    expect(emptyState.textContent).toContain("This space is empty");
+    expect(within(emptyState).getByRole("button", { name: "Upload a file" })).toBeTruthy();
+
+    // Clicking primary CTA opens the Create new page dialog
+    fireEvent.click(within(emptyState).getByRole("button", { name: "Create first page" }));
+    expect(await screen.findByRole("dialog", { name: /Create new page/i })).toBeTruthy();
+  });
+
+  it("regression: clamps #437 tooltips inside overflow-hidden ancestor, syncs #275 marker on click/docKey, supports #037 Home/End/ArrowUp, #039 context tabs, and preserves #220 quote when Copilot is busy", async () => {
+    // 1. P0 regression: #437 clamps horizontally against overflow-x: hidden ancestor (e.g. .main next to open Copilot Drawer)
+    const { unmount: unmountTip } = render(
+      <div data-testid="clip-parent" style={{ overflowX: "hidden" }}>
+        <LucianGlidingTooltipGroup placement="bottom" testId="clip-tip-group">
+          <button type="button" data-u437-tip="Page options">
+            More
+          </button>
+        </LucianGlidingTooltipGroup>
+      </div>,
+    );
+    const clipParent = screen.getByTestId("clip-parent");
+    const tipGroup = screen.getByTestId("clip-tip-group");
+    const moreBtn = within(tipGroup).getByRole("button", { name: "More" });
+    const tipEl = within(tipGroup).getByRole("tooltip", { hidden: true });
+    vi.spyOn(clipParent, "getBoundingClientRect").mockReturnValue({
+      left: 272, right: 1060, top: 0, bottom: 800, width: 788, height: 800, x: 272, y: 0, toJSON: () => ({}),
+    });
+    vi.spyOn(tipGroup, "getBoundingClientRect").mockReturnValue({
+      left: 860, right: 1040, top: 10, bottom: 42, width: 180, height: 32, x: 860, y: 10, toJSON: () => ({}),
+    });
+    vi.spyOn(moreBtn, "getBoundingClientRect").mockReturnValue({
+      left: 1012, right: 1040, top: 10, bottom: 38, width: 28, height: 28, x: 1012, y: 10, toJSON: () => ({}),
+    });
+    Object.defineProperty(tipGroup, "offsetWidth", { value: 180, configurable: true });
+    Object.defineProperty(tipEl, "offsetWidth", { value: 104, configurable: true });
+    Object.defineProperty(tipEl, "offsetHeight", { value: 30, configurable: true });
+    fireEvent.pointerOver(moreBtn, { pointerType: "mouse" });
+    await waitFor(() => {
+      expect(tipEl.className).toContain("is-on");
+    });
+    const clampedX = Number.parseFloat(tipEl.style.getPropertyValue("--x"));
+    // 860 + clampedX + 104 must stay <= 1060 - 8 = 1052 -> clampedX <= 88
+    expect(clampedX).toBeLessThanOrEqual(88.1);
+    expect(860 + clampedX + 104).toBeLessThanOrEqual(1052.1);
+    unmountTip();
+
+    // 2. P1 regression: #275 immediately syncs vertical marker on click (even with zero scroll), passes heading index for duplicates, and resets on docKey change
+    const onSelectHeading = vi.fn();
+    const scEl = document.createElement("div");
+    const contentEl = document.createElement("div");
+    contentEl.innerHTML = "<h2>Overview</h2><h2>Notes</h2><h2>Notes</h2>";
+    const scRef = { current: scEl };
+    const contentRef = { current: contentEl };
+    const dupHeadings = [
+      { text: "Overview", level: 2 },
+      { text: "Notes", level: 2 },
+      { text: "Notes", level: 2 },
+    ];
+    const { rerender: rerenderToc, unmount: unmountToc } = render(
+      <LucianScrollToc
+        headings={dupHeadings}
+        scrollContainerRef={scRef}
+        contentRef={contentRef}
+        docKey="doc-a.md"
+        onSelectHeading={onSelectHeading}
+      />,
+    );
+    const tocNav = screen.getByTestId("lucian-scroll-toc");
+    const listItems = tocNav.querySelectorAll("li:not(.u275-mk)");
+    listItems.forEach((li, idx) => {
+      Object.defineProperty(li, "offsetTop", { value: idx * 30, configurable: true });
+      Object.defineProperty(li, "offsetHeight", { value: 26, configurable: true });
+    });
+    const notesBtns = within(tocNav).getAllByRole("button", { name: "Notes" });
+    fireEvent.click(notesBtns[1]);
+    expect(onSelectHeading).toHaveBeenCalledWith("Notes", 2);
+    expect(notesBtns[1].getAttribute("aria-current")).toBe("true");
+    const marker = tocNav.querySelector<HTMLElement>(".u275-mk")!;
+    expect(marker.style.transform).toBe("translateY(60px)");
+    expect(marker.style.opacity).toBe("1");
+
+    // Switching docKey with identical heading list resets active heading back to 0
+    rerenderToc(
+      <LucianScrollToc
+        headings={dupHeadings}
+        scrollContainerRef={scRef}
+        contentRef={contentRef}
+        docKey="doc-b.md"
+        onSelectHeading={onSelectHeading}
+      />,
+    );
+    await waitFor(() => {
+      expect(within(tocNav).getByRole("button", { name: "Overview" }).getAttribute("aria-current")).toBe("true");
+    });
+    unmountToc();
+
+    // 3. P1 regressions inside KnowledgeView:
+    //    - #037 ArrowUp opens & focuses last item, Home/End jump cleanly
+    //    - #039 Outline / Sources sliding tabs on meeting-sourced note
+    //    - #415 Normal-view category crumb is static (non-button)
+    //    - #220 quote preserves prompt in composer input when Copilot is busy streaming
+    const answer = "b".repeat(32);
+    const meetingPath = `wiki/meetings/17/${answer}.md`;
+    const fallback = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.startsWith("/api/workspace/tree") && !url.includes("slug=")) {
+        return Promise.resolve(Response.json({ files: [meetingPath, "kg/entities/person/alice.md"] }));
+      }
+      if (url.startsWith("/api/workspace/document") && url.includes(answer)) {
+        return Promise.resolve(
+          Response.json({
+            content: "# Sprint sync\n\n## Decisions\nShip on Friday.",
+            sha256: "d".repeat(64),
+            writable: true,
+          }),
+        );
+      }
+      if (url === `/api/workspace/meeting-knowledge/17/answers/${answer}`) {
+        return Promise.resolve(Response.json({ stale: false, sources: [] }));
+      }
+      return fallback(input, init);
+    });
+    // Hold Copilot turn in-flight so abortRef.current is active
+    mockStreamChatTurn.mockImplementation(
+      (_req: unknown, _cbs: ChatStreamCallbacks, opts?: { signal: AbortSignal }) =>
+        new Promise((resolve) => {
+          opts?.signal.addEventListener(
+            "abort",
+            () => resolve({ sawVisibleOutput: false, terminal: false, aborted: true }),
+            { once: true },
+          );
+        }),
+    );
+
+    render(<KnowledgeView onAskTina={vi.fn()} meetings={[{ id: "17", title: "Sprint sync" }]} />);
+    await screen.findByRole("heading", { name: "Sprint sync" });
+
+    // #037 ArrowUp -> opens and focuses last menuitem ("Create new space"); Home -> first ("My Space"); End -> last
+    const switcher = screen.getByTestId("lucian-space-switcher");
+    const switcherTrigger = within(switcher).getByRole("button", { name: /Switch space/i });
+    fireEvent.keyDown(switcherTrigger, { key: "ArrowUp" });
+    expect(switcher.className).toContain("is-open");
+    await waitFor(() => {
+      expect(document.activeElement?.textContent).toContain("Create new space");
+    });
+    fireEvent.keyDown(switcher, { key: "Home" });
+    expect(document.activeElement?.textContent).toContain("My Space");
+    fireEvent.keyDown(switcher, { key: "End" });
+    expect(document.activeElement?.textContent).toContain("Create new space");
+    fireEvent.keyDown(switcher, { key: "Escape" });
+
+    // Open meeting-sourced note -> #039 Outline / Sources sliding tabs & #415 static category crumb
+    fireEvent.click(screen.getByRole("button", { name: "Open meeting note" }));
+    const contextTablist = await screen.findByRole("tablist", { name: "Page context view" });
+    const sourcesTab = within(contextTablist).getByRole("tab", { name: "Sources" });
+    expect(within(contextTablist).getByRole("tab", { name: "Outline" }).getAttribute("aria-selected")).toBe("true");
+    fireEvent.click(sourcesTab);
+    expect(sourcesTab.getAttribute("aria-selected")).toBe("true");
+    const crumbNav = screen.getByTestId("lucian-breadcrumb");
+    expect(within(crumbNav).queryByRole("button", { name: "Meeting Notes" })).toBeNull();
+    expect(within(crumbNav).getByText("Meeting Notes")).toBeTruthy();
+
+    // Open Copilot, start an in-flight turn, then select a quote via #220 -> preserved in composer textarea
+    fireEvent.click(within(screen.getByTestId("knowledge-action-tooltips")).getByRole("button", { name: /^Ask Tina$/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Summarize page/i }));
+    await waitFor(() => {
+      expect(mockStreamChatTurn).toHaveBeenCalledTimes(1);
+    });
+    const mdxDoc = screen.getByTestId("mdx-doc");
+    const textNode = mdxDoc.firstChild!;
+    const fakeRect = { top: 220, bottom: 242, left: 160, right: 320, width: 160, height: 22, x: 160, y: 220, toJSON: () => ({}) };
+    const selSpy = vi.spyOn(window, "getSelection").mockReturnValue({
+      isCollapsed: false,
+      rangeCount: 1,
+      anchorNode: textNode,
+      focusNode: textNode,
+      toString: () => "Ship on Friday",
+      getRangeAt: () => ({ getClientRects: () => [fakeRect], getBoundingClientRect: () => fakeRect }),
+      removeAllRanges: vi.fn(),
+    } as unknown as Selection);
+    fireEvent.mouseUp(mdxDoc);
+    const quoteTip = await screen.findByRole("toolbar", { name: "Quote tools" });
+    fireEvent.click(within(quoteTip).getByRole("button", { name: /Ask Tina/i }));
+    selSpy.mockRestore();
+    await waitFor(() => {
+      const copilot = screen.getByLabelText(/Ask Tina assistant/i);
+      const input = copilot.querySelector<HTMLTextAreaElement>("textarea");
+      expect(input?.value).toContain("Ship on Friday");
+    });
+  });
+
+  it("delivers Lucian Package B (#475 morphing New menu, #032 drag overlay, #075 per-file upload progress & retry, #128 editor Find & Replace)", async () => {
+    const fallback = vi.mocked(fetch).getMockImplementation()!;
+    let failFirstPdf = true;
+    let uploadCalls = 0;
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.startsWith("/api/workspace/upload")) {
+        uploadCalls += 1;
+        const body = init?.body as FormData | undefined;
+        const uploaded = body?.get("files") as File | null;
+        const fname = uploaded?.name ?? "file.txt";
+        if (fname.endsWith(".pdf") && failFirstPdf) {
+          failFirstPdf = false;
+          return Promise.resolve(Response.json({ detail: "Temporary upload error" }, { status: 500 }));
+        }
+        return Promise.resolve(Response.json({ files: [{ name: fname, path: `uploads/${fname}` }] }));
+      }
+      return fallback(input, init);
+    });
+
+    render(<KnowledgeView onAskTina={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "My Space" })).toBeTruthy();
+    });
+
+    // 1. #475 Morphing New page pill opens via ArrowDown/click, highlights with keyboard, closes on Escape, and opens Project modal
+    const heroMenu = screen.getByTestId("knowledge-hero-new-menu");
+    const newBtn = within(heroMenu).getByRole("button", { name: /^New page$/i });
+    fireEvent.click(newBtn);
+    expect(heroMenu.className).toContain("is-open");
+    const projectItem = await within(heroMenu).findByRole("menuitem", { name: /Project/i });
+    fireEvent.keyDown(within(heroMenu).getByRole("menu"), { key: "Escape" });
+    expect(heroMenu.className).not.toContain("is-open");
+    expect(document.activeElement).toBe(newBtn);
+    fireEvent.click(newBtn);
+    fireEvent.click(projectItem);
+    const projectDialog = await screen.findByRole("dialog", { name: /Create new page/i });
+    expect(within(projectDialog).getByRole("button", { name: /Project/i }).className).toContain("templateCardActive");
+    fireEvent.click(within(projectDialog).getByRole("button", { name: /Cancel/i }));
+
+    // 2. #032 Marching-ants drop overlay appears on dragEnter with Files and clears on drop
+    const shell = heroMenu.closest("div[class*='shell']") as HTMLElement;
+    fireEvent.dragEnter(shell, { dataTransfer: { types: ["Files"] } });
+    const dropOverlay = screen.getByTestId("lucian-upload-drop-overlay");
+    expect(dropOverlay.textContent).toContain("Drop files into My Space");
+
+    // 3. #075 Per-file upload progress panel shows partial success + failure with real per-file Retry, fold/unfold, and dismiss
+    const okFile = new File(["hello"], "notes.md", { type: "text/markdown" });
+    const badFile = new File(["pdfdata"], "roadmap.pdf", { type: "application/pdf" });
+    fireEvent.drop(shell, { dataTransfer: { types: ["Files"], files: [okFile, badFile] } });
+    expect(screen.queryByTestId("lucian-upload-drop-overlay")).toBeNull();
+
+    const uploadPanel = await screen.findByTestId("lucian-upload-progress");
+    await waitFor(() => {
+      expect(uploadPanel.textContent).toContain("1 file failed");
+      expect(within(uploadPanel).getByRole("button", { name: "Retry roadmap.pdf" })).toBeTruthy();
+    });
+    expect(uploadCalls).toBe(2);
+
+    // Fold and unfold the upload panel header
+    const panelHeader = within(uploadPanel).getByRole("button", { name: /1 file failed/i });
+    fireEvent.click(panelHeader);
+    expect(uploadPanel.className).toContain("is-fold");
+    fireEvent.click(panelHeader);
+    expect(uploadPanel.className).not.toContain("is-fold");
+
+    // Retry failed file -> succeeds and turns panel to is-done, then dismiss cleanly
+    fireEvent.click(within(uploadPanel).getByRole("button", { name: "Retry roadmap.pdf" }));
+    await waitFor(() => {
+      expect(uploadPanel.className).toContain("is-done");
+      expect(uploadPanel.textContent).toContain("Uploaded 2 files");
+    });
+    expect(uploadCalls).toBe(3);
+    fireEvent.click(within(uploadPanel).getByRole("button", { name: "Dismiss upload panel" }));
+    expect(screen.queryByTestId("lucian-upload-progress")).toBeNull();
+
+    // 4. #128 Find & Replace inside KnowledgeDocEditor (Ctrl+F, match count, <mark> preview, Match case, Replace, Replace all, Esc)
+    fireEvent.click(screen.getAllByRole("button", { name: /Space Home/i })[0]);
+    await screen.findByTestId("lucian-scroll-toc");
+    // Left rail also exposes #475 compact New page menu when viewing a page
+    expect(screen.getByTestId("knowledge-rail-new-menu")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Edit$/i }));
+    const editor = screen.getByLabelText(/Page content editor/i) as HTMLTextAreaElement;
+    fireEvent.change(editor, {
+      target: { value: "Review TINA architecture.\nShare tina notes.\nUpdate TINA roadmap." },
+    });
+    fireEvent.keyDown(editor, { key: "f", ctrlKey: true });
+    const findBar = await screen.findByTestId("lucian-find-replace");
+    const findInput = within(findBar).getByLabelText("Find");
+    const replaceInput = within(findBar).getByLabelText("Replace with");
+
+    fireEvent.change(findInput, { target: { value: "TINA" } });
+    expect(findBar.textContent).toContain("1 / 3");
+    expect(findBar.querySelector("mark")?.textContent).toBe("TINA");
+
+    // Match case narrows from 3 matches to 2 uppercase matches
+    fireEvent.click(within(findBar).getByRole("button", { name: "Match case" }));
+    expect(findBar.textContent).toContain("1 / 2");
+
+    // Single Replace replaces first uppercase match only
+    fireEvent.change(replaceInput, { target: { value: "MeetTINA" } });
+    fireEvent.click(within(findBar).getByRole("button", { name: /^Replace$/i }));
+    expect(editor.value).toBe("Review MeetTINA architecture.\nShare tina notes.\nUpdate TINA roadmap.");
+
+    // Turn Match case off and Replace all remaining matches
+    fireEvent.click(within(findBar).getByRole("button", { name: "Match case" }));
+    fireEvent.change(findInput, { target: { value: "tina" } });
+    fireEvent.change(replaceInput, { target: { value: "Atlas" } });
+    fireEvent.click(within(findBar).getByRole("button", { name: "Replace all" }));
+    expect(editor.value).toBe("Review MeetAtlas architecture.\nShare Atlas notes.\nUpdate Atlas roadmap.");
+
+    // Escape closes Find & Replace and refocuses editor
+    fireEvent.keyDown(findBar, { key: "Escape" });
+    expect(screen.queryByTestId("lucian-find-replace")).toBeNull();
+    expect(document.activeElement).toBe(editor);
+  });
+
+  it("regression (Pkg B): keeps focus in #128 Find on Enter, advances Replace past self-containing match, preserves replaced status, caps upload concurrency <= 3 for 10 files, clears #032 on Escape/dragend, and sets inert on folded #075", async () => {
+    const fallback = vi.mocked(fetch).getMockImplementation()!;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.startsWith("/api/workspace/upload")) {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        const body = init?.body as FormData | undefined;
+        const uploaded = body?.get("files") as File | null;
+        const fname = uploaded?.name ?? "file.txt";
+        return new Promise<Response>((resolve) => {
+          window.setTimeout(() => {
+            inFlight -= 1;
+            resolve(Response.json({ files: [{ name: fname, path: `uploads/${fname}` }] }));
+          }, 10);
+        });
+      }
+      return fallback(input, init);
+    });
+
+    render(<KnowledgeView onAskTina={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "My Space" })).toBeTruthy();
+    });
+
+    // P1 #5: Opening #475 New menu closes an open #037 Space Switcher so popovers never overlap
+    const switcher = screen.getByTestId("lucian-space-switcher");
+    fireEvent.click(within(switcher).getByRole("button", { name: /Switch space/i }));
+    expect(switcher.className).toContain("is-open");
+    const heroMenu = screen.getByTestId("knowledge-hero-new-menu");
+    fireEvent.click(within(heroMenu).getByRole("button", { name: /^New page$/i }));
+    expect(heroMenu.className).toContain("is-open");
+    expect(switcher.className).not.toContain("is-open");
+    fireEvent.keyDown(within(heroMenu).getByRole("menu"), { key: "Escape" });
+
+    // P1 #4: #032 drop overlay clears cleanly on Escape or window dragend even if dragleave never fires
+    const shell = heroMenu.closest("div[class*='shell']") as HTMLElement;
+    fireEvent.dragEnter(shell, { dataTransfer: { types: ["Files"] } });
+    expect(screen.getByTestId("lucian-upload-drop-overlay")).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByTestId("lucian-upload-drop-overlay")).toBeNull();
+    fireEvent.dragEnter(shell, { dataTransfer: { types: ["Files"] } });
+    expect(screen.getByTestId("lucian-upload-drop-overlay")).toBeTruthy();
+    fireEvent(window, new Event("dragend"));
+    expect(screen.queryByTestId("lucian-upload-drop-overlay")).toBeNull();
+
+    // P0 #2 + P1 #5: Dropping 10 files caps concurrency <= 3, retains all 10 tasks in #075, sets inert when folded, and auto-unfolds on next batch
+    const tenFiles = Array.from({ length: 10 }, (_, idx) => new File([`body-${idx}`], `doc-${idx + 1}.txt`));
+    fireEvent.drop(shell, { dataTransfer: { types: ["Files"], files: tenFiles } });
+    const uploadPanel = await screen.findByTestId("lucian-upload-progress");
+    await waitFor(() => {
+      expect(uploadPanel.className).toContain("is-done");
+      expect(uploadPanel.textContent).toContain("Uploaded 10 files");
+    });
+    expect(maxInFlight).toBeLessThanOrEqual(3);
+    expect(maxInFlight).toBeGreaterThanOrEqual(2);
+
+    // Fold panel -> .u075-body gets aria-hidden & inert; dropping a new file auto-unfolds panel
+    fireEvent.click(within(uploadPanel).getByRole("button", { name: /Uploaded 10 files/i }));
+    expect(uploadPanel.className).toContain("is-fold");
+    const panelBody = uploadPanel.querySelector<HTMLElement>(".u075-body")!;
+    expect(panelBody.getAttribute("aria-hidden")).toBe("true");
+    expect(panelBody.hasAttribute("inert")).toBe(true);
+    fireEvent.drop(shell, { dataTransfer: { types: ["Files"], files: [new File(["extra"], "extra.md")] } });
+    await waitFor(() => {
+      expect(uploadPanel.className).not.toContain("is-fold");
+    });
+
+    // P0 #1 + P1 #3 + P2 #6: #128 Find & Replace keeps focus on Enter, does not pop #140, advances Replace past self-containing replacement, preserves status, and refocuses on 2nd Ctrl+F
+    fireEvent.click(screen.getAllByRole("button", { name: /Space Home/i })[0]);
+    await screen.findByTestId("lucian-scroll-toc");
+    fireEvent.click(screen.getByRole("button", { name: /^Edit$/i }));
+    const editor = screen.getByLabelText(/Page content editor/i) as HTMLTextAreaElement;
+    fireEvent.change(editor, { target: { value: "Review TINA plan.\nShip TINA today." } });
+
+    fireEvent.keyDown(editor, { key: "f", ctrlKey: true });
+    const findBar = await screen.findByTestId("lucian-find-replace");
+    const findInput = within(findBar).getByLabelText("Find") as HTMLInputElement;
+    const replaceInput = within(findBar).getByLabelText("Replace with") as HTMLInputElement;
+    fireEvent.change(findInput, { target: { value: "TINA" } });
+    findInput.focus();
+
+    // Pressing Enter cycles 1/2 -> 2/2 while keeping focus on findInput and NOT triggering #140 formatting bar
+    fireEvent.keyDown(findInput, { key: "Enter" });
+    expect(document.activeElement).toBe(findInput);
+    expect(findBar.textContent).toContain("2 / 2");
+    expect(screen.getByTestId("lucian-selection-formatting").className).not.toContain("is-on");
+    fireEvent.keyDown(findInput, { key: "Enter" });
+    expect(findBar.textContent).toContain("1 / 2");
+    expect(editor.value).toBe("Review TINA plan.\nShip TINA today.");
+
+    // Single Replace "TINA" -> "MeetTINA" twice replaces BOTH occurrences (never "MeetMeetTINA") & preserves "1 replaced" status
+    fireEvent.change(replaceInput, { target: { value: "MeetTINA" } });
+    const replaceBtn = within(findBar).getByRole("button", { name: /^Replace$/i });
+    fireEvent.click(replaceBtn);
+    expect(editor.value).toBe("Review MeetTINA plan.\nShip TINA today.");
+    expect(within(findBar).getByRole("status").textContent).toBe("1 replaced");
+    fireEvent.click(replaceBtn);
+    expect(editor.value).toBe("Review MeetTINA plan.\nShip MeetTINA today.");
+
+    // P2 #6: Focusing editor then pressing Ctrl+F while Find bar is already open refocuses Find input
+    editor.focus();
+    expect(document.activeElement).toBe(editor);
+    fireEvent.keyDown(editor, { key: "f", ctrlKey: true });
+    expect(document.activeElement).toBe(findInput);
+  });
+
+  it("delivers Lucian Package C2 (#269 type-name delete confirm, #271 filterable activity changelog, #008 copy invite check, #433 stretchy switches & graph checkboxes)", async () => {
+    const fallback = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.includes("/api/workspace/git") && !url.includes("git-remote-status") && !url.includes("git-token") && !url.includes("git/show")) {
+        return Promise.resolve(
+          Response.json({
+            branch: "main",
+            changes: [],
+            commits: [
+              { sha: "1111111aaa", msg: "Synthesize weekly recap", when: "1m ago", kind: "system", files: ["README.md"] },
+              { sha: "2222222bbb", msg: "Update product roadmap", when: "8m ago", kind: "you", files: ["kg/entities/project/tina.md"] },
+              { sha: "3333333ccc", msg: "Review design specs", when: "2h ago", kind: "member", author: "Linh", files: ["kg/entities/person/alice.md"] },
+            ],
+          }),
+        );
+      }
+      if (url.includes("/api/workspace/invites") || url.includes("/invite")) {
+        return Promise.resolve(Response.json({ token: "tok_abc123" }));
+      }
+      if (url.includes("/api/workspace/members")) {
+        return Promise.resolve(Response.json({ members: [{ subject: "42", role: "owner", email: "me@acme.test" }] }));
+      }
+      return fallback(input, init);
+    });
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+
+    render(<KnowledgeView onAskTina={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "My Space" })).toBeTruthy();
+    });
+
+    // 1. Switch to Team Alpha (shared owner space) and open Activity & Settings
+    fireEvent.click(screen.getByRole("button", { name: /Switch space/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Team Alpha/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Team Alpha" })).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Activity & Settings/i }));
+
+    // 2. #433 Stretchy switches for both "Developer view" and "Let Tina read this space"
+    const devSwitch = screen.getByRole("switch", { name: /Developer view/i });
+    const mountSwitch = await screen.findByRole("switch", { name: "Let Tina read this space" });
+    expect(devSwitch.className).toContain("u433-in");
+    expect(mountSwitch.className).toContain("u433-in");
+
+    // 3. #008 Share invite link copy turns into "Copied" check state
+    fireEvent.click(screen.getByRole("button", { name: /Create share link/i }));
+    const copyInviteBtn = await screen.findByRole("button", { name: /Copy invite/i });
+    fireEvent.click(copyInviteBtn);
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(expect.stringContaining("?invite=tok_abc123"));
+      expect(screen.getByRole("button", { name: /^Copied$/i })).toBeTruthy();
+    });
+
+    // 4. #271 Filterable activity changelog: Latest dot, All/You/Tina AI/Team radio filter + arrow key roving
+    const changelog = screen.getByTestId("lucian-activity-changelog");
+    expect(changelog.querySelector(".u271-dt.is-new")).toBeTruthy();
+    const filterGroup = within(changelog).getByRole("radiogroup", { name: "Filter activity by author" });
+    const allRadio = within(filterGroup).getByRole("radio", { name: /All/i });
+    const tinaRadio = within(filterGroup).getByRole("radio", { name: /Tina AI/i });
+    const teamRadio = within(filterGroup).getByRole("radio", { name: /Team/i });
+    expect(allRadio.getAttribute("aria-checked")).toBe("true");
+
+    // Click Tina AI -> folds non-matching entries (You & Team become aria-hidden + inert)
+    fireEvent.click(tinaRadio);
+    expect(tinaRadio.getAttribute("aria-checked")).toBe("true");
+    const entries = Array.from(changelog.querySelectorAll<HTMLElement>(".u271-en"));
+    expect(entries.length).toBe(3);
+    expect(entries[0].className).not.toContain("is-off");
+    expect(entries[1].className).toContain("is-off");
+    expect(entries[2].className).toContain("is-off");
+
+    // ArrowRight moves filter cleanly from Tina AI -> Team
+    fireEvent.keyDown(tinaRadio, { key: "ArrowRight" });
+    expect(teamRadio.getAttribute("aria-checked")).toBe("true");
+    expect(entries[2].className).not.toContain("is-off");
+    expect(entries[0].className).toContain("is-off");
+
+    // 5. #269 Type-the-name delete confirmation: per-character prefix highlight + full-match unlock
+    const dangerZone = screen.getByLabelText("Danger Zone");
+    fireEvent.click(within(dangerZone).getByRole("button", { name: /Delete space/i }));
+    const delDialog = await screen.findByRole("dialog", { name: /Delete Team Alpha/i });
+    const typeConfirm = within(delDialog).getByTestId("lucian-type-name-confirm");
+    const previewChars = () => Array.from(typeConfirm.querySelectorAll<HTMLSpanElement>(".u269-nm span"));
+    const confirmInput = within(delDialog).getByLabelText("Confirm space name");
+    const deleteBtn = within(delDialog).getByRole("button", { name: /Permanently delete/i }) as HTMLButtonElement;
+
+    expect(deleteBtn.disabled).toBe(true);
+    fireEvent.change(confirmInput, { target: { value: "team" } });
+    expect(previewChars().filter((s) => s.className.includes("is-ok")).length).toBe(4);
+    expect(deleteBtn.disabled).toBe(true);
+
+    fireEvent.change(confirmInput, { target: { value: "team alpha" } });
+    expect(previewChars().filter((s) => s.className.includes("is-ok")).length).toBe("Team Alpha".length);
+    expect(deleteBtn.disabled).toBe(false);
+    fireEvent.click(within(delDialog).getByRole("button", { name: /Cancel/i }));
+
+    // 6. #433 Bouncing SVG checkboxes inside Connections Map Display popover
+    fireEvent.click(screen.getByRole("button", { name: /Connections Map/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Display$/i }));
+    const displayDialog = screen.getByRole("dialog", { name: /Graph display settings/i });
+    const showTagsCheckbox = within(displayDialog).getByLabelText("Show #tags");
+    expect(showTagsCheckbox.className).toContain("u433-in");
+    expect(displayDialog.querySelectorAll(".u433-cb").length).toBeGreaterThanOrEqual(5);
+  });
+
+  it("delivers Hallmark + Lucian Package 1 in Activity & Settings (Danger Zone at bottom, 4 Activity states, no middle-dots, #433 Private repository checkbox)", async () => {
+    const fallback = vi.mocked(fetch).getMockImplementation()!;
+    let gitCall = 0;
+    let resolveFirstGit!: (res: Response) => void;
+    const firstGitPending = new Promise<Response>((resolve) => {
+      resolveFirstGit = resolve;
+    });
+
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.includes("/api/workspace/git-remote-status")) {
+        return Promise.resolve(
+          Response.json({ has_home: false, remote: "origin", url: null, branch: "main", tracked: false, ahead: 0, behind: 0 }),
+        );
+      }
+      if (url.includes("/api/workspace/git") && !url.includes("git-remote-status") && !url.includes("git-token") && !url.includes("git/show")) {
+        gitCall += 1;
+        if (gitCall === 1) return firstGitPending; // 1st call: loading -> resolves to 500 error
+        if (gitCall === 2) return Promise.resolve(Response.json({ branch: "main", changes: [], commits: [] })); // 2nd call: empty
+        return Promise.resolve(
+          Response.json({
+            branch: "main",
+            changes: [],
+            commits: [{ sha: "abcdef1234", msg: "Ship Hallmark polish", when: "2m ago", kind: "you", files: ["README.md"] }],
+          }),
+        );
+      }
+      return fallback(input, init);
+    });
+
+    render(<KnowledgeView onAskTina={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "My Space" })).toBeTruthy();
+    });
+
+    // Switch to Team Alpha so Danger Zone (not just protected personal notice) is rendered
+    fireEvent.click(screen.getByRole("button", { name: /Switch space/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Team Alpha/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Team Alpha" })).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Activity & Settings/i }));
+
+    // 1. IA order: Recent Activity & GitHub Sync precede Danger Zone at the bottom of the page
+    const recentSection = screen.getByLabelText("Recent Activity");
+    const githubSection = screen.getByLabelText("GitHub Sync");
+    const dangerSection = screen.getByLabelText("Danger Zone");
+    expect(Boolean(recentSection.compareDocumentPosition(githubSection) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+    expect(Boolean(githubSection.compareDocumentPosition(dangerSection) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
+
+    // 2. State 1 (Loading): #439 skeleton list appears while /api/workspace/git is pending
+    expect(within(recentSection).getByTestId("lucian-skeleton-list")).toBeTruthy();
+
+    // 3. State 2 (Error): rejecting /api/workspace/git renders inline error + Retry button
+    resolveFirstGit(Response.json({ detail: "Git store unreachable" }, { status: 500 }));
+    const errBox = await within(recentSection).findByTestId("activity-error-state");
+    expect(errBox.textContent).toContain("Unable to load activity history");
+
+    // 4. State 3 (Empty): clicking Retry loads empty commits -> #440 LucianEmptyState with CTA
+    fireEvent.click(within(errBox).getByRole("button", { name: /Retry/i }));
+    const emptyBox = await within(recentSection).findByTestId("activity-empty-state");
+    expect(emptyBox.textContent).toContain("No saved updates yet");
+    expect(within(emptyBox).getByRole("button", { name: "Create a page" })).toBeTruthy();
+
+    // 5. State 4 (Full): clicking Refresh loads timeline without middle-dot before timestamp
+    fireEvent.click(within(recentSection).getByRole("button", { name: /^Refresh$/i }));
+    await waitFor(() => {
+      expect(within(recentSection).getByText("Ship Hallmark polish")).toBeTruthy();
+    });
+    const whenEl = recentSection.querySelector("time.u271-when");
+    expect(whenEl?.textContent).toBe("2m ago");
+    expect(whenEl?.textContent).not.toContain("·");
+
+    // 6. GitHub Sync heading has no middle-dot and uses #433 LucianCheckbox for Private repository
+    const syncToggleBtn = within(githubSection).getByRole("button", { name: /GitHub Sync/i });
+    expect(syncToggleBtn.textContent).not.toContain("·");
+    fireEvent.click(syncToggleBtn);
+    const privCheckbox = within(githubSection).getByLabelText("Private repository") as HTMLInputElement;
+    expect(privCheckbox.className).toContain("u433-in");
+    expect(privCheckbox.checked).toBe(true);
+    fireEvent.click(privCheckbox);
+    expect(privCheckbox.checked).toBe(false);
+  });
+
+  it("regression (Pkg 1 review 5 P1 + 3 P2): preserves timeline on Refresh error, resets #271 filter & discards stale git response across spaces, trims pasted #269 name, honors clipboard failure, exposes valid GitHub Sync ARIA, retries failed diff, and sets is-last-vis/data-single", async () => {
+    const fallback = vi.mocked(fetch).getMockImplementation()!;
+    let alphaGitCalls = 0;
+    let diffCalls = 0;
+    let resolveSlowAlphaGit!: (res: Response) => void;
+
+    vi.mocked(fetch).mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.includes("/api/workspace/git/show")) {
+        diffCalls += 1;
+        if (diffCalls === 1) {
+          return Promise.resolve(Response.json({ detail: "Diff timeout" }, { status: 503 }));
+        }
+        return Promise.resolve(Response.json({ sha: "aaa1111", diff: "@@ -1 +1 @@\n+recovered line" }));
+      }
+      if (url.includes("/api/workspace/git") && !url.includes("git-remote-status") && !url.includes("git-token")) {
+        if (url.includes("slug=team-alpha")) {
+          alphaGitCalls += 1;
+          if (alphaGitCalls === 1) {
+            return Promise.resolve(
+              Response.json({
+                branch: "main",
+                changes: [],
+                commits: [
+                  { sha: "aaa1111", msg: "Alpha team commit", when: "3m ago", kind: "member", author: "Linh", files: ["README.md"] },
+                  { sha: "bbb2222", msg: "Alpha personal edit", when: "10m ago", kind: "you", files: ["README.md"] },
+                ],
+              }),
+            );
+          }
+          if (alphaGitCalls === 2) {
+            return Promise.resolve(Response.json({ detail: "Temporary refresh outage" }, { status: 500 }));
+          }
+          return new Promise<Response>((resolve) => {
+            resolveSlowAlphaGit = resolve;
+          });
+        }
+        return Promise.resolve(
+          Response.json({
+            branch: "main",
+            changes: [],
+            commits: [{ sha: "ccc3333", msg: "My Space fresh commit", when: "1m ago", kind: "you", files: ["README.md"] }],
+          }),
+        );
+      }
+      if (url.includes("/api/workspace/invites")) {
+        return Promise.resolve(Response.json({ token: "tok_clipfail" }));
+      }
+      if (url.includes("/api/workspace/members")) {
+        return Promise.resolve(Response.json({ members: [{ subject: "42", role: "owner", email: "me@acme.test" }] }));
+      }
+      return fallback(input, init);
+    });
+
+    // Reject clipboard API to test P1 #5 (no fake "Copied")
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: vi.fn().mockRejectedValue(new Error("NotAllowedError")) },
+      configurable: true,
+    });
+
+    render(<KnowledgeView onAskTina={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "My Space" })).toBeTruthy();
+    });
+
+    // Switch to Team Alpha and open Activity & Settings
+    fireEvent.click(screen.getByRole("button", { name: /Switch space/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /Team Alpha/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Team Alpha" })).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Activity & Settings/i }));
+
+    const recentSection = screen.getByLabelText("Recent Activity");
+    await waitFor(() => {
+      expect(within(recentSection).getByText("Alpha team commit")).toBeTruthy();
+    });
+
+    // P2 #8: Filtering to Team leaves 1 visible entry -> sets data-single="true" & is-last-vis
+    const changelog = within(recentSection).getByTestId("lucian-activity-changelog");
+    fireEvent.click(within(changelog).getByRole("radio", { name: /Team/i }));
+    const timeline = changelog.querySelector(".u271-tl")!;
+    expect(timeline.getAttribute("data-single")).toBe("true");
+    const entryEls = Array.from(changelog.querySelectorAll<HTMLElement>(".u271-en"));
+    expect(entryEls[0].className).toContain("is-last-vis");
+    expect(entryEls[1].className).toContain("is-off");
+
+    // P2 #7: Diff fetch failure renders Retry diff without caching error permanently, and Retry recovers
+    fireEvent.click(within(recentSection).getByRole("button", { name: /Alpha team commit/i }));
+    fireEvent.click(within(recentSection).getByRole("button", { name: /Show technical diff/i }));
+    const diffErr = await within(recentSection).findByTestId("activity-diff-error");
+    fireEvent.click(within(diffErr).getByRole("button", { name: /Retry diff/i }));
+    await waitFor(() => {
+      expect(within(recentSection).getByText(/\+recovered line/)).toBeTruthy();
+    });
+
+    // P1 #2: Failed Refresh keeps existing commits visible & renders inline activity-refresh-error
+    fireEvent.click(within(recentSection).getByRole("button", { name: /^Refresh$/i }));
+    expect(await within(recentSection).findByTestId("activity-refresh-error")).toBeTruthy();
+    expect(within(recentSection).getByText("Alpha team commit")).toBeTruthy();
+
+    // P1 #5: Clipboard failure does NOT flip #008 to "Copied" and surfaces an error alert
+    fireEvent.click(screen.getByRole("button", { name: /Create share link/i }));
+    const copyBtn = await screen.findByRole("button", { name: /Copy invite/i });
+    fireEvent.click(copyBtn);
+    await waitFor(() => {
+      expect(screen.getByText(/Could not copy automatically/i)).toBeTruthy();
+    });
+    expect(screen.queryByRole("button", { name: /^Copied$/i })).toBeNull();
+
+    // P2 #6: GitHub Sync accordion button lives inside <h3> (not wrapping heading/p) and wires aria-controls
+    const githubSection = screen.getByLabelText("GitHub Sync");
+    const syncBtn = within(githubSection).getByRole("button", { name: /GitHub Sync/i });
+    expect(syncBtn.closest("h3")).toBeTruthy();
+    expect(syncBtn.querySelector("h3, p")).toBeNull();
+    expect(syncBtn.getAttribute("aria-controls")).toBe("github-sync-panel");
+    fireEvent.click(syncBtn);
+    expect(document.getElementById("github-sync-panel")).toBeTruthy();
+
+    // P1 #4: Pasting " Team Alpha " (leading/trailing spaces) into #269 lights up all 10 chars & unlocks delete
+    const dangerSection = screen.getByLabelText("Danger Zone");
+    fireEvent.click(within(dangerSection).getByRole("button", { name: /Delete space/i }));
+    const delDialog = await screen.findByRole("dialog", { name: /Delete Team Alpha/i });
+    const confirmInput = within(delDialog).getByLabelText("Confirm space name");
+    fireEvent.change(confirmInput, { target: { value: " Team Alpha " } });
+    const okChars = delDialog.querySelectorAll(".u269-nm span.is-ok");
+    expect(okChars.length).toBe("Team Alpha".length);
+    expect((within(delDialog).getByRole("button", { name: /Permanently delete/i }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(within(delDialog).getByRole("button", { name: /Cancel/i }));
+
+    // P1 #1 & #3: Trigger a slow Refresh on Team Alpha, switch to My Space and open Activity & Settings ->
+    // filter resets to All, and resolving the stale Team Alpha response afterwards never overwrites My Space commits!
+    fireEvent.click(within(recentSection).getByRole("button", { name: /^Refresh$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Switch space/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: /My Space/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "My Space" })).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Activity & Settings/i }));
+    await waitFor(() => {
+      expect(within(screen.getByLabelText("Recent Activity")).getByText("My Space fresh commit")).toBeTruthy();
+    });
+    const myChangelog = within(screen.getByLabelText("Recent Activity")).getByTestId("lucian-activity-changelog");
+    expect(within(myChangelog).getByRole("radio", { name: /All/i }).getAttribute("aria-checked")).toBe("true");
+    resolveSlowAlphaGit(
+      Response.json({
+        branch: "main",
+        changes: [],
+        commits: [{ sha: "stale999", msg: "Stale Alpha leak", when: "9m ago", kind: "member", files: [] }],
+      }),
+    );
+    await new Promise((r) => window.setTimeout(r, 20));
+    expect(screen.queryByText("Stale Alpha leak")).toBeNull();
+    expect(within(screen.getByLabelText("Recent Activity")).getByText("My Space fresh commit")).toBeTruthy();
   });
 });

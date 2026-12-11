@@ -1,0 +1,132 @@
+/* Lucian UX/UI Prompt #269 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#269 */
+
+.u269-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: var(--ux-ink);
+}
+
+.u269-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.u269-badge {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ux-danger) 16%, transparent);
+  color: var(--ux-danger);
+  display: grid;
+  place-items: center;
+  font-style: normal;
+  font-size: 13px;
+  font-weight: 900;
+}
+
+.u269-prompt {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ux-ink-2);
+}
+
+.u269-nm {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 4px 12px;
+  border-radius: 8px;
+  background: var(--ux-surface-2);
+  box-shadow: inset 0 0 0 1px var(--ux-line);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: .01em;
+  color: var(--ux-ink-3);
+  word-break: break-word;
+  user-select: text;
+}
+
+.u269-nm span {
+  white-space: pre;
+  transition: color .15s var(--ux-ease);
+}
+
+.u269-nm span.is-ok {
+  color: var(--ux-danger);
+}
+
+.u269-in {
+  display: block;
+  width: 100%;
+  height: 40px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--ux-surface-2);
+  box-shadow: inset 0 0 0 1.5px var(--ux-line-2);
+  color: var(--ux-ink);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+  font-weight: 700;
+  outline: none;
+  box-sizing: border-box;
+  transition: box-shadow .2s var(--ux-ease), background-color .2s var(--ux-ease);
+}
+
+.u269-in::placeholder {
+  color: var(--ux-ink-3);
+  font-weight: 500;
+}
+
+.u269-in:focus {
+  box-shadow: inset 0 0 0 2px var(--ux-danger);
+}
+
+.u269-in:focus-visible {
+  outline: 2px solid var(--ux-danger);
+  outline-offset: 2px;
+}
+
+.u269-in.is-match {
+  box-shadow:
+    inset 0 0 0 2px var(--ux-danger),
+    0 0 0 3px color-mix(in srgb, var(--ux-danger) 16%, transparent);
+}
+
+.u269-in.is-shake {
+  animation: u269-sh .35s var(--ux-ease);
+}
+
+@keyframes u269-sh {
+  25%,
+  75% {
+    transform: translateX(-4px);
+  }
+  50% {
+    transform: translateX(4px);
+  }
+}
+
+.u269-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .u269-nm span,
+  .u269-in {
+    transition: none !important;
+  }
+  .u269-in.is-shake {
+    animation: none !important;
+  }
+}

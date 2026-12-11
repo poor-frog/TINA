@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { WebIcon } from "./Icons";
 import { LucianSlidingTabs } from "./lucian/LucianSlidingTabs";
 import { LucianSkeletonList } from "./lucian/LucianSkeletonCard";
@@ -8,114 +8,380 @@ import { emitWebToast } from "./lucian/webToast";
 import { patchFrontmatterField } from "./knowledgeFriendly";
 import { Markdown } from "../ui-kit/Markdown";
 import {
+  deleteWorkspaceDocument,
   listSharedMemberships,
   listWorkspaceTree,
+  readActiveSet,
   readAttachedWorkspaces,
   readWorkspaceDocument,
   readWorkspaceFile,
   saveWorkspaceDocument,
+  syncMeetingTasksToWorkspace,
+  type ActiveMount,
+  type AttachedWorkspaces,
   type Membership,
 } from "../surfaces/workspaceApi";
+import type { MeetingMock } from "../surfaces/meetingModel";
 import { presentError } from "../surfaces/apiClient";
+import {
+  applyTaskDocumentEdits,
+  buildStandaloneTaskMarkdown,
+  buildWorkspaceCatalog,
+  groupWorkspaceTasks,
+  isTaskDone,
+  matchesAssignedToMe,
+  parseWorkspaceTaskFile,
+  PERSONAL_WORKSPACE_KEY,
+  TASK_FILE_RE,
+  type TaskGroupMode,
+  type WorkspaceCatalogEntry,
+  type WorkspaceTaskItem,
+} from "./tasksViewHelpers";
+import styles from "./tasksView.module.css";
 
-interface TaskItem {
-  path: string;
-  title: string;
-  state: string;
-  priority: string;
-  due?: string;
-  assignee?: string;
-  body: string;
+const MAX_READ_CONCURRENCY = 6;
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+  const count = Math.min(Math.max(1, limit), items.length);
+  await Promise.all(
+    Array.from({ length: count }, async () => {
+      while (cursor < items.length) {
+        const idx = cursor++;
+        results[idx] = await worker(items[idx]);
+      }
+    }),
+  );
+  return results;
 }
 
-function isTaskDone(state: string): boolean {
-  return state === "done" || state === "accepted" || state === "completed";
-}
-
-function parseTaskFile(path: string, content: string): TaskItem {
-  const m = content.match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/);
-  const meta: Record<string, string> = {};
-  let body = content;
-  if (m) {
-    for (const line of m[1].split("\n")) {
-      const idx = line.indexOf(":");
-      if (idx > 0) meta[line.slice(0, idx).trim().toLowerCase()] = line.slice(idx + 1).trim();
-    }
-    body = m[2].trim();
-  }
-  const fallbackTitle = path.split("/").pop()?.replace(/\.md$/, "") || path;
-  return {
-    path,
-    title: meta.title || fallbackTitle,
-    state: (meta.status || meta.state || "draft").toLowerCase(),
-    priority: (meta.priority || "").toLowerCase(),
-    due: meta.due,
-    assignee: meta.assignee || meta.owner,
-    body,
-  };
-}
-
-export function TasksView({ onAskTina }: { onAskTina: (prompt: string, mode?: "draft") => void }) {
-  const [workspace, setWorkspace] = useState("");
+export function TasksView({
+  onAskTina,
+  meetings = [],
+  currentUserName,
+  currentUserEmail,
+  onOpenMeeting,
+}: {
+  onAskTina: (prompt: string, mode?: "draft") => void;
+  meetings?: MeetingMock[];
+  currentUserName?: string;
+  currentUserEmail?: string;
+  onOpenMeeting?: (meetingId: string, opts?: { startBrief?: boolean; segmentId?: string }) => void;
+}) {
+  // "all" aggregates tasks across every workspace (personal + attached private + shared);
+  // "" narrows to primary personal workspace; any other string narrows to that workspace slug.
+  const [workspace, setWorkspace] = useState<string>(() => {
+    if (typeof window === "undefined") return "all";
+    const wsParam = new URLSearchParams(window.location.search).get("ws");
+    if (wsParam === "personal") return "";
+    return wsParam && wsParam.trim() ? wsParam.trim() : "all";
+  });
   const [memberships, setMemberships] = useState<Membership[]>([]);
-  const [workspaceNames, setWorkspaceNames] = useState<Record<string, string>>({});
+  const [attached, setAttached] = useState<AttachedWorkspaces | null>(null);
+  const [activeSet, setActiveSet] = useState<ActiveMount[]>([]);
+  const [catalogLoaded, setCatalogLoaded] = useState(false);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
+
   const loadVersion = useRef(0);
-  const [tasks, setTasks] = useState<TaskItem[]>([]);
-  const [selectedPath, setSelectedPath] = useState<string | null>(null);
-  const [filter, setFilter] = useState<"all" | "open" | "done">("all");
+  const mountedRef = useRef(true);
+  const activeWorkspaceRef = useRef(workspace);
+  activeWorkspaceRef.current = workspace;
+  const syncedWorkspacesRef = useRef<Set<string>>(new Set());
+
+  const [tasks, setTasks] = useState<WorkspaceTaskItem[]>([]);
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [filter, setFilter] = useState<"all" | "open" | "done">(() => {
+    if (typeof window === "undefined") return "all";
+    const status = new URLSearchParams(window.location.search).get("taskStatus");
+    return status === "open" || status === "done" ? status : "all";
+  });
+  const [assignedToMe, setAssignedToMe] = useState(false);
+  const [meetingFilter, setMeetingFilter] = useState<string>("all");
+  const [groupBy, setGroupBy] = useState<TaskGroupMode>("list");
+  const [showTaskOnMobile, setShowTaskOnMobile] = useState(false);
+  const taskDetailRef = useRef<HTMLElement>(null);
+  const selectedButtonRef = useRef<HTMLButtonElement | null>(null);
+  const writeInProgress = useRef(false);
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(true);
-  const [togglingPath, setTogglingPath] = useState<string | null>(null);
+  const [syncingMeetings, setSyncingMeetings] = useState(false);
+  const [togglingKey, setTogglingKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const writable = !workspace || memberships.some(
-    (member) => member.workspace_id === workspace && (member.role === "owner" || member.role === "contributor"),
+  const [partialError, setPartialError] = useState<string | null>(null);
+
+  // Inline create state
+  const [creatingOpen, setCreatingOpen] = useState(false);
+  const [createTargetWs, setCreateTargetWs] = useState<string>("");
+  const [newTitle, setNewTitle] = useState("");
+  const [newAssignee, setNewAssignee] = useState("");
+  const [newDue, setNewDue] = useState("");
+  const [newPriority, setNewPriority] = useState("");
+  const [newNote, setNewNote] = useState("");
+  const [creatingBusy, setCreatingBusy] = useState(false);
+
+  // Inline edit / delete state for selected task
+  const [editingKey, setEditingKey] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const [editAssignee, setEditAssignee] = useState("");
+  const [editDue, setEditDue] = useState("");
+  const [editPriority, setEditPriority] = useState("");
+  const [editState, setEditState] = useState("open");
+  const [editBody, setEditBody] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
+  const [deletingKey, setDeletingKey] = useState<string | null>(null);
+
+  const workspaceCatalog = useMemo(
+    () => buildWorkspaceCatalog({ attached, activeSet, memberships }),
+    [activeSet, attached, memberships],
   );
+  const writableWorkspaces = useMemo(
+    () => workspaceCatalog.filter((entry) => entry.writable),
+    [workspaceCatalog],
+  );
+  const activeTargets = useMemo<WorkspaceCatalogEntry[]>(() => {
+    if (workspace === "all") return workspaceCatalog;
+    const found = workspaceCatalog.find((entry) => entry.value === workspace);
+    if (found) return [found];
+    return [
+      {
+        value: workspace,
+        slug: workspace || undefined,
+        label: workspace || "My workspace",
+        kind: workspace ? "shared" : "personal",
+        writable: !workspace,
+      },
+    ];
+  }, [workspace, workspaceCatalog]);
+
+  const canCreateInScope = activeTargets.some((entry) => entry.writable);
+  const scopeReadOnly = workspace !== "all" && !canCreateInScope;
+  const hasMultipleWorkspaces = workspaceCatalog.length > 1;
+  const showWorkspaceBadges = workspace === "all" && hasMultipleWorkspaces;
+  const hasCurrentUser = Boolean((currentUserName || "").trim() || (currentUserEmail || "").trim());
+
+  const meetingsById = useMemo(() => {
+    const map = new Map<string, MeetingMock>();
+    for (const m of meetings) {
+      if (m.id) map.set(String(m.id), m);
+    }
+    return map;
+  }, [meetings]);
+  const meetingsByIdRef = useRef(meetingsById);
+  meetingsByIdRef.current = meetingsById;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const syncFromUrl = () => {
+      const params = new URLSearchParams(window.location.search);
+      const status = params.get("taskStatus");
+      setFilter(status === "open" || status === "done" ? status : "all");
+      const wsParam = params.get("ws");
+      if (wsParam === "personal") setWorkspace("");
+      else if (wsParam && wsParam.trim()) setWorkspace(wsParam.trim());
+      else setWorkspace("all");
+      setShowTaskOnMobile(false);
+    };
+    syncFromUrl();
+    window.addEventListener("popstate", syncFromUrl);
+    return () => window.removeEventListener("popstate", syncFromUrl);
+  }, []);
+
+  useEffect(() => {
+    if (showTaskOnMobile && selectedButtonRef.current?.getClientRects().length === 0) {
+      taskDetailRef.current?.focus();
+    }
+  }, [showTaskOnMobile]);
 
   useEffect(() => {
     let active = true;
-    void Promise.all([listSharedMemberships(), readAttachedWorkspaces().catch(() => null)])
-      .then(([members, attached]) => {
+    const readAttachedSafe = typeof readAttachedWorkspaces === "function"
+      ? readAttachedWorkspaces().catch(() => null)
+      : Promise.resolve(null);
+    const readActiveSafe = typeof readActiveSet === "function"
+      ? readActiveSet().catch(() => null)
+      : Promise.resolve(null);
+    void Promise.allSettled([listSharedMemberships(), readAttachedSafe, readActiveSafe])
+      .then(([membersRes, attRes, actRes]) => {
         if (!active) return;
-        setMemberships(members);
-        setWorkspaceNames(Object.fromEntries(
-          Object.entries(attached?.slots ?? {}).map(([id, slot]) => [id, slot.name || id]),
-        ));
-      })
-      .catch((err) => {
-        if (active) setWorkspaceError(presentError(err).headline);
+        if (attRes.status === "fulfilled") setAttached(attRes.value);
+        if (actRes.status === "fulfilled") setActiveSet(actRes.value?.active ?? []);
+        if (membersRes.status === "fulfilled") {
+          setMemberships(membersRes.value);
+          setWorkspaceError(null);
+        } else {
+          setMemberships([]);
+          setWorkspaceError(presentError(membersRes.reason).headline);
+        }
+        setCatalogLoaded(true);
       });
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
   }, []);
+
+  // Keep createTargetWs synced with current writable workspace selection
+  useEffect(() => {
+    if (workspace !== "all") {
+      const found = writableWorkspaces.find((w) => w.value === workspace);
+      if (found) setCreateTargetWs(found.value);
+    } else if (!writableWorkspaces.some((w) => w.value === createTargetWs)) {
+      setCreateTargetWs(writableWorkspaces[0]?.value ?? "");
+    }
+  }, [createTargetWs, workspace, writableWorkspaces]);
 
   const load = useCallback(async () => {
     const version = ++loadVersion.current;
-    const scope = workspace ? { slug: workspace } : undefined;
+    const targets = activeTargets;
     setLoading(true);
     try {
-      const tree = scope ? await listWorkspaceTree(scope) : await listWorkspaceTree();
-      const files = tree.filter((f) => /^kg\/entities\/task\/(?!index\.md$|log\.md$)[^/]+\.md$/.test(f));
-      const items = (
-        await Promise.all(
-          files.map(async (path) => {
-            const content = scope ? await readWorkspaceFile(path, scope) : await readWorkspaceFile(path);
-            return content === null ? null : parseTaskFile(path, content);
-          }),
-        )
-      ).filter((x): x is TaskItem => x !== null);
-      if (version !== loadVersion.current) return;
-      setTasks(items);
-      setSelectedPath((cur) => (cur && items.some((i) => i.path === cur) ? cur : items[0]?.path ?? null));
+      const perWorkspace = await Promise.all(
+        targets.map(async (entry) => {
+          try {
+            const scope = entry.slug ? { slug: entry.slug } : undefined;
+            const tree = scope ? await listWorkspaceTree(scope) : await listWorkspaceTree();
+            const files = tree.filter((f) => TASK_FILE_RE.test(f));
+            const rawItems = await mapWithConcurrency(
+              files,
+              MAX_READ_CONCURRENCY,
+              async (path) => {
+                const content = scope ? await readWorkspaceFile(path, scope) : await readWorkspaceFile(path);
+                if (content === null) return null;
+                return parseWorkspaceTaskFile(path, content, meetingsByIdRef.current, {
+                  slug: entry.slug,
+                  label: entry.label,
+                  kind: entry.kind,
+                  writable: entry.writable,
+                });
+              },
+            );
+            const items = rawItems.filter((x): x is WorkspaceTaskItem => x !== null);
+            return { entry, items, error: null as string | null };
+          } catch (err) {
+            return { entry, items: [] as WorkspaceTaskItem[], error: presentError(err).headline };
+          }
+        }),
+      );
+
+      if (version !== loadVersion.current || !mountedRef.current) return;
+      const failed = perWorkspace.filter((r) => r.error !== null);
+      const succeeded = perWorkspace.filter((r) => r.error === null);
+      if (succeeded.length === 0 && failed.length > 0) {
+        setError(failed[0].error || "Could not load workspace tasks.");
+        setPartialError(null);
+        return;
+      }
+
+      const merged = perWorkspace.flatMap((r) => r.items);
+      setTasks(merged);
+      setSelectedKey((cur) => (cur && merged.some((i) => i.key === cur) ? cur : merged[0]?.key ?? null));
       setError(null);
+      setPartialError(
+        failed.length > 0
+          ? `Some workspaces could not be loaded: ${failed.map((f) => f.entry.label).join(", ")}.`
+          : null,
+      );
     } catch (err) {
-      if (version === loadVersion.current) setError(presentError(err).headline);
+      if (version === loadVersion.current && mountedRef.current) {
+        setError(presentError(err).headline);
+      }
     } finally {
-      if (version === loadVersion.current) setLoading(false);
+      if (version === loadVersion.current && mountedRef.current) {
+        setLoading(false);
+      }
     }
-  }, [workspace]);
+  }, [activeTargets]);
+
+  // Refresh live meeting titles when `meetings` feed hydrates after initial task load
+  useEffect(() => {
+    if (meetingsById.size === 0) return;
+    setTasks((cur) => {
+      let changed = false;
+      const next = cur.map((task) => {
+        if (!task.meetingId) return task;
+        const live = meetingsById.get(task.meetingId);
+        const liveTitle = live ? (live.title_custom || live.title || "").trim() : "";
+        if (liveTitle && task.meetingTitle === `Meeting #${task.meetingId}`) {
+          changed = true;
+          return { ...task, meetingTitle: liveTitle };
+        }
+        return task;
+      });
+      return changed ? next : cur;
+    });
+  }, [meetingsById]);
+
+  const runMeetingTaskBackfill = useCallback(
+    async (opts?: { manual?: boolean }) => {
+      const reqWorkspace = workspace;
+      const writableTargets = activeTargets.filter((entry) => entry.writable);
+      if (writableTargets.length === 0 || typeof syncMeetingTasksToWorkspace !== "function") {
+        if (opts?.manual) {
+          await load();
+        }
+        return;
+      }
+      const toSync = opts?.manual
+        ? writableTargets
+        : writableTargets.filter((entry) => !syncedWorkspacesRef.current.has(entry.slug || PERSONAL_WORKSPACE_KEY));
+      if (toSync.length === 0) {
+        if (opts?.manual) await load();
+        return;
+      }
+      if (opts?.manual) setSyncingMeetings(true);
+      try {
+        let totalSynced = 0;
+        await Promise.all(
+          toSync.map(async (entry) => {
+            const wsKey = entry.slug || PERSONAL_WORKSPACE_KEY;
+            try {
+              const scope = entry.slug ? { slug: entry.slug } : undefined;
+              const res = await syncMeetingTasksToWorkspace(scope);
+              syncedWorkspacesRef.current.add(wsKey);
+              if (res && typeof res.synced === "number" && res.synced > 0) {
+                totalSynced += res.synced;
+              }
+            } catch {
+              /* retryable on next load or manual refresh */
+            }
+          }),
+        );
+        if (!mountedRef.current || activeWorkspaceRef.current !== reqWorkspace) return;
+        if (totalSynced > 0) {
+          await load();
+          if (!mountedRef.current || activeWorkspaceRef.current !== reqWorkspace) return;
+          emitWebToast({
+            message: `Synced ${totalSynced} action item${totalSynced === 1 ? "" : "s"} from meetings.`,
+            tone: "success",
+          });
+        } else if (opts?.manual) {
+          await load();
+        }
+      } finally {
+        if (opts?.manual && mountedRef.current && activeWorkspaceRef.current === reqWorkspace) {
+          setSyncingMeetings(false);
+        }
+      }
+    },
+    [activeTargets, load, workspace],
+  );
 
   useEffect(() => {
+    if (!catalogLoaded) return;
     void load();
+    void runMeetingTaskBackfill({ manual: false });
     const onChanged = (e: Event) => {
       if ((e as CustomEvent<{ source?: string }>).detail?.source === "tasks-view") return;
       void load();
@@ -125,46 +391,305 @@ export function TasksView({ onAskTina }: { onAskTina: (prompt: string, mode?: "d
       loadVersion.current += 1;
       window.removeEventListener("tina:tasks-changed", onChanged);
     };
-  }, [load]);
+  }, [catalogLoaded, load, runMeetingTaskBackfill]);
 
   const handleToggleDone = useCallback(
-    async (path: string, nextDone: boolean) => {
-      const target = tasks.find((t) => t.path === path);
-      if (!writable || !target || togglingPath) return;
-      const prevState = target.state;
+    async (taskKey: string, nextDone: boolean) => {
+      const target = tasks.find((t) => t.key === taskKey);
+      if (!target || !target.workspaceWritable || writeInProgress.current) return;
+      const reqWorkspace = workspace;
+      const targetSlug = target.workspaceSlug;
+      writeInProgress.current = true;
       const nextState = nextDone ? "done" : "open";
 
-      setTasks((cur) => cur.map((t) => (t.path === path ? { ...t, state: nextState } : t)));
-      setTogglingPath(path);
+      setTogglingKey(taskKey);
       setError(null);
 
       try {
-        const doc = workspace ? await readWorkspaceDocument(path, { slug: workspace }) : await readWorkspaceDocument(path);
-        const patched = patchFrontmatterField(doc.content, "status", nextState);
+        const doc = targetSlug
+          ? await readWorkspaceDocument(target.path, { slug: targetSlug })
+          : await readWorkspaceDocument(target.path);
+        let patched = patchFrontmatterField(doc.content, "status", nextState);
+        patched = patchFrontmatterField(patched, "state", nextState);
         await saveWorkspaceDocument({
-          path,
-          ...(workspace ? { slug: workspace } : {}),
+          path: target.path,
+          ...(targetSlug ? { slug: targetSlug } : {}),
           content: patched,
           expected_sha256: doc.sha256,
           commit: false,
           commit_message: `${nextDone ? "Complete" : "Reopen"} task ${target.title}`,
         });
-        emitWebToast(nextDone ? `Completed “${target.title}”` : `Reopened “${target.title}”`);
         window.dispatchEvent(new CustomEvent("tina:tasks-changed", { detail: { source: "tasks-view" } }));
+        if (!mountedRef.current || activeWorkspaceRef.current !== reqWorkspace) return;
+        loadVersion.current += 1;
+        setTasks((cur) => cur.map((t) => (t.key === taskKey ? { ...t, state: nextState, done: nextDone } : t)));
+        emitWebToast(nextDone ? `Completed “${target.title}”` : `Reopened “${target.title}”`);
       } catch (err) {
-        setTasks((cur) => cur.map((t) => (t.path === path ? { ...t, state: prevState } : t)));
+        if (mountedRef.current && activeWorkspaceRef.current === reqWorkspace) {
+          const msg = presentError(err).headline;
+          setError(msg);
+          emitWebToast({ message: msg, tone: "error" });
+        }
+      } finally {
+        writeInProgress.current = false;
+        if (mountedRef.current) setTogglingKey((cur) => (cur === taskKey ? null : cur));
+      }
+    },
+    [tasks, workspace],
+  );
+
+  const handleConfirmDraft = useCallback(
+    async (task: WorkspaceTaskItem) => {
+      if (!task.workspaceWritable || writeInProgress.current) return;
+      const reqWorkspace = workspace;
+      const targetSlug = task.workspaceSlug;
+      writeInProgress.current = true;
+      setTogglingKey(task.key);
+      setError(null);
+      try {
+        const doc = targetSlug
+          ? await readWorkspaceDocument(task.path, { slug: targetSlug })
+          : await readWorkspaceDocument(task.path);
+        let patched = patchFrontmatterField(doc.content, "status", "open");
+        patched = patchFrontmatterField(patched, "state", "open");
+        patched = patchFrontmatterField(patched, "updated", new Date().toISOString());
+        await saveWorkspaceDocument({
+          path: task.path,
+          ...(targetSlug ? { slug: targetSlug } : {}),
+          content: patched,
+          expected_sha256: doc.sha256,
+          commit: false,
+          commit_message: `Confirm task ${task.title}`,
+        });
+        window.dispatchEvent(new CustomEvent("tina:tasks-changed", { detail: { source: "tasks-view" } }));
+        if (!mountedRef.current || activeWorkspaceRef.current !== reqWorkspace) return;
+        loadVersion.current += 1;
+        setTasks((cur) => cur.map((t) => (t.key === task.key ? { ...t, state: "open", done: false } : t)));
+        emitWebToast({ message: `Confirmed “${task.title}”`, tone: "success" });
+      } catch (err) {
+        if (mountedRef.current && activeWorkspaceRef.current === reqWorkspace) {
+          const msg = presentError(err).headline;
+          setError(msg);
+          emitWebToast({ message: msg, tone: "error" });
+        }
+      } finally {
+        writeInProgress.current = false;
+        if (mountedRef.current) setTogglingKey((cur) => (cur === task.key ? null : cur));
+      }
+    },
+    [workspace],
+  );
+
+  const handleCreateTask = async (e: FormEvent) => {
+    e.preventDefault();
+    const title = newTitle.trim();
+    const targetEntry =
+      workspace !== "all"
+        ? activeTargets.find((entry) => entry.writable)
+        : writableWorkspaces.find((entry) => entry.value === createTargetWs) ?? writableWorkspaces[0];
+    if (!targetEntry || !title || creatingBusy || writeInProgress.current) return;
+    const reqWorkspace = workspace;
+    const targetSlug = targetEntry.slug;
+    writeInProgress.current = true;
+    setCreatingBusy(true);
+    setError(null);
+    try {
+      const { path, content } = buildStandaloneTaskMarkdown({
+        title,
+        assignee: newAssignee,
+        due: newDue,
+        priority: newPriority,
+        note: newNote,
+      });
+      await saveWorkspaceDocument({
+        path,
+        ...(targetSlug ? { slug: targetSlug } : {}),
+        content,
+        expected_sha256: null,
+        commit: false,
+        commit_message: `Create task: ${title.slice(0, 120)}`,
+      });
+      window.dispatchEvent(new CustomEvent("tina:tasks-changed", { detail: { source: "tasks-view" } }));
+      if (!mountedRef.current || activeWorkspaceRef.current !== reqWorkspace) return;
+      loadVersion.current += 1;
+      const created = parseWorkspaceTaskFile(path, content, meetingsByIdRef.current, {
+        slug: targetEntry.slug,
+        label: targetEntry.label,
+        kind: targetEntry.kind,
+        writable: targetEntry.writable,
+      });
+      setTasks((cur) => [created, ...cur.filter((item) => item.key !== created.key)]);
+      setSelectedKey(created.key);
+      setCreatingOpen(false);
+      setNewTitle("");
+      setNewAssignee("");
+      setNewDue("");
+      setNewPriority("");
+      setNewNote("");
+      emitWebToast({ message: `Created “${created.title}”`, tone: "success" });
+    } catch (err) {
+      if (mountedRef.current && activeWorkspaceRef.current === reqWorkspace) {
         const msg = presentError(err).headline;
         setError(msg);
         emitWebToast({ message: msg, tone: "error" });
-      } finally {
-        setTogglingPath((cur) => (cur === path ? null : cur));
       }
-    },
-    [tasks, togglingPath, workspace, writable],
+    } finally {
+      writeInProgress.current = false;
+      if (mountedRef.current) setCreatingBusy(false);
+    }
+  };
+
+  const startEditing = (task: WorkspaceTaskItem) => {
+    setConfirmDeleteKey(null);
+    setEditingKey(task.key);
+    setEditTitle(task.title);
+    setEditAssignee(task.assignee ?? "");
+    setEditDue(task.due ?? "");
+    setEditPriority(task.priority ?? "");
+    setEditState(task.state || "open");
+    setEditBody(task.body ?? "");
+  };
+
+  const handleSaveEdit = async (e: FormEvent, task: WorkspaceTaskItem) => {
+    e.preventDefault();
+    const cleanTitle = editTitle.trim();
+    if (!task.workspaceWritable || !cleanTitle || savingEdit || writeInProgress.current) return;
+    const reqWorkspace = workspace;
+    const targetSlug = task.workspaceSlug;
+    writeInProgress.current = true;
+    setSavingEdit(true);
+    setError(null);
+    try {
+      const doc = targetSlug
+        ? await readWorkspaceDocument(task.path, { slug: targetSlug })
+        : await readWorkspaceDocument(task.path);
+      const patched = applyTaskDocumentEdits(doc.content, {
+        title: cleanTitle,
+        state: editState,
+        assignee: editAssignee,
+        due: editDue,
+        priority: editPriority,
+        body: editBody,
+      });
+      await saveWorkspaceDocument({
+        path: task.path,
+        ...(targetSlug ? { slug: targetSlug } : {}),
+        content: patched,
+        expected_sha256: doc.sha256,
+        commit: false,
+        commit_message: `Update task ${cleanTitle.slice(0, 120)}`,
+      });
+      window.dispatchEvent(new CustomEvent("tina:tasks-changed", { detail: { source: "tasks-view" } }));
+      if (!mountedRef.current || activeWorkspaceRef.current !== reqWorkspace) return;
+      loadVersion.current += 1;
+      const updated = parseWorkspaceTaskFile(task.path, patched, meetingsByIdRef.current, {
+        slug: task.workspaceSlug,
+        label: task.workspaceLabel,
+        kind: task.workspaceKind,
+        writable: task.workspaceWritable,
+      });
+      setTasks((cur) => cur.map((item) => (item.key === task.key ? updated : item)));
+      setEditingKey(null);
+      emitWebToast({ message: `Saved “${updated.title}”`, tone: "success" });
+    } catch (err) {
+      if (mountedRef.current && activeWorkspaceRef.current === reqWorkspace) {
+        const msg = presentError(err).headline;
+        setError(msg);
+        emitWebToast({ message: msg, tone: "error" });
+      }
+    } finally {
+      writeInProgress.current = false;
+      if (mountedRef.current) setSavingEdit(false);
+    }
+  };
+
+  const handleDeleteTask = async (task: WorkspaceTaskItem) => {
+    if (!task.workspaceWritable || deletingKey || writeInProgress.current) return;
+    const reqWorkspace = workspace;
+    const targetSlug = task.workspaceSlug;
+    writeInProgress.current = true;
+    setDeletingKey(task.key);
+    setError(null);
+    try {
+      const doc = targetSlug
+        ? await readWorkspaceDocument(task.path, { slug: targetSlug })
+        : await readWorkspaceDocument(task.path);
+      await deleteWorkspaceDocument({
+        path: task.path,
+        expected_sha256: doc.sha256,
+        ...(targetSlug ? { slug: targetSlug } : {}),
+      });
+      window.dispatchEvent(new CustomEvent("tina:tasks-changed", { detail: { source: "tasks-view" } }));
+      if (!mountedRef.current || activeWorkspaceRef.current !== reqWorkspace) return;
+      loadVersion.current += 1;
+      setTasks((cur) => {
+        const next = cur.filter((item) => item.key !== task.key);
+        setSelectedKey((sel) => (sel === task.key ? next[0]?.key ?? null : sel));
+        return next;
+      });
+      setConfirmDeleteKey(null);
+      setEditingKey((cur) => (cur === task.key ? null : cur));
+      emitWebToast(
+        task.meetingId
+          ? `Deleted “${task.title}” (won't re-sync from meeting)`
+          : `Deleted “${task.title}”`,
+      );
+    } catch (err) {
+      if (mountedRef.current && activeWorkspaceRef.current === reqWorkspace) {
+        const msg = presentError(err).headline;
+        setError(msg);
+        emitWebToast({ message: msg, tone: "error" });
+      }
+    } finally {
+      writeInProgress.current = false;
+      if (mountedRef.current) setDeletingKey(null);
+    }
+  };
+
+  const openTaskMeeting = (meetingId: string, segmentId?: string) => {
+    if (onOpenMeeting) {
+      onOpenMeeting(meetingId, segmentId ? { segmentId } : undefined);
+      return;
+    }
+    if (typeof window !== "undefined") {
+      const href = segmentId
+        ? `/meetings/${encodeURIComponent(meetingId)}?segment=${encodeURIComponent(segmentId)}`
+        : `/meetings/${encodeURIComponent(meetingId)}`;
+      window.location.assign(href);
+    }
+  };
+
+  const meetingOptions = useMemo(() => {
+    const byId = new Map<string, { id: string; title: string; count: number }>();
+    for (const task of tasks) {
+      if (!task.meetingId) continue;
+      const cur = byId.get(task.meetingId);
+      if (cur) cur.count += 1;
+      else byId.set(task.meetingId, { id: task.meetingId, title: task.meetingTitle || `Meeting #${task.meetingId}`, count: 1 });
+    }
+    return [...byId.values()].sort((a, b) => Number(b.id) - Number(a.id) || a.title.localeCompare(b.title));
+  }, [tasks]);
+
+  // Reset orphaned single-meeting filter if its last task was deleted
+  useEffect(() => {
+    if (loading || !meetingFilter.startsWith("meeting:")) return;
+    const targetId = meetingFilter.slice("meeting:".length);
+    if (!meetingOptions.some((opt) => opt.id === targetId)) {
+      setMeetingFilter("all");
+    }
+  }, [loading, meetingFilter, meetingOptions]);
+
+  const assignedToMeCount = useMemo(
+    () =>
+      hasCurrentUser
+        ? tasks.filter((t) => !isTaskDone(t.state) && matchesAssignedToMe(t.assignee, currentUserName, currentUserEmail)).length
+        : 0,
+    [currentUserEmail, currentUserName, hasCurrentUser, tasks],
   );
 
   const doneCount = useMemo(() => tasks.filter((t) => isTaskDone(t.state)).length, [tasks]);
   const openCount = tasks.length - doneCount;
+  const countsAvailable = tasks.length > 0 || (!loading && !error);
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -172,152 +697,717 @@ export function TasksView({ onAskTina }: { onAskTina: (prompt: string, mode?: "d
       const done = isTaskDone(t.state);
       if (filter === "open" && done) return false;
       if (filter === "done" && !done) return false;
+      if (assignedToMe && !matchesAssignedToMe(t.assignee, currentUserName, currentUserEmail)) return false;
+      if (meetingFilter === "from-meetings" && !t.meetingId) return false;
+      if (meetingFilter === "standalone" && t.meetingId) return false;
+      if (meetingFilter.startsWith("meeting:") && t.meetingId !== meetingFilter.slice("meeting:".length)) return false;
       if (!q) return true;
-      return `${t.title} ${t.state} ${t.assignee ?? ""} ${t.body}`.toLowerCase().includes(q);
+      return `${t.title} ${t.state} ${t.assignee ?? ""} ${t.workspaceLabel} ${t.meetingTitle ?? ""} ${t.due ?? ""} ${t.body}`
+        .toLowerCase()
+        .includes(q);
     });
-  }, [tasks, filter, query]);
+  }, [assignedToMe, currentUserEmail, currentUserName, filter, meetingFilter, query, tasks]);
 
-  const selected = visible.find((t) => t.path === selectedPath) ?? visible[0] ?? null;
+  const groupedSections = useMemo(() => groupWorkspaceTasks(visible, groupBy), [groupBy, visible]);
+
+  const selected = visible.find((t) => t.key === selectedKey) ?? visible[0] ?? null;
+  const isEditingSelected = Boolean(selected && editingKey === selected.key);
+  const isFiltered =
+    Boolean(query.trim()) || filter !== "all" || assignedToMe || meetingFilter !== "all" || workspace !== "all";
+
+  const changeFilter = (next: typeof filter) => {
+    setFilter(next);
+    setShowTaskOnMobile(false);
+    const url = new URL(window.location.href);
+    if (next === "all") url.searchParams.delete("taskStatus");
+    else url.searchParams.set("taskStatus", next);
+    if (url.href !== window.location.href) window.history.replaceState(window.history.state, "", url);
+  };
+
+  const changeWorkspace = (nextWs: string) => {
+    loadVersion.current += 1;
+    setTasks([]);
+    setSelectedKey(null);
+    setEditingKey(null);
+    setConfirmDeleteKey(null);
+    setMeetingFilter("all");
+    setShowTaskOnMobile(false);
+    setError(null);
+    setPartialError(null);
+    setLoading(true);
+    setWorkspace(nextWs);
+    if (nextWs !== "all" && groupBy === "workspace") {
+      setGroupBy("list");
+    }
+    const url = new URL(window.location.href);
+    if (nextWs === "all") url.searchParams.delete("ws");
+    else if (nextWs === "") url.searchParams.set("ws", "personal");
+    else url.searchParams.set("ws", nextWs);
+    if (url.href !== window.location.href) window.history.replaceState(window.history.state, "", url);
+  };
+
+  const selectedScopeEntry = workspace !== "all" ? activeTargets[0] : undefined;
+  const draftPromptTarget =
+    selectedScopeEntry?.slug
+      ? `${selectedScopeEntry.kind === "shared" ? "shared " : ""}workspace "${selectedScopeEntry.slug}"`
+      : "my primary workspace";
+
+  const groupModes: Array<{ id: TaskGroupMode; label: string }> = [
+    { id: "list", label: "List" },
+    ...(showWorkspaceBadges ? [{ id: "workspace" as const, label: "By workspace" }] : []),
+    { id: "meeting", label: "By meeting" },
+    { id: "due", label: "By due" },
+  ];
+
+  const rowCheckLabel = (task: WorkspaceTaskItem): string => {
+    const verb = isTaskDone(task.state) ? "open" : "done";
+    if (workspace === "all" && task.workspaceSlug) {
+      return `Mark "${task.title}" in ${task.workspaceLabel} as ${verb}`;
+    }
+    return `Mark "${task.title}" as ${verb}`;
+  };
 
   return (
-    <div className="tina-web-view-scroll">
-      <div className="tina-web-page-wrap">
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
+    <div className={`tina-web-view-scroll ${styles.scroll}`}>
+      <div className={styles.screen}>
+        <header className={styles.header}>
           <div>
-            <h1 style={{ margin: "0 0 4px", fontFamily: "var(--tw-font-display)", fontSize: 24, fontWeight: 500 }}>
-              Tasks &amp; Action Items
-            </h1>
-            <p style={{ margin: 0, fontSize: 13.5, color: "var(--tw-text-3)" }}>
-              Tracked in your workspace under <code>kg/entities/task/</code>. Tina drafts items for human review.
+            <h1>Tasks &amp; Action Items</h1>
+            <p>
+              {workspace === "all" && hasMultipleWorkspaces
+                ? `Showing tasks across all ${workspaceCatalog.length} workspaces.`
+                : "Review follow-ups automatically synced from your meetings and track them in your workspace."}
             </p>
           </div>
-          <div style={{ display: "flex", gap: 8 }}>
-            <button type="button" className="tina-web-btn-ghost" onClick={() => void load()}>
-              <WebIcon name="refresh" size={14} />
-              <span>Refresh</span>
-            </button>
+          <div className={styles.headerActions}>
             <button
               type="button"
               className="tina-web-btn-primary"
-              disabled={!writable}
+              disabled={!canCreateInScope || creatingBusy}
+              aria-expanded={creatingOpen}
+              onClick={() => {
+                setCreatingOpen((open) => !open);
+                setError(null);
+              }}
+            >
+              <WebIcon name="plus" size={16} />
+              <span>New task</span>
+            </button>
+            <button
+              type="button"
+              className="tina-web-btn-ghost"
+              disabled={!canCreateInScope}
               onClick={() => onAskTina(
-                `Draft action items from my latest meeting for ${workspace ? `shared workspace "${workspace}"` : "my primary workspace"}. ` +
+                `Draft action items from my latest meeting for ${draftPromptTarget}. ` +
                 "Show the drafts for review before saving. After approval, create a Markdown file per item at " +
                 "kg/entities/task/<slug>.md with YAML frontmatter id: task/<slug>, type: task, title, and status: open. " +
                 "Only include an assignee or due date if the meeting states it. Report the workspace and path returned by the write operation.",
               )}
             >
-              <WebIcon name="plus" size={14} />
+              <WebIcon name="tinaAsk" size={15} />
               <span>Draft tasks with Tina</span>
+            </button>
+          </div>
+        </header>
+
+        <div className={styles.toolbar}>
+          <div className={styles.scope}>
+            <label className="tina-web-field">
+              <span>Workspace</span>
+              <select
+                value={workspace}
+                disabled={!!togglingKey || creatingBusy || savingEdit || !!deletingKey}
+                onChange={(event) => changeWorkspace(event.target.value)}
+              >
+                <option value="all">
+                  {hasMultipleWorkspaces ? `All workspaces (${workspaceCatalog.length})` : "All workspaces"}
+                </option>
+                {workspaceCatalog.map((entry) => (
+                  <option key={entry.value || "__personal__"} value={entry.value}>
+                    {entry.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {scopeReadOnly && <span className={styles.readOnly}><WebIcon name="eye" size={14} />Read only</span>}
+          </div>
+          <div className={styles.filters}>
+            <LucianSlidingTabs
+              ariaLabel="Task status filter"
+              value={filter}
+              onChange={changeFilter}
+              tabs={[
+                { id: "all", label: "All", count: countsAvailable ? tasks.length : undefined },
+                { id: "open", label: "Open / Draft", count: countsAvailable ? openCount : undefined },
+                { id: "done", label: "Completed", count: countsAvailable ? doneCount : undefined },
+              ]}
+            />
+            <div className={styles.search}>
+              <WebIcon name="search" size={16} />
+              <input
+                type="search"
+                className="tina-web-filter-input"
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setShowTaskOnMobile(false);
+                }}
+                placeholder="Search tasks…"
+                aria-label="Search tasks"
+              />
+            </div>
+            <button
+              type="button"
+              className={`tina-web-btn-ghost ${styles.refresh}`}
+              aria-label="Refresh"
+              title="Sync meeting action items and refresh tasks"
+              disabled={loading || syncingMeetings || !!togglingKey}
+              onClick={() => void runMeetingTaskBackfill({ manual: true })}
+            >
+              <WebIcon name="refresh" size={16} />
             </button>
           </div>
         </div>
 
-        <div className="tina-web-tasks-toolbar">
-          <label className="tina-web-field">
-            <span className="sr-only">Workspace</span>
-            <select value={workspace} disabled={!!togglingPath} onChange={(event) => {
-              loadVersion.current += 1;
-              setTasks([]);
-              setSelectedPath(null);
-              setError(null);
-              setLoading(true);
-              setWorkspace(event.target.value);
-            }}>
-              <option value="">My workspace</option>
-              {memberships.map(({ workspace_id: id }) => <option key={id} value={id}>{workspaceNames[id] || id}</option>)}
-            </select>
-          </label>
-          <LucianSlidingTabs
-            ariaLabel="Task status filter"
-            value={filter}
-            onChange={setFilter}
-            tabs={[
-              { id: "all", label: "All", count: tasks.length },
-              { id: "open", label: "Open / Draft", count: openCount },
-              { id: "done", label: "Completed", count: doneCount },
-            ]}
-          />
-          <input
-            type="search"
-            className="tina-web-filter-input"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search tasks…"
-            aria-label="Search tasks"
-          />
-        </div>
+        {(tasks.length > 0 || isFiltered) && (
+          <div className={styles.subToolbar} aria-label="Task organization controls">
+            <div className={styles.subFilters}>
+              {hasCurrentUser && (
+                <button
+                  type="button"
+                  className={`${styles.filterChip} ${assignedToMe ? styles.filterChipActive : ""}`}
+                  aria-pressed={assignedToMe}
+                  onClick={() => {
+                    setAssignedToMe((v) => !v);
+                    setShowTaskOnMobile(false);
+                  }}
+                >
+                  <span>Assigned to me</span>
+                  {assignedToMeCount > 0 && <b className={styles.chipCount}>{assignedToMeCount}</b>}
+                </button>
+              )}
 
-        {workspaceError && <p role="alert">Shared workspaces are unavailable. {workspaceError}</p>}
-        {error && (
-          <div role="alert" style={{ marginTop: 14, padding: "10px 12px", borderRadius: 8, background: "var(--tw-danger-bg)", color: "var(--tw-danger)", fontSize: 13 }}>
-            {error}
+              <label className={styles.inlineSelect}>
+                <span className={styles.inlineSelectLabel}>Source</span>
+                <select
+                  aria-label="Filter by meeting"
+                  value={meetingFilter}
+                  onChange={(e) => {
+                    setMeetingFilter(e.target.value);
+                    setShowTaskOnMobile(false);
+                  }}
+                >
+                  <option value="all">All sources</option>
+                  {meetingOptions.length > 0 && (
+                    <option value="from-meetings">
+                      From meetings ({meetingOptions.reduce((sum, m) => sum + m.count, 0)})
+                    </option>
+                  )}
+                  <option value="standalone">Standalone tasks</option>
+                  {meetingOptions.map((opt) => (
+                    <option key={opt.id} value={`meeting:${opt.id}`}>
+                      {opt.title} ({opt.count})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            <div className={styles.groupSwitch} role="group" aria-label="Group tasks">
+              {groupModes.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={`${styles.groupBtn} ${groupBy === opt.id ? styles.groupBtnActive : ""}`}
+                  aria-pressed={groupBy === opt.id}
+                  onClick={() => setGroupBy(opt.id)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
         )}
 
-        <div className="tina-web-tasks-grid">
-          <div className="tina-web-panel" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        {creatingOpen && canCreateInScope && (
+          <form className={styles.createCard} aria-label="Create new task" onSubmit={(e) => void handleCreateTask(e)}>
+            <div className={styles.createRow}>
+              <input
+                type="text"
+                className={styles.textInput}
+                placeholder="Task title (e.g. Gửi đề xuất kỹ thuật trước thứ Sáu)"
+                aria-label="New task title"
+                value={newTitle}
+                onChange={(e) => setNewTitle(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    setCreatingOpen(false);
+                  }
+                }}
+                autoFocus
+                required
+              />
+            </div>
+            <div className={styles.createMetaRow}>
+              <input
+                type="text"
+                className={styles.textInput}
+                placeholder="Assignee"
+                aria-label="New task assignee"
+                value={newAssignee}
+                onChange={(e) => setNewAssignee(e.target.value)}
+              />
+              <input
+                type="text"
+                className={styles.textInput}
+                placeholder="Due (YYYY-MM-DD or text)"
+                aria-label="New task due date"
+                value={newDue}
+                onChange={(e) => setNewDue(e.target.value)}
+              />
+              <select
+                className={styles.selectInput}
+                aria-label="New task priority"
+                value={newPriority}
+                onChange={(e) => setNewPriority(e.target.value)}
+              >
+                <option value="">Priority: None</option>
+                <option value="low">Priority: Low</option>
+                <option value="medium">Priority: Medium</option>
+                <option value="high">Priority: High</option>
+              </select>
+            </div>
+            {workspace === "all" && writableWorkspaces.length > 1 && (
+              <label className={styles.inlineSelect}>
+                <span className={styles.inlineSelectLabel}>Save to workspace</span>
+                <select
+                  aria-label="Save new task to workspace"
+                  value={createTargetWs}
+                  onChange={(e) => setCreateTargetWs(e.target.value)}
+                >
+                  {writableWorkspaces.map((entry) => (
+                    <option key={entry.value || "__personal__"} value={entry.value}>
+                      {entry.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <textarea
+              className={styles.noteInput}
+              rows={2}
+              placeholder="Optional note or context…"
+              aria-label="New task note"
+              value={newNote}
+              onChange={(e) => setNewNote(e.target.value)}
+            />
+            <div className={styles.formActions}>
+              <button type="submit" className="tina-web-btn-primary" disabled={!newTitle.trim() || creatingBusy}>
+                {creatingBusy ? "Saving…" : "Save task"}
+              </button>
+              <button
+                type="button"
+                className="tina-web-btn-ghost"
+                disabled={creatingBusy}
+                onClick={() => setCreatingOpen(false)}
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        )}
+
+        {workspaceError && <p className={styles.alert} role="alert">Shared workspaces are unavailable. {workspaceError}</p>}
+        {partialError && <p className={styles.alert} role="status">{partialError}</p>}
+        {error && (
+          <div className={styles.alert} role="alert">
+            <span>{error}</span>
+            <button type="button" className="tina-web-btn-ghost" disabled={loading || !!togglingKey} onClick={() => void load()}>
+              Reload tasks
+            </button>
+          </div>
+        )}
+
+        <div className={styles.grid} data-mobile-detail={showTaskOnMobile && !!selected}>
+          <section className={styles.queue} aria-label="Task list" aria-busy={loading}>
             {loading && tasks.length === 0 ? (
               <LucianSkeletonList count={4} variant="row" label="Loading tasks…" />
             ) : visible.length === 0 ? (
-              <div style={{ padding: "24px 12px", textAlign: "center", color: "var(--tw-text-4)", fontSize: 13.5 }}>
-                No tasks found. Ask Tina to draft action items from a meeting.
+              <div className={styles.empty}>
+                <WebIcon name="listChecks" size={24} />
+                <h2>{error ? "Tasks unavailable" : isFiltered ? "No matching tasks" : "No tasks yet"}</h2>
+                {!error && (
+                  isFiltered ? (
+                    <button type="button" className="tina-web-btn-ghost" onClick={() => {
+                      setQuery("");
+                      setAssignedToMe(false);
+                      setMeetingFilter("all");
+                      changeFilter("all");
+                      if (workspace !== "all") changeWorkspace("all");
+                    }}>
+                      Clear filters
+                    </button>
+                  ) : (
+                    <p>Action items from completed meetings sync here automatically, or click New task to add one.</p>
+                  )
+                )}
               </div>
-            ) : (
+            ) : groupBy === "list" ? (
               <LucianTaskChecklist
                 tasks={visible.map((task) => ({
-                  path: task.path,
+                  path: task.key,
                   title: task.title,
                   state: task.state,
                   done: isTaskDone(task.state),
                   priority: task.priority,
-                  meta:
-                    [task.assignee, task.due ? `Due ${task.due}` : "", task.priority].filter(Boolean).join(" · ") ||
-                    task.path,
+                  readOnly: !task.workspaceWritable,
+                  checkLabel: rowCheckLabel(task),
+                  meta: [
+                    showWorkspaceBadges ? task.workspaceLabel : "",
+                    task.meetingTitle ?? "",
+                    task.assignee ?? "",
+                    task.due ? `Due ${task.due}` : "",
+                    task.priority,
+                  ].filter(Boolean),
                 }))}
                 totalCount={tasks.length}
                 doneCount={doneCount}
-                selectedPath={selected?.path ?? null}
-                togglingPath={togglingPath}
-                readOnly={!writable}
-                onSelect={setSelectedPath}
-                onToggleDone={(path, nextDone) => void handleToggleDone(path, nextDone)}
+                selectedPath={selected?.key ?? null}
+                togglingPath={togglingKey}
+                readOnly={false}
+                onSelect={(key, button) => {
+                  selectedButtonRef.current = button;
+                  setSelectedKey(key);
+                  setEditingKey(null);
+                  setConfirmDeleteKey(null);
+                  setShowTaskOnMobile(true);
+                }}
+                onToggleDone={(key, nextDone) => void handleToggleDone(key, nextDone)}
               />
+            ) : (
+              <div className={styles.groupedWrap}>
+                {groupedSections.map((section) => (
+                  <div key={section.key} className={styles.groupSection}>
+                    <div className={styles.groupHeader}>
+                      <span className={styles.groupTitle}>
+                        <span>{section.label}</span>
+                        <span className={styles.groupCount}>{section.tasks.length}</span>
+                        {section.readOnly && <span className={styles.groupReadOnly}>Read only</span>}
+                      </span>
+                      {section.meetingId && (
+                        <button
+                          type="button"
+                          className={styles.groupLinkBtn}
+                          onClick={() => openTaskMeeting(section.meetingId!)}
+                        >
+                          <span>Open meeting</span>
+                          <WebIcon name="chevronRight" size={13} />
+                        </button>
+                      )}
+                      {section.workspaceValue !== undefined && (
+                        <button
+                          type="button"
+                          className={styles.groupLinkBtn}
+                          onClick={() => changeWorkspace(section.workspaceValue!)}
+                        >
+                          <span>Focus workspace</span>
+                          <WebIcon name="chevronRight" size={13} />
+                        </button>
+                      )}
+                    </div>
+                    <ul className={styles.groupList}>
+                      {section.tasks.map((task) => {
+                        const done = isTaskDone(task.state);
+                        const isSel = selected?.key === task.key;
+                        const busy = togglingKey === task.key;
+                        const metaParts = [
+                          showWorkspaceBadges && groupBy !== "workspace" ? task.workspaceLabel : "",
+                          groupBy !== "meeting" ? (task.meetingTitle ?? "") : "",
+                          task.assignee ?? "",
+                          task.due ? `Due ${task.due}` : "",
+                          task.priority,
+                        ].filter(Boolean);
+                        return (
+                          <li key={task.key} className={`${styles.groupItem} ${isSel ? styles.groupItemSelected : ""}`}>
+                            <button
+                              type="button"
+                              role="checkbox"
+                              aria-checked={done}
+                              aria-busy={busy}
+                              aria-label={rowCheckLabel(task)}
+                              className={styles.groupCheckBtn}
+                              disabled={!task.workspaceWritable || !!togglingKey}
+                              onClick={() => void handleToggleDone(task.key, !done)}
+                            >
+                              <span className={`${styles.groupCheckBox} ${done ? styles.groupCheckDone : ""}`} aria-hidden="true">
+                                {done && <WebIcon name="check" size={12} />}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              className={styles.groupRowBtn}
+                              aria-current={isSel ? "true" : undefined}
+                              onClick={(e) => {
+                                selectedButtonRef.current = e.currentTarget;
+                                setSelectedKey(task.key);
+                                setEditingKey(null);
+                                setConfirmDeleteKey(null);
+                                setShowTaskOnMobile(true);
+                              }}
+                            >
+                              <span className={`${styles.groupRowTitle} ${done ? styles.groupRowDone : ""}`}>
+                                {task.title}
+                              </span>
+                              {metaParts.length > 0 && (
+                                <span className={styles.groupRowMeta}>
+                                  {metaParts.map((part, idx) => (
+                                    <span key={idx}>{part}</span>
+                                  ))}
+                                </span>
+                              )}
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                ))}
+              </div>
             )}
-          </div>
+          </section>
 
-          <div className="tina-web-panel">
+          <section className={styles.detail} aria-label="Task details" ref={taskDetailRef} tabIndex={-1}>
             {selected ? (
-              <div>
-                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 12 }}>
-                  <h2 style={{ margin: 0, fontSize: 17, fontWeight: 600 }}>{selected.title}</h2>
+              <>
+                <button type="button" className={`tina-web-btn-ghost ${styles.back}`} onClick={() => {
+                  setShowTaskOnMobile(false);
+                  window.requestAnimationFrame(() => selectedButtonRef.current?.focus());
+                }}>
+                  <WebIcon name="arrowLeft" size={14} />
+                  Back to tasks
+                </button>
+
+                {selected.meetingId && (
+                  <div className={styles.sourceStrip} aria-label="Source meeting">
+                    <div className={styles.sourceBannerInfo}>
+                      <span className={styles.sourceBadge}>Meeting</span>
+                      <span className={styles.sourceTitle}>{selected.meetingTitle || `Meeting #${selected.meetingId}`}</span>
+                    </div>
+                    <button
+                      type="button"
+                      className={styles.sourceJumpBtn}
+                      onClick={() => openTaskMeeting(selected.meetingId!, selected.segmentId)}
+                    >
+                      <WebIcon name="play" size={11} />
+                      <span>{selected.segmentId ? "Jump to transcript" : "Open meeting"}</span>
+                    </button>
+                  </div>
+                )}
+
+                {selected.state === "draft" && selected.workspaceWritable && !isEditingSelected && (
+                  <div className={styles.draftStrip}>
+                    <span>Draft task awaiting confirmation</span>
+                    <div className={styles.draftActions}>
+                      <button
+                        type="button"
+                        className="tina-web-btn-primary"
+                        disabled={togglingKey === selected.key}
+                        onClick={() => void handleConfirmDraft(selected)}
+                      >
+                        Confirm task
+                      </button>
+                      <button
+                        type="button"
+                        className="tina-web-btn-ghost"
+                        disabled={deletingKey === selected.key}
+                        onClick={() => void handleDeleteTask(selected)}
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {isEditingSelected ? (
+                  <form className={styles.editForm} aria-label="Edit task" onSubmit={(e) => void handleSaveEdit(e, selected)}>
+                    <label className={styles.editField}>
+                      <span>Title</span>
+                      <input
+                        type="text"
+                        className={styles.textInput}
+                        aria-label="Edit task title"
+                        value={editTitle}
+                        onChange={(e) => setEditTitle(e.target.value)}
+                        autoFocus
+                        required
+                      />
+                    </label>
+                    <div className={styles.editMetaGrid}>
+                      <label className={styles.editField}>
+                        <span>Status</span>
+                        <select
+                          className={styles.selectInput}
+                          aria-label="Edit task status"
+                          value={editState}
+                          onChange={(e) => setEditState(e.target.value)}
+                        >
+                          <option value="open">Open</option>
+                          <option value="draft">Draft</option>
+                          <option value="done">Done</option>
+                        </select>
+                      </label>
+                      <label className={styles.editField}>
+                        <span>Assignee</span>
+                        <input
+                          type="text"
+                          className={styles.textInput}
+                          aria-label="Edit task assignee"
+                          placeholder="Unassigned"
+                          value={editAssignee}
+                          onChange={(e) => setEditAssignee(e.target.value)}
+                        />
+                      </label>
+                      <label className={styles.editField}>
+                        <span>Due</span>
+                        <input
+                          type="text"
+                          className={styles.textInput}
+                          aria-label="Edit task due date"
+                          placeholder="YYYY-MM-DD or text"
+                          value={editDue}
+                          onChange={(e) => setEditDue(e.target.value)}
+                        />
+                      </label>
+                      <label className={styles.editField}>
+                        <span>Priority</span>
+                        <select
+                          className={styles.selectInput}
+                          aria-label="Edit task priority"
+                          value={editPriority}
+                          onChange={(e) => setEditPriority(e.target.value)}
+                        >
+                          <option value="">None</option>
+                          <option value="low">Low</option>
+                          <option value="medium">Medium</option>
+                          <option value="high">High</option>
+                        </select>
+                      </label>
+                    </div>
+                    <label className={styles.editField}>
+                      <span>Note</span>
+                      <textarea
+                        className={styles.noteInput}
+                        aria-label="Edit task note"
+                        rows={4}
+                        value={editBody}
+                        onChange={(e) => setEditBody(e.target.value)}
+                      />
+                    </label>
+                    <div className={styles.formActions}>
+                      <button type="submit" className="tina-web-btn-primary" disabled={!editTitle.trim() || savingEdit}>
+                        {savingEdit ? "Saving…" : "Save changes"}
+                      </button>
+                      <button
+                        type="button"
+                        className="tina-web-btn-ghost"
+                        disabled={savingEdit}
+                        onClick={() => setEditingKey(null)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <>
+                    <div className={styles.detailTitleRow}>
+                      <h2>{selected.title}</h2>
+                      {selected.workspaceWritable ? (
+                        <div className={styles.detailTitleActions}>
+                          <button
+                            type="button"
+                            className="tina-web-btn-ghost"
+                            aria-label="Edit task"
+                            onClick={() => startEditing(selected)}
+                          >
+                            Edit
+                          </button>
+                          {confirmDeleteKey === selected.key ? (
+                            <div className={styles.confirmDeleteRow}>
+                              <button
+                                type="button"
+                                className={styles.dangerBtn}
+                                disabled={deletingKey === selected.key}
+                                onClick={() => void handleDeleteTask(selected)}
+                              >
+                                {deletingKey === selected.key ? "Deleting…" : "Confirm delete"}
+                              </button>
+                              <button
+                                type="button"
+                                className="tina-web-btn-ghost"
+                                disabled={deletingKey === selected.key}
+                                onClick={() => setConfirmDeleteKey(null)}
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              className="tina-web-btn-ghost"
+                              aria-label="Delete task"
+                              onClick={() => setConfirmDeleteKey(selected.key)}
+                            >
+                              Delete
+                            </button>
+                          )}
+                        </div>
+                      ) : (
+                        <span className={styles.readOnly}><WebIcon name="eye" size={14} />Read only</span>
+                      )}
+                    </div>
+                    <dl className={styles.metadata}>
+                      <div><dt>Workspace</dt><dd>{selected.workspaceLabel}</dd></div>
+                      <div><dt>Status</dt><dd data-done={isTaskDone(selected.state)}>{selected.state}</dd></div>
+                      <div><dt>Assignee</dt><dd>{selected.assignee || "Unassigned"}</dd></div>
+                      {selected.due && <div><dt>Due</dt><dd>{selected.due}</dd></div>}
+                      {selected.priority && <div><dt>Priority</dt><dd>{selected.priority}</dd></div>}
+                    </dl>
+                    <div className={styles.note}>
+                      {selected.body ? <Markdown>{selected.body}</Markdown> : <p>No additional details in this task note.</p>}
+                    </div>
+                  </>
+                )}
+
+                <footer className={styles.detailFooter}>
                   <button
                     type="button"
                     className="tina-web-btn-ghost"
-                    disabled={!writable}
+                    disabled={!selected.workspaceWritable}
                     onClick={() => onAskTina(
-                      workspace ? `Update task in shared workspace "${workspace}" at ${selected.path}: ` : `Update task @file:${selected.path}: `,
+                      selected.workspaceSlug
+                        ? `Update task in ${selected.workspaceKind === "shared" ? "shared " : ""}workspace "${selected.workspaceSlug}" at ${selected.path}: `
+                        : `Update task @file:${selected.path}: `,
                       "draft",
                     )}
                   >
+                    <WebIcon name="tinaAsk" size={15} />
                     Ask Tina to update
                   </button>
-                </div>
-                <div style={{ fontSize: 12, color: "var(--tw-text-4)", marginBottom: 14 }}>
-                  {selected.path}
-                </div>
-                {selected.body ? (
-                  <Markdown>{selected.body}</Markdown>
-                ) : (
-                  <div style={{ color: "var(--tw-text-4)", fontSize: 13 }}>No additional details in this task note.</div>
-                )}
-              </div>
+                  <details>
+                    <summary>Workspace file</summary>
+                    <code>{selected.workspaceSlug ? `${selected.workspaceSlug}/${selected.path}` : selected.path}</code>
+                  </details>
+                </footer>
+              </>
             ) : (
-              <div style={{ padding: "32px 12px", textAlign: "center", color: "var(--tw-text-4)", fontSize: 13.5 }}>
-                Select a task to view its full note and linked meeting context.
+              <div className={styles.empty}>
+                <WebIcon name="fileText" size={24} />
+                <h2>Task details</h2>
+                <p>{loading ? "Loading workspace tasks…" : "Select a task to read its note."}</p>
               </div>
             )}
-          </div>
+          </section>
         </div>
       </div>
     </div>

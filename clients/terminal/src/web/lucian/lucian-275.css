@@ -1,0 +1,95 @@
+/* Lucian UX/UI Prompt #275 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#275 */
+
+.u275-toc {
+  position: relative;
+  width: 100%;
+  max-width: 100%;
+  color: var(--ux-ink);
+}
+
+.u275-title {
+  margin: 0 0 8px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--ux-ink-3);
+}
+
+.u275-ul {
+  position: relative;
+  margin: 0;
+  padding: 0 0 0 11px;
+  list-style: none;
+}
+
+.u275-ul::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 2px;
+  bottom: 2px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--ux-line);
+}
+
+.u275-ul li {
+  margin: 0;
+  padding: 0;
+}
+
+.u275-ti {
+  display: block;
+  width: 100%;
+  padding: 5px 4px 5px 0;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  text-align: left;
+  font-size: 12.5px;
+  line-height: 1.4;
+  font-weight: 550;
+  color: var(--ux-ink-3);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  transition: color .25s var(--ux-ease);
+}
+
+.u275-ti.is-sub {
+  padding-left: 10px;
+  font-size: 12px;
+}
+
+.u275-ti:hover {
+  color: var(--ux-ink-2);
+}
+
+.u275-ti.on {
+  color: var(--ux-ink);
+  font-weight: 700;
+}
+
+.u275-ti:focus-visible {
+  outline: 2px solid var(--ux-accent);
+  outline-offset: 2px;
+}
+
+.u275-mk {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 2px;
+  height: 0;
+  border-radius: 2px;
+  background: var(--ux-accent);
+  transition: transform .35s var(--ux-spring), height .35s var(--ux-spring), opacity .2s var(--ux-ease);
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .u275-mk,
+  .u275-ti {
+    transition: none !important;
+  }
+}

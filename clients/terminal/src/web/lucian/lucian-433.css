@@ -2,9 +2,9 @@
 /* Ported from #433 Checkbox, radio and switch into compact app-density toggle switch and checkbox controls. */
 
 .u433-inline {
-  --u433-thumb: var(--ux-ink);
-  --u433-thumb-on: var(--ux-accent-ink);
-  --u433-thumb-shadow: var(--ux-shadow);
+  --u433-thumb: var(--ux-ink, var(--t1, #f5f7f6));
+  --u433-thumb-on: var(--ux-accent-ink, var(--on-accent, #ffffff));
+  --u433-thumb-shadow: var(--ux-shadow, rgba(0, 0, 0, 0.35));
   display: inline-flex;
   align-items: center;
 }
@@ -16,7 +16,7 @@
   gap: 8px;
   font-size: 12.5px;
   font-weight: 500;
-  color: var(--ux-ink-2);
+  color: var(--ux-ink-2, var(--t2));
   cursor: pointer;
   user-select: none;
   -webkit-user-select: none;
@@ -46,17 +46,17 @@
   border-radius: 6px;
   display: grid;
   place-items: center;
-  background: var(--ux-surface-2);
-  box-shadow: inset 0 0 0 1.5px var(--ux-line-2);
-  color: var(--ux-accent-ink);
+  background: var(--ux-surface-2, var(--panel2, var(--panel)));
+  box-shadow: inset 0 0 0 1.5px var(--ux-line-2, var(--line2, var(--line)));
+  color: var(--ux-accent-ink, var(--on-accent, #ffffff));
   transition:
-    background-color 0.2s var(--ux-ease),
-    box-shadow 0.2s var(--ux-ease),
-    transform 0.1s var(--ux-ease);
+    background-color 0.2s var(--ux-ease, cubic-bezier(.2, .8, .2, 1)),
+    box-shadow 0.2s var(--ux-ease, cubic-bezier(.2, .8, .2, 1)),
+    transform 0.1s var(--ux-ease, cubic-bezier(.2, .8, .2, 1));
 }
 
 .u433-row:not(.is-disabled):hover .u433-cb {
-  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--ux-ink) 40%, transparent);
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--ux-ink, var(--t1, currentColor)) 40%, transparent);
 }
 
 .u433-row:not(.is-disabled):active .u433-cb {
@@ -76,18 +76,18 @@
 .u433-cb path {
   stroke-dasharray: 22;
   stroke-dashoffset: 22;
-  transition: stroke-dashoffset 0.12s var(--ux-ease);
+  transition: stroke-dashoffset 0.12s var(--ux-ease, cubic-bezier(.2, .8, .2, 1));
 }
 
 .u433-in:checked + .u433-cb {
-  background: var(--ux-accent);
-  box-shadow: inset 0 0 0 1.5px var(--ux-accent);
+  background: var(--ux-accent, var(--accent));
+  box-shadow: inset 0 0 0 1.5px var(--ux-accent, var(--accent));
   animation: u433-bounce 0.5s cubic-bezier(0.3, 1.6, 0.5, 1);
 }
 
 .u433-in:checked + .u433-cb path {
   stroke-dashoffset: 0;
-  transition: stroke-dashoffset 0.32s var(--ux-ease) 0.08s;
+  transition: stroke-dashoffset 0.32s var(--ux-ease, cubic-bezier(.2, .8, .2, 1)) 0.08s;
 }
 
 @keyframes u433-bounce {
@@ -114,9 +114,9 @@
   width: 36px;
   height: 20px;
   border-radius: 999px;
-  background: var(--ux-surface-3);
-  box-shadow: inset 0 0 0 1px var(--ux-line-2);
-  transition: background-color 0.3s var(--ux-ease), box-shadow 0.3s var(--ux-ease);
+  background: var(--ux-surface-3, var(--line2, var(--panel2)));
+  box-shadow: inset 0 0 0 1px var(--ux-line-2, var(--line2, var(--line)));
+  transition: background-color 0.3s var(--ux-ease, cubic-bezier(.2, .8, .2, 1)), box-shadow 0.3s var(--ux-ease, cubic-bezier(.2, .8, .2, 1));
 }
 
 .u433-sw::after {
@@ -132,12 +132,12 @@
   transform-origin: left center;
   transition:
     transform 0.45s cubic-bezier(0.3, 1.5, 0.5, 1),
-    background-color 0.25s var(--ux-ease);
+    background-color 0.25s var(--ux-ease, cubic-bezier(.2, .8, .2, 1));
 }
 
 .u433-in:checked + .u433-sw {
-  background: var(--ux-accent);
-  box-shadow: inset 0 0 0 1px var(--ux-accent);
+  background: var(--ux-accent, var(--accent));
+  box-shadow: inset 0 0 0 1px var(--ux-accent, var(--accent));
 }
 
 .u433-in:checked + .u433-sw::after {
@@ -154,9 +154,30 @@
   transform: translateX(16px) scaleX(1.24);
 }
 
+/* Settings-scale stretchy switch variant (42x24) preserving exact #433 stretch & spring */
+.u433-sw-lg .u433-sw {
+  width: 42px;
+  height: 24px;
+}
+
+.u433-sw-lg .u433-sw::after {
+  left: 2px;
+  top: 2px;
+  width: 20px;
+  height: 20px;
+}
+
+.u433-sw-lg .u433-in:checked + .u433-sw::after {
+  transform: translateX(18px);
+}
+
+.u433-sw-lg.is-press:not(.is-disabled) .u433-in:checked + .u433-sw::after {
+  transform: translateX(18px) scaleX(1.24);
+}
+
 .u433-in:focus-visible + .u433-cb,
 .u433-in:focus-visible + .u433-sw {
-  outline: 2px solid var(--ux-accent);
+  outline: 2px solid var(--ux-accent, var(--accent));
   outline-offset: 2px;
 }
 
@@ -164,6 +185,15 @@
   display: flex;
   align-items: flex-start;
   width: 100%;
+}
+
+.u433-cb-inline {
+  width: auto;
+  align-items: center;
+}
+
+.u433-cb-inline .u433-cb {
+  margin-top: 0;
 }
 
 .u433-cb-row .u433-cb {

@@ -68,10 +68,14 @@ export function useChatComposerPickers({
   const slashListboxId = useId();
 
   const [mentionMatch, setMentionMatch] = useState<MentionMatch | null>(null);
+  const mentionMatchRef = useRef<MentionMatch | null>(mentionMatch);
+  mentionMatchRef.current = mentionMatch;
   const [mentionActiveIdx, setMentionActiveIdx] = useState(0);
   const [mentionDismissedAnchor, setMentionDismissedAnchor] = useState(-1);
 
   const [slashMatch, setSlashMatch] = useState<SlashMatch | null>(null);
+  const slashMatchRef = useRef<SlashMatch | null>(slashMatch);
+  slashMatchRef.current = slashMatch;
   const [slashActiveIdx, setSlashActiveIdx] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
 
@@ -114,6 +118,8 @@ export function useChatComposerPickers({
 
   const closePickers = useCallback(() => {
     cancelPendingCaret();
+    mentionMatchRef.current = null;
+    slashMatchRef.current = null;
     setMentionMatch(null);
     setSlashMatch(null);
     setSlashDismissed(false);
@@ -125,31 +131,36 @@ export function useChatComposerPickers({
       cancelPendingCaret();
       const mMatch = detectMentionAtCursor(nextValue, cursorPos);
       if (mMatch) {
+        slashMatchRef.current = null;
         setSlashMatch(null);
         if (mMatch.anchor !== mentionDismissedAnchor) {
-          setMentionMatch((prev) => {
-            if (!prev || prev.anchor !== mMatch.anchor || prev.query !== mMatch.query) {
-              setMentionActiveIdx(0);
-            }
-            return mMatch;
-          });
+          const prev = mentionMatchRef.current;
+          if (!prev || prev.anchor !== mMatch.anchor || prev.query !== mMatch.query) {
+            setMentionActiveIdx(0);
+          }
+          mentionMatchRef.current = mMatch;
+          setMentionMatch(mMatch);
         }
         return;
       }
       setMentionDismissedAnchor(-1);
+      mentionMatchRef.current = null;
       setMentionMatch(null);
 
       const sMatch = detectSlashAtStart(nextValue, cursorPos);
       if (!sMatch) {
         setSlashDismissed(false);
+        slashMatchRef.current = null;
         setSlashMatch(null);
         return;
       }
       if (!slashDismissed) {
-        setSlashMatch((prev) => {
-          if (!prev || prev.query !== sMatch.query) setSlashActiveIdx(0);
-          return sMatch;
-        });
+        const prev = slashMatchRef.current;
+        if (!prev || prev.query !== sMatch.query) {
+          setSlashActiveIdx(0);
+        }
+        slashMatchRef.current = sMatch;
+        setSlashMatch(sMatch);
       }
     },
     [cancelPendingCaret, mentionDismissedAnchor, slashDismissed],

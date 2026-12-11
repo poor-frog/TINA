@@ -1,8 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { CalendarDays, Clock, Timer, Settings2 } from "lucide-react";
 import { presentError } from "../surfaces/apiClient";
 import { createWorkspaceRoutine } from "../surfaces/routinesApi";
+import { LucianRadioCards } from "./lucian/LucianRadioCards";
 import { emitWebToast } from "./lucian/webToast";
 
 function routineTimeZone(value: string): string {
@@ -16,6 +18,7 @@ export function RoutineCreateDialog({ request = "", onClose, onSaved }: {
   onSaved: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const mountedRef = useRef(true);
   const [name, setName] = useState("");
   const [schedule, setSchedule] = useState("");
   const [dailyTime, setDailyTime] = useState("");
@@ -26,9 +29,13 @@ export function RoutineCreateDialog({ request = "", onClose, onSaved }: {
   const [error, setError] = useState("");
 
   useEffect(() => {
+    mountedRef.current = true;
     const element = dialog.current;
-    element?.showModal();
-    return () => element?.close();
+    if (element && !element.open) element.showModal();
+    return () => {
+      mountedRef.current = false;
+      if (element?.open) element.close();
+    };
   }, []);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -38,7 +45,13 @@ export function RoutineCreateDialog({ request = "", onClose, onSaved }: {
     if (schedule === "custom") cron = customCron.trim();
     if (schedule === "daily") {
       if (!dailyTime) return;
-      const [hour, minute] = dailyTime.split(":").map(Number);
+      const match = /^(\d{1,2}):(\d{2})$/.exec(dailyTime.trim());
+      const hour = match ? Number(match[1]) : Number.NaN;
+      const minute = match ? Number(match[2]) : Number.NaN;
+      if (!Number.isInteger(hour) || !Number.isInteger(minute) || hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+        setError("Enter a valid time of day (HH:MM).");
+        return;
+      }
       cron = `${minute} ${hour} * * *`;
     }
     if (!cron) return;
@@ -49,11 +62,13 @@ export function RoutineCreateDialog({ request = "", onClose, onSaved }: {
         name: name.trim(), cron: cron.trim(), timezone: routineTimeZone(timezone.trim()), prompt: prompt.trim(),
       });
       if (!result.id || !result.path) throw new Error("This server does not support saving workspace routines.");
+      if (!mountedRef.current) return;
       emitWebToast(result.scheduled
         ? "Routine saved and scheduled."
         : { message: "Routine saved. Check Next run in Routines to confirm scheduling.", tone: "info" });
       onSaved();
     } catch (err) {
+      if (!mountedRef.current) return;
       setError(presentError(err).headline);
       setSaving(false);
     }
@@ -70,15 +85,16 @@ export function RoutineCreateDialog({ request = "", onClose, onSaved }: {
           <label className="tina-web-field">Routine name
             <input required maxLength={120} value={name} disabled={saving} onChange={(event) => setName(event.target.value)} />
           </label>
-          <label className="tina-web-field">Schedule
-            <select required value={schedule} disabled={saving} onChange={(event) => setSchedule(event.target.value)}>
-              <option value="" disabled>Choose a schedule</option>
-              <option value="*/5 * * * *">Every 5 minutes</option>
-              <option value="0 * * * *">Every hour</option>
-              <option value="daily">Daily at a set time</option>
-              <option value="custom">Custom cron</option>
-            </select>
-          </label>
+          <div className="tina-web-field">
+            <span>Schedule</span>
+            <LucianRadioCards ariaLabel="Schedule" required value={schedule || null} disabled={saving}
+              onChange={setSchedule} options={[
+                { value: "*/5 * * * *", label: "Every 5 minutes", icon: <Timer /> },
+                { value: "0 * * * *", label: "Every hour", icon: <Clock /> },
+                { value: "daily", label: "Daily at a set time", icon: <CalendarDays /> },
+                { value: "custom", label: "Custom cron", icon: <Settings2 /> },
+              ]} />
+          </div>
           {schedule === "daily" && (
             <label className="tina-web-field">Time of day
               <input type="time" required value={dailyTime} disabled={saving} onChange={(event) => setDailyTime(event.target.value)} />

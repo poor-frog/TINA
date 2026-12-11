@@ -17,6 +17,7 @@ import {
   type WheelEvent,
 } from "react";
 import { WebIcon } from "./Icons";
+import { LucianCheckbox } from "./lucian/LucianFormControls";
 import { friendlyEntityLaneLabel, friendlyEntityType } from "./knowledgeFriendly";
 import {
   buildConstellationGraph,
@@ -1029,59 +1030,53 @@ export function KnowledgeGraphCanvas({
             {displayOpen && (
               <div className={styles.graphDisplayPopover} role="dialog" aria-label="Graph display settings">
                 <div className={styles.displayGroupTitle}>Data</div>
-                <label className={styles.displayToggle}>
-                  <input
-                    type="checkbox"
-                    checked={includePages}
-                    onChange={(e) => setIncludePages(e.target.checked)}
-                  />
-                  <span>Include pages &amp; notes</span>
-                </label>
-                <label className={styles.displayToggle}>
-                  <input
-                    type="checkbox"
-                    checked={includeTags}
-                    onChange={(e) => setIncludeTags(e.target.checked)}
-                  />
-                  <span>Show #tags</span>
-                </label>
+                <LucianCheckbox
+                  className={styles.displayToggle}
+                  checked={includePages}
+                  onChange={(e) => setIncludePages(e.target.checked)}
+                >
+                  Include pages &amp; notes
+                </LucianCheckbox>
+                <LucianCheckbox
+                  className={styles.displayToggle}
+                  checked={includeTags}
+                  onChange={(e) => setIncludeTags(e.target.checked)}
+                >
+                  Show #tags
+                </LucianCheckbox>
                 {availableSpaces && availableSpaces.length > 1 && (
-                  <label className={styles.displayToggle}>
-                    <input
-                      type="checkbox"
-                      checked={allSpaces}
-                      onChange={(e) => setAllSpaces(e.target.checked)}
-                    />
-                    <span>Show all spaces ({availableSpaces.length})</span>
-                  </label>
+                  <LucianCheckbox
+                    className={styles.displayToggle}
+                    checked={allSpaces}
+                    onChange={(e) => setAllSpaces(e.target.checked)}
+                  >
+                    Show all spaces ({availableSpaces.length})
+                  </LucianCheckbox>
                 )}
 
                 <div className={styles.wsDropdownDivider} />
                 <div className={styles.displayGroupTitle}>Appearance</div>
-                <label className={styles.displayToggle}>
-                  <input
-                    type="checkbox"
-                    checked={showLabels}
-                    onChange={(e) => setShowLabels(e.target.checked)}
-                  />
-                  <span>Show labels</span>
-                </label>
-                <label className={styles.displayToggle}>
-                  <input
-                    type="checkbox"
-                    checked={glowEnabled}
-                    onChange={(e) => setGlowEnabled(e.target.checked)}
-                  />
-                  <span>Star glow effect</span>
-                </label>
-                <label className={styles.displayToggle}>
-                  <input
-                    type="checkbox"
-                    checked={ambientMotion}
-                    onChange={(e) => setAmbientMotion(e.target.checked)}
-                  />
-                  <span>Gentle motion</span>
-                </label>
+                <LucianCheckbox
+                  className={styles.displayToggle}
+                  checked={showLabels}
+                  onChange={(e) => setShowLabels(e.target.checked)}
+                >
+                  Show labels
+                </LucianCheckbox>
+                <LucianCheckbox
+                  className={styles.displayToggle}
+                  checked={glowEnabled}
+                  onChange={(e) => setGlowEnabled(e.target.checked)}
+                >
+                  Star glow effect
+                </LucianCheckbox>
+                <LucianCheckbox
+                  className={styles.displayToggle}
+                  checked={ambientMotion}
+                  onChange={(e) => setAmbientMotion(e.target.checked)}
+                >
+                  Gentle motion
+                </LucianCheckbox>
 
                 {viewMode === "constellation" && (
                   <>

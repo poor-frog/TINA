@@ -10,6 +10,7 @@ import "./home-ask-panel.css";
 import "./lucian/lucianTokens.css";
 import { LucianToastStack } from "./lucian/LucianToastStack";
 import { AppGates } from "../app/AppGates";
+import type { LandingProviders } from "../app/AuthGate";
 import { meetingsOnly, workspacePilotMode } from "../app/mode";
 import { meetingIdFromPath, meetingPath, TERMINAL_ROUTE_PREFIX, terminalMeetingPath } from "../app/meetingRoute";
 import {
@@ -122,7 +123,7 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
   const [activeMeetingId, setActiveMeetingId] = useState<string | null>(initial.meetingId);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(() => AUTO_COLLAPSE_SIDEBAR_VIEWS.has(initial.view));
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [accountMenu, setAccountMenu] = useState<(AccountMenuRequest & { source: "sidebar" | "meeting" }) | null>(null);
+  const [accountMenu, setAccountMenu] = useState<(AccountMenuRequest & { source: "sidebar" }) | null>(null);
   const accountMenuId = useId();
   const closeAccountMenu = useCallback(() => setAccountMenu(null), []);
   const [extensionModalOpen, setExtensionModalOpen] = useState(false);
@@ -140,7 +141,21 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
 
   useEffect(() => {
     if (view === "ask") setHasVisitedAsk(true);
+    if (view !== "home") {
+      setHomeAskMode((mode) => (mode === "floating" ? "minimized" : mode));
+    }
   }, [view]);
+
+  useEffect(() => {
+    if (!homeAskOpen || homeAskMode !== "floating") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (captureOpen || searchOpen || extensionModalOpen || accountMenu) return;
+      setHomeAskMode("minimized");
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [accountMenu, captureOpen, extensionModalOpen, homeAskMode, homeAskOpen, searchOpen]);
 
   const openCapture = useCallback((mode: CaptureModalMode = "live") => {
     setCaptureMode(mode);
@@ -170,6 +185,7 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
   }, []);
 
   const openKnowledgeDoc = useCallback((docPath: string, wsSlug?: string) => {
+    if (meetOnly) return;
     setPendingKnowledge({ doc: docPath, ws: wsSlug, tab: "documents" });
     setView("knowledge");
     setActiveMeetingId(null);
@@ -180,7 +196,7 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
       if (wsSlug) sp.set("ws", wsSlug);
       try { window.history.pushState({}, "", `/?${sp.toString()}`); } catch { /* noop */ }
     }
-  }, []);
+  }, [meetOnly]);
 
   const liveMeetings = useMemo(() => meetings.filter((m) => meetingPhase(m) === "live"), [meetings]);
 
@@ -204,15 +220,16 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
     }
   }, []);
 
-  const openMeeting = useCallback((meetingId: string, opts?: { startBrief?: boolean }) => {
+  const openMeeting = useCallback((meetingId: string, opts?: { startBrief?: boolean; segmentId?: string }) => {
     setActiveMeetingId(meetingId);
     setAutoStartBriefId(opts?.startBrief ? meetingId : null);
     setView("meeting");
     setSidebarCollapsed(true);
     setAccountMenu(null);
     if (typeof window !== "undefined") {
-      const target = meetingPath(meetingId);
-      if (window.location.pathname !== target) {
+      const base = meetingPath(meetingId);
+      const target = opts?.segmentId ? `${base}?segment=${encodeURIComponent(opts.segmentId)}` : base;
+      if (window.location.pathname + window.location.search !== target) {
         try { window.history.pushState({}, "", target); } catch { /* noop */ }
       }
     }
@@ -294,7 +311,7 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
     };
   }, [meetOnly, navigate, openKnowledgeDoc]);
 
-  const accountMenuTrigger = (source: "sidebar" | "meeting"): ButtonHTMLAttributes<HTMLButtonElement> => ({
+  const accountMenuTrigger = (source: "sidebar"): ButtonHTMLAttributes<HTMLButtonElement> => ({
     "aria-haspopup": "menu",
     "aria-controls": accountMenuId,
     "aria-expanded": accountMenu?.source === source,
@@ -340,7 +357,7 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
 
           <main className="tina-web-main" data-home-ask={homeAskOpen ? homeAskMode : undefined}>
             <WebTopBar
-              title={VIEW_TITLES[view]}
+              title={view === "ask" ? "" : VIEW_TITLES[view]}
               liveMeeting={liveMeetings[0]}
               liveMeetings={liveMeetings}
               wsConnected={wsConnected}
@@ -377,6 +394,7 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
                 }}
                 onNavigate={navigate}
                 onOpenCapture={() => openCapture("live")}
+                onOpenSchedule={() => openCapture("schedule")}
               />
             )}
 
@@ -413,7 +431,6 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
                 onOpenMeeting={openMeeting}
                 onOpenMobileNav={() => setMobileNavOpen((v) => !v)}
                 onOpenCapture={openCapture}
-                accountMenuTrigger={accountMenuTrigger("meeting")}
               />
             )}
 
@@ -451,7 +468,15 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
               />
             )}
 
-            {view === "tasks" && !meetOnly && <TasksView onAskTina={askTina} />}
+            {view === "tasks" && !meetOnly && (
+              <TasksView
+                onAskTina={askTina}
+                meetings={meetings}
+                currentUserName={user?.name}
+                currentUserEmail={user?.email}
+                onOpenMeeting={openMeeting}
+              />
+            )}
 
             {view === "routines" && !meetOnly && <RoutinesView />}
 
@@ -516,9 +541,15 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
   );
 }
 
-export function WebApp({ initialMeetingId }: { initialMeetingId?: string }) {
+export function WebApp({
+  initialMeetingId,
+  initialLandingProviders,
+}: {
+  initialMeetingId?: string;
+  initialLandingProviders?: LandingProviders;
+}) {
   return (
-    <AppGates calendarWelcome={!initialMeetingId}>
+    <AppGates calendarWelcome={!initialMeetingId} initialLandingProviders={initialLandingProviders}>
       <WebShell initialMeetingId={initialMeetingId} />
     </AppGates>
   );

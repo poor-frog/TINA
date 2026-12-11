@@ -221,3 +221,89 @@
   stroke-linecap: round;
   stroke-linejoin: round;
 }
+
+.u097-soloCard {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: var(--ux-surface-2);
+  color: var(--ux-ink);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color .2s, border-color .2s;
+}
+
+.u097-soloCard:hover {
+  background: var(--ux-surface-3);
+}
+
+.u097-soloCard.is-filter {
+  border-color: color-mix(in srgb, var(--ux-accent) 48%, transparent);
+  background: var(--ux-accent-soft);
+}
+
+.u097-soloCard:focus-visible {
+  outline: 2px solid var(--ux-accent);
+  outline-offset: 1px;
+}
+
+.u097-soloTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.u097-soloWho {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 650;
+}
+
+.u097-soloWho i {
+  width: 10px;
+  height: 10px;
+  flex: none;
+  border-radius: 3px;
+  background: var(--c);
+}
+
+.u097-soloDur {
+  flex: none;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ux-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.u097-soloBar {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--ux-surface-3);
+  overflow: hidden;
+}
+
+.u097-soloBar span {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+}
+
+.u097-soloMeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ux-ink-3);
+  font-variant-numeric: tabular-nums;
+}

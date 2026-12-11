@@ -33,6 +33,7 @@ export function LucianThinkingText({
   const startedAtRef = useRef<number>(Date.now());
   const starSvgRef = useRef<SVGSVGElement>(null);
   const spinAnimRef = useRef<Animation | null>(null);
+  const settleAnimRef = useRef<Animation | null>(null);
   const prevDoneRef = useRef<boolean>(done);
 
   useEffect(() => {
@@ -45,10 +46,21 @@ export function LucianThinkingText({
   }, [done]);
 
   useEffect(() => {
+    return () => {
+      spinAnimRef.current?.cancel();
+      spinAnimRef.current = null;
+      settleAnimRef.current?.cancel();
+      settleAnimRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
     const svg = starSvgRef.current;
     if (!svg || typeof svg.animate !== "function" || prefersReducedMotion()) return;
 
     if (!done) {
+      settleAnimRef.current?.cancel();
+      settleAnimRef.current = null;
       spinAnimRef.current?.cancel();
       spinAnimRef.current = svg.animate(
         [
@@ -58,10 +70,7 @@ export function LucianThinkingText({
         ],
         { duration: SPIN_MS, iterations: Infinity },
       );
-      return () => {
-        spinAnimRef.current?.cancel();
-        spinAnimRef.current = null;
-      };
+      return;
     }
 
     // Settle gracefully onto the nearest 90° quarter turn when thinking completes
@@ -73,7 +82,8 @@ export function LucianThinkingText({
       const s = p < 0.5 ? 1 - 0.44 * p : 0.78 + 0.44 * (p - 0.5);
       activeSpin.cancel();
       spinAnimRef.current = null;
-      svg.animate(
+      settleAnimRef.current?.cancel();
+      settleAnimRef.current = svg.animate(
         [
           { transform: `rotate(${deg.toFixed(1)}deg) scale(${s.toFixed(3)})` },
           { transform: `rotate(${Math.ceil((deg + 25) / 90) * 90}deg) scale(1)` },

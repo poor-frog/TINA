@@ -99,6 +99,7 @@
 }
 
 .search input::placeholder { color: var(--t3); }
+.search input:focus-visible { outline: none; }
 
 .filters {
   display: flex;

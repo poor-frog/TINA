@@ -36,6 +36,29 @@ it('toggles and deletes by stable ID, not the editable display name', async () =
   fireEvent.click(screen.getByRole('button', { name: 'Delete Morning' }));
   await waitFor(() => expect(api.remove).toHaveBeenCalledWith('stable', row.expected_sha256));
 });
+it('requires confirmation before deleting a routine on the web board', async () => {
+  api.list.mockResolvedValue([row]);
+  api.remove.mockResolvedValue({});
+  render(<RoutinesBoard web={{ onCreate: vi.fn(), loading: 'Loading routines…', renderFilters: () => null }} />);
+  const trigger = await screen.findByRole('button', { name: 'Delete Morning' });
+  fireEvent.click(trigger);
+  expect(api.remove).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Keep routine' }));
+  expect(api.remove).not.toHaveBeenCalled();
+  fireEvent.click(trigger);
+  fireEvent.click(screen.getByRole('button', { name: 'Delete routine' }));
+  await waitFor(() => expect(api.remove).toHaveBeenCalledWith('stable', row.expected_sha256));
+});
+it('distinguishes a failed load from an empty routine list and recovers on reload', async () => {
+  api.list.mockRejectedValueOnce(new Error('Network error')).mockResolvedValue([]);
+  render(<RoutinesBoard web={{ onCreate: vi.fn(), loading: 'Loading routines…', renderFilters: () => null }} />);
+  expect(screen.getByText('Loading routines…')).toBeTruthy();
+  expect(await screen.findByText('Routines unavailable')).toBeTruthy();
+  expect(screen.queryByText('No routines yet')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Reload routines' }));
+  expect(await screen.findByText('No routines yet')).toBeTruthy();
+  expect(screen.queryByRole('alert')).toBeNull();
+});
 it('authors timezone explicitly and does not claim local cron is UTC', () => {
   const prompt = routineCreationPrompt('/routine mỗi sáng 9 giờ tổng hợp ghi chú', 'Asia/Ho_Chi_Minh');
   expect(prompt).toContain('timezone: "Asia/Ho_Chi_Minh"');

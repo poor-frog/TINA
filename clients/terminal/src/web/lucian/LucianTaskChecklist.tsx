@@ -10,8 +10,10 @@ export interface ChecklistTaskRow {
   title: string;
   state: string;
   done: boolean;
-  meta: string;
+  meta: string[];
   priority: string;
+  readOnly?: boolean;
+  checkLabel?: string;
 }
 
 const BURST_COLORS = ["#22C3A6", "#10B981", "#FFB547", "#91D7BE", "#7B61FF", "#3D8BFF"];
@@ -39,7 +41,7 @@ export function LucianTaskChecklist({
   selectedPath: string | null;
   togglingPath: string | null;
   readOnly?: boolean;
-  onSelect: (path: string) => void;
+  onSelect: (path: string, button: HTMLButtonElement) => void;
   onToggleDone: (path: string, nextDone: boolean) => void;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -210,9 +212,6 @@ export function LucianTaskChecklist({
             </div>
           </div>
 
-          <div className="u093-bar" aria-hidden="true">
-            <i style={{ "--p": pct.toFixed(3) } as React.CSSProperties} />
-          </div>
         </>
       )}
 
@@ -229,13 +228,13 @@ export function LucianTaskChecklist({
                 type="button"
                 role="checkbox"
                 aria-checked={task.done}
-                aria-label={task.done ? `Mark "${task.title}" as open` : `Mark "${task.title}" as done`}
+                aria-label={task.checkLabel ?? (task.done ? `Mark "${task.title}" as open` : `Mark "${task.title}" as done`)}
                 className="u014-chk-btn"
-                disabled={busy || readOnly}
+                disabled={!!togglingPath || readOnly || Boolean(task.readOnly)}
+                aria-busy={busy}
                 onClick={(e) => {
                   const nextDone = !task.done;
                   if (nextDone) popBurst(e.currentTarget);
-                  setLiveMsg(`${task.title} marked ${nextDone ? "done" : "open"}`);
                   onToggleDone(task.path, nextDone);
                 }}
               >
@@ -246,14 +245,18 @@ export function LucianTaskChecklist({
                 </span>
               </button>
 
-              <button type="button" className="u014-open" onClick={() => onSelect(task.path)}>
+              <button type="button" className="u014-open" aria-pressed={active} onClick={(e) => onSelect(task.path, e.currentTarget)}>
                 <span className="u014-title-row">
                   <span className="u014-t">{task.title}</span>
                   <span className="u014-tag" style={{ "--k": tagColor(task.state, task.priority) } as React.CSSProperties}>
                     {task.state}
                   </span>
                 </span>
-                <span className="u014-meta">{task.meta}</span>
+                {task.meta.length > 0 && (
+                  <span className="u014-meta">
+                    {task.meta.map((value, index) => <span key={index}>{value}</span>)}
+                  </span>
+                )}
               </button>
             </li>
           );

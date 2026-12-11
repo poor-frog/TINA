@@ -6,8 +6,8 @@
  *  GFM pipe tables, paragraphs and line breaks. Intentionally a small subset — robust,
  *  not spec-complete. */
 "use client";
-import { Fragment, useState, type ReactNode } from "react";
-import { Card, CardGroup, InternalLink, Wikilink, isInternalHref, useOpenEntity } from "./docLinks";
+import { Fragment, memo, useState, type ReactNode } from "react";
+import { Card, CardGroup, EntityPathChip, InternalLink, Wikilink, isInternalHref } from "./docLinks";
 import { WebSourcesLedger, matchWebSourcesBlock } from "./WebSourcesLedger";
 
 // A workspace-doc path in inline code → clickable to open the doc. Matches Knowledge docs by any
@@ -15,26 +15,9 @@ import { WebSourcesLedger, matchWebSourcesBlock } from "./WebSourcesLedger";
 // absolute mount path `<root>/<subject>/kg/...`) plus any doc inside an attached-workspace mount
 // (`<root>/.attached/<subject>/<slug>/...md`) — resolveDocRef translates all of them.
 const ENTITY_PATH = /^(?:(?:[\w./-]*\/)?(?:kg|wiki|notes|sources|concepts|docs|mail)\/(?!.*\.\.)[^\n`]+\.md|\/[\w./-]*\.attached\/(?!.*\.\.)[^\n`]+\.md)$/;
-// Clickable `kg/entities/...` inline code — a component so it can read the doc's
-// workspace context (DocMeta/DocNav) via useOpenEntity, same as every other link.
+// Clickable `kg/entities/...` inline code — shared inline citation chip from docLinks.
 function EntityCode({ code }: { code: string }) {
-  const openEntity = useOpenEntity();
-  return (
-    <code onClick={() => openEntity({ path: code })}
-      style={{
-        fontFamily: "var(--mono)",
-        fontSize: "0.86em",
-        background: "var(--panel2)",
-        border: "1px solid var(--line)",
-        borderRadius: 6,
-        padding: "1px 6px",
-        color: "var(--blue)",
-        cursor: "pointer",
-        textDecoration: "none",
-      }}>
-      {code}
-    </code>
-  );
+  return <EntityPathChip code={code} />;
 }
 
 function CodeBlock({ lang, code }: { lang: string; code: string }) {
@@ -143,14 +126,19 @@ function emphasis(text: string, key: string, out: ReactNode[]): void {
     } else if (m[2]) {
       // [text](url) — workspace-internal (schemeless) hrefs navigate in place, resolving
       // relative paths against the linking doc; external links open a browser tab
-      const lm = tok.match(/^\[((?:\\.|[^\]\\])*)\]\(([^)]+)\)$/)!;
-      const title = lm[1].replace(/\\([\\`*{}\[\]()<>_!])/g, '$1') || lm[2];
-      out.push(isInternalHref(lm[2])
-        ? <InternalLink key={`${key}-l${i}`} href={lm[2]}>{title}</InternalLink>
-        : <a key={`${key}-l${i}`} href={/^https?:/i.test(lm[2]) || lm[2].startsWith("#") ? lm[2] : undefined} target="_blank" rel="noreferrer noopener" style={{ color: "var(--blue)", textDecoration: "underline" }}>
-            {title}
-          </a>,
-      );
+      const lm = tok.match(/^\[((?:\\.|[^\]\\])*)\]\(((?:\\.|[^)\\])+)\)$/);
+      if (!lm) {
+        out.push(<Fragment key={`${key}-l${i}`}>{tok}</Fragment>);
+      } else {
+        const rawHref = lm[2].replace(/\\([()\\])/g, "$1");
+        const title = lm[1].replace(/\\([\\`*{}\[\]()<>_!])/g, "$1") || rawHref;
+        out.push(isInternalHref(rawHref)
+          ? <InternalLink key={`${key}-l${i}`} href={rawHref}>{title}</InternalLink>
+          : <a key={`${key}-l${i}`} href={/^https?:/i.test(rawHref) || rawHref.startsWith("#") ? rawHref : undefined} target="_blank" rel="noreferrer noopener" style={{ color: "var(--blue)", textDecoration: "underline" }}>
+              {title}
+            </a>,
+        );
+      }
     } else if (m[3]) {
       // **bold** / __bold__ — recurse so **[[wikilink]]** renders the chip, not literal brackets
       const inner: ReactNode[] = [];
@@ -252,7 +240,7 @@ function tableStart(lines: string[], index: number): { header: string[]; align: 
 }
 
 // ── block parser: split lines into headings, lists, code fences, quotes, rules, paras ──
-export function Markdown({ children, style }: { children: string; style?: React.CSSProperties }): ReactNode {
+export const Markdown = memo(function Markdown({ children, style }: { children: string; style?: React.CSSProperties }): ReactNode {
   const src = children ?? "";
   const lines = src.replace(/\r\n/g, "\n").split("\n");
   const blocks: ReactNode[] = [];
@@ -421,4 +409,4 @@ export function Markdown({ children, style }: { children: string; style?: React.
   }
 
   return <div style={{ color: "var(--t1)", ...style }}>{blocks}</div>;
-}
+});

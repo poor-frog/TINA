@@ -3,8 +3,10 @@
  *  row rename (POST /api/meetings/{id}/annotate), and `•••` action menu (Ask TINA, Rename, Share,
  *  Copy link, Bot actions, Delete). */
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { Link2, LockKeyhole } from "lucide-react";
 import { WebAvatar } from "./Avatar";
 import { WebIcon } from "./Icons";
+import { LucianRadioCards } from "./lucian/LucianRadioCards";
 import { LucianSlidingTabs } from "./lucian/LucianSlidingTabs";
 import { LucianSkeletonList } from "./lucian/LucianSkeletonCard";
 import type { CaptureModalMode } from "./TopBar";
@@ -1080,23 +1082,21 @@ function ShareMeetingModal({
           </button>
         </div>
         <form onSubmit={createLink} className="tina-web-modal-body">
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 120px", gap: 10 }}>
-            <label className="tina-web-field">
-              <span>Access</span>
-              <select value={mode} disabled={busy} onChange={(e) => setMode(e.target.value as "open" | "restricted")}>
-                <option value="open">Anyone with link</option>
-                <option value="restricted">Specific emails</option>
-              </select>
-            </label>
-            <label className="tina-web-field">
-              <span>Expires</span>
-              <select value={ttlDays} disabled={busy} onChange={(e) => setTtlDays(Number(e.target.value))}>
-                <option value={1}>1 day</option>
-                <option value={7}>7 days</option>
-                <option value={30}>30 days</option>
-              </select>
-            </label>
+          <div className="tina-web-field">
+            <span>Access</span>
+            <LucianRadioCards ariaLabel="Access" value={mode} disabled={busy} onChange={setMode} options={[
+              { value: "open", label: "Anyone with link", icon: <Link2 /> },
+              { value: "restricted", label: "Specific emails", icon: <LockKeyhole /> },
+            ]} />
           </div>
+          <label className="tina-web-field">
+            <span>Expires</span>
+            <select value={ttlDays} disabled={busy} onChange={(e) => setTtlDays(Number(e.target.value))}>
+              <option value={1}>1 day</option>
+              <option value={7}>7 days</option>
+              <option value={30}>30 days</option>
+            </select>
+          </label>
 
           {mode === "restricted" && (
             <label className="tina-web-field">

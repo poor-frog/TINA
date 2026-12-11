@@ -1,0 +1,507 @@
+.root,
+.rootEmbedded {
+  container-type: inline-size;
+  container-name: live-assist;
+  box-sizing: border-box;
+  color: var(--t1);
+  font-family: var(--sans);
+}
+
+.root {
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-5, 20px) var(--space-6, 24px) var(--space-8, 32px);
+}
+
+.rootEmbedded {
+  height: auto;
+  overflow: visible;
+  padding: 0;
+}
+
+.inner {
+  max-width: 960px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3, 12px);
+}
+
+.goalRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2, 8px);
+  color: var(--t2);
+  font-size: 13px;
+}
+
+.goalLabel {
+  color: var(--t1);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.goalText {
+  flex: 1 1 200px;
+  min-width: 0;
+  color: var(--t2);
+  overflow-wrap: anywhere;
+}
+
+.goalEmpty {
+  color: var(--t3);
+}
+
+.inlineForm {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2, 8px);
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.textInput {
+  flex: 1 1 180px;
+  min-width: 0;
+  min-height: 32px;
+  box-sizing: border-box;
+  border: 1px solid var(--line2, var(--line));
+  border-radius: var(--radius-small, 6px);
+  background: var(--panel);
+  color: var(--t1);
+  padding: 6px 9px;
+  font: inherit;
+  font-size: 13px;
+}
+
+.textInput:focus-visible,
+.selectInput:focus-visible,
+.actionBtn:focus-visible,
+.iconBtn:focus-visible,
+.agendaToggleBtn:focus-visible,
+.evidenceSummary:focus-visible {
+  outline: 2px solid var(--focus, var(--accent));
+  outline-offset: 2px;
+}
+
+.selectInput {
+  min-height: 30px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-small, 6px);
+  background: var(--panel);
+  color: var(--t2);
+  padding: 4px 8px;
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.selectCompact {
+  max-width: 124px;
+  font-size: 11px;
+  padding: 3px 6px;
+}
+
+.actionBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-small, 6px);
+  background: transparent;
+  color: var(--t2);
+  font: 500 12px/1.3 var(--sans);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.actionBtn:hover:not(:disabled) {
+  border-color: var(--line2, var(--line));
+  background: var(--subtle);
+  color: var(--t1);
+}
+
+.actionBtn:disabled,
+.iconBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.actionBtnPrimary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
+.actionBtnPrimary:hover:not(:disabled) {
+  background: var(--brand-hover, var(--accent));
+  border-color: var(--brand-hover, var(--accent));
+  color: var(--on-accent);
+}
+
+.iconBtn {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-small, 6px);
+  background: transparent;
+  color: var(--t2);
+  cursor: pointer;
+  flex: none;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.iconBtn:hover:not(:disabled) {
+  border-color: var(--line2, var(--line));
+  background: var(--subtle);
+  color: var(--t1);
+}
+
+.statusStrip {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: var(--space-3, 12px);
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control, 8px);
+  background: var(--subtle);
+  padding: 10px 12px;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.statusCell {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.statusAccent {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.statusWarn {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.syncStamp {
+  color: var(--t3);
+  font-size: 11px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.errorBanner {
+  padding: 8px 11px;
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-small, 6px);
+  background: var(--dangerbg, transparent);
+  color: var(--danger);
+  font-size: 12.5px;
+}
+
+.draftBanner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  color: var(--warn);
+  font-size: 12.5px;
+}
+
+.agendaHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+
+.agendaTitle {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--t1);
+}
+
+.metaMuted {
+  color: var(--t3);
+  font-size: 11.5px;
+}
+
+.metaWarn {
+  color: var(--warn);
+  font-size: 11.5px;
+}
+
+.headSpacer {
+  flex: 1 1 auto;
+}
+
+.headActions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.filterRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.addForm {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.emptyState {
+  margin: 8px 0;
+  color: var(--t3);
+  font-size: 13px;
+}
+
+.agendaGroup {
+  border-bottom: 1px solid var(--line);
+}
+
+.agendaHeader {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  min-height: 40px;
+  padding: 6px 2px;
+}
+
+.agendaToggleBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 180px;
+  min-width: 0;
+  min-height: 30px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--t1);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.agendaChevron {
+  flex: none;
+  color: var(--t3);
+  transition: transform 140ms ease, color 140ms ease;
+}
+
+.agendaChevronOpen {
+  transform: rotate(90deg);
+  color: var(--accent);
+}
+
+.agendaSummaryText {
+  flex: 1;
+  min-width: 0;
+  font-size: 13.5px;
+  color: var(--t1);
+  overflow-wrap: anywhere;
+}
+
+.statusPill {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 2px 9px;
+  color: var(--t2);
+  background: var(--subtle);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.statusPillActive {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+}
+
+.agendaBody {
+  margin: 0 0 8px 18px;
+  padding: 0 0 6px 12px;
+  border-left: 2px solid var(--line);
+}
+
+.topicGroup {
+  padding: 6px 0 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.topicTitle {
+  color: var(--t2);
+  font-size: 12.5px;
+  font-weight: 500;
+  margin-bottom: 4px;
+}
+
+.emptyAgendaNote {
+  margin: 4px 0;
+  color: var(--t3);
+  font-size: 12px;
+}
+
+.stateItem {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.stateItem:last-child {
+  border-bottom: 0;
+}
+
+.stateItemRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.stateItemIcon {
+  color: var(--t3);
+  flex: none;
+  margin-top: 3px;
+}
+
+.stateItemBody {
+  flex: 1;
+  min-width: 0;
+}
+
+.stateItemBadges {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.stateItemType {
+  color: var(--t3);
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.stateItemStatus {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--t1);
+}
+
+.stateItemStale {
+  color: var(--warn);
+  font-size: 11px;
+}
+
+.stateItemGrounded {
+  color: var(--accent);
+  font-size: 11px;
+}
+
+.stateItemText {
+  margin: 4px 0 0;
+  color: var(--t1);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.stateItemEditForm {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.stateItemDetail {
+  margin-top: 4px;
+  color: var(--t3);
+  font-size: 11.5px;
+}
+
+.stateItemControls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.evidenceDetails {
+  margin-top: 7px;
+  color: var(--t3);
+  font-size: 11.5px;
+}
+
+.evidenceSummary {
+  cursor: pointer;
+}
+
+.evidenceItem {
+  margin: 8px 0 0 10px;
+  padding-left: 10px;
+  border-left: 2px solid var(--line);
+}
+
+.evidenceHead {
+  margin-bottom: 4px;
+}
+
+.evidenceLink {
+  color: var(--accent);
+}
+
+.evidenceQuote {
+  margin: 0;
+  color: var(--t2);
+  line-height: 1.5;
+}
+
+.otherSection {
+  margin-top: 8px;
+}
+
+.otherTitle {
+  margin: 0 0 6px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--t1);
+}
+
+@container live-assist (max-width: 560px) {
+  .statusStrip {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .syncStamp {
+    text-align: left;
+  }
+
+  .stateItemRow {
+    flex-wrap: wrap;
+  }
+
+  .stateItemControls {
+    width: 100%;
+    padding-left: 22px;
+    justify-content: flex-start;
+  }
+}

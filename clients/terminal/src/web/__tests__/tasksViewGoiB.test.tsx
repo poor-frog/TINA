@@ -1,0 +1,518 @@
+/** Tests for Gói B TasksView upgrade:
+ *  - Shared unquoting YAML frontmatter parsing (handles quotes & colons + meeting_id/meeting_title/segment_id)
+ *  - Auto-backfill call to syncMeetingTasksToWorkspace on mount
+ *  - Meeting source banner + Jump to transcript callback
+ *  - Assigned to me chip, Source meeting filter, and By meeting / By due grouping
+ *  - Inline + New task, inline Edit, Draft Confirm, and 2-step Delete (tombstone-backed) */
+import { StrictMode } from "react";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { render, screen, fireEvent, waitFor, cleanup, within } from "@testing-library/react";
+import {
+  applyTaskDocumentEdits,
+  buildWorkspaceCatalog,
+  classifyTaskDueBucket,
+  groupWorkspaceTasks,
+  matchesAssignedToMe,
+  parseWorkspaceTaskFile,
+} from "../tasksViewHelpers";
+import type { MeetingMock } from "../../surfaces/meetingModel";
+
+const mockListWorkspaceTree = vi.fn();
+const mockReadWorkspaceFile = vi.fn();
+const mockReadWorkspaceDocument = vi.fn();
+const mockSaveWorkspaceDocument = vi.fn();
+const mockDeleteWorkspaceDocument = vi.fn();
+const mockSyncMeetingTasksToWorkspace = vi.fn();
+const mockListSharedMemberships = vi.fn();
+const mockReadAttachedWorkspaces = vi.fn();
+const mockReadActiveSet = vi.fn();
+
+vi.mock("../../surfaces/workspaceApi", () => ({
+  listWorkspaceTree: (...args: unknown[]) => mockListWorkspaceTree(...args),
+  readWorkspaceFile: (...args: unknown[]) => mockReadWorkspaceFile(...args),
+  readWorkspaceDocument: (...args: unknown[]) => mockReadWorkspaceDocument(...args),
+  saveWorkspaceDocument: (...args: unknown[]) => mockSaveWorkspaceDocument(...args),
+  deleteWorkspaceDocument: (...args: unknown[]) => mockDeleteWorkspaceDocument(...args),
+  syncMeetingTasksToWorkspace: (...args: unknown[]) => mockSyncMeetingTasksToWorkspace(...args),
+  listSharedMemberships: (...args: unknown[]) => mockListSharedMemberships(...args),
+  readAttachedWorkspaces: (...args: unknown[]) => mockReadAttachedWorkspaces(...args),
+  readActiveSet: (...args: unknown[]) => mockReadActiveSet(...args),
+}));
+
+import { TasksView } from "../TasksView";
+
+const TASK_1_PATH = "kg/entities/task/meeting-60-bao-cao-q4-11223344.md";
+const TASK_1_MD = [
+  "---",
+  "id: task/meeting-60-bao-cao-q4-11223344",
+  "type: task",
+  'title: "Gửi báo cáo: Q4 cho khách hàng"',
+  "status: open",
+  "state: open",
+  "source: meeting",
+  "meeting_id: 60",
+  'meeting_title: "Weekly TINA Review"',
+  "segment_id: seg-4",
+  'assignee: "Quang Thanh"',
+  'due: "2026-12-09"',
+  "priority: high",
+  "---",
+  "Source: [Weekly TINA Review](/meetings/60?segment=seg-4).",
+  "",
+].join("\n");
+
+const TASK_2_PATH = "kg/entities/task/meeting-61-review-api-55667788.md";
+const TASK_2_MD = [
+  "---",
+  "id: task/meeting-61-review-api-55667788",
+  "type: task",
+  'title: "Kiểm tra chi phí API"',
+  "status: draft",
+  "state: draft",
+  "source: meeting",
+  "meeting_id: 61",
+  'meeting_title: "Infra Sync"',
+  'assignee: "Lan"',
+  'due: "2026-12-20"',
+  "---",
+  "Source: [Infra Sync](/meetings/61).",
+  "",
+].join("\n");
+
+beforeEach(() => {
+  window.history.replaceState(null, "", "/?nav=tasks");
+  mockListWorkspaceTree.mockReset().mockResolvedValue([TASK_1_PATH, TASK_2_PATH]);
+  mockReadWorkspaceFile.mockReset().mockImplementation(async (path: string) => {
+    if (path === TASK_1_PATH) return TASK_1_MD;
+    if (path === TASK_2_PATH) return TASK_2_MD;
+    return null;
+  });
+  mockReadWorkspaceDocument.mockReset().mockImplementation(async (path: string) => ({
+    content: path === TASK_1_PATH ? TASK_1_MD : TASK_2_MD,
+    sha256: path === TASK_1_PATH ? "sha-1" : "sha-2",
+    writable: true,
+  }));
+  mockSaveWorkspaceDocument.mockReset().mockResolvedValue({ sha256: "sha-new", commit: null, commit_error: null });
+  mockDeleteWorkspaceDocument.mockReset().mockResolvedValue({ deleted: TASK_1_PATH });
+  mockSyncMeetingTasksToWorkspace.mockReset().mockResolvedValue({ synced: 0, meetings_checked: 2, created_paths: [] });
+  mockListSharedMemberships.mockReset().mockResolvedValue([]);
+  mockReadAttachedWorkspaces.mockReset().mockResolvedValue({ active: "seed", slots: {} });
+  mockReadActiveSet.mockReset().mockResolvedValue({ subject: "1", active: [] });
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+describe("tasksViewHelpers pure logic", () => {
+  it("unquotes YAML scalars and resolves meeting metadata cleanly", () => {
+    const parsed = parseWorkspaceTaskFile(TASK_1_PATH, TASK_1_MD);
+    expect(parsed.title).toBe("Gửi báo cáo: Q4 cho khách hàng");
+    expect(parsed.meetingId).toBe("60");
+    expect(parsed.meetingTitle).toBe("Weekly TINA Review");
+    expect(parsed.segmentId).toBe("seg-4");
+    expect(parsed.assignee).toBe("Quang Thanh");
+    expect(parsed.due).toBe("2026-12-09");
+    expect(parsed.priority).toBe("high");
+  });
+
+  it("matches assigned-to-me without Vietnamese surname false positives and separates Completed in By due", () => {
+    expect(matchesAssignedToMe("Quang Thanh", "Nguyễn Quang Thanh", "qt@tina.local")).toBe(true);
+    expect(matchesAssignedToMe("Thanh", "Nguyễn Quang Thanh", "qt@tina.local")).toBe(true);
+    expect(matchesAssignedToMe("Lan, Thanh", "Nguyễn Quang Thanh", "qt@tina.local")).toBe(true);
+    // Regression: shared Vietnamese surname must NEVER falsely match another person
+    expect(matchesAssignedToMe("Nguyễn Lan", "Nguyễn Quang Thanh", "qt@tina.local")).toBe(false);
+    expect(matchesAssignedToMe("Nguyễn", "Nguyễn Quang Thanh", "qt@tina.local")).toBe(false);
+    expect(matchesAssignedToMe("Lan", "Nguyễn Quang Thanh", "qt@tina.local")).toBe(false);
+
+    const now = new Date(2026, 11, 9); // 2026-12-09
+    expect(classifyTaskDueBucket("2026-12-08", now)).toBe("overdue");
+    expect(classifyTaskDueBucket("2026-12-09", now)).toBe("today");
+    expect(classifyTaskDueBucket("2026-12-12", now)).toBe("upcoming");
+    expect(classifyTaskDueBucket("Thứ Sáu", now)).toBe("scheduled");
+    expect(classifyTaskDueBucket(undefined, now)).toBe("none");
+
+    const t1 = parseWorkspaceTaskFile(TASK_1_PATH, TASK_1_MD);
+    const t2 = parseWorkspaceTaskFile(TASK_2_PATH, TASK_2_MD);
+    const tDone = { ...t1, path: "kg/entities/task/done.md", state: "done", done: true };
+    const byMeeting = groupWorkspaceTasks([t1, t2], "meeting", now);
+    expect(byMeeting.map((s) => s.meetingId)).toEqual(["61", "60"]);
+    const byDue = groupWorkspaceTasks([t1, t2, tDone], "due", now);
+    expect(byDue.map((s) => s.label)).toEqual(["Today", "Upcoming", "Completed"]);
+  });
+
+  it("clears legacy voice assignee_label when clearing Assignee while preserving numeric owner ID", () => {
+    const voiceMd = [
+      "---",
+      "type: task",
+      "id: voice-123",
+      "title: Gọi lại khách hàng",
+      'owner: "2"',
+      "assignee_label: Minh",
+      "status: open",
+      "state: open",
+      "---",
+      "Source: [Meeting 60](/meetings/60).",
+      "",
+    ].join("\n");
+    const patched = applyTaskDocumentEdits(voiceMd, {
+      title: "Gọi lại khách hàng",
+      assignee: "",
+    });
+    const reparsed = parseWorkspaceTaskFile("kg/entities/task/voice-123.md", patched);
+    expect(reparsed.assignee).toBeUndefined();
+    expect(patched).toContain('owner: "2"');
+    expect(patched).not.toContain("assignee_label:");
+  });
+
+  it("builds unified workspace catalog (personal + extra private + shared) and groups By workspace", () => {
+    const catalog = buildWorkspaceCatalog({
+      attached: {
+        active: "seed",
+        slots: {
+          seed: { name: "Personal", repo: null, ref: null },
+          "seed-prev": { name: "Old Seed", repo: null, ref: null },
+          "client-acme": { name: "Acme Client", repo: null, ref: null },
+          "archived-ws": { name: "Archived", repo: null, ref: null, archived: true },
+          _global: { name: "Global", repo: null, ref: null },
+        },
+      },
+      activeSet: [
+        { slug: "seed", repo: null, ref: null, role: "private", path: "/w/seed", write: true, primary: true, name: "Personal" },
+        { slug: "eng-syncs", repo: null, ref: null, role: "shared", path: "/w/eng", write: true, primary: false, name: "Engineering Syncs" },
+        { slug: "side-lab", repo: null, ref: null, role: "private", path: "/w/lab", write: true, primary: false, name: "Side Lab" },
+        { slug: "_system", repo: null, ref: null, role: "system", path: "/w/sys", write: false, primary: false },
+      ],
+      memberships: [
+        { workspace_id: "eng-syncs", role: "owner" },
+        { workspace_id: "ro-team", role: "viewer" },
+      ],
+    });
+
+    expect(catalog.map((c) => ({ value: c.value, label: c.label, kind: c.kind, writable: c.writable }))).toEqual([
+      { value: "", label: "My workspace", kind: "personal", writable: true },
+      { value: "client-acme", label: "Acme Client", kind: "private", writable: true },
+      { value: "side-lab", label: "Side Lab", kind: "private", writable: true },
+      { value: "eng-syncs", label: "Engineering Syncs", kind: "shared", writable: true },
+      { value: "ro-team", label: "ro-team", kind: "shared", writable: false },
+    ]);
+
+    const tPersonal = parseWorkspaceTaskFile(TASK_1_PATH, TASK_1_MD, undefined, { label: "My workspace", kind: "personal", writable: true });
+    const tShared = parseWorkspaceTaskFile(TASK_1_PATH, TASK_1_MD, undefined, { slug: "ro-team", label: "ro-team", kind: "shared", writable: false });
+    expect(tPersonal.key).not.toBe(tShared.key);
+
+    const grouped = groupWorkspaceTasks([tShared, tPersonal], "workspace");
+    expect(grouped.map((g) => ({ label: g.label, workspaceValue: g.workspaceValue, readOnly: g.readOnly }))).toEqual([
+      { label: "My workspace", workspaceValue: "", readOnly: false },
+      { label: "ro-team", workspaceValue: "ro-team", readOnly: true },
+    ]);
+  });
+});
+
+describe("TasksView Gói B interactive workspace", () => {
+  it("syncs meeting tasks, renders unquoted titles, jumps to transcript segment, filters & groups", async () => {
+    const onOpenMeeting = vi.fn();
+    const meetings: MeetingMock[] = [
+      {
+        id: "60",
+        title: "Weekly TINA Review",
+        when: "Dec 8",
+        status: "past",
+        platform: "Google Meet",
+        participants: [],
+        mentioned: [],
+        actions: [],
+        transcript: [],
+        insights: [],
+      },
+    ];
+
+    render(
+      <TasksView
+        onAskTina={vi.fn()}
+        meetings={meetings}
+        currentUserName="Quang Thanh"
+        currentUserEmail="qt@tina.local"
+        onOpenMeeting={onOpenMeeting}
+      />,
+    );
+
+    // Wait for tasks to hydrate with unquoted YAML title (no stray quotes!)
+    expect(await screen.findByRole("heading", { name: "Gửi báo cáo: Q4 cho khách hàng" })).toBeTruthy();
+    await waitFor(() => expect(mockSyncMeetingTasksToWorkspace).toHaveBeenCalledTimes(1));
+
+    // Clicking "Jump to transcript" opens meeting 60 at seg-4
+    fireEvent.click(screen.getByRole("button", { name: /Jump to transcript/i }));
+    expect(onOpenMeeting).toHaveBeenCalledWith("60", { segmentId: "seg-4" });
+
+    // Assigned to me filters out Lan's task
+    fireEvent.click(screen.getByRole("button", { name: /Assigned to me/i }));
+    expect(screen.queryByText("Kiểm tra chi phí API")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Assigned to me/i }));
+    expect(await screen.findByText("Kiểm tra chi phí API")).toBeTruthy();
+
+    // Group by meeting shows meeting section headers with Open meeting buttons
+    fireEvent.click(screen.getByRole("button", { name: "By meeting" }));
+    const openBtns = screen.getAllByRole("button", { name: "Open meeting" });
+    expect(openBtns.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("supports inline New task creation, Edit save, Draft Confirm, and 2-step Delete", async () => {
+    render(
+      <TasksView
+        onAskTina={vi.fn()}
+        currentUserName="Quang Thanh"
+        currentUserEmail="qt@tina.local"
+      />,
+    );
+    expect(await screen.findByRole("heading", { name: "Gửi báo cáo: Q4 cho khách hàng" })).toBeTruthy();
+
+    // 1. Inline Create
+    fireEvent.click(screen.getByRole("button", { name: "New task" }));
+    fireEvent.change(screen.getByLabelText("New task title"), { target: { value: "Chuẩn bị slide demo" } });
+    fireEvent.change(screen.getByLabelText("New task assignee"), { target: { value: "Quang Thanh" } });
+    fireEvent.change(screen.getByLabelText("New task due date"), { target: { value: "2026-12-15" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save task" }));
+
+    await waitFor(() =>
+      expect(mockSaveWorkspaceDocument).toHaveBeenCalledWith(
+        expect.objectContaining({
+          expected_sha256: null,
+          content: expect.stringContaining("Chuẩn bị slide demo"),
+        }),
+      ),
+    );
+    expect(await screen.findByRole("heading", { name: "Chuẩn bị slide demo" })).toBeTruthy();
+
+    // 2. Select TASK_1 and Edit inline
+    const listSection = screen.getByRole("region", { name: "Task list" });
+    fireEvent.click(within(listSection).getByText("Gửi báo cáo: Q4 cho khách hàng"));
+    fireEvent.click(screen.getByRole("button", { name: "Edit task" }));
+    fireEvent.change(screen.getByLabelText("Edit task title"), { target: { value: "Gửi báo cáo Q4 (đã chốt)" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() =>
+      expect(mockSaveWorkspaceDocument).toHaveBeenCalledWith(
+        expect.objectContaining({
+          path: TASK_1_PATH,
+          expected_sha256: "sha-1",
+          content: expect.stringContaining("Gửi báo cáo Q4 (đã chốt)"),
+        }),
+      ),
+    );
+    expect(await screen.findByRole("heading", { name: "Gửi báo cáo Q4 (đã chốt)" })).toBeTruthy();
+
+    // 3. 2-step Delete calls deleteWorkspaceDocument
+    fireEvent.click(screen.getByRole("button", { name: "Delete task" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm delete" }));
+    await waitFor(() =>
+      expect(mockDeleteWorkspaceDocument).toHaveBeenCalledWith({
+        path: TASK_1_PATH,
+        expected_sha256: "sha-1",
+      }),
+    );
+
+    // 4. Select remaining draft TASK_2 and Confirm
+    fireEvent.click(within(listSection).getByText("Kiểm tra chi phí API"));
+    expect(await screen.findByRole("heading", { name: "Kiểm tra chi phí API" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm task" }));
+    await waitFor(() =>
+      expect(mockSaveWorkspaceDocument).toHaveBeenCalledWith(
+        expect.objectContaining({
+          path: TASK_2_PATH,
+          expected_sha256: "sha-2",
+          content: expect.stringContaining("status: open"),
+        }),
+      ),
+    );
+  });
+
+  it("refreshes read-only shared workspace, guards cross-workspace backfill races, and resets orphaned meeting filter", async () => {
+    let resolvePersonalSync!: (val: { synced: number; meetings_checked: number; created_paths: string[] }) => void;
+    mockSyncMeetingTasksToWorkspace.mockImplementation(
+      (scope?: { slug?: string }) =>
+        scope?.slug
+          ? Promise.resolve({ synced: 0, meetings_checked: 0, created_paths: [] })
+          : new Promise((resolve) => {
+              resolvePersonalSync = resolve;
+            }),
+    );
+    mockListSharedMemberships.mockResolvedValue([
+      { workspace_id: "ro-team", role: "viewer" },
+    ]);
+    const SHARED_PATH = "kg/entities/task/meeting-90-ro-11112222.md";
+    const SHARED_MD = "---\ntitle: Read-only shared task\nstatus: open\nmeeting_id: 90\n---\nBody\n";
+    mockListWorkspaceTree.mockImplementation(async (scope?: { slug?: string }) =>
+      scope?.slug === "ro-team" ? [SHARED_PATH] : [TASK_1_PATH, TASK_2_PATH],
+    );
+    mockReadWorkspaceFile.mockImplementation(async (path: string) => {
+      if (path === SHARED_PATH) return SHARED_MD;
+      if (path === TASK_1_PATH) return TASK_1_MD;
+      if (path === TASK_2_PATH) return TASK_2_MD;
+      return null;
+    });
+
+    render(
+      <StrictMode>
+        <TasksView
+          onAskTina={vi.fn()}
+          currentUserName="Nguyễn Quang Thanh"
+          currentUserEmail="qt@tina.local"
+        />
+      </StrictMode>,
+    );
+
+    // Wait for shared workspace option to load, then switch to read-only workspace while personal backfill is in-flight
+    await screen.findByRole("option", { name: "ro-team" });
+    fireEvent.change(screen.getByLabelText("Workspace"), { target: { value: "ro-team" } });
+    expect(await screen.findByRole("heading", { name: "Read-only shared task" })).toBeTruthy();
+
+    // Now resolve the stale personal backfill with synced=2 -> must NOT overwrite the active shared workspace!
+    resolvePersonalSync({ synced: 2, meetings_checked: 1, created_paths: ["kg/entities/task/stale.md"] });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.getByRole("heading", { name: "Read-only shared task" })).toBeTruthy();
+    expect(screen.queryByText("Gửi báo cáo: Q4 cho khách hàng")).toBeNull();
+
+    // Clicking Refresh in the read-only shared workspace STILL reloads tree!
+    const callsBeforeRefresh = mockListWorkspaceTree.mock.calls.filter((c) => c[0]?.slug === "ro-team").length;
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => {
+      const callsAfter = mockListWorkspaceTree.mock.calls.filter((c) => c[0]?.slug === "ro-team").length;
+      expect(callsAfter).toBeGreaterThan(callsBeforeRefresh);
+    });
+
+    // Switch back to personal workspace, filter to meeting 60, delete its only task -> filter auto-resets to "all"
+    fireEvent.change(screen.getByLabelText("Workspace"), { target: { value: "" } });
+    expect(await screen.findByRole("heading", { name: "Gửi báo cáo: Q4 cho khách hàng" })).toBeTruthy();
+    const sourceSelect = screen.getByLabelText("Filter by meeting") as HTMLSelectElement;
+    fireEvent.change(sourceSelect, { target: { value: "meeting:60" } });
+    expect(sourceSelect.value).toBe("meeting:60");
+    fireEvent.click(screen.getByRole("button", { name: "Delete task" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm delete" }));
+    await waitFor(() => expect(sourceSelect.value).toBe("all"));
+    expect(await screen.findByRole("heading", { name: "Kiểm tra chi phí API" })).toBeTruthy();
+  });
+
+  it("displays tasks from ALL workspaces by default without selecting one, isolates same-path mutations, groups By workspace, and creates into chosen workspace", async () => {
+    const COLLIDING_PATH = "kg/entities/task/shared-name.md";
+    const PERSONAL_MD = "---\ntitle: Personal roadmap review\nstatus: open\n---\nPersonal note\n";
+    const PRIVATE_PATH = "kg/entities/task/acme-deliverable.md";
+    const PRIVATE_MD = "---\ntitle: Ship Acme deck\nstatus: open\n---\nAcme note\n";
+    const SHARED_WRITE_MD = "---\ntitle: Deploy shared API\nstatus: open\n---\nShared eng note\n";
+    const SHARED_RO_PATH = "kg/entities/task/ro-audit.md";
+    const SHARED_RO_MD = "---\ntitle: Quarterly compliance audit\nstatus: open\n---\nRead-only note\n";
+
+    mockReadAttachedWorkspaces.mockResolvedValue({
+      active: "seed",
+      slots: {
+        seed: { name: "Personal", repo: null, ref: null },
+        "client-acme": { name: "Acme Client", repo: null, ref: null },
+      },
+    });
+    mockReadActiveSet.mockResolvedValue({
+      subject: "1",
+      active: [
+        { slug: "eng-syncs", repo: null, ref: null, role: "shared", path: "/w/eng", write: true, primary: false, name: "Engineering Syncs" },
+      ],
+    });
+    mockListSharedMemberships.mockResolvedValue([
+      { workspace_id: "eng-syncs", role: "owner" },
+      { workspace_id: "ro-team", role: "viewer" },
+    ]);
+    mockListWorkspaceTree.mockImplementation(async (scope?: { slug?: string }) => {
+      if (!scope?.slug) return [COLLIDING_PATH];
+      if (scope.slug === "client-acme") return [PRIVATE_PATH];
+      if (scope.slug === "eng-syncs") return [COLLIDING_PATH];
+      if (scope.slug === "ro-team") return [SHARED_RO_PATH];
+      return [];
+    });
+    mockReadWorkspaceFile.mockImplementation(async (path: string, scope?: { slug?: string }) => {
+      if (!scope?.slug && path === COLLIDING_PATH) return PERSONAL_MD;
+      if (scope?.slug === "client-acme" && path === PRIVATE_PATH) return PRIVATE_MD;
+      if (scope?.slug === "eng-syncs" && path === COLLIDING_PATH) return SHARED_WRITE_MD;
+      if (scope?.slug === "ro-team" && path === SHARED_RO_PATH) return SHARED_RO_MD;
+      return null;
+    });
+    mockReadWorkspaceDocument.mockImplementation(async (path: string, scope?: { slug?: string }) => ({
+      content: scope?.slug === "eng-syncs" ? SHARED_WRITE_MD : PERSONAL_MD,
+      sha256: scope?.slug === "eng-syncs" ? "sha-eng" : "sha-personal",
+      writable: scope?.slug !== "ro-team",
+    }));
+
+    render(<TasksView onAskTina={vi.fn()} />);
+
+    // Default Workspace filter is "all" — all 4 tasks from all 4 workspaces appear immediately!
+    expect(await screen.findByRole("heading", { name: "Personal roadmap review" })).toBeTruthy();
+    const listSection = screen.getByRole("region", { name: "Task list" });
+    expect(within(listSection).getByText("Personal roadmap review")).toBeTruthy();
+    expect(within(listSection).getByText("Ship Acme deck")).toBeTruthy();
+    expect(within(listSection).getByText("Deploy shared API")).toBeTruthy();
+    expect(within(listSection).getByText("Quarterly compliance audit")).toBeTruthy();
+
+    const wsSelect = screen.getByLabelText("Workspace") as HTMLSelectElement;
+    expect(wsSelect.value).toBe("all");
+    expect(screen.getByRole("option", { name: "All workspaces (4)" })).toBeTruthy();
+
+    // Toggling the colliding-path shared task writes ONLY to eng-syncs (not personal)
+    const engCheckbox = screen.getByRole("checkbox", { name: 'Mark "Deploy shared API" in Engineering Syncs as done' });
+    fireEvent.click(engCheckbox);
+    await waitFor(() =>
+      expect(mockSaveWorkspaceDocument).toHaveBeenCalledWith(
+        expect.objectContaining({
+          path: COLLIDING_PATH,
+          slug: "eng-syncs",
+          expected_sha256: "sha-eng",
+          content: expect.stringContaining("status: done"),
+        }),
+      ),
+    );
+    expect(screen.getByRole("checkbox", { name: 'Mark "Personal roadmap review" as done' }).getAttribute("aria-checked")).toBe("false");
+
+    // Read-only shared task checkbox is disabled and hides Edit/Delete when selected
+    const roCheckbox = screen.getByRole("checkbox", { name: 'Mark "Quarterly compliance audit" in ro-team as done' }) as HTMLButtonElement;
+    expect(roCheckbox.disabled).toBe(true);
+    fireEvent.click(screen.getByText("Quarterly compliance audit"));
+    expect(await screen.findByRole("heading", { name: "Quarterly compliance audit" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Edit task" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Delete task" })).toBeNull();
+
+    // Inline + New task lets user pick destination workspace when in All workspaces mode
+    fireEvent.click(screen.getByRole("button", { name: "New task" }));
+    fireEvent.change(screen.getByLabelText("Save new task to workspace"), { target: { value: "eng-syncs" } });
+    fireEvent.change(screen.getByLabelText("New task title"), { target: { value: "Review shared SLOs" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save task" }));
+    await waitFor(() =>
+      expect(mockSaveWorkspaceDocument).toHaveBeenCalledWith(
+        expect.objectContaining({
+          slug: "eng-syncs",
+          expected_sha256: null,
+          content: expect.stringContaining("Review shared SLOs"),
+        }),
+      ),
+    );
+
+    // Group By workspace and click Focus workspace on Acme Client
+    fireEvent.click(screen.getByRole("button", { name: "By workspace" }));
+    const focusButtons = screen.getAllByRole("button", { name: "Focus workspace" });
+    expect(focusButtons.length).toBeGreaterThanOrEqual(4);
+    fireEvent.click(focusButtons[1]); // Acme Client (sorted after My workspace)
+    await waitFor(() => expect(wsSelect.value).toBe("client-acme"));
+    expect(await screen.findByRole("heading", { name: "Ship Acme deck" })).toBeTruthy();
+    expect(screen.queryByText("Personal roadmap review")).toBeNull();
+  });
+
+  it("keeps healthy workspaces visible with a non-blocking notice when one workspace fails to load", async () => {
+    mockListSharedMemberships.mockResolvedValue([
+      { workspace_id: "broken-team", role: "owner" },
+    ]);
+    mockListWorkspaceTree.mockImplementation(async (scope?: { slug?: string }) => {
+      if (scope?.slug === "broken-team") throw new Error("503 Service unavailable");
+      return [TASK_1_PATH];
+    });
+
+    render(<TasksView onAskTina={vi.fn()} />);
+
+    expect(await screen.findByRole("heading", { name: "Gửi báo cáo: Q4 cho khách hàng" })).toBeTruthy();
+    expect(screen.getByText(/Some workspaces could not be loaded: broken-team/i)).toBeTruthy();
+  });
+});

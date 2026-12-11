@@ -79,7 +79,7 @@ export function ContextRail() {
   const ground: ActiveTab | null = activeTab?.kind === THREAD_TAB_KIND ? lastRecord : activeTab;
 
   const load = useCallback(async () => {
-    try { setSessions(await listSessions()); setSessionsErr(null); }
+    try { setSessions((await listSessions()).filter((s) => !s.session.startsWith("skill-"))); setSessionsErr(null); }
     catch (e) { setSessionsErr(e instanceof Error ? e.message : "Couldn't load threads"); }
     try { setMounts((await readActiveSet()).active); setMountsErr(null); }
     catch (e) { setMountsErr(e instanceof Error ? e.message : "Couldn't load workspace"); }

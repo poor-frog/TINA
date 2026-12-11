@@ -1,0 +1,402 @@
+/* Lucian UX/UI Prompt #075 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#075 */
+
+.u075-dock {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 95;
+  width: min(350px, calc(100vw - 24px));
+  color: var(--ux-ink);
+}
+
+.u075-pan {
+  border-radius: 22px;
+  background: var(--ux-surface);
+  box-shadow:
+    0 0 0 1px var(--ux-line-2),
+    0 24px 44px -24px var(--ux-shadow-strong);
+  overflow: hidden;
+  animation: u075-rise .48s var(--ux-spring) both;
+}
+
+@keyframes u075-rise {
+  from {
+    transform: translateY(24px);
+    opacity: 0;
+  }
+}
+
+.u075-hd-row {
+  display: flex;
+  align-items: center;
+  padding-right: 10px;
+}
+
+.u075-hd {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 64px;
+  padding: 0 8px 0 14px;
+  border: 0;
+  background: none;
+  color: var(--ux-ink);
+  text-align: left;
+  cursor: pointer;
+}
+
+.u075-hd:focus-visible {
+  outline: 2px solid var(--ux-accent);
+  outline-offset: -3px;
+  border-radius: 20px;
+}
+
+.u075-close {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--ux-ink-3);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: background-color .18s var(--ux-ease), color .18s var(--ux-ease);
+}
+
+.u075-close:hover {
+  background: var(--ux-surface-2);
+  color: var(--ux-ink);
+}
+
+.u075-close:focus-visible {
+  outline: 2px solid var(--ux-accent);
+  outline-offset: 2px;
+}
+
+.u075-ring {
+  position: relative;
+  width: 38px;
+  height: 38px;
+  flex: none;
+}
+
+.u075-ring svg {
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+}
+
+.u075-ring circle {
+  fill: none;
+  stroke-width: 3.5;
+}
+
+.u075-ring .t {
+  stroke: var(--ux-surface-3);
+}
+
+.u075-ring .p {
+  stroke: var(--ux-accent);
+  stroke-linecap: round;
+  stroke-dasharray: 100;
+  stroke-dashoffset: calc(100 - var(--p, 0) * 100);
+  transition: stroke-dashoffset .25s var(--ux-ease), stroke .3s var(--ux-ease);
+}
+
+.u075-ring i {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--ux-mint);
+  opacity: 0;
+  transform: scale(.5);
+  transition: opacity .3s var(--ux-ease), transform .45s var(--ux-spring);
+}
+
+.u075-ring i svg {
+  width: 18px;
+  height: 18px;
+  transform: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.u075-dock.is-done .u075-ring .p {
+  stroke: var(--ux-mint);
+}
+
+.u075-dock.is-done .u075-ring i {
+  opacity: 1;
+  transform: none;
+}
+
+.u075-dock.is-fail .u075-ring .p {
+  stroke: var(--ux-danger);
+}
+
+.u075-ht {
+  flex: 1;
+  min-width: 0;
+}
+
+.u075-ht b {
+  display: block;
+  font-size: 14px;
+  font-weight: 760;
+  letter-spacing: -.02em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.u075-ht small {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ux-ink-3);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.u075-chev {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  fill: none;
+  stroke: var(--ux-ink-3);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform .4s var(--ux-spring);
+}
+
+.u075-dock.is-fold .u075-chev {
+  transform: rotate(180deg);
+}
+
+.u075-body {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows .45s var(--ux-ease);
+}
+
+.u075-dock.is-fold .u075-body {
+  grid-template-rows: 0fr;
+}
+
+.u075-body > ul {
+  min-height: 0;
+  max-height: 240px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0 8px;
+  list-style: none;
+}
+
+.u075-f {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 10px 6px;
+  border-top: 1px solid var(--ux-line);
+}
+
+.u075-f:last-child {
+  padding-bottom: 13px;
+}
+
+.u075-ic {
+  width: 34px;
+  height: 34px;
+  flex: none;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  background: var(--c);
+  color: #fff;
+  font-size: 9.5px;
+  font-weight: 850;
+  letter-spacing: .03em;
+}
+
+.u075-fx {
+  flex: 1;
+  min-width: 0;
+}
+
+.u075-fx > b {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 680;
+}
+
+.u075-fx b span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.u075-fx b small {
+  flex: none;
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--ux-ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.u075-err {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--ux-danger);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.u075-bar {
+  display: block;
+  height: 5px;
+  margin-top: 7px;
+  border-radius: 3px;
+  background: var(--ux-surface-3);
+  overflow: hidden;
+}
+
+.u075-bar i {
+  display: block;
+  height: 100%;
+  width: 100%;
+  border-radius: inherit;
+  background: var(--ux-accent);
+  transform-origin: 0 50%;
+  transform: scaleX(var(--p, 0));
+  transition: transform .22s var(--ux-ease), background-color .3s var(--ux-ease);
+}
+
+.u075-f.ok .u075-bar i {
+  background: var(--ux-mint);
+}
+
+.u075-f.bad .u075-bar i {
+  background: var(--ux-danger);
+}
+
+.u075-f.bad .u075-fx b small {
+  color: var(--ux-danger);
+}
+
+.u075-st {
+  width: 30px;
+  height: 30px;
+  flex: none;
+  display: grid;
+  place-items: center;
+}
+
+.u075-st svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: var(--ux-mint);
+  stroke-width: 2.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.u075-st path {
+  stroke-dasharray: 18;
+  stroke-dashoffset: 18;
+  transition: stroke-dashoffset .35s var(--ux-ease);
+}
+
+.u075-f.ok .u075-st path {
+  stroke-dashoffset: 0;
+}
+
+.u075-spin {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2.2px solid var(--ux-surface-3);
+  border-top-color: var(--ux-accent);
+  animation: u075-rot .8s linear infinite;
+}
+
+@keyframes u075-rot {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.u075-retry {
+  width: 30px;
+  height: 30px;
+  border: 0;
+  padding: 0;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--ux-danger) 14%, transparent);
+  color: var(--ux-danger);
+  cursor: pointer;
+  animation: u075-in .4s var(--ux-spring);
+}
+
+.u075-retry svg {
+  stroke: currentColor;
+  width: 16px;
+  height: 16px;
+}
+
+.u075-retry path {
+  stroke-dasharray: none;
+  stroke-dashoffset: 0;
+}
+
+.u075-retry:focus-visible {
+  outline: 2px solid var(--ux-accent);
+  outline-offset: 2px;
+}
+
+@keyframes u075-in {
+  from {
+    transform: scale(0);
+  }
+}
+
+@media (max-width: 640px) {
+  .u075-dock {
+    right: 12px;
+    bottom: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .u075-pan,
+  .u075-spin,
+  .u075-retry {
+    animation: none !important;
+  }
+  .u075-body,
+  .u075-chev,
+  .u075-ring .p,
+  .u075-ring i,
+  .u075-bar i,
+  .u075-st path {
+    transition: none !important;
+  }
+}

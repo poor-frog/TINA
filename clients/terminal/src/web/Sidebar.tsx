@@ -1,5 +1,7 @@
 "use client";
-import type { ButtonHTMLAttributes } from "react";
+// Lucian UX/UI Prompt #417 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#417
+import { useCallback, useEffect, useLayoutEffect, useRef, type ButtonHTMLAttributes } from "react";
+import "./lucian/lucian-417.css";
 import { WebAvatar } from "./Avatar";
 import { WebIcon, type WebIconName } from "./Icons";
 import type { AskActivityStatus } from "./AskTinaView";
@@ -37,12 +39,97 @@ export function WebSidebar({
   onCloseMobile: () => void;
 }) {
   const isCollapsed = collapsed && !mobileOpen;
+  const primaryNavRef = useRef<HTMLElement | null>(null);
+  const pillRef = useRef<HTMLSpanElement | null>(null);
+  const hasShownPillRef = useRef(false);
+
+  const activePrimaryId: Exclude<WebNavView, "meeting" | "settings"> | null =
+    active === "settings"
+      ? null
+      : active === "meeting"
+        ? "meetings"
+        : active;
+
+  const syncPrimaryHighlight = useCallback(
+    (animate: boolean) => {
+      const nav = primaryNavRef.current;
+      const pill = pillRef.current;
+      if (!nav || !pill) return;
+
+      if (!activePrimaryId) {
+        pill.classList.remove("is-visible");
+        hasShownPillRef.current = false;
+        return;
+      }
+
+      const activeBtn = nav.querySelector<HTMLElement>(`[data-nav-id="${activePrimaryId}"]`);
+      if (!activeBtn) {
+        pill.classList.remove("is-visible");
+        hasShownPillRef.current = false;
+        return;
+      }
+
+      const top = activeBtn.offsetTop;
+      const height = activeBtn.offsetHeight;
+      if (height <= 0) {
+        pill.classList.remove("is-visible");
+        hasShownPillRef.current = false;
+        return;
+      }
+      const shouldAnimate = animate && hasShownPillRef.current;
+
+      if (!shouldAnimate) pill.style.transition = "none";
+      pill.style.setProperty("--py", `${top}px`);
+      pill.style.setProperty("--ph", `${height}px`);
+      pill.classList.add("is-visible");
+      if (!shouldAnimate) {
+        void pill.offsetWidth;
+        pill.style.transition = "";
+      }
+      hasShownPillRef.current = true;
+    },
+    [activePrimaryId],
+  );
+
+  useLayoutEffect(() => {
+    syncPrimaryHighlight(true);
+  }, [syncPrimaryHighlight, meetingsOnly, mobileOpen]);
+
+  useEffect(() => {
+    const nav = primaryNavRef.current;
+    if (!nav) return;
+    const onResize = () => syncPrimaryHighlight(false);
+    window.addEventListener("resize", onResize);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(() => syncPrimaryHighlight(false));
+      ro.observe(nav);
+    }
+    return () => {
+      window.removeEventListener("resize", onResize);
+      ro?.disconnect();
+    };
+  }, [syncPrimaryHighlight]);
+
+  const handlePrimaryKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    const nav = primaryNavRef.current;
+    if (!nav) return;
+    const items = Array.from(nav.querySelectorAll<HTMLButtonElement>(".tina-web-nav-item"));
+    const idx = items.indexOf(e.currentTarget);
+    if (idx < 0) return;
+    const nextIdx = e.key === "ArrowDown" ? idx + 1 : idx - 1;
+    const target = items[nextIdx];
+    if (!target) return;
+    e.preventDefault();
+    target.focus();
+  };
 
   const navBtn = (
     id: Exclude<WebNavView, "meeting">,
     icon: WebIconName,
     label: string,
-    opts?: { ask?: boolean; badge?: number; status?: AskActivityStatus },
+    opts?: { ask?: boolean; badge?: number; status?: AskActivityStatus; inPrimary?: boolean },
   ) => {
     const isActive = active === id || (id === "meetings" && active === "meeting");
     const showStatus = !isActive && opts?.status && opts.status !== "idle";
@@ -54,17 +141,19 @@ export function WebSidebar({
       <button
         key={id}
         type="button"
-        className={`tina-web-nav-item ${isActive ? "active" : ""} ${opts?.ask ? "ask" : ""} ${showStatus ? "has-status" : ""}`}
+        data-nav-id={id}
+        className={`u417-it tina-web-nav-item ${isActive ? "active" : ""} ${opts?.ask ? "ask" : ""} ${showStatus ? "has-status" : ""}`}
         aria-label={label}
         aria-current={isActive ? "page" : undefined}
         title={showStatus ? `${label} — ${statusLabel}` : isCollapsed ? label : undefined}
+        onKeyDown={opts?.inPrimary ? handlePrimaryKeyDown : undefined}
         onClick={() => {
           onNavigate(id);
           onCloseMobile();
         }}
       >
-        <WebIcon name={icon} size={16} />
-        <span className="tina-web-nav-label">{label}</span>
+        <WebIcon name={icon} size={16} strokeWidth={1.7} />
+        <span className="u417-lb tina-web-nav-label">{label}</span>
         {showStatus ? (
           <span
             className={`tina-web-nav-status ${opts.status}`}
@@ -73,28 +162,34 @@ export function WebSidebar({
             title={statusLabel}
           />
         ) : null}
-        {opts?.badge ? <span className="tina-web-nav-badge">{opts.badge}</span> : null}
+        {opts?.badge ? <span className="u417-bd tina-web-nav-badge">{opts.badge}</span> : null}
       </button>
     );
   };
 
   return (
-    <aside className={`tina-web-sidebar ${isCollapsed ? "collapsed" : ""} ${mobileOpen ? "mobile-open" : ""}`}>
+    <aside
+      className={`ux u417-sb tina-web-sidebar ${isCollapsed ? "collapsed is-rail" : ""} ${mobileOpen ? "mobile-open" : ""}`}
+    >
       <div className="tina-web-sidebar-head">
         <button
           {...(isCollapsed ? { onClick: onToggleCollapse } : accountMenuTrigger)}
           type="button"
           className="tina-web-user-btn"
-          aria-label={isCollapsed ? "Expand sidebar" : "Workspace account"}
+          tabIndex={isCollapsed ? -1 : 0}
+          aria-hidden={isCollapsed || undefined}
+          aria-label={isCollapsed ? undefined : "Workspace account"}
           title={isCollapsed ? "Expand sidebar" : user.email || user.name}
         >
           <WebAvatar name={user.name} image={user.image} size={20} />
-          {!isCollapsed && (
-            <>
-              <span className="tina-web-user-name">{user.firstName}</span>
-              <WebIcon name="chevronDown" size={14} className="tina-web-user-chevron" />
-            </>
-          )}
+          <span className="u417-lb tina-web-user-name" aria-hidden={isCollapsed || undefined}>
+            {user.firstName}
+          </span>
+          <WebIcon
+            name="chevronDown"
+            size={14}
+            className="u417-lb tina-web-user-chevron"
+          />
         </button>
 
         <button
@@ -105,20 +200,40 @@ export function WebSidebar({
           title={isCollapsed ? "Expand sidebar" : "Collapse sidebar"}
           onClick={onToggleCollapse}
         >
-          <WebIcon name="sidebar" size={16} strokeWidth={1.5} />
+          <svg
+            className="tina-web-collapse-icon"
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.9"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <rect x="3.5" y="3.5" width="17" height="17" rx="4.5" />
+            <path d="M8.5 7.5v9" className="tina-web-collapse-rail" />
+            {isCollapsed ? (
+              <path d="M13 9.25 16 12l-3 2.75" className="tina-web-collapse-chevron" data-dir="expand" />
+            ) : (
+              <path d="M16 9.25 13 12l3 2.75" className="tina-web-collapse-chevron" data-dir="collapse" />
+            )}
+          </svg>
         </button>
       </div>
 
-      <nav className="tina-web-nav" aria-label="Primary navigation">
-        {navBtn("home", "home", "Home")}
-        {!meetingsOnly && navBtn("ask", "tinaAsk", "Ask Tina", { ask: true, status: askStatus })}
+      <nav ref={primaryNavRef} className="tina-web-nav tina-web-nav-primary" aria-label="Primary navigation">
+        <span ref={pillRef} className="u417-pl u417-pl-nav" aria-hidden="true" />
+        {navBtn("home", "home", "Home", { inPrimary: true })}
+        {!meetingsOnly && navBtn("ask", "tinaAsk", "Ask Tina", { ask: true, status: askStatus, inPrimary: true })}
 
         <span className="tina-web-nav-gap" />
 
-        {navBtn("meetings", "video", "Meetings", { badge: liveCount > 0 ? liveCount : undefined })}
-        {!meetingsOnly && navBtn("knowledge", "bookOpen", "Knowledge")}
-        {!meetingsOnly && navBtn("tasks", "tasks", "Tasks")}
-        {!meetingsOnly && navBtn("routines", "skills", "Routines")}
+        {navBtn("meetings", "video", "Meetings", { badge: liveCount > 0 ? liveCount : undefined, inPrimary: true })}
+        {!meetingsOnly && navBtn("knowledge", "bookOpen", "Knowledge", { inPrimary: true })}
+        {!meetingsOnly && navBtn("tasks", "tasks", "Tasks", { inPrimary: true })}
+        {!meetingsOnly && navBtn("routines", "skills", "Routines", { inPrimary: true })}
       </nav>
 
       <div className="tina-web-spacer" />
@@ -127,12 +242,12 @@ export function WebSidebar({
         {canOpenTerminal && (
           <a
             href={terminalHref}
-            className="tina-web-dev-link"
+            className="u417-it tina-web-dev-link"
             title="Switch to TINA Terminal (Dev Workbench)"
             aria-label="Open TINA Terminal"
           >
-            <WebIcon name="terminal" size={15} />
-            <span className="tina-web-nav-label">TINA Terminal</span>
+            <WebIcon name="terminal" size={15} strokeWidth={1.7} />
+            <span className="u417-lb tina-web-nav-label">TINA Terminal</span>
           </a>
         )}
         {navBtn("settings", "settings", "Settings")}

@@ -18,6 +18,7 @@ export interface CitedAnswerData {
   saved_path: string | null;
   coverage: { selected: number; available: number; bounded: boolean };
   meeting_ids?: number[];
+  transcript_segments?: CitedTranscriptSegment[];
 }
 
 export interface MeetingKnowledgeSnapshot {
@@ -25,11 +26,20 @@ export interface MeetingKnowledgeSnapshot {
   answers: CitedAnswerData[];
   segment_count: number;
   facts: FactItem[];
+  linkedAnswerError?: string;
 }
 
 export const MAX_CITED_EXTRA_MEETINGS = 4;
 export const MAX_CITED_DOCUMENTS = 8;
 export const MAX_CITED_QUESTION_CHARS = 2000;
+export const MAX_CITED_TRANSCRIPT_SEGMENTS = 2000;
+export type CitedTranscriptSegment = { segment_id: string; revision: number; text_sha256: string };
+
+export class TranscriptSelectionChangedError extends Error {
+  constructor() {
+    super("The selected transcript changed. Review the current segments before asking again.");
+  }
+}
 
 export function meetingKnowledgeBase(meetingId: string): string {
   return `/api/workspace/meeting-knowledge/${encodeURIComponent(meetingId)}`;
@@ -62,6 +72,9 @@ export async function fetchMeetingFactsOnly(
 ): Promise<FactItem[]> {
   const base = meetingKnowledgeBase(meetingId);
   const r = await fetch(`${base}?facts_only=true`, { cache: "no-store", signal });
+  if ([401, 403, 404].includes(r.status)) {
+    return [];
+  }
   if (!r.ok) {
     throw new Error(await readDetail(r, "Could not load extracted items from the transcript."));
   }
@@ -81,21 +94,29 @@ export async function fetchMeetingKnowledgeSnapshot(
   const raw = (await r.json()) as Partial<MeetingKnowledgeSnapshot>;
   const answers = Array.isArray(raw.answers) ? [...raw.answers] : [];
   const linked = opts?.linkedAnswerId;
+  let linkedAnswerError: string | undefined;
   if (linked && !answers.some((a) => a.id === linked)) {
-    const older = await fetch(`${base}/answers/${encodeURIComponent(linked)}`, {
-      cache: "no-store",
-      signal: opts?.signal,
-    });
-    if (!older.ok) {
-      throw new Error(await readDetail(older, "Could not load the linked cited answer."));
+    try {
+      const older = await fetch(`${base}/answers/${encodeURIComponent(linked)}`, {
+        cache: "no-store",
+        signal: opts?.signal,
+      });
+      if (!older.ok) {
+        linkedAnswerError = await readDetail(older, "Could not load the linked cited answer.");
+      } else {
+        answers.push((await older.json()) as CitedAnswerData);
+      }
+    } catch (err) {
+      if (opts?.signal?.aborted) throw err;
+      linkedAnswerError = err instanceof Error ? err.message : "Could not load the linked cited answer.";
     }
-    answers.push((await older.json()) as CitedAnswerData);
   }
   return {
     documents: Array.isArray(raw.documents) ? raw.documents : [],
     answers,
     segment_count: typeof raw.segment_count === "number" ? raw.segment_count : 0,
     facts: Array.isArray(raw.facts) ? raw.facts : [],
+    ...(linkedAnswerError ? { linkedAnswerError } : {}),
   };
 }
 
@@ -117,7 +138,7 @@ export async function fetchCitedAnswerState(
 
 export async function askMeetingCitedQuestion(
   meetingId: string,
-  payload: { question: string; documents?: string[]; meeting_ids?: number[] },
+  payload: { question: string; documents?: string[]; meeting_ids?: number[]; transcript_segments?: CitedTranscriptSegment[] },
   signal?: AbortSignal,
 ): Promise<CitedAnswerData> {
   const question = payload.question.trim();
@@ -130,13 +151,16 @@ export async function askMeetingCitedQuestion(
     );
   }
   const base = meetingKnowledgeBase(meetingId);
-  const body: { question: string; documents: string[]; meeting_ids?: number[] } = {
+  const body = {
     question,
     documents: (payload.documents ?? []).slice(0, MAX_CITED_DOCUMENTS),
+    ...(payload.meeting_ids?.length
+      ? { meeting_ids: payload.meeting_ids.slice(0, MAX_CITED_EXTRA_MEETINGS) }
+      : {}),
+    ...(payload.transcript_segments?.length
+      ? { transcript_segments: payload.transcript_segments }
+      : {}),
   };
-  if (payload.meeting_ids && payload.meeting_ids.length > 0) {
-    body.meeting_ids = payload.meeting_ids.slice(0, MAX_CITED_EXTRA_MEETINGS);
-  }
   const r = await fetch(`${base}/ask`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -144,6 +168,12 @@ export async function askMeetingCitedQuestion(
     signal,
   });
   if (!r.ok) {
+    if (r.status === 409) {
+      const body = await r.clone().json().catch(() => null);
+      if (body?.detail?.code === "transcript_selection_changed") {
+        throw new TranscriptSelectionChangedError();
+      }
+    }
     throw new Error(await readDetail(r, "Could not answer with source citations. Please try again."));
   }
   return (await r.json()) as CitedAnswerData;

@@ -1,8 +1,9 @@
 "use client";
 import styles from "./meetingDialogs.module.css";
 import { useMeetingDialogEscape } from "./useMeetingDialogEscape";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { transcriptDiff } from "./transcript-diff";
+import { planBatchReplace } from "./transcript-batch-replace";
 import { TranscriptQualityEvidence, type TranscriptQuality } from "./transcript-quality";
 
 interface Segment {
@@ -12,6 +13,8 @@ interface Segment {
 }
 interface ReviewDocument { status: string; segments: Segment[] }
 interface Draft { segment_id: string; text: string; base_text: string; revision: number }
+interface BatchUndoItem { segment_id: string; previousText: string; appliedText: string; appliedRevision: number }
+interface BatchUndoEntry { find: string; replace: string; items: BatchUndoItem[] }
 const draftFor = (s?: Segment): Draft | null => s ? { segment_id: s.segment_id, text: s.text, base_text: s.text, revision: s.revision } : null;
 export function reconcileReviewDraft(current: Draft | null, segments: Segment[], reset = false): Draft | null {
   const next = segments.find(s => s.segment_id === current?.segment_id) ?? segments[0];
@@ -45,6 +48,13 @@ export function TranscriptReview({ meetingId, openRef, hideTrigger = false }: { 
   const selected = edit?.segment_id ?? "";
   const draft = edit?.text ?? "";
   const [glossary, setGlossary] = useState("");
+  const [batchFind, setBatchFind] = useState("");
+  const [batchReplace, setBatchReplace] = useState("");
+  const [batchMatchCase, setBatchMatchCase] = useState(false);
+  const [batchWholeWord, setBatchWholeWord] = useState(true);
+  const [saveToWordList, setSaveToWordList] = useState(true);
+  const [batchStatus, setBatchStatus] = useState("");
+  const [undoStack, setUndoStack] = useState<BatchUndoEntry[]>([]);
   const [normalizeAudio, setNormalizeAudio] = useState(false);
   const [changedOnly, setChangedOnly] = useState(false);
   const [flaggedOnly, setFlaggedOnly] = useState(false);
@@ -69,6 +79,10 @@ export function TranscriptReview({ meetingId, openRef, hideTrigger = false }: { 
   const flagged = (s: Segment) => job?.items.some(i => i.segment_id === s.segment_id && i.expected_revision === s.revision && (i.quality?.needs_review || i.proposal_quality?.needs_review));
   const visible = doc?.segments.filter(s => (!changedOnly || changed(s)) && (!flaggedOnly || flagged(s))) ?? [];
   const editable = !!doc && ["completed", "failed", "interrupted"].includes(doc.status);
+  const batchPlan = useMemo(
+    () => planBatchReplace(doc?.segments ?? [], batchFind, batchReplace, { matchCase: batchMatchCase, wholeWord: batchWholeWord }),
+    [doc?.segments, batchFind, batchReplace, batchMatchCase, batchWholeWord],
+  );
   const active = activeJob(job);
   const stale = item && segment && item.state !== "applied" && item.expected_revision !== segment.revision;
   const before = item?.state === "applied" ? segment?.history.find(h => h.revision === item.expected_revision)?.text ?? segment?.raw_text ?? "" : segment?.text ?? "";
@@ -124,7 +138,7 @@ export function TranscriptReview({ meetingId, openRef, hideTrigger = false }: { 
     }, 1000);
     return () => { closed = true; clearInterval(timer); };
   }, [opened, job?.status, alignmentJob?.status, meetingId]);
-  useEffect(() => { setDoc(null); setJob(null); setAlignment(null); setEdit(null); setChangedOnly(false); setFlaggedOnly(false); setNormalizeAudio(false); setLoading(false); setMutating(false); setError(""); }, [meetingId]);
+  useEffect(() => { setDoc(null); setJob(null); setAlignment(null); setEdit(null); setChangedOnly(false); setFlaggedOnly(false); setNormalizeAudio(false); setBatchFind(""); setBatchReplace(""); setBatchStatus(""); setUndoStack([]); setLoading(false); setMutating(false); setError(""); }, [meetingId]);
   useEffect(() => {
     if (!opened) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -143,6 +157,159 @@ export function TranscriptReview({ meetingId, openRef, hideTrigger = false }: { 
     try { accept(await request<ReviewDocument>(`/segments/${encodeURIComponent(selected)}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ expected_revision: edit.revision, text }) }), true); saved(); }
     catch (e) { setError(e instanceof Error ? e.message : "Could not save correction"); }
     finally { setMutating(false); }
+  }
+  async function loadWordListHints() {
+    const activeMeeting = meetingId;
+    setMutating(true); setError(""); setBatchStatus("");
+    try {
+      const res = await fetch("/api/translation-glossary", { cache: "no-store" });
+      if (!res.ok) throw new Error(`Word List unavailable (HTTP ${res.status})`);
+      const data = await res.json() as { terms?: string[] };
+      if (identity.current !== activeMeeting) return;
+      const canonicalTerms = (data.terms ?? [])
+        .filter((t): t is string => typeof t === "string" && !!t.trim())
+        .map(t => (/(?:->|=>|→)/.test(t) ? t.split(/(?:->|=>|→)/).pop()!.trim() : t.trim()))
+        .filter(Boolean);
+      if (!canonicalTerms.length) {
+        setBatchStatus("Your saved Word List is empty.");
+        return;
+      }
+      const existing = glossary.split(",").map(s => s.trim()).filter(Boolean);
+      const merged: string[] = [];
+      const seen = new Map<string, true>();
+      for (const item of [...existing, ...canonicalTerms]) {
+        const key = item.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.set(key, true);
+        merged.push(item);
+      }
+      setGlossary(merged.join(", ").slice(0, 700));
+      setBatchStatus(`Loaded ${canonicalTerms.length} term(s) from your Word List.`);
+    } catch (e) {
+      if (identity.current === activeMeeting) setError(e instanceof Error ? e.message : "Could not load Word List");
+    } finally {
+      if (identity.current === activeMeeting) setMutating(false);
+    }
+  }
+  async function saveTermToWordList(findTerm: string, replaceTerm: string): Promise<boolean> {
+    const cleanReplace = replaceTerm.trim();
+    if (cleanReplace.length < 2) return false;
+    const cleanFind = findTerm.trim();
+    const entry = cleanFind && cleanFind.toLowerCase() !== cleanReplace.toLowerCase() && (cleanFind.length + cleanReplace.length + 4) <= 64
+      ? `${cleanFind} -> ${cleanReplace}`
+      : cleanReplace.slice(0, 64);
+    try {
+      const res = await fetch("/api/translation-glossary/terms", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ terms: [entry] }),
+        cache: "no-store",
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+  async function applyBatchReplace() {
+    const activeMeeting = meetingId;
+    if (!doc || !editable || !batchPlan.matches.length || !batchReplace.trim() || mutating) return;
+    const targets = batchPlan.matches;
+    const totalOccurrences = batchPlan.totalOccurrences;
+    const findTerm = batchFind.trim();
+    const replaceTerm = batchReplace.trim();
+    setMutating(true); setError(""); setBatchStatus("");
+    const appliedItems: BatchUndoItem[] = [];
+    let latestDoc: ReviewDocument = doc;
+    try {
+      for (const match of targets) {
+        latestDoc = await request<ReviewDocument>(`/segments/${encodeURIComponent(match.segment_id)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ expected_revision: match.revision, text: match.after }),
+        });
+        const updatedSeg = latestDoc.segments.find(s => s.segment_id === match.segment_id);
+        appliedItems.push({
+          segment_id: match.segment_id,
+          previousText: match.before,
+          appliedText: match.after,
+          appliedRevision: updatedSeg?.revision ?? match.revision + 1,
+        });
+      }
+      accept(latestDoc, true);
+      if (appliedItems.length > 0) {
+        setUndoStack(prev => [...prev, { find: findTerm, replace: replaceTerm, items: appliedItems }]);
+        saved();
+      }
+      let wordListNote = "";
+      if (saveToWordList && replaceTerm.length >= 2) {
+        const added = await saveTermToWordList(findTerm, replaceTerm);
+        if (identity.current !== activeMeeting) return;
+        wordListNote = added ? " Saved to Word List." : "";
+      }
+      setBatchFind("");
+      setBatchReplace("");
+      setBatchStatus(`Replaced ${totalOccurrences} occurrence(s) across ${appliedItems.length} segment(s). Translations will refresh automatically.${wordListNote}`);
+    } catch (e) {
+      if (identity.current !== activeMeeting) return;
+      if (appliedItems.length > 0) {
+        accept(latestDoc, true);
+        setUndoStack(prev => [...prev, { find: findTerm, replace: replaceTerm, items: appliedItems }]);
+        saved();
+      }
+      const msg = e instanceof Error ? e.message : "Could not complete batch replacement";
+      setError(appliedItems.length > 0 ? `Stopped after ${appliedItems.length}/${targets.length} segment(s): ${msg}` : msg);
+    } finally {
+      if (identity.current === activeMeeting) setMutating(false);
+    }
+  }
+  async function undoLastBatch() {
+    const activeMeeting = meetingId;
+    if (!doc || !editable || !undoStack.length || mutating) return;
+    const entry = undoStack[undoStack.length - 1];
+    setMutating(true); setError(""); setBatchStatus("");
+    let latestDoc: ReviewDocument = doc;
+    let reverted = 0;
+    let skipped = 0;
+    const handledIds = new Map<string, true>();
+    try {
+      for (const item of [...entry.items].reverse()) {
+        const currentSeg = latestDoc.segments.find(s => s.segment_id === item.segment_id);
+        if (!currentSeg || currentSeg.revision !== item.appliedRevision || currentSeg.text !== item.appliedText) {
+          skipped += 1;
+          handledIds.set(item.segment_id, true);
+          continue;
+        }
+        latestDoc = await request<ReviewDocument>(`/segments/${encodeURIComponent(item.segment_id)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ expected_revision: currentSeg.revision, text: item.previousText }),
+        });
+        reverted += 1;
+        handledIds.set(item.segment_id, true);
+      }
+      accept(latestDoc, true);
+      setUndoStack(prev => prev.slice(0, -1));
+      if (reverted > 0) saved();
+      setBatchStatus(
+        skipped > 0
+          ? `Undid ${reverted} segment(s) (${skipped} skipped because they were edited again later).`
+          : `Undid "${entry.find}" → "${entry.replace}" across ${reverted} segment(s).`,
+      );
+    } catch (e) {
+      if (identity.current !== activeMeeting) return;
+      if (reverted > 0) {
+        accept(latestDoc, true);
+        saved();
+      }
+      const remaining = entry.items.filter(item => !handledIds.has(item.segment_id));
+      setUndoStack(prev => remaining.length > 0
+        ? [...prev.slice(0, -1), { ...entry, items: remaining }]
+        : prev.slice(0, -1));
+      const msg = e instanceof Error ? e.message : "Could not undo batch replacement";
+      setError(reverted > 0 ? `Undid ${reverted} segment(s) before error (${remaining.length} remaining): ${msg}` : msg);
+    } finally {
+      if (identity.current === activeMeeting) setMutating(false);
+    }
   }
   async function refine(action: "start" | "cancel" | "apply" | "retry", mode: "all" | "check" | "flagged" = "all") {
     setMutating(true); setError("");
@@ -181,8 +348,73 @@ export function TranscriptReview({ meetingId, openRef, hideTrigger = false }: { 
     {busy && <p role="status">Working…</p>}
     <details><summary>Refinement options</summary>
       <label>Vocabulary hints (comma separated)<textarea value={glossary} disabled={busy || active} maxLength={700} rows={2} placeholder="TINA, Qwen, tên người, tên dự án" onChange={e => setGlossary(e.target.value)} /></label>
+      <div className={styles.actions}>
+        <button type="button" disabled={busy || active} onClick={() => void loadWordListHints()}>Load from Word List</button>
+      </div>
       <label><input type="checkbox" checked={normalizeAudio} disabled={busy || active || !editable} aria-describedby={`${titleId}-audio-help`} onChange={e => setNormalizeAudio(e.target.checked)} /> Optimize quiet audio</label>
       <p id={`${titleId}-audio-help`}>Optional volume adjustment for quiet clips during refinement. Better recognition is not guaranteed. Playback and Check audio use the original recording.</p>
+    </details>
+    <details><summary>Batch fix misheard word (Find &amp; Replace)</summary>
+      <div style={{ display: "grid", gap: 10 }}>
+        <label>Misheard word or phrase<input type="text" value={batchFind} disabled={busy} maxLength={120} placeholder="e.g. Ti na" onChange={e => { setBatchFind(e.target.value); setBatchStatus(""); }} /></label>
+        <label>Replace with<input type="text" value={batchReplace} disabled={busy} maxLength={120} placeholder="e.g. TINA" onChange={e => { setBatchReplace(e.target.value); setBatchStatus(""); }} /></label>
+        <div className={styles.actions}>
+          <label><input type="checkbox" checked={batchWholeWord} disabled={busy} onChange={e => setBatchWholeWord(e.target.checked)} /> Whole word</label>
+          <label><input type="checkbox" checked={batchMatchCase} disabled={busy} onChange={e => setBatchMatchCase(e.target.checked)} /> Match case</label>
+          <label><input type="checkbox" checked={saveToWordList} disabled={busy} onChange={e => setSaveToWordList(e.target.checked)} /> Save term to Word List</label>
+        </div>
+        {batchFind.trim() && (
+          <p role="status">
+            {batchPlan.matches.length > 0
+              ? `Found ${batchPlan.totalOccurrences} occurrence(s) across ${batchPlan.matches.length} segment(s).`
+              : `No matching segments for "${batchFind.trim()}".`}
+          </p>
+        )}
+        {batchPlan.matches.length > 0 && batchReplace.trim() && (
+          <div aria-label="Batch replace preview" style={{ display: "grid", gap: 6 }}>
+            {batchPlan.matches.slice(0, 5).map(m => (
+              <div key={m.segment_id} style={{ padding: "8px 10px", border: "1px solid var(--line)", borderRadius: 8, background: "var(--panel)", fontSize: 13 }}>
+                <small>{m.speaker || "Speaker"}</small>
+                <p>{transcriptDiff(m.before, m.after).map((part, i) => part.kind === "add" ? <ins key={i} style={{ background: "var(--greenbg)", color: "var(--green)" }}>{part.text} </ins> : part.kind === "remove" ? <del key={i} style={{ background: "var(--redbg)", color: "var(--red)" }}>{part.text} </del> : <span key={i}>{part.text} </span>)}</p>
+              </div>
+            ))}
+            {batchPlan.matches.length > 5 && <small>+{batchPlan.matches.length - 5} more segment(s) will also be updated.</small>}
+          </div>
+        )}
+        <div className={styles.actions}>
+          <button
+            type="button"
+            className={styles.primary}
+            disabled={busy || !editable || !batchPlan.matches.length || !batchReplace.trim()}
+            onClick={() => void applyBatchReplace()}
+          >
+            Replace all ({batchPlan.matches.length})
+          </button>
+          {undoStack.length > 0 && (
+            <button type="button" disabled={busy || !editable} onClick={() => void undoLastBatch()}>
+              Undo last batch ({undoStack[undoStack.length - 1].items.length})
+            </button>
+          )}
+          {!editable && batchReplace.trim().length >= 2 && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                const activeMeeting = meetingId;
+                void saveTermToWordList(batchFind, batchReplace).then(ok => {
+                  if (identity.current === activeMeeting) {
+                    setBatchStatus(ok ? "Saved term to Word List for upcoming live translations." : "Could not save term to Word List.");
+                  }
+                });
+              }}
+            >
+              Add to Word List now
+            </button>
+          )}
+        </div>
+        {!editable && <small>Batch transcript replacement unlocks after the meeting stops. You can still add terms to your Word List now for live translation.</small>}
+        {batchStatus && <p role="status">{batchStatus}</p>}
+      </div>
     </details>
       <div className={styles.actions}>
       <button className={styles.primary} disabled={busy || active || !editable || !doc?.segments.some(s => s.audio?.length === 1)} onClick={() => void refine("start")}>Refine after meeting</button>

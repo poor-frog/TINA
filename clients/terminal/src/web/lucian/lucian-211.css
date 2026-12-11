@@ -1,11 +1,5 @@
 /* Lucian UX/UI Prompt #211 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#211 */
 
-@property --u211-b {
-  syntax: '<angle>';
-  inherits: false;
-  initial-value: 0deg;
-}
-
 @property --u211-a {
   syntax: '<angle>';
   inherits: false;
@@ -40,26 +34,6 @@
   -webkit-mask: radial-gradient(64% 55% at 50% 65%, #000, transparent 78%);
   mask: radial-gradient(64% 55% at 50% 65%, #000, transparent 78%);
   opacity: .75;
-}
-
-.u211-bm {
-  position: absolute;
-  left: 50%;
-  top: 66%;
-  z-index: -1;
-  width: 420px;
-  height: 420px;
-  margin: -210px 0 0 -210px;
-  border-radius: 50%;
-  background: conic-gradient(from var(--u211-b), transparent 0 70%, color-mix(in srgb, #6ee7b7 44%, transparent) 80%, color-mix(in srgb, #2dd4bf 38%, transparent) 86%, transparent 92%);
-  filter: blur(26px);
-  opacity: .55;
-  animation: u211-b 9s linear infinite;
-  pointer-events: none;
-}
-
-@keyframes u211-b {
-  to { --u211-b: 360deg; }
 }
 
 .u211 .u211-h {
@@ -183,8 +157,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .u211-bt,
-  .u211-bm,
   .u211-bt,
   .u211-ar {
     transition: none;

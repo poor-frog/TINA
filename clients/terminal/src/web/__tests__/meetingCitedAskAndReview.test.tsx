@@ -182,10 +182,8 @@ describe("Integrated Ask Tina cited Q&A and left-column review cards", () => {
         translationError=""
         onRetryTranslation={() => undefined}
         speakerFilter=""
-        questionsOnly={false}
         trackerFilter=""
         onClearSpeaker={() => undefined}
-        onClearQuestions={() => undefined}
         onClearTracker={() => undefined}
         playableSegmentIds={new Set(["seg-42"])}
         activeSegmentId={null}
@@ -291,10 +289,8 @@ describe("Integrated Ask Tina cited Q&A and left-column review cards", () => {
         translationError=""
         onRetryTranslation={() => undefined}
         speakerFilter=""
-        questionsOnly={false}
         trackerFilter=""
         onClearSpeaker={() => undefined}
-        onClearQuestions={() => undefined}
         onClearTracker={() => undefined}
         playableSegmentIds={new Set()}
         activeSegmentId={null}
@@ -350,10 +346,8 @@ describe("Integrated Ask Tina cited Q&A and left-column review cards", () => {
         translationError=""
         onRetryTranslation={() => undefined}
         speakerFilter=""
-        questionsOnly={false}
         trackerFilter=""
         onClearSpeaker={() => undefined}
-        onClearQuestions={() => undefined}
         onClearTracker={() => undefined}
         playableSegmentIds={new Set()}
         activeSegmentId={null}
@@ -648,10 +642,8 @@ describe("Integrated Ask Tina cited Q&A and left-column review cards", () => {
         translationError=""
         onRetryTranslation={() => undefined}
         speakerFilter=""
-        questionsOnly={false}
         trackerFilter=""
         onClearSpeaker={() => undefined}
-        onClearQuestions={() => undefined}
         onClearTracker={() => undefined}
         playableSegmentIds={new Set()}
         activeSegmentId={null}
@@ -687,10 +679,8 @@ describe("Integrated Ask Tina cited Q&A and left-column review cards", () => {
         translationError=""
         onRetryTranslation={() => undefined}
         speakerFilter=""
-        questionsOnly={false}
         trackerFilter=""
         onClearSpeaker={() => undefined}
-        onClearQuestions={() => undefined}
         onClearTracker={() => undefined}
         playableSegmentIds={new Set()}
         activeSegmentId={null}
@@ -716,10 +706,8 @@ describe("Integrated Ask Tina cited Q&A and left-column review cards", () => {
         translationError=""
         onRetryTranslation={() => undefined}
         speakerFilter=""
-        questionsOnly={false}
         trackerFilter=""
         onClearSpeaker={() => undefined}
-        onClearQuestions={() => undefined}
         onClearTracker={() => undefined}
         playableSegmentIds={new Set()}
         activeSegmentId={null}

@@ -1,5 +1,6 @@
-/* Hallmark · checked: 2026-11-27 · genre: modern-minimal
+/* Hallmark · checked: 2026-12-11 · genre: modern-minimal
  * built: the project · redesign: polish · v2.0.0 */
+/* Hallmark · dropped ghi âm, dịch & trả lời trực tiếp, trợ lý nổi ngay trong trình duyệt, biên bản, talk time & routines · The transcript, Extension and meeting tools already demonstrate these features. */
 /* TINA Pre-Login Landing & OAuth Gate — Editorial Neo-Brutalist Warm Paper System
  * Styles stay scoped to the landing route. */
 
@@ -865,8 +866,14 @@
 }
 
 /* Twin Interactive Showcase Row (Automation Flow + Interactive Knowledge Graph) */
+.root .workflowHeading {
+  margin: 40px 0 0;
+  font-size: clamp(22px, 3vw, 30px);
+  letter-spacing: -.025em;
+}
+
 .howInteractiveRow {
-  margin-top: 32px;
+  margin-top: 20px;
   display: grid;
   grid-template-columns: minmax(360px, 440px) minmax(0, 1fr);
   gap: 28px;
@@ -885,36 +892,6 @@
 
 .howInteractiveRow :global(.u201-stage) {
   top: 16px;
-}
-
-/* Proof Banner */
-.proofBanner {
-  margin-top: 48px;
-  padding: 28px 32px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 24px 28px;
-  color: var(--lp-bg);
-  border: 2px solid var(--lp-ink);
-  border-radius: 24px;
-  box-shadow: var(--lp-stamp);
-  background:
-    radial-gradient(ellipse at 6% 80%, color-mix(in srgb, var(--lp-lime) 22%, transparent), transparent 52%),
-    radial-gradient(ellipse at 95% 20%, color-mix(in srgb, var(--lp-teal) 30%, transparent), transparent 54%),
-    var(--lp-ink);
-}
-
-.proofBanner strong {
-  max-width: 780px;
-  font-size: clamp(20px, 2.3vw, 28px);
-  line-height: 1.24;
-  letter-spacing: -0.025em;
-  font-weight: 700;
-}
-
-.proofHighlight {
-  color: var(--lp-lime);
 }
 
 /* General Home Sections */
@@ -1392,7 +1369,7 @@
   margin-top: 56px;
 }
 
-.casesSubhead {
+.root .casesSubhead {
   margin: 0 0 20px;
   font-size: clamp(22px, 2.5vw, 30px);
   letter-spacing: -0.03em;
@@ -1459,11 +1436,16 @@
   margin-top: 56px;
 }
 
-/* Modes & Privacy Grids */
-.cardGrid3 {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 20px;
+.root .privacyPolicyLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  margin-top: 8px;
+  color: var(--lp-ink);
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 4px;
 }
 
 .modeCard {
@@ -1493,15 +1475,6 @@
   color: var(--lp-muted);
   font-size: 14.5px;
   line-height: 1.55;
-}
-
-.bestFor {
-  display: block;
-  margin-top: 16px;
-  padding-top: 12px;
-  border-top: 1px dashed var(--lp-line);
-  color: var(--lp-ink-2);
-  font: 400 12px/1.45 var(--lp-mono);
 }
 
 /* Capabilities Awareness 2-column */
@@ -1838,7 +1811,6 @@
   }
   .stepsGrid,
   .howInteractiveRow,
-  .cardGrid3,
   .awarenessGrid,
   .platformPanels,
   .extGrid,
@@ -1855,10 +1827,6 @@
   }
   .howInteractiveRow :global(.u201-stage) {
     top: 6px;
-  }
-  .proofBanner {
-    flex-direction: column;
-    align-items: flex-start;
   }
   .platformShowcase {
     padding: 48px 20px;

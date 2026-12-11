@@ -22,7 +22,6 @@ export function LucianGlowCta({
   return (
     <div className="tina-landing-ux-dark">
       <div className="ux u211" data-testid="lucian-glow-cta">
-        <span className="u211-bm" aria-hidden="true" />
         <h2 className="u211-h">
           {titleLine1}
           {" "}{titleSerif}

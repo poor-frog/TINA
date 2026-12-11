@@ -8,6 +8,8 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react"
 import { WebIcon } from "./Icons";
 import { LucianUnsavedBar } from "./lucian/LucianUnsavedBar";
 import { LucianSelectionFormatting } from "./lucian/LucianSelectionFormatting";
+import { LucianSlidingTabs, type SlidingTabOption } from "./lucian/LucianSlidingTabs";
+import { LucianFindReplaceBar } from "./lucian/LucianFindReplaceBar";
 import { MdxDoc } from "../ui-kit/MdxDoc";
 import { DocMetaContext, DocNavContext, type DocNavigate } from "../ui-kit/docLinks";
 import {
@@ -22,6 +24,17 @@ import {
 import styles from "./knowledgeView.module.css";
 
 type EditorMode = "write" | "split" | "preview" | "raw";
+
+const EDITOR_MODE_TABS_NORMAL: ReadonlyArray<SlidingTabOption<EditorMode>> = [
+  { id: "write", label: "Write" },
+  { id: "split", label: "Split" },
+  { id: "preview", label: "Preview" },
+];
+
+const EDITOR_MODE_TABS_DEV: ReadonlyArray<SlidingTabOption<EditorMode>> = [
+  ...EDITOR_MODE_TABS_NORMAL,
+  { id: "raw", label: "Raw" },
+];
 
 const STATUS_OPTIONS = ["", "active", "in-progress", "open", "completed", "on-hold"] as const;
 
@@ -63,6 +76,9 @@ export function KnowledgeDocEditor({
   const [acIndex, setAcIndex] = useState<number>(0);
   const [linkPickerOpen, setLinkPickerOpen] = useState(false);
   const [linkPickerQuery, setLinkPickerQuery] = useState("");
+  const [findOpen, setFindOpen] = useState(false);
+  const [findSeedQuery, setFindSeedQuery] = useState("");
+  const [findFocusSeq, setFindFocusSeq] = useState(0);
   const [selectionRange, setSelectionRange] = useState<{ start: number; end: number }>({ start: 0, end: 0 });
   const taRef = useRef<HTMLTextAreaElement>(null);
 
@@ -201,6 +217,20 @@ export function KnowledgeDocEditor({
       onSave();
       return;
     }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
+      e.preventDefault();
+      const ta = taRef.current;
+      const sel =
+        ta && ta.selectionEnd > ta.selectionStart
+          ? editorValue.slice(ta.selectionStart, ta.selectionEnd)
+          : "";
+      if (sel && !sel.includes("\n") && sel.length <= 80) {
+        setFindSeedQuery(sel);
+      }
+      setFindOpen(true);
+      setFindFocusSeq((n) => n + 1);
+      return;
+    }
     if (suggestions.length > 0 && wikiQuery) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
@@ -226,18 +256,7 @@ export function KnowledgeDocEditor({
     }
   };
 
-  const modeButtons: ReadonlyArray<readonly [EditorMode, string]> = devView
-    ? [
-        ["write", "Write"],
-        ["split", "Split"],
-        ["preview", "Preview"],
-        ["raw", "Raw"],
-      ]
-    : [
-        ["write", "Write"],
-        ["split", "Split"],
-        ["preview", "Preview"],
-      ];
+  const modeTabs = devView ? EDITOR_MODE_TABS_DEV : EDITOR_MODE_TABS_NORMAL;
 
   return (
     <div className={styles.editorWrap}>
@@ -360,6 +379,25 @@ export function KnowledgeDocEditor({
             <WebIcon name="link" size={12} />
             <span>Link page</span>
           </button>
+          <button
+            type="button"
+            className={styles.tinyBtn}
+            title="Find and replace (⌘F / Ctrl+F)"
+            aria-pressed={findOpen}
+            onClick={() => {
+              if (!findOpen) {
+                if (mode === "preview") setMode("write");
+                if (selectedEditorText && !selectedEditorText.includes("\n") && selectedEditorText.length <= 80) {
+                  setFindSeedQuery(selectedEditorText);
+                }
+                setFindFocusSeq((n) => n + 1);
+              }
+              setFindOpen((v) => !v);
+            }}
+          >
+            <WebIcon name="search" size={12} />
+            <span>Find</span>
+          </button>
           {devView && (
             <button
               type="button"
@@ -425,21 +463,48 @@ export function KnowledgeDocEditor({
               </button>
             </>
           )}
-          <div className={styles.tabs} style={{ padding: 2 }}>
-            {modeButtons.map(([m, label]) => (
-              <button
-                key={m}
-                type="button"
-                className={`${styles.tabBtn} ${mode === m ? styles.tabBtnActive : ""}`}
-                style={{ height: 24, padding: "0 9px", fontSize: 11.5 }}
-                onClick={() => setMode(m)}
-              >
-                {label}
-              </button>
-            ))}
+          <div className={styles.editorModeTabs}>
+            <LucianSlidingTabs<EditorMode>
+              ariaLabel="Editor view mode"
+              value={mode}
+              onChange={setMode}
+              tabs={modeTabs}
+            />
           </div>
         </div>
       </div>
+
+      {findOpen && mode !== "preview" && (
+        <LucianFindReplaceBar
+          text={editorValue}
+          initialQuery={findSeedQuery}
+          focusSeq={findFocusSeq}
+          onSelectRange={(range) => {
+            // Highlight matched range in textarea WITHOUT stealing focus from the Find input or triggering #140 formatting bar
+            const ta = taRef.current;
+            if (ta) {
+              ta.setSelectionRange(range.start, range.end);
+              setCursorPos(range.start);
+            }
+          }}
+          onReplaceText={(nextText, nextMatchRange) => {
+            setEditorText(nextText);
+            if (nextMatchRange) {
+              window.requestAnimationFrame(() => {
+                const ta = taRef.current;
+                if (ta) {
+                  ta.setSelectionRange(nextMatchRange.start, nextMatchRange.end);
+                  setCursorPos(nextMatchRange.start);
+                }
+              });
+            }
+          }}
+          onClose={() => {
+            setFindOpen(false);
+            taRef.current?.focus({ preventScroll: true });
+          }}
+        />
+      )}
 
       {/* ── Writing / Preview Canvas ── */}
       <div className={`${styles.editorGrid} ${mode === "split" ? styles.editorGridSplit : ""}`}>

@@ -1,0 +1,149 @@
+/* Lucian UX/UI Prompt #072 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#072 */
+
+.u072-it {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows .4s var(--ux-ease, cubic-bezier(.22, .8, .22, 1));
+}
+
+.u072-it > div {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.u072-it.gone {
+  grid-template-rows: 0fr;
+}
+
+.u072-a {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 12px 12px 12px 15px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--c) 10%, var(--ux-surface, var(--panel)));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 24%, transparent);
+  transition:
+    transform .36s var(--ux-ease, cubic-bezier(.22, .8, .22, 1)),
+    opacity .26s var(--ux-ease, cubic-bezier(.22, .8, .22, 1));
+}
+
+.u072-a::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 11px;
+  bottom: 11px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--c);
+}
+
+.u072-it.gone .u072-a {
+  transform: translateX(24px);
+  opacity: 0;
+}
+
+.u072-ic {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  background: var(--c);
+  color: var(--ux-accent-ink, #ffffff);
+}
+
+.u072-ic svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.u072-tx {
+  flex: 1;
+  min-width: 0;
+}
+
+.u072-tx b {
+  display: block;
+  font-size: 13px;
+  font-weight: 680;
+  color: var(--ux-ink, var(--t1));
+}
+
+.u072-tx p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--ux-ink-2, var(--t2));
+}
+
+.u072-tx b + p {
+  margin-top: 2px;
+}
+
+.u072-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.u072-x {
+  width: 26px;
+  height: 26px;
+  flex: none;
+  margin: -2px -2px 0 0;
+  border: 0;
+  padding: 0;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: none;
+  color: var(--ux-ink-3, var(--t3));
+  cursor: pointer;
+  transition:
+    background-color .2s,
+    color .2s,
+    transform .3s var(--ux-spring, cubic-bezier(.3, 1.35, .45, 1));
+}
+
+.u072-x:hover {
+  background: color-mix(in srgb, var(--c) 14%, transparent);
+  color: var(--ux-ink, var(--t1));
+}
+
+.u072-x:active {
+  transform: scale(.85);
+}
+
+.u072-x svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+}
+
+.u072-x:focus-visible {
+  outline: 2px solid var(--ux-accent, var(--accent));
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .u072-it,
+  .u072-a,
+  .u072-x {
+    transition-duration: 0.001ms !important;
+    transition-delay: 0s !important;
+  }
+}

@@ -2,8 +2,10 @@
 /** SharedWorkspacesPanel — real Team workspace & invite management backed by `workspaceApi.ts`.
  *  Supports listing shared memberships, toggling active mounts, promoting private workspaces to
  *  shared, creating new shared workspaces, managing member roles, and minting/revoking invite links. */
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { WebIcon } from "./Icons";
+import { LucianCopyInvite } from "./lucian/LucianCopyInvite";
+import { LucianInviteCard } from "./lucian/LucianInviteCard";
 import { presentError } from "../surfaces/apiClient";
 import {
   createSharedWorkspace,
@@ -45,14 +47,22 @@ export function SharedWorkspacesPanel() {
   const [members, setMembers] = useState<WorkspaceMember[]>([]);
   const [invites, setInvites] = useState<WorkspaceInvite[]>([]);
   const [detailsLoading, setDetailsLoading] = useState(false);
+  const [detailsLoadedFor, setDetailsLoadedFor] = useState<string | null>(null);
 
   const [inviteRole, setInviteRole] = useState<"contributor" | "owner">("contributor");
   const [inviteMode, setInviteMode] = useState<"open" | "restricted">("open");
-  const [inviteEmails, setInviteEmails] = useState("");
   const [mintedLink, setMintedLink] = useState<string | null>(null);
   const [mintedToken, setMintedToken] = useState<string | null>(null);
   const [sendLinkEmails, setSendLinkEmails] = useState("");
   const [copiedLink, setCopiedLink] = useState(false);
+  const detailsSeqRef = useRef(0);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const loadAll = useCallback(async () => {
     setError(null);
@@ -80,19 +90,27 @@ export function SharedWorkspacesPanel() {
     void loadAll();
   }, [loadAll]);
 
-  const loadWorkspaceDetails = useCallback(async (wsId: string) => {
-    setDetailsLoading(true);
+  const loadWorkspaceDetails = useCallback(async (wsId: string, opts?: { silent?: boolean }) => {
+    const seq = ++detailsSeqRef.current;
+    if (!opts?.silent) setDetailsLoading(true);
     try {
       const [mList, iList] = await Promise.all([
         listWorkspaceMembers(wsId),
         listWorkspaceInvites(wsId).catch(() => []),
       ]);
+      if (detailsSeqRef.current !== seq) return;
       setMembers(mList);
       setInvites(iList.filter((inv) => !inv.revoked));
+      setDetailsLoadedFor(wsId);
     } catch (err) {
-      setError(presentError(err).headline);
+      if (detailsSeqRef.current === seq) {
+        setError(presentError(err).headline);
+        setDetailsLoadedFor(wsId);
+      }
     } finally {
-      setDetailsLoading(false);
+      if (detailsSeqRef.current === seq && !opts?.silent) {
+        setDetailsLoading(false);
+      }
     }
   }, []);
 
@@ -150,17 +168,18 @@ export function SharedWorkspacesPanel() {
     }, `Enabled team sharing for “${slug}”.`);
   };
 
-  const handleMintInvite = (e: FormEvent) => {
-    e.preventDefault();
-    if (!selectedWs) return;
-    const parsedEmails = inviteEmails.split(/[,\s]+/).map((s) => s.trim()).filter(Boolean);
+  const handleMintInviteEmails = async (parsedEmails: string[]): Promise<boolean> => {
+    if (!selectedWs) return false;
     const allowedEmails = inviteMode === "restricted" ? parsedEmails : undefined;
     const notifyEmails = inviteMode === "open" && parsedEmails.length > 0 ? parsedEmails : undefined;
     if (inviteMode === "restricted" && (!allowedEmails || allowedEmails.length === 0)) {
       setError("Enter at least one email address for a restricted invite.");
-      return;
+      return false;
     }
-    void runAction(async () => {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
       const workspaceName =
         attached.slots[selectedWs]?.name ||
         activeSet.find((m) => m.slug === selectedWs)?.name ||
@@ -179,8 +198,7 @@ export function SharedWorkspacesPanel() {
       setMintedLink(`${origin}/?invite=${encodeURIComponent(minted.token)}`);
       setMintedToken(minted.token);
       setCopiedLink(false);
-      setInviteEmails("");
-      await loadWorkspaceDetails(selectedWs);
+      await loadWorkspaceDetails(selectedWs, { silent: true });
       const delivery = minted.email_delivery;
       if (delivery && delivery.sent.length > 0) {
         const failedPart = delivery.failed.length > 0 ? ` (${delivery.failed.length} failed)` : "";
@@ -190,7 +208,13 @@ export function SharedWorkspacesPanel() {
       } else {
         setNotice("Invite link created (expires in 7 days).");
       }
-    });
+      return true;
+    } catch (err) {
+      setError(presentError(err).headline);
+      return false;
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleSendMintedLinkByEmail = (e: FormEvent) => {
@@ -221,7 +245,11 @@ export function SharedWorkspacesPanel() {
     try {
       await navigator.clipboard.writeText(mintedLink);
       setCopiedLink(true);
-      window.setTimeout(() => setCopiedLink(false), 2000);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedLink(false);
+        copyTimerRef.current = null;
+      }, 2000);
     } catch {
       /* ignore clipboard denial */
     }
@@ -231,7 +259,7 @@ export function SharedWorkspacesPanel() {
     if (!selectedWs) return;
     void runAction(async () => {
       await revokeWorkspaceInvite(selectedWs, inviteId);
-      await loadWorkspaceDetails(selectedWs);
+      await loadWorkspaceDetails(selectedWs, { silent: true });
     }, "Invite link revoked.");
   };
 
@@ -239,7 +267,7 @@ export function SharedWorkspacesPanel() {
     if (!selectedWs || member.role === role) return;
     void runAction(async () => {
       await setWorkspaceMemberRole(selectedWs, member.subject, role);
-      await loadWorkspaceDetails(selectedWs);
+      await loadWorkspaceDetails(selectedWs, { silent: true });
     }, `Updated ${member.email || shortSubject(member.subject)} to ${role}.`);
   };
 
@@ -247,7 +275,7 @@ export function SharedWorkspacesPanel() {
     if (!selectedWs) return;
     void runAction(async () => {
       await removeWorkspaceMember(selectedWs, member.subject);
-      await loadWorkspaceDetails(selectedWs);
+      await loadWorkspaceDetails(selectedWs, { silent: true });
     }, `Removed ${member.email || shortSubject(member.subject)} from workspace.`);
   };
 
@@ -388,7 +416,7 @@ export function SharedWorkspacesPanel() {
             )}
           </div>
 
-          {detailsLoading ? (
+          {detailsLoading || detailsLoadedFor !== selectedWs ? (
             <p className="tina-web-muted-note">Loading roster and active invites…</p>
           ) : (
             <>
@@ -438,64 +466,29 @@ export function SharedWorkspacesPanel() {
               </div>
 
               <div className="tina-web-subblock">
-                <div className="tina-web-subblock-label">Mint an invite link</div>
-                <form onSubmit={handleMintInvite} className="tina-web-invite-form">
-                  <div className="tina-web-invite-controls">
-                    <select
-                      aria-label="Invite role"
-                      value={inviteRole}
-                      onChange={(e) => setInviteRole(e.target.value as "contributor" | "owner")}
-                      disabled={busy}
-                      className="tina-web-select-compact"
-                    >
-                      <option value="contributor">Contributor</option>
-                      <option value="owner">Owner</option>
-                    </select>
-                    <select
-                      aria-label="Invite access mode"
-                      value={inviteMode}
-                      onChange={(e) => setInviteMode(e.target.value as "open" | "restricted")}
-                      disabled={busy}
-                      className="tina-web-select-compact"
-                    >
-                      <option value="open">Anyone with link (up to 25 uses)</option>
-                      <option value="restricted">Specific emails only</option>
-                    </select>
-                    <button type="submit" className="tina-web-btn-primary" disabled={busy}>
-                      <WebIcon name="link" size={14} />
-                      <span>{inviteEmails.trim() ? "Generate & email invite" : "Generate invite link"}</span>
-                    </button>
-                  </div>
-                  <input
-                    type="text"
-                    aria-label={inviteMode === "restricted" ? "Allowed invite emails" : "Optional invite emails"}
-                    placeholder={
-                      inviteMode === "restricted"
-                        ? "alice@company.com, bob@company.com (invite emails will be sent automatically)"
-                        : "Optional: alice@company.com, bob@company.com to email this share link"
-                    }
-                    value={inviteEmails}
-                    onChange={(e) => setInviteEmails(e.target.value)}
-                    disabled={busy}
-                    className="tina-web-input"
-                  />
-                </form>
+                <LucianInviteCard
+                  key={selectedWs}
+                  members={members.map((m) => ({
+                    id: m.subject,
+                    label: m.email || shortSubject(m.subject),
+                  }))}
+                  role={inviteRole}
+                  onRoleChange={setInviteRole}
+                  mode={inviteMode}
+                  onModeChange={setInviteMode}
+                  busy={busy}
+                  onSubmit={handleMintInviteEmails}
+                />
 
                 {mintedLink && (
-                  <>
-                    <div className="tina-web-minted-box">
-                      <input
-                        type="text"
-                        readOnly
-                        aria-label="Generated invite link"
-                        value={mintedLink}
-                        className="tina-web-input"
-                      />
-                      <button type="button" className="tina-web-btn-ghost" onClick={() => void handleCopyLink()}>
-                        <WebIcon name={copiedLink ? "check" : "copy"} size={14} />
-                        <span>{copiedLink ? "Copied" : "Copy"}</span>
-                      </button>
-                    </div>
+                  <div style={{ marginTop: 10 }}>
+                    <LucianCopyInvite
+                      value={mintedLink}
+                      copied={copiedLink}
+                      onClick={() => void handleCopyLink()}
+                      ariaLabel="Generated invite link"
+                      copyLabel="Copy link"
+                    />
                     {mintedToken && (
                       <form onSubmit={handleSendMintedLinkByEmail} className="tina-web-minted-box" style={{ marginTop: 8 }}>
                         <input
@@ -512,7 +505,7 @@ export function SharedWorkspacesPanel() {
                         </button>
                       </form>
                     )}
-                  </>
+                  </div>
                 )}
 
                 {invites.length > 0 && (

@@ -3,7 +3,9 @@
  *  `MeetingDetailView`, Meetings Notebook (`meetingsFilter`, date grouping, multi-filter, rename/•••,
  *  split-button Capture ▾), Ask Tina (MCP Tool Approval, Copy/Share, chat search), and Dev/Admin gating. */
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from "vitest";
-import { render, screen, fireEvent, waitFor, cleanup, within } from "@testing-library/react";
+import { createHash, webcrypto } from "node:crypto";
+import { act, render, screen, fireEvent, waitFor, cleanup, within } from "@testing-library/react";
+import { renderToString } from "react-dom/server";
 import {
   isTerminalOwnedPath,
   terminalMeetingIdFromPath,
@@ -11,6 +13,7 @@ import {
 } from "../../app/meetingRoute";
 import { signIn } from "next-auth/react";
 import { AuthGate } from "../../app/AuthGate";
+import { AppGates } from "../../app/AppGates";
 import { WebShell } from "../WebApp";
 import { ACTIVE_ASK_SESSION_KEY, INFLIGHT_ASK_TURN_KEY } from "../askSessionPersistence";
 import { WebModelsPanel } from "../WebModelsPanel";
@@ -432,6 +435,18 @@ describe("Calendar welcome after sign-in", () => {
 describe("AuthGate pre-login TINA landing", () => {
   const origFetch = globalThis.fetch;
 
+  it("server renders the public landing and privacy link before the auth check", () => {
+    const html = renderToString(
+      <AppGates initialLandingProviders={{ google: true, microsoft: false }}>
+        <div>Private meeting workspace</div>
+      </AppGates>,
+    );
+    expect(html).toContain("<h1");
+    expect(html).toContain('href="/privacy"');
+    expect(html).toContain("Tiếp tục với Google");
+    expect(html).not.toContain("Private meeting workspace");
+  });
+
   beforeEach(() => {
     window.localStorage.removeItem("tina.landing.lang");
     vi.mocked(signIn).mockClear();
@@ -498,8 +513,7 @@ describe("AuthGate pre-login TINA landing", () => {
     expect(transcriptPause.getAttribute("aria-label")).toBe("Tiếp tục hội thoại mẫu");
     expect(screen.getByText("Nguồn (2): Đoạn 09:40:12 và biên bản 18/11")).toBeTruthy();
 
-    // Calling TINA switches the hero scene to its spoken answer.
-    fireEvent.click(screen.getByRole("button", { name: /Gọi “Tina ơi”/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Xem TINA trả lời/i }));
     expect(screen.getByText(/Tuần trước nhóm chốt 2 mục/i)).toBeTruthy();
 
     fireEvent.click(screen.getByRole("tab", { name: /^Bắt kịp$/i }));
@@ -813,9 +827,15 @@ describe("WebShell production UI (Option A & Option B)", () => {
     // Open ••• menu -> Share session link mints real tshare link
     fireEvent.click(screen.getByRole("button", { name: "More actions for Design Review" }));
     fireEvent.click(await screen.findByRole("menuitem", { name: /Share session link/i }));
+    expect(screen.getByRole<HTMLInputElement>("radio", { name: "Anyone with link" }).checked).toBe(true);
+    fireEvent.click(screen.getByRole("radio", { name: "Specific emails" }));
+    fireEvent.change(screen.getByLabelText("Allowed emails"), { target: { value: "reviewer@example.com" } });
     fireEvent.click(screen.getByRole("button", { name: "Create share link" }));
     const shareLinkInput = (await screen.findByLabelText("Session share link")) as HTMLInputElement;
     expect(shareLinkInput.value).toContain("tshare=tshare_xyz789");
+    expect(mockMintTranscriptShare).toHaveBeenCalledWith("102", {
+      mode: "restricted", allowed_emails: ["reviewer@example.com"], expires_in_sec: 604800,
+    });
   });
 
   it("adds a recorded meeting to a writable workspace using its row ID", async () => {
@@ -872,13 +892,14 @@ describe("WebShell production UI (Option A & Option B)", () => {
     expect(capturedChatCallbacks).toBeNull();
     expect(fetchMock.mock.calls.some(([url]) => url === "/api/routines")).toBe(false);
     fireEvent.change(fields.getByLabelText("Routine name"), { target: { value: "Báo cáo task mở" } });
-    const schedule = fields.getByLabelText("Schedule", { exact: true });
+    const schedule = within(fields.getByRole("radiogroup", { name: "Schedule" }));
+    expect(schedule.queryByRole("radio", { checked: true })).toBeNull();
     expect(fields.queryByLabelText("Cron schedule")).toBeNull();
-    fireEvent.change(schedule, { target: { value: "custom" } });
+    fireEvent.click(schedule.getByRole("radio", { name: "Custom cron" }));
     expect(fields.getByLabelText("Cron schedule")).toBeTruthy();
-    fireEvent.change(schedule, { target: { value: "daily" } });
+    fireEvent.click(schedule.getByRole("radio", { name: "Daily at a set time" }));
     expect(fields.getByLabelText("Time of day")).toBeTruthy();
-    fireEvent.change(schedule, { target: { value: "*/5 * * * *" } });
+    fireEvent.click(schedule.getByRole("radio", { name: "Every 5 minutes" }));
     expect(fields.queryByLabelText("Cron schedule")).toBeNull();
     fireEvent.change(timeZone, { target: { value: "Asia/Saigon" } });
     fireEvent.click(fields.getByRole("button", { name: "Save and enable" }));
@@ -946,8 +967,8 @@ describe("WebShell production UI (Option A & Option B)", () => {
     expect(await screen.findByText("Q4 Rollout Checklist")).toBeTruthy();
     expect(screen.getByText("Pricing Review")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Search conversations"), { target: { value: "pricing" } });
-    expect(screen.getByText("Pricing Review")).toBeTruthy();
-    expect(screen.queryByText("Q4 Rollout Checklist")).toBeNull();
+    expect(screen.getByRole("button", { name: /^Pricing Review/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Q4 Rollout Checklist/ })).toBeNull();
 
     // Send a prompt with leading [Context: ...] -> renders clean context pill + Tool Approval card + Copy/Share buttons
     const composer = screen.getByLabelText("Message Ask Tina");
@@ -988,20 +1009,88 @@ describe("WebShell production UI (Option A & Option B)", () => {
     });
   });
 
-  it("lets users delete individual old conversations and clear all conversations in Ask Tina", async () => {
+  it("lets users search, open context actions, undo/commit delete, and hold-to-clear Ask Tina conversations", async () => {
     const fetchMock = mockEnvironment({ admin: false });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
     render(<WebShell />);
     fireEvent.click(screen.getByRole("button", { name: "Ask Tina" }));
 
-    // Open an existing conversation so we also verify deleting the active chat resets the pane
+    // Open an existing conversation and verify icon-free rows + #417 highlight rail
     fireEvent.click(await screen.findByText("Q4 Rollout Checklist"));
     expect(await screen.findByText("Earlier checklist answer")).toBeTruthy();
+    expect(document.querySelector(".tina-web-session-icon")).toBeNull();
+    expect(screen.getByTestId("lucian-session-highlight")).toBeTruthy();
 
-    // Click trash button -> shows inline confirmation -> confirm Delete calls POST /api/chat/reset
-    fireEvent.click(screen.getByRole("button", { name: "Delete conversation Q4 Rollout Checklist" }));
-    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    // #027 Expanding search bar opens, highlights matches, and Escape closes cleanly
+    const searchWrap = screen.getByTestId("lucian-expanding-search");
+    expect(searchWrap.classList.contains("is-open")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Open chat search" }));
+    expect(searchWrap.classList.contains("is-open")).toBe(true);
+    const searchInput = screen.getByLabelText("Search conversations");
+    fireEvent.change(searchInput, { target: { value: "pricing" } });
+    expect(document.querySelector("mark.u027-mark")?.textContent?.toLowerCase()).toBe("pricing");
+    fireEvent.keyDown(searchInput, { key: "Escape" });
+    expect(searchWrap.classList.contains("is-open")).toBe(false);
+    const sessionsAside = screen.getByRole("complementary", { name: "Chat sessions" });
+    expect(within(sessionsAside).getByText("Q4 Rollout Checklist")).toBeTruthy();
 
+    // #038 Context menu (⋯) toggle-opens/closes cleanly and Share submenu copies link (?nav=ask&session=...) & title
+    const moreBtn = screen.getByRole("button", { name: "More actions for Q4 Rollout Checklist" });
+    fireEvent.click(moreBtn);
+    const ctxMenu = screen.getByTestId("lucian-session-context-menu");
+    expect(ctxMenu.classList.contains("is-open")).toBe(true);
+    // Toggle-close via the same ⋯ button (pointerdown + click must not re-open)
+    fireEvent.pointerDown(moreBtn);
+    fireEvent.click(moreBtn);
+    expect(ctxMenu.classList.contains("is-open")).toBe(false);
+
+    // Re-open -> Share -> Copy link preserves ?nav=ask&session=...
+    fireEvent.click(moreBtn);
+    fireEvent.click(within(ctxMenu).getByRole("menuitem", { name: "Share" }));
+    expect(ctxMenu.classList.contains("is-sub")).toBe(true);
+    fireEvent.click(within(ctxMenu).getByRole("menuitem", { name: "Copy link" }));
     await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(expect.stringContaining("/?nav=ask&session=sess-alpha"));
+    });
+
+    // Re-open -> Share -> Copy title
+    fireEvent.click(moreBtn);
+    fireEvent.click(within(ctxMenu).getByRole("menuitem", { name: "Share" }));
+    fireEvent.click(within(ctxMenu).getByRole("menuitem", { name: "Copy title" }));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith("Q4 Rollout Checklist");
+    });
+
+    // Reopen context menu and Delete -> #470 slides row away + shows Undo pill before committing
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "More actions for Q4 Rollout Checklist" }));
+      fireEvent.click(within(screen.getByTestId("lucian-session-context-menu")).getByRole("menuitem", { name: /Delete/ }));
+
+      const undoPill = screen.getByTestId("lucian-undo-delete-pill");
+      expect(undoPill.classList.contains("is-on")).toBe(true);
+      expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/api/chat/reset"))).toBe(false);
+
+      // Clicking Undo restores the row without committing delete
+      fireEvent.click(undoPill);
+      expect(undoPill.classList.contains("is-on")).toBe(false);
+      expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/api/chat/reset"))).toBe(false);
+
+      // Delete again (detail: 0 keyboard-style click auto-focuses pill without freezing 5s timer) -> commits POST /api/chat/reset
+      fireEvent.click(screen.getByRole("button", { name: "More actions for Q4 Rollout Checklist" }));
+      fireEvent.click(within(screen.getByTestId("lucian-session-context-menu")).getByRole("menuitem", { name: /Delete/ }));
+      expect(screen.getByTestId("lucian-undo-delete-pill").classList.contains("is-on")).toBe(true);
+
+      await act(async () => {
+        vi.advanceTimersByTime(5200);
+        await Promise.resolve();
+      });
+
       expect(fetchMock).toHaveBeenCalledWith(
         "/api/chat/reset",
         expect.objectContaining({
@@ -1009,18 +1098,26 @@ describe("WebShell production UI (Option A & Option B)", () => {
           body: JSON.stringify({ session: "sess-alpha" }),
         }),
       );
-    });
-    await waitFor(() => {
       expect(screen.queryByText("Q4 Rollout Checklist")).toBeNull();
-    });
-    expect(await screen.findByRole("heading", { name: "Ask Tina" })).toBeTruthy();
-    expect(screen.getByText("Pricing Review")).toBeTruthy();
+      expect(screen.getByRole("heading", { name: /Ask Tina/i })).toBeTruthy();
+      expect(screen.getByText("Pricing Review")).toBeTruthy();
 
-    // Clear all remaining conversations with inline confirmation
-    fireEvent.click(screen.getByRole("button", { name: "Clear all conversations" }));
-    fireEvent.click(screen.getByRole("button", { name: "Delete all" }));
+      // #003 Hold to delete for Clear all: quick tap does not delete; holding 1.2s clears all
+      const clearBtn = screen.getByRole("button", { name: "Hold to clear all conversations" });
+      fireEvent.pointerDown(clearBtn, { button: 0, pointerId: 1 });
+      await act(async () => {
+        vi.advanceTimersByTime(150);
+      });
+      fireEvent.pointerUp(clearBtn, { button: 0, pointerId: 1 });
+      expect(screen.getByText("Pricing Review")).toBeTruthy();
 
-    await waitFor(() => {
+      fireEvent.pointerDown(clearBtn, { button: 0, pointerId: 2 });
+      await act(async () => {
+        vi.advanceTimersByTime(1350);
+        await Promise.resolve();
+      });
+      fireEvent.pointerUp(clearBtn, { button: 0, pointerId: 2 });
+
       expect(fetchMock).toHaveBeenCalledWith(
         "/api/chat/reset",
         expect.objectContaining({
@@ -1028,11 +1125,11 @@ describe("WebShell production UI (Option A & Option B)", () => {
           body: JSON.stringify({ session: "sess-beta" }),
         }),
       );
-    });
-    await waitFor(() => {
       expect(screen.queryByText("Pricing Review")).toBeNull();
-    });
-    expect(await screen.findByText("Conversations appear here after your first question.")).toBeTruthy();
+      expect(screen.getByText("Conversations appear here after your first question.")).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("opens Knowledge Hub directly when clicking a kg/*.md path inside an Ask Tina reply", async () => {
@@ -1108,10 +1205,10 @@ describe("WebShell production UI (Option A & Option B)", () => {
     fireEvent.click(transcriptTab);
     expect(transcriptTab.getAttribute("aria-selected")).toBe("true");
 
-    // Talk time insights panel renders computed speaker stats
-    const talkTimeBtn = screen.getByRole("button", { name: /Talk time/i });
-    if (talkTimeBtn.getAttribute("aria-expanded") !== "true") {
-      fireEvent.click(talkTimeBtn);
+    // Smart Search & Talk time insights panel renders computed speaker stats
+    const showSmartSearchBtn = screen.queryByRole("button", { name: "Show Smart Search" });
+    if (showSmartSearchBtn) {
+      fireEvent.click(showSmartSearchBtn);
     }
     expect(await screen.findByText("Talk time & metrics")).toBeTruthy();
     expect((await screen.findAllByText("Linh")).length).toBeGreaterThanOrEqual(1);
@@ -1128,25 +1225,184 @@ describe("WebShell production UI (Option A & Option B)", () => {
 
     await screen.findByRole("heading", { name: "Design Review" });
     const smartSearchToggle = screen.getByRole("button", { name: "Show Smart Search" });
-    const talkTimeBtn = screen.getByRole("button", { name: "Talk time" });
+    const documentTabs = screen.getByRole("tablist", { name: "Meeting document tabs" });
+    expect(smartSearchToggle.nextElementSibling).toBe(documentTabs);
+    expect(screen.queryByRole("button", { name: "Talk time" })).toBeNull();
     const sidebarName = "Smart Search and Talk time & metrics";
     expect(smartSearchToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(smartSearchToggle.textContent).toBe("");
+    expect(smartSearchToggle.querySelector(".lucide-chevrons-right")).not.toBeNull();
     expect(screen.queryByRole("complementary", { name: sidebarName })).toBeNull();
 
     fireEvent.click(smartSearchToggle);
     const sidebar = screen.getByRole("complementary", { name: sidebarName });
-    expect(smartSearchToggle.getAttribute("aria-expanded")).toBe("true");
-    expect(smartSearchToggle.getAttribute("aria-controls")).toBe(sidebar.id);
-    expect(talkTimeBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.queryByRole("button", { name: "Show Smart Search" })).toBeNull();
+    const hideSmartSearchBtn = within(sidebar).getByRole("button", { name: "Hide Smart Search" });
+    expect(hideSmartSearchBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(hideSmartSearchBtn.getAttribute("aria-controls")).toBe(sidebar.id);
+    expect(hideSmartSearchBtn.querySelector(".lucide-chevrons-left")).not.toBeNull();
     const refreshButton = screen.getByRole("button", { name: "Refresh speaker metrics" });
-    expect(refreshButton.textContent).toBe("Refresh");
-    expect(refreshButton.querySelector("svg")).toBeNull();
+    expect(refreshButton.querySelector("svg")).not.toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Hide Smart Search" }));
+    fireEvent.click(hideSmartSearchBtn);
     expect(screen.queryByRole("complementary", { name: sidebarName })).toBeNull();
-    expect(talkTimeBtn.getAttribute("aria-expanded")).toBe("false");
-    fireEvent.click(talkTimeBtn);
+    const reopenBtn = screen.getByRole("button", { name: "Show Smart Search" });
+    fireEvent.click(reopenBtn);
     expect(screen.getByRole("heading", { name: "Smart Search" })).toBeTruthy();
+  });
+
+  it("uses the same confirmed source segments for Smart Search counts and transcript results", async () => {
+    mockEnvironment({
+      admin: false,
+      liveAssistState: {
+        configured: true, enabled: true, can_configure: true, readonly: true, revision: 1,
+        items: [{
+          id: "task-1", type: "task", text: "Linh sẽ gửi bản nháp.", status: "open",
+          evidence: [{ segment_id: "task", quote: "Linh sẽ gửi bản nháp." }],
+        }],
+      },
+    });
+    mockFetchDurableTranscript.mockResolvedValueOnce({
+      notes: [],
+      lines: [
+        { id: "metric", t: "00:01", speaker: "Linh", text: "Tỷ lệ lỗi 2,3%.", tsMs: 1_000 },
+        { id: "price", t: "00:02", speaker: "Linh", text: "Gói tiêu chuẩn 500 USD/tháng.", tsMs: 2_000 },
+        { id: "date", t: "00:03", speaker: "Linh", text: "Gặp lại thứ Sáu lúc 14:00.", tsMs: 3_000 },
+        { id: "question", t: "00:04", speaker: "Linh", text: "Ai gửi báo cáo?", tsMs: 4_000 },
+        { id: "task", t: "00:05", speaker: "Linh", text: "Linh sẽ gửi bản nháp.", tsMs: 5_000 },
+        { id: "draft", t: "00:05", speaker: "Linh", text: "Draft price 700 USD", completed: false },
+      ],
+    });
+    render(<WebShell initialMeetingId="102" />);
+
+    await screen.findByRole("heading", { name: "Design Review" });
+    fireEvent.click(screen.getByRole("button", { name: "Show Smart Search" }));
+    const filters = within(screen.getByRole("region", { name: "AI filters" }));
+    const cases = [
+      ["Metrics", "Tỷ lệ lỗi 2,3%."],
+      ["Pricing", "Gói tiêu chuẩn 500 USD/tháng."],
+      ["Dates & Times", "Gặp lại thứ Sáu lúc 14:00."],
+      ["Tasks", "Linh sẽ gửi bản nháp."],
+      ["Questions", "Ai gửi báo cáo?"],
+    ] as const;
+    for (const [label, quote] of cases) {
+      const tile = await filters.findByRole("button", { name: `${label}, 1 matching segment` });
+      fireEvent.click(tile);
+      expect(tile.getAttribute("aria-pressed")).toBe("true");
+      const transcript = within(screen.getByRole("complementary", { name: "Ask Tina and Transcript" }));
+      expect(await transcript.findByText(quote)).toBeTruthy();
+      for (const [, other] of cases.filter(([name]) => name !== label)) {
+        expect(transcript.queryByText(other)).toBeNull();
+      }
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Clear Questions filter" }));
+    expect(await screen.findByText("Gói tiêu chuẩn 500 USD/tháng.")).toBeTruthy();
+  });
+
+  it("summarizes only visible transcript sources from the chosen Smart Search topic", async () => {
+    vi.stubGlobal("crypto", webcrypto);
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const fetchMock = mockEnvironment({ admin: false });
+    const defaultFetch = fetchMock.getMockImplementation()!;
+    const endpoint = "/api/workspace/meeting-knowledge/102/ask";
+    fetchMock.mockImplementation((input, init) => {
+      if (String(input) !== endpoint) return defaultFetch(input, init);
+      return Promise.resolve(new Response(JSON.stringify({
+        id: "c".repeat(32),
+        question: "Summarize the filtered transcript.",
+        claims: [{ text: "TINA ghi nhận gói có giá 500 USD.", source_ids: ["s0"] }],
+        sources: [{
+          id: "s0", kind: "transcript", quote: "Gói tiêu chuẩn 500 USD.",
+          speaker_name: "Linh", start_ms: 2_000, segment_id: "price", revision: 2,
+        }],
+        stale: false, saved_path: null, coverage: { selected: 1, available: 1, bounded: false },
+      })));
+    });
+    mockFetchDurableTranscript.mockResolvedValueOnce({
+      notes: [
+        { id: "n1", chapter: "Báo giá", text: "Báo giá có hỗ trợ.", evidence: [{ segment_id: "price" }, { segment_id: "support" }] },
+        { id: "n2", chapter: "Lịch ra mắt", text: "Ra mắt vào thứ Sáu.", evidence: [{ segment_id: "launch" }] },
+      ],
+      lines: [
+        { id: "price", t: "00:02", speaker: "Linh", text: "Gói tiêu chuẩn 500 USD.", tsMs: 2_000, revision: 2 },
+        { id: "support", t: "00:03", speaker: "Minh", text: "Gói có hỗ trợ.", tsMs: 3_000 },
+        { id: "launch", t: "00:04", speaker: "Linh", text: "Ra mắt vào thứ Sáu.", tsMs: 4_000 },
+      ],
+    });
+    render(<WebShell initialMeetingId="102" />);
+
+    await screen.findByRole("heading", { name: "Design Review" });
+    const panel = within(screen.getByRole("complementary", { name: "Ask Tina and Transcript" }));
+    const draft = "Keep this unsent question.";
+    fireEvent.change(panel.getByRole("combobox", { name: "Ask Tina about this meeting" }), { target: { value: draft } });
+    fireEvent.click(screen.getByRole("button", { name: "Show Smart Search" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Key Topics, 3 matching segments" }));
+    fireEvent.click(screen.getByRole("button", { name: "Báo giá, 2 matching segments" }));
+    expect(await panel.findByText("Gói tiêu chuẩn 500 USD.")).toBeTruthy();
+    expect(panel.queryByText("Ra mắt vào thứ Sáu.")).toBeNull();
+    fireEvent.change(panel.getByRole("searchbox", { name: "Search transcript" }), { target: { value: "500 USD" } });
+    fireEvent.click(panel.getByRole("button", { name: "Summarize Key Topics · Báo giá with Ask Tina" }));
+
+    expect(await panel.findByText("TINA ghi nhận gói có giá 500 USD.")).toBeTruthy();
+    expect((panel.getByRole("combobox", { name: "Ask Tina about this meeting" }) as HTMLTextAreaElement).value).toBe(draft);
+    const body = fetchMock.mock.calls.find(([url]) => url === endpoint)?.[1]?.body;
+    expect(JSON.parse(String(body))).toMatchObject({
+      documents: [],
+      transcript_segments: [{
+        segment_id: "price", revision: 2,
+        text_sha256: createHash("sha256").update("Gói tiêu chuẩn 500 USD.").digest("hex"),
+      }],
+    });
+
+    mockFetchDurableTranscript.mockResolvedValueOnce({
+      notes: [{ id: "n2", chapter: "Lịch ra mắt", text: "Ra mắt vào thứ Sáu.", evidence: [{ segment_id: "launch" }] }],
+      lines: [{ id: "launch", t: "00:04", speaker: "Linh", text: "Ra mắt vào thứ Sáu.", tsMs: 4_000 }],
+    });
+    fireEvent.click(panel.getByRole("tab", { name: /Transcript/ }));
+    fireEvent(window, new CustomEvent("tina:transcript-corrected", { detail: { meetingId: "102" } }));
+    expect(await panel.findByText(/This topic no longer has transcript sources/)).toBeTruthy();
+    expect(panel.queryByText("Ra mắt vào thứ Sáu.")).toBeNull();
+    expect(panel.queryByRole("button", { name: /Summarize .* with Ask Tina/ })).toBeNull();
+    expect(panel.getByRole("button", { name: "Clear Key Topics · Báo giá filter" })).toBeTruthy();
+  });
+
+  it("keeps saved Smart Search scope on Retry and redirects conflicts to the transcript", async () => {
+    const id = "d".repeat(32);
+    window.history.replaceState({}, "", `/meetings/102?answer=${id}`);
+    onTestFinished(() => window.history.replaceState({}, "", "/"));
+    const fetchMock = mockEnvironment({ admin: false });
+    const defaultFetch = fetchMock.getMockImplementation()!;
+    const endpoint = "/api/workspace/meeting-knowledge/102";
+    const selection = [{ segment_id: "original", revision: 3, text_sha256: "a".repeat(64) }];
+    const answer = {
+      id, question: "Tóm tắt các đoạn đã lọc theo “Pricing”.",
+      claims: [{ text: "Original scoped answer", source_ids: ["s0"] }],
+      sources: [], stale: false, saved_path: null,
+      coverage: { selected: 1, available: 1, bounded: false }, transcript_segments: selection,
+    };
+    fetchMock.mockImplementation((input, init) => {
+      if (String(input) === endpoint) {
+        return Promise.resolve(new Response(JSON.stringify({ documents: [], answers: [answer] })));
+      }
+      if (String(input) === endpoint + "/ask") {
+        return Promise.resolve(new Response(JSON.stringify({ detail: { code: "transcript_selection_changed" } }), { status: 409 }));
+      }
+      return defaultFetch(input, init);
+    });
+    render(<WebShell initialMeetingId="102" />);
+
+    const panel = within(await screen.findByRole("complementary", { name: "Ask Tina and Transcript" }));
+    await panel.findByText("Original scoped answer");
+    const draft = panel.getByRole<HTMLTextAreaElement>("combobox", { name: "Ask Tina about this meeting" });
+    fireEvent.change(draft, { target: { value: "Keep this draft." } });
+    fireEvent.click(panel.getByRole("button", { name: "Retry with citations" }));
+    const conflict = await panel.findByText(/The selected transcript changed/);
+    expect(draft.value).toBe("Keep this draft.");
+    const requests = () => fetchMock.mock.calls.filter(([url]) => url === endpoint + "/ask");
+    expect(JSON.parse(String(requests()[0][1]?.body))).toMatchObject({ transcript_segments: selection, documents: [] });
+    fireEvent.click(within(conflict.closest('[role="alert"]') as HTMLElement).getByRole("button", { name: "Review transcript" }));
+    expect(panel.getByRole("tab", { name: /Transcript/ }).getAttribute("aria-selected")).toBe("true");
+    expect(requests()).toHaveLength(1);
   });
 
   it("renders the 3-column Fireflies-style Meeting Workspace (Smart Search, Notes/Skills/Action Items, Ask Tina/Transcript, Bottom Player)", async () => {
@@ -1157,6 +1413,14 @@ describe("WebShell production UI (Option A & Option B)", () => {
     expect(await screen.findByRole("heading", { name: "Design Review" })).toBeTruthy();
     expect(screen.getByText("#kuz-wvic-dfc")).toBeTruthy();
     expect(screen.getByText("AI Executive Summary")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Meeting tools" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Meeting options" }));
+    const meetingOptions = within(screen.getByRole("menu", { name: "Meeting options" }));
+    for (const name of ["Discussion review", "Meeting memory", "Speaker identities", "Review transcript"]) {
+      expect(meetingOptions.getByRole("menuitem", { name })).toBeTruthy();
+    }
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("menu", { name: "Meeting options" })).toBeNull();
 
     // Add a new action item in Notes & verify Action Items tab badge increments
     fireEvent.change(screen.getByLabelText("Add new action item"), {
@@ -1174,7 +1438,7 @@ describe("WebShell production UI (Option A & Option B)", () => {
     fireEvent.click(screen.getByRole("button", { name: "What were the main topics?" }));
     expect(await screen.findByText(/Drafted follow-up summary/)).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Talk time" }));
+    fireEvent.click(screen.getByRole("button", { name: "Show Smart Search" }));
     expect(screen.getByRole("heading", { name: "Smart Search" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Linh/i }));
     expect(screen.getByRole("tab", { name: /Transcript/i }).getAttribute("aria-selected")).toBe("true");
@@ -1238,7 +1502,7 @@ describe("WebShell production UI (Option A & Option B)", () => {
     }
   });
 
-  it("renders streamlined 4-provider matrix (Amazon Bedrock, OpenAI, Gemini, Groq), legacy ChatGPT OAuth disconnect, API key reveal, and Bedrock meeting toggle", async () => {
+  it("renders four AI provider cards, legacy ChatGPT OAuth disconnect, API key reveal, and Bedrock meeting toggle", async () => {
     window.history.replaceState({}, "", "/?nav=settings&settingsWorkspace=personal&settingsSection=models");
     const fetchMock = mockEnvironment({ admin: false });
     render(<WebShell />);
@@ -1246,6 +1510,8 @@ describe("WebShell production UI (Option A & Option B)", () => {
     // Legacy ChatGPT Plan OAuth card still works if already configured; Step 1 shows the 4 approved providers
     expect(await screen.findByText("ChatGPT Plan Connected")).toBeTruthy();
     expect(screen.getByText("nghixa021@gmail.com")).toBeTruthy();
+    const providers = within(screen.getByRole("radiogroup", { name: "AI provider" }));
+    expect(providers.getAllByRole("radio")).toHaveLength(4);
     const logoSrcs = Array.from(document.querySelectorAll("img.tina-web-provider-logo")).map((el) =>
       el.getAttribute("src"),
     );
@@ -1272,7 +1538,8 @@ describe("WebShell production UI (Option A & Option B)", () => {
     expect(await screen.findByText("Connect your ChatGPT Plan")).toBeTruthy();
 
     // Switch provider card to OpenAI API -> shows secret reveal toggle, meeting toggle, & saves via PUT /api/user/models
-    fireEvent.click(screen.getByRole("radio", { name: /OpenAI API/i }));
+    fireEvent.click(providers.getByRole("radio", { name: /OpenAI API/i }));
+    expect(providers.getByRole("radio", { checked: true }).getAttribute("value")).toBe("openai-api");
     const keyInput = screen.getByLabelText("Credential") as HTMLInputElement;
     expect(keyInput.type).toBe("password");
     fireEvent.click(screen.getByRole("button", { name: "Show API key" }));
@@ -1412,17 +1679,20 @@ describe("WebShell production UI (Option A & Option B)", () => {
     expect(await screen.findByRole("heading", { name: /Sarup/ })).toBeTruthy();
     expect(sidebar().classList.contains("collapsed")).toBe(false);
     expect(toggleBtn().getAttribute("aria-expanded")).toBe("true");
+    expect(toggleBtn().querySelector(".tina-web-collapse-chevron")?.getAttribute("data-dir")).toBe("collapse");
 
     // Clicking each two-pane nav destination auto-collapses the sidebar, and manual expand still works
     for (const label of ["Ask Tina", "Meetings", "Knowledge", "Settings"] as const) {
       fireEvent.click(screen.getByRole("button", { name: label }));
       expect(sidebar().classList.contains("collapsed")).toBe(true);
       expect(toggleBtn().getAttribute("aria-expanded")).toBe("false");
+      expect(toggleBtn().querySelector(".tina-web-collapse-chevron")?.getAttribute("data-dir")).toBe("expand");
 
       // Manual expand works normally
       fireEvent.click(toggleBtn());
       expect(sidebar().classList.contains("collapsed")).toBe(false);
       expect(toggleBtn().getAttribute("aria-expanded")).toBe("true");
+      expect(toggleBtn().querySelector(".tina-web-collapse-chevron")?.getAttribute("data-dir")).toBe("collapse");
     }
 
     // Clicking Home, Tasks, or Routines while collapsed auto-expands the sidebar, and manual collapse still works
@@ -1721,14 +1991,10 @@ describe("WebShell production UI (Option A & Option B)", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Copy response" }));
     expect(await screen.findByText("Copied response to clipboard")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Copied" }).querySelector(".tina-web-ask-copy-confirmed")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Dismiss notification" }));
     await waitFor(() => {
       expect(screen.queryByText("Copied response to clipboard")).toBeNull();
     });
-    writeText.mockRejectedValueOnce(new Error("Clipboard unavailable"));
-    fireEvent.click(screen.getByRole("button", { name: "Copied" }));
-    expect((await screen.findByRole("button", { name: "Copy response" })).querySelector(".tina-web-ask-copy-confirmed")).toBeNull();
   });
 
   it("supports Lucian Package 2: #459 Dynamic Island, #097 re-splitting Speaker Donut, #458 Voice Orb, #476 Read Aloud, #195 Chapter Rail, and #194 Audio Loop Region", async () => {
@@ -1757,9 +2023,9 @@ describe("WebShell production UI (Option A & Option B)", () => {
     expect(await screen.findByRole("heading", { name: "Product Weekly Sync" })).toBeTruthy();
 
     // Open Smart Search -> #097 Speaker Donut renders and re-splits when excluding a speaker
-    const talkTimeBtn = screen.getByRole("button", { name: /Talk time/i });
-    if (talkTimeBtn.getAttribute("aria-expanded") !== "true") {
-      fireEvent.click(talkTimeBtn);
+    const showSmartBtn = screen.queryByRole("button", { name: "Show Smart Search" });
+    if (showSmartBtn) {
+      fireEvent.click(showSmartBtn);
     }
     const donut = await screen.findByTestId("lucian-speaker-donut");
     expect(donut).toBeTruthy();
@@ -1841,10 +2107,11 @@ describe("WebShell production UI (Option A & Option B)", () => {
     fireEvent.keyDown(recentTab, { key: "ArrowRight" });
     expect(screen.getByRole("tab", { name: /Upcoming/i }).getAttribute("aria-selected")).toBe("true");
 
-    // Open Tasks -> #014 checklist + #093 celebration when checking off the only open task
+    // Open Tasks -> filter to Personal workspace -> #014 checklist + #093 celebration when checking off the only open task
     fireEvent.click(screen.getByRole("button", { name: "Tasks" }));
     const checklist = await screen.findByTestId("lucian-task-checklist");
     expect(checklist).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Workspace"), { target: { value: "" } });
     const toggleBtn = await screen.findByRole("checkbox", { name: /Mark "Ship User UI" as done/i });
     fireEvent.click(toggleBtn);
     await waitFor(() => {
@@ -1871,6 +2138,21 @@ describe("WebShell production UI (Option A & Option B)", () => {
       path, slug: "eng-syncs", expected_sha256: "sha-task-1",
     })));
     expect(readWorkspaceDocument).toHaveBeenCalledWith(path, { slug: "eng-syncs" });
+  });
+
+  it("keeps a task open when updating its completion fails", async () => {
+    mockSaveWorkspaceDocument.mockClear();
+    mockSaveWorkspaceDocument.mockRejectedValueOnce(new Error("Save failed"));
+    mockEnvironment({ admin: false });
+    render(<WebShell />);
+    fireEvent.click(screen.getByRole("button", { name: "Tasks" }));
+    const toggle = await screen.findByRole("checkbox", { name: /Mark "Ship User UI" as done/i });
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(await screen.findByRole("button", { name: "Reload tasks" })).toBeTruthy();
+    expect(toggle.getAttribute("aria-busy")).toBe("false");
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(mockSaveWorkspaceDocument).toHaveBeenCalledTimes(1);
   });
 
   it("renders Lucian Package 3B on AuthGate pre-login Landing: #201 Automation Flow, #214 Bento Grid, #228 Cursor Glow Grid, and #211 Glow CTA", async () => {
@@ -2095,11 +2377,8 @@ describe("WebShell production UI (Option A & Option B)", () => {
     const field = within(panel).getByLabelText<HTMLTextAreaElement>("Message Ask Tina");
     fireEvent.change(field, { target: { value: "Follow-up draft" } });
 
-    const dock = within(panel).getByRole("button", { name: "Dock chat on right" });
-    expect(dock.querySelector(".lucide-panel-right-open")).toBeTruthy();
-    fireEvent.click(dock);
+    fireEvent.click(within(panel).getByRole("button", { name: "Dock chat on right" }));
     expect(main?.getAttribute("data-home-ask")).toBe("docked");
-    expect(dock.querySelector(".lucide-panel-right-close")).toBeTruthy();
     expect(within(panel).getByLabelText("Message Ask Tina")).toBe(field);
     expect(within(panel).getByRole("button", { name: "Stop" })).toBeTruthy();
     fireEvent.click(within(panel).getByRole("button", { name: "Move chat above composer" }));
@@ -2305,7 +2584,7 @@ describe("WebShell production UI (Option A & Option B)", () => {
       expect(sessionStorage.getItem(ACTIVE_ASK_SESSION_KEY)).toBeNull();
       expect(new URLSearchParams(window.location.search).get("session")).toBeNull();
     });
-    expect(screen.getByRole("heading", { name: "Ask Tina" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: /Ask Tina/i })).toBeTruthy();
   });
 
   it("keeps Meeting Ask Tina alive across fullscreen notes and resumes in-flight SSE after switching tabs or F5", async () => {
@@ -2428,6 +2707,7 @@ describe("WebShell production UI (Option A & Option B)", () => {
   });
 
   it("MeetingSidePanel keeps partial text on timeout, shows Response stopped on Stop, and AI Skills surfaces timeout errors", async () => {
+    mockEnvironment({ admin: false });
     render(<WebShell initialMeetingId="102" />);
     expect(await screen.findByRole("heading", { name: "Design Review" })).toBeTruthy();
 
@@ -2468,5 +2748,71 @@ describe("WebShell production UI (Option A & Option B)", () => {
       const alerts = screen.getAllByRole("alert");
       expect(alerts.some((el) => el.textContent?.includes("Chat service error (502)"))).toBe(true);
     });
+  });
+
+  it("renders the Direction 1 Ask Tina topbar brand and 4 English Gouache starter cards", async () => {
+    mockEnvironment({ admin: false });
+    render(<WebShell />);
+    fireEvent.click(screen.getByRole("button", { name: "Ask Tina" }));
+
+    const heading = await screen.findByRole("heading", { name: /Ask Tina anything across your meetings/i });
+    expect(heading).toBeTruthy();
+
+    const brand = document.querySelector(".tina-web-ask-topbar-brand");
+    expect(brand?.textContent).toContain("Ask Tina");
+    expect(brand?.querySelector(".tina-web-brand-mark")).toBeTruthy();
+
+    const imgs = Array.from(document.querySelectorAll(".tina-web-ask-starter-art")).map((el) => el.getAttribute("src"));
+    expect(imgs).toEqual([
+      "/ask-cards/recap.jpg",
+      "/ask-cards/actions.jpg",
+      "/ask-cards/wiki.jpg",
+      "/ask-cards/routine.jpg",
+    ]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Search workspace wiki" }));
+    const composer = screen.getByLabelText<HTMLTextAreaElement>("Message Ask Tina");
+    expect(composer.value).toContain("workspace wiki");
+    expect(document.activeElement).toBe(composer);
+  });
+
+  it("renders Settings Hub Gói A Lucian upgrades (#039 rail tabs, #417 highlight + search mark/clear, #447 Day-Night toggle)", async () => {
+    mockEnvironment({ admin: false });
+    window.history.replaceState({}, "", "/?nav=settings&settingsWorkspace=personal&settingsSection=appearance");
+    render(<WebShell />);
+
+    expect(await screen.findByRole("heading", { name: "Appearance", level: 1 })).toBeTruthy();
+
+    // #039 sliding tabs for Personal / Team switcher
+    const switcher = screen.getByRole("tablist", { name: "Settings workspace scope" });
+    expect(switcher.getAttribute("data-testid")).toBe("lucian-sliding-tabs");
+    expect(within(switcher).getByRole("tab", { name: "Personal" }).getAttribute("aria-selected")).toBe("true");
+
+    // #417 gliding active highlight pill inside Settings left rail
+    expect(screen.getByTestId("lucian-settings-highlight")).toBeTruthy();
+
+    // #447 Day-Night switch syncs two-way with Obsidian Dark / Paper Light cards
+    const dayNightSwitch = within(screen.getByTestId("lucian-day-night-switch")).getByRole("switch", {
+      name: "Dark mode",
+    });
+    expect(dayNightSwitch.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(dayNightSwitch);
+    expect(dayNightSwitch.getAttribute("aria-checked")).toBe("false");
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(screen.getByRole("radio", { name: /Paper Light/i }).getAttribute("aria-checked")).toBe("true");
+
+    // Clicking Obsidian Dark card flips #447 switch back to night
+    fireEvent.click(screen.getByRole("radio", { name: /Obsidian Dark/i }));
+    expect(dayNightSwitch.getAttribute("aria-checked")).toBe("true");
+    expect(document.documentElement.dataset.theme).toBe("dark");
+
+    // Settings search highlights matches with <mark> and clears cleanly via × button
+    const searchInput = screen.getByLabelText("Search settings") as HTMLInputElement;
+    fireEvent.change(searchInput, { target: { value: "Gloss" } });
+    const nav = screen.getByRole("navigation", { name: "Settings sections" });
+    expect(nav.querySelector("mark.u027-mark")?.textContent).toBe("Gloss");
+    fireEvent.click(screen.getByRole("button", { name: "Clear settings search" }));
+    expect(searchInput.value).toBe("");
+    expect(nav.querySelector("mark.u027-mark")).toBeNull();
   });
 });

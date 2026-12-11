@@ -21,6 +21,90 @@ export interface MeetingChapterRecord {
   start_ms?: number | null;
   segment_id?: string | null;
 }
+export interface MeetingDecisionRecord {
+  text: string;
+  owner?: string | null;
+  start_ms?: number | null;
+  segment_id?: string | null;
+}
+export interface MeetingActionItemRecord {
+  text: string;
+  owner?: string | null;
+  due?: string | null;
+  start_ms?: number | null;
+  segment_id?: string | null;
+}
+export interface MeetingSummaryClaimRecord {
+  title?: string | null;
+  text: string;
+  start_ms?: number | null;
+  segment_id?: string | null;
+}
+export interface MeetingQuestionRecord {
+  text: string;
+  status: "open" | "answered";
+  answer_summary?: string | null;
+  start_ms?: number | null;
+  segment_id?: string | null;
+}
+export type MeetingSentimentPolarity = "positive" | "negative";
+export interface MeetingSentimentMoment {
+  polarity: MeetingSentimentPolarity;
+  reason: string;
+  start_ms?: number | null;
+  segment_id?: string | null;
+}
+export interface MeetingSentimentSummary {
+  positive_pct: number;
+  neutral_pct: number;
+  negative_pct: number;
+  moments: MeetingSentimentMoment[];
+}
+export type MeetingTypePreset = "general" | "standup" | "client" | "tech_review" | "one_on_one";
+export interface MeetingTypePresetOption {
+  id: MeetingTypePreset;
+  label: string;
+  shortLabel: string;
+  hint: string;
+  briefGuidance: string;
+}
+export const MEETING_TYPE_PRESETS: readonly MeetingTypePresetOption[] = [
+  {
+    id: "general",
+    label: "General",
+    shortLabel: "General",
+    hint: "Balanced summary, decisions, actions & open questions",
+    briefGuidance: "",
+  },
+  {
+    id: "standup",
+    label: "Standup / Sync",
+    shortLabel: "Standup",
+    hint: "Progress, priorities, blockers & handoffs",
+    briefGuidance: "Focus on completed progress, today's top priorities, active blockers/dependencies, and handoffs.",
+  },
+  {
+    id: "client",
+    label: "Client / Sales",
+    shortLabel: "Client",
+    hint: "Customer pain points, objections, scope & next steps",
+    briefGuidance: "Focus on customer goals, pain points, objections/risks, scope/commercial commitments, and concrete follow-ups.",
+  },
+  {
+    id: "tech_review",
+    label: "Tech Review",
+    shortLabel: "Tech Review",
+    hint: "Design options, trade-offs, risks & engineering decisions",
+    briefGuidance: "Focus on architecture/design options, trade-offs, reliability/security risks, technical decisions, and engineering follow-ups.",
+  },
+  {
+    id: "one_on_one",
+    label: "1-on-1",
+    shortLabel: "1-on-1",
+    hint: "Wins, feedback, blockers, growth & mutual commitments",
+    briefGuidance: "Focus on wins/feedback, workload blockers, career/growth alignment, support needed, and mutual commitments.",
+  },
+];
 export interface ProposedAction { id: string; label: string; detail: string }
 export interface TranscriptLine { t: string; speaker: string; text: string; id?: string; revision?: number; speakerId?: string; speakerKey?: string; speakerStatus?: "unknown" | "observed" | "confirmed"; speakerRevision?: number; tsMs?: number; endTsMs?: number; sessionUid?: string; completed?: boolean }
 export interface MeetingMock {
@@ -41,8 +125,15 @@ export interface MeetingMock {
   calendar_uid?: string;      // calendar-import provenance (data.calendar_uid)
   attendees?: Attendee[];     // invited humans from the calendar (data.attendees)
   notes?: string;
+  personal_notes?: string;
   summary?: string;
+  summary_claims?: MeetingSummaryClaimRecord[];
   chapters?: MeetingChapterRecord[];
+  decisions?: MeetingDecisionRecord[];
+  action_items?: MeetingActionItemRecord[];
+  questions?: MeetingQuestionRecord[];
+  sentiment?: MeetingSentimentSummary;
+  meeting_type?: MeetingTypePreset;
   languages?: string[];
   calendar_sources?: { name: string }[];
   status_transition?: MeetingStatusTransition[];

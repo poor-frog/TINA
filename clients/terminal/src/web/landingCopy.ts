@@ -134,11 +134,7 @@ export interface LandingCopy {
     ];
     copy: string;
     copied: string;
-    proofPrefix: string;
-    proofHighlight1: string;
-    proofMid: string;
-    proofHighlight2: string;
-    proofCta: string;
+    workflowHeading: string;
   };
   useCases: {
     label: string;
@@ -146,7 +142,6 @@ export interface LandingCopy {
     titleSerif: string;
     titleTail: string;
     sub: string;
-    surfaces: Array<{ tag: string; title: string; body: string; bestFor: string }>;
     casesHeading: string;
     cases: Array<{ num: string; title: string; body: string }>;
   };
@@ -155,6 +150,7 @@ export interface LandingCopy {
     titleLead: string;
     titleSerif: string;
     sub: string;
+    policyLink: string;
     cards: Array<{ tag: string; title: string; body: string }>;
     platformsLabel: string;
     platformsTitleLead: string;
@@ -234,14 +230,14 @@ export const LANDING_COPY: Record<LandingLang, LandingCopy> = {
     scene: {
       ariaLabel: "Minh họa tương tác cảnh họp cùng TINA",
       imgAlt: "Minh họa nét vẽ tay trợ lý AI lăn ghế tham gia bàn họp cùng đội ngũ",
-      callTina: "Gọi “Tina ơi”",
+      callTina: "Xem TINA trả lời",
       joinTable: "Vào bàn họp",
       leaveTable: "Rời bàn",
       autoplayOn: "Tự động",
       autoplayPaused: "Tạm dừng",
       demo: "Hội thoại minh họa",
       hotspots: {
-        minh: "Nghe Minh đặt câu hỏi",
+        minh: "Xem câu hỏi của Minh",
         seatedBot: "Xem TINA Agent tổng hợp",
         linh: "Linh gọi Tina ơi",
         lan: "Lan chốt lưu Wiki song ngữ",
@@ -310,7 +306,7 @@ export const LANDING_COPY: Record<LandingLang, LandingCopy> = {
       label: "Trong cuộc họp",
       titleLead: "Nghe rõ ai nói gì — ",
       titleSerif: "và hỏi TINA thành tiếng.",
-      sub: "Lời thoại tiếng Việt và bản dịch tiếng Anh hiển thị theo thời gian thực cùng tên người nói, xen kẽ trực tiếp câu trả lời giọng nói của TINA Agent và nút xem nguồn trích dẫn.",
+      sub: "Xem đoạn hội thoại mẫu với tên người nói, bản dịch tiếng Anh và cách TINA hiển thị nguồn cho câu trả lời.",
       shellTitle: "Transcript Việt – Anh",
       columns: { speaker: "Người nói", original: "Nguyên văn", translation: "Bản dịch" },
       pause: "Tạm dừng hội thoại mẫu",
@@ -429,7 +425,7 @@ export const LANDING_COPY: Record<LandingLang, LandingCopy> = {
         {
           kicker: "ĐĂNG NHẬP",
           title: "Kết nối không gian làm việc.",
-          body: "Đăng nhập bằng Google để mở sổ cuộc họp cá nhân hoặc nhóm. Liên kết Google / Outlook Calendar để lịch họp tự đồng bộ.",
+          body: "Đăng nhập để mở sổ cuộc họp. Bạn có thể xem lịch sắp tới qua Google Calendar (chỉ đọc) hoặc lịch Outlook qua ICS.",
         },
         {
           kicker: "CHỌN AI",
@@ -445,38 +441,14 @@ export const LANDING_COPY: Record<LandingLang, LandingCopy> = {
       ],
       copy: "Sao chép",
       copied: "Đã chép",
-      proofPrefix: "Phiên dịch song ngữ theo thời gian thực, ",
-      proofHighlight1: "trợ lý giọng nói có nguồn trích dẫn",
-      proofMid: ", và tài liệu cuộc họp trong ",
-      proofHighlight2: "hạ tầng riêng của bạn",
-      proofCta: "Mở không gian TINA",
+      workflowHeading: "Từ lời thoại đến tài liệu trong Knowledge",
     },
     useCases: {
-      label: "BỀ MẶT ĐỒNG BỘ & ỨNG DỤNG",
+      label: "Công cụ cuộc họp",
       titleLead: "Một trợ lý xuyên suốt ",
       titleSerif: "trước, trong và sau",
       titleTail: " cuộc họp.",
-      sub: "Mọi cuộc họp đều liên thông dữ liệu giữa phòng họp trực tiếp, Google Meet Extension và không gian hậu kỳ 3 cột.",
-      surfaces: [
-        {
-          tag: "Bot trong cuộc họp",
-          title: "Ghi âm, dịch & trả lời trực tiếp",
-          body: "Tham gia cuộc họp công khai như một thành viên, lưu ghi âm vào kho riêng, nhận dạng người nói và trả lời thành tiếng khi được gọi “Tina ơi”.",
-          bestFor: "Phù hợp: Họp nhóm song ngữ · Q&A trực tiếp · Ghi biên bản rảnh tay",
-        },
-        {
-          tag: "GOOGLE MEET EXTENSION",
-          title: "Trợ lý nổi ngay trong trình duyệt",
-          body: "Theo dõi phụ đề VI + EN thời gian thực, bấm Bắt kịp 60 giây khi lỡ nhịp, hỏi Ask TINA và lưu thẳng câu trả lời có nguồn vào Wiki.",
-          bestFor: "Phù hợp: Tập trung hoàn toàn vào cuộc họp, không cần chuyển tab",
-        },
-        {
-          tag: "Không gian sau cuộc họp",
-          title: "Biên bản, Talk Time & Routines",
-          body: "Tóm tắt điều hành, tìm kiếm thông minh, thống kê thời lượng nói từng người, Ask TINA có duyệt công cụ an toàn và lịch chạy tổng hợp định kỳ.",
-          bestFor: "Phù hợp: Theo dõi việc cần làm · Xây Wiki nhóm · Báo cáo tự động",
-        },
-      ],
+      sub: "Theo dõi lời thoại trong cuộc gọi, rồi xem lại quyết định và việc cần làm trong TINA.",
       casesHeading: "Tình huống sử dụng",
       cases: [
         {
@@ -506,6 +478,7 @@ export const LANDING_COPY: Record<LandingLang, LandingCopy> = {
       titleLead: "Dữ liệu cuộc họp luôn thuộc ",
       titleSerif: "quyền kiểm soát của bạn.",
       sub: "Quản trị viên cấu hình nơi lưu bản ghi, transcript và tài liệu Wiki. Quyền truy cập phụ thuộc vào quyền sở hữu và cách chia sẻ.",
+      policyLink: "Chính sách quyền riêng tư",
       cards: [
         {
           tag: "A / HẠ TẦNG RIÊNG BIỆT",
@@ -534,7 +507,7 @@ export const LANDING_COPY: Record<LandingLang, LandingCopy> = {
         "Zoom",
         "Microsoft Teams",
         "TINA Web Workspace",
-        "Đồng bộ Google & Outlook Calendar",
+        "Google Calendar chỉ đọc · Outlook qua ICS",
         "TINA Developer Terminal (Quản trị)",
       ],
       rightColTitle: "MÔ HÌNH AI & GIỌNG NÓI HỖ TRỢ",
@@ -636,14 +609,14 @@ export const LANDING_COPY: Record<LandingLang, LandingCopy> = {
     scene: {
       ariaLabel: "Interactive TINA meeting illustration",
       imgAlt: "Hand-drawn illustration of an AI meeting teammate rolling up to a conference table",
-      callTina: "Say “Tina ơi”",
+      callTina: "See TINA reply",
       joinTable: "Join table",
       leaveTable: "Step back",
       autoplayOn: "Autoplay",
       autoplayPaused: "Paused",
       demo: "Sample conversation",
       hotspots: {
-        minh: "Hear Minh ask about Q4 launch",
+        minh: "Read Minh’s question about the Q4 launch",
         seatedBot: "Trigger TINA Agent summary",
         linh: "Linh says Tina oi",
         lan: "Lan syncs bilingual Wiki",
@@ -712,7 +685,7 @@ export const LANDING_COPY: Record<LandingLang, LandingCopy> = {
       label: "In the meeting",
       titleLead: "Know who said what — ",
       titleSerif: "and ask TINA out loud.",
-      sub: "Live Vietnamese and English transcripts stream with speaker diarization, interleaved directly with TINA Agent’s spoken replies and clickable source citations.",
+      sub: "Explore a sample conversation with speaker labels, Vietnamese and English transcripts, and an example of how TINA cites its sources.",
       shellTitle: "Vietnamese and English transcript",
       columns: { speaker: "Speaker", original: "Original", translation: "Translation" },
       pause: "Pause sample conversation",
@@ -831,7 +804,7 @@ export const LANDING_COPY: Record<LandingLang, LandingCopy> = {
         {
           kicker: "SIGN IN",
           title: "Connect your workspace.",
-          body: "Sign in with Google to open your personal or team notebook. Link Google or Outlook calendars so upcoming calls sync automatically.",
+          body: "Sign in to open your meeting notebook. See upcoming meetings from Google Calendar (read-only) or an Outlook calendar via ICS.",
         },
         {
           kicker: "MODELS",
@@ -847,38 +820,14 @@ export const LANDING_COPY: Record<LandingLang, LandingCopy> = {
       ],
       copy: "Copy",
       copied: "Copied",
-      proofPrefix: "Real-time bilingual translation, ",
-      proofHighlight1: "source-cited voice answers",
-      proofMid: ", and searchable meeting memory — running inside ",
-      proofHighlight2: "your own private infrastructure",
-      proofCta: "Open TINA workspace",
+      workflowHeading: "From meeting transcript to Knowledge",
     },
     useCases: {
-      label: "SYNCED SURFACES & USE CASES",
+      label: "Meeting tools",
       titleLead: "One companion across ",
       titleSerif: "before, during & after",
       titleTail: " every call.",
-      sub: "Every meeting stays continuously synced across the live call bot, Google Meet Extension, and 3-column post-call workspace.",
-      surfaces: [
-        {
-          tag: "IN-CALL VOICE BOT",
-          title: "Captures, translates & speaks",
-          body: "Joins visibly as a meeting participant, stores recordings privately, labels speakers, and answers out loud when addressed as “Tina ơi”.",
-          bestFor: "Best for: Bilingual teams · Live Q&A · Hands-free minutes",
-        },
-        {
-          tag: "GOOGLE MEET EXTENSION",
-          title: "Floating in-call assistant",
-          body: "Follow live VI + EN phrases, hit 60-second catch-up when joining late, query Ask TINA, and save cited answers straight to Wiki.",
-          bestFor: "Best for: Staying present inside Google Meet with zero tab switching",
-        },
-        {
-          tag: "3-COLUMN WORKSPACE",
-          title: "Notes, Talk Time & Routines",
-          body: "Executive summary, Smart Search, Speaker Talk Time analytics, Ask TINA with explicit tool approvals, and scheduled Routines.",
-          bestFor: "Best for: Action follow-ups · Shared team Wiki · Automated recaps",
-        },
-      ],
+      sub: "Follow the conversation during the call, then review decisions and action items in TINA.",
       casesHeading: "Example use cases",
       cases: [
         {
@@ -908,6 +857,7 @@ export const LANDING_COPY: Record<LandingLang, LandingCopy> = {
       titleLead: "Your meetings stay ",
       titleSerif: "under your control.",
       sub: "Your administrator configures where recordings, transcripts, and Wiki documents are stored. Access follows ownership and sharing permissions.",
+      policyLink: "Privacy Policy",
       cards: [
         {
           tag: "A / PRIVATE INFRASTRUCTURE",
@@ -936,7 +886,7 @@ export const LANDING_COPY: Record<LandingLang, LandingCopy> = {
         "Zoom",
         "Microsoft Teams",
         "TINA Web Workspace",
-        "Google & Outlook Calendar Sync",
+        "Read-only Google Calendar · Outlook via ICS",
         "TINA Developer Terminal (Admin)",
       ],
       rightColTitle: "SUPPORTED AI & SPEECH ENGINES",

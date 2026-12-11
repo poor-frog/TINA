@@ -382,4 +382,424 @@ describe("MeetingDetailView Notes tab — hides raw-transcript Chapters & surfac
       expect(screen.getByRole("tab", { name: /Transcript/i }).getAttribute("aria-selected")).toBe("true");
     });
   });
+
+  it("renders persisted post-meeting recap decisions and structured action items (owner, due, timestamp jump) without Live Assist", async () => {
+    const { parseMeetingActionItems, parseMeetingDecisions } = await import("../../surfaces/liveMeetings");
+    expect(parseMeetingDecisions([
+      { text: "Chốt dùng AWS S3 cho staging.", owner: "Linh", start_ms: 95_000, segment_id: "seg-42" },
+      { text: "Chốt dùng AWS S3 cho staging.", owner: "Linh", start_ms: 95_000, segment_id: "seg-42" },
+      { text: "   " },
+    ])).toEqual([
+      { text: "Chốt dùng AWS S3 cho staging.", owner: "Linh", start_ms: 95_000, segment_id: "seg-42" },
+    ]);
+    expect(parseMeetingActionItems([
+      { text: "Cập nhật bộ lọc Prompt Injection", owner: "Minh", due: "Thứ Sáu", start_ms: 95_000, segment_id: "seg-42" },
+      { text: "" },
+    ])).toEqual([
+      { text: "Cập nhật bộ lọc Prompt Injection", owner: "Minh", due: "Thứ Sáu", start_ms: 95_000, segment_id: "seg-42" },
+    ]);
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/transcripts/by-id/69/memory") {
+        return new Response(JSON.stringify({ facts: [] }), { status: 200 });
+      }
+      if (url.includes("/api/post-meeting-draft/")) {
+        return new Response("{}", { status: 404 });
+      }
+      if (url.includes("/voice-drafts")) {
+        return new Response(JSON.stringify({ drafts: [] }), { status: 200 });
+      }
+      if (url.includes("/api/workspace/meeting-knowledge/69")) {
+        return new Response(JSON.stringify({ documents: [], answers: [], segment_count: 2, facts: [] }), { status: 200 });
+      }
+      if (url.includes("/voice-assistant")) {
+        return new Response(JSON.stringify({ replies: [] }), { status: 200 });
+      }
+      if (url.includes("/state")) {
+        return new Response(JSON.stringify({ configured: false, enabled: false, items: [] }), { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+
+    const meetingWithRecapData: MeetingMock = {
+      ...SAMPLE_MEETING,
+      decisions: [
+        {
+          text: "Chốt dùng AWS S3 cho staging.",
+          owner: "Linh",
+          start_ms: 95_000,
+          segment_id: "seg-42",
+        },
+      ],
+      action_items: [
+        {
+          text: "Cập nhật bộ lọc Prompt Injection",
+          owner: "Minh",
+          due: "Thứ Sáu",
+          start_ms: 95_000,
+          segment_id: "seg-42",
+        },
+      ],
+    };
+
+    render(
+      <MeetingDetailView
+        meetingId="69"
+        meetings={[meetingWithRecapData]}
+        listLoaded
+        wsConnected
+        meetingsOnly={false}
+        canOpenTerminal={false}
+        onBack={() => undefined}
+      />,
+    );
+
+    const decisionsSection = await screen.findByRole("region", { name: "Key decisions" });
+    expect(decisionsSection.textContent).toContain("Chốt dùng AWS S3 cho staging.");
+    expect(decisionsSection.textContent).toContain("@Linh");
+    expect(within(decisionsSection).getByRole("button", { name: /Jump to decision at 01:35/i })).toBeTruthy();
+
+    const actionsSection = await screen.findByRole("region", { name: "Action items" });
+    expect(actionsSection.textContent).toContain("Cập nhật bộ lọc Prompt Injection");
+    expect(actionsSection.textContent).toContain("@Minh");
+    expect(actionsSection.textContent).toContain("Thứ Sáu");
+    const actionJump = within(actionsSection).getByRole("button", { name: /Jump to action item at 01:35/i });
+    fireEvent.click(actionJump);
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: /Transcript/i }).getAttribute("aria-selected")).toBe("true");
+    });
+  });
+
+  it("enriches duplicate memory action items with recap owner/due and avoids 00:00 flash for epoch start_ms before transcript loads", async () => {
+    const liveMod = await import("../../surfaces/liveMeetings");
+    vi.mocked(liveMod.fetchDurableTranscript).mockResolvedValueOnce({
+      lines: [],
+      notes: [],
+      recordings: [],
+    });
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/transcripts/by-id/69/memory") {
+        return new Response(
+          JSON.stringify({
+            facts: [
+              {
+                id: "f-1",
+                type: "action_item",
+                text: "Cập nhật bộ lọc Prompt Injection",
+                evidence: [{ segment_id: "seg-42", speaker_name: "Host Speaker", start_ms: 1764500095000 }],
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/post-meeting-draft/")) return new Response("{}", { status: 404 });
+      if (url.includes("/voice-drafts")) return new Response(JSON.stringify({ drafts: [] }), { status: 200 });
+      if (url.includes("/api/workspace/meeting-knowledge/69")) {
+        return new Response(JSON.stringify({ documents: [], answers: [], segment_count: 0, facts: [] }), { status: 200 });
+      }
+      if (url.includes("/voice-assistant")) return new Response(JSON.stringify({ replies: [] }), { status: 200 });
+      if (url.includes("/state")) return new Response(JSON.stringify({ configured: false, enabled: false, items: [] }), { status: 200 });
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+
+    const meetingWithOverlap: MeetingMock = {
+      ...SAMPLE_MEETING,
+      action_items: [
+        {
+          text: "Cập nhật bộ lọc Prompt Injection",
+          owner: "Minh",
+          due: "Thứ Sáu",
+          start_ms: 1764500095000,
+          segment_id: "seg-42",
+        },
+      ],
+    };
+
+    render(
+      <MeetingDetailView
+        meetingId="69"
+        meetings={[meetingWithOverlap]}
+        listLoaded
+        wsConnected
+        meetingsOnly={false}
+        canOpenTerminal={false}
+        onBack={() => undefined}
+      />,
+    );
+
+    const actionsSection = await screen.findByRole("region", { name: "Action items" });
+    await waitFor(() => {
+      expect(actionsSection.textContent).toContain("@Minh");
+      expect(actionsSection.textContent).toContain("Thứ Sáu");
+    });
+    // Single deduplicated row (enriched with explicit recap owner + due), showing "Jump" instead of misleading "00:00".
+    expect(within(actionsSection).getAllByText("Cập nhật bộ lọc Prompt Injection")).toHaveLength(1);
+    const jumpBtn = within(actionsSection).getByRole("button", { name: /Jump to action item at transcript/i });
+    expect(jumpBtn.textContent?.trim()).toBe("Jump");
+  });
+
+  it("renders inline summary citation timestamps and Open Questions section (open first, with answered subline & jump)", async () => {
+    const { parseMeetingQuestions, parseMeetingSummaryClaims } = await import("../../surfaces/liveMeetings");
+    expect(parseMeetingSummaryClaims([
+      { title: "Hạ tầng", text: "Chốt dùng AWS S3 cho staging.", start_ms: 95_000, segment_id: "seg-42" },
+      { text: "   " },
+    ])).toEqual([
+      { title: "Hạ tầng", text: "Chốt dùng AWS S3 cho staging.", start_ms: 95_000, segment_id: "seg-42" },
+    ]);
+    expect(parseMeetingQuestions([
+      { text: "Dùng vùng AWS nào?", status: "answered", answer_summary: "Chốt us-east-1.", start_ms: 5_000, segment_id: "seg-1" },
+      { text: "Ai duyệt ngân sách quý tới?", status: "open", start_ms: 95_000, segment_id: "seg-42" },
+    ])).toEqual([
+      { text: "Dùng vùng AWS nào?", status: "answered", answer_summary: "Chốt us-east-1.", start_ms: 5_000, segment_id: "seg-1" },
+      { text: "Ai duyệt ngân sách quý tới?", status: "open", start_ms: 95_000, segment_id: "seg-42" },
+    ]);
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/transcripts/by-id/69/memory") return new Response(JSON.stringify({ facts: [] }), { status: 200 });
+      if (url.includes("/api/post-meeting-draft/")) return new Response("{}", { status: 404 });
+      if (url.includes("/voice-drafts")) return new Response(JSON.stringify({ drafts: [] }), { status: 200 });
+      if (url.includes("/api/workspace/meeting-knowledge/69")) {
+        return new Response(JSON.stringify({ documents: [], answers: [], segment_count: 2, facts: [] }), { status: 200 });
+      }
+      if (url.includes("/voice-assistant")) return new Response(JSON.stringify({ replies: [] }), { status: 200 });
+      if (url.includes("/state")) return new Response(JSON.stringify({ configured: false, enabled: false, items: [] }), { status: 200 });
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+
+    const meetingWithSummaryAndQuestions: MeetingMock = {
+      ...SAMPLE_MEETING,
+      summary: "- **Hạ tầng:** Chốt dùng AWS S3 cho staging.\n- **Ghi chú tự sửa:** Nội dung người dùng tự thêm.",
+      summary_claims: [
+        { title: "Hạ tầng", text: "Chốt dùng AWS S3 cho staging.", start_ms: 95_000, segment_id: "seg-42" },
+      ],
+      questions: [
+        { text: "Dùng vùng AWS nào?", status: "answered", answer_summary: "Chốt us-east-1.", start_ms: 5_000, segment_id: "seg-1" },
+        { text: "Ai duyệt ngân sách quý tới?", status: "open", start_ms: 95_000, segment_id: "seg-42" },
+      ],
+    };
+
+    render(
+      <MeetingDetailView
+        meetingId="69"
+        meetings={[meetingWithSummaryAndQuestions]}
+        listLoaded
+        wsConnected
+        meetingsOnly={false}
+        canOpenTerminal={false}
+        onBack={() => undefined}
+      />,
+    );
+
+    const summarySection = await screen.findByRole("region", { name: "AI Executive Summary" });
+    // Matched AI claim gets clickable citation chip [01:35]; unmatched user-edited bullet gets no stale chip.
+    const citeButtons = within(summarySection).getAllByRole("button", { name: /Jump to source at/i });
+    expect(citeButtons).toHaveLength(1);
+    expect(citeButtons[0].textContent?.trim()).toBe("01:35");
+
+    const questionsSection = await screen.findByRole("region", { name: "Open questions" });
+    expect(questionsSection.textContent).toContain("1 open");
+    expect(questionsSection.textContent).toContain("Chốt us-east-1.");
+    // Open question must appear BEFORE answered question.
+    const qText = questionsSection.textContent ?? "";
+    expect(qText.indexOf("Ai duyệt ngân sách quý tới?")).toBeLessThan(qText.indexOf("Dùng vùng AWS nào?"));
+
+    fireEvent.click(citeButtons[0]);
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: /Transcript/i }).getAttribute("aria-selected")).toBe("true");
+    });
+  });
+
+  it("matches summary citations for >400-char claims via 180-char prefix and handles inline bold markdown", async () => {
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/transcripts/by-id/69/memory") return new Response(JSON.stringify({ facts: [] }), { status: 200 });
+      if (url.includes("/api/post-meeting-draft/")) return new Response("{}", { status: 404 });
+      if (url.includes("/voice-drafts")) return new Response(JSON.stringify({ drafts: [] }), { status: 200 });
+      if (url.includes("/api/workspace/meeting-knowledge/69")) {
+        return new Response(JSON.stringify({ documents: [], answers: [], segment_count: 2, facts: [] }), { status: 200 });
+      }
+      if (url.includes("/voice-assistant")) return new Response(JSON.stringify({ replies: [] }), { status: 200 });
+      if (url.includes("/state")) return new Response(JSON.stringify({ configured: false, enabled: false, items: [] }), { status: 200 });
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+
+    const longClaim =
+      "Nhóm thống nhất chuyển toàn bộ bản ghi staging sang AWS S3 để giảm chi phí vận hành và tăng tốc độ tìm kiếm ngữ nghĩa trên nhiều cuộc họp liên tiếp " +
+      "cùng với kế hoạch rà soát lại hạn mức bộ nhớ và thời gian lưu trữ dài hạn cho toàn bộ workspace trước đợt phát hành quý sau với đầy đủ kiểm thử hồi quy tự động và cảnh báo quá tải.";
+    const boldLeadingClaim = "**AWS S3** được chọn thay cho ổ đĩa cục bộ cho toàn bộ môi trường staging.";
+
+    const meetingWithLongClaims: MeetingMock = {
+      ...SAMPLE_MEETING,
+      summary: `- **Lưu trữ:** ${longClaim}\n- ${boldLeadingClaim}`,
+      summary_claims: [
+        { title: "Lưu trữ", text: longClaim.slice(0, 180), start_ms: 95_000, segment_id: "seg-42" },
+        { text: boldLeadingClaim, start_ms: 5_000, segment_id: "seg-1" },
+      ],
+    };
+
+    render(
+      <MeetingDetailView
+        meetingId="69"
+        meetings={[meetingWithLongClaims]}
+        listLoaded
+        wsConnected
+        meetingsOnly={false}
+        canOpenTerminal={false}
+        onBack={() => undefined}
+      />,
+    );
+
+    const summarySection = await screen.findByRole("region", { name: "AI Executive Summary" });
+    const citeButtons = within(summarySection).getAllByRole("button", { name: /Jump to source at/i });
+    expect(citeButtons.map((b) => b.textContent?.trim())).toEqual(["01:35", "00:05"]);
+  });
+
+  it("transitions cleanly from resolving (empty list) to resolved meeting without violating React hook order", async () => {
+    const liveMod = await import("../../surfaces/liveMeetings");
+    vi.mocked(liveMod.fetchMeetingById).mockImplementationOnce(() => new Promise(() => undefined));
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/transcripts/by-id/69/memory") return new Response(JSON.stringify({ facts: [] }), { status: 200 });
+      if (url.includes("/api/post-meeting-draft/")) return new Response("{}", { status: 404 });
+      if (url.includes("/voice-drafts")) return new Response(JSON.stringify({ drafts: [] }), { status: 200 });
+      if (url.includes("/api/workspace/meeting-knowledge/69")) {
+        return new Response(JSON.stringify({ documents: [], answers: [], segment_count: 2, facts: [] }), { status: 200 });
+      }
+      if (url.includes("/voice-assistant")) return new Response(JSON.stringify({ replies: [] }), { status: 200 });
+      if (url.includes("/state")) return new Response(JSON.stringify({ configured: false, enabled: false, items: [] }), { status: 200 });
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+
+    const { rerender } = render(
+      <MeetingDetailView
+        meetingId="69"
+        meetings={[]}
+        listLoaded={false}
+        wsConnected={false}
+        meetingsOnly={false}
+        canOpenTerminal={false}
+        onBack={() => undefined}
+      />,
+    );
+    expect(screen.getByRole("status").textContent).toContain("Loading meeting");
+
+    rerender(
+      <MeetingDetailView
+        meetingId="69"
+        meetings={[SAMPLE_MEETING]}
+        listLoaded
+        wsConnected
+        meetingsOnly={false}
+        canOpenTerminal={false}
+        onBack={() => undefined}
+      />,
+    );
+    expect(await screen.findByRole("heading", { name: /Sprint 14 Review/i })).toBeTruthy();
+  });
+
+  it("preserves loaded durable transcript when a subsequent refresh fails and requires confirmation before deleting a meeting", async () => {
+    const liveMod = await import("../../surfaces/liveMeetings");
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/transcripts/by-id/69/memory") return new Response(JSON.stringify({ facts: [] }), { status: 200 });
+      if (url.includes("/api/post-meeting-draft/")) return new Response("{}", { status: 404 });
+      if (url.includes("/voice-drafts")) return new Response(JSON.stringify({ drafts: [] }), { status: 200 });
+      if (url.includes("/api/workspace/meeting-knowledge/69")) {
+        return new Response(JSON.stringify({ documents: [], answers: [], segment_count: 2, facts: [] }), { status: 200 });
+      }
+      if (url.includes("/voice-assistant")) return new Response(JSON.stringify({ replies: [] }), { status: 200 });
+      if (url.includes("/state")) return new Response(JSON.stringify({ configured: false, enabled: false, items: [] }), { status: 200 });
+      return new Response("{}", { status: 200 });
+    });
+    globalThis.fetch = fetchMock as typeof fetch;
+
+    const durableBefore = vi.mocked(liveMod.fetchDurableTranscript).mock.calls.length;
+    vi.mocked(liveMod.fetchDurableTranscript)
+      .mockResolvedValueOnce({
+        lines: [{ id: "seg-keep", t: "00:05", speaker: "Linh", text: "Keep this confirmed line intact.", tsMs: 5000, completed: true }],
+        notes: [],
+        recordings: [],
+      })
+      .mockRejectedValueOnce(new Error("Temporary 503"));
+
+    render(
+      <MeetingDetailView
+        meetingId="69"
+        meetings={[SAMPLE_MEETING]}
+        listLoaded
+        wsConnected
+        meetingsOnly={false}
+        canOpenTerminal={false}
+        onBack={() => undefined}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("tab", { name: /Transcript/i }));
+    expect(await screen.findByText("Keep this confirmed line intact.")).toBeTruthy();
+
+    // Trigger a failing refresh via tina:transcript-corrected; existing transcript must survive.
+    window.dispatchEvent(new CustomEvent("tina:transcript-corrected", { detail: { meetingId: "69" } }));
+    await waitFor(() => expect(vi.mocked(liveMod.fetchDurableTranscript)).toHaveBeenCalledTimes(durableBefore + 2));
+    expect(screen.getByText("Keep this confirmed line intact.")).toBeTruthy();
+
+    // Cancelling delete confirmation must NOT send DELETE /api/meetings/69.
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Meeting options" }));
+      fireEvent.click(await screen.findByRole("menuitem", { name: /Delete meeting/i }));
+      expect(confirmSpy).toHaveBeenCalledTimes(1);
+      expect(fetchMock).not.toHaveBeenCalledWith(
+        "/api/meetings/69",
+        expect.objectContaining({ method: "DELETE" }),
+      );
+    } finally {
+      confirmSpy.mockRestore();
+    }
+  });
+
+  it("P1 #8: reads canonical resolvedId prefs when opened by native_id and omits removed bookmark/reviewed toggles", async () => {
+    window.localStorage.setItem(
+      "tina.web.meetingPrefs.69",
+      JSON.stringify({
+        localTasks: [{ id: "local-1", text: "Verify resolvedId prefs task", done: false, assignee: "JKY" }],
+        doneIds: [],
+      }),
+    );
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/workspace/meeting-knowledge/69")) {
+        return new Response(JSON.stringify({ documents: [], answers: [], segment_count: 0, facts: [] }), { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    }) as typeof fetch;
+
+    const meetingWithNative: MeetingMock = {
+      ...SAMPLE_MEETING,
+      native_id: "abc-defg-hij",
+    };
+
+    render(
+      <MeetingDetailView
+        meetingId="abc-defg-hij"
+        meetings={[meetingWithNative]}
+        listLoaded
+        wsConnected
+        meetingsOnly={false}
+        canOpenTerminal={false}
+        onBack={() => undefined}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Verify resolvedId prefs task")).toBeTruthy();
+    });
+    expect(screen.queryByRole("button", { name: /Remove bookmark|Bookmark meeting/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Mark meeting reviewed|Mark meeting not reviewed/i })).toBeNull();
+  });
 });

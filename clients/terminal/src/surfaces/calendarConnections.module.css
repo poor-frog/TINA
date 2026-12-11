@@ -1,0 +1,536 @@
+/* Hallmark · shape: app screen · genre: modern-minimal · built: Hallmark · redesign: full · scope: app · v2.0.0 */
+/* Critique: Replaced three-tier nested dashed cards, inline 24px controls, and plain-text loading/empty states with flat tokenized sections on a 4px spacing scale, 36-40px controls with all interactive states, a 10-slot capacity meter, and Lucian #401/#438/#355/#023/#072/#433/#439/#440 primitives. */
+
+.root {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+  min-width: 0;
+  color: var(--tw-text, var(--t1));
+}
+
+.intro {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--tw-text-3, var(--t3));
+}
+
+.section {
+  border-radius: 14px;
+  border: 1px solid var(--tw-line, var(--line));
+  background: var(--tw-card, var(--panel));
+  overflow: hidden;
+}
+
+.sectionHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  padding: 16px 20px;
+}
+
+.sectionTitleGroup {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.sectionTitle {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 640;
+  letter-spacing: -0.015em;
+  color: var(--tw-text, var(--t1));
+  overflow-wrap: break-word;
+}
+
+.sectionDesc {
+  margin: 4px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--tw-text-3, var(--t3));
+}
+
+.sectionHeadActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.accountCount {
+  font-size: 12px;
+  font-weight: 560;
+  color: var(--tw-text-3, var(--t3));
+  font-variant-numeric: tabular-nums;
+}
+
+/* Google accounts — flat divided rows inside the Google Calendar section (no card-in-card) */
+.accountList {
+  border-top: 1px solid var(--tw-line-soft, var(--line));
+}
+
+.accountBlock {
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.accountBlock + .accountBlock {
+  border-top: 1px solid var(--tw-line-soft, var(--line));
+}
+
+.accountHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.accountIdentity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.accountAvatar {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  background: var(--ux-accent-soft, var(--panel2));
+  color: var(--ux-accent, var(--accent));
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.accountEmail {
+  font-size: 13.5px;
+  font-weight: 620;
+  color: var(--tw-text, var(--t1));
+  overflow-wrap: anywhere;
+}
+
+.googleCalList {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--tw-line-soft, var(--line));
+}
+
+.googleCalRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px 0;
+}
+
+.googleCalRow + .googleCalRow {
+  border-top: 1px solid var(--tw-line-soft, var(--line));
+}
+
+.googleCalInfo {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
+.googleCalName {
+  font-size: 13px;
+  font-weight: 560;
+  color: var(--tw-text-2, var(--t2));
+  overflow-wrap: anywhere;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--tw-line, var(--line));
+  background: var(--tw-bg, var(--panel2));
+  color: var(--tw-text-3, var(--t3));
+  font-size: 11.5px;
+  font-weight: 560;
+}
+
+.pillAdded {
+  border-color: color-mix(in srgb, var(--ux-mint, var(--green)) 34%, transparent);
+  background: color-mix(in srgb, var(--ux-mint, var(--green)) 12%, transparent);
+  color: var(--ux-mint, var(--green));
+}
+
+.pillPaused {
+  border-color: color-mix(in srgb, var(--ux-warn, var(--warn)) 32%, transparent);
+  background: color-mix(in srgb, var(--ux-warn, var(--warn)) 10%, transparent);
+  color: var(--ux-warn, var(--warn));
+}
+
+/* Capacity header & 10-slot segmented meter */
+.capacityMeta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.capacityText {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--tw-text-2, var(--t2));
+  font-variant-numeric: tabular-nums;
+}
+
+.capacityTrack {
+  display: grid;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+  gap: 4px;
+  width: 136px;
+}
+
+.capacitySlot {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--tw-line, var(--line));
+  transition: background-color 0.25s var(--ux-ease, ease);
+}
+
+.capacitySlotFilled {
+  background: var(--ux-accent, var(--accent));
+}
+
+.capacitySlotFull {
+  background: var(--ux-warn, var(--warn));
+}
+
+.stateBody {
+  padding: 16px 20px 20px;
+  border-top: 1px solid var(--tw-line-soft, var(--line));
+}
+
+/* Connected calendar rows */
+.calList {
+  border-top: 1px solid var(--tw-line-soft, var(--line));
+}
+
+.calRow {
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  transition: opacity 0.25s var(--ux-ease, ease);
+}
+
+.calRow + .calRow {
+  border-top: 1px solid var(--tw-line-soft, var(--line));
+}
+
+.calRowPaused {
+  opacity: 0.78;
+}
+
+.calTop {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.calLead {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.calNameWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.calTitleRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.calName {
+  font-size: 14.5px;
+  font-weight: 640;
+  color: var(--tw-text, var(--t1));
+  overflow-wrap: anywhere;
+}
+
+.calSource {
+  font-size: 12px;
+  color: var(--tw-text-3, var(--t3));
+  font-family: var(--tw-font-mono, var(--mono));
+  overflow-wrap: anywhere;
+}
+
+.calActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.syncWrap {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.policyBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 4px;
+}
+
+.policySub {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  padding: 12px;
+  border-radius: 10px;
+  background: var(--tw-bg, var(--panel2));
+  border: 1px solid var(--tw-line-soft, var(--line));
+}
+
+.botTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--tw-text-3, var(--t3));
+}
+
+.botTagCode {
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--tw-card, var(--panel));
+  border: 1px solid var(--tw-line, var(--line));
+  color: var(--tw-text-2, var(--t2));
+  font-family: var(--tw-font-mono, var(--mono));
+  font-size: 11.5px;
+}
+
+/* Buttons — Hallmark app control range (36px height) with hover, active, disabled, focus-visible */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid var(--tw-line, var(--line));
+  background: var(--tw-bg, var(--panel2));
+  color: var(--tw-text, var(--t1));
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 560;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color 0.16s var(--ux-ease, ease),
+    border-color 0.16s var(--ux-ease, ease),
+    color 0.16s var(--ux-ease, ease),
+    transform 0.14s var(--ux-ease, ease),
+    opacity 0.16s var(--ux-ease, ease);
+}
+
+.btn:hover:not(:disabled) {
+  border-color: var(--tw-text-3, var(--t3));
+}
+
+.btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.btn:disabled {
+  opacity: 0.52;
+  cursor: default;
+}
+
+.btn:focus-visible,
+.input:focus-visible {
+  outline: 2px solid var(--ux-accent, var(--accent));
+  outline-offset: 2px;
+}
+
+.btnPrimary {
+  border-color: transparent;
+  background: var(--ux-accent, var(--accent));
+  color: var(--ux-accent-ink, var(--on-accent));
+  font-weight: 620;
+}
+
+.btnPrimary:hover:not(:disabled) {
+  border-color: transparent;
+  opacity: 0.92;
+}
+
+.btnDanger {
+  color: var(--tw-danger, var(--danger));
+}
+
+.btnDanger:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--tw-danger, var(--danger)) 50%, transparent);
+  background: color-mix(in srgb, var(--tw-danger, var(--danger)) 10%, transparent);
+}
+
+.btnDangerSolid {
+  border-color: transparent;
+  background: var(--tw-danger, var(--danger));
+  color: var(--ux-accent-ink, var(--on-accent));
+  font-weight: 620;
+}
+
+/* Inline Edit & Add ICS forms — clean 2-column grid, collapses to 1 column on narrow screens */
+.formPanel {
+  padding-top: 12px;
+  border-top: 1px dashed var(--tw-line, var(--line));
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.icsFormBody {
+  padding: 16px 20px 20px;
+  border-top: 1px solid var(--tw-line-soft, var(--line));
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.formGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+}
+
+.fieldFull {
+  grid-column: 1 / -1;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.fieldLabel {
+  font-size: 12.5px;
+  font-weight: 560;
+  color: var(--tw-text-2, var(--t2));
+}
+
+.input {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 36px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--tw-line, var(--line));
+  background: var(--tw-bg, var(--panel2));
+  color: var(--tw-text, var(--t1));
+  font: inherit;
+  font-size: 13px;
+}
+
+.fieldHelp {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--tw-text-3, var(--t3));
+}
+
+.formActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.icsFooterBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 16px 20px;
+}
+
+.icsFooterCopy {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.icsFooterCopy strong {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 620;
+  color: var(--tw-text, var(--t1));
+}
+
+.icsFooterCopy p {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--tw-text-3, var(--t3));
+}
+
+@media (max-width: 600px) {
+  .sectionHead,
+  .accountBlock,
+  .calRow,
+  .stateBody,
+  .icsFormBody,
+  .icsFooterBar {
+    padding-inline: 16px;
+  }
+
+  .formGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .capacityMeta {
+    align-items: flex-start;
+  }
+
+  .calActions {
+    width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .capacitySlot,
+  .calRow,
+  .btn {
+    transition: none;
+  }
+}

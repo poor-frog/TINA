@@ -1,0 +1,171 @@
+/* Lucian UX/UI Prompt #470 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#470 */
+
+.u470-r {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows .42s cubic-bezier(.65, 0, .35, 1) .12s;
+}
+
+.u470-r > div {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.u470-in {
+  position: relative;
+  transition:
+    transform .32s var(--ux-ease),
+    opacity .22s var(--ux-ease),
+    background-color .2s;
+}
+
+.u470-r.is-gone {
+  grid-template-rows: 0fr;
+  pointer-events: none;
+}
+
+.u470-r.is-gone .u470-in {
+  transform: translateX(-46px) scale(.96);
+  opacity: 0;
+}
+
+.u470-r.is-back {
+  transition: grid-template-rows .4s cubic-bezier(.2, .8, .2, 1);
+}
+
+.u470-r.is-back .u470-in {
+  transition:
+    transform .62s cubic-bezier(.34, 1.56, .64, 1) .08s,
+    opacity .3s var(--ux-ease) .08s,
+    background-color .2s;
+}
+
+.u470-undo {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  max-width: calc(100% - 20px);
+  padding: 0 15px 0 9px;
+  border: 0;
+  border-radius: 21px;
+  background: var(--ux-ink);
+  color: var(--ux-surface);
+  font-size: 13px;
+  font-weight: 650;
+  white-space: nowrap;
+  box-shadow:
+    0 14px 30px -12px var(--ux-shadow-strong),
+    0 2px 6px -2px var(--ux-shadow);
+  transform: translate(-50%, 22px) scale(.86);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    transform .45s var(--ux-ease),
+    opacity .25s var(--ux-ease),
+    visibility 0s .45s;
+}
+
+.u470-undo.is-on {
+  transform: translate(-50%, 0) scale(var(--u470-k, 1));
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transition:
+    transform .55s cubic-bezier(.34, 1.56, .64, 1),
+    opacity .2s var(--ux-ease),
+    visibility 0s;
+}
+
+.u470-undo.is-on:hover {
+  --u470-k: 1.04;
+}
+
+.u470-undo.is-on:active {
+  --u470-k: .94;
+  transition-duration: .12s;
+}
+
+.u470-undo:focus-visible {
+  outline: 2px solid var(--ux-accent);
+  outline-offset: 3px;
+}
+
+.u470-rg {
+  position: relative;
+  width: 22px;
+  height: 22px;
+  flex: none;
+  display: grid;
+  place-items: center;
+}
+
+.u470-rg svg {
+  position: absolute;
+  inset: 0;
+  width: 22px;
+  height: 22px;
+  transform: rotate(-90deg);
+}
+
+.u470-rg circle {
+  fill: none;
+  stroke-width: 2.4;
+}
+
+.u470-rg .bg {
+  stroke: currentColor;
+  opacity: .2;
+}
+
+.u470-rg .fg {
+  stroke: currentColor;
+  stroke-linecap: round;
+}
+
+.u470-rg b {
+  font-size: 10px;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.u470-ar {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform .5s var(--ux-spring);
+}
+
+.u470-undo:hover .u470-ar {
+  transform: rotate(-40deg);
+}
+
+.u470-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  margin: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .u470-r,
+  .u470-in,
+  .u470-undo,
+  .u470-ar {
+    transition: none !important;
+  }
+}

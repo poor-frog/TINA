@@ -20,6 +20,13 @@ describe("ASR status page", () => {
     expect(screen.getByText("extension")).toBeTruthy();
     expect(screen.getByText("Queue wait")).toBeTruthy();
     expect(screen.getByText("Model pipeline")).toBeTruthy();
+
+    // #238 status bars: renders live status deck and unfolds pipeline diagnostics on click
+    expect(screen.getByTestId("lucian-status-bars")).toBeTruthy();
+    const pipelineToggle = screen.getByRole("button", { name: /ASR Pipeline · Qwen\/Qwen3-ASR-0\.6B/i });
+    expect(pipelineToggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(pipelineToggle);
+    expect(pipelineToggle.getAttribute("aria-expanded")).toBe("true");
   });
 
   it("renders missing measurements as missing instead of zero", async () => {
