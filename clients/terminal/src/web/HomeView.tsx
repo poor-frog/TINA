@@ -37,6 +37,15 @@ import "./home-composer.css";
 
 const HOME_SLASH_COMMANDS: readonly SlashCommandId[] = ["recap", "prep", "tasks", "research", "draft"];
 const MAX_TASK_READ_CONCURRENCY = 6;
+const FEED_PLATFORM_LOGOS = new Map([
+  ["googlemeet", "google-meet-2026.png"],
+  ["zoom", "zoom.png"],
+  ["teams", "microsoft-teams.png"],
+  ["msteams", "microsoft-teams.png"],
+  ["microsoftteams", "microsoft-teams.png"],
+  ["jitsi", "jitsi-meet.svg"],
+  ["jitsimeet", "jitsi-meet.svg"],
+]);
 
 function truncateLabel(raw: string, max = 34): string {
   const clean = raw.trim();
@@ -658,7 +667,7 @@ export function HomeView({
               <>
                 {visibleFeed.map((meeting) => {
                   const phase = meetingPhase(meeting);
-                  const isGoogleMeet = meeting.platform === "Google Meet";
+                  const logo = FEED_PLATFORM_LOGOS.get(meeting.platform?.toLowerCase().replace(/[\s_-]+/g, "") ?? "");
                   const label = meeting.title_custom || meeting.title;
                   const participantName = meeting.participants[0]?.name?.trim();
                   const titleHasPlatform = Boolean(
@@ -680,12 +689,12 @@ export function HomeView({
                       className="tina-web-feed-row"
                       onClick={() => onOpenMeeting(meeting.id)}
                     >
-                      {participantName && !isGoogleMeet ? (
+                      {participantName && !logo ? (
                         <WebAvatar name={participantName} size={32} />
                       ) : (
                         <span className="tina-web-feed-icon" aria-hidden="true">
-                          {isGoogleMeet ? (
-                            <img src="/platform-logos/google-meet-2026.png" width={22} height={22} alt="" />
+                          {logo ? (
+                            <img src={`/platform-logos/${logo}`} width={22} height={22} alt="" />
                           ) : (
                             <WebIcon name={phase === "prep" ? "calendar" : "video"} size={15} />
                           )}
