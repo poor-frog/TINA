@@ -173,6 +173,28 @@ def test_upload_route_accepts_the_internal_secret(monkeypatch):
     assert r.status_code == 200, r.text
 
 
+def test_upload_route_accepts_join_trace_zip_and_rejects_wrong_format(monkeypatch):
+    """Failed-join Playwright trace archives land under signal/.../join-trace.zip with application/zip
+    and never fold into user-visible recordings."""
+    monkeypatch.setenv("INTERNAL_API_SECRET", INTERNAL)
+    repo, storage = _seeded()
+    client = _client_for(repo, storage)
+    fake_zip = b"PK\x03\x04dummy-playwright-trace"
+    r = _post_tape(client, part="join-trace", data=fake_zip, fmt="zip", auth=INTERNAL)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    expected_key = (
+        signal_tape_prefix(user_id=USER, meeting_id=MEETING_ID, session_uid=SESSION_UID)
+        + "join-trace.zip"
+    )
+    assert body["storage_path"] == expected_key
+    assert storage.blobs[expected_key] == fake_zip
+    assert storage.content_types[expected_key] == "application/zip"
+    assert client.get("/recordings", headers={"x-user-id": str(USER)}).json()["recordings"] == []
+    # Wrong format for join-trace must fail closed with 422.
+    assert _post_tape(client, part="join-trace", data=fake_zip, fmt="jsonl", auth=INTERNAL).status_code == 422
+
+
 def test_upload_route_rejects_a_bad_part_and_an_unknown_session():
     repo, storage = _seeded()
     client = _client_for(repo, storage)
@@ -316,3 +338,25 @@ async def test_janitor_ignores_stray_objects_under_the_signal_prefix():
     await sweep_signal_tapes(storage, budget_bytes=1, now=NOW)
     assert storage.blobs["signal/README"] == b"not a tape"
     assert not any(k.startswith(p1) for k in storage.blobs)
+
+
+async def test_janitor_evicts_and_spares_join_trace_zip_with_session():
+    """join-trace.zip rides the same signal/{user}/{meeting}/{session}/ prefix: evicted whole with
+    botlog.txt when over budget, and spared when PROMOTED is present beside it."""
+    storage = InMemoryStorage()
+    p_old = signal_tape_prefix(user_id=USER, meeting_id=10, session_uid="sess-fail-old")
+    p_promoted = signal_tape_prefix(user_id=USER, meeting_id=11, session_uid="sess-fail-promoted")
+    storage.blobs[f"{p_old}botlog.txt"] = b"log" * 50
+    storage.mtimes[f"{p_old}botlog.txt"] = OLD_ENOUGH - 200
+    storage.blobs[f"{p_old}join-trace.zip"] = b"PK\x03\x04" + b"z" * 200
+    storage.mtimes[f"{p_old}join-trace.zip"] = OLD_ENOUGH - 200
+
+    storage.blobs[f"{p_promoted}join-trace.zip"] = b"PK\x03\x04" + b"p" * 200
+    storage.mtimes[f"{p_promoted}join-trace.zip"] = OLD_ENOUGH - 500
+    storage.blobs[f"{p_promoted}{SIGNAL_PROMOTED_MARKER}"] = b""
+    storage.mtimes[f"{p_promoted}{SIGNAL_PROMOTED_MARKER}"] = OLD_ENOUGH - 500
+
+    out = await sweep_signal_tapes(storage, budget_bytes=250, now=NOW)
+    assert out["evicted"] == 1 and out["over_budget"] is False
+    assert not any(k.startswith(p_old) for k in storage.blobs)
+    assert f"{p_promoted}join-trace.zip" in storage.blobs

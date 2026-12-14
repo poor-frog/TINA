@@ -7,8 +7,8 @@
 # @tina/transcribe-whisper, records via @tina/recording, then dies.
 #
 # Two stages, BOTH on `tina/meet-join-env:dev` (the published Playwright +
-# humanized-X11 env, node 22 + corepack, chromium prebaked in /ms-playwright):
-#   • builder  — corepack pnpm, install the whole v0.12 workspace, build @tina/bot
+# humanized-X11 env, node 26, chromium prebaked in /ms-playwright):
+#   • builder  — pnpm@11.7.0, install the whole v0.12 workspace, build @tina/bot
 #                and its workspace deps (pnpm --filter @tina/bot... build).
 #   • runtime  — same base, carry the built workspace tree + node_modules, add the
 #                bot's own audio deps (pulseaudio/fluxbox), run node dist/index.js
@@ -46,8 +46,8 @@ ENV PNPM_HOME=/pnpm \
     # the segmenter runs CPU and the smoke/gmeet path never loads it anyway.
     CI=1
 
-# pnpm pinned to the workspace's packageManager (pnpm@11.7.0) via corepack.
-RUN corepack enable && corepack prepare pnpm@11.7.0 --activate && pnpm --version
+# pnpm pinned to the workspace's packageManager (pnpm@11.7.0); Node 26 dropped corepack.
+RUN npm install -g --no-audit --no-fund pnpm@11.7.0 && pnpm --version
 
 WORKDIR /build
 

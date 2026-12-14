@@ -36,6 +36,7 @@ import { createSpeechHandler, createSpeechReporter } from './speech-status.js';
 import { createRedisTranscriptSink, redisClientFrom } from './adapters/transcript-redis.js';
 import { createRedisActsSource, redisActsClientFrom } from './adapters/acts-redis.js';
 import { createBrowserJoinDriver } from './join-driver.js';
+import { createJoinTracer, uploadJoinTrace, type JoinTracer } from './join-trace.js';
 import { createBotPipeline, createLiveFaultReporter, createLivePipeline, createTranscribe, serr, type BotPipeline } from './pipeline.js';
 import { createBotRecordingSink } from './recording.js';
 import { createCaptureSignalRecorder, startBotLogSidecar, wrapTranscribeWithTap, wrapTranscriptWithSnapshot, type CaptureSignalRecorder } from './telemetry.js';
@@ -192,6 +193,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
   // Browser-launch failure must NOT crash the root: fall back to the no-browser drivers so the
   // orchestrator still emits a clean terminal failed(join_failure).
   let session: BrowserSession | null = null;
+  let joinTracer: JoinTracer | null = null;
   let join: JoinDriver;
   let pipeline: Pipeline;
   let botPipeline: BotPipeline | null = null;
@@ -251,7 +253,8 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
 
   try {
     session = await launchBrowser(inv, { signal: restoreAbort.signal });  // L4 (O6/VM)
-    join = createBrowserJoinDriver(session.page, inv);
+    joinTracer = createJoinTracer(session.context, inv, { env });
+    join = createBrowserJoinDriver(session.page, inv, Date.now, { tracer: joinTracer });
     const api = env.TINA_VOICE_URL && env.TINA_VOICE_TOKEN ? voiceApi(env.TINA_VOICE_URL, env.TINA_VOICE_TOKEN) : undefined;
     const speak = createSpeakController(session.page, inv, log => createTtsPlayback(log,
       {meetingId:inv.meeting_id,service:text=>api?.speechService?.(text),profile:()=>api?.speechProfile?.()}));
@@ -441,6 +444,13 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
       console.warn(`[bot] transcript-egress-summary: ${JSON.stringify(egressStats)}`);
     }
     await signalRecorder?.close().catch(() => { /* best-effort */ });
+    // Join-failure Playwright trace: discard if still active (e.g. unexpected early abort), and
+    // upload any saved + sanitized `join-trace.zip` BEFORE stopping botLog so the upload receipt
+    // lands in botlog.txt as well as container stdout. Runs independently of captureSignalEnabled.
+    if (joinTracer) {
+      await joinTracer.finish('discard', { outcome: 'teardown' }).catch(() => { /* best-effort */ });
+      await uploadJoinTrace(joinTracer.savedTrace(), { inv, env }).catch(() => { /* best-effort */ });
+    }
     // The two teardown sidecars, written BEFORE the upload reads the directory. Both are
     // best-effort by construction: a diagnostic that can change how a meeting ended is worse than
     // no diagnostic. The log tap is released first so the snapshot's own line lands in the file.

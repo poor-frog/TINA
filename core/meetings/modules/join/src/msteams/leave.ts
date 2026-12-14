@@ -4,6 +4,7 @@ import { logJSON } from "../_host";
 import { BotConfig } from "../_host";
 import { teamsLeaveButtonMatchers, teamsPrimaryHangupButtonSelector } from "./selectors";
 import { leaveBrowserClick } from "../shared/leave-click";
+import { evaluateMainWorld } from "../shared/main-world";
 import { stopTeamsRecording } from "../_host";
 
 // Prepare for recording by exposing necessary functions
@@ -31,7 +32,7 @@ export async function prepareForRecording(page: Page, botConfig: BotConfig): Pro
   // Ensure leave function is available even before admission. The leave
   // callback to the host is sent from the Node side (leaveMicrosoftTeams), not
   // from this hook.
-  await page.evaluate(() => {
+  await evaluateMainWorld(page, () => {
     if (typeof (window as any).performLeaveAction !== "function") {
       (window as any).performLeaveAction = async () => {
         try {
@@ -118,7 +119,7 @@ export async function leaveMicrosoftTeams(page: Page | null, botConfig?: BotConf
 
     // Fallback to browser-side click method for other selectors
     log("[leaveMicrosoftTeams] Falling back to browser-side click method...");
-    const result = await page.evaluate(async () => {
+    const result = await evaluateMainWorld<boolean>(page, async () => {
       if (typeof (window as any).performLeaveAction === "function") {
         return await (window as any).performLeaveAction();
       } else {

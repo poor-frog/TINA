@@ -33,7 +33,7 @@ import { DEFAULT_MAX_TAPE_BYTES, signalEvent, type CaptureSignalRecorder } from 
  *  they are the WHOLE captured signal of a meeting, which is the point: a replay that is missing
  *  one of them cannot reproduce the decision the live bot made — nor, without the observations,
  *  what the bot noticed going wrong while it made it. */
-export type TapePart = 'captured-signal' | 'stt' | 'captions' | 'csrc' | 'observations' | 'botlog' | 'transcript';
+export type TapePart = 'captured-signal' | 'stt' | 'captions' | 'csrc' | 'observations' | 'botlog' | 'transcript' | 'join-trace';
 
 /** Deliver ONE tape file. Throws on failure; the caller logs and drops. Injected in tests. */
 export type TapeUploader = (part: TapePart, filePath: string, size: number) => Promise<void>;
@@ -165,9 +165,12 @@ export function streamingTapeUploader(inv: Invocation, url: string, timeoutMs: n
   return (part, filePath, size) => new Promise<void>((resolve, reject) => {
     const boundary = `----TinaSignalTape${Date.now()}${part}`;
     // The format is a property of the PART, and the server enforces the same table: the bot log is
-    // text, everything else is JSONL. Sending 'jsonl' for a text file would land it under a key
-    // whose extension lies about its contents.
-    const mediaFormat = part === 'botlog' ? 'txt' : 'jsonl';
+    // text, a failed-join Playwright trace is a zip archive, and everything else is JSONL.
+    const mediaFormat = part === 'botlog' ? 'txt' : part === 'join-trace' ? 'zip' : 'jsonl';
+    const contentType =
+      mediaFormat === 'txt' ? 'text/plain; charset=utf-8'
+      : mediaFormat === 'zip' ? 'application/zip'
+      : 'application/x-ndjson';
     const metadata = JSON.stringify({
       meeting_id: meetingId,
       session_uid: sessionUid,
@@ -180,7 +183,7 @@ export function streamingTapeUploader(inv: Invocation, url: string, timeoutMs: n
       `--${boundary}\r\nContent-Disposition: form-data; name="metadata"\r\n` +
       `Content-Type: application/json\r\n\r\n${metadata}\r\n` +
       `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${part}.${mediaFormat}"\r\n` +
-      `Content-Type: ${mediaFormat === 'txt' ? 'text/plain; charset=utf-8' : 'application/x-ndjson'}\r\n\r\n`,
+      `Content-Type: ${contentType}\r\n\r\n`,
     );
     const epilogue = Buffer.from(`\r\n--${boundary}--\r\n`);
 

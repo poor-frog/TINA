@@ -68,5 +68,112 @@ check("below the confidence floor → UNKNOWN (leak-free, never a guess)", b2.na
   } finally { capture.stop(); }
 }
 
+// Regression (P1 #4): stop() -> start() while previous AudioWorklet addModule rejects must never attach ScriptProcessor to the old closed context.
+{
+  const g = globalThis as any;
+  let rejectFirstAdd!: (err: Error) => void;
+  let ctxCount = 0;
+  let closedCtxScriptProcAttached = false;
+  class Stream {
+    id = 'restart-race-stream';
+    getAudioTracks() { return [{ id: 'restart-track', addEventListener() {} }]; }
+  }
+  class Context {
+    id = ++ctxCount;
+    state: 'running' | 'closed' = 'running';
+    destination = {};
+    audioWorklet = {
+      addModule: () => {
+        if (this.id === 1) return new Promise<void>((_, reject) => { rejectFirstAdd = reject; });
+        return Promise.resolve();
+      },
+    };
+    resume() { return Promise.resolve(); }
+    close() { this.state = 'closed'; return Promise.resolve(); }
+    createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+    createScriptProcessor() {
+      if (this.state === 'closed' || this.id === 1) closedCtxScriptProcAttached = true;
+      return { onaudioprocess: null, connect() {}, disconnect() {} };
+    }
+  }
+  class Worklet {
+    port = { onmessage: null as any };
+    connect() {}
+    disconnect() {}
+  }
+  g.AudioContext = Context; g.AudioWorkletNode = Worklet; g.MediaStream = Stream;
+  g.document = { querySelectorAll: () => [{ paused: false, srcObject: new Stream() }] };
+  const capture = createGmeetCapture({ onAudio: () => {} });
+  try {
+    await capture.start();
+    capture.stop();
+    await capture.start();
+    rejectFirstAdd(new Error('aborted on closed context'));
+    await new Promise((r) => setTimeout(r, 10));
+    check('stale worklet rejection after stop→start never attaches fallback ScriptProcessor on closed context',
+      closedCtxScriptProcAttached === false);
+  } finally {
+    capture.stop();
+  }
+}
+
+// Regression (round-2 P1 #3): double failure evicts streamId & closes ctx; start()->stop()->start() mid-retry never duplicates rescanTimer.
+{
+  const g = globalThis as any;
+  let closedCount = 0;
+  let intervalsCreated = 0;
+  let intervalsCleared = 0;
+  const origSetInterval = g.setInterval;
+  const origClearInterval = g.clearInterval;
+  g.setInterval = () => ++intervalsCreated;
+  g.clearInterval = () => { intervalsCleared++; };
+
+  class Stream {
+    id = 'fail-both-stream';
+    getAudioTracks() { return [{ id: 'fail-track', addEventListener() {} }]; }
+  }
+  class FailingContext {
+    state: 'running' | 'closed' = 'running';
+    destination = {};
+    audioWorklet = { addModule: async () => { throw new Error('CSP worklet fail'); } };
+    resume() { return Promise.resolve(); }
+    close() { if (this.state !== 'closed') { this.state = 'closed'; closedCount++; } return Promise.resolve(); }
+    createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+    createScriptProcessor() { throw new Error('ScriptProcessor fail'); }
+  }
+  g.AudioContext = FailingContext;
+  g.AudioWorkletNode = class {};
+  g.MediaStream = Stream;
+  let elements: any[] = [{ paused: false, srcObject: new Stream() }];
+  g.document = { querySelectorAll: () => elements };
+
+  const capture = createGmeetCapture({ onAudio: () => {}, findRetries: 2, findDelayMs: 25 });
+  try {
+    await capture.start();
+    await new Promise((r) => setTimeout(r, 10));
+    check('double failure evicts streamId so rescan can retry (streamCount === 0)', capture.streamCount() === 0);
+    check('double failure closes the leaked AudioContext', closedCount === 1);
+    capture.stop();
+
+    // start() waiting in FIND_DELAY -> stop() -> start() must leave only ONE active rescanTimer
+    intervalsCreated = 0;
+    intervalsCleared = 0;
+    elements = [];
+    const staleStart = capture.start();
+    await new Promise((r) => setTimeout(r, 5));
+    capture.stop();
+    elements = [{ paused: false, srcObject: new Stream() }];
+    await capture.start();
+    await staleStart;
+    await new Promise((r) => setTimeout(r, 35));
+    check('stale start() waking up after stop→start does not create a duplicate rescanTimer',
+      intervalsCreated === 1);
+  } finally {
+    capture.stop();
+    g.setInterval = origSetInterval;
+    g.clearInterval = origClearInterval;
+  }
+}
+
 if (failed) { console.error(`\n❌ gmeet-capture: ${failed} checks FAILED.`); process.exit(1); }
 console.log(`\n✅ gmeet-capture: pure cores pass — honest glow binding + energy↔glow channel correlation. (DOM capture is live-validated.)`);

@@ -45,6 +45,7 @@ import type { RemoteAudioActivityTap } from './aloneness.js';
 import { createTtsPlayback, type TtsPlayback, type PlaybackOutcome, type PreparedSpeech, type SpeechTiming, type KeepOpenOption } from './tts-playback.js';
 import type {NoiseFrame} from './noise-suppression.js';
 import {setMeetingMicrophone} from './meeting-microphone.js';
+import { decodePcmWire, type PcmWirePayload } from './pcm-wire.js';
 
 /** Float32 PCM → base64 of its little-endian bytes — the EXACT codec wire payload, so a stored
  *  captured-signal.v1 frame round-trips through @tina/capture-codec (encode→decode→same PCM). */
@@ -631,6 +632,91 @@ export function buildBotBrowserArgs(authenticated?: boolean): string[] {
   return deduped;
 }
 
+/**
+ * Page-context global fault & capture-console logger (#593 A1 + Patchright console bridge).
+ * Installed via addInitScript at document-start AFTER `context.exposeFunction('logBot', ...)`.
+ * Patchright disables CDP Runtime.enable so JS console.* calls do not fire `page.on('console')`;
+ * this tees matching capture/error console lines to `window.logBot` without re-enabling Runtime.enable.
+ */
+export const PAGE_FAULT_AND_CONSOLE_INIT_SCRIPT = `(() => {
+  if (window.__tinaFaultLoggerInstalled) return;
+  window.__tinaFaultLoggerInstalled = true;
+  var inReport = false;
+  var pending = (window.__tinaPendingLogBot = window.__tinaPendingLogBot || []);
+  var safeCallLogBot = function (msg) {
+    try {
+      var res = window.logBot(msg);
+      if (res && typeof res.catch === 'function') res.catch(function () {});
+    } catch (e) {}
+  };
+  var flushPending = function () {
+    if (typeof window.logBot !== 'function' || !pending.length) return;
+    var batch = pending.splice(0, pending.length);
+    for (var k = 0; k < batch.length; k++) {
+      safeCallLogBot(batch[k]);
+    }
+  };
+  window.__tinaFlushLogBot = flushPending;
+  var report = function (m) {
+    if (inReport) return;
+    inReport = true;
+    try {
+      if (typeof window.logBot === 'function') {
+        flushPending();
+        safeCallLogBot(m);
+      } else {
+        // Under Patchright, exposed context bindings attach lazily to MAIN world on the first
+        // MAIN-world evaluate after navigation; buffer early lines so zero faults are lost.
+        if (pending.length < 50) pending.push(m);
+      }
+    } catch (e) {} finally { inReport = false; }
+  };
+  window.addEventListener('unhandledrejection', function (ev) {
+    var r = ev && ev.reason;
+    var msg = (r && (r.message || r.name)) ? ((r.name || 'Error') + ': ' + (r.message || '')) : String(r);
+    var stack = (r && r.stack) ? r.stack : '(no stack)';
+    report('[page-fault] unhandledrejection: ' + msg + ' :: ' + stack);
+  });
+  window.addEventListener('error', function (ev) {
+    var msg;
+    if (ev && ev.error && (ev.error.message || ev.error.stack)) {
+      msg = (ev.error.name || 'Error') + ': ' + (ev.error.message || '') + ' :: ' + (ev.error.stack || '(no stack)');
+    } else {
+      var t = ev && ev.target;
+      var tag = t && (t.tagName || t.nodeName);
+      var src = t && (t.src || t.href || t.currentSrc);
+      msg = 'event type=' + (ev && ev.type) + (tag ? ' target=' + tag : '') + (src ? ' src=' + src : '') + ' isTrusted=' + (ev && ev.isTrusted);
+    }
+    report('[page-fault] error: ' + msg);
+  });
+  var matchRe = /perspeaker|capture|stream|tinabrowser|audiocontext|error|fail/i;
+  var levels = ['log', 'info', 'warn', 'error'];
+  for (var i = 0; i < levels.length; i++) {
+    (function (level) {
+      var orig = console && console[level];
+      if (typeof orig !== 'function') return;
+      var wrapped = function () {
+        if (!inReport) {
+          try {
+            var parts = [];
+            for (var j = 0; j < arguments.length; j++) {
+              var a = arguments[j];
+              if (typeof a === 'string') parts.push(a);
+              else if (a && typeof a === 'object' && typeof a.message === 'string') parts.push((a.name ? a.name + ': ' : '') + a.message);
+              else { try { parts.push(String(a)); } catch (e) {} }
+            }
+            var text = parts.join(' ');
+            if (matchRe.test(text)) report('[page-console:' + level + '] ' + text.slice(0, 500));
+          } catch (e) {}
+        }
+        return orig.apply(this, arguments);
+      };
+      try { wrapped.toString = orig.toString.bind(orig); } catch (e) {}
+      console[level] = wrapped;
+    })(levels[i]);
+  }
+})();`;
+
 export async function launchBrowser(
   inv: Invocation,
   options: { signal?: AbortSignal } = {},
@@ -678,41 +764,20 @@ export async function launchBrowser(
     throw new Error('browser launch cancelled by shutdown');
   }
 
+  // Observability (L4): register `logBot` BEFORE any addInitScript so document-start scripts
+  // (browser-utils, fault/console logger, WebRTC hook) already see `window.logBot` on every
+  // navigation. Patchright executes init scripts in registration order.
+  await context.exposeFunction('logBot', (m: string) => console.log(`[page] ${m}`)).catch(() => { /* already registered */ });
+
   // Voice-agent gate the page reads to decide whether to keep the mic hot (production parity).
   await context.addInitScript(`window.__tina_voice_agent_enabled = ${!!inv.voiceAgentEnabled};`);
+  // #593 A1 + Patchright console bridge: installed at document-start on EVERY frame/nav.
+  await context.addInitScript(PAGE_FAULT_AND_CONSOLE_INIT_SCRIPT).catch(() => { /* never fatal at launch */ });
   // Inject the page-side capture bundle on every navigation (defines window.TinaBrowserUtils).
   await context.addInitScript({ path: BROWSER_UTILS_PATH }).catch(() => {
     // The bundle may be loaded by other means in some images; capture wiring degrades to the
     // inline fallback below. Never fatal at launch.
   });
-
-  // #593 A1: a page-context global fault logger, installed at document-start on EVERY frame/nav so
-  // gmeet + teams + zoom all inherit it. Before this, the only error-shaped line on the bot's stdout
-  // for a Teams join was the platform's OWN `Unhandled rejection {isTrusted:true}` — a bare DOM Event
-  // that misdirected #593 (it's Teams' VQE worklet, unrelated to our Node throw). This handler names
-  // the actual reason (message + stack) AND, for a bare Event, its type/target — so the {isTrusted}
-  // line is finally identified rather than mistaken for the cause. Non-fatal at launch (like neighbors).
-  await context.addInitScript(`(() => {
-    var report = function (m) { try { (window.logBot || console.error)('[page-fault] ' + m); } catch (e) {} };
-    window.addEventListener('unhandledrejection', function (ev) {
-      var r = ev && ev.reason;
-      var msg = (r && (r.message || r.name)) ? ((r.name || 'Error') + ': ' + (r.message || '')) : String(r);
-      var stack = (r && r.stack) ? r.stack : '(no stack)';
-      report('unhandledrejection: ' + msg + ' :: ' + stack);
-    });
-    window.addEventListener('error', function (ev) {
-      var msg;
-      if (ev && ev.error && (ev.error.message || ev.error.stack)) {
-        msg = (ev.error.name || 'Error') + ': ' + (ev.error.message || '') + ' :: ' + (ev.error.stack || '(no stack)');
-      } else {
-        var t = ev && ev.target;
-        var tag = t && (t.tagName || t.nodeName);
-        var src = t && (t.src || t.href || t.currentSrc);
-        msg = 'event type=' + (ev && ev.type) + (tag ? ' target=' + tag : '') + (src ? ' src=' + src : '') + ' isTrusted=' + (ev && ev.isTrusted);
-      }
-      report('error: ' + msg);
-    });
-  })();`).catch(() => { /* never fatal at launch */ });
 
   // Zoom/Teams expose NO per-participant <audio> in the DOM — install the WebRTC hook so each
   // remote audio track is mirrored into a hidden <audio> element (→ __tinaCapturedRemoteAudioStreams)
@@ -722,15 +787,12 @@ export async function launchBrowser(
   // runs at document-start, after the bundle above has defined window.TinaBrowserUtils. (L4 — Zoom/Teams.)
   if (isMixedLanePlatform(inv.platform)) {
     await context.addInitScript(
-      `try { window.TinaBrowserUtils && window.TinaBrowserUtils.installRemoteAudioHook && window.TinaBrowserUtils.installRemoteAudioHook({}); } catch (e) {}`,
+      `try { window.TinaBrowserUtils && window.TinaBrowserUtils.installRemoteAudioHook({}); } catch (e) {}`,
     ).catch(() => { /* non-fatal */ });
   }
 
-  // Observability (L4): route the page-side capture's log(m) → container stdout. gmeet-capture
-  // calls window.logBot?.(...) ("stream N connected", "capture started with N stream(s)", …); without
-  // exposing it those vanish and the capture is invisible. context.exposeFunction persists across the
-  // navigation to the meeting URL. Also forward page console errors/capture markers so faults surface.
-  await context.exposeFunction('logBot', (m: string) => console.log(`[page] ${m}`)).catch(() => { /* already registered */ });
+  // Browser-level console events (C++ warnings via Log.entryAdded under Patchright, plus full
+  // console events on stock Playwright). JS console.* lines also route via PAGE_FAULT_AND_CONSOLE_INIT_SCRIPT.
   page.on('console', (msg) => {
     const t = msg.text();
     if (/perspeaker|capture|stream|tinabrowser|audiocontext|error|fail/i.test(t)) console.log(`[page-console:${msg.type()}] ${t}`);
@@ -740,6 +802,14 @@ export async function launchBrowser(
     context,
     page,
     async close(closeOptions?: BrowserSessionCloseOptions) {
+      // Flush any buffered pre-admission page faults / console errors before tearing down the
+      // context (crucial when join fails before startCaptureBridge ever runs). Bounded to 500ms.
+      let flushTimer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        evaluateMainWorld(page, () => { (globalThis as any).__tinaFlushLogBot?.(); }).catch(() => { /* best-effort */ }),
+        new Promise<void>((resolve) => { flushTimer = setTimeout(resolve, 500); }),
+      ]);
+      if (flushTimer) clearTimeout(flushTimer);
       await context.close().catch(() => { /* best-effort */ });
       // Write-back on clean teardown (#725): Google rotates session cookies during use, so the
       // durable copy is refreshed from the LIVE profile dir after the context flushes — the next
@@ -759,6 +829,20 @@ export async function launchBrowser(
       removeProfileDir(dataDir);   // per-bot dir — leaking one per bot fills the disk in tina-lite
     },
   };
+}
+
+/**
+ * Run `fn` in the page's MAIN execution world ({ isolatedContext: false } under Patchright 1.66+).
+ * Capture and recording bridges interact with MAIN-world globals installed by addInitScript
+ * (`window.TinaBrowserUtils`, `window.__tinaCapturedRemoteAudioStreams`, `window.__tina_peer_connections`).
+ * Standard Playwright and test doubles safely ignore the 3rd options argument.
+ */
+export function evaluateMainWorld<R, Arg = undefined>(
+  page: Page,
+  fn: ((arg: Arg) => R | Promise<R>) | string,
+  arg?: Arg,
+): Promise<R> {
+  return (page.evaluate as any)(fn, arg, { isolatedContext: false });
 }
 
 /**
@@ -798,11 +882,24 @@ export async function startCaptureBridge(
   const observeRemoteAudio = makeRemoteAudioEnergyTap(activity);
 
   // ── Node-side frame sink: one capture.v1 frame crossing the Playwright boundary. ──
-  // The page serializes PCM as a plain number[] (Array.from(Float32Array)); we restore the
-  // Float32Array and stamp the capture time if the page didn't supply one (production stamps
-  // Date.now() on the Node side — index.ts:1598–1605).
-  const onPerSpeakerAudio=(speakerIndex:number,samples:number[],tsMs?:number,startSample?:number):void=>{
-    const pcm = new Float32Array(samples);
+  // The page encodes PCM as compact Int16LE base64 ('i16:<b64>', ~7× smaller than JSON number[]);
+  // decodePcmWire restores Float32Array and still accepts legacy number[] / 'f32:<b64>'.
+  let badWireLogged = 0;
+  const safeDecodePcm = (samples: PcmWirePayload): Float32Array | null => {
+    try {
+      const pcm = decodePcmWire(samples);
+      return pcm.length > 0 ? pcm : null;
+    } catch (e) {
+      if (badWireLogged < 5) {
+        badWireLogged++;
+        console.warn(`[bot] capture bridge: dropped malformed PCM wire frame: ${String(e)}`);
+      }
+      return null;
+    }
+  };
+  const onPerSpeakerAudio=(speakerIndex:number,samples:PcmWirePayload,tsMs?:number,startSample?:number):void=>{
+    const pcm = safeDecodePcm(samples);
+    if (!pcm) return;
     const ts = tsMs ?? Date.now();
     observeRemoteAudio(pcm);
     tee(speakerIndex,pcm,ts,undefined,undefined,startSample);                                 // O-TEL-1: tap BEFORE the pipeline
@@ -819,8 +916,9 @@ export async function startCaptureBridge(
     else deliver(pcm);
   };
   // gmeet: the v1 producer stamps the glow name page-side; this named variant carries it through.
-  const onNamedAudio = (channel: number, glowName: string | undefined, samples: number[], tsMs?: number, participantId?:string|null,startSample?:number):void=>{
-    const pcm = new Float32Array(samples);
+  const onNamedAudio = (channel: number, glowName: string | undefined, samples: PcmWirePayload, tsMs?: number, participantId?:string|null,startSample?:number):void=>{
+    const pcm = safeDecodePcm(samples);
+    if (!pcm) return;
     const ts = tsMs ?? Date.now();
     observeRemoteAudio(pcm);
     tee(channel,pcm,ts,glowName,undefined,startSample);                            // O-TEL-1: tap BEFORE the pipeline
@@ -892,10 +990,39 @@ export async function startCaptureBridge(
   }).catch(() => { /* optional */ });
 
   // ── Start the page-side capture (TinaBrowserUtils preferred; production inline fallback). ──
-  // The body of this callback runs IN THE BROWSER (Playwright serializes it); DOM globals are
-  // reached via globalThis (this file type-checks against the Node lib — no DOM types here).
-  await page.evaluate(async ({ isMixed, isPerTrack, isJitsi, isTeams, isZoom, botName, captureBufferSize, mainAudioGraceMs, mainAudioSilenceMs, mainAudioEnergyRms }) => {
+  // The body of this callback runs IN THE BROWSER's MAIN world (Patchright defaults page.evaluate
+  // to an isolated world, where window.TinaBrowserUtils and the WebRTC hook registry are hidden).
+  await evaluateMainWorld(page, async ({ isMixed, isPerTrack, isJitsi, isTeams, isZoom, botName, captureBufferSize, mainAudioGraceMs, mainAudioSilenceMs, mainAudioEnergyRms }) => {
     const w = (globalThis as any) as Record<string, any>;
+    try { w.__tinaFlushLogBot?.(); } catch { /* flush buffered pre-capture page faults/console lines */ }
+    // Compact Int16LE + base64 wire encoder for crossing Playwright exposeFunction (~7× smaller
+    // than JSON-serialized number[], reusing one scratch byte buffer to avoid per-frame GC).
+    let pcmScratch = new Uint8Array(4096 * 2);
+    const encodePcmWire = (pcm: Float32Array): string | number[] => {
+      const byteLen = pcm.length * 2;
+      if (pcmScratch.length < byteLen) pcmScratch = new Uint8Array(byteLen);
+      const bytes = pcmScratch.subarray(0, byteLen);
+      for (let i = 0; i < pcm.length; i++) {
+        const raw = pcm[i];
+        const s = Number.isFinite(raw) ? (raw < -1 ? -1 : raw > 1 ? 1 : raw) : 0;
+        const q = s < 0 ? Math.max(-32768, Math.round(s * 0x8000)) : Math.min(32767, Math.round(s * 0x7fff));
+        bytes[i * 2] = q & 0xff;
+        bytes[i * 2 + 1] = (q >> 8) & 0xff;
+      }
+      const btoaFn = (globalThis as any).btoa;
+      if (typeof btoaFn === 'function') {
+        let bin = '';
+        for (let i = 0; i < byteLen; i += 4096) {
+          const chunk = bytes.subarray(i, Math.min(i + 4096, byteLen));
+          bin += String.fromCharCode.apply(null, chunk as any);
+        }
+        return 'i16:' + btoaFn(bin);
+      }
+      if (typeof Buffer !== 'undefined') {
+        return 'i16:' + Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64');
+      }
+      return Array.from(pcm);
+    };
     if (isMixed) {
       // Zoom/Teams/Jitsi ride the WebRTC hook (installRemoteAudioHook, installed pre-nav), which mirrors
       // each remote participant's audio track into w.__tinaCapturedRemoteAudioStreams AND into a hidden
@@ -989,8 +1116,16 @@ export async function startCaptureBridge(
       // DATA". N per-participant tracks behave nothing like one server mix, and the difference
       // decides how a tape may be read. Emitted on the first capture and on every CHANGE, so the
       // fixture carries the shape over time rather than one snapshot taken before everyone arrived.
+      const countAttachedTracks = (): number => {
+        if (!w.__tinaTrackCaps) return 0;
+        let n = 0;
+        for (const e of w.__tinaTrackCaps.values()) {
+          if (e && !e.disposed && (e.node || e.proc)) n++;
+        }
+        return n;
+      };
       const reportPerTrackTopology = (): void => {
-        const n = w.__tinaTrackCaps ? w.__tinaTrackCaps.size : 0;
+        const n = countAttachedTracks();
         if (w.__tinaTrackTopology === n) return;
         w.__tinaTrackTopology = n;
         w.__tinaObservation?.('pertrack', { type: 'pertrack-topology', streams: n, tMs: Date.now() }, Date.now());
@@ -1011,19 +1146,35 @@ export async function startCaptureBridge(
         for (const s of streams) {
           if (!s || w.__tinaTrackCaps.has(s.id)) continue;
           const ch: number = w.__tinaTrackNextCh++;
+          let src: any = null;
+          let entry: Record<string, any> | null = null;
+          const detachWorkletNode = (node: any): void => {
+            if (!node) return;
+            try { if (node.port) node.port.onmessage = null; } catch { /* */ }
+            try { node.disconnect?.(); } catch { /* */ }
+          };
+          const evictEntry = (): void => {
+            if (entry) {
+              entry.disposed = true;
+              detachWorkletNode(entry.node);
+              entry.node = null;
+              try { if (entry.proc) { entry.proc.onaudioprocess = null; entry.proc.disconnect(); entry.proc = null; } } catch { /* */ }
+              if (w.__tinaTrackCaps?.get(s.id) === entry) w.__tinaTrackCaps.delete(s.id);
+            }
+            try { src?.disconnect?.(); } catch { /* */ }
+            reportPerTrackTopology();
+          };
           try {
-            const src = ctx.createMediaStreamSource(s);
-            const proc = ctx.createScriptProcessor(4096, 1, 1);
+            src = ctx.createMediaStreamSource(s);
             let lastFrameEndMs: number | undefined;
             let lastGapReportMs = -Infinity;
             let nextStartSample = 0;
-            proc.onaudioprocess = (e: any): void => {
-              const input = e.inputBuffer.getChannelData(0) as Float32Array;
+            const handleTrackFrame = (input: Float32Array, timeline?: { captureMs: number; startSample: number }): void => {
               const frameMs = (input.length / SR) * 1000;
-              const frameEndMs = w.__tinaTrackEpochMs + performance.now();
-              const ts = frameEndMs - frameMs;
-              const startSample = nextStartSample;
-              nextStartSample += input.length;
+              const frameEndMs = timeline ? timeline.captureMs + frameMs : w.__tinaTrackEpochMs + performance.now();
+              const ts = timeline ? timeline.captureMs : frameEndMs - frameMs;
+              const startSample = timeline ? timeline.startSample : nextStartSample;
+              nextStartSample = startSample + input.length;
               // Callback delivery approximates capture time; it cannot reconstruct audio
               // lost upstream. Report discontinuities before silence gating so they remain
               // distinguishable from a participant simply not speaking.
@@ -1039,7 +1190,7 @@ export async function startCaptureBridge(
               // Quiet audio reaches ASR without becoming new evidence for a speaker name.
               if (maxVal > 0.005) w.__tinaTrackNamer?.markHot(ch, ts, maxVal);
               const name = w.__tinaTrackNamer?.resolve(ch, ts);
-              const arr = Array.from(input);                   // copy — the input buffer is reused
+              const wire = encodePcmWire(input);
               // An UNBOUND channel deliberately crosses with NO name, not with its Speaker A/B/C
               // label: the per-channel lane opens such a turn UNKNOWN and RENAMES it in place the
               // moment the resolver binds (gmeet-pipeline's onset-adopt). Handing it a label instead
@@ -1048,16 +1199,81 @@ export async function startCaptureBridge(
               // that never earns a name; carrying it to the transcript needs the retroactive repaint
               // the transport spine has (stable speaker_key) and the per-channel lane does not — the
               // Commit-B follow-up. Until then it is reported as data on the bind observations.
-              if (name) w.__tinaNamedAudioData(ch, name, arr, ts, undefined, startSample);
-              else w.__tinaPerSpeakerAudioData(ch, arr, ts, startSample);
+              if (name) w.__tinaNamedAudioData(ch, name, wire, ts, undefined, startSample);
+              else w.__tinaPerSpeakerAudioData(ch, wire, ts, startSample);
             };
-            src.connect(proc);
-            proc.connect(ctx.destination);                     // pull the processor (it outputs silence)
-            w.__tinaTrackCaps.set(s.id, { ch, src, proc });
-            w.logBot?.('[pertrack] capturing ch=' + ch + ' (' + w.__tinaTrackCaps.size + ' track(s))');
-            reportPerTrackTopology();
-            w.__tinaRemoteAudioReady?.();
+            entry = { ch, src, proc: null, node: null, mode: 'script-processor', disposed: false };
+            const activeEntry = entry;
+            const attachScriptProcessor = (): void => {
+              if (activeEntry.disposed) return;
+              const proc = ctx.createScriptProcessor(4096, 1, 1);
+              proc.onaudioprocess = (e: any): void => {
+                if (activeEntry.disposed) return;
+                handleTrackFrame(e.inputBuffer.getChannelData(0) as Float32Array);
+              };
+              try {
+                src.connect(proc);
+                proc.connect(ctx.destination);                   // pull the processor (it outputs silence)
+              } catch (connectErr) {
+                try { proc.onaudioprocess = null; proc.disconnect(); } catch { /* */ }
+                throw connectErr;
+              }
+              activeEntry.proc = proc;
+              activeEntry.mode = 'script-processor';
+            };
+            w.__tinaTrackCaps.set(s.id, activeEntry);
+            const canWorklet = Boolean(
+              ctx.audioWorklet
+              && typeof (globalThis as any).AudioWorkletNode === 'function'
+              && typeof w.TinaBrowserUtils?.createPcmCaptureNode === 'function',
+            );
+            if (canWorklet) {
+              activeEntry.mode = 'worklet';
+              w.TinaBrowserUtils.createPcmCaptureNode(
+                ctx,
+                (pcm: Float32Array, tl?: { captureMs: number; startSample: number }) => {
+                  if (!activeEntry.disposed) handleTrackFrame(pcm, tl);
+                },
+                undefined,
+                4096,
+              ).then((node: any) => {
+                if (activeEntry.disposed) {
+                  detachWorkletNode(node);
+                  return;
+                }
+                try {
+                  src.connect(node);
+                  node.connect(ctx.destination);
+                  activeEntry.node = node;
+                } catch (connectErr) {
+                  detachWorkletNode(node);
+                  throw connectErr;
+                }
+                w.logBot?.('[pertrack] capturing ch=' + ch + ' via AudioWorklet (' + countAttachedTracks() + ' track(s))');
+                reportPerTrackTopology();
+                w.__tinaRemoteAudioReady?.();
+              }).catch((workletErr: any) => {
+                if (activeEntry.disposed) return;
+                w.logBot?.('[pertrack] AudioWorklet failed ch=' + ch + ' — falling back to ScriptProcessor: ' + String(workletErr));
+                w.__tinaObservation?.('pertrack', { type: 'pertrack-worklet-fallback', channel: ch, error: String(workletErr), tMs: Date.now() }, Date.now());
+                try {
+                  attachScriptProcessor();
+                  reportPerTrackTopology();
+                  w.__tinaRemoteAudioReady?.();
+                } catch (fbErr: any) {
+                  evictEntry();
+                  w.logBot?.('[pertrack] ScriptProcessor fallback failed ch=' + ch + ': ' + String(fbErr));
+                  w.__tinaObservation?.('pertrack', { type: 'pertrack-capture-failed', channel: ch, error: String(fbErr), tMs: Date.now() }, Date.now());
+                }
+              });
+            } else {
+              attachScriptProcessor();
+              w.logBot?.('[pertrack] capturing ch=' + ch + ' (' + countAttachedTracks() + ' track(s))');
+              reportPerTrackTopology();
+              w.__tinaRemoteAudioReady?.();
+            }
           } catch (e: any) {
+            evictEntry();
             // A track we could not tap is a participant we cannot hear — a fault, and one that only
             // this line ever sees. It crosses as data for the same reason the watcher's no-signal
             // observation does: absence of an expected signal is itself a reportable state.
@@ -1199,10 +1415,12 @@ export async function startCaptureBridge(
           } catch { /* a stream may not be connectable yet */ }
         }
         if (!w.__tinaMixedCapture && w.__tinaMixSeen.size && w.TinaBrowserUtils?.createMixedAudioCapture) {
+          const mixGen = (w.__tinaMixGen = (w.__tinaMixGen || 0) + 1);
           w.__tinaMixedCapture = true; // guard re-entry while the async create resolves
           // Meter the mix as it is captured: the silence verdict above needs to know whether the
           // stream we PICKED ever carried sound, and this callback is the only place that sees it.
           const meterAndForward = (pcm: Float32Array, tsMs?: number, startSample?: number): void => {
+            if (w.__tinaMixGen !== mixGen) return;
             if (w.__tinaMixCaptureStartedMs === undefined || w.__tinaMixCaptureStartedMs === null) {
               w.__tinaMixCaptureStartedMs = Date.now();
             }
@@ -1219,10 +1437,27 @@ export async function startCaptureBridge(
             // domain as the hints' tMs). Passing that through (not Node RECEIPT time, and not Date.now() at
             // callback time which still carries the ~256ms ScriptProcessor buffer latency) is what lets the
             // speaker-hint binder align frames to hints; without it ~3/4 of hints missed → misattribution.
-            w.__tinaPerSpeakerAudioData(0, Array.from(pcm), tsMs, startSample);
+            w.__tinaPerSpeakerAudioData(0, encodePcmWire(pcm), tsMs, startSample);
           };
-          Promise.resolve(w.TinaBrowserUtils.createMixedAudioCapture(w.__tinaMixDest.stream, meterAndForward))
+          const createMixedWorkletNode = typeof w.TinaBrowserUtils?.createPcmCaptureNode === 'function'
+            ? (audioCtx: any, onPcm: any) => w.TinaBrowserUtils.createPcmCaptureNode(audioCtx, onPcm, undefined, 4096)
+            : undefined;
+          Promise.resolve(w.TinaBrowserUtils.createMixedAudioCapture(
+            w.__tinaMixDest.stream,
+            meterAndForward,
+            {
+              replay: false,
+              ...(createMixedWorkletNode ? { createCaptureNode: createMixedWorkletNode } : {}),
+              log: (m: string) => w.logBot?.('[mixed] ' + m),
+            },
+          ))
             .then((cap: any) => {
+              // If stop() or restartMixedCapture() fired while AudioWorklet addModule was pending,
+              // tear down the newly-created capture immediately so its AudioContext cannot leak.
+              if (w.__tinaMixGen !== mixGen) {
+                try { if (cap && typeof cap.stop === 'function') cap.stop(); } catch { /* */ }
+                return null;
+              }
               w.__tinaMixedCapture = cap;
               // THE CLOCK STARTS WHEN CAPTURE STARTS, NOT WHEN AUDIO ARRIVES.
               //
@@ -1241,10 +1476,21 @@ export async function startCaptureBridge(
               return cap?.start?.();
             })
             .then(async () => {
+              if (w.__tinaMixGen !== mixGen) return;
               await w.__tinaRemoteAudioReady?.();
               w.logBot?.('[mixed] capture started over ' + w.__tinaMixSeen.size + ' stream(s)');
             })
-            .catch((e: any) => { w.__tinaMixedCapture = null; w.logBot?.('[mixed] capture start failed: ' + String(e)); });
+            .catch((e: any) => {
+              if (w.__tinaMixGen === mixGen) {
+                try {
+                  if (w.__tinaMixedCapture && typeof w.__tinaMixedCapture.stop === 'function') {
+                    w.__tinaMixedCapture.stop();
+                  }
+                } catch { /* */ }
+                w.__tinaMixedCapture = null;
+              }
+              w.logBot?.('[mixed] capture start failed: ' + String(e));
+            });
         }
       };
       setupMix();
@@ -1444,10 +1690,11 @@ export async function startCaptureBridge(
               }
             }
           }
+          const wire = encodePcmWire(pcm);
           if (glow) {
-            w.__tinaNamedAudioData(index, glow, Array.from(pcm),captureMs,participantId,timeline?.startSample);
+            w.__tinaNamedAudioData(index, glow, wire, captureMs, participantId, timeline?.startSample);
           }
-          else w.__tinaPerSpeakerAudioData(index, Array.from(pcm),captureMs,timeline?.startSample);
+          else w.__tinaPerSpeakerAudioData(index, wire, captureMs, timeline?.startSample);
         },
       });
       await w.__tinaGmeetCapture.start();
@@ -1475,8 +1722,9 @@ export async function startCaptureBridge(
   return async () => {
     if (countersTimer) clearInterval(countersTimer);
     activity?.unavailable();
-    await page.evaluate(() => {
+    await evaluateMainWorld(page, () => {
       const w = (globalThis as any) as Record<string, any>;
+      try { w.__tinaFlushLogBot?.(); } catch { /* flush trailing buffered console lines */ }
       try { w.__tinaGmeetCapture?.stop?.(); } catch { /* best-effort */ }
       try { if (w.__tinaTeamsHealthTimer) { (globalThis as any).clearInterval(w.__tinaTeamsHealthTimer); w.__tinaTeamsHealthTimer = null; } } catch { /* */ }
       try { w.__tinaTeamsSpeakers?.destroy?.(); w.__tinaTeamsSpeakers = null; } catch { /* best-effort */ }
@@ -1494,13 +1742,22 @@ export async function startCaptureBridge(
       try {
         if (w.__tinaTrackCaps) {
           for (const e of w.__tinaTrackCaps.values()) {
-            try { if (e?.proc) { e.proc.disconnect(); e.proc.onaudioprocess = null; } e?.src?.disconnect(); } catch { /* */ }
+            try {
+              if (e) e.disposed = true;
+              if (e?.node) { if (e.node.port) e.node.port.onmessage = null; e.node.disconnect(); }
+              if (e?.proc) { e.proc.disconnect(); e.proc.onaudioprocess = null; }
+              e?.src?.disconnect();
+            } catch { /* */ }
           }
           w.__tinaTrackCaps = null;
         }
       } catch { /* best-effort */ }
       try { w.__tinaTrackCtx?.close?.(); w.__tinaTrackCtx = null; } catch { /* best-effort */ }
-      try { if (w.__tinaMixedCapture && typeof w.__tinaMixedCapture.stop === 'function') w.__tinaMixedCapture.stop(); } catch { /* best-effort */ }
+      try {
+        w.__tinaMixGen = (w.__tinaMixGen || 0) + 1;
+        if (w.__tinaMixedCapture && typeof w.__tinaMixedCapture.stop === 'function') w.__tinaMixedCapture.stop();
+        w.__tinaMixedCapture = null;
+      } catch { /* best-effort */ }
       try { w.__tinaMixCtx?.close?.(); } catch { /* best-effort */ }
       try { if (w.__tinaGmeetHealthTimer) { (globalThis as any).clearInterval(w.__tinaGmeetHealthTimer); w.__tinaGmeetHealthTimer = null; } } catch { /* */ }
       try { w.__tinaGmeetSpeakers?.destroy?.(); w.__tinaGmeetSpeakers = null; } catch { /* best-effort */ }
@@ -1519,9 +1776,10 @@ export async function startCaptureBridge(
  * closing page just rejects the evaluate. Returns whether a restart was actually requested.
  */
 export async function restartMixedCapture(page: Page): Promise<boolean> {
-  return await page.evaluate(() => {
+  return await evaluateMainWorld<boolean>(page, () => {
     const w = (globalThis as any) as Record<string, any>;
     if (!w.__tinaMixRescan) return false;   // not the mixed lane (or the bridge is already torn down)
+    w.__tinaMixGen = (w.__tinaMixGen || 0) + 1;
     try {
       if (w.__tinaMixedCapture && typeof w.__tinaMixedCapture.stop === 'function') w.__tinaMixedCapture.stop();
     } catch { /* best-effort: the guard re-runs if this did not take */ }
@@ -1565,7 +1823,7 @@ export async function startRecording(page: Page, inv: Invocation, recording: Bot
   }).catch((e: Error) => { if (!String(e.message).includes('already registered')) throw e; });
 
   // Page-side: start the generic recording tap (finds + combines the page audio elements).
-  await page.evaluate(async (timesliceMs) => {
+  await evaluateMainWorld(page, async (timesliceMs) => {
     const w = (globalThis as any) as Record<string, any>;
     if (w.TinaBrowserUtils?.createRecordingTap && !w.__tinaRecordingTap) {
       w.__tinaRecordingTap = w.TinaBrowserUtils.createRecordingTap({
@@ -1582,7 +1840,7 @@ export async function startRecording(page: Page, inv: Invocation, recording: Bot
 
   // Stop fn: stop the recorder so it flushes the final (isFinal) chunk → master assembly.
   return async () => {
-    await page.evaluate(async () => {
+    await evaluateMainWorld(page, async () => {
       const w = (globalThis as any) as Record<string, any>;
       try { await w.__tinaRecordingTap?.stop?.(); } catch { /* best-effort */ }
     }).catch(() => { /* page already gone */ });

@@ -36,7 +36,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launchPersistentBrowser, type BrowserContext } from '@tina/remote-browser';
-import { startCaptureBridge } from './capture-bridge.js';
+import { evaluateMainWorld, startCaptureBridge } from './capture-bridge.js';
 import type { BotPipeline, HintCounters } from './pipeline.js';
 import type { Invocation } from './config.js';
 
@@ -104,9 +104,9 @@ async function main(): Promise<void> {
     // SAME prebuilt bundle into the fixture document directly (identical bytes).
     await page.addScriptTag({ path: BUNDLE });
     // tsx transpiles this test with esbuild keepNames, whose `__name` helper leaks into
-    // page.evaluate-serialized functions; shim it page-side so the REAL bridge code runs
-    // unmodified under the test runner.
-    await page.evaluate('globalThis.__name = globalThis.__name || ((t, v) => t);');
+    // page.evaluate-serialized functions; shim it in MAIN world (isolatedContext=false under
+    // Patchright) so the REAL bridge code runs unmodified under the test runner.
+    await evaluateMainWorld(page, 'globalThis.__name = globalThis.__name || ((t, v) => t);');
     const stop = await startCaptureBridge(page, inv, pipeline);
 
     // The voice bar animates: 10 inline-style updates at 150ms, exactly as a
@@ -117,8 +117,8 @@ async function main(): Promise<void> {
       await sleep(150);
     }
     await sleep(1500);   // silence: the hold expires, the turn closes
-    // Read health over the real bundle before teardown.
-    const health = JSON.parse(String(await page.evaluate('JSON.stringify(globalThis.__tinaTeamsSpeakers.health())')));
+    // Read health over the real bundle before teardown (MAIN world under Patchright).
+    const health = JSON.parse(String(await evaluateMainWorld(page, 'JSON.stringify(globalThis.__tinaTeamsSpeakers.health())')));
     await stop();
 
     // ── 3) the assertions ──

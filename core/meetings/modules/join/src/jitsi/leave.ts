@@ -2,6 +2,7 @@ import { Page } from "playwright";
 import { log, logJSON, callLeaveCallback, stopJitsiRecording } from "../_host";
 import { BotConfig } from "../_host";
 import { jitsiHangupButtonSelectors } from "./selectors";
+import { evaluateMainWorld } from "../shared/main-world";
 
 export async function leaveJitsiMeeting(
   page: Page | null,
@@ -35,7 +36,7 @@ export async function leaveJitsiMeeting(
     // Preferred: the app's own hangup — tears the conference down exactly as the
     // red button does (XMPP presence out + WebRTC close), immune to toolbar DOM
     // drift and to the moderator hangup MENU (leave vs end-for-all) some builds show.
-    const viaApp = await page.evaluate(async () => {
+    const viaApp = await evaluateMainWorld<boolean>(page, async () => {
       try {
         const app = (globalThis as any).APP;
         if (app?.conference?.hangup) { await app.conference.hangup(); return true; }

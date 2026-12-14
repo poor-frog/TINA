@@ -51,7 +51,7 @@ export const JOIN_BROWSER_ARGS: readonly string[] = [
   // AWS Fargate provides only 64 MiB /dev/shm with no shm_size override; route Chromium shared
   // memory through /tmp so long/multi-participant meetings do not crash the renderer tab.
   "--disable-dev-shm-usage",
-  "--disable-features=IsolateOrigins,site-per-process",
+  "--disable-features=IsolateOrigins,site-per-process,VizDisplayCompositor",
   "--disable-infobars",
   "--disable-gpu",
   // Collapse Chromium's gpu-process work into the renderer — no separate
@@ -69,7 +69,6 @@ export const JOIN_BROWSER_ARGS: readonly string[] = [
   "--autoplay-policy=no-user-gesture-required",
   "--use-file-for-fake-video-capture=/dev/null",
   "--disable-blink-features=AutomationControlled",
-  "--disable-features=VizDisplayCompositor",
   "--disable-site-isolation-trials",
 ];
 

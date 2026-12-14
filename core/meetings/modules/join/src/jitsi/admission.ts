@@ -4,6 +4,7 @@ import { BotConfig } from "../_host";
 import { checkEscalation, triggerEscalation, getEscalationExtensionMs } from "../shared/escalation";
 import { fillPasswordPromptIfPresent } from "./password";
 import { AdmissionError } from "../shared/admission";
+import { evaluateMainWorld } from "../shared/main-world";
 import {
   jitsiHangupButtonSelectors,
   jitsiConferenceIndicators,
@@ -18,13 +19,13 @@ import {
  *  jitsi-meet exposes the APP global on every stock deployment; "no-api" = a custom
  *  build stripped it, so the caller falls back to DOM signals. */
 export async function getAppJoinedState(page: Page): Promise<"joined" | "not-joined" | "no-api"> {
-  return await page.evaluate(() => {
+  return await evaluateMainWorld<"joined" | "not-joined" | "no-api">(page, () => {
     try {
       const app = (globalThis as any).APP;
       if (app?.conference?.isJoined) return app.conference.isJoined() === true ? "joined" : "not-joined";
       return "no-api";
     } catch { return "no-api"; }
-  }).catch(() => "no-api") as "joined" | "not-joined" | "no-api";
+  }).catch(() => "no-api");
 }
 
 /** A fresh meet.jit.si room is members-only until a moderator arrives: the conference join fails
@@ -36,24 +37,74 @@ export async function getAppJoinedState(page: Page): Promise<"joined" | "not-joi
  *  navigation (from join.ts) so the event is never missed; the flag lives on the page object. */
 const MEMBERS_ONLY_RE = /conference\.connectionError\.membersOnly|MEMBERS_ONLY/i;
 
-export function attachMembersOnlyWatch(page: Page): void {
+export async function attachMembersOnlyWatch(page: Page): Promise<void> {
   const p = page as any;
   if (p.__tinaMembersOnlyWatch) return; // idempotent per page
   p.__tinaMembersOnlyWatch = true;
-  page.on("console", (msg) => {
-    try { if (MEMBERS_ONLY_RE.test(msg.text())) p.__tinaMembersOnly = true; } catch { /* noop */ }
-  });
+  if (typeof p.on === "function") {
+    page.on("console", (msg) => {
+      try { if (MEMBERS_ONLY_RE.test(msg.text())) p.__tinaMembersOnly = true; } catch { /* noop */ }
+    });
+  }
+  // Patchright disables CDP Runtime.enable, so JS console.* calls do not emit page.on("console").
+  // Bridge the MEMBERS_ONLY signal via exposeFunction + addInitScript so meet.jit.si lobby detection
+  // (#592) still latches before navigation without re-enabling Runtime.enable.
+  if (typeof p.exposeFunction === "function" && typeof p.addInitScript === "function") {
+    await page.exposeFunction("__tinaJitsiMembersOnly", () => {
+      p.__tinaMembersOnly = true;
+    }).catch(() => { /* already registered or unsupported by stub */ });
+    await page.addInitScript(() => {
+      const w = globalThis as any;
+      if (w.__tinaJitsiMembersOnlyPatched) return;
+      w.__tinaJitsiMembersOnlyPatched = true;
+      const re = /conference\.connectionError\.membersOnly|MEMBERS_ONLY/i;
+      for (const level of ["log", "info", "warn", "error"] as const) {
+        const orig = w.console?.[level];
+        if (typeof orig !== "function") continue;
+        const wrapped = function (this: unknown, ...args: unknown[]) {
+          try {
+            const text = args.map((a) => {
+              if (typeof a === "string") return a;
+              if (a && typeof a === "object" && typeof (a as any).message === "string") return (a as any).message;
+              try { return String(a); } catch { return ""; }
+            }).join(" ");
+            if (re.test(text)) {
+              w.__tinaJitsiMembersOnlySeen = true;
+              if (typeof w.__tinaJitsiMembersOnly === "function") {
+                Promise.resolve(w.__tinaJitsiMembersOnly()).catch(() => {});
+              }
+            }
+          } catch { /* never interfere with page console */ }
+          return orig.apply(this, args);
+        };
+        try { (wrapped as any).toString = orig.toString.bind(orig); } catch { /* */ }
+        w.console[level] = wrapped;
+      }
+    }).catch(() => { /* best-effort */ });
+  }
 }
 
-function membersOnlyLatched(page: Page): boolean {
-  return (page as any).__tinaMembersOnly === true;
+/** Check whether MEMBERS_ONLY was latched via page.on('console'), __tinaJitsiMembersOnly,
+ *  or the Patchright MAIN-world initScript flag (before exposeFunction attaches). */
+export async function isMembersOnlyLatched(page: Page): Promise<boolean> {
+  if ((page as any).__tinaMembersOnly === true) return true;
+  if (typeof (page as any)?.evaluate !== "function") return false;
+  const seen = await evaluateMainWorld<boolean>(
+    page,
+    () => (globalThis as any).__tinaJitsiMembersOnlySeen === true,
+  ).catch(() => false);
+  if (seen === true) {
+    (page as any).__tinaMembersOnly = true;
+    return true;
+  }
+  return false;
 }
 
 /** The app's own lobby verdict via redux — a secondary signal (self-hosted / explicit-Lobby
  *  deployments where the store IS populated). On stock meet.jit.si the members-only latch above
  *  is the primary signal; this returns "no-api" pre-admission when the store isn't wired. */
 export async function getLobbyState(page: Page): Promise<"lobby" | "not-lobby" | "no-api"> {
-  return await page.evaluate(() => {
+  return await evaluateMainWorld<"lobby" | "not-lobby" | "no-api">(page, () => {
     try {
       const app = (globalThis as any).APP;
       const state = app?.store?.getState?.();
@@ -64,7 +115,7 @@ export async function getLobbyState(page: Page): Promise<"lobby" | "not-lobby" |
       if (lobby && lobby.knocking) return "lobby"; // explicit Lobby feature: knocking to be let in
       return "not-lobby";
     } catch { return "no-api"; }
-  }).catch(() => "no-api") as "lobby" | "not-lobby" | "no-api";
+  }).catch(() => "no-api");
 }
 
 /** The hangup control is footer-only — never rendered on the prejoin or lobby screens. */
@@ -119,7 +170,7 @@ async function isInLobby(page: Page): Promise<boolean> {
     // Authoritative first: the members-only conference-failure latched from the page console.
     // Reliable even on the blank/error render where the DOM affordances never appear — the
     // render that made a real lobby look like "unknown" and took the broken escalation path (#592).
-    if (membersOnlyLatched(page)) return true;
+    if (await isMembersOnlyLatched(page)) return true;
 
     // Secondary: the app's own redux lobby verdict (self-hosted / explicit-Lobby deployments).
     if ((await getLobbyState(page)) === "lobby") return true;

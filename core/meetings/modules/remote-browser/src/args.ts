@@ -35,12 +35,11 @@ export function getAuthenticatedBrowserArgs(): string[] {
     '--disable-blink-features=AutomationControlled',
     '--disable-infobars',
     '--disable-gpu',
-    '--disable-features=IsolateOrigins,site-per-process',
+    '--disable-features=IsolateOrigins,site-per-process,VizDisplayCompositor',
     '--disable-site-isolation-trials',
     '--in-process-gpu',
     '--use-fake-ui-for-media-stream',
     '--use-file-for-fake-video-capture=/dev/null',
-    '--disable-features=VizDisplayCompositor',
     '--password-store=basic',
   ];
 }

@@ -17,6 +17,14 @@ console.log("\n=== 1. Default pin: en-US ===");
   const args = getJoinBrowserArgs();
   assert(args.includes("--lang=en-US"), "getJoinBrowserArgs() carries --lang=en-US by default");
   assert(args.includes("--accept-lang=en-US,en"), "getJoinBrowserArgs() carries --accept-lang=en-US,en by default");
+  const featureFlags = args.filter((a) => a.startsWith("--disable-features="));
+  assert(
+    featureFlags.length === 1
+      && featureFlags[0].includes("IsolateOrigins")
+      && featureFlags[0].includes("site-per-process")
+      && featureFlags[0].includes("VizDisplayCompositor"),
+    `getJoinBrowserArgs() coalesces --disable-features into one flag: ${JSON.stringify(featureFlags)}`,
+  );
 }
 
 console.log("\n=== 2. Negative control: the knob really drives it (A2) ===");

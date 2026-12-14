@@ -8,7 +8,7 @@ import {createTtsPlayback} from '/app/core/meetings/services/bot/dist/tts-playba
 
 const pactl=(...args)=>execFileSync('pactl',args,{encoding:'utf8'}).trim();
 const require=createRequire('/app/core/meetings/modules/remote-browser/package.json');
-const {chromium}=require('playwright-extra');
+const {chromium}=require('patchright');
 const server=http.createServer((_,res)=>res.end('<!doctype html><title>Local audio probe</title>'));
 await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
 let context;

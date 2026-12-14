@@ -15,7 +15,7 @@
  * Run: npx tsx src/jitsi/admission.test.ts
  */
 
-import { getLobbyState, waitForJitsiMeetingAdmission } from "./admission";
+import { attachMembersOnlyWatch, getLobbyState, isMembersOnlyLatched, waitForJitsiMeetingAdmission } from "./admission";
 import { AdmissionError } from "../shared/admission";
 
 let passed = 0;
@@ -69,6 +69,51 @@ async function main() {
   check("outcome = 'lobby_timeout'",
     caught instanceof AdmissionError && caught.outcome === "lobby_timeout",
     caught instanceof AdmissionError ? caught.outcome : "n/a");
+
+  console.log("\n=== attachMembersOnlyWatch — Patchright exposeFunction + addInitScript fallback ===");
+  {
+    const exposed = new Map<string, (...args: any[]) => any>();
+    let initFn: (() => void) | null = null;
+    const patchrightStubPage: any = {
+      on() { /* Patchright does not fire JS console events here */ },
+      async exposeFunction(name: string, fn: (...args: any[]) => any) { exposed.set(name, fn); },
+      async addInitScript(fn: () => void) { initFn = fn; },
+      async evaluate(fn: any, arg?: any) { return fn(arg); },
+      async waitForTimeout(_ms: number) {},
+    };
+    await attachMembersOnlyWatch(patchrightStubPage);
+    check("attachMembersOnlyWatch registers __tinaJitsiMembersOnly binding + initScript",
+      exposed.has("__tinaJitsiMembersOnly") && typeof initFn === "function");
+    const origLog = console.log;
+    const prevPatched = (globalThis as any).__tinaJitsiMembersOnlyPatched;
+    const prevSeen = (globalThis as any).__tinaJitsiMembersOnlySeen;
+    const prevBinding = (globalThis as any).__tinaJitsiMembersOnly;
+    try {
+      delete (globalThis as any).__tinaJitsiMembersOnlyPatched;
+      delete (globalThis as any).__tinaJitsiMembersOnlySeen;
+      delete (globalThis as any).__tinaJitsiMembersOnly; // simulate Patchright before first MAIN-world evaluate
+      setApp({ membersOnly: null, knocking: false });
+      initFn!();
+      console.log("conference.connectionError.membersOnly room@lobby.meet.jit.si");
+      check("JS console.log MEMBERS_ONLY latches via isMembersOnlyLatched even before exposeFunction binds",
+        (globalThis as any).__tinaJitsiMembersOnlySeen === true
+          && (await isMembersOnlyLatched(patchrightStubPage)) === true);
+      check("getLobbyState stays pure Redux ('not-lobby') and is not poisoned by sticky console latch",
+        (await getLobbyState(patchrightStubPage)) === "not-lobby");
+      (globalThis as any).__tinaJitsiMembersOnly = exposed.get("__tinaJitsiMembersOnly");
+      console.log("conference.connectionError.membersOnly room2@lobby.meet.jit.si");
+      check("JS console.log MEMBERS_ONLY also invokes __tinaJitsiMembersOnly once bound",
+        patchrightStubPage.__tinaMembersOnly === true);
+    } finally {
+      console.log = origLog;
+      if (prevPatched === undefined) delete (globalThis as any).__tinaJitsiMembersOnlyPatched;
+      else (globalThis as any).__tinaJitsiMembersOnlyPatched = prevPatched;
+      if (prevSeen === undefined) delete (globalThis as any).__tinaJitsiMembersOnlySeen;
+      else (globalThis as any).__tinaJitsiMembersOnlySeen = prevSeen;
+      if (prevBinding === undefined) delete (globalThis as any).__tinaJitsiMembersOnly;
+      else (globalThis as any).__tinaJitsiMembersOnly = prevBinding;
+    }
+  }
 
   delete (globalThis as any).APP;
   console.log(`\n=== summary: ${passed} passed, ${failed} failed ===`);

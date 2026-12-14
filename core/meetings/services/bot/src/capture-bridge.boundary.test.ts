@@ -19,13 +19,23 @@
  */
 import { execSync } from 'node:child_process';
 import http, { type ServerResponse } from 'node:http';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
+import { inflateRawSync } from 'node:zlib';
 import { launchPersistentBrowser, type BrowserContext } from '@tina/remote-browser';
-import { buildBotBrowserArgs, createSpeakController, shouldPersistAuthSession, startCaptureBridge } from './capture-bridge.js';
+import { attachMembersOnlyWatch, getLobbyState, isMembersOnlyLatched } from '@tina/join';
+import {
+  buildBotBrowserArgs,
+  createSpeakController,
+  evaluateMainWorld,
+  PAGE_FAULT_AND_CONSOLE_INIT_SCRIPT,
+  shouldPersistAuthSession,
+  startCaptureBridge,
+} from './capture-bridge.js';
+import { createJoinTracer, uploadJoinTrace } from './join-trace.js';
 import type { BotPipeline, HintCounters } from './pipeline.js';
 import type { Invocation } from './config.js';
 import { createTtsPlayback, type TtsPlayback } from './tts-playback.js';
@@ -199,9 +209,11 @@ async function main(): Promise<void> {
     process.exit(failed === 0 ? 0 : 1);
   }
   try {
-    await context.addInitScript({ path: BUNDLE });
+    // Register logBot BEFORE addInitScript — mirrors launchBrowser() registration order under Patchright.
     const pageLogs: string[] = [];
     await context.exposeFunction('logBot', (m: string) => pageLogs.push(String(m)));
+    await context.addInitScript(PAGE_FAULT_AND_CONSOLE_INIT_SCRIPT);
+    await context.addInitScript({ path: BUNDLE });
 
     // The REAL bridge over a stub pipeline capturing what crosses the boundary.
     const hints: { name: string; tMs: number; isEnd?: boolean }[] = [];
@@ -222,9 +234,13 @@ async function main(): Promise<void> {
     // addInitScript injects on a real navigation).
     await page.addScriptTag({ path: BUNDLE });
     // tsx transpiles this test with esbuild keepNames, whose `__name` helper leaks into
-    // page.evaluate-serialized functions; shim it page-side so the REAL bridge code
-    // (which ships helper-free via tsc) runs unmodified under the test runner.
-    await page.evaluate('globalThis.__name = globalThis.__name || ((t, v) => t);');
+    // page.evaluate-serialized functions; shim it in MAIN world (isolatedContext=false under
+    // Patchright) so the REAL bridge code (which ships helper-free via tsc) runs unmodified.
+    await evaluateMainWorld(page, 'globalThis.__name = globalThis.__name || ((t, v) => t);');
+    const webdriverFlag = await evaluateMainWorld(page, () => (globalThis as any).navigator?.webdriver);
+    check('patchright masks navigator.webdriver in MAIN world', webdriverFlag === false, String(webdriverFlag));
+    const hasMainUtils = await evaluateMainWorld(page, () => typeof (globalThis as any).TinaBrowserUtils === 'object');
+    check('MAIN-world evaluate sees window.TinaBrowserUtils under Patchright', hasMainUtils === true, String(hasMainUtils));
     const stop = await startCaptureBridge(page, inv, pipeline);
 
     // Fixture drives the speaking signal: occlusion class ON (start) → OFF (end).
@@ -248,6 +264,191 @@ async function main(): Promise<void> {
     check('bot self-name and the signal-less 1:1 tile emit NO hints',
       !hints.some((h) => h.name.includes('TINA') || h.name === 'Bob OneToOne'), JSON.stringify(hints));
     check('pipeline-received counter moved with the arrivals', hintCounters.received === hints.length && hintCounters.received > 0, JSON.stringify(hintCounters));
+
+    // ── 4) real HTTP page.goto + addInitScript + Patchright JS console & Jitsi MEMBERS_ONLY bridge ──
+    const httpServer = http.createServer((_, res) => {
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end(`<!doctype html><html><head></head><body><script>
+        window.__httpMainUtils = typeof window.TinaBrowserUtils === 'object';
+        console.error('[gmeet-capture] worklet init failed: simulated-http-probe');
+        console.log('conference.connectionError.membersOnly room@lobby.meet.jit.si');
+      </script></body></html>`);
+    });
+    await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', resolve));
+    const httpUrl = `http://127.0.0.1:${(httpServer.address() as AddressInfo).port}/`;
+    const httpPage = await context.newPage();
+    try {
+      await attachMembersOnlyWatch(httpPage);
+      await httpPage.goto(httpUrl, { waitUntil: 'load' });
+      // First MAIN-world evaluate mirrors startCaptureBridge / isMembersOnlyLatched: triggers Patchright
+      // to attach exposed bindings to MAIN world and flushes buffered document-start console/fault lines.
+      const membersOnlyLatched = await isMembersOnlyLatched(httpPage);
+      const lobbyVerdict = await getLobbyState(httpPage);
+      const httpProbe = await evaluateMainWorld(httpPage, () => {
+        (globalThis as any).__tinaFlushLogBot?.();
+        return {
+          hasUtils: (globalThis as any).__httpMainUtils === true,
+          hasLogBot: typeof (globalThis as any).logBot === 'function',
+        };
+      });
+      await sleep(150);
+      // Verify a rejecting logBot never triggers an unhandledrejection feedback loop.
+      const rejectionLoopCount = await evaluateMainWorld(httpPage, async () => {
+        let calls = 0;
+        const orig = (globalThis as any).logBot;
+        (globalThis as any).logBot = () => { calls++; return Promise.reject(new Error('bridge closed')); };
+        console.error('[gmeet-capture] reject-loop-probe');
+        await new Promise((r) => setTimeout(r, 80));
+        (globalThis as any).logBot = orig;
+        return calls;
+      });
+      check('real HTTP page.goto injects window.TinaBrowserUtils via addInitScript in MAIN world',
+        httpProbe.hasUtils === true, JSON.stringify(httpProbe));
+      check('logBot is callable in MAIN world on first MAIN-world evaluate after HTTP navigation',
+        httpProbe.hasLogBot === true, JSON.stringify(httpProbe));
+      check('Patchright JS console tee buffers and forwards document-start capture/error lines to logBot',
+        pageLogs.some((l) => l.includes('[page-console:error]') && l.includes('simulated-http-probe')),
+        JSON.stringify(pageLogs.slice(-8)));
+      check('Jitsi isMembersOnlyLatched latches document-start MEMBERS_ONLY while getLobbyState stays pure Redux',
+        membersOnlyLatched === true && lobbyVerdict === 'no-api',
+        JSON.stringify({ membersOnlyLatched, lobbyVerdict }));
+      check('rejecting logBot promise never triggers an unhandledrejection feedback loop',
+        rejectionLoopCount === 1,
+        String(rejectionLoopCount));
+    } finally {
+      await httpPage.close().catch(() => { /* best-effort */ });
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    }
+
+    // ── 5) real Patchright join-trace capture + fail-closed sanitization + multipart zip upload ──
+    const traceUploads: Buffer[] = [];
+    const traceServer = http.createServer((req, res) => {
+      if (req.url === '/upload') {
+        const chunks: Buffer[] = [];
+        req.on('data', (c) => chunks.push(c));
+        req.on('end', () => {
+          traceUploads.push(Buffer.concat(chunks));
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ status: 'stored', storage_path: 'signal/1/42/conn-trace/join-trace.zip' }));
+        });
+        return;
+      }
+      if (req.url === '/app.css') {
+        res.writeHead(200, { 'content-type': 'text/css' });
+        res.end('body { background: #111; }');
+        return;
+      }
+      if (req.url === '/tok') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ access_token: 'live-resp-json-secret-444' }));
+        return;
+      }
+      res.setHeader('Set-Cookie', 'SID=live-cookie-secret-555');
+      res.writeHead(200, { 'content-type': 'text/html' });
+      res.end(`<!doctype html><html><head><meta name="csrf-token" content="live-meta-csrf-222"><link rel="stylesheet" href="/app.css"></head><body>
+        <h1>Join Screen</h1>
+        <input type="hidden" name="SAMLResponse" value="live-hidden-saml-111" />
+        <input id="pw" type="password" />
+        <button id="go">Join</button>
+        <script>
+          fetch('/tok');
+          fetch('/api', {
+            method: 'POST',
+            headers: { 'Authorization': 'Bearer live-bearer-secret-666', 'Content-Type': 'text/plain' },
+            body: 'live-post-secret-777',
+          });
+        </script>
+      </body></html>`);
+    });
+    await new Promise<void>((resolve) => traceServer.listen(0, '127.0.0.1', resolve));
+    const tracePort = (traceServer.address() as AddressInfo).port;
+    const tracePage = await context.newPage();
+    try {
+      const traceInv: Invocation = {
+        platform: 'teams',
+        meetingUrl: `http://127.0.0.1:${tracePort}/join?p=p4ss&pwd=live-url-pwd-888#id_token=live-hash-secret-333`,
+        botName: 'TINA',
+        passcode: '1234',
+        connectionId: 'conn-trace',
+        meeting_id: 42,
+        redisUrl: 'redis://127.0.0.1:6379',
+        internalSecret: 'internal-upload-secret-111',
+        recordingUploadUrl: `http://127.0.0.1:${tracePort}/upload`,
+      };
+      const tracer = createJoinTracer(context, traceInv, { env: {} });
+      await tracer.start();
+      await tracePage.goto(traceInv.meetingUrl!, { waitUntil: 'networkidle' });
+      await tracePage.fill('#pw', '1234');
+      await tracePage.click('#go');
+      const saved = await tracer.finish('save', { outcome: 'error', reason: 'simulated join failure' });
+      const zipBuf = saved ? readFileSync(saved.path) : Buffer.alloc(0);
+      // Inflate EVERY non-JPEG entry in the real Patchright sanitized zip to prove zero leaks across
+      // trace.trace (incl. frame-snapshot & log URLs), trace.network, and all resources/* files.
+      const entryNames: string[] = [];
+      let allDecompressed = '';
+      if (zipBuf.length >= 22) {
+        const eocd = zipBuf.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+        const count = zipBuf.readUInt16LE(eocd + 10);
+        let pos = zipBuf.readUInt32LE(eocd + 16);
+        for (let i = 0; i < count; i++) {
+          const method = zipBuf.readUInt16LE(pos + 10);
+          const compSize = zipBuf.readUInt32LE(pos + 20);
+          const nameLen = zipBuf.readUInt16LE(pos + 28);
+          const extraLen = zipBuf.readUInt16LE(pos + 30);
+          const commentLen = zipBuf.readUInt16LE(pos + 32);
+          const localOff = zipBuf.readUInt32LE(pos + 42);
+          const name = zipBuf.subarray(pos + 46, pos + 46 + nameLen).toString('utf8');
+          pos += 46 + nameLen + extraLen + commentLen;
+          entryNames.push(name);
+          const lName = zipBuf.readUInt16LE(localOff + 26);
+          const lExtra = zipBuf.readUInt16LE(localOff + 28);
+          const comp = zipBuf.subarray(localOff + 30 + lName + lExtra, localOff + 30 + lName + lExtra + compSize);
+          const raw = method === 0 ? comp : inflateRawSync(comp);
+          if (!/\.(jpe?g|png|webp|gif)$/i.test(name)) {
+            allDecompressed += raw.toString('utf8') + '\n';
+          }
+        }
+      }
+      const leaks = [
+        'live-cookie-secret-555',
+        'live-bearer-secret-666',
+        'live-post-secret-777',
+        'live-url-pwd-888',
+        'live-hash-secret-333',
+        'live-resp-json-secret-444',
+        'live-meta-csrf-222',
+        'live-hidden-saml-111',
+        'p=p4ss',
+        '"__playwright_value_":"1234"',
+        '"__playwright_value__":"1234"',
+        '"value":"1234"',
+        'fill("1234")',
+      ].filter((s) => allDecompressed.includes(s));
+      const tracePath = saved?.path ?? '';
+      const up = await uploadJoinTrace(saved, { inv: traceInv });
+      const uploadBody = traceUploads[0]?.toString('latin1') ?? '';
+
+      check('real Patchright join trace keeps screenshots + CSS and scrubs cookies, tokens, hash, ?p=, JSON responses & short passcodes',
+        saved !== null
+        && entryNames.includes('trace.trace')
+        && entryNames.includes('trace.network')
+        && entryNames.some((n) => n.endsWith('.jpeg'))
+        && entryNames.some((n) => n.endsWith('.css'))
+        && !entryNames.some((n) => n.endsWith('.json'))
+        && leaks.length === 0,
+        JSON.stringify({ entries: entryNames, leaks }));
+      check('real Patchright sanitized join-trace.zip uploads via multipart signal endpoint and cleans up temp file',
+        up.status === 'uploaded'
+        && traceUploads.length === 1
+        && uploadBody.includes('"part":"join-trace"')
+        && uploadBody.includes('"media_format":"zip"')
+        && uploadBody.includes('Content-Type: application/zip')
+        && !existsSync(tracePath),
+        JSON.stringify({ up, existsAfter: existsSync(tracePath) }));
+    } finally {
+      await tracePage.close().catch(() => { /* best-effort */ });
+      await new Promise<void>((resolve) => traceServer.close(() => resolve()));
+    }
   } finally {
     await context.close().catch(() => { /* best-effort */ });
     rmSync(dataDir, { recursive: true, force: true });

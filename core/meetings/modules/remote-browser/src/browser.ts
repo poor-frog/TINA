@@ -6,18 +6,15 @@
  * Carved from the two byte-identical call sites in tina-bot (browser-session.ts and
  * the index.ts authenticated branch) — same options, single source of truth.
  */
-import { chromium } from 'playwright-extra';
-import StealthPlugin from 'puppeteer-extra-plugin-stealth';
+import { chromium } from 'patchright';
 import type { BrowserContext, Page } from 'playwright';
 import { BROWSER_DATA_DIR } from './session-store';
 
-// Anti-detection: register the stealth evasions ONCE at module load — playwright-extra's `chromium`
-// then applies them to every launchPersistentContext below. The two launch flags we already set
-// (--disable-blink-features=AutomationControlled + stripping --enable-automation) only mask
-// navigator.webdriver; the stealth plugin patches the rest of the fingerprint surface Google Meet's
-// anti-abuse reads to bucket a bot into "With potential risks" — navigator.plugins/languages,
-// WebGL vendor/renderer, chrome.runtime, permissions, iframe.contentWindow, and more.
-chromium.use(StealthPlugin());
+// Anti-detection: Patchright replaces the unmaintained playwright-extra + puppeteer-extra-plugin-stealth
+// stack by patching Playwright's CDP driver directly (eliminating the Runtime.enable detection leak,
+// masking navigator.webdriver, and isolating default page.evaluate calls). Callers that need to reach
+// page MAIN-world globals (e.g. window.TinaBrowserUtils / window.RTCPeerConnection / window.APP) pass
+// `{ isolatedContext: false }` explicitly.
 
 export interface BrowserProxyConfig {
   server: string;
@@ -91,8 +88,8 @@ export async function launchPersistentBrowser(
     locale,
     ...(proxy ? { proxy } : {}),
   });
-  // Anti-detection the stealth plugin misses under playwright-extra. Measured live (with stealth
-  // active) that the bot's browser still leaks the tells below; patch them on every frame/navigation.
+  // Container GPU-less anti-detection patches (complementing Patchright's CDP-level stealth):
+  // patch WebGL SwiftShader, deviceMemory, and chrome.runtime on every frame/navigation.
   await context.addInitScript(() => {
     const g: any = globalThis;
     // WebGL: the container has NO GPU, so ANGLE falls back to SwiftShader — a strong "server/VM/bot"

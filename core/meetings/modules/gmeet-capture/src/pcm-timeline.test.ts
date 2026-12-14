@@ -76,3 +76,94 @@ for (const bufferSize of [1024, 4096]) {
   assert.throws(() => new scope.Processor({processorOptions:{bufferSize: 513}}));
 }
 console.log('PCM frame A/B: 64/256 ms preserve samples and timestamps without duplication');
+
+// Zero-copy transfer list + single-flight addModule on concurrent shared-context nodes + retry after failure.
+{
+  const transferLists: unknown[][] = [];
+  const scope: any = {
+    AudioWorkletProcessor: class {
+      port = { postMessage: (_value: any, transfer?: unknown[]) => transferLists.push(transfer ?? []) };
+    },
+    Float32Array,
+    currentFrame: 0,
+    registerProcessor: (_: string, ctor: any) => { scope.Processor = ctor; },
+  };
+  vm.runInNewContext(WORKLET_SRC, scope);
+  const worklet = new scope.Processor({ processorOptions: { bufferSize: 1024 } });
+  for (let i = 0; i < 8; i++) {
+    scope.currentFrame = i * 128;
+    worklet.process([[new Float32Array(128).fill(0.25)]]);
+  }
+  assert.equal(transferLists.length, 1);
+  assert.equal(transferLists[0].length, 1, 'postMessage passes [buf.buffer] transfer list for zero-copy handoff');
+  assert.ok(transferLists[0][0] instanceof ArrayBuffer);
+
+  let addCalls = 0;
+  let releaseAdd!: () => void;
+  const sharedCtx: any = {
+    currentTime: 0,
+    sampleRate: 16000,
+    audioWorklet: {
+      addModule: () => {
+        addCalls++;
+        return new Promise<void>((resolve) => { releaseAdd = resolve; });
+      },
+    },
+  };
+  const pending = [
+    createPcmCaptureNode(sharedCtx, () => {}, 'shared-worklet'),
+    createPcmCaptureNode(sharedCtx, () => {}, 'shared-worklet'),
+    createPcmCaptureNode(sharedCtx, () => {}, 'shared-worklet'),
+  ];
+  releaseAdd();
+  await Promise.all(pending);
+  assert.equal(addCalls, 1, 'concurrent createPcmCaptureNode calls on one AudioContext register the module exactly once');
+
+  let failFirst = true;
+  let retryCalls = 0;
+  const retryCtx: any = {
+    currentTime: 0,
+    sampleRate: 16000,
+    audioWorklet: {
+      addModule: async () => {
+        retryCalls++;
+        if (failFirst) { failFirst = false; throw new Error('transient CSP/load error'); }
+      },
+    },
+  };
+  await assert.rejects(() => createPcmCaptureNode(retryCtx, () => {}, 'retry-worklet'));
+  await createPcmCaptureNode(retryCtx, () => {}, 'retry-worklet');
+  assert.equal(retryCalls, 2, 'failed addModule clears single-flight slot so subsequent retry succeeds');
+
+  // Regression (round-2 P2): worklet resets _buf/_n before postMessage so a transient postMessage throw never wedges capture.
+  let throwOnce = true;
+  const deliveredAfterThrow: Float32Array[] = [];
+  const throwScope: any = {
+    AudioWorkletProcessor: class {
+      port = {
+        postMessage: (value: any) => {
+          if (throwOnce) { throwOnce = false; throw new Error('transient port error'); }
+          deliveredAfterThrow.push(value.pcm);
+        },
+      };
+    },
+    Float32Array,
+    currentFrame: 0,
+    registerProcessor: (_: string, ctor: any) => { throwScope.Processor = ctor; },
+  };
+  vm.runInNewContext(WORKLET_SRC, throwScope);
+  const resilient = new throwScope.Processor({ processorOptions: { bufferSize: 1024 } });
+  let threw = false;
+  for (let i = 0; i < 8; i++) {
+    throwScope.currentFrame = i * 128;
+    try { resilient.process([[new Float32Array(128).fill(0.1)]]); } catch { threw = true; }
+  }
+  assert.equal(threw, true);
+  for (let i = 8; i < 16; i++) {
+    throwScope.currentFrame = i * 128;
+    resilient.process([[new Float32Array(128).fill(0.3)]]);
+  }
+  assert.equal(deliveredAfterThrow.length, 1, 'next frame still emits after a postMessage throw');
+  assert.equal(deliveredAfterThrow[0].length, 1024);
+}
+console.log('worklet zero-copy transfer + single-flight addModule OK');

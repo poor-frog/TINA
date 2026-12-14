@@ -4,6 +4,7 @@ import { logJSON } from "../_host";
 import { BotConfig } from "../_host";
 import { googleLeaveButtonMatchers } from "./selectors";
 import { stopGoogleRecording } from "../_host";
+import { evaluateMainWorld } from "../shared/main-world";
 
 // The canonical in-page leave click is shared across platforms
 // (../shared/leave-click). Re-exported under the Google-scoped name this
@@ -38,7 +39,7 @@ export async function prepareForRecording(page: Page, botConfig: BotConfig): Pro
   // Ensure leave function is available even before admission. The leave
   // callback to meeting-api is sent from the Node side (leaveGoogleMeet), not
   // from this hook.
-  await page.evaluate(() => {
+  await evaluateMainWorld(page, () => {
     if (typeof (window as any).performLeaveAction !== "function") {
       (window as any).performLeaveAction = async () => {
         try {

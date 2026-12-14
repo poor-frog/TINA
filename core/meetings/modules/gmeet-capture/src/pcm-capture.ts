@@ -42,7 +42,7 @@ class TinaPcmCapture extends AudioWorkletProcessor {
     for (let i = 0; i < ch.length; i++) {
       if(this._n===0)this._startFrame=currentFrame+i;
       this._buf[this._n++] = ch[i];
-      if (this._n === this._block) { this.port.postMessage({pcm:this._buf,startFrame:this._startFrame}); this._buf = new Float32Array(this._block); this._n = 0; }
+      if (this._n === this._block) { const out = this._buf; this._buf = new Float32Array(this._block); this._n = 0; this.port.postMessage({pcm:out,startFrame:this._startFrame},[out.buffer]); }
     }
     return true;
   }
@@ -50,10 +50,11 @@ class TinaPcmCapture extends AudioWorkletProcessor {
 registerProcessor('${PCM_WORKLET_PROCESSOR}', TinaPcmCapture);
 `;
 
-// The processor name can only be registered ONCE per AudioContext — track which
-// contexts already loaded the module (callers may create several nodes per ctx).
+// The processor name can only be registered ONCE per AudioContext — track the
+// in-flight/completed registration promise per context (single-flight) so concurrent
+// tracks sharing one AudioContext (e.g. Zoom per-track) never race registerProcessor.
 export interface PcmTimeline { startSample:number; captureMs:number }
-const moduled = new WeakSet<AudioContext>();
+const moduleLoads = new WeakMap<AudioContext, Promise<void>>();
 
 /**
  * Create an AudioWorklet capture node on `ctx` (which must be at 16 kHz). The
@@ -74,15 +75,22 @@ export async function createPcmCaptureNode(
   bufferSize = BLOCK,
 ): Promise<AudioWorkletNode> {
   if (![1024, BLOCK].includes(bufferSize)) throw new Error('Unsupported PCM buffer size');
-  if (!moduled.has(ctx)) {
-    if (moduleUrl) {
-      await ctx.audioWorklet.addModule(moduleUrl);
-    } else {
-      const url = URL.createObjectURL(new Blob([WORKLET_SRC], { type: 'application/javascript' }));
-      try { await ctx.audioWorklet.addModule(url); } finally { URL.revokeObjectURL(url); }
-    }
-    moduled.add(ctx);
+  let load = moduleLoads.get(ctx);
+  if (!load) {
+    load = (async () => {
+      if (moduleUrl) {
+        await ctx.audioWorklet.addModule(moduleUrl);
+      } else {
+        const url = URL.createObjectURL(new Blob([WORKLET_SRC], { type: 'application/javascript' }));
+        try { await ctx.audioWorklet.addModule(url); } finally { URL.revokeObjectURL(url); }
+      }
+    })();
+    moduleLoads.set(ctx, load);
+    load.catch(() => {
+      if (moduleLoads.get(ctx) === load) moduleLoads.delete(ctx);
+    });
   }
+  await load;
   // Force mono downmix (the old ScriptProcessor used 1 input channel).
   const node = new AudioWorkletNode(ctx, PCM_WORKLET_PROCESSOR, {
     numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1],

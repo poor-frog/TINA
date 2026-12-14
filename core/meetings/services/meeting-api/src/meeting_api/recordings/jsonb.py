@@ -189,10 +189,11 @@ SIGNAL_ROOT_PREFIX = f"{_SIGNAL_PREFIX}/"
 # actually left with after every retraction — a fold over the publish stream that every consumer
 # performs and nobody stored, so "what did this meeting say?" could only be answered by re-running
 # it against a redis that no longer exists.
-SIGNAL_TAPE_PARTS = ("captured-signal", "stt", "captions", "csrc", "observations", "botlog", "transcript")
-# Not every part is JSONL — the bot log is plain text, and its key must carry its real extension or
-# a curator who downloads it gets a file their tools will try to parse a line at a time as JSON.
-SIGNAL_TAPE_PART_FORMATS = {"botlog": "txt"}
+SIGNAL_TAPE_PARTS = ("captured-signal", "stt", "captions", "csrc", "observations", "botlog", "transcript", "join-trace")
+# Not every part is JSONL — the bot log is plain text, and a failed-join Playwright trace is a
+# trace.zip archive. Its key must carry its real extension so curators and Playwright Trace Viewer
+# open it directly.
+SIGNAL_TAPE_PART_FORMATS = {"botlog": "txt", "join-trace": "zip"}
 # Promotion marker: an object beside a tape meaning "this one is in the regression library, keep
 # it". A marker OBJECT rather than a DB flag so the janitor stays PURE STORAGE — it needs no DB
 # session, and a promoted tape survives even if its meeting row is gone.

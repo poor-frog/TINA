@@ -12,6 +12,12 @@
 !packages/transcript-rendering/src/format.ts
 clients/terminal/.next/
 clients/terminal/node_modules/
+clients/terminal/e2e/
+clients/terminal/playwright.config.ts
+clients/terminal/tsconfig.e2e.json
+clients/terminal/playwright-report/
+clients/terminal/test-results/
+clients/terminal/blob-report/
 clients/extension/node_modules/
 clients/extension/dist/
 clients/extension/release/

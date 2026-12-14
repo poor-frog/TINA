@@ -16,8 +16,8 @@ builtins, so the package is provably standalone).
 - `setHooks`, `startDebugView`; types `BotConfig`, `Hooks`, `JoinState`, `JoinOptions`, `JoinResult`.
 
 ## Depends on
-`playwright` (the `Page`/automation) + Node builtins only. `playwright-extra` +
-`puppeteer-extra-plugin-stealth` are used by the debug harness (`scripts/`); `jsdom` is
+`playwright` (the `Page`/automation) + Node builtins only. `patchright`
+is used by the debug harness (`scripts/`); `jsdom` is
 test-only (real CSS engine for the no-browser fixtures + the selector-validity gate).
 Verified by `pnpm --filter @tina/join check:isolation` (gate:isolation, P2). CommonJS by
 design — see `tsconfig.json`; ESM consumers import it via Node interop.

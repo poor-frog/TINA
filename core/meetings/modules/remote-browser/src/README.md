@@ -15,5 +15,5 @@ Front door [`index.ts`](index.ts). The pieces:
   human, confirm, persist.
 - [`types.ts`](types.ts) — `AuthPlatform`, `LoginStatus`.
 
-External imports: `playwright` + `playwright-extra` + Node builtins (child_process/fs/path). Pinned in
+External imports: `playwright` + `patchright` + Node builtins (child_process/fs/path). Pinned in
 isolation by [`auth.smoke.test.ts`](auth.smoke.test.ts).

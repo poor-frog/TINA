@@ -32,7 +32,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launchPersistentBrowser, type BrowserContext } from '@tina/remote-browser';
-import { startCaptureBridge } from './capture-bridge.js';
+import { evaluateMainWorld, startCaptureBridge } from './capture-bridge.js';
 import { createCaptureSignalRecorder } from './telemetry.js';
 import type { BotPipeline, HintCounters } from './pipeline.js';
 import type { Invocation } from './config.js';
@@ -120,15 +120,17 @@ async function main(): Promise<void> {
     // injects on a real navigation).
     await page.addScriptTag({ path: BUNDLE });
     // tsx transpiles this test with esbuild keepNames, whose `__name` helper leaks into
-    // page.evaluate-serialized functions; shim it page-side so the REAL bridge code runs unmodified.
-    await page.evaluate('globalThis.__name = globalThis.__name || ((t, v) => t);');
+    // page.evaluate-serialized functions; shim it in MAIN world (isolatedContext=false under
+    // Patchright) so the REAL bridge code runs unmodified.
+    const evalMain = (p: any, expr: string) => evaluateMainWorld(p, expr);
+    await evalMain(page, 'globalThis.__name = globalThis.__name || ((t, v) => t);');
     // Stub the transport, then install the REAL hook over it and build a connection — which is what
     // puts the connection in the registry the sensor reads. Order matters exactly as it does live:
     // the hook must patch before the page constructs its peer connections.
-    await page.evaluate(TRANSPORT_STUB);
-    await page.evaluate('window.TinaBrowserUtils.installRemoteAudioHook({}); window.__fixturePc = new RTCPeerConnection();');
+    await evalMain(page, TRANSPORT_STUB);
+    await evalMain(page, 'window.TinaBrowserUtils.installRemoteAudioHook({}); window.__fixturePc = new RTCPeerConnection();');
     check('the hook registered the fixture connection (the sensor reads THIS registry)',
-      await page.evaluate('(window.__tina_peer_connections || []).length') === 1);
+      await evalMain(page, '(window.__tina_peer_connections || []).length') === 1);
 
     const t0 = Date.now();
     const stop = await startCaptureBridge(page, inv, pipeline, recorder.sink);
@@ -136,9 +138,9 @@ async function main(): Promise<void> {
     await sleep(400);                                    // several 100ms polls over silence
     const silent = recorder.sink as unknown as Record<string, unknown>;
     void silent;
-    await page.evaluate('window.__fixtureSpeakingSince = performance.now();');
+    await evalMain(page, 'window.__fixtureSpeakingSince = performance.now();');
     await sleep(400);
-    await page.evaluate('window.__fixtureSpeakingSince = null;');
+    await evalMain(page, 'window.__fixtureSpeakingSince = null;');
     await sleep(900);                                    // > the 400ms inactivity window
     await stop();
     await recorder.close();
@@ -174,7 +176,7 @@ async function main(): Promise<void> {
     const emptyObservations: Array<Record<string, unknown>> = [];
     await empty.setContent(EMPTY_FIXTURE);
     await empty.addScriptTag({ path: BUNDLE });
-    await empty.evaluate('globalThis.__name = globalThis.__name || ((t, v) => t);');
+    await evalMain(empty, 'globalThis.__name = globalThis.__name || ((t, v) => t);');
     const emptySink = {
       captureFrame() { /* unused */ },
       captureCsrc: (r: unknown) => emptyTransitions.push(r),

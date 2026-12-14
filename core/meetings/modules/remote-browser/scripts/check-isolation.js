@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // gate:isolation (P2) — every import must stay inside the package: intra-package, a Node builtin, or
-// a DECLARED dep. @tina/remote-browser is a Node brick: it may pull `playwright` / `playwright-extra`
+// a DECLARED dep. @tina/remote-browser is a Node brick: it may pull `playwright` / `patchright`
 // (the persistent-context launch) + Node builtins (child_process/fs/path — local + S3-via-aws-CLI
 // session store) — never another brick's internals, never the bot/service (one-way rule: services
 // import bricks). Carved from tina-bot/core/src/{s3-sync,browser-session,constans}.ts.

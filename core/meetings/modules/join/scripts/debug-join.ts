@@ -12,8 +12,7 @@
  * The CDP URL is printed so an agent can connectOverCDP and drive/inspect
  * the SAME browser a human is watching.
  */
-import { chromium } from "playwright-extra";
-import StealthPlugin from "puppeteer-extra-plugin-stealth";
+import { chromium } from "patchright";
 import { joinMeeting, startDebugView, leaveGoogleMeet, leaveMicrosoftTeams, leaveZoomMeeting, getJoinBrowserArgs } from "../src/index";
 
 
@@ -36,12 +35,6 @@ if (!isMeetUrl && !isTeamsUrl && !isZoomUrl) {
 }
 
 (async () => {
-  const stealth = StealthPlugin();
-  stealth.enabledEvasions.delete("iframe.contentWindow");
-  stealth.enabledEvasions.delete("media.codecs");
-  stealth.enabledEvasions.delete("user-agent-override");
-  chromium.use(stealth);
-
   // AUTH_PROFILE set → authenticated join: a persistent context with a saved login
   // profile (produced by @tina/remote-browser `make login`). The brick skips guest
   // name-entry and joins as the signed-in account. Args mirror getAuthenticatedBrowserArgs
@@ -54,9 +47,9 @@ if (!isMeetUrl && !isTeamsUrl && !isZoomUrl) {
     console.log(`\n>>> [debug-join] AUTHENTICATED mode — persistent profile: ${AUTH_PROFILE}\n`);
     const authArgs = [
       "--no-sandbox", "--disable-setuid-sandbox", "--disable-blink-features=AutomationControlled",
-      "--disable-infobars", "--disable-gpu", "--disable-features=IsolateOrigins,site-per-process",
+      "--disable-infobars", "--disable-gpu", "--disable-features=IsolateOrigins,site-per-process,VizDisplayCompositor",
       "--disable-site-isolation-trials", "--in-process-gpu", "--use-fake-ui-for-media-stream",
-      "--use-file-for-fake-video-capture=/dev/null", "--disable-features=VizDisplayCompositor",
+      "--use-file-for-fake-video-capture=/dev/null",
       "--password-store=basic", "--remote-debugging-port=9222",
     ];
     const ctx = await chromium.launchPersistentContext(AUTH_PROFILE, {
@@ -67,6 +60,7 @@ if (!isMeetUrl && !isTeamsUrl && !isZoomUrl) {
   } else {
     const browser = await chromium.launch({
       headless: false, // visible window on macOS; renders to Xvfb :99 on Linux
+      ignoreDefaultArgs: ["--enable-automation"],
       // Canonical join launch args (single source of truth) so this harness
       // reproduces the tina-bot image's browser byte-for-byte — no drift.
       args: [

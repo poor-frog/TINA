@@ -33,7 +33,7 @@ from .ports import RecordingRepo, Storage
 
 # Media content types (parent ``recording_codec._media_content_type``, reduced to the core set).
 _CONTENT_TYPES = {"webm": "video/webm", "wav": "audio/wav", "jsonl": "application/x-ndjson",
-                  "txt": "text/plain; charset=utf-8"}
+                  "txt": "text/plain; charset=utf-8", "zip": "application/zip"}
 
 # The ``media_type`` that means "a captured-signal tape, not playable media" (O-TEL-1).
 SIGNAL_MEDIA_TYPE = "signal"

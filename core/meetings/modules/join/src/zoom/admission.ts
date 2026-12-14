@@ -1,4 +1,5 @@
 import { AdmissionError } from '../shared/admission';
+import { evaluateMainWorld } from '../shared/main-world';
 import { Page } from "playwright";
 import { log, callAwaitingAdmissionCallback, callBlockedCallback } from "../_host";
 import { BotConfig } from "../_host";
@@ -93,7 +94,7 @@ async function isAdmitted(page: Page): Promise<boolean> {
     // Fallback 2: live <audio> elements AND no pre-join indicators.
     // Distinguishes "in meeting, audio routing" from "pre-join page with
     // mic preview audio".
-    const state = await page.evaluate(() => {
+    const state = await evaluateMainWorld(page, () => {
       const liveAudioCount = Array.from(document.querySelectorAll('audio'))
         .filter((el: any) =>
           !el.paused &&

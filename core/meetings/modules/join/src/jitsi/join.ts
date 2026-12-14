@@ -139,7 +139,7 @@ export async function joinJitsiMeeting(
 
   // Latch the members-only conference-failure from the page console BEFORE navigation, so the
   // admission wait recognizes the lobby even when the DOM shows no lobby affordances (#592).
-  attachMembersOnlyWatch(page);
+  await attachMembersOnlyWatch(page);
 
   const navUrl = buildJitsiMeetingUrl(meetingUrl, { botName });
   log(`[Jitsi] Navigating to: ${navUrl}`);

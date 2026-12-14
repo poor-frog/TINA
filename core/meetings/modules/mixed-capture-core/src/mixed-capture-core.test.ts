@@ -88,6 +88,110 @@ const fire = (samples: Float32Array) => {
   check('stop() closes the capture context', closed.length === before + 1);
 }
 
+// ── optional AudioWorklet path + automatic fallback to ScriptProcessor ─────────
+{
+  const pcms: Array<{ pcm: Float32Array; tsMs?: number; startSample?: number }> = [];
+  let workletDisconnected = false;
+  let factoryCalled = 0;
+  let emitWorklet!: (pcm: Float32Array, tl?: { startSample: number; captureMs: number }) => void;
+  (FakeAudioContext.prototype as any).audioWorklet = {};
+
+  // Regression (P2 #5): when AudioWorkletNode is missing globally, skips createCaptureNode and uses ScriptProcessor directly.
+  delete g.AudioWorkletNode;
+  const noNodeCap = await createMixedAudioCapture(
+    new FakeMediaStream() as any,
+    () => {},
+    {
+      replay: false,
+      createCaptureNode: async () => { factoryCalled++; return { connect() {}, disconnect() {} } as any; },
+    },
+  );
+  check('skips createCaptureNode when AudioWorkletNode global is absent', factoryCalled === 0);
+  noNodeCap.stop();
+
+  g.AudioWorkletNode = class {};
+  const beforeProc = lastProc;
+  const cap = await createMixedAudioCapture(
+    new FakeMediaStream() as any,
+    (pcm, tsMs, startSample) => pcms.push({ pcm, tsMs, startSample }),
+    {
+      replay: false,
+      createCaptureNode: async (_ctx, onPcm) => {
+        emitWorklet = onPcm;
+        return { connect() {}, disconnect() { workletDisconnected = true; } } as any;
+      },
+    },
+  );
+  check('createCaptureNode skips ScriptProcessor when AudioWorklet succeeds', lastProc === beforeProc);
+  emitWorklet(new Float32Array(4096).fill(0.2), { startSample: 4096, captureMs: 1700000000256 });
+  check('AudioWorklet frames forward PCM and timeline cleanly',
+    pcms.length === 1 && pcms[0].tsMs === 1700000000256 && pcms[0].startSample === 4096);
+  cap.stop();
+  check('stop() disconnects the AudioWorklet node', workletDisconnected === true);
+
+  // When createCaptureNode rejects (e.g. CSP), falls back to ScriptProcessor seamlessly.
+  const fbPcms: Float32Array[] = [];
+  const fbCap = await createMixedAudioCapture(
+    new FakeMediaStream() as any,
+    (pcm) => fbPcms.push(pcm),
+    {
+      replay: false,
+      createCaptureNode: async () => { throw new Error('CSP blocked blob worklet'); },
+    },
+  );
+  check('AudioWorklet failure falls back to ScriptProcessor', lastProc !== beforeProc);
+  fire(new Float32Array(4096).fill(0.25));
+  check('ScriptProcessor fallback captures frames after worklet failure', fbPcms.length === 1);
+  fbCap.stop();
+
+  // Regression (round-2 P1 #2): ctx.resume() runs before createCaptureNode, stop() clears worklet port.onmessage,
+  // and partial init failure (fallback throw) closes ctx without leaking.
+  let resumedBeforeWorklet = false;
+  let resumeCalls = 0;
+  const origResume = FakeAudioContext.prototype.resume;
+  FakeAudioContext.prototype.resume = function () { resumeCalls++; return Promise.resolve(); };
+  const fakePort: { onmessage: (() => void) | null } = { onmessage: () => {} };
+  const resumeCap = await createMixedAudioCapture(
+    new FakeMediaStream() as any,
+    () => {},
+    {
+      replay: false,
+      createCaptureNode: async () => {
+        resumedBeforeWorklet = resumeCalls > 0;
+        return { port: fakePort, connect() {}, disconnect() {} } as any;
+      },
+    },
+  );
+  check('ctx.resume() starts before createCaptureNode resolves', resumedBeforeWorklet === true);
+  resumeCap.stop();
+  check('stop() clears workletNode.port.onmessage', fakePort.onmessage === null);
+  FakeAudioContext.prototype.resume = origResume;
+
+  const origCreateSP = FakeAudioContext.prototype.createScriptProcessor;
+  FakeAudioContext.prototype.createScriptProcessor = () => { throw new Error('ScriptProcessor blocked'); };
+  const closedBeforeThrow = closed.length;
+  let initThrew = false;
+  try {
+    await createMixedAudioCapture(
+      new FakeMediaStream() as any,
+      () => {},
+      {
+        replay: false,
+        createCaptureNode: async () => { throw new Error('worklet blocked'); },
+      },
+    );
+  } catch {
+    initThrew = true;
+  } finally {
+    FakeAudioContext.prototype.createScriptProcessor = origCreateSP;
+  }
+  check('partial init failure rejects and closes capture AudioContext (no leak)',
+    initThrew === true && closed.length === closedBeforeThrow + 1);
+
+  delete g.AudioWorkletNode;
+  delete (FakeAudioContext.prototype as any).audioWorklet;
+}
+
 // ── installRemoteAudioHook contract: no RTCPeerConnection → no-op false ─────────
 {
   g.window = {};

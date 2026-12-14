@@ -131,3 +131,357 @@ test('gmeet page bridge uses resolvedSpeaker (including sole-participant) and lo
     Object.assign(globalThis as any, prevGlobal);
   }
 });
+
+test('page bridge transmits compact i16 base64 across exposeFunction and uses AudioWorklet with fallback on Zoom per-track & Teams mixed', async () => {
+  const wirePayloads: unknown[] = [];
+  const fed: Array<{ ch: number; pcm: Float32Array; ts: number; startSample?: number }> = [];
+  const mixedFed: Array<{ pcm: Float32Array; ts: number }> = [];
+  const observations: any[] = [];
+  let workletCb: ((pcm: Float32Array, tl?: { captureMs: number; startSample: number }) => void) | undefined;
+  let mixedOptsSeen: any;
+  let failNextWorklet = false;
+  let workletDisconnected = false;
+
+  const savedKeys = [
+    'TinaBrowserUtils', 'logBot', 'AudioContext', 'AudioWorkletNode',
+    '__tinaCapturedRemoteAudioStreams', '__tinaTrackCaps', '__tinaTrackCtx', '__tinaTrackNextCh',
+    '__tinaTrackEpochMs', '__tinaTrackNamer', '__tinaTrackBound', '__tinaTrackTopology',
+    '__tinaMixRescan', '__tinaMixCtx', '__tinaMixDest', '__tinaMixSeen', '__tinaMixStreamRefs',
+    '__tinaMixedCapture', '__tinaMixTopology', '__tinaMixCaptureStartedMs', '__tinaMixFrames',
+    '__tinaMixEnergeticMs', '__tinaPerSpeakerAudioData', '__tinaNamedAudioData', '__tinaObservation',
+    '__tinaRemoteAudioReady', '__tinaStreamPresence', '__tinaSpeakerHint', '__tinaTeamsCaption',
+    '__tinaCsrc', '__tinaChatMessage', '__tinaZoomSpeakers', '__tinaCsrcPoll', '__tinaTeamsSpeakers',
+    '__tinaTeamsCaptions', '__tinaTeamsHealthTimer',
+  ] as const;
+  const saved: Record<string, unknown> = {};
+  for (const k of savedKeys) saved[k] = (globalThis as any)[k];
+
+  const origSetInterval = globalThis.setInterval;
+  const origClearInterval = globalThis.clearInterval;
+  (globalThis as any).setInterval = () => 1;
+  (globalThis as any).clearInterval = () => {};
+
+  try {
+    // 1) Zoom per-track: AudioWorklet succeeds on stream-1, rejects on stream-2 -> falls back to ScriptProcessor
+    let lastFallbackProc: any = null;
+    (globalThis as any).AudioWorkletNode = class {};
+    (globalThis as any).AudioContext = class {
+      sampleRate = 16000;
+      destination = {};
+      audioWorklet = { addModule: async () => {} };
+      resume() { return Promise.resolve(); }
+      close() { return Promise.resolve(); }
+      createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+      createMediaStreamDestination() { return { stream: { id: 'mix-dest', getAudioTracks: () => [] } }; }
+      createScriptProcessor() {
+        lastFallbackProc = { onaudioprocess: null, connect() {}, disconnect() {} };
+        return lastFallbackProc;
+      }
+    };
+    (globalThis as any).__tinaCapturedRemoteAudioStreams = [
+      { id: 'zoom-s1', getAudioTracks: () => [{ id: 't1', readyState: 'live', muted: false }] },
+      { id: 'zoom-s2', getAudioTracks: () => [{ id: 't2', readyState: 'live', muted: false }] },
+    ];
+    (globalThis as any).TinaBrowserUtils = {
+      createPcmCaptureNode: async (_ctx: any, onPcm: any) => {
+        if (failNextWorklet) {
+          throw new Error('CSP blocked blob worklet');
+        }
+        failNextWorklet = true;
+        workletCb = onPcm;
+        return { port: { onmessage: null }, connect() {}, disconnect() { workletDisconnected = true; } };
+      },
+      createMixedAudioCapture: async (_stream: any, onPcm: any, opts: any) => {
+        mixedOptsSeen = opts;
+        onPcm(new Float32Array(4096).fill(0.25), 1800000001000, 0);
+        return { stop() {} };
+      },
+    };
+
+    const page = {
+      async exposeFunction(name: string, fn: (...args: any[]) => void) {
+        if (name === '__tinaPerSpeakerAudioData' || name === '__tinaNamedAudioData') {
+          (globalThis as any)[name] = (...args: any[]) => {
+            wirePayloads.push(name === '__tinaNamedAudioData' ? args[2] : args[1]);
+            return fn(...args);
+          };
+        } else {
+          (globalThis as any)[name] = fn;
+        }
+      },
+      async evaluate(fn: (arg?: any) => any, arg?: any) {
+        return await fn(arg);
+      },
+    };
+
+    const stopZoom = await startCaptureBridge(
+      page as any,
+      { platform: 'zoom', botName: 'TINA', transcribeEnabled: true } as any,
+      { feedAudio(ch: number, _n: unknown, pcm: Float32Array, ts: number, _p: unknown, startSample?: number) { fed.push({ ch, pcm, ts, startSample }); } } as any,
+      { captureFrame() {}, captureObservation(rec: any) { observations.push(rec); } } as any,
+    );
+    await new Promise((r) => setTimeout(r, 10));
+
+    assert.ok(workletCb, 'Zoom track 0 attached via AudioWorklet');
+    workletCb!(new Float32Array(4096).fill(0.5), { captureMs: 1800000000500, startSample: 4096 });
+    assert.equal(fed.length, 1);
+    assert.equal(typeof wirePayloads[0], 'string');
+    assert.ok(String(wirePayloads[0]).startsWith('i16:'), 'Zoom AudioWorklet frame crosses as i16 base64');
+    assert.ok(Math.abs(fed[0].pcm[0] - 0.5) < 2e-4);
+    assert.equal(fed[0].ts, 1800000000500);
+    assert.equal(fed[0].startSample, 4096);
+
+    assert.ok(lastFallbackProc, 'Zoom track 1 fell back to ScriptProcessor when AudioWorklet rejected');
+    assert.ok(
+      observations.some((o) => o.source === 'pertrack' && o.observation?.type === 'pertrack-worklet-fallback'),
+      'pertrack-worklet-fallback observation emitted on worklet rejection',
+    );
+    lastFallbackProc.onaudioprocess({ inputBuffer: { getChannelData: () => new Float32Array(4096).fill(0.25) } });
+    assert.equal(fed.length, 2);
+    assert.ok(String(wirePayloads[1]).startsWith('i16:'), 'ScriptProcessor fallback also crosses as i16 base64');
+
+    await stopZoom();
+    assert.equal(workletDisconnected, true, 'teardown disconnects AudioWorklet node');
+
+    // 2) Teams mixed lane passes createCaptureNode + replay:false and encodes frames as i16 base64
+    const stopTeams = await startCaptureBridge(
+      page as any,
+      { platform: 'teams', botName: 'TINA', transcribeEnabled: true } as any,
+      { feedAudio() {}, feedMixedAudio(pcm: Float32Array, ts: number) { mixedFed.push({ pcm, ts }); } } as any,
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(mixedOptsSeen?.replay, false, 'bot mixed capture disables redundant native replay AudioContext');
+    assert.equal(typeof mixedOptsSeen?.createCaptureNode, 'function', 'bot mixed capture injects AudioWorklet factory');
+    assert.equal(mixedFed.length, 1);
+    assert.ok(String(wirePayloads[2]).startsWith('i16:'), 'mixed lane frame crosses as i16 base64');
+    assert.ok(Math.abs(mixedFed[0].pcm[0] - 0.25) < 2e-4);
+    await stopTeams();
+  } finally {
+    globalThis.setInterval = origSetInterval;
+    globalThis.clearInterval = origClearInterval;
+    for (const k of savedKeys) {
+      if (saved[k] === undefined) delete (globalThis as any)[k];
+      else (globalThis as any)[k] = saved[k];
+    }
+  }
+});
+
+test('regression (Mục 1 review): cancels in-flight mixed capture on stop(), cleans Zoom double-failure stream ID, and drops malformed/empty wire frames safely', async () => {
+  const savedKeys = [
+    'TinaBrowserUtils', 'logBot', 'AudioContext', 'AudioWorkletNode',
+    '__tinaCapturedRemoteAudioStreams', '__tinaTrackCaps', '__tinaTrackCtx', '__tinaTrackNextCh',
+    '__tinaTrackEpochMs', '__tinaTrackNamer', '__tinaTrackBound', '__tinaTrackTopology',
+    '__tinaMixRescan', '__tinaMixCtx', '__tinaMixDest', '__tinaMixSeen', '__tinaMixStreamRefs',
+    '__tinaMixedCapture', '__tinaMixGen', '__tinaMixTopology', '__tinaMixCaptureStartedMs',
+    '__tinaMixFrames', '__tinaMixEnergeticMs', '__tinaPerSpeakerAudioData', '__tinaNamedAudioData',
+    '__tinaObservation', '__tinaRemoteAudioReady', '__tinaStreamPresence', '__tinaSpeakerHint',
+    '__tinaTeamsCaption', '__tinaCsrc', '__tinaChatMessage', '__tinaZoomSpeakers', '__tinaCsrcPoll',
+    '__tinaTeamsSpeakers', '__tinaTeamsCaptions', '__tinaTeamsHealthTimer',
+  ] as const;
+  const saved: Record<string, unknown> = {};
+  for (const k of savedKeys) saved[k] = (globalThis as any)[k];
+  const origSetInterval = globalThis.setInterval;
+  const origClearInterval = globalThis.clearInterval;
+  (globalThis as any).setInterval = () => 1;
+  (globalThis as any).clearInterval = () => {};
+
+  try {
+    const callbacks = new Map<string, (...args: any[]) => void>();
+    const page = {
+      async exposeFunction(name: string, fn: (...args: any[]) => void) {
+        callbacks.set(name, fn);
+        (globalThis as any)[name] = fn;
+      },
+      async evaluate(fn: (arg?: any) => any, arg?: any) {
+        return await fn(arg);
+      },
+    };
+
+    // 1) P0 #1: stop() while async createMixedAudioCapture is still pending immediately tears down late capture
+    let resolvePendingMix!: (cap: { stop(): void }) => void;
+    let lateCapStopped = false;
+    let readyCount = 0;
+    const mixedFed: Float32Array[] = [];
+    (globalThis as any).AudioWorkletNode = class {};
+    (globalThis as any).AudioContext = class {
+      sampleRate = 16000;
+      destination = {};
+      audioWorklet = { addModule: async () => {} };
+      resume() { return Promise.resolve(); }
+      close() { return Promise.resolve(); }
+      createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+      createMediaStreamDestination() { return { stream: { id: 'mix-dest', getAudioTracks: () => [] } }; }
+      createScriptProcessor() { throw new Error('ScriptProcessor unavailable'); }
+    };
+    (globalThis as any).__tinaCapturedRemoteAudioStreams = [
+      { id: 'teams-s1', getAudioTracks: () => [{ id: 'mainAudio-1', readyState: 'live', muted: false }] },
+    ];
+    (globalThis as any).TinaBrowserUtils = {
+      createPcmCaptureNode: async () => { throw new Error('CSP blocked blob worklet'); },
+      createMixedAudioCapture: () => new Promise<{ stop(): void }>((resolve) => { resolvePendingMix = resolve; }),
+    };
+
+    const stopMix = await startCaptureBridge(
+      page as any,
+      { platform: 'teams', botName: 'TINA', transcribeEnabled: true } as any,
+      { feedAudio() {}, feedMixedAudio(pcm: Float32Array) { mixedFed.push(pcm); } } as any,
+      undefined,
+      undefined,
+      { observeRemoteEnergy() {}, ready() { readyCount++; }, unavailable() {} },
+    );
+    await stopMix();
+    resolvePendingMix({ stop() { lateCapStopped = true; } });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(lateCapStopped, true, 'late-resolving mixed capture is stopped immediately after stop()');
+    assert.equal((globalThis as any).__tinaMixedCapture, null, '__tinaMixedCapture cleared on stop()');
+    assert.equal(readyCount, 0, 'remoteAudioReady never fires for a cancelled capture');
+
+    // 2) P1 #2: Zoom double failure (Worklet rejects + ScriptProcessor throws) removes stream ID & never signals ready
+    let zoomReady = 0;
+    const zoomObs: any[] = [];
+    const zoomFed: Float32Array[] = [];
+    (globalThis as any).__tinaCapturedRemoteAudioStreams = [
+      { id: 'zoom-bad-1', getAudioTracks: () => [{ id: 'zt1', readyState: 'live', muted: false }] },
+    ];
+    const stopZoom = await startCaptureBridge(
+      page as any,
+      { platform: 'zoom', botName: 'TINA', transcribeEnabled: true } as any,
+      { feedAudio(_ch: number, _n: unknown, pcm: Float32Array) { zoomFed.push(pcm); }, feedMixedAudio() {} } as any,
+      { captureFrame() {}, captureObservation(rec: any) { zoomObs.push(rec); } } as any,
+      undefined,
+      { observeRemoteEnergy() {}, ready() { zoomReady++; }, unavailable() {} },
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(zoomReady, 0, 'remoteAudioReady must not fire when both Worklet and ScriptProcessor fail');
+    assert.equal(((globalThis as any).__tinaTrackCaps as Map<string, unknown>).size, 0, 'failed stream ID evicted so rescan can retry');
+    assert.ok(zoomObs.some((o) => o.observation?.type === 'pertrack-capture-failed'));
+
+    // 3) P1 #3: Malformed / empty wire frames are dropped cleanly without throwing or poisoning subsequent valid frames
+    assert.doesNotThrow(() => {
+      callbacks.get('__tinaPerSpeakerAudioData')!(0, 'bad:corrupt', 1800000000000, 0);
+      callbacks.get('__tinaPerSpeakerAudioData')!(0, 'i16:', 1800000000000, 0);
+      callbacks.get('__tinaNamedAudioData')!(0, 'Alice', 'i16:AQ==', 1800000000000, null, 0);
+    });
+    assert.equal(zoomFed.length, 0, 'malformed and empty PCM wire frames are dropped');
+    callbacks.get('__tinaPerSpeakerAudioData')!(0, [0.2, 0.3], 1800000000100, 0);
+    assert.equal(zoomFed.length, 1, 'subsequent valid PCM frame still delivers cleanly');
+    await stopZoom();
+
+    // 4) Round-2 P1 #1: Zoom sync else-branch throw evicts stream ID & disconnects src;
+    //    Worklet connect() throw detaches node before fallback; topology counts attached tracks only.
+    let srcDisconnected = 0;
+    delete (globalThis as any).AudioWorkletNode;
+    (globalThis as any).AudioContext = class {
+      sampleRate = 16000;
+      destination = {};
+      resume() { return Promise.resolve(); }
+      close() { return Promise.resolve(); }
+      createMediaStreamSource() { return { connect() {}, disconnect() { srcDisconnected++; } }; }
+      createScriptProcessor() { throw new Error('sync ScriptProcessor fail'); }
+    };
+    (globalThis as any).__tinaCapturedRemoteAudioStreams = [
+      { id: 'zoom-sync-fail', getAudioTracks: () => [{ id: 'zsf1', readyState: 'live', muted: false }] },
+    ];
+    const stopSyncFail = await startCaptureBridge(
+      page as any,
+      { platform: 'zoom', botName: 'TINA', transcribeEnabled: true } as any,
+      { feedAudio() {}, feedMixedAudio() {} } as any,
+    );
+    assert.equal(((globalThis as any).__tinaTrackCaps as Map<string, unknown>).size, 0, 'sync else-branch throw evicts failed stream ID');
+    assert.equal(srcDisconnected, 1, 'sync else-branch throw disconnects MediaStreamAudioSourceNode');
+    await stopSyncFail();
+
+    // Worklet connect() throw detaches node & falls back cleanly; pending tracks excluded from topology count.
+    let resolveSecondWorklet!: (node: any) => void;
+    let firstConnectThrows = true;
+    let detachedBadNode = false;
+    const badNodePort: { onmessage: (() => void) | null } = { onmessage: () => {} };
+    const topoObs: number[] = [];
+    (globalThis as any).AudioWorkletNode = class {};
+    (globalThis as any).AudioContext = class {
+      sampleRate = 16000;
+      destination = {};
+      audioWorklet = { addModule: async () => {} };
+      resume() { return Promise.resolve(); }
+      close() { return Promise.resolve(); }
+      createMediaStreamSource() {
+        return {
+          connect(target: any) {
+            if (target?.isBadWorklet && firstConnectThrows) { firstConnectThrows = false; throw new Error('connect rejected'); }
+          },
+          disconnect() {},
+        };
+      }
+      createScriptProcessor() { return { onaudioprocess: null, connect() {}, disconnect() {} }; }
+    };
+    (globalThis as any).__tinaCapturedRemoteAudioStreams = [
+      { id: 'zoom-t1', getAudioTracks: () => [{ id: 't1', readyState: 'live', muted: false }] },
+      { id: 'zoom-t2', getAudioTracks: () => [{ id: 't2', readyState: 'live', muted: false }] },
+    ];
+    let workletCall = 0;
+    (globalThis as any).TinaBrowserUtils = {
+      createPcmCaptureNode: () => {
+        workletCall++;
+        if (workletCall === 1) {
+          return Promise.resolve({
+            isBadWorklet: true,
+            port: badNodePort,
+            connect() {},
+            disconnect() { detachedBadNode = true; },
+          });
+        }
+        return new Promise((resolve) => { resolveSecondWorklet = resolve; });
+      },
+    };
+    const stopTopo = await startCaptureBridge(
+      page as any,
+      { platform: 'zoom', botName: 'TINA', transcribeEnabled: true } as any,
+      { feedAudio() {}, feedMixedAudio() {} } as any,
+      { captureFrame() {}, captureObservation(rec: any) { if (rec.observation?.type === 'pertrack-topology') topoObs.push(rec.observation.streams); } } as any,
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(detachedBadNode, true, 'worklet node disconnected when src.connect(node) throws');
+    assert.equal(badNodePort.onmessage, null, 'worklet port.onmessage cleared when src.connect(node) throws');
+    assert.deepEqual(topoObs, [1], 'topology counts only attached tracks (excludes pending track 2)');
+    resolveSecondWorklet({ port: { onmessage: null }, connect() {}, disconnect() {} });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepEqual(topoObs, [1, 2], 'topology updates to 2 once second track attaches');
+    await stopTopo();
+
+    // 5) Round-2 P2 #5: Mixed-lane .catch() stops cap if cap.start() rejects after cap creation.
+    let capStoppedOnStartFail = false;
+    (globalThis as any).AudioContext = class {
+      sampleRate = 16000;
+      destination = {};
+      resume() { return Promise.resolve(); }
+      close() { return Promise.resolve(); }
+      createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+      createMediaStreamDestination() { return { stream: { id: 'mix-dest', getAudioTracks: () => [] } }; }
+    };
+    (globalThis as any).__tinaCapturedRemoteAudioStreams = [
+      { id: 'teams-start-fail', getAudioTracks: () => [{ id: 'mainAudio-sf', readyState: 'live', muted: false }] },
+    ];
+    (globalThis as any).TinaBrowserUtils = {
+      createMixedAudioCapture: async () => ({
+        start: async () => { throw new Error('start boom'); },
+        stop() { capStoppedOnStartFail = true; },
+      }),
+    };
+    const stopMixCatch = await startCaptureBridge(
+      page as any,
+      { platform: 'teams', botName: 'TINA', transcribeEnabled: true } as any,
+      { feedAudio() {}, feedMixedAudio() {} } as any,
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(capStoppedOnStartFail, true, 'mixed-lane .catch() stops cap when cap.start() fails');
+    assert.equal((globalThis as any).__tinaMixedCapture, null, 'mixed-lane .catch() resets __tinaMixedCapture to null');
+    await stopMixCatch();
+  } finally {
+    globalThis.setInterval = origSetInterval;
+    globalThis.clearInterval = origClearInterval;
+    for (const k of savedKeys) {
+      if (saved[k] === undefined) delete (globalThis as any)[k];
+      else (globalThis as any)[k] = saved[k];
+    }
+  }
+});

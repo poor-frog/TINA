@@ -15,6 +15,7 @@ import {
 } from '@tina/join';
 import type { BotStatus } from './contracts.js';
 import type { Invocation } from './config.js';
+import type { JoinTracer } from './join-trace.js';
 import type { JoinDriver, JoinOutcome, JoinResult, JoinSignals } from './ports.js';
 
 /**
@@ -92,9 +93,23 @@ export function createJoinTimer(now: () => number = Date.now) {
   };
 }
 
+/** Max time `withdraw()` waits for trace discard before clicking Cancel / closing the page.
+ *  Well below orchestrator's 8s withdraw cap so a hung `tracing.stop()` can never orphan a lobby. */
+const DEFAULT_WITHDRAW_TRACE_CAP_MS = 1_500;
+
+export interface BrowserJoinDriverOptions {
+  /** Optional join-phase Playwright tracer. Started right before `joinMeeting`, discarded on
+   *  admission or user-initiated `withdraw`, saved + sanitized on join failure. */
+  tracer?: JoinTracer;
+  /** Override max wait for trace discard inside `withdraw()` (tests inject a short cap). */
+  withdrawTraceCapMs?: number;
+}
+
 export function createBrowserJoinDriver(
-  page: Page, inv: Invocation, now: () => number = Date.now,
+  page: Page, inv: Invocation, now: () => number = Date.now, opts: BrowserJoinDriverOptions = {},
 ): JoinDriver {
+  const { tracer } = opts;
+  const withdrawTraceCapMs = opts.withdrawTraceCapMs ?? DEFAULT_WITHDRAW_TRACE_CAP_MS;
   const platform = joinPlatform(inv.platform);
   // The deadline the CONTROL PLANE issued for this run. A lobby wait is only an "expiry" relative
   // to the budget we ourselves handed the bot (#862) — without it, the classifier can say the bot
@@ -114,6 +129,7 @@ export function createBrowserJoinDriver(
         return s;
       };
       let r;
+      await tracer?.start();
       try {
         r = await joinMeeting(page, {
           meetingUrl: inv.meetingUrl ?? '',
@@ -144,18 +160,27 @@ export function createBrowserJoinDriver(
         // classifies it as a transient join_failure (and stamps `reason: String(e)` itself) — it
         // still gets the timings, because the orchestrator asks the driver for them on that path.
         if (e instanceof AdmissionError) {
+          const outcome = admissionOutcomeToJoinOutcome(e.outcome);
+          await tracer?.finish('save', { outcome, reason: e.message });
           return {
-            outcome: admissionOutcomeToJoinOutcome(e.outcome),
+            outcome,
             reason: e.message,
             signals: signals({ detail: e.message }),
           };
         }
-        signals({ detail: String(e) });   // park them for the orchestrator's catch, then re-raise
+        const detail = String(e);
+        signals({ detail });   // park them for the orchestrator's catch, then re-raise
+        await tracer?.finish('save', { outcome: 'error', reason: detail });
         throw e;
       }
-      if (r.admitted) { await report('active'); return { outcome: 'admitted' }; }
+      if (r.admitted) {
+        await tracer?.finish('discard', { outcome: 'admitted' });
+        await report('active');
+        return { outcome: 'admitted' };
+      }
       const outcome: JoinOutcome = (r.state === 'blocked' || r.state === 'needs_human_help') ? 'blocked' : 'rejected';
       const detail = `join ended in state '${r.state}' without admission`;
+      await tracer?.finish('save', { outcome, reason: detail });
       return { outcome, reason: detail, signals: signals({ detail }) };
     },
     lastSignals: () => lastSignals,
@@ -182,6 +207,18 @@ export function createBrowserJoinDriver(
       //     (just "Asking to join…"), so closing the tab is the reliable way to abandon the request;
       //     it is also the universal fallback if the cancel click missed. Closing the page after the
       //     click is harmless (the click already fired).
+      // User-initiated Stop while waiting in the lobby is NOT a join failure — start discard
+      // synchronously (locking finishPromise so closing the page below can never cause join()'s
+      // catch to save a failure trace), but cap the wait to preserve orchestrator's 8s withdraw cap.
+      if (tracer) {
+        const discardP = tracer.finish('discard', { outcome: 'stopped', reason }).catch(() => null);
+        let capTimer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          discardP,
+          new Promise<void>((resolve) => { capTimer = setTimeout(resolve, withdrawTraceCapMs); }),
+        ]);
+        if (capTimer) clearTimeout(capTimer);
+      }
       try {
         if (platform === 'teams')      await leaveMicrosoftTeams(page, undefined, reason);
         else if (platform === 'zoom')  await leaveZoomMeeting(page, undefined, reason);

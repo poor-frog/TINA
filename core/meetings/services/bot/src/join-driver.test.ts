@@ -8,7 +8,9 @@
  * Run: tsx src/join-driver.test.ts
  */
 import { AdmissionError, AuthSessionError, TeamsJoinRedirectError, TEAMS_AUTH_REDIRECT } from '@tina/join';
-import { admissionOutcomeToJoinOutcome } from './join-driver.js';
+import { admissionOutcomeToJoinOutcome, createBrowserJoinDriver } from './join-driver.js';
+import type { Invocation } from './config.js';
+import type { JoinTracer } from './join-trace.js';
 import type { JoinOutcome } from './ports.js';
 
 let passed = 0, failed = 0;
@@ -58,6 +60,48 @@ check('TeamsJoinRedirectError is NOT an AdmissionError (driver re-raises → mes
   !(teamsRedirect instanceof AdmissionError));
 check('TeamsJoinRedirectError carries the typed reasonCode in its message',
   teamsRedirect.message.startsWith(`${TEAMS_AUTH_REDIRECT}:`));
+
+const tracerEvents: string[] = [];
+const spyTracer: JoinTracer = {
+  async start() { tracerEvents.push('start'); },
+  async finish(disposition, meta) { tracerEvents.push(`finish:${disposition}:${meta?.outcome ?? ''}`); return null; },
+  savedTrace() { return null; },
+};
+const stubPage = {
+  isClosed: () => true,
+  close: async () => {},
+} as unknown as Parameters<typeof createBrowserJoinDriver>[0];
+const stubInv: Invocation = {
+  platform: 'google_meet',
+  meetingUrl: 'https://meet.google.com/abc-defg-hij',
+  botName: 'TINA',
+  redisUrl: 'redis://localhost:6379',
+};
+const driver = createBrowserJoinDriver(stubPage, stubInv, Date.now, { tracer: spyTracer });
+await driver.withdraw('stopped');
+check('withdraw() discards active join trace before closing the page',
+  tracerEvents.length === 1 && tracerEvents[0] === 'finish:discard:stopped');
+
+// Regression (Mục 3 review P1 #3): a hung tracing.stop() inside withdraw() must NOT starve
+// page.close() past orchestrator's 8s withdraw budget.
+let pageClosed = false;
+const openStubPage = {
+  isClosed: () => pageClosed,
+  close: async () => { pageClosed = true; },
+} as unknown as Parameters<typeof createBrowserJoinDriver>[0];
+const hungTracer: JoinTracer = {
+  async start() {},
+  finish() { return new Promise<null>(() => { /* intentionally hung */ }); },
+  savedTrace() { return null; },
+};
+const driverHung = createBrowserJoinDriver(openStubPage, stubInv, Date.now, {
+  tracer: hungTracer,
+  withdrawTraceCapMs: 40,
+});
+const tWithdraw = Date.now();
+await driverHung.withdraw('stopped');
+check('withdraw() caps trace discard wait and still closes page quickly when tracing.stop hangs',
+  pageClosed === true && Date.now() - tWithdraw < 500);
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

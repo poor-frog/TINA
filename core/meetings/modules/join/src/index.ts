@@ -21,7 +21,7 @@ import { waitForZoomMeetingAdmission, checkForZoomAdmissionSilent } from "./zoom
 import { leaveZoomMeeting, dismissZoomPopups } from "./zoom/leave";
 import { startZoomRemovalMonitor } from "./zoom/removal";
 import { joinJitsiMeeting, buildJitsiMeetingUrl } from "./jitsi/join";
-import { waitForJitsiMeetingAdmission, checkForJitsiAdmissionSilent } from "./jitsi/admission";
+import { waitForJitsiMeetingAdmission, checkForJitsiAdmissionSilent, attachMembersOnlyWatch, getLobbyState, isMembersOnlyLatched } from "./jitsi/admission";
 import { leaveJitsiMeeting } from "./jitsi/leave";
 import { startJitsiRemovalMonitor } from "./jitsi/removal";
 import { startDebugView } from "./shared/escalation";
@@ -160,4 +160,4 @@ export {
 } from "./msteams/auth-redirect";
 export type { TeamsJoinRedirectReason } from "./msteams/auth-redirect";
 export { joinZoomMeeting, buildZoomWebClientUrl, waitForZoomMeetingAdmission, checkForZoomAdmissionSilent, leaveZoomMeeting, dismissZoomPopups, startZoomRemovalMonitor };
-export { joinJitsiMeeting, buildJitsiMeetingUrl, waitForJitsiMeetingAdmission, checkForJitsiAdmissionSilent, leaveJitsiMeeting, startJitsiRemovalMonitor };
+export { joinJitsiMeeting, buildJitsiMeetingUrl, waitForJitsiMeetingAdmission, checkForJitsiAdmissionSilent, attachMembersOnlyWatch, getLobbyState, isMembersOnlyLatched, leaveJitsiMeeting, startJitsiRemovalMonitor };

@@ -41,6 +41,14 @@ check(!authArgs.includes('--incognito'),
   'authenticated args must NOT be incognito (wipes stored cookies)');
 check(authArgs.includes('--no-sandbox'), 'authenticated args must include --no-sandbox (container)');
 check(authArgs.includes('--disable-dev-shm-usage'), 'authenticated args must include --disable-dev-shm-usage (Fargate 64MB /dev/shm)');
+const authFeatureFlags = authArgs.filter((a) => a.startsWith('--disable-features='));
+check(
+  authFeatureFlags.length === 1
+    && authFeatureFlags[0].includes('IsolateOrigins')
+    && authFeatureFlags[0].includes('site-per-process')
+    && authFeatureFlags[0].includes('VizDisplayCompositor'),
+  `authenticated args must coalesce --disable-features into one flag: ${JSON.stringify(authFeatureFlags)}`,
+);
 
 const sessionArgs = getBrowserSessionArgs();
 for (const bad of FORBIDDEN) {

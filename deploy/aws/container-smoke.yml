@@ -82,9 +82,15 @@ Resources:
             !If
               - ChromiumProbe
               - - |
-                  browser=$(find /ms-playwright -type f -name headless_shell -print -quit)
+                  browser=$(find /ms-playwright -type f -name chrome-headless-shell -print -quit)
+                  [ -n "$browser" ] || browser=$(find /ms-playwright -type f -name headless_shell -print -quit)
+                  [ -n "$browser" ] || browser=$(find /ms-playwright -type f -name chrome -print -quit)
                   test -x "$browser"
-                  "$browser" --no-sandbox --disable-dev-shm-usage --disable-gpu --dump-dom \
+                  extra_args=""
+                  case "$browser" in
+                    */chrome) extra_args="--headless=new" ;;
+                  esac
+                  "$browser" $extra_args --no-sandbox --disable-dev-shm-usage --disable-gpu --dump-dom \
                     'data:text/html,<title>TINA Fargate smoke</title>' > /tmp/smoke.html 2>/tmp/chromium.log
                   grep -q '<title>TINA Fargate smoke</title>' /tmp/smoke.html
                   echo TINA_CHROMIUM_OK
