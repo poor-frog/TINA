@@ -643,18 +643,30 @@ export const PAGE_FAULT_AND_CONSOLE_INIT_SCRIPT = `(() => {
   window.__tinaFaultLoggerInstalled = true;
   var inReport = false;
   var pending = (window.__tinaPendingLogBot = window.__tinaPendingLogBot || []);
+  var inflight = [];
   var safeCallLogBot = function (msg) {
     try {
       var res = window.logBot(msg);
-      if (res && typeof res.catch === 'function') res.catch(function () {});
+      if (res && typeof res.then === 'function') {
+        var settled = res.then(function () {}, function () {});
+        inflight.push(settled);
+        settled.then(function () {
+          var idx = inflight.indexOf(settled);
+          if (idx >= 0) inflight.splice(idx, 1);
+        });
+        return settled;
+      }
     } catch (e) {}
+    return Promise.resolve();
   };
   var flushPending = function () {
-    if (typeof window.logBot !== 'function' || !pending.length) return;
-    var batch = pending.splice(0, pending.length);
-    for (var k = 0; k < batch.length; k++) {
-      safeCallLogBot(batch[k]);
+    if (typeof window.logBot === 'function' && pending.length) {
+      var batch = pending.splice(0, pending.length);
+      for (var k = 0; k < batch.length; k++) {
+        safeCallLogBot(batch[k]);
+      }
     }
+    return inflight.length ? Promise.all(inflight.slice()).then(function () {}) : Promise.resolve();
   };
   window.__tinaFlushLogBot = flushPending;
   var report = function (m) {
@@ -806,7 +818,7 @@ export async function launchBrowser(
       // context (crucial when join fails before startCaptureBridge ever runs). Bounded to 500ms.
       let flushTimer: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([
-        evaluateMainWorld(page, () => { (globalThis as any).__tinaFlushLogBot?.(); }).catch(() => { /* best-effort */ }),
+        evaluateMainWorld(page, () => (globalThis as any).__tinaFlushLogBot?.()).catch(() => { /* best-effort */ }),
         new Promise<void>((resolve) => { flushTimer = setTimeout(resolve, 500); }),
       ]);
       if (flushTimer) clearTimeout(flushTimer);

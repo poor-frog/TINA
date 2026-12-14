@@ -45,15 +45,18 @@ if (!isMeetUrl && !isTeamsUrl && !isZoomUrl) {
   let cleanup: () => Promise<void>;
   if (AUTH_PROFILE) {
     console.log(`\n>>> [debug-join] AUTHENTICATED mode — persistent profile: ${AUTH_PROFILE}\n`);
+    const locale = (process.env.BOT_UI_LOCALE || "").trim() || "en-US";
     const authArgs = [
-      "--no-sandbox", "--disable-setuid-sandbox", "--disable-blink-features=AutomationControlled",
+      "--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage",
+      "--disable-blink-features=AutomationControlled",
       "--disable-infobars", "--disable-gpu", "--disable-features=IsolateOrigins,site-per-process,VizDisplayCompositor",
       "--disable-site-isolation-trials", "--in-process-gpu", "--use-fake-ui-for-media-stream",
       "--use-file-for-fake-video-capture=/dev/null",
+      `--lang=${locale}`, `--accept-lang=${locale},en`,
       "--password-store=basic", "--remote-debugging-port=9222",
     ];
     const ctx = await chromium.launchPersistentContext(AUTH_PROFILE, {
-      headless: false, ignoreDefaultArgs: ["--enable-automation"], args: authArgs, viewport: null,
+      headless: false, ignoreDefaultArgs: ["--enable-automation"], args: authArgs, viewport: null, locale,
     });
     page = ctx.pages()[0] ?? await ctx.newPage();
     cleanup = () => ctx.close();

@@ -30,9 +30,13 @@ import type { Invocation } from './config.js';
 import { streamingTapeUploader, type TapeUploader } from './signal-upload.js';
 import { signalEvent } from './telemetry.js';
 
-/** Hard cap on a single join trace zip (25 MiB). Keeps both bot sanitizer heap and meeting-api's
- *  in-memory upload buffer well-bounded while comfortably covering multi-minute join traces. */
+/** Hard cap on a single sanitized join trace zip (25 MiB). Keeps both bot sanitizer heap and
+ *  meeting-api's in-memory upload buffer well-bounded while comfortably covering multi-minute joins. */
 export const DEFAULT_MAX_JOIN_TRACE_BYTES = 25 * 1024 * 1024;
+/** Hard cap on the raw unsanitized `trace.zip` before reading into memory (64 MiB floor, or 4×
+ *  `maxBytes`). Multi-minute Meet/Teams lobby traces accumulate large JS/JSON bundles that Pass 2
+ *  strips out; capping raw size at the sanitized limit would discard recoverable failure traces. */
+export const DEFAULT_MAX_RAW_JOIN_TRACE_BYTES = 64 * 1024 * 1024;
 /** Hard cap on any single inflated entry inside `trace.zip` (64 MiB) so a highly-compressible
  *  15-minute lobby polling trace cannot OOM-kill (`exit 137`) the bot during teardown. */
 export const DEFAULT_MAX_INFLATED_ENTRY_BYTES = 64 * 1024 * 1024;
@@ -76,6 +80,7 @@ export interface JoinTracer {
 export interface CreateJoinTracerOptions {
   env?: NodeJS.ProcessEnv;
   maxBytes?: number;
+  maxRawBytes?: number;
   startTimeoutMs?: number;
   stopTimeoutMs?: number;
   maxInflatedEntryBytes?: number;
@@ -149,6 +154,13 @@ const RASTER_IMAGE_EXT_RE = /\.(jpe?g|png|webp|gif)$/i;
 const SCREENCAST_ENTRY_RE = /^screencast\/[^/\\]+\.(jpe?g|png|webp|gif)$/i;
 const SAFE_VISUAL_ASSET_MIMES = new Set([
   'text/css',
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'image/avif',
+  'image/x-icon',
+  'image/vnd.microsoft.icon',
   'application/font-woff',
   'application/font-woff2',
   'application/vnd.ms-fontobject',
@@ -159,7 +171,8 @@ const SAFE_VISUAL_ASSET_MIMES = new Set([
 function isSafeVisualAssetMime(mimeType: string): boolean {
   const base = mimeType.split(';', 1)[0].trim().toLowerCase();
   if (!base) return false;
-  return base.startsWith('image/') || base.startsWith('font/') || SAFE_VISUAL_ASSET_MIMES.has(base);
+  // Explicitly disallow image/svg+xml (XML/text can carry scripts, PII, or data URIs).
+  return base.startsWith('font/') || SAFE_VISUAL_ASSET_MIMES.has(base);
 }
 
 function extractSensitiveParamsFromQuery(query: string, sink: Array<string | undefined>): void {
@@ -391,6 +404,16 @@ function extractNetworkResourceRefs(obj: Record<string, unknown>): string[] {
   return refs;
 }
 
+/** Record both exact ref and stem (before first `.`) in `droppedSha1s` so fail-closed drops
+ *  block cross-extension collisions (e.g. `_file: "resources/deadbeef.json"` blocks `deadbeef.jpeg`). */
+function recordDroppedResourceRefs(dropped: Set<string>, refs: readonly string[]): void {
+  for (const ref of refs) {
+    dropped.add(ref);
+    const dot = ref.indexOf('.');
+    if (dot > 0) dropped.add(ref.slice(0, dot));
+  }
+}
+
 function sanitizeNetworkNdjson(
   content: string,
   variants: readonly string[],
@@ -418,9 +441,7 @@ function sanitizeNetworkNdjson(
         redactQueryString(req.queryString);
         const postData = req.postData as Record<string, unknown> | undefined;
         if (postData && typeof postData === 'object') {
-          for (const ref of extractNetworkResourceRefs(postData)) {
-            droppedSha1s.add(ref);
-          }
+          recordDroppedResourceRefs(droppedSha1s, extractNetworkResourceRefs(postData));
           req.postData = {
             mimeType: typeof postData.mimeType === 'string' ? postData.mimeType : 'application/octet-stream',
             text: '[REDACTED]',
@@ -441,7 +462,7 @@ function sanitizeNetworkNdjson(
           if (isSafeVisualAssetMime(mimeType)) {
             for (const ref of refs) keptVisualSha1s.add(ref);
           } else {
-            for (const ref of refs) droppedSha1s.add(ref);
+            recordDroppedResourceRefs(droppedSha1s, refs);
             res.content = {
               size: typeof resContent.size === 'number' ? resContent.size : 0,
               mimeType: mimeType || 'application/octet-stream',
@@ -589,8 +610,12 @@ function readZipEntries(buf: Buffer): RawZipEntry[] {
     if (compressedSize === 0xffffffff || uncompressedSize === 0xffffffff || localOffset === 0xffffffff) {
       throw new Error('ZIP64 entry sizes are not supported by trace sanitizer');
     }
+    const nextPos = pos + 46 + nameLen + extraLen + commentLen;
+    if (nextPos > cdOffset + cdSize) {
+      throw new Error(`central directory entry out of bounds at index ${idx}`);
+    }
     const name = buf.subarray(pos + 46, pos + 46 + nameLen).toString('utf8');
-    pos += 46 + nameLen + extraLen + commentLen;
+    pos = nextPos;
 
     if (localOffset + 30 > buf.length || buf.readUInt32LE(localOffset) !== SIG_LOCAL) {
       throw new Error(`invalid local header for ${name}`);
@@ -830,6 +855,8 @@ export function createJoinTracer(
   const env = opts.env ?? process.env;
   const enabled = isJoinTraceEnabled(env);
   const maxBytes = opts.maxBytes ?? parsePositiveInt(env.TINA_JOIN_TRACE_MAX_BYTES, DEFAULT_MAX_JOIN_TRACE_BYTES);
+  const maxRawBytes = opts.maxRawBytes
+    ?? parsePositiveInt(env.TINA_JOIN_TRACE_MAX_RAW_BYTES, Math.max(maxBytes * 4, DEFAULT_MAX_RAW_JOIN_TRACE_BYTES));
   const startTimeoutMs = opts.startTimeoutMs ?? DEFAULT_TRACE_START_TIMEOUT_MS;
   const stopTimeoutMs = opts.stopTimeoutMs ?? DEFAULT_TRACE_STOP_TIMEOUT_MS;
   const maxInflatedEntryBytes = opts.maxInflatedEntryBytes ?? DEFAULT_MAX_INFLATED_ENTRY_BYTES;
@@ -930,10 +957,10 @@ export function createJoinTracer(
             await rm(workDir, { recursive: true, force: true }).catch(() => {});
             return null;
           }
-          if (rawStat.size > maxBytes) {
+          if (rawStat.size > maxRawBytes) {
             signalEvent('join-trace-skipped', {
               bytes: rawStat.size,
-              max_bytes: maxBytes,
+              max_bytes: maxRawBytes,
               reason: 'raw trace larger than size guard',
             });
             await rm(workDir, { recursive: true, force: true }).catch(() => {});

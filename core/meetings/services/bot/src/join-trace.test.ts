@@ -18,6 +18,7 @@ import {
   collectInvocationSecrets,
   createJoinTracer,
   DEFAULT_MAX_JOIN_TRACE_BYTES,
+  DEFAULT_MAX_RAW_JOIN_TRACE_BYTES,
   isJoinTraceEnabled,
   sanitizeTraceZipBuffer,
   uploadJoinTrace,
@@ -365,7 +366,48 @@ async function main(): Promise<void> {
           },
         },
       }),
+      // Cross-extension collision: POST _file "resources/crosshash.json" must ALSO block "resources/crosshash.jpeg".
+      JSON.stringify({
+        type: 'resource-snapshot',
+        snapshot: {
+          request: {
+            method: 'POST',
+            url: 'https://teams.microsoft.com/api/cross',
+            headers: [],
+            cookies: [],
+            queryString: [],
+            postData: { mimeType: 'application/json', _file: 'resources/crosshash.json' },
+          },
+          response: { status: 204, headers: [], cookies: [] },
+        },
+      }),
+      // SVG (image/svg+xml) is XML/text and MUST be dropped; raster image/png MUST be kept.
+      JSON.stringify({
+        type: 'resource-snapshot',
+        snapshot: {
+          request: { method: 'GET', url: 'https://teams.microsoft.com/avatar.svg', headers: [], cookies: [], queryString: [] },
+          response: {
+            status: 200,
+            headers: [],
+            cookies: [],
+            content: { size: 64, mimeType: 'image/svg+xml; charset=utf-8', _file: 'resources/avatar-pii.svg' },
+          },
+        },
+      }),
+      JSON.stringify({
+        type: 'resource-snapshot',
+        snapshot: {
+          request: { method: 'GET', url: 'https://teams.microsoft.com/logo.png', headers: [], cookies: [], queryString: [] },
+          response: {
+            status: 200,
+            headers: [],
+            cookies: [],
+            content: { size: 12, mimeType: 'image/png', _file: 'resources/logo.png' },
+          },
+        },
+      }),
     ].join('\n') + '\n';
+    const fakePngV166 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
     const v166Zip = buildTestZip([
       { name: 'trace.trace', data: Buffer.from('{"type":"screencast-frame","file":"screencast/page@1-1000.jpeg"}\n', 'utf8') },
       { name: 'trace.network', data: Buffer.from(v166Network, 'utf8') },
@@ -376,24 +418,32 @@ async function main(): Promise<void> {
       { name: 'screencast/dir\\backslash.jpeg', data: fakeJpegV166, store: true },
       { name: 'resources/stylev166.css', data: Buffer.from('body{color:#fff;}', 'utf8') },
       { name: 'resources/collided.css', data: Buffer.from('{"secret":"collided-post-secret"}', 'utf8') },
+      { name: 'resources/crosshash.jpeg', data: Buffer.from('cross-ext-secret-payload', 'utf8'), store: true },
+      { name: 'resources/avatar-pii.svg', data: Buffer.from('<svg><text>svg-pii-email@corp.test</text><script>x</script></svg>', 'utf8') },
+      { name: 'resources/logo.png', data: fakePngV166, store: true },
       { name: 'resources/slashsecret.json', data: Buffer.from('{"secret":"slash-resp-secret"}', 'utf8') },
       { name: 'resources/postv166.json', data: Buffer.from('{"pw":"v166-post-secret"}', 'utf8') },
       { name: 'resources/respv166.json', data: Buffer.from('{"tok":"v166-resp-secret"}', 'utf8') },
     ]);
     const v166Entries = unzipTestEntries(sanitizeTraceZipBuffer(v166Zip, secrets));
     const v166Text = [...v166Entries.values()].map((b) => b.toString('latin1')).join('\n');
-    check('Playwright 1.66+ format keeps flat screencast/*.jpeg + normalized _file visual CSS and drops collisions, nested/traversal screencast paths & _file POST/JSON',
+    check('Playwright 1.66+ format keeps flat screencast/*.jpeg + raster PNG + visual CSS and drops SVG, cross-ext droppedSha1s, collisions, nested/traversal screencast & _file POST/JSON',
       v166Entries.get('screencast/page@1-1000.jpeg')?.equals(fakeJpegV166) === true
+      && v166Entries.get('resources/logo.png')?.equals(fakePngV166) === true
       && v166Entries.get('resources/stylev166.css')?.toString('utf8') === 'body{color:#fff;}'
       && !v166Entries.has('screencast/page@1-bad.json')
       && !v166Entries.has('screencast/nested/sub.jpeg')
       && !v166Entries.has('screencast/../escape.jpeg')
       && !v166Entries.has('screencast/dir\\backslash.jpeg')
       && !v166Entries.has('resources/collided.css')
+      && !v166Entries.has('resources/crosshash.jpeg')
+      && !v166Entries.has('resources/avatar-pii.svg')
       && !v166Entries.has('resources/slashsecret.json')
       && !v166Entries.has('resources/postv166.json')
       && !v166Entries.has('resources/respv166.json')
       && !v166Text.includes('collided-post-secret')
+      && !v166Text.includes('cross-ext-secret-payload')
+      && !v166Text.includes('svg-pii-email@corp.test')
       && !v166Text.includes('slash-resp-secret')
       && !v166Text.includes('v166-post-secret')
       && !v166Text.includes('v166-resp-secret'),
@@ -432,7 +482,9 @@ async function main(): Promise<void> {
     check('non-secret display name fill and DOM input value are preserved',
       traceText.includes('TINA Bot') && traceText.includes('"__playwright_value_":"TINA Bot"'));
 
-    check('default max join trace cap is 25 MiB', DEFAULT_MAX_JOIN_TRACE_BYTES === 25 * 1024 * 1024);
+    check('default max join trace cap is 25 MiB (raw guard floor 64 MiB)',
+      DEFAULT_MAX_JOIN_TRACE_BYTES === 25 * 1024 * 1024
+      && DEFAULT_MAX_RAW_JOIN_TRACE_BYTES === 64 * 1024 * 1024);
 
     let threw = false;
     try {
@@ -456,6 +508,15 @@ async function main(): Promise<void> {
     let multiThrew = false;
     try { sanitizeTraceZipBuffer(multiDiskZip, secrets); } catch { multiThrew = true; }
     check('multi-disk ZIP EOCD throws (fail-closed)', multiThrew);
+
+    // Truncated / out-of-bounds central directory entry nameLen throws fail-closed.
+    const oobCdZip = Buffer.from(rawZip);
+    const oobCdStart = oobCdZip.readUInt32LE(oobCdZip.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06])) + 16);
+    oobCdZip.writeUInt16LE(0xffff, oobCdStart + 28); // nameLen past cdOffset + cdSize
+    let oobCdErr = '';
+    try { sanitizeTraceZipBuffer(oobCdZip, secrets); } catch (e) { oobCdErr = String(e); }
+    check('central directory entry exceeding cdOffset+cdSize throws (fail-closed)',
+      oobCdErr.includes('central directory entry out of bounds'), oobCdErr);
 
     // Highly-compressible repetitive trace exceeding maxInflatedEntryBytes fails closed (no OOM).
     const bombTrace = buildTestZip([
@@ -615,7 +676,38 @@ async function main(): Promise<void> {
     };
     const tracerBig = createJoinTracer({ tracing: tracingBig }, makeInv(), { env: {}, maxBytes: 10 });
     await tracerBig.start();
-    check('oversized trace is skipped cleanly', (await tracerBig.finish('save', { outcome: 'timeout' })) === null);
+    check('oversized sanitized trace is skipped cleanly', (await tracerBig.finish('save', { outcome: 'timeout' })) === null);
+
+    // Raw trace exceeding sanitized maxBytes (due to droppable JSON/JS blobs) still sanitizes and saves
+    // when under maxRawBytes, while exceeding maxRawBytes fails fast before reading.
+    const bloatedRawZip = buildTestZip([
+      { name: 'trace.trace', data: Buffer.from('{"type":"log","message":"lobby timeout"}\n', 'utf8') },
+      { name: 'resources/huge-bundle.json', data: Buffer.from('x'.repeat(16_384), 'utf8'), store: true },
+    ]);
+    const tracingBloated: TracingLike = {
+      async start() {},
+      async stop(opts) { if (opts?.path) writeFileSync(opts.path, bloatedRawZip); },
+    };
+    const tracerRecovered = createJoinTracer({ tracing: tracingBloated }, makeInv(), {
+      env: {},
+      maxBytes: 2_048,
+      maxRawBytes: 65_536,
+    });
+    await tracerRecovered.start();
+    const recovered = await tracerRecovered.finish('save', { outcome: 'timeout' });
+    check('raw trace > maxBytes still saves when sanitized size <= maxBytes (under maxRawBytes)',
+      recovered !== null && bloatedRawZip.length > 2_048 && recovered.bytes <= 2_048,
+      `raw=${bloatedRawZip.length} clean=${recovered?.bytes}`);
+    await recovered?.cleanup();
+
+    const tracerRawExceeded = createJoinTracer({ tracing: tracingBloated }, makeInv(), {
+      env: {},
+      maxBytes: 2_048,
+      maxRawBytes: 4_096,
+    });
+    await tracerRawExceeded.start();
+    check('raw trace > maxRawBytes is skipped before reading into memory',
+      (await tracerRawExceeded.finish('save', { outcome: 'timeout' })) === null);
 
     let unhandledCount = 0;
     const onUnhandled = () => { unhandledCount++; };

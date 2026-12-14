@@ -88,6 +88,43 @@ async function verifyTtsStopBehavior(): Promise<void> {
     && shouldPersistAuthSession(undefined) === false,
     'write-back guard mismatch');
 
+  // Verify PAGE_FAULT_AND_CONSOLE_INIT_SCRIPT's __tinaFlushLogBot() returns a Promise that
+  // awaits both newly flushed buffered lines AND in-flight async logBot IPC calls (and never rejects).
+  {
+    const fakeWindow: Record<string, any> = { addEventListener() {} };
+    const fakeConsole: Record<string, any> = { log() {}, info() {}, warn() {}, error() {} };
+    new Function('window', 'console', PAGE_FAULT_AND_CONSOLE_INIT_SCRIPT)(fakeWindow, fakeConsole);
+    fakeConsole.error('[gmeet-capture] buffered-before-binding-1');
+    fakeConsole.error('[gmeet-capture] buffered-before-binding-2');
+    const delivered: string[] = [];
+    fakeWindow.logBot = (msg: string) => new Promise<void>((resolve, reject) => {
+      setTimeout(() => {
+        if (msg.includes('reject-me')) {
+          reject(new Error('ipc closed'));
+          return;
+        }
+        delivered.push(msg);
+        resolve();
+      }, 20);
+    });
+    const flushP = fakeWindow.__tinaFlushLogBot();
+    const pendingBeforeAwait = delivered.length;
+    await flushP;
+    const afterFirstFlush = delivered.length;
+    // Also verify an in-flight call triggered via console.error + a rejecting call both settle cleanly on flush.
+    fakeConsole.error('[gmeet-capture] inflight-before-close');
+    fakeConsole.error('[gmeet-capture] reject-me-safely');
+    await fakeWindow.__tinaFlushLogBot();
+    check('__tinaFlushLogBot awaits buffered and in-flight async logBot calls without rejecting',
+      typeof flushP?.then === 'function'
+      && pendingBeforeAwait === 0
+      && afterFirstFlush === 2
+      && delivered.length === 3
+      && delivered[0].includes('buffered-before-binding-1')
+      && delivered[2].includes('inflight-before-close'),
+      JSON.stringify({ pendingBeforeAwait, afterFirstFlush, delivered }));
+  }
+
   const previousPath = process.env.PATH;
   const previousUrl = process.env.TTS_SERVICE_URL;
   const previousToken = process.env.TTS_API_TOKEN;
@@ -284,8 +321,8 @@ async function main(): Promise<void> {
       // to attach exposed bindings to MAIN world and flushes buffered document-start console/fault lines.
       const membersOnlyLatched = await isMembersOnlyLatched(httpPage);
       const lobbyVerdict = await getLobbyState(httpPage);
-      const httpProbe = await evaluateMainWorld(httpPage, () => {
-        (globalThis as any).__tinaFlushLogBot?.();
+      const httpProbe = await evaluateMainWorld(httpPage, async () => {
+        await (globalThis as any).__tinaFlushLogBot?.();
         return {
           hasUtils: (globalThis as any).__httpMainUtils === true,
           hasLogBot: typeof (globalThis as any).logBot === 'function',

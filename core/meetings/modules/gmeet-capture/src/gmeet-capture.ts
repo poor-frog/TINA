@@ -146,7 +146,7 @@ export function createGmeetCapture(opts: GmeetCaptureOptions): GmeetCapture {
         });
       }).catch((err: any) => {
         if (!isLiveSession()) return;
-        console.log(`[gmeet-capture] worklet init failed: ${err?.message}`);
+        log(`stream ${index} worklet init failed: ${err?.message ?? String(err)}`);
         try { attachFallbackScriptProcessor(err?.message ?? String(err)); } catch (fbErr: any) {
           evictFailedStream();
           log(`stream ${index} ScriptProcessor fallback failed: ${fbErr?.message ?? String(fbErr)}`);
