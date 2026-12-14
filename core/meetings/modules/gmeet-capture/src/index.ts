@@ -8,7 +8,20 @@
  */
 export { createPcmCaptureNode, WORKLET_SRC, PCM_WORKLET_PROCESSOR } from "./pcm-capture.js";
 export { createGmeetCapture } from "./gmeet-capture.js";
-export type { GmeetCapture } from "./gmeet-capture.js";
+export type { GmeetCapture, GmeetCaptureOptions } from "./gmeet-capture.js";
+export {
+  installGmeetAudioHook,
+  inspectGmeetAudioSources,
+  collectGmeetFallbackStreams,
+  collectDomAudioElements,
+} from "./gmeet-audio-hook.js";
+export type {
+  GmeetAudioHookOptions,
+  GmeetAudioProbe,
+  GmeetAudioSourceKind,
+  GmeetFallbackResult,
+  DomMediaSummary,
+} from "./gmeet-audio-hook.js";
 export { createGmeetSpeakers } from "./gmeet-speakers.js";
 export type { GmeetSpeakers, GmeetResolvedSpeaker } from "./gmeet-speakers.js";
 export { createGmeetCaptureV1, pickBoundName } from "./gmeet-capture-v1.js";

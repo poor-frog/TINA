@@ -264,6 +264,7 @@ export class MediaRecorderChunker implements RecordingTap {
 /** Extract a playable audio MediaStream from a media element (srcObject or captureStream fallback). */
 function streamFromElement(element: any): MediaStream | null {
   try {
+    if (element?.dataset?.tinaSilentPump === "true") return null;
     const direct = element?.srcObject;
     if (direct instanceof MediaStream && direct.getAudioTracks().length > 0) return direct;
     if (typeof element?.captureStream === "function") {
@@ -278,9 +279,63 @@ function streamFromElement(element: any): MediaStream | null {
   return null;
 }
 
+/** Collect <audio>/<video> across main document, open shadow roots, and same-origin iframes. */
+function queryAllMediaElementsDeep(): HTMLMediaElement[] {
+  const out: HTMLMediaElement[] = [];
+  if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return out;
+  const seen = new Set<any>();
+  const add = (el: any) => {
+    if (!el || seen.has(el) || el.dataset?.tinaSilentPump === "true") return;
+    seen.add(el);
+    out.push(el as HTMLMediaElement);
+  };
+  const scan = (root: Document | ShadowRoot, budget: { left: number }) => {
+    try {
+      for (const el of Array.from(root.querySelectorAll("audio, video"))) add(el);
+    } catch { /* ignore */ }
+    if (budget.left <= 0) return;
+    try {
+      const nodes = root.querySelectorAll("*");
+      const len = Math.min(nodes.length, budget.left);
+      for (let i = 0; i < len; i++) {
+        budget.left--;
+        const sr = (nodes[i] as any)?.shadowRoot;
+        if (sr) scan(sr, budget);
+      }
+    } catch { /* ignore */ }
+  };
+  const budget = { left: 4000 };
+  scan(document, budget);
+  try {
+    for (const iframe of Array.from(document.querySelectorAll("iframe"))) {
+      try {
+        if (String((iframe as any)?.tagName || "").toUpperCase() !== "IFRAME") continue;
+        const doc = (iframe as HTMLIFrameElement).contentDocument;
+        if (doc && doc !== document) scan(doc, budget);
+      } catch { /* cross-origin */ }
+    }
+  } catch { /* ignore */ }
+  return out;
+}
+
+/** Optional passive fallback streams exposed by @tina/gmeet-capture's document-start hook
+ *  (detached new Audio(), WebAudio destination tees, or passive RTC tracks). Zero cross-module coupling. */
+function collectHookFallbackStreams(): MediaStream[] {
+  try {
+    const hook = (globalThis as any).__tinaGmeetAudioHook;
+    if (hook && typeof hook.getFallbackStreams === "function") {
+      const streams = hook.getFallbackStreams();
+      if (Array.isArray(streams)) {
+        return streams.filter((s: any) => s && typeof s.getAudioTracks === "function" && s.getAudioTracks().length > 0);
+      }
+    }
+  } catch { /* best-effort */ }
+  return [];
+}
+
 /** Snapshot current audio-bearing media elements on the page (strict unpaused first, else relaxed). */
 function scanMediaElements(): HTMLMediaElement[] {
-  const all = Array.from(document.querySelectorAll("audio, video"));
+  const all = queryAllMediaElementsDeep();
   const strict = all.filter((el: any) =>
     !el.paused && el.srcObject instanceof MediaStream && el.srcObject.getAudioTracks().length > 0
   ) as HTMLMediaElement[];
@@ -289,43 +344,57 @@ function scanMediaElements(): HTMLMediaElement[] {
 }
 
 /**
- * Find active media elements that expose audio. Two-pass (strict → relaxed):
- * tiles can be paused or expose audio via captureStream() rather than a direct
- * srcObject, so the relaxed pass mirrors buildCombinedStream's fallbacks. This
- * is platform-agnostic — a recording grabs every audio element on the page.
+ * Find active media elements (or passive hook fallback streams) that expose audio.
+ * Two-pass DOM (strict → relaxed), then passive hook fallback after native grace window.
  */
-async function findMediaElements(retries = 5, delay = 2000): Promise<HTMLMediaElement[]> {
+async function findAudioSources(retries = 5, delay = 2000): Promise<{
+  elements: HTMLMediaElement[];
+  fallbackStreams: MediaStream[];
+}> {
+  const nativeGraceAttempts = Math.min(2, Math.max(1, retries - 1));
   for (let i = 0; i < retries; i++) {
-    const all = Array.from(document.querySelectorAll("audio, video"));
+    const all = queryAllMediaElementsDeep();
     let els = all.filter((el: any) =>
       !el.paused && el.srcObject instanceof MediaStream && el.srcObject.getAudioTracks().length > 0
     ) as HTMLMediaElement[];
-    if (els.length > 0) { blog(`[record-chunker] ${els.length} media elements (strict)`); return els; }
+    if (els.length > 0) { blog(`[record-chunker] ${els.length} media elements (strict)`); return { elements: els, fallbackStreams: [] }; }
 
     els = all.filter((el: any) => streamFromElement(el) !== null) as HTMLMediaElement[];
-    if (els.length > 0) { blog(`[record-chunker] ${els.length} media elements (relaxed)`); return els; }
+    if (els.length > 0) { blog(`[record-chunker] ${els.length} media elements (relaxed)`); return { elements: els, fallbackStreams: [] }; }
+
+    if (i >= nativeGraceAttempts || i === retries - 1) {
+      const fb = collectHookFallbackStreams();
+      if (fb.length > 0) {
+        blog(`[record-chunker] ${fb.length} fallback audio stream(s) (hook)`);
+        return { elements: [], fallbackStreams: fb };
+      }
+    }
 
     await new Promise((r) => setTimeout(r, delay));
   }
-  return [];
+  return { elements: [], fallbackStreams: [] };
 }
 
-/** Mix every media element's audio into one MediaStream via a destination node,
+/** Mix every media element's audio (or fallback streams) into one MediaStream via a destination node,
  *  and periodically rescan so late-arriving / rotated Meet streams join the live mix. */
 async function buildCombinedStream(
   mediaElements: HTMLMediaElement[],
   rescanMs = 5000,
+  fallbackStreams: MediaStream[] = [],
 ): Promise<{ stream: MediaStream; close: () => Promise<void> }> {
-  if (mediaElements.length === 0) throw new Error("[record-chunker] no media elements to combine");
+  if (mediaElements.length === 0 && fallbackStreams.length === 0) {
+    throw new Error("[record-chunker] no media elements to combine");
+  }
   const ctx = new AudioContext();
+  (ctx as any).__tinaInternalAudioCtx = true;
   const dest = ctx.createMediaStreamDestination();
   const connectedStreamIds = new Set<string>();
   const connectedSources: MediaStreamAudioSourceNode[] = [];
   let connected = 0;
+  let anchoredOnDom = mediaElements.length > 0;
 
-  const attachElement = (element: any, label: string, dynamic: boolean): boolean => {
+  const attachStream = (s: MediaStream | null, label: string, dynamic: boolean): boolean => {
     try {
-      const s = streamFromElement(element);
       if (!s) return false;
       const streamId = s.id || `anon-${connected}`;
       if (connectedStreamIds.has(streamId)) return false;
@@ -351,7 +420,10 @@ async function buildCombinedStream(
   };
 
   mediaElements.forEach((element, index) => {
-    attachElement(element, `${index + 1}/${mediaElements.length}`, false);
+    attachStream(streamFromElement(element), `${index + 1}/${mediaElements.length}`, false);
+  });
+  fallbackStreams.forEach((s, index) => {
+    attachStream(s, `fallback ${index + 1}/${fallbackStreams.length}`, false);
   });
   if (connected === 0) { await ctx.close(); throw new Error("[record-chunker] could not connect any audio streams"); }
   blog(`[record-chunker] combined ${connected} streams`);
@@ -360,8 +432,14 @@ async function buildCombinedStream(
   const rescanTimer = rescanMs > 0 ? setInterval(() => {
     if (closed) return;
     try {
-      for (const el of scanMediaElements()) {
-        attachElement(el, "dynamic", true);
+      if (anchoredOnDom) {
+        for (const el of scanMediaElements()) {
+          attachStream(streamFromElement(el), "dynamic", true);
+        }
+      } else {
+        for (const s of collectHookFallbackStreams()) {
+          attachStream(s, "dynamic-fallback", true);
+        }
       }
     } catch { /* rescan is best-effort */ }
   }, rescanMs) : null;
@@ -386,6 +464,8 @@ export interface CreateRecordingTapOptions extends RecordingTapOptions {
   stream?: MediaStream;
   /** Interval (ms) to rescan for newly created/rotated media elements when combining page audio. Default 5000. */
   rescanMs?: number;
+  /** Retry delay (ms) while waiting for initial audio elements / fallback streams. Default 2000. */
+  findDelayMs?: number;
 }
 
 /**
@@ -409,10 +489,15 @@ export function createRecordingTap(opts: CreateRecordingTapOptions): RecordingTa
       starting = (async () => {
         let stream = opts.stream;
         if (!stream) {
-          const els = await findMediaElements();
-          if (els.length === 0) { blog("[record-chunker] no media elements — cannot record"); return; }
+          const { elements, fallbackStreams } = await findAudioSources(5, opts.findDelayMs ?? 2000);
+          if (elements.length === 0 && fallbackStreams.length === 0) {
+            blog("[record-chunker] no media elements — cannot record");
+            return;
+          }
           if (cancelled) return;
-          const combined = await buildCombinedStream(els, opts.rescanMs ?? 5000); stream = combined.stream; closeCombined = combined.close;
+          const combined = await buildCombinedStream(elements, opts.rescanMs ?? 5000, fallbackStreams);
+          stream = combined.stream;
+          closeCombined = combined.close;
         }
         if (cancelled) return;
         chunker = new MediaRecorderChunker({

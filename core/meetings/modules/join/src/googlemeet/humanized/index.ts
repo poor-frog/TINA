@@ -1,7 +1,7 @@
 // Humanized Google Meet input (clean-room, Apache-2.0).
 // Public surface for the join flow.
 
-export { HumanizedInteractor } from "./humanizedInteraction";
+export { HumanizedInteractor, HumanizedTargetOccludedError } from "./humanizedInteraction";
 export type { HumanizedOptions } from "./humanizedInteraction";
 export { MocapEngine } from "./mocapEngine";
 export type { Rect } from "./mocapEngine";

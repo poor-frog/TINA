@@ -4,6 +4,7 @@ Front door [`index.ts`](index.ts). The browser pieces:
 [`pcm-capture.ts`](pcm-capture.ts) (per-element `AudioContext` → 16 kHz PCM via the `WORKLET_SRC`
 AudioWorklet — loaded from a host-supplied `moduleUrl` under MV3, else a `blob:` URL),
 [`gmeet-capture.ts`](gmeet-capture.ts) (rescan + per-channel wiring),
+[`gmeet-audio-hook.ts`](gmeet-audio-hook.ts) (document-start passive probe + fallback for detached `new Audio()`, WebAudio `AudioContext.destination` tees, and `RTCPeerConnection` tracks when DOM `<audio>` is absent),
 [`gmeet-speakers.ts`](gmeet-speakers.ts) (the live glow). The pure attribution logic:
 [`gmeet-capture-v1.ts`](gmeet-capture-v1.ts) (the `capture.v1` producer + `pickBoundName`) and
 [`gmeet-channel-binder.ts`](gmeet-channel-binder.ts) (energy↔glow correlation — DOM-free).

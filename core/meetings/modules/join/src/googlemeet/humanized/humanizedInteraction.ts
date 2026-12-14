@@ -39,6 +39,26 @@ interface PageMetrics {
   dpr: number;
 }
 
+export class HumanizedTargetOccludedError extends Error {
+  readonly occluded = true;
+  readonly occludedBy?: string;
+  constructor(message: string, occludedBy?: string) {
+    super(message);
+    this.name = "HumanizedTargetOccludedError";
+    this.occludedBy = occludedBy;
+  }
+}
+
+interface HitProbeResult {
+  ok: boolean;
+  insideRect: boolean;
+  occludedBy?: string;
+  m: PageMetrics;
+  pointer: PointerLocation;
+  pageX: number;
+  pageY: number;
+}
+
 export class HumanizedInteractor {
   private engine: MocapEngine;
   private x11: X11Input;
@@ -173,7 +193,7 @@ export class HumanizedInteractor {
   private async pointerHitsTarget(
     page: Page,
     handle: ElementHandle<Element>
-  ): Promise<{ ok: boolean; m: PageMetrics; pointer: PointerLocation; pageX: number; pageY: number }> {
+  ): Promise<HitProbeResult> {
     const m = await this.metricsOf(page, handle);
     const pointer = await this.x11.getPointer();
     const { x: pageX, y: pageY } = this.screenToPage(pointer.x, pointer.y);
@@ -184,16 +204,34 @@ export class HumanizedInteractor {
       pageY >= m.top - S &&
       pageY <= m.top + m.height + S;
     if (!insideRect) {
-      return { ok: false, m, pointer, pageX, pageY };
+      return { ok: false, insideRect: false, m, pointer, pageX, pageY };
     }
-    const onTarget = await page.evaluate(
+    const raw = await page.evaluate(
       ([px, py, el]) => {
         const hit = document.elementFromPoint(px as number, py as number);
-        return !!hit && (hit === el || (el as Element).contains(hit as Node) || (hit as Element).contains(el as Node));
+        const ok = !!hit && (hit === el || (el as Element).contains(hit as Node) || (hit as Element).contains(el as Node));
+        if (ok) return { ok: true };
+        if (!hit) return { ok: false, occludedBy: "null (outside viewport)" };
+        const dialog = hit.closest?.('[role="dialog"], [role="alertdialog"]');
+        const hitLabel = hit.getAttribute?.("aria-label");
+        const tag = hit.tagName || "ELEMENT";
+        const base = hitLabel ? `${tag}[aria-label="${hitLabel.slice(0, 60)}"]` : tag;
+        if (dialog) {
+          const dlgAria = dialog.getAttribute("aria-label");
+          const dlgHint = dlgAria
+            ? `dialog[aria-label="${dlgAria.slice(0, 80)}"]`
+            : `dialog("${(dialog.textContent || "").replace(/\s+/g, " ").trim().slice(0, 60)}")`;
+          return { ok: false, occludedBy: `${base} inside ${dlgHint}` };
+        }
+        return { ok: false, occludedBy: base };
       },
       [pageX, pageY, handle] as const
     );
-    return { ok: onTarget, m, pointer, pageX, pageY };
+    const ok = typeof raw === "boolean" ? raw : Boolean(raw?.ok);
+    const occludedBy = typeof raw === "object" && raw && typeof raw.occludedBy === "string"
+      ? raw.occludedBy
+      : undefined;
+    return { ok, insideRect: true, occludedBy, m, pointer, pageX, pageY };
   }
 
   /**
@@ -237,31 +275,44 @@ export class HumanizedInteractor {
     // emitted once the pointer is confirmed inside the target — a miss is caught,
     // not silently lost.
     const MAX_CORRECTIONS = 4;
+    const MAX_OCCLUDED_CHECKS = 1;
+    let occludedChecks = 0;
     let hit = await this.pointerHitsTarget(page, handle);
     for (let i = 0; !hit.ok && i < MAX_CORRECTIONS; i++) {
-      this.log(
-        `humanized: endpoint miss #${i + 1} — pointer page=(${hit.pageX.toFixed(0)},${hit.pageY.toFixed(0)}) ` +
-        `rect=[${hit.m.left.toFixed(0)},${hit.m.top.toFixed(0)} ${hit.m.width.toFixed(0)}x${hit.m.height.toFixed(0)}]; recalibrating`
-      );
-      await this.calibrate(page, /* force */ true);
+      if (hit.insideRect) {
+        if (occludedChecks >= MAX_OCCLUDED_CHECKS) break;
+        occludedChecks++;
+        this.log(
+          `humanized: endpoint occluded #${occludedChecks} — pointer page=(${hit.pageX.toFixed(0)},${hit.pageY.toFixed(0)}) ` +
+          `inside rect=[${hit.m.left.toFixed(0)},${hit.m.top.toFixed(0)} ${hit.m.width.toFixed(0)}x${hit.m.height.toFixed(0)}] ` +
+          `but hit ${hit.occludedBy ?? "another element"}; centering once`
+        );
+      } else {
+        this.log(
+          `humanized: endpoint miss #${i + 1} — pointer page=(${hit.pageX.toFixed(0)},${hit.pageY.toFixed(0)}) ` +
+          `rect=[${hit.m.left.toFixed(0)},${hit.m.top.toFixed(0)} ${hit.m.width.toFixed(0)}x${hit.m.height.toFixed(0)}]; recalibrating`
+        );
+        await this.calibrate(page, /* force */ true);
+      }
       // Aim at the live rect center, mapped through the fresh offset.
       const cx = hit.m.left + hit.m.width / 2;
       const cy = hit.m.top + hit.m.height / 2;
       const target = this.pageToScreen(cx, cy);
       await this.x11.moveAbs(Math.round(target.x), Math.round(target.y));
-      await sleep(60);
+      await sleep(hit.insideRect ? 120 : 60);
       hit = await this.pointerHitsTarget(page, handle);
     }
 
     if (!hit.ok) {
-      const reason =
-        `humanized: click target verification FAILED after ${MAX_CORRECTIONS} corrections — ` +
-        `real pointer page=(${hit.pageX.toFixed(0)},${hit.pageY.toFixed(0)}) is not inside the join control ` +
-        `rect=[${hit.m.left.toFixed(0)},${hit.m.top.toFixed(0)} ${hit.m.width.toFixed(0)}x${hit.m.height.toFixed(0)}] ` +
-        `(offset=(${this.offsetX.toFixed(0)},${this.offsetY.toFixed(0)}) dpr=${this.dpr}). Refusing to click off-target.`;
+      const reason = hit.insideRect
+        ? `humanized: click target verification FAILED — target rect=[${hit.m.left.toFixed(0)},${hit.m.top.toFixed(0)} ${hit.m.width.toFixed(0)}x${hit.m.height.toFixed(0)}] is occluded at page=(${hit.pageX.toFixed(0)},${hit.pageY.toFixed(0)}) by ${hit.occludedBy ?? "another element"} (offset=(${this.offsetX.toFixed(0)},${this.offsetY.toFixed(0)}) dpr=${this.dpr}). Refusing to click occluded target.`
+        : `humanized: click target verification FAILED after ${MAX_CORRECTIONS} corrections — real pointer page=(${hit.pageX.toFixed(0)},${hit.pageY.toFixed(0)}) is not inside the join control rect=[${hit.m.left.toFixed(0)},${hit.m.top.toFixed(0)} ${hit.m.width.toFixed(0)}x${hit.m.height.toFixed(0)}] (offset=(${this.offsetX.toFixed(0)},${this.offsetY.toFixed(0)}) dpr=${this.dpr}). Refusing to click off-target.`;
       this.log(reason);
       if (this.onMissScreenshot) {
         try { await this.onMissScreenshot(page, reason); } catch { /* screenshot best-effort */ }
+      }
+      if (hit.insideRect) {
+        throw new HumanizedTargetOccludedError(reason, hit.occludedBy);
       }
       throw new Error(reason);
     }

@@ -180,6 +180,32 @@ async function main() {
     process.exit(1);
   }
   console.log('✅ PASS — createRecordingTap dynamically attaches late streams, deduplicates, reconnects ended tracks, and cleans up');
+
+  // ── passive hook fallback when DOM has 0 media elements (Chromium 160 NetEq / detached audio) ──
+  els.length = 0;
+  attachedIds.length = 0;
+  ctxClosed = false;
+  (globalThis as any).__tinaGmeetAudioHook = {
+    getFallbackStreams: () => [new FakeMediaStream('webaudio-fallback-1')],
+  };
+  const fallbackTap = createRecordingTap({
+    timesliceMs: 1000,
+    rescanMs: 25,
+    findDelayMs: 5,
+    onChunk: async () => true,
+  });
+  await fallbackTap.start();
+  if (attachedIds.length !== 1 || attachedIds[0] !== 'webaudio-fallback-1') {
+    console.log('❌ FAIL — hook fallback stream was not attached when DOM was empty:', attachedIds);
+    process.exit(1);
+  }
+  await fallbackTap.stop();
+  delete (globalThis as any).__tinaGmeetAudioHook;
+  if (!ctxClosed) {
+    console.log('❌ FAIL — fallbackTap.stop() did not close AudioContext');
+    process.exit(1);
+  }
+  console.log('✅ PASS — createRecordingTap attaches passive hook fallback stream when DOM has 0 media elements');
   process.exit(0);
 }
 

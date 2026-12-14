@@ -13,7 +13,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { MocapEngine, type Rect } from "./mocapEngine";
 import { X11Input } from "./x11Input";
-import { HumanizedInteractor } from "./humanizedInteraction";
+import { HumanizedInteractor, HumanizedTargetOccludedError } from "./humanizedInteraction";
 import { MOCAP_LIBRARY } from "./mocap-data";
 import { googleJoinButtonSelectors, googleNameInputSelectors } from "../selectors";
 
@@ -143,6 +143,44 @@ console.log("\nTest 4: X11Input command emission (dryRun)");
     assert(!gx11.log.some((a) => a.join(" ") === "xdotool mousedown 1"), "no button-down is emitted on a verification failure");
   }
 
+  // ── 6b. Occluded target throws typed error fast without 4 recalibrations ─
+  console.log("\nTest 6b: occluded target reports occluder and stops after 1 check");
+  {
+    const logs: string[] = [];
+    const occludedPage = makeFakePage({
+      left: 397,
+      top: 260,
+      width: 56,
+      height: 48,
+      dpr: 1,
+      screenX: 0,
+      screenY: 0,
+      occludedBy: 'DIV inside dialog[aria-label="Receive desktop notifications from Meet"]',
+    });
+    const guard = new HumanizedInteractor(MOCAP_LIBRARY, {
+      dryRun: true,
+      log: (m) => logs.push(m),
+    });
+    let caught: unknown = null;
+    try {
+      await guard.navigateAndClick(occludedPage as any, {} as any);
+    } catch (e) {
+      caught = e;
+    }
+    assert(caught instanceof HumanizedTargetOccludedError, "occluded click throws HumanizedTargetOccludedError");
+    assert(
+      caught instanceof HumanizedTargetOccludedError
+        && caught.occludedBy === 'DIV inside dialog[aria-label="Receive desktop notifications from Meet"]'
+        && caught.message.includes("Receive desktop notifications from Meet")
+        && caught.message.includes("verification FAILED"),
+      "occluded error preserves occluder identity and verification FAILED marker"
+    );
+    const recalibrations = logs.filter((m) => m.includes("calibrated offset")).length;
+    assert(recalibrations === 1, `occluded target performs initial calibration only without 4 recalibration loops (got ${recalibrations})`);
+    const gx11 = (guard as any).x11 as X11Input;
+    assert(!gx11.log.some((a) => a.join(" ") === "xdotool mousedown 1"), "no button-down emitted when occluded");
+  }
+
   // ── 7. Locale-agnostic selectors match a Hungarian mock DOM ───
   console.log("\nTest 7: locale-agnostic join/name selectors (hu UI)");
   {
@@ -268,7 +306,7 @@ function attrMatch(el: El, body: string): boolean {
 }
 
 // Minimal Playwright Page stand-in: only the calls navigateAndClick makes.
-function makeFakePage(m: { left: number; top: number; width: number; height: number; dpr: number; screenX: number; screenY: number; forceOccluded?: boolean }) {
+function makeFakePage(m: { left: number; top: number; width: number; height: number; dpr: number; screenX: number; screenY: number; forceOccluded?: boolean; occludedBy?: string }) {
   return {
     async waitForTimeout(_ms: number) { /* no-op in tests */ },
     async screenshot(_opts: any) { /* no-op in tests */ },
@@ -290,7 +328,10 @@ function makeFakePage(m: { left: number; top: number; width: number; height: num
       }
       // elementFromPoint: the target resolves unless we force it occluded (the
       // off-target / covered-button case the verification must catch).
-      if (src.includes("elementFromPoint")) return !m.forceOccluded;
+      if (src.includes("elementFromPoint")) {
+        if (m.occludedBy) return { ok: false, occludedBy: m.occludedBy };
+        return !m.forceOccluded;
+      }
       return undefined;
     },
   };

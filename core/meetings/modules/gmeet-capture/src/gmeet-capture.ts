@@ -15,11 +15,20 @@
  */
 
 import { createPcmCaptureNode, type PcmTimeline } from './pcm-capture.js';
+import {
+  collectDomAudioElements,
+  collectGmeetFallbackStreams,
+  inspectGmeetAudioSources,
+  type GmeetAudioProbe,
+  type GmeetAudioSourceKind,
+} from './gmeet-audio-hook.js';
 
 export interface GmeetCaptureOptions {
   includeSilence?:boolean;
   /** One per-element PCM chunk (already 16 kHz). index is the stable track index. */
   onAudio: (index:number,pcm:Float32Array,timeline?:PcmTimeline) => void;
+  /** Optional structured audio-source probe callback (invoked when falling back or finding 0 streams). */
+  onProbe?: (probe: GmeetAudioProbe) => void;
   log?: (msg: string) => void;
   targetSampleRate?: number;   // default 16000
   bufferSize?: number;         // 1024 (64 ms) or default 4096 (256 ms), at 16 kHz
@@ -48,27 +57,55 @@ export function createGmeetCapture(opts: GmeetCaptureOptions): GmeetCapture {
   let runGen = 0;
   let rescanTimer: ReturnType<typeof setInterval> | null = null;
   const connectedStreamIds = new Set<string>();
+  const connectedTrackIds = new Set<string>();
   const contexts: AudioContext[] = [];
   const cleanups: Array<() => void> = [];
   let nextIndex = 0;
+  let activeSource: GmeetAudioSourceKind = 'none';
+  let loggedRescanZeroProbe = false;
 
   function findMediaElements(): HTMLMediaElement[] {
-    return Array.from(document.querySelectorAll('audio, video')).filter((el: any) =>
-      !el.paused &&
-      el.srcObject instanceof MediaStream &&
-      el.srcObject.getAudioTracks().length > 0
-    ) as HTMLMediaElement[];
+    return collectDomAudioElements().eligible;
   }
 
-  function connectElement(el: HTMLMediaElement, index: number): boolean {
-    let ctx: AudioContext | null = null;
+  function emitProbe(source: GmeetAudioSourceKind): void {
     try {
-      const stream: MediaStream = (el as any).srcObject;
-      if (!stream || stream.getAudioTracks().length === 0) return false;
-      const streamId = stream.id;
+      const probe = inspectGmeetAudioSources(source, connectedStreamIds.size);
+      log(`audio-probe ${JSON.stringify(probe)}`);
+      opts.onProbe?.(probe);
+    } catch { /* diagnostics must never break capture */ }
+  }
+
+  function connectStream(stream: MediaStream, index: number, sourceKind: GmeetAudioSourceKind): boolean {
+    let ctx: AudioContext | null = null;
+    let pumpEl: HTMLAudioElement | null = null;
+    try {
+      if (!stream || typeof stream.getAudioTracks !== 'function') return false;
+      const audioTracks = stream.getAudioTracks();
+      if (audioTracks.length === 0) return false;
+      const track = audioTracks.find((t: any) => t?.readyState !== 'ended') ?? audioTracks[0];
+      const streamId = stream.id || `stream-${index}`;
+      const trackId = track?.id || '';
       if (connectedStreamIds.has(streamId)) return false;
+      if (sourceKind !== 'webaudio' && trackId && connectedTrackIds.has(trackId)) return false;
+
+      // Chromium bug 933677: a WebRTC remote MediaStream tapped via AudioContext may stay silent
+      // unless attached to a playing <audio> element. For the passive `rtc` fallback only, create
+      // a muted off-DOM pump element (zero speaker output, marked tinaSilentPump so DOM scans skip it).
+      if (sourceKind === 'rtc' && typeof document !== 'undefined' && typeof document.createElement === 'function') {
+        try {
+          const el = document.createElement('audio');
+          el.muted = true;
+          el.autoplay = true;
+          if (el.dataset) el.dataset.tinaSilentPump = 'true';
+          (el as any).srcObject = stream;
+          el.play?.().catch(() => { /* best-effort */ });
+          pumpEl = el;
+        } catch { /* best-effort */ }
+      }
 
       const audioCtx = new AudioContext({ sampleRate: SR });
+      (audioCtx as any).__tinaInternalAudioCtx = true;
       ctx = audioCtx;
       // Chrome's autoplay policy can create the context SUSPENDED (no user gesture) → the worklet
       // never runs → zero PCM even while people talk. Resume it explicitly. (L4 capture fix.)
@@ -76,20 +113,28 @@ export function createGmeetCapture(opts: GmeetCaptureOptions): GmeetCapture {
       const source = audioCtx.createMediaStreamSource(stream);
       // AudioWorklet (audio-thread) instead of the deprecated ScriptProcessor,
       // which duplicates/drops buffers under main-thread load — the captured-audio
-      // stutter. connectElement is sync, so wire the node when addModule resolves.
+      // stutter. connectStream is sync, so wire the node when addModule resolves.
       const gen = runGen;
       const isLiveSession = () => running && gen === runGen && audioCtx.state !== 'closed';
       const detachNode = (node: AudioWorkletNode) => {
         try { if (node.port) node.port.onmessage = null; } catch { /* */ }
         try { node.disconnect(); } catch { /* */ }
       };
+      const releasePump = () => {
+        if (!pumpEl) return;
+        try { pumpEl.pause?.(); (pumpEl as any).srcObject = null; } catch { /* */ }
+        pumpEl = null;
+      };
       const evictFailedStream = () => {
         connectedStreamIds.delete(streamId);
+        if (trackId) connectedTrackIds.delete(trackId);
         const idx = contexts.indexOf(audioCtx);
         if (idx >= 0) contexts.splice(idx, 1);
+        releasePump();
         try { source.disconnect(); } catch { /* */ }
         try { audioCtx.close(); } catch { /* */ }
       };
+      if (pumpEl) cleanups.push(releasePump);
       let seen = 0, emitted = 0; // L4 frame-flow diagnostic
       const handleFrame = (data: Float32Array, timeline?: PcmTimeline) => {
         if (!isLiveSession()) return;
@@ -153,18 +198,29 @@ export function createGmeetCapture(opts: GmeetCaptureOptions): GmeetCapture {
         }
       });
       connectedStreamIds.add(streamId);
+      if (sourceKind !== 'webaudio' && trackId) connectedTrackIds.add(trackId);
       contexts.push(audioCtx);
 
-      const track = stream.getAudioTracks()[0];
-      track.addEventListener('ended', () => { connectedStreamIds.delete(streamId); });
+      if (track && typeof track.addEventListener === 'function') {
+        track.addEventListener('ended', () => {
+          connectedStreamIds.delete(streamId);
+          if (trackId) connectedTrackIds.delete(trackId);
+        }, { once: true });
+      }
 
-      log(`stream ${index} connected (track ${track.id.substring(0, 8)})`);
+      const sourceSuffix = sourceKind === 'dom' ? '' : ` via=${sourceKind}`;
+      log(`stream ${index} connected (track ${(trackId || streamId).substring(0, 8)}${sourceSuffix})`);
       return true;
     } catch (err: any) {
+      if (pumpEl) { try { pumpEl.pause?.(); (pumpEl as any).srcObject = null; } catch { /* */ } }
       if (ctx) { try { ctx.close(); } catch { /* */ } }
       log(`stream ${index} error: ${err.message}`);
       return false;
     }
+  }
+
+  function connectElement(el: HTMLMediaElement, index: number): boolean {
+    return connectStream((el as any).srcObject, index, 'dom');
   }
 
   return {
@@ -172,31 +228,94 @@ export function createGmeetCapture(opts: GmeetCaptureOptions): GmeetCapture {
       if (running) return;
       running = true;
       const gen = ++runGen;
+      activeSource = 'none';
+      loggedRescanZeroProbe = false;
 
+      // Give native DOM <audio> elements a brief grace window first (classic Meet creates them in ~100ms).
+      // Once the grace window elapses with 0 DOM elements, accept passive hook fallbacks immediately
+      // (detached new Audio() → WebAudio destination tee → RTCPeerConnection tracks).
+      const nativeGraceAttempts = Math.min(2, Math.max(1, FIND_RETRIES - 1));
       let mediaElements: HTMLMediaElement[] = [];
+      let fallbackStreams: MediaStream[] = [];
+      let fallbackSource: Exclude<GmeetAudioSourceKind, 'dom'> = 'none';
+
       for (let attempt = 0; attempt < FIND_RETRIES && running && gen === runGen; attempt++) {
         mediaElements = findMediaElements();
         if (mediaElements.length > 0) break;
+        if (attempt >= nativeGraceAttempts || attempt === FIND_RETRIES - 1) {
+          const fb = collectGmeetFallbackStreams();
+          if (fb.streams.length > 0) {
+            fallbackStreams = fb.streams;
+            fallbackSource = fb.source;
+            break;
+          }
+        }
         await new Promise(r => setTimeout(r, FIND_DELAY));
       }
       if (!running || gen !== runGen) return;
 
-      for (let i = 0; i < mediaElements.length; i++) {
-        if (connectElement(mediaElements[i], i)) nextIndex = i + 1;
+      if (mediaElements.length > 0) {
+        for (let i = 0; i < mediaElements.length; i++) {
+          if (connectElement(mediaElements[i], nextIndex)) nextIndex++;
+        }
+        if (connectedStreamIds.size > 0) activeSource = 'dom';
+      } else if (fallbackStreams.length > 0) {
+        for (const stream of fallbackStreams) {
+          if (connectStream(stream, nextIndex, fallbackSource)) nextIndex++;
+        }
+        if (connectedStreamIds.size > 0) activeSource = fallbackSource;
       }
-      nextIndex = Math.max(nextIndex, mediaElements.length);
+
+      if (activeSource !== 'dom') {
+        emitProbe(activeSource);
+      }
 
       rescanTimer = setInterval(() => {
         if (!running || gen !== runGen) return;
-        for (const el of findMediaElements()) {
-          const stream: MediaStream = (el as any).srcObject;
-          if (stream && !connectedStreamIds.has(stream.id)) {
-            if (connectElement(el, nextIndex)) nextIndex++;
+        // Stay anchored on one audio plane so DOM and WebAudio/RTC never double-capture the same speech.
+        if (activeSource === 'dom' || activeSource === 'none') {
+          let newlyConnectedDom = 0;
+          for (const el of findMediaElements()) {
+            const stream: MediaStream = (el as any).srcObject;
+            if (stream && !connectedStreamIds.has(stream.id)) {
+              if (connectElement(el, nextIndex)) {
+                nextIndex++;
+                newlyConnectedDom++;
+              }
+            }
+          }
+          if (newlyConnectedDom > 0 && activeSource === 'none') {
+            activeSource = 'dom';
+          }
+        }
+        // Only pull fallback streams when we are NOT anchored on native DOM elements.
+        if (activeSource !== 'dom') {
+          const fb = collectGmeetFallbackStreams();
+          const allowSource = activeSource === 'none' || fb.source === activeSource;
+          let newlyConnectedFallback = 0;
+          if (allowSource && fb.source !== 'none') {
+            for (const stream of fb.streams) {
+              const sid = stream.id || '';
+              if (!sid || !connectedStreamIds.has(sid)) {
+                if (connectStream(stream, nextIndex, fb.source)) {
+                  nextIndex++;
+                  newlyConnectedFallback++;
+                }
+              }
+            }
+          }
+          if (newlyConnectedFallback > 0) {
+            activeSource = fb.source;
+            emitProbe(activeSource);
+          } else if (connectedStreamIds.size === 0 && !loggedRescanZeroProbe) {
+            loggedRescanZeroProbe = true;
+            emitProbe('none');
           }
         }
       }, RESCAN);
 
-      log(`capture started with ${connectedStreamIds.size} stream(s)`);
+      const viaLabel = activeSource === 'dom' || activeSource === 'none' ? '' : ` (via ${activeSource})`;
+      log(`capture started with ${connectedStreamIds.size} stream(s)${viaLabel}`);
     },
 
     stop(): void {
@@ -208,7 +327,10 @@ export function createGmeetCapture(opts: GmeetCaptureOptions): GmeetCapture {
       for (const ctx of contexts) { try { ctx.close(); } catch { /* ignore */ } }
       contexts.length = 0;
       connectedStreamIds.clear();
+      connectedTrackIds.clear();
       nextIndex = 0;
+      activeSource = 'none';
+      loggedRescanZeroProbe = false;
       log('capture stopped');
     },
 

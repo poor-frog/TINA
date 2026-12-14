@@ -344,15 +344,30 @@ export const googleLobbyIconGlyphSelectors: string[] = [
 // a disclosure/consent paragraph rendered as a button — and is not a CTA.
 export const googleLobbyCtaMaxLabelChars = 48;
 
+// Non-blocking Google Meet lobby promo/permission dialogs that can sit directly on
+// top of the mic/camera toggles (e.g. "Receive desktop notifications from Meet" at
+// [359,150 322x200] covering mic [397,260] + cam [469,260]). Scoped strictly to
+// notification/device-notice dialogs so refusal or Gemini consent dialogs are never clicked.
+export const googleLobbyOverlayDismissSelectors: string[] = [
+  '[role="dialog"][aria-label*="notification" i] button:has-text("Not now")',
+  '[role="dialog"][aria-label*="notification" i] button[jsname="Ef2KN"]',
+  '[role="dialog"][aria-label*="notification" i] button[aria-label="Close"]',
+  '[role="dialog"]:has-text("Receive desktop notifications") button:has-text("Not now")',
+  '[role="dialog"]:has-text("Microphone not found") button[aria-label="Close"]',
+  '[role="dialog"]:has-text("Camera not found") button[aria-label="Close"]',
+];
+
 export const googleCameraButtonSelectors: string[] = [
-  '[aria-label*="Turn off camera"]',
   'button[aria-label*="Turn off camera"]',
+  '[role="button"][aria-label*="Turn off camera"]',
+  '[aria-label*="Turn off camera"]',
   'button[aria-label*="Turn on camera"]'
 ];
 
 export const googleMicrophoneButtonSelectors: string[] = [
-  '[aria-label*="Turn off microphone"]',
   'button[aria-label*="Turn off microphone"]',
+  '[role="button"][aria-label*="Turn off microphone"]',
+  '[aria-label*="Turn off microphone"]',
   'button[aria-label*="Turn on microphone"]'
 ];
 

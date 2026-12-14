@@ -68,6 +68,8 @@ import {
   pickBoundName,
   GmeetChannelBinder,
   createPcmCaptureNode,
+  installGmeetAudioHook,
+  inspectGmeetAudioSources,
 } from ${JSON.stringify(GMEET)};
 import {
   createMixedAudioCapture,
@@ -94,13 +96,15 @@ import {
 } from ${JSON.stringify(ZOOM)};
 
 const TinaBrowserUtils = {
-  // ── gmeet lane (per-participant capture + glow attribution) ──
+  // ── gmeet lane (per-participant capture + glow attribution + passive audio fallback hook) ──
   createGmeetCapture,        // capture-bridge.ts: w.TinaBrowserUtils.createGmeetCapture
   createGmeetSpeakers,       // capture-bridge.ts: w.TinaBrowserUtils.createGmeetSpeakers (litNames())
   createGmeetCaptureV1,      // the v1 producer (source-bound glow name)
   pickBoundName,
   GmeetChannelBinder,
   createPcmCaptureNode,
+  installGmeetAudioHook,     // capture-bridge.ts: pre-nav passive probe + fallback (detached/WebAudio/RTC)
+  inspectGmeetAudioSources,  // diagnostic snapshot of DOM/detached/WebAudio/RTC audio sources
   // ── mixed lane (zoom/teams single combined stream) ──
   createMixedAudioCapture,   // capture-bridge.ts: w.TinaBrowserUtils.createMixedAudioCapture
   installRemoteAudioHook,

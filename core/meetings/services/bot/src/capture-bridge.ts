@@ -801,6 +801,14 @@ export async function launchBrowser(
     await context.addInitScript(
       `try { window.TinaBrowserUtils && window.TinaBrowserUtils.installRemoteAudioHook({}); } catch (e) {}`,
     ).catch(() => { /* non-fatal */ });
+  } else if (inv.platform === 'google_meet') {
+    // Passive document-start observer for Google Meet on Chromium 160+ (detached new Audio(),
+    // WebAudio destination tees for WASM NetEq playout, and passive RTCPeerConnection tracks).
+    // Strictly non-invasive: native DOM <audio> remains Priority 1; fallback activates only when
+    // DOM scanning finds 0 audio-bearing elements.
+    await context.addInitScript(
+      `try { window.TinaBrowserUtils && window.TinaBrowserUtils.installGmeetAudioHook && window.TinaBrowserUtils.installGmeetAudioHook({}); } catch (e) {}`,
+    ).catch(() => { /* non-fatal */ });
   }
 
   // Browser-level console events (C++ warnings via Log.entryAdded under Patchright, plus full
@@ -1670,6 +1678,7 @@ export async function startCaptureBridge(
         includeSilence:true,
         bufferSize: captureBufferSize,
         log: (m: string) => w.logBot?.('[PerSpeaker] ' + m),
+        onProbe: (probe: Record<string, unknown>) => w.__tinaObservation?.('gmeet-audio-probe', probe, Date.now()),
         onAudio:(index:number,pcm:Float32Array,timeline?:{captureMs:number;startSample:number})=>{
           let energy=0;for(const value of pcm)energy+=value*value;
           const audible=Math.sqrt(energy/pcm.length)>=.0001;

@@ -7,12 +7,13 @@ import {
   googleJoinButtonSelectors,
   googleMicrophoneButtonSelectors,
   googleCameraButtonSelectors,
+  googleLobbyOverlayDismissSelectors,
   googleAuthJoinCtaSelectors,
   googleSignedOutLobbyProbeSelectors,
   googleLobbyIconGlyphSelectors,
   googleLobbyCtaMaxLabelChars
 } from "./selectors";
-import { HumanizedInteractor, MOCAP_LIBRARY } from "./humanized";
+import { HumanizedInteractor, HumanizedTargetOccludedError, MOCAP_LIBRARY } from "./humanized";
 import { AdmissionError } from "../shared/admission";
 import { resolveBotUiLocale } from "../browser-args";
 import { throwIfGoogleJoinRefused, watchGoogleJoinRefusal } from "./refusal";
@@ -261,6 +262,132 @@ export function isGoogleMeetProductRedirect(url: string): boolean {
   }
 }
 
+export interface LobbyClickOptions {
+  timeout?: number;
+  /** When false and humanized mode is active, do NOT fall back to synthetic CDP click (prevents
+   *  `isTrusted: false` automation tells on optional lobby controls right before Ask to join). */
+  allowSyntheticFallback?: boolean;
+}
+
+export type LobbyClickFn = (
+  handle: ElementHandle<Element>,
+  label: string,
+  opts?: LobbyClickOptions
+) => Promise<void>;
+
+/**
+ * Dismiss non-blocking Google Meet lobby promo/device dialogs (most commonly "Receive desktop
+ * notifications from Meet") that sit directly on top of the lobby microphone & camera toggles.
+ * Uses the same humanized click path (no synthetic fallback) and returns how many dialogs closed.
+ */
+export async function dismissGoogleLobbyOverlays(
+  page: Page,
+  click: LobbyClickFn,
+  maxDismissals = 2,
+): Promise<number> {
+  let dismissed = 0;
+  for (let i = 0; i < maxDismissals; i++) {
+    const hit = await firstVisibleSelector(page, googleLobbyOverlayDismissSelectors);
+    if (!hit) break;
+    try {
+      await click(hit.handle, "lobby_overlay_dismiss", { timeout: 1000, allowSyntheticFallback: false });
+      dismissed++;
+      log(`Dismissed Google Meet lobby overlay via selector: ${hit.selector}`);
+      await page.waitForTimeout(200);
+    } catch (e) {
+      log(`Could not dismiss Google Meet lobby overlay (${hit.selector}): ${e}`);
+      break;
+    } finally {
+      try { await hit.handle.dispose(); } catch { /* best-effort */ }
+    }
+  }
+  return dismissed;
+}
+
+async function isMediaToggleAlreadyOffOrDisabled(handle: ElementHandle<Element>): Promise<boolean> {
+  try {
+    return await handle.evaluate((el: Element) => {
+      const btn = el as HTMLButtonElement;
+      if (btn.disabled || btn.getAttribute("aria-disabled") === "true") return true;
+      if (btn.getAttribute("data-is-muted") === "true") return true;
+      return false;
+    });
+  } catch {
+    return false;
+  }
+}
+
+async function waitForVisibleMediaToggle(
+  page: Page,
+  selectors: string[],
+  timeoutMs: number,
+): Promise<{ handle: ElementHandle<Element>; selector: string } | null> {
+  const deadline = Date.now() + timeoutMs;
+  const maxPolls = Math.max(1, Math.ceil(timeoutMs / SELECTOR_POLL_MS) + 1);
+  for (let poll = 0; poll < maxPolls; poll++) {
+    const hit = await firstVisibleSelector(page, selectors);
+    if (hit) return hit;
+    if (Date.now() >= deadline || poll + 1 >= maxPolls) break;
+    await page.waitForTimeout(SELECTOR_POLL_MS);
+  }
+  return null;
+}
+
+/**
+ * Best-effort mute of Google Meet lobby microphone and camera before clicking the join CTA.
+ * Dismisses blocking lobby promos first (and retries once if a late promo appears mid-action),
+ * and skips synthetic click fallbacks when humanized mode is active.
+ */
+export async function muteGoogleLobbyMedia(
+  page: Page,
+  click: LobbyClickFn,
+  opts: { toggleTimeoutMs?: number } = {},
+): Promise<{ micMuted: boolean; cameraOff: boolean; overlaysDismissed: number }> {
+  const toggleTimeoutMs = opts.toggleTimeoutMs ?? 1200;
+  let overlaysDismissed = await dismissGoogleLobbyOverlays(page, click);
+  const muteMicSelectors = googleMicrophoneButtonSelectors.filter((s) => !s.includes("Turn on"));
+  const turnOffCamSelectors = googleCameraButtonSelectors.filter((s) => !s.includes("Turn on"));
+
+  const tryToggle = async (
+    label: "microphone" | "camera",
+    selectors: string[],
+    doneMsg: string,
+    skipMsg: string,
+  ): Promise<boolean> => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const hit = await waitForVisibleMediaToggle(page, selectors, attempt === 0 ? toggleTimeoutMs : 500);
+      if (!hit) {
+        log(skipMsg);
+        return false;
+      }
+      try {
+        if (await isMediaToggleAlreadyOffOrDisabled(hit.handle)) {
+          log(skipMsg);
+          return false;
+        }
+        await click(hit.handle, label, { timeout: 1500, allowSyntheticFallback: false });
+        log(doneMsg);
+        return true;
+      } catch (e) {
+        if (e instanceof HumanizedTargetOccludedError && attempt === 0) {
+          const cleared = await dismissGoogleLobbyOverlays(page, click);
+          overlaysDismissed += cleared;
+          if (cleared > 0) continue;
+        }
+        log(skipMsg);
+        return false;
+      } finally {
+        try { await hit.handle.dispose(); } catch { /* best-effort */ }
+      }
+    }
+    return false;
+  };
+
+  const micMuted = await tryToggle("microphone", muteMicSelectors, "Microphone muted.", "Microphone already muted or not found.");
+  const cameraOff = await tryToggle("camera", turnOffCamSelectors, "Camera turned off.", "Camera already off or not found.");
+  return { micMuted, cameraOff, overlaysDismissed };
+}
+
 /** New signed-out Meet screens require an explicit guest choice before showing the name field. */
 export async function waitForGuestNameInput(
   page: Page, timeoutMs: number,
@@ -409,17 +536,26 @@ export async function joinGoogleMeeting(
   }
 
   // Click a resolved element handle via humanized motion, falling back to a
-  // synthetic handle click if humanized interaction is off or errors.
-  const clickHandle = async (handle: ElementHandle<Element>, label: string, timeout?: number): Promise<void> => {
+  // synthetic handle click unless the caller opts out (e.g. optional lobby toggles).
+  const clickHandle: LobbyClickFn = async (
+    handle: ElementHandle<Element>,
+    label: string,
+    opts: LobbyClickOptions = {}
+  ): Promise<void> => {
+    const allowSyntheticFallback = opts.allowSyntheticFallback ?? true;
     if (humanizer) {
       try {
         await humanizer.navigateAndClick(page, handle);
         return;
       } catch (e) {
+        if (!allowSyntheticFallback) {
+          log(`Humanized click skipped for '${label}' (${e}); refusing synthetic fallback.`);
+          throw e;
+        }
         log(`Humanized click failed for '${label}' (${e}); falling back to synthetic click.`);
       }
     }
-    await handle.click({ timeout });
+    await handle.click({ timeout: opts.timeout });
   };
 
   // Fill a text field via humanized click+paste, falling back to page.fill.
@@ -471,20 +607,9 @@ export async function joinGoogleMeeting(
       );
     }
 
-    // Mute mic and camera if visible (lobby SPA is already mounted, so 1.5s cap is ample)
-    try {
-      const micHandle = await page.waitForSelector(googleMicrophoneButtonSelectors[0], { timeout: 1500 });
-      if (micHandle) { await clickHandle(micHandle, "microphone", 1500); log("Microphone muted."); }
-    } catch (e) {
-      log("Microphone already muted or not found.");
-    }
-
-    try {
-      const cameraHandle = await page.waitForSelector(googleCameraButtonSelectors[0], { timeout: 1500 });
-      if (cameraHandle) { await clickHandle(cameraHandle, "camera", 1500); log("Camera turned off."); }
-    } catch (e) {
-      log("Camera already off or not found.");
-    }
+    // Dismiss blocking lobby promos (e.g. "Receive desktop notifications from Meet")
+    // then mute mic and camera via real humanized clicks (never synthetic fallback).
+    await muteGoogleLobbyMedia(page, clickHandle, { toggleTimeoutMs: 1500 });
 
     // Re-check CTA handle in case Meet re-rendered the button after mic/camera toggles
     const activeCta = (await ctaHandle.isVisible().catch(() => false))
@@ -518,20 +643,9 @@ export async function joinGoogleMeeting(
 
     await fillField(nameHandle!, nameFieldSelector, botName, "name");
 
-    // Mute mic and camera if available
-    try {
-      const micHandle = await page.waitForSelector(googleMicrophoneButtonSelectors[0], { timeout: 1000 });
-      if (micHandle) await clickHandle(micHandle, "microphone", 1500);
-    } catch (e) {
-      log("Microphone already muted or not found.");
-    }
-
-    try {
-      const cameraHandle = await page.waitForSelector(googleCameraButtonSelectors[0], { timeout: 1000 });
-      if (cameraHandle) await clickHandle(cameraHandle, "camera", 1500);
-    } catch (e) {
-      log("Camera already off or not found.");
-    }
+    // Dismiss blocking lobby promos (e.g. "Receive desktop notifications from Meet")
+    // then mute mic and camera via real humanized clicks (never synthetic fallback).
+    await muteGoogleLobbyMedia(page, clickHandle, { toggleTimeoutMs: 1000 });
 
     const { handle: joinHandle } = await waitForLobbyCta(
       page,
