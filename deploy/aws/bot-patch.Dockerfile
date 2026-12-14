@@ -13,22 +13,31 @@ ENV TINA_IMAGE_VERSION=${TINA_IMAGE_VERSION}
 COPY core/meetings/modules/whisper/src /app/core/meetings/modules/whisper/src
 COPY core/meetings/modules/gmeet-pipeline/src /app/core/meetings/modules/gmeet-pipeline/src
 COPY core/meetings/modules/gmeet-capture/src /app/core/meetings/modules/gmeet-capture/src
+COPY core/meetings/modules/mixed-capture-core/src /app/core/meetings/modules/mixed-capture-core/src
 COPY core/meetings/modules/record-chunker/src /app/core/meetings/modules/record-chunker/src
+COPY core/meetings/modules/jitsi-capture/src /app/core/meetings/modules/jitsi-capture/src
+COPY core/meetings/modules/teams-capture/src /app/core/meetings/modules/teams-capture/src
+COPY core/meetings/modules/zoom-capture/src /app/core/meetings/modules/zoom-capture/src
 COPY core/meetings/modules/remote-browser/src /app/core/meetings/modules/remote-browser/src
 COPY core/meetings/modules/join/src /app/core/meetings/modules/join/src
 COPY core/meetings/modules/voice-engine/tina_meeting_voice /tmp/tina_meeting_voice_patch
 COPY core/meetings/services/bot/src /app/core/meetings/services/bot/src
+COPY core/meetings/services/bot/build-browser-utils.mjs /app/core/meetings/services/bot/build-browser-utils.mjs
 COPY core/meetings/services/bot/entrypoint.sh /app/entrypoint.sh
 
 RUN set -eu; \
     /opt/tina-voice/bin/python -c 'import shutil, tina_meeting_voice; from pathlib import Path; dst = Path(tina_meeting_voice.__file__).parent; shutil.copytree("/tmp/tina_meeting_voice_patch", dst, dirs_exist_ok=True)' && rm -rf /tmp/tina_meeting_voice_patch; \
     /opt/tina-voice/bin/python -c 'from pathlib import Path; from tina_meeting_voice.turn_assets import install, verify; root = Path("/models/meeting-voice/turn-models"); install(root); verify(root)'; \
-    chmod -R a+rX /models/meeting-voice/turn-models; \
+    chmod -R a+rX /models/meeting-voice; \
     sed -i 's/\r$//' /app/entrypoint.sh && chmod +x /app/entrypoint.sh; \
     cd /app/core/meetings/modules/whisper && ./node_modules/.bin/tsc; \
     cd /app/core/meetings/modules/gmeet-pipeline && ./node_modules/.bin/tsc && rm -rf dist/hallucinations && cp -R src/hallucinations dist/hallucinations; \
     cd /app/core/meetings/modules/gmeet-capture && ./node_modules/.bin/tsc; \
+    cd /app/core/meetings/modules/mixed-capture-core && ./node_modules/.bin/tsc; \
     cd /app/core/meetings/modules/record-chunker && ./node_modules/.bin/tsc; \
+    cd /app/core/meetings/modules/jitsi-capture && ./node_modules/.bin/tsc; \
+    cd /app/core/meetings/modules/teams-capture && ./node_modules/.bin/tsc; \
+    cd /app/core/meetings/modules/zoom-capture && ./node_modules/.bin/tsc; \
     cd /app/core/meetings/modules/remote-browser && ./node_modules/.bin/tsc; \
     cd /app/core/meetings/modules/join && ./node_modules/.bin/tsc; \
     cd /app/core/meetings/services/bot && ./node_modules/.bin/tsc && node build-browser-utils.mjs; \
@@ -52,8 +61,10 @@ RUN set -eu; \
     find /app/core/meetings -type f \( -name '*.test.*' -o -name '*.map' \) -delete; \
     find /opt/tina-voice -type d -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true; \
     mkdir -p /tmp /app/storage/screenshots && chmod 1777 /tmp; \
-    CHROME_BIN="$(cd /app/core/meetings/modules/remote-browser && node -e "const {chromium}=require('playwright'); console.log(chromium.executablePath())")"; \
+    CHROME_BIN="$(cd /app/core/meetings/modules/remote-browser && node -e "const {chromium}=require('patchright'); console.log(chromium.executablePath())")"; \
+    PW_BIN="$(cd /app/core/meetings/modules/remote-browser && node -e "const {chromium}=require('playwright'); console.log(chromium.executablePath())")"; \
     echo "[slim] chromium: ${CHROME_BIN}"; \
+    test "${CHROME_BIN}" = "${PW_BIN}"; \
     test -x "${CHROME_BIN}"; \
     if ldd "${CHROME_BIN}" | grep -q "not found"; then ldd "${CHROME_BIN}" | grep "not found"; exit 1; fi; \
     command -v Xvfb fluxbox pulseaudio pactl xdotool xclip node
