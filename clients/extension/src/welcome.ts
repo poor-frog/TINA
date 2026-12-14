@@ -53,11 +53,7 @@ function renderAccount(value: unknown) {
   document.querySelector<HTMLInputElement>('#botGatewayUrl')!.value = account?.gateway ?? '';
   const connections = document.querySelector<HTMLElement>('.workspace-connections');
   if (connections) {
-    connections.hidden = !(isLoopbackEndpoint(DEFAULT_TERMINAL) || (account && isLoopbackEndpoint(account.terminal)));
-  }
-  const connectionHint = document.querySelector<HTMLElement>('#connectionHint');
-  if (connectionHint && account && isLoopbackEndpoint(DEFAULT_TERMINAL) && !isLoopbackEndpoint(account.terminal)) {
-    connectionHint.textContent = `Connected to ${account.terminal}. Sign out to switch to local server (${DEFAULT_TERMINAL}).`;
+    connections.hidden = true;
   }
   if (sameSession) return;
   meetingList.replaceChildren();

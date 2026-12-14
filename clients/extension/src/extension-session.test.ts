@@ -25,10 +25,12 @@ assert.equal(resolveEndpoint('https://meettina.site/extension-api', 'http://127.
 assert.equal(resolveEndpoint('http://127.0.0.1:13000', 'http://127.0.0.1:23000'), 'http://127.0.0.1:13000');
 assert.equal(resolveEndpoint('http://127.0.0.1:28056', 'http://127.0.0.1:23000/extension-api'), 'http://127.0.0.1:28056');
 
-// Release/cloud build default preserves stored values.
+// Release/cloud build default preserves stored values when unlocked, and pins fallback when locked.
 assert.equal(resolveEndpoint('https://meettina.site', 'https://meettina.site'), 'https://meettina.site');
 assert.equal(resolveEndpoint('http://127.0.0.1:23000', 'https://meettina.site'), 'http://127.0.0.1:23000');
 assert.equal(resolveEndpoint('', 'https://meettina.site'), 'https://meettina.site');
+assert.equal(resolveEndpoint('http://127.0.0.1:23000', 'https://meettina.site', true), 'https://meettina.site');
+assert.equal(resolveEndpoint('http://127.0.0.1:23000/extension-api', 'https://meettina.site/extension-api', true), 'https://meettina.site/extension-api');
 
 // Loopback session endpoint validation accepts same-host local URLs and rejects host mismatches.
 assert.deepEqual(

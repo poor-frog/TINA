@@ -1,8 +1,10 @@
 declare const __TINA_DEFAULT_TERMINAL__: string | undefined;
 declare const __TINA_DEFAULT_GATEWAY__: string | undefined;
+declare const __TINA_RELEASE__: boolean | undefined;
 
 export const ACCOUNT_KEY = 'tinaExtensionAccount';
 export const SESSION_MESSAGE = 'tina-extension-session';
+export const IS_RELEASE = typeof __TINA_RELEASE__ === 'boolean' ? __TINA_RELEASE__ : false;
 export const DEFAULT_TERMINAL =
   typeof __TINA_DEFAULT_TERMINAL__ === 'string' && __TINA_DEFAULT_TERMINAL__.trim()
     ? __TINA_DEFAULT_TERMINAL__.trim().replace(/\/+$/, '')
@@ -23,7 +25,8 @@ export function isLoopbackEndpoint(value: string): boolean {
   }
 }
 
-export function resolveEndpoint(stored: unknown, fallback: string): string {
+export function resolveEndpoint(stored: unknown, fallback: string, locked = IS_RELEASE): string {
+  if (locked) return fallback;
   const candidate = typeof stored === 'string' ? stored.trim() : '';
   if (!candidate) return fallback;
   if (isLoopbackEndpoint(fallback) && !isLoopbackEndpoint(candidate)) return fallback;

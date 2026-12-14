@@ -5,7 +5,7 @@ import {
   botFetch, hasOwnedBotInRoom, listBotMeetings, noopBotTranscriptHandle, watchBotTranscript, readBotVoiceSources,
   type BotConnection, type BotMeeting, type BotTranscriptHandle,
 } from './bot-transcript';
-import { ACCOUNT_KEY, DEFAULT_GATEWAY, DEFAULT_TERMINAL, isLoopbackEndpoint, resolveEndpoint, sessionCommand, storedAccount } from './extension-session';
+import { ACCOUNT_KEY, DEFAULT_GATEWAY, DEFAULT_TERMINAL, resolveEndpoint, sessionCommand, storedAccount } from './extension-session';
 import type { TranscriptSegment } from './transcript-rendering';
 import type { VoiceReply } from './voice-replies';
 import {
@@ -564,11 +564,8 @@ async function init(): Promise<void> {
     if (config.account && field === 'terminalUrl') config[field] = config.account.terminal;
     if (config.account && field === 'botGatewayUrl') config[field] = config.account.gateway;
   }
-  if (isLoopbackEndpoint(DEFAULT_TERMINAL)) {
-    document.querySelector('section[aria-labelledby="connectionsHeading"]')?.removeAttribute('hidden');
-    ($('terminalUrl') as HTMLInputElement).placeholder = DEFAULT_TERMINAL;
-    ($('botGatewayUrl') as HTMLInputElement).placeholder = DEFAULT_GATEWAY;
-  }
+  const connections = document.querySelector<HTMLElement>('section[aria-labelledby="connectionsHeading"]');
+  if (connections) connections.hidden = true;
   if (stored.transcriptSource !== 'bot') void chrome.storage.local.set({ transcriptSource: 'bot' });
   language = parseTranscriptLanguage(stored[LANGUAGE_STORAGE_KEY]);
   ($('transcriptLanguage') as HTMLSelectElement).value = language;

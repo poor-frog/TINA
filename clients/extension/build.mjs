@@ -201,6 +201,7 @@ const ctx = await context({
   define: {
     __TINA_DEFAULT_TERMINAL__: JSON.stringify(defaultTerminal),
     __TINA_DEFAULT_GATEWAY__: JSON.stringify(defaultGateway),
+    __TINA_RELEASE__: JSON.stringify(RELEASE),
   },
 });
 if (WATCH) await ctx.watch();
