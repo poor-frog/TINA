@@ -5,6 +5,29 @@
 @import "../surfaces/today.tokens.css";
 @import "./terminalColors.css";
 
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+/* Keep the checkbox state visible underneath the glass canvas. */
+button[data-slot="checkbox"]:has(> canvas) {
+  isolation: isolate;
+  border: 1px solid var(--line2);
+  background: var(--panel);
+}
+button[data-slot="checkbox"]:has(> canvas)[aria-checked="true"] {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+button[data-slot="checkbox"]:has(> canvas)[aria-checked="true"]::before {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  display: grid;
+  place-items: center;
+  color: var(--on-accent);
+  font: 700 12px/1 var(--sans);
+  content: "✓" / "";
+}
+
 /* Terminal aliases. The five base colors and both theme mappings live in terminalColors.css. */
 :root {
   color-scheme: dark;

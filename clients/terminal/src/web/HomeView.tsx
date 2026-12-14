@@ -658,6 +658,7 @@ export function HomeView({
               <>
                 {visibleFeed.map((meeting) => {
                   const phase = meetingPhase(meeting);
+                  const isGoogleMeet = meeting.platform === "Google Meet";
                   const label = meeting.title_custom || meeting.title;
                   const participantName = meeting.participants[0]?.name?.trim();
                   const titleHasPlatform = Boolean(
@@ -679,11 +680,15 @@ export function HomeView({
                       className="tina-web-feed-row"
                       onClick={() => onOpenMeeting(meeting.id)}
                     >
-                      {participantName ? (
+                      {participantName && !isGoogleMeet ? (
                         <WebAvatar name={participantName} size={32} />
                       ) : (
                         <span className="tina-web-feed-icon" aria-hidden="true">
-                          <WebIcon name={phase === "prep" ? "calendar" : "video"} size={15} />
+                          {isGoogleMeet ? (
+                            <img src="/platform-logos/google-meet-2026.png" width={22} height={22} alt="" />
+                          ) : (
+                            <WebIcon name={phase === "prep" ? "calendar" : "video"} size={15} />
+                          )}
                         </span>
                       )}
                       <span className="tina-web-feed-main">

@@ -2,6 +2,7 @@
 /** WebTopBar — Global Production User UI header with Cmd+K search, live-meeting pill,
  *  and Split-Button `Capture ▾` (Join live now | Plan / Schedule | Connect Calendar). */
 import { useEffect, useState, type FormEvent } from "react";
+import { AutoJoinCheckbox } from "./AutoJoinCheckbox";
 import { WebIcon } from "./Icons";
 import { DateTimePicker } from "../ui-kit/DateTimePicker";
 import { LucianCommandKButton } from "./lucian/LucianCommandKButton";
@@ -317,10 +318,7 @@ function CaptureMeetingModal({
                 />
               </div>
 
-              <label style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 13, color: "var(--tw-text-2)", cursor: "pointer" }}>
-                <input type="checkbox" checked={autoJoin} onChange={(e) => setAutoJoin(e.target.checked)} />
-                <span>Auto-join with TINA bot at start time</span>
-              </label>
+              <AutoJoinCheckbox checked={autoJoin} onChange={setAutoJoin} scheduledAt={scheduledAt} disabled={busy} />
 
               {error && <div role="alert" style={{ fontSize: 12.5, color: "var(--tw-danger)" }}>{error}</div>}
 

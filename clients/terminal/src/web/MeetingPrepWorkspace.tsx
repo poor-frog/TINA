@@ -5,9 +5,10 @@
  *  fallback) Brief stage, Planned Live Assist Goal & Draft Agenda, and an inline live Brief
  *  Assistant SSE chat synced to the Brief. */
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { AutoJoinCheckbox } from "./AutoJoinCheckbox";
 import { WebIcon } from "./Icons";
 import { LucianPrepStepper } from "./lucian/LucianPrepStepper";
-import { LucianCheckbox, LucianSwitch } from "./lucian/LucianFormControls";
+import { LucianCheckbox } from "./lucian/LucianFormControls";
 import { LucianCopyInvite } from "./lucian/LucianCopyInvite";
 import { emitWebToast } from "./lucian/webToast";
 import {
@@ -1672,17 +1673,16 @@ export function MeetingPrepWorkspace({
                   </div>
                   {!readOnly && (
                     <div className={styles.propMetaRight}>
-                      <LucianSwitch
+                      <AutoJoinCheckbox
                         checked={autoJoin}
                         disabled={busyAction}
-                        label="Auto-join"
-                        hint={!hasDetectedLink ? <span className={styles.helperMuted}>(needs a link)</span> : undefined}
-                        onChange={(e) => {
-                          const checked = e.target.checked;
+                        scheduledAt={scheduledAt}
+                        onChange={(checked) => {
                           setAutoJoin(checked);
                           void patchMeeting({ auto_join: checked });
                         }}
                       />
+                      {!hasDetectedLink && <span className={styles.helperMuted}>(needs a link)</span>}
                     </div>
                   )}
                 </div>
