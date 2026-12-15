@@ -54,11 +54,11 @@ class QuestionCapture:
         self.started = False
         self.finished = False
         self.after_wake = self.initial
-        # KWS may report after a short question has already entered the pre-roll.
-        # Endpoint that speech too; ASR still requires wake + a nonempty question.
-        active, ended = self.vad.feed(self.blocks[0])
-        self.started = active or ended
-        self.pre_roll_ended = ended and not active
+        # Do NOT mark `started = True` merely because the wake phrase itself was active or ended
+        # inside pre_roll: a user pausing >=0.5s after "Hey Tina" must still get up to 5s to ask.
+        self.vad.feed(self.blocks[0])
+        self.started = False
+        self.ended_after_start = False
 
     def feed(self, audio):
         if self.finished:
@@ -71,15 +71,13 @@ class QuestionCapture:
             raise ValueError("Question exceeds 20 seconds")
         self.blocks.append(block.copy())
         active, ended = self.vad.feed(block)
-        if ended:
-            self.pre_roll_ended = True
-        if active:
-            self.pre_roll_ended = False
         if active and np.sqrt(np.mean(block ** 2)) >= .01 and self.samples > self.after_wake + 1600:
             self.started = True
-        # VAD may have ended only the wake phrase before KWS reports it.
-        buffered_end_ready = self.pre_roll_ended and self.samples - self.initial >= 1.2 * SAMPLE_RATE
-        if self.started and buffered_end_ready and not active:
+        if ended and self.started:
+            self.ended_after_start = True
+        if active:
+            self.ended_after_start = False
+        if self.started and self.ended_after_start and not active:
             self.finished = True
             return self.wav()
         if not self.started and self.samples - self.initial >= 5 * SAMPLE_RATE:

@@ -285,6 +285,103 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.to_thread(thread.join, 3)
                 sock.close()
 
+    async def test_double_cancelled_active_request_still_keeps_model_serialized(self):
+        """Gói C P0 #10: two consecutive CancelledErrors must NOT release inference_lock while model thread runs."""
+        self.model.release.clear()
+        first = asyncio.create_task(server._generate(connected_request(), {}))
+        self.assertTrue(await asyncio.to_thread(self.model.started.wait, 1))
+        first.cancel()
+        await asyncio.sleep(0.02)
+        first.cancel()  # 2nd cancellation while waiting for model thread
+        second = asyncio.create_task(server._generate(connected_request(), {}))
+        try:
+            await asyncio.sleep(0.03)
+            self.assertFalse(first.done(), "double-cancel must NOT exit before AutoModel.generate finishes")
+            self.assertEqual(len(self.model.calls), 1)
+            self.model.release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await first
+            await second
+            self.assertEqual(self.model.max_active, 1)
+            self.assertEqual(server.app.state.inference_requests, 0)
+        finally:
+            self.model.release.set()
+            await asyncio.gather(first, second, return_exceptions=True)
+
+    async def test_malformed_audio_400_duration_413_text_plain_and_null_sentence_timestamps(self):
+        """Gói C P1 #32 & P2 #13: corrupt audio -> 400 (not 502), duration cap -> 413, text -> text/plain,
+        and sentence_info with start: None does not crash."""
+        # 1) Corrupt audio bytes >=100 bytes returns HTTP 400, not 502.
+        r_bad = await self.client.post(
+            "/v1/audio/transcriptions",
+            files={"file": ("corrupt.wav", b"not-a-valid-wav-file" * 20, "audio/wav")},
+            data={"model": "custom"},
+        )
+        self.assertEqual(r_bad.status_code, 400)
+
+        # 2) Oversized Content-Length rejected at ASGI layer with 413 before multipart parsing.
+        r_cl = await self.client.post(
+            "/v1/audio/transcriptions",
+            headers={"Content-Length": str(server.MAX_AUDIO_BYTES + 2 * 1024 * 1024)},
+            content=b"small",
+        )
+        self.assertEqual(r_cl.status_code, 413)
+
+        # 3) Decoded duration exceeding MAX_AUDIO_DURATION_S returns 413.
+        with patch.object(server, "MAX_AUDIO_DURATION_S", 0.5):
+            r_dur = await self.transcribe()
+        self.assertEqual(r_dur.status_code, 413)
+
+        # 4) response_format='text' returns text/plain PlainTextResponse (not JSON-quoted string).
+        r_text = await self.transcribe(response_format="text")
+        self.assertEqual(r_text.status_code, 200)
+        self.assertTrue(r_text.headers["content-type"].startswith("text/plain"))
+        self.assertEqual(r_text.text, "hello xin chào")
+
+        # 5) sentence_info with start: None / end: None does not throw TypeError (500).
+        with patch.object(
+            self.model,
+            "generate",
+            return_value=[{"text": "fallback ok", "sentence_info": [{"start": None, "end": None, "text": "fallback ok"}]}],
+        ):
+            r_null = await self.transcribe(response_format="verbose_json")
+        self.assertEqual(r_null.status_code, 200)
+        self.assertEqual(r_null.json()["segments"], [{"start": 0.0, "end": 1.0, "text": "fallback ok"}])
+
+        # 6) Negative Content-Length rejected with HTTP 400.
+        r_neg = await self.client.post(
+            "/v1/audio/transcriptions",
+            headers={"Content-Length": "-5"},
+            content=b"small",
+        )
+        self.assertEqual(r_neg.status_code, 400)
+
+    async def test_cancel_mid_prepare_audio_file_cleans_up_temp_file(self):
+        """Gói C review P1 #5: cancelling a request mid-_prepare_audio_file must NOT leak the /tmp WAV file."""
+        import os
+
+        real_prepare = server._prepare_audio_file
+        started, release = threading.Event(), threading.Event()
+        created_paths: list[str] = []
+
+        def slow_prepare(content: bytes, suffix: str):
+            path, duration = real_prepare(content, suffix)
+            created_paths.append(path)
+            started.set()
+            release.wait(3.0)
+            return path, duration
+
+        with patch.object(server, "_prepare_audio_file", side_effect=slow_prepare):
+            req = asyncio.create_task(self.transcribe())
+            self.assertTrue(await asyncio.to_thread(started.wait, 2.0))
+            req.cancel()
+            await asyncio.sleep(0.02)
+            release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await req
+        self.assertEqual(len(created_paths), 1)
+        self.assertFalse(os.path.exists(created_paths[0]), f"Leaked temp file: {created_paths[0]}")
+
 
 if __name__ == "__main__":
     unittest.main()

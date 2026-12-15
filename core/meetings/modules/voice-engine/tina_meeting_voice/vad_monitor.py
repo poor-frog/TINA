@@ -35,7 +35,18 @@ class VadMonitor:
         vad, self.spare = self.spare, None
         return vad or self.factory()
 
+    def _close_channel(self, channel, row, stamp=None):
+        if row.get('active'):
+            end_ms = row.get('last_speech')
+            event_stamp = stamp if stamp is not None else (end_ms if end_ms is not None else row.get('stamp', 0))
+            self.emit({'event': 'activity', 'channel': channel, 'speech': False,
+                       'endMs': end_ms, 'stamp': event_stamp})
+            row['active'] = False
+        self._release(row.get('vad'))
+
     def _clear_channels(self):
+        # control() starts a new generation where consumers already clear their activity map;
+        # only release pooled VAD instances here so stale pre-control activity is not re-inserted.
         for row in self.channels.values():
             self._release(row.get('vad'))
         self.channels.clear()
@@ -69,20 +80,25 @@ class VadMonitor:
             # Continue tracking endpoints while wake acceptance stays gated by room quiet.
         for key, row in list(self.channels.items()):
             if now - row['seen'] > 20:
-                self._release(row.get('vad'))
+                self._close_channel(key, row)
                 del self.channels[key]
         row = self.channels.get(channel)
         if row and (stamp < row['stamp'] or stamp - row['stamp'] > 1000
                     or (participant and row['participant'] and participant != row['participant'])):
-            self._release(row.get('vad'))
+            self._close_channel(channel, row)
             del self.channels[channel]
             row = None
         if row is None:
             if len(self.channels) >= 32:
                 return
-            row = {'vad': self._acquire(), 'active': False, 'last_speech': None, 'samples': 0, 'frames': deque(maxlen=2000), 'reported': -math.inf}
+            row = {'vad': self._acquire(), 'active': False, 'last_speech': None, 'samples': 0,
+                   'frames': deque(maxlen=2000), 'reported': -math.inf, 'participant': participant}
             self.channels[channel] = row
-        row.update(stamp=stamp, participant=participant, seen=now)
+        # Preserve the last known participant identity when transient glow-less frames send None.
+        row['stamp'] = stamp
+        row['seen'] = now
+        if participant:
+            row['participant'] = participant
         row['frames'].append((row['samples'], len(samples), stamp))
         row['samples'] += len(samples)
         active, ended = row['vad'].feed(samples)

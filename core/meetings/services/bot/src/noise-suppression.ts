@@ -12,7 +12,7 @@ export function livekitNoiseFactory(base:string,token:string):NoiseFactory {
     const url=new URL(base+'/noise');url.protocol=url.protocol==='https:'?'wss:':'ws:';
     const socket=new WebSocket(url,['tina-audio-v1','cap.'+token]);
     let closed=false;const queued:string[]=[];
-    const close=()=>{if(closed)return;closed=true;queued.length=0;socket.close();};
+    const close=()=>{if(closed)return;closed=true;queued.length=0;try{socket.close();}catch{/* ignore */}};
     const fail=()=>{if(!closed){close();failed();}};
     socket.addEventListener('error',fail);socket.addEventListener('close',fail);
     socket.addEventListener('open',()=>{
@@ -57,7 +57,7 @@ export const nativeNoiseWorker: NoiseFactory = (event, failed) => {
     }
   };
   child.on('error',()=>fail('spawn_error'));
-  child.on('exit',(code,sig)=>fail(`exit:${code??'null'}:${sig??'none'}`));
+  child.on('close',(code,sig)=>fail(`exit:${code??'null'}:${sig??'none'}`));
   child.stdin.on('error',()=>fail('stdin_error'));
   child.stderr.on('data',(chunk:Buffer)=>{
     stderrBytes+=chunk.length;
@@ -77,13 +77,14 @@ export const nativeNoiseWorker: NoiseFactory = (event, failed) => {
 export class NoiseSuppressor {
   state:NoiseState='off';
   private enabled=false;
+  private closing=false;
   private worker?:Worker;
   private generation=0;
   private seq=0;
   private retryAt=0;
   private timer?:ReturnType<typeof setInterval>;
   private finish?:()=>void;
-  private pending=new Map<number,{frame:NoiseFrame;deliver:(pcm:Float32Array)=>void;at:number}>();
+  private pending=new Map<number,{frame:NoiseFrame;deliver:(pcm:Float32Array)=>void;at:number;flushed?:boolean}>();
   constructor(private factory:NoiseFactory=nativeNoiseWorker,
     private log:(state:NoiseState)=>void=state=>console.log(JSON.stringify({type:'noise_suppression',state,at_ms:Date.now()})),
     private frameTimeoutMs=1500, private startupTimeoutMs=5000){}
@@ -109,7 +110,12 @@ export class NoiseSuppressor {
       const generation=++this.generation;
       try { this.worker=this.factory(event=>{
         if(generation!==this.generation)return;
-        if(event.ready===true){this.mode('low');return;}
+        if(event.ready===true){
+          // Refresh startup-queued timestamps so a valid slow cold-start doesn't expire immediately on 'low'.
+          const readyAt=Date.now();
+          for(const item of this.pending.values())item.at=readyAt;
+          this.mode('low');return;
+        }
         const item=this.pending.get(event.seq!);
         if(!item||typeof event.audio!=='string'||event.audio.length>90000){this.drain('failed');return;}
         const bytes=Buffer.from(event.audio,'base64');
@@ -121,12 +127,40 @@ export class NoiseSuppressor {
         if(previous!==item){this.drain('failed');return;}
         this.pending.delete(event.seq!);item.deliver(pcm);
         if(!this.pending.size){this.finish?.();this.finish=undefined;}
-      },()=>{if(generation===this.generation)this.drain('failed');}); }
+      },()=>{
+        if(generation!==this.generation)return;
+        if(this.closing){this.finish?.();this.finish=undefined;return;}
+        this.drain('failed');
+      }); }
       catch { this.drain('failed');deliver(frame.pcm);return; }
+      const tickMs=Math.min(100,Math.max(15,Math.floor(this.frameTimeoutMs/4)));
+      const idleFlushMs=Math.max(20,Math.min(350,Math.floor(this.frameTimeoutMs/3)));
       this.timer=setInterval(()=>{
+        if(this.closing)return;
+        const now=Date.now();
         const limit=this.state==='starting'?this.startupTimeoutMs:this.frameTimeoutMs;
-        if([...this.pending.values()].some(item=>Date.now()-item.at>limit))this.drain('failed');
-      },100);this.timer.unref();
+        // Group pending packets per channel so an idle speaker triggers a targeted flush_channel
+        // (supporting both 1-packet WebRTC NS and multi-packet DTLN lookahead) instead of killing the worker.
+        const perChannel=new Map<number,Array<{frame:NoiseFrame;deliver:(pcm:Float32Array)=>void;at:number;flushed?:boolean}>>();
+        for(const item of this.pending.values()){
+          let list=perChannel.get(item.frame.channel);
+          if(!list){list=[];perChannel.set(item.frame.channel,list);}
+          list.push(item);
+        }
+        for(const [channel,items] of perChannel){
+          const head=items[0];
+          const tail=items[items.length-1];
+          const headAge=now-head.at;
+          const idleAge=now-tail.at;
+          if(this.state==='low'&&!tail.flushed&&idleAge>=idleFlushMs){
+            tail.flushed=true;
+            try{
+              if(!this.worker?.send({type:'flush_channel',channel})){this.drain('failed');return;}
+            }catch{this.drain('failed');return;}
+          }
+          if(headAge>limit){this.drain('failed');return;}
+        }
+      },tickMs);this.timer.unref();
     }
     if(this.pending.size>=64){this.drain('failed');deliver(frame.pcm);return;}
     const seq=++this.seq;this.pending.set(seq,{frame,deliver,at:Date.now()});
@@ -136,13 +170,23 @@ export class NoiseSuppressor {
     catch {this.drain('failed');}
   }
   async close(){
-    if(this.worker&&this.pending.size){
-      let timer:ReturnType<typeof setTimeout>|undefined;
-      await new Promise<void>(resolve=>{
-        this.finish=resolve;timer=setTimeout(resolve,2000);
-        try{if(!this.worker?.send({type:'flush'}))this.drain('failed');}catch{this.drain('failed');}
-      });clearTimeout(timer);
+    // Disable new intake and stop the watchdog immediately so late frames bypass synchronously
+    // and the flush wait cannot race with frameTimeoutMs.
+    this.enabled=false;
+    this.closing=true;
+    clearInterval(this.timer);
+    this.timer=undefined;
+    try{
+      if(this.worker&&this.pending.size){
+        let timer:ReturnType<typeof setTimeout>|undefined;
+        await new Promise<void>(resolve=>{
+          this.finish=resolve;timer=setTimeout(resolve,2000);
+          try{if(!this.worker?.send({type:'flush'}))resolve();}catch{resolve();}
+        });clearTimeout(timer);
+      }
+      this.drain('off');
+    }finally{
+      this.closing=false;
     }
-    this.enabled=false;this.drain('off');
   }
 }

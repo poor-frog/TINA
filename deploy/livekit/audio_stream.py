@@ -13,7 +13,8 @@ import httpx
 
 
 class AudioWindows:
-    def __init__(self):self.rows={}
+    IDLE_EVICT_SEC=60.0
+    def __init__(self,clock=time.monotonic):self.rows={};self._clock=clock
 
     @property
     def held_samples(self):return sum(row['samples'] for row in self.rows.values())
@@ -22,12 +23,18 @@ class AudioWindows:
         if (not isinstance(key,str) or not re.fullmatch(r'ch-\d{1,5}:\d{1,10}',key)
                 or type(stamp) not in (int,float) or not math.isfinite(stamp)
                 or not isinstance(pcm,bytes) or not pcm or len(pcm)>32000 or len(pcm)%2):raise ValueError()
+        now=self._clock()
         row=self.rows.get(key)
         if row is None:
-            if len(self.rows)>=32:raise ValueError('Stream capacity exceeded')
-            row={'chunks':deque(),'samples':0};self.rows[key]=row
+            if len(self.rows)>=32:
+                oldest_key,oldest_row=min(self.rows.items(),key=lambda kv:kv[1]['seen'])
+                if now-oldest_row['seen']>=self.IDLE_EVICT_SEC:
+                    del self.rows[oldest_key]
+                else:
+                    raise ValueError('Stream capacity exceeded')
+            row={'chunks':deque(),'samples':0,'seen':now};self.rows[key]=row
         if row['chunks'] and stamp<row['chunks'][-1][0]:raise ValueError('Capture clock reversed')
-        row['chunks'].append((stamp,pcm));row['samples']+=len(pcm)//2
+        row['chunks'].append((stamp,pcm));row['samples']+=len(pcm)//2;row['seen']=now
         while row['samples']>32*16000:
             old_stamp,old=row['chunks'].popleft()
             trim=min(row['samples']-32*16000,len(old)//2)
@@ -60,12 +67,18 @@ def add_stream_route(router,authorize,recognize,slots):
     async def continuous(socket:WebSocket,mid:int,session:str):
         protocols=socket.scope.get('subprotocols',[])
         token=next((p.strip()[4:] for p in protocols if p.strip().startswith('cap.')),'')
-        windows=AudioWindows();pending={};send_lock=asyncio.Lock();slot=object()
+        windows=AudioWindows();pending={};cancelled_tasks=set();send_lock=asyncio.Lock();slot=object()
         permit_task=None;revoked=False;cached_target=None
         async def send(value):
             try:
                 async with send_lock:await socket.send_json(value)
             except (WebSocketDisconnect,RuntimeError):pass
+        async def close_ws(code=None):
+            async with send_lock:
+                try:
+                    if code is not None:await socket.close(code=code)
+                    else:await socket.close()
+                except RuntimeError:pass
         async def watch_permit():
             nonlocal revoked
             try:
@@ -76,8 +89,7 @@ def add_stream_route(router,authorize,recognize,slots):
                 raise
             except (HTTPException,RuntimeError,OSError):
                 revoked=True
-                try:await socket.close(code=1008)
-                except RuntimeError:pass
+                await close_ws(code=1008)
         async def request(value,pcm):
             nonlocal revoked
             identifier=value['id']
@@ -125,7 +137,8 @@ def add_stream_route(router,authorize,recognize,slots):
                     await authorize(mid,session,token)
                     for key,task in list(pending.items()):
                         if task.done():
-                            await asyncio.gather(task,return_exceptions=True);pending.pop(key)
+                            await asyncio.gather(task,return_exceptions=True)
+                            if pending.get(key) is task:pending.pop(key,None)
                     continue
                 if revoked:raise HTTPException(409,'Audio session is not current')
                 if len(line)>100000:raise ValueError()
@@ -133,15 +146,19 @@ def add_stream_route(router,authorize,recognize,slots):
                 if not isinstance(value,dict):raise ValueError()
                 for key,task in list(pending.items()):
                     if task.done():
-                        await asyncio.gather(task,return_exceptions=True);pending.pop(key)
+                        await asyncio.gather(task,return_exceptions=True)
+                        if pending.get(key) is task:pending.pop(key,None)
                 kind=value.get('type')
                 if kind=='audio':
                     raw=base64.b64decode(value['audio'],validate=True)
                     windows.feed(value['stream'],value['stamp'],raw)
                 elif kind=='close_turn':windows.close(value['stream'])
                 elif kind=='cancel':
-                    task=pending.get(value.get('id'))
-                    if task:task.cancel()
+                    task=pending.pop(value.get('id'),None)
+                    if task:
+                        cancelled_tasks.add(task)
+                        task.add_done_callback(cancelled_tasks.discard)
+                        task.cancel()
                 elif kind=='window':
                     identifier=value.get('id')
                     if not isinstance(identifier,str) or not re.fullmatch(r'[A-Za-z0-9-]{1,64}',identifier):raise ValueError()
@@ -153,15 +170,24 @@ def add_stream_route(router,authorize,recognize,slots):
                         if value.get('sha256')!=hashlib.sha256(pcm).hexdigest():raise ValueError()
                     except (ValueError,TypeError):
                         await send({'id':identifier,'status':409,'detail':'STT window unavailable'});continue
-                    pending[identifier]=asyncio.create_task(request(value,pcm))
+                    t=asyncio.create_task(request(value,pcm))
+                    pending[identifier]=t
+                    t.add_done_callback(lambda done,k=identifier:pending.pop(k,None) if pending.get(k) is done else None)
                 else:raise ValueError()
         except (WebSocketDisconnect,HTTPException,TimeoutError,ValueError,KeyError,TypeError):pass
         finally:
+            connections.discard(slot)
+            windows.rows.clear()
             if permit_task is not None:
                 permit_task.cancel()
-                await asyncio.gather(permit_task,return_exceptions=True)
-            for task in pending.values():task.cancel()
-            await asyncio.gather(*pending.values(),return_exceptions=True)
-            windows.rows.clear();connections.discard(slot)
-            try:await socket.close()
-            except RuntimeError:pass
+            all_tasks=list(pending.values())+list(cancelled_tasks)
+            for task in all_tasks:task.cancel()
+            try:
+                if permit_task is not None:
+                    await asyncio.gather(permit_task,return_exceptions=True)
+            finally:
+                try:
+                    if all_tasks:
+                        await asyncio.gather(*all_tasks,return_exceptions=True)
+                finally:
+                    await close_ws()

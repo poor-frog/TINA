@@ -345,6 +345,59 @@ class DrainTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(blocked.status_code, 503)
                 self.assertEqual((await client.post('/internal/drain', headers=headers, json={'draining': False})).status_code, 200)
 
+    async def test_cancelled_kenlm_decode_remains_shielded_and_blocks_drain_until_thread_exits(self):
+        """Gói C P1 #29: cancelling client mid-decode_segments must keep request & http_requests active until thread exits."""
+        import threading
+        decode_started, decode_release, decode_finished = threading.Event(), threading.Event(), threading.Event()
+
+        class FakeSplitDecodeEngine:
+            def prepare_audio(self, content):
+                return np.full(16000, .1, dtype=np.float32), 1.0, True
+            def encode_segments(self, pcm, silence_ms=500):
+                return [(0, 16000, 1)]
+            def decode_segments(self, encoded, duration):
+                decode_started.set()
+                decode_release.wait(3)
+                decode_finished.set()
+                return {'text': 'decoded', 'duration': duration, 'segments': []}
+
+        app = create_app(model_id='test', name='test', prefix='TINA_TEST', default_directory=Path('.'),
+                         load_engine=lambda *_: FakeSplitDecodeEngine(), device='cpu', decoder='test', languages=('vi',))
+        with patch.dict('os.environ', {'TINA_TEST_TOKEN': 'x' * 32, 'TINA_TEST_DRAIN_KEY': 'y' * 64}):
+            async with app.router.lifespan_context(app), httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+                pending = asyncio.create_task(client.post(
+                    '/v1/audio/transcriptions',
+                    headers={'Authorization': 'Bearer ' + 'x' * 32},
+                    files={'file': ('a.wav', wav(np.full(16000, .1)))},
+                ))
+                for _ in range(200):
+                    if decode_started.is_set():
+                        break
+                    await asyncio.sleep(.005)
+                self.assertTrue(decode_started.is_set())
+                pending.cancel()
+                await asyncio.sleep(.03)
+                # While C++ KenLM decode thread is still active, /internal/drain MUST still see http_requests > 0 -> 409!
+                drain_busy = await client.post('/internal/drain', headers={'X-ASR-Control-Key': 'y' * 64}, json={'draining': True})
+                self.assertEqual(drain_busy.status_code, 409)
+                self.assertEqual(app.state.requests, 1)
+                decode_release.set()
+                with self.assertRaises(asyncio.CancelledError):
+                    await pending
+                self.assertTrue(decode_finished.is_set())
+                self.assertEqual(app.state.requests, 0)
+                drain_ok = await client.post('/internal/drain', headers={'X-ASR-Control-Key': 'y' * 64}, json={'draining': True})
+                self.assertEqual(drain_ok.status_code, 200)
+
+                # Gói C review P2 #7: negative Content-Length rejected with 400 (not accepted as 0).
+                await client.post('/internal/drain', headers={'X-ASR-Control-Key': 'y' * 64}, json={'draining': False})
+                neg_cl = await client.post(
+                    '/v1/audio/transcriptions',
+                    headers={'Authorization': 'Bearer ' + 'x' * 32, 'Content-Length': '-10'},
+                    content=b'bad',
+                )
+                self.assertEqual(neg_cl.status_code, 400)
+
 
 if __name__ == '__main__':
     unittest.main()

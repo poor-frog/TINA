@@ -102,3 +102,131 @@ test('startup grace timeout tolerates cold-start longer than steady-state frame 
     assert.equal(ns.state,'failed');assert.deepEqual(got,[1,2]);
   }finally{await ns.close();}
 });
+
+test('Gói C P0 #3 & P1 #15: idle channel sends flush_channel without killing worker, and close() bypasses late frames cleanly',async()=>{
+  let emit!:(event:any)=>void;let fail!:()=>void;
+  const sent:any[]=[];const pendingByCh=new Map<number,any[]>();const delivered:Array<{ch:number;seq:number}>=[];
+  let closeCalls=0;
+  const ns=new NoiseSuppressor((e,f)=>{
+    emit=e;fail=f;
+    return {
+      send(v:any){
+        sent.push(v);
+        if(v.type==='audio'){
+          const list=pendingByCh.get(v.channel)??[];
+          list.push(v);
+          pendingByCh.set(v.channel,list);
+          // Simulate WebRTC NS / DTLN 1-packet lookahead delay: only emit when 2nd packet arrives on same channel!
+          if(list.length>=2){
+            const prev=list.shift()!;
+            emit({seq:prev.seq,audio:prev.audio});
+          }
+        } else if(v.type==='flush_channel'){
+          const list=pendingByCh.get(v.channel)??[];
+          while(list.length){const prev=list.shift()!;emit({seq:prev.seq,audio:prev.audio});}
+        } else if(v.type==='flush'){
+          for(const list of pendingByCh.values()){
+            while(list.length){const prev=list.shift()!;emit({seq:prev.seq,audio:prev.audio});}
+          }
+          // Server cleanly disconnects right after flushing; must NOT turn close() into 'failed'.
+          queueMicrotask(()=>fail());
+        }
+        return true;
+      },
+      close(){closeCalls++;},
+    };
+  },()=>{},120,400);
+  try{
+    ns.setEnabled(true);
+    // Speaker ch=0 speaks 1 packet then pauses; speaker ch=1 speaks 2 packets.
+    ns.feed({...frame(1),channel:0},()=>delivered.push({ch:0,seq:1}));
+    emit({ready:true});
+    ns.feed({...frame(2),channel:1},()=>delivered.push({ch:1,seq:2}));
+    ns.feed({...frame(3),channel:1},()=>delivered.push({ch:1,seq:3}));
+    // Wait past idleFlushMs (~40ms) and frameTimeoutMs (120ms): flush_channel drains both ch=0 and ch=1 while staying 'low'!
+    await new Promise(r=>setTimeout(r,170));
+    assert.equal(ns.state,'low','idle channel pause must trigger flush_channel, NOT kill the shared worker');
+    assert.equal(closeCalls,0,'shared worker must stay alive across channel pauses');
+    assert(sent.some(m=>m.type==='flush_channel'&&m.channel===0),'sent flush_channel for paused ch=0');
+    assert.equal(delivered.length,3,'all 3 frames delivered cleanly');
+
+    // Feed 1 held packet, start close(), and immediately feed a late frame during close():
+    // late frame must bypass synchronously and close() must end cleanly in 'off'.
+    ns.feed({...frame(4),channel:0},()=>delivered.push({ch:0,seq:4}));
+    const closing=ns.close();
+    let lateSync=false;
+    ns.feed({...frame(5),channel:0},()=>{lateSync=true;});
+    assert.equal(lateSync,true,'frame arriving during close() bypasses synchronously');
+    await closing;
+    assert.equal(ns.state,'off','clean worker close during close() finishes in off, not failed');
+  }finally{await ns.close();}
+});
+
+test('Gói C review P1 #4: cold-start > frameTimeoutMs survives ready, multi-packet DTLN pause flushes, and close() stops watchdog',async()=>{
+  let emit!:(event:any)=>void;
+  const states:string[]=[];
+  const sent:any[]=[];
+  const pendingByCh=new Map<number,any[]>();
+  const delivered:number[]=[];
+  let holdFlushReply=false;
+  const ns=new NoiseSuppressor(e=>{
+    emit=e;
+    return {
+      send(v:any){
+        sent.push(v);
+        if(v.type==='audio'){
+          const list=pendingByCh.get(v.channel)??[];
+          list.push(v);
+          pendingByCh.set(v.channel,list);
+          // Simulate DTLN 384-sample lookahead holding 2 short packets before emitting on 3rd packet.
+          if(list.length>=3){
+            const prev=list.shift()!;
+            emit({seq:prev.seq,audio:prev.audio});
+          }
+        } else if(v.type==='flush_channel'){
+          const list=pendingByCh.get(v.channel)??[];
+          while(list.length){const prev=list.shift()!;emit({seq:prev.seq,audio:prev.audio});}
+        } else if(v.type==='flush'){
+          const drain=()=>{
+            for(const list of pendingByCh.values()){
+              while(list.length){const prev=list.shift()!;emit({seq:prev.seq,audio:prev.audio});}
+            }
+          };
+          if(holdFlushReply)setTimeout(drain,65);
+          else drain();
+        }
+        return true;
+      },
+      close(){},
+    };
+  },s=>states.push(s),80,400);
+  try{
+    ns.setEnabled(true);
+    // 1) Cold-start takes 130ms (> frameTimeoutMs=80ms, < startupTimeoutMs=400ms):
+    // ready:true must refresh queued timestamps so watchdog does not fail immediately.
+    ns.feed({...frame(1),channel:0},()=>delivered.push(1));
+    await new Promise(r=>setTimeout(r,130));
+    assert.equal(ns.state,'starting');
+    emit({ready:true});
+    await new Promise(r=>setTimeout(r,60));
+    assert.equal(ns.state,'low','slow cold-start must survive ready:true without tripping frameTimeoutMs');
+    assert.deepEqual(delivered,[1],'packet 1 flushed cleanly after ready:true');
+
+    // 2) Multi-packet DTLN lookahead (2 held packets on ch=2) pauses -> flush_channel drains both!
+    ns.feed({...frame(2),channel:2},()=>delivered.push(2));
+    ns.feed({...frame(3),channel:2},()=>delivered.push(3));
+    await new Promise(r=>setTimeout(r,100));
+    assert.equal(ns.state,'low','2-packet DTLN pause must trigger flush_channel without killing worker');
+    assert.deepEqual(delivered,[1,2,3]);
+    assert(sent.some(m=>m.type==='flush_channel'&&m.channel===2));
+
+    // 3) close() starting near frameTimeoutMs must stop watchdog so slow flush never flips state to 'failed'.
+    holdFlushReply=true;
+    ns.feed({...frame(4),channel:0},()=>delivered.push(4));
+    await new Promise(r=>setTimeout(r,55));
+    await ns.close();
+    assert.equal(ns.state,'off');
+    assert(!states.includes('failed'),`watchdog must not fire failed during close(): ${states.join(',')}`);
+    assert.deepEqual(delivered,[1,2,3,4]);
+  }finally{await ns.close();}
+});

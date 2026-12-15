@@ -90,9 +90,9 @@ async def bridge(monkeypatch):
         if request.url.host=='core':return httpx.Response(200,json=state)
         if state.get('block'):await state['block'].wait()
         if state.get('revoke_after'):state['current']=False
-        return httpx.Response(state.get('backend_status',200),json={
+        return httpx.Response(state.get('backend_status',200),json=state.get('backend_json',{
             'text':'Lan phụ trách demo.','segments':[{'start':.1,'end':.06+1,'text':'Lan phụ trách demo.'}],
-            'duration':.064,'language':'vi','timing':{'decode_ms':12}},headers={'Server-Timing':'asr_queue;dur=7'})
+            'duration':.064,'language':'vi','timing':{'decode_ms':12}}),headers={'Server-Timing':'asr_queue;dur=7'})
     async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as upstream_client:
         app=FastAPI();app.include_router(build_audio_router(upstream_client,'http://core'))
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://bridge') as client:
@@ -133,10 +133,17 @@ async def test_rejects_tamper_cross_session_changed_model_and_stopped_result(bri
 
 async def test_backend_rejection_is_not_retried_by_sdk_or_leaked(bridge):
     client,state,calls=bridge;state['backend_status']=400
+    # Unrelated 400 must NOT fabricate 'verbose_json' (would falsely downgrade TranscriptionClient).
+    state['backend_json']={'detail':'audio too short synthetic-asr-secret'}
     response=await recognize(client)
-    assert response.status_code==400 and 'verbose_json' in response.text
+    assert response.status_code==400 and 'verbose_json' not in response.text
     assert 'synthetic-asr-secret' not in response.text
     assert len([r for r in calls if r.url.host=='asr'])==1
+    # Explicit backend verbose_json rejection IS signaled cleanly without leaking raw body.
+    state['backend_json']={'detail':'Currently do not support verbose_json synthetic-asr-secret'}
+    response2=await recognize(client)
+    assert response2.status_code==400 and 'verbose_json' in response2.text
+    assert 'synthetic-asr-secret' not in response2.text
 
 
 async def test_malformed_audio_never_reaches_model(bridge):
@@ -547,3 +554,164 @@ def test_continuous_stt_forwards_priority_and_keeps_audio_frames_off_permit_hot_
             assert asr_headers[0].get('x-asr-priority') == 'high'
             # Only handshake + post-ASR revocation fence (no redundant pre-ASR permit call!).
             assert len(permit_calls) == 2
+
+
+async def test_native_double_cancellation_still_waits_for_worker_thread_before_returning():
+    """Gói C P0 #10: double CancelledError must NEVER return while C++ native thread is still running."""
+    import threading
+    import audio as audio_mod
+
+    started = threading.Event()
+    release = threading.Event()
+    finished = threading.Event()
+
+    def blocking_native():
+        started.set()
+        release.wait(timeout=2.0)
+        finished.set()
+        return 'done'
+
+    task = asyncio.create_task(audio_mod.native(blocking_native))
+    assert await asyncio.to_thread(started.wait, 1.0)
+    # Send TWO consecutive cancellations while native thread is running.
+    task.cancel()
+    await asyncio.sleep(0.02)
+    assert not task.done(), 'native() must not return after 1st cancel while worker runs'
+    task.cancel()
+    await asyncio.sleep(0.02)
+    assert not task.done(), 'native() must NOT return after 2nd cancel while C++ worker still runs (UAF guard)'
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert finished.is_set(), 'worker thread must have fully exited before native() returned'
+
+
+def test_noise_streams_flush_channel_isolates_and_close_frees_all_native_handles_on_error(monkeypatch):
+    """Gói C P0 #3 & P1 #31: flush_channel flushes 1 channel; close() frees remaining native handles even if one fails."""
+    closed_natives = []
+
+    class Stream:
+        def __init__(self, emit, ch_tag):
+            self.emit = emit
+            self.ch_tag = ch_tag
+            self.frames = []
+            self.native = SimpleNamespace(close=lambda: closed_natives.append(ch_tag))
+        def feed(self, seq, pcm): self.frames.append((seq, pcm))
+        def close(self):
+            if self.ch_tag == 'boom':
+                raise RuntimeError('tail error')
+            for seq, pcm in self.frames:
+                self.emit(seq, pcm)
+            self.frames.clear()
+            self.native.close()
+
+    tags = iter(['ch0', 'boom', 'ch2'])
+    monkeypatch.setitem(sys.modules, 'tina_ns', SimpleNamespace(NsStream=lambda emit: Stream(emit, next(tags))))
+    states = NoiseStreams()
+    audio_b64 = base64.b64encode(np.zeros(1024, dtype='<f4').tobytes()).decode()
+    states.feed({'channel': 0, 'seq': 1, 'stamp': 1000, 'audio': audio_b64})
+    states.feed({'channel': 1, 'seq': 2, 'stamp': 1000, 'audio': audio_b64})
+    states.feed({'channel': 2, 'seq': 3, 'stamp': 1000, 'audio': audio_b64})
+    # flush_channel(0) flushes ONLY channel 0 while channels 1 and 2 remain active.
+    flushed = states.flush_channel(0)
+    assert [m['seq'] for m in flushed] == [1]
+    assert set(states.rows.keys()) == {1, 2}
+    # close() must free BOTH channel 1 (via native fallback) and channel 2 despite channel 1 raising.
+    states.close()
+    assert not states.rows
+    assert set(closed_natives) == {'ch0', 'boom', 'ch2'}
+
+
+def test_audio_windows_evicts_idle_stream_at_capacity_instead_of_crashing():
+    """Gói C P2 #12: AudioWindows evicts an idle >60s stream at capacity 32 instead of raising."""
+    now = [100.0]
+    windows = AudioWindows(clock=lambda: now[0])
+    pcm = b'\x01\0' * 160
+    for i in range(32):
+        windows.feed(f'ch-{i}:1', 1000.0, pcm)
+    # All 32 active -> 33rd fails capacity check.
+    with pytest.raises(ValueError, match='Stream capacity exceeded'):
+        windows.feed('ch-32:1', 1000.0, pcm)
+    # Advance clock > 60s -> oldest idle stream is evicted cleanly and 33rd succeeds.
+    now[0] = 200.0
+    windows.feed('ch-32:1', 2000.0, pcm)
+    assert 'ch-32:1' in windows.rows and 'ch-0:1' not in windows.rows
+
+
+async def test_continuous_stt_survives_done_callback_race_and_noise_feed_eviction_closes_native(monkeypatch):
+    """Gói C review P0 #1 & P2 #6: /stt sequential/concurrent drafts never crash with KeyError on
+    pending.pop, NoiseStreams.feed() eviction frees native handle on close error, and DNS negative
+    cache records post-timeout monotonic timestamp."""
+    import audio as audio_mod
+
+    # 1) /stt sequential & overlapping drafts + audio frames do not trigger KeyError disconnect.
+    monkeypatch.setenv('LIVEKIT_API_SECRET', 'synthetic-livekit-secret')
+    async def upstream(request):
+        if request.url.host == 'core':
+            return httpx.Response(200, json={'current': True})
+        return httpx.Response(200, json={'text': 'ok', 'segments': []})
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+    app = FastAPI()
+    app.include_router(build_audio_router(http, 'http://core'))
+    pcm = b'\x01\0' * 1024
+    digest = hashlib.sha256(pcm).hexdigest()
+    with TestClient(app) as client:
+        with client.websocket_connect('/audio/1/session-a/stt', subprotocols=['tina-audio-v1', 'cap.' + token()]) as ws:
+            assert ws.receive_json()['ready'] is True
+            ws.send_json({'type': 'audio', 'stream': 'ch-0:1', 'stamp': 1000, 'audio': base64.b64encode(pcm).decode()})
+            for idx in range(4):
+                req_id = f'seq-{idx}'
+                ws.send_json({
+                    'type': 'window', 'id': req_id, 'stream': 'ch-0:1', 'start_ms': 1000,
+                    'samples': 1024, 'sha256': digest, 'fields': {'model': 'viegem'},
+                })
+                # Interleave audio frames to exercise the receive-loop done-task cleanup alongside done_callback.
+                ws.send_json({'type': 'audio', 'stream': 'ch-0:1', 'stamp': 1064 + idx * 64, 'audio': base64.b64encode(pcm).decode()})
+                reply = ws.receive_json()
+                assert reply['type'] == 'draft' and reply['id'] == req_id
+
+    # 2) NoiseStreams.feed() eviction calls native.close() even when retired stream.close() raises.
+    closed_natives = []
+    class EvictStream:
+        def __init__(self, emit, fail_close=False):
+            self.emit = emit
+            self.fail_close = fail_close
+            self.native = SimpleNamespace(close=lambda: closed_natives.append(fail_close))
+        def feed(self, seq, pcm): pass
+        def close(self):
+            if self.fail_close:
+                raise RuntimeError('evict close failed')
+            self.native.close()
+
+    created = {'n': 0}
+    def make_stream(emit):
+        is_first = created['n'] == 0
+        created['n'] += 1
+        return EvictStream(emit, fail_close=is_first)
+
+    monkeypatch.setitem(sys.modules, 'tina_ns', SimpleNamespace(NsStream=make_stream))
+    states = NoiseStreams()
+    audio_b64 = base64.b64encode(np.zeros(1024, dtype='<f4').tobytes()).decode()
+    for ch in range(16):
+        states.feed({'channel': ch, 'seq': ch + 1, 'stamp': 1000 + ch * 10, 'audio': audio_b64})
+    with pytest.raises(RuntimeError, match='evict close failed'):
+        states.feed({'channel': 16, 'seq': 17, 'stamp': 2000, 'audio': audio_b64})
+    assert True in closed_natives, 'evicted stream native handle must still be closed on error'
+    states.close()
+
+    # 3) _resolve_ips() records post-timeout timestamp so negative TTL survives a 1s DNS timeout.
+    calls = {'n': 0}
+    async def slow_timeout(*_args, **_kwargs):
+        calls['n'] += 1
+        await asyncio.sleep(0.05)
+        raise TimeoutError()
+
+    monkeypatch.setattr(audio_mod, '_NEGATIVE_DNS_TTL_SEC', 0.08)
+    audio_mod._dns_cache.clear()
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(loop, 'getaddrinfo', slow_timeout)
+    assert await audio_mod._resolve_ips('slow.invalid.local', 8000) == []
+    assert await audio_mod._resolve_ips('slow.invalid.local', 8000) == []
+    assert calls['n'] == 1, 'post-timeout negative cache must suppress immediate retry stampede'
+    audio_mod._dns_cache.clear()

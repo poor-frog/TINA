@@ -37,10 +37,12 @@ async def _acquire_priority_lock(request, state, queued_at, priority):
         waiters = []
         state.priority_waiters = waiters
         state.priority_seq = 0
+    loop = asyncio.get_running_loop()
     event = getattr(state, 'lock_event', None)
-    if event is None:
+    if event is None or getattr(state, 'lock_event_loop', None) is not loop:
         event = asyncio.Event()
         state.lock_event = event
+        state.lock_event_loop = loop
     state.priority_seq = getattr(state, 'priority_seq', 0) + 1
     entry = (priority, state.priority_seq, object())
     waiters.append(entry)
@@ -93,7 +95,9 @@ async def infer(request, content, silence_ms):
     try:
         prepared = None
         if split_capable:
-            pcm, audio_dur, has_signal = await asyncio.to_thread(state.engine.prepare_audio, content)
+            worker = asyncio.create_task(asyncio.to_thread(state.engine.prepare_audio, content))
+            pcm, audio_dur, has_signal = await asyncio.shield(worker)
+            worker = None
             if not has_signal:
                 timing['queue_ms'] = 0.0
                 timing['inference_ms'] = 0.0
@@ -109,13 +113,18 @@ async def infer(request, content, silence_ms):
             pcm, audio_dur = prepared
             worker = asyncio.create_task(asyncio.to_thread(state.engine.encode_segments, pcm, silence_ms))
             encoded = await asyncio.shield(worker)
+            worker = None
             state.lock.release()
             acquired = False
             _notify_lock_waiters(state)
-            result = await asyncio.to_thread(state.engine.decode_segments, encoded, audio_dur)
+            # Shield native C++ KenLM decode too so /internal/drain & capacity wait until the thread exits.
+            worker = asyncio.create_task(asyncio.to_thread(state.engine.decode_segments, encoded, audio_dur))
+            result = await asyncio.shield(worker)
+            worker = None
         else:
             worker = asyncio.create_task(asyncio.to_thread(state.engine.transcribe, content, silence_ms))
             result = await asyncio.shield(worker)
+            worker = None
         timing['audio_ms'] = result['duration'] * 1000
         return result
     except asyncio.CancelledError:
@@ -180,7 +189,10 @@ def create_app(*, model_id, name, prefix, default_directory, load_engine, device
             if getattr(app.state, 'draining', False):
                 return await JSONResponse({'detail': 'ASR is stopping'}, status_code=503, headers={'Retry-After': '1'})(scope, receive, send)
             try:
-                if int(headers.get('content-length', '0')) > app.state.max_bytes + 1024 * 1024:
+                content_length = int(headers.get('content-length', '0'))
+                if content_length < 0:
+                    return await JSONResponse({'detail': 'Invalid content length'}, status_code=400)(scope, receive, send)
+                if content_length > app.state.max_bytes + 1024 * 1024:
                     return await JSONResponse({'detail': 'Recording too large'}, status_code=413)(scope, receive, send)
             except ValueError:
                 return await JSONResponse({'detail': 'Invalid content length'}, status_code=400)(scope, receive, send)

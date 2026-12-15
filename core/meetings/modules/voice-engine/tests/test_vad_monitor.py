@@ -160,3 +160,68 @@ def test_silero_vad_uses_p12b_half_second_min_silence(monkeypatch, tmp_path):
     SileroVad(tmp_path, model_path=tmp_path / 'silero_vad.onnx')
     assert captured['min_silence'] == 0.5
     assert captured['min_speech'] == 0.15
+
+
+def test_vad_monitor_emits_speech_false_on_reset_and_preserves_participant_across_none():
+    """Gói C P1 #30: channel reset/gap/expiry/speaker-change/control must emit speech=False for active
+    channels, and transient participant=None frames must not erase the prior speaker identity."""
+    now, events, vads = [0.0], [], []
+
+    class TrackVad:
+        def __init__(self):
+            self.active = False
+            self.ended = False
+            self.last_end_sample = None
+            self.resets = 0
+        def reset(self):
+            self.resets += 1
+            self.active = False
+            self.ended = False
+            self.last_end_sample = None
+        def feed(self, samples):
+            return self.active, self.ended
+
+    def factory():
+        v = TrackVad(); vads.append(v); return v
+
+    engine = VadMonitor(None, events.append, lambda: now[0], factory)
+    vads[0].active = True
+    # Alice speaks on ch=0
+    engine.feed(0, 'Alice', np.ones(320), 1000)
+    assert events[-1]['event'] == 'activity' and events[-1]['speech'] is True
+
+    # Transient glow-less frame with participant=None must NOT wipe 'Alice'
+    engine.feed(0, None, np.ones(320), 1020)
+    assert engine.channels[0]['participant'] == 'Alice'
+
+    # Bob takes over ch=0 -> detects Alice->Bob change, emits speech=False before resetting VAD!
+    before_len = len(events)
+    engine.feed(0, 'Bob', np.ones(320), 1040)
+    new_events = events[before_len:]
+    assert any(e.get('event') == 'activity' and e['channel'] == 0 and e['speech'] is False for e in new_events), new_events
+
+    # Make ch=0 active again, then trigger >1s timestamp gap -> must emit speech=False!
+    vads[0].active = True
+    engine.feed(0, 'Bob', np.ones(320), 1060)
+    before_gap = len(events)
+    engine.feed(0, 'Bob', np.zeros(320), 3000)
+    assert any(e.get('event') == 'activity' and e['channel'] == 0 and e['speech'] is False for e in events[before_gap:])
+
+    # Make ch=0 active again, then expire it via >20s idle -> must emit speech=False!
+    vads[0].active = True
+    engine.feed(0, 'Bob', np.ones(320), 3020)
+    now[0] = 25.0
+    before_expire = len(events)
+    engine.feed(1, 'Carol', np.zeros(320), 3020)
+    assert any(e.get('event') == 'activity' and e['channel'] == 0 and e['speech'] is False for e in events[before_expire:])
+
+    # Make ch=1 active, then control('THINKING') clears channels & resets VAD WITHOUT emitting stale activity
+    # under the new generation (consumers clear their own activity map on control()).
+    vads[0].active = True
+    engine.feed(1, 'Carol', np.ones(320), 3040)
+    before_ctrl = len(events)
+    engine.control('THINKING')
+    assert not any(e.get('event') == 'activity' for e in events[before_ctrl:])
+    assert events[-1] == {'event': 'state', 'state': 'THINKING'}
+    assert not engine.channels
+    engine.close()

@@ -25,6 +25,7 @@ from livekit.agents.types import APIConnectOptions
 MAX_BODY=4*1024*1024
 BODY_READ_TIMEOUT=15.0
 _DNS_TTL_SEC=10.0
+_NEGATIVE_DNS_TTL_SEC=1.0
 _dns_cache:dict[tuple[str,int],tuple[float,list[str]]]={}
 _dns_rr:dict[tuple[str,int],int]={}
 _ip_inflight:dict[tuple[str,int],int]={}
@@ -42,20 +43,22 @@ async def _resolve_ips(host:str,port:int)->list[str]:
     key=(host,port)
     now=time.monotonic()
     cached=_dns_cache.get(key)
-    if cached is not None and now-cached[0]<_DNS_TTL_SEC:
-        return cached[1]
+    if cached is not None:
+        ttl=_DNS_TTL_SEC if cached[1] else _NEGATIVE_DNS_TTL_SEC
+        if now-cached[0]<ttl:
+            return cached[1]
     try:
         infos=await asyncio.wait_for(
             asyncio.get_running_loop().getaddrinfo(host,port,type=socket.SOCK_STREAM),
             timeout=1.0,
         )
     except (OSError,TimeoutError):
-        _dns_cache[key]=(now,[])
+        _dns_cache[key]=(time.monotonic(),[])
         return []
     v4=sorted({info[4][0] for info in infos if info[0]==socket.AF_INET})
     v6=sorted({info[4][0] for info in infos if info[0]==socket.AF_INET6})
     ips=v4+v6
-    _dns_cache[key]=(now,ips)
+    _dns_cache[key]=(time.monotonic(),ips)
     return ips
 
 
@@ -189,7 +192,13 @@ class BackendSTT(stt.STT):
                         continue
                     if response.status_code!=200:
                         detail='ASR backend rejected request'
-                        if response.status_code==400 and self.fields.get('response_format')=='verbose_json':detail+=': verbose_json'
+                        if response.status_code==400 and self.fields.get('response_format')=='verbose_json':
+                            err_head=bytearray()
+                            async for chunk in response.aiter_bytes():
+                                err_head.extend(chunk)
+                                if len(err_head)>=2048:break
+                            if b'verbose_json' in bytes(err_head).lower():
+                                detail+=': verbose_json'
                         raise HTTPException(response.status_code,detail)
                     self.response_headers={k:response.headers[k] for k in ('server-timing',) if k in response.headers}
                     buf=bytearray()
@@ -241,11 +250,11 @@ class NoiseStreams:
             abs(stamp - row['end']) > 80
             or (sample is not None and row['sample'] is not None and abs(sample - row['sample']) > 160)
         ):
-            row['stream'].close();del self.rows[channel];row=None
+            self._close_one(self.rows.pop(channel)['stream'],silent=False);row=None
         if row is None:
             if len(self.rows)>=16:
                 oldest=min(self.rows,key=lambda k:self.rows[k]['end']);retired=self.rows.pop(oldest)['stream']
-                retired.emit=emit;retired.close()
+                retired.emit=emit;self._close_one(retired,silent=False)
             if self.choice=='dtln':
                 from dtln import stream
                 filtering=stream(emit)
@@ -256,19 +265,42 @@ class NoiseStreams:
         row.update(end=stamp+len(pcm)/16,sample=None if sample is None else sample+len(pcm),participant=participant)
         row['stream'].feed(seq,pcm)
         return output
-    def flush(self):
-        output=[]
-        for row in self.rows.values():
-            row['stream'].emit=lambda seq,pcm:output.append({'seq':seq,'audio':base64.b64encode(pcm.astype('<f4').tobytes()).decode()})
-            row['stream'].close()
-        self.rows.clear();return output
-    def close(self):
-        for row in self.rows.values():
-            stream=row['stream']
-            if hasattr(stream,'emit'):stream.emit=lambda *_args:None
+    def _close_one(self,stream,*,silent=False):
+        if silent and hasattr(stream,'emit'):stream.emit=lambda *_args:None
+        try:
             if hasattr(stream,'close'):stream.close()
             elif hasattr(stream,'native'):stream.native.close()
+        except Exception:
+            native_obj=getattr(stream,'native',None)
+            if native_obj is not None:
+                try:native_obj.close()
+                except Exception:pass
+            if not silent:raise
+    def flush_channel(self,channel):
+        if type(channel) is not int or not 0<=channel<65536:raise ValueError()
+        row=self.rows.pop(channel,None)
+        if row is None:return []
+        output=[]
+        row['stream'].emit=lambda seq,pcm:output.append({'seq':seq,'audio':base64.b64encode(pcm.astype('<f4').tobytes()).decode()})
+        self._close_one(row['stream'],silent=False)
+        return output
+    def flush(self):
+        output=[]
+        rows=list(self.rows.values())
         self.rows.clear()
+        first_err=None
+        for row in rows:
+            row['stream'].emit=lambda seq,pcm:output.append({'seq':seq,'audio':base64.b64encode(pcm.astype('<f4').tobytes()).decode()})
+            try:self._close_one(row['stream'],silent=False)
+            except Exception as err:
+                if first_err is None:first_err=err
+        if first_err is not None:raise first_err
+        return output
+    def close(self):
+        rows=list(self.rows.values())
+        self.rows.clear()
+        for row in rows:
+            self._close_one(row['stream'],silent=True)
 
 
 def build_audio_router(http,core):
@@ -342,7 +374,16 @@ def build_audio_router(http,core):
     async def noise(socket:WebSocket,mid:int,session:str):
         protocols=socket.scope.get('subprotocols',[])
         token=next((v.strip()[4:] for v in protocols if v.strip().startswith('cap.')),'')
-        states=NoiseStreams();slot=object();permit_task=None;revoked=False
+        states=NoiseStreams();slot=object();permit_task=None;revoked=False;send_lock=asyncio.Lock()
+        async def send_ws(payload):
+            async with send_lock:
+                await socket.send_json(payload)
+        async def close_ws(code=None):
+            async with send_lock:
+                try:
+                    if code is not None:await socket.close(code=code)
+                    else:await socket.close()
+                except RuntimeError:pass
         async def check_permit():
             _,policy=await authorize(mid,session,token)
             if policy.get('noise_suppression') is not True:raise HTTPException(409,'Noise suppression disabled')
@@ -356,15 +397,14 @@ def build_audio_router(http,core):
                 raise
             except (HTTPException,RuntimeError,OSError):
                 revoked=True
-                try:await socket.close(code=1008)
-                except RuntimeError:pass
+                await close_ws(code=1008)
         try:
             await check_permit()
             if len(noise_connections)>=8:raise HTTPException(503,'Noise bridge is busy')
             noise_connections.add(slot)
             await socket.accept(subprotocol='tina-audio-v1')
             info=await native(noise_ready)
-            await socket.send_json({'ready':True,'filter':info['id']})
+            await send_ws({'ready':True,'filter':info['id']})
             permit_task=asyncio.create_task(watch_permit())
             while True:
                 if revoked:raise HTTPException(409,'Noise suppression disabled')
@@ -375,33 +415,41 @@ def build_audio_router(http,core):
                 if revoked:raise HTTPException(409,'Noise suppression disabled')
                 if len(line)>100000:raise ValueError()
                 value=json.loads(line)
-                if value.get('type')=='flush':
-                    for result in await native(states.flush):await socket.send_json(result)
+                kind=value.get('type')
+                if kind=='flush':
+                    for result in await native(states.flush):await send_ws(result)
                     break
-                if value.get('type')!='audio':raise ValueError()
+                if kind=='flush_channel':
+                    for result in await native(states.flush_channel,value.get('channel')):await send_ws(result)
+                    continue
+                if kind!='audio':raise ValueError()
                 results=await native(states.feed,value)
-                for result in results:await socket.send_json(result)
+                for result in results:await send_ws(result)
         except (WebSocketDisconnect,TimeoutError,HTTPException,ValueError,KeyError,TypeError,RuntimeError,OSError):
             pass
         finally:
             if permit_task is not None:
                 permit_task.cancel()
             noise_connections.discard(slot)
-            try:await native(states.close)
-            except Exception:pass
             try:
-                if permit_task is not None:
-                    await asyncio.gather(permit_task,return_exceptions=True)
+                try:await native(states.close)
+                except Exception:pass
             finally:
-                try:await socket.close()
-                except RuntimeError:pass
+                try:
+                    if permit_task is not None:
+                        await asyncio.gather(permit_task,return_exceptions=True)
+                finally:
+                    await close_ws()
     return router
 
 
 async def native(fn,*args):
-    # Do not free a native filter while a cancelled thread still holds its C++ state.
+    # Never return while a worker thread still holds C++ native state, even under double cancellation.
     task=asyncio.create_task(asyncio.to_thread(fn,*args))
     try:return await asyncio.shield(task)
     except asyncio.CancelledError:
-        await asyncio.gather(task,return_exceptions=True)
+        while not task.done():
+            try:await asyncio.shield(task)
+            except asyncio.CancelledError:continue
+            except Exception:break
         raise

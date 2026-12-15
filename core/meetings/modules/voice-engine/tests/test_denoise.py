@@ -43,3 +43,87 @@ def test_128_sample_model_hops_compensate_384_samples_without_losing_short_or_fi
         stream.close()
         assert [len(pcm) for _,pcm in got]==list(sizes)
         np.testing.assert_array_equal(np.concatenate([pcm for _,pcm in got]),source)
+
+
+def test_ns_stream_releases_native_handle_cleanly_after_mid_packet_process_failure():
+    """Gói C P1 #31: if native.process() raises mid-feed, close() skips tail-pad and frees native handle."""
+    class FlakyNative:
+        def __init__(self):
+            self.calls = 0
+            self.closed = False
+        def process(self, pcm):
+            self.calls += 1
+            if self.calls == 2:
+                raise RuntimeError('NS processing failed')
+            return pcm.copy()
+        def close(self):
+            self.closed = True
+
+    native = FlakyNative()
+    stream = NsStream(lambda _seq, _pcm: None, lambda: native)
+    import pytest
+    with pytest.raises(RuntimeError):
+        stream.feed(1, np.ones(FRAME * 3, dtype=np.float32))
+    assert stream.failed is True
+    # close() must NOT raise a secondary 'NS tail not drained' error and MUST close native.
+    stream.close()
+    assert native.closed is True
+
+
+def test_denoise_worker_flush_channel_isolates_channels_and_rejects_oversized_line(monkeypatch, capsys):
+    """Gói C P0 #3 & P2 #13: flush_channel drains only the target channel without touching sibling channels."""
+    import base64
+    import io
+    import json
+    from types import SimpleNamespace
+    from tina_meeting_voice import denoise_worker
+
+    class FakeNative:
+        closed_count = 0
+        def __init__(self):
+            self.buf = np.zeros(DELAY, dtype=np.float32)
+            self.closed = False
+        def process(self, pcm):
+            joined = np.concatenate([self.buf, pcm]); self.buf = joined[FRAME:]; return joined[:FRAME]
+        def close(self):
+            if not self.closed:
+                self.closed = True
+                FakeNative.closed_count += 1
+
+    monkeypatch.setattr(denoise_worker, 'NativeNs', FakeNative)
+    monkeypatch.setattr(denoise_worker, 'NsStream', lambda emit: NsStream(emit, FakeNative))
+    audio_b64 = base64.b64encode(np.ones(1024, dtype='<f4').tobytes()).decode()
+    lines = [
+        json.dumps({'type': 'audio', 'channel': 0, 'seq': 1, 'stamp': 1000, 'audio': audio_b64}),
+        json.dumps({'type': 'audio', 'channel': 1, 'seq': 2, 'stamp': 1000, 'audio': audio_b64}),
+        json.dumps({'type': 'flush_channel', 'channel': 0}),
+        json.dumps({'type': 'flush'}),
+    ]
+    raw_in = ('\n'.join(lines) + '\n').encode('utf-8')
+    monkeypatch.setattr(denoise_worker.sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(raw_in)))
+    denoise_worker.main()
+    out = [json.loads(l) for l in capsys.readouterr().out.strip().splitlines()]
+    assert out[0] == {'ready': True}
+    assert [m['seq'] for m in out[1:]] == [1, 2]
+    assert FakeNative.closed_count == 3  # 1 startup probe + ch 0 + ch 1
+
+    # Oversized stdin line (> MAX_LINE_BYTES) raises ValueError and still closes open native streams cleanly.
+    import pytest
+    FakeNative.closed_count = 0
+    oversized = (
+        json.dumps({'type': 'audio', 'channel': 0, 'seq': 1, 'stamp': 1000, 'audio': audio_b64}).encode('utf-8')
+        + b'\n'
+        + b'{"type":"audio","audio":"' + b'A' * (denoise_worker.MAX_LINE_BYTES + 32) + b'"}\n'
+    )
+    monkeypatch.setattr(denoise_worker.sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(oversized)))
+    with pytest.raises(ValueError, match='exceeds bound'):
+        denoise_worker.main()
+    assert FakeNative.closed_count == 2  # startup probe + ch 0 cleaned up in finally
+
+    # Unknown command type is explicitly rejected.
+    FakeNative.closed_count = 0
+    unknown_cmd = (json.dumps({'type': 'bogus', 'channel': 0}) + '\n').encode('utf-8')
+    monkeypatch.setattr(denoise_worker.sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(unknown_cmd)))
+    with pytest.raises(ValueError, match='Invalid NS command'):
+        denoise_worker.main()
+    assert FakeNative.closed_count == 1

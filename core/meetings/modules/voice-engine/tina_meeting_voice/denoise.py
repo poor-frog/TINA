@@ -32,7 +32,8 @@ class NativeNs:
         return out
 
     def close(self):
-        if self.state: self.lib.tina_ns_destroy(self.state); self.state = None
+        state, self.state = self.state, None
+        if state: self.lib.tina_ns_destroy(state)
 
 
 class NsStream:
@@ -43,20 +44,26 @@ class NsStream:
         self.clean = np.array([], dtype=np.float32)
         self.frames = deque()
         self.received, self.processed, self.delay = 0, 0, delay
+        self.failed = False
 
     def _process(self):
         chunks = []
-        while len(self.raw) >= self.frame_size:
-            out = self.native.process(self.raw[:self.frame_size]); self.raw = self.raw[self.frame_size:]
-            self.processed += self.frame_size
-            skip = min(self.skip, len(out)); self.skip -= skip
-            chunks.append(out[skip:])
+        try:
+            while len(self.raw) >= self.frame_size:
+                out = self.native.process(self.raw[:self.frame_size]); self.raw = self.raw[self.frame_size:]
+                self.processed += self.frame_size
+                skip = min(self.skip, len(out)); self.skip -= skip
+                chunks.append(out[skip:])
+        except Exception:
+            self.failed = True
+            raise
         if chunks: self.clean = np.concatenate([self.clean, *chunks])
         while self.frames and len(self.clean) >= self.frames[0][1]:
             seq, count = self.frames.popleft()
             self.emit(seq, self.clean[:count].copy()); self.clean = self.clean[count:]
 
     def feed(self, seq, pcm):
+        if self.failed: raise RuntimeError('NS stream failed')
         pcm = np.asarray(pcm, dtype=np.float32)
         if pcm.ndim != 1 or not 0 < len(pcm) <= 16000 or not np.isfinite(pcm).all(): raise ValueError('Invalid NS audio')
         self.frames.append((seq, len(pcm))); self.received += len(pcm)
@@ -64,10 +71,11 @@ class NsStream:
 
     def close(self):
         try:
-            if self.frames:
+            if self.frames and not self.failed:
                 extra = max(0, self.received + self.delay - self.processed)
-                pad = ((extra + self.frame_size - 1) // self.frame_size) * self.frame_size - len(self.raw)
-                self.raw = np.pad(self.raw, (0, pad)); self._process()
+                pad = max(0, ((extra + self.frame_size - 1) // self.frame_size) * self.frame_size - len(self.raw))
+                if pad > 0: self.raw = np.pad(self.raw, (0, pad))
+                self._process()
                 if self.frames: raise RuntimeError('NS tail not drained')
         finally:
             self.native.close()

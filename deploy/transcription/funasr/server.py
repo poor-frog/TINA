@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import json
+import math
 import os
 import tempfile
 import time
@@ -16,7 +17,7 @@ import numpy as np
 import soundfile as sf
 import uvicorn
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from starlette.datastructures import MutableHeaders
 from telemetry import AsrMetrics, duration
 
@@ -27,6 +28,7 @@ MODEL = os.getenv("FUNASR_MODEL", "Qwen/Qwen3-ASR-0.6B").strip()
 HUB = os.getenv("FUNASR_HUB", "hf").strip()
 VAD_MODEL = "fsmn-vad"
 MAX_AUDIO_BYTES = 25 * 1024 * 1024
+MAX_AUDIO_DURATION_S = float(os.getenv("FUNASR_MAX_AUDIO_SECONDS", "600"))
 MAX_INFERENCE_REQUESTS = 4  # One running request and at most three waiting.
 QUEUE_TIMEOUT_SECONDS = 10.0
 logger = logging.getLogger("tina.funasr")
@@ -69,6 +71,17 @@ class AsrTimingMiddleware:
         if scope["type"] != "http" or scope["path"] != "/v1/audio/transcriptions":
             return await self.app(scope, receive, send)
         request = Request(scope)
+        # Bound request size up front at ASGI layer before multipart buffering can OOM.
+        raw_cl = request.headers.get("content-length")
+        if raw_cl is not None:
+            try:
+                cl = int(raw_cl)
+                if cl < 0:
+                    return await JSONResponse({"detail": "Invalid content length"}, status_code=400)(scope, receive, send)
+                if cl > MAX_AUDIO_BYTES + 1024 * 1024:
+                    return await JSONResponse({"detail": "Recording too large"}, status_code=413)(scope, receive, send)
+            except ValueError:
+                return await JSONResponse({"detail": "Invalid content length"}, status_code=400)(scope, receive, send)
         try:
             request_id = str(UUID(request.headers.get("X-ASR-Request-ID", "")))
         except ValueError:
@@ -141,11 +154,17 @@ async def _generate(request: Request, options: dict[str, Any]):
         return await asyncio.shield(worker)
     except asyncio.CancelledError:
         if worker is not None:
-            # A running model thread cannot be cancelled; keep its lock and input file until it exits.
-            try:
-                await asyncio.shield(worker)
-            except Exception:
-                logger.exception("ASR inference failed after its request was cancelled")
+            # A running model thread cannot be cancelled; keep its lock and input file until it exits,
+            # even if a second CancelledError arrives while waiting.
+            while not worker.done():
+                try:
+                    await asyncio.shield(worker)
+                except asyncio.CancelledError:
+                    continue
+                except Exception:
+                    break
+            if not worker.cancelled() and worker.exception() is not None:
+                logger.error("ASR inference failed after its request was cancelled error=%s", type(worker.exception()).__name__)
         raise
     finally:
         if inference_started is not None:
@@ -157,20 +176,74 @@ async def _generate(request: Request, options: dict[str, Any]):
         state.inference_requests -= 1
 
 
+def _safe_ms_to_sec(raw: Any, duration: float) -> float:
+    if raw is None or isinstance(raw, bool):
+        return 0.0
+    try:
+        val = float(raw) / 1000.0
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(val):
+        return 0.0
+    return min(max(val, 0.0), duration)
+
+
 def _segments(result: dict[str, Any], text: str, duration: float) -> list[dict[str, Any]]:
     """Keep VAD sentence times when supplied; otherwise expose a coarse window span."""
     sentences = result.get("sentence_info") or []
     segments = [
         {
-            "start": min(max(float(item.get("start", 0)) / 1000, 0), duration),
-            "end": min(max(float(item.get("end", 0)) / 1000, 0), duration),
+            "start": _safe_ms_to_sec(item.get("start"), duration),
+            "end": _safe_ms_to_sec(item.get("end"), duration),
             "text": str(item.get("text") or item.get("sentence") or "").strip(),
         }
         for item in sentences
-        if str(item.get("text") or item.get("sentence") or "").strip()
+        if isinstance(item, dict) and str(item.get("text") or item.get("sentence") or "").strip()
     ]
     segments = [segment for segment in segments if segment["end"] > segment["start"]]
     return segments or ([{"start": 0.0, "end": duration, "text": text}] if text else [])
+
+
+def _prepare_audio_file(content: bytes, suffix: str) -> tuple[str, float]:
+    """Write uploaded audio, validate via soundfile, enforce max duration, and pad tiny recovery tails off-loop."""
+    path = ""
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as audio_file:
+            audio_file.write(content)
+            path = audio_file.name
+        info = sf.info(path)
+        duration = float(info.duration)
+        if info.frames == 0 or not math.isfinite(duration) or duration <= 0:
+            raise HTTPException(status_code=400, detail="Empty recording")
+        if MAX_AUDIO_DURATION_S > 0 and duration > MAX_AUDIO_DURATION_S:
+            raise HTTPException(status_code=413, detail="Recording duration exceeds limit")
+        if duration < 0.2:
+            # FSMN has no complete analysis frame for tiny recovery tails; pad only its temporary input.
+            pcm, sample_rate = sf.read(path, dtype="float32", always_2d=True)
+            pcm = np.pad(pcm, ((0, max(0, int(np.ceil(sample_rate * 0.2)) - len(pcm))), (0, 0)))
+            sf.write(path, pcm, sample_rate, format="WAV", subtype="FLOAT")
+        return path, duration
+    except HTTPException:
+        if path:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+        raise
+    except (sf.LibsndfileError, ValueError, RuntimeError) as exc:
+        if path:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+        raise HTTPException(status_code=400, detail="Unsupported or malformed audio") from exc
+    except Exception:
+        if path:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+        raise
 
 
 @app.get("/health")
@@ -217,7 +290,10 @@ async def transcribe(
     if app.state.asr is None:
         raise HTTPException(status_code=503, detail="ASR model is not ready")
 
-    content = await file.read(MAX_AUDIO_BYTES + 1)
+    try:
+        content = await file.read(MAX_AUDIO_BYTES + 1)
+    finally:
+        await file.close()
     if len(content) < 100:
         raise HTTPException(status_code=400, detail="Empty recording")
     if len(content) > MAX_AUDIO_BYTES:
@@ -228,19 +304,22 @@ async def transcribe(
         suffix = ".wav"
     path = ""
     try:
-        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as audio_file:
-            audio_file.write(content)
-            path = audio_file.name
-        info = sf.info(path)
-        duration = float(info.duration)
-        if info.frames == 0:
-            raise HTTPException(status_code=400, detail="Empty recording")
+        # Shield off-loop file creation/padding so cancellation never leaks the /tmp WAV file.
+        prep_task = asyncio.create_task(asyncio.to_thread(_prepare_audio_file, content, suffix))
+        try:
+            path, duration = await asyncio.shield(prep_task)
+        except asyncio.CancelledError:
+            while not prep_task.done():
+                try:
+                    await asyncio.shield(prep_task)
+                except asyncio.CancelledError:
+                    continue
+                except Exception:
+                    break
+            if not prep_task.cancelled() and prep_task.exception() is None:
+                path, _ = prep_task.result()
+            raise
         request.state.asr_timing["audio_ms"] = duration * 1000
-        if duration < 0.2:
-            # FSMN has no complete analysis frame for tiny recovery tails; pad only its temporary input.
-            pcm, sample_rate = sf.read(path, dtype="float32", always_2d=True)
-            pcm = np.pad(pcm, ((0, int(np.ceil(sample_rate * 0.2)) - len(pcm)), (0, 0)))
-            sf.write(path, pcm, sample_rate, format="WAV", subtype="FLOAT")
         options: dict[str, Any] = {"input": path, "batch_size": 1, "sentence_timestamp": True,
                                    "max_end_silence_time": min_silence_duration_ms}
         if language and language.strip():
@@ -265,7 +344,7 @@ async def transcribe(
     item = result[0] if isinstance(result, list) and result else {}
     text = str(item.get("text") or "").strip()
     if response_format == "text":
-        return JSONResponse(text)
+        return PlainTextResponse(text)
     if response_format == "verbose_json":
         return JSONResponse({
             "task": "transcribe",
