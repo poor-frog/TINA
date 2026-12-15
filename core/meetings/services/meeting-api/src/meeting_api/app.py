@@ -206,7 +206,14 @@ def create_app(
     async def health():
         from .config_preflight import capability_health
 
-        body = {"status": "ok", "service": "meeting-api", "capabilities": capability_health()}
+        # Run capability_health off the event loop: when a capability's live HTTP probe TTL expires,
+        # urllib.request.urlopen blocks synchronously for up to timeout_s (15s for STT) and would
+        # stall every coroutine (/bots/audio/.../permit, /bots/voice/.../config, db-writer).
+        body = {
+            "status": "ok",
+            "service": "meeting-api",
+            "capabilities": await asyncio.to_thread(capability_health),
+        }
         # #527: additive `pipeline` section — present ONLY when the background loops are wired
         # (build_production_app sets app.state.pipeline_ticks). On the bare app-factory path (unit
         # tests, conformance) the section is omitted and status stays "ok" — existing /health

@@ -40,6 +40,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -135,6 +136,17 @@ def missing_capability_keys(name: str, env: Optional[Mapping[str, str]] = None) 
 # ── live probes (contract $defs/Probe) — do the SET values actually work? ────────────────────────
 
 _probe_cache: dict = {}
+_probe_locks_guard = threading.Lock()
+_probe_locks: dict[str, threading.Lock] = {}
+
+
+def _probe_lock(name: str) -> threading.Lock:
+    with _probe_locks_guard:
+        lock = _probe_locks.get(name)
+        if lock is None:
+            lock = threading.Lock()
+            _probe_locks[name] = lock
+        return lock
 
 
 def _reset_probe_cache() -> None:
@@ -307,9 +319,14 @@ def _cached_probe(name: str, spec: dict, env: Mapping[str, str], force: bool = F
     hit = _probe_cache.get(name)
     if not force and hit is not None and (now - hit["at"]) < ttl:
         return hit["result"]
-    result = _run_probe(spec, env)
-    _probe_cache[name] = {"at": now, "result": result}
-    return result
+    with _probe_lock(name):
+        now = time.monotonic()
+        hit = _probe_cache.get(name)
+        if not force and hit is not None and (now - hit["at"]) < ttl:
+            return hit["result"]
+        result = _run_probe(spec, env)
+        _probe_cache[name] = {"at": time.monotonic(), "result": result}
+        return result
 
 
 def cached_probe_verdict(name: str, max_age_s: Optional[float] = None) -> Optional[dict]:

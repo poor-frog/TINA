@@ -474,3 +474,75 @@ def test_probe_declares_a_long_ttl_because_the_round_trip_is_metered():
     assert float(probe.get("ttl_s") or 0) >= 600, (
         "the audio probe COSTS a fraction of a minute per run — /health must not re-bill it "
         "every 60s")
+
+
+def test_probe_refresh_single_flights_concurrent_callers(monkeypatch):
+    import concurrent.futures
+    import threading
+
+    env = {"TRANSCRIPTION_SERVICE_URL": "http://stt", "TRANSCRIPTION_SERVICE_TOKEN": "t"}
+    started = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def slow_probe(spec, e):
+        calls.append(1)
+        started.set()
+        release.wait(timeout=2.0)
+        return {"ok": True, "status": 200}
+
+    monkeypatch.setattr(cp, "_run_probe", slow_probe)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        futs = [pool.submit(cp.capability_health, env) for _ in range(4)]
+        assert started.wait(timeout=2.0)
+        release.set()
+        results = [f.result(timeout=2.0) for f in futs]
+
+    assert len(calls) == 1, "concurrent /health calls must share one in-flight probe"
+    assert all(r["stt"]["probe"]["ok"] is True for r in results)
+
+
+def test_health_offloads_blocking_probe_off_event_loop(monkeypatch):
+    import asyncio
+    import threading
+    import httpx
+
+    entered = threading.Event()
+    release = threading.Event()
+
+    def blocking_probe(spec, e):
+        entered.set()
+        release.wait(timeout=2.0)
+        return {"ok": True, "status": 200}
+
+    monkeypatch.setattr(cp, "_run_probe", blocking_probe)
+    app = create_app()
+
+    async def exercise():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://test",
+        ) as client:
+            health_task = asyncio.create_task(client.get("/health"))
+            # Yield briefly so the thread-offloaded probe starts, then confirm the event loop
+            # stays responsive while blocking_probe is still sleeping in its worker thread.
+            for _ in range(50):
+                if entered.is_set():
+                    break
+                await asyncio.sleep(0.005)
+            assert entered.is_set(), "blocking probe should have entered worker thread"
+            loop_ticked = False
+
+            async def concurrent_work():
+                nonlocal loop_ticked
+                await asyncio.sleep(0)
+                loop_ticked = True
+
+            await asyncio.wait_for(concurrent_work(), timeout=0.2)
+            assert loop_ticked is True and not health_task.done()
+            release.set()
+            resp = await asyncio.wait_for(health_task, timeout=2.0)
+            assert resp.status_code == 200
+            assert resp.json()["capabilities"]["stt"]["probe"]["ok"] is True
+
+    asyncio.run(exercise())
