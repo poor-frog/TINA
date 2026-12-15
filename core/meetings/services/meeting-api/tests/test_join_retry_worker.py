@@ -10,7 +10,7 @@ import pytest
 from meeting_api import create_app
 from meeting_api.bot_spawn.fakes import FakeRuntimeClient, InMemoryMeetingRepo
 from meeting_api.bot_spawn.service import request_bot
-from meeting_api.bot_spawn.ports import DuplicateMeeting, MeetingStopped
+from meeting_api.bot_spawn.ports import AuthSessionBusy, DuplicateMeeting, MeetingStopped
 from meeting_api.bot_spawn.join_retry import join_retry_tick
 
 
@@ -149,3 +149,45 @@ async def test_retry_cannot_reopen_after_racing_cancel_or_deletion(retry_room, m
     assert len(repo._meetings) == len(repo.sessions) == 1
     if interruption == 'cancel':
         assert repo._meetings[mid]['data']['auto_retry']['state'] == 'cancelled'
+
+
+async def test_join_retry_defers_on_auth_session_busy_up_to_cap_then_fails():
+    """P2 #8: transient AuthSessionBusy defers scheduled retries up to the cap instead of
+    immediately killing auto-retry, then fails cleanly once exhausted."""
+    now = datetime(2026, 11, 17, 10, 0, tzinfo=timezone.utc)
+    repo = InMemoryMeetingRepo(clock=lambda: now)
+    repo._meetings[11] = {
+        "id": 11, "user_id": 7, "platform": "google_meet",
+        "native_meeting_id": "abc-defg-hij", "status": "failed",
+        "data": {
+            "constructed_meeting_url": "https://meet.google.com/abc-defg-hij",
+            "auto_retry": {
+                "state": "scheduled", "attempt": 1, "max_attempts": 3,
+                "next_at": (now - timedelta(seconds=1)).isoformat(),
+            },
+            "_auto_retry_request": {"bot_name": "TINA", "max_concurrent": 2},
+        },
+    }
+
+    with patch(
+        "meeting_api.bot_spawn.join_retry.request_bot",
+        new=AsyncMock(side_effect=AuthSessionBusy(99, "userdata/bot-1")),
+    ):
+        for expected_wait in range(1, 6):
+            res = await join_retry_tick(repo, object(), now=now, token_secret="test-retry")
+            assert res["deferred"] == 1
+            assert res["failed"] == 0
+            retry = repo._meetings[11]["data"]["auto_retry"]
+            assert retry["state"] == "scheduled"
+            assert retry["attempt"] == 1
+            assert retry["pool_wait_count"] == expected_wait
+            assert retry["last_error"] == "AuthSessionBusy"
+            now = datetime.fromisoformat(retry["next_at"])
+
+        # 6th attempt exhausts the bounded defer cap and marks retry failed.
+        final = await join_retry_tick(repo, object(), now=now, token_secret="test-retry")
+        assert final["failed"] == 1
+        retry = repo._meetings[11]["data"]["auto_retry"]
+        assert retry["state"] == "failed"
+        assert "next_at" not in retry
+        assert retry["last_error"] == "AuthSessionBusy"

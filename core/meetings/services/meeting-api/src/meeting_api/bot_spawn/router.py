@@ -12,6 +12,7 @@ HTTP status the gateway forwards verbatim:
 """
 from __future__ import annotations
 
+import hmac
 import ipaddress
 import os
 from typing import Optional
@@ -29,10 +30,11 @@ from ..service_authority import (
     ServiceAuthorityDenied,
     ServiceAuthorityUnavailable,
 )
-from .env_flags import InvalidFlagValue, resolve_spawn_flag
+from .env_flags import InvalidFlagValue, env_flag, resolve_spawn_flag
 from .ports import (
     AuthSessionBusy,
     AuthSessionNotConfigured,
+    AuthSessionQuarantined,
     MaxBotsExceeded,
     MeetingRepo,
     MeetingStopped,
@@ -40,6 +42,7 @@ from .ports import (
     RuntimeClient,
     SpawnFailed,
     TranscriptionNotConfigured,
+    parse_bot_userdata_pool,
 )
 from .invocation import SPAWNABLE_PLATFORMS
 from .service import (
@@ -549,6 +552,10 @@ def build_router(
             )
         except TranscriptionNotConfigured as e:
             raise HTTPException(status_code=503, detail=str(e))
+        except AuthSessionQuarantined as e:
+            # Every available authenticated session is quarantined after auth_session_missing —
+            # refuse with 503 naming the affected prefix(es) until re-login or cooldown expiry.
+            raise HTTPException(status_code=503, detail=str(e))
         except AuthSessionNotConfigured as e:
             # Deployment misconfiguration (BOT_AUTHENTICATED without a complete userdata store) —
             # a service-side 503 like the transcription gate, never a silent anonymous join.
@@ -597,5 +604,68 @@ def build_router(
             raise HTTPException(status_code=502, detail=str(e) or "Failed to start bot workload")
 
         return JSONResponse(status_code=201, content=meeting)
+
+    def _require_internal_secret(x_internal_secret: Optional[str]) -> None:
+        expected = os.environ.get("INTERNAL_API_SECRET", "")
+        if not expected or not hmac.compare_digest((x_internal_secret or "").encode(), expected.encode()):
+            raise HTTPException(status_code=401, detail="Unauthorized")
+
+    @router.get("/internal/bot-accounts", include_in_schema=False)
+    async def get_bot_accounts_status(
+        x_internal_secret: Optional[str] = Header(default=None),
+    ) -> JSONResponse:
+        """Operator read-only view of the configured authenticated bot account pool.
+
+        Returns non-sensitive prefix names and lease/quarantine states only — never S3 keys,
+        bucket credentials, or browser cookies. Guarded by ``X-Internal-Secret``."""
+        _require_internal_secret(x_internal_secret)
+        authenticated = env_flag("BOT_AUTHENTICATED", False)
+        try:
+            pool = parse_bot_userdata_pool(os.getenv("BOT_USERDATA_S3_PATH"))
+        except ValueError as e:
+            raise HTTPException(status_code=503, detail=str(e))
+        accounts = await repo.list_bot_account_pool_status(pool) if pool else []
+        counts = {
+            "free": sum(1 for a in accounts if a["state"] == "free"),
+            "busy": sum(1 for a in accounts if a["state"] == "busy"),
+            "quarantined": sum(1 for a in accounts if a["state"] == "quarantined"),
+        }
+        return JSONResponse(
+            status_code=200,
+            content={
+                "authenticated": authenticated,
+                "pool_size": len(pool),
+                "counts": counts,
+                "accounts": accounts,
+            },
+        )
+
+    @router.post("/internal/bot-accounts/clear-quarantine", include_in_schema=False)
+    async def clear_bot_accounts_quarantine(
+        request: Request,
+        x_internal_secret: Optional[str] = Header(default=None),
+    ) -> JSONResponse:
+        """Operator escape hatch after re-logging a quarantined account via noVNC / ``make login``."""
+        _require_internal_secret(x_internal_secret)
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            body = {}
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=422, detail="Request body must be a JSON object")
+        prefix = body.get("prefix")
+        if prefix is not None and not isinstance(prefix, str):
+            raise HTTPException(status_code=422, detail="prefix must be a string")
+        try:
+            pool = parse_bot_userdata_pool(os.getenv("BOT_USERDATA_S3_PATH"))
+        except ValueError as e:
+            raise HTTPException(status_code=503, detail=str(e))
+        try:
+            cleared = await repo.clear_bot_account_quarantine(pool, prefix)
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+        except KeyError as e:
+            raise HTTPException(status_code=404, detail=e.args[0] if e.args else str(e))
+        return JSONResponse(status_code=200, content={"cleared": cleared})
 
     return router

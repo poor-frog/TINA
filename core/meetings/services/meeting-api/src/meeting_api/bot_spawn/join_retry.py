@@ -6,12 +6,16 @@ in-memory scheduling harness in ``meeting_api.scheduling``.
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Optional
 
-from .ports import MeetingStopped
+from .ports import AuthSessionBusy, MeetingStopped
 from .service import DuplicateMeeting, request_bot
 
 log = logging.getLogger("meeting_api.bot_spawn.join_retry")
+
+_MAX_POOL_WAIT_DEFERS = 5
+_POOL_WAIT_DEFER_SECONDS = 30
 
 
 async def _publish(publish_status, row, status, retry_state):
@@ -40,8 +44,6 @@ async def join_retry_tick(
     now: Any = None,
 ) -> dict[str, int]:
     """Dispatch due retries once; the production caller wraps this tick in its PG single-flight lock."""
-    from datetime import datetime, timezone
-
     moment = now or datetime.now(timezone.utc)
     rows = await repo.list_due_join_retries(now=moment)
     result = {"due": len(rows), "sent": 0, "superseded": 0, "failed": 0}
@@ -102,6 +104,38 @@ async def join_retry_tick(
             await repo.merge_meeting_data(row["id"], {"auto_retry": state})
             await _publish(publish_status, row, "failed", state)
             result["superseded"] += 1
+            continue
+        except AuthSessionBusy:
+            wait_count = retry.get("pool_wait_count")
+            wait_count = wait_count if type(wait_count) is int and wait_count >= 0 else 0
+            if wait_count < _MAX_POOL_WAIT_DEFERS:
+                state = dict(
+                    retry,
+                    state="scheduled",
+                    pool_wait_count=wait_count + 1,
+                    next_at=(moment + timedelta(seconds=_POOL_WAIT_DEFER_SECONDS)).isoformat(),
+                    last_error="AuthSessionBusy",
+                )
+                try:
+                    await repo.merge_meeting_data(row["id"], {"auto_retry": state})
+                except Exception:
+                    log.exception("could not defer automatic bot retry for meeting %s", row["id"])
+                await _publish(publish_status, row, "failed", state)
+                log.info(
+                    "automatic bot retry deferred for meeting %s (AuthSessionBusy %s/%s)",
+                    row["id"], wait_count + 1, _MAX_POOL_WAIT_DEFERS,
+                )
+                result["deferred"] = result.get("deferred", 0) + 1
+                continue
+            state = dict(retry, state="failed", last_error="AuthSessionBusy")
+            state.pop("next_at", None)
+            try:
+                await repo.merge_meeting_data(row["id"], {"auto_retry": state})
+            except Exception:
+                log.exception("could not persist failed bot retry state for meeting %s", row["id"])
+            await _publish(publish_status, row, "failed", state)
+            log.warning("automatic bot retry exhausted pool waits for meeting %s", row["id"])
+            result["failed"] += 1
             continue
         except Exception as error:  # noqa: BLE001 — a failed retry remains visible and manual-sendable
             state = dict(retry, state="failed", last_error=type(error).__name__)

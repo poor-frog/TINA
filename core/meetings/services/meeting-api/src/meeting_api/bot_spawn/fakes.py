@@ -16,10 +16,14 @@ fully in-process.
 """
 from __future__ import annotations
 
-from typing import Any, Optional
+from datetime import datetime, timezone
+from typing import Any, Callable, Optional, Sequence
 
 from ..lifecycle.machine import dominant_completion_reason
 from .ports import (
+    AUTH_SESSION_QUARANTINE_REASONS,
+    AUTH_SESSION_QUARANTINE_SECONDS,
+    AUTH_USERDATA_ACTIVE_STATUSES,
     DuplicateMeeting,
     MaxBotsExceeded,
     MeetingStopped,
@@ -27,8 +31,14 @@ from .ports import (
     SpawnFailed,
     WorkloadUnknown,
     _archive_completion,
+    _iso_utc_or_none,
+    _parse_utc_dt,
     _stopped_reopen_detail,
+    evaluate_bot_userdata_pool,
+    normalize_bot_userdata_pool,
+    parse_bot_userdata_pool,
     reconcile_grace_for_status,
+    select_bot_userdata_from_pool,
 )
 
 _ACTIVE_STATUSES = ("requested", "joining", "awaiting_admission", "active")
@@ -38,11 +48,110 @@ _TERMINAL_STATUSES = ("completed", "failed")
 class InMemoryMeetingRepo:
     """A dict-backed ``MeetingRepo`` keyed by the synthetic meeting id."""
 
-    def __init__(self):
+    def __init__(self, *, clock: Optional[Callable[[], datetime]] = None):
         self._meetings: dict[int, dict] = {}
         self._next_id = 1
         self.sessions: list[dict] = []  # exposed for assertions (all sessions, all meetings)
         self.reopened: list[int] = []   # meeting ids continue_meeting reused
+        self._clock = clock
+        self._quarantine_cleared_at: dict[str, datetime] = {}
+        self._sticky_quarantines: dict[str, datetime] = {}
+
+    def _now(self) -> datetime:
+        dt = self._clock() if self._clock is not None else datetime.now(timezone.utc)
+        return dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+    def _collect_pool_state(
+        self,
+        pool: list[str],
+        *,
+        exclude_meeting_id: Optional[int] = None,
+    ) -> tuple[dict[str, dict], dict[str, dict]]:
+        pool_set = set(pool)
+        active_by_path: dict[str, dict] = {}
+        # Newest-first by id so conflict reporting matches SQL adapter ordering.
+        for m in sorted(self._meetings.values(), key=lambda r: r.get("id") or 0, reverse=True):
+            if exclude_meeting_id is not None and m.get("id") == exclude_meeting_id:
+                continue
+            upath = (m.get("data") or {}).get("auth_userdata_path")
+            if upath in pool_set and m.get("status") in AUTH_USERDATA_ACTIVE_STATUSES:
+                if upath not in active_by_path:
+                    active_by_path[upath] = {"id": m["id"], "status": m["status"]}
+
+        last_terminal_by_path: dict[str, dict] = {}
+        best_key: dict[str, tuple[datetime, int]] = {}
+        epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+        for m in self._meetings.values():
+            if m.get("status") not in _TERMINAL_STATUSES:
+                continue
+            data = m.get("data") or {}
+            upath = data.get("auth_userdata_path")
+            if upath not in pool_set:
+                continue
+            ended_raw = m.get("end_time") or m.get("updated_at") or m.get("created_at")
+            ended_dt = _parse_utc_dt(ended_raw) or epoch
+            sort_key = (ended_dt, int(m.get("id") or 0))
+            if upath not in best_key or sort_key > best_key[upath]:
+                best_key[upath] = sort_key
+                last_terminal_by_path[upath] = {
+                    "meeting_id": m.get("id"),
+                    "completion_reason": data.get("completion_reason"),
+                    "ended_at": ended_raw,
+                }
+        return active_by_path, last_terminal_by_path
+
+    async def list_bot_account_pool_status(
+        self,
+        pool: Sequence[str],
+        *,
+        now: Optional[datetime] = None,
+        quarantine_seconds: float = AUTH_SESSION_QUARANTINE_SECONDS,
+    ) -> list[dict]:
+        normalized = normalize_bot_userdata_pool(pool)
+        if not normalized:
+            return []
+        active_by_path, last_terminal_by_path = self._collect_pool_state(normalized)
+        return evaluate_bot_userdata_pool(
+            normalized,
+            active_by_path=active_by_path,
+            last_terminal_by_path=last_terminal_by_path,
+            quarantine_cleared_at=self._quarantine_cleared_at,
+            sticky_quarantines=self._sticky_quarantines,
+            now=now or self._now(),
+            quarantine_seconds=quarantine_seconds,
+        )
+
+    async def clear_bot_account_quarantine(
+        self,
+        pool: Sequence[str],
+        prefix: Optional[str] = None,
+        *,
+        now: Optional[datetime] = None,
+    ) -> list[str]:
+        configured = normalize_bot_userdata_pool(pool)
+        if prefix is not None:
+            targets = parse_bot_userdata_pool(prefix)
+            if not targets:
+                raise ValueError("prefix must be a non-empty userdata prefix")
+            unknown = [p for p in targets if p not in configured]
+            if unknown:
+                raise KeyError(f"unknown userdata prefix(es) not in configured pool: {', '.join(unknown)}")
+        else:
+            targets = configured
+        if not targets:
+            return []
+        stamp = _parse_utc_dt(now) or self._now()
+        _, last_terminal_by_path = self._collect_pool_state(targets)
+        for p in targets:
+            watermark = stamp
+            term_ended = _parse_utc_dt((last_terminal_by_path.get(p) or {}).get("ended_at"))
+            if term_ended is not None and term_ended > watermark:
+                watermark = term_ended
+            sticky_ended = _parse_utc_dt(self._sticky_quarantines.pop(p, None))
+            if sticky_ended is not None and sticky_ended > watermark:
+                watermark = sticky_ended
+            self._quarantine_cleared_at[p] = watermark
+        return targets
 
     async def find_active(self, user_id, platform, native_meeting_id) -> Optional[dict]:
         for m in self._meetings.values():
@@ -67,9 +176,9 @@ class InMemoryMeetingRepo:
         return rows
 
     async def find_active_by_userdata(self, userdata_s3_path) -> Optional[dict]:
-        for m in self._meetings.values():
+        for m in sorted(self._meetings.values(), key=lambda r: r.get("id") or 0, reverse=True):
             if (
-                m["status"] in _ACTIVE_STATUSES
+                m["status"] in AUTH_USERDATA_ACTIVE_STATUSES
                 and m.get("data", {}).get("auth_userdata_path") == userdata_s3_path
             ):
                 return dict(m)
@@ -114,11 +223,12 @@ class InMemoryMeetingRepo:
     async def create_meeting_guarded(
         self, *, user_id, platform, native_meeting_id, data, max_concurrent=None,
         exclude_meeting_id=None,
+        auth_userdata_pool: Optional[Sequence[str]] = None,
+        quarantine_seconds: float = AUTH_SESSION_QUARANTINE_SECONDS,
     ) -> dict:
-        """ATOMIC dedup + cap + insert (ROB1/ROB2). The check and the insert run with NO ``await``
-        between them, so even ``SlowRepo`` (which adds ``await asyncio.sleep(0)`` inside the SEPARATE
-        ``count_active_bots`` / ``create_meeting`` methods) cannot interleave concurrent spawns here —
-        modelling the real adapter's single-transaction guard (advisory lock + unique partial index)."""
+        """ATOMIC dedup + cap + optional pool lease + insert (ROB1/ROB2). The check, lease, and
+        insert run with NO ``await`` between them, modelling the real adapter's single-transaction
+        guard (advisory locks + unique partial index)."""
         # 0. depleted — a cap <= 0 means NO bots allowed (0 is "depleted", never "unlimited");
         #    only ``None`` (no cap provided) skips the gate. Mirrors the real adapter.
         if max_concurrent is not None and max_concurrent <= 0:
@@ -145,6 +255,22 @@ class InMemoryMeetingRepo:
             )
             if active >= max_concurrent:
                 raise MaxBotsExceeded(user_id, max_concurrent)
+        # 2a. pool lease — NO await before row write, so concurrent spawns never double-lease.
+        pool = normalize_bot_userdata_pool(auth_userdata_pool)
+        leased_userdata_path: Optional[str] = None
+        if pool:
+            active_by_path, last_terminal_by_path = self._collect_pool_state(
+                pool, exclude_meeting_id=exclude_meeting_id
+            )
+            leased_userdata_path = select_bot_userdata_from_pool(
+                pool,
+                active_by_path=active_by_path,
+                last_terminal_by_path=last_terminal_by_path,
+                quarantine_cleared_at=self._quarantine_cleared_at,
+                sticky_quarantines=self._sticky_quarantines,
+                now=self._now(),
+                quarantine_seconds=quarantine_seconds,
+            )
         # 2b. claim — a PLANNED row (intent status) for the same (user, platform, native) is
         #     UPGRADED in place, mirroring the real adapter: spawn keys merge OVER the planned
         #     data (title / scheduled_at / workspace_id / auto_join / calendar_uid survive).
@@ -170,6 +296,8 @@ class InMemoryMeetingRepo:
             planned.pop("stop_requested", None)
             planned.setdefault("canonical_notes", {"enabled": True, "windows": {}})
             spawn_data = dict(data or {})
+            if leased_userdata_path is not None:
+                spawn_data["auth_userdata_path"] = leased_userdata_path
             existing_live = planned.get("live_assist")
             if (spawn_data.get("transcribe_enabled", True) is not False
                     and (not isinstance(existing_live, dict) or not existing_live.get("ever_enabled"))):
@@ -179,10 +307,12 @@ class InMemoryMeetingRepo:
                 spawn_data.pop("live_assist", None)
             row["data"] = {**planned, **spawn_data}
             return dict(row)
-        # 3. insert — NO await before this point since the dedup read, so the check+insert is atomic.
+        # 3. insert — NO await before this point since the dedup read, so the check+lease+insert is atomic.
         mid = self._next_id
         self._next_id += 1
         meeting_data = dict(data or {})
+        if leased_userdata_path is not None:
+            meeting_data["auth_userdata_path"] = leased_userdata_path
         meeting_data.setdefault("canonical_notes", {"enabled": True, "windows": {}})
         if meeting_data.get("transcribe_enabled", True) is not False:
             from ..collector.live_assist import fresh as fresh_live_assist
@@ -284,8 +414,17 @@ class InMemoryMeetingRepo:
         # very race it exists to close).
         return dict(row) if row else None
 
-    async def reopen_meeting(self, *, meeting_id, data_patch=None) -> dict:
-        row = self._meetings[meeting_id]
+    async def reopen_meeting(
+        self,
+        *,
+        meeting_id,
+        data_patch=None,
+        auth_userdata_pool: Optional[Sequence[str]] = None,
+        quarantine_seconds: float = AUTH_SESSION_QUARANTINE_SECONDS,
+    ) -> dict:
+        row = self._meetings.get(meeting_id)
+        if row is None:
+            raise DuplicateMeeting("Terminal meeting is no longer reusable")
         data = row.get("data") or {}
         if data.get("stop_requested"):
             raise MeetingStopped(_stopped_reopen_detail(meeting_id))
@@ -301,6 +440,25 @@ class InMemoryMeetingRepo:
             if (row.get("status") != "failed" or current_retry.get("state") != "scheduled"
                     or current_retry.get("attempt") != next_retry.get("attempt", 0) - 1):
                 raise DuplicateMeeting("Automatic retry was cancelled or superseded")
+        pool = normalize_bot_userdata_pool(auth_userdata_pool)
+        leased_userdata_path: Optional[str] = None
+        if pool:
+            # Evaluate BEFORE mutating row["status"] or archiving completion_reason.
+            active_by_path, last_terminal_by_path = self._collect_pool_state(
+                pool, exclude_meeting_id=meeting_id
+            )
+            leased_userdata_path = select_bot_userdata_from_pool(
+                pool,
+                active_by_path=active_by_path,
+                last_terminal_by_path=last_terminal_by_path,
+                quarantine_cleared_at=self._quarantine_cleared_at,
+                sticky_quarantines=self._sticky_quarantines,
+                now=self._now(),
+                quarantine_seconds=quarantine_seconds,
+            )
+        prior_path = data.get("auth_userdata_path")
+        prior_reason = data.get("completion_reason")
+        prior_ended = _parse_utc_dt(row.get("end_time") or row.get("updated_at") or row.get("created_at"))
         row["status"] = "requested"
         row["end_time"] = None
         row["bot_container_id"] = None
@@ -312,6 +470,17 @@ class InMemoryMeetingRepo:
                 row["data"].pop(key, None)
             else:
                 row["data"][key] = value
+        if leased_userdata_path is not None:
+            row["data"]["auth_userdata_path"] = leased_userdata_path
+        if (
+            prior_path
+            and prior_path != row["data"].get("auth_userdata_path")
+            and prior_reason in AUTH_SESSION_QUARANTINE_REASONS
+            and prior_ended is not None
+        ):
+            existing_sticky = self._sticky_quarantines.get(prior_path)
+            if existing_sticky is None or prior_ended > existing_sticky:
+                self._sticky_quarantines[prior_path] = prior_ended
         self.reopened.append(meeting_id)
         return dict(row)
 
@@ -334,6 +503,8 @@ class InMemoryMeetingRepo:
         if row is None:
             return None
         row["status"] = "failed"
+        if row.get("end_time") is None:
+            row["end_time"] = _iso_utc_or_none(self._now())
         row["data"].update(dict(data or {}))
         if failure_stage is not None:
             row["data"]["failure_stage"] = failure_stage
@@ -389,6 +560,8 @@ class InMemoryMeetingRepo:
             return
         previous_status = row["status"]
         row["status"] = status
+        if status in _TERMINAL_STATUSES and row.get("end_time") is None:
+            row["end_time"] = _iso_utc_or_none(self._now())
         if completion_reason is not None:
             row["data"]["completion_reason"] = completion_reason
         if failure_stage is not None:

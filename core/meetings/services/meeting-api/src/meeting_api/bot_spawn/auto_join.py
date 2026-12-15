@@ -52,7 +52,14 @@ from ..service_authority import (
     ServiceAuthorityUnavailable,
 )
 from .env_flags import resolve_spawn_flag
-from .ports import MaxBotsExceeded, MeetingStopped, QuotaExceeded, SpawnFailed
+from .ports import (
+    AuthSessionBusy,
+    AuthSessionNotConfigured,
+    MaxBotsExceeded,
+    MeetingStopped,
+    QuotaExceeded,
+    SpawnFailed,
+)
 from .service import DuplicateMeeting, request_bot
 
 # Sweep cadence/window env vocabulary (config.v1: all optional, sane defaults).
@@ -345,6 +352,9 @@ async def auto_join_tick(
             log_event("auto_join_stopped", audience="user", span="meetings.auto_join",
                       user_id=user_id, meeting_id=str(row["id"]),
                       fields={"reason": "the user stopped this meeting while the bot was starting"})
+            continue
+        except (AuthSessionBusy, AuthSessionNotConfigured) as e:
+            await _stamp_error(row, str(e) or "authenticated bot session unavailable")
             continue
         except (MaxBotsExceeded, QuotaExceeded) as e:
             await _stamp_error(row, str(e) or "bot concurrency limit reached")

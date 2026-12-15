@@ -43,6 +43,7 @@ from .invocation import build_invocation, build_workload_spec, mint_meeting_toke
 from .ports import (
     AuthSessionBusy,
     AuthSessionNotConfigured,
+    AuthSessionQuarantined,
     DuplicateMeeting,
     MaxBotsExceeded,
     MeetingRepo,
@@ -52,6 +53,7 @@ from .ports import (
     SpawnFailed,
     TranscriptionNotConfigured,
     _stopped_reopen_detail,
+    parse_bot_userdata_pool,
 )
 
 # Re-exported here (defined in ports.py to avoid an adapters→service circular import) so callers that
@@ -602,17 +604,22 @@ async def request_bot(
     #     ride the invocation env into the bot container, so their blast radius must stay the
     #     userdata prefix).
     authenticated = False if is_discord else env_flag("BOT_AUTHENTICATED", False)
-    auth_userdata_path: Optional[str] = None
+    auth_userdata_pool: list[str] = []
     auth_s3: dict[str, Optional[str]] = {}
     if authenticated:
-        auth_userdata_path = os.getenv("BOT_USERDATA_S3_PATH") or None
+        try:
+            auth_userdata_pool = parse_bot_userdata_pool(os.getenv("BOT_USERDATA_S3_PATH"))
+        except ValueError as e:
+            raise AuthSessionNotConfigured(
+                f"BOT_USERDATA_S3_PATH is invalid: {e}"
+            ) from e
         auth_s3 = {
             "s3_endpoint": os.getenv("BOT_S3_ENDPOINT") or None,
             "s3_bucket": os.getenv("BOT_S3_BUCKET") or None,
             "s3_access_key": os.getenv("BOT_S3_ACCESS_KEY") or None,
             "s3_secret_key": os.getenv("BOT_S3_SECRET_KEY") or None,
         }
-        if not (auth_userdata_path and auth_s3["s3_endpoint"] and auth_s3["s3_bucket"]):
+        if not (auth_userdata_pool and auth_s3["s3_endpoint"] and auth_s3["s3_bucket"]):
             raise AuthSessionNotConfigured(
                 "BOT_AUTHENTICATED is set but the userdata store is incomplete — set "
                 "BOT_USERDATA_S3_PATH + BOT_S3_ENDPOINT + BOT_S3_BUCKET (and scoped "
@@ -657,29 +664,14 @@ async def request_bot(
         if expected_meeting_id is not None and reused_row is None:
             raise DuplicateMeeting("Automatic retry is no longer eligible")
 
-    # 2+2b+3. Dedup + max-bots cap + INSERT, made ATOMIC (ROB1/ROB2). Replaces the old read-check-
-    #     then-act sequence (find_active → count_active_bots → create_meeting), whose three separate
-    #     transactions opened a TOCTOU window: under concurrent POST /bots, every coroutine passed the
-    #     pre-checks before any inserted its `requested` row → over-provision past the cap / double-
-    #     spawn one meeting. create_meeting_guarded does dedup + cap + insert in ONE transaction (the
-    #     real adapter serializes per-user with a pg advisory lock + a unique partial index backstop;
-    #     the fake has no await between the check and the insert). The continue_meeting (reused-
-    #     terminal-row) path reopens an existing row and is unchanged.
-    # 2d. Per-identity serialization (#725 C2): one stored session = one live bot. Refuse a
-    #     second concurrent authenticated spawn against the same userdata path with a typed 409
-    #     naming the conflicting meeting. Control-plane pre-check against the tracked active set
-    #     (the issue's default); it runs just before the row insert, so the remaining window is a
-    #     single request interleaving — the storage-side lock fork stays available if a multi-
-    #     replica deployment ever witnesses it.
-    if authenticated and auth_userdata_path:
-        conflict = await repo.find_active_by_userdata(auth_userdata_path)
-        if conflict is not None and (reused_row is None or conflict["id"] != reused_row["id"]):
-            log_event(
-                "bot_spawn_auth_session_busy", audience="user", level="warning",
-                span="bots.create", user_id=user_id,
-                fields={"conflicting_meeting_id": conflict["id"]},
-            )
-            raise AuthSessionBusy(conflict["id"], auth_userdata_path)
+    # 2+2b+3. Dedup + max-bots cap + authenticated-pool lease + INSERT, made ATOMIC (ROB1/ROB2).
+    #     Replaces the old read-check-then-act sequence (find_active / find_active_by_userdata →
+    #     count_active_bots → create_meeting), whose separate transactions opened a TOCTOU window:
+    #     under concurrent POST /bots, two coroutines could pass the pre-checks before either wrote
+    #     its `requested` row → double-leasing the same Google userdata prefix or over-provisioning
+    #     past the cap. Both create_meeting_guarded and reopen_meeting now take the global pool
+    #     advisory lock FIRST (before per-user / row locks) and atomically pick the LRU free,
+    #     non-quarantined prefix from BOT_USERDATA_S3_PATH.
 
     # The service identity exists before any meeting row or workload. It is a
     # per-run identity (not the database row id): continued runs reuse a
@@ -766,18 +758,43 @@ async def request_bot(
                 and not (reused_row.get('data') or {}).get('voice_assistant')):
             from ..lifecycle.voice import new_meeting_voice_policy
             policy_patch['voice_assistant']=new_meeting_voice_policy(transcript_only=bool(voice_pilot_rooms))
-        row = await repo.reopen_meeting(
-            meeting_id=reused_row["id"],
-            data_patch={
-                **policy_patch,
-                "transcribe_enabled": transcribe_enabled,
-                "recording_enabled": recording_enabled,
-                "voice_agent_enabled": voice_agent_enabled,
-                "voice_assistant_capable": voice_assistant_capable,
-                "transcription_provider": transcription_provider,
-                "service_authority": authority_record,
-            },
-        )
+        reopen_patch: dict[str, Any] = {
+            **policy_patch,
+            "transcribe_enabled": transcribe_enabled,
+            "recording_enabled": recording_enabled,
+            "voice_agent_enabled": voice_agent_enabled,
+            "voice_assistant_capable": voice_assistant_capable,
+            "transcription_provider": transcription_provider,
+            "service_authority": authority_record,
+        }
+        if not authenticated:
+            reopen_patch["auth_userdata_path"] = None
+        reopen_kwargs: dict[str, Any] = {
+            "meeting_id": reused_row["id"],
+            "data_patch": reopen_patch,
+        }
+        if authenticated and auth_userdata_pool:
+            reopen_kwargs["auth_userdata_pool"] = auth_userdata_pool
+        try:
+            row = await repo.reopen_meeting(**reopen_kwargs)
+        except AuthSessionBusy as e:
+            log_event(
+                "bot_spawn_auth_session_busy", audience="user", level="warning",
+                span="bots.create", user_id=user_id,
+                fields={
+                    "conflicting_meeting_id": e.conflicting_meeting_id,
+                    "pool_size": e.pool_size,
+                    "quarantined_count": len(e.quarantined_paths),
+                },
+            )
+            raise
+        except AuthSessionQuarantined as e:
+            log_event(
+                "bot_spawn_auth_session_quarantined", audience="user", level="warning",
+                span="bots.create", user_id=user_id,
+                fields={"quarantined_count": len(e.quarantined_paths)},
+            )
+            raise
     else:
         meeting_data: dict[str, Any] = {}
         if constructed_url:
@@ -812,9 +829,6 @@ async def request_bot(
         if transcription_provider is not None:
             meeting_data["transcription_provider"] = transcription_provider
         meeting_data["service_authority"] = authority_record
-        # The serialization key for authenticated spawns — find_active_by_userdata matches on it.
-        if authenticated and auth_userdata_path:
-            meeting_data["auth_userdata_path"] = auth_userdata_path
         # Per-user webhook config carried on the meeting (delivered by the lifecycle callback).
         # Stripped from any outbound meeting projection (webhooks.delivery._INTERNAL_DATA_KEYS). At
         # the API response edge the treatment splits (collector.projection): `webhook_secret` is
@@ -827,14 +841,35 @@ async def request_bot(
                 meeting_data["webhook_secret"] = webhook_secret
             if webhook_events:
                 meeting_data["webhook_events"] = webhook_events
+        create_kwargs: dict[str, Any] = {
+            "user_id": user_id,
+            "platform": platform,
+            "native_meeting_id": native_meeting_id,
+            "data": meeting_data,
+            "max_concurrent": max_concurrent,
+        }
+        if authenticated and auth_userdata_pool:
+            create_kwargs["auth_userdata_pool"] = auth_userdata_pool
         try:
-            row = await repo.create_meeting_guarded(
-                user_id=user_id,
-                platform=platform,
-                native_meeting_id=native_meeting_id,
-                data=meeting_data,
-                max_concurrent=max_concurrent,
+            row = await repo.create_meeting_guarded(**create_kwargs)
+        except AuthSessionBusy as e:
+            log_event(
+                "bot_spawn_auth_session_busy", audience="user", level="warning",
+                span="bots.create", user_id=user_id,
+                fields={
+                    "conflicting_meeting_id": e.conflicting_meeting_id,
+                    "pool_size": e.pool_size,
+                    "quarantined_count": len(e.quarantined_paths),
+                },
             )
+            raise
+        except AuthSessionQuarantined as e:
+            log_event(
+                "bot_spawn_auth_session_quarantined", audience="user", level="warning",
+                span="bots.create", user_id=user_id,
+                fields={"quarantined_count": len(e.quarantined_paths)},
+            )
+            raise
         except MaxBotsExceeded:
             log_event(
                 "bot_spawn_max_bots_exceeded", audience="user", level="warning",
@@ -843,114 +878,136 @@ async def request_bot(
             )
             raise
     meeting_id = row["id"]
+    leased_userdata_path: Optional[str] = (
+        (row.get("data") or {}).get("auth_userdata_path") if authenticated else None
+    )
+
+    async def _release_requested_row(reason: str) -> None:
+        try:
+            await repo.fail_meeting(meeting_id=meeting_id, reason=reason, failure_stage="requested")
+        except Exception as fail_err:  # noqa: BLE001 — best-effort cleanup; never mask root cause
+            log_event(
+                "bot_spawn_fail_row_error", audience="system", level="error",
+                span="bots.create", user_id=user_id, meeting_id=str(meeting_id),
+                fields={"error": str(fail_err)},
+            )
 
     # 4. MeetingToken + invocation. connection_id IS the session_uid (parent's connectionId).
-    redis_url = redis_url or os.getenv("REDIS_URL", "redis://redis:6379/0")
-    meeting_api_url = meeting_api_url or os.getenv("MEETING_API_URL", "http://meeting-api:8080")
-    internal_secret = internal_secret if internal_secret is not None else os.getenv(
-        "INTERNAL_API_SECRET"
-    )
-    # STT creds were resolved and gated at step 1b (before the meeting-row write); the resolved
-    # transcription_service_url/token/model flow into the invocation below. Without either the bot
-    # joins + captures but cannot transcribe — None-safe: omitted from the invocation when unset
-    # (transcribe still gated by transcribe_enabled, which step 1b refuses when unresolvable).
-    # Token must outlive the bot's max active time (default 4h, see bot deriveMaxActiveMs) or
-    # transcription dies mid-meeting when the JWT expires. Default 5h; override per deployment.
-    token_ttl_seconds = int(os.getenv("MEETING_TOKEN_TTL_SECONDS") or 18000)
-    token = mint_meeting_token(
-        meeting_id, user_id, platform, native_meeting_id, secret=token_secret, ttl_seconds=token_ttl_seconds
-    )
-    audio_env={}
-    if audio_bridge:
-        audio_token=issue_audio_capability(meeting_id,connection_id,transcription_service_url,
-                                           transcription_service_token,transcription_model)
-        transcription_service_url=f'{agent_url}/audio/{meeting_id}/{connection_id}'
-        transcription_service_token=audio_token
-        audio_env={'TINA_AUDIO_BRIDGE_URL':transcription_service_url,'TINA_AUDIO_BRIDGE_TOKEN':audio_token,
-                   'TINA_LIVEKIT_VAD_SHADOW':'1' if env_flag('TINA_LIVEKIT_VAD_SHADOW',False) else '0'}
-    invocation = build_invocation(
-        meeting_id=meeting_id,
-        platform=platform,
-        meeting_url=join_url,
-        bot_name=bot_name,
-        passcode=passcode,
-        token=token,
-        native_meeting_id=native_meeting_id,
-        connection_id=connection_id,
-        language=language,
-        task=task,
-        transcription_tier=transcription_tier,
-        redis_url=redis_url,
-        meeting_api_callback_url=f"{meeting_api_url}/bots/internal/callback/lifecycle",
-        internal_secret=internal_secret,
-        transcribe_enabled=transcribe_enabled,
-        transcription_service_url=transcription_service_url,
-        transcription_service_token=transcription_service_token,
-        transcription_model=transcription_model,
-        voice_agent_enabled=voice_agent_enabled or None,
-        recording_enabled=recording_enabled,
-        capture_modes=(["audio", "video"] if recording_enabled else None),
-        # O-TEL-1: the tape is INDEPENDENT of recording_enabled — a meeting the user never asked to
-        # record still yields a fixture. Both ride the same upload endpoint below.
-        capture_signal_enabled=None if is_discord else capture_signal_enabled,
-        recording_upload_url=None if is_discord else f"{meeting_api_url}/internal/recordings/upload",
-        authenticated=True if authenticated else None,
-        userdata_s3_path=auth_userdata_path,
-        s3_endpoint=auth_s3.get("s3_endpoint"),
-        s3_bucket=auth_s3.get("s3_bucket"),
-        s3_access_key=auth_s3.get("s3_access_key"),
-        s3_secret_key=auth_s3.get("s3_secret_key"),
-        # Explicit caller windows win; otherwise omit everyoneLeftTimeout so the bot's
-        # silence-window module default applies (the lobby window stays forgiving for
-        # human-in-the-loop dashboard joins). Discord has no lobby — omitting the default leaves
-        # the connector's own alone timers in charge (10 min nobody joined / 2 min everyone left).
-        automatic_leave=(
-            automatic_leave
-            if (is_discord or automatic_leave)
-            else {"waitingRoomTimeout": lobby_budget_ms()}
-        ),
-    )
+    #    The meeting row is already committed in `requested` (holding any leased pool slot), so any
+    #    unexpected failure before create_workload must fail the row immediately to avoid leaking
+    #    the bot account lease until the reconcile sweep runs.
+    try:
+        redis_url = redis_url or os.getenv("REDIS_URL", "redis://redis:6379/0")
+        meeting_api_url = meeting_api_url or os.getenv("MEETING_API_URL", "http://meeting-api:8080")
+        internal_secret = internal_secret if internal_secret is not None else os.getenv(
+            "INTERNAL_API_SECRET"
+        )
+        # STT creds were resolved and gated at step 1b (before the meeting-row write); the resolved
+        # transcription_service_url/token/model flow into the invocation below. Without either the bot
+        # joins + captures but cannot transcribe — None-safe: omitted from the invocation when unset
+        # (transcribe still gated by transcribe_enabled, which step 1b refuses when unresolvable).
+        # Token must outlive the bot's max active time (default 4h, see bot deriveMaxActiveMs) or
+        # transcription dies mid-meeting when the JWT expires. Default 5h; override per deployment.
+        token_ttl_seconds = int(os.getenv("MEETING_TOKEN_TTL_SECONDS") or 18000)
+        token = mint_meeting_token(
+            meeting_id, user_id, platform, native_meeting_id, secret=token_secret, ttl_seconds=token_ttl_seconds
+        )
+        audio_env={}
+        if audio_bridge:
+            audio_token=issue_audio_capability(meeting_id,connection_id,transcription_service_url,
+                                               transcription_service_token,transcription_model)
+            transcription_service_url=f'{agent_url}/audio/{meeting_id}/{connection_id}'
+            transcription_service_token=audio_token
+            audio_env={'TINA_AUDIO_BRIDGE_URL':transcription_service_url,'TINA_AUDIO_BRIDGE_TOKEN':audio_token,
+                       'TINA_LIVEKIT_VAD_SHADOW':'1' if env_flag('TINA_LIVEKIT_VAD_SHADOW',False) else '0'}
+        invocation = build_invocation(
+            meeting_id=meeting_id,
+            platform=platform,
+            meeting_url=join_url,
+            bot_name=bot_name,
+            passcode=passcode,
+            token=token,
+            native_meeting_id=native_meeting_id,
+            connection_id=connection_id,
+            language=language,
+            task=task,
+            transcription_tier=transcription_tier,
+            redis_url=redis_url,
+            meeting_api_callback_url=f"{meeting_api_url}/bots/internal/callback/lifecycle",
+            internal_secret=internal_secret,
+            transcribe_enabled=transcribe_enabled,
+            transcription_service_url=transcription_service_url,
+            transcription_service_token=transcription_service_token,
+            transcription_model=transcription_model,
+            voice_agent_enabled=voice_agent_enabled or None,
+            recording_enabled=recording_enabled,
+            capture_modes=(["audio", "video"] if recording_enabled else None),
+            # O-TEL-1: the tape is INDEPENDENT of recording_enabled — a meeting the user never asked to
+            # record still yields a fixture. Both ride the same upload endpoint below.
+            capture_signal_enabled=None if is_discord else capture_signal_enabled,
+            recording_upload_url=None if is_discord else f"{meeting_api_url}/internal/recordings/upload",
+            authenticated=True if authenticated else None,
+            userdata_s3_path=leased_userdata_path,
+            s3_endpoint=auth_s3.get("s3_endpoint"),
+            s3_bucket=auth_s3.get("s3_bucket"),
+            s3_access_key=auth_s3.get("s3_access_key"),
+            s3_secret_key=auth_s3.get("s3_secret_key"),
+            # Explicit caller windows win; otherwise omit everyoneLeftTimeout so the bot's
+            # silence-window module default applies (the lobby window stays forgiving for
+            # human-in-the-loop dashboard joins). Discord has no lobby — omitting the default leaves
+            # the connector's own alone timers in charge (10 min nobody joined / 2 min everyone left).
+            automatic_leave=(
+                automatic_leave
+                if (is_discord or automatic_leave)
+                else {"waitingRoomTimeout": lobby_budget_ms()}
+            ),
+        )
 
-    # 4b. THE SPAWN FENCE (F2, stage rev 193 row 26313). Re-read this row's user-stop flag from the
-    #     store — NOT from the snapshot above — immediately before the workload is created. A DELETE
-    #     that landed while the token was minted and the invocation built has already committed
-    #     `stop_requested`; creating the pod now would put a bot in a meeting the user has already
-    #     said no to, and the stop's own direct teardown cannot reach a workload that does not exist
-    #     yet. Refusing HERE means the common case creates no pod at all.
-    if await _stop_requested_on(repo, meeting_id):
-        await _terminalize_as_stopped(repo, meeting_id, row.get("status"), fenced_before_spawn=True)
-        log_event("bot_spawn_fenced_by_stop", audience="user", level="warning",
-                  span="bots.create", user_id=user_id, meeting_id=str(meeting_id),
-                  fields={"phase": "before_workload_create"})
-        raise MeetingStopped(_stopped_spawn_detail(meeting_id))
+        # 4b. THE SPAWN FENCE (F2, stage rev 193 row 26313). Re-read this row's user-stop flag from the
+        #     store — NOT from the snapshot above — immediately before the workload is created. A DELETE
+        #     that landed while the token was minted and the invocation built has already committed
+        #     `stop_requested`; creating the pod now would put a bot in a meeting the user has already
+        #     said no to, and the stop's own direct teardown cannot reach a workload that does not exist
+        #     yet. Refusing HERE means the common case creates no pod at all.
+        if await _stop_requested_on(repo, meeting_id):
+            await _terminalize_as_stopped(repo, meeting_id, row.get("status"), fenced_before_spawn=True)
+            log_event("bot_spawn_fenced_by_stop", audience="user", level="warning",
+                      span="bots.create", user_id=user_id, meeting_id=str(meeting_id),
+                      fields={"phase": "before_workload_create"})
+            raise MeetingStopped(_stopped_spawn_detail(meeting_id))
 
-    # 5. Spawn over runtime.v1. The workload id PREFIX is the routing key the composite runtime
-    #    client uses for delete/get (create routes on `profile`): `dc-` is the long-lived Discord
-    #    connector, `mtg-` the per-meeting container kernel.
-    tts_env = dict(audio_env)
-    if voice_agent_enabled:
-        tts_url = os.getenv("TTS_SERVICE_URL", "").strip()
-        tts_token = os.getenv("TTS_API_TOKEN", "").strip()
-        if tts_url:
-            tts_env["TTS_SERVICE_URL"] = tts_url
-        if tts_token:
-            tts_env["TTS_API_TOKEN"] = tts_token
-    if voice_assistant_capable:
-        from ..lifecycle.voice import voice_token
-        tts_env.update(TINA_VOICE_URL=f'{meeting_api_url}/bots/voice/{meeting_id}/{connection_id}',
-                       TINA_VOICE_TOKEN=voice_token(token_secret, meeting_id, connection_id),
-                       TINA_VOICE_MODEL_DIR='/models/meeting-voice',
-                       TINA_VOICE_TURN_SHADOW='1' if env_flag('TINA_VOICE_TURN_SHADOW',True) else '0',
-                       TINA_VOICE_TURN_CONTROL='1' if env_flag('TINA_VOICE_TURN_CONTROL',False) else '0',
-                       TINA_TTS_PREBUFFER_MS=os.environ.get('TINA_TTS_PREBUFFER_MS','150'))
-    spec = build_workload_spec(
-        workload_id=f"{'dc' if is_discord else 'mtg'}-{meeting_id}-{connection_id[:8]}",
-        profile="discord-bot" if is_discord else "meeting-bot",
-        invocation=invocation,
-        extra_env=tts_env,
-        callback_url=f"{meeting_api_url}/runtime/callback",
-        owner=str(user_id),
-    )
+        # 5. Spawn over runtime.v1. The workload id PREFIX is the routing key the composite runtime
+        #    client uses for delete/get (create routes on `profile`): `dc-` is the long-lived Discord
+        #    connector, `mtg-` the per-meeting container kernel.
+        tts_env = dict(audio_env)
+        if voice_agent_enabled:
+            tts_url = os.getenv("TTS_SERVICE_URL", "").strip()
+            tts_token = os.getenv("TTS_API_TOKEN", "").strip()
+            if tts_url:
+                tts_env["TTS_SERVICE_URL"] = tts_url
+            if tts_token:
+                tts_env["TTS_API_TOKEN"] = tts_token
+        if voice_assistant_capable:
+            from ..lifecycle.voice import voice_token
+            tts_env.update(TINA_VOICE_URL=f'{meeting_api_url}/bots/voice/{meeting_id}/{connection_id}',
+                           TINA_VOICE_TOKEN=voice_token(token_secret, meeting_id, connection_id),
+                           TINA_VOICE_MODEL_DIR='/models/meeting-voice',
+                           TINA_VOICE_TURN_SHADOW='1' if env_flag('TINA_VOICE_TURN_SHADOW',True) else '0',
+                           TINA_VOICE_TURN_CONTROL='1' if env_flag('TINA_VOICE_TURN_CONTROL',False) else '0',
+                           TINA_TTS_PREBUFFER_MS=os.environ.get('TINA_TTS_PREBUFFER_MS','150'))
+        spec = build_workload_spec(
+            workload_id=f"{'dc' if is_discord else 'mtg'}-{meeting_id}-{connection_id[:8]}",
+            profile="discord-bot" if is_discord else "meeting-bot",
+            invocation=invocation,
+            extra_env=tts_env,
+            callback_url=f"{meeting_api_url}/runtime/callback",
+            owner=str(user_id),
+        )
+    except MeetingStopped:
+        raise
+    except Exception as prep_err:
+        await _release_requested_row(str(prep_err) or type(prep_err).__name__)
+        raise
     try:
         result = await runtime.create_workload(spec)
         # Defense in depth at the service/port seam (#718 C2): the adapter already refuses a dead
@@ -1019,6 +1076,7 @@ async def request_bot(
                 span="bots.create", user_id=user_id, meeting_id=str(meeting_id),
                 fields={"workload_id": workload_id, "error": str(teardown_err)},
             )
+        await _release_requested_row(f"post-spawn DB write failed: {e}")
         log_event(
             "bot_spawn_post_spawn_db_failed", audience="system", level="error",
             span="bots.create", user_id=user_id, meeting_id=str(meeting_id),

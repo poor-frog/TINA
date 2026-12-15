@@ -23,6 +23,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Sequence
 from urllib.parse import quote, urlparse
 from uuid import uuid4
 from xml.sax.saxutils import escape
@@ -178,27 +179,65 @@ def ensure_scoped_account(endpoint: str, root_ak: str, root_sk: str, ak: str, sk
     return "updated"
 
 
-def userdata_policy(bucket: str, prefix: str, principal: str) -> dict:
+_RESERVED_USERDATA_ROOTS = frozenset({"recordings", ".tina-storage-init"})
+
+
+def _validate_userdata_prefix(cleaned: str) -> str:
+    """Reject wildcards, traversal segments, whitespace, and reserved bucket roots (fail-closed)."""
+    if any(ch in cleaned for ch in ("*", "?", "\\")) or any(ch.isspace() for ch in cleaned):
+        raise ValueError(f"unsafe userdata prefix {cleaned!r}: wildcards, backslashes, and spaces are forbidden")
+    segments = cleaned.split("/")
+    if any(seg in ("", ".", "..") for seg in segments):
+        raise ValueError(f"unsafe userdata prefix {cleaned!r}: path traversal and empty segments are forbidden")
+    if segments[0] in _RESERVED_USERDATA_ROOTS:
+        raise ValueError(f"unsafe userdata prefix {cleaned!r}: reserved bucket root '{segments[0]}' is forbidden")
+    return cleaned
+
+
+def parse_userdata_prefixes(raw: str | Sequence[str]) -> list[str]:
+    """Parse single or comma-separated ``BOT_USERDATA_S3_PATH`` into deduplicated normalized prefixes.
+
+    Raises ``ValueError`` on any unsafe prefix (wildcards, traversal, whitespace, reserved roots).
+    """
+    parts = raw.split(",") if isinstance(raw, str) else [part for item in raw for part in str(item).split(",")]
+    seen: dict[str, None] = {}
+    for part in parts:
+        cleaned = part.strip().strip("/")
+        if cleaned:
+            _validate_userdata_prefix(cleaned)
+            if cleaned not in seen:
+                seen[cleaned] = None
+    return list(seen.keys())
+
+
+def userdata_policy(bucket: str, prefix: str | Sequence[str], principal: str) -> dict:
+    prefixes = parse_userdata_prefixes(prefix)
+    if not prefixes:
+        raise ValueError("at least one userdata prefix is required")
     return {
         "Version": "2012-10-17",
         "Statement": [
             {"Sid": "TinaBotUserdataList", "Effect": "Allow", "Principal": {"AWS": [principal]},
              "Action": ["s3:ListBucket"], "Resource": [f"arn:aws:s3:::{bucket}"],
-             "Condition": {"StringLike": {"s3:prefix": [f"{prefix}/*"]}}},
+             "Condition": {"StringLike": {"s3:prefix": [f"{p}/*" for p in prefixes]}}},
             {"Sid": "TinaBotUserdataObjects", "Effect": "Allow", "Principal": {"AWS": [principal]},
              "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
-             "Resource": [f"arn:aws:s3:::{bucket}/{prefix}/*"]},
+             "Resource": [f"arn:aws:s3:::{bucket}/{p}/*" for p in prefixes]},
         ],
     }
 
 
-def prove_scope(endpoint: str, ak: str, sk: str, bucket: str, prefix: str, root) -> list[str]:
-    """Own prefix: allowed. A probe outside it and listings of recordings/ and the bucket: denied."""
+def prove_scope(
+    endpoint: str, ak: str, sk: str, bucket: str, prefix: str | Sequence[str], root
+) -> list[str]:
+    """Own prefix(es): allowed. A probe outside them and listings of recordings/ and the bucket: denied."""
+    prefixes = parse_userdata_prefixes(prefix)
+    if not prefixes:
+        return ["no userdata prefix configured for scope check"]
     c = client(endpoint, ak, sk)
     nonce = uuid4().hex
     other = f".tina-storage-init/{nonce}/scope"
     root.put_object(Bucket=bucket, Key=other, Body=b"not yours")
-    probe = f"{prefix}/.tina-scope-check-{nonce}"
     bad: list[str] = []
 
     def allowed(label, fn):
@@ -214,10 +253,12 @@ def prove_scope(endpoint: str, ak: str, sk: str, bucket: str, prefix: str, root)
         except ClientError:
             pass
 
-    allowed("put own prefix", lambda: c.put_object(Bucket=bucket, Key=probe, Body=b"ok"))
-    allowed("get own prefix", lambda: c.get_object(Bucket=bucket, Key=probe)["Body"].read())
-    allowed("list own prefix", lambda: c.list_objects_v2(Bucket=bucket, Prefix=f"{prefix}/"))
-    allowed("delete own prefix", lambda: c.delete_object(Bucket=bucket, Key=probe))
+    for p in prefixes:
+        probe = f"{p}/.tina-scope-check-{nonce}"
+        allowed(f"put own prefix ({p})", lambda k=probe: c.put_object(Bucket=bucket, Key=k, Body=b"ok"))
+        allowed(f"get own prefix ({p})", lambda k=probe: c.get_object(Bucket=bucket, Key=k)["Body"].read())
+        allowed(f"list own prefix ({p})", lambda pref=f"{p}/": c.list_objects_v2(Bucket=bucket, Prefix=pref))
+        allowed(f"delete own prefix ({p})", lambda k=probe: c.delete_object(Bucket=bucket, Key=k))
     denied("list recordings/", lambda: c.list_objects_v2(Bucket=bucket, Prefix="recordings/"))
     denied("list the whole bucket", lambda: c.list_objects_v2(Bucket=bucket))
     denied("get an object outside own prefix", lambda: c.get_object(Bucket=bucket, Key=other)["Body"].read())
@@ -245,10 +286,14 @@ def main() -> int:
     bot_ak, bot_sk = os.getenv("BOT_S3_ACCESS_KEY", "").strip(), os.getenv("BOT_S3_SECRET_KEY", "").strip()
     if not (bot_ep and bot_ak and bot_sk) or hostport(bot_ep)[0] != hostport(storage_ep)[0]:
         return 0
-    prefix = os.getenv("BOT_USERDATA_S3_PATH", "").strip().strip("/")
+    try:
+        prefixes = parse_userdata_prefixes(os.getenv("BOT_USERDATA_S3_PATH", ""))
+    except ValueError as e:
+        say(f"STOP: invalid BOT_USERDATA_S3_PATH: {e}")
+        return 1
     bot_bucket = os.getenv("BOT_S3_BUCKET", "").strip() or bucket
     root_ak, root_sk = os.getenv("MINIO_ACCESS_KEY", ""), os.getenv("MINIO_SECRET_KEY", "")
-    if not prefix:
+    if not prefixes:
         say("STOP: BOT_S3_* point at this storage but BOT_USERDATA_S3_PATH is empty; the scoped account needs its own prefix.")
         return 1
     if bot_ak == root_ak:
@@ -259,17 +304,18 @@ def main() -> int:
         return 1
     say(f"bucket '{bot_bucket}' {ensure_bucket(rc, bot_bucket)} for bot userdata")
     say(f"scoped userdata account {ensure_scoped_account(storage_ep, root_ak, root_sk, bot_ak, bot_sk)}")
-    rc.put_bucket_policy(Bucket=bot_bucket, Policy=json.dumps(userdata_policy(bot_bucket, prefix, bot_ak)))
+    rc.put_bucket_policy(Bucket=bot_bucket, Policy=json.dumps(userdata_policy(bot_bucket, prefixes, bot_ak)))
     bad = []
     for _ in range(10):  # the gateway caches IAM for a short while; give a fresh account a moment
-        bad = prove_scope(storage_ep, bot_ak, bot_sk, bot_bucket, prefix, rc)
+        bad = prove_scope(storage_ep, bot_ak, bot_sk, bot_bucket, prefixes, rc)
         if not bad:
             break
         time.sleep(2)
     if bad:
         say("STOP: the scoped userdata account is not limited as required: " + "; ".join(bad))
         return 1
-    say(f"scoped userdata account limited to s3://{bot_bucket}/{prefix}/ (own prefix allowed; recordings and the rest denied)")
+    allowed_desc = ", ".join(f"s3://{bot_bucket}/{p}/" for p in prefixes)
+    say(f"scoped userdata account limited to {allowed_desc} (own prefix(es) allowed; recordings and the rest denied)")
     return 0
 
 

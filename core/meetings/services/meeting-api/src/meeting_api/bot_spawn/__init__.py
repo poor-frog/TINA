@@ -24,7 +24,18 @@ Public surface:
 from __future__ import annotations
 
 from .invocation import build_invocation, build_workload_spec, mint_meeting_token
-from .ports import MaxBotsExceeded, MeetingRepo, QuotaExceeded, RuntimeClient, SpawnFailed, TranscriptionNotConfigured
+from .ports import (
+    AuthSessionBusy,
+    AuthSessionNotConfigured,
+    AuthSessionQuarantined,
+    MaxBotsExceeded,
+    MeetingRepo,
+    QuotaExceeded,
+    RuntimeClient,
+    SpawnFailed,
+    TranscriptionNotConfigured,
+    parse_bot_userdata_pool,
+)
 from .router import build_router
 from .service import DuplicateMeeting, construct_meeting_url, request_bot
 
@@ -39,6 +50,10 @@ __all__ = [
     "RuntimeClient",
     "QuotaExceeded",
     "MaxBotsExceeded",
+    "AuthSessionBusy",
+    "AuthSessionNotConfigured",
+    "AuthSessionQuarantined",
+    "parse_bot_userdata_pool",
     "SpawnFailed",
     "TranscriptionNotConfigured",
     "DuplicateMeeting",

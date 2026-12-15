@@ -15,8 +15,8 @@ supplies the production implementations; the module's tests supply in-process fa
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from typing import Any, Optional, Protocol, runtime_checkable
+from datetime import datetime, timedelta, timezone
+from typing import Any, Optional, Protocol, Sequence, runtime_checkable
 
 
 @runtime_checkable
@@ -82,8 +82,11 @@ class MeetingRepo(Protocol):
         data: dict,
         max_concurrent: Optional[int] = None,
         exclude_meeting_id: Optional[int] = None,
+        auth_userdata_pool: Optional[Sequence[str]] = None,
+        quarantine_seconds: float = 1800.0,
     ) -> dict:
-        """ATOMIC dedup + cap-check + insert — the TOCTOU-safe spawn primitive (ROB1/ROB2).
+        """ATOMIC dedup + cap-check + optional authenticated-pool lease + insert — the TOCTOU-safe
+        spawn primitive (ROB1/ROB2).
 
         A ``max_concurrent <= 0`` means the user's quota is DEPLETED (0 = no bots, never
         "unlimited"): raise ``MaxBotsExceeded`` immediately, before any of the steps below.
@@ -95,21 +98,55 @@ class MeetingRepo(Protocol):
           2. cap — if ``max_concurrent`` is set and the user already has ``>= max_concurrent`` ACTIVE
              bots (``browser_session`` excluded; ``exclude_meeting_id`` not counted), raise
              ``MaxBotsExceeded`` (→ HTTP 429);
-          3. insert the ``Meeting`` row (status ``requested``) and return it as a dict.
+          2b. pool lease — if ``auth_userdata_pool`` is provided, atomically pick the least-recently-
+             used free, non-quarantined userdata prefix (taking the pool advisory lock BEFORE the
+             per-user lock so cross-user spawns serialize without deadlock) and stamp
+             ``data["auth_userdata_path"]``; raise ``AuthSessionBusy`` (409) or
+             ``AuthSessionQuarantined`` (503) if none is available;
+          3. claim any planned row or insert the ``Meeting`` row (status ``requested``) and return it
+             as a dict.
 
-        The real (SQLAlchemy) adapter serializes concurrent spawns for the SAME user with a per-user
-        ``pg_advisory_xact_lock`` and backstops dedup with a unique partial index on active rows; the
-        in-memory fake performs the check+insert with no ``await`` between them so the race closes
-        offline too. Replaces the old separate ``find_active`` + ``count_active_bots`` +
-        ``create_meeting`` pre-check sequence on the fresh-insert path."""
+        The real (SQLAlchemy) adapter serializes concurrent spawns with ``pg_advisory_xact_lock``
+        and backstops dedup with a unique partial index on active rows; the in-memory fake performs
+        the check+lease+insert with no ``await`` between them so the race closes offline too."""
         ...
 
     async def reopen_meeting(
-        self, *, meeting_id: int, data_patch: Optional[dict] = None
+        self,
+        *,
+        meeting_id: int,
+        data_patch: Optional[dict] = None,
+        auth_userdata_pool: Optional[Sequence[str]] = None,
+        quarantine_seconds: float = 1800.0,
     ) -> dict:
         """Reset a TERMINAL meeting row back to ``requested`` for a continued run (``continue_meeting``):
         clear the prior terminal attribution, keep the row id (so transcripts/recordings keyed by it
-        survive), and freeze the new session's service-selection facts. Returns the updated row."""
+        survive), optionally lease a free authenticated userdata prefix atomically under the pool
+        lock, and freeze the new session's service-selection facts. Returns the updated row."""
+        ...
+
+    async def list_bot_account_pool_status(
+        self,
+        pool: Sequence[str],
+        *,
+        now: Optional[datetime] = None,
+        quarantine_seconds: float = 1800.0,
+    ) -> list[dict]:
+        """Non-sensitive status snapshot (``free | busy | quarantined``) for each prefix in ``pool``."""
+        ...
+
+    async def clear_bot_account_quarantine(
+        self,
+        pool: Sequence[str],
+        prefix: Optional[str] = None,
+        *,
+        now: Optional[datetime] = None,
+    ) -> list[str]:
+        """Clear in-process quarantine override for ``prefix`` (or all prefixes in ``pool`` when None).
+
+        Validates that ``prefix`` is non-empty, safe, and belongs to ``pool`` (raising ``ValueError``
+        for empty/unsafe input or ``KeyError`` for an unconfigured prefix), and advances the clear
+        watermark past any recorded terminal timestamp so DB/app clock skew cannot defeat the clear."""
         ...
 
     async def create_session(self, *, meeting_id: int, session_uid: str) -> None:
@@ -321,20 +358,68 @@ class AuthSessionNotConfigured(Exception):
     silently joins anonymous when the operator configured signed-in."""
 
 
-class AuthSessionBusy(Exception):
-    """A second concurrent authenticated spawn against the SAME stored session — HTTP 409.
+class AuthSessionQuarantined(AuthSessionNotConfigured):
+    """Every free authenticated bot session in the pool is quarantined after ``auth_session_missing`` — HTTP 503.
 
-    Names the conflicting meeting so the operator can wait for or stop it. One identity,
+    Subclass of ``AuthSessionNotConfigured`` so callers and route error handlers already mapping
+    deployment-side auth unavailability to 503 catch it automatically, while exposing structured
+    ``quarantined_paths`` and ``quarantine_until`` for operator diagnostics."""
+
+    def __init__(self, quarantined_paths: list[str], quarantine_until: Optional[dict[str, str]] = None):
+        self.quarantined_paths = list(quarantined_paths)
+        self.quarantine_until = dict(quarantine_until or {})
+        listed = ", ".join(
+            f"{p} (until {self.quarantine_until[p]})" if p in self.quarantine_until else p
+            for p in self.quarantined_paths
+        )
+        super().__init__(
+            f"all available authenticated bot sessions are quarantined after auth_session_missing: "
+            f"{listed} — re-login the affected account(s) (`make login`) and call "
+            f"POST /internal/bot-accounts/clear-quarantine or wait for cooldown"
+        )
+
+
+class AuthSessionBusy(Exception):
+    """All healthy authenticated bot sessions in the pool are currently in use — HTTP 409.
+
+    Names the conflicting meeting(s) so the operator can wait for or stop one. One identity,
     one writer: serializing spawns per ``userdata_s3_path`` protects both the account's
     risk posture (one cookie jar live from one place) and write-back integrity."""
 
-    def __init__(self, conflicting_meeting_id: int, userdata_s3_path: str):
+    def __init__(
+        self,
+        conflicting_meeting_id: int,
+        userdata_s3_path: str,
+        *,
+        pool_size: int = 1,
+        conflicting_meeting_ids: Optional[list[int]] = None,
+        quarantined_paths: Optional[list[str]] = None,
+    ):
         self.conflicting_meeting_id = conflicting_meeting_id
         self.userdata_s3_path = userdata_s3_path
-        super().__init__(
-            f"authenticated session '{userdata_s3_path}' is in use by active meeting "
-            f"{conflicting_meeting_id} — one stored session runs one bot at a time"
+        self.pool_size = pool_size
+        self.conflicting_meeting_ids = (
+            list(conflicting_meeting_ids) if conflicting_meeting_ids is not None else [conflicting_meeting_id]
         )
+        self.quarantined_paths = list(quarantined_paths or [])
+        if pool_size <= 1 and not self.quarantined_paths:
+            msg = (
+                f"authenticated session '{userdata_s3_path}' is in use by active meeting "
+                f"{conflicting_meeting_id} — one stored session runs one bot at a time"
+            )
+        else:
+            ids = ", ".join(str(mid) for mid in self.conflicting_meeting_ids)
+            msg = (
+                f"all {pool_size} authenticated bot sessions are unavailable "
+                f"({len(self.conflicting_meeting_ids)} busy: meeting(s) {ids}"
+            )
+            if self.quarantined_paths:
+                msg += (
+                    f"; {len(self.quarantined_paths)} quarantined after auth_session_missing: "
+                    f"{', '.join(self.quarantined_paths)}"
+                )
+            msg += ") — wait for a bot to finish or add another prefix to BOT_USERDATA_S3_PATH"
+        super().__init__(msg)
 
 
 class SpawnFailed(Exception):
@@ -451,3 +536,256 @@ def reconcile_grace_for_status(
     if status in PRE_ACTIVE_MEETING_STATUSES:
         return active_grace if preactive_grace is None else preactive_grace
     return active_grace
+
+
+# ── authenticated bot account pool helpers (shared by SQL adapter + in-memory fake) ─────────────
+
+#: Statuses that hold an exclusive lease on an authenticated userdata prefix (including ``stopping``
+#: so a new container never races teardown cookie write-back on the same S3 prefix).
+AUTH_USERDATA_ACTIVE_STATUSES: tuple[str, ...] = (
+    "requested",
+    "joining",
+    "awaiting_admission",
+    "active",
+    "stopping",
+)
+
+#: Two-argument PostgreSQL advisory lock coordinates ``pg_advisory_xact_lock(ns, key)`` — lives in a
+#: separate lock namespace from the single-argument per-user ``pg_advisory_xact_lock(user_id)`` so
+#: it can never collide with any ``user_id``. Always acquired BEFORE the per-user lock or row lock.
+AUTH_POOL_ADVISORY_LOCK_NS: int = 725001
+AUTH_POOL_ADVISORY_LOCK_KEY: int = 1
+
+#: Cooldown window after a terminal ``auth_session_missing`` failure before retrying that prefix.
+AUTH_SESSION_QUARANTINE_SECONDS: float = 1800.0
+AUTH_SESSION_QUARANTINE_REASONS: frozenset[str] = frozenset({"auth_session_missing"})
+
+_EPOCH_UTC = datetime(1970, 1, 1, tzinfo=timezone.utc)
+_RESERVED_USERDATA_ROOTS = frozenset({"recordings", ".tina-storage-init"})
+
+
+def _validate_userdata_prefix(cleaned: str) -> str:
+    """Reject wildcards, traversal segments, whitespace, and reserved bucket roots (fail-closed)."""
+    if any(ch in cleaned for ch in ("*", "?", "\\")) or any(ch.isspace() for ch in cleaned):
+        raise ValueError(f"unsafe userdata prefix {cleaned!r}: wildcards, backslashes, and spaces are forbidden")
+    segments = cleaned.split("/")
+    if any(seg in ("", ".", "..") for seg in segments):
+        raise ValueError(f"unsafe userdata prefix {cleaned!r}: path traversal and empty segments are forbidden")
+    if segments[0] in _RESERVED_USERDATA_ROOTS:
+        raise ValueError(f"unsafe userdata prefix {cleaned!r}: reserved bucket root '{segments[0]}' is forbidden")
+    return cleaned
+
+
+def parse_bot_userdata_pool(raw: Optional[str]) -> list[str]:
+    """Parse ``BOT_USERDATA_S3_PATH`` into a deduplicated, order-preserving list of normalized prefixes.
+
+    Backward-compatible: a single value (``userdata/local-bot-1``) yields a 1-element pool; a
+    comma-separated value (``userdata/bot-1, userdata/bot-2``) yields a multi-account pool.
+    Leading/trailing whitespace and slashes are stripped; empty segments are ignored; unsafe
+    prefixes (wildcards, traversal, reserved roots) raise ``ValueError``.
+    """
+    if not raw:
+        return []
+    seen: dict[str, None] = {}
+    for part in str(raw).split(","):
+        cleaned = part.strip().strip("/")
+        if cleaned:
+            _validate_userdata_prefix(cleaned)
+            if cleaned not in seen:
+                seen[cleaned] = None
+    return list(seen.keys())
+
+
+def normalize_bot_userdata_pool(pool: Optional[Sequence[str]]) -> list[str]:
+    """Normalize and validate an already-split sequence (or comma-containing strings) of prefixes."""
+    if not pool:
+        return []
+    seen: dict[str, None] = {}
+    for item in pool:
+        if not item:
+            continue
+        for prefix in parse_bot_userdata_pool(str(item)):
+            if prefix not in seen:
+                seen[prefix] = None
+    return list(seen.keys())
+
+
+def _parse_utc_dt(value: Any) -> Optional[datetime]:
+    """Normalize a datetime or ISO-8601 string into an aware UTC ``datetime`` (or ``None``)."""
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        try:
+            parsed = datetime.fromisoformat(text)
+        except ValueError:
+            return None
+        return parsed.astimezone(timezone.utc) if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    return None
+
+
+def _iso_utc_or_none(dt: Optional[datetime]) -> Optional[str]:
+    if dt is None:
+        return None
+    aware = dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    return aware.isoformat().replace("+00:00", "Z")
+
+
+def evaluate_bot_userdata_pool(
+    pool: Sequence[str],
+    *,
+    active_by_path: dict[str, dict],
+    last_terminal_by_path: dict[str, dict],
+    quarantine_cleared_at: Optional[dict[str, datetime]] = None,
+    sticky_quarantines: Optional[dict[str, datetime]] = None,
+    now: Optional[datetime] = None,
+    quarantine_seconds: float = AUTH_SESSION_QUARANTINE_SECONDS,
+) -> list[dict]:
+    """Evaluate every prefix in ``pool`` into its current state (``busy | quarantined | free``).
+
+    Pure helper shared by ``SqlAlchemyMeetingRepo`` and ``InMemoryMeetingRepo`` so selection and
+    operator status reporting can never drift between production and tests. ``sticky_quarantines``
+    preserves a prefix's ``auth_session_missing`` failure timestamp when ``reopen_meeting`` fails
+    a row over to a different prefix and overwrites that row's ``auth_userdata_path``.
+    """
+    current = _parse_utc_dt(now) or datetime.now(timezone.utc)
+    cleared = quarantine_cleared_at or {}
+    sticky = sticky_quarantines or {}
+    statuses: list[dict] = []
+
+    for prefix in pool:
+        active = active_by_path.get(prefix)
+        term = last_terminal_by_path.get(prefix) or {}
+        ended_at = _parse_utc_dt(term.get("ended_at"))
+        last_reason = term.get("completion_reason")
+        last_meeting_id = term.get("meeting_id")
+        sticky_at = _parse_utc_dt(sticky.get(prefix))
+        sticky_applies = sticky_at is not None and (ended_at is None or sticky_at >= ended_at)
+
+        effective_last_used = sticky_at if (sticky_applies and (ended_at is None or sticky_at > ended_at)) else ended_at
+        effective_reason = "auth_session_missing" if sticky_applies else last_reason
+
+        if active is not None:
+            statuses.append(
+                {
+                    "prefix": prefix,
+                    "state": "busy",
+                    "active_meeting_id": active.get("id"),
+                    "active_status": active.get("status"),
+                    "last_used_at": _iso_utc_or_none(effective_last_used),
+                    "last_meeting_id": last_meeting_id,
+                    "last_completion_reason": effective_reason,
+                    "quarantine_until": None,
+                }
+            )
+            continue
+
+        quarantine_until: Optional[datetime] = None
+        fail_ts: Optional[datetime] = None
+        if sticky_applies:
+            fail_ts = sticky_at
+        elif last_reason in AUTH_SESSION_QUARANTINE_REASONS and ended_at is not None:
+            fail_ts = ended_at
+
+        if quarantine_seconds > 0 and fail_ts is not None:
+            cleared_at = _parse_utc_dt(cleared.get(prefix))
+            if cleared_at is None or fail_ts > cleared_at:
+                candidate_until = fail_ts + timedelta(seconds=quarantine_seconds)
+                if current < candidate_until:
+                    quarantine_until = candidate_until
+
+        statuses.append(
+            {
+                "prefix": prefix,
+                "state": "quarantined" if quarantine_until is not None else "free",
+                "active_meeting_id": None,
+                "active_status": None,
+                "last_used_at": _iso_utc_or_none(effective_last_used),
+                "last_meeting_id": last_meeting_id,
+                "last_completion_reason": effective_reason,
+                "quarantine_until": _iso_utc_or_none(quarantine_until),
+            }
+        )
+
+    return statuses
+
+
+def select_bot_userdata_from_pool(
+    pool: Sequence[str],
+    *,
+    active_by_path: dict[str, dict],
+    last_terminal_by_path: dict[str, dict],
+    quarantine_cleared_at: Optional[dict[str, datetime]] = None,
+    sticky_quarantines: Optional[dict[str, datetime]] = None,
+    now: Optional[datetime] = None,
+    quarantine_seconds: float = AUTH_SESSION_QUARANTINE_SECONDS,
+) -> str:
+    """Pick the best free healthy prefix from ``pool`` using Least Recently Used (LRU) ordering.
+
+    Order among free healthy prefixes:
+      1. Never-used prefixes first (in configured ``pool`` order).
+      2. Oldest terminal ``ended_at`` first (tie-broken by oldest ``last_meeting_id``, then pool order).
+
+    Raises:
+      * ``AuthSessionNotConfigured`` when ``pool`` is empty.
+      * ``AuthSessionQuarantined`` (HTTP 503) when zero prefixes are busy and all are quarantined.
+      * ``AuthSessionBusy`` (HTTP 409) when busy prefixes occupy all remaining healthy capacity.
+    """
+    normalized = normalize_bot_userdata_pool(pool)
+    if not normalized:
+        raise AuthSessionNotConfigured("BOT_USERDATA_S3_PATH has no valid userdata prefixes")
+
+    evaluated = evaluate_bot_userdata_pool(
+        normalized,
+        active_by_path=active_by_path,
+        last_terminal_by_path=last_terminal_by_path,
+        quarantine_cleared_at=quarantine_cleared_at,
+        sticky_quarantines=sticky_quarantines,
+        now=now,
+        quarantine_seconds=quarantine_seconds,
+    )
+
+    free_candidates: list[tuple[int, datetime, int, int, str]] = []
+    busy_entries: list[dict] = []
+    quarantined_entries: list[dict] = []
+
+    for idx, entry in enumerate(evaluated):
+        state = entry["state"]
+        if state == "free":
+            ended_at = _parse_utc_dt(entry["last_used_at"])
+            used_flag = 0 if ended_at is None else 1
+            meeting_id = entry["last_meeting_id"] if isinstance(entry["last_meeting_id"], int) else 0
+            free_candidates.append((used_flag, ended_at or _EPOCH_UTC, meeting_id, idx, entry["prefix"]))
+        elif state == "busy":
+            busy_entries.append(entry)
+        else:
+            quarantined_entries.append(entry)
+
+    if free_candidates:
+        free_candidates.sort()
+        return free_candidates[0][4]
+
+    if not busy_entries and quarantined_entries:
+        raise AuthSessionQuarantined(
+            [e["prefix"] for e in quarantined_entries],
+            {e["prefix"]: e["quarantine_until"] for e in quarantined_entries if e["quarantine_until"]},
+        )
+
+    conflicting_ids = [
+        int(e["active_meeting_id"]) for e in busy_entries if e.get("active_meeting_id") is not None
+    ]
+    first_busy = busy_entries[0]
+    first_id = conflicting_ids[0] if conflicting_ids else 0
+    raise AuthSessionBusy(
+        first_id,
+        first_busy["prefix"],
+        pool_size=len(normalized),
+        conflicting_meeting_ids=conflicting_ids,
+        quarantined_paths=[e["prefix"] for e in quarantined_entries],
+    )

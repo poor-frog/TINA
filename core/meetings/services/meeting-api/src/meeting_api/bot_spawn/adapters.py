@@ -12,11 +12,16 @@ from __future__ import annotations
 
 import os
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Optional, Sequence
 
 from ..lifecycle.machine import dominant_completion_reason
 from ..sessions import new_session
 from .ports import (
+    AUTH_POOL_ADVISORY_LOCK_KEY,
+    AUTH_POOL_ADVISORY_LOCK_NS,
+    AUTH_SESSION_QUARANTINE_REASONS,
+    AUTH_SESSION_QUARANTINE_SECONDS,
+    AUTH_USERDATA_ACTIVE_STATUSES,
     DuplicateMeeting,
     MaxBotsExceeded,
     MeetingStopped,
@@ -24,8 +29,13 @@ from .ports import (
     SpawnFailed,
     WorkloadUnknown,
     _archive_completion,
+    _parse_utc_dt,
     _stopped_reopen_detail,
+    evaluate_bot_userdata_pool,
+    normalize_bot_userdata_pool,
+    parse_bot_userdata_pool,
     reconcile_grace_for_status,
+    select_bot_userdata_from_pool,
 )
 
 
@@ -79,6 +89,124 @@ class SqlAlchemyMeetingRepo:
 
     def __init__(self, session_factory):
         self._session_factory = session_factory
+        self._quarantine_cleared_at: dict[str, datetime] = {}
+        self._sticky_quarantines: dict[str, datetime] = {}
+
+    async def _query_pool_state(
+        self,
+        db,
+        pool: list[str],
+        *,
+        exclude_meeting_id: Optional[int] = None,
+    ) -> tuple[dict[str, dict], dict[str, dict]]:
+        """Read active leases and most-recent terminal outcomes for ``pool`` inside ``db``'s txn."""
+        from sqlalchemy import func, or_, select
+
+        from ..sessions.models import Meeting
+
+        path_expr = Meeting.data["auth_userdata_path"].astext
+        # Use JSONB containment (@>) so Postgres can leverage the meetings GIN index
+        # (ix_meeting_data_gin) instead of sequentially scanning historical rows while holding
+        # the global pool advisory lock.
+        pool_match = or_(*(Meeting.data.contains({"auth_userdata_path": p}) for p in pool))
+        active_stmt = (
+            select(
+                Meeting.id,
+                Meeting.status,
+                path_expr.label("userdata_path"),
+            )
+            .where(
+                Meeting.status.in_(AUTH_USERDATA_ACTIVE_STATUSES),
+                pool_match,
+            )
+            .order_by(Meeting.created_at.desc(), Meeting.id.desc())
+        )
+        if exclude_meeting_id is not None:
+            active_stmt = active_stmt.where(Meeting.id != exclude_meeting_id)
+        active_by_path: dict[str, dict] = {}
+        for mid, status, upath in (await db.execute(active_stmt)).all():
+            if upath and upath not in active_by_path:
+                active_by_path[upath] = {"id": mid, "status": status}
+
+        ended_expr = func.coalesce(Meeting.end_time, Meeting.updated_at, Meeting.created_at)
+        terminal_stmt = (
+            select(
+                Meeting.id,
+                path_expr.label("userdata_path"),
+                Meeting.data["completion_reason"].astext.label("completion_reason"),
+                ended_expr.label("ended_at"),
+            )
+            .distinct(path_expr)
+            .where(
+                Meeting.status.in_(("completed", "failed")),
+                pool_match,
+            )
+            .order_by(path_expr, ended_expr.desc(), Meeting.id.desc())
+        )
+        last_terminal_by_path: dict[str, dict] = {}
+        for mid, upath, reason, ended_at in (await db.execute(terminal_stmt)).all():
+            if upath and upath not in last_terminal_by_path:
+                last_terminal_by_path[upath] = {
+                    "meeting_id": mid,
+                    "completion_reason": reason,
+                    "ended_at": ended_at,
+                }
+        return active_by_path, last_terminal_by_path
+
+    async def list_bot_account_pool_status(
+        self,
+        pool: Sequence[str],
+        *,
+        now: Optional[datetime] = None,
+        quarantine_seconds: float = AUTH_SESSION_QUARANTINE_SECONDS,
+    ) -> list[dict]:
+        normalized = normalize_bot_userdata_pool(pool)
+        if not normalized:
+            return []
+        async with self._session_factory() as db:
+            active_by_path, last_terminal_by_path = await self._query_pool_state(db, normalized)
+        return evaluate_bot_userdata_pool(
+            normalized,
+            active_by_path=active_by_path,
+            last_terminal_by_path=last_terminal_by_path,
+            quarantine_cleared_at=self._quarantine_cleared_at,
+            sticky_quarantines=self._sticky_quarantines,
+            now=now,
+            quarantine_seconds=quarantine_seconds,
+        )
+
+    async def clear_bot_account_quarantine(
+        self,
+        pool: Sequence[str],
+        prefix: Optional[str] = None,
+        *,
+        now: Optional[datetime] = None,
+    ) -> list[str]:
+        configured = normalize_bot_userdata_pool(pool)
+        if prefix is not None:
+            targets = parse_bot_userdata_pool(prefix)
+            if not targets:
+                raise ValueError("prefix must be a non-empty userdata prefix")
+            unknown = [p for p in targets if p not in configured]
+            if unknown:
+                raise KeyError(f"unknown userdata prefix(es) not in configured pool: {', '.join(unknown)}")
+        else:
+            targets = configured
+        if not targets:
+            return []
+        stamp = _parse_utc_dt(now) or datetime.now(timezone.utc)
+        async with self._session_factory() as db:
+            _, last_terminal_by_path = await self._query_pool_state(db, targets)
+        for p in targets:
+            watermark = stamp
+            term_ended = _parse_utc_dt((last_terminal_by_path.get(p) or {}).get("ended_at"))
+            if term_ended is not None and term_ended > watermark:
+                watermark = term_ended
+            sticky_ended = _parse_utc_dt(self._sticky_quarantines.pop(p, None))
+            if sticky_ended is not None and sticky_ended > watermark:
+                watermark = sticky_ended
+            self._quarantine_cleared_at[p] = watermark
+        return targets
 
     async def find_active(self, user_id, platform, native_meeting_id) -> Optional[dict]:
         from sqlalchemy import select
@@ -166,18 +294,38 @@ class SqlAlchemyMeetingRepo:
             ).scalars().first()
             return _row_to_dict(m) if m else None
 
-    async def reopen_meeting(self, *, meeting_id, data_patch=None) -> dict:
-        from sqlalchemy import select
+    async def reopen_meeting(
+        self,
+        *,
+        meeting_id,
+        data_patch=None,
+        auth_userdata_pool: Optional[Sequence[str]] = None,
+        quarantine_seconds: float = AUTH_SESSION_QUARANTINE_SECONDS,
+    ) -> dict:
+        from sqlalchemy import bindparam, select, text
         from sqlalchemy.orm.attributes import flag_modified
 
         from ..sessions.models import Meeting
 
+        pool = normalize_bot_userdata_pool(auth_userdata_pool)
         async with self._session_factory() as db:
+            # Strict lock ordering with create_meeting_guarded: take the global pool advisory lock
+            # FIRST before locking any meeting row FOR UPDATE so concurrent spawns and reopens
+            # never deadlock.
+            if pool:
+                await db.execute(
+                    text("SELECT pg_advisory_xact_lock(:ns, :key)").bindparams(
+                        bindparam("ns", AUTH_POOL_ADVISORY_LOCK_NS),
+                        bindparam("key", AUTH_POOL_ADVISORY_LOCK_KEY),
+                    )
+                )
             m = (
                 await db.execute(
                     select(Meeting).where(Meeting.id == meeting_id).with_for_update()
                 )
             ).scalars().first()
+            if m is None:
+                raise DuplicateMeeting("Terminal meeting is no longer reusable")
             data = dict(m.data) if isinstance(m.data, dict) else {}
             # Last line of defense behind the service-level 409: a row the USER stopped is never
             # reopened in place, by any caller. Under the row lock, so a stop committing concurrently
@@ -199,6 +347,28 @@ class SqlAlchemyMeetingRepo:
                 if (m.status != "failed" or current_retry.get("state") != "scheduled"
                         or current_retry.get("attempt") != next_retry.get("attempt", 0) - 1):
                     raise DuplicateMeeting("Automatic retry was cancelled or superseded")
+            leased_userdata_path: Optional[str] = None
+            if pool:
+                # Evaluate BEFORE mutating m.status or archiving m's completion_reason so if this
+                # row itself just failed with auth_session_missing, that prefix stays quarantined
+                # and the reopened run fails over to another healthy prefix in the pool.
+                active_by_path, last_terminal_by_path = await self._query_pool_state(
+                    db, pool, exclude_meeting_id=meeting_id
+                )
+                leased_userdata_path = select_bot_userdata_from_pool(
+                    pool,
+                    active_by_path=active_by_path,
+                    last_terminal_by_path=last_terminal_by_path,
+                    quarantine_cleared_at=self._quarantine_cleared_at,
+                    sticky_quarantines=self._sticky_quarantines,
+                    quarantine_seconds=quarantine_seconds,
+                )
+            # Preserve the prior prefix's quarantine before overwriting auth_userdata_path so a
+            # failover reopen does not erase the evidence that the old prefix died with
+            # auth_session_missing.
+            prior_path = data.get("auth_userdata_path")
+            prior_reason = data.get("completion_reason")
+            prior_ended = _parse_utc_dt(m.end_time or m.updated_at or m.created_at)
             m.status = "requested"
             m.end_time = None
             m.bot_container_id = None
@@ -208,11 +378,22 @@ class SqlAlchemyMeetingRepo:
                     data.pop(key, None)
                 else:
                     data[key] = value
+            if leased_userdata_path is not None:
+                data["auth_userdata_path"] = leased_userdata_path
             m.data = data
             flag_modified(m, "data")
             # updated_at is set server-side by the column's onupdate=func.now() (main's pattern);
             # never write a tz-aware Python datetime into the naive column (asyncpg DataError).
             await db.commit()
+            if (
+                prior_path
+                and prior_path != data.get("auth_userdata_path")
+                and prior_reason in AUTH_SESSION_QUARANTINE_REASONS
+                and prior_ended is not None
+            ):
+                existing_sticky = self._sticky_quarantines.get(prior_path)
+                if existing_sticky is None or prior_ended > existing_sticky:
+                    self._sticky_quarantines[prior_path] = prior_ended
             await db.refresh(m)
             return _row_to_dict(m)
 
@@ -473,18 +654,18 @@ class SqlAlchemyMeetingRepo:
     async def create_meeting_guarded(
         self, *, user_id, platform, native_meeting_id, data, max_concurrent=None,
         exclude_meeting_id=None,
+        auth_userdata_pool: Optional[Sequence[str]] = None,
+        quarantine_seconds: float = AUTH_SESSION_QUARANTINE_SECONDS,
     ) -> dict:
-        """ATOMIC dedup + cap + insert in ONE transaction (ROB1/ROB2).
+        """ATOMIC dedup + cap + optional authenticated-pool lease + insert in ONE transaction (ROB1/ROB2).
 
-        The TOCTOU-safe spawn primitive. Two layers guard it:
-
-          * a per-user ``pg_advisory_xact_lock(:user_id)`` taken as the FIRST statement so concurrent
-            spawns for the SAME user SERIALIZE through this txn (the lock auto-releases at commit/
-            rollback). With the lock held, the dedup query + cap COUNT + INSERT see a stable snapshot.
-          * a unique partial index on active rows (``uq_meeting_active_user_platform_native`` — see
-            sessions/models.py) as the DB-level backstop: if a racing transaction (or a different
-            meeting-api process not covered by THIS advisory lock) inserted a duplicate active row, the
-            INSERT's commit raises ``IntegrityError`` → mapped to ``DuplicateMeeting``.
+        The TOCTOU-safe spawn primitive. Lock ordering is fixed to prevent deadlocks:
+          1. optional global pool advisory lock ``pg_advisory_xact_lock(725001, 1)`` (separate 2-arg
+             namespace from per-user locks) when ``auth_userdata_pool`` is provided;
+          2. per-user ``pg_advisory_xact_lock(:user_id)`` so concurrent spawns for the same user
+             serialize through dedup + cap + planned-claim / insert;
+          3. unique partial index on active rows (``uq_meeting_active_user_platform_native``) as the
+             DB-level backstop for duplicate active rows.
         """
         from sqlalchemy import bindparam, func, select, text
         from sqlalchemy.exc import IntegrityError
@@ -496,8 +677,17 @@ class SqlAlchemyMeetingRepo:
         if max_concurrent is not None and max_concurrent <= 0:
             raise MaxBotsExceeded(user_id, max_concurrent)
 
+        pool = normalize_bot_userdata_pool(auth_userdata_pool)
         active = ["requested", "joining", "awaiting_admission", "active"]
         async with self._session_factory() as db:
+            # Global pool serialization FIRST (fixed lock order with reopen_meeting), then per-user.
+            if pool:
+                await db.execute(
+                    text("SELECT pg_advisory_xact_lock(:ns, :key)").bindparams(
+                        bindparam("ns", AUTH_POOL_ADVISORY_LOCK_NS),
+                        bindparam("key", AUTH_POOL_ADVISORY_LOCK_KEY),
+                    )
+                )
             # Per-user serialization: hold the advisory lock for the whole transaction. asyncpg needs a
             # bound int param (not a literal-format string), so bind it explicitly.
             await db.execute(
@@ -535,6 +725,21 @@ class SqlAlchemyMeetingRepo:
                 n_active = int((await db.execute(count_stmt)).scalar() or 0)
                 if n_active >= max_concurrent:
                     raise MaxBotsExceeded(user_id, max_concurrent)
+            # 2a. authenticated pool lease — atomic under the global pool advisory lock so two
+            #     concurrent spawns across ANY users can never double-lease the same prefix.
+            leased_userdata_path: Optional[str] = None
+            if pool:
+                active_by_path, last_terminal_by_path = await self._query_pool_state(
+                    db, pool, exclude_meeting_id=exclude_meeting_id
+                )
+                leased_userdata_path = select_bot_userdata_from_pool(
+                    pool,
+                    active_by_path=active_by_path,
+                    last_terminal_by_path=last_terminal_by_path,
+                    quarantine_cleared_at=self._quarantine_cleared_at,
+                    sticky_quarantines=self._sticky_quarantines,
+                    quarantine_seconds=quarantine_seconds,
+                )
             # 2b. claim — a PLANNED row (intent status `idle`/`scheduled`, created by POST /meetings
             #     or calendar sync) for the SAME (user, platform, native) is UPGRADED in place instead
             #     of inserting a second row: without this, the unique partial index (which covers
@@ -556,6 +761,8 @@ class SqlAlchemyMeetingRepo:
                 planned = dict(claimable.data) if isinstance(claimable.data, dict) else {}
                 planned.setdefault("canonical_notes", {"enabled": True, "windows": {}})
                 spawn_data = dict(data or {})
+                if leased_userdata_path is not None:
+                    spawn_data["auth_userdata_path"] = leased_userdata_path
                 existing_live = planned.get("live_assist")
                 if (spawn_data.get("transcribe_enabled", True) is not False
                         and (not isinstance(existing_live, dict) or not existing_live.get("ever_enabled"))):
@@ -577,8 +784,10 @@ class SqlAlchemyMeetingRepo:
                 await db.commit()
                 await db.refresh(claimable)
                 return _row_to_dict(claimable)
-            # 3. insert — still inside the same txn/lock, so check+insert is atomic.
+            # 3. insert — still inside the same txn/lock, so check+lease+insert is atomic.
             meeting_data = dict(data or {})
+            if leased_userdata_path is not None:
+                meeting_data["auth_userdata_path"] = leased_userdata_path
             meeting_data.setdefault("canonical_notes", {"enabled": True, "windows": {}})
             if meeting_data.get("transcribe_enabled", True) is not False:
                 from ..collector.live_assist import fresh as fresh_live_assist

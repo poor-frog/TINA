@@ -275,8 +275,8 @@
     {
       "key": "BOT_USERDATA_S3_PATH",
       "class": "defaulted",
-      "default": "(unset — required when BOT_AUTHENTICATED=true; the userdata prefix holding the provisioned session, e.g. userdata/bot-identity-1)",
-      "description": "stored-session prefix; also the per-identity serialization key (one live authenticated bot per prefix)",
+      "default": "(unset — required when BOT_AUTHENTICATED=true; single prefix or comma-separated pool of provisioned session prefixes, e.g. userdata/bot-1,userdata/bot-2)",
+      "description": "stored-session prefix or comma-separated bot account pool; meeting-api atomically leases one free healthy prefix per live authenticated bot (LRU, quarantining auth_session_missing)",
       "targets": [
         "compose",
         "helm"

@@ -205,3 +205,68 @@ def test_scope_probe_never_writes_recordings(store, monkeypatch):
     assert store.objects == original
     writes = [key for step, _, key in store.calls if step in ("PUT probe", "DELETE probe")]
     assert all(key.startswith((".tina-storage-init/", "userdata/")) for key in writes)
+
+
+def test_parse_userdata_prefixes_and_multi_prefix_policy():
+    prefixes = storage_init.parse_userdata_prefixes(" userdata/bot-1/ , /userdata/bot-2 , userdata/bot-1 ")
+    assert prefixes == ["userdata/bot-1", "userdata/bot-2"]
+
+    policy = storage_init.userdata_policy("tina", "userdata/bot-1, userdata/bot-2", "bot-ak")
+    list_stmt, obj_stmt = policy["Statement"]
+    assert list_stmt["Condition"]["StringLike"]["s3:prefix"] == ["userdata/bot-1/*", "userdata/bot-2/*"]
+    assert obj_stmt["Resource"] == [
+        "arn:aws:s3:::tina/userdata/bot-1/*",
+        "arn:aws:s3:::tina/userdata/bot-2/*",
+    ]
+
+
+def test_scope_probe_multi_prefix_allows_all_and_denies_outside(store, monkeypatch):
+    allowed_prefixes = ("userdata/bot-1/", "userdata/bot-2/")
+
+    class ScopedPoolClient:
+        def __getattr__(self, operation):
+            def call(**kwargs):
+                target = kwargs.get("Key", kwargs.get("Prefix", ""))
+                if not target.startswith(allowed_prefixes):
+                    raise ClientError({"Error": {"Code": "AccessDenied"}}, operation)
+                return getattr(store, operation)(**kwargs)
+            return call
+
+    monkeypatch.setattr(storage_init, "client", lambda *args: ScopedPoolClient())
+    original = dict(store.objects)
+    assert storage_init.prove_scope(
+        "http://storage:9000", "bot", "secret", "test-recordings", "userdata/bot-1, userdata/bot-2", store
+    ) == []
+    assert store.objects == original
+    writes = [key for step, _, key in store.calls if step in ("PUT probe", "DELETE probe")]
+    assert any(key.startswith("userdata/bot-1/") for key in writes)
+    assert any(key.startswith("userdata/bot-2/") for key in writes)
+    assert all(key.startswith((".tina-storage-init/", "userdata/bot-1/", "userdata/bot-2/")) for key in writes)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "*",
+        "userdata/*",
+        "userdata/bot-?",
+        "userdata/../recordings",
+        "recordings",
+        "recordings/bot-1",
+        ".tina-storage-init/x",
+        "userdata/bot-1, *",
+    ],
+)
+def test_parse_userdata_prefixes_rejects_unsafe_values(bad):
+    with pytest.raises(ValueError):
+        storage_init.parse_userdata_prefixes(bad)
+
+
+def test_main_stops_on_unsafe_userdata_prefix(store, monkeypatch, capsys):
+    monkeypatch.setenv("STORAGE_ENDPOINT", "http://storage:9000")
+    monkeypatch.setenv("BOT_S3_ENDPOINT", "http://storage:9000")
+    monkeypatch.setenv("BOT_S3_ACCESS_KEY", "bot-key")
+    monkeypatch.setenv("BOT_S3_SECRET_KEY", "bot-secret")
+    monkeypatch.setenv("BOT_USERDATA_S3_PATH", "userdata/bot-1, *")
+    assert storage_init.main() == 1
+    assert "STOP: invalid BOT_USERDATA_S3_PATH" in capsys.readouterr().out
