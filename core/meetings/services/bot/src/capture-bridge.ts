@@ -1165,6 +1165,9 @@ export async function startCaptureBridge(
         const SR = 16000;
         for (const s of streams) {
           if (!s || w.__tinaTrackCaps.has(s.id)) continue;
+          const allTracks: any[] = typeof (s as any).getAudioTracks === 'function' ? (s as any).getAudioTracks() : [];
+          const liveTracks = allTracks.filter((t) => t && t.readyState !== 'ended');
+          if (allTracks.length > 0 && liveTracks.length === 0) continue;
           const ch: number = w.__tinaTrackNextCh++;
           let src: any = null;
           let entry: Record<string, any> | null = null;
@@ -1174,6 +1177,7 @@ export async function startCaptureBridge(
             try { node.disconnect?.(); } catch { /* */ }
           };
           const evictEntry = (): void => {
+            if (entry?.disposed) return;
             if (entry) {
               entry.disposed = true;
               detachWorkletNode(entry.node);
@@ -1242,6 +1246,20 @@ export async function startCaptureBridge(
               activeEntry.mode = 'script-processor';
             };
             w.__tinaTrackCaps.set(s.id, activeEntry);
+            const endedTracks = new Set<any>();
+            const checkTrackEnd = (endedTrack: any): void => {
+              endedTracks.add(endedTrack);
+              const currentTracks: any[] = typeof (s as any).getAudioTracks === 'function' ? (s as any).getAudioTracks() : [];
+              const tracksToCheck = currentTracks.length > 0 ? currentTracks : liveTracks;
+              if (tracksToCheck.every((t) => !t || endedTracks.has(t) || t.readyState === 'ended')) {
+                evictEntry();
+              }
+            };
+            for (const audioTrack of liveTracks) {
+              if (typeof audioTrack.addEventListener === 'function') {
+                audioTrack.addEventListener('ended', () => { checkTrackEnd(audioTrack); }, { once: true });
+              }
+            }
             const canWorklet = Boolean(
               ctx.audioWorklet
               && typeof (globalThis as any).AudioWorkletNode === 'function'

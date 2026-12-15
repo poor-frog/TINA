@@ -18,27 +18,38 @@ const check = (name: string, cond: boolean) => {
 // Structural rules (deterministic, no list dependency)
 check("empty → dropped", isHallucination("") === true);
 check("whitespace → dropped", isHallucination("   ") === true);
-for (const reply of ["Có", "Không", "Được", "Ừ", "ĐÂY", "ok", "yes", "no", "3", "Không.", "Ừ!"]) {
+for (const reply of [
+  "Có", "Không", "Được", "Ừ", "ĐÂY", "ok", "yes", "no", "3", "Không.", "Ừ!",
+  // P0 #7 regression: real punctuated conversational replies must NEVER be unconditionally dropped!
+  "OK.", "Ok.", "OK!", "Okay.", "Yes.", "No.", "Yeah.", "Thank you.", "Thanks.",
+  "Good.", "Nice.", "All right.", "I don't know.", "Bye.", "Uh-huh.",
+  "Gracias.", "Muchas gracias.", "Obrigado.", "Спасибо.", "Vâng.", "Được.", "Cảm ơn.",
+]) {
   check(`short reply kept: ${reply}`, isHallucination(reply) === false);
 }
 check("punctuation-only → dropped", isHallucination("...?!") === true);
 check("long single word kept", isHallucination("internationalization") === false);
 check("clean sentence kept", isHallucination("the quick brown fox jumps over") === false);
 check("repetition loop (3+ ×) → dropped", isHallucination("i love it i love it i love it i love it") === true);
+check("non-prefix repetition loop (3+ ×) → dropped", isHallucination("hello a b c a b c a b c") === true);
 
 // Phrase-list path: a phrase actually in en.txt must be filtered (loaded the same way the brick loads).
 const enPhrases = readFileSync(resolve(here, "hallucinations", "en.txt"), "utf-8")
   .split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
 check(`en.txt loaded (${enPhrases.length} phrases)`, enPhrases.length > 0);
 check(`a known list phrase is filtered ("${enPhrases[0]}")`, isHallucination(enPhrases[0]) === true);
+check('en: unpunctuated "Thanks for watching" matched symmetrically', isHallucination("Thanks for watching") === true);
+check('en: punctuated "Thanks for watching." matched symmetrically', isHallucination("Thanks for watching.") === true);
 
 // #617 — the exact ja/tr "YouTube-outro" hallucinations the reporter saw leak through (the lists were
 // en/es/pt/ru only). Each is > 10 chars so no structural rule catches it — only the phrase list does.
 // RED at base (returns false → leaks), GREEN at head.
 check('ja: "ご視聴ありがとうございました" filtered', isHallucination("ご視聴ありがとうございました") === true);
+check('ja: fullwidth CJK period "ご視聴ありがとうございました。" filtered', isHallucination("ご視聴ありがとうございました。") === true);
 check('ja: "次の動画でお会いしましょう" filtered', isHallucination("次の動画でお会いしましょう") === true);
 check('tr: "Abone olmayı unutmayın" filtered', isHallucination("Abone olmayı unutmayın") === true);
 check('tr: case/punctuation-insensitive ("abone olmayı unutmayın.")', isHallucination("abone olmayı unutmayın.") === true);
+check('tr: Turkish dotted İ lowercase ("izlediğiniz için teşekkür ederim")', isHallucination("izlediğiniz için teşekkür ederim") === true);
 // Russian stock outros a silent Zoom track produced under forced `ru` (exact, case/punctuation-insensitive).
 check('ru: "Спасибо за субтитры!" filtered', isHallucination("Спасибо за субтитры!") === true);
 check('ru: "Спасибо за просмотр." filtered', isHallucination("Спасибо за просмотр.") === true);
@@ -46,6 +57,10 @@ check("real Russian speech that merely contains the words is kept",
   isHallucination("Спасибо за просмотр документа, давай перейдём к следующему пункту") === false);
 check("real Spanish speech still kept (no over-filter)",
   isHallucination("empecemos con el bounded context de facturacion") === false);
+check('P2-1: Spanish inverted ¡ normalized symmetrically ("Gracias por ver el vídeo!")',
+  isHallucination("Gracias por ver el vídeo!") === true);
+check('P2-1: repetition loop with standalone punctuation tokens detected',
+  isHallucination("we are live , we are live , we are live , we are live") === true);
 
 if (failed) { console.error(`\n❌ hallucination-filter: ${failed} checks FAILED.`); process.exit(1); }
 console.log(`\n✅ hallucination-filter: all checks pass — phrase-list + punctuation/repetition junk dropped, real speech kept.`);

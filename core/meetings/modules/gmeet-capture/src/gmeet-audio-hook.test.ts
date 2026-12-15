@@ -302,6 +302,68 @@ check('installGmeetAudioHook is idempotent', installGmeetAudioHook() === false);
   const probe = inspectGmeetAudioSources('dom', 2);
   check('inspectGmeetAudioSources reports hookInstalled and shadow/iframe counts',
     probe.hookInstalled === true && probe.domTotal === 2 && probe.domShadowOrIframe === 2);
+  shadowHost = null;
+  sameOriginIframe = null;
+}
+
+// 5. P0 #1 Regression: DOM promotion after chime WebAudio latch + no tier shadowing on late joiners
+{
+  // 5a: Bot joins before participants; join chime creates a running WebAudio context → latches webaudio.
+  // Once a real DOM <audio> mounts, rescan must tear down the fallback and promote atomically to DOM.
+  domMedia = [];
+  const chimeCtx = new FakeAudioContext();
+  new FakeAudioNode(chimeCtx).connect(chimeCtx.destination);
+  const probes: any[] = [];
+  const cap = createGmeetCapture({
+    onAudio: () => {},
+    onProbe: (p) => probes.push(p),
+    findRetries: 1,
+    findDelayMs: 5,
+    rescanMs: 15,
+  });
+  await cap.start();
+  check('empty-room chime latches webaudio initially',
+    cap.streamCount() === 1 && probes.at(-1)?.selectedSource === 'webaudio');
+
+  // Human joins and Meet mounts a real DOM <audio> element.
+  const humanAudio = new FakeHTMLMediaElement();
+  humanAudio.isConnected = true;
+  humanAudio.srcObject = new FakeMediaStream('human-dom-1');
+  domMedia = [humanAudio];
+  await new Promise((r) => setTimeout(r, 35));
+  check('rescan promotes from webaudio fallback to native DOM without double-capturing',
+    cap.streamCount() === 1 && probes.at(-1)?.selectedSource === 'dom',
+    `count=${cap.streamCount()} source=${probes.at(-1)?.selectedSource}`);
+  cap.stop();
+  domMedia = [];
+  chimeCtx.close();
+
+  // 5b: Anchored on rtc with track 1; later a chime enters webaudio (higher tier) AND track 2 joins rtc.
+  // Rescan must query the anchored rtc tier directly and discover track 2 instead of being shadowed.
+  const pc = new (g.RTCPeerConnection as any)();
+  const t1 = new FakeTrack('rtc-late-1', 'audio');
+  pc.emitTrack(t1);
+  const capRtc = createGmeetCapture({
+    onAudio: () => {},
+    findRetries: 1,
+    findDelayMs: 5,
+    rescanMs: 15,
+  });
+  await capRtc.start();
+  check('rtc anchor starts with 1 stream', capRtc.streamCount() === 1);
+
+  const shadowChimeCtx = new FakeAudioContext();
+  new FakeAudioNode(shadowChimeCtx).connect(shadowChimeCtx.destination);
+  const t2 = new FakeTrack('rtc-late-2', 'audio');
+  pc.emitTrack(t2);
+  await new Promise((r) => setTimeout(r, 35));
+  check('higher-priority webaudio chime does not shadow late-joining rtc track 2',
+    capRtc.streamCount() === 2, `count=${capRtc.streamCount()}`);
+  capRtc.stop();
+  shadowChimeCtx.close();
+  pc.close();
+  t1.end();
+  t2.end();
 }
 
 if (failed) {

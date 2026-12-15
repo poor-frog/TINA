@@ -13,6 +13,7 @@ export {
   installGmeetAudioHook,
   inspectGmeetAudioSources,
   collectGmeetFallbackStreams,
+  collectGmeetFallbackStreamsFor,
   collectDomAudioElements,
 } from "./gmeet-audio-hook.js";
 export type {

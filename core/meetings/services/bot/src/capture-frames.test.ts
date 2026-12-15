@@ -476,6 +476,66 @@ test('regression (Mục 1 review): cancels in-flight mixed capture on stop(), cl
     assert.equal(capStoppedOnStartFail, true, 'mixed-lane .catch() stops cap when cap.start() fails');
     assert.equal((globalThis as any).__tinaMixedCapture, null, 'mixed-lane .catch() resets __tinaMixedCapture to null');
     await stopMixCatch();
+
+    // 6) Gói A Review P0-1: Zoom per-track evicts on live-track 'ended' and 2s rescan NEVER re-attaches dead streams.
+    let rescanFn: (() => void) | null = null;
+    (globalThis as any).setInterval = (fn: () => void) => { rescanFn = fn; return 99; };
+    let createdSources = 0;
+    let disconnectedSources = 0;
+    const endedListeners = new Map<string, () => void>();
+    const deadTrack = {
+      id: 'zt-old-ended',
+      readyState: 'ended',
+      muted: false,
+      addEventListener(ev: string, fn: () => void) { if (ev === 'ended') endedListeners.set(this.id, fn); },
+    };
+    const liveTrack = {
+      id: 'zt-live-1',
+      readyState: 'live',
+      muted: false,
+      addEventListener(ev: string, fn: () => void) { if (ev === 'ended') endedListeners.set(this.id, fn); },
+    };
+    (globalThis as any).AudioContext = class {
+      sampleRate = 16000;
+      destination = {};
+      audioWorklet = { addModule: async () => {} };
+      resume() { return Promise.resolve(); }
+      close() { return Promise.resolve(); }
+      createMediaStreamSource() {
+        createdSources++;
+        return { connect() {}, disconnect() { disconnectedSources++; } };
+      }
+      createScriptProcessor() { return { onaudioprocess: null, connect() {}, disconnect() {} }; }
+    };
+    (globalThis as any).TinaBrowserUtils = {
+      createPcmCaptureNode: async () => ({ port: { onmessage: null }, connect() {}, disconnect() {} }),
+    };
+    (globalThis as any).__tinaCapturedRemoteAudioStreams = [
+      // Stream starts with an already-ended track[0] plus a live track[1] (renegotiation).
+      { id: 'zoom-reneg-1', getAudioTracks: () => [deadTrack, liveTrack] },
+    ];
+    const stopZoomEvict = await startCaptureBridge(
+      page as any,
+      { platform: 'zoom', botName: 'TINA', transcribeEnabled: true } as any,
+      { feedAudio() {}, feedMixedAudio() {} } as any,
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(createdSources, 1, 'attaches stream once');
+    assert.equal(endedListeners.has('zt-old-ended'), false, 'must not bind ended listener on already-ended track[0]');
+    assert.equal(endedListeners.has('zt-live-1'), true, 'binds ended listener on live track[1]');
+    const chBeforeEnd = (globalThis as any).__tinaTrackNextCh;
+
+    // Simulate live track ending; entry is evicted and subsequent 2s rescan ticks MUST NOT re-attach it.
+    liveTrack.readyState = 'ended';
+    endedListeners.get('zt-live-1')!();
+    assert.equal(((globalThis as any).__tinaTrackCaps as Map<string, unknown>).size, 0, 'ended Zoom stream evicted');
+    assert.equal(disconnectedSources, 1, 'source disconnected on track end');
+    rescanFn?.();
+    rescanFn?.();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(createdSources, 1, '2s rescan does NOT re-attach dead Zoom stream');
+    assert.equal((globalThis as any).__tinaTrackNextCh, chBeforeEnd, 'channel counter does not burn on dead stream rescan');
+    await stopZoomEvict();
   } finally {
     globalThis.setInterval = origSetInterval;
     globalThis.clearInterval = origClearInterval;

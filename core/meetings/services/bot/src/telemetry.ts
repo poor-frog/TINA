@@ -442,6 +442,7 @@ export function createCaptureSignalRecorder(inv: Invocation, opts: RecorderOptio
   const maxBytes = opts.maxBytes ?? resolveMaxTapeBytes();
   let written = writer ? headerLine.length : 0;
   let capped = false;
+  let closed = false;
 
   /** Gate one JSONL line against the cap. Returns whether it may be recorded. */
   const admit = (line: string): boolean => {
@@ -473,48 +474,48 @@ export function createCaptureSignalRecorder(inv: Invocation, opts: RecorderOptio
     return flushing;
   };
 
-  const timer = writer ? setInterval(() => { void flush(); }, opts.flushMs ?? DEFAULT_FLUSH_MS) : null;
-  timer?.unref?.();
-
-  /**
-   * One sidecar stream beside the tape (captions · csrc · observations).
-   *
-   * Per-line append rather than the frame stream's buffered flush: these arrive a few per second,
-   * not one per 20 ms audio frame, so they need none of that machinery — and keeping them off the
-   * frame writer means a caption or a transition can never reorder or delay an audio line.
-   *
-   * The appends are SERIALIZED on their own chain, and close() awaits every chain. Two bare
-   * fire-and-forget appendFile calls can complete out of order, which would silently scramble a
-   * stream whose whole value is its sequence (an activation filed after its own deactivation
-   * describes a meeting that never happened) — and the teardown upload reads these files
-   * immediately after close(), so an un-awaited tail would ship a truncated sidecar.
-   *
-   * The mini-header is written LAZILY, on the first record: a sidecar that never gets one must not
-   * exist at all, because an empty-but-present file uploads as a fixture that claims a stream we
-   * never observed. It goes through `admit` like every other line, so it counts against the ONE
-   * budget rather than sneaking under it.
-   */
   const makeSidecar = (part: SidecarPart, filePath: string, override?: (line: string) => void) => {
     let faults = 0;
     let chain: Promise<void> = Promise.resolve();
     let headerWritten = false;
     let count = 0;
-    const push = override ?? ((line: string): void => {
+    let dirEnsured = false;
+    let sideBuf: string[] = [];
+    let sideBufBytes = 0;
+
+    const flushSidecar = (): Promise<void> => {
+      if (override || sideBuf.length === 0) return chain;
+      const chunk = sideBuf.join('');
+      sideBuf = [];
+      sideBufBytes = 0;
       chain = chain
         .then(async () => {
-          // The dir already exists on the file-writer path; a session with an injected frame
-          // writer may have none, so create it lazily rather than losing that session's stream.
-          try { mkdirSync(dirname(filePath), { recursive: true }); } catch { /* best-effort */ }
-          await appendFile(filePath, line, 'utf8');
+          if (!dirEnsured) {
+            // The dir already exists on the file-writer path; a session with an injected frame
+            // writer may have none, so create it lazily once rather than per audio frame.
+            try {
+              mkdirSync(dirname(filePath), { recursive: true });
+              dirEnsured = true;
+            } catch { /* best-effort; retry next flush */ }
+          }
+          await appendFile(filePath, chunk, 'utf8');
         })
         .catch((e) => { if (faults++ < 5) log(`${part} write failed: ${String(e)}`); });
+      return chain;
+    };
+
+    const push = override ?? ((line: string): void => {
+      sideBuf.push(line);
+      sideBufBytes += line.length;
+      if (sideBufBytes >= maxBuffer) void flushSidecar();
     });
     return {
       count: () => count,
-      drain: (): Promise<void> => chain,
+      flush: flushSidecar,
+      drain: (): Promise<void> => flushSidecar(),
       /** Admit one record against the cap and write it (with the mini-header first). */
       write(record: unknown): void {
-        if (!writer || capped) return;
+        if (!writer || capped || closed) return;
         try {
           const line = JSON.stringify(record) + '\n';
           if (!headerWritten) {
@@ -535,12 +536,21 @@ export function createCaptureSignalRecorder(inv: Invocation, opts: RecorderOptio
   const csrcSidecar = makeSidecar('csrc', csrcPath, opts.csrcWriter);
   const observationSidecar = makeSidecar('observations', observationsPath, opts.observationWriter);
 
+  const flushAll = (): void => {
+    void flush();
+    void captionSidecar.flush();
+    void csrcSidecar.flush();
+    void observationSidecar.flush();
+  };
+  const timer = writer ? setInterval(flushAll, opts.flushMs ?? DEFAULT_FLUSH_MS) : null;
+  timer?.unref?.();
+
   let hints = 0;
   const sink: CaptureSignalSink = {
     // The mixed lane's speaker hints arrive out-of-band; without them a replay of this session
     // has audio but no way to attribute it (the gmeet lane binds its name onto the frame instead).
     captureHint(hint: HintEvent): void {
-      if (!writer || capped) return;
+      if (!writer || capped || closed) return;
       try {
         const line = JSON.stringify(hint) + '\n';
         if (!admit(line)) return;
@@ -551,13 +561,18 @@ export function createCaptureSignalRecorder(inv: Invocation, opts: RecorderOptio
       } catch { /* must never throw into capture */ }
     },
     captureFrame(frame: CapturedFrame): void {
-      if (!writer || capped) return;
+      if (!writer || capped || closed) return;
       try {
         // The bridge tap supplies seq/rms; derive them here if a caller doesn't (ports.ts).
+        const derivedRms = frame.rms ?? (() => {
+          const raw = Buffer.from(frame.pcm, 'base64');
+          const alignedLen = raw.byteLength - (raw.byteLength % 4);
+          return rmsOf(new Float32Array(raw.buffer.slice(raw.byteOffset, raw.byteOffset + alignedLen)));
+        })();
         const full = {
           ...frame,
           seq: frame.seq ?? seq,
-          rms: frame.rms ?? rmsOf(new Float32Array(Buffer.from(frame.pcm, 'base64').buffer)),
+          rms: derivedRms,
         };
         const line = JSON.stringify(full) + '\n';
         // Gate BEFORE advancing seq, so the seq counter never skips numbers a replay would read as
@@ -586,7 +601,6 @@ export function createCaptureSignalRecorder(inv: Invocation, opts: RecorderOptio
 
   if (writer) signalEvent('tape-started', { path, max_bytes: maxBytes, platform: inv.platform });
 
-  let closed = false;
   return {
     sink,
     path,

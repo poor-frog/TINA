@@ -407,6 +407,22 @@ function collectRtcAudioStreams(regs: GmeetHookRegistry[]): {
 }
 
 /**
+ * Collect fallback streams for ONE specific anchored fallback tier so a higher-priority tier
+ * becoming non-empty later (e.g. a join chime in `webaudio` or a paused `<video>` in `detached`)
+ * can never shadow newly arriving late-joiner streams on the anchored tier.
+ */
+export function collectGmeetFallbackStreamsFor(
+  source: Exclude<GmeetAudioSourceKind, 'dom' | 'none'>,
+): MediaStream[] {
+  const regs = getRegistries();
+  if (regs.length === 0) return [];
+  if (source === 'detached') return collectDetachedLiveStreams(regs);
+  if (source === 'webaudio') return collectWebAudioDestStreams(regs).streams;
+  if (source === 'rtc') return collectRtcAudioStreams(regs).streams;
+  return [];
+}
+
+/**
  * Select the best non-DOM fallback audio streams in strict priority order:
  *   1. `detached` — off-DOM `HTMLMediaElement.srcObject` assignments (`new Audio()`).
  *   2. `webaudio` — page `AudioContext.destination` tees (catches WASM NetEq / AudioWorklet).

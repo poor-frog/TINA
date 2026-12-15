@@ -14,6 +14,18 @@ import { log } from './log.js';
 const here = dirname(fileURLToPath(import.meta.url));
 let phrases: Set<string> | null = null;
 
+/** Normalize both phrase-list entries and ASR output symmetrically (NFC, Turkish İ, Spanish ¡/¿, ASCII + CJK punctuation). */
+function normalizePhrase(raw: string): string {
+  return raw
+    .normalize('NFC')
+    .trim()
+    .toLowerCase()
+    .replace(/i\u0307/g, 'i')
+    .replace(/^[¡¿]+/g, '')
+    .replace(/[.!?…。！？]+$/g, '')
+    .trim();
+}
+
 function loadPhrases(): Set<string> {
   if (phrases) return phrases;
   phrases = new Set();
@@ -26,7 +38,10 @@ function loadPhrases(): Set<string> {
         const content = readFileSync(join(dir, file), 'utf-8');
         for (const line of content.split('\n')) {
           const t = line.trim();
-          if (t && !t.startsWith('#')) phrases.add(t.toLowerCase());
+          if (t && !t.startsWith('#')) {
+            const norm = normalizePhrase(t);
+            if (norm) phrases.add(norm);
+          }
         }
       }
     }
@@ -44,29 +59,40 @@ export function isHallucination(text: string): boolean {
   if (!text?.trim()) return true;
 
   const trimmed = text.trim();
-  const lower = trimmed.toLowerCase();
-
-  // Known phrase (exact match, then retry with normalized punctuation)
-  const db = loadPhrases();
-  if (db.has(lower)) return true;
-  const stripped = lower.replace(/[.!?…]+$/g, '').replace(/\.{2,}$/g, '');
-  if (stripped !== lower && db.has(stripped)) return true;
-  if (stripped !== lower && db.has(stripped + '...')) return true;
-  if (stripped !== lower && db.has(stripped + '.')) return true;
 
   // Length alone cannot distinguish a real short reply from ASR junk.
   if (!/[\p{L}\p{N}]/u.test(trimmed)) return true;
+
+  // Known phrase — symmetric normalization on both list entries and ASR text.
+  const db = loadPhrases();
+  const normalized = normalizePhrase(trimmed);
+  if (normalized && db.has(normalized)) return true;
+
   const words = trimmed.split(/\s+/);
 
-  // Repetition loop: same 3-6 word phrase repeated 3+ times
+  // Repetition loop: same 3-6 word phrase repeated 3+ consecutive times starting at any offset.
   if (words.length >= 9) {
-    for (let len = 3; len <= 6; len++) {
-      const phrase = words.slice(0, len).join(' ').toLowerCase();
-      let count = 0;
-      for (let i = 0; i <= words.length - len; i += len) {
-        if (words.slice(i, i + len).join(' ').toLowerCase() === phrase) count++;
+    const cleanWords = words
+      .map((w) =>
+        w.normalize('NFC').toLowerCase().replace(/i\u0307/g, 'i').replace(/^[¡¿,.!?…:;'"()[\]«»。！？]+|[,.!?…:;'"()[\]«»。！？]+$/g, ''),
+      )
+      .filter(Boolean);
+    if (cleanWords.length >= 9) {
+      for (let len = 3; len <= 6; len++) {
+        for (let start = 0; start <= cleanWords.length - len * 3; start++) {
+          const phrase = cleanWords.slice(start, start + len).join(' ');
+          if (!phrase.trim()) continue;
+          let count = 1;
+          for (let i = start + len; i <= cleanWords.length - len; i += len) {
+            if (cleanWords.slice(i, i + len).join(' ') === phrase) {
+              count++;
+              if (count >= 3) return true;
+            } else {
+              break;
+            }
+          }
+        }
       }
-      if (count >= 3) return true;
     }
   }
 

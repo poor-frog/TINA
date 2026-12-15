@@ -25,6 +25,8 @@ export const TRANSCRIPTION_STREAM = 'transcription_segments';
 export const mutableChannel = (meetingId: string | number): string => `tc:meeting:${meetingId}:mutable`;
 
 export const DEFAULT_MAX_PENDING_TRANSCRIPT_OPERATIONS = 256;
+export const DEFAULT_OPERATION_TIMEOUT_MS = 10_000;
+export const DEFAULT_FLUSH_TIMEOUT_MS = 5_000;
 
 /** The minimal redis surface the sink needs — injected so the adapter is offline-provable. */
 export interface RedisTranscriptClient {
@@ -49,6 +51,10 @@ export interface RedisTranscriptSinkOptions {
   liveEnvelope?: 'segment' | 'speaker-snapshot';
   /** Maximum queued Redis operations waiting behind the active write. */
   maxPendingOperations?: number;
+  /** Per-operation timeout (ms) so an unreachable/reconnecting Redis cannot wedge drainQueue forever. */
+  operationTimeoutMs?: number;
+  /** Default flush() ceiling (ms) so bot teardown cannot deadlock if Redis is down. */
+  flushTimeoutMs?: number;
   /** One live, content-free notice when an egress backlog first coalesces or rejects work. */
   onQueuePressure?: (stats: TranscriptEgressStats) => void;
 }
@@ -63,8 +69,8 @@ export interface TranscriptEgressStats {
 }
 
 export interface RedisTranscriptSink extends TranscriptSink {
-  /** Resolve after all writes accepted before the call have drained. */
-  flush(): Promise<void>;
+  /** Resolve after all writes accepted before the call have drained, or when `timeoutMs` expires. */
+  flush(timeoutMs?: number): Promise<void>;
   /** Snapshot queue pressure counters for the composition root's operational log. */
   egressStats(): TranscriptEgressStats;
 }
@@ -78,18 +84,26 @@ export function createRedisTranscriptSink(opts: RedisTranscriptSinkOptions): Red
   if (!Number.isSafeInteger(maxPendingOperations) || maxPendingOperations < 1) {
     throw new RangeError('transcript egress maxPendingOperations must be a positive safe integer');
   }
+  const operationTimeoutMs = opts.operationTimeoutMs ?? DEFAULT_OPERATION_TIMEOUT_MS;
+  const defaultFlushTimeoutMs = opts.flushTimeoutMs ?? DEFAULT_FLUSH_TIMEOUT_MS;
+  if (!Number.isFinite(operationTimeoutMs) || operationTimeoutMs < 0) {
+    throw new RangeError('transcript egress operationTimeoutMs must be a non-negative finite number');
+  }
+  if (!Number.isFinite(defaultFlushTimeoutMs) || defaultFlushTimeoutMs < 0) {
+    throw new RangeError('transcript egress flushTimeoutMs must be a non-negative finite number');
+  }
   const channel = mutableChannel(meetingId);
   const pendingBySpeakerKey = new Map<string, Map<string, TranscriptSegment>>();
   type OperationKind = 'draft' | 'final' | 'retract';
   type QueuedOperation = {
     kind: OperationKind;
     keys: string[];
-    run: () => Promise<void>;
+    run: (isExpired: () => boolean) => Promise<void>;
     resolve: () => void;
     reject: (error: unknown) => void;
   };
   const queue: QueuedOperation[] = [];
-  const flushWaiters: Array<() => void> = [];
+  const flushWaiters = new Set<() => void>();
   let draining = false;
   let inFlight = false;
   let coalescedDrafts = 0;
@@ -97,12 +111,40 @@ export function createRedisTranscriptSink(opts: RedisTranscriptSinkOptions): Red
   let peakPendingOperations = 0;
   let pressureReported = false;
 
+  function runWithTimeout(fn: (isExpired: () => boolean) => Promise<void>): Promise<void> {
+    if (operationTimeoutMs === 0) return fn(() => false);
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      let expired = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        expired = true;
+        reject(new Error(`transcript redis operation timed out after ${operationTimeoutMs}ms`));
+      }, operationTimeoutMs);
+      fn(() => expired).then(
+        () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve();
+        },
+        (err) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          reject(err);
+        },
+      );
+    });
+  }
+
   async function drainQueue(): Promise<void> {
     while (queue.length > 0) {
       const operation = queue.shift()!;
       inFlight = true;
       try {
-        await operation.run();
+        await runWithTimeout(operation.run);
         operation.resolve();
       } catch (error) {
         operation.reject(error);
@@ -116,7 +158,10 @@ export function createRedisTranscriptSink(opts: RedisTranscriptSinkOptions): Red
       return;
     }
     pressureReported = false;
-    for (const resolve of flushWaiters.splice(0)) resolve();
+    for (const resolve of Array.from(flushWaiters)) {
+      flushWaiters.delete(resolve);
+      resolve();
+    }
   }
 
   function startDrain(): void {
@@ -125,15 +170,35 @@ export function createRedisTranscriptSink(opts: RedisTranscriptSinkOptions): Red
     void drainQueue();
   }
 
-  function flush(): Promise<void> {
+  function flush(timeoutMs = defaultFlushTimeoutMs): Promise<void> {
     if (!draining && queue.length === 0) return Promise.resolve();
-    return new Promise<void>((resolve) => { flushWaiters.push(resolve); });
+    return new Promise<void>((resolve) => {
+      let done = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        if (timer !== undefined) clearTimeout(timer);
+        flushWaiters.delete(finish);
+        resolve();
+      };
+      flushWaiters.add(finish);
+      if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+        timer = setTimeout(() => {
+          console.error(
+            `[bot] transcript egress flush timed out after ${timeoutMs}ms ` +
+            `(${queue.length} queued, inFlight=${inFlight}) — continuing teardown`,
+          );
+          finish();
+        }, timeoutMs);
+      }
+    });
   }
 
   function enqueue(
     kind: OperationKind,
     keys: string[],
-    createRun: () => () => Promise<void>,
+    createRun: () => (isExpired: () => boolean) => Promise<void>,
   ): Promise<void> {
     const keySet = new Set(keys);
     const superseded: number[] = [];
@@ -148,7 +213,7 @@ export function createRedisTranscriptSink(opts: RedisTranscriptSinkOptions): Red
       return Promise.reject(new Error(`transcript egress queue full (${maxPendingOperations} pending operations)`));
     }
 
-    let run: () => Promise<void>;
+    let run: (isExpired: () => boolean) => Promise<void>;
     try {
       run = createRun();
     } catch (error) {
@@ -228,8 +293,10 @@ export function createRedisTranscriptSink(opts: RedisTranscriptSinkOptions): Red
     const kind: OperationKind = segment.completed ? 'final' : 'draft';
     return enqueue(kind, [segment.segment_id], () => {
       const liveMessage = liveMessageFor(segment);
-      return async () => {
+      return async (isExpired) => {
         await client.xAdd(TRANSCRIPTION_STREAM, '*', { payload });
+        // Do not publish a stale live snapshot out of order if xAdd resolved after operationTimeoutMs.
+        if (isExpired()) return;
         // Leg 2: live mutable channel → gateway → dashboard.
         await client.publish(channel, liveMessage);
       };
@@ -258,7 +325,7 @@ export function createRedisTranscriptSink(opts: RedisTranscriptSinkOptions): Red
   /** Withdraw previously-published segments by id (a superseded/over-extended pending draft). Rides the
    *  SAME durable stream as `publish` so it's ordered with the segments it retracts — the collector
    *  deletes those rows and forwards a `retract` marker; the mutable channel carries it live too. */
-  function prepareRetract(segmentIds: string[]): () => Promise<void> {
+  function prepareRetract(segmentIds: string[]): (isExpired: () => boolean) => Promise<void> {
     // Snapshot bookkeeping happens HERE — before any await — so an interleaved publish() cannot
     // capture a pending set that still holds a retracted id.
     const changed = liveEnvelope === 'segment' ? [] : withdrawFromPending(segmentIds);
@@ -269,27 +336,29 @@ export function createRedisTranscriptSink(opts: RedisTranscriptSinkOptions): Red
     const retractMessage = JSON.stringify({
       type: 'transcript_retract', meeting: { id: meetingId }, segment_ids: segmentIds,
     });
-    return async () => {
+    return async (isExpired) => {
       await client.xAdd(TRANSCRIPTION_STREAM, '*', { payload });
+      if (isExpired()) return;
 
-    // The withdrawal itself is announced on the mutable channel in BOTH envelopes. A retracted id
-    // may live in no pending map at all — a timeout-promoted draft that a later ownership check
-    // rejects is a confirmed row — and a snapshot republish can only ever withdraw pending ones.
-    // The `transcript_retract` message is the id-addressed withdrawal that reaches both lanes.
-    await client.publish(channel, retractMessage);
-    if (liveEnvelope === 'segment') return;
+      // The withdrawal itself is announced on the mutable channel in BOTH envelopes. A retracted id
+      // may live in no pending map at all — a timeout-promoted draft that a later ownership check
+      // rejects is a confirmed row — and a snapshot republish can only ever withdraw pending ones.
+      // The `transcript_retract` message is the id-addressed withdrawal that reaches both lanes.
+      await client.publish(channel, retractMessage);
+      if (liveEnvelope === 'segment' || isExpired()) return;
 
-    // The Dashboard consumes full-replace pending snapshots, so every key the withdrawal touched
-    // republishes its set. The set is read HERE, at publish time, not captured at withdrawal time:
-    // a draft published for the same key while this call sat on the durable XADD belongs in the
-    // snapshot, and either ordering of the two messages then leaves the same correct pending set.
-    for (const speakerKey of changed) {
-      const pending = pendingBySpeakerKey.get(speakerKey);
-      await client.publish(channel, JSON.stringify({
-        type: 'transcript', meeting: { id: meetingId }, speaker: speakerKey,
-        confirmed: [], pending: pending ? [...pending.values()] : [],
-      }));
-    }
+      // The Dashboard consumes full-replace pending snapshots, so every key the withdrawal touched
+      // republishes its set. The set is read HERE, at publish time, not captured at withdrawal time:
+      // a draft published for the same key while this call sat on the durable XADD belongs in the
+      // snapshot, and either ordering of the two messages then leaves the same correct pending set.
+      for (const speakerKey of changed) {
+        if (isExpired()) return;
+        const pending = pendingBySpeakerKey.get(speakerKey);
+        await client.publish(channel, JSON.stringify({
+          type: 'transcript', meeting: { id: meetingId }, speaker: speakerKey,
+          confirmed: [], pending: pending ? [...pending.values()] : [],
+        }));
+      }
     };
   }
 

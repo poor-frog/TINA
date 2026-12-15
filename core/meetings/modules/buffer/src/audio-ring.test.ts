@@ -48,6 +48,31 @@ assert.deepEqual([...pool.read('session','mic',0,1).samples!],[1]);
 assert.deepEqual([...pool.read('session','system',0,1).samples!],[9]);
 assert.equal(pool.stats.bytes,42);pool.release('session');assert.equal(pool.stats.sources,0);
 assert.equal(pool.append({...frame(0,[7]),session:'other'}).frame!.samples[0],7);
+// P0 #2 regression: idle source eviction frees slots for new channels after idleEvictMs while active sources stay protected.
+const churnPool=new AudioTimelinePool(2,5,10,1000);
+churnPool.append(frame(0,[1],1000));
+churnPool.append({...frame(0,[2],1200),source:'ch-1'});
+// Active concurrent 3rd source within idleEvictMs still emits source-limit.
+assert.equal(churnPool.append({...frame(0,[3],1500),source:'ch-2'}).events[0].kind,'source-limit');
+// After 'mic' has been idle >= 1000 ms (2100 - 1000 >= 1000), 'ch-2' evicts 'mic' and is accepted!
+const evictedIn=churnPool.append({...frame(0,[3],2100),source:'ch-2'});
+assert.equal(evictedIn.frame!.samples[0],3);
+assert.equal(churnPool.stats.sources,2);
+assert.equal(churnPool.read('session','mic',0,1).samples,null,'oldest idle source was evicted');
+assert.deepEqual([...churnPool.read('session','ch-1',0,1).samples!],[2],'newer source survived');
+assert.deepEqual([...churnPool.read('session','ch-2',0,1).samples!],[3],'new source stored');
+// Explicit releaseSource frees one channel without disturbing sibling channels.
+churnPool.releaseSource('session','ch-1');
+assert.equal(churnPool.stats.sources,1);
+assert.deepEqual([...churnPool.read('session','ch-2',0,1).samples!],[3]);
+// Gói A Review P1-4: invalid idleEvictMs rejected; malformed new-source frame must NOT evict a healthy idle ring.
+assert.throws(()=>new AudioTimelinePool(2,5,10,-1));
+assert.throws(()=>new AudioTimelinePool(2,5,10,Number.NaN));
+const safePool=new AudioTimelinePool(1,5,10,500);
+safePool.append(frame(0,[4],1000));
+assert.throws(()=>safePool.append({...frame(0,[],2000),source:'bad-empty'}));
+assert.equal(safePool.stats.sources,1,'malformed frame must not evict existing idle ring');
+assert.deepEqual([...safePool.read('session','mic',0,1).samples!],[4],'healthy idle ring preserved after malformed append');
 // Independent readers can replay the same onset/overlap without moving each other's position.
 const context=new AudioRing(10,10);context.append(frame(0,[0,1,2,3,4,5,6,7,8,9]));
 assert.deepEqual([...context.read(0,6).samples!],[0,1,2,3,4,5]);

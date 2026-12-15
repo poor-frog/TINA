@@ -136,6 +136,27 @@ async function main(): Promise<void> {
       raced === 'returned', String(raced));
   }
 
+  // ── Gói A Review P0-2a: open socket whose quit() hangs mid-session (node-redis v4 reconnecting)
+  //    must be bounded by quitSettleMs and fall back to disconnect() instead of hanging teardown.
+  {
+    let disconnectCalls = 0;
+    const hungQuitClient: LazyConnectable = {
+      connect() { return Promise.resolve(); },
+      quit() { return new Promise<void>(() => { /* hangs waiting for unreachable server */ }); },
+      disconnect() { disconnectCalls++; return Promise.resolve(); },
+      get isOpen() { return true; },
+    };
+    const lazy = makeLazyConnect(hungQuitClient, { quitSettleMs: 25 });
+    await lazy.ensure();
+    const t0 = Date.now();
+    await lazy.quit();
+    const elapsed = Date.now() - t0;
+    check('lazy: quit() bounds a hung client.quit() on an open reconnecting socket',
+      elapsed < 250, `elapsed=${elapsed}ms`);
+    check('lazy: timed-out client.quit() falls back to client.disconnect()',
+      disconnectCalls === 1, `disconnectCalls=${disconnectCalls}`);
+  }
+
   if (failed) { console.error(`\n❌ redis-lazy-connect (L3): ${failed} check(s) FAILED.`); process.exit(1); }
   console.log('\n✅ redis-lazy-connect (L3): concurrent first-use callers share one connect (no "Socket already opened" race); failed connect retries; quit settles in-flight, is bounded against a pending-forever connect, and guards isOpen.');
 }

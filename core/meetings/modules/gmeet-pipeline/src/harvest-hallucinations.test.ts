@@ -56,10 +56,10 @@ const got2 = await harvest(flaky, ['ja', 'en'], corpus.slice(0, 1), { onError: (
 check('a failing language is isolated (en still harvested)', got2.get('en')?.has('boom') === true);
 check('the failure was reported, not swallowed', errs === 1);
 
-// Rendered file: provenance header + sorted, deduped phrases.
-const body = renderHarvestFile('ja', ['b', 'a', 'a', ' a '], { model: 'large-v3', date: '2026-07-14', url: 'https://x' });
+// Rendered file: provenance header + sorted, deduped phrases (newlines sanitized to single line).
+const body = renderHarvestFile('ja', ['b', 'a', 'a', ' a ', 'line1\nline2'], { model: 'large-v3', date: '2026-07-14', url: 'https://x' });
 check('rendered file has a GENERATED provenance header', body.includes('GENERATED') && body.includes('large-v3'));
-check('rendered phrases are sorted + deduped', body.trimEnd().endsWith('a\nb'));
+check('rendered phrases are sorted, deduped, and single-line sanitized', body.trimEnd().endsWith('a\nb\nline1 line2'));
 
 if (failed) { console.error(`\n❌ harvest-hallucinations: ${failed} checks FAILED.`); process.exit(1); }
 console.log('\n✅ harvest-hallucinations: language set, non-speech corpus, sweep, dedup, and rendering all correct.');

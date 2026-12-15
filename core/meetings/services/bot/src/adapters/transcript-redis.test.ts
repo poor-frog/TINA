@@ -268,6 +268,58 @@ async function main(): Promise<void> {
       JSON.stringify(pressureEvents));
   }
 
+  // ── P0 #9 regression: hung Redis never deadlocks drainQueue or teardown flush() ──
+  {
+    const neverClient: RedisTranscriptClient = {
+      xAdd() { return new Promise(() => { /* simulates offline node-redis v4 reconnect hang */ }); },
+      publish() { return new Promise(() => { /* never */ }); },
+    };
+    const sink = createRedisTranscriptSink({
+      client: neverClient,
+      meetingId: 99,
+      operationTimeoutMs: 40,
+      flushTimeoutMs: 30,
+    });
+    const opRejected = sink.publish(seg).then(() => false, (e) => /timed out/i.test(String(e)));
+    const t0 = Date.now();
+    await sink.flush(25);
+    const flushMs = Date.now() - t0;
+    check('P0 #9: flush(timeoutMs) returns promptly instead of deadlocking teardown when Redis hangs',
+      flushMs < 200, `flushMs=${flushMs}`);
+    check('P0 #9: hung Redis operation rejects via operationTimeoutMs instead of wedging queue forever',
+      await opRejected === true);
+  }
+
+  // ── Gói A Review P0-2b & P2-2: late xAdd after timeout never publishes stale snapshot; invalid timeouts throw RangeError ──
+  {
+    let resolveLateXadd!: () => void;
+    let latePublishCalls = 0;
+    const lateClient: RedisTranscriptClient = {
+      xAdd() { return new Promise<string>((resolve) => { resolveLateXadd = () => resolve('late-1'); }); },
+      publish() { latePublishCalls++; return Promise.resolve(1); },
+    };
+    const sink = createRedisTranscriptSink({
+      client: lateClient,
+      meetingId: 100,
+      operationTimeoutMs: 25,
+      flushTimeoutMs: 25,
+    });
+    const timedOut = await sink.publish(seg).then(() => false, (e) => /timed out/i.test(String(e)));
+    check('P0-2b: stalled xAdd rejects via operationTimeoutMs', timedOut === true);
+    resolveLateXadd();
+    await new Promise((r) => setTimeout(r, 10));
+    check('P0-2b: late-resolving xAdd after timeout does NOT emit out-of-order client.publish()',
+      latePublishCalls === 0, `latePublishCalls=${latePublishCalls}`);
+
+    let threwOp = false;
+    try { createRedisTranscriptSink({ client: lateClient, meetingId: 1, operationTimeoutMs: -5 }); }
+    catch (e) { threwOp = e instanceof RangeError; }
+    let threwFlush = false;
+    try { createRedisTranscriptSink({ client: lateClient, meetingId: 1, flushTimeoutMs: Number.NaN }); }
+    catch (e) { threwFlush = e instanceof RangeError; }
+    check('P2-2: invalid operationTimeoutMs / flushTimeoutMs throw RangeError', threwOp && threwFlush);
+  }
+
   if (failed) { console.error(`\n❌ transcript-redis (L3): ${failed} check(s) FAILED.`); process.exit(1); }
   console.log('\n✅ transcript-redis (L3): XADDs the transcription_segments stream + PUBLISHes tc:meeting:{id}:mutable, payload round-trips a schema-valid transcript.v1 segment.');
 }

@@ -98,21 +98,78 @@ export class AudioRing {
 /** One host budget across sessions, not an unbounded map per socket. */
 export class AudioTimelinePool {
   private sources = new Map<string, AudioRing>();
-  constructor(readonly maxSources=16, readonly capacity=16000*30, readonly sampleRate=16000) {
+  private lastCaptureMs = new Map<string, number>();
+  private lastSeq = new Map<string, number>();
+  private touchSeq = 0;
+  readonly idleEvictMs: number;
+  constructor(readonly maxSources=16, readonly capacity=16000*30, readonly sampleRate=16000, idleEvictMs?: number) {
     if (!Number.isSafeInteger(maxSources) || maxSources<1) throw new Error('Invalid source limit');
+    const resolvedIdle = idleEvictMs ?? Math.max(1000, Math.round((capacity / sampleRate) * 1000));
+    if (!Number.isFinite(resolvedIdle) || resolvedIdle < 0) throw new Error('Invalid idle eviction window');
+    this.idleEvictMs = resolvedIdle;
   }
   private key(session:string,source:string):string { return JSON.stringify([session,source]); }
+  private findIdleVictim(nowCaptureMs: number): string | null {
+    let victimKey: string | null = null;
+    let victimCaptureMs = Infinity;
+    let victimSeq = Infinity;
+    for (const [k, lastMs] of this.lastCaptureMs) {
+      if (Number.isFinite(nowCaptureMs) && Number.isFinite(lastMs) && nowCaptureMs - lastMs >= this.idleEvictMs) {
+        const seq = this.lastSeq.get(k) ?? Infinity;
+        if (lastMs < victimCaptureMs || (lastMs === victimCaptureMs && seq < victimSeq)) {
+          victimKey = k;
+          victimCaptureMs = lastMs;
+          victimSeq = seq;
+        }
+      }
+    }
+    return victimKey;
+  }
   append(frame:AudioFrame): {frame:TimedAudio|null;events:AudioTimelineEvent[]} {
     const key=this.key(frame.session,frame.source);
     let ring=this.sources.get(key);
     if (!ring) {
-      if (this.sources.size>=this.maxSources) return {frame:null,events:[{session:frame.session,source:frame.source,kind:'source-limit',startSample:frame.startSample??0,endSample:(frame.startSample??0)+frame.samples.length}]};
+      let victimKey: string | null = null;
+      if (this.sources.size >= this.maxSources) {
+        victimKey = this.findIdleVictim(frame.captureMs);
+        if (!victimKey) {
+          return {frame:null,events:[{session:frame.session,source:frame.source,kind:'source-limit',startSample:frame.startSample??0,endSample:(frame.startSample??0)+frame.samples.length}]};
+        }
+      }
+      // Validate the new frame before evicting any existing source so a malformed frame never destroys a healthy ring.
       ring=new AudioRing(this.capacity,this.sampleRate);
-      const result=ring.append(frame);this.sources.set(key,ring);return result;
+      const result=ring.append(frame);
+      if (victimKey) {
+        this.sources.delete(victimKey);
+        this.lastCaptureMs.delete(victimKey);
+        this.lastSeq.delete(victimKey);
+      }
+      this.sources.set(key,ring);
+      this.lastCaptureMs.set(key,frame.captureMs);
+      this.lastSeq.set(key,++this.touchSeq);
+      return result;
     }
-    return ring.append(frame);
+    const result=ring.append(frame);
+    const prevMs=this.lastCaptureMs.get(key);
+    this.lastCaptureMs.set(key,prevMs===undefined?frame.captureMs:Math.max(prevMs,frame.captureMs));
+    this.lastSeq.set(key,++this.touchSeq);
+    return result;
   }
   read(session:string,source:string,start:number,end:number) { return this.sources.get(this.key(session,source))?.read(start,end) ?? {samples:null,missing:[{startSample:start,endSample:end}],captureMs:null}; }
-  release(session:string):void { for (const key of this.sources.keys()) if (JSON.parse(key)[0]===session) this.sources.delete(key); }
+  releaseSource(session:string,source:string):void {
+    const key=this.key(session,source);
+    this.sources.delete(key);
+    this.lastCaptureMs.delete(key);
+    this.lastSeq.delete(key);
+  }
+  release(session:string):void {
+    for (const key of Array.from(this.sources.keys())) {
+      if (JSON.parse(key)[0]===session) {
+        this.sources.delete(key);
+        this.lastCaptureMs.delete(key);
+        this.lastSeq.delete(key);
+      }
+    }
+  }
   get stats() { return {sources:this.sources.size,maxSources:this.maxSources,capacitySamples:this.capacity,sampleRate:this.sampleRate,bytes:[...this.sources.values()].reduce((n,r)=>n+r.bytes,0)}; }
 }

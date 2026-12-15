@@ -175,5 +175,161 @@ check("below the confidence floor → UNKNOWN (leak-free, never a guess)", b2.na
   }
 }
 
+// Regression (P0 #2): multiple streams share ONE AudioContext, and track 'ended' tears down nodes & closes ctx when last ends.
+{
+  const g = globalThis as any;
+  let createdCtx = 0;
+  let closedCtx = 0;
+  let disconnectedSources = 0;
+  let disconnectedNodes = 0;
+
+  class Track {
+    readyState: 'live' | 'ended' = 'live';
+    private onEnd: Array<() => void> = [];
+    constructor(public id: string) {}
+    addEventListener(ev: string, fn: () => void) { if (ev === 'ended') this.onEnd.push(fn); }
+    end() { this.readyState = 'ended'; for (const fn of this.onEnd) fn(); }
+  }
+  class Stream {
+    constructor(public id: string, public track: Track) {}
+    getAudioTracks() { return [this.track]; }
+  }
+  class SharedCtx {
+    state: 'running' | 'closed' = 'running';
+    destination = {};
+    audioWorklet = { addModule: async () => {} };
+    constructor() { createdCtx++; }
+    resume() { return Promise.resolve(); }
+    close() { if (this.state !== 'closed') { this.state = 'closed'; closedCtx++; } return Promise.resolve(); }
+    createMediaStreamSource() {
+      return { connect() {}, disconnect() { disconnectedSources++; } };
+    }
+  }
+  class Worklet {
+    port = { onmessage: null as any };
+    connect() {}
+    disconnect() { disconnectedNodes++; }
+  }
+
+  g.AudioContext = SharedCtx;
+  g.AudioWorkletNode = Worklet;
+  g.MediaStream = Stream;
+  const tracks = [new Track('t1'), new Track('t2'), new Track('t3'), new Track('t4'), new Track('t5')];
+  const streams = tracks.map((t, i) => new Stream(`s-${i}`, t));
+  g.document = { querySelectorAll: () => streams.map((s) => ({ paused: false, srcObject: s })) };
+
+  const capture = createGmeetCapture({ onAudio: () => {}, rescanMs: 60000 });
+  try {
+    await capture.start();
+    await new Promise((r) => setTimeout(r, 10));
+    check('5 simultaneous streams share ONE AudioContext (no per-stream context leak)',
+      createdCtx === 1 && capture.streamCount() === 5);
+
+    tracks[0].end();
+    check('ending 1 track disconnects its source & worklet while keeping shared AudioContext open',
+      capture.streamCount() === 4 && disconnectedSources === 1 && disconnectedNodes === 1 && closedCtx === 0);
+
+    for (let i = 1; i < tracks.length; i++) tracks[i].end();
+    check('ending all tracks disconnects every node and closes the idle shared AudioContext',
+      capture.streamCount() === 0 && disconnectedSources === 5 && disconnectedNodes === 5 && closedCtx === 1);
+  } finally {
+    capture.stop();
+  }
+}
+
+// Regression (Gói A Review P1-1): ended tracks rejected, empty stream.id deduped on rescan, failed DOM promotion recovers fallback same tick.
+{
+  const g = globalThis as any;
+  let createdCtx = 0;
+  let rescanCb: (() => void) | null = null;
+  const origSetInterval = g.setInterval;
+  const origClearInterval = g.clearInterval;
+  g.setInterval = (fn: () => void) => { rescanCb = fn; return 777; };
+  g.clearInterval = () => {};
+
+  class Track {
+    constructor(public id: string, public readyState: 'live' | 'ended' = 'live') {}
+    addEventListener() {}
+  }
+  class Stream {
+    constructor(public id: string, public tracks: Track[]) {}
+    getAudioTracks() { return this.tracks; }
+  }
+  class Ctx {
+    state: 'running' | 'closed' = 'running';
+    destination = {};
+    audioWorklet = { addModule: async () => {} };
+    constructor() { createdCtx++; }
+    resume() { return Promise.resolve(); }
+    close() { this.state = 'closed'; return Promise.resolve(); }
+    createMediaStreamSource(s: any) {
+      if (s?.failConnect) throw new Error('DOM element stream unusable');
+      return { connect() {}, disconnect() {} };
+    }
+  }
+  class Worklet { port = { onmessage: null as any }; connect() {} disconnect() {} }
+
+  g.AudioContext = Ctx;
+  g.AudioWorkletNode = Worklet;
+  g.MediaStream = Stream;
+
+  // 1) Already-ended track is rejected without opening AudioContext; empty stream.id is NOT duplicated on rescan.
+  const endedOnlyStream = new Stream('ended-only', [new Track('t-dead', 'ended')]);
+  const emptyIdStream = new Stream('', [new Track('t-anon-1', 'live')]);
+  let domList: any[] = [
+    { paused: false, srcObject: endedOnlyStream },
+    { paused: false, srcObject: emptyIdStream },
+  ];
+  g.document = { querySelectorAll: () => domList };
+
+  const capture = createGmeetCapture({ onAudio: () => {}, findRetries: 1, findDelayMs: 1, rescanMs: 60000 });
+  try {
+    await capture.start();
+    await new Promise((r) => setTimeout(r, 10));
+    check('P1-1: stream with only ended track is rejected and live empty-id stream attaches once',
+      capture.streamCount() === 1 && createdCtx === 1);
+    rescanCb?.();
+    rescanCb?.();
+    check('P1-1: rescan does not double-connect a stream with empty stream.id',
+      capture.streamCount() === 1);
+  } finally {
+    capture.stop();
+  }
+
+  // 2) Failed DOM promotion during rescan falls through in the same tick to re-connect fallback.
+  const rtcStream = new Stream('rtc-live-1', [new Track('t-rtc-1', 'live')]);
+  const badDomStream: any = new Stream('bad-dom-1', [new Track('t-bad-dom', 'live')]);
+  badDomStream.failConnect = true;
+  domList = [];
+  const prevHook = g.__tinaGmeetAudioHook;
+  g.__tinaGmeetAudioHook = {
+    installed: true,
+    detached: new Map(),
+    webAudioByCtx: new WeakMap(),
+    webAudioList: [],
+    rtcPeerConnections: new Set(),
+    rtcTracks: new Map([['t-rtc-1', { track: rtcStream.tracks[0], stream: rtcStream, pc: {} }]]),
+    getFallbackStreams: () => [rtcStream],
+    inspect: () => ({}),
+  };
+  const capture2 = createGmeetCapture({ onAudio: () => {}, findRetries: 2, findDelayMs: 1, rescanMs: 60000 });
+  try {
+    await capture2.start();
+    await new Promise((r) => setTimeout(r, 10));
+    check('P1-1: starts on rtc fallback when DOM is empty', capture2.streamCount() === 1);
+    // Unusable DOM element appears: promotion tears down rtc, DOM connect throws, same tick recovers rtc fallback!
+    domList = [{ paused: false, srcObject: badDomStream }];
+    rescanCb?.();
+    check('P1-1: failed DOM promotion recovers fallback in the same rescan tick (never left deaf)',
+      capture2.streamCount() === 1);
+  } finally {
+    capture2.stop();
+    if (prevHook === undefined) delete g.__tinaGmeetAudioHook;
+    else g.__tinaGmeetAudioHook = prevHook;
+    g.setInterval = origSetInterval;
+    g.clearInterval = origClearInterval;
+  }
+}
+
 if (failed) { console.error(`\n❌ gmeet-capture: ${failed} checks FAILED.`); process.exit(1); }
 console.log(`\n✅ gmeet-capture: pure cores pass — honest glow binding + energy↔glow channel correlation. (DOM capture is live-validated.)`);

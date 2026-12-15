@@ -17,6 +17,7 @@
 export interface LazyConnectable {
   connect(): Promise<unknown>;
   quit(): Promise<unknown>;
+  disconnect?(): Promise<unknown> | void;
   readonly isOpen: boolean;
 }
 
@@ -58,16 +59,34 @@ export function makeLazyConnect(
     async quit() {
       if (connecting) {
         // BOUNDED wait: a pending-forever connect (unreachable redis) must not hold teardown.
-        // The timer is unref'd so it can never keep the process alive on its own.
+        let connectTimer: ReturnType<typeof setTimeout> | undefined;
         await Promise.race([
           connecting.catch(() => undefined),
           new Promise<void>((resolve) => {
-            const t = setTimeout(resolve, quitSettleMs);
-            (t as unknown as { unref?: () => void }).unref?.();
+            connectTimer = setTimeout(resolve, quitSettleMs);
+            (connectTimer as unknown as { unref?: () => void }).unref?.();
           }),
-        ]);
+        ]).finally(() => {
+          if (connectTimer !== undefined) clearTimeout(connectTimer);
+        });
       }
-      if (client.isOpen) await client.quit();
+      if (client.isOpen) {
+        // node-redis v4 keeps isOpen=true while reconnecting mid-session and queues quit() behind
+        // unreachable commands forever. Bound quit() and fall back to disconnect() to break hangs.
+        let quitTimer: ReturnType<typeof setTimeout> | undefined;
+        let timedOut = false;
+        await Promise.race([
+          Promise.resolve(client.quit()).catch(() => undefined),
+          new Promise<void>((resolve) => {
+            quitTimer = setTimeout(() => { timedOut = true; resolve(); }, quitSettleMs);
+          }),
+        ]).finally(() => {
+          if (quitTimer !== undefined) clearTimeout(quitTimer);
+        });
+        if (timedOut && typeof client.disconnect === 'function') {
+          try { await Promise.resolve(client.disconnect()).catch(() => undefined); } catch { /* best-effort */ }
+        }
+      }
       connecting = null;
     },
   };

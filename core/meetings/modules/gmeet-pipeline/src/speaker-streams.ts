@@ -624,6 +624,9 @@ export class SpeakerStreamManager {
     if (!buffer || !buffer.inFlight || buffer.idleSubmitted || buffer.pendingFinal || buffer.capCutSample !== undefined) {
       return false;
     }
+    if (!this.onSegmentReady) {
+      return false;
+    }
     if (buffer.submittedEndSample === undefined || buffer.totalSamples <= buffer.submittedEndSample) {
       return false;
     }
@@ -631,9 +634,38 @@ export class SpeakerStreamManager {
     if (inFlightEndMs === undefined || inFlightEndMs >= endpointEndMs - 2) {
       return false;
     }
+    // Pre-flight check BEFORE calling onPreempt(): never abort the live request if the replacement
+    // window would be declined by submitBuffer (e.g. trailing silence dragged RMS below threshold).
+    const limit = this.callbackStampedFrames
+      ? this.sampleCapturedAt(buffer, buffer.windowStartMs + this.maxBufferDuration * 1000)
+      : buffer.confirmedSamples + Math.floor(this.maxBufferDuration * this.sampleRate);
+    let end = buffer.totalSamples;
+    if (end > limit) end = this.quietCutSample(buffer, 4, limit);
+    const unconfirmed = end - buffer.confirmedSamples;
+    if (unconfirmed <= 0) {
+      return false;
+    }
+    const preview = new Float32Array(unconfirmed);
+    let dstOffset = 0;
+    let samplesToSkip = buffer.confirmedSamples;
+    for (const chunk of buffer.chunks) {
+      if (dstOffset >= unconfirmed) break;
+      if (samplesToSkip >= chunk.length) {
+        samplesToSkip -= chunk.length;
+        continue;
+      }
+      const start = samplesToSkip;
+      samplesToSkip = 0;
+      const toCopy = Math.min(chunk.length - start, unconfirmed - dstOffset);
+      preview.set(chunk.subarray(start, start + toCopy), dstOffset);
+      dstOffset += toCopy;
+    }
+    if (rms(preview) < this.silenceRmsThreshold) {
+      return false;
+    }
+
     const prevSeq = buffer.activeRequestSeq;
     const prevSubmittedEnd = buffer.submittedEndSample;
-    const prevSubmitAt = buffer.lastSubmitAtMs;
     buffer.inFlight = false;
     buffer.lastSubmitAtMs = undefined;
     buffer.activeRequestSeq = undefined;
@@ -641,10 +673,13 @@ export class SpeakerStreamManager {
     this.diagnose('submit', buffer, 'endpoint-preempt');
     void this.submitBuffer(buffer);
     if (!buffer.inFlight || buffer.activeRequestSeq === prevSeq) {
-      buffer.inFlight = true;
-      buffer.activeRequestSeq = prevSeq;
+      // onPreempt() already aborted the previous in-flight request — NEVER restore
+      // buffer.inFlight = true / activeRequestSeq = prevSeq or the turn will deadlock forever.
+      buffer.inFlight = false;
+      buffer.activeRequestSeq = undefined;
+      buffer.capCutSample = undefined;
       buffer.submittedEndSample = prevSubmittedEnd;
-      buffer.lastSubmitAtMs = prevSubmitAt;
+      buffer.lastSubmitAtMs = undefined;
       return false;
     }
     return true;
@@ -839,6 +874,7 @@ export class SpeakerStreamManager {
     const limit = this.callbackStampedFrames
       ? this.sampleCapturedAt(buffer, buffer.windowStartMs + this.maxBufferDuration * 1000)
       : buffer.confirmedSamples + Math.floor(this.maxBufferDuration * this.sampleRate);
+    const prevCapCut = buffer.capCutSample;
     let end = Math.min(endSample ?? buffer.totalSamples, buffer.totalSamples);
     if (end > limit) {
       end = this.quietCutSample(buffer, 4, limit);
@@ -890,6 +926,7 @@ export class SpeakerStreamManager {
     } catch (err: any) {
       buffer.inFlight = false;
       buffer.activeRequestSeq = undefined;
+      buffer.capCutSample = prevCapCut;
       buffer.lastSubmitAtMs = undefined;
       // P18: surface the transcription submit failure with its typed kind — do not swallow it.
       log(`[SpeakerStreams] [STT-FAULT] ${err?.kind ?? 'error'} submitting for ` +

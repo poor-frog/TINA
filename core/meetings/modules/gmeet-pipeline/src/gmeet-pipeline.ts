@@ -82,7 +82,7 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
   const UNKNOWN = opts.unknownLabel ?? 'Speaker';
   const ONSET_GAP = opts.onsetGapMs ?? 1000;
   const PREEMPT_ON_ENDPOINT = opts.preemptOnEndpoint ?? true;
-  const timeline=opts.timeline ?? new AudioTimelinePool(16,(opts.config?.sampleRate ?? 16000)*30,opts.config?.sampleRate ?? 16000);
+  const timeline=opts.timeline ?? new AudioTimelinePool(32,(opts.config?.sampleRate ?? 16000)*30,opts.config?.sampleRate ?? 16000);
   const session=opts.sessionId ?? `gmeet-${++nextTimelineSession}`;
   const mgr = new SpeakerStreamManager({maxRetainedDuration:30,...opts.config,callbackStampedFrames:opts.config?.callbackStampedFrames ?? true});
   mgr.onDiagnostic=opts.onDiagnostic ?? null;
@@ -235,17 +235,21 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
       if (previous && coversEndpoint(previous, endMs)) { observe({ ...previous, final: true }); return; }
       endpoints.set(st.key, endMs);
       const prevInFlight = activeInflight.get(st.key);
+      let didPreempt = false;
       const preempted = PREEMPT_ON_ENDPOINT && mgr.preemptForEndpoint(st.key, endMs, () => {
+        didPreempt = true;
         if (prevInFlight) {
           prevInFlight.abort.abort();
           inflight.delete(prevInFlight.promise);
+          if (activeInflight.get(st.key) === prevInFlight) activeInflight.delete(st.key);
         }
       });
-      if (!preempted) {
+      if (!preempted && !didPreempt) {
         mgr.requestEarlySubmit(st.key);
       }
     },
     feedAudio: (channel,glowName,pcm,tsMs,participantId,startSample) => {
+      if (disposed) return;
       let accepted;
       try { accepted=timeline.append({session,source:String(channel),samples:pcm,captureMs:tsMs,startSample}); }
       catch(error) {opts.onError?.({source:'capture',kind:'invalid-frame',detail:String(error)});return;}

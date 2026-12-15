@@ -160,6 +160,37 @@ async function main(): Promise<void> {
         seenTiming === timing && res.text === 'tina ơi' && sttLines.length === 1 && JSON.parse(sttLines[0]).ok === true,
         `seenTiming=${String(seenTiming)} lines=${sttLines.length}`);
     }
+
+    // ── 5) P0 #4 + P1 #27 regression: batched observations sidecar & exact rms on omitted-rms small silence frame ──
+    {
+      const rec = createCaptureSignalRecorder(inv, { dir: join(dir, 'batched-obs'), flushMs: 50 });
+      const tee = makeTelemetryTap('gmeet', rec.sink);
+      for (let i = 0; i < 200; i++) {
+        tee(0, pcm(160, i), 1718000000000 + i * 64, 'Alice', undefined, i * 160);
+      }
+      // Small 20ms pure-silence frame without precomputed rms must compute rms === 0 (never read Buffer pool slab!).
+      const zeroBuf = Buffer.from(new Float32Array(320).buffer).toString('base64');
+      rec.sink.captureFrame({ ts: 1718000099999, speakerIndex: 0, pcm: zeroBuf, pcm_len: 320, lane: 'gmeet' });
+      await rec.close();
+
+      const obsLines = readFileSync(rec.observationsPath, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+      check('batched observations sidecar persists header + all 200 source-frame observations in order',
+        obsLines.length === 201 && obsLines[0].part === 'observations' && obsLines[1].observation.frame_seq === 0 && obsLines[200].observation.frame_seq === 199,
+        `n=${obsLines.length}`);
+      const frameLines = readFileSync(rec.path, 'utf8').split('\n').filter(Boolean).slice(1).map((l) => JSON.parse(l));
+      const lastFrame = frameLines.at(-1);
+      check('omitted rms on small base64 silence frame computes exact 0 (no Node Buffer slab over-read)',
+        lastFrame?.rms === 0, `rms=${String(lastFrame?.rms)}`);
+
+      // Gói A Review P1-3: frames and sidecar observations after close() are cleanly ignored.
+      const beforeObs = readFileSync(rec.observationsPath, 'utf8');
+      const beforeTape = readFileSync(rec.path, 'utf8');
+      rec.sink.captureFrame({ ts: 1754899399000, speakerIndex: 0, pcm: zeroBuf, pcm_len: 320, lane: 'gmeet', rms: 0 });
+      rec.sink.captureObservation({ t: 1754899399000, source: 'audio-diagnostics', lane: 'gmeet', observation: { type: 'post-close' } });
+      await new Promise((r) => setTimeout(r, 15));
+      check('P1-3: post-close frames and observations are ignored (no stray writes or dangling buffer)',
+        readFileSync(rec.observationsPath, 'utf8') === beforeObs && readFileSync(rec.path, 'utf8') === beforeTape);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
