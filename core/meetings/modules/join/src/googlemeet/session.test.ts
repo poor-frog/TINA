@@ -116,6 +116,18 @@ function check(name: string, ok: boolean, detail = '') {
     check('…and the CTA was clicked exactly once', page.clicks.length === 1, `clicks: ${page.clicks}`);
   }
 
+  // 2b. Signed-in lobby without camera/mic shows "Join anyway" CTA (Vexa #2049).
+  {
+    const joinAnywaySelector = 'button:has-text("Join anyway")';
+    check('googleAuthJoinCtaSelectors includes "Join anyway" before structural backstop',
+      googleAuthJoinCtaSelectors.includes(joinAnywaySelector)
+      && googleAuthJoinCtaSelectors.indexOf(joinAnywaySelector) < googleAuthJoinCtaSelectors.length - 1);
+    const page = mockPage([joinAnywaySelector]);
+    const err = await join(page).then(() => null, (e: unknown) => e);
+    check('signed-in "Join anyway" lobby → join proceeds (no error)', err === null, String(err));
+    check('…and "Join anyway" CTA was clicked exactly once', page.clicks.length === 1 && page.clicks[0] === joinAnywaySelector, `clicks: ${page.clicks}`);
+  }
+
   console.log('\n=== #757 — detection is structural: non-English lobby fixtures ===');
   console.log(`  (structural CTA selectors: ${CTA_STRUCTURAL.length}, structural probe selectors: ${PROBE_STRUCTURAL.length})`);
   // #856 reorder: exact English text leads (correct by construction once the UI
