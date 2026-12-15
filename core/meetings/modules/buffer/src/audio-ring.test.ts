@@ -17,6 +17,31 @@ assert.throws(()=>ring.append(frame(NaN,[1])));assert.throws(()=>ring.append(fra
 assert.throws(()=>ring.read(0,6));
 const delayed=new AudioRing(10,10);delayed.append(frame(0,[1,2]));
 const time=delayed.append(frame(2,[3],999999));assert.equal(time.frame!.captureMs,1200);assert(time.events.some(e=>e.kind==='clock-discontinuity'));
+// Subsequent steady frames on the shifted clock must NOT re-emit clock-discontinuity on every frame,
+// while preserving the fixed sample-derived canonical captureMs and raw sourceCaptureMs.
+const afterShift=delayed.append(frame(3,[4],1000099));
+assert.equal(afterShift.frame!.captureMs,1300);
+assert.equal(afterShift.frame!.sourceCaptureMs,1000099);
+assert.equal(afterShift.events.filter(e=>e.kind==='clock-discontinuity').length,0,'steady shifted clock emits once, not per-frame');
+// A subsequent jump back (or another >100 ms step) still fires clock-discontinuity once.
+const jumpBack=delayed.append(frame(4,[5],1400));
+assert.equal(jumpBack.frame!.captureMs,1400);
+assert.equal(jumpBack.events.filter(e=>e.kind==='clock-discontinuity').length,1,'jump back emits clock-discontinuity once');
+// Steady monotonic drift (e.g. PulseAudio null-sink +0.22%) emits at most once per 100 ms step instead of every frame.
+const drifter=new AudioRing(100,10);drifter.append(frame(0,[1],1000));
+let driftDisc=0;
+for(let i=1;i<=12;i++){
+  const res=drifter.append(frame(i,[1],1000+i*100+i*20)); // +20 ms cumulative drift per frame (+240 ms total)
+  if(res.events.some(e=>e.kind==='clock-discontinuity'))driftDisc++;
+}
+assert.equal(driftDisc,2,'monotonic +240 ms drift emits once per >100 ms step (2 total, not 7)');
+// A stale full duplicate with a wild captureMs must NOT corrupt the live clock reference.
+const dupRing=new AudioRing(10,10);dupRing.append(frame(0,[1,2],1000));dupRing.append(frame(2,[3,4],1200));
+const staleDup=dupRing.append(frame(0,[1,2],999999));
+assert.equal(staleDup.frame,null);
+assert(staleDup.events.some(e=>e.kind==='duplicate'));
+const afterDup=dupRing.append(frame(4,[5,6],1400));
+assert.equal(afterDup.events.filter(e=>e.kind==='clock-discontinuity').length,0,'stale duplicate cannot poison live clock reference');
 const pool=new AudioTimelinePool(2,5,10);pool.append(frame(0,[1]));pool.append({...frame(0,[9]),source:'system'});
 assert.equal(pool.append({...frame(0,[7]),session:'other'}).events[0].kind,'source-limit');
 assert.deepEqual([...pool.read('session','mic',0,1).samples!],[1]);

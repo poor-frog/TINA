@@ -17,6 +17,7 @@ export class AudioRing {
   private first = 0;
   private end = 0;
   private origin?: number;
+  private clockRefOffset = 0;
   constructor(readonly capacity = 16000 * 30, readonly sampleRate = 16000) {
     if (!Number.isSafeInteger(capacity) || capacity < 1 || !Number.isSafeInteger(sampleRate) || sampleRate < 1) throw new Error('Invalid audio capacity');
     this.pcm = new Float32Array(capacity);
@@ -49,7 +50,15 @@ export class AudioRing {
       this.first = this.end = start;
     }
     const canonicalMs = this.origin + start * 1000 / this.sampleRate;
-    if (Math.abs(canonicalMs - frame.captureMs) > 100) emit('clock-discontinuity', start, stop);
+    // Detect clock jumps or >100 ms drift steps relative to the last observed live clock offset,
+    // without mutating `this.origin` (preserving the fixed sample-rate canonical archive timeline)
+    // and without re-emitting on every subsequent frame once steady drift crosses 100 ms.
+    const clockOffset = frame.captureMs - canonicalMs;
+    if (Math.abs(clockOffset - this.clockRefOffset) > 100) {
+      emit('clock-discontinuity', start, stop);
+      // Do not let a stale, fully-duplicated frame overwrite the live clock reference.
+      if (stop > this.end) this.clockRefOffset = clockOffset;
+    }
     if (start < this.end) {
       emit('duplicate', start, Math.min(stop, this.end));
       start = this.end;

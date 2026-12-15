@@ -7,6 +7,7 @@
 ARG BOT_BASE
 FROM ${BOT_BASE} AS builder
 
+COPY core/meetings/modules/buffer/src /app/core/meetings/modules/buffer/src
 COPY core/meetings/modules/whisper/src /app/core/meetings/modules/whisper/src
 COPY core/meetings/modules/gmeet-pipeline/src /app/core/meetings/modules/gmeet-pipeline/src
 COPY core/meetings/modules/gmeet-capture/src /app/core/meetings/modules/gmeet-capture/src
@@ -28,6 +29,7 @@ RUN set -eu; \
     /opt/tina-voice/bin/python -c 'from pathlib import Path; from tina_meeting_voice.turn_assets import install, verify; root = Path("/models/meeting-voice/turn-models"); install(root); verify(root)'; \
     chmod -R a+rX /models/meeting-voice; \
     sed -i 's/\r$//' /app/entrypoint.sh && chmod +x /app/entrypoint.sh; \
+    cd /app/core/meetings/modules/buffer && ./node_modules/.bin/tsc; \
     cd /app/core/meetings/modules/whisper && ./node_modules/.bin/tsc; \
     cd /app/core/meetings/modules/gmeet-pipeline && ./node_modules/.bin/tsc && rm -rf dist/hallucinations && cp -R src/hallucinations dist/hallucinations; \
     cd /app/core/meetings/modules/gmeet-capture && ./node_modules/.bin/tsc; \
@@ -46,6 +48,7 @@ RUN set -eu; \
     grep -q 'X-ASR-Priority' /app/core/meetings/modules/whisper/dist/transcription-client.js; \
     grep -q 'highPriority' /app/core/meetings/modules/gmeet-pipeline/dist/gmeet-pipeline.js; \
     grep -q 'resolveRecordingScreenSize' /app/core/meetings/modules/recording/dist/video-recording.js; \
+    grep -q 'clockRefOffset' /app/core/meetings/modules/buffer/dist/audio-ring.js; \
     test -s /app/browser-utils.global.js; \
     /opt/tina-voice/bin/python -c 'from pathlib import Path; import numpy as np; from tina_meeting_voice.assets import verify_vad; from tina_meeting_voice.bot import BINARY_MAGIC, CombinedVoiceMonitor; from tina_meeting_voice.capture import SileroVad; from tina_meeting_voice.kws_shadow import verify; from tina_meeting_voice.turn_assets import verify as verify_turn; from tina_meeting_voice.turn_worker import TurnModels; assert hasattr(SileroVad, "reset") and BINARY_MAGIC == b"\x00A"; root = Path("/models/meeting-voice"); verify_vad(root); verify(root / "livekit-tina-v1"); verify_turn(root / "turn-models"); m = TurnModels(root / "turn-models"); r = m.predict(np.zeros(1600, dtype=np.float32), "Xin chào"); print("turn_smoke:", r); assert 0 <= r["smart_probability"] <= 1 and 0 <= r["namo_probability"] <= 1'
 
