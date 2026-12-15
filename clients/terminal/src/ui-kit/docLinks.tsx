@@ -43,7 +43,15 @@ export function useOpenEntity(): DocNavigate {
 }
 
 // ── path + slug helpers ──────────────────────────────────────────────────────────
-export const entitySlug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+/** Normalize Vietnamese & Latin diacritics (including đ/Đ) into an ASCII entity filename slug. */
+export const entitySlug = (s: string) =>
+  s
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[đĐ]/g, "d")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
 
 /** Normalize a schemeless href into a workspace-relative path. `./x` and `../x` resolve
  *  against the linking doc's directory; anything else is taken from the workspace root. */
@@ -85,9 +93,105 @@ function activeSlugs(): Promise<string[]> {
   activeSlugsCache = { at: Date.now(), p };
   return p;
 }
+const ENTITY_FILE_RE = /(?:^|\/)kg\/entities\/([^/]+)\/([^/]+)\.md$/;
+const MAX_TITLE_INDEX_FILES = 150;
+const TITLE_INDEX_CONCURRENCY = 8;
+
+function unquoteYamlScalar(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    return trimmed.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, "\\").trim();
+  }
+  if (trimmed.length >= 2 && trimmed.startsWith("'") && trimmed.endsWith("'")) {
+    return trimmed.slice(1, -1).replace(/''/g, "'").trim();
+  }
+  return trimmed.replace(/\s+#.*$/, "").trim();
+}
+
+/** Extract frontmatter `title:` and optional `aliases:` strings from an entity markdown document. */
+export function extractFrontmatterTitles(markdown: string): string[] {
+  const fmMatch = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(markdown);
+  if (!fmMatch) return [];
+  const fm = fmMatch[1];
+  const out: string[] = [];
+  const lines = fm.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const titleMatch = /^title\s*:\s*(.+)$/.exec(line);
+    if (titleMatch) {
+      const val = unquoteYamlScalar(titleMatch[1]);
+      if (val) out.push(val);
+      continue;
+    }
+    const aliasHeader = /^aliases\s*:\s*(.*)$/.exec(line);
+    if (aliasHeader) {
+      const rest = aliasHeader[1].trim();
+      if (rest.startsWith("[") && rest.endsWith("]")) {
+        for (const part of rest.slice(1, -1).split(",")) {
+          const val = unquoteYamlScalar(part);
+          if (val) out.push(val);
+        }
+      } else if (!rest) {
+        while (i + 1 < lines.length && /^\s+-\s+/.test(lines[i + 1])) {
+          i++;
+          const val = unquoteYamlScalar(lines[i].replace(/^\s+-\s+/, ""));
+          if (val) out.push(val);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+type TitleIndexEntry = { path: string; type: string };
+const titleIndexCache = new Map<string, { at: number; p: Promise<Map<string, TitleIndexEntry>> }>();
+function workspaceTitleIndex(slug?: string): Promise<Map<string, TitleIndexEntry>> {
+  const key = slug ?? HOME;
+  const hit = titleIndexCache.get(key);
+  if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.p;
+  const p = (async () => {
+    const index = new Map<string, TitleIndexEntry>();
+    const tree = await workspaceTree(slug);
+    const entities: Array<{ path: string; type: string; priority: number }> = [];
+    for (const filePath of tree) {
+      const m = ENTITY_FILE_RE.exec(filePath);
+      if (!m || m[2] === "index" || m[2] === "log") continue;
+      // Prioritize entity kinds whose filenames commonly differ from their human title (e.g. brief-row-48.md).
+      const priority = m[1] === "meeting" || m[1] === "task" ? 0 : 1;
+      entities.push({ path: filePath, type: m[1], priority });
+    }
+    if (entities.length === 0) return index;
+    entities.sort((a, b) => a.priority - b.priority);
+    const bounded = entities.slice(0, MAX_TITLE_INDEX_FILES);
+    const api = await import("../surfaces/workspaceApi").catch(() => null);
+    if (!api || typeof api.readWorkspaceFile !== "function") return index;
+    const opts = slug ? { slug } : undefined;
+    for (let i = 0; i < bounded.length; i += TITLE_INDEX_CONCURRENCY) {
+      const batch = bounded.slice(i, i + TITLE_INDEX_CONCURRENCY);
+      const contents = await Promise.all(
+        batch.map((item) => api.readWorkspaceFile(item.path, opts).catch(() => null)),
+      );
+      for (let j = 0; j < batch.length; j++) {
+        const content = contents[j];
+        if (!content) continue;
+        for (const rawTitle of extractFrontmatterTitles(content)) {
+          const titleSlug = entitySlug(rawTitle);
+          if (titleSlug && !index.has(titleSlug)) {
+            index.set(titleSlug, { path: batch[j].path, type: batch[j].type });
+          }
+        }
+      }
+    }
+    return index;
+  })();
+  titleIndexCache.set(key, { at: Date.now(), p });
+  return p;
+}
+
 /** Drop the caches (e.g. right after activating/attaching a workspace) so resolution sees it. */
 export function invalidateDocLinkCaches(): void {
   treeCache.clear();
+  titleIndexCache.clear();
   activeSlugsCache = null;
 }
 
@@ -108,11 +212,6 @@ function fromWorkerPath(p: string): { path: string; slug?: string } | undefined 
   if (kg) return { path: kg[1] };
   return undefined;
 }
-
-const wikilinkMatcher = (title: string) => {
-  const slug = entitySlug(title);
-  return new RegExp(`(?:^|/)kg/entities/([^/]+)/${slug.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.md$`);
-};
 
 /** Resolve any doc link to a concrete { path, slug } target, or undefined when a
  *  [[wikilink]] matches no entity doc in any mounted workspace. */
@@ -156,10 +255,22 @@ export async function resolveDocRef(ref: DocRef, meta: DocMeta = {}): Promise<Re
   if (ref.wikilink) {
     const target = ref.wikilink.split('|')[0].trim();
     if (target.includes('/') || /\.md(?:[?#]|$)/.test(target)) return resolveDocRef({ path: target }, meta);
-    const re = wikilinkMatcher(target);
-    for (const ws of await searchOrder()) {
-      const hit = (await workspaceTree(ws)).find((p) => re.test(p));
-      if (hit) return { path: hit, slug: ws, type: re.exec(hit)?.[1] };
+    const slug = entitySlug(target);
+    if (!slug) return undefined;
+    const order = await searchOrder();
+    for (const ws of order) {
+      const tree = await workspaceTree(ws);
+      for (const p of tree) {
+        const m = ENTITY_FILE_RE.exec(p);
+        if (m && m[2] !== "index" && m[2] !== "log" && entitySlug(m[2]) === slug) {
+          return { path: p, slug: ws, type: m[1] };
+        }
+      }
+    }
+    // Fallback: match frontmatter `title:` / `aliases:` when filename differs from title (e.g. brief-row-48.md).
+    for (const ws of order) {
+      const hit = (await workspaceTitleIndex(ws)).get(slug);
+      if (hit) return { path: hit.path, slug: ws, type: hit.type };
     }
   }
   return undefined;

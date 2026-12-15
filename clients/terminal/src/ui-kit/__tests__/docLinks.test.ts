@@ -2,18 +2,32 @@
  *  relative markdown links). Proves the two bugs that made shared-workspace links dead:
  *  slug-blind wikilink resolution and unresolved `../` relative paths. */
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { normalizeDocPath, resolveDocRef, entitySlug, invalidateDocLinkCaches } from "../docLinks";
+import {
+  normalizeDocPath,
+  resolveDocRef,
+  entitySlug,
+  extractFrontmatterTitles,
+  invalidateDocLinkCaches,
+} from "../docLinks";
 
 const trees: Record<string, string[]> = {};
+const files: Record<string, Record<string, string>> = {};
 let active: { slug: string }[] = [];
+const readWorkspaceFileMock = vi.fn(async (path: string, opts?: { slug?: string }) => {
+  const bucket = files[opts?.slug ?? ""] ?? {};
+  return bucket[path] ?? null;
+});
 vi.mock("../../surfaces/workspaceApi", () => ({
   listWorkspaceTree: vi.fn(async (opts?: { slug?: string }) => trees[opts?.slug ?? ""] ?? []),
   readActiveSet: vi.fn(async () => ({ subject: "u", active })),
+  readWorkspaceFile: (path: string, opts?: { slug?: string }) => readWorkspaceFileMock(path, opts),
 }));
 
 beforeEach(() => {
   invalidateDocLinkCaches();
+  readWorkspaceFileMock.mockClear();
   for (const k of Object.keys(trees)) delete trees[k];
+  for (const k of Object.keys(files)) delete files[k];
   active = [];
 });
 
@@ -36,6 +50,25 @@ describe("entitySlug", () => {
   it("slugifies titles the way entity files are named", () => {
     expect(entitySlug("James Spadafora")).toBe("james-spadafora");
     expect(entitySlug("Meeting 96088138284")).toBe("meeting-96088138284");
+  });
+  it("normalizes Vietnamese diacritics and đ/Đ into ASCII entity slugs", () => {
+    expect(entitySlug("Kiến Quốc")).toBe("kien-quoc");
+    expect(entitySlug("Đình Quang")).toBe("dinh-quang");
+    expect(entitySlug("Thái Việt Nam")).toBe("thai-viet-nam");
+    expect(entitySlug("Kim Thiềm")).toBe("kim-thiem");
+    expect(entitySlug("Thanh Quang")).toBe("thanh-quang");
+    expect(entitySlug("Nguyễn Văn Ước")).toBe("nguyen-van-uoc");
+  });
+});
+
+describe("extractFrontmatterTitles", () => {
+  it("extracts title and inline/list aliases from YAML frontmatter", () => {
+    expect(
+      extractFrontmatterTitles(`---\ntype: meeting\ntitle: "Weakly TINA Review"\naliases:\n  - 'Họp tuần TINA'\n  - TINA Review\n---\nBody`),
+    ).toEqual(["Weakly TINA Review", "Họp tuần TINA", "TINA Review"]);
+    expect(
+      extractFrontmatterTitles(`---\ntitle: Weekly Sync # comment\naliases: [Sync Tuần, "Weekly"]\n---\n`),
+    ).toEqual(["Weekly Sync", "Sync Tuần", "Weekly"]);
   });
 });
 
@@ -61,6 +94,54 @@ describe("resolveDocRef — wikilinks", () => {
   });
   it("returns undefined when no mounted workspace has the entity (renders the muted chip)", async () => {
     expect(await resolveDocRef({ wikilink: "Nobody" }, {})).toBeUndefined();
+  });
+  it("resolves Vietnamese person & company wikilinks via filename fast path without reading files", async () => {
+    active = [{ slug: "team" }];
+    trees["team"] = [
+      "kg/entities/person/kien-quoc.md",
+      "kg/entities/person/dinh-quang.md",
+      "kg/entities/person/thai-viet-nam.md",
+      "kg/entities/company/kim-thiem.md",
+    ];
+    expect(await resolveDocRef({ wikilink: "Kiến Quốc" }, {})).toEqual({
+      path: "kg/entities/person/kien-quoc.md", slug: "team", type: "person",
+    });
+    expect(await resolveDocRef({ wikilink: "Đình Quang" }, {})).toEqual({
+      path: "kg/entities/person/dinh-quang.md", slug: "team", type: "person",
+    });
+    expect(await resolveDocRef({ wikilink: "Thái Việt Nam" }, {})).toEqual({
+      path: "kg/entities/person/thai-viet-nam.md", slug: "team", type: "person",
+    });
+    expect(await resolveDocRef({ wikilink: "Kim Thiềm" }, {})).toEqual({
+      path: "kg/entities/company/kim-thiem.md", slug: "team", type: "company",
+    });
+    expect(readWorkspaceFileMock).not.toHaveBeenCalled();
+  });
+  it("falls back to cached frontmatter title & alias matching when filename differs (e.g. brief-row-48.md)", async () => {
+    active = [{ slug: "team" }];
+    trees["team"] = [
+      "kg/entities/meeting/index.md",
+      "kg/entities/meeting/brief-row-48.md",
+      "kg/entities/meeting/brief-row-60.md",
+    ];
+    files["team"] = {
+      "kg/entities/meeting/brief-row-48.md": "---\ntype: meeting\nid: brief-row-48\ntitle: Weakly TINA Review\naliases:\n  - Đánh giá TINA\n---\nBody",
+      "kg/entities/meeting/brief-row-60.md": "---\ntype: meeting\nid: brief-row-60\ntitle: Weekly TINA Review\n---\nBody",
+    };
+    expect(await resolveDocRef({ wikilink: "Weakly TINA Review" }, {})).toEqual({
+      path: "kg/entities/meeting/brief-row-48.md", slug: "team", type: "meeting",
+    });
+    expect(await resolveDocRef({ wikilink: "Đánh giá TINA" }, {})).toEqual({
+      path: "kg/entities/meeting/brief-row-48.md", slug: "team", type: "meeting",
+    });
+    expect(await resolveDocRef({ wikilink: "Weekly TINA Review" }, {})).toEqual({
+      path: "kg/entities/meeting/brief-row-60.md", slug: "team", type: "meeting",
+    });
+    // Cached per workspace: only the 2 non-index entity files were read ONCE across all 3 lookups.
+    expect(readWorkspaceFileMock).toHaveBeenCalledTimes(2);
+    invalidateDocLinkCaches();
+    await resolveDocRef({ wikilink: "Weakly TINA Review" }, {});
+    expect(readWorkspaceFileMock).toHaveBeenCalledTimes(4);
   });
 });
 
