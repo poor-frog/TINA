@@ -12,8 +12,53 @@ set -u
 
 export DISPLAY="${DISPLAY:-:99}"
 
-echo "[entrypoint] Starting Xvfb on ${DISPLAY} and PulseAudio in parallel..."
-Xvfb "${DISPLAY}" -screen 0 1920x1080x24 >/tmp/xvfb.log 2>&1 &
+# Balanced Xvfb display geometry (TINA_BOT_SCREEN):
+#   • 720p (default) → 1280x720x24 (~2.25x fewer pixels than 1080p for SwiftShader/Xvfb CPU & RAM;
+#     keeps Chromium >=1024px wide so Meet/Teams/Zoom stay in full desktop layout).
+#   • 1080p          → 1920x1080x24 (opt-in Full HD for screen-share video recording / debug).
+#   • WxH or WxHxD   → custom geometry bounded to even 800..3840 x 600..2160 (depth 16|24|32,
+#     no leading zeros; even dims required by ffmpeg yuv420p/nv12).
+# Exports TINA_BOT_SCREEN_GEOMETRY (WxHxD) and TINA_BOT_SCREEN_SIZE (WxH) so downstream tools
+# (e.g. VideoRecordingService ffmpeg x11grab) match the live Xvfb framebuffer exactly.
+resolve_bot_screen() {
+  local raw trimmed lower w h d
+  raw="${1:-}"
+  # Trim leading/trailing whitespace only (matches video-recording.ts `.trim()`).
+  trimmed="${raw#"${raw%%[![:space:]]*}"}"
+  trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+  lower="$(printf '%s' "${trimmed}" | tr '[:upper:]' '[:lower:]')"
+  case "${lower}" in
+    ""|"720p")
+      TINA_BOT_SCREEN_GEOMETRY="1280x720x24"
+      TINA_BOT_SCREEN_SIZE="1280x720"
+      return 0
+      ;;
+    "1080p")
+      TINA_BOT_SCREEN_GEOMETRY="1920x1080x24"
+      TINA_BOT_SCREEN_SIZE="1920x1080"
+      return 0
+      ;;
+  esac
+  if [[ "${lower}" =~ ^([1-9][0-9]{2,3})x([1-9][0-9]{2,3})(x(16|24|32))?$ ]]; then
+    w="${BASH_REMATCH[1]}"
+    h="${BASH_REMATCH[2]}"
+    d="${BASH_REMATCH[4]:-24}"
+    if [ "${w}" -ge 800 ] && [ "${w}" -le 3840 ] && [ "${h}" -ge 600 ] && [ "${h}" -le 2160 ] \
+       && [ $((w % 2)) -eq 0 ] && [ $((h % 2)) -eq 0 ]; then
+      TINA_BOT_SCREEN_GEOMETRY="${w}x${h}x${d}"
+      TINA_BOT_SCREEN_SIZE="${w}x${h}"
+      return 0
+    fi
+  fi
+  echo "[entrypoint] WARN: invalid TINA_BOT_SCREEN='${raw}' — falling back to 1280x720x24 (720p)" >&2
+  TINA_BOT_SCREEN_GEOMETRY="1280x720x24"
+  TINA_BOT_SCREEN_SIZE="1280x720"
+}
+resolve_bot_screen "${TINA_BOT_SCREEN:-720p}"
+export TINA_BOT_SCREEN_GEOMETRY TINA_BOT_SCREEN_SIZE
+
+echo "[entrypoint] Starting Xvfb on ${DISPLAY} (${TINA_BOT_SCREEN_GEOMETRY}) and PulseAudio in parallel..."
+Xvfb "${DISPLAY}" -screen 0 "${TINA_BOT_SCREEN_GEOMETRY}" >/tmp/xvfb.log 2>&1 &
 XVFB_PID=$!
 pulseaudio --start --exit-idle-time=-1 --log-target=syslog 2>/dev/null &
 PA_PID=$!

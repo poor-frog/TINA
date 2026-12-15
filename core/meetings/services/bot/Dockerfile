@@ -51,25 +51,74 @@ RUN npm install -g --no-audit --no-fund pnpm@11.7.0 && pnpm --version
 
 WORKDIR /build
 
-# Workspace manifests first (best layer cache for the install step). Copying the
-# whole tree is simplest+robust for a carved monorepo; the dep layer still caches
-# on the lockfile via the cache mount below.
+# Workspace manifests first (keeps `pnpm install` 100% cached across .ts edits).
+# Copy only the package.json manifests needed by @tina/bot + browser-utils bricks;
+# unrelated services (desktop, discord, meeting-api, agent, gateway, clients) are
+# intentionally omitted so their changes never bust the bot build cache or ship in /app.
 COPY pnpm-workspace.yaml pnpm-lock.yaml package.json tsconfig.base.json turbo.json ./
-# The source the bot build needs: the five backend domains under core/ (the bot + its @tina/* workspace
-# deps all live under core/meetings/modules/*). The other pnpm-workspace globs
-# (integrations/* · clients/* · sdks/* · tools/*) are green-on-empty: a fresh git clone omits empty
-# dirs and the bot depends on none of them, so they are intentionally NOT copied (COPYing an absent
-# dir fails the build).
-COPY core ./core
-# NB: `scripts/` and `schemas/` are pnpm-workspace globs that are green-on-empty in this carved tree
-# (no packages) — they aren't present in the open-core repo, so they're intentionally not COPYed here.
+COPY core/meetings/modules/buffer/package.json core/meetings/modules/buffer/package.json
+COPY core/meetings/modules/capture-codec/package.json core/meetings/modules/capture-codec/package.json
+COPY core/meetings/modules/gmeet-capture/package.json core/meetings/modules/gmeet-capture/package.json
+COPY core/meetings/modules/gmeet-pipeline/package.json core/meetings/modules/gmeet-pipeline/package.json
+COPY core/meetings/modules/jitsi-capture/package.json core/meetings/modules/jitsi-capture/package.json
+COPY core/meetings/modules/join/package.json core/meetings/modules/join/package.json
+COPY core/meetings/modules/mixed-capture-core/package.json core/meetings/modules/mixed-capture-core/package.json
+COPY core/meetings/modules/mixed-pipeline/package.json core/meetings/modules/mixed-pipeline/package.json
+COPY core/meetings/modules/record-chunker/package.json core/meetings/modules/record-chunker/package.json
+COPY core/meetings/modules/recording/package.json core/meetings/modules/recording/package.json
+COPY core/meetings/modules/remote-browser/package.json core/meetings/modules/remote-browser/package.json
+COPY core/meetings/modules/teams-capture/package.json core/meetings/modules/teams-capture/package.json
+COPY core/meetings/modules/whisper/package.json core/meetings/modules/whisper/package.json
+COPY core/meetings/modules/zoom-capture/package.json core/meetings/modules/zoom-capture/package.json
+COPY core/meetings/services/bot/package.json core/meetings/services/bot/package.json
 
-# Install the whole workspace. --frozen-lockfile=false: tolerate minor lockfile
-# drift in this carved build (we're proving the image, not gating the lockfile).
+# Install ONLY the @tina/bot dependency graph + the 7 page-side capture bricks.
 # allowBuilds in pnpm-workspace.yaml lets esbuild/onnxruntime-node/sharp/protobufjs
 # run their native postinstall; the playwright postinstall no-ops (SKIP flag above).
 RUN --mount=type=cache,id=pnpm-store,target=/pnpm/store \
-    pnpm install --frozen-lockfile=false
+    pnpm install --frozen-lockfile=false --prefer-offline \
+      --filter "@tina/bot..." \
+      --filter "@tina/capture-codec" \
+      --filter "@tina/gmeet-capture" \
+      --filter "@tina/mixed-capture-core" \
+      --filter "@tina/record-chunker" \
+      --filter "@tina/jitsi-capture" \
+      --filter "@tina/teams-capture" \
+      --filter "@tina/zoom-capture"
+
+# Bake the mixed-lane diarization model (onnx-community/pyannote-segmentation-3.0)
+# BEFORE copying TS sources so .ts edits never re-run or re-copy the HF cache layer.
+# Uses sharing=locked to avoid concurrent cache-mount copy races, and isolates only
+# the best-effort cache syncs so fatal non-zero exits from warm-hf-cache.mjs still fail the build.
+ENV TINA_HF_CACHE=/opt/hf-cache
+COPY core/meetings/services/bot/warm-hf-cache.mjs core/meetings/services/bot/warm-hf-cache.mjs
+RUN --mount=type=cache,id=tina-bot-hf,target=/tmp/hf-cache-store,sharing=locked \
+    set -eu; \
+    mkdir -p /opt/hf-cache; \
+    cp -a /tmp/hf-cache-store/. /opt/hf-cache/ 2>/dev/null || true; \
+    (cd /build && node core/meetings/services/bot/warm-hf-cache.mjs); \
+    cp -a /opt/hf-cache/. /tmp/hf-cache-store/ 2>/dev/null || true
+
+# Now copy only the meetings contracts + 14 TypeScript modules + bot service (merging
+# cleanly with the installed workspace node_modules because .dockerignore excludes node_modules).
+# Python/C++ voice-engine is intentionally excluded here so Python edits never bust the
+# TypeScript builder stage or duplicate dead source trees into /app.
+COPY core/meetings/contracts ./core/meetings/contracts
+COPY core/meetings/modules/buffer ./core/meetings/modules/buffer
+COPY core/meetings/modules/capture-codec ./core/meetings/modules/capture-codec
+COPY core/meetings/modules/gmeet-capture ./core/meetings/modules/gmeet-capture
+COPY core/meetings/modules/gmeet-pipeline ./core/meetings/modules/gmeet-pipeline
+COPY core/meetings/modules/jitsi-capture ./core/meetings/modules/jitsi-capture
+COPY core/meetings/modules/join ./core/meetings/modules/join
+COPY core/meetings/modules/mixed-capture-core ./core/meetings/modules/mixed-capture-core
+COPY core/meetings/modules/mixed-pipeline ./core/meetings/modules/mixed-pipeline
+COPY core/meetings/modules/record-chunker ./core/meetings/modules/record-chunker
+COPY core/meetings/modules/recording ./core/meetings/modules/recording
+COPY core/meetings/modules/remote-browser ./core/meetings/modules/remote-browser
+COPY core/meetings/modules/teams-capture ./core/meetings/modules/teams-capture
+COPY core/meetings/modules/whisper ./core/meetings/modules/whisper
+COPY core/meetings/modules/zoom-capture ./core/meetings/modules/zoom-capture
+COPY core/meetings/services/bot ./core/meetings/services/bot
 
 # Build the page-side capture bricks FIRST. These are NOT bot dependencies
 # (gate:isolation — they are a BROWSER bundle, not a Node import), so the
@@ -90,17 +139,6 @@ RUN test -f /build/core/meetings/services/bot/dist/index.js \
     && echo "[builder] @tina/bot dist/index.js present" \
     && test -s /build/core/meetings/services/bot/dist/browser-utils.global.js \
     && echo "[builder] capture bundle browser-utils.global.js present ($(wc -c < /build/core/meetings/services/bot/dist/browser-utils.global.js) bytes)"
-
-# Bake the mixed-lane diarization model (onnx-community/pyannote-segmentation-3.0)
-# into an image-resident HF cache so the Zoom/Teams lane loads it OFFLINE at
-# runtime — no HuggingFace download stall mid-meeting (prep for O6). The builder
-# has network, so this downloads + caches into /opt/hf-cache; the runtime stage
-# copies that dir and points TINA_HF_CACHE at it (chunked-transcriber.ts reads it).
-ENV TINA_HF_CACHE=/opt/hf-cache
-# The script self-resolves @huggingface/transformers via the mixed-pipeline
-# package (the bot doesn't list it as a direct dep — it's transitive), so CWD
-# doesn't matter; run from /build for a stable path to the script.
-RUN mkdir -p /opt/hf-cache && cd /build && node core/meetings/services/bot/warm-hf-cache.mjs
 
 # ------------------------------------------------------------------------------
 # Stage 2: runtime — the ephemeral worker. Same env base; add the bot's own audio
@@ -141,27 +179,34 @@ RUN curl -fSL --continue-at - --retry 5 --retry-all-errors --retry-delay 5 --con
 
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
     DISPLAY=:99 \
-    NODE_ENV=production
-
-# Which build this is. It is stamped into every captured-signal tape header and into each sidecar's
-# mini-header, because a prod fixture outlives the deployment that produced it: the same observation
-# ("the bot dropped the tail") means opposite things on either side of a fix, and a tape that cannot
-# name its build proves a behaviour it cannot attribute. The build passes the git sha
-# (`--build-arg TINA_IMAGE_VERSION=$(git rev-parse --short HEAD)`); an unstamped image records
-# 'unknown', which is the honest answer rather than a guess.
-ARG TINA_IMAGE_VERSION=unknown
-ENV TINA_IMAGE_VERSION=${TINA_IMAGE_VERSION}
+    NODE_ENV=production \
+    TINA_BOT_SCREEN=720p
 
 # One lightweight native KWS runtime per bot; assets are mounted read-only at spawn.
+# Placed BEFORE TINA_IMAGE_VERSION and /app COPY so changing the git SHA or editing TS
+# files NEVER invalidates the ~383 MB Python venv (onnxruntime/numpy/sherpa-onnx).
+# BuildKit pip cache mount adds 0 bytes to the image and avoids PyPI re-downloads when
+# voice-engine Python sources change.
 COPY core/meetings/modules/voice-engine /opt/voice-engine-src
-RUN python3 -m venv /opt/tina-voice \
-    && /opt/tina-voice/bin/pip install --no-cache-dir /opt/voice-engine-src \
+RUN --mount=type=cache,id=tina-bot-pip,target=/root/.cache/pip \
+    python3 -m venv /opt/tina-voice \
+    && /opt/tina-voice/bin/pip install /opt/voice-engine-src \
     && rm -rf /opt/voice-engine-src
 COPY --from=noise-builder /opt/libtina_ns.so /opt/tina-voice/lib/libtina_ns.so
 
+# The baked HF model cache (mixed-lane pyannote segmentation), carried from the
+# builder. Placed before /app COPY so TS rebuilds don't rewrite model layers.
+COPY --from=builder /opt/hf-cache /opt/hf-cache
+ENV TINA_HF_CACHE=/opt/hf-cache
+# License hygiene: the baked weights are onnx-community/pyannote-segmentation-3.0
+# (MIT). MIT requires the copyright + permission notice travel with the software,
+# so ship it next to the cache. Recorded in repo THIRD_PARTY_LICENSES.md + the
+# per-release SPDX SBOM (scripts/sbom.mjs); model weights sit outside gate:licenses.
+COPY licenses/onnx-community-pyannote-segmentation-3.0.LICENSE.txt /opt/hf-cache/LICENSE.pyannote-segmentation-3.0
+
 WORKDIR /app
 
-# Carry the entire built workspace (sources, dist/, and the pnpm node_modules
+# Carry the built bot workspace slice (sources, dist/, and the pnpm node_modules
 # symlink farm). Same base ⇒ the workspace symlinks (node_modules/@tina/* →
 # ../../meetings/modules/*) and the .pnpm hardlink store stay valid; no install
 # in runtime. The bot is run from its package dir so its relative schema-path
@@ -175,21 +220,16 @@ COPY --from=builder /build /app
 # page navigation (the gmeet per-channel + mixed-lane capture wiring depends on it).
 COPY --from=builder /build/core/meetings/services/bot/dist/browser-utils.global.js /app/browser-utils.global.js
 
-# The baked HF model cache (mixed-lane pyannote segmentation), carried from the
-# builder. TINA_HF_CACHE points the @huggingface/transformers env.cacheDir here
-# so the Zoom/Teams diarizer loads the model from disk with NO network at runtime.
-COPY --from=builder /opt/hf-cache /opt/hf-cache
-ENV TINA_HF_CACHE=/opt/hf-cache
-# License hygiene: the baked weights are onnx-community/pyannote-segmentation-3.0
-# (MIT). MIT requires the copyright + permission notice travel with the software,
-# so ship it next to the cache. Recorded in repo THIRD_PARTY_LICENSES.md + the
-# per-release SPDX SBOM (scripts/sbom.mjs); model weights sit outside gate:licenses.
-COPY licenses/onnx-community-pyannote-segmentation-3.0.LICENSE.txt /opt/hf-cache/LICENSE.pyannote-segmentation-3.0
-
 # Entrypoint: bring up Xvfb + PulseAudio (the env the browser/capture/speak path
 # expects), then run the worker. Boot → validate config → launch browser → join.
 COPY core/meetings/services/bot/entrypoint.sh /app/entrypoint.sh
 RUN sed -i 's/\r$//' /app/entrypoint.sh && chmod +x /app/entrypoint.sh
+
+# Which build this is. Kept at the VERY BOTTOM so passing a new --build-arg
+# TINA_IMAGE_VERSION=$(git rev-parse --short HEAD) creates only a metadata ENV
+# layer and never busts /opt/tina-voice, /opt/hf-cache, or /app layers above.
+ARG TINA_IMAGE_VERSION=unknown
+ENV TINA_IMAGE_VERSION=${TINA_IMAGE_VERSION}
 
 # noVNC (browser view) — present in the env base; harmless if unused.
 EXPOSE 6080

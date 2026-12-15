@@ -12,7 +12,7 @@
  * Needs bash + node on PATH (the image has both). Run: npx tsx src/entrypoint.test.ts
  */
 import { spawn } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,35 +27,54 @@ const check = (name: string, cond: boolean, detail = '') => {
 };
 
 /** Stub the X11/audio bringup (Xvfb, fluxbox, pulseaudio, pactl) as no-ops on PATH. */
-function makeStubBin(root: string): string {
+function makeStubBin(root: string): { bin: string; xvfbArgsFile: string } {
   const bin = join(root, 'bin');
+  const xvfbArgsFile = join(root, 'xvfb-args.txt');
   mkdirSync(bin, { recursive: true });
   for (const name of ['Xvfb', 'fluxbox', 'pulseaudio', 'pactl']) {
     const p = join(bin, name);
-    writeFileSync(p, name === 'pactl' ? '#!/bin/sh\nprintf "PACTL %s\\n" "$*"\n' : '#!/bin/sh\nexit 0\n');
+    const body =
+      name === 'pactl' ? '#!/bin/sh\nprintf "PACTL %s\\n" "$*"\n'
+      : name === 'Xvfb' ? `#!/bin/sh\nprintf "%s\\n" "$*" > "${xvfbArgsFile}"\nexit 0\n`
+      : '#!/bin/sh\nexit 0\n';
+    writeFileSync(p, body);
     chmodSync(p, 0o755);
   }
-  return bin;
+  return { bin, xvfbArgsFile };
 }
 
-interface RunResult { code: number | null; stdout: string; }
+interface RunResult { code: number | null; stdout: string; xvfbArgs: string; }
 
 /** Run the real entrypoint.sh with a stub worker; optionally SIGTERM the LEADER (docker-style). */
-function runEntrypoint(workerJs: string, opts: { sigtermAfterMs?: number } = {}): Promise<RunResult> {
+function runEntrypoint(
+  workerJs: string,
+  opts: { sigtermAfterMs?: number; extraEnv?: Record<string, string | undefined> } = {},
+): Promise<RunResult> {
   const root = mkdtempSync(join(tmpdir(), 'bot-entrypoint-'));
-  const bin = makeStubBin(root);
+  const { bin, xvfbArgsFile } = makeStubBin(root);
   const appDir = join(root, 'app');
   mkdirSync(appDir, { recursive: true });
   writeFileSync(join(appDir, 'worker.cjs'), workerJs);
 
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    PATH: `${bin}:${process.env.PATH ?? ''}`,
+    BOT_APP_DIR: appDir,
+    BOT_WORKER_ENTRY: 'worker.cjs',
+    DISPLAY: ':99',
+  };
+  delete env.TINA_BOT_SCREEN;
+  delete env.TINA_BOT_SCREEN_GEOMETRY;
+  delete env.TINA_BOT_SCREEN_SIZE;
+  if (opts.extraEnv) {
+    for (const [k, v] of Object.entries(opts.extraEnv)) {
+      if (v === undefined) delete env[k];
+      else env[k] = v;
+    }
+  }
+
   const child = spawn('bash', [ENTRYPOINT], {
-    env: {
-      ...process.env,
-      PATH: `${bin}:${process.env.PATH ?? ''}`,
-      BOT_APP_DIR: appDir,
-      BOT_WORKER_ENTRY: 'worker.cjs',
-      DISPLAY: ':99',
-    },
+    env,
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: true, // its own process group — SIGTERM hits ONLY the leader, like docker's PID 1
   });
@@ -80,8 +99,9 @@ function runEntrypoint(workerJs: string, opts: { sigtermAfterMs?: number } = {})
 
   return new Promise((resolve) => {
     child.on('exit', (code) => {
+      const xvfbArgs = existsSync(xvfbArgsFile) ? readFileSync(xvfbArgsFile, 'utf8').trim() : '';
       rmSync(root, { recursive: true, force: true });
-      resolve({ code, stdout });
+      resolve({ code, stdout, xvfbArgs });
     });
   });
 }
@@ -96,6 +116,7 @@ setInterval(() => {}, 1000); // stay alive like a capturing bot
 
 const PLAIN_EXIT_WORKER = `
 console.log('WORKER-READY');
+console.log('SCREEN_ENV=' + process.env.TINA_BOT_SCREEN_GEOMETRY + '|' + process.env.TINA_BOT_SCREEN_SIZE);
 process.exit(7);
 `;
 
@@ -112,6 +133,42 @@ const main = async () => {
     check('a normal worker exit propagates its code unchanged', r.code === 7, `exit=${r.code}`);
     check('exit breadcrumb carries the code', r.stdout.includes('worker exited with code 7'), r.stdout.slice(-400));
     check('bot speech starts at 70% volume', r.stdout.includes('PACTL set-sink-volume tts_sink 70%'));
+    check('default TINA_BOT_SCREEN resolves to balanced 720p (1280x720x24)',
+      r.xvfbArgs === ':99 -screen 0 1280x720x24' && r.stdout.includes('SCREEN_ENV=1280x720x24|1280x720'),
+      `xvfbArgs=${JSON.stringify(r.xvfbArgs)}`);
+  }
+  {
+    const r = await runEntrypoint(PLAIN_EXIT_WORKER, { extraEnv: { TINA_BOT_SCREEN: '  1080P  ' } });
+    check('TINA_BOT_SCREEN=1080P (with outer whitespace) resolves to 1920x1080x24',
+      r.xvfbArgs === ':99 -screen 0 1920x1080x24' && r.stdout.includes('SCREEN_ENV=1920x1080x24|1920x1080'),
+      `xvfbArgs=${JSON.stringify(r.xvfbArgs)}`);
+  }
+  {
+    const r = await runEntrypoint(PLAIN_EXIT_WORKER, { extraEnv: { TINA_BOT_SCREEN: '1366x768' } });
+    check('custom WxH TINA_BOT_SCREEN defaults depth to 24',
+      r.xvfbArgs === ':99 -screen 0 1366x768x24' && r.stdout.includes('SCREEN_ENV=1366x768x24|1366x768'),
+      `xvfbArgs=${JSON.stringify(r.xvfbArgs)}`);
+  }
+  {
+    const r = await runEntrypoint(PLAIN_EXIT_WORKER, { extraEnv: { TINA_BOT_SCREEN: '1600x900x16' } });
+    check('custom WxHxD TINA_BOT_SCREEN preserves valid depth',
+      r.xvfbArgs === ':99 -screen 0 1600x900x16' && r.stdout.includes('SCREEN_ENV=1600x900x16|1600x900'),
+      `xvfbArgs=${JSON.stringify(r.xvfbArgs)}`);
+  }
+  {
+    const r = await runEntrypoint(PLAIN_EXIT_WORKER, { extraEnv: { TINA_BOT_SCREEN: '320x240' } });
+    check('out-of-bounds TINA_BOT_SCREEN warns and falls back safely to 1280x720x24',
+      r.xvfbArgs === ':99 -screen 0 1280x720x24' && r.stdout.includes('WARN: invalid TINA_BOT_SCREEN') && r.stdout.includes('SCREEN_ENV=1280x720x24|1280x720'),
+      `xvfbArgs=${JSON.stringify(r.xvfbArgs)}`);
+  }
+  for (const bad of ['1365x768', '1280x721', '0800x0600', '1280x720x024', '1920 x 1080', '720 p', '99999999999999999999x720']) {
+    const r = await runEntrypoint(PLAIN_EXIT_WORKER, { extraEnv: { TINA_BOT_SCREEN: bad } });
+    check(`rejects malformed TINA_BOT_SCREEN=${JSON.stringify(bad)} cleanly without bash errors`,
+      r.xvfbArgs === ':99 -screen 0 1280x720x24'
+      && r.stdout.includes('WARN: invalid TINA_BOT_SCREEN')
+      && r.stdout.includes('SCREEN_ENV=1280x720x24|1280x720')
+      && !r.stdout.includes('integer expression expected'),
+      `xvfbArgs=${JSON.stringify(r.xvfbArgs)} out=${r.stdout.slice(-300)}`);
   }
 };
 

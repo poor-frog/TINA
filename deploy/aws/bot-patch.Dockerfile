@@ -7,14 +7,12 @@
 ARG BOT_BASE
 FROM ${BOT_BASE} AS builder
 
-ARG TINA_IMAGE_VERSION=unknown
-ENV TINA_IMAGE_VERSION=${TINA_IMAGE_VERSION}
-
 COPY core/meetings/modules/whisper/src /app/core/meetings/modules/whisper/src
 COPY core/meetings/modules/gmeet-pipeline/src /app/core/meetings/modules/gmeet-pipeline/src
 COPY core/meetings/modules/gmeet-capture/src /app/core/meetings/modules/gmeet-capture/src
 COPY core/meetings/modules/mixed-capture-core/src /app/core/meetings/modules/mixed-capture-core/src
 COPY core/meetings/modules/record-chunker/src /app/core/meetings/modules/record-chunker/src
+COPY core/meetings/modules/recording/src /app/core/meetings/modules/recording/src
 COPY core/meetings/modules/jitsi-capture/src /app/core/meetings/modules/jitsi-capture/src
 COPY core/meetings/modules/teams-capture/src /app/core/meetings/modules/teams-capture/src
 COPY core/meetings/modules/zoom-capture/src /app/core/meetings/modules/zoom-capture/src
@@ -35,6 +33,7 @@ RUN set -eu; \
     cd /app/core/meetings/modules/gmeet-capture && ./node_modules/.bin/tsc; \
     cd /app/core/meetings/modules/mixed-capture-core && ./node_modules/.bin/tsc; \
     cd /app/core/meetings/modules/record-chunker && ./node_modules/.bin/tsc; \
+    cd /app/core/meetings/modules/recording && ./node_modules/.bin/tsc; \
     cd /app/core/meetings/modules/jitsi-capture && ./node_modules/.bin/tsc; \
     cd /app/core/meetings/modules/teams-capture && ./node_modules/.bin/tsc; \
     cd /app/core/meetings/modules/zoom-capture && ./node_modules/.bin/tsc; \
@@ -46,6 +45,7 @@ RUN set -eu; \
     test -f /app/core/meetings/services/bot/dist/meeting-voice.js; \
     grep -q 'X-ASR-Priority' /app/core/meetings/modules/whisper/dist/transcription-client.js; \
     grep -q 'highPriority' /app/core/meetings/modules/gmeet-pipeline/dist/gmeet-pipeline.js; \
+    grep -q 'resolveRecordingScreenSize' /app/core/meetings/modules/recording/dist/video-recording.js; \
     test -s /app/browser-utils.global.js; \
     /opt/tina-voice/bin/python -c 'from pathlib import Path; import numpy as np; from tina_meeting_voice.assets import verify_vad; from tina_meeting_voice.bot import BINARY_MAGIC, CombinedVoiceMonitor; from tina_meeting_voice.capture import SileroVad; from tina_meeting_voice.kws_shadow import verify; from tina_meeting_voice.turn_assets import verify as verify_turn; from tina_meeting_voice.turn_worker import TurnModels; assert hasattr(SileroVad, "reset") and BINARY_MAGIC == b"\x00A"; root = Path("/models/meeting-voice"); verify_vad(root); verify(root / "livekit-tina-v1"); verify_turn(root / "turn-models"); m = TurnModels(root / "turn-models"); r = m.predict(np.zeros(1600, dtype=np.float32), "Xin chào"); print("turn_smoke:", r); assert 0 <= r["smart_probability"] <= 1 and 0 <= r["namo_probability"] <= 1'
 
@@ -79,6 +79,7 @@ ENV PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
     DEBIAN_FRONTEND=noninteractive \
     DISPLAY=:99 \
     NODE_ENV=production \
+    TINA_BOT_SCREEN=720p \
     TINA_HF_CACHE=/opt/hf-cache \
     TINA_S3_NATIVE=1 \
     TINA_IMAGE_VERSION=${TINA_IMAGE_VERSION}

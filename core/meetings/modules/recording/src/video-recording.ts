@@ -14,6 +14,34 @@ import { log } from './log';
  */
 export type VideoHwAccel = 'none' | 'vaapi' | 'nvenc';
 
+const DEFAULT_SCREEN_SIZE = '1280x720';
+const SCREEN_RE = /^([1-9]\d{2,3})x([1-9]\d{2,3})(?:x(16|24|32))?$/;
+
+/**
+ * Resolve the Xvfb capture size (`WxH`) for ffmpeg x11grab so it stays in lockstep
+ * with `entrypoint.sh`'s `TINA_BOT_SCREEN` (`720p` default → `1280x720`, `1080p` → `1920x1080`,
+ * or bounded even `WxH`/`WxHxD` in `800..3840 × 600..2160`, depth `16|24|32`, no leading zeros).
+ * Prefers `TINA_BOT_SCREEN_SIZE` exported by `entrypoint.sh`.
+ */
+export function resolveRecordingScreenSize(env: NodeJS.ProcessEnv = process.env): string {
+  const candidates = [env.TINA_BOT_SCREEN_SIZE, env.TINA_BOT_SCREEN];
+  for (const raw of candidates) {
+    const trimmed = (raw ?? '').trim().toLowerCase();
+    if (!trimmed) continue;
+    if (trimmed === '720p') return '1280x720';
+    if (trimmed === '1080p') return '1920x1080';
+    const match = SCREEN_RE.exec(trimmed);
+    if (match) {
+      const w = Number(match[1]);
+      const h = Number(match[2]);
+      if (w >= 800 && w <= 3840 && h >= 600 && h <= 2160 && w % 2 === 0 && h % 2 === 0) {
+        return `${w}x${h}`;
+      }
+    }
+  }
+  return DEFAULT_SCREEN_SIZE;
+}
+
 /**
  * VideoRecordingService captures the Xvfb display using ffmpeg x11grab and
  * encodes to a video file. This works uniformly across Google Meet, Teams,
@@ -283,7 +311,7 @@ export class VideoRecordingService {
 
   private buildFfmpegArgs(): string[] {
     const fps = '10';
-    const inputSize = '1920x1080';
+    const inputSize = resolveRecordingScreenSize();
 
     // Pre-input args (e.g. hwaccel flags that must appear before -i)
     let preInputArgs: string[] = [];

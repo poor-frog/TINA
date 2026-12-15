@@ -26,8 +26,9 @@ the SAME golden vectors (`src/contracts/golden/`) — used by the all-Node deskt
 
 ## Surface
 `UnifiedRecordingPipeline` · `PulseAudioCapture` · `MediaRecorderCapture` · `RecordingService` ·
-`VideoRecordingService` · `buildRecordingMaster` · `setLoggers` · `setSessionStartProvider`
-(+ types `AudioChunk`, `AudioCaptureSource`, `ChunkSink`, `SessionStartSink`, `VideoHwAccel`, …).
+`VideoRecordingService` · `resolveRecordingScreenSize` · `buildRecordingMaster` · `setLoggers` ·
+`setSessionStartProvider` (+ types `AudioChunk`, `AudioCaptureSource`, `ChunkSink`,
+`SessionStartSink`, `VideoHwAccel`, …).
 Front door: [`src/index.ts`](src/index.ts).
 
 ## Verify
