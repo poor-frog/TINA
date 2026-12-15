@@ -116,3 +116,37 @@ def test_vad_socket_runs_permit_checks_off_hot_path_and_revokes_in_background(mo
             with pytest.raises(WebSocketDisconnect):
                 ws.receive_json()
     assert len(checks)>=2
+
+
+def test_vad_socket_close_ws_swallows_websocket_disconnect_on_abrupt_drop(monkeypatch):
+    from starlette.websockets import WebSocket
+
+    monkeypatch.setenv('TINA_LIVEKIT_VAD_SHADOW', '1')
+    monkeypatch.setenv('LIVEKIT_API_SECRET', 'synthetic-vad-test')
+    payload = base64.urlsafe_b64encode(json.dumps({'meeting': 1, 'session': 's', 'url': 'http://backend', 'token': '', 'model': ''}).encode()).decode().rstrip('=')
+    tok = payload + '.' + hmac.new(b'synthetic-vad-test', b'tina-audio.v1:' + payload.encode(), 'sha256').hexdigest()
+    created = []
+    close_calls = []
+
+    async def abrupt_close(self, code=1000, reason=None):
+        close_calls.append(code)
+        raise WebSocketDisconnect(code=1006)
+
+    async def upstream(request):
+        return httpx.Response(200, json={'current': True, 'voice_enabled': True})
+
+    def factory(directory):
+        observer = VadObserver(directory, factory=Monitor)
+        created.append(observer)
+        return observer
+
+    monkeypatch.setattr(WebSocket, 'close', abrupt_close)
+    monkeypatch.setattr('vad_shadow.VadObserver', factory)
+    app = FastAPI()
+    app.include_router(build_audio_router(httpx.AsyncClient(transport=httpx.MockTransport(upstream)), 'http://core'))
+    with TestClient(app, raise_server_exceptions=True) as client:
+        with client.websocket_connect('/audio/1/s/vad', subprotocols=['tina-audio-v1', 'cap.' + tok]) as ws:
+            assert ws.receive_json() == {'event': 'vad-ready'}
+
+    assert len(close_calls) == 1
+    assert created and created[0].engine.closed

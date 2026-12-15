@@ -72,13 +72,13 @@ def add_stream_route(router,authorize,recognize,slots):
         async def send(value):
             try:
                 async with send_lock:await socket.send_json(value)
-            except (WebSocketDisconnect,RuntimeError):pass
+            except (WebSocketDisconnect,RuntimeError,OSError):pass
         async def close_ws(code=None):
             async with send_lock:
                 try:
                     if code is not None:await socket.close(code=code)
                     else:await socket.close()
-                except RuntimeError:pass
+                except (WebSocketDisconnect,RuntimeError,OSError):pass
         async def watch_permit():
             nonlocal revoked
             try:
@@ -174,7 +174,7 @@ def add_stream_route(router,authorize,recognize,slots):
                     pending[identifier]=t
                     t.add_done_callback(lambda done,k=identifier:pending.pop(k,None) if pending.get(k) is done else None)
                 else:raise ValueError()
-        except (WebSocketDisconnect,HTTPException,TimeoutError,ValueError,KeyError,TypeError):pass
+        except (WebSocketDisconnect,HTTPException,TimeoutError,ValueError,KeyError,TypeError,RuntimeError,OSError):pass
         finally:
             connections.discard(slot)
             windows.rows.clear()

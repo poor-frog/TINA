@@ -12,6 +12,7 @@ const ALLOWED_PATHS = [
 ];
 
 const FORWARDED_REQUEST_HEADERS = [
+  "accept",
   "origin",
   "access-control-request-method",
   "access-control-request-headers",
@@ -37,6 +38,58 @@ function isAllowedExtensionPath(segments: string[]): string | null {
   return ALLOWED_PATHS.some((pattern) => pattern.test(joined)) ? joined : null;
 }
 
+function pumpSseStream(
+  upstreamBody: ReadableStream<Uint8Array>,
+  abort: AbortController,
+  cleanup: () => void,
+): ReadableStream<Uint8Array> {
+  const reader = upstreamBody.getReader();
+  const onAbort = () => {
+    reader.cancel().catch(() => {});
+  };
+  let cleaned = false;
+  const finish = () => {
+    if (cleaned) return;
+    cleaned = true;
+    abort.signal.removeEventListener("abort", onAbort);
+    cleanup();
+  };
+  if (abort.signal.aborted) {
+    onAbort();
+  } else {
+    abort.signal.addEventListener("abort", onAbort, { once: true });
+  }
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          finish();
+          controller.close();
+          return;
+        }
+        controller.enqueue(value);
+      } catch (err) {
+        finish();
+        if (abort.signal.aborted) {
+          try {
+            controller.close();
+          } catch {
+            // Stream already closed.
+          }
+          return;
+        }
+        controller.error(err);
+      }
+    },
+    cancel(reason) {
+      finish();
+      abort.abort(reason);
+      reader.cancel(reason).catch(() => {});
+    },
+  });
+}
+
 /** Proxy allowlisted `/extension-api/*` calls to the Gateway without leaking browser session cookies or server keys. */
 async function forward(req: NextRequest, { params }: { params: Promise<{ path: string[] }> }): Promise<Response> {
   const joined = isAllowedExtensionPath((await params).path);
@@ -53,7 +106,29 @@ async function forward(req: NextRequest, { params }: { params: Promise<{ path: s
     if (value) headers[name] = value;
   }
 
-  const init: RequestInit = { method: req.method, headers, cache: "no-store" };
+  // Tie client disconnect abort to idempotent GET requests (especially SSE streams) so upstream
+  // Gateway/agent-api streams tear down immediately instead of leaking zombie Redis subscribers.
+  let getAbort: AbortController | undefined;
+  let cleanupAbort = () => {};
+  if (req.method === "GET") {
+    getAbort = new AbortController();
+    const clientSignal = req.signal;
+    if (clientSignal) {
+      if (clientSignal.aborted) {
+        return new Response(null, { status: 499, headers: { "Cache-Control": "no-store" } });
+      }
+      const onClientGone = () => getAbort?.abort();
+      clientSignal.addEventListener("abort", onClientGone, { once: true });
+      cleanupAbort = () => clientSignal.removeEventListener("abort", onClientGone);
+    }
+  }
+
+  const init: RequestInit = {
+    method: req.method,
+    headers,
+    cache: "no-store",
+    ...(getAbort ? { signal: getAbort.signal } : {}),
+  };
   if (req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS" && req.method !== "DELETE") {
     const body = await req.text();
     if (body) {
@@ -74,11 +149,33 @@ async function forward(req: NextRequest, { params }: { params: Promise<{ path: s
         responseHeaders.set(name, value);
       }
     });
+
     if (upstream.status === 204 || upstream.status === 205 || upstream.status === 304) {
+      cleanupAbort();
       return new Response(null, { status: upstream.status, headers: responseHeaders });
     }
-    return new Response(await upstream.text(), { status: upstream.status, headers: responseHeaders });
+
+    const contentType = upstream.headers.get("content-type") || "";
+    if (contentType.toLowerCase().includes("text/event-stream")) {
+      responseHeaders.set("Content-Type", contentType);
+      responseHeaders.set("Cache-Control", "no-cache, no-store");
+      responseHeaders.set("Connection", "keep-alive");
+      responseHeaders.set("X-Accel-Buffering", "no");
+      const body = upstream.body && getAbort
+        ? pumpSseStream(upstream.body, getAbort, cleanupAbort)
+        : upstream.body;
+      if (!body) cleanupAbort();
+      return new Response(body, { status: upstream.status, headers: responseHeaders });
+    }
+
+    const text = await upstream.text();
+    cleanupAbort();
+    return new Response(text, { status: upstream.status, headers: responseHeaders });
   } catch (err) {
+    cleanupAbort();
+    if (req.signal?.aborted) {
+      return new Response(null, { status: 499, headers: { "Cache-Control": "no-store" } });
+    }
     console.error(`[extension-api] upstream error for ${req.method} /${joined}`, err);
     return new Response(JSON.stringify({ error: "upstream_error" }), {
       status: 502,

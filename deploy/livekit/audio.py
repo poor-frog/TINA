@@ -383,7 +383,7 @@ def build_audio_router(http,core):
                 try:
                     if code is not None:await socket.close(code=code)
                     else:await socket.close()
-                except RuntimeError:pass
+                except (WebSocketDisconnect,RuntimeError,OSError):pass
         async def check_permit():
             _,policy=await authorize(mid,session,token)
             if policy.get('noise_suppression') is not True:raise HTTPException(409,'Noise suppression disabled')

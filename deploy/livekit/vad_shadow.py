@@ -81,7 +81,16 @@ def add_vad_route(router,authorize,native):
     @router.websocket('/audio/{mid}/{session}/vad')
     async def observe(socket:WebSocket,mid:int,session:str):
         token=next((p.strip()[4:] for p in socket.scope.get('subprotocols',[]) if p.strip().startswith('cap.')),'')
-        observer=None;slot=object();permit_task=None;revoked=False
+        observer=None;slot=object();permit_task=None;revoked=False;send_lock=asyncio.Lock()
+        async def send_ws(payload):
+            async with send_lock:
+                await socket.send_json(payload)
+        async def close_ws(code=None):
+            async with send_lock:
+                try:
+                    if code is not None:await socket.close(code=code)
+                    else:await socket.close()
+                except (WebSocketDisconnect,RuntimeError,OSError):pass
         async def permit():
             _,policy=await authorize(mid,session,token)
             if policy.get('voice_enabled') is not True:raise HTTPException(409,'Voice observation disabled')
@@ -95,8 +104,7 @@ def add_vad_route(router,authorize,native):
                 raise
             except (HTTPException,RuntimeError,OSError):
                 revoked=True
-                try:await socket.close(code=1008)
-                except RuntimeError:pass
+                await close_ws(code=1008)
         try:
             if os.getenv('TINA_LIVEKIT_VAD_SHADOW')!='1':raise HTTPException(409,'Voice observation disabled')
             await permit()
@@ -104,7 +112,7 @@ def add_vad_route(router,authorize,native):
             connections.add(slot)
             await socket.accept(subprotocol='tina-audio-v1')
             observer=await native(VadObserver,Path('/models/meeting-voice'))
-            await socket.send_json({'event':'vad-ready'})
+            await send_ws({'event':'vad-ready'})
             permit_task=asyncio.create_task(watch_permit())
             while True:
                 if revoked:raise HTTPException(409,'Voice observation disabled')
@@ -114,7 +122,7 @@ def add_vad_route(router,authorize,native):
                 if revoked:raise HTTPException(409,'Voice observation disabled')
                 if len(line)>100000:raise ValueError()
                 events=await native(observer.handle,json.loads(line))
-                for event in events:await socket.send_json(event)
+                for event in events:await send_ws(event)
         except (WebSocketDisconnect,HTTPException,ValueError,KeyError,TypeError,TimeoutError,RuntimeError,OSError):pass
         finally:
             if permit_task is not None:
@@ -125,5 +133,4 @@ def add_vad_route(router,authorize,native):
                 if permit_task is not None:
                     await asyncio.gather(permit_task,return_exceptions=True)
             finally:
-                try:await socket.close()
-                except RuntimeError:pass
+                await close_ws()

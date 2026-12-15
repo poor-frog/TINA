@@ -715,3 +715,38 @@ async def test_continuous_stt_survives_done_callback_race_and_noise_feed_evictio
     assert await audio_mod._resolve_ips('slow.invalid.local', 8000) == []
     assert calls['n'] == 1, 'post-timeout negative cache must suppress immediate retry stampede'
     audio_mod._dns_cache.clear()
+
+
+def test_noise_and_stt_close_ws_swallow_websocket_disconnect_on_abrupt_drop(monkeypatch):
+    """Abrupt client drop (code 1006) makes Starlette socket.close() raise WebSocketDisconnect;
+    close_ws() must absorb it cleanly so ASGI teardown never leaks unhandled tracebacks."""
+    from starlette.websockets import WebSocket, WebSocketDisconnect
+    import audio as audio_mod
+
+    monkeypatch.setenv('LIVEKIT_API_SECRET', 'synthetic-livekit-secret')
+    close_calls = []
+
+    async def abrupt_close(self, code=1000, reason=None):
+        close_calls.append(code)
+        raise WebSocketDisconnect(code=1006)
+
+    class Filter:
+        def feed(self, value): return [{'seq': value['seq'], 'audio': value['audio']}]
+        def close(self): pass
+
+    async def upstream(request):
+        return httpx.Response(200, json={'current': True, 'noise_suppression': True})
+
+    monkeypatch.setattr(WebSocket, 'close', abrupt_close)
+    monkeypatch.setattr(audio_mod, 'NoiseStreams', Filter)
+    monkeypatch.setattr(audio_mod, 'noise_ready', lambda: {'id': 'webrtc'})
+
+    app = FastAPI()
+    app.include_router(build_audio_router(httpx.AsyncClient(transport=httpx.MockTransport(upstream)), 'http://core'))
+    with TestClient(app, raise_server_exceptions=True) as client:
+        with client.websocket_connect('/audio/1/session-a/noise', subprotocols=['tina-audio-v1', 'cap.' + token()]) as ws:
+            assert ws.receive_json()['ready'] is True
+        with client.websocket_connect('/audio/1/session-a/stt', subprotocols=['tina-audio-v1', 'cap.' + token()]) as ws:
+            assert ws.receive_json()['ready'] is True
+
+    assert len(close_calls) == 2
