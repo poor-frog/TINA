@@ -261,19 +261,32 @@ export class MediaRecorderChunker implements RecordingTap {
 // createRecordingTap — the full browser recording tap (generic, all platforms)
 // ───────────────────────────────────────────────────────────────────────
 
+/** True when a MediaStream carries at least one non-ended audio track. */
+function hasLiveAudioTrack(stream: any): boolean {
+  if (!stream || typeof stream.getAudioTracks !== "function") return false;
+  const tracks = stream.getAudioTracks();
+  return Array.isArray(tracks) && tracks.some((t: any) => t && t.readyState !== "ended");
+}
+
+function isInjectedMediaElement(element: any): boolean {
+  return element?.dataset?.tinaSilentPump === "true" || element?.dataset?.tinaInjected === "true";
+}
+
 /** Extract a playable audio MediaStream from a media element (srcObject or captureStream fallback). */
 function streamFromElement(element: any): MediaStream | null {
   try {
-    if (element?.dataset?.tinaSilentPump === "true") return null;
+    if (isInjectedMediaElement(element)) return null;
     const direct = element?.srcObject;
-    if (direct instanceof MediaStream && direct.getAudioTracks().length > 0) return direct;
+    if (direct instanceof MediaStream) {
+      return hasLiveAudioTrack(direct) ? direct : null;
+    }
     if (typeof element?.captureStream === "function") {
       const cap = element.captureStream();
-      if (cap instanceof MediaStream && cap.getAudioTracks().length > 0) return cap;
+      if (cap instanceof MediaStream && hasLiveAudioTrack(cap)) return cap;
     }
     if (typeof element?.mozCaptureStream === "function") {
       const cap = element.mozCaptureStream();
-      if (cap instanceof MediaStream && cap.getAudioTracks().length > 0) return cap;
+      if (cap instanceof MediaStream && hasLiveAudioTrack(cap)) return cap;
     }
   } catch { /* not probeable; skip */ }
   return null;
@@ -285,7 +298,7 @@ function queryAllMediaElementsDeep(): HTMLMediaElement[] {
   if (typeof document === "undefined" || typeof document.querySelectorAll !== "function") return out;
   const seen = new Set<any>();
   const add = (el: any) => {
-    if (!el || seen.has(el) || el.dataset?.tinaSilentPump === "true") return;
+    if (!el || seen.has(el) || isInjectedMediaElement(el)) return;
     seen.add(el);
     out.push(el as HTMLMediaElement);
   };
@@ -326,7 +339,7 @@ function collectHookFallbackStreams(): MediaStream[] {
     if (hook && typeof hook.getFallbackStreams === "function") {
       const streams = hook.getFallbackStreams();
       if (Array.isArray(streams)) {
-        return streams.filter((s: any) => s && typeof s.getAudioTracks === "function" && s.getAudioTracks().length > 0);
+        return streams.filter((s: any) => hasLiveAudioTrack(s));
       }
     }
   } catch { /* best-effort */ }
@@ -334,12 +347,12 @@ function collectHookFallbackStreams(): MediaStream[] {
 }
 
 /** Snapshot current audio-bearing media elements on the page (strict unpaused first, else relaxed). */
-function scanMediaElements(): HTMLMediaElement[] {
+function scanMediaElements(strictOnly = false): HTMLMediaElement[] {
   const all = queryAllMediaElementsDeep();
   const strict = all.filter((el: any) =>
-    !el.paused && el.srcObject instanceof MediaStream && el.srcObject.getAudioTracks().length > 0
+    !el.paused && el.srcObject instanceof MediaStream && hasLiveAudioTrack(el.srcObject)
   ) as HTMLMediaElement[];
-  if (strict.length > 0) return strict;
+  if (strict.length > 0 || strictOnly) return strict;
   return all.filter((el: any) => streamFromElement(el) !== null) as HTMLMediaElement[];
 }
 
@@ -355,7 +368,7 @@ async function findAudioSources(retries = 5, delay = 2000): Promise<{
   for (let i = 0; i < retries; i++) {
     const all = queryAllMediaElementsDeep();
     let els = all.filter((el: any) =>
-      !el.paused && el.srcObject instanceof MediaStream && el.srcObject.getAudioTracks().length > 0
+      !el.paused && el.srcObject instanceof MediaStream && hasLiveAudioTrack(el.srcObject)
     ) as HTMLMediaElement[];
     if (els.length > 0) { blog(`[record-chunker] ${els.length} media elements (strict)`); return { elements: els, fallbackStreams: [] }; }
 
@@ -376,10 +389,11 @@ async function findAudioSources(retries = 5, delay = 2000): Promise<{
 }
 
 /** Mix every media element's audio (or fallback streams) into one MediaStream via a destination node,
- *  and periodically rescan so late-arriving / rotated Meet streams join the live mix. */
+ *  and periodically rescan so late-arriving / rotated Meet streams join the live mix and
+ *  fallback recordings atomically promote once real DOM <audio> elements mount. */
 async function buildCombinedStream(
   mediaElements: HTMLMediaElement[],
-  rescanMs = 5000,
+  rescanMs = 2000,
   fallbackStreams: MediaStream[] = [],
 ): Promise<{ stream: MediaStream; close: () => Promise<void> }> {
   if (mediaElements.length === 0 && fallbackStreams.length === 0) {
@@ -387,28 +401,51 @@ async function buildCombinedStream(
   }
   const ctx = new AudioContext();
   (ctx as any).__tinaInternalAudioCtx = true;
+  if (ctx.state === "suspended" && typeof ctx.resume === "function") {
+    await ctx.resume().catch(() => { /* best-effort */ });
+  }
   const dest = ctx.createMediaStreamDestination();
   const connectedStreamIds = new Set<string>();
-  const connectedSources: MediaStreamAudioSourceNode[] = [];
-  let connected = 0;
+  const connectedSources = new Map<string, MediaStreamAudioSourceNode>();
+  let connectedSeq = 0;
   let anchoredOnDom = mediaElements.length > 0;
+
+  const disconnectAllSources = () => {
+    for (const src of connectedSources.values()) { try { src.disconnect(); } catch { /* */ } }
+    connectedSources.clear();
+    connectedStreamIds.clear();
+  };
 
   const attachStream = (s: MediaStream | null, label: string, dynamic: boolean): boolean => {
     try {
-      if (!s) return false;
-      const streamId = s.id || `anon-${connected}`;
+      if (!s || !hasLiveAudioTrack(s)) return false;
+      const streamId = s.id || `anon-${connectedSeq}`;
       if (connectedStreamIds.has(streamId)) return false;
       const src = ctx.createMediaStreamSource(s);
       src.connect(dest);
       connectedStreamIds.add(streamId);
-      connectedSources.push(src);
-      connected++;
-      const track = s.getAudioTracks()[0];
-      if (track && typeof track.addEventListener === "function") {
-        track.addEventListener("ended", () => { connectedStreamIds.delete(streamId); }, { once: true });
+      connectedSources.set(streamId, src);
+      connectedSeq++;
+      const tracks = s.getAudioTracks().filter((t: any) => t && t.readyState !== "ended");
+      const endedTracks = new Set<any>();
+      const detachIfEnded = () => {
+        const cur = typeof s.getAudioTracks === "function" ? s.getAudioTracks() : [];
+        const check = cur.length > 0 ? cur : tracks;
+        if (check.every((t: any) => !t || endedTracks.has(t) || t.readyState === "ended")) {
+          connectedStreamIds.delete(streamId);
+          if (connectedSources.get(streamId) === src) {
+            try { src.disconnect(); } catch { /* */ }
+            connectedSources.delete(streamId);
+          }
+        }
+      };
+      for (const track of tracks) {
+        if (typeof track.addEventListener === "function") {
+          track.addEventListener("ended", () => { endedTracks.add(track); detachIfEnded(); }, { once: true });
+        }
       }
       if (dynamic) {
-        blog(`[record-chunker] dynamically attached late stream ${streamId.slice(0, 12)} (total=${connected})`);
+        blog(`[record-chunker] dynamically attached late stream ${streamId.slice(0, 12)} (active=${connectedSources.size})`);
       } else {
         blog(`[record-chunker] connected element ${label}`);
       }
@@ -425,20 +462,52 @@ async function buildCombinedStream(
   fallbackStreams.forEach((s, index) => {
     attachStream(s, `fallback ${index + 1}/${fallbackStreams.length}`, false);
   });
-  if (connected === 0) { await ctx.close(); throw new Error("[record-chunker] could not connect any audio streams"); }
-  blog(`[record-chunker] combined ${connected} streams`);
+  if (connectedSources.size === 0) { await ctx.close(); throw new Error("[record-chunker] could not connect any audio streams"); }
+  blog(`[record-chunker] combined ${connectedSources.size} streams`);
 
   let closed = false;
   const rescanTimer = rescanMs > 0 ? setInterval(() => {
     if (closed) return;
     try {
-      if (anchoredOnDom) {
-        for (const el of scanMediaElements()) {
-          attachStream(streamFromElement(el), "dynamic", true);
+      if (ctx.state === "suspended" && typeof ctx.resume === "function") {
+        void ctx.resume().catch(() => { /* best-effort */ });
+      }
+      // 1. Always prefer live DOM <audio>/<video> elements: if recording started on hook fallback
+      //    (e.g. WebAudio on Chromium 160 before DOM <audio> mounted), promote atomically to strict
+      //    unpaused DOM elements and tear down old fallback sources so recording never goes silent or double-mixes.
+      const domElements = scanMediaElements(!anchoredOnDom);
+      if (domElements.length > 0) {
+        const promotingFromFallback = !anchoredOnDom;
+        if (promotingFromFallback) {
+          disconnectAllSources();
         }
-      } else {
+        let attachedNow = 0;
+        for (const el of domElements) {
+          if (attachStream(streamFromElement(el), promotingFromFallback ? "dom-promoted" : "dynamic", true)) {
+            attachedNow++;
+          }
+        }
+        if (connectedSources.size > 0) {
+          anchoredOnDom = true;
+          if (promotingFromFallback) {
+            blog(`[record-chunker] promoted recording from fallback to dom (${attachedNow} stream(s))`);
+          }
+          return;
+        }
+        // Every DOM candidate failed to connect — fall through to fallback recovery in this same tick.
+      }
+      // 2. Fallback path: either still anchored on hook fallback, or all DOM streams ended/vanished.
+      if (!anchoredOnDom || connectedSources.size === 0) {
+        const wasDom = anchoredOnDom;
+        let attachedFb = 0;
         for (const s of collectHookFallbackStreams()) {
-          attachStream(s, "dynamic-fallback", true);
+          if (attachStream(s, "dynamic-fallback", true)) attachedFb++;
+        }
+        if (attachedFb > 0) {
+          anchoredOnDom = false;
+          if (wasDom) {
+            blog(`[record-chunker] fell back to hook audio (${attachedFb} stream(s))`);
+          }
         }
       }
     } catch { /* rescan is best-effort */ }
@@ -449,9 +518,7 @@ async function buildCombinedStream(
     close: async () => {
       closed = true;
       if (rescanTimer !== null) clearInterval(rescanTimer);
-      for (const src of connectedSources) { try { src.disconnect(); } catch { /* */ } }
-      connectedSources.length = 0;
-      connectedStreamIds.clear();
+      disconnectAllSources();
       dest.stream.getTracks().forEach(t => t.stop());
       await ctx.close();
     },
@@ -462,7 +529,7 @@ async function buildCombinedStream(
 export interface CreateRecordingTapOptions extends RecordingTapOptions {
   /** Provide a ready stream to record (e.g. the mixed-lane tab stream); else all audio elements are combined. */
   stream?: MediaStream;
-  /** Interval (ms) to rescan for newly created/rotated media elements when combining page audio. Default 5000. */
+  /** Interval (ms) to rescan for newly created/rotated media elements when combining page audio. Default 2000. */
   rescanMs?: number;
   /** Retry delay (ms) while waiting for initial audio elements / fallback streams. Default 2000. */
   findDelayMs?: number;
@@ -495,7 +562,7 @@ export function createRecordingTap(opts: CreateRecordingTapOptions): RecordingTa
             return;
           }
           if (cancelled) return;
-          const combined = await buildCombinedStream(elements, opts.rescanMs ?? 5000, fallbackStreams);
+          const combined = await buildCombinedStream(elements, opts.rescanMs ?? 2000, fallbackStreams);
           stream = combined.stream;
           closeCombined = combined.close;
         }

@@ -181,12 +181,30 @@ async function main() {
   }
   console.log('✅ PASS — createRecordingTap dynamically attaches late streams, deduplicates, reconnects ended tracks, and cleans up');
 
-  // ── passive hook fallback when DOM has 0 media elements (Chromium 160 NetEq / detached audio) ──
+  // ── passive hook fallback when DOM has 0 media elements + atomic promotion to DOM ──
   els.length = 0;
   attachedIds.length = 0;
+  disconnectedCount = 0;
   ctxClosed = false;
+  let throwOnStreamId: string | null = null;
+  (globalThis as any).AudioContext = class FakePromotableAudioContext {
+    state: 'running' | 'suspended' = 'suspended';
+    resumed = false;
+    async resume() { this.state = 'running'; this.resumed = true; }
+    createMediaStreamDestination() { return { stream: new FakeMediaStream('dest-mix') }; }
+    createMediaStreamSource(s: FakeMediaStream) {
+      if (throwOnStreamId && s.id === throwOnStreamId) throw new Error('simulated DOM source error');
+      attachedIds.push(s.id);
+      return {
+        connect(_dest: any) {},
+        disconnect() { disconnectedCount++; },
+      };
+    }
+    async close() { ctxClosed = true; }
+  };
+  const fbStream = new FakeMediaStream('webaudio-fallback-1');
   (globalThis as any).__tinaGmeetAudioHook = {
-    getFallbackStreams: () => [new FakeMediaStream('webaudio-fallback-1')],
+    getFallbackStreams: () => [fbStream],
   };
   const fallbackTap = createRecordingTap({
     timesliceMs: 1000,
@@ -199,13 +217,58 @@ async function main() {
     console.log('❌ FAIL — hook fallback stream was not attached when DOM was empty:', attachedIds);
     process.exit(1);
   }
+
+  // A paused or ended DOM <audio> element must NOT falsely promote away from the live fallback.
+  const endedTrack = new FakeTrack();
+  (endedTrack as any).readyState = 'ended';
+  els.push({ paused: false, srcObject: new FakeMediaStream('dead-dom', [endedTrack]) });
+  els.push({ paused: true, srcObject: new FakeMediaStream('paused-dom') });
+  els.push({ paused: false, dataset: { tinaInjected: 'true' }, srcObject: new FakeMediaStream('injected-dom') });
+  await new Promise((r) => setTimeout(r, 60));
+  if (attachedIds.length !== 1 || disconnectedCount !== 0) {
+    console.log('❌ FAIL — dead/paused/injected DOM falsely triggered promotion:', { attachedIds, disconnectedCount });
+    process.exit(1);
+  }
+
+  // If DOM promotion throws on connect, fallback must re-attach in the same tick (zero silent gap).
+  throwOnStreamId = 'broken-dom';
+  els.push({ paused: false, srcObject: new FakeMediaStream('broken-dom') });
+  await new Promise((r) => setTimeout(r, 60));
+  if (attachedIds.filter((id) => id === 'webaudio-fallback-1').length < 2) {
+    console.log('❌ FAIL — failed DOM promotion did not recover fallback in same tick:', attachedIds);
+    process.exit(1);
+  }
+  throwOnStreamId = null;
+  els.length = 0;
+
+  // Real unpaused DOM <audio> mounts mid-meeting (Google Meet webaudio -> dom promotion):
+  // old fallback source is disconnected and DOM stream is attached cleanly without double-mix.
+  const domTrack = new FakeTrack();
+  const discBeforePromo = disconnectedCount;
+  els.push({ paused: false, srcObject: new FakeMediaStream('dom-promoted-1', [domTrack]) });
+  await new Promise((r) => setTimeout(r, 60));
+  if (!attachedIds.includes('dom-promoted-1') || disconnectedCount <= discBeforePromo) {
+    console.log('❌ FAIL — fallback did not promote atomically to DOM:', { attachedIds, disconnectedCount, discBeforePromo });
+    process.exit(1);
+  }
+
+  // Reverse recovery: if all DOM streams end and disappear while hook fallback exists, fall back cleanly.
+  const fbCountBeforeReverse = attachedIds.filter((id) => id === 'webaudio-fallback-1').length;
+  els.length = 0;
+  domTrack.fireEnded();
+  await new Promise((r) => setTimeout(r, 60));
+  if (attachedIds.filter((id) => id === 'webaudio-fallback-1').length <= fbCountBeforeReverse) {
+    console.log('❌ FAIL — ended DOM stream did not fall back to hook audio:', attachedIds);
+    process.exit(1);
+  }
+
   await fallbackTap.stop();
   delete (globalThis as any).__tinaGmeetAudioHook;
   if (!ctxClosed) {
     console.log('❌ FAIL — fallbackTap.stop() did not close AudioContext');
     process.exit(1);
   }
-  console.log('✅ PASS — createRecordingTap attaches passive hook fallback stream when DOM has 0 media elements');
+  console.log('✅ PASS — createRecordingTap promotes fallback → DOM atomically, guards dead/paused DOM, recovers on DOM error, and falls back when DOM ends');
   process.exit(0);
 }
 
