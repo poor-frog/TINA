@@ -4,10 +4,14 @@ Implements OpenAI Whisper API format for seamless integration with TINA
 """
 import os
 import io
+import hmac
+import math
 import time
 import logging
 import asyncio
 import json
+import subprocess
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Optional, List, Dict, Any, Tuple
@@ -17,7 +21,10 @@ from fastapi import FastAPI, File, UploadFile, Form, HTTPException, Depends, Req
 from fastapi.responses import JSONResponse
 from fastapi.security import APIKeyHeader
 import uvicorn
-from faster_whisper import WhisperModel
+try:
+    from faster_whisper import WhisperModel
+except ImportError:  # Allows autonomous unit tests without native CTranslate2 installed
+    WhisperModel = None  # type: ignore[assignment,misc]
 # faster-whisper uses CTranslate2 internally (no PyTorch needed)
 
 # Logging
@@ -123,6 +130,14 @@ def _looks_like_hallucination(segments: List[Dict[str, Any]]) -> bool:
 # API Token Authentication
 API_TOKEN = os.getenv("API_TOKEN", "").strip()
 API_KEY_HEADER = APIKeyHeader(name="X-API-Key", auto_error=False)
+MAX_UPLOAD_BYTES = _env_int("MAX_UPLOAD_BYTES", 25 * 1024 * 1024)
+MAX_AUDIO_DURATION_S = _env_float("MAX_AUDIO_DURATION_S", 600.0)
+TARGET_SAMPLE_RATE = 16000
+_UPLOAD_CHUNK_BYTES = 64 * 1024
+
+_TINA_ENV = os.getenv("TINA_ENV", "development").strip().lower()
+_PUBLIC_DOCS = _TINA_ENV != "production"
+
 
 async def verify_api_token(
     request: Request,
@@ -130,29 +145,31 @@ async def verify_api_token(
 ) -> bool:
     """Verify API token - supports both X-API-Key and Authorization Bearer"""
     if not API_TOKEN:
-        # If no token configured, allow all requests (backward compatibility)
+        if _TINA_ENV == "production":
+            logger.error("API_TOKEN is empty in production — rejecting request (fail-closed)")
+            raise HTTPException(status_code=503, detail="Transcription service authentication is misconfigured")
+        # In non-production, allow unauthenticated local/dev traffic (backward compatibility)
         logger.warning("API_TOKEN not configured - allowing all requests")
         return True
-    
-    # Try X-API-Key header first
-    if api_key and api_key == API_TOKEN:
+
+    # Constant-time comparison for X-API-Key header
+    if api_key and hmac.compare_digest(api_key, API_TOKEN):
         return True
-    
-    # Try Authorization Bearer header (for compatibility)
+
+    # Constant-time comparison for Authorization Bearer header
     auth_header = request.headers.get("Authorization", "")
     if auth_header.startswith("Bearer "):
-        token = auth_header.replace("Bearer ", "").strip()
-        if token == API_TOKEN:
+        token = auth_header[7:].strip()
+        if token and hmac.compare_digest(token, API_TOKEN):
             return True
-    
+
     logger.warning(f"Invalid or missing API token - X-API-Key: {api_key is not None}, Authorization: {bool(auth_header)}")
     raise HTTPException(
         status_code=401,
         detail="Invalid or missing API token"
     )
 
-_TINA_ENV = os.getenv("TINA_ENV", "development")
-_PUBLIC_DOCS = _TINA_ENV != "production"
+
 app = FastAPI(
     title="TINA Transcription Service",
     description="OpenAI Whisper API compatible transcription service",
@@ -260,6 +277,8 @@ waiting_requests_lock = asyncio.Lock()
 # Active in-flight counters per tier for admission decisions.
 active_realtime_requests = 0
 active_deferred_requests = 0
+admitted_realtime_requests = 0
+admitted_deferred_requests = 0
 active_requests_lock = asyncio.Lock()
 
 
@@ -272,6 +291,162 @@ def _deferred_capacity_available(active_rt: int, active_df: int) -> bool:
     deferred_limit = max(0, MAX_CONCURRENT_TRANSCRIPTIONS - REALTIME_RESERVED_SLOTS)
     total_active = active_rt + active_df
     return deferred_limit > 0 and active_df < deferred_limit and total_active < MAX_CONCURRENT_TRANSCRIPTIONS
+
+
+def _normalize_language(raw: Optional[str]) -> Optional[str]:
+    """Normalize Whisper language hints: treat empty/'auto'/'unknown' as auto-detect (None),
+    and collapse BCP-47 region tags ('vi-VN', 'en_US') to their ISO-639 primary subtag."""
+    if raw is None:
+        return None
+    cleaned = raw.strip().lower().replace("_", "-")
+    if not cleaned or cleaned in ("auto", "unknown"):
+        return None
+    if "-" in cleaned:
+        cleaned = cleaned.split("-", 1)[0]
+    if not cleaned or not cleaned.isascii() or not cleaned.isalpha() or len(cleaned) > 20:
+        raise HTTPException(status_code=400, detail=f"Invalid language parameter: {raw!r}")
+    return cleaned
+
+
+def _parse_float_form(name: str, raw: Optional[str], default: float, *, min_value: float, max_value: Optional[float] = None) -> float:
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        val = float(raw)
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"Invalid numeric parameter {name}: {raw!r}")
+    if not math.isfinite(val) or val < min_value or (max_value is not None and val > max_value):
+        raise HTTPException(status_code=400, detail=f"Out-of-range parameter {name}: {raw!r}")
+    return val
+
+
+def _parse_int_form(name: str, raw: Optional[str], default: int, *, min_value: int, max_value: Optional[int] = None) -> int:
+    if raw is None or raw.strip() == "":
+        return default
+    try:
+        val = int(raw)
+    except ValueError:
+        raise HTTPException(status_code=400, detail=f"Invalid integer parameter {name}: {raw!r}")
+    if val < min_value or (max_value is not None and val > max_value):
+        raise HTTPException(status_code=400, detail=f"Out-of-range parameter {name}: {raw!r}")
+    return val
+
+
+async def _read_upload_bounded(file: UploadFile, max_bytes: int) -> bytes:
+    """Read multipart audio upload in bounded chunks to prevent unbounded memory growth."""
+    chunks: List[bytes] = []
+    total = 0
+    while True:
+        chunk = await file.read(_UPLOAD_CHUNK_BYTES)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Audio upload exceeds maximum allowed size of {max_bytes} bytes",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _resample_to_16k(audio: np.ndarray, orig_sr: int, target_sr: int = TARGET_SAMPLE_RATE) -> np.ndarray:
+    """Anti-aliased resample of 1D float32 mono PCM to 16 kHz for faster-whisper."""
+    if orig_sr <= 0:
+        raise ValueError(f"Invalid sample rate: {orig_sr}")
+    if orig_sr == target_sr or audio.size == 0:
+        return np.ascontiguousarray(audio, dtype=np.float32)
+    filtered = audio.astype(np.float64, copy=False)
+    # Apply a zero-dependency windowed-sinc low-pass filter before decimation so energy above
+    # target Nyquist (e.g. 8-24 kHz at 48 kHz) does not fold back into the speech band.
+    if orig_sr > target_sr and filtered.shape[0] >= 31:
+        cutoff = 0.45 * (target_sr / orig_sr)
+        taps = 31
+        half = taps // 2
+        n = np.arange(-half, half + 1, dtype=np.float64)
+        kernel = np.sinc(2.0 * cutoff * n) * np.hamming(taps)
+        kernel /= np.sum(kernel)
+        filtered = np.convolve(filtered, kernel, mode="same")
+    target_len = max(1, int(round(filtered.shape[0] * target_sr / orig_sr)))
+    if filtered.shape[0] == 1:
+        return np.full(target_len, float(filtered[0]), dtype=np.float32)
+    x_old = np.linspace(0.0, 1.0, num=filtered.shape[0], dtype=np.float64)
+    x_new = np.linspace(0.0, 1.0, num=target_len, dtype=np.float64)
+    return np.ascontiguousarray(np.interp(x_new, x_old, filtered).astype(np.float32))
+
+
+def _decode_audio_sync(audio_bytes: bytes, timeout_s: float = 60.0) -> Tuple[np.ndarray, int]:
+    """Decode audio bytes off the event loop (soundfile fast-path, ffmpeg fallback with guaranteed
+    temp cleanup), downmix to mono, sanitize non-finite samples, and resample to 16 kHz float32."""
+    audio_io = io.BytesIO(audio_bytes)
+    try:
+        audio_array, sample_rate = sf.read(audio_io, dtype=np.float32)
+        logger.info(f"Worker {WORKER_ID} decoded audio - shape: {audio_array.shape}, sample_rate: {sample_rate}")
+    except Exception as e:
+        logger.warning(f"Worker {WORKER_ID} soundfile failed ({e}), trying ffmpeg fallback")
+        tmp_in_path: Optional[str] = None
+        tmp_out_path: Optional[str] = None
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".input", delete=False) as tmp_in:
+                tmp_in.write(audio_bytes)
+                tmp_in_path = tmp_in.name
+            tmp_out_path = f"{tmp_in_path}.wav"
+            ffmpeg_timeout = max(1.0, min(60.0, timeout_s))
+            result = subprocess.run(
+                ["ffmpeg", "-y", "-i", tmp_in_path, "-ar", str(TARGET_SAMPLE_RATE), "-ac", "1", "-f", "wav", tmp_out_path],
+                capture_output=True,
+                timeout=ffmpeg_timeout,
+            )
+            if result.returncode != 0:
+                raise RuntimeError(f"ffmpeg failed: {result.stderr.decode(errors='replace')[:500]}")
+            audio_array, sample_rate = sf.read(tmp_out_path, dtype=np.float32)
+            logger.info(f"Worker {WORKER_ID} decoded via ffmpeg - shape: {audio_array.shape}, sample_rate: {sample_rate}")
+        except FileNotFoundError:
+            logger.error(f"Worker {WORKER_ID} ffmpeg not installed - cannot decode non-WAV formats")
+            raise HTTPException(
+                status_code=400,
+                detail=f"Failed to decode audio file: {e}. Install ffmpeg for webm/opus support.",
+            )
+        except HTTPException:
+            raise
+        except Exception as e2:
+            logger.error(f"Worker {WORKER_ID} ffmpeg fallback also failed: {e2}")
+            raise HTTPException(status_code=400, detail=f"Failed to decode audio file: {e2}")
+        finally:
+            for p in (tmp_in_path, tmp_out_path):
+                if p:
+                    try:
+                        os.unlink(p)
+                    except OSError:
+                        pass
+
+    audio_array = np.atleast_1d(np.asarray(audio_array, dtype=np.float32))
+    if audio_array.ndim > 1:
+        audio_array = np.mean(audio_array, axis=1)
+        logger.info(f"Worker {WORKER_ID} converted to mono - shape: {audio_array.shape}")
+
+    if not np.all(np.isfinite(audio_array)):
+        audio_array = np.nan_to_num(audio_array, nan=0.0, posinf=1.0, neginf=-1.0)
+
+    if sample_rate != TARGET_SAMPLE_RATE:
+        audio_array = _resample_to_16k(audio_array, sample_rate, TARGET_SAMPLE_RATE)
+        logger.info(f"Worker {WORKER_ID} resampled audio {sample_rate}Hz -> {TARGET_SAMPLE_RATE}Hz - shape: {audio_array.shape}")
+        sample_rate = TARGET_SAMPLE_RATE
+
+    if MAX_AUDIO_DURATION_S > 0 and (audio_array.shape[0] / TARGET_SAMPLE_RATE) > MAX_AUDIO_DURATION_S:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Decoded audio exceeds maximum allowed duration of {MAX_AUDIO_DURATION_S:.1f}s",
+        )
+
+    return np.ascontiguousarray(audio_array, dtype=np.float32), sample_rate
+
+
+def _info_language(info_obj: Any, fallback: Optional[str]) -> str:
+    lang = getattr(info_obj, "language", None) if info_obj is not None else None
+    if isinstance(lang, str) and lang.strip():
+        return lang.strip()
+    return fallback or "unknown"
 
 
 def _is_cpu_unsafe_model_size(model_size: str) -> bool:
@@ -329,6 +504,8 @@ async def startup_event():
             model_kwargs["cpu_threads"] = CPU_THREADS
             logger.info(f"Worker {WORKER_ID} using {CPU_THREADS} CPU threads")
         
+        if WhisperModel is None:
+            raise RuntimeError("faster_whisper is not installed")
         model = WhisperModel(**model_kwargs)
         logger.info(f"Worker {WORKER_ID} ready - Model loaded successfully")
     except Exception as e:
@@ -388,7 +565,20 @@ async def transcribe_audio(
     """
     if not requested_model:
         raise HTTPException(status_code=400, detail="Model parameter is required")
+    if model is None:
+        raise HTTPException(status_code=503, detail="Transcription model is not loaded")
+
+    # Validate parameters and read upload with a strict byte bound BEFORE acquiring a semaphore slot.
+    normalized_language = _normalize_language(language)
+    requested_temp = _parse_float_form("temperature", temperature, 0.0, min_value=0.0, max_value=2.0)
+    req_max_speech = _parse_float_form("max_speech_duration_s", max_speech_duration_s, VAD_MAX_SPEECH_DURATION_S, min_value=0.1)
+    req_min_silence = _parse_int_form("min_silence_duration_ms", min_silence_duration_ms, VAD_MIN_SILENCE_DURATION_MS, min_value=0)
+    audio_bytes = await _read_upload_bounded(file, MAX_UPLOAD_BYTES)
+    if not audio_bytes:
+        raise HTTPException(status_code=400, detail="Audio file is empty")
+
     global waiting_requests, active_realtime_requests, active_deferred_requests
+    global admitted_realtime_requests, admitted_deferred_requests
 
     tier_from_header = request.headers.get("X-Transcription-Tier")
     transcription_tier = _normalize_transcription_tier(transcription_tier_form or tier_from_header)
@@ -396,142 +586,112 @@ async def transcribe_audio(
     semaphore_acquired = False
     waiting_counted = False
     active_counted = False
-    
-    # Load management: Check queue size before accepting request
+    tier_admitted = False
+
+    # Atomic admission control: track admitted realtime & deferred counts under one consistent
+    # lock order (waiting_requests_lock -> active_requests_lock) so transitions never gap and
+    # concurrent deferred arrivals cannot TOCTOU-steal realtime-reserved slots.
     async with waiting_requests_lock:
         async with active_requests_lock:
-            current_active_rt = active_realtime_requests
-            current_active_df = active_deferred_requests
+            total_admitted = admitted_realtime_requests + admitted_deferred_requests
 
-        if transcription_tier == "deferred":
-            if not _deferred_capacity_available(current_active_rt, current_active_df):
+            if transcription_tier == "deferred":
+                if not _deferred_capacity_available(admitted_realtime_requests, admitted_deferred_requests):
+                    raise HTTPException(
+                        status_code=503,
+                        detail="Deferred tier is out of capacity. Please retry later.",
+                        headers={"Retry-After": str(max(1, BUSY_RETRY_AFTER_S))},
+                    )
+            # Fail-fast mode: reject immediately once every execution slot is already claimed.
+            if FAIL_FAST_WHEN_BUSY and (
+                transcription_semaphore.locked()
+                or total_admitted >= MAX_CONCURRENT_TRANSCRIPTIONS
+            ):
                 raise HTTPException(
                     status_code=503,
-                    detail="Deferred tier is out of capacity. Please retry later.",
+                    detail="Service busy. Please retry later.",
                     headers={"Retry-After": str(max(1, BUSY_RETRY_AFTER_S))},
                 )
-        # Fail-fast mode: don't accept work we can't start immediately.
-        # This avoids "processing the first chunk" (small/old) and lets upstream buffer/coalesce.
-        if FAIL_FAST_WHEN_BUSY and (transcription_semaphore.locked() or waiting_requests > 0):
-            raise HTTPException(
-                status_code=503,
-                detail="Service busy. Please retry later.",
-                headers={"Retry-After": str(max(1, BUSY_RETRY_AFTER_S))},
-            )
-        if waiting_requests >= MAX_QUEUE_SIZE:
-            logger.warning(
-                f"Worker {WORKER_ID} queue full ({waiting_requests}/{MAX_QUEUE_SIZE}). "
-                f"Rejecting request with 503."
-            )
-            raise HTTPException(
-                status_code=503,
-                detail="Service temporarily overloaded. Please retry later.",
-                headers={"Retry-After": str(max(1, BUSY_RETRY_AFTER_S))}
-            )
-        waiting_requests += 1
-        waiting_counted = True
-    
+            if waiting_requests >= MAX_QUEUE_SIZE:
+                logger.warning(
+                    f"Worker {WORKER_ID} queue full ({waiting_requests}/{MAX_QUEUE_SIZE}). "
+                    f"Rejecting request with 503."
+                )
+                raise HTTPException(
+                    status_code=503,
+                    detail="Service temporarily overloaded. Please retry later.",
+                    headers={"Retry-After": str(max(1, BUSY_RETRY_AFTER_S))}
+                )
+            waiting_requests += 1
+            waiting_counted = True
+            if transcription_tier == "deferred":
+                admitted_deferred_requests += 1
+            else:
+                admitted_realtime_requests += 1
+            tier_admitted = True
+
     try:
         # Acquire semaphore (blocks if MAX_CONCURRENT_TRANSCRIPTIONS is reached)
         await transcription_semaphore.acquire()
         semaphore_acquired = True
-        
-        async with waiting_requests_lock:
-            if waiting_counted:
-                waiting_requests -= 1
-                waiting_counted = False
 
-        async with active_requests_lock:
-            if transcription_tier == "deferred":
-                active_deferred_requests += 1
-            else:
-                active_realtime_requests += 1
-            active_counted = True
-        
+        # Atomic waiting -> active handoff using the same lock ordering as admission.
+        async with waiting_requests_lock:
+            async with active_requests_lock:
+                if waiting_counted:
+                    waiting_requests -= 1
+                    waiting_counted = False
+                if transcription_tier == "deferred":
+                    active_deferred_requests += 1
+                else:
+                    active_realtime_requests += 1
+                active_counted = True
+
         start_time = time.time()
         logger.info(
             f"Worker {WORKER_ID} received transcription request - "
-            f"tier={transcription_tier}, filename: {file.filename}, content_type: {file.content_type}"
+            f"tier={transcription_tier}, filename: {file.filename}, content_type: {file.content_type}, "
+            f"bytes={len(audio_bytes)}"
         )
-        # Read audio file
-        audio_bytes = await file.read()
-        logger.info(f"Worker {WORKER_ID} read {len(audio_bytes)} bytes of audio data")
-        
-        # Convert to format suitable for faster-whisper
-        # Use soundfile to properly decode audio formats (WAV, MP3, etc.)
-        # Falls back to ffmpeg subprocess for formats soundfile can't handle (webm, opus, etc.)
-        audio_io = io.BytesIO(audio_bytes)
-        try:
-            audio_array, sample_rate = sf.read(audio_io, dtype=np.float32)
-            logger.info(f"Worker {WORKER_ID} decoded audio - shape: {audio_array.shape}, sample_rate: {sample_rate}")
-        except Exception as e:
-            logger.warning(f"Worker {WORKER_ID} soundfile failed ({e}), trying ffmpeg fallback")
-            try:
-                import subprocess, tempfile
-                with tempfile.NamedTemporaryFile(suffix='.webm', delete=False) as tmp_in:
-                    tmp_in.write(audio_bytes)
-                    tmp_in_path = tmp_in.name
-                tmp_out_path = tmp_in_path.replace('.webm', '.wav')
-                result = subprocess.run(
-                    ['ffmpeg', '-y', '-i', tmp_in_path, '-ar', '16000', '-ac', '1', '-f', 'wav', tmp_out_path],
-                    capture_output=True, timeout=120
-                )
-                if result.returncode != 0:
-                    raise RuntimeError(f"ffmpeg failed: {result.stderr.decode()[:500]}")
-                audio_array, sample_rate = sf.read(tmp_out_path, dtype=np.float32)
-                logger.info(f"Worker {WORKER_ID} decoded via ffmpeg - shape: {audio_array.shape}, sample_rate: {sample_rate}")
-                import os
-                os.unlink(tmp_in_path)
-                os.unlink(tmp_out_path)
-            except FileNotFoundError:
-                logger.error(f"Worker {WORKER_ID} ffmpeg not installed - cannot decode non-WAV formats")
-                raise HTTPException(status_code=400, detail=f"Failed to decode audio file: {e}. Install ffmpeg for webm/opus support.")
-            except Exception as e2:
-                logger.error(f"Worker {WORKER_ID} ffmpeg fallback also failed: {e2}")
-                raise HTTPException(status_code=400, detail=f"Failed to decode audio file: {e2}")
-        
-        # Ensure mono audio (convert stereo to mono if needed)
-        if len(audio_array.shape) > 1:
-            audio_array = np.mean(audio_array, axis=1)
-            logger.info(f"Worker {WORKER_ID} converted to mono - shape: {audio_array.shape}")
-        
-        # Ensure audio is contiguous array
-        audio_array = np.ascontiguousarray(audio_array, dtype=np.float32)
-        
-        # Transcribe (with optional temperature fallback)
-        requested_temp = float(temperature) if temperature else 0.0
+
+        # Transcribe (with optional temperature fallback) — decode + inference share the single
+        # TRANSCRIPTION_TIMEOUT_S hang backstop so a stalled ffmpeg decode cannot outlive it.
+        loop = asyncio.get_running_loop()
         temps = TEMPERATURE_FALLBACK_CHAIN if USE_TEMPERATURE_FALLBACK else [requested_temp]
         want_word_timestamps = "word" in timestamp_granularities
 
-        # Per-request VAD overrides (with defaults from env)
-        req_max_speech = float(max_speech_duration_s) if max_speech_duration_s else VAD_MAX_SPEECH_DURATION_S
-        req_min_silence = int(min_silence_duration_ms) if min_silence_duration_ms else VAD_MIN_SILENCE_DURATION_MS
+        best: Optional[Tuple[str, str, float, float, List[Dict[str, Any]]]] = None
+        first_info = None
+        first_segments: List[Dict[str, Any]] = []
+        empty_audio = False
 
-        logger.info(
-            f"Worker {WORKER_ID} starting transcription - requested_temp: {requested_temp}, "
-            f"temps: {temps}, language: {language}, task: {task}, vad_filter: {VAD_FILTER}, "
-            f"max_speech={req_max_speech}s, min_silence={req_min_silence}ms"
-        )
+        async def _decode_and_transcribe() -> None:
+            # TRANSCRIPTION_TIMEOUT_S bounds ONE call to this coroutine (decode + every
+            # temperature-fallback attempt in `temps` together), not each attempt individually.
+            nonlocal best, first_info, first_segments, empty_audio
+            audio_array, _sample_rate = await loop.run_in_executor(
+                transcription_executor, _decode_audio_sync, audio_bytes, TRANSCRIPTION_TIMEOUT_S
+            )
+            if audio_array.size == 0:
+                empty_audio = True
+                return
 
-        best: Optional[Tuple[str, str, float, List[Dict[str, Any]]]] = None
-        last_info = None
-        last_segments: List[Dict[str, Any]] = []
+            logger.info(
+                f"Worker {WORKER_ID} starting transcription - requested_temp: {requested_temp}, "
+                f"temps: {temps}, language: {normalized_language}, task: {task}, vad_filter: {VAD_FILTER}, "
+                f"max_speech={req_max_speech}s, min_silence={req_min_silence}ms"
+            )
 
-        async def _run_temperature_attempts() -> None:
-            # TRANSCRIPTION_TIMEOUT_S bounds ONE call to this coroutine (see below), i.e. the
-            # whole request - every temperature-fallback attempt in `temps` together, not each
-            # attempt individually. With USE_TEMPERATURE_FALLBACK on, temps has 6 entries; a
-            # per-attempt bound would let a single request cost up to 6x TRANSCRIPTION_TIMEOUT_S.
-            nonlocal best, last_info, last_segments
             for t in temps:
-                # Run blocking transcription in thread pool to avoid blocking event loop
-                def _transcribe_sync():
-                    return model.transcribe(
+                # Materialize faster-whisper's lazy segment generator INSIDE the worker thread so
+                # CTranslate2 inference and DTW word timestamps NEVER block uvicorn's event loop.
+                def _transcribe_sync(temp_val: float = t) -> Tuple[List[Dict[str, Any]], Any]:
+                    segments_gen, info_obj = model.transcribe(
                         audio_array,
-                        language=language,
+                        language=normalized_language,
                         task=task,
                         initial_prompt=prompt,
-                        temperature=t,
+                        temperature=temp_val,
                         beam_size=BEAM_SIZE,
                         best_of=BEST_OF,
                         compression_ratio_threshold=COMPRESSION_RATIO_THRESHOLD,
@@ -549,39 +709,41 @@ async def transcribe_audio(
                         },
                         word_timestamps=want_word_timestamps,
                     )
+                    materialized: List[Dict[str, Any]] = []
+                    for idx, segment in enumerate(segments_gen):
+                        seg_dict: Dict[str, Any] = {
+                            "id": idx,
+                            "seek": 0,
+                            "start": segment.start,
+                            "end": segment.end,
+                            "text": segment.text,
+                            "tokens": [],
+                            "temperature": temp_val,
+                            "avg_logprob": segment.avg_logprob,
+                            "compression_ratio": segment.compression_ratio,
+                            "no_speech_prob": segment.no_speech_prob,
+                            "audio_start": segment.start,
+                            "audio_end": segment.end,
+                        }
+                        if want_word_timestamps and hasattr(segment, 'words') and segment.words:
+                            seg_dict["words"] = [
+                                {"word": w.word, "start": w.start, "end": w.end, "probability": w.probability}
+                                for w in segment.words
+                            ]
+                        materialized.append(seg_dict)
+                    return materialized, info_obj
 
-                segments_list, info = await asyncio.get_event_loop().run_in_executor(
-                    transcription_executor, _transcribe_sync
-                )
-                last_info = info
+                try:
+                    segments, info = await loop.run_in_executor(transcription_executor, _transcribe_sync)
+                except ValueError as ve:
+                    raise HTTPException(status_code=400, detail=str(ve))
 
-                # Convert segments to list (faster-whisper returns generator)
-                segments: List[Dict[str, Any]] = []
-                for idx, segment in enumerate(segments_list):
-                    seg_dict: Dict[str, Any] = {
-                        "id": idx,
-                        "seek": 0,
-                        "start": segment.start,
-                        "end": segment.end,
-                        "text": segment.text,
-                        "tokens": [],
-                        "temperature": t,
-                        "avg_logprob": segment.avg_logprob,
-                        "compression_ratio": segment.compression_ratio,
-                        "no_speech_prob": segment.no_speech_prob,
-                        "audio_start": segment.start,
-                        "audio_end": segment.end,
-                    }
-                    if want_word_timestamps and hasattr(segment, 'words') and segment.words:
-                        seg_dict["words"] = [
-                            {"word": w.word, "start": w.start, "end": w.end, "probability": w.probability}
-                            for w in segment.words
-                        ]
-                    segments.append(seg_dict)
-                last_segments = segments
+                if first_info is None:
+                    first_info = info
+                    first_segments = segments
 
                 if _looks_like_silence(segments):
-                    best = ("", info.language, getattr(info, 'language_probability', 0.0), 0.0, [])
+                    best = ("", _info_language(info, normalized_language), getattr(info, 'language_probability', 0.0), 0.0, [])
                     logger.info(f"Worker {WORKER_ID} detected silence (temp={t})")
                     return
 
@@ -590,14 +752,14 @@ async def transcribe_audio(
                 if not is_hallucination:
                     full_text = " ".join([s["text"].strip() for s in segments]).strip()
                     duration = segments[-1]["end"] if segments else 0.0
-                    best = (full_text, info.language, getattr(info, 'language_probability', 0.0), duration, segments)
+                    best = (full_text, _info_language(info, normalized_language), getattr(info, 'language_probability', 0.0), duration, segments)
                     logger.info(f"Worker {WORKER_ID} accepted transcription (temp={t})")
                     return
                 else:
                     logger.info(f"Worker {WORKER_ID} rejected transcription as hallucination/low-confidence (temp={t})")
 
         try:
-            await asyncio.wait_for(_run_temperature_attempts(), timeout=TRANSCRIPTION_TIMEOUT_S)
+            await asyncio.wait_for(_decode_and_transcribe(), timeout=TRANSCRIPTION_TIMEOUT_S)
         except asyncio.TimeoutError:
             logger.error(
                 f"Worker {WORKER_ID} transcription exceeded TRANSCRIPTION_TIMEOUT_S="
@@ -606,24 +768,33 @@ async def transcribe_audio(
             )
             raise HTTPException(status_code=504, detail="Transcription timed out")
 
+        if empty_audio:
+            return {
+                "text": "",
+                "language": normalized_language or "unknown",
+                "language_probability": 0.0,
+                "duration": 0.0,
+                "segments": [],
+            }
+
         if best is None:
-            # Fall back to last attempt (even if it looks low-quality) to preserve backward behavior.
-            info = last_info
-            segments = last_segments
+            # Fall back to the lowest-temperature attempt (not temp=1.0) when every attempt failed heuristics.
+            info = first_info
+            segments = first_segments
             full_text = " ".join([s["text"].strip() for s in segments]).strip()
             duration = segments[-1]["end"] if segments else 0.0
             lang_prob = getattr(info, 'language_probability', 0.0) if info else 0.0
-            best = (full_text, info.language if info else (language or "unknown"), lang_prob, duration, segments)
+            best = (full_text, _info_language(info, normalized_language), lang_prob, duration, segments)
 
         full_text, detected_language, detected_language_probability, duration, segments = best
         logger.info(f"Worker {WORKER_ID} transcription completed - language: {detected_language}, language_probability: {detected_language_probability}")
-        
+
         processing_time = time.time() - start_time
         logger.info(
             f"Worker {WORKER_ID} completed in {processing_time:.2f}s - "
             f"Duration: {duration:.2f}s, Segments: {len(segments)}, Language: {detected_language}"
         )
-        
+
         # Return format expected by TINA RemoteTranscriber
         response = {
             "text": full_text,
@@ -632,26 +803,33 @@ async def transcribe_audio(
             "duration": duration,
             "segments": segments,
         }
-        
+
         # CTranslate2 handles memory management automatically
-        
+
         return response
-        
+
     except HTTPException:
-        # Re-raise HTTP exceptions (429, 503, etc.)
+        # Re-raise HTTP exceptions (400, 413, 429, 503, 504, etc.)
         raise
     except Exception as e:
         logger.error(f"Worker {WORKER_ID} transcription failed: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
     finally:
         # Keep counters and semaphore balanced even on early failures.
-        if active_counted:
+        if active_counted or tier_admitted:
             async with active_requests_lock:
-                if transcription_tier == "deferred":
-                    active_deferred_requests = max(0, active_deferred_requests - 1)
-                else:
-                    active_realtime_requests = max(0, active_realtime_requests - 1)
-            active_counted = False
+                if active_counted:
+                    if transcription_tier == "deferred":
+                        active_deferred_requests = max(0, active_deferred_requests - 1)
+                    else:
+                        active_realtime_requests = max(0, active_realtime_requests - 1)
+                    active_counted = False
+                if tier_admitted:
+                    if transcription_tier == "deferred":
+                        admitted_deferred_requests = max(0, admitted_deferred_requests - 1)
+                    else:
+                        admitted_realtime_requests = max(0, admitted_realtime_requests - 1)
+                    tier_admitted = False
 
         if waiting_counted:
             async with waiting_requests_lock:

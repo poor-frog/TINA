@@ -30,14 +30,15 @@ export class LiveKitStt {
   private reported=new Set<string>();
   constructor(private base:string,private token:string,
     private log:(event:string)=>void=event=>console.log(JSON.stringify({type:'asr_stream',event,at_ms:Date.now()})),
-    private windowTimeoutMs=95_000){}
+    private windowTimeoutMs=15_000){}
 
   private report(event:string){if(!this.reported.has(event)){this.reported.add(event);this.log(event);}}
   private fail(){
     const socket=this.socket;this.socket=undefined;this.queued=[];this.queuedBytes=0;clearTimeout(this.timer);
     this.opened?.(false);this.opened=undefined;this.ready=undefined;this.retryAt=Date.now()+1000;
     for(const pending of this.pending.values())pending.reject();
-    this.pending.clear();socket?.close();
+    this.pending.clear();
+    try{socket?.close();}catch{/* ignore close errors on half-open/closed sockets */}
   }
   private connect(){
     if(this.socket||this.closed||Date.now()<this.retryAt)return;
@@ -82,19 +83,30 @@ export class LiveKitStt {
     if(!timing?.stream||!this.ready)return undefined;
     if(!await this.ready||signal.aborted)return undefined;
     const id=headers['X-ASR-Request-ID'];
+    const timeoutMs=Number.isFinite(this.windowTimeoutMs)&&this.windowTimeoutMs>0?this.windowTimeoutMs:15_000;
     let abort:()=>void=()=>{};
     let windowTimer:ReturnType<typeof setTimeout>|undefined;
     try{
       const reply=await new Promise<any>((resolve,reject)=>{
-        abort=()=>{this.pending.delete(id);this.send({type:'cancel',id});reject(Object.assign(Error('ASR cancelled'),{name:'AbortError'}));};
+        abort=()=>{
+          this.pending.delete(id);
+          this.send({type:'cancel',id});
+          // Distinguish TranscriptionClient's internal request timeout from explicit caller cancel:
+          // an external timeout means the WS may be half-open, so reset it before any retry.
+          if(!timing?.signal?.aborted)this.fail();
+          reject(Object.assign(Error('ASR cancelled'),{name:'AbortError'}));
+        };
         this.pending.set(id,{resolve,reject:()=>reject(Error('ASR stream disconnected'))});
         signal.addEventListener('abort',abort,{once:true});
         windowTimer=setTimeout(()=>{
           if(this.pending.delete(id)){
             this.send({type:'cancel',id});
+            this.report('window_timeout');
+            // Reset a potentially half-open socket so subsequent turns do not keep stalling on it.
+            this.fail();
             reject(Error('ASR stream window timeout'));
           }
-        },this.windowTimeoutMs);
+        },timeoutMs);
         windowTimer.unref();
         const pcm=request.pcm16??extractWavPcm(request.wav);
         if(!this.send({type:'window',id,stream:timing.stream!.id,start_ms:timing.stream!.start_ms,
@@ -107,11 +119,15 @@ export class LiveKitStt {
       if(reply.type==='draft'&&reply.result&&typeof reply.result.text==='string'){
         return new Response(JSON.stringify(reply.result),{headers:{'Content-Type':'application/json','Server-Timing':reply.server_timing||''}});
       }
-      if(Number.isInteger(reply.status)&&reply.status>=400&&reply.status<=599)
-        return new Response(JSON.stringify({detail:'ASR backend rejected request'+(reply.status===400?' verbose_json':'')}),{status:reply.status});
+      if(Number.isInteger(reply.status)&&reply.status>=400&&reply.status<=599){
+        const detail=typeof reply.detail==='string'&&reply.detail.trim()
+          ?reply.detail.trim().slice(0,500)
+          :'ASR backend rejected request';
+        return new Response(JSON.stringify({detail}),{status:reply.status});
+      }
       throw Error('Invalid STT stream response');
     }catch(error){
-      if(signal.aborted)throw error;
+      if(timing?.signal?.aborted||signal.aborted)throw error;
       this.report('http_fallback');return undefined;
     }finally{clearTimeout(windowTimer);signal.removeEventListener('abort',abort);}
   };

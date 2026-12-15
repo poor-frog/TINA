@@ -85,6 +85,47 @@ async function run() {
     check('json-only response remains a valid transcription result', first.text === 'voxtral ok', `text=${JSON.stringify(first.text)}`);
   }
 
+  // P1 #21: concurrent requests sent with verbose_json BOTH retry cleanly with json (no race failure on request B).
+  {
+    const seen: Array<string | null> = [];
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>((r) => { releaseFirst = r; });
+    (globalThis as any).fetch = async (_url: unknown, init: { body: Buffer }) => {
+      const fmt = responseFormatPartOf(Buffer.from(init.body).toString('latin1'));
+      seen.push(fmt);
+      if (fmt === 'verbose_json') {
+        if (seen.length === 2) releaseFirst();
+        await gate;
+        return new Response(JSON.stringify({ message: 'verbose_json not supported' }), { status: 400 });
+      }
+      return new Response(JSON.stringify({ text: 'concurrent ok' }), { status: 200 });
+    };
+    const client = new TranscriptionClient({ serviceUrl: 'http://stt.test', model: 'voxtral', maxRetries: 0 });
+    const [r1, r2] = await Promise.all([client.transcribe(pcm, 'en'), client.transcribe(pcm, 'en')]);
+    check('P1 #21: concurrent verbose_json requests both recover via json fallback',
+      r1.text === 'concurrent ok' && r2.text === 'concurrent ok' && seen.filter((f) => f === 'json').length === 2,
+      `seen=${JSON.stringify(seen)}`);
+  }
+
+  // P1 #28a: base URLs ending in /v1 must NOT double-append /v1/v1/audio/transcriptions.
+  {
+    const urls: string[] = [];
+    (globalThis as any).fetch = async (url: unknown) => {
+      urls.push(String(url));
+      return new Response(JSON.stringify({ text: 'ok', language: 'en', segments: [] }), { status: 200 });
+    };
+    await new TranscriptionClient({ serviceUrl: 'https://api.openai.com/v1' }).transcribe(pcm, 'en');
+    await new TranscriptionClient({ serviceUrl: 'https://api.groq.com/openai/v1/' }).transcribe(pcm, 'en');
+    await new TranscriptionClient({ serviceUrl: 'http://stt.test:8083' }).transcribe(pcm, 'en');
+    check('P1 #28: serviceUrl ending in /v1 avoids /v1/v1 duplication',
+      JSON.stringify(urls) === JSON.stringify([
+        'https://api.openai.com/v1/audio/transcriptions',
+        'https://api.groq.com/openai/v1/audio/transcriptions',
+        'http://stt.test:8083/v1/audio/transcriptions',
+      ]),
+      `urls=${JSON.stringify(urls)}`);
+  }
+
   (globalThis as any).fetch = realFetch;
   if (failed) { console.error(`\n❌ stt model: ${failed} check(s) FAILED.`); process.exit(1); }
   console.log('\n✅ stt model (P5, #522): configured model ids reach the wire; json-only OpenAI-compatible backends negotiate once.');

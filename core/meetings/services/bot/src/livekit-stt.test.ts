@@ -156,3 +156,76 @@ test('WS window fast-path uses pcm16 without constructing WAV and caller abort c
     stream.close();
   }finally{globalThis.WebSocket=original;globalThis.fetch=fetch;}
 });
+
+test('Gói B P0 #6 & P1 #21: default windowTimeoutMs < 30s, timeout closes half-open WS, and 400 does not fake verbose_json',async()=>{
+  const original=globalThis.WebSocket,fetch=globalThis.fetch;let socket:any;let closeCalls=0;let httpCalls=0;const sentFormats:string[]=[];
+  class HalfOpenSocket {
+    static OPEN=1;readyState=1;bufferedAmount=0;events=new Map<string,Function>();
+    constructor(){socket=this;}
+    addEventListener(name:string,fn:Function){this.events.set(name,fn);}
+    send(_line:string){}
+    close(){closeCalls++;this.readyState=3;this.events.get('close')?.();}
+  }
+  try{
+    globalThis.WebSocket=HalfOpenSocket as any;
+    globalThis.fetch=async()=>{httpCalls++;return new Response(JSON.stringify({text:'recovered via http',segments:[],language:'vi'}));};
+    const defaultStream=new LiveKitStt('http://agents/audio/1/session','cap',()=>{});
+    assert((defaultStream as any).windowTimeoutMs < 30_000,'default windowTimeoutMs must fire before TranscriptionClient 30s timeout');
+    defaultStream.close();
+
+    // 1) Half-open socket window timeout must close/reset the stuck WS and fall back to HTTP.
+    const stream=new LiveKitStt('http://agents/audio/1/session','cap',()=>{},30);
+    const pcm=new Float32Array(1024).fill(.1);
+    const client=new TranscriptionClient({serviceUrl:'http://fallback',windowRequest:stream.requestWindow,maxRetries:0});
+    stream.feed('ch-0:1',pcm,1000);socket.events.get('message')({data:'{"ready":true}'});
+    const res=await client.transcribe(pcm,'vi',undefined,{stream:{id:'ch-0:1',start_ms:1000}});
+    assert.equal(res.text,'recovered via http');
+    assert.equal(httpCalls,1);
+    assert(closeCalls>=1,'window timeout must close the potentially half-open WebSocket');
+    stream.close();
+
+    // 2) Generic WS 400 must NOT inject "verbose_json" or downgrade responseFormat to json.
+    class BadReqSocket {
+      static OPEN=1;readyState=1;bufferedAmount=0;events=new Map<string,Function>();
+      constructor(){socket=this;}
+      addEventListener(name:string,fn:Function){this.events.set(name,fn);}
+      send(line:string){
+        const v=JSON.parse(line);
+        if(v.type==='window'){
+          sentFormats.push(v.fields?.response_format);
+          queueMicrotask(()=>this.events.get('message')?.({data:JSON.stringify({id:v.id,status:400,detail:'audio too short'})}));
+        }
+      }
+      close(){this.readyState=3;}
+    }
+    globalThis.WebSocket=BadReqSocket as any;
+    const stream400=new LiveKitStt('http://agents/audio/1/session','cap',()=>{});
+    const client400=new TranscriptionClient({serviceUrl:'http://fallback',windowRequest:stream400.requestWindow,maxRetries:0});
+    stream400.feed('ch-0:1',pcm,1000);socket.events.get('message')({data:'{"ready":true}'});
+    await assert.rejects(
+      client400.transcribe(pcm,'vi',undefined,{stream:{id:'ch-0:1',start_ms:1000}}),
+      (err:any)=>err?.kind==='bad_request'&&!/verbose_json/i.test(err?.detail||''),
+    );
+    assert.deepEqual(sentFormats,['verbose_json'],'generic 400 must not trigger verbose_json -> json downgrade');
+    stream400.close();
+
+    // 3) Gói B Review P1-4a: throwing socket.close() inside fail() during window timeout still falls back to HTTP cleanly.
+    let httpCallsThrowClose=0;
+    class ThrowingCloseSocket {
+      static OPEN=1;readyState=1;bufferedAmount=0;events=new Map<string,Function>();
+      constructor(){socket=this;}
+      addEventListener(name:string,fn:Function){this.events.set(name,fn);}
+      send(_line:string){}
+      close(){throw new Error('InvalidStateError: socket closing');}
+    }
+    globalThis.WebSocket=ThrowingCloseSocket as any;
+    globalThis.fetch=async()=>{httpCallsThrowClose++;return new Response(JSON.stringify({text:'fallback survived close throw',segments:[],language:'vi'}));};
+    const streamThrowClose=new LiveKitStt('http://agents/audio/1/session','cap',()=>{},25);
+    const clientThrowClose=new TranscriptionClient({serviceUrl:'http://fallback',windowRequest:streamThrowClose.requestWindow,maxRetries:0});
+    streamThrowClose.feed('ch-0:1',pcm,1000);socket.events.get('message')({data:'{"ready":true}'});
+    const resThrow=await clientThrowClose.transcribe(pcm,'vi',undefined,{stream:{id:'ch-0:1',start_ms:1000}});
+    assert.equal(resThrow.text,'fallback survived close throw');
+    assert.equal(httpCallsThrowClose,1);
+    streamThrowClose.close();
+  }finally{globalThis.WebSocket=original;globalThis.fetch=fetch;}
+});

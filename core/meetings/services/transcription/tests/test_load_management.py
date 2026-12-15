@@ -252,3 +252,179 @@ def test_cpu_unsafe_model_size_does_not_slander_distil_models():
 def test_cpu_unsafe_model_size_is_normalized():
     assert svc._is_cpu_unsafe_model_size("LARGE-V3") is True
     assert svc._is_cpu_unsafe_model_size(" medium ") is True
+
+
+# --- Gói B P0 #8: lazy faster-whisper generator MUST materialize inside executor thread --------
+
+def test_lazy_generator_iterates_in_worker_thread_and_honors_timeout(client, monkeypatch):
+    """P0 #8 regression: faster-whisper returns a lazy generator immediately from model.transcribe()
+    and performs actual inference during iteration. Iteration MUST run inside the executor thread
+    so asyncio.wait_for timeout fires and the event loop never stalls."""
+    iter_threads: list[int] = []
+
+    class _LazyHangingModel:
+        def transcribe(self, *_args, **_kwargs):
+            def _gen():
+                iter_threads.append(threading.get_ident())
+                time.sleep(0.4)
+                yield type("Seg", (), {
+                    "start": 0.0, "end": 0.5, "text": "late",
+                    "avg_logprob": -0.1, "compression_ratio": 1.1, "no_speech_prob": 0.0, "words": None,
+                })()
+            return _gen(), type("Info", (), {"language": "en", "language_probability": 1.0})()
+
+    monkeypatch.setattr(svc, "API_TOKEN", "")
+    monkeypatch.setattr(svc, "model", _LazyHangingModel())
+    monkeypatch.setattr(svc, "TRANSCRIPTION_TIMEOUT_S", 0.05)
+
+    caller_tid = threading.get_ident()
+    t0 = time.monotonic()
+    r = client.post(
+        "/v1/audio/transcriptions",
+        files={"file": ("a.wav", _silent_wav_bytes(), "audio/wav")},
+        data={"model": "large-v3-turbo"},
+    )
+    elapsed = time.monotonic() - t0
+    assert r.status_code == 504
+    assert elapsed < 0.35, f"lazy generator blocked event loop instead of timing out (elapsed={elapsed:.3f}s)"
+    assert iter_threads and iter_threads[0] != caller_tid
+    assert svc.transcription_semaphore._value == svc.MAX_CONCURRENT_TRANSCRIPTIONS
+
+
+# --- Gói B P1 #25: concurrent deferred requests must NOT TOCTOU-steal realtime reserved slots --
+
+def test_concurrent_deferred_requests_cannot_steal_realtime_reserved_slot(monkeypatch):
+    import asyncio
+    import httpx
+
+    release = threading.Event()
+    started = threading.Event()
+
+    class _BlockingModel:
+        def transcribe(self, *_args, **_kwargs):
+            started.set()
+            release.wait(timeout=2.0)
+            seg = type("Seg", (), {
+                "start": 0.0, "end": 0.5, "text": "ok",
+                "avg_logprob": -0.1, "compression_ratio": 1.1, "no_speech_prob": 0.0, "words": None,
+            })()
+            return iter([seg]), type("Info", (), {"language": "en", "language_probability": 1.0})()
+
+    monkeypatch.setattr(svc, "API_TOKEN", "")
+    monkeypatch.setattr(svc, "model", _BlockingModel())
+    monkeypatch.setattr(svc, "MAX_CONCURRENT_TRANSCRIPTIONS", 2)
+    monkeypatch.setattr(svc, "REALTIME_RESERVED_SLOTS", 1)
+    monkeypatch.setattr(svc, "FAIL_FAST_WHEN_BUSY", False)
+    monkeypatch.setattr(svc, "transcription_semaphore", asyncio.Semaphore(2))
+    monkeypatch.setattr(svc, "waiting_requests", 0)
+    monkeypatch.setattr(svc, "active_realtime_requests", 0)
+    monkeypatch.setattr(svc, "active_deferred_requests", 0)
+    monkeypatch.setattr(svc, "admitted_realtime_requests", 0)
+    monkeypatch.setattr(svc, "admitted_deferred_requests", 0)
+
+    wav = _silent_wav_bytes()
+
+    async def _run():
+        transport = httpx.ASGITransport(app=svc.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            # Fire 2 concurrent deferred requests simultaneously — only 1 slot is allowed for deferred!
+            t1 = asyncio.create_task(ac.post(
+                "/v1/audio/transcriptions",
+                files={"file": ("d1.wav", wav, "audio/wav")},
+                data={"model": "large-v3-turbo", "transcription_tier": "deferred"},
+            ))
+            t2 = asyncio.create_task(ac.post(
+                "/v1/audio/transcriptions",
+                files={"file": ("d2.wav", wav, "audio/wav")},
+                data={"model": "large-v3-turbo", "transcription_tier": "deferred"},
+            ))
+            await asyncio.sleep(0.05)
+            # Realtime request MUST still be admitted into the reserved slot!
+            t_rt = asyncio.create_task(ac.post(
+                "/v1/audio/transcriptions",
+                files={"file": ("rt.wav", wav, "audio/wav")},
+                data={"model": "large-v3-turbo", "transcription_tier": "realtime"},
+            ))
+            await asyncio.sleep(0.05)
+            release.set()
+            r1, r2, r_rt = await asyncio.gather(t1, t2, t_rt)
+            return sorted([r1.status_code, r2.status_code]), r_rt.status_code
+
+    deferred_statuses, rt_status = asyncio.run(_run())
+    assert deferred_statuses == [200, 503], f"expected [200, 503], got {deferred_statuses}"
+    assert rt_status == 200
+    assert svc.admitted_deferred_requests == 0
+    assert svc.admitted_realtime_requests == 0
+    assert svc.active_deferred_requests == 0
+    assert svc.active_realtime_requests == 0
+
+
+def test_fail_fast_allows_concurrent_realtime_burst_up_to_capacity(monkeypatch):
+    """P1-1 regression: two concurrent realtime arrivals under FAIL_FAST_WHEN_BUSY=True must
+    both be admitted when MAX_CONCURRENT_TRANSCRIPTIONS=2 (no false 503 on waiting_requests > 0)."""
+    import asyncio
+    import httpx
+
+    release = threading.Event()
+
+    class _SlowModel:
+        def transcribe(self, *_args, **_kwargs):
+            release.wait(timeout=2.0)
+            seg = type("Seg", (), {
+                "start": 0.0, "end": 0.5, "text": "ok",
+                "avg_logprob": -0.1, "compression_ratio": 1.1, "no_speech_prob": 0.0, "words": None,
+            })()
+            return iter([seg]), type("Info", (), {"language": "en", "language_probability": 1.0})()
+
+    monkeypatch.setattr(svc, "API_TOKEN", "")
+    monkeypatch.setattr(svc, "model", _SlowModel())
+    monkeypatch.setattr(svc, "MAX_CONCURRENT_TRANSCRIPTIONS", 2)
+    monkeypatch.setattr(svc, "FAIL_FAST_WHEN_BUSY", True)
+    monkeypatch.setattr(svc, "transcription_semaphore", asyncio.Semaphore(2))
+    monkeypatch.setattr(svc, "waiting_requests", 0)
+    monkeypatch.setattr(svc, "active_realtime_requests", 0)
+    monkeypatch.setattr(svc, "active_deferred_requests", 0)
+    monkeypatch.setattr(svc, "admitted_realtime_requests", 0)
+    monkeypatch.setattr(svc, "admitted_deferred_requests", 0)
+
+    wav = _silent_wav_bytes()
+
+    async def _run():
+        transport = httpx.ASGITransport(app=svc.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            t1 = asyncio.create_task(ac.post("/v1/audio/transcriptions", files={"file": ("a.wav", wav, "audio/wav")}, data={"model": "m"}))
+            t2 = asyncio.create_task(ac.post("/v1/audio/transcriptions", files={"file": ("b.wav", wav, "audio/wav")}, data={"model": "m"}))
+            await asyncio.sleep(0.05)
+            t3 = asyncio.create_task(ac.post("/v1/audio/transcriptions", files={"file": ("c.wav", wav, "audio/wav")}, data={"model": "m"}))
+            await asyncio.sleep(0.03)
+            release.set()
+            r1, r2, r3 = await asyncio.gather(t1, t2, t3)
+            return sorted([r1.status_code, r2.status_code]), r3.status_code
+
+    pair_statuses, third_status = asyncio.run(_run())
+    assert pair_statuses == [200, 200], f"expected both slots admitted, got {pair_statuses}"
+    assert third_status == 503
+    assert svc.admitted_realtime_requests == 0
+
+
+def test_stalled_decode_respects_transcription_timeout(client, monkeypatch):
+    """P1-2 regression: a stalled ffmpeg decode must be bounded by TRANSCRIPTION_TIMEOUT_S -> 504."""
+    monkeypatch.setattr(svc, "API_TOKEN", "")
+    monkeypatch.setattr(svc, "model", object())
+    monkeypatch.setattr(svc, "TRANSCRIPTION_TIMEOUT_S", 0.05)
+
+    def _slow_decode(_bytes, _timeout_s=60.0):
+        time.sleep(0.4)
+        return np.zeros(1600, dtype=np.float32), 16000
+
+    monkeypatch.setattr(svc, "_decode_audio_sync", _slow_decode)
+    t0 = time.monotonic()
+    r = client.post(
+        "/v1/audio/transcriptions",
+        files={"file": ("slow.webm", b"fake-webm-payload", "audio/webm")},
+        data={"model": "large-v3-turbo"},
+    )
+    elapsed = time.monotonic() - t0
+    assert r.status_code == 504
+    assert elapsed < 0.35
+    assert svc.transcription_semaphore._value == svc.MAX_CONCURRENT_TRANSCRIPTIONS

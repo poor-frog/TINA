@@ -102,6 +102,55 @@ export type TranscriptionFaultKind =
   | 'bad_request'        // other 4xx
   | 'unknown';
 
+/** Normalize language hints for OpenAI/Whisper-compatible backends: omit auto/unknown/empty,
+ *  and reduce BCP-47 region tags (e.g. "vi-VN", "en_US") to their ISO-639 primary subtag. */
+function normalizeLanguage(language?: string): string | undefined {
+  if (!language) return undefined;
+  const trimmed = language.trim().toLowerCase();
+  if (!trimmed || trimmed === 'auto' || trimmed === 'unknown') return undefined;
+  const bcp47 = /^([a-z]{2,3})[-_][a-z0-9_-]+$/.exec(trimmed);
+  return bcp47 ? bcp47[1] : trimmed;
+}
+
+const VIETNAMESE_DIACRITIC_RE = /[àáãăâđèéêìíĩòóõôơùúũưýạ-ỹ]/iu;
+const MAX_RETRY_AFTER_MS = 60_000;
+
+function parseRetryAfterMs(raw: string | null): number | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const seconds = Number(trimmed);
+    if (Number.isFinite(seconds) && seconds >= 0) {
+      return Math.min(MAX_RETRY_AFTER_MS, Math.round(seconds * 1000));
+    }
+    return undefined;
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isFinite(dateMs)) {
+    return Math.min(MAX_RETRY_AFTER_MS, Math.max(0, dateMs - Date.now()));
+  }
+  return undefined;
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(Object.assign(new Error('ASR cancelled'), { name: 'AbortError' }));
+  }
+  if (ms <= 0) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(Object.assign(new Error('ASR cancelled'), { name: 'AbortError' }));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 /** A typed STT failure. `source` lets a consumer attribute it; `retryable` drives backoff. */
 export class TranscriptionError extends Error {
   readonly source = 'stt' as const;
@@ -110,6 +159,7 @@ export class TranscriptionError extends Error {
     readonly status: number | undefined,
     readonly detail: string | undefined,
     readonly retryable: boolean,
+    readonly retryAfterMs?: number,
   ) {
     super(`stt ${kind}${status ? ` (HTTP ${status})` : ''}${detail ? `: ${detail}` : ''}`);
     this.name = 'TranscriptionError';
@@ -117,11 +167,11 @@ export class TranscriptionError extends Error {
 }
 
 /** Map an HTTP status to a typed fault (the anti-corruption translation, P5). */
-function classifyHttp(status: number, detail?: string): TranscriptionError {
+function classifyHttp(status: number, detail?: string, retryAfterMs?: number): TranscriptionError {
   if (status === 402) return new TranscriptionError('payment_required', status, detail, false);
   if (status === 401 || status === 403) return new TranscriptionError('unauthorized', status, detail, false);
-  if (status === 429) return new TranscriptionError('rate_limited', status, detail, true);
-  if (status >= 500) return new TranscriptionError('unavailable', status, detail, true);
+  if (status === 429) return new TranscriptionError('rate_limited', status, detail, true, retryAfterMs);
+  if (status >= 500) return new TranscriptionError('unavailable', status, detail, true, retryAfterMs);
   if (status >= 400) return new TranscriptionError('bad_request', status, detail, false);
   return new TranscriptionError('unknown', status, detail, false);
 }
@@ -147,9 +197,13 @@ export class TranscriptionClient {
   constructor(config: TranscriptionClientConfig) {
     this.windowRequest=config.windowRequest;
     this.source = config.source ?? 'unknown';
-    // Ensure serviceUrl ends with the transcriptions endpoint
+    // Ensure serviceUrl ends with the transcriptions endpoint without duplicating /v1
     this.serviceUrl = config.serviceUrl.replace(/\/+$/, '');
-    if (!this.serviceUrl.endsWith('/v1/audio/transcriptions')) {
+    if (this.serviceUrl.endsWith('/v1/audio/transcriptions') || this.serviceUrl.endsWith('/audio/transcriptions')) {
+      // Already a full transcriptions endpoint
+    } else if (this.serviceUrl.endsWith('/v1')) {
+      this.serviceUrl += '/audio/transcriptions';
+    } else {
       this.serviceUrl += '/v1/audio/transcriptions';
     }
     this.apiToken = config.apiToken;
@@ -168,28 +222,39 @@ export class TranscriptionClient {
    * Retries on transient failures (503, network errors).
    */
   async transcribe(audioData: Float32Array, language?: string, prompt?: string, timing?: TranscriptionTiming): Promise<TranscriptionResult> {
-    if (language === 'vi-en') {
+    if (language?.trim().toLowerCase() === 'vi-en') {
+      if (audioData.length === 0) {
+        return { text: '', segments: [], duration: 0, language: 'unknown', language_probability: 0 };
+      }
       // A forced-language retry is a suggestion, not evidence that the audio said it.
       const original = await this.transcribe(audioData, undefined, prompt, timing);
       if (!outsideVietnameseEnglish(original)) return original;
       const review: NonNullable<TranscriptionResult['language_review']> = { status: 'pending', policy: 'vi-en', original };
       try {
-        review.retry = await this.transcribe(audioData, /[ăâđêôơưạ-ỹ]/iu.test(prompt ?? '') ? 'vi' : 'en', undefined, timing);
+        const retryLang = VIETNAMESE_DIACRITIC_RE.test((prompt ?? '').normalize('NFC')) ? 'vi' : 'en';
+        review.retry = await this.transcribe(audioData, retryLang, undefined, timing);
       } catch (error) {
+        if (timing?.signal?.aborted || (error as any)?.name === 'AbortError') throw error;
         review.retry_error = error instanceof TranscriptionError ? error.kind : 'unavailable';
       }
       return { text: '', segments: [], duration: original.duration, language: 'unknown', language_review: review };
     }
+    const normalizedLanguage = normalizeLanguage(language);
+    if (audioData.length === 0) {
+      return { text: '', segments: [], duration: 0, language: normalizedLanguage || 'unknown', language_probability: 0 };
+    }
     const pcm16 = encodePcm16(audioData);
     let wavBuffer: Buffer | undefined;
     const getWav = (): Buffer => (wavBuffer ??= this.pcm16ToWav(pcm16));
+    let downgradedFormatThisCall = false;
 
     for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
       if (timing?.signal?.aborted) {
         throw Object.assign(new Error('ASR cancelled'), { name: 'AbortError' });
       }
+      const sentFormat = this.responseFormat;
       try {
-        const result = await this.sendRequest(pcm16, getWav, language, prompt, timing);
+        const result = await this.sendRequest(pcm16, getWav, sentFormat, normalizedLanguage, prompt, timing);
         return result;
       } catch (err: any) {
         if (timing?.signal?.aborted) {
@@ -200,18 +265,25 @@ export class TranscriptionClient {
         const fault: TranscriptionError = err instanceof TranscriptionError
           ? err
           : new TranscriptionError(err?.name === 'AbortError' ? 'timeout' : 'unavailable', undefined, err?.message, true);
-        if (fault.kind === 'bad_request' && this.responseFormat === 'verbose_json' && /verbose_json/i.test(fault.detail ?? '')) {
-          log('[TranscriptionClient] backend rejected verbose_json; falling back to json for this and later requests');
-          this.responseFormat = 'json';
+        if (!downgradedFormatThisCall && fault.kind === 'bad_request' && sentFormat === 'verbose_json' && /\bverbose_json\b/i.test(fault.detail ?? '')) {
+          if (this.responseFormat === 'verbose_json') {
+            log('[TranscriptionClient] backend rejected verbose_json; falling back to json for this and later requests');
+            this.responseFormat = 'json';
+          }
+          downgradedFormatThisCall = true;
           attempt--; // Capability negotiation does not consume a configured retry.
           continue;
         }
         const isLastAttempt = attempt === this.maxRetries;
 
         if (fault.retryable && !isLastAttempt) {
-          const delay = this.retryDelayMs * Math.pow(2, attempt);
+          const baseDelay = this.retryDelayMs * Math.pow(2, attempt);
+          const jittered = Math.max(0, Math.round(baseDelay * (0.75 + Math.random() * 0.5)));
+          const delay = fault.retryAfterMs !== undefined
+            ? (fault.retryAfterMs === 0 ? Math.min(jittered, 1000) : fault.retryAfterMs)
+            : jittered;
           log(`[TranscriptionClient] ${fault.kind} (attempt ${attempt + 1}/${this.maxRetries + 1}): ${fault.message}. Retrying in ${delay}ms...`);
-          await new Promise(resolve => setTimeout(resolve, delay));
+          await sleepAbortable(delay, timing?.signal);
           continue;
         }
 
@@ -228,7 +300,7 @@ export class TranscriptionClient {
   /**
    * Build multipart form body lazily (only needed on HTTP fallback when windowRequest is unused).
    */
-  private buildMultipartBody(boundary: string, wavBuffer: Buffer, language?: string, prompt?: string): Buffer {
+  private buildMultipartBody(boundary: string, wavBuffer: Buffer, responseFormat: 'verbose_json' | 'json', language?: string, prompt?: string): Buffer {
     const parts: Buffer[] = [];
 
     // File part
@@ -251,7 +323,7 @@ export class TranscriptionClient {
     parts.push(Buffer.from(
       `--${boundary}\r\n` +
       `Content-Disposition: form-data; name="response_format"\r\n\r\n` +
-      `${this.responseFormat}\r\n`
+      `${responseFormat}\r\n`
     ));
 
     // Language part (if specified)
@@ -306,8 +378,15 @@ export class TranscriptionClient {
   /**
    * Send the window over continuous WS transport when available, falling back to multipart HTTP POST.
    */
-  private async sendRequest(pcm16: Buffer, getWav: () => Buffer, language?: string, prompt?: string, timing?: TranscriptionTiming): Promise<TranscriptionResult> {
-    const boundary = `----FormBoundary${Date.now().toString(36)}`;
+  private async sendRequest(
+    pcm16: Buffer,
+    getWav: () => Buffer,
+    responseFormat: 'verbose_json' | 'json',
+    language?: string,
+    prompt?: string,
+    timing?: TranscriptionTiming,
+  ): Promise<TranscriptionResult> {
+    const boundary = `----TinaBoundary${randomUUID().replace(/-/g, '')}`;
 
     const headers: Record<string, string> = {
       'Content-Type': `multipart/form-data; boundary=${boundary}`,
@@ -329,7 +408,7 @@ export class TranscriptionClient {
     const signal = timing?.signal ? AbortSignal.any([controller.signal, timing.signal]) : controller.signal;
 
     try {
-      const fields:Record<string,string>={model:this.model,response_format:this.responseFormat,timestamp_granularities:'word'};
+      const fields:Record<string,string>={model:this.model,response_format:responseFormat,timestamp_granularities:'word'};
       if(language)fields.language=language;
       if(prompt)fields.prompt=prompt;
       if(this.maxSpeechDurationSec!==undefined)fields.max_speech_duration_s=String(this.maxSpeechDurationSec);
@@ -349,7 +428,7 @@ export class TranscriptionClient {
         if (signal.aborted) {
           throw Object.assign(new Error('ASR cancelled'), { name: 'AbortError' });
         }
-        const body = this.buildMultipartBody(boundary, getWav(), language, prompt);
+        const body = this.buildMultipartBody(boundary, getWav(), responseFormat, language, prompt);
         response = await fetch(this.serviceUrl, {
           method: 'POST',
           headers,
@@ -360,7 +439,8 @@ export class TranscriptionClient {
 
       if (!response.ok) {
         const errorText = await response.text().catch(() => 'Unable to read error response');
-        throw classifyHttp(response.status, errorText);   // typed fault (P5/P18), not a bare Error
+        const retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'));
+        throw classifyHttp(response.status, errorText, retryAfterMs);   // typed fault (P5/P18), not a bare Error
       }
 
       const data = await response.json() as any;

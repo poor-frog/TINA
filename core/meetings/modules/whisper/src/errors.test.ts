@@ -59,6 +59,51 @@ async function run() {
     const f = await faultOf(() => client.transcribe(pcm, 'en'));
     check('unrelated 400 → bad_request without format fallback', f?.kind === 'bad_request' && calls() === 1, `calls=${calls()}`);
   }
+  // P1 #28b: aborting timing.signal during retry backoff cancels immediately with AbortError.
+  {
+    let calls = 0;
+    (globalThis as any).fetch = async () => { calls++; return new Response('busy', { status: 503 }); };
+    const client = new TranscriptionClient({ serviceUrl: 'http://stt.test', maxRetries: 2, retryDelayMs: 5000 });
+    const ac = new AbortController();
+    const t0 = Date.now();
+    const p = client.transcribe(pcm, 'en', undefined, { signal: ac.signal });
+    setTimeout(() => ac.abort(), 20);
+    let caught: any;
+    try { await p; } catch (e) { caught = e; }
+    const elapsed = Date.now() - t0;
+    check('P1 #28: aborting during retry backoff rejects immediately with AbortError',
+      caught?.name === 'AbortError' && calls === 1 && elapsed < 500, `name=${caught?.name} calls=${calls} elapsed=${elapsed}ms`);
+  }
+  // P1 #28b: Retry-After header is honored on 429/503.
+  {
+    let calls = 0;
+    (globalThis as any).fetch = async () => {
+      calls++;
+      if (calls === 1) return new Response('slow down', { status: 429, headers: { 'Retry-After': '0.05' } });
+      return new Response(JSON.stringify({ text: 'ok after retry-after', language: 'en', duration: 0.1, segments: [] }), { status: 200 });
+    };
+    const client = new TranscriptionClient({ serviceUrl: 'http://stt.test', maxRetries: 1, retryDelayMs: 1 });
+    const t0 = Date.now();
+    const res = await client.transcribe(pcm, 'en');
+    const elapsed = Date.now() - t0;
+    check('P1 #28: Retry-After header respected on 429',
+      res.text === 'ok after retry-after' && calls === 2 && elapsed >= 35, `calls=${calls} elapsed=${elapsed}ms`);
+  }
+  // Gói B Review P1-4b: Retry-After: 0 must not cause a 0ms tight retry loop; falls back to bounded jittered backoff.
+  {
+    let calls = 0;
+    (globalThis as any).fetch = async () => {
+      calls++;
+      if (calls === 1) return new Response('busy', { status: 503, headers: { 'Retry-After': '0' } });
+      return new Response(JSON.stringify({ text: 'ok after zero retry-after', language: 'en', duration: 0.1, segments: [] }), { status: 200 });
+    };
+    const client = new TranscriptionClient({ serviceUrl: 'http://stt.test', maxRetries: 1, retryDelayMs: 50 });
+    const t0 = Date.now();
+    const res = await client.transcribe(pcm, 'en');
+    const elapsed = Date.now() - t0;
+    check('Gói B P1-4: Retry-After: 0 still backs off instead of tight-looping at 0ms',
+      res.text === 'ok after zero retry-after' && calls === 2 && elapsed >= 25, `calls=${calls} elapsed=${elapsed}ms`);
+  }
 
   (globalThis as any).fetch = realFetch;
   if (failed) { console.error(`\n❌ stt errors: ${failed} check(s) FAILED.`); process.exit(1); }
