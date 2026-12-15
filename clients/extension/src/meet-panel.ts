@@ -1,7 +1,18 @@
 // Lucian UX/UI Prompt #416 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#416
+// Lucian UX/UI Prompt #438 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#438
+// Lucian UX/UI Prompt #003 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#003
+// Lucian UX/UI Prompt #458 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#458
+// Lucian UX/UI Prompt #453 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#453
+// Lucian UX/UI Prompt #012 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#012
+// Lucian UX/UI Prompt #008 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#008
+// Lucian UX/UI Prompt #031 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#031
+// Lucian UX/UI Prompt #439 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#439
+// Lucian UX/UI Prompt #408 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#408
 import { createTranscriptFeed } from './transcript-feed';
+import { createHoldStopButton, createInviteButton } from './bot-action-controls';
+import { createAccountMenu, createCopyNotesButton, createLanguageListbox } from './meet-toolbar-controls';
 import { botFetch, hasOwnedBotInRoom, listBotMeetings, noopBotTranscriptHandle, readBotProcessedNotes, readBotRecap, readBotSpeakerLinks, readBotTranscript, stopBotMeeting, watchBotTranscript, type BotConnection, type BotMeeting, type BotProcessedNotes, type BotSpeakerLink, type BotTranscriptHandle } from './bot-transcript';
-import { ACCOUNT_KEY, DEFAULT_GATEWAY, DEFAULT_TERMINAL, resolveEndpoint, sessionCommand, storedAccount } from './extension-session';
+import { ACCOUNT_KEY, DEFAULT_GATEWAY, DEFAULT_TERMINAL, resolveEndpoint, safeProfileImage, sessionCommand, storedAccount } from './extension-session';
 import { meetAvatarUrl } from './meet-avatars';
 import type { TranscriptSegment } from './transcript-rendering';
 import type { VoiceReply } from './voice-replies';
@@ -66,9 +77,13 @@ let notesLoading = false;
 let notesRequest: AbortController | null = null;
 let notesTimer: ReturnType<typeof setTimeout> | undefined;
 let notesScope = 0;
-let sendBotState: 'idle' | 'sending' | 'sent' | 'error' = 'idle';
+let notesSkeletonActive = false;
+let notesRevealTimer: ReturnType<typeof setTimeout> | undefined;
+let sendBotState: 'idle' | 'sending' | 'ok' | 'confirmed' | 'sent' | 'error' = 'idle';
 let sendBotMessage = '';
 let sendBotResetTimer: ReturnType<typeof setTimeout> | undefined;
+let sendBotPhaseTimer: ReturnType<typeof setTimeout> | undefined;
+let holdHintTimer: ReturnType<typeof setTimeout> | undefined;
 let lastMiniCaptionPayload = '';
 let subtitleBarEnabled = true;
 
@@ -101,27 +116,79 @@ function hasStoppableBot(): boolean {
   return isOwnedActiveBot(selected) || sendBotState === 'sent';
 }
 
+function isInviteCelebrating(): boolean {
+  return sendBotState === 'ok' || sendBotState === 'confirmed';
+}
+
+function clearSendBotTimers(): void {
+  if (sendBotResetTimer) { clearTimeout(sendBotResetTimer); sendBotResetTimer = undefined; }
+  if (sendBotPhaseTimer) { clearTimeout(sendBotPhaseTimer); sendBotPhaseTimer = undefined; }
+  if (holdHintTimer) { clearTimeout(holdHintTimer); holdHintTimer = undefined; }
+}
+
 function renderFooterActions(): void {
   const send = $('sendBot') as HTMLButtonElement;
   const stop = $('stopBot') as HTMLButtonElement;
   const sending = sendBotState === 'sending';
-  const canStop = !!config.account && (hasStoppableBot() || stopping);
+  const celebrating = isInviteCelebrating();
+  const canStop = !!config.account && !sending && !celebrating && (hasStoppableBot() || stopping);
   const stopPending = stopping || (isOwnedActiveBot(selected) && selected?.status.toLowerCase() === 'stopping');
+  const sendWasFocused = document.activeElement === send;
   send.hidden = canStop || !config.account;
   $('signIn').hidden = !!config.account;
   $('signOut').hidden = !config.account;
   $('panelMenuAccount').hidden = !config.account;
   $('panelMenuSeparator').hidden = !config.account;
-  $('accountEmail').textContent = config.account?.email || '';
-  send.textContent = sending ? 'Đang gửi…' : sendBotState === 'error' ? 'Gửi lại Bot' : 'Invite TINA';
-  send.disabled = !validMeetId || !config.account || sending || canStop;
-  send.setAttribute('aria-busy', String(sending));
-  send.title = !config.account ? 'Đăng nhập TINA để gửi Bot.' : 'Gửi TINA Bot vào Google Meet hiện tại.';
+  const email = config.account?.email || '';
+  const name = typeof config.account?.name === 'string' ? config.account.name.trim() : '';
+  const initials = name.split(/\s+/).filter(Boolean).slice(0, 2).map(word => Array.from(word)[0]).join('');
+  $('accountName').textContent = name || 'MeetTina';
+  $('accountEmail').textContent = email;
+  $('accountInitials').textContent = (initials || Array.from(email)[0] || 'T').toUpperCase();
+  const avatar = $('accountAvatar') as HTMLImageElement;
+  const image = safeProfileImage(config.account?.image);
+  if (avatar.getAttribute('src') !== (image ?? null)) {
+    avatar.hidden = true;
+    if (image) avatar.src = image;
+    else avatar.removeAttribute('src');
+  }
+  accountMenu.sync();
+
+  if (sending) {
+    inviteButton.setState('busy', 'Invite TINA');
+  } else if (sendBotState === 'ok') {
+    inviteButton.setState('ok', 'Invited · Admit in Meet');
+  } else if (sendBotState === 'confirmed') {
+    inviteButton.setState('confirmed', 'Invited · Admit in Meet');
+  } else if (sendBotState === 'error') {
+    inviteButton.setState('error', 'Retry Invite');
+  } else {
+    inviteButton.setState('idle', 'Invite TINA');
+  }
+  // Keep `#sendBot` focusable while sending/celebrating (aria-disabled="true" blocks re-click)
+  // so keyboard/SR users do not lose focus to <body> mid-flow.
+  send.disabled = !validMeetId || !config.account || canStop;
+  send.title = !config.account
+    ? 'Đăng nhập TINA để gửi Bot.'
+    : sendBotState === 'error'
+      ? 'Thử gửi lại TINA Bot vào cuộc họp.'
+      : 'Gửi TINA Bot vào Google Meet hiện tại.';
+
   stop.hidden = !canStop;
-  if (!canStop) $('stopConfirm').hidden = true;
+  if (sendWasFocused && canStop && !stop.hidden) {
+    stop.focus({ preventScroll: true });
+  }
+  if (!canStop) {
+    $('stopConfirm').hidden = true;
+    holdStopButton.reset();
+  }
   stop.disabled = !config.account || stopPending;
-  stop.textContent = stopPending ? 'Đang dừng…' : 'Stop TINA Bot';
-  stop.title = 'Stop TINA Bot in this meeting.';
+  holdStopButton.setPending(stopPending, stopPending ? 'Stopping…' : 'Hold to stop');
+  stop.setAttribute('aria-label', stopPending ? 'Stopping TINA Bot' : 'Hold to stop TINA Bot (0.8 seconds)');
+  stop.title = stopPending
+    ? 'Đang gửi yêu cầu dừng TINA Bot…'
+    : 'Nhấn giữ 0.8 giây để dừng TINA Bot (bàn phím: giữ Space/Enter hoặc bấm để xác nhận).';
+
   const status = $('footerStatus');
   status.textContent = sendBotMessage;
   status.hidden = !sendBotMessage;
@@ -145,8 +212,9 @@ function safeTerminalUrl(path: string): string {
 }
 
 async function sendBot(): Promise<void> {
-  if (!validMeetId || !config.account || sendBotState === 'sending' || stopping || hasStoppableBot()) return;
-  if (sendBotResetTimer) clearTimeout(sendBotResetTimer);
+  if (!validMeetId || !config.account || sendBotState === 'sending' || isInviteCelebrating() || stopping || hasStoppableBot()) return;
+  clearSendBotTimers();
+  if (retryTimer) { clearTimeout(retryTimer); retryTimer = undefined; }
   const connection = config;
   const account = config.account;
   const isCurrent = () => !disposed && config.account?.key === account.key;
@@ -164,23 +232,46 @@ async function sendBot(): Promise<void> {
     if (!isCurrent()) return;
     const failure = typeof body?.detail === 'string' && body.detail.trim()
       ? body.detail.slice(0, 300) : `Không gửi được Bot (${response.status}).`;
+    let successMsg = 'Đã gửi Bot · hãy chấp nhận trong Meet nếu được hỏi.';
     if (response.status === 409) {
       const confirmed = await hasOwnedBotInRoom(connection, { platform: 'google_meet', nativeMeetingId: meetId });
       if (!isCurrent()) return;
       if (!confirmed) throw new Error(failure);
-      sendBotState = 'sent';
-      setFooterStatus('TINA Bot đã được mời vào phòng này.');
+      successMsg = 'TINA Bot đã được mời vào phòng này.';
     } else if (response.status === 429) throw new Error('Đã đạt giới hạn Bot đang chạy. Hãy dừng một phiên khác rồi thử lại.');
     else if (response.status === 401) throw new Error('Hãy đăng nhập TINA lại để tiếp tục.');
     else if (response.status === 403) throw new Error('Tài khoản này chưa có quyền mời TINA Bot.');
     else if (!response.ok) throw new Error(failure);
-    else {
-      sendBotState = 'sent';
-      setFooterStatus('Đã gửi Bot · hãy chấp nhận trong Meet nếu được hỏi.');
-    }
+
+    const rm = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    // Lucian #438 sequence: mint check inside circle → expand to "Invited · Admit in Meet" → hand off to Hold-to-stop.
+    sendBotState = 'ok';
+    setFooterStatus(successMsg);
+    renderFooterActions();
     void connect();
+
+    sendBotPhaseTimer = setTimeout(() => {
+      if (!isCurrent() || sendBotState !== 'ok') return;
+      sendBotState = 'confirmed';
+      renderFooterActions();
+      sendBotPhaseTimer = setTimeout(() => {
+        sendBotPhaseTimer = undefined;
+        if (!isCurrent() || sendBotState !== 'confirmed') return;
+        if (isOwnedActiveBot(selected)) {
+          sendBotState = 'idle';
+          sendBotMessage = '';
+          if (sendBotResetTimer) { clearTimeout(sendBotResetTimer); sendBotResetTimer = undefined; }
+        } else {
+          sendBotState = 'sent';
+        }
+        renderFooterActions();
+      }, rm ? 500 : 1600);
+    }, rm ? 220 : 680);
+
     sendBotResetTimer = setTimeout(() => {
-      if (sendBotState === 'sent' && !isOwnedActiveBot(selected)) {
+      sendBotResetTimer = undefined;
+      if ((sendBotState === 'sent' || isInviteCelebrating()) && !isOwnedActiveBot(selected) && !stopping) {
         sendBotState = 'idle';
         setFooterStatus('');
         renderFooterActions();
@@ -190,8 +281,8 @@ async function sendBot(): Promise<void> {
     if (!isCurrent()) return;
     sendBotState = 'error';
     setFooterStatus(error instanceof Error ? error.message : 'Không gửi được TINA Bot.', true);
+    renderFooterActions();
   }
-  renderFooterActions();
 }
 
 function openTerminal(): void {
@@ -268,20 +359,21 @@ function renderTranslationStatus(): void {
   const retry = $('retryTranslation') as HTMLButtonElement;
   if (!selected || language === 'vi') {
     status.textContent = '';
+    status.hidden = true;
     delete status.dataset.state;
     retry.hidden = true;
     return;
   }
   const failed = translation?.groups.some(group => group.status === 'failed') ?? false;
   const retrying = translation?.groups.some(group => group.status === 'retrying') ?? false;
-  status.dataset.state = translationError ? 'error' : translation?.status || 'pending';
-  status.textContent = translationError
+  const message = translationError
     ? 'Dịch chưa khả dụng · transcript gốc vẫn hoạt động'
     : translation?.service_error
       ? 'Dịch vụ dịch đang bận · sẽ tự thử lại'
-      : translation
-        ? `VI → EN · ${translation.completed}/${translation.total} cụm${translation.groups.some(group => !group.ready) ? ' · Đang gom câu…' : ''}`
-        : 'Đang tải bản dịch…';
+      : '';
+  status.dataset.state = translationError ? 'error' : translation?.status || 'pending';
+  status.textContent = message;
+  status.hidden = !message;
   retry.hidden = !(translationError || failed || retrying || translation?.status === 'paused');
 }
 
@@ -424,10 +516,10 @@ function watch(meeting: BotMeeting, token: number): void {
     }
     void syncSpeakerLinks(meeting.id, rows);
     voiceActivityView.update(voiceStatus, isTerminalBotStatus(nextStatus));
-    if (isOwnedActiveBot(selected) && sendBotState === 'sent' && !stopping) {
+    if (isOwnedActiveBot(selected) && (sendBotState === 'sent' || sendBotState === 'error') && !stopping) {
       sendBotState = 'idle';
       sendBotMessage = '';
-      if (sendBotResetTimer) clearTimeout(sendBotResetTimer);
+      if (sendBotResetTimer) { clearTimeout(sendBotResetTimer); sendBotResetTimer = undefined; }
     }
     if (!meeting.shared && isTerminalBotStatus(nextStatus) && stopping) {
       sendBotState = 'idle';
@@ -515,7 +607,7 @@ async function updatePin(pin: MeetingPin, remove = false): Promise<void> {
     if (prefix !== pinPrefix || busy !== writingPins) return;
     if (remove) pins.delete(pin.segmentId);
     else pins.set(pin.segmentId, pin);
-    feedback(remove ? 'Đã bỏ ghim.' : 'Đã lưu ghim.');
+    feedback('');
   } catch {
     if (prefix === pinPrefix && busy === writingPins) feedback('Không lưu được thay đổi ghim. Hãy thử lại.');
   } finally {
@@ -626,15 +718,17 @@ function renderNoteGroups(entries: HTMLElement, groups: NoteGroup[]): void {
   if (entries.dataset.version === version) return;
   entries.dataset.version = version;
   entries.replaceChildren();
-  for (const group of groups) {
+  for (const [groupIndex, group] of groups.entries()) {
     const section = document.createElement('section');
     section.className = 'notes-group';
+    section.style.setProperty('--d', `${Math.min(groupIndex, 3) * 0.06}s`);
     const heading = document.createElement('h3');
     heading.textContent = group.title;
     const list = document.createElement('ul');
-    for (const note of group.notes) {
+    for (const [noteIndex, note] of group.notes.entries()) {
       const row = document.createElement('li');
       row.className = 'note-item';
+      row.style.setProperty('--d', `${Math.min(noteIndex + 1, 5) * 0.06}s`);
       const meta = document.createElement('div');
       meta.className = 'note-meta';
       if (note.t != null) {
@@ -704,11 +798,44 @@ function renderNotes(): void {
   generate.disabled = !canGenerate || !!previewRequest;
   generate.textContent = previewRequest ? 'Đang tóm tắt…' : preview ? 'Tạo lại' : 'Tạo tóm tắt';
   $('notesHeading').textContent = live ? 'Live Notes' : 'Notes sau họp';
-  status.hidden = groups.length === 0;
-  $('copyNotes').hidden = !groups.length && !storedRecap;
+  const showNotesSkeleton = Boolean(previewRequest)
+    || (notesLoading && finished && !notesSnapshot && !storedRecap && !recapError && !notesError);
+  const notesStage = $('notesStage');
+  const notesSkeleton = $('notesSkeleton');
+  const notesEntriesEl = $('notesEntries');
+  notesEntriesEl.inert = showNotesSkeleton;
+  if (showNotesSkeleton) {
+    if (notesRevealTimer) { clearTimeout(notesRevealTimer); notesRevealTimer = undefined; }
+    notesSkeleton.hidden = false;
+    notesStage.classList.remove('is-revealed');
+    notesStage.classList.add('is-loading');
+    notesStage.setAttribute('aria-busy', 'true');
+  } else {
+    notesStage.classList.remove('is-loading');
+    notesStage.setAttribute('aria-busy', 'false');
+    if (notesSkeletonActive && groups.length > 0) {
+      notesSkeleton.hidden = false;
+      if (notesRevealTimer) clearTimeout(notesRevealTimer);
+      notesStage.classList.remove('is-revealed');
+      void notesStage.offsetWidth;
+      notesStage.classList.add('is-revealed');
+      notesRevealTimer = setTimeout(() => {
+        notesRevealTimer = undefined;
+        notesStage.classList.remove('is-revealed');
+        notesSkeleton.hidden = true;
+      }, 900);
+    } else if (!notesRevealTimer) {
+      notesSkeleton.hidden = true;
+    }
+  }
+  notesSkeletonActive = showNotesSkeleton;
+  status.hidden = groups.length === 0 && !showNotesSkeleton;
+  const hideCopy = !groups.length && !storedRecap;
+  $('copyNotesWrap').hidden = hideCopy;
+  if (hideCopy) copyNotesButton.reset();
   refresh.disabled = !selected || notesLoading;
   renderNoteGroups($('notesEntries'), groups);
-  empty.hidden = groups.length > 0 || !!storedRecap
+  empty.hidden = showNotesSkeleton || groups.length > 0 || !!storedRecap
     || ((pins.size > 0 || cleaned.length > 0) && !previewRequest && !previewError);
 
   const showStatus = (state: string, heading: string, message: string) => {
@@ -770,9 +897,15 @@ async function copyNotes(): Promise<void> {
   const token = notesScope;
   try {
     await navigator.clipboard.writeText(text);
-    if (token === notesScope) noteFeedback('Đã sao chép ghi chú.');
+    if (token === notesScope) {
+      noteFeedback('');
+      copyNotesButton.flashCopied();
+    }
   } catch {
-    if (token === notesScope) noteFeedback('Không sao chép được. Hãy cấp quyền clipboard hoặc chọn nội dung để sao chép.');
+    if (token === notesScope) {
+      copyNotesButton.reset();
+      noteFeedback('Không sao chép được. Hãy cấp quyền clipboard hoặc chọn nội dung để sao chép.');
+    }
   }
 }
 
@@ -782,7 +915,15 @@ function stopNotesPolling(clear = false): void {
   notesRequest?.abort(); notesRequest = null;
   if (notesTimer) clearTimeout(notesTimer);
   notesTimer = undefined;
+  if (notesRevealTimer) clearTimeout(notesRevealTimer);
+  notesRevealTimer = undefined;
+  notesSkeletonActive = false;
+  $('notesStage').classList.remove('is-loading', 'is-revealed');
+  $('notesStage').setAttribute('aria-busy', 'false');
+  $('notesEntries').inert = false;
+  $('notesSkeleton').hidden = true;
   notesLoading = false;
+  copyNotesButton.reset();
   noteFeedback('');
   if (clear) {
     notesSnapshot = null; notesError = '';
@@ -840,6 +981,7 @@ function selectPanelView(view: PanelView): void {
   tabMotion?.cancel();
   activePanelView = view;
   $('askNewQuestion').hidden = view !== 'ask';
+  accountMenu.sync();
   for (const name of panelViews) {
     const tab = $(name + 'Tab');
     tab.setAttribute('aria-selected', String(name === view));
@@ -861,6 +1003,7 @@ function selectPanelView(view: PanelView): void {
   }
   if (view === 'notes') startNotesPolling();
   else stopNotesPolling();
+  if (view !== 'transcript') languageListbox.close(false);
   if (view === 'transcript') requestAvatars();
   if (view === 'ask' && selected) askPanel.open(config, selected.id);
 }
@@ -885,7 +1028,7 @@ async function connect(): Promise<void> {
     const stored = await chrome.storage.local.get([ACCOUNT_KEY, 'botGatewayUrl', 'terminalUrl', 'theme', LANGUAGE_STORAGE_KEY, SUBTITLE_BAR_ENABLED_KEY]);
     if (controller.signal.aborted || token !== scope) return;
     language = parseTranscriptLanguage(stored[LANGUAGE_STORAGE_KEY], language);
-    ($('language') as HTMLSelectElement).value = language;
+    languageListbox.setValue(language);
     if (typeof stored[SUBTITLE_BAR_ENABLED_KEY] === 'boolean') {
       subtitleBarEnabled = stored[SUBTITLE_BAR_ENABLED_KEY];
     }
@@ -913,12 +1056,18 @@ async function connect(): Promise<void> {
       $('emptyTitle').textContent = 'Bot chưa vào cuộc họp';
       $('emptyMessage').textContent = 'Gửi TINA Bot vào phòng này từ TINA Terminal. Bảng sẽ tự kiểm tra lại.';
       $('refreshBot').hidden = false;
-      retryTimer = setTimeout(() => { void connect(); }, 5000);
+      retryTimer = setTimeout(() => {
+        retryTimer = undefined;
+        if (!disposed && !stopping && sendBotState !== 'sending') void connect();
+      }, 5000);
       return;
     }
     watch(meeting, token);
-    if (sendBotState === 'sent' && !isOwnedActiveBot(meeting)) {
-      retryTimer = setTimeout(() => { if (sendBotState === 'sent' && !stopping) void connect(); }, 5000);
+    if ((sendBotState === 'sent' || isInviteCelebrating()) && !isOwnedActiveBot(meeting)) {
+      retryTimer = setTimeout(() => {
+        retryTimer = undefined;
+        if (!disposed && (sendBotState === 'sent' || isInviteCelebrating()) && !stopping) void connect();
+      }, 5000);
     }
   } catch (error) {
     if (controller.signal.aborted || token !== scope) return;
@@ -932,28 +1081,37 @@ async function connect(): Promise<void> {
 }
 
 async function requestStop(): Promise<void> {
-  if (!config.account || stopping || !hasStoppableBot()) return;
+  if (disposed || !config.account || stopping || !hasStoppableBot()) return;
+  if (retryTimer) { clearTimeout(retryTimer); retryTimer = undefined; }
   const account = config.account;
   stopping = true; render();
   try {
     await stopBotMeeting(config, { platform: 'google_meet', nativeMeetingId: meetId });
-    if (config.account?.key !== account?.key) return;
+    if (disposed || config.account?.key !== account?.key) return;
     if (selected && isOwnedActiveBot(selected)) selected = { ...selected, status: 'stopping' };
     else {
+      clearSendBotTimers();
       sendBotState = 'idle';
       stopping = false;
       setFooterStatus('Đã gửi yêu cầu dừng TINA Bot.');
     }
     if (!selected?.shared) setBotStatus(stopping ? 'Bot đang dừng' : 'Bot đã dừng', stopping ? 'stopping' : 'ended');
   } catch (error) {
-    if (config.account?.key !== account?.key) return;
+    if (disposed || config.account?.key !== account?.key) return;
     stopping = false;
     setBotStatus('Dừng thất bại', 'error');
-    $('translationStatus').dataset.state = 'error';
-    $('translationStatus').textContent = error instanceof Error ? error.message : 'Không dừng được TINA Bot.';
+    setFooterStatus(error instanceof Error ? error.message : 'Không dừng được TINA Bot.', true);
   }
-  $('stopConfirm').hidden = true;
+  const confirmBar = $('stopConfirm');
+  const confirmHadFocus = confirmBar.contains(document.activeElement);
+  confirmBar.hidden = true;
   render();
+  if (confirmHadFocus) {
+    const stopBtn = $('stopBot') as HTMLButtonElement;
+    const sendBtn = $('sendBot') as HTMLButtonElement;
+    if (!stopBtn.hidden && !stopBtn.disabled) stopBtn.focus({ preventScroll: true });
+    else if (!sendBtn.hidden && !sendBtn.disabled) sendBtn.focus({ preventScroll: true });
+  }
 }
 
 $('closePanel').addEventListener('click', () => {
@@ -974,7 +1132,50 @@ for (const id of ['signIn', 'signOut']) {
     } finally { button.disabled = false; }
   });
 }
-($('sendBot') as HTMLButtonElement).addEventListener('click', () => void sendBot());
+const inviteButton = createInviteButton($('sendBot') as HTMLButtonElement, () => { void sendBot(); });
+const accountMenu = createAccountMenu($('panelMenuWrap'), $('panelMenuBtn') as HTMLButtonElement, $('panelMenu'));
+const accountAvatar = $('accountAvatar') as HTMLImageElement;
+accountAvatar.addEventListener('load', () => { accountAvatar.hidden = !accountAvatar.naturalWidth; });
+accountAvatar.addEventListener('error', () => { accountAvatar.hidden = true; });
+const copyNotesButton = createCopyNotesButton($('copyNotesWrap'), $('copyNotesTip'), {
+  live: $('copyNotesLive'),
+});
+const languageListbox = createLanguageListbox(
+  $('languageSelect'),
+  $('language') as HTMLButtonElement,
+  $('languageList') as HTMLUListElement,
+  {
+    initialValue: language,
+    onChange: (next) => {
+      language = parseTranscriptLanguage(next);
+      void chrome.storage.local.set({ [LANGUAGE_STORAGE_KEY]: language });
+      render();
+      startTranslation();
+    },
+  },
+);
+const holdStopButton = createHoldStopButton($('stopBot') as HTMLButtonElement, {
+  holdMs: 800,
+  onComplete: () => {
+    if (holdHintTimer) { clearTimeout(holdHintTimer); holdHintTimer = undefined; }
+    $('stopConfirm').hidden = true;
+    void requestStop();
+  },
+  onEarlyRelease: (source) => {
+    if (source === 'keyboard') {
+      // Accessible alertdialog fallback for keyboard/switch-access users; focus safe Cancel action first.
+      $('stopConfirm').hidden = false;
+      ($('cancelStop') as HTMLButtonElement).focus({ preventScroll: true });
+      return;
+    }
+    if (holdHintTimer) clearTimeout(holdHintTimer);
+    setFooterStatus('Nhấn giữ 0.8s để dừng TINA Bot.');
+    holdHintTimer = setTimeout(() => {
+      holdHintTimer = undefined;
+      if (sendBotMessage === 'Nhấn giữ 0.8s để dừng TINA Bot.') setFooterStatus('');
+    }, 2800);
+  },
+});
 ($('openTerminal') as HTMLButtonElement).addEventListener('click', openTerminal);
 const panelTheme = $('panelTheme') as HTMLButtonElement;
 panelTheme.addEventListener('click', async () => {
@@ -987,7 +1188,7 @@ panelTheme.addEventListener('click', async () => {
     setFooterStatus('Could not save the theme. Please try again.', true);
   } finally {
     panelTheme.disabled = false;
-    if ($('panelMenu').matches(':popover-open')) panelTheme.focus();
+    if (accountMenu.isOpen()) panelTheme.focus();
   }
 });
 for (const view of panelViews) $(view + 'Tab').addEventListener('click', () => selectPanelView(view));
@@ -1012,13 +1213,8 @@ movePanel.addEventListener('keydown', event => nudgePanel('move', event));
 resizePanel.addEventListener('pointerdown', event => beginPanelGesture('resize', resizePanel, event));
 resizePanel.addEventListener('keydown', event => nudgePanel('resize', event));
 $('panelHeader').addEventListener('pointerdown', event => {
-  if (event.target instanceof Element && event.target.closest('button, [popover]')) return;
+  if (event.target instanceof Element && event.target.closest('button, #panelMenuWrap')) return;
   beginPanelGesture('move', $('panelHeader'), event);
-});
-($('language') as HTMLSelectElement).addEventListener('change', () => {
-  language = parseTranscriptLanguage(($('language') as HTMLSelectElement).value);
-  void chrome.storage.local.set({ [LANGUAGE_STORAGE_KEY]: language });
-  render(); startTranslation();
 });
 document.getElementById('toggleSubtitleBar')?.addEventListener('click', () => {
   subtitleBarEnabled = !subtitleBarEnabled;
@@ -1027,20 +1223,26 @@ document.getElementById('toggleSubtitleBar')?.addEventListener('click', () => {
 });
 ($('refreshBot') as HTMLButtonElement).addEventListener('click', () => void connect());
 ($('retryTranslation') as HTMLButtonElement).addEventListener('click', () => startTranslation(true));
-($('stopBot') as HTMLButtonElement).addEventListener('click', () => {
-  if (activePanelView !== 'transcript') selectPanelView('transcript');
-  $('stopConfirm').hidden = false;
+const closeStopConfirm = () => {
+  $('stopConfirm').hidden = true;
+  ($('stopBot') as HTMLButtonElement).focus({ preventScroll: true });
+};
+($('cancelStop') as HTMLButtonElement).addEventListener('click', closeStopConfirm);
+$('stopConfirm').addEventListener('keydown', event => {
+  if ((event as KeyboardEvent).key === 'Escape') {
+    event.preventDefault();
+    closeStopConfirm();
+  }
 });
-($('cancelStop') as HTMLButtonElement).addEventListener('click', () => { $('stopConfirm').hidden = true; });
 ($('confirmStop') as HTMLButtonElement).addEventListener('click', () => void requestStop());
-chrome.storage.onChanged.addListener((changes, area) => {
-  if (area !== 'local') return;
+const onStorageChanged: Parameters<typeof chrome.storage.onChanged.addListener>[0] = (changes, area) => {
+  if (area !== 'local' || disposed) return;
   if (changes.theme) applyPanelTheme(changes.theme.newValue);
   if (changes[LANGUAGE_STORAGE_KEY]) {
     const nextLang = parseTranscriptLanguage(changes[LANGUAGE_STORAGE_KEY].newValue);
     if (nextLang !== language) {
       language = nextLang;
-      ($('language') as HTMLSelectElement).value = language;
+      languageListbox.setValue(language);
       render();
       startTranslation();
     }
@@ -1052,18 +1254,31 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (changes[ACCOUNT_KEY] || changes.terminalUrl || changes.botGatewayUrl) {
     if (changes[ACCOUNT_KEY]) {
       config = { ...config, account: undefined };
-      if (sendBotResetTimer) clearTimeout(sendBotResetTimer);
+      clearSendBotTimers();
       sendBotState = 'idle';
       setFooterStatus('');
       $('stopConfirm').hidden = true;
+      if (!storedAccount(changes[ACCOUNT_KEY].newValue)) {
+        accountMenu.close(false);
+        languageListbox.close(false);
+      }
     }
     void connect();
   }
   else if (selected && pinPrefix && Object.keys(changes).some(key => key.startsWith(pinPrefix))) void openPins(selected, scope);
-});
+};
+chrome.storage.onChanged.addListener(onStorageChanged);
 window.addEventListener('pagehide', () => {
   disposed = true;
-  if (sendBotResetTimer) clearTimeout(sendBotResetTimer);
+  chrome.storage.onChanged.removeListener?.(onStorageChanged);
+  clearSendBotTimers();
+  if (notesRevealTimer) { clearTimeout(notesRevealTimer); notesRevealTimer = undefined; }
+  inviteButton.destroy();
+  holdStopButton.destroy();
+  accountMenu.destroy();
+  copyNotesButton.destroy();
+  languageListbox.destroy();
+  voiceActivityView.destroy();
   clearWatchers();
 }, { once: true });
 void connect();

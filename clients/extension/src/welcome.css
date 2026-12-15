@@ -1,8 +1,12 @@
 /* Hallmark · built: TINA Extension sign-in · redesign: full · scope: app · genre: modern-minimal · theme: Midnight Navy (by request) · signature: TINA in the meeting grid · v2.0.0 */
 /* Hallmark · pre-emit critique: P4 H4 E4 S4 R5 V4 · weakest: hierarchy, the old full-width bands competed with sign-in; introduce the product before the image and give the action one light surface. */
 /* Hallmark · reworded "Follow meetings with TINA" to "Follow your meetings" · 69 trims repeated branding under the TINA mark. */
+/* Lucian UX/UI Prompt #439 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#439 */
 :root {
   color-scheme: light;
+  --ux-surface-3: color-mix(in srgb, var(--subtle) 65%, var(--line));
+  --ux-ease: cubic-bezier(.2, .8, .2, 1);
+  --ux-spring: cubic-bezier(.34, 1.45, .64, 1);
   --popup-surface: var(--workspace-paper);
   --popup-outline: var(--workspace-line);
   --welcome-text-color: var(--workspace-ink);
@@ -25,6 +29,7 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
+  --ux-surface-3: color-mix(in srgb, var(--subtle) 72%, var(--line));
   --workspace-paper: var(--canvas);
   --workspace-ink: var(--ink);
   --workspace-line: var(--line);
@@ -230,6 +235,9 @@ p { margin: 0; overflow-wrap: anywhere; }
 .u401[aria-busy="true"] .u401-arc { opacity: 1; transform: none; }
 .u401[aria-busy="true"] .u401-arc g { transform-origin: 10px 10px; animation: u401-spin .9s linear infinite; }
 @keyframes u401-spin { to { transform: rotate(360deg); } }
+@media (forced-colors: active) {
+  .u439-sk-list i { border: 1px solid GrayText; }
+}
 @media (prefers-reduced-motion: reduce) {
   .u401, .u401::after, .u401 .u401-arc { transition: none; }
   .u401:not(:disabled, [aria-disabled="true"]):is(:hover, :active) { transform: none; }
@@ -316,6 +324,9 @@ button:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
 .u219-tg[aria-checked="false"] .u219-sun,
 .u219-tg[aria-checked="true"] .u219-moon { visibility: hidden; }
 .u219-tg[aria-checked="true"] svg { transform: rotate(-90deg); }
+@media (forced-colors: active) {
+  .u439-sk-list i { border: 1px solid GrayText; }
+}
 @media (prefers-reduced-motion: reduce) {
   .u219-tg svg { transition: none; }
 }
@@ -398,6 +409,103 @@ button:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
 .status-chip[data-tone="failed"] { background: var(--rejected-bg); color: var(--rejected); }
 .meeting-notice { padding: var(--space-12) 20px; color: var(--workspace-muted); text-align: center; }
 .meeting-notice button { margin-top: var(--space-2); }
+
+/* ── #439 Skeleton card (meeting list loading rows + staggered fade-in) ─────────────────────────── */
+.u439-stage {
+  position: relative;
+  display: grid;
+  min-width: 0;
+}
+.u439-stage > * {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+.u439-sk-list {
+  position: absolute;
+  inset: 0 0 auto 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  pointer-events: none;
+  visibility: hidden;
+  transition: visibility 0s .65s;
+}
+.u439-stage.is-loading .u439-sk-list {
+  position: relative;
+  inset: auto;
+  visibility: visible;
+  transition: visibility 0s;
+}
+.u439-sk-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-2);
+  align-items: center;
+  min-height: 56px;
+  padding: var(--space-2) 20px;
+  border-bottom: 1px solid var(--workspace-line);
+  background: var(--surface);
+  opacity: 0;
+  transition: opacity .4s var(--ux-ease);
+  transition-delay: var(--d, 0s);
+}
+.u439-stage.is-loading .u439-sk-row {
+  opacity: 1;
+  transition: opacity .15s var(--ux-ease);
+  transition-delay: 0s;
+}
+.u439-sk-copy { display: grid; gap: 6px; min-width: 0; }
+.u439-sk-list i {
+  display: block;
+  border-radius: 6px;
+  background: var(--ux-surface-3);
+  background-image: linear-gradient(100deg, transparent 30%, rgba(255, 255, 255, .75) 50%, transparent 70%);
+  background-image: linear-gradient(100deg, transparent 30%, light-dark(rgba(255, 255, 255, .75), rgba(255, 255, 255, .08)) 50%, transparent 70%);
+  background-size: 220% 100%;
+  background-repeat: no-repeat;
+  animation: u439-sh 1.25s ease-in-out infinite;
+}
+@keyframes u439-sh {
+  from { background-position: 130% 0; }
+  to { background-position: -30% 0; }
+}
+.u439-sk-title { width: var(--w, 72%); height: 14px; }
+.u439-sk-date { width: 52px; height: 11px; }
+.u439-sk-chip { width: 70px; height: 24px; border-radius: var(--radius-small); }
+.u439-stage.is-loading .meeting-list {
+  opacity: 0;
+  transform: translateY(4px);
+  pointer-events: none;
+  transition: opacity .15s var(--ux-ease), transform .15s var(--ux-ease);
+}
+.u439-reveal-item {
+  animation: u439-in .55s cubic-bezier(.3,1.3,.5,1) var(--d, 0s) both;
+}
+@keyframes u439-in {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: none; }
+}
+.u439-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+@media (forced-colors: active) {
+  .u439-sk-list i { border: 1px solid GrayText; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .u439-sk-list, .u439-sk-row, .u439-stage.is-loading .meeting-list, .u439-reveal-item {
+    animation: none !important;
+    transition: none !important;
+  }
+  .u439-sk-list i {
+    animation: none !important;
+    background-image: none !important;
+  }
+}
 
 .workspace-account {
   margin: 20px 20px var(--space-4);

@@ -1,5 +1,6 @@
 <!-- Lucian UX/UI Prompt #401 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#401 -->
 <!-- Lucian UX/UI Prompt #219 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#219 -->
+<!-- Lucian UX/UI Prompt #439 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#439 -->
 <!doctype html>
 <html lang="en">
 <head>
@@ -96,9 +97,18 @@
         <button type="button" id="viewAll" class="workspace-link">View all <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12 12 4M6 4h6v6"/></svg></button>
       </header>
       <div class="meeting-columns" aria-hidden="true"><span>Recent</span><span>Status</span></div>
-      <ul id="meetingList" class="meeting-list" aria-label="Recent meetings" tabindex="0"></ul>
-      <div id="meetingNotice" class="meeting-notice">
-        <p id="meetingStatus" role="status"></p>
+      <div id="meetingsStage" class="u439-stage" aria-busy="false">
+        <ul id="meetingSkeleton" class="u439-sk-list" aria-hidden="true" hidden>
+          <li class="u439-sk-row" style="--d:0s;--w:74%"><span class="u439-sk-copy"><i class="u439-sk-title"></i><i class="u439-sk-date"></i></span><i class="u439-sk-chip"></i></li>
+          <li class="u439-sk-row" style="--d:.07s;--w:58%"><span class="u439-sk-copy"><i class="u439-sk-title"></i><i class="u439-sk-date"></i></span><i class="u439-sk-chip"></i></li>
+          <li class="u439-sk-row" style="--d:.14s;--w:82%"><span class="u439-sk-copy"><i class="u439-sk-title"></i><i class="u439-sk-date"></i></span><i class="u439-sk-chip"></i></li>
+          <li class="u439-sk-row" style="--d:.21s;--w:64%"><span class="u439-sk-copy"><i class="u439-sk-title"></i><i class="u439-sk-date"></i></span><i class="u439-sk-chip"></i></li>
+        </ul>
+        <ul id="meetingList" class="meeting-list" aria-label="Recent meetings" tabindex="0"></ul>
+      </div>
+      <p id="meetingLive" class="u439-live" role="status" aria-live="polite"></p>
+      <div id="meetingNotice" class="meeting-notice" hidden>
+        <p id="meetingStatus"></p>
         <button type="button" id="retryMeetings" class="workspace-link" hidden>Try again</button>
       </div>
       <template id="meetingRow">

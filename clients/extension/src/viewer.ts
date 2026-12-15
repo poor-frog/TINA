@@ -63,19 +63,17 @@ function renderTranslationControls(): void {
     unavailable: 'Dịch vụ dịch chưa khả dụng · sẽ tự thử lại',
   };
   const message = translation?.service_error ? serviceMessages[translation.service_error] : undefined;
-  const progress = translation ? [
-    `VI → EN · ${translation.completed}/${translation.total} cụm`,
+  const issues = translation ? [
     retrying ? `${retrying} cụm chờ thử lại` : '',
     failed ? `${failed} cụm cần thử lại` : '',
-    translation.groups.some(g => !g.ready) ? 'Đang gom câu…' : '',
-  ].filter(Boolean).join(' · ') : 'Đang tải bản dịch…';
+  ].filter(Boolean).join(' · ') : '';
   selector.disabled = !supported;
   selector.value = language;
   $('translationControls').dataset.state = translationError ? 'error' : translation?.status || 'pending';
   $('translationStatus').textContent = !selected || language === 'vi' ? ''
     : translationError ? 'Dịch chưa khả dụng · transcript tiếng Việt vẫn hoạt động'
     : message || (translation?.status === 'paused' && !retrying && !failed ? 'Dịch tạm dừng · sẽ tự thử lại'
-    : progress);
+    : issues);
   $('retryTranslation').hidden = language === 'vi' || !(translationError || translation?.status === 'paused' || retrying || failed);
 }
 
@@ -642,6 +640,9 @@ function bindSettings(): void {
     void chrome.storage.local.set({ theme: next });
     applyTheme(next);
   });
+  if (typeof window !== 'undefined') {
+    window.addEventListener('pagehide', () => { voiceActivityView.destroy(); }, { once: true });
+  }
 }
 
 void init();

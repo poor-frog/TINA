@@ -1,3 +1,4 @@
+// Lucian UX/UI Prompt #439 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#439
 import { listBotMeetings, type BotMeeting } from './bot-transcript';
 import {
   ACCOUNT_KEY, DEFAULT_GATEWAY, DEFAULT_TERMINAL, isLoopbackEndpoint, resolveEndpoint,
@@ -11,8 +12,11 @@ const signIn = document.querySelector<HTMLButtonElement>('#signIn')!;
 const status = document.querySelector<HTMLElement>('#status')!;
 const views = ['home', 'meetings', 'settings'] as const;
 type View = typeof views[number];
+const meetingsStage = document.querySelector<HTMLElement>('#meetingsStage')!;
+const meetingSkeleton = document.querySelector<HTMLElement>('#meetingSkeleton')!;
 const meetingList = document.querySelector('#meetingList')!;
 const meetingRow = document.querySelector<HTMLTemplateElement>('#meetingRow')!;
+const meetingLive = document.querySelector<HTMLElement>('#meetingLive')!;
 const meetingNotice = document.querySelector<HTMLElement>('#meetingNotice')!;
 const meetingStatus = document.querySelector('#meetingStatus')!;
 const retryMeetings = document.querySelector<HTMLButtonElement>('#retryMeetings')!;
@@ -30,6 +34,14 @@ let gateway = DEFAULT_GATEWAY;
 let account: ExtensionAccount | undefined;
 let view: View = 'home';
 let request: AbortController | undefined;
+let skeletonHideTimer: ReturnType<typeof setTimeout> | undefined;
+
+function clearSkeletonHideTimer() {
+  if (skeletonHideTimer !== undefined) {
+    clearTimeout(skeletonHideTimer);
+    skeletonHideTimer = undefined;
+  }
+}
 
 function renderAccount(value: unknown) {
   const next = storedAccount(value);
@@ -66,6 +78,10 @@ accountAvatar.addEventListener('error', () => { accountAvatar.hidden = true; });
 
 function showView(next: View, focus?: HTMLElement) {
   request?.abort();
+  clearSkeletonHideTimer();
+  meetingsStage.classList.remove('is-loading');
+  meetingsStage.setAttribute('aria-busy', 'false');
+  meetingSkeleton.hidden = true;
   view = next;
   for (const name of views) document.getElementById(name)!.hidden = name !== view;
   workspace.scrollTop = 0;
@@ -93,8 +109,11 @@ function meetingState(status: string): [string, string?] {
   }
 }
 
-function appendMeeting(meeting: BotMeeting) {
+function appendMeeting(meeting: BotMeeting, index: number) {
   const row = meetingRow.content.cloneNode(true) as DocumentFragment;
+  const item = row.querySelector<HTMLLIElement>('li')!;
+  item.className = 'u439-reveal-item';
+  item.style.setProperty('--d', `${Math.min(index, 6) * 0.055}s`);
   row.querySelector('strong')!.textContent = meeting.title.trim() || meeting.nativeMeetingId;
   const time = row.querySelector('time')!;
   const start = new Date(meeting.startMs);
@@ -113,12 +132,17 @@ function appendMeeting(meeting: BotMeeting) {
 async function loadMeetings() {
   if (!account) return;
   request?.abort();
+  clearSkeletonHideTimer();
   const controller = new AbortController();
   request = controller;
   meetingList.replaceChildren();
-  meetingNotice.hidden = false;
+  meetingNotice.hidden = true;
   retryMeetings.hidden = true;
-  meetingStatus.textContent = 'Loading meetings…';
+  meetingStatus.textContent = '';
+  meetingSkeleton.hidden = false;
+  meetingsStage.classList.add('is-loading');
+  meetingsStage.setAttribute('aria-busy', 'true');
+  meetingLive.textContent = 'Loading meetings…';
   try {
     const meetings = await listBotMeetings({ account, botGatewayUrl: account.gateway }, controller.signal);
     if (controller.signal.aborted) return;
@@ -126,12 +150,29 @@ async function loadMeetings() {
       const date = new Date(startMs).getTime();
       return Number.isNaN(date) ? -Infinity : date;
     };
-    for (const meeting of meetings.sort((a, b) => start(b) - start(a))) appendMeeting(meeting);
-    meetingStatus.textContent = meetings.length ? '' : 'No recent meetings';
-    meetingNotice.hidden = meetings.length > 0;
+    const sorted = meetings.sort((a, b) => start(b) - start(a));
+    sorted.forEach((meeting, index) => appendMeeting(meeting, index));
+    meetingsStage.classList.remove('is-loading');
+    meetingsStage.setAttribute('aria-busy', 'false');
+    if (sorted.length > 0) {
+      skeletonHideTimer = setTimeout(() => {
+        skeletonHideTimer = undefined;
+        meetingSkeleton.hidden = true;
+      }, 650);
+    } else {
+      meetingSkeleton.hidden = true;
+    }
+    meetingLive.textContent = sorted.length ? `Loaded ${sorted.length} recent meetings.` : 'No recent meetings.';
+    meetingStatus.textContent = sorted.length ? '' : 'No recent meetings';
+    meetingNotice.hidden = sorted.length > 0;
   } catch {
     if (controller.signal.aborted) return;
+    meetingsStage.classList.remove('is-loading');
+    meetingsStage.setAttribute('aria-busy', 'false');
+    meetingSkeleton.hidden = true;
+    meetingLive.textContent = 'Could not load meetings.';
     meetingStatus.textContent = 'Could not load meetings.';
+    meetingNotice.hidden = false;
     retryMeetings.hidden = false;
   }
 }
@@ -243,4 +284,4 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (changes[ACCOUNT_KEY]) renderAccount(changes[ACCOUNT_KEY].newValue);
   if (changes.theme) applyTheme(changes.theme.newValue);
 });
-window.addEventListener('pagehide', () => request?.abort(), { once: true });
+window.addEventListener('pagehide', () => { clearSkeletonHideTimer(); request?.abort(); }, { once: true });

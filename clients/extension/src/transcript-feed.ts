@@ -1,3 +1,4 @@
+// Lucian UX/UI Prompt #012 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#012
 import { groupSegments, type TranscriptSegment } from './transcript-rendering';
 import { translationSegments, type TranscriptLanguage, type TranslationGroup, type PhraseTranslation } from './translation';
 import { replyLabel, voiceReplyTime, type VoiceReply, type VoiceSources } from './voice-replies';
@@ -28,7 +29,24 @@ export function createTranscriptFeed(feed: HTMLElement, root: HTMLElement, lates
 }) {
   const rows = new Map<string, ReturnType<typeof createTurn>>();
   const spans = new Map<string, HTMLSpanElement>();
-  const pinRows = new Map<string, { row: HTMLSpanElement; button: HTMLButtonElement; source: Segment }>();
+  const pinRows = new Map<string, {
+    row: HTMLSpanElement;
+    button: HTMLButtonElement;
+    source: Segment;
+    wasPinned?: boolean;
+    pendingBurst?: boolean;
+    burstTimer?: ReturnType<typeof setTimeout>;
+  }>();
+  const clearPinBurst = (item: { button: HTMLButtonElement; burstTimer?: ReturnType<typeof setTimeout> }) => {
+    if (item.burstTimer !== undefined) {
+      clearTimeout(item.burstTimer);
+      item.burstTimer = undefined;
+    }
+    item.button.classList.remove('is-burst');
+  };
+  const reducedMotion = () => typeof window !== 'undefined'
+    && typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const translations = new Map<string, { box: HTMLSpanElement; badge: HTMLSpanElement; body: HTMLSpanElement }>();
   const originals = new Map<string, HTMLSpanElement>();
   const replyRows = new Map<string, { row: HTMLElement; time: HTMLTimeElement; state: HTMLElement; copy: HTMLElement; note: HTMLElement; sources:HTMLElement }>();
@@ -96,7 +114,11 @@ export function createTranscriptFeed(feed: HTMLElement, root: HTMLElement, lates
   }, { passive: true });
   latest.addEventListener('click', scrollToLatest);
   return {
-    reset() { clearSources(); openSources = undefined; highlighted = undefined; displayed = []; rows.clear(); spans.clear(); pinRows.clear(); translations.clear(); originals.clear(); replyRows.clear(); root.replaceChildren(); following = true; latest.hidden = true; feed.scrollTop = 0; },
+    reset() {
+      clearSources();
+      for (const item of pinRows.values()) clearPinBurst(item);
+      openSources = undefined; highlighted = undefined; displayed = []; rows.clear(); spans.clear(); pinRows.clear(); translations.clear(); originals.clear(); replyRows.clear(); root.replaceChildren(); following = true; latest.hidden = true; feed.scrollTop = 0;
+    },
     reveal() { if (following) scrollToLatest(); },
     *searchRows(): Iterable<TranscriptSearchRow> {
       for (let index = displayed.length - 1; index >= 0; index--) {
@@ -234,30 +256,62 @@ export function createTranscriptFeed(feed: HTMLElement, root: HTMLElement, lates
             let item = pinRows.get(id);
             if (!item) {
               const row = element('span', 'pinnable-segment');
-              const button = element('button', 'note-pin-toggle');
+              const button = element('button', 'note-pin-toggle u012-btn');
               button.type = 'button';
               button.setAttribute('aria-label', 'Ghim đoạn transcript');
+              const ring = element('span', 'u012-ring');
+              ring.setAttribute('aria-hidden', 'true');
+              const iconWrap = element('span', 'u012-icon');
+              iconWrap.setAttribute('aria-hidden', 'true');
               const svgNamespace = 'http://www.w3.org/2000/svg';
+              const ribbonPath = 'M6 4h32a2 2 0 0 1 2 2v46l-18-12L4 52V6a2 2 0 0 1 2-2z';
               const icon = document.createElementNS(svgNamespace, 'svg');
-              icon.setAttribute('viewBox', '0 0 24 24');
+              icon.setAttribute('viewBox', '0 0 44 56');
               icon.setAttribute('aria-hidden', 'true');
-              const head = document.createElementNS(svgNamespace, 'path');
-              head.setAttribute('d', 'M9 3h6v2l-1 1v4l3 3v2H7v-2l3-3V6L9 5z');
-              const point = document.createElementNS(svgNamespace, 'path');
-              point.setAttribute('d', 'M12 15v6');
-              icon.append(head, point);
-              button.append(icon);
+              const fillPath = document.createElementNS(svgNamespace, 'path');
+              fillPath.setAttribute('class', 'u012-in');
+              fillPath.setAttribute('d', ribbonPath);
+              const outlinePath = document.createElementNS(svgNamespace, 'path');
+              outlinePath.setAttribute('class', 'u012-out');
+              outlinePath.setAttribute('d', ribbonPath);
+              icon.append(fillPath, outlinePath);
+              iconWrap.append(icon);
+              button.append(ring, iconWrap);
               item = { row, button, source };
               const action = item;
-              button.addEventListener('click', () => pins.toggle(action.source));
+              button.addEventListener('click', () => {
+                if (action.button.getAttribute('aria-disabled') === 'true') return;
+                action.pendingBurst = action.wasPinned !== true;
+                pins.toggle(action.source);
+              });
               pinRows.set(id, item);
             }
             item.source = source;
             if (span.parentElement !== item.row) item.row.replaceChildren(span, item.button);
             const pinned = pins.pinned(source.segment_id);
+            const busy = pins.busy(source.segment_id);
+            const transitionedOn = item.wasPinned === false && pinned && item.pendingBurst === true;
+            item.wasPinned = pinned;
+            if (pinned || !busy) item.pendingBurst = false;
+            if (pinned) item.button.classList.add('is-on');
+            else {
+              item.button.classList.remove('is-on');
+              clearPinBurst(item);
+            }
+            if (transitionedOn && !reducedMotion()) {
+              clearPinBurst(item);
+              void item.button.offsetWidth;
+              item.button.classList.add('is-burst');
+              item.burstTimer = setTimeout(() => {
+                item.burstTimer = undefined;
+                item.button.classList.remove('is-burst');
+              }, 750);
+            }
             item.button.setAttribute('aria-pressed', String(pinned));
+            item.button.setAttribute('aria-label', pinned ? 'Bỏ ghim đoạn transcript' : 'Ghim đoạn transcript');
+            item.button.setAttribute('aria-disabled', String(busy));
+            item.button.setAttribute('aria-busy', String(busy));
             item.button.title = pinned ? 'Bỏ ghim' : 'Ghim';
-            item.button.disabled = pins.busy(source.segment_id);
             content = item.row;
           }
           (segment.completed === false ? pending : confirmed).push(content);
@@ -304,7 +358,7 @@ export function createTranscriptFeed(feed: HTMLElement, root: HTMLElement, lates
       reconcile(root, ordered);
       for (const key of rows.keys()) if (!activeRows.has(key)) rows.delete(key);
       for (const key of spans.keys()) if (!activeSpans.has(key)) { spans.delete(key); originals.delete(key); translations.delete(key); }
-      for (const key of pinRows.keys()) if (!activeSpans.has(key)) pinRows.delete(key);
+      for (const [key, item] of pinRows.entries()) if (!activeSpans.has(key)) { clearPinBurst(item); pinRows.delete(key); }
       updateLatest();
       let nextAnchor = anchor;
       if (!nextAnchor?.isConnected && anchorSegment) {
