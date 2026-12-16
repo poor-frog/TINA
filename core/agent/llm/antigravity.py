@@ -300,7 +300,11 @@ def _permission_settings(mounts: list[dict], allowed_tools: set[str],
                          mcp_rules: list[str], *,
                          shell_disabled: bool = False,
                          read_only: bool = False) -> dict:
-    readable = list(dict.fromkeys(item["path"] for item in mounts)) if 'Read' in allowed_tools else []
+    readable = (
+        []
+        if shell_disabled
+        else (list(dict.fromkeys(item["path"] for item in mounts)) if 'Read' in allowed_tools else [])
+    )
     writable = (
         []
         if (read_only or shell_disabled)
@@ -318,7 +322,7 @@ def _permission_settings(mounts: list[dict], allowed_tools: set[str],
         permissions["deny"].append("write_file(*)")
     if shell_disabled or "Bash" not in allowed_tools:
         permissions["deny"].append("command(*)")
-    if not allowed_tools:
+    if not allowed_tools or shell_disabled:
         permissions["deny"].append("read_file(*)")
     if "WebSearch" not in allowed_tools and "WebFetch" not in allowed_tools:
         permissions["deny"].append("read_url(*)")

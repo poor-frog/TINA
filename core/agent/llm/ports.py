@@ -101,7 +101,8 @@ def harness_subprocess_env() -> dict[str, str]:
 @contextmanager
 def harness_env_overrides(overrides: dict[str, str]):
     """Temporarily add harness-only environment values without mutating the worker process."""
-    token = _HARNESS_ENV_OVERRIDES.set(dict(overrides))
+    current = _HARNESS_ENV_OVERRIDES.get() or {}
+    token = _HARNESS_ENV_OVERRIDES.set({**current, **overrides})
     try:
         yield
     finally:

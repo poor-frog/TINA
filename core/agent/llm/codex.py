@@ -346,7 +346,7 @@ class CodexHarness:
         filesystem = {":root": "read"}
         for root in writable_roots:
             filesystem[root] = "write"
-            for metadata in (".git", ".codex", ".agents"):
+            for metadata in (".git", ".codex", ".agents", ".claude"):
                 filesystem[str(Path(root) / metadata)] = "read"
         rules = "{" + ", ".join(f"{self._toml_string(path)} = {self._toml_string(access)}"
                                   for path, access in filesystem.items()) + "}"
@@ -574,6 +574,8 @@ class CodexHarness:
             mount["path"]
             for mount in mounts if isinstance(mount, dict)
             and mount.get("write") is True
+            and str(mount.get("role") or "").strip() not in ("global", "system")
+            and str(mount.get("slug") or "").strip() not in ("_global", "_system")
             and isinstance(mount.get("path"), str)
             and Path(mount["path"]).is_absolute()
         )) if isinstance(mounts, list) else []

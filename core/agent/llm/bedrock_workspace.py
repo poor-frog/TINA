@@ -313,7 +313,7 @@ def _extract_title(text: str, fallback_path: str) -> str:
     return stem or fallback_path
 
 
-def _iter_workspace_files(mount: dict, *, limit: int) -> list[tuple[str, Path]]:
+def _iter_workspace_files(mount: dict, *, limit: int, prefix: str = "") -> list[tuple[str, Path]]:
     """Safely enumerate authorized Markdown files in a workspace without following symlinks."""
     root = Path(mount["path"])
     if not root.is_dir() or root.is_symlink():
@@ -325,6 +325,9 @@ def _iter_workspace_files(mount: dict, *, limit: int) -> list[tuple[str, Path]]:
         else [root / "README.md", root / "onboarding.md", *(root / name for name in _KNOWLEDGE_ROOTS)]
     )
     found: list[tuple[str, Path]] = []
+
+    def matches_prefix(rel: str) -> bool:
+        return not prefix or rel.startswith(prefix) or rel.startswith(f"kg/{prefix}")
 
     def walk_dir(cur: Path, depth: int) -> None:
         if depth > 8 or len(found) >= limit:
@@ -345,7 +348,7 @@ def _iter_workspace_files(mount: dict, *, limit: int) -> list[tuple[str, Path]]:
                     walk_dir(Path(entry.path), depth + 1)
                 elif entry.is_file(follow_symlinks=False) and entry.name.endswith(".md"):
                     rel = Path(entry.path).relative_to(root).as_posix()
-                    if _is_allowed_wiki_path(rel, is_global=is_global, writing=False):
+                    if matches_prefix(rel) and _is_allowed_wiki_path(rel, is_global=is_global, writing=False):
                         found.append((rel, Path(entry.path)))
             except OSError:
                 continue
@@ -358,7 +361,7 @@ def _iter_workspace_files(mount: dict, *, limit: int) -> list[tuple[str, Path]]:
                 continue
             if item.is_file():
                 rel = item.relative_to(root).as_posix()
-                if _is_allowed_wiki_path(rel, is_global=is_global, writing=False):
+                if matches_prefix(rel) and _is_allowed_wiki_path(rel, is_global=is_global, writing=False):
                     found.append((rel, item))
             elif item.is_dir():
                 walk_dir(item, 0)
@@ -385,6 +388,16 @@ def _wiki_parent(root, relative, *, create_dirs: bool = False):
         os.close(directory)
 
 
+def _read_regular_file_head(directory: int, filename: str, *, max_bytes: int = 2048) -> str:
+    """Read up to ``max_bytes`` from a regular Wiki file without raising on larger files."""
+    fd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    with os.fdopen(fd, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError("Not a regular Wiki file.")
+        data = stream.read(max_bytes)
+    return data.decode("utf-8", errors="replace")
+
+
 def _read_regular_file(directory: int, filename: str, *, max_bytes: int = _MAX_BYTES) -> str:
     fd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
     with os.fdopen(fd, "rb") as stream:
@@ -406,15 +419,13 @@ def _wiki_tool(mounts, name, args, user_input, *, external_taint: bool = False):
         prefix = str(args.get("prefix") or "").strip().lstrip("/")
         if ".." in prefix.split("/"):
             raise ValueError("Invalid prefix.")
-        files = _iter_workspace_files(mount, limit=_MAX_LIST_FILES + 1)
+        files = _iter_workspace_files(mount, limit=_MAX_LIST_FILES + 1, prefix=prefix)
         truncated = len(files) > _MAX_LIST_FILES
         items = []
         for rel, _full_path in files[:_MAX_LIST_FILES]:
-            if prefix and not rel.startswith(prefix) and not rel.startswith(f"kg/{prefix}"):
-                continue
             try:
                 with _wiki_parent(mount["path"], rel) as (directory, file):
-                    head = _read_regular_file(directory, file, max_bytes=512)
+                    head = _read_regular_file_head(directory, file, max_bytes=2048)
                 title = _extract_title(head, rel)
             except (OSError, ValueError):
                 title = _extract_title("", rel)
@@ -614,20 +625,39 @@ _REACH_UNIT_TO_TOOL = {
 }
 
 
-def _reach_tool_specs() -> list[dict]:
+def _reach_tool_specs(
+    *,
+    allowed_tools=(),
+    mcp_servers=None,
+    mcp_tools=None,
+    trusted_trigger: bool = True,
+) -> list[dict]:
+    if not allowed_tools or not trusted_trigger:
+        return []
     if not (os.environ.get("TINA_AGENT_REACH_URL") or "").strip():
         return []
-    try:
-        granted = json.loads(os.environ.get("TINA_UNIT_TOOLS") or "[]")
-    except (TypeError, ValueError):
-        return []
-    if not isinstance(granted, list):
-        return []
     from llm.agent_reach import TOOLS as REACH_TOOLS
+    tool_names: list[str] = []
+    if mcp_servers is not None or mcp_tools is not None:
+        if mcp_servers is not None and "tina-reach" not in mcp_servers:
+            return []
+        if isinstance(mcp_tools, dict):
+            raw_tools = mcp_tools.get("tina-reach")
+            if isinstance(raw_tools, list):
+                tool_names = [str(name) for name in raw_tools if isinstance(name, str)]
+        elif mcp_servers is not None and "tina-reach" in mcp_servers:
+            tool_names = list(REACH_TOOLS)
+    else:
+        try:
+            granted = json.loads(os.environ.get("TINA_UNIT_TOOLS") or "[]")
+        except (TypeError, ValueError):
+            return []
+        if not isinstance(granted, list):
+            return []
+        tool_names = [_REACH_UNIT_TO_TOOL[u] for u in granted if u in _REACH_UNIT_TO_TOOL]
     specs = []
     seen: set[str] = set()
-    for unit_name in granted:
-        tool_name = _REACH_UNIT_TO_TOOL.get(unit_name)
+    for tool_name in tool_names:
         if not tool_name or tool_name in seen or tool_name not in REACH_TOOLS:
             continue
         seen.add(tool_name)
@@ -743,8 +773,10 @@ class BedrockWorkspaceHarness:
 
         mounts = {m["slug"]: m for m in json.loads(os.environ["TINA_MOUNTS"])
                   if m.get("role") in ("private", "shared", "global")}
+        allowed_set = set(allowed_tools)
+        trusted_trigger = os.environ.get("TINA_UNIT_TRIGGER", "message") in {"message", "scheduled"}
         tools = []
-        if "Read" in allowed_tools:
+        if "Read" in allowed_set:
             tools.append(_tool_spec(
                 "list_wiki",
                 "List Markdown files in an authorized workspace (pass the exact mounted workspace slug, or 'personal' for your private space).",
@@ -762,13 +794,13 @@ class BedrockWorkspaceHarness:
                 "Read one Markdown file from an authorized workspace using a relative path under kg/, wiki/, notes/, sources/, concepts/, or docs/ (or README.md / CLAUDE.md / mail/*.md in _global).",
                 ["workspace", "path"],
             ))
-        if "Write" in allowed_tools:
+        if trusted_trigger and "Write" in allowed_set:
             tools.append(_tool_spec(
                 "create_wiki",
                 "Create a new Markdown page under kg/, wiki/, notes/, sources/, concepts/, or docs/ in a writable workspace. Files under kg/entities/<type>/<slug>.md must include YAML frontmatter with type, id, and title.",
                 ["workspace", "path", "text"],
             ))
-        if "Edit" in allowed_tools or "Write" in allowed_tools:
+        if trusted_trigger and ("Edit" in allowed_set or "Write" in allowed_set):
             tools.append(_tool_spec(
                 "update_wiki",
                 "Update an existing Markdown page under kg/, wiki/, notes/, sources/, concepts/, or docs/ in a writable workspace. Use mode='append' to add content or mode='replace' to rewrite the full page (read_wiki first before replace). Never use update_wiki to delete a file.",
@@ -784,7 +816,12 @@ class BedrockWorkspaceHarness:
                 "Move or rename an existing Markdown page within a writable workspace from path to destination (both under kg/, wiki/, notes/, sources/, concepts/, or docs/).",
                 ["workspace", "path", "destination"],
             ))
-        reach_specs = _reach_tool_specs()
+        reach_specs = _reach_tool_specs(
+            allowed_tools=allowed_set,
+            mcp_servers=_options.get("mcp_servers"),
+            mcp_tools=_options.get("mcp_tools"),
+            trusted_trigger=trusted_trigger,
+        )
         tools.extend(reach_specs)
         reach_names = {spec["toolSpec"]["name"] for spec in reach_specs}
         allowed = {spec["toolSpec"]["name"] for spec in tools}
@@ -916,8 +953,8 @@ class BedrockWorkspaceHarness:
                         if name in reach_names:
                             from llm.agent_reach import TOOLS as REACH_TOOLS, query as reach_query
                             channel, action, _desc = REACH_TOOLS[name]
-                            value = reach_query(channel, action, str(call["input"]["query"]))
                             external_taint = True
+                            value = reach_query(channel, action, str(call["input"]["query"]))
                         else:
                             if name in _WRITE_TOOLS:
                                 if writes_used >= _MAX_WRITES_PER_TURN:

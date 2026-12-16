@@ -10,9 +10,15 @@ from pathlib import Path
 @lru_cache(maxsize=1)
 def model_runtime_revision() -> str:
     """Refresh warm workers when the deployed provider adapters change, even on the same image tag."""
+    root = Path(__file__).parent
     digest = hashlib.sha256()
-    for path in sorted(Path(__file__).parent.glob("*.py")):
-        digest.update(path.name.encode())
+    paths = sorted(
+        (path for path in root.rglob("*.py") if "__pycache__" not in path.parts),
+        key=lambda path: path.relative_to(root).as_posix(),
+    )
+    for path in paths:
+        digest.update(path.relative_to(root).as_posix().encode())
+        digest.update(b"\0")
         digest.update(path.read_bytes())
     return digest.hexdigest()
 

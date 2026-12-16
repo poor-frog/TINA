@@ -25,7 +25,7 @@ from llm.bedrock_workspace import (
     _WRITE_TOOLS,
     _extract_title,
     _iter_workspace_files,
-    _read_regular_file,
+    _read_regular_file_head,
     _split_prompt,
     _user_requested_delete,
     _user_requested_write,
@@ -332,7 +332,7 @@ def _list_resources(mounts: dict[str, dict]) -> list[dict]:
         for rel, _full_path in _iter_workspace_files(mount, limit=remaining):
             try:
                 with _wiki_parent(mount["path"], rel) as (directory, file):
-                    head = _read_regular_file(directory, file, max_bytes=512)
+                    head = _read_regular_file_head(directory, file, max_bytes=2048)
                 title = _extract_title(head, rel)
             except (OSError, ValueError):
                 title = _extract_title("", rel)
