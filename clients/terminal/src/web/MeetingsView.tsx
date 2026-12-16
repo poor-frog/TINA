@@ -4,7 +4,7 @@
  *  Copy link, Bot actions, Delete). */
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link2, LockKeyhole } from "lucide-react";
-import { WebAvatar } from "./Avatar";
+import { MeetingPlatformIcon } from "./MeetingPlatformIcon";
 import { WebIcon } from "./Icons";
 import { LucianRadioCards } from "./lucian/LucianRadioCards";
 import { LucianSlidingTabs } from "./lucian/LucianSlidingTabs";
@@ -93,7 +93,6 @@ function canDeleteRow(m: MeetingMock): boolean {
 export function MeetingsView({
   meetings,
   listLoaded = true,
-  userName,
   wsConnected,
   meetingsOnly = false,
   onOpenMeeting,
@@ -668,7 +667,12 @@ export function MeetingsView({
 
                 return (
                   <div key={m.id} className="tina-web-meeting-card">
-                    <WebAvatar name={m.participants[0]?.name || userName} size={36} />
+                    <MeetingPlatformIcon
+                      platform={m.platform}
+                      phase={meetingPhase(m)}
+                      size={36}
+                      live={meetingPhase(m) === "live"}
+                    />
                     <button
                       type="button"
                       className="tina-web-meeting-main"

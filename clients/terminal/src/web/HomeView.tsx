@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type SetStateAction } from "react";
 import { WebAvatar } from "./Avatar";
 import { WebIcon } from "./Icons";
+import { MeetingPlatformIcon, resolvePlatformVisual } from "./MeetingPlatformIcon";
 import { buildMentionCatalog } from "./chatComposerUtils";
 import { LucianMentionChips, LucianMentionPopover, LucianMentionTriggerButton, type MentionTarget } from "./lucian/LucianMentionPicker";
 import { LucianPromptAction, LucianPromptBox } from "./lucian/LucianPromptBox";
@@ -37,15 +38,6 @@ import "./home-composer.css";
 
 const HOME_SLASH_COMMANDS: readonly SlashCommandId[] = ["recap", "prep", "tasks", "research", "draft"];
 const MAX_TASK_READ_CONCURRENCY = 6;
-const FEED_PLATFORM_LOGOS = new Map([
-  ["googlemeet", "google-meet-2026.png"],
-  ["zoom", "zoom.png"],
-  ["teams", "microsoft-teams.png"],
-  ["msteams", "microsoft-teams.png"],
-  ["microsoftteams", "microsoft-teams.png"],
-  ["jitsi", "jitsi-meet.svg"],
-  ["jitsimeet", "jitsi-meet.svg"],
-]);
 
 function truncateLabel(raw: string, max = 34): string {
   const clean = raw.trim();
@@ -667,7 +659,7 @@ export function HomeView({
               <>
                 {visibleFeed.map((meeting) => {
                   const phase = meetingPhase(meeting);
-                  const logo = FEED_PLATFORM_LOGOS.get(meeting.platform?.toLowerCase().replace(/[\s_-]+/g, "") ?? "");
+                  const hasPlatformLogo = Boolean(resolvePlatformVisual(meeting.platform).logoSrc);
                   const label = meeting.title_custom || meeting.title;
                   const participantName = meeting.participants[0]?.name?.trim();
                   const titleHasPlatform = Boolean(
@@ -689,16 +681,15 @@ export function HomeView({
                       className="tina-web-feed-row"
                       onClick={() => onOpenMeeting(meeting.id)}
                     >
-                      {participantName && !logo ? (
+                      {participantName && !hasPlatformLogo ? (
                         <WebAvatar name={participantName} size={32} />
                       ) : (
-                        <span className="tina-web-feed-icon" aria-hidden="true">
-                          {logo ? (
-                            <img src={`/platform-logos/${logo}`} width={22} height={22} alt="" />
-                          ) : (
-                            <WebIcon name={phase === "prep" ? "calendar" : "video"} size={15} />
-                          )}
-                        </span>
+                        <MeetingPlatformIcon
+                          platform={meeting.platform}
+                          phase={phase}
+                          size={32}
+                          live={phase === "live"}
+                        />
                       )}
                       <span className="tina-web-feed-main">
                         <span className="tina-web-feed-title">
