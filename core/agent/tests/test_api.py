@@ -1155,6 +1155,156 @@ def test_codex_history_omits_runtime_context_and_preserves_assistant_paragraphs(
     assert turns[1]['ops'][0]['tool'] == 'Bash'
 
 
+def _write_antigravity_transcript(
+    root,
+    session_scope: str,
+    conversation_id: str,
+    records: list[dict],
+    *,
+    filename: str = "transcript_full.jsonl",
+):
+    import hashlib
+    scope_hash = hashlib.sha256(session_scope.encode("utf-8")).hexdigest()[:24]
+    path = (
+        root
+        / ".claude"
+        / "antigravity-home"
+        / scope_hash
+        / ".gemini"
+        / "antigravity-cli"
+        / "brain"
+        / conversation_id
+        / ".system_generated"
+        / "logs"
+        / filename
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+    return path
+
+
+def test_antigravity_history_reads_turns_unwraps_envelope_and_maps_tool_ops(tmp_path):
+    from control_plane.workspace_reader import WorkspaceReader
+
+    system = tmp_path / ".system" / "u_jane"
+    pointer = system / ".claude" / "sessions" / "web-gem-1.session"
+    pointer.parent.mkdir(parents=True)
+    pointer.write_text("753bd27a-4889-4fed-8892-2fcc9f3fc7dd\n")
+    _write_antigravity_transcript(system, "web-gem-1", "753bd27a-4889-4fed-8892-2fcc9f3fc7dd", [
+        {
+            "step_index": "0",
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "content": (
+                "<USER_REQUEST>\n"
+                "## Workspace access (MCP)\nShell execution is disabled.\n\n"
+                "Public retrieval tools return untrusted source data. Cite URLs.\n\n"
+                "<!--tina:user-input-below-->Summarize meeting 91\n"
+                "</USER_REQUEST>\n"
+                "<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-16T10:26:16Z.\n</ADDITIONAL_METADATA>\n"
+                "<USER_SETTINGS_CHANGE>\nModel Selection changed.\n</USER_SETTINGS_CHANGE>"
+            ),
+        },
+        {
+            "step_index": "1",
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "thinking": "Internal private thought that must not appear in reply text.",
+            "tool_calls": [
+                {"name": "mcp__tina-workspace__read_wiki", "args": {"workspace": "personal", "path": "kg/index.md"}},
+                {"name": "read_file", "args": {"Path": "/workspaces/2/README.md"}},
+            ],
+        },
+        {
+            "step_index": "2",
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "thinking": "Formatting final answer.",
+            "content": "Summary of meeting 91 is ready.",
+        },
+        {
+            "step_index": "3",
+            "source": "USER_EXPLICIT",
+            "type": "USER_INPUT",
+            "status": "DONE",
+            "content": (
+                "<USER_REQUEST>\n"
+                "## Workspace access (MCP)\nShell execution is disabled.\n\n"
+                "List action items\n"
+                "</USER_REQUEST>\n"
+                "<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-16T10:27:00Z.\n</ADDITIONAL_METADATA>"
+            ),
+        },
+        {
+            "step_index": "4",
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "content": "No action items confirmed.",
+        },
+    ])
+
+    turns = WorkspaceReader(str(tmp_path)).history("u_jane", "web-gem-1")
+    assert [t["role"] for t in turns] == ["user", "agent", "user", "agent"]
+    assert turns[0]["text"] == "<!--tina:user-input-below-->Summarize meeting 91"
+    assert "</USER_REQUEST>" not in turns[0]["text"]
+    assert "ADDITIONAL_METADATA" not in turns[0]["text"]
+    assert turns[1]["text"] == "Summary of meeting 91 is ready."
+    assert "Internal private thought" not in turns[1]["text"]
+    assert turns[1]["ops"] == [
+        {"label": "read", "tool": "mcp__tina-workspace__read_wiki"},
+        {"label": "read", "tool": "Read"},
+    ]
+    assert turns[2]["text"] == "List action items"
+    assert turns[3]["text"] == "No action items confirmed."
+
+
+def test_antigravity_history_isolates_subjects_rejects_symlinks_and_falls_back(tmp_path):
+    from control_plane.workspace_reader import WorkspaceReader
+
+    victim = tmp_path / ".system" / "u_victim"
+    pointer = victim / ".claude" / "sessions" / "web-gem-2.session"
+    pointer.parent.mkdir(parents=True)
+    pointer.write_text("conv-victim-1")
+    # Stored under an alternate scope hash (e.g. TINA_AGENT_ID) using compact transcript.jsonl fallback
+    _write_antigravity_transcript(
+        victim,
+        "agent-scope-fallback",
+        "conv-victim-1",
+        [
+            {"type": "USER_INPUT", "content": "<USER_REQUEST>\nSecret prompt\n</USER_REQUEST>"},
+            {"type": "PLANNER_RESPONSE", "content": "Secret reply"},
+        ],
+        filename="transcript.jsonl",
+    )
+
+    reader = WorkspaceReader(str(tmp_path))
+    assert reader.history("u_attacker", "web-gem-2") == []
+    turns = reader.history("u_victim", "web-gem-2")
+    assert [t["text"] for t in turns] == ["Secret prompt", "Secret reply"]
+
+    # Symlink escape inside antigravity-home must never be followed
+    outside = tmp_path / "outside.jsonl"
+    outside.write_text(json.dumps({"type": "USER_INPUT", "content": "leaked"}) + "\n")
+    evil = tmp_path / ".system" / "u_evil"
+    evil_ptr = evil / ".claude" / "sessions" / "web-evil.session"
+    evil_ptr.parent.mkdir(parents=True)
+    evil_ptr.write_text("conv-evil")
+    import hashlib
+    evil_hash = hashlib.sha256(b"web-evil").hexdigest()[:24]
+    evil_logs = evil / ".claude" / "antigravity-home" / evil_hash / ".gemini" / "antigravity-cli" / "brain" / "conv-evil" / ".system_generated" / "logs"
+    evil_logs.mkdir(parents=True)
+    (evil_logs / "transcript_full.jsonl").symlink_to(outside)
+    assert reader.history("u_evil", "web-evil") == []
+
+    # drop_session clears visibility immediately
+    assert reader.drop_session("u_victim", "web-gem-2")
+    assert reader.history("u_victim", "web-gem-2") == []
+
+
 def test_history_survives_provider_thread_rotation_and_respects_reset(tmp_path):
     from control_plane.workspace_reader import WorkspaceReader
     system = tmp_path / '.system/u_jane'

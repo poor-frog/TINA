@@ -5,6 +5,7 @@ internals and guards against path traversal (a read path can never escape the su
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import glob
 import os
@@ -43,6 +44,37 @@ def _block_text(content) -> str:
             if isinstance(b, dict) and b.get("type") == "text"
         )
     return ""
+
+
+_ANTIGRAVITY_TOOL_NAMES = {
+    "read_file": "Read",
+    "list_directory": "Glob",
+    "search_file_content": "Grep",
+    "write_to_file": "Write",
+    "replace_file_content": "Edit",
+    "run_command": "Bash",
+    "web_search": "WebSearch",
+    "fetch_url": "WebFetch",
+}
+_ANTIGRAVITY_TRAILING_META = re.compile(
+    r"(?:\s*<(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>[\s\S]*?</(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>)+\s*$"
+)
+
+
+def _antigravity_user_text(raw: object) -> str:
+    """Unwrap Antigravity CLI's ``<USER_REQUEST>`` envelope and injected MCP/reach preambles."""
+    if not isinstance(raw, str):
+        return ""
+    text = _ANTIGRAVITY_TRAILING_META.sub("", raw).strip()
+    if text.startswith("<USER_REQUEST>") and text.endswith("</USER_REQUEST>"):
+        text = text[len("<USER_REQUEST>") : -len("</USER_REQUEST>")].strip()
+    for prefix in (
+        "## Workspace access (MCP)\n",
+        "Public retrieval tools return untrusted source data.",
+    ):
+        if text.startswith(prefix) and "\n\n" in text:
+            text = text.split("\n\n", 1)[1].lstrip()
+    return text
 
 
 def _codex_block_text(content: object) -> str:
@@ -358,6 +390,105 @@ class WorkspaceReader:
             return turns
         return None
 
+    def _antigravity_history(
+        self,
+        roots: list[Path],
+        session_id: str,
+        session: Optional[str] = None,
+    ) -> Optional[list[dict]]:
+        """Read an Antigravity/Gemini CLI thread's private transcript JSONL into UI turns."""
+        if not session_id or session_id in (".", "..") or Path(session_id).name != session_id or "\\" in session_id:
+            return None
+        preferred_hash = (
+            hashlib.sha256(session.encode("utf-8")).hexdigest()[:24]
+            if isinstance(session, str) and session
+            else ""
+        )
+        transcript_path: Optional[Path] = None
+        for ws in roots:
+            ag_root = self._workspace_child(ws, Path(".claude") / "antigravity-home")
+            if ag_root is None or not ag_root.is_dir():
+                continue
+            scope_dirs: list[Path] = []
+            if preferred_hash:
+                preferred = ag_root / preferred_hash
+                if preferred.is_dir() and not preferred.is_symlink():
+                    scope_dirs.append(preferred)
+            try:
+                for entry in sorted(ag_root.iterdir(), key=lambda p: p.name):
+                    if entry.is_dir() and not entry.is_symlink() and entry not in scope_dirs:
+                        scope_dirs.append(entry)
+            except OSError:
+                continue
+            for scope_dir in scope_dirs:
+                logs_dir = scope_dir / ".gemini" / "antigravity-cli" / "brain" / session_id / ".system_generated" / "logs"
+                for filename in ("transcript_full.jsonl", "transcript.jsonl"):
+                    cand = logs_dir / filename
+                    try:
+                        relative = cand.relative_to(ws)
+                    except ValueError:
+                        continue
+                    safe_cand = self._workspace_child(ws, relative)
+                    if safe_cand is not None and not safe_cand.is_symlink() and safe_cand.is_file():
+                        transcript_path = safe_cand
+                        break
+                if transcript_path is not None:
+                    break
+            if transcript_path is not None:
+                break
+        if transcript_path is None:
+            return None
+        try:
+            raw = _read_jsonl_tail_text(transcript_path)
+        except OSError:
+            return []
+
+        turns: list[dict] = []
+        cur_agent: Optional[dict] = None
+
+        def flush_agent() -> None:
+            nonlocal cur_agent
+            if cur_agent is not None and (cur_agent["text"] or cur_agent["ops"]):
+                turns.append(cur_agent)
+            cur_agent = None
+
+        for line in raw.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                obj = json.loads(line)
+            except (json.JSONDecodeError, ValueError):
+                continue
+            if not isinstance(obj, dict):
+                continue
+            kind = obj.get("type")
+            if kind == "USER_INPUT":
+                text = _antigravity_user_text(obj.get("content"))
+                if text.strip():
+                    flush_agent()
+                    turns.append({"role": "user", "text": text})
+            elif kind == "PLANNER_RESPONSE":
+                content = obj.get("content")
+                if isinstance(content, str) and content.strip():
+                    if cur_agent is None:
+                        cur_agent = {"role": "agent", "text": "", "ops": []}
+                    cur_agent["text"] += ("\n\n" if cur_agent["text"] else "") + content
+                tool_calls = obj.get("tool_calls")
+                if isinstance(tool_calls, list):
+                    for tc in tool_calls:
+                        if not isinstance(tc, dict):
+                            continue
+                        raw_name = tc.get("name")
+                        if not isinstance(raw_name, str) or not raw_name:
+                            continue
+                        tool = raw_name if raw_name.startswith("mcp__") else _ANTIGRAVITY_TOOL_NAMES.get(raw_name, raw_name)
+                        if cur_agent is None:
+                            cur_agent = {"role": "agent", "text": "", "ops": []}
+                        cur_agent["ops"].append(_tool_op(tool) | {"tool": tool})
+        flush_agent()
+        return turns
+
     def _continuity_roots(self, subject: str, extra_roots: "list[str | Path] | None" = None) -> list[Path]:
         """Private workspace dirs where this subject's continuity may live.
 
@@ -455,9 +586,9 @@ class WorkspaceReader:
             ordered.insert(ordered.index(following) if following else len(ordered), item)
         if sid not in ordered:
             ordered.append(sid)
-        return [turn for item in ordered for turn in self._history_for_id(roots, item)]
+        return [turn for item in ordered for turn in self._history_for_id(roots, item, session=session)]
 
-    def _history_for_id(self, roots: list[Path], sid: str) -> list[dict]:
+    def _history_for_id(self, roots: list[Path], sid: str, *, session: Optional[str] = None) -> list[dict]:
         if not sid or sid in ('.', '..') or Path(sid).name != sid or '\\' in sid:
             return []
         if re.fullmatch(r"bedrock-[a-f0-9]{32}", sid):
@@ -498,7 +629,10 @@ class WorkspaceReader:
                 break
         if path is None:
             codex_turns = self._codex_history(roots, sid)
-            return codex_turns if codex_turns is not None else []
+            if codex_turns is not None:
+                return codex_turns
+            ag_turns = self._antigravity_history(roots, sid, session=session)
+            return ag_turns if ag_turns is not None else []
         try:
             raw = _read_jsonl_tail_text(path)
         except OSError:
