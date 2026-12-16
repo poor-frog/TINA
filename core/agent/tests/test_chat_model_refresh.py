@@ -77,7 +77,8 @@ def complete(client, uid):
 def test_provider_changes_replace_idle_worker_before_predelivery_in_same_chat(stack):
     dispatcher, runtime, config, client = stack
     uid = dispatcher.dispatch(INVOCATION)
-    assert runtime.worker_env["TINA_RUNNER"] == "antigravity"
+    assert runtime.worker_env["TINA_RUNNER"] == "unified"
+    assert runtime.worker_env["TINA_UNIFIED_DIALECT"] == "gemini"
     complete(client, uid)
     config.value = {"mode": "groq", "api_key": "groq-secret", "model": "openai/gpt-oss-20b", "effort": "high"}
     original_stop = runtime.stop
@@ -90,7 +91,8 @@ def test_provider_changes_replace_idle_worker_before_predelivery_in_same_chat(st
     runtime.stop = stop_before_new_message
     assert dispatcher.dispatch(INVOCATION) == uid
     assert runtime.stops == 1
-    assert runtime.worker_env["TINA_RUNNER"] == "codex"
+    assert runtime.worker_env["TINA_RUNNER"] == "unified"
+    assert runtime.worker_env["TINA_UNIFIED_DIALECT"] == "openai-compat"
     assert runtime.worker_env["TINA_AGENT_EFFORT"] == ""
     assert runtime.worker_env["GEMINI_API_KEY"] == ""
     assert runtime.worker_env["TINA_LLM_API_KEY"] == "groq-secret"
@@ -141,7 +143,8 @@ def test_busy_previous_turn_is_not_killed_or_given_the_new_message(stack):
     assert client.get(f"agent:chat-config-lock:{uid}") is None
     complete(client, uid)
     dispatcher.dispatch(INVOCATION)
-    assert runtime.stops == 1 and runtime.worker_env["TINA_RUNNER"] == "codex"
+    assert runtime.stops == 1 and runtime.worker_env["TINA_RUNNER"] == "unified"
+    assert runtime.worker_env["TINA_UNIFIED_DIALECT"] == "openai-compat"
 
 
 @pytest.mark.parametrize("change", ["demote", "revoke"])
@@ -186,7 +189,8 @@ def test_worker_that_has_not_drained_queued_turns_is_not_force_killed(stack):
     with pytest.raises(ModelConfigRefreshError) as error:
         dispatcher.dispatch(INVOCATION)
     assert error.value.status == 409
-    assert runtime.stops == 0 and runtime.worker_env["TINA_RUNNER"] == "antigravity"
+    assert runtime.stops == 0 and runtime.worker_env["TINA_RUNNER"] == "unified"
+    assert runtime.worker_env["TINA_UNIFIED_DIALECT"] == "gemini"
     messages = [json.loads(fields["turn"]) for _, fields in client.xrange(input_topic(uid))]
     assert sum(message.get("type") == "message" for message in messages) == 1
 

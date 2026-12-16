@@ -649,6 +649,8 @@ def _has_custom_model_endpoint(cfg: dict) -> bool:
     mode = (cfg.get("mode") or "").strip()
     if mode == "custom":
         return bool((cfg.get("base_url") or "").strip())
+    if mode == "anthropic":
+        return bool((cfg.get("api_key") or "").strip())
     return mode in {"antigravity", "bedrock", "groq", "deepseek", "gemini", "openai-api", "openai-subscription"}
 
 
@@ -3199,15 +3201,13 @@ def create_app(
         # branch returns `<grounding> + body.prompt`, so the user's words are the exact suffix; insert the
         # sentinel right before them (no-op when nothing was folded). The kg/mounts preambles the worker
         # prepends land before `prompt`, hence before the sentinel too — so they're stripped as well.
+        from control_plane.dispatch import unified_harness_enabled
         from control_plane.system_mounts import pilot_allows
         bedrock_workspace = pilot_allows(subject) and (
             pilot_allows(subject, os.getenv("TINA_WORKSPACE_BEDROCK_OWNER", ""))
             or bool((os.getenv("TINA_WORKSPACE_BEDROCK_MODEL") or "").strip())
         )
-        unified_enabled = (
-            (os.getenv("TINA_UNIFIED_HARNESS") or "").strip().lower() in ("1", "true", "yes")
-            or bool((os.getenv("TINA_UNIFIED_PROVIDERS") or "").strip())
-        )
+        unified_enabled = unified_harness_enabled()
         if body.prompt and prompt.endswith(body.prompt) and (
             len(prompt) > len(body.prompt) or bedrock_workspace or unified_enabled
         ):

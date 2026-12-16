@@ -537,7 +537,8 @@ def test_groq_overlay_routes_chat_and_summaries_with_isolated_credentials(monkey
     dispatch.overlay_model_config(env, {"mode": "groq", "api_key": "groq-user-key",
                                         "base_url": "https://unrelated.invalid"})
 
-    assert env["TINA_RUNNER"] == "codex"
+    assert env["TINA_RUNNER"] == "unified"
+    assert env["TINA_UNIFIED_DIALECT"] == "openai-compat"
     assert env["TINA_CODEX_AUTH_MODE"] == "groq"
     assert env["TINA_LLM_PROVIDER"] == "openai-compat"
     assert env["TINA_LLM_BASE_URL"] == "https://api.groq.com/openai/v1"
@@ -565,15 +566,17 @@ def test_groq_overlay_preserves_meeting_override_and_honors_model_allowlist():
     assert env["TINA_MEETING_MODEL"] == ""
 
 
-@pytest.mark.parametrize("mode,runner,base,default", [
-    ("deepseek", "claude-code", "https://api.deepseek.com", "deepseek-flash"),
-    ("gemini", "antigravity", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.8-flash"),
+@pytest.mark.parametrize("mode,dialect,base,default", [
+    ("deepseek", "anthropic", "https://api.deepseek.com", "deepseek-flash"),
+    ("gemini", "gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.8-flash"),
 ])
-def test_api_providers_route_both_call_shapes_and_isolate_defaults(mode, runner, base, default):
+def test_api_providers_route_both_call_shapes_and_isolate_defaults(monkeypatch, mode, dialect, base, default):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     env = {key: "foreign-secret" for key in dispatch.MODEL_AUTH_ENV_ALLOWLIST}
     env.update(TINA_AGENT_MODEL="foreign-chat", TINA_MEETING_MODEL="foreign-summary")
     dispatch.overlay_model_config(env, {"mode": mode, "api_key": "own-key"})
-    assert env["TINA_RUNNER"] == runner
+    assert env["TINA_RUNNER"] == "unified"
+    assert env["TINA_UNIFIED_DIALECT"] == dialect
     assert env["TINA_LLM_PROVIDER"] == "openai-compat"
     assert env["TINA_LLM_BASE_URL"] == base
     assert env["TINA_LLM_API_KEY"] == "own-key"
@@ -628,6 +631,21 @@ def test_dispatcher_model_config_allowlist_gates_models_not_endpoint():
     assert env["TINA_AGENT_MODEL"] == "deployment-default"   # gated pref falls through
     assert env["TINA_MEETING_MODEL"] == "haiku"              # allowlisted pref applies
     assert env["ANTHROPIC_BASE_URL"] == "https://gw.example.com"
+
+    # P1-5: Bedrock deployment models (even non-builtin like nova-pro / eu.anthropic) must NEVER leak into custom gateway
+    bedrock_settings = load_settings(
+        llm_provider="bedrock-converse", llm_model="amazon.nova-pro-v1:0",
+        agent_model="eu.anthropic.claude-sonnet-4-6", meeting_model="amazon.nova-pro-v1:0",
+        model_allowlist="gpt-4o",
+    )
+    rt_br = _FakeRuntime()
+    d_br = dispatch.Dispatcher(bedrock_settings, rt_br, _FakeIdentity(),
+                               model_config=_FakeModelConfig({"mode": "custom", "base_url": "https://gw.example.com", "model": "rogue"}))
+    d_br.dispatch(VALID_INV)
+    _, _, env_br = rt_br.spawned[0]
+    assert env_br["TINA_AGENT_MODEL"] == ""
+    assert env_br["TINA_LLM_MODEL"] == ""
+    assert env_br["TINA_MEETING_MODEL"] == ""
 
 
 def test_dispatcher_model_config_failure_dispatches_on_env_defaults():

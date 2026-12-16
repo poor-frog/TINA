@@ -71,12 +71,15 @@ def converse_with_retry(
     raise AssertionError("unreachable")
 
 
-def _cached_bedrock_client(timeout: float):
+def _cached_bedrock_client(timeout: float, *, region_name: str = "", force_sigv4: bool = False):
     connect_timeout = round(min(3.0, float(timeout)), 2)
     read_timeout = round(float(timeout), 2)
+    resolved_region = (region_name or os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "us-east-1").strip()
+    has_bearer = (not force_sigv4) and bool((os.environ.get("AWS_BEARER_TOKEN_BEDROCK") or "").strip())
     key = (
         connect_timeout,
         read_timeout,
+        resolved_region,
         os.environ.get("AWS_REGION") or "",
         os.environ.get("AWS_DEFAULT_REGION") or "",
         os.environ.get("AWS_ENDPOINT_URL") or "",
@@ -87,7 +90,8 @@ def _cached_bedrock_client(timeout: float):
         _env_hash("AWS_ACCESS_KEY_ID"),
         _env_hash("AWS_SECRET_ACCESS_KEY"),
         _env_hash("AWS_SESSION_TOKEN"),
-        _env_hash("AWS_BEARER_TOKEN_BEDROCK"),
+        "" if force_sigv4 else _env_hash("AWS_BEARER_TOKEN_BEDROCK"),
+        has_bearer,
     )
     with _CLIENT_CACHE_LOCK:
         cached = _CLIENT_CACHE.get(key)
@@ -102,14 +106,18 @@ def _cached_bedrock_client(timeout: float):
     # (prevents 3x3=9 retry amplification on persistent 429/503 responses).
     # Strip empty AWS_PROFILE/AWS_DEFAULT_PROFILE (stamped blank by dispatch.py on non-profile modes)
     # under lock so botocore never raises ProfileNotFound(""), and ensure a fallback region_name.
-    region_name = (os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "us-east-1").strip()
     cfg_kwargs: dict = {
         "connect_timeout": connect_timeout,
         "read_timeout": read_timeout,
+        "region_name": resolved_region,
         "retries": {"max_attempts": 1, "mode": "standard"},
     }
-    if not (os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "").strip():
-        cfg_kwargs["region_name"] = region_name
+    if not has_bearer:
+        # botocore's ScopedEnvTokenProvider treats AWS_BEARER_TOKEN_BEDROCK="" (stamped blank by
+        # dispatch.py on IAM/SigV4 modes and forwarded verbatim by docker/k8s runtimes) as a present
+        # empty bearer token, signing requests with `Authorization: Bearer ` instead of SigV4.
+        # Pin SigV4 explicitly whenever no non-empty bearer token is configured.
+        cfg_kwargs["auth_scheme_preference"] = "sigv4"
     with _CLIENT_CACHE_LOCK:
         cached = _CLIENT_CACHE.get(key)
         if cached is not None:

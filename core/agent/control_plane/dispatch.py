@@ -250,23 +250,48 @@ _UNIFIED_DIALECT_BY_MODE: dict[str, str] = {
 }
 
 
-def _use_unified_harness(mode: str) -> bool:
-    """Return True when ``mode`` is opted into ``TINA_RUNNER=unified`` via env flags.
+def unified_harness_enabled() -> bool:
+    """Return True unless unified harness routing is globally disabled via env kill-switch."""
+    global_flag = (os.getenv("TINA_UNIFIED_HARNESS") or "").strip().lower()
+    if global_flag in ("0", "false", "no", "off"):
+        return False
+    if global_flag in ("1", "true", "yes", "on"):
+        return True
+    providers_raw = (os.getenv("TINA_UNIFIED_PROVIDERS") or "").strip().lower()
+    if providers_raw in ("none", "off", "0", "false", "no"):
+        return False
+    return True
 
-    Claude Code Subscription (``mode == "subscription"``) is intentionally excluded so
-    Anthropic OAuth subscription sessions remain on ``claude-code``.
+
+def _use_unified_harness(mode: str) -> bool:
+    """Return True when ``mode`` routes through ``TINA_RUNNER=unified``.
+
+    Phase 2 default is ON for every supported non-subscription mode in
+    ``_UNIFIED_DIALECT_BY_MODE``. Claude Code Subscription (``mode == "subscription"``)
+    stays on ``claude-code`` and legacy ``mode == "antigravity"`` stays on
+    ``antigravity``.
+
+    Kill-switches & overrides:
+    - ``TINA_UNIFIED_HARNESS=0|false|no|off`` immediately disables unified routing for all modes.
+    - ``TINA_UNIFIED_HARNESS=1|true|yes|on`` explicitly forces unified routing for all supported modes.
+    - ``TINA_UNIFIED_PROVIDERS=none|off|0|false|no`` disables unified routing for all modes.
+    - ``TINA_UNIFIED_PROVIDERS=gemini,groq`` restricts unified routing to the listed subset.
     """
     normalized = (mode or "").strip().lower()
     if not normalized or normalized == "subscription" or normalized not in _UNIFIED_DIALECT_BY_MODE:
         return False
     global_flag = (os.getenv("TINA_UNIFIED_HARNESS") or "").strip().lower()
-    if global_flag in ("1", "true", "yes"):
+    if global_flag in ("0", "false", "no", "off"):
+        return False
+    if global_flag in ("1", "true", "yes", "on"):
         return True
     providers_raw = (os.getenv("TINA_UNIFIED_PROVIDERS") or "").strip()
-    if not providers_raw:
-        return False
-    allowed = {item.strip().lower() for item in providers_raw.split(",") if item.strip()}
-    return normalized in allowed
+    if providers_raw:
+        if providers_raw.lower() in ("none", "off", "0", "false", "no"):
+            return False
+        allowed = {item.strip().lower() for item in providers_raw.split(",") if item.strip()}
+        return normalized in allowed
+    return True
 
 
 def _maybe_enable_unified(env: dict[str, str], mode: str) -> None:
@@ -295,6 +320,10 @@ def overlay_model_config(env: dict[str, str], config: dict, *, allowlist: str = 
     allowlist: a non-allowlisted model is DROPPED (deployment default applies), never an error —
     a stale pref must not brick a turn."""
     mode = (config.get("mode") or "").strip()
+    prev_bedrock = (
+        env.get("CLAUDE_CODE_USE_BEDROCK") == "1"
+        or (env.get("TINA_LLM_PROVIDER") or "").strip() == "bedrock-converse"
+    )
     env["TINA_AGENT_EFFORT"] = ""  # Auto for every provider, including legacy stored pins.
     if mode:
         env["TINA_UNIFIED_DIALECT"] = ""
@@ -500,17 +529,27 @@ def overlay_model_config(env: dict[str, str], config: dict, *, allowlist: str = 
     ):
         env[other_key] = ""
     target = model if model and _allowlisted(model, allowlist) else ""
-    env["TINA_AGENT_MODEL"] = target
-    env["TINA_LLM_MODEL"] = target
-    env["TINA_MEETING_MODEL"] = (
-        meeting_model if meeting_model and _allowlisted(meeting_model, allowlist) else target
-    )
     if target:
+        env["TINA_AGENT_MODEL"] = target
+        env["TINA_LLM_MODEL"] = target
+        env["TINA_MEETING_MODEL"] = (
+            meeting_model if meeting_model and _allowlisted(meeting_model, allowlist) else target
+        )
         for alias in (
             "ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL",
             "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL",
         ):
             env[alias] = target
+    else:
+        # Never leak any platform Bedrock model ID (Nova, cross-region Claude, etc.) into a
+        # custom OpenAI-compatible gateway, while preserving non-Bedrock deployment defaults
+        # when a stale model pref is allowlist-gated.
+        for model_key in ("TINA_AGENT_MODEL", "TINA_LLM_MODEL"):
+            if prev_bedrock or (env.get(model_key) or "").strip() in BUILTIN_BEDROCK_MODELS or not model:
+                env[model_key] = ""
+        if not (meeting_model and _allowlisted(meeting_model, allowlist)):
+            if prev_bedrock or (env.get("TINA_MEETING_MODEL") or "").strip() in BUILTIN_BEDROCK_MODELS or not model:
+                env["TINA_MEETING_MODEL"] = ""
     _maybe_enable_unified(env, "custom")
 
 

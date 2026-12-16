@@ -179,3 +179,33 @@ def test_ecs_start_routes_unified_nova_through_nova_workspace_and_preserves_dial
     with pytest.raises(ValueError, match="Nova is not authorized"):
         backend.start(uid, Runnable(image=ws_img, command=["python", "-m", "worker"]), {**env, "TINA_OWNER": "99"})
 
+    # P0-2: BYO Bedrock amazon.nova-lite-v1:0 (with AWS_BEARER_TOKEN_BEDROCK) must NEVER be
+    # hijacked into platform native_nova — routes to ephemeral workspace and keeps user's bearer key & region.
+    uploaded.clear()
+    byo_uid = "agent-99-chat-byo-nova"
+    byo_env = {
+        "TINA_WORKSPACE_ATTEMPT": "d" * 32,
+        "TINA_WORKSPACE_STORAGE": "s3",
+        "TINA_OWNER": "99",
+        "TINA_UNIT_ID": byo_uid,
+        "TINA_CHAT_SESSION": "byo-nova",
+        "TINA_UNIT_TRIGGER": "message",
+        "TINA_UNIT_IN_TOPIC": f"unit:{byo_uid}:in",
+        "TINA_UNIT_OUT_TOPIC": f"unit:{byo_uid}:out",
+        "TINA_WORKSPACE_PATH": "/workspaces/_system/99",
+        "TINA_MOUNTS": json.dumps([{"path": "/workspaces/_system/99", "write": True}]),
+        "TINA_RUNNER": "unified",
+        "TINA_UNIFIED_DIALECT": "bedrock",
+        "TINA_AGENT_MODEL": "amazon.nova-lite-v1:0",
+        "AWS_REGION": "us-west-2",
+        "AWS_BEARER_TOKEN_BEDROCK": "byo-bedrock-key",
+    }
+    backend.start(byo_uid, Runnable(image=ws_img, command=["python", "-m", "worker"]), byo_env)
+    assert ecs.run_task.call_args.kwargs["taskDefinition"] == eph_def
+    byo_dotenv = next(v.decode() for k, v in uploaded.items() if "/workspace/99/" in k)
+    assert "AWS_BEARER_TOKEN_BEDROCK=byo-bedrock-key\n" in byo_dotenv
+    assert "AWS_REGION=us-west-2\n" in byo_dotenv
+    assert "TINA_RUNNER=unified\n" in byo_dotenv
+    assert "TINA_UNIFIED_DIALECT=bedrock\n" in byo_dotenv
+
+

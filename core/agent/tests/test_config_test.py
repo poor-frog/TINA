@@ -44,55 +44,83 @@ def test_subscription_garbage_file(tmp_path):
 # ── custom endpoint ───────────────────────────────────────────────────────────────────────────
 
 def test_custom_endpoint_auth_failure():
-    out = ct.test_custom_endpoint("https://gw.example", "bad-key",
-                                  post=lambda u, p, h: (401, "{}"))
+    out = ct.test_custom_endpoint("https://gw.example/v1", "bad-key", "m1",
+                                  post=lambda u, p, h: (401, '{"error":{"message":"invalid bad-key"}}'))
     assert not out["ok"] and "Authentication FAILED" in out["summary"]
+    assert "bad-key" not in json.dumps(out)
 
 
-def test_custom_endpoint_ok_anthropic_dialect():
+def test_custom_endpoint_unified_openai_compat_and_keyless_ollama():
+    # Phase 2 default: custom mode probes {base}/chat/completions directly (matching OpenAICompatTransport)
     calls = []
     def post(url, payload, headers):
+        calls.append((url, payload, headers))
+        return 200, '{"choices":[{"message":{"role":"assistant","content":"OK"}}]}'
+
+    # Requires explicit model ID under unified (no silent claude-haiku fallback)
+    missing_model = ct.test_custom_endpoint("https://gw.example/v1", "k", "", post=post)
+    assert not missing_model["ok"] and "model ID" in missing_model["summary"] and calls == []
+
+    # Preserves non-/v1 versioned gateway paths without stripping or forcing /v1
+    out = ct.test_custom_endpoint("https://open.bigmodel.cn/api/paas/v4/", "k", "glm-4.5", post=post)
+    assert out["ok"]
+    assert calls[0][0] == "https://open.bigmodel.cn/api/paas/v4/chat/completions"
+    assert calls[0][1]["model"] == "glm-4.5"
+    assert calls[0][2] == {"Authorization": "Bearer k"}
+
+    # Keyless Ollama omits Authorization header completely
+    calls.clear()
+    out_ollama = ct.test_custom_endpoint("http://ollama:11434/v1/", "", "qwen2.5:7b-instruct", post=post)
+    assert out_ollama["ok"]
+    assert calls[0][0] == "http://ollama:11434/v1/chat/completions"
+    assert calls[0][2] == {}
+
+
+def test_custom_endpoint_rollback_probes_anthropic_then_openai_dialect(monkeypatch):
+    monkeypatch.setenv("TINA_UNIFIED_HARNESS", "0")
+    calls = []
+    def post_anth(url, payload, headers):
         calls.append(url)
         return 200, "{}"
-    out = ct.test_custom_endpoint("https://gw.example/", "k", "m1", post=post)
+    out = ct.test_custom_endpoint("https://gw.example/", "k", "m1", post=post_anth)
     assert out["ok"] and calls == ["https://gw.example/v1/messages"]
 
-
-def test_custom_endpoint_falls_back_to_openai_dialect():
-    def post(url, payload, headers):
+    def post_fallback(url, payload, headers):
         return (404, "") if url.endswith("/v1/messages") else (200, "{}")
-    out = ct.test_custom_endpoint("https://gw.example", "k", post=post)
-    assert out["ok"]
+    assert ct.test_custom_endpoint("https://gw.example", "k", post=post_fallback)["ok"]
+
+    for base in ("http://ollama:11434/v1", "http://ollama:11434/v1/"):
+        seen = []
+        def post_v1(url, payload, headers):
+            seen.append((url, headers))
+            return (200, "{}") if url == "http://ollama:11434/v1/chat/completions" else (404, "{}")
+        res = ct.test_custom_endpoint(base, "", "qwen2.5:7b-instruct", post=post_v1)
+        assert res["ok"]
+        assert [u for u, _ in seen] == ["http://ollama:11434/v1/messages", "http://ollama:11434/v1/chat/completions"]
+        assert all("Authorization" not in h for _, h in seen)
 
 
-@pytest.mark.parametrize('base', ['http://ollama:11434/v1', 'http://ollama:11434/v1/'])
-def test_custom_endpoint_preserves_a_single_v1_prefix(base):
-    calls = []
+def test_custom_endpoint_unreachable_and_redacts_secret():
     def post(url, payload, headers):
-        calls.append(url)
-        if url == 'http://ollama:11434/v1/chat/completions':
-            return 200, '{}'
-        return 404, '{}'
-    out = ct.test_custom_endpoint(base, '', 'qwen2.5:7b-instruct', post=post)
-    assert out['ok']
-    assert calls == ['http://ollama:11434/v1/messages', 'http://ollama:11434/v1/chat/completions']
-
-
-def test_custom_endpoint_unreachable():
-    def post(url, payload, headers):
-        raise OSError("connection refused")
-    out = ct.test_custom_endpoint("https://gw.example", "k", post=post)
+        raise OSError("connection refused using sk-custom-secret")
+    out = ct.test_custom_endpoint("https://gw.example/v1", "sk-custom-secret", "m1", post=post)
     assert not out["ok"] and "unreachable" in out["summary"]
+    assert "sk-custom-secret" not in json.dumps(out)
+    assert "[redacted]" in out["summary"]
+
+    out_500 = ct.test_custom_endpoint("https://gw.example/v1", "sk-custom-secret", "m1",
+                                      post=lambda *_: (500, "upstream error sk-custom-secret"))
+    assert not out_500["ok"] and "sk-custom-secret" not in json.dumps(out_500)
 
 
 def test_run_models_test_routes_custom_vs_subscription(tmp_path):
-    out = ct.run_models_test({"mode": "custom", "base_url": "https://gw", "api_key": "k"},
+    out = ct.run_models_test({"mode": "custom", "base_url": "https://gw/v1", "api_key": "k", "model": "m1"},
                              env={}, post=lambda u, p, h: (200, "{}"))
     assert out["mode"] == "custom" and out["ok"]
     out = ct.run_models_test({}, env={}, creds_path=str(tmp_path / "absent"))
     assert out["mode"] == "subscription" and not out["ok"]
     # secrets never echo in provenance
-    out = ct.run_models_test({"mode": "custom", "base_url": "https://gw", "api_key": "SECRET"},
+    out = ct.run_models_test({"mode": "custom", "base_url": "https://gw/v1", "api_key": "SECRET", "model": "m1"},
                              env={}, post=lambda u, p, h: (200, "{}"))
     assert "api_key" not in out["config"] and "SECRET" not in json.dumps(out)
 
@@ -111,16 +139,34 @@ def test_run_models_test_does_not_claim_antigravity_auth_was_checked():
 
 def _groq_tool_response(payload):
     if payload.get("tool_choice") == "required":
-        return json.dumps({"status": "completed", "output": [{
-            "type": "function_call", "name": "tina_connection_check", "call_id": "probe-call-1",
-            "arguments": '{"nonce":"tina_probe"}',
-        }]})
-    return json.dumps({"status": "completed", "output": [{"type": "message", "role": "assistant",
-                      "content": [{"type": "output_text", "text": "OK"}]}]})
+        return json.dumps({
+            "choices": [{
+                "finish_reason": "tool_calls",
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "reasoning": "checking tool connection",
+                    "tool_calls": [{
+                        "id": "probe-call-1",
+                        "type": "function",
+                        "function": {
+                            "name": "tina_connection_check",
+                            "arguments": '{"nonce":"tina_probe"}',
+                        },
+                    }],
+                },
+            }],
+        })
+    return json.dumps({
+        "choices": [{
+            "finish_reason": "stop",
+            "message": {"role": "assistant", "content": "OK"},
+        }],
+    })
 
 
-@pytest.mark.parametrize("model,role", [("openai/gpt-oss-20b", "developer"), ("qwen/qwen3.8-27b", "system")])
-def test_groq_checks_chat_tool_round_trip_and_summary_models_using_their_actual_dialects(model, role):
+@pytest.mark.parametrize("model", ["openai/gpt-oss-20b", "qwen/qwen3.8-27b"])
+def test_groq_checks_chat_tool_round_trip_and_summary_models_using_their_actual_dialects(model):
     calls = []
     def post(url, payload, headers):
         calls.append((url, payload, headers))
@@ -132,20 +178,23 @@ def test_groq_checks_chat_tool_round_trip_and_summary_models_using_their_actual_
 
     assert result["ok"] and result["mode"] == "groq"
     assert [call[0] for call in calls] == [
-        "https://api.groq.com/openai/v1/responses",
-        "https://api.groq.com/openai/v1/responses",
+        "https://api.groq.com/openai/v1/chat/completions",
+        "https://api.groq.com/openai/v1/chat/completions",
         "https://api.groq.com/openai/v1/chat/completions",
     ]
     assert calls[0][1]["model"] == model
-    assert calls[0][1]["input"][0]["role"] == role
-    assert calls[0][1]["tools"][0]["name"] == "tina_connection_check"
+    assert calls[0][1]["messages"][0]["role"] == "system"
+    assert calls[0][1]["tools"][0]["function"]["name"] == "tina_connection_check"
     assert calls[0][1]["tool_choice"] == "required"
-    assert calls[1][1]["input"][-1] == {
-        "type": "function_call_output", "call_id": "probe-call-1", "output": "OK",
+    assert calls[0][1]["parallel_tool_calls"] is False
+    # Never echo Groq reasoning fields back on assistant turns.
+    assert "reasoning" not in calls[1][1]["messages"][-2]
+    assert "reasoning_content" not in calls[1][1]["messages"][-2]
+    assert calls[1][1]["messages"][-1] == {
+        "role": "tool", "tool_call_id": "probe-call-1", "content": "OK",
     }
     assert calls[2][1]["model"] == "summary-model"
-    assert "input" in calls[0][1] and "messages" in calls[2][1]
-    assert not {"store", "include", "previous_response_id", "truncation"}.intersection(calls[0][1])
+    assert "tools" not in calls[2][1]
     assert all(call[2] == {"Authorization": "Bearer groq-secret"} for call in calls)
     assert "groq-secret" not in json.dumps(result)
 
@@ -165,15 +214,16 @@ def test_groq_rejects_a_known_non_tool_chat_model_before_network_but_allows_it_f
     assert "tools" not in seen[-1]
 
 
-@pytest.mark.parametrize("output", [
-    [], [{"type": "message", "content": [{"type": "output_text", "text": "OK"}]}],
-    [{"type": "function_call", "name": "wrong_tool", "call_id": "1", "arguments": '{"nonce":"tina_probe"}'}],
-    [{"type": "function_call", "name": "tina_connection_check", "call_id": "1", "arguments": "not-json"}],
-    [{"type": "function_call", "name": "tina_connection_check", "call_id": "1", "arguments": '{"nonce":"wrong"}'}],
+@pytest.mark.parametrize("message", [
+    {"role": "assistant", "content": "OK"},
+    {"role": "assistant", "content": None, "tool_calls": []},
+    {"role": "assistant", "content": None, "tool_calls": [{"id": "1", "type": "function", "function": {"name": "wrong_tool", "arguments": '{"nonce":"tina_probe"}'}}]},
+    {"role": "assistant", "content": None, "tool_calls": [{"id": "1", "type": "function", "function": {"name": "tina_connection_check", "arguments": "not-json"}}]},
+    {"role": "assistant", "content": None, "tool_calls": [{"id": "1", "type": "function", "function": {"name": "tina_connection_check", "arguments": '{"nonce":"wrong"}'}}]},
 ])
-def test_groq_never_passes_a_text_ping_or_malformed_tool_call(output):
+def test_groq_never_passes_a_text_ping_or_malformed_tool_call(message):
     result = ct.test_groq("groq-secret", "new-model", post=lambda *_:
-                          (200, json.dumps({"status": "completed", "output": output})))
+                          (200, json.dumps({"choices": [{"finish_reason": "stop", "message": message}]})))
     assert not result["ok"] and "did not return a valid tool call" in result["summary"]
 
 
@@ -191,7 +241,7 @@ def test_groq_fails_on_incomplete_reply_after_tool_execution():
     def post(url, payload, headers):
         if payload.get("tool_choice") == "required":
             return 200, _groq_tool_response(payload)
-        return 200, '{"status":"incomplete","output":[]}'
+        return 200, json.dumps({"choices": [{"finish_reason": "length", "message": {"role": "assistant", "content": "partial"}}]})
     result = ct.test_groq("groq-secret", "new-model", post=post)
     assert not result["ok"] and "did not finish the reply" in result["summary"]
 
@@ -207,7 +257,7 @@ def test_groq_does_not_accept_a_foreign_deployment_key():
 
 def test_groq_fails_if_summary_endpoint_rejects_the_key_and_redacts_provider_detail():
     def post(url, payload, headers):
-        return (200, _groq_tool_response(payload)) if url.endswith("/responses") else (400, "bad groq-secret model")
+        return (200, _groq_tool_response(payload)) if "tools" in payload else (400, "bad groq-secret model")
 
     result = ct.run_models_test({"mode": "groq", "api_key": "groq-secret"}, env={}, post=post)
     assert not result["ok"] and "meeting summaries" in result["summary"]
@@ -284,7 +334,7 @@ def test_gemini_tests_native_chat_tool_round_trip_and_summary_without_claiming_c
         "max_tokens": 16,
     }, {"Authorization": "Bearer own-key"})
     assert len(calls) == 3
-    assert "full CLI workflow" in result["summary"]
+    assert "Full workspace chat" in result["summary"]
 
 
 @pytest.mark.parametrize("mode", ["deepseek", "gemini", "bedrock"])
@@ -556,4 +606,115 @@ def test_run_models_test_builtin_bedrock_default_and_openai_api_defaults():
     assert out_default_meeting["ok"] is True
     assert [m for _, m, _ in seen] == ["gpt-5"]
     assert "Amazon Bedrock" in out_default_meeting["summary"]
+
+
+def test_phase2_review_redaction_and_provider_probes(monkeypatch):
+    # P0-3: _reason redacts secrets spanning the 160-char slice boundary BEFORE truncating
+    secret = "gsk_super_secret_token_9876543210"
+    long_msg = ("x" * 145) + secret + " trailing"
+    reason = ct._reason(json.dumps({"error": {"message": long_msg}}), secret)
+    assert "gsk_super" not in reason and "[redacted]" in reason
+    groq_401 = ct.test_groq(secret, "openai/gpt-oss-20b", post=lambda *_: (401, json.dumps({"error": {"message": long_msg}})))
+    assert not groq_401["ok"] and "gsk_super" not in json.dumps(groq_401)
+
+    # P0-3: test_openai_responses redacts secret on exception and non-2xx
+    oa_exc = ct.test_openai_responses("oa-secret-123", "gpt-5", post=lambda *_: (_ for _ in ()).throw(OSError("timeout oa-secret-123")))
+    assert not oa_exc["ok"] and "oa-secret-123" not in json.dumps(oa_exc)
+    oa_500 = ct.test_openai_responses("oa-secret-123", "gpt-5", post=lambda *_: (500, "err oa-secret-123"))
+    assert not oa_500["ok"] and "oa-secret-123" not in json.dumps(oa_500)
+
+    # P1-3: openai-subscription defaults blank model to gpt-6-luna, omits max_output_tokens, and catches SSE 200 response.failed
+    monkeypatch.setattr("control_plane.openai_auth.access_token", lambda _subject: "chatgpt-oauth-tok")
+    seen_oa = []
+    def oa_post(url, payload, headers):
+        seen_oa.append((url, payload, headers))
+        return 200, 'event: response.failed\ndata: {"type":"response.failed","response":{"error":{"code":"subscription_sharing_usage_limit_exceeded","message":"limit reached chatgpt-oauth-tok"}}}\n\n'
+    oa_sub = ct.run_models_test({"mode": "openai-subscription"}, env={}, post=oa_post, subject="2")
+    assert not oa_sub["ok"] and oa_sub["mode"] == "openai-subscription"
+    assert seen_oa[0][1]["model"] == "gpt-6-luna"
+    assert "max_output_tokens" not in seen_oa[0][1]
+    assert "subscription_sharing_usage_limit_exceeded" in oa_sub["summary"]
+    assert "chatgpt-oauth-tok" not in json.dumps(oa_sub)
+
+    # P1-4: mode="anthropic" routes to native Anthropic Messages API (never falls through to subscription)
+    anth_calls = []
+    def anth_post(url, payload, headers):
+        anth_calls.append((url, payload, headers))
+        return 200, _anthropic_tool_response(payload)
+    anth_res = ct.run_models_test(
+        {"mode": "anthropic", "api_key": "sk-ant-own", "meeting_use_default": "true"},
+        env={}, post=anth_post,
+    )
+    assert anth_res["ok"] and anth_res["mode"] == "anthropic"
+    assert len(anth_calls) == 2
+    assert anth_calls[0][0] == "https://api.anthropic.com/v1/messages"
+    assert anth_calls[0][2]["x-api-key"] == "sk-ant-own"
+    assert "Amazon Bedrock" in anth_res["summary"]
+    assert "sk-ant-own" not in json.dumps(anth_res)
+
+    # P2-1 + P2-2 + P2-5: Groq adversarial payloads + meeting_use_default skips Step 3
+    for bad_body in (
+        "<html>not json</html>",
+        '{"choices":[]}',
+        '{"choices":[null]}',
+        '{"choices":[{"message":null}]}',
+        json.dumps({"choices": [{"message": {"role": "assistant", "tool_calls": [
+            {"id": "1", "type": "function", "function": {"name": "tina_connection_check", "arguments": '{"nonce":"tina_probe"}'}},
+            {"id": "2", "type": "function", "function": {"name": "tina_connection_check", "arguments": '{"nonce":"tina_probe"}'}},
+        ]}}]}),
+        json.dumps({"choices": [{"message": {"role": "assistant", "tool_calls": [
+            {"id": "1", "type": "function", "function": {"name": "tina_connection_check", "arguments": ""}},
+        ]}}]}),
+        json.dumps({"choices": [{"message": {"role": "assistant", "tool_calls": [
+            {"id": "1", "type": "function", "function": {"name": "tina_connection_check", "arguments": "[1,2]"}},
+        ]}}]}),
+        json.dumps({"choices": [{"message": {"role": "assistant", "tool_calls": [
+            {"id": "1", "function": {"name": "tina_connection_check", "arguments": '{"nonce":"tina_probe"}'}},
+        ]}}]}),
+    ):
+        bad = ct.test_groq("groq-secret", "openai/gpt-oss-20b", post=lambda *_, b=bad_body: (200, b))
+        assert not bad["ok"] and "did not return a valid tool call" in bad["summary"]
+
+    # Groq Step 1 dict arguments accepted; Step 2 with second tool_calls & finish_reason=None rejected
+    def groq_repeat_tool(url, payload, headers):
+        if payload.get("tool_choice") == "required":
+            return 200, json.dumps({"choices": [{"finish_reason": "tool_calls", "message": {
+                "role": "assistant", "tool_calls": [{
+                    "id": "p1", "type": "function",
+                    "function": {"name": "tina_connection_check", "arguments": {"nonce": "tina_probe"}},
+                }],
+            }}]})
+        return 200, json.dumps({"choices": [{"finish_reason": None, "message": {
+            "role": "assistant", "content": "Calling again",
+            "tool_calls": [{"id": "p2", "type": "function", "function": {"name": "tina_connection_check", "arguments": "{}"}}],
+        }}]})
+    assert not ct.test_groq("groq-secret", "openai/gpt-oss-20b", post=groq_repeat_tool)["ok"]
+
+    # Groq Step 3 rejects HTTP 200 HTML page; meeting_use_default="true" skips Step 3
+    def groq_html_summary(url, payload, headers):
+        return (200, _groq_tool_response(payload)) if "tools" in payload else (200, "<html>proxy error</html>")
+    bad_sum = ct.test_groq("groq-secret", "openai/gpt-oss-20b", post=groq_html_summary)
+    assert not bad_sum["ok"] and "invalid completion response" in bad_sum["summary"]
+
+    seen_default_mtg = []
+    def groq_track(url, payload, headers):
+        seen_default_mtg.append(payload)
+        return 200, _groq_tool_response(payload)
+    ok_default_mtg = ct.run_models_test(
+        {"mode": "groq", "api_key": "groq-secret", "meeting_use_default": "true"},
+        env={}, post=groq_track,
+    )
+    assert ok_default_mtg["ok"] and len(seen_default_mtg) == 2
+    assert "meeting summaries inference OK" not in ok_default_mtg["summary"]
+    assert "Amazon Bedrock" in ok_default_mtg["summary"]
+
+    # P2-3: mode="gemini" falls back to env["GEMINI_API_KEY"] (never foreign Anthropic key)
+    gem_calls = []
+    def gem_post(url, payload, headers):
+        gem_calls.append(headers)
+        return 200, _gemini_tool_response(payload)
+    gem_env = ct.run_models_test({"mode": "gemini"}, env={"GEMINI_API_KEY": "env-gem-key"}, post=gem_post)
+    assert gem_env["ok"] and gem_calls[0] == {"x-goog-api-key": "env-gem-key"}
+    assert "env-gem-key" not in json.dumps(gem_env)
+
 

@@ -17,12 +17,16 @@ INSTRUCTION = ("Call tina_connection_check with nonce tina_probe exactly once. "
                "After it returns, reply only OK. This tool has no side effects.")
 
 
+def _redact(text: str, secret: str) -> str:
+    return text.replace(secret, "[redacted]") if secret else text
+
+
 def _request(label: str, secret: str, post: HttpPost, request: tuple[str, dict, dict]):
     try:
         status, body = post(*request)
     except Exception as exc:
         return None, {"ok": False, "summary": f"{label} endpoint unreachable: "
-                      + str(exc).replace(secret, "[redacted]")[:200]}
+                      + _redact(str(exc), secret)[:200]}
     if not 200 <= status < 300:
         try:
             payload = json.loads(body)
@@ -34,7 +38,7 @@ def _request(label: str, secret: str, post: HttpPost, request: tuple[str, dict, 
             reason = body or ""
         return None, {"ok": False, "status": status,
                       "summary": f"{label} rejected the request (HTTP {status}): "
-                                 + str(reason).replace(secret, "[redacted]")[:300]}
+                                 + _redact(str(reason), secret)[:300]}
     try:
         result = json.loads(body)
         if not isinstance(result, dict):
@@ -130,3 +134,115 @@ def gemini_tools(model: str, secret: str, post: HttpPost) -> dict:
     if not completed:
         return {"ok": False, "summary": f"Gemini model {model} did not complete its reply after a tool result."}
     return {"ok": True, "status": 200, "summary": f"Gemini native chat tool round trip OK ({model})."}
+
+
+def bedrock_converse_tools(
+    model: str,
+    region: str,
+    secret: str,
+    post: HttpPost,
+    *,
+    converse_call: Callable[[dict], dict] | None = None,
+) -> dict:
+    """Exercise a Bedrock Converse tool-call/result round trip (supports Claude, Nova, and IAM/bearer)."""
+    from urllib.parse import quote
+
+    url = f"https://bedrock-runtime.{region}.amazonaws.com/model/{quote(model, safe='')}/converse"
+    headers = {"Authorization": f"Bearer {secret}"} if secret else {}
+    request = {
+        "system": [{"text": INSTRUCTION}],
+        "messages": [{"role": "user", "content": [{"text": "Check the connection using the tool."}]}],
+        "inferenceConfig": {"maxTokens": 1024},
+        "toolConfig": {
+            "tools": [{
+                "toolSpec": {
+                    "name": TOOL,
+                    "description": "No-op connection check.",
+                    "inputSchema": {
+                        "json": {
+                            "type": "object",
+                            "properties": {"nonce": {"type": "string"}},
+                            "required": ["nonce"],
+                            "additionalProperties": False,
+                        }
+                    },
+                }
+            }],
+            "toolChoice": {"auto": {}},
+        },
+    }
+
+    def _invoke(label: str, payload: dict):
+        if converse_call is not None:
+            try:
+                res = converse_call({"modelId": model, **payload})
+            except Exception as exc:
+                resp = getattr(exc, "response", None)
+                status = (resp.get("ResponseMetadata") or {}).get("HTTPStatusCode") if isinstance(resp, dict) else None
+                err = (resp.get("Error") or {}) if isinstance(resp, dict) else {}
+                msg = err.get("Message") or str(exc)
+                out: dict = {"ok": False, "summary": f"{label} failed: {_redact(str(msg), secret)[:300]}"}
+                if isinstance(status, int):
+                    out["status"] = status
+                return None, out
+            if not isinstance(res, dict):
+                return None, {"ok": False, "summary": f"{label} returned an invalid JSON response."}
+            return res, None
+        return _request(label, secret, post, (url, payload, headers))
+
+    response, error = _invoke("Bedrock Converse chat tool calling", request)
+    if error:
+        return error
+    try:
+        content = response["output"]["message"]["content"]
+        calls = [
+            part["toolUse"]
+            for part in content
+            if isinstance(part, dict) and isinstance(part.get("toolUse"), dict)
+        ]
+        call, = calls
+        valid = (
+            call.get("name") == TOOL
+            and call.get("input") == {"nonce": NONCE}
+            and isinstance(call.get("toolUseId"), str)
+            and bool(call["toolUseId"])
+        )
+    except (KeyError, TypeError, ValueError, AttributeError):
+        valid = False
+    if not valid:
+        return {
+            "ok": False,
+            "summary": f"Bedrock model {model} did not return a valid function tool call. "
+            "A text completion alone does not verify TINA agent chat.",
+        }
+
+    followup = {
+        **request,
+        "messages": request["messages"] + [
+            {"role": "assistant", "content": content},
+            {"role": "user", "content": [{
+                "toolResult": {
+                    "toolUseId": call["toolUseId"],
+                    "content": [{"text": "OK"}],
+                    "status": "success",
+                }
+            }]},
+        ],
+    }
+    response, error = _invoke("Bedrock Converse chat tool results", followup)
+    if error:
+        return error
+    try:
+        out_content = response["output"]["message"]["content"]
+        has_tool = any(isinstance(part, dict) and "toolUse" in part for part in out_content)
+        text = "".join(
+            part.get("text", "")
+            for part in out_content
+            if isinstance(part, dict) and isinstance(part.get("text"), str)
+        )
+        completed = response.get("stopReason") == "end_turn" and not has_tool and bool(text.strip())
+    except (KeyError, TypeError, AttributeError):
+        completed = False
+    if not completed:
+        return {"ok": False, "summary": f"Bedrock model {model} did not complete its reply after a tool result."}
+    return {"ok": True, "status": 200, "summary": f"Bedrock Converse chat tool round trip OK ({model})."}

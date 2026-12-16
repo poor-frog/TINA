@@ -41,7 +41,7 @@ Parameters:
     AllowedValues: ['true', 'false']
   WorkspacePilotUserIds: {Type: String, Default: '', AllowedPattern: '(|[*]|[0-9]+(,[0-9]+)*)'}
   WorkspaceBedrockModel: {Type: String, Default: 'us.anthropic.claude-sonnet-4-6'}
-  TinaUnifiedHarness: {Type: String, Default: '', AllowedValues: ['', '1', 'true', 'false']}
+  TinaUnifiedHarness: {Type: String, Default: '', AllowedValues: ['', '1', '0', 'true', 'false']}
   TinaUnifiedProviders: {Type: String, Default: '', AllowedPattern: '(|[a-z-]+(,[a-z-]+)*)'}
   WorkspaceStorage: {Type: String, Default: efs, AllowedValues: [efs, s3]}
   WorkspaceS3Bucket: {Type: String, Default: ''}

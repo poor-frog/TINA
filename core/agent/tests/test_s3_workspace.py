@@ -611,7 +611,8 @@ def test_nova_bedrock_workspace_supports_agent_reach_and_readonly_global(tmp_pat
         "mode": "custom", "base_url": "https://openrouter.ai/api/v1",
         "api_key": "or-key", "model": "deepseek/deepseek-chat",
     })
-    assert env_custom["TINA_RUNNER"] == "claude-code"
+    assert env_custom["TINA_RUNNER"] == "unified"
+    assert env_custom["TINA_UNIFIED_DIALECT"] == "openai-compat"
     assert env_custom["ANTHROPIC_BASE_URL"] == "https://openrouter.ai/api/v1"
     assert env_custom["ANTHROPIC_AUTH_TOKEN"] == "or-key"
     assert env_custom["ANTHROPIC_API_KEY"] == ""
@@ -627,7 +628,9 @@ def test_nova_bedrock_workspace_supports_agent_reach_and_readonly_global(tmp_pat
 
     env_anth: dict[str, str] = {}
     overlay_model_config(env_anth, {"mode": "anthropic", "api_key": "sk-ant-test"})
-    assert env_anth["TINA_RUNNER"] == "claude-code" and env_anth["ANTHROPIC_API_KEY"] == "sk-ant-test"
+    assert env_anth["TINA_RUNNER"] == "unified"
+    assert env_anth["TINA_UNIFIED_DIALECT"] == "anthropic"
+    assert env_anth["ANTHROPIC_API_KEY"] == "sk-ant-test"
     assert _has_workspace_byo_model({"mode": "anthropic", "api_key": "sk-ant-test"}) is True
 
 

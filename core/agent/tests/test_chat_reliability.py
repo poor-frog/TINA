@@ -609,7 +609,8 @@ def test_workspace_pilot_routes_openai_subscription_to_codex_not_bedrock(tmp_pat
     assert len(spawned) == 1
     _, profile, env = spawned[0]
     assert profile == "workspace-agent"
-    assert env["TINA_RUNNER"] == "codex"
+    assert env["TINA_RUNNER"] == "unified"
+    assert env["TINA_UNIFIED_DIALECT"] == "openai-responses"
     assert env["TINA_CODEX_AUTH_MODE"] == "chatgpt-plan"
     assert env["TINA_AGENT_MODEL"] == "gpt-6-luna"
     assert env["ACCESS_TOKEN"] == "oa-live-token"

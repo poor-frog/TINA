@@ -31,16 +31,59 @@ def test_native_bedrock_completion_encodes_profile_and_preserves_system():
     assert payload["max_tokens"] > 0
 
 
-def test_bedrock_test_explains_model_access_and_redacts_key():
-    def post(url, body, headers):
+def test_bedrock_test_explains_model_access_and_redacts_key(monkeypatch):
+    # Phase 2 default: Bedrock probes Converse API (works for Claude and Nova alike)
+    def post_converse(url, body, headers):
+        assert url.endswith("/model/us.anthropic.claude-sonnet-5/converse")
+        assert headers == {"Authorization": "Bearer private-test-key"}
+        return 403, json.dumps({"message": "Model is not available for this account. private-test-key"})
+
+    result = config_test.test_bedrock("private-test-key", "us.anthropic.claude-sonnet-5", "us-east-1", post=post_converse)
+    assert not result["ok"]
+    assert "not available for this account" in result["summary"]
+    assert "private-test-key" not in result["summary"]
+
+    # Non-Claude Bedrock model (amazon.nova-lite-v1:0) passes Converse tool round trip
+    nova_calls = []
+    def post_nova(url, body, headers):
+        nova_calls.append(url)
+        if len(nova_calls) == 1:
+            return 200, json.dumps({"stopReason": "tool_use", "output": {"message": {"role": "assistant", "content": [
+                {"toolUse": {"toolUseId": "nova-1", "name": "tina_connection_check", "input": {"nonce": "tina_probe"}}},
+            ]}}})
+        return 200, json.dumps({"stopReason": "end_turn", "output": {"message": {"role": "assistant", "content": [{"text": "OK"}]}}})
+
+    nova_res = config_test.test_bedrock("nova-key", "amazon.nova-lite-v1:0", "us-east-1", post=post_nova)
+    assert nova_res["ok"] and len(nova_calls) == 2
+    assert nova_calls[0].endswith("/model/amazon.nova-lite-v1%3A0/converse")
+
+    # Workspace-pilot IAM role without bearer key probes via boto3 Converse
+    iam_calls = []
+    class _FakeBedrockClient:
+        def converse(self, **kw):
+            iam_calls.append(kw)
+            if len(iam_calls) == 1:
+                return {"stopReason": "tool_use", "output": {"message": {"role": "assistant", "content": [
+                    {"toolUse": {"toolUseId": "iam-1", "name": "tina_connection_check", "input": {"nonce": "tina_probe"}}},
+                ]}}}
+            return {"stopReason": "end_turn", "output": {"message": {"role": "assistant", "content": [{"text": "OK"}]}}}
+
+    monkeypatch.setattr("llm.bedrock_converse._cached_bedrock_client", lambda *a, **k: _FakeBedrockClient())
+    iam_res = config_test.run_models_test(
+        {"mode": "bedrock", "model": "amazon.nova-lite-v1:0", "region": "us-east-1"},
+        env={"TINA_WORKSPACE_PILOT_USER_IDS": "*"},
+    )
+    assert iam_res["ok"] and "IAM role" in iam_res["summary"] and len(iam_calls) == 2
+
+    # Emergency rollback TINA_UNIFIED_HARNESS=0 falls back to legacy Anthropic InvokeModelWithResponseStream
+    monkeypatch.setenv("TINA_UNIFIED_HARNESS", "0")
+    def post_legacy(url, body, headers):
         assert url.endswith("/model/us.anthropic.claude-sonnet-5/invoke-with-response-stream")
         assert headers == {"Authorization": "Bearer private-test-key"}
         return 403, json.dumps({"message": "Model is not available for this account. private-test-key"})
 
-    result = config_test.test_bedrock("private-test-key", "us.anthropic.claude-sonnet-5", "us-east-1", post=post)
-    assert not result["ok"]
-    assert "not available for this account" in result["summary"]
-    assert "private-test-key" not in result["summary"]
+    legacy_res = config_test.test_bedrock("private-test-key", "us.anthropic.claude-sonnet-5", "us-east-1", post=post_legacy)
+    assert not legacy_res["ok"] and "private-test-key" not in legacy_res["summary"]
 
 
 def test_bedrock_summary_model_is_tested_separately_and_no_foreign_key_fallback():
@@ -49,9 +92,11 @@ def test_bedrock_summary_model_is_tested_separately_and_no_foreign_key_fallback(
     def post(url, body, headers):
         seen.append(url)
         if len(seen) == 1:
-            return 200, '{"content":[{"type":"tool_use","id":"probe-1","name":"tina_connection_check","input":{"nonce":"tina_probe"}}]}'
+            return 200, json.dumps({"stopReason": "tool_use", "output": {"message": {"role": "assistant", "content": [
+                {"toolUse": {"toolUseId": "probe-1", "name": "tina_connection_check", "input": {"nonce": "tina_probe"}}},
+            ]}}})
         if len(seen) == 2:
-            return 200, '{"stop_reason":"end_turn","content":[{"type":"text","text":"OK"}]}'
+            return 200, json.dumps({"stopReason": "end_turn", "output": {"message": {"role": "assistant", "content": [{"text": "OK"}]}}})
         return 403, '{"message":"Meeting model denied"}'
 
     config = {"mode": "bedrock", "api_key": "own-key", "region": "us-east-1",
@@ -66,10 +111,13 @@ def test_bedrock_summary_model_is_tested_separately_and_no_foreign_key_fallback(
 
 
 def test_bedrock_dispatch_pins_native_auth_and_aliases(monkeypatch):
+    from llm.unified import UnifiedWorkspaceHarness
+
     env = {}
     dispatch.overlay_model_config(env, {"mode": "bedrock", "api_key": "own-key",
                                        "region": "us-east-1", "model": "us.anthropic.claude-sonnet-4-6"})
-    assert env["TINA_RUNNER"] == "claude-code"
+    assert env["TINA_RUNNER"] == "unified"
+    assert env["TINA_UNIFIED_DIALECT"] == "bedrock"
     assert env["CLAUDE_CODE_USE_BEDROCK"] == "1"
     assert env["AWS_BEARER_TOKEN_BEDROCK"] == "own-key"
     assert env["AWS_REGION"] == "us-east-1"
@@ -78,6 +126,7 @@ def test_bedrock_dispatch_pins_native_auth_and_aliases(monkeypatch):
     assert env["TINA_MEETING_MODEL"] == env["TINA_AGENT_MODEL"]
     for key, value in env.items():
         monkeypatch.setenv(key, value)
+    assert UnifiedWorkspaceHarness().preflight() is None
     assert ClaudeCodeHarness().preflight() is None
     dispatch.overlay_model_config(env, {"mode": "groq", "api_key": "groq-key"})
     assert env["CLAUDE_CODE_USE_BEDROCK"] == env["AWS_BEARER_TOKEN_BEDROCK"] == ""

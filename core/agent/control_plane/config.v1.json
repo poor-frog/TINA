@@ -653,14 +653,14 @@
       "key": "TINA_UNIFIED_HARNESS",
       "class": "defaulted",
       "default": "",
-      "description": "Opt-in global switch (1/true) routing all non-subscription provider modes through TINA_RUNNER=unified.",
+      "description": "Global switch for TINA_RUNNER=unified across non-subscription modes; unset defaults to ON, set 0/false/no/off for instant rollback to legacy runners.",
       "targets": []
     },
     {
       "key": "TINA_UNIFIED_PROVIDERS",
       "class": "defaulted",
       "default": "",
-      "description": "Opt-in comma-separated provider mode allowlist (e.g. gemini,groq,bedrock) routed through TINA_RUNNER=unified.",
+      "description": "Optional comma-separated provider mode subset override (e.g. gemini,groq) or 'none' to disable TINA_RUNNER=unified when TINA_UNIFIED_HARNESS is unset.",
       "targets": []
     }
   ],

@@ -409,15 +409,46 @@ def test_chat_preflight_honors_user_custom_model_config(monkeypatch):
     assert runtime2.spawned == []
 
 
-@pytest.mark.parametrize("mode,runner", [("groq", "codex"), ("deepseek", "claude-code"), ("gemini", "antigravity")])
-def test_chat_preflight_routes_api_provider_without_deployment_credentials(monkeypatch, mode, runner):
+@pytest.mark.parametrize("mode,dialect", [("groq", "openai-compat"), ("deepseek", "anthropic"), ("gemini", "gemini")])
+def test_chat_preflight_routes_api_provider_without_deployment_credentials(monkeypatch, mode, dialect):
     _clear_model_creds(monkeypatch)
     client, runtime = _preflight_client(_FakeModelConfig({"mode": mode, "api_key": "own-test-key"}))
     response = client.post("/api/chat", json={"prompt": "hi", "session": "provider-session"})
     assert response.status_code == 200
     assert len(runtime.spawned) == 1
-    assert runtime.spawned[0][2]["TINA_RUNNER"] == runner
+    assert runtime.spawned[0][2]["TINA_RUNNER"] == "unified"
+    assert runtime.spawned[0][2]["TINA_UNIFIED_DIALECT"] == dialect
     assert "own-test-key" not in response.text
+
+
+def test_chat_preflight_anthropic_mode_and_default_context_sentinel(monkeypatch):
+    from control_plane.api import CONTEXT_SENTINEL, _has_custom_model_endpoint
+
+    _clear_model_creds(monkeypatch)
+    monkeypatch.delenv("TINA_UNIFIED_HARNESS", raising=False)
+    monkeypatch.delenv("TINA_UNIFIED_PROVIDERS", raising=False)
+    monkeypatch.delenv("TINA_WORKSPACE_PILOT_USER_IDS", raising=False)
+
+    # P1-4: mode="anthropic" passes preflight with its own api_key and fails closed without one
+    assert _has_custom_model_endpoint({"mode": "anthropic", "api_key": "sk-ant-own"}) is True
+    assert _has_custom_model_endpoint({"mode": "anthropic"}) is False
+    client, runtime = _preflight_client(_FakeModelConfig({"mode": "anthropic", "api_key": "sk-ant-own"}))
+    r = client.post("/api/chat", json={"prompt": "bare hello", "session": "s-anth"})
+    assert r.status_code == 200 and len(runtime.spawned) == 1
+    assert runtime.spawned[0][2]["TINA_RUNNER"] == "unified"
+    assert runtime.spawned[0][2]["TINA_UNIFIED_DIALECT"] == "anthropic"
+    # P2-5: bare prompt gets CONTEXT_SENTINEL injected by default under Phase 2 unified
+    start_inline = json.loads(runtime.spawned[0][2]["TINA_START"])["entrypoint"]["inline"]
+    assert start_inline == CONTEXT_SENTINEL + "bare hello"
+
+    # When kill-switch disables unified, bare prompt omits CONTEXT_SENTINEL
+    monkeypatch.setenv("TINA_UNIFIED_HARNESS", "0")
+    client_off, runtime_off = _preflight_client(_FakeModelConfig({"mode": "anthropic", "api_key": "sk-ant-own"}))
+    r_off = client_off.post("/api/chat", json={"prompt": "bare hello", "session": "s-anth-off"})
+    assert r_off.status_code == 200 and len(runtime_off.spawned) == 1
+    assert runtime_off.spawned[0][2]["TINA_RUNNER"] == "claude-code"
+    start_off = json.loads(runtime_off.spawned[0][2]["TINA_START"])["entrypoint"]["inline"]
+    assert start_off == "bare hello"
 
 
 @pytest.mark.parametrize("mode,chat_default,meeting_default", [

@@ -312,7 +312,8 @@ def test_meeting_state_keeps_platform_provider_and_anthropic_without_key_falls_b
         context={"kind": "none", "session": "nova-chat-1"},
     )
     dispatcher.dispatch(inv_nova)
-    assert spawned[-1][2]["TINA_RUNNER"] == "bedrock-workspace"
+    assert spawned[-1][2]["TINA_RUNNER"] == "unified"
+    assert spawned[-1][2]["TINA_UNIFIED_DIALECT"] == "bedrock"
     assert spawned[-1][2]["TINA_LLM_PROVIDER"] == "bedrock-converse"
     assert spawned[-1][2]["TINA_LLM_MODEL"] == spawned[-1][2]["TINA_AGENT_MODEL"]
 
@@ -578,7 +579,8 @@ def test_live_meeting_copilot_respects_meeting_use_default_override(tmp_path, mo
     )
     dispatcher.dispatch(inv_chat_byo)
     _, _, chat_byo_env = spawned[-1]
-    assert chat_byo_env["TINA_RUNNER"] == "codex"
+    assert chat_byo_env["TINA_RUNNER"] == "unified"
+    assert chat_byo_env["TINA_UNIFIED_DIALECT"] == "openai-responses"
     assert chat_byo_env["TINA_LLM_PROVIDER"] == "openai-responses"
     assert chat_byo_env["TINA_AGENT_MODEL"] == "gpt-5"
     assert chat_byo_env["OPENAI_API_KEY"] == "sk-test-secret"
@@ -649,7 +651,8 @@ def test_builtin_bedrock_dropdown_switches_between_nova_lite_and_claude_sonnet(t
         context={"kind": "none", "session": "sonnet-chat-1"},
     )
     dispatcher.dispatch(inv_chat)
-    assert spawned[-1][2]["TINA_RUNNER"] == "claude-code"
+    assert spawned[-1][2]["TINA_RUNNER"] == "unified"
+    assert spawned[-1][2]["TINA_UNIFIED_DIALECT"] == "bedrock"
     assert spawned[-1][2]["CLAUDE_CODE_USE_BEDROCK"] == "1"
     assert spawned[-1][2]["TINA_AGENT_MODEL"] == "us.anthropic.claude-sonnet-4-6"
 
@@ -679,7 +682,8 @@ def test_builtin_bedrock_dropdown_switches_between_nova_lite_and_claude_sonnet(t
         context={"kind": "none", "session": "nova-chat-10"},
     )
     dispatcher.dispatch(inv_nova_chat)
-    assert spawned[-1][2]["TINA_RUNNER"] == "bedrock-workspace"
+    assert spawned[-1][2]["TINA_RUNNER"] == "unified"
+    assert spawned[-1][2]["TINA_UNIFIED_DIALECT"] == "bedrock"
     assert spawned[-1][2]["TINA_AGENT_MODEL"] == "amazon.nova-lite-v1:0"
 
     inv_nova_draft = units.make_dispatch(

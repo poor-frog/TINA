@@ -312,6 +312,7 @@ class ECSBackend:
                     env.get("TINA_RUNNER") == "unified"
                     and (env.get("TINA_UNIFIED_DIALECT") or "").strip().lower() == "bedrock"
                     and env.get("TINA_AGENT_MODEL") == _NOVA_MODEL
+                    and not (env.get("AWS_BEARER_TOKEN_BEDROCK") or "").strip()
                 )
             )
             if not native_nova:

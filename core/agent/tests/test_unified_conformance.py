@@ -940,32 +940,13 @@ def test_seam_registry_and_dispatch_opt_in_flags(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setenv("TINA_RUNNER", "unified")
     assert isinstance(harness_from_env(), UnifiedWorkspaceHarness)
 
-    # Default (flags unset) preserves legacy runners
+    from control_plane.dispatch import unified_harness_enabled
+
+    # Phase 2 default (flags unset): all 8 supported non-subscription modes route to unified;
+    # Claude Subscription remains on claude-code and legacy antigravity remains on antigravity.
     monkeypatch.delenv("TINA_UNIFIED_HARNESS", raising=False)
     monkeypatch.delenv("TINA_UNIFIED_PROVIDERS", raising=False)
-    env_default: dict[str, str] = {}
-    overlay_model_config(env_default, {"mode": "gemini", "api_key": "gk-1", "model": "gemini-3.1-flash-lite"})
-    assert env_default["TINA_RUNNER"] == "antigravity"
-    assert env_default["TINA_UNIFIED_DIALECT"] == ""
-
-    # TINA_UNIFIED_PROVIDERS opts in only listed modes
-    monkeypatch.setenv("TINA_UNIFIED_PROVIDERS", "gemini,groq")
-    env_gem: dict[str, str] = {}
-    overlay_model_config(env_gem, {"mode": "gemini", "api_key": "gk-1", "model": "gemini-3.1-flash-lite"})
-    assert env_gem["TINA_RUNNER"] == "unified"
-    assert env_gem["TINA_UNIFIED_DIALECT"] == "gemini"
-
-    env_groq: dict[str, str] = {}
-    overlay_model_config(env_groq, {"mode": "groq", "api_key": "gsk-1", "model": "openai/gpt-oss-20b"})
-    assert env_groq["TINA_RUNNER"] == "unified"
-    assert env_groq["TINA_UNIFIED_DIALECT"] == "openai-compat"
-
-    env_anth: dict[str, str] = {}
-    overlay_model_config(env_anth, {"mode": "anthropic", "api_key": "sk-ant-1"})
-    assert env_anth["TINA_RUNNER"] == "claude-code"
-
-    # TINA_UNIFIED_HARNESS=1 opts in all 8 non-subscription modes, NEVER Claude Subscription
-    monkeypatch.setenv("TINA_UNIFIED_HARNESS", "1")
+    assert unified_harness_enabled() is True
     for mode, expected_dialect, cfg in (
         ("gemini", "gemini", {"mode": "gemini", "api_key": "gk-1"}),
         ("groq", "openai-compat", {"mode": "groq", "api_key": "gsk-1"}),
@@ -984,6 +965,71 @@ def test_seam_registry_and_dispatch_opt_in_flags(monkeypatch: pytest.MonkeyPatch
     overlay_model_config(env_sub, {"mode": "subscription"})
     assert env_sub["TINA_RUNNER"] == "claude-code"
     assert env_sub["TINA_UNIFIED_DIALECT"] == ""
+
+    env_agy: dict[str, str] = {}
+    overlay_model_config(env_agy, {"mode": "antigravity", "api_key": "gk-1"})
+    assert env_agy["TINA_RUNNER"] == "antigravity"
+    assert env_agy["TINA_UNIFIED_DIALECT"] == ""
+
+    # TINA_UNIFIED_PROVIDERS restricts unified routing to the listed subset
+    monkeypatch.setenv("TINA_UNIFIED_PROVIDERS", "gemini,groq")
+    assert unified_harness_enabled() is True
+    env_gem: dict[str, str] = {}
+    overlay_model_config(env_gem, {"mode": "gemini", "api_key": "gk-1", "model": "gemini-3.1-flash-lite"})
+    assert env_gem["TINA_RUNNER"] == "unified"
+    assert env_gem["TINA_UNIFIED_DIALECT"] == "gemini"
+
+    env_groq: dict[str, str] = {}
+    overlay_model_config(env_groq, {"mode": "groq", "api_key": "gsk-1", "model": "openai/gpt-oss-20b"})
+    assert env_groq["TINA_RUNNER"] == "unified"
+    assert env_groq["TINA_UNIFIED_DIALECT"] == "openai-compat"
+
+    env_anth: dict[str, str] = {}
+    overlay_model_config(env_anth, {"mode": "anthropic", "api_key": "sk-ant-1"})
+    assert env_anth["TINA_RUNNER"] == "claude-code"
+    assert env_anth["TINA_UNIFIED_DIALECT"] == ""
+
+    # TINA_UNIFIED_PROVIDERS=none|no disables unified globally
+    for off_prov in ("none", "no", "off", "0", "false"):
+        monkeypatch.setenv("TINA_UNIFIED_PROVIDERS", off_prov)
+        assert unified_harness_enabled() is False
+        env_none: dict[str, str] = {}
+        overlay_model_config(env_none, {"mode": "gemini", "api_key": "gk-1"})
+        assert env_none["TINA_RUNNER"] == "antigravity"
+        assert env_none["TINA_UNIFIED_DIALECT"] == ""
+
+    # Emergency rollback kill-switch TINA_UNIFIED_HARNESS=0 overrides even TINA_UNIFIED_PROVIDERS across ALL 8 modes
+    monkeypatch.setenv("TINA_UNIFIED_PROVIDERS", "gemini,groq")
+    monkeypatch.setattr("control_plane.openai_auth.access_token", lambda _subject: "oa-tok")
+    for off_val in ("0", "false", "no", "off"):
+        monkeypatch.setenv("TINA_UNIFIED_HARNESS", off_val)
+        assert unified_harness_enabled() is False
+        for mode, legacy_runner, cfg in (
+            ("gemini", "antigravity", {"mode": "gemini", "api_key": "gk-1"}),
+            ("groq", "codex", {"mode": "groq", "api_key": "gsk-1"}),
+            ("deepseek", "claude-code", {"mode": "deepseek", "api_key": "dsk-1"}),
+            ("anthropic", "claude-code", {"mode": "anthropic", "api_key": "sk-ant-1"}),
+            ("openai-api", "codex", {"mode": "openai-api", "api_key": "sk-1"}),
+            ("openai-subscription", "codex", {"mode": "openai-subscription"}),
+            ("bedrock", "claude-code", {"mode": "bedrock", "region": "us-east-1", "api_key": "br-1", "model": "amazon.nova-lite-v1:0"}),
+            ("custom", "claude-code", {"mode": "custom", "base_url": "https://llm.example/v1", "api_key": "k-1"}),
+        ):
+            env_off: dict[str, str] = {}
+            overlay_model_config(env_off, cfg, subject="2")
+            assert env_off["TINA_RUNNER"] == legacy_runner, (off_val, mode)
+            assert env_off["TINA_UNIFIED_DIALECT"] == "", (off_val, mode)
+
+    # Explicit TINA_UNIFIED_HARNESS=1 forces ON across all supported modes (still never subscription)
+    monkeypatch.setenv("TINA_UNIFIED_HARNESS", "1")
+    assert unified_harness_enabled() is True
+    env_on_anth: dict[str, str] = {}
+    overlay_model_config(env_on_anth, {"mode": "anthropic", "api_key": "sk-ant-1"})
+    assert env_on_anth["TINA_RUNNER"] == "unified"
+    assert env_on_anth["TINA_UNIFIED_DIALECT"] == "anthropic"
+    env_sub2: dict[str, str] = {"TINA_RUNNER": "claude-code"}
+    overlay_model_config(env_sub2, {"mode": "subscription"})
+    assert env_sub2["TINA_RUNNER"] == "claude-code"
+    assert env_sub2["TINA_UNIFIED_DIALECT"] == ""
 
 
 def test_seam_model_fingerprint_invalidates_on_unified_dialect(tmp_path: Path) -> None:
@@ -1293,4 +1339,66 @@ def test_regression_p1_numeric_secret_chunk_split_and_jsonl_redaction(
     sid = events[-1]["sessionId"]
     jsonl_text = (sys_dir / ".claude" / "tina-unified" / f"{sid}.jsonl").read_text(encoding="utf-8")
     assert secret not in jsonl_text
+
+
+def test_phase2_bedrock_region_only_client_and_openai_subscription_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from llm.bedrock_converse import _CLIENT_CACHE, _cached_bedrock_client
+
+    # AWS_REGION-only (ECS Fargate sets AWS_REGION without AWS_DEFAULT_REGION) + blank AWS_PROFILE
+    # AND blank AWS_BEARER_TOKEN_BEDROCK="" must sign with SigV4 (never empty `Bearer `), while a
+    # non-empty bearer token signs with `Bearer <token>`.
+    def _capture_auth_header(client: Any) -> str:
+        hdrs: dict[str, str] = {}
+        def _stop(request, **_kw):
+            for k, v in request.headers.items():
+                hdrs[k] = v.decode() if isinstance(v, bytes) else str(v)
+            raise RuntimeError("STOP")
+        client.meta.events.register("before-send.bedrock-runtime.ConverseStream", _stop)
+        try:
+            client.converse_stream(
+                modelId="amazon.nova-lite-v1:0",
+                messages=[{"role": "user", "content": [{"text": "hi"}]}],
+            )
+        except RuntimeError:
+            pass
+        return hdrs.get("Authorization", "")
+
+    _CLIENT_CACHE.clear()
+    monkeypatch.setenv("AWS_REGION", "us-west-2")
+    monkeypatch.delenv("AWS_DEFAULT_REGION", raising=False)
+    monkeypatch.setenv("AWS_PROFILE", "")
+    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIAIOSFODNN7EXAMPLE")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY")
+    sigv4_client = _cached_bedrock_client(12.0)
+    assert sigv4_client.meta.region_name == "us-west-2"
+    assert _capture_auth_header(sigv4_client).startswith("AWS4-HMAC-SHA256 ")
+
+    _CLIENT_CACHE.clear()
+    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "test-bedrock-bearer")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "")
+    bearer_client = _cached_bedrock_client(12.0)
+    assert bearer_client.meta.region_name == "us-west-2"
+    assert _capture_auth_header(bearer_client) == "Bearer test-bedrock-bearer"
+    _CLIENT_CACHE.clear()
+
+    # openai-subscription routes to unified/openai-responses by default and rolls back on TINA_UNIFIED_HARNESS=0
+    monkeypatch.delenv("TINA_UNIFIED_HARNESS", raising=False)
+    monkeypatch.delenv("TINA_UNIFIED_PROVIDERS", raising=False)
+    monkeypatch.setattr("control_plane.openai_auth.access_token", lambda _subject: "oa-tok")
+    env_on: dict[str, str] = {}
+    overlay_model_config(env_on, {"mode": "openai-subscription"}, subject="2")
+    assert env_on["TINA_RUNNER"] == "unified"
+    assert env_on["TINA_UNIFIED_DIALECT"] == "openai-responses"
+    assert env_on["ACCESS_TOKEN"] == "oa-tok"
+
+    monkeypatch.setenv("TINA_UNIFIED_HARNESS", "0")
+    env_off: dict[str, str] = {}
+    overlay_model_config(env_off, {"mode": "openai-subscription"}, subject="2")
+    assert env_off["TINA_RUNNER"] == "codex"
+    assert env_off["TINA_UNIFIED_DIALECT"] == ""
+
 
