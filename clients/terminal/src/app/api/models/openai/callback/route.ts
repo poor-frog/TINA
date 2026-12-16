@@ -32,7 +32,7 @@ function callbackPage(ok: boolean, uiOrigin: string, message: string, handoffUrl
 export async function GET(req: NextRequest) {
   const subject = await currentTinaSubject();
   const callback = new URL(callbackUri());
-  for (const key of ["state", "code", "client_id", "error"]) {
+  for (const key of ["state", "code", "client_id", "error", "error_description"]) {
     const value = req.nextUrl.searchParams.get(key);
     if (value) callback.searchParams.set(key, value);
   }

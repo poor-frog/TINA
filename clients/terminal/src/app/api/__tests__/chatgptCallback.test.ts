@@ -6,16 +6,24 @@ import { POST as start } from '../models/openai/start/route';
 import { POST as logout } from '../models/openai/logout/route';
 import { beginChatGPTAuth, storePending, takePending } from '../../../lib/chatgptPlanAuth';
 
-const mocks = vi.hoisted(() => ({ subject: vi.fn(), complete: vi.fn() }));
+const mocks = vi.hoisted(() => ({ subject: vi.fn(), complete: vi.fn(), connection: vi.fn(), readProfile: vi.fn() }));
 vi.mock('../../../lib/chatgptPlanAuth', async importOriginal => {
   const actual = await importOriginal<typeof import('../../../lib/chatgptPlanAuth')>();
   mocks.complete.mockImplementation(actual.completeChatGPTSignIn);
-  return { ...actual, currentTinaSubject: mocks.subject, completeChatGPTSignIn: mocks.complete };
+  return {
+    ...actual,
+    currentTinaSubject: mocks.subject,
+    completeChatGPTSignIn: mocks.complete,
+    chatGPTConnection: mocks.connection,
+    readChatGPTProfile: mocks.readProfile,
+  };
 });
 const base = 'http://127.0.0.1:23000';
 afterEach(() => { vi.unstubAllEnvs(); });
 beforeEach(() => {
   vi.clearAllMocks(); mocks.subject.mockResolvedValue('one');
+  mocks.connection.mockResolvedValue({ generation: 'gen-1' });
+  mocks.readProfile.mockResolvedValue(null);
   vi.stubEnv('TINA_TERMINAL_PUBLIC_PORT', '23000'); vi.stubEnv('TINA_OPENAI_CALLBACK_URL', '');
 });
 function login() {
@@ -75,3 +83,58 @@ it.each([['start', start], ['complete', POST], ['logout', logout]] as const)(
     expect(mocks.complete).not.toHaveBeenCalled();
   },
 );
+
+describe('ChatGPT start route stale client_id guard & callback error forwarding', () => {
+  it('ignores an incomplete tokenless profile and starts fresh with dynamic_agent_client', async () => {
+    mocks.readProfile.mockResolvedValue({
+      client_id: 'oaiapp_stale_orphan', host_id: 'urn:uuid:stale-host',
+      access_token: '', refresh_token: '', id_token: '', scopes: [],
+    });
+    const res = await start(new NextRequest(`${base}/api/models/openai/start`, {
+      method: 'POST', headers: { origin: base },
+    }));
+    expect(res.status).toBe(200);
+    const { authorization_url } = await res.json() as { authorization_url: string };
+    const authUrl = new URL(authorization_url);
+    expect(authUrl.searchParams.get('client_id')).toBe('dynamic_agent_client');
+    expect(authUrl.searchParams.get('agent_name_hint')).toBe('TINA');
+    expect(authUrl.searchParams.get('ext_agent_host_id')).not.toBe('urn:uuid:stale-host');
+  });
+
+  it('reuses client_id, host_id, and hints when a complete connected profile exists', async () => {
+    mocks.readProfile.mockResolvedValue({
+      client_id: 'oaiapp_live_123', host_id: 'urn:uuid:live-host',
+      email: 'paid@example.test', id_token: 'id-tok',
+      access_token: 'acc-tok', refresh_token: 'ref-tok',
+      scopes: ['openid', 'offline_access', 'chatgpt.tokens.use.direct', 'resource.invoke'],
+    });
+    const res = await start(new NextRequest(`${base}/api/models/openai/start`, {
+      method: 'POST', headers: { origin: base },
+    }));
+    expect(res.status).toBe(200);
+    const { authorization_url } = await res.json() as { authorization_url: string };
+    const authUrl = new URL(authorization_url);
+    expect(authUrl.searchParams.get('client_id')).toBe('oaiapp_live_123');
+    expect(authUrl.searchParams.get('ext_agent_host_id')).toBe('urn:uuid:live-host');
+    expect(authUrl.searchParams.get('login_hint')).toBe('paid@example.test');
+    expect(authUrl.searchParams.get('agent_name_hint')).toBeNull();
+  });
+
+  it('surfaces non-access_denied OAuth callback error code and sanitized description', async () => {
+    const { pending } = beginChatGPTAuth({
+      subject_id: 'one', generation: 'one', host_id: 'host',
+      client_id: 'dynamic_agent_client', redirect_uri: `${base}/api/models/openai/callback`, ui_origin: base,
+    });
+    storePending(pending);
+    const url = new URL(pending.redirect_uri);
+    url.search = new URLSearchParams({
+      state: pending.state,
+      error: 'invalid_scope',
+      error_description: 'Plan usage scope unavailable for this account.',
+    }).toString();
+    const res = await GET(new NextRequest(url));
+    expect(res.status).toBe(400);
+    const html = await res.text();
+    expect(html).toContain('ChatGPT sign-in failed (invalid_scope): Plan usage scope unavailable for this account.');
+  });
+});

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { currentTinaSubject, readChatGPTProfile } from "../../../../../lib/chatgptPlanAuth";
+import { currentTinaSubject, isCompleteChatGPTProfile, readChatGPTProfile } from "../../../../../lib/chatgptPlanAuth";
 import { workspacePilotMode } from "../../../../mode";
 import { resolveApiKey } from "../../../proxyAuth";
 
@@ -26,9 +26,7 @@ export async function GET() {
     return NextResponse.json({ error: "Could not check Workspace ChatGPT status." }, { status: 503, headers: NO_STORE });
   }
   const profile = await readChatGPTProfile(subject);
-  const scopes = new Set(profile?.scopes || []);
-  const connected = Boolean(profile?.access_token && profile?.refresh_token
-    && scopes.has("chatgpt.tokens.use.direct") && scopes.has("resource.invoke"));
+  const connected = isCompleteChatGPTProfile(profile);
   return NextResponse.json({
     connected,
     email: connected ? profile?.email || "" : "",

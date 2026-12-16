@@ -85,16 +85,79 @@ export async function chatGPTConnection(subjectId: string, method: "GET" | "PUT"
   return response.json();
 }
 
-export async function writeChatGPTProfile(subjectId: string, profile: ChatGPTProfile, generation: string): Promise<void> {
-  await chatGPTConnection(subjectId, "PUT", { generation, profile });
+export function isCompleteChatGPTProfile(profile: Partial<ChatGPTProfile> | null | undefined): profile is ChatGPTProfile {
+  const scopes = new Set(profile?.scopes || []);
+  return Boolean(
+    profile?.client_id
+    && profile?.access_token
+    && profile?.refresh_token
+    && scopes.has("chatgpt.tokens.use.direct")
+    && scopes.has("resource.invoke"),
+  );
 }
 
-export async function writePendingRegistration(subjectId: string, clientId: string, hostId: string, generation: string): Promise<void> {
-  await writeChatGPTProfile(subjectId, {
-    subject: "", email: "", client_id: clientId, host_id: hostId,
-    id_token: "", access_token: "", refresh_token: "", expires_at: 0,
-    scopes: [], saved_at: new Date().toISOString(),
-  }, generation);
+const SAFE_OAUTH_CODE = /^[A-Za-z0-9._-]{1,64}$/;
+const SENSITIVE_OAUTH_DESC = /\b(?:access_token|refresh_token|id_token|client_secret|code_verifier)\s*[:=]\s*\S|\bBearer\s+\S|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|\b(?:sk-|sk_|oai_|sess_)[A-Za-z0-9_-]{8,}/i;
+
+function sanitizeOAuthDescription(raw: unknown, secretValues: string[] = []): string {
+  if (typeof raw !== "string") return "";
+  const normalized = raw.replace(/[\u0000-\u001F\u007F]+/g, " ").replace(/\s+/g, " ").trim();
+  if (!normalized) return "";
+  for (const secret of secretValues) {
+    if (secret.length >= 8 && normalized.includes(secret)) return "";
+  }
+  if (SENSITIVE_OAUTH_DESC.test(normalized)) return "";
+  const cleaned = normalized.replace(/[A-Za-z0-9+/=_]{32,}/g, "[redacted]");
+  return cleaned.length > 110 ? `${cleaned.slice(0, 109)}…` : cleaned;
+}
+
+async function readCappedText(response: Response, maxBytes = 8192): Promise<string> {
+  const reader = response.body?.getReader?.();
+  if (!reader) return (await response.text()).slice(0, maxBytes);
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (total < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done || !value) break;
+      const remaining = maxBytes - total;
+      chunks.push(value.byteLength > remaining ? value.subarray(0, remaining) : value);
+      total += Math.min(value.byteLength, remaining);
+    }
+  } finally {
+    reader.cancel().catch(() => {});
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function parseSafeOAuthError(
+  response: Response,
+  secretValues: string[] = [],
+): Promise<{ code: string; description: string }> {
+  try {
+    const text = await readCappedText(response);
+    if (!text.trim()) return { code: "", description: "" };
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object") return { code: "", description: "" };
+    const nested = parsed.error && typeof parsed.error === "object"
+      ? (parsed.error as Record<string, unknown>)
+      : null;
+    const rawCode = typeof parsed.error === "string"
+      ? parsed.error
+      : (typeof nested?.code === "string" ? nested.code : "");
+    const rawDesc = typeof parsed.error_description === "string"
+      ? parsed.error_description
+      : (typeof nested?.message === "string" ? nested.message : "");
+    const code = SAFE_OAUTH_CODE.test(rawCode) ? rawCode : "";
+    const description = sanitizeOAuthDescription(rawDesc, secretValues);
+    return { code, description };
+  } catch {
+    return { code: "", description: "" };
+  }
+}
+
+export async function writeChatGPTProfile(subjectId: string, profile: ChatGPTProfile, generation: string): Promise<void> {
+  await chatGPTConnection(subjectId, "PUT", { generation, profile });
 }
 
 export function cancelPendingChatGPTAuth(subjectId: string): void {
@@ -161,13 +224,23 @@ export async function completeChatGPTSignIn(subjectId: string, callback: URL): P
   const state = callback.searchParams.get("state") || "";
   const auth = takePending(state, subjectId);
   if (!auth) throw new Error("This sign-in expired, was already used, or belongs to another TINA user. Create a new link from the original TINA tab.");
-  if (oauthError) throw new Error(oauthError === "access_denied" ? "ChatGPT plan access was not approved." : "ChatGPT sign-in was cancelled.");
-  const callbackClientId = callback.searchParams.get("client_id") || undefined;
-  if (auth.client_id === "dynamic_agent_client") {
-    if (!callbackClientId) throw new Error("OpenAI did not return the registered client ID; retry sign-in.");
-    await writePendingRegistration(subjectId, callbackClientId, auth.host_id, auth.generation);
+  if (oauthError) {
+    const safeCode = SAFE_OAUTH_CODE.test(oauthError) ? oauthError : "";
+    const safeDesc = sanitizeOAuthDescription(callback.searchParams.get("error_description") || "");
+    if (oauthError === "access_denied") {
+      throw new Error(safeDesc ? `ChatGPT plan access was not approved (${safeDesc}).` : "ChatGPT plan access was not approved.");
+    }
+    if (safeCode) {
+      throw new Error(safeDesc ? `ChatGPT sign-in failed (${safeCode}): ${safeDesc}` : `ChatGPT sign-in failed (${safeCode}).`);
+    }
+    throw new Error("ChatGPT sign-in was cancelled.");
   }
-  const existing = await readChatGPTProfile(subjectId);
+  const callbackClientId = callback.searchParams.get("client_id") || undefined;
+  if (auth.client_id === "dynamic_agent_client" && !callbackClientId) {
+    throw new Error("OpenAI did not return the registered client ID; retry sign-in.");
+  }
+  const rawExisting = await readChatGPTProfile(subjectId);
+  const existing = isCompleteChatGPTProfile(rawExisting) ? rawExisting : null;
   const profile = await exchangeChatGPTCode({ code, callbackClientId, pending: auth, existing });
   await writeChatGPTProfile(subjectId, profile, auth.generation);
 }
@@ -231,7 +304,24 @@ export async function exchangeChatGPTCode(input: {
       resource: "https://api.openai.com/v1",
     }),
   });
-  if (!response.ok) throw new Error(`OpenAI token exchange failed (HTTP ${response.status}); restart sign-in.`);
+  if (!response.ok) {
+    const { code: oauthCode, description } = await parseSafeOAuthError(response, [input.code, pending.verifier]);
+    console.warn("[chatgpt-oauth] token exchange failed", {
+      status: response.status,
+      oauth_error: oauthCode || "unknown",
+      ...(description ? { oauth_description: description } : {}),
+    });
+    if (oauthCode && description) {
+      throw new Error(`OpenAI token exchange failed (HTTP ${response.status}, ${oauthCode}): ${description}`);
+    }
+    if (oauthCode) {
+      throw new Error(`OpenAI token exchange failed (HTTP ${response.status}, ${oauthCode}); restart sign-in.`);
+    }
+    if (description) {
+      throw new Error(`OpenAI token exchange failed (HTTP ${response.status}): ${description}`);
+    }
+    throw new Error(`OpenAI token exchange failed (HTTP ${response.status}); restart sign-in.`);
+  }
   const body = await response.json() as Record<string, unknown>;
   const access = typeof body.access_token === "string" ? body.access_token : "";
   const refresh = typeof body.refresh_token === "string" ? body.refresh_token : "";

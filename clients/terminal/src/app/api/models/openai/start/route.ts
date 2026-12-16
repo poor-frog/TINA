@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
-  beginChatGPTAuth, callbackUri, currentTinaSubject, readChatGPTProfile, storePending, chatGPTConnection,
+  beginChatGPTAuth, callbackUri, currentTinaSubject, isCompleteChatGPTProfile, readChatGPTProfile, storePending, chatGPTConnection,
 } from "../../../../../lib/chatgptPlanAuth";
 import { workspacePilotMode } from "../../../../mode";
 
@@ -36,7 +36,8 @@ export async function POST(req: NextRequest) {
     }
     const { generation } = await chatGPTConnection(subject, "GET");
     if (!generation) throw new Error("Could not start ChatGPT connection; retry.");
-    const existing = await readChatGPTProfile(subject);
+    const rawExisting = await readChatGPTProfile(subject);
+    const existing = isCompleteChatGPTProfile(rawExisting) ? rawExisting : null;
     const hostId = existing?.host_id || `urn:uuid:${crypto.randomUUID()}`;
     const clientId = existing?.client_id || "dynamic_agent_client";
     const { authorizationUrl, pending } = beginChatGPTAuth({
