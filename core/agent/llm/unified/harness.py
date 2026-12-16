@@ -37,7 +37,7 @@ from llm.unified.history import (
     transcript_bytes as history_transcript_bytes,
 )
 from llm.unified.prompt import build_turn_prompts
-from llm.unified.telemetry import DEFAULT_SPAN_SINK, SpanSink
+from llm.unified.telemetry import SpanSink, span_sink_from_env
 from llm.unified.tools import ToolRouter
 from llm.unified.transports import StreamingToolTransport, resolve_transport_config, transport_for_dialect
 from llm.unified.types import (
@@ -169,7 +169,7 @@ class UnifiedWorkspaceHarness:
         self._transport_factory = transport_factory
         self._http_transport = http_transport
         self._bedrock_client_factory = bedrock_client_factory
-        self._span_sink: SpanSink = span_sink or DEFAULT_SPAN_SINK
+        self._span_sink: Optional[SpanSink] = span_sink
 
     def prepare(self, work: Path, chat_root: Optional[Path] = None) -> None:
         self._chat_root = (chat_root or work).resolve()
@@ -317,10 +317,13 @@ class UnifiedWorkspaceHarness:
 
             schema_fallback_active = False
             repair_attempted = False
+            thinking_recovery_attempted = False
             synthesis_prompt_sent = False
+            vi_reach_system_anchor = False
             needs_paragraph_sep = False
             step_count = 0
             final_reply = ""
+            active_sink = self._span_sink if self._span_sink is not None else span_sink_from_env()
 
             def _emit_delta(chunk: str) -> Iterator[dict]:
                 nonlocal needs_paragraph_sep
@@ -336,10 +339,15 @@ class UnifiedWorkspaceHarness:
                 yield {"type": "message-delta", "text": chunk}
                 emitted_text_parts.append(chunk)
 
-            with self._span_sink.span(
+            with active_sink.span(
                 "unified.turn",
-                {"provider": cfg.provider_label, "dialect": cfg.dialect, "model": cfg.model},
-            ):
+                {
+                    "provider": cfg.provider_label,
+                    "dialect": cfg.dialect,
+                    "model": cfg.model,
+                    "voice_sandbox": voice_sandbox,
+                },
+            ) as turn_attrs:
                 while True:
                     if time.monotonic() >= deadline:
                         raise TimeoutError("Workspace turn exceeded wall-clock deadline.")
@@ -349,19 +357,31 @@ class UnifiedWorkspaceHarness:
                         messages.append(CanonicalMessage(
                             role="user",
                             text=(
-                                "Tool step budget reached for this turn. Do not call more tools; "
+                                "Đã hết lượt gọi công cụ trong lượt này. Không gọi thêm công cụ; "
+                                "hãy tổng hợp câu trả lời cuối cùng bằng tiếng Việt dựa trên dữ liệu đã thu thập."
+                                if prefers_vi
+                                else "Tool step budget reached for this turn. Do not call more tools; "
                                 "provide your best final answer now using the evidence already gathered."
                             ),
                         ))
 
                     active_system = list(system_blocks)
+                    if vi_reach_system_anchor and output_schema is None:
+                        active_system.append(
+                            "Lưu ý ngôn ngữ: Nếu đã đủ thông tin từ kết quả web, hãy trả lời hoàn toàn bằng "
+                            "tiếng Việt kèm nguồn trích dẫn URL; nếu cần, hãy gọi thêm công cụ trước khi trả lời."
+                        )
                     if schema_fallback_active and output_schema is not None:
                         hint = schema_system("", output_schema)
                         if hint:
                             active_system.append(hint.strip())
 
                     step_schema = None if schema_fallback_active else output_schema
-                    step_tools = [] if (step_count >= MAX_TOOL_STEPS or voice_sandbox or repair_attempted) else router.schemas
+                    step_tools = (
+                        []
+                        if (step_count >= MAX_TOOL_STEPS or voice_sandbox or repair_attempted or thinking_recovery_attempted)
+                        else router.schemas
+                    )
 
                     step_text_chunks: list[str] = []
                     step_thinking: list[ThinkingPart] = []
@@ -370,10 +390,10 @@ class UnifiedWorkspaceHarness:
                     stream_redactor = _StreamingSecretRedactor(all_secrets)
 
                     try:
-                        with self._span_sink.span(
+                        with active_sink.span(
                             "unified.llm_step",
                             {"step": step_count, "dialect": cfg.dialect, "model": cfg.model},
-                        ):
+                        ) as step_attrs:
                             for ev in transport.stream_step(
                                 cfg=cfg,
                                 system_blocks=active_system,
@@ -403,6 +423,17 @@ class UnifiedWorkspaceHarness:
                                     usage_totals["output_tokens"] += ev.usage.output_tokens
                                     usage_totals["cached_tokens"] += ev.usage.cached_tokens
                                     usage_totals["thinking_tokens"] += ev.usage.thinking_tokens
+                                    step_attrs["input_tokens"] = ev.usage.input_tokens
+                                    step_attrs["output_tokens"] = ev.usage.output_tokens
+                                    step_attrs["cached_tokens"] = ev.usage.cached_tokens
+                                    step_attrs["thinking_tokens"] = ev.usage.thinking_tokens
+                                    step_attrs["stop_reason"] = ev.stop_reason
+                                    turn_attrs["input_tokens"] = usage_totals["input_tokens"]
+                                    turn_attrs["output_tokens"] = usage_totals["output_tokens"]
+                                    turn_attrs["cached_tokens"] = usage_totals["cached_tokens"]
+                                    turn_attrs["thinking_tokens"] = usage_totals["thinking_tokens"]
+                                    turn_attrs["steps"] = step_count
+                                    turn_attrs["tainted"] = bool(initial_taint or router.external_taint)
                                     for raw_src in ev.sources:
                                         src = safe_web_source(raw_src)
                                         if src and src["url"] not in provider_source_urls:
@@ -440,7 +471,7 @@ class UnifiedWorkspaceHarness:
                                 "args": safe_args,
                                 "callId": tc.call_id,
                             }
-                            with self._span_sink.span("unified.tool", {"tool": tc.name}):
+                            with active_sink.span("unified.tool", {"tool": tc.name}) as tool_attrs:
                                 remaining = max(0.5, deadline - time.monotonic())
                                 result_json, ok, summary = router.execute(
                                     tc.name,
@@ -450,6 +481,7 @@ class UnifiedWorkspaceHarness:
                                     pause_timer=_pause_timer,
                                     resume_timer=_resume_timer,
                                 )
+                                tool_attrs["ok"] = ok
                             yield {
                                 "type": "tool-result",
                                 "callId": tc.call_id,
@@ -474,6 +506,9 @@ class UnifiedWorkspaceHarness:
                             tool_results=tuple(step_results),
                         ))
                         if router.cancelled:
+                            turn_attrs["ok"] = False
+                            turn_attrs["steps"] = step_count
+                            turn_attrs["tainted"] = bool(initial_taint or router.external_taint)
                             if self._persist_taint_on_failure(
                                 voice_sandbox=voice_sandbox,
                                 persist_root=persist_root,
@@ -497,8 +532,19 @@ class UnifiedWorkspaceHarness:
                                 "staleSession": False,
                             }
                             return
+                        called_reach = any(tc.name.startswith("reach_") for tc in exec_calls)
+                        vi_anchor = ""
+                        if prefers_vi and output_schema is None and called_reach:
+                            if cfg.dialect in ("bedrock", "anthropic"):
+                                vi_anchor = (
+                                    "Lưu ý: Nếu đã đủ thông tin, hãy tổng hợp kết quả web ở trên và trả lời "
+                                    "hoàn toàn bằng tiếng Việt kèm nguồn trích dẫn URL; nếu cần, hãy gọi thêm công cụ."
+                                )
+                            else:
+                                vi_reach_system_anchor = True
                         messages.append(CanonicalMessage(
                             role="tool",
+                            text=vi_anchor,
                             tool_results=tuple(step_results),
                             dialect=cfg.dialect,
                         ))
@@ -525,6 +571,9 @@ class UnifiedWorkspaceHarness:
                                     ),
                                 ))
                                 continue
+                            turn_attrs["ok"] = False
+                            turn_attrs["steps"] = step_count
+                            turn_attrs["tainted"] = bool(initial_taint or router.external_taint)
                             if self._persist_taint_on_failure(
                                 voice_sandbox=voice_sandbox,
                                 persist_root=persist_root,
@@ -563,7 +612,33 @@ class UnifiedWorkspaceHarness:
                         fallback_text = prefix + "; ".join(router.mutation_summaries) + "."
                         yield {"type": "message-delta", "text": fallback_text}
                         final_reply = fallback_text
+                    if (
+                        not final_reply
+                        and not voice_sandbox
+                        and not thinking_recovery_attempted
+                        and (step_thinking or "<thinking>" in raw_final or step_count > 0)
+                        and (deadline - time.monotonic()) > 2.0
+                    ):
+                        thinking_recovery_attempted = True
+                        messages.append(CanonicalMessage(
+                            role="assistant",
+                            text="(thinking only)",
+                            thinking=tuple(step_thinking),
+                            dialect=cfg.dialect,
+                        ))
+                        messages.append(CanonicalMessage(
+                            role="user",
+                            text=(
+                                "Hãy viết câu trả lời trực tiếp bằng tiếng Việt cho người dùng ngay bây giờ (không dùng thẻ <thinking>)."
+                                if prefers_vi
+                                else "Please provide your direct visible answer to the user now (without <thinking> tags)."
+                            ),
+                        ))
+                        continue
                     if not final_reply:
+                        turn_attrs["ok"] = False
+                        turn_attrs["steps"] = step_count
+                        turn_attrs["tainted"] = bool(initial_taint or router.external_taint)
                         if self._persist_taint_on_failure(
                             voice_sandbox=voice_sandbox,
                             persist_root=persist_root,
@@ -594,6 +669,9 @@ class UnifiedWorkspaceHarness:
                         return
                     turn_steps.append(TurnStep(text=final_reply, thinking=tuple(step_thinking)))
                     break
+                turn_attrs["ok"] = True
+                turn_attrs["steps"] = step_count
+                turn_attrs["tainted"] = bool(initial_taint or router.external_taint)
 
             # Merge router reach citations + provider native citations
             combined_sources: list[dict[str, str]] = []

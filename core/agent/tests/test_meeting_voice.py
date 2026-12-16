@@ -709,7 +709,7 @@ def test_plan_timeout_uses_completion_api_shared_sources_and_still_requires_veri
     from worker import engine
     client,row,_,prompts,mutate=voice
     row['data']['voice_assistant']['engine']='livekit'
-    monkeypatch.setenv('TINA_RUNNER','codex');monkeypatch.setenv('TINA_CODEX_AUTH_MODE','chatgpt-plan')
+    monkeypatch.setenv('TINA_RUNNER','unified');monkeypatch.setenv('TINA_CODEX_AUTH_MODE','chatgpt-plan')
     seen=[];reviews=[]
     def generate(prompt,system):
         source=json.loads(prompt);seen.append(source)

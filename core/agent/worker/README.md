@@ -4,15 +4,13 @@ The agent worker: runs a single agent workload to completion. Owns the generic t
 (`engine`), the per-meeting loop (`meeting`, `meeting_transcript_mcp`), and its container image
 (`Dockerfile`). Model/harness access goes through the provider-agnostic [`llm`](../llm) ports —
 card beats via `CompletionPort` (a direct HTTP completion), workspace turns via `HarnessPort` (the
-`TINA_RUNNER`-selected CLI agent); no vendor name lives in this package. Spawned by the control
-plane; liveness = workload lifecycle.
+`TINA_RUNNER`-selected `unified` in-process harness or `claude-code` CLI for Claude Subscription);
+no vendor name lives in this package. Spawned by the control plane; liveness = workload lifecycle.
 
-The image installs the operator-owned Codex command-network policy from
-`codex-requirements.toml` at `/etc/codex/requirements.toml`. It limits online shell traffic to the
-listed GitHub hosts and prevents workspace configuration from widening that list. The adapter
-selects an offline profile for untrusted/read-only turns; keep the managed `enabled` field unset.
-See [Codex networking](../llm/README.md#codex-web-and-command-networking) for the separate hosted
-web-search grant, credential boundaries and verification scope.
+The worker image ships only the Python runtime, `git`, and `@anthropic-ai/claude-code` (for Claude
+Subscription OAuth). All API/BYO/Bedrock/ChatGPT-plan providers execute inside `UnifiedWorkspaceHarness`
+with mount-scoped in-process Markdown tools, Agent-Reach retrieval, and gated external MCP servers
+— no shell tool is exposed in `unified` and no third-party provider CLI binaries are installed.
 
 `discussion_review.py` runs private, read-only CompletionPort calls for a bounded completed meeting
 and agenda: one call per chronological window, with at most one correction retry when validation
@@ -69,12 +67,12 @@ lookups go through TINA's existing tool budgets and policy checks. Its private c
 are disposable; no CLI session is resumed. The existing caller-scoped heard history provides
 multi-turn context without retaining unspoken candidates or revoked evidence.
 
-`voice_sandbox.py` bounds the complete harness process group to the remaining job budget (at most
-40 seconds), polls the current room lease with bounded Redis I/O and kills subprocesses on Stop or
-timeout. Data-plane credentials are removed before launch. No candidate/tool event reaches TTS
-without the existing source/numeric/semantic checks. Voice cannot publish workspace edits.
-Codex may still advertise built-ins such as `apply_patch`; its read-only filesystem profile, not an
-empty tool catalog, prevents file writes. A JSON Schema request does not expand those permissions.
+`voice_sandbox.py` bounds the complete harness execution to the remaining job budget (at most
+40 seconds), polls the current room lease with bounded Redis I/O and cancels/kills subprocesses on
+Stop or timeout. Data-plane credentials are removed before launch. No candidate/tool event reaches
+TTS without the existing source/numeric/semantic checks. Voice cannot publish workspace edits.
+`unified` runs voice turns with an empty tool catalog, zero disk session writes, and native JSON
+Schema output; `claude-code` runs with `--tools ""` and an empty strict MCP config.
 
 The server-owned retrieval deadline still bounds planning; exhausted internal planning budgets
 use the existing empty-plan verified-answer path. Other failures retain the normal error handling.

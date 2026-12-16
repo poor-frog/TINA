@@ -242,7 +242,7 @@ def test_voice_uses_completion_port_even_when_chat_runner_is_codex(monkeypatch,m
     from worker import engine
     from shared.voice_knowledge import VERIFY_SYSTEM
     calls=[];events=[]
-    monkeypatch.setenv('TINA_RUNNER','codex');monkeypatch.setenv('TINA_CODEX_AUTH_MODE','chatgpt-plan')
+    monkeypatch.setenv('TINA_RUNNER','unified');monkeypatch.setenv('TINA_CODEX_AUTH_MODE','chatgpt-plan')
     monkeypatch.setenv('TINA_CHAT_SESSION','meeting-knowledge-api-only')
     def no_harness(*_args,**_kwargs):pytest.fail('Voice must not start a CLI harness')
     monkeypatch.setattr(engine,'harness_from_env',no_harness)
@@ -1377,7 +1377,7 @@ def test_b1_4_compact_verify_sources_strips_bloat_and_preserves_contradiction_de
     from shared.voice_rerank import RERANK_SYSTEM
     from worker import engine
 
-    monkeypatch.setenv('TINA_RUNNER', 'codex')
+    monkeypatch.setenv('TINA_RUNNER', 'unified')
     monkeypatch.setenv('TINA_CODEX_AUTH_MODE', 'chatgpt-plan')
     monkeypatch.setenv('TINA_CHAT_SESSION', 'meeting-knowledge-b14-compact')
 
@@ -1531,7 +1531,7 @@ def test_format_repair_hardening_and_web_telemetry_forwarding(monkeypatch, caplo
     assert fixed['clarification'] is None and fixed['follow_up'] is None and fixed['tool_calls'] is None
 
     # 3. format_repair uses compact reranked sources (not all 22 unranked sources) and emits voice_format_error.
-    monkeypatch.setenv('TINA_RUNNER', 'codex')
+    monkeypatch.setenv('TINA_RUNNER', 'unified')
     monkeypatch.setenv('TINA_CODEX_AUTH_MODE', 'chatgpt-plan')
     monkeypatch.setenv('TINA_CHAT_SESSION', 'meeting-knowledge-fmt-compact')
     rows = [{'id': f's{i}', 'key': f'k{i}', 'quote': f'Nội dung {i}.'} for i in range(22)]

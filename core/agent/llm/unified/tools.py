@@ -24,7 +24,8 @@ from typing import Any, Callable, Iterable, Optional
 
 import httpx
 
-from llm.agent_reach import TOOLS as REACH_TOOLS, query as reach_query
+from llm import agent_reach
+from llm.agent_reach import TOOLS as REACH_TOOLS
 from llm.citations import safe_web_source
 from llm.errors import LLMError
 from llm.http_client import redact_secrets, redact_value
@@ -43,6 +44,11 @@ from llm.workspace_tools import (
 
 MAX_WRITES_PER_TURN = 12
 _MAX_APPROVAL_PARAMS = 20
+
+
+def reach_query(channel: str, action: str, query_text: str, *, timeout: float = 26.0) -> dict[str, Any]:
+    """Forward to ``agent_reach.query`` dynamically so tests can patch either symbol."""
+    return agent_reach.query(channel, action, query_text, timeout=timeout)
 
 _REACH_UNIT_TO_TOOL = {
     "reach.web.search": "reach_web_search",

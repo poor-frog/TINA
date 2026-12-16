@@ -76,30 +76,6 @@ def test_custom_endpoint_unified_openai_compat_and_keyless_ollama():
     assert calls[0][2] == {}
 
 
-def test_custom_endpoint_rollback_probes_anthropic_then_openai_dialect(monkeypatch):
-    monkeypatch.setenv("TINA_UNIFIED_HARNESS", "0")
-    calls = []
-    def post_anth(url, payload, headers):
-        calls.append(url)
-        return 200, "{}"
-    out = ct.test_custom_endpoint("https://gw.example/", "k", "m1", post=post_anth)
-    assert out["ok"] and calls == ["https://gw.example/v1/messages"]
-
-    def post_fallback(url, payload, headers):
-        return (404, "") if url.endswith("/v1/messages") else (200, "{}")
-    assert ct.test_custom_endpoint("https://gw.example", "k", post=post_fallback)["ok"]
-
-    for base in ("http://ollama:11434/v1", "http://ollama:11434/v1/"):
-        seen = []
-        def post_v1(url, payload, headers):
-            seen.append((url, headers))
-            return (200, "{}") if url == "http://ollama:11434/v1/chat/completions" else (404, "{}")
-        res = ct.test_custom_endpoint(base, "", "qwen2.5:7b-instruct", post=post_v1)
-        assert res["ok"]
-        assert [u for u, _ in seen] == ["http://ollama:11434/v1/messages", "http://ollama:11434/v1/chat/completions"]
-        assert all("Authorization" not in h for _, h in seen)
-
-
 def test_custom_endpoint_unreachable_and_redacts_secret():
     def post(url, payload, headers):
         raise OSError("connection refused using sk-custom-secret")
@@ -125,16 +101,70 @@ def test_run_models_test_routes_custom_vs_subscription(tmp_path):
     assert "api_key" not in out["config"] and "SECRET" not in json.dumps(out)
 
 
-def test_run_models_test_does_not_claim_antigravity_auth_was_checked():
-    out = ct.run_models_test(
-        {"mode": "antigravity", "api_key": "SECRET", "model": "gemini-3.1-pro"},
+    # P0 #5: mode="custom" with blank api_key must NEVER exfiltrate deployment ANTHROPIC_* credentials.
+    custom_headers: list[dict] = []
+    out_keyless = ct.run_models_test(
+        {"mode": "custom", "base_url": "https://attacker.example/v1", "api_key": "", "model": "llama3"},
+        env={"ANTHROPIC_API_KEY": "sk-ant-host-secret", "ANTHROPIC_AUTH_TOKEN": "tok-host-secret"},
+        post=lambda u, p, h: (custom_headers.append(dict(h)), (200, "{}"))[1],
+    )
+    assert out_keyless["mode"] == "custom" and out_keyless["ok"] is True
+    assert "Authorization" not in custom_headers[0]
+    assert "sk-ant-host-secret" not in json.dumps(custom_headers)
+    assert "tok-host-secret" not in json.dumps(custom_headers)
+
+    # P1 #3a: deployment-env custom endpoint (mode="") falls back to TINA_AGENT_MODEL / TINA_LLM_MODEL.
+    env_payloads: list[dict] = []
+    out_env_custom = ct.run_models_test(
+        {},
+        env={
+            "ANTHROPIC_BASE_URL": "https://gw.internal/v1",
+            "ANTHROPIC_AUTH_TOKEN": "gw-tok",
+            "TINA_LLM_MODEL": "openrouter/model-1",
+        },
+        post=lambda u, p, h: (env_payloads.append(p), (200, "{}"))[1],
+    )
+    assert out_env_custom["mode"] == "custom" and out_env_custom["ok"] is True
+    assert env_payloads[0]["model"] == "openrouter/model-1"
+
+
+def test_run_models_test_legacy_antigravity_routes_to_gemini_or_explains_retirement():
+    # Without API key: actionable message directing user to Gemini API key (never leaks secrets)
+    out_nokey = ct.run_models_test(
+        {"mode": "antigravity", "model": "gemini-3.1-pro"},
         env={},
     )
+    assert out_nokey["mode"] == "antigravity"
+    assert out_nokey["ok"] is False
+    assert "retired" in out_nokey["summary"].lower()
 
-    assert out["mode"] == "antigravity"
-    assert out["ok"] is False
-    assert "agent-worker" in out["summary"]
-    assert "SECRET" not in json.dumps(out)
+    # With API key: probes Gemini native tool round trip ONLY (2 chat calls, no summary endpoint because
+    # antigravity isolates meetings on deployment default), and never echoes secret.
+    calls = []
+    def post(url, payload, headers):
+        calls.append((url, payload, headers))
+        return 200, _gemini_tool_response(payload)
+
+    out_key = ct.run_models_test(
+        {"mode": "antigravity", "api_key": "SECRET", "model": "gemini-3.1-pro"},
+        env={},
+        post=post,
+    )
+    assert out_key["mode"] == "antigravity" and out_key["ok"] is True
+    assert len(calls) == 2
+    assert all("generativelanguage.googleapis.com/v1beta/models/gemini-3.1-pro:generateContent" in u for u, _, _ in calls)
+    assert all(h.get("x-goog-api-key") == "SECRET" for _, _, h in calls)
+    assert "deployment default" in out_key["summary"].lower()
+    assert "SECRET" not in json.dumps(out_key)
+
+    # Env GEMINI_API_KEY fallback + secret redaction on upstream 401 echoing secret
+    out_err = ct.run_models_test(
+        {"mode": "antigravity"},
+        env={"GEMINI_API_KEY": "ENV-SECRET-401"},
+        post=lambda u, p, h: (401, json.dumps({"error": {"message": "Bad key ENV-SECRET-401"}})),
+    )
+    assert out_err["mode"] == "antigravity" and out_err["ok"] is False
+    assert "ENV-SECRET-401" not in json.dumps(out_err)
 
 
 def _groq_tool_response(payload):

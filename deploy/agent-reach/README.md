@@ -73,17 +73,8 @@ uv run --project deploy/agent-reach pytest deploy/agent-reach -q
 uv run --project core/agent pytest core/agent/tests/test_agent_reach.py -q
 ```
 
-Optional real CLI/MCP proof (fake LLM, actual public page, no provider credentials):
-
-```sh
-docker run --rm --network tina-production_tina --cap-drop=SYS_ADMIN \
-  --security-opt seccomp=unconfined --security-opt no-new-privileges:true \
-  -v "$PWD/core/agent/tests:/proof:ro" --entrypoint python \
-  tina/v012-agent-worker:dev /proof/agent_reach_smoke.py
-```
-
-Use your selected project's private network name when it differs. This proof checks source URL
-preservation and a real Codex MCP call/result round trip; it does not exercise a live voice meeting.
+Public retrieval and source URL preservation for `UnifiedWorkspaceHarness` are verified offline
+in `core/agent/tests/test_agent_reach.py` and `core/agent/tests/test_unified_conformance.py`.
 
 After generation, public voice may repair a rejected draft once using the existing API completion adapter and the same original excerpts. Repair never triggers another public search or increases the turn deadline. Invalid, still-mismatched or unreviewable repairs remain blocked; a supported subset needs its own review before TTS.
 

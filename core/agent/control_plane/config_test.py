@@ -195,69 +195,36 @@ def _openai_responses_body_error(body: str, secret: str) -> Optional[str]:
 
 def test_custom_endpoint(base_url: str, api_key: str, model: str = "",
                          post: HttpPost = _post) -> dict:
-    """A REAL 1-token completion against the configured custom endpoint.
+    """A REAL 1-token completion against the configured custom OpenAI-compatible endpoint.
 
-    Under unified harness (default), matches ``OpenAICompatTransport`` directly: POST
-    ``{base}/chat/completions`` (preserving versioned paths such as ``/v1``, ``/v4``,
-    ``/v1beta/openai``), require an explicit model ID, and omit ``Authorization`` for
-    keyless local gateways (e.g. Ollama). Under legacy rollback (``TINA_UNIFIED_HARNESS=0``),
-    probes Anthropic ``/v1/messages`` first with ``/v1/chat/completions`` fallback on 404/405.
+    Matches ``OpenAICompatTransport`` directly: POST ``{base}/chat/completions`` (preserving
+    versioned paths such as ``/v1``, ``/v4``, ``/v1beta/openai``), require an explicit model ID,
+    and omit ``Authorization`` for keyless local gateways (e.g. Ollama).
     """
-    from control_plane.dispatch import _use_unified_harness
-
     raw_base = (base_url or "").strip().rstrip("/")
     if not raw_base:
         return _result(False, "Custom mode but no Base URL set.")
-
-    if _use_unified_harness("custom"):
-        target = (model or "").strip()
-        if not target:
-            return _result(False, "Choose a model ID before testing.")
-        url = raw_base if raw_base.endswith("/chat/completions") else f"{raw_base}/chat/completions"
-        headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-        try:
-            status, body = post(
-                url,
-                {"model": target, "max_tokens": 16,
-                 "messages": [{"role": "user", "content": "Reply with OK."}]},
-                headers,
-            )
-        except Exception as exc:  # DNS, refused, TLS, timeout — the endpoint itself is the problem
-            return _result(False, f"Endpoint unreachable: {_redact(str(exc), api_key)[:200]}")
-        if status in (401, 403):
-            reason = _reason(body, api_key)
-            detail = f" Provider says: {reason}" if reason else " Check the API key."
-            return _result(False, f"Authentication FAILED at {raw_base} (HTTP {status}).{detail}",
-                           status=status)
-        if 200 <= status < 300:
-            return _result(True, f"Live completion OK against {raw_base} (model {target}).",
-                           status=status)
-        detail = _redact(body or "", api_key)[:200]
-        return _result(False, f"Endpoint answered HTTP {status}: {detail}", status=status)
-
-    base = raw_base.removesuffix("/v1")
-    if not base:
-        return _result(False, "Custom mode but no Base URL set.")
-    target = (model or "").strip() or "claude-haiku-4-5-20251001"
-    auth = {"anthropic-version": "2023-06-01"}
-    if api_key:
-        auth["x-api-key"] = api_key
-        auth["Authorization"] = f"Bearer {api_key}"
+    target = (model or "").strip()
+    if not target:
+        return _result(False, "Choose a model ID before testing.")
+    url = raw_base if raw_base.endswith("/chat/completions") else f"{raw_base}/chat/completions"
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     try:
-        status, body = post(f"{base}/v1/messages",
-                            {"model": target, "max_tokens": 1,
-                             "messages": [{"role": "user", "content": "ping"}]}, auth)
-        if status in (404, 405):  # not an anthropic dialect — try openai-compat
-            status, body = post(f"{base}/v1/chat/completions",
-                                {"model": target, "max_tokens": 1,
-                                 "messages": [{"role": "user", "content": "ping"}]}, auth)
+        status, body = post(
+            url,
+            {"model": target, "max_tokens": 16,
+             "messages": [{"role": "user", "content": "Reply with OK."}]},
+            headers,
+        )
     except Exception as exc:  # DNS, refused, TLS, timeout — the endpoint itself is the problem
         return _result(False, f"Endpoint unreachable: {_redact(str(exc), api_key)[:200]}")
     if status in (401, 403):
-        return _result(False, f"Authentication FAILED at {base} (HTTP {status}) — bad or "
-                              "expired API key.", status=status)
+        reason = _reason(body, api_key)
+        detail = f" Provider says: {reason}" if reason else " Check the API key."
+        return _result(False, f"Authentication FAILED at {raw_base} (HTTP {status}).{detail}",
+                       status=status)
     if 200 <= status < 300:
-        return _result(True, f"Live completion OK against {base} (model {target}).",
+        return _result(True, f"Live completion OK against {raw_base} (model {target}).",
                        status=status)
     detail = _redact(body or "", api_key)[:200]
     return _result(False, f"Endpoint answered HTTP {status}: {detail}", status=status)
@@ -576,12 +543,10 @@ def test_gemini(api_key: str, model: str = "", meeting_model: str = "", *,
 
 def test_bedrock(api_key: str, model: str, region: str, *, post: HttpPost = _post,
                  require_tools: bool = True, allow_iam: bool = False) -> dict:
-    """Probe Bedrock Converse (unified default) or legacy Anthropic InvokeModel (rollback)."""
+    """Probe the native Bedrock Converse route used by UnifiedWorkspaceHarness."""
     from urllib.parse import quote
-    from control_plane.dispatch import _use_unified_harness
 
-    use_unified = _use_unified_harness("bedrock")
-    use_iam = not api_key and allow_iam and use_unified
+    use_iam = not api_key and allow_iam
     if not api_key and not use_iam:
         return _result(False, "AWS Bedrock API key is missing.")
     target = model.strip()
@@ -592,77 +557,48 @@ def test_bedrock(api_key: str, model: str, region: str, *, post: HttpPost = _pos
             or not region.replace("-", "").isalnum()):
         return _result(False, "Enter a valid AWS region such as us-east-1.")
 
-    if use_unified:
-        converse_call = None
-        if use_iam:
-            from llm.bedrock_converse import _cached_bedrock_client
-            def _iam_converse(req: dict) -> dict:
-                return _cached_bedrock_client(15.0, region_name=region, force_sigv4=True).converse(**req)
-            converse_call = _iam_converse
-        if require_tools:
-            from control_plane.model_probe import bedrock_converse_tools
-            result = bedrock_converse_tools(target, region, api_key, post, converse_call=converse_call)
-            if result["ok"]:
-                auth_label = "IAM role" if use_iam else "Converse API"
-                result["summary"] += f" {auth_label}; region: {region}."
-            return result
-        payload = {
-            "messages": [{"role": "user", "content": [{"text": "Reply with OK."}]}],
-            "inferenceConfig": {"maxTokens": 16},
-        }
-        if converse_call is not None:
-            try:
-                converse_call({"modelId": target, **payload})
-            except Exception as exc:
-                resp = getattr(exc, "response", None)
-                status = (resp.get("ResponseMetadata") or {}).get("HTTPStatusCode") if isinstance(resp, dict) else None
-                err = (resp.get("Error") or {}) if isinstance(resp, dict) else {}
-                msg = _redact(str(err.get("Message") or exc), api_key)[:300]
-                if status in (401, 403):
-                    return _result(False, f"Bedrock denied model {target} in {region} (HTTP {status}). {msg}", status=status)
-                return _result(False, f"Bedrock Converse failed: {msg}", status=status)
-            return _result(True, f"Bedrock Converse inference OK (model {target}, region {region}).", status=200)
-        url = f"https://bedrock-runtime.{region}.amazonaws.com/model/{quote(target, safe='')}/converse"
-        headers = {"Authorization": f"Bearer {api_key}"}
-        try:
-            status, body = post(url, payload, headers)
-        except Exception as exc:
-            return _result(False, f"Bedrock endpoint unreachable: {_redact(str(exc), api_key)[:200]}")
-        reason = _reason(body, api_key)
-        if status in (401, 403):
-            return _result(False, f"Bedrock denied model {target} in {region} (HTTP {status}). "
-                           + (reason or "Check the key's region, expiry and this model's access permissions."), status=status)
-        if 200 <= status < 300:
-            return _result(True, f"Bedrock Converse inference OK (model {target}, region {region}).", status=status)
-        return _result(False, f"Bedrock answered HTTP {status}: {reason}", status=status)
-
-    base = f"https://bedrock-runtime.{region}.amazonaws.com/anthropic"
-    from llm.anthropic_api import bedrock_request
+    converse_call = None
+    if use_iam:
+        from llm.bedrock_converse import _cached_bedrock_client
+        def _iam_converse(req: dict) -> dict:
+            return _cached_bedrock_client(15.0, region_name=region, force_sigv4=True).converse(**req)
+        converse_call = _iam_converse
     if require_tools:
-        from control_plane.model_probe import anthropic_tools
-        def streaming_request(payload):
-            url, body, headers = bedrock_request(base, api_key, target, payload)
-            return url.removesuffix("/invoke") + "/invoke-with-response-stream", body, headers
-        result = anthropic_tools("Bedrock", target, api_key, post,
-                                 streaming_request)
+        from control_plane.model_probe import bedrock_converse_tools
+        result = bedrock_converse_tools(target, region, api_key, post, converse_call=converse_call)
         if result["ok"]:
-            result["summary"] += f" Streaming API; region: {region}."
+            auth_label = "IAM role" if use_iam else "Converse API"
+            result["summary"] += f" {auth_label}; region: {region}."
         return result
-    url, payload, headers = bedrock_request(base, api_key, target, {
-        "max_tokens": 16, "messages": [{"role": "user", "content": "Reply with OK."}],
-    })
+    payload = {
+        "messages": [{"role": "user", "content": [{"text": "Reply with OK."}]}],
+        "inferenceConfig": {"maxTokens": 16},
+    }
+    if converse_call is not None:
+        try:
+            converse_call({"modelId": target, **payload})
+        except Exception as exc:
+            resp = getattr(exc, "response", None)
+            status = (resp.get("ResponseMetadata") or {}).get("HTTPStatusCode") if isinstance(resp, dict) else None
+            err = (resp.get("Error") or {}) if isinstance(resp, dict) else {}
+            msg = _redact(str(err.get("Message") or exc), api_key)[:300]
+            if status in (401, 403):
+                return _result(False, f"Bedrock denied model {target} in {region} (HTTP {status}). {msg}", status=status)
+            return _result(False, f"Bedrock Converse failed: {msg}", status=status)
+        return _result(True, f"Bedrock Converse inference OK (model {target}, region {region}).", status=200)
+    url = f"https://bedrock-runtime.{region}.amazonaws.com/model/{quote(target, safe='')}/converse"
+    headers = {"Authorization": f"Bearer {api_key}"}
     try:
         status, body = post(url, payload, headers)
-    except Exception as exc:  # DNS, refused connection, TLS, timeout
+    except Exception as exc:
         return _result(False, f"Bedrock endpoint unreachable: {_redact(str(exc), api_key)[:200]}")
     reason = _reason(body, api_key)
     if status in (401, 403):
         return _result(False, f"Bedrock denied model {target} in {region} (HTTP {status}). "
                        + (reason or "Check the key's region, expiry and this model's access permissions."), status=status)
     if 200 <= status < 300:
-        return _result(True, f"Bedrock inference OK (model {target}, region {region}).", status=status)
-    detail = reason
-    return _result(False, f"Bedrock answered HTTP {status}: {detail}", status=status)
+        return _result(True, f"Bedrock Converse inference OK (model {target}, region {region}).", status=status)
+    return _result(False, f"Bedrock answered HTTP {status}: {reason}", status=status)
 
 
 def run_models_test(config: dict, env: Optional[dict] = None,
@@ -703,9 +639,21 @@ def run_models_test(config: dict, env: Optional[dict] = None,
         if out["ok"] and meeting_use_default:
             out["summary"] += " Voice & Meeting tasks use Amazon Bedrock (Default)."
         out["mode"] = "anthropic"
-    elif mode == "custom" or (not mode and base_url and api_key):
-        out = test_custom_endpoint(base_url, api_key, (config.get("model") or "").strip(),
+    elif mode == "custom":
+        # Never fall back to deployment ANTHROPIC_AUTH_TOKEN / ANTHROPIC_API_KEY for a user-supplied custom URL.
+        custom_url = (config.get("base_url") or "").strip()
+        custom_key = (config.get("api_key") or "").strip()
+        out = test_custom_endpoint(custom_url, custom_key, (config.get("model") or "").strip(),
                                    post=post)
+        out["mode"] = "custom"
+    elif not mode and base_url and api_key:
+        env_model = (
+            (config.get("model") or "").strip()
+            or (env.get("TINA_AGENT_MODEL") or "").strip()
+            or (env.get("TINA_LLM_MODEL") or "").strip()
+            or (env.get("ANTHROPIC_MODEL") or "").strip()
+        )
+        out = test_custom_endpoint(base_url, api_key, env_model, post=post)
         out["mode"] = "custom"
     elif mode == "bedrock":
         bedrock_key = (config.get("api_key") or "").strip() or env.get("AWS_BEARER_TOKEN_BEDROCK", "")
@@ -749,11 +697,24 @@ def run_models_test(config: dict, env: Optional[dict] = None,
             out = _result(False, str(exc))
         out["mode"] = "openai-subscription"
     elif mode == "antigravity":
-        out = _result(
-            False,
-            "Antigravity runs in agent-worker, so this API cannot verify its CLI login or model "
-            "access. The first agent turn will report authentication and model errors.",
-        )
+        own_key = (config.get("api_key") or "").strip() or (env.get("GEMINI_API_KEY") or "").strip()
+        if own_key:
+            # Antigravity isolates meeting/voice tasks on the deployment default; test chat only.
+            out = test_gemini(
+                own_key,
+                (config.get("model") or "").strip(),
+                "",
+                post=post,
+                check_summary=False,
+            )
+            if out["ok"]:
+                out["summary"] += " Voice & Meeting tasks use deployment default."
+        else:
+            out = _result(
+                False,
+                "Antigravity CLI has been retired. Add a Gemini API key in Settings → Models "
+                "to run Gemini through the unified harness.",
+            )
         out["mode"] = "antigravity"
     elif not mode and (env.get("TINA_LLM_PROVIDER") or "").strip() == "bedrock-converse":
         from control_plane.dispatch import builtin_bedrock_model

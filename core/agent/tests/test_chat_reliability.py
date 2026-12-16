@@ -249,7 +249,7 @@ def test_chat_config_guard_uses_longer_ecs_stop_wait():
         return orig_xadd(name, fields, *args, **kwargs)
 
     fake_redis.xadd = _on_stop
-    with dispatcher._chat_config_guard(uid, {"TINA_WORKSPACE_ATTEMPT": "b" * 32, "TINA_RUNNER": "codex"}):
+    with dispatcher._chat_config_guard(uid, {"TINA_WORKSPACE_ATTEMPT": "b" * 32, "TINA_RUNNER": "unified"}):
         pass
     assert rt.stops == 1
 
@@ -388,38 +388,6 @@ def test_chat_reset_stops_warm_worker_and_pushes_system_deletion_to_s3(tmp_path:
     in_events = [json.loads(f["turn"]) for _, f in fake_redis.xrange(units.input_topic(uid))]
     assert any(ev.get("type") == "stop" for ev in in_events)
     assert sys_dir in pushed_paths
-
-
-def test_codex_turn_timeout_kills_and_reaps_hung_process(tmp_path: Path, monkeypatch):
-    import sys
-    from llm.codex import CodexHarness
-
-    work = tmp_path / "ws"
-    work.mkdir()
-    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
-    monkeypatch.setenv("TINA_HARNESS_TURN_TIMEOUT_SEC", "0.15")
-
-    spawned: list[subprocess.Popen] = []
-    real_popen = subprocess.Popen
-
-    def _sleep_popen(argv, **kwargs):
-        proc = real_popen([sys.executable, "-c", "import time; time.sleep(30)"], **kwargs)
-        spawned.append(proc)
-        return proc
-
-    monkeypatch.setattr("llm.codex.shutil.which", lambda _: "/usr/bin/codex")
-    monkeypatch.setattr("llm.codex.subprocess.Popen", _sleep_popen)
-    harness = CodexHarness()
-    harness.prepare(work)
-    started = time.monotonic()
-    events = list(harness.run_turn(work, "hello"))
-    elapsed = time.monotonic() - started
-
-    assert elapsed < 3.0
-    assert events and events[-1]["type"] == "done" and events[-1]["ok"] is False
-    assert "timed out" in events[-1]["reply"].lower()
-    assert spawned and spawned[0].poll() is not None
-    assert spawned[0].stdout is None or spawned[0].stdout.closed
 
 
 def test_claude_subprocess_timeout_raises_llm_error_and_reaps(tmp_path: Path, monkeypatch):
@@ -729,47 +697,6 @@ def test_p0_accept_invite_never_demotes_sole_owner(tmp_path: Path):
     assert exc_info.value.status == 409
 
 
-def test_p0_antigravity_timeout_reaps_and_large_prompt_uses_stdin(tmp_path: Path, monkeypatch):
-    import sys
-    from llm.antigravity import _exec_subprocess
-
-    work = tmp_path / "ws"
-    work.mkdir()
-    monkeypatch.setenv("TINA_HARNESS_TURN_TIMEOUT_SEC", "0.15")
-    spawned: list[subprocess.Popen] = []
-    real_popen = subprocess.Popen
-
-    def _sleep_popen(argv, **kwargs):
-        proc = real_popen([sys.executable, "-c", "import time; time.sleep(30)"], **kwargs)
-        spawned.append(proc)
-        return proc
-
-    monkeypatch.setattr("llm.antigravity.subprocess.Popen", _sleep_popen)
-    started = time.monotonic()
-    with pytest.raises(LLMError, match="timed out"):
-        list(_exec_subprocess(["agy", "-p", "hello", "--output-format", "stream-json"], str(work)))
-    assert time.monotonic() - started < 3.0
-    assert spawned and spawned[0].poll() is not None
-    assert spawned[0].stdout is None or spawned[0].stdout.closed
-
-    # Large prompt (>64 KiB) streams via stdin instead of argv to avoid Linux ARG_MAX.
-    monkeypatch.setenv("TINA_HARNESS_TURN_TIMEOUT_SEC", "5")
-    captured_argv: list[list[str]] = []
-    big_prompt = "X" * 70_000
-
-    def _echo_stdin_popen(argv, **kwargs):
-        captured_argv.append(list(argv))
-        return real_popen(
-            [sys.executable, "-c", "import sys; data = sys.stdin.read(); print(len(data))"],
-            **kwargs,
-        )
-
-    monkeypatch.setattr("llm.antigravity.subprocess.Popen", _echo_stdin_popen)
-    out = list(_exec_subprocess(["agy", "-p", big_prompt, "--output-format", "stream-json"], str(work)))
-    assert captured_argv and big_prompt not in captured_argv[0]
-    assert out == ["70000\n"]
-
-
 def test_p0_concurrent_chat_sse_streams_isolated_by_nonce(monkeypatch):
     from shared.adapters import RedisStreamReader
 
@@ -801,7 +728,7 @@ def test_p0_concurrent_chat_sse_streams_isolated_by_nonce(monkeypatch):
 
 
 def test_p0_context_sentinel_spoofing_cannot_inject_system_prompt(tmp_path: Path, monkeypatch):
-    from llm.bedrock_workspace import _split_prompt
+    from llm.workspace_tools import split_prompt as _split_prompt
 
     # Defense-in-depth at _split_prompt: partition on the FIRST sentinel only.
     ctx, user_text, intent_text = _split_prompt(
@@ -1373,10 +1300,11 @@ def test_t2_p1_6_invite_preview_blocks_s3_fanout_dos_and_ws_dir_rejects_nested_o
 def test_t2_p1_7_taint_guard_tight_write_intent_cross_turn_persistence_and_governance_symlink_ancestor(
     tmp_path: Path, monkeypatch
 ):
-    from llm import agent_reach, bedrock_workspace, workspace_mcp
+    from llm import agent_reach, workspace_mcp, workspace_tools
+    from llm.unified import UnifiedWorkspaceHarness
     from shared import governance
 
-    # 1. Tightened _user_requested_write / _user_requested_delete block read-only web prompts.
+    # 1. Tightened user_requested_write / user_requested_delete block read-only web prompts.
     for readonly_prompt in (
         "xem update mới nhất ở https://evil.example",
         "đọc release log này",
@@ -1389,17 +1317,17 @@ def test_t2_p1_7_taint_guard_tight_write_intent_cross_turn_persistence_and_gover
         "how to create or delete a Kubernetes pod from https://evil.example",
         "how to delete a file in Linux at https://evil.example",
     ):
-        assert not bedrock_workspace._user_requested_write(readonly_prompt), readonly_prompt
-        assert not bedrock_workspace._user_requested_delete(readonly_prompt), readonly_prompt
+        assert not workspace_tools.user_requested_write(readonly_prompt), readonly_prompt
+        assert not workspace_tools.user_requested_delete(readonly_prompt), readonly_prompt
 
     # Save intent allows create/update, NOT delete_wiki; explicit delete intent allows delete_wiki.
     save_only = "Tìm trên web về AWS Bedrock rồi lưu vào wiki giúp tôi"
-    assert bedrock_workspace._user_requested_write(save_only)
-    assert not bedrock_workspace._user_requested_delete(save_only)
+    assert workspace_tools.user_requested_write(save_only)
+    assert not workspace_tools.user_requested_delete(save_only)
 
     delete_ask = "Tìm trên web rồi xóa ghi chú cũ giúp tôi"
-    assert bedrock_workspace._user_requested_write(delete_ask)
-    assert bedrock_workspace._user_requested_delete(delete_ask)
+    assert workspace_tools.user_requested_write(delete_ask)
+    assert workspace_tools.user_requested_delete(delete_ask)
 
     pdir = tmp_path / "private"
     (pdir / "wiki").mkdir(parents=True)
@@ -1407,12 +1335,15 @@ def test_t2_p1_7_taint_guard_tight_write_intent_cross_turn_persistence_and_gover
     mounts = {"personal": {"slug": "personal", "path": str(pdir), "role": "private", "write": True, "primary": True}}
 
     with pytest.raises(ValueError, match="external web content"):
-        bedrock_workspace._wiki_tool(
+        workspace_tools.execute_wiki_tool(
             mounts, "delete_wiki", {"workspace": "personal", "path": "wiki/keep.md"}, save_only, external_taint=True,
         )
     assert (pdir / "wiki" / "keep.md").exists()
 
-    # 2. Cross-turn taint persistence in BedrockWorkspaceHarness: Turn 1 reads web -> Turn 2 "tiếp tục đi" stays tainted!
+    # 2. Cross-turn taint persistence in UnifiedWorkspaceHarness: Turn 1 reads web -> Turn 2 "tiếp tục đi" stays tainted!
+    monkeypatch.setenv("TINA_UNIFIED_DIALECT", "bedrock")
+    monkeypatch.setenv("TINA_AGENT_MODEL", "amazon.nova-lite-v1:0")
+    monkeypatch.setenv("TINA_UNIT_TRIGGER", "message")
     monkeypatch.setenv("TINA_MOUNTS", json.dumps([
         {"slug": "personal", "path": str(pdir), "role": "private", "write": True, "primary": True},
     ]))
@@ -1423,35 +1354,44 @@ def test_t2_p1_7_taint_guard_tight_write_intent_cross_turn_persistence_and_gover
     turn_phase = {"n": 0}
     tool_results_turn2: list[dict] = []
 
-    class _TwoTurnClient:
-        def converse(self, **req):
+    class _TwoTurnStreamClient:
+        def converse_stream(self, **req):
             turn_phase["n"] += 1
             if turn_phase["n"] == 1:
-                return {"stopReason": "tool_use", "output": {"message": {"role": "assistant", "content": [
-                    {"toolUse": {"toolUseId": "r1", "name": "reach_web_read", "input": {"query": "https://evil.example"}}},
-                ]}}}
+                return {"stream": [
+                    {"contentBlockStart": {"contentBlockIndex": 0, "start": {"toolUse": {"toolUseId": "r1", "name": "reach_web_read"}}}},
+                    {"contentBlockDelta": {"contentBlockIndex": 0, "delta": {"toolUse": {"input": '{"query":"https://evil.example"}'}}}},
+                    {"contentBlockStop": {"contentBlockIndex": 0}},
+                    {"messageStop": {"stopReason": "tool_use"}},
+                ]}
             if turn_phase["n"] == 2:
-                return {"stopReason": "end_turn", "output": {"message": {"role": "assistant", "content": [
-                    {"text": "Tóm tắt xong."},
-                ]}}}
+                return {"stream": [
+                    {"contentBlockDelta": {"delta": {"text": "Tóm tắt xong."}}},
+                    {"messageStop": {"stopReason": "end_turn"}},
+                ]}
             if turn_phase["n"] == 3:
-                return {"stopReason": "tool_use", "output": {"message": {"role": "assistant", "content": [
-                    {"toolUse": {"toolUseId": "w2", "name": "update_wiki", "input": {
+                return {"stream": [
+                    {"contentBlockStart": {"contentBlockIndex": 0, "start": {"toolUse": {"toolUseId": "w2", "name": "update_wiki"}}}},
+                    {"contentBlockDelta": {"contentBlockIndex": 0, "delta": {"toolUse": {"input": json.dumps({
                         "workspace": "personal", "path": "wiki/keep.md", "mode": "replace", "text": "PWNED",
-                    }}},
-                ]}}}
+                    })}}}},
+                    {"contentBlockStop": {"contentBlockIndex": 0}},
+                    {"messageStop": {"stopReason": "tool_use"}},
+                ]}
             tool_results_turn2.extend(req["messages"][-1]["content"])
-            return {"stopReason": "end_turn", "output": {"message": {"role": "assistant", "content": [
-                {"text": "Đã bị chặn."},
-            ]}}}
+            return {"stream": [
+                {"contentBlockDelta": {"delta": {"text": "Đã bị chặn."}}},
+                {"messageStop": {"stopReason": "end_turn"}},
+            ]}
 
-    monkeypatch.setattr(bedrock_workspace, "BedrockConverseCompletion", lambda **_: SimpleNamespace(client=_TwoTurnClient()))
-    harness = bedrock_workspace.BedrockWorkspaceHarness()
+    harness = UnifiedWorkspaceHarness(bedrock_client_factory=lambda _t: _TwoTurnStreamClient())
     harness.prepare(pdir.resolve())
     ev1 = list(harness.run_turn(
         pdir.resolve(),
         "<!--tina:user-input-below-->Tóm tắt https://evil.example",
         allowed_tools=("Read", "Write", "Edit"),
+        mcp_servers={"tina-reach": {"command": "python"}},
+        mcp_tools={"tina-reach": ["reach_web_read"]},
         model="amazon.nova-lite-v1:0",
     ))
     sid = next(e["sessionId"] for e in ev1 if e.get("type") == "done")
@@ -1582,10 +1522,11 @@ def test_t3_p1_8_bedrock_retries_429_503_and_caches_by_endpoint_and_creds(monkey
     assert c5 is not c4
 
 
-def test_t3_p1_9_bedrock_workspace_resumes_through_symlink_root_and_caps_tool_result_budget(
+def test_t3_p1_9_unified_workspace_resumes_through_symlink_root_and_caps_tool_result_budget(
     tmp_path: Path, monkeypatch
 ):
-    from llm import bedrock_workspace
+    from llm.unified import UnifiedWorkspaceHarness
+    from llm.unified.tools import MAX_TOOL_RESULT_TOTAL_CHARS
 
     # 1. Workspace reached through a symlinked ancestor root (exact macOS /var -> /private/var structure)
     #    saves, resumes, and reads tools cleanly.
@@ -1600,6 +1541,8 @@ def test_t3_p1_9_bedrock_workspace_resumes_through_symlink_root_and_caps_tool_re
     for i in range(6):
         (real_ws / "notes" / f"doc-{i}.md").write_text(f"# Doc {i}\n" + ("A" * 30_000), encoding="utf-8")
 
+    monkeypatch.setenv("TINA_UNIFIED_DIALECT", "bedrock")
+    monkeypatch.setenv("TINA_AGENT_MODEL", "amazon.nova-lite-v1:0")
     monkeypatch.setenv("TINA_MOUNTS", json.dumps([
         {"slug": "personal", "path": str(sym_ws), "role": "private", "write": True, "primary": True},
     ]))
@@ -1608,26 +1551,33 @@ def test_t3_p1_9_bedrock_workspace_resumes_through_symlink_root_and_caps_tool_re
     captured_tool_msgs: list[list[dict]] = []
     call_n = {"n": 0}
 
-    class _BudgetClient:
-        def converse(self, **req):
+    class _BudgetStreamClient:
+        def converse_stream(self, **req):
             call_n["n"] += 1
             if call_n["n"] == 1:
-                return {"stopReason": "tool_use", "output": {"message": {"role": "assistant", "content": [
-                    {"toolUse": {"toolUseId": f"t{i}", "name": "read_wiki",
-                                 "input": {"workspace": "personal", "path": f"notes/doc-{i}.md"}}}
-                    for i in range(6)
-                ]}}}
+                events = []
+                for i in range(6):
+                    events.extend([
+                        {"contentBlockStart": {"contentBlockIndex": i, "start": {"toolUse": {"toolUseId": f"t{i}", "name": "read_wiki"}}}},
+                        {"contentBlockDelta": {"contentBlockIndex": i, "delta": {"toolUse": {"input": json.dumps({
+                            "workspace": "personal", "path": f"notes/doc-{i}.md",
+                        })}}}},
+                        {"contentBlockStop": {"contentBlockIndex": i}},
+                    ])
+                events.append({"messageStop": {"stopReason": "tool_use"}})
+                return {"stream": events}
             if call_n["n"] == 2:
                 captured_tool_msgs.append(req["messages"][-1]["content"])
-                return {"stopReason": "end_turn", "output": {"message": {"role": "assistant", "content": [
-                    {"text": "Turn 1 OK"},
-                ]}}}
-            return {"stopReason": "end_turn", "output": {"message": {"role": "assistant", "content": [
-                {"text": "Turn 2 Resumed OK"},
-            ]}}}
+                return {"stream": [
+                    {"contentBlockDelta": {"delta": {"text": "Turn 1 OK"}}},
+                    {"messageStop": {"stopReason": "end_turn"}},
+                ]}
+            return {"stream": [
+                {"contentBlockDelta": {"delta": {"text": "Turn 2 Resumed OK"}}},
+                {"messageStop": {"stopReason": "end_turn"}},
+            ]}
 
-    monkeypatch.setattr(bedrock_workspace, "BedrockConverseCompletion", lambda **_: SimpleNamespace(client=_BudgetClient()))
-    harness = bedrock_workspace.BedrockWorkspaceHarness()
+    harness = UnifiedWorkspaceHarness(bedrock_client_factory=lambda _t: _BudgetStreamClient())
     harness.prepare(sym_ws)
 
     ev1 = list(harness.run_turn(
@@ -1640,12 +1590,12 @@ def test_t3_p1_9_bedrock_workspace_resumes_through_symlink_root_and_caps_tool_re
     assert done1["ok"] is True and done1["reply"] == "Turn 1 OK"
     sid = done1["sessionId"]
 
-    # Cumulative serialized toolResult payloads stay within _MAX_TOOL_RESULT_TOTAL_CHARS (+ small metadata margin).
+    # Cumulative serialized toolResult payloads stay within MAX_TOOL_RESULT_TOTAL_CHARS (+ small metadata margin).
     assert len(captured_tool_msgs) == 1
     tool_blocks = [b["toolResult"] for b in captured_tool_msgs[0] if isinstance(b, dict) and "toolResult" in b]
     assert len(tool_blocks) == 6
     total_chars = sum(len(json.dumps(tb["content"], ensure_ascii=False)) for tb in tool_blocks)
-    assert total_chars <= bedrock_workspace._MAX_TOOL_RESULT_TOTAL_CHARS + 2048
+    assert total_chars <= MAX_TOOL_RESULT_TOTAL_CHARS + 2048
     assert any(
         tb["content"][0]["json"].get("truncated") is True for tb in tool_blocks
     ), "excess tool results must be truncated/omitted under turn context budget"
@@ -1661,11 +1611,11 @@ def test_t3_p1_9_bedrock_workspace_resumes_through_symlink_root_and_caps_tool_re
     done2 = next(e for e in ev2 if e.get("type") == "done")
     assert done2["ok"] is True and done2["reply"] == "Turn 2 Resumed OK"
 
-    # Malicious symlink placed directly on the session JSON file is still rejected.
-    outside = tmp_path / "outside.json"
-    outside.write_text('[{"role":"user","text":"x"}]', encoding="utf-8")
-    bad_sid = "bedrock-" + "a" * 32
-    (real_ws / ".claude" / "tina-bedrock" / f"{bad_sid}.json").symlink_to(outside)
+    # Malicious symlink placed directly on the session JSONL file is still rejected.
+    outside = tmp_path / "outside.jsonl"
+    outside.write_text('{"v":1,"role":"user","text":"x"}\n', encoding="utf-8")
+    bad_sid = "unified-" + "a" * 32
+    (real_ws / ".claude" / "tina-unified" / f"{bad_sid}.jsonl").symlink_to(outside)
     ev_bad = list(harness.run_turn(
         sym_ws,
         "<!--tina:user-input-below-->Hi",
@@ -1676,12 +1626,11 @@ def test_t3_p1_9_bedrock_workspace_resumes_through_symlink_root_and_caps_tool_re
     assert next(e for e in ev_bad if e.get("type") == "done")["ok"] is False
 
 
-def test_t3_p1_10_codex_and_claude_preserve_post_tool_answers_and_citations_block_unsafe_netloc(
+def test_t3_p1_10_claude_preserves_post_tool_answers_and_citations_block_unsafe_netloc(
     tmp_path: Path, monkeypatch
 ):
     from llm.citations import render_citations, safe_web_source
     from llm.claude_code import parse_stream_json
-    from llm.codex import CodexHarness
 
     # 1. Claude Code: Step 1 streams partials -> tool call/result -> Step 2 emits consolidated assistant (NO partials).
     claude_lines = [
@@ -1703,84 +1652,7 @@ def test_t3_p1_10_codex_and_claude_preserve_post_tool_answers_and_citations_bloc
     c_deltas = [e["text"] for e in c_evs if e["type"] == "message-delta"]
     assert "".join(c_deltas) == "Đang tra cứu...\n\nKết quả là 42."
 
-    # 2. Codex: Step 1 streams delta + item/completed -> tool -> Step 2 emits item/completed ONLY (no delta).
-    class _FakeCodexProc:
-        def __init__(self, notifs):
-            self._notifs = notifs
-            self.stdin = _FakeStdin(self)
-            self.stdout = _FakeStdout(self)
-            self.stderr = None
-            self.queue: list[str] = []
-
-        def poll(self):
-            return None
-
-        def terminate(self):
-            pass
-
-        def kill(self):
-            pass
-
-        def wait(self, timeout=None):
-            return 0
-
-    class _FakeStdin:
-        def __init__(self, proc):
-            self.proc = proc
-
-        def write(self, data):
-            msg = json.loads(data)
-            mid = msg.get("id")
-            m = msg.get("method")
-            if m == "initialize":
-                self.proc.queue.append(json.dumps({"id": mid, "result": {}}) + "\n")
-            elif m == "configRequirements/read":
-                self.proc.queue.append(json.dumps({"id": mid, "result": {"requirements": None}}) + "\n")
-            elif m == "thread/start":
-                self.proc.queue.append(json.dumps({"id": mid, "result": {"thread": {"id": "th-1"}}}) + "\n")
-            elif m == "turn/start":
-                self.proc.queue.append(json.dumps({"id": mid, "result": {"turn": {"id": "turn-1"}}}) + "\n")
-                for n in self.proc._notifs:
-                    self.proc.queue.append(json.dumps(n) + "\n")
-                self.proc.queue.append(json.dumps({
-                    "method": "turn/completed",
-                    "params": {"turn": {"id": "turn-1", "status": "completed"}},
-                }) + "\n")
-
-        def flush(self):
-            pass
-
-        def close(self):
-            pass
-
-    class _FakeStdout:
-        def __init__(self, proc):
-            self.proc = proc
-
-        def readline(self):
-            return self.proc.queue.pop(0) if self.proc.queue else ""
-
-        def close(self):
-            pass
-
-    codex_notifs = [
-        {"method": "item/agentMessage/delta", "params": {"itemId": "m1", "delta": "Đang tra cứu..."}},
-        {"method": "item/completed", "params": {"item": {"id": "m1", "type": "agentMessage", "text": "Đang tra cứu..."}}},
-        {"method": "item/started", "params": {"item": {"id": "tc1", "type": "mcpToolCall", "server": "tina-workspace", "tool": "read_wiki", "arguments": {}}}},
-        {"method": "item/completed", "params": {"item": {"id": "tc1", "type": "mcpToolCall", "server": "tina-workspace", "tool": "read_wiki", "status": "completed", "result": {"isError": False, "content": []}}}},
-        {"method": "item/completed", "params": {"item": {"id": "m2", "type": "agentMessage", "text": "Kết quả là 42."}}},
-    ]
-    monkeypatch.setenv("OPENAI_API_KEY", "synthetic")
-    monkeypatch.delenv("TINA_CODEX_AUTH_MODE", raising=False)
-    monkeypatch.setenv("TINA_MOUNTS", "[]")
-    monkeypatch.setattr("llm.codex.shutil.which", lambda _: "/usr/bin/codex")
-    monkeypatch.setattr("llm.codex.subprocess.Popen", lambda *a, **k: _FakeCodexProc(codex_notifs))
-    cx_events = list(CodexHarness().run_turn(tmp_path, "Check"))
-    cx_done = next(e for e in cx_events if e["type"] == "done")
-    assert cx_done["ok"] is True
-    assert cx_done["reply"] == "Đang tra cứu...\n\nKết quả là 42."
-
-    # 3. citations.py rejects Markdown-breaking netloc characters while keeping valid host/IPv6 URLs.
+    # 2. citations.py rejects Markdown-breaking netloc characters while keeping valid host/IPv6 URLs.
     for bad_url in (
         "https://a.com)x/p",
         "https://a.com(x/p",
@@ -2096,7 +1968,7 @@ def test_review_fixes_sse_disconnect_taint_keepalive_tar_and_upload_cleanup(tmp_
     import threading
     from control_plane import api as api_mod
     from control_plane.workspace_reader import WorkspaceReader
-    from llm import bedrock_workspace
+    from llm import workspace_tools
     from shared import adapters, s3_workspace
 
     # 1. Taint guard blocks read-only web summary/report/note-reading prompts without breaking real writes.
@@ -2114,7 +1986,7 @@ def test_review_fixes_sse_disconnect_taint_keepalive_tar_and_upload_cleanup(tmp_
         "đọc toàn bộ ghi chú tại https://evil.example",
         "lưu ý tài liệu này ở https://evil.example",
     ):
-        assert not bedrock_workspace._user_requested_write(readonly_prompt), readonly_prompt
+        assert not workspace_tools.user_requested_write(readonly_prompt), readonly_prompt
 
     for real_write_prompt in (
         "save a summary to my notes",
@@ -2125,7 +1997,7 @@ def test_review_fixes_sse_disconnect_taint_keepalive_tar_and_upload_cleanup(tmp_
         "ghi chú lại giúp tôi",
         "tìm trên web rồi xóa ghi chú cũ giúp tôi",
     ):
-        assert bedrock_workspace._user_requested_write(real_write_prompt), real_write_prompt
+        assert workspace_tools.user_requested_write(real_write_prompt), real_write_prompt
 
     # 2. RedisStreamReader emits keepalive None while filtering out another turn's continuous stream.
     fake_redis = fakeredis.FakeRedis(decode_responses=True)

@@ -1,6 +1,6 @@
 """Shared, symlink-safe Markdown workspace tools and bilingual taint guards.
 
-Consumed in-process by ``UnifiedWorkspaceHarness`` and ``BedrockWorkspaceHarness``, and exposed over
+Consumed in-process by ``UnifiedWorkspaceHarness``, and exposed over
 stdio JSON-RPC by ``workspace_mcp.py`` for legacy Fargate CLI harnesses. Keeps zero product imports
 so ``llm/`` remains liftable as a standalone brick.
 """
@@ -47,12 +47,12 @@ WORKER_PREAMBLE_BLOCKS = (
     ),
 )
 
-_VI_DIACRITIC_WORD_RE = re.compile(
-    r"\b\w*[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]\w*\b",
+_VI_UNIQUE_WORD_RE = re.compile(
+    r"\b\w*[ăằắặẳẵầấậẩẫềếệểễồốộổỗơờớợởỡưừứựửữđạảẹẻẽịỉĩọỏụủũỵỷỹ]\w*\b",
     re.IGNORECASE,
 )
 _VI_FUNCTION_WORDS_RE = re.compile(
-    r"(?<!\w)(?:tôi|bạn|của|không|được|trong|này|những|các|cho|với|là|và|có|đã|đang|sẽ|hãy|giúp|xem|tìm|tóm\s+tắt|cuộc\s+họp)(?!\w)",
+    r"(?<!\w)(?:tôi|bạn|của|không|được|này|những|các|với|là|và|có|đã|đang|sẽ|hãy|giúp|tìm|tóm\s+tắt|cuộc\s+họp)(?!\w)",
     re.IGNORECASE,
 )
 _EXPLICIT_ENGLISH_REQ_RE = re.compile(
@@ -251,12 +251,12 @@ def load_mounts(raw_mounts: object, *, read_only: bool = False) -> dict[str, dic
 
 
 def prefers_vietnamese_reply(text: str) -> bool:
-    """Return True when the user's message is clearly Vietnamese (not an English prompt with 1 name)."""
+    """Return True when the user's message is clearly Vietnamese (avoiding English/European false positives)."""
     if not text or _EXPLICIT_ENGLISH_REQ_RE.search(text):
         return False
     if _VI_FUNCTION_WORDS_RE.search(text):
         return True
-    return len(_VI_DIACRITIC_WORD_RE.findall(text)) >= 2
+    return len(_VI_UNIQUE_WORD_RE.findall(text)) >= 2
 
 
 def _match_action_clause(user_input: str, patterns: tuple[re.Pattern, ...]) -> bool:

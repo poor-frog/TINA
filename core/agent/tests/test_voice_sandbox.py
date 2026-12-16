@@ -45,7 +45,7 @@ def test_runner_has_no_native_tools_mcp_writes_or_cli_resume(tmp_path):
     assert calls[0][1]['output_schema']=={}
     assert calls[0][1]['mcp_servers']=={} and json.loads((tmp_path/'mcp-empty.json').read_text())=={'mcpServers':{}}
     assert (tmp_path/'CLAUDE.md').read_text()=='JSON only'
-    assert 'Authorized question' not in (tmp_path/'GEMINI.md').read_text()
+    assert not (tmp_path/'GEMINI.md').exists()
 
 
 @pytest.mark.parametrize('mode,repaired,valid', [
@@ -335,19 +335,110 @@ def test_harness_candidate_still_requires_independent_verification(monkeypatch,a
     if approved: assert result['verification']==['approved']
 
 
-def test_explicit_empty_tool_grant_disables_codex_claude_and_antigravity_native_access():
-    import tomllib
-    from llm.codex import CodexHarness
+def test_explicit_empty_tool_grant_disables_claude_and_unified_native_access(tmp_path, monkeypatch):
+    import httpx
     from llm.claude_code import build_argv
-    from llm.antigravity import _permission_settings
-    argv=CodexHarness()._argv(no_tools=True)
-    config=tomllib.loads('\n'.join(argv[i+1] for i,arg in enumerate(argv) if arg=='-c'))
-    for name in ('shell_tool','unified_exec','apps','browser_use','computer_use','multi_agent','view_image'):
-        assert config['features'][name] is False
-    argv=build_argv('Synthetic',allowed_tools=[])
-    assert argv[argv.index('--tools')+1]==''
-    permissions=_permission_settings([{'path':'/tmp/voice','write':False}],set(),[])['permissions']
-    assert not permissions['allow'] and 'read_file(*)' in permissions['deny']
+    from llm.unified import UnifiedWorkspaceHarness
+
+    argv = build_argv('Synthetic', allowed_tools=[])
+    assert argv[argv.index('--tools') + 1] == ''
+
+    # Phase 3: UnifiedWorkspaceHarness executes voice_sandbox.run() with zero tools, native output_schema,
+    # and zero session persistence on disk.
+    monkeypatch.setenv('TINA_UNIFIED_DIALECT', 'gemini')
+    monkeypatch.setenv('GEMINI_API_KEY', 'test-voice-key')
+    monkeypatch.setenv('TINA_AGENT_MODEL', 'gemini-3.1-flash-lite')
+    monkeypatch.setenv('TINA_MOUNTS', '[]')
+    seen_bodies = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_bodies.append(json.loads(request.content.decode('utf-8')))
+        sse = 'data: ' + json.dumps({
+            'candidates': [{'content': {'role': 'model', 'parts': [{'text': '{"tool_calls":[]}'}]}, 'finishReason': 'STOP'}]
+        }) + '\n\n'
+        return httpx.Response(200, headers={'content-type': 'text/event-stream'}, content=sse.encode('utf-8'))
+
+    harness = UnifiedWorkspaceHarness(http_transport=httpx.MockTransport(handler))
+    schema = {'type': 'object', 'properties': {'tool_calls': {'type': 'array'}}, 'required': ['tool_calls']}
+    result = voice_sandbox.run(
+        {'system': 'JSON only', 'prompt': 'Authorized question', 'schema': schema, 'model': 'gemini-3.1-flash-lite'},
+        tmp_path,
+        harness,
+    )
+    assert result == {'ok': True, 'reply': '{"tool_calls": []}'}
+    assert len(seen_bodies) == 1
+    assert 'tools' not in seen_bodies[0]
+    assert seen_bodies[0]['generationConfig']['responseMimeType'] == 'application/json'
+    assert not (tmp_path / '.claude' / 'tina-unified').exists()
+    # P1 #6: unified voice sandbox puts system + rules in systemInstruction (CLAUDE.md) without duplicating in user turn
+    sys_text = seen_bodies[0]['systemInstruction']['parts'][0]['text']
+    user_text = seen_bodies[0]['contents'][0]['parts'][0]['text']
+    assert 'JSON only' in sys_text and 'read-only TINA voice agent' in sys_text
+    assert 'JSON only' not in user_text and 'Authorized question' in user_text
+
+
+def test_phase3_voice_sandbox_relays_fallback_markers_propagates_timeout_and_rejects_oversize(tmp_path, monkeypatch):
+    import sys
+
+    monkeypatch.setenv('TINA_MOUNTS', '[]')
+    monkeypatch.setenv('LANGFUSE_SECRET_KEY', 'sk-lf-must-not-leak')
+    monkeypatch.setenv('LANGFUSE_PUBLIC_KEY', 'pk-lf-must-not-leak')
+
+    seen_env: dict[str, str] = {}
+    written_fd2: list[bytes] = []
+    real_popen = voice_sandbox.subprocess.Popen
+    real_write = voice_sandbox.os.write
+
+    def _capture_write(fd, data):
+        if fd == 2:
+            written_fd2.append(data)
+            return len(data)
+        return real_write(fd, data)
+
+    monkeypatch.setattr(voice_sandbox.os, 'write', _capture_write)
+
+    child_code = (
+        "import sys; sys.stdin.read(); "
+        "sys.stderr.write('noisy-secret-stacktrace\\n'); "
+        "sys.stderr.write('TINA_PROVIDER_FALLBACK_ELIGIBLE:rate_limit\\n'); "
+        "sys.stderr.write('TINA_CHATGPT_PLAN_USAGE_LIMIT\\n'); "
+        "sys.stderr.flush(); print('{\"ok\":false}'); sys.exit(1)"
+    )
+
+    def _spawn(args, **kwargs):
+        seen_env.update(kwargs['env'])
+        return real_popen([sys.executable, '-c', child_code], **kwargs)
+
+    monkeypatch.setattr(voice_sandbox.subprocess, 'Popen', _spawn)
+    with pytest.raises(RuntimeError, match='Voice sandbox failed'):
+        voice_sandbox.complete('input', 'system', {}, timeout=12.5, current=lambda: True)
+
+    # P0 #6: allowlisted markers relayed to fd 2; noisy stderr dropped; P0 #2: LANGFUSE_* stripped; P1 #6: timeout propagated
+    relayed = b''.join(written_fd2).decode('ascii')
+    assert 'TINA_PROVIDER_FALLBACK_ELIGIBLE:rate_limit' in relayed
+    assert 'TINA_CHATGPT_PLAN_USAGE_LIMIT' in relayed
+    assert 'noisy-secret-stacktrace' not in relayed
+    assert 'LANGFUSE_SECRET_KEY' not in seen_env and 'LANGFUSE_PUBLIC_KEY' not in seen_env
+    assert float(seen_env['TINA_HARNESS_TURN_TIMEOUT_SEC']) == pytest.approx(12.5, abs=0.1)
+
+    # Oversize reply (>64KB) and done(ok=False) both fail closed in voice_sandbox.run()
+    class _FailHarness:
+        name = 'unified'
+        def prepare(self, work, chat_root=None): pass
+        def run_turn(self, work, prompt, **kwargs):
+            yield {'type': 'done', 'ok': False, 'reply': 'bad'}
+
+    with pytest.raises(RuntimeError, match='did not complete'):
+        voice_sandbox.run({'system': 's', 'prompt': 'p', 'schema': {}, 'model': 'm'}, tmp_path, _FailHarness())
+
+    class _HugeHarness:
+        name = 'unified'
+        def prepare(self, work, chat_root=None): pass
+        def run_turn(self, work, prompt, **kwargs):
+            yield {'type': 'done', 'ok': True, 'reply': 'x' * 65000}
+
+    with pytest.raises(RuntimeError, match='did not complete'):
+        voice_sandbox.run({'system': 's', 'prompt': 'p', 'schema': {}, 'model': 'm'}, tmp_path, _HugeHarness())
 
 
 def test_provider_summary_without_original_web_excerpts_cannot_authorize_voice(monkeypatch):

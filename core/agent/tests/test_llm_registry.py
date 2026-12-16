@@ -31,10 +31,16 @@ def test_harness_defaults_to_claude_code(monkeypatch):
 
 
 def test_harness_unknown_runner_fails_loud(monkeypatch):
-    monkeypatch.setenv("TINA_RUNNER", "hal9000")
-    with pytest.raises(LLMConfigError) as exc:
-        harness_from_env()
-    assert "hal9000" in str(exc.value) and "claude-code" in str(exc.value)
+    from llm.unified import UnifiedWorkspaceHarness
+
+    monkeypatch.setenv("TINA_RUNNER", "unified")
+    assert isinstance(harness_from_env(), UnifiedWorkspaceHarness)
+
+    for bad in ("hal9000", "codex", "antigravity", "bedrock-workspace"):
+        monkeypatch.setenv("TINA_RUNNER", bad)
+        with pytest.raises(LLMConfigError) as exc:
+            harness_from_env()
+        assert bad in str(exc.value) and "claude-code" in str(exc.value) and "unified" in str(exc.value)
 
 
 def test_blank_env_values_mean_default(monkeypatch):

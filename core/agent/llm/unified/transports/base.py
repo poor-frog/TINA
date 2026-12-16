@@ -275,9 +275,9 @@ def normalize_messages(
         flattened: list[CanonicalMessage] = []
         for msg in expanded:
             if msg.role == "tool":
-                summary = _summarize_tool_results(msg.tool_results)
-                if summary:
-                    flattened.append(CanonicalMessage(role="user", text=summary, from_history=msg.from_history))
+                parts = [p for p in (_summarize_tool_results(msg.tool_results), msg.text.strip()) if p]
+                if parts:
+                    flattened.append(CanonicalMessage(role="user", text="\n".join(parts), from_history=msg.from_history))
             elif msg.role == "assistant" and msg.tool_calls:
                 parts = [p for p in (msg.text.strip(), _summarize_tool_calls(msg.tool_calls)) if p]
                 flattened.append(CanonicalMessage(
@@ -319,9 +319,12 @@ def normalize_messages(
                 from_history=msg.from_history,
             ))
             raw_results: list[ToolResultPart] = []
+            tool_notes: list[str] = []
             j = i + 1
             while j < len(expanded) and expanded[j].role == "tool":
                 raw_results.extend(expanded[j].tool_results)
+                if expanded[j].text.strip():
+                    tool_notes.append(expanded[j].text.strip())
                 j += 1
             by_id = {tr.call_id: tr for tr in raw_results if tr.call_id}
             paired_results = tuple(
@@ -338,6 +341,7 @@ def normalize_messages(
             )
             reconciled.append(CanonicalMessage(
                 role="tool",
+                text="\n".join(tool_notes),
                 tool_results=paired_results,
                 dialect=msg.dialect,
                 from_history=msg.from_history,
@@ -507,11 +511,12 @@ def resolve_transport_config(model: Optional[str] = None) -> TransportConfig:
         )
 
     if dialect == "gemini":
-        key = gemini_key or llm_key
+        # Never send a foreign provider's TINA_LLM_API_KEY to Google Gemini unless TINA_LLM_BASE_URL is Gemini.
+        key = gemini_key or (llm_key if "generativelanguage.googleapis.com" in llm_base_url else "")
         return TransportConfig(
             dialect="gemini",
             provider_label="gemini",
-            model=_default_model("gemini-3.1-flash-lite"),
+            model=_default_model("gemini-3.8-flash"),
             api_key=key,
             base_url="https://generativelanguage.googleapis.com/v1beta",
             max_tokens=max_tokens,
@@ -549,7 +554,7 @@ def resolve_transport_config(model: Optional[str] = None) -> TransportConfig:
         return TransportConfig(
             dialect="anthropic",
             provider_label="deepseek" if is_deepseek else "anthropic",
-            model=_default_model("deepseek-chat" if is_deepseek else "claude-sonnet-4-6"),
+            model=_default_model("deepseek-flash" if is_deepseek else "claude-sonnet-4-6"),
             api_key=key,
             base_url=eff_url,
             max_tokens=max_tokens,

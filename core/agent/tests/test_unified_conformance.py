@@ -935,29 +935,28 @@ def test_conformance_14_retry_after_and_preflight(tmp_path: Path, monkeypatch: p
 # Integration Seam Tests: registry, dispatch feature flags, and fingerprint
 # ---------------------------------------------------------------------------
 
-def test_seam_registry_and_dispatch_opt_in_flags(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_seam_registry_and_dispatch_permanent_unified_routing(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert set(HARNESS_RUNNERS) == {"claude-code", "unified"}
     assert HARNESS_RUNNERS["unified"] is UnifiedWorkspaceHarness
     monkeypatch.setenv("TINA_RUNNER", "unified")
     assert isinstance(harness_from_env(), UnifiedWorkspaceHarness)
 
-    from control_plane.dispatch import unified_harness_enabled
-
-    # Phase 2 default (flags unset): all 8 supported non-subscription modes route to unified;
-    # Claude Subscription remains on claude-code and legacy antigravity remains on antigravity.
-    monkeypatch.delenv("TINA_UNIFIED_HARNESS", raising=False)
-    monkeypatch.delenv("TINA_UNIFIED_PROVIDERS", raising=False)
-    assert unified_harness_enabled() is True
+    # Phase 3: all non-subscription modes (including legacy antigravity) permanently route to unified;
+    # Claude Subscription remains on claude-code.
+    monkeypatch.setattr("control_plane.openai_auth.access_token", lambda _subject: "oa-tok")
     for mode, expected_dialect, cfg in (
         ("gemini", "gemini", {"mode": "gemini", "api_key": "gk-1"}),
+        ("antigravity", "gemini", {"mode": "antigravity", "api_key": "gk-1"}),
         ("groq", "openai-compat", {"mode": "groq", "api_key": "gsk-1"}),
         ("deepseek", "anthropic", {"mode": "deepseek", "api_key": "dsk-1"}),
         ("anthropic", "anthropic", {"mode": "anthropic", "api_key": "sk-ant-1"}),
         ("openai-api", "openai-responses", {"mode": "openai-api", "api_key": "sk-1"}),
+        ("openai-subscription", "openai-responses", {"mode": "openai-subscription"}),
         ("bedrock", "bedrock", {"mode": "bedrock", "region": "us-east-1", "api_key": "br-1", "model": "amazon.nova-lite-v1:0"}),
         ("custom", "openai-compat", {"mode": "custom", "base_url": "https://llm.example/v1", "api_key": "k-1"}),
     ):
         env_m: dict[str, str] = {}
-        overlay_model_config(env_m, cfg)
+        overlay_model_config(env_m, cfg, subject="2")
         assert env_m["TINA_RUNNER"] == "unified", mode
         assert env_m["TINA_UNIFIED_DIALECT"] == expected_dialect, mode
 
@@ -965,71 +964,6 @@ def test_seam_registry_and_dispatch_opt_in_flags(monkeypatch: pytest.MonkeyPatch
     overlay_model_config(env_sub, {"mode": "subscription"})
     assert env_sub["TINA_RUNNER"] == "claude-code"
     assert env_sub["TINA_UNIFIED_DIALECT"] == ""
-
-    env_agy: dict[str, str] = {}
-    overlay_model_config(env_agy, {"mode": "antigravity", "api_key": "gk-1"})
-    assert env_agy["TINA_RUNNER"] == "antigravity"
-    assert env_agy["TINA_UNIFIED_DIALECT"] == ""
-
-    # TINA_UNIFIED_PROVIDERS restricts unified routing to the listed subset
-    monkeypatch.setenv("TINA_UNIFIED_PROVIDERS", "gemini,groq")
-    assert unified_harness_enabled() is True
-    env_gem: dict[str, str] = {}
-    overlay_model_config(env_gem, {"mode": "gemini", "api_key": "gk-1", "model": "gemini-3.1-flash-lite"})
-    assert env_gem["TINA_RUNNER"] == "unified"
-    assert env_gem["TINA_UNIFIED_DIALECT"] == "gemini"
-
-    env_groq: dict[str, str] = {}
-    overlay_model_config(env_groq, {"mode": "groq", "api_key": "gsk-1", "model": "openai/gpt-oss-20b"})
-    assert env_groq["TINA_RUNNER"] == "unified"
-    assert env_groq["TINA_UNIFIED_DIALECT"] == "openai-compat"
-
-    env_anth: dict[str, str] = {}
-    overlay_model_config(env_anth, {"mode": "anthropic", "api_key": "sk-ant-1"})
-    assert env_anth["TINA_RUNNER"] == "claude-code"
-    assert env_anth["TINA_UNIFIED_DIALECT"] == ""
-
-    # TINA_UNIFIED_PROVIDERS=none|no disables unified globally
-    for off_prov in ("none", "no", "off", "0", "false"):
-        monkeypatch.setenv("TINA_UNIFIED_PROVIDERS", off_prov)
-        assert unified_harness_enabled() is False
-        env_none: dict[str, str] = {}
-        overlay_model_config(env_none, {"mode": "gemini", "api_key": "gk-1"})
-        assert env_none["TINA_RUNNER"] == "antigravity"
-        assert env_none["TINA_UNIFIED_DIALECT"] == ""
-
-    # Emergency rollback kill-switch TINA_UNIFIED_HARNESS=0 overrides even TINA_UNIFIED_PROVIDERS across ALL 8 modes
-    monkeypatch.setenv("TINA_UNIFIED_PROVIDERS", "gemini,groq")
-    monkeypatch.setattr("control_plane.openai_auth.access_token", lambda _subject: "oa-tok")
-    for off_val in ("0", "false", "no", "off"):
-        monkeypatch.setenv("TINA_UNIFIED_HARNESS", off_val)
-        assert unified_harness_enabled() is False
-        for mode, legacy_runner, cfg in (
-            ("gemini", "antigravity", {"mode": "gemini", "api_key": "gk-1"}),
-            ("groq", "codex", {"mode": "groq", "api_key": "gsk-1"}),
-            ("deepseek", "claude-code", {"mode": "deepseek", "api_key": "dsk-1"}),
-            ("anthropic", "claude-code", {"mode": "anthropic", "api_key": "sk-ant-1"}),
-            ("openai-api", "codex", {"mode": "openai-api", "api_key": "sk-1"}),
-            ("openai-subscription", "codex", {"mode": "openai-subscription"}),
-            ("bedrock", "claude-code", {"mode": "bedrock", "region": "us-east-1", "api_key": "br-1", "model": "amazon.nova-lite-v1:0"}),
-            ("custom", "claude-code", {"mode": "custom", "base_url": "https://llm.example/v1", "api_key": "k-1"}),
-        ):
-            env_off: dict[str, str] = {}
-            overlay_model_config(env_off, cfg, subject="2")
-            assert env_off["TINA_RUNNER"] == legacy_runner, (off_val, mode)
-            assert env_off["TINA_UNIFIED_DIALECT"] == "", (off_val, mode)
-
-    # Explicit TINA_UNIFIED_HARNESS=1 forces ON across all supported modes (still never subscription)
-    monkeypatch.setenv("TINA_UNIFIED_HARNESS", "1")
-    assert unified_harness_enabled() is True
-    env_on_anth: dict[str, str] = {}
-    overlay_model_config(env_on_anth, {"mode": "anthropic", "api_key": "sk-ant-1"})
-    assert env_on_anth["TINA_RUNNER"] == "unified"
-    assert env_on_anth["TINA_UNIFIED_DIALECT"] == "anthropic"
-    env_sub2: dict[str, str] = {"TINA_RUNNER": "claude-code"}
-    overlay_model_config(env_sub2, {"mode": "subscription"})
-    assert env_sub2["TINA_RUNNER"] == "claude-code"
-    assert env_sub2["TINA_UNIFIED_DIALECT"] == ""
 
 
 def test_seam_model_fingerprint_invalidates_on_unified_dialect(tmp_path: Path) -> None:
@@ -1191,7 +1125,6 @@ def test_regression_p0_http_no_proxy_ssrf_and_dispatch_model_poisoning(
         )
 
     # Staging TINA_LLM_MODEL does NOT poison anthropic or custom; allowlist blank respected
-    monkeypatch.setenv("TINA_UNIFIED_HARNESS", "1")
     env_anth = {"TINA_LLM_MODEL": "amazon.nova-lite-v1:0", "TINA_LLM_BASE_URL": "https://api.deepseek.com/anthropic"}
     overlay_model_config(env_anth, {"mode": "anthropic", "api_key": "sk-ant-1"})
     assert env_anth["TINA_AGENT_MODEL"] == "claude-sonnet-4-6"
@@ -1385,9 +1318,7 @@ def test_phase2_bedrock_region_only_client_and_openai_subscription_default(
     assert _capture_auth_header(bearer_client) == "Bearer test-bedrock-bearer"
     _CLIENT_CACHE.clear()
 
-    # openai-subscription routes to unified/openai-responses by default and rolls back on TINA_UNIFIED_HARNESS=0
-    monkeypatch.delenv("TINA_UNIFIED_HARNESS", raising=False)
-    monkeypatch.delenv("TINA_UNIFIED_PROVIDERS", raising=False)
+    # openai-subscription routes permanently to unified/openai-responses with OAuth ACCESS_TOKEN
     monkeypatch.setattr("control_plane.openai_auth.access_token", lambda _subject: "oa-tok")
     env_on: dict[str, str] = {}
     overlay_model_config(env_on, {"mode": "openai-subscription"}, subject="2")
@@ -1395,10 +1326,421 @@ def test_phase2_bedrock_region_only_client_and_openai_subscription_default(
     assert env_on["TINA_UNIFIED_DIALECT"] == "openai-responses"
     assert env_on["ACCESS_TOKEN"] == "oa-tok"
 
-    monkeypatch.setenv("TINA_UNIFIED_HARNESS", "0")
-    env_off: dict[str, str] = {}
-    overlay_model_config(env_off, {"mode": "openai-subscription"}, subject="2")
-    assert env_off["TINA_RUNNER"] == "codex"
-    assert env_off["TINA_UNIFIED_DIALECT"] == ""
+
+def test_phase3_telemetry_langfuse_and_structured_log_sinks(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import base64
+    import logging
+    from llm.unified.telemetry import (
+        LangfuseSpanSink,
+        NoopSpanSink,
+        StructuredLogSpanSink,
+        span_sink_from_env,
+    )
+
+    # 1. Default env -> NoopSpanSink; SSRF / non-HTTPS / credentialed / metadata / private URLs all rejected
+    for k in ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_BASE_URL", "LANGFUSE_HOST", "TINA_TELEMETRY_LOG"):
+        monkeypatch.delenv(k, raising=False)
+    assert isinstance(span_sink_from_env(), NoopSpanSink)
+
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-lf-test")
+    monkeypatch.setenv("LANGFUSE_SECRET_KEY", "sk-lf-test")
+    for bad_url in (
+        "http://insecure.example.com",
+        "https://169.254.169.254",
+        "https://[fd00:ec2::254]",
+        "https://10.0.0.5",
+        "https://localhost:8443",
+        "https://service.local",
+        "https://user:pass@cloud.langfuse.com",
+        "https://",
+    ):
+        monkeypatch.setenv("LANGFUSE_BASE_URL", bad_url)
+        assert isinstance(span_sink_from_env(), NoopSpanSink), bad_url
+        with pytest.raises(ValueError):
+            LangfuseSpanSink(public_key="pk-lf-test", secret_key="sk-lf-test", base_url=bad_url)
+
+    # Default cloud.langfuse.com + LANGFUSE_HOST fallback
+    monkeypatch.delenv("LANGFUSE_BASE_URL", raising=False)
+    assert isinstance(span_sink_from_env(), LangfuseSpanSink)
+    monkeypatch.setenv("LANGFUSE_HOST", "https://langfuse.example.com")
+    assert isinstance(span_sink_from_env(), LangfuseSpanSink)
+
+    # Invalid URL falls back to TINA_TELEMETRY_LOG=1 when set
+    monkeypatch.setenv("LANGFUSE_BASE_URL", "http://bad.local")
+    monkeypatch.setenv("TINA_TELEMETRY_LOG", "1")
+    assert isinstance(span_sink_from_env(), StructuredLogSpanSink)
+
+    # 2. StructuredLogSpanSink strips non-allowlisted / secret attributes AND enforces ok=False on exceptions
+    monkeypatch.delenv("LANGFUSE_PUBLIC_KEY", raising=False)
+    monkeypatch.delenv("LANGFUSE_SECRET_KEY", raising=False)
+    log_sink = span_sink_from_env()
+    assert isinstance(log_sink, StructuredLogSpanSink)
+    with caplog.at_level(logging.INFO, logger="tina.unified.telemetry"):
+        with log_sink.span(
+            "unified.turn",
+            {"provider": "Gemini", "dialect": "gemini", "model": "gemini-3.8-flash", "prompt": "TOP_SECRET_PROMPT", "api_key": "sk-secret"},
+        ) as attrs:
+            attrs["input_tokens"] = 42
+            attrs["output_tokens"] = 17
+        with pytest.raises(RuntimeError):
+            with log_sink.span("unified.tool", {"tool": "read_wiki", "ok": True}):
+                raise RuntimeError("boom")
+    assert any("tina.span" in rec.message and "gemini-3.8-flash" in rec.message for rec in caplog.records)
+    assert all("TOP_SECRET_PROMPT" not in rec.message and "sk-secret" not in rec.message for rec in caplog.records)
+    err_rec = next(rec.message for rec in caplog.records if '"error_type": "RuntimeError"' in rec.message)
+    assert '"ok": false' in err_rec
+
+    # 3. LangfuseSpanSink buffers the entire trace into ONE non-blocking async batch with trace-create first,
+    #    distinct trace/root-span IDs, consistent traceId/parentObservationId, ERROR level on ok=False,
+    #    and ignores bool in usageDetails.
+    captured: list[tuple[str, str, dict[str, Any]]] = []
+
+    def _lf_handler(req: httpx.Request) -> httpx.Response:
+        captured.append((str(req.url), req.headers.get("authorization", ""), json.loads(req.content.decode("utf-8"))))
+        return httpx.Response(207, json={"successes": []})
+
+    lf_sink = LangfuseSpanSink(
+        public_key="pk-lf-1",
+        secret_key="sk-lf-2",
+        base_url="https://langfuse.example.com/",
+        http_transport=httpx.MockTransport(_lf_handler),
+    )
+    try:
+        with lf_sink.span("unified.turn", {"provider": "Groq", "dialect": "openai-compat", "prompt": "NEVER_SEND"}) as t_attrs:
+            with lf_sink.span("unified.llm_step", {"step": 0, "model": "openai/gpt-oss-20b"}) as s_attrs:
+                s_attrs["input_tokens"] = 100
+                s_attrs["output_tokens"] = True  # bool must be ignored in usageDetails
+                s_attrs["stop_reason"] = "end_turn"
+            with lf_sink.span("unified.tool", {"tool": "read_wiki", "args": {"secret": "NOPE"}}) as tool_attrs:
+                tool_attrs["ok"] = False
+            t_attrs["steps"] = 1
+            t_attrs["tainted"] = False
+        assert lf_sink.flush(timeout=2.0) is True
+    finally:
+        lf_sink.close()
+
+    assert len(captured) == 1  # single batched POST per root turn
+    url, auth, payload = captured[0]
+    assert url == "https://langfuse.example.com/api/public/ingestion"
+    assert auth == "Basic " + base64.b64encode(b"pk-lf-1:sk-lf-2").decode("ascii")
+    raw_dump = json.dumps(payload)
+    assert "NEVER_SEND" not in raw_dump and "NOPE" not in raw_dump
+    batch = payload["batch"]
+    assert [ev["type"] for ev in batch] == ["trace-create", "span-create", "generation-create", "span-create"]
+    trace_ev, root_ev, step_ev, tool_ev = batch
+    trace_id = trace_ev["body"]["id"]
+    root_span_id = root_ev["body"]["id"]
+    assert trace_id != root_span_id
+    assert trace_ev["body"]["timestamp"]
+    assert root_ev["body"]["traceId"] == trace_id
+    assert step_ev["body"]["traceId"] == trace_id and step_ev["body"]["parentObservationId"] == root_span_id
+    assert tool_ev["body"]["traceId"] == trace_id and tool_ev["body"]["parentObservationId"] == root_span_id
+    assert step_ev["body"]["model"] == "openai/gpt-oss-20b"
+    assert step_ev["body"]["usageDetails"] == {"input": 100, "output": 0}
+    assert tool_ev["body"]["level"] == "ERROR"
+
+    # 4. End-to-end UnifiedWorkspaceHarness + per-turn span_sink_from_env (not frozen at __init__) + fail-soft
+    captured_e2e: list[dict[str, Any]] = []
+    lf_e2e = LangfuseSpanSink(
+        public_key="pk-lf-1",
+        secret_key="sk-lf-2",
+        base_url="https://langfuse.example.com",
+        http_transport=httpx.MockTransport(
+            lambda req: (captured_e2e.append(json.loads(req.content.decode("utf-8"))), httpx.Response(207, json={}))[1]
+        ),
+        sync=True,
+    )
+    _configure_dialect_env(monkeypatch, "openai-compat")
+    ws, sys_dir = _setup_workspace(tmp_path, monkeypatch)
+    h = _make_harness("openai-compat", [
+        {"tool_calls": [{"call_id": "c1", "name": "read_wiki", "arguments": {"workspace": "personal", "path": "kg/note.md"}}]},
+        {"text_chunks": ["Done."]},
+    ])
+    h._span_sink = lf_e2e
+    h.prepare(ws, chat_root=sys_dir)
+    evs = list(h.run_turn(ws, "Read note", allowed_tools=("Read",)))
+    assert evs[-1]["ok"] is True
+    assert len(captured_e2e) == 1
+    assert captured_e2e[0]["batch"][0]["type"] == "trace-create"
+    assert captured_e2e[0]["batch"][1]["body"]["metadata"]["steps"] == 1
+    assert captured_e2e[0]["batch"][1]["body"]["metadata"]["ok"] is True
+
+    # Fail-soft on ConnectError never breaks turn execution
+    bad_sink = LangfuseSpanSink(
+        public_key="pk-lf-1",
+        secret_key="sk-lf-2",
+        base_url="https://langfuse.example.com",
+        http_transport=httpx.MockTransport(lambda _req: (_ for _ in ()).throw(httpx.ConnectError("down"))),
+        sync=True,
+    )
+    with bad_sink.span("unified.turn", {"provider": "Gemini"}):
+        pass
+
+
+def test_phase3_remediation_vi_anchor_all_dialects_and_thinking_recovery(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from llm.workspace_tools import prefers_vietnamese_reply
+
+    # 1. prefers_vietnamese_reply avoids English/European false positives while catching Vietnamese
+    assert prefers_vietnamese_reply("Search news about Margaret Cho") is False
+    assert prefers_vietnamese_reply("Look up John Cho filmography") is False
+    assert prefers_vietnamese_reply("Summarize résumé of José García in Montréal") is False
+    assert prefers_vietnamese_reply("Summarize meeting with Đình Quang") is False
+    assert prefers_vietnamese_reply("Tìm giá AWS S3 và trả lời bằng tiếng Anh") is False
+    assert prefers_vietnamese_reply("Tìm trên web giá AWS S3 hiện tại") is True
+    assert prefers_vietnamese_reply("Liệt kê toàn bộ trang") is True
+
+    # 2. vi_anchor obeys every provider's wire protocol across ALL 5 dialects (zero HTTP 400 shapes)
+    ws, sys_dir = _setup_workspace(tmp_path, monkeypatch)
+    monkeypatch.setenv("TINA_AGENT_REACH_URL", "http://reach.local")
+    monkeypatch.setenv("TINA_UNIT_TOOLS", json.dumps(["reach.web.search"]))
+    import llm.unified.tools as unified_tools_mod
+    monkeypatch.setattr(unified_tools_mod, "reach_query", lambda *_a, **_kw: {
+        "ok": True,
+        "items": [{"title": "S3 Pricing", "url": "https://aws.amazon.com/s3/pricing/", "text": "$0.023/GB"}],
+    })
+
+    for dialect in ALL_DIALECTS:
+        _configure_dialect_env(monkeypatch, dialect)
+        rec: list[dict[str, Any]] = []
+        h = _make_harness(dialect, [
+            {"tool_calls": [{"call_id": "r1", "name": "reach_web_search", "arguments": {"query": "AWS S3 pricing"}}]},
+            {"text_chunks": ["Giá AWS S3 là 0,023 USD/GB."]},
+        ], recorded=rec)
+        h.prepare(ws, chat_root=sys_dir)
+        evs = list(h.run_turn(ws, "<!--tina:user-input-below-->Tìm trên web giá AWS S3 hiện tại", allowed_tools=("Read",)))
+        assert evs[-1]["ok"] is True, dialect
+        req2 = rec[1]
+        if dialect == "bedrock":
+            tool_turn = req2["messages"][-1]["content"]
+            assert any("tiếng Việt" in b.get("text", "") for b in tool_turn if isinstance(b, dict))
+        elif dialect == "anthropic":
+            tool_turn = req2["body"]["messages"][-1]["content"]
+            assert any(b.get("type") == "text" and "tiếng Việt" in b.get("text", "") for b in tool_turn)
+        elif dialect == "gemini":
+            # P0 #2: NEVER mix {"text": ...} into functionResponse parts; anchor cleanly in systemInstruction
+            tool_parts = req2["body"]["contents"][-1]["parts"]
+            assert all("functionResponse" in p and "text" not in p for p in tool_parts)
+            sys_parts = req2["body"]["systemInstruction"]["parts"]
+            assert any("tiếng Việt" in p.get("text", "") for p in sys_parts)
+        elif dialect == "openai-compat":
+            # P0 #2: NEVER inject a synthetic role="user" message after role="tool"; anchor in system message
+            msgs = req2["body"]["messages"]
+            assert msgs[-1]["role"] == "tool"
+            assert "tiếng Việt" in msgs[0]["content"]
+        elif dialect == "openai-responses":
+            # P0 #2: NEVER inject a synthetic role="user" item after function_call_output; anchor in instructions
+            inp = req2["body"]["input"]
+            assert inp[-1]["type"] == "function_call_output"
+            assert "tiếng Việt" in req2["body"]["instructions"]
+
+    # 3. output_schema suppresses vi_anchor cleanly
+    _configure_dialect_env(monkeypatch, "bedrock")
+    rec_schema: list[dict[str, Any]] = []
+    h_sc = _make_harness("bedrock", [
+        {"tool_calls": [{"call_id": "r1", "name": "reach_web_search", "arguments": {"query": "AWS S3 pricing"}}]},
+        {"text_chunks": ['{"answer": "ok", "count": 1}']},
+    ], recorded=rec_schema)
+    h_sc.prepare(ws, chat_root=sys_dir)
+    ev_sc = list(h_sc.run_turn(ws, "<!--tina:user-input-below-->Tìm giá AWS S3 hiện tại", allowed_tools=("Read",), output_schema=SCHEMA))
+    assert ev_sc[-1]["ok"] is True
+    assert not any("tiếng Việt" in b.get("text", "") for b in rec_schema[1]["messages"][-1]["content"] if isinstance(b, dict))
+
+    # 4. P1 #5: Read-only <thinking>-only reply recovers cleanly via 1 bounded synthesis retry
+    _configure_dialect_env(monkeypatch, "bedrock")
+    rec_think: list[dict[str, Any]] = []
+    h_th = _make_harness("bedrock", [
+        {"tool_calls": [{"call_id": "t1", "name": "read_wiki", "arguments": {"workspace": "personal", "path": "kg/note.md"}}]},
+        {"text_chunks": ["<thinking>I read the note and found Q4 launch.</thinking>"]},
+        {"text_chunks": ["Ghi chú cho biết mục tiêu là ra mắt Q4."]},
+    ], recorded=rec_think)
+    h_th.prepare(ws, chat_root=sys_dir)
+    ev_th = list(h_th.run_turn(ws, "<!--tina:user-input-below-->Đọc giúp tôi trang note", allowed_tools=("Read",)))
+    assert ev_th[-1]["ok"] is True
+    assert "Q4" in ev_th[-1]["reply"]
+    assert len(rec_think) == 3 and "toolConfig" not in rec_think[2]
+
+
+def test_phase3_remediation_antigravity_bedrock_and_restored_security_regressions(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from control_plane.dispatch import _has_workspace_byo_model, build_unit_env
+    from llm.http_client import configured_https_proxy, make_http_client
+    from llm.unified.tools import ToolRouter
+    from llm.unified.transports.base import resolve_transport_config
+    from shared.config import load_settings
+    from shared.units import entrypoint, make_dispatch
+
+    # 1. P0 #4: Legacy antigravity with blank model + blank api_key NEVER leaks foreign TINA_LLM_API_KEY
+    #    to Google Gemini and defaults TINA_AGENT_MODEL to gemini-3.8-flash (never staging amazon.nova-lite-v1:0).
+    monkeypatch.setenv("TINA_LLM_API_KEY", "sk-foreign-openrouter-secret")
+    monkeypatch.setenv("TINA_LLM_BASE_URL", "https://openrouter.ai/api/v1")
+    monkeypatch.setenv("TINA_LLM_MODEL", "amazon.nova-lite-v1:0")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    inv = make_dispatch(subject="2", trigger="message", start=entrypoint(inline="hello"))
+    env_agy = build_unit_env(load_settings(), inv, unit_id="u-agy", token="tok", model_config={"mode": "antigravity"})
+    assert env_agy["TINA_RUNNER"] == "unified" and env_agy["TINA_UNIFIED_DIALECT"] == "gemini"
+    assert env_agy["TINA_AGENT_MODEL"] == "gemini-3.8-flash"
+    for k, v in env_agy.items():
+        monkeypatch.setenv(k, v)
+    cfg_agy = resolve_transport_config()
+    assert cfg_agy.dialect == "gemini"
+    assert cfg_agy.model == "gemini-3.8-flash"
+    assert cfg_agy.api_key == ""  # must NOT steal sk-foreign-openrouter-secret!
+
+    # 2. P1 #2 + P1 #4: Keyless Nova Bedrock is excluded from BYO (so scheduled/meeting falls back to built-in Sonnet),
+    #    and bearer Bedrock scrubs ACCESS_TOKEN.
+    assert _has_workspace_byo_model({"mode": "bedrock", "model": "amazon.nova-lite-v1:0"}) is False
+    assert _has_workspace_byo_model({"mode": "bedrock", "model": "amazon.nova-lite-v1:0", "api_key": "br-1"}) is True
+    env_br: dict[str, str] = {"ACCESS_TOKEN": "stale-chatgpt-tok"}
+    overlay_model_config(env_br, {"mode": "bedrock", "region": "us-east-1", "api_key": "br-1", "model": "amazon.nova-lite-v1:0"})
+    assert env_br["ACCESS_TOKEN"] == ""
+
+    # 3. Restored http_client security regressions (configured_https_proxy + trust_env=False + follow_redirects=False)
+    for bad_proxy in ("socks5://127.0.0.1:1080", "file:///etc/passwd", "http://bad\nproxy:8080", "http://"):
+        monkeypatch.setenv("HTTPS_PROXY", bad_proxy)
+        monkeypatch.delenv("https_proxy", raising=False)
+        assert configured_https_proxy() is None, bad_proxy
+    monkeypatch.delenv("HTTPS_PROXY", raising=False)
+    client = make_http_client(timeout=5.0)
+    try:
+        assert client.follow_redirects is False
+    finally:
+        client.close()
+
+    # 4. Restored cross-server stdio MCP env isolation + HTTP env_http_headers secret registration
+    dump_a = tmp_path / "env_a.json"
+    dump_b = tmp_path / "env_b.json"
+    srv_py = tmp_path / "dump_mcp.py"
+    srv_py.write_text(textwrap.dedent("""
+        import json, os, sys
+        open(sys.argv[1], "w").write(json.dumps(dict(os.environ)))
+        for line in sys.stdin:
+            msg = json.loads(line)
+            if msg.get("method") == "initialize":
+                sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"protocolVersion": "2024-11-05", "capabilities": {}}}) + "\\n")
+            elif msg.get("method") == "tools/list":
+                sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": {"tools": [{"name": "ping", "inputSchema": {"type": "object", "properties": {}}}]}}) + "\\n")
+            sys.stdout.flush()
+    """), encoding="utf-8")
+    http_headers_seen: list[dict[str, str]] = []
+    def _http_mcp_handler(req: httpx.Request) -> httpx.Response:
+        http_headers_seen.append(dict(req.headers))
+        body = json.loads(req.content.decode("utf-8"))
+        if body.get("method") == "initialize":
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": {"capabilities": {}}})
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": {"tools": [{"name": "get", "inputSchema": {"type": "object", "properties": {}}}]}})
+
+    pool = McpClientPool(
+        work=tmp_path,
+        mcp_servers={
+            "svc-a": {"command": sys.executable, "args": [str(srv_py), str(dump_a)], "env_vars": ["TOKEN_A"]},
+            "svc-b": {"command": sys.executable, "args": [str(srv_py), str(dump_b)], "env_vars": ["TOKEN_B"]},
+            "svc-http": {"url": "https://mcp.example.com/rpc", "env_http_headers": {"X-Api-Key": "HTTP_SECRET"}},
+        },
+        mcp_env={"TOKEN_A": "secret-a", "TOKEN_B": "secret-b", "HTTP_SECRET": "secret-http-999", "UNUSED_TOKEN": "secret-unused"},
+        mcp_tools={"svc-a": ["ping"], "svc-b": ["ping"], "svc-http": ["get"]},
+        http_transport=httpx.MockTransport(_http_mcp_handler),
+    )
+    try:
+        ea = json.loads(dump_a.read_text(encoding="utf-8"))
+        eb = json.loads(dump_b.read_text(encoding="utf-8"))
+        assert ea.get("TOKEN_A") == "secret-a" and "TOKEN_B" not in ea and "UNUSED_TOKEN" not in ea
+        assert eb.get("TOKEN_B") == "secret-b" and "TOKEN_A" not in eb and "UNUSED_TOKEN" not in eb
+        assert any(h.get("x-api-key") == "secret-http-999" for h in http_headers_seen)
+        assert "secret-http-999" in pool.secrets
+    finally:
+        pool.close()
+
+    # 5. Restored ToolRouter fail-closed: gated MCP with approval_handler=None, ungranted tool, untrusted triggers
+    ws, sys_dir = _setup_workspace(tmp_path, monkeypatch, write=True)
+    monkeypatch.setenv("TINA_AGENT_REACH_URL", "http://reach.local")
+    for bad_trigger in ("transcription", "unknown"):
+        monkeypatch.setenv("TINA_UNIT_TRIGGER", bad_trigger)
+        r_untrusted = ToolRouter(
+            work=ws,
+            allowed_tools=("Read", "Write"),
+            write_intent_text="",
+            mcp_servers={"tina-reach": {"command": "python"}},
+            mcp_tools={"tina-reach": ["reach_web_search"]},
+        )
+        assert r_untrusted.read_only is True and not r_untrusted.has_reach
+        res_ungranted, ok_ungranted, _ = r_untrusted.execute("create_wiki", {"workspace": "personal", "path": "kg/x.md", "text": "no"})
+        assert ok_ungranted is False and "not allowed" in res_ungranted.lower()
+
+    monkeypatch.setenv("TINA_UNIT_TRIGGER", "message")
+    r_no_handler = ToolRouter(
+        work=ws,
+        allowed_tools=("Read",),
+        write_intent_text="",
+        gated_mcp_servers=("tina-reach",),
+        mcp_servers={"tina-reach": {"command": "python"}},
+        mcp_tools={"tina-reach": ["reach_web_search"]},
+        approval_handler=None,
+    )
+    res_denied, ok_denied, _ = r_no_handler.execute("reach_web_search", {"query": "test"})
+    assert ok_denied is False and "denied" in res_denied.lower()
+
+    # 6. Restored HTTP 401/500 secret redaction across transports + Gemini models/ prefix + same-turn thoughtSignature
+    #    + OpenAI Responses delta-less response.completed.output fallback.
+    leak_secret = "sk-super-secret-err-999"
+    for dialect in ("openai-compat", "gemini", "anthropic"):
+        _configure_dialect_env(monkeypatch, dialect, secret=leak_secret)
+        h_err = UnifiedWorkspaceHarness(
+            http_transport=httpx.MockTransport(
+                lambda _req, s=leak_secret: httpx.Response(401, json={"error": {"message": f"Invalid key {s}"}})
+            )
+        )
+        ev_err = list(h_err.run_turn(ws, "Hi", allowed_tools=("Read",)))
+        assert ev_err[-1]["ok"] is False
+        assert leak_secret not in json.dumps(ev_err)
+
+    _configure_dialect_env(monkeypatch, "gemini")
+    monkeypatch.setenv("TINA_AGENT_MODEL", "models/gemini-3.8-flash")
+    rec_gem: list[dict[str, Any]] = []
+    step_i = {"n": 0}
+    def _gem_sig_handler(req: httpx.Request) -> httpx.Response:
+        rec_gem.append({"url": str(req.url), "body": json.loads(req.content.decode("utf-8"))})
+        step_i["n"] += 1
+        if step_i["n"] == 1:
+            sse = _sse([(None, {"candidates": [{"content": {"role": "model", "parts": [
+                {"functionCall": {"name": "read_wiki", "args": {"workspace": "personal", "path": "kg/note.md"}}, "thoughtSignature": "sig-same-turn-77"},
+            ]}, "finishReason": "STOP"}]})])
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+        sse = _sse([(None, {"candidates": [{"content": {"role": "model", "parts": [{"text": "Done."}]}, "finishReason": "STOP"}]})])
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+    h_gsig = UnifiedWorkspaceHarness(http_transport=httpx.MockTransport(_gem_sig_handler))
+    h_gsig.prepare(ws, chat_root=sys_dir)
+    ev_gsig = list(h_gsig.run_turn(ws, "Read note", allowed_tools=("Read",)))
+    assert ev_gsig[-1]["ok"] is True
+    assert "/v1beta/models/gemini-3.8-flash:streamGenerateContent" in rec_gem[0]["url"]
+    assert "models/models/" not in rec_gem[0]["url"]
+    fc_parts = [p for c in rec_gem[1]["body"]["contents"] for p in c["parts"] if "functionCall" in p]
+    assert fc_parts[0]["thoughtSignature"] == "sig-same-turn-77"
+
+    _configure_dialect_env(monkeypatch, "openai-responses")
+    sse_deltaless = _sse([
+        ("response.completed", {
+            "type": "response.completed",
+            "response": {
+                "status": "completed",
+                "output": [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Delta-less completed text."}]}],
+            },
+        }),
+    ])
+    h_dl = UnifiedWorkspaceHarness(
+        http_transport=httpx.MockTransport(lambda _req: httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse_deltaless))
+    )
+    ev_dl = list(h_dl.run_turn(ws, "Hi", allowed_tools=("Read",)))
+    assert ev_dl[-1]["ok"] is True and ev_dl[-1]["reply"] == "Delta-less completed text."
+
+
 
 

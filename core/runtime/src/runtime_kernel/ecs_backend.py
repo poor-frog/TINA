@@ -34,7 +34,9 @@ _WORKSPACE_ALLOWED_ENV_FIELDS = frozenset({
     "ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL",
     "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL",
     "CLAUDE_CODE_USE_BEDROCK", "AWS_REGION", "AWS_DEFAULT_REGION", "AWS_BEARER_TOKEN_BEDROCK",
-    "GEMINI_API_KEY", "TINA_ANTIGRAVITY_AUTH_MODE", "TINA_ANTIGRAVITY_TERMS_ACKNOWLEDGED",
+    "GEMINI_API_KEY",
+    "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_BASE_URL", "LANGFUSE_HOST",
+    "TINA_TELEMETRY_LOG",
 })
 
 
@@ -44,6 +46,8 @@ _NOVA_FIELDS = frozenset({
     "TINA_CHAT_SESSION", "TINA_TURN_NONCE", "TINA_RUNNER", "TINA_UNIFIED_DIALECT",
     "TINA_LLM_PROVIDER", "TINA_PRINCIPAL_NAME", "TINA_PRINCIPAL_EMAIL",
     "TINA_AGENT_REACH_URL", "TINA_UNIT_TOOLS",
+    "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_BASE_URL", "LANGFUSE_HOST",
+    "TINA_TELEMETRY_LOG",
 })
 _NOVA_MODEL = "amazon.nova-lite-v1:0"
 
@@ -52,8 +56,6 @@ def _validate_workspace_runner(env: dict[str, str], *, allow_multi_provider: boo
     runner = env.get("TINA_RUNNER", "")
     codex_mode = env.get("TINA_CODEX_AUTH_MODE", "")
     dialect = (env.get("TINA_UNIFIED_DIALECT") or "").strip().lower()
-    if runner == "codex" and codex_mode == "chatgpt-plan":
-        return
     if runner == "unified" and dialect == "openai-responses" and codex_mode == "chatgpt-plan" and env.get("ACCESS_TOKEN"):
         return
     if not allow_multi_provider:
@@ -70,7 +72,10 @@ def _validate_workspace_runner(env: dict[str, str], *, allow_multi_provider: boo
                 return
             raise ValueError("Staging workspace unified OpenAI-compatible runner requires HTTPS base URL (and API key for Groq)")
         if dialect == "gemini":
-            if env.get("GEMINI_API_KEY") or env.get("TINA_LLM_API_KEY"):
+            llm_base = (env.get("TINA_LLM_BASE_URL") or "").strip()
+            if env.get("GEMINI_API_KEY") or (
+                env.get("TINA_LLM_API_KEY") and "generativelanguage.googleapis.com" in llm_base
+            ):
                 return
             raise ValueError("Staging workspace unified Gemini runner requires a Gemini API key")
         if dialect == "anthropic":
@@ -87,12 +92,6 @@ def _validate_workspace_runner(env: dict[str, str], *, allow_multi_provider: boo
                 return
             raise ValueError("Staging workspace unified Bedrock runner requires Bedrock configuration")
         raise ValueError("Unsupported staging workspace unified dialect")
-    if runner == "codex":
-        if codex_mode == "api-key" and env.get("OPENAI_API_KEY"):
-            return
-        if codex_mode == "groq" and env.get("TINA_LLM_API_KEY"):
-            return
-        raise ValueError("Staging workspace Codex runner requires valid credentials")
     if runner == "claude-code":
         base_url = (env.get("ANTHROPIC_BASE_URL") or "").strip()
         if base_url and not base_url.startswith("https://"):
@@ -104,10 +103,6 @@ def _validate_workspace_runner(env: dict[str, str], *, allow_multi_provider: boo
                 or base_url.startswith("https://")):
             return
         raise ValueError("Staging workspace Claude runner requires Bedrock, API credentials, or HTTPS custom endpoint")
-    if runner == "antigravity":
-        if env.get("GEMINI_API_KEY"):
-            return
-        raise ValueError("Staging workspace Antigravity runner requires a Gemini API key")
     raise ValueError("Unsupported staging workspace runner")
 
 
@@ -307,13 +302,10 @@ class ECSBackend:
         if env.get("TINA_WORKSPACE_ATTEMPT"):
             allow_multi = self.dynamic_workspace is not None or self.s3_workspace is not None
             native_nova = (
-                env.get("TINA_RUNNER") == "bedrock-workspace"
-                or (
-                    env.get("TINA_RUNNER") == "unified"
-                    and (env.get("TINA_UNIFIED_DIALECT") or "").strip().lower() == "bedrock"
-                    and env.get("TINA_AGENT_MODEL") == _NOVA_MODEL
-                    and not (env.get("AWS_BEARER_TOKEN_BEDROCK") or "").strip()
-                )
+                env.get("TINA_RUNNER") == "unified"
+                and (env.get("TINA_UNIFIED_DIALECT") or "").strip().lower() == "bedrock"
+                and env.get("TINA_AGENT_MODEL") == _NOVA_MODEL
+                and not (env.get("AWS_BEARER_TOKEN_BEDROCK") or "").strip()
             )
             if not native_nova:
                 _validate_workspace_runner(env, allow_multi_provider=allow_multi)
@@ -368,7 +360,7 @@ class ECSBackend:
                     env = {k: v for k, v in env.items() if k in _NOVA_FIELDS}
                     env["TINA_AGENT_MODEL"] = _NOVA_MODEL
                 env.setdefault("HOME", f"/workspaces/_system/{task.owner}")
-                if env.get("TINA_RUNNER") in ("codex", "unified") and env.get("TINA_CODEX_AUTH_MODE") == "chatgpt-plan":
+                if env.get("TINA_RUNNER") == "unified" and env.get("TINA_CODEX_AUTH_MODE") == "chatgpt-plan":
                     env.setdefault("TINA_AGENT_MODEL", "gpt-6-luna")
                 unit_tools = _allowed_workspace_unit_tools(env, native_nova=native_nova)
                 env.update(TINA_IDLE_TIMEOUT_SEC=_workspace_idle_timeout_sec(), TINA_WORKSPACE_STREAM_SIDECAR="1",
@@ -396,7 +388,7 @@ class ECSBackend:
                 key = f"{self._prefix}workspace/{task.owner}/{attempt_token}.env"
                 sidecar = [{"name": "stream", "environment": [{"name": "TINA_UNIT_ID", "value": workload_id}]}]
                 env = {k: v for k, v in env.items() if k in _WORKSPACE_ALLOWED_ENV_FIELDS and v != ""}
-                if env.get("TINA_RUNNER") in ("codex", "unified") and env.get("TINA_CODEX_AUTH_MODE") == "chatgpt-plan":
+                if env.get("TINA_RUNNER") == "unified" and env.get("TINA_CODEX_AUTH_MODE") == "chatgpt-plan":
                     env.setdefault("TINA_AGENT_MODEL", "gpt-6-luna")
                 env.update(TINA_IDLE_TIMEOUT_SEC=_workspace_idle_timeout_sec(),
                            TINA_WORKSPACE_STREAM_SIDECAR="1", TINA_UNIT_TOOLS="[]")

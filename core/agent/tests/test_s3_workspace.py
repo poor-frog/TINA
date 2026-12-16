@@ -379,11 +379,36 @@ def test_workspace_stream_pins_live_meeting_topics_and_rejects_foreign_keys():
         ws.set("proc:meeting:99:cursor", "1-0")
 
 
+def _bedrock_stream_reply(content: list[dict], *, stop_reason: str = "end_turn") -> dict:
+    """Convert Bedrock Converse content blocks into a Bedrock ConverseStream event stream."""
+    events: list[dict] = []
+    for idx, block in enumerate(content):
+        if "text" in block:
+            events.append({"contentBlockStart": {"contentBlockIndex": idx, "start": {}}})
+            events.append({"contentBlockDelta": {"contentBlockIndex": idx, "delta": {"text": block["text"]}}})
+            events.append({"contentBlockStop": {"contentBlockIndex": idx}})
+        elif "toolUse" in block:
+            tu = block["toolUse"]
+            events.append({"contentBlockStart": {
+                "contentBlockIndex": idx,
+                "start": {"toolUse": {"toolUseId": tu["toolUseId"], "name": tu["name"]}},
+            }})
+            events.append({"contentBlockDelta": {
+                "contentBlockIndex": idx,
+                "delta": {"toolUse": {"input": json.dumps(tu.get("input") or {}, ensure_ascii=False)}},
+            }})
+            events.append({"contentBlockStop": {"contentBlockIndex": idx}})
+    events.append({"messageStop": {"stopReason": stop_reason}})
+    events.append({"metadata": {"usage": {"inputTokens": 12, "outputTokens": 6}}})
+    return {"stream": events}
+
+
 def test_nova_bedrock_workspace_supports_agent_reach_and_readonly_global(tmp_path, monkeypatch):
-    from types import SimpleNamespace
     from control_plane.dispatch import _has_workspace_byo_model, overlay_model_config
     from control_plane.system_mounts import ensure_global_workspace
-    from llm import agent_reach, bedrock_workspace
+    from llm import agent_reach
+    from llm.unified.harness import UnifiedWorkspaceHarness
+    from llm.workspace_tools import execute_wiki_tool
 
     gdir = ensure_global_workspace(tmp_path / "_global")
     pdir = tmp_path / "5"
@@ -393,6 +418,9 @@ def test_nova_bedrock_workspace_supports_agent_reach_and_readonly_global(tmp_pat
     (pdir / "agents").mkdir(parents=True)
     (pdir / "agents" / "meeting.md").write_text("internal", encoding="utf-8")
 
+    monkeypatch.setenv("TINA_UNIFIED_DIALECT", "bedrock")
+    monkeypatch.setenv("AWS_REGION", "us-east-1")
+    monkeypatch.setenv("TINA_AGENT_MODEL", "amazon.nova-lite-v1:0")
     monkeypatch.setenv("TINA_AGENT_REACH_URL", "http://agent-reach.tina-staging.local:8080")
     monkeypatch.setenv("TINA_UNIT_TOOLS", json.dumps(["reach.web.search", "reach.github.read"]))
     monkeypatch.setenv("TINA_MOUNTS", json.dumps([
@@ -400,30 +428,30 @@ def test_nova_bedrock_workspace_supports_agent_reach_and_readonly_global(tmp_pat
         {"slug": "personal", "path": str(pdir), "role": "private", "write": True},
     ]))
 
-    # Direct _wiki_tool checks: seeded _global docs/README/CLAUDE/mail are readable; writes to _global
+    # Direct execute_wiki_tool checks: seeded _global docs/README/CLAUDE/mail are readable; writes to _global
     # and non-Knowledge reads (policy/, agents/, CLAUDE.md, dotfiles) on personal mounts are strictly denied.
     mounts_map = {
         "_global": {"slug": "_global", "path": str(gdir), "role": "global", "write": False},
         "personal": {"slug": "personal", "path": str(pdir), "role": "private", "write": True},
     }
-    assert "TINA" in bedrock_workspace._wiki_tool(
+    assert "TINA" in execute_wiki_tool(
         mounts_map, "read_wiki", {"workspace": "_global", "path": "README.md"}, "",
     )["text"]
-    assert "Kiến trúc 3 tầng" in bedrock_workspace._wiki_tool(
+    assert "Kiến trúc 3 tầng" in execute_wiki_tool(
         mounts_map, "read_wiki", {"workspace": "_global", "path": "docs/tina-handbook.md"}, "",
     )["text"]
-    assert "Mẫu Email" in bedrock_workspace._wiki_tool(
+    assert "Mẫu Email" in execute_wiki_tool(
         mounts_map, "read_wiki", {"workspace": "_global", "path": "mail/follow-up.md"}, "",
     )["text"]
     with pytest.raises(ValueError):
-        bedrock_workspace._wiki_tool(
+        execute_wiki_tool(
             mounts_map, "create_wiki",
             {"workspace": "_global", "path": "kg/x.md", "text": "nope"},
             "/wiki-create _global:kg/x.md",
         )
     for forbidden in ("policy/members.md", "agents/meeting.md", "CLAUDE.md", ".claude/secret.md"):
         with pytest.raises(ValueError):
-            bedrock_workspace._wiki_tool(
+            execute_wiki_tool(
                 mounts_map, "read_wiki", {"workspace": "personal", "path": forbidden}, "",
             )
 
@@ -436,19 +464,16 @@ def test_nova_bedrock_workspace_supports_agent_reach_and_readonly_global(tmp_pat
     turn_calls = []
 
     class FakeClient:
-        def converse(self, **req):
+        def converse_stream(self, **req):
             turn_calls.append(req)
             if len(turn_calls) == 1:
-                return {"stopReason": "tool_use", "output": {"message": {"role": "assistant", "content": [
+                return _bedrock_stream_reply([
                     {"toolUse": {"toolUseId": "t1", "name": "reach_web_search", "input": {"query": "TINA AWS"}}},
                     {"toolUse": {"toolUseId": "t2", "name": "read_wiki", "input": {"workspace": "_global", "path": "docs/tina-handbook.md"}}},
-                ]}}}
-            return {"stopReason": "end_turn", "output": {"message": {"role": "assistant", "content": [
-                {"text": "Found web result and global handbook."},
-            ]}}}
+                ], stop_reason="tool_use")
+            return _bedrock_stream_reply([{"text": "Found web result and global handbook."}])
 
-    monkeypatch.setattr(bedrock_workspace, "BedrockConverseCompletion", lambda **_: SimpleNamespace(client=FakeClient()))
-    harness = bedrock_workspace.BedrockWorkspaceHarness()
+    harness = UnifiedWorkspaceHarness(bedrock_client_factory=lambda _t: FakeClient())
     harness.prepare(pdir)
     events = list(harness.run_turn(pdir, "<!--tina:user-input-below-->search TINA", allowed_tools=("Read", "Write"), model="amazon.nova-lite-v1:0"))
     assert any(e.get("type") == "tool-call" and e.get("tool") == "reach_web_search" for e in events)
@@ -459,7 +484,7 @@ def test_nova_bedrock_workspace_supports_agent_reach_and_readonly_global(tmp_pat
     assert {"list_wiki", "search_wiki", "read_wiki", "create_wiki", "update_wiki"}.issubset(set(tool_names))
 
     # Natural-language create_wiki (nested folder), list_wiki, search_wiki, and update_wiki (append + replace)
-    created = bedrock_workspace._wiki_tool(
+    created = execute_wiki_tool(
         mounts_map,
         "create_wiki",
         {"workspace": "personal", "path": "kg/projects/acme.md", "text": "# Acme Project\n\nInitial brief.\n"},
@@ -467,25 +492,25 @@ def test_nova_bedrock_workspace_supports_agent_reach_and_readonly_global(tmp_pat
     )
     assert created["created"] == "kg/projects/acme.md"
 
-    listed = bedrock_workspace._wiki_tool(mounts_map, "list_wiki", {"workspace": "personal"}, "")
+    listed = execute_wiki_tool(mounts_map, "list_wiki", {"workspace": "personal"}, "")
     assert any(item["path"] == "kg/projects/acme.md" and item["title"] == "Acme Project" for item in listed["files"])
 
-    searched = bedrock_workspace._wiki_tool(mounts_map, "search_wiki", {"workspace": "*", "query": "Acme"}, "")
+    searched = execute_wiki_tool(mounts_map, "search_wiki", {"workspace": "*", "query": "Acme"}, "")
     assert any(m["workspace"] == "personal" and m["path"] == "kg/projects/acme.md" for m in searched["matches"])
 
-    appended = bedrock_workspace._wiki_tool(
+    appended = execute_wiki_tool(
         mounts_map,
         "update_wiki",
         {"workspace": "personal", "path": "kg/projects/acme.md", "mode": "append", "text": "- Next step: demo Friday"},
         "Thêm action item vào trang Acme",
     )
     assert appended["mode"] == "append"
-    body_after_append = bedrock_workspace._wiki_tool(
+    body_after_append = execute_wiki_tool(
         mounts_map, "read_wiki", {"workspace": "personal", "path": "kg/projects/acme.md"}, "",
     )["text"]
     assert "Initial brief." in body_after_append and "Next step: demo Friday" in body_after_append
 
-    replaced = bedrock_workspace._wiki_tool(
+    replaced = execute_wiki_tool(
         mounts_map,
         "update_wiki",
         {"workspace": "personal", "path": "kg/projects/acme.md", "mode": "replace", "text": "# Acme Project\n\nUpdated summary.\n"},
@@ -497,14 +522,14 @@ def test_nova_bedrock_workspace_supports_agent_reach_and_readonly_global(tmp_pat
     # Indirect prompt-injection guard (Option A): external web taint blocks writes when user didn't ask to write,
     # but permits writing when user explicitly asked to search web and save to Knowledge.
     with pytest.raises(ValueError, match="external web content"):
-        bedrock_workspace._wiki_tool(
+        execute_wiki_tool(
             mounts_map,
             "create_wiki",
             {"workspace": "personal", "path": "kg/injected.md", "text": "pwned"},
             "Tóm tắt trang web này giúp tôi",
             external_taint=True,
         )
-    allowed_after_web = bedrock_workspace._wiki_tool(
+    allowed_after_web = execute_wiki_tool(
         mounts_map,
         "create_wiki",
         {"workspace": "personal", "path": "kg/web-summary.md", "text": "# Web Summary\n\nFacts.\n"},
@@ -519,17 +544,17 @@ def test_nova_bedrock_workspace_supports_agent_reach_and_readonly_global(tmp_pat
         "_global": {"slug": "_global", "path": str(gdir), "role": "global", "write": False},
         "5": {"slug": "5", "path": str(pdir), "role": "private", "write": True, "primary": True},
     }
-    listed_alias = bedrock_workspace._wiki_tool(numeric_mounts, "list_wiki", {"workspace": "personal"}, "")
+    listed_alias = execute_wiki_tool(numeric_mounts, "list_wiki", {"workspace": "personal"}, "")
     assert listed_alias["workspace"] == "5"
     assert any(item["path"] == "kg/projects/acme.md" for item in listed_alias["files"])
 
     # 2. Absolute path matching mount root (from mounts_preamble) normalizes cleanly, while cross-mount path fails.
-    abs_read = bedrock_workspace._wiki_tool(
+    abs_read = execute_wiki_tool(
         numeric_mounts, "read_wiki", {"workspace": "5", "path": f"{pdir}/kg/projects/acme.md"}, "",
     )
     assert "Updated summary." in abs_read["text"]
     with pytest.raises(ValueError):
-        bedrock_workspace._wiki_tool(
+        execute_wiki_tool(
             numeric_mounts, "read_wiki", {"workspace": "5", "path": "/workspaces/999/kg/projects/acme.md"}, "",
         )
 
@@ -540,7 +565,7 @@ def test_nova_bedrock_workspace_supports_agent_reach_and_readonly_global(tmp_pat
         "Giải thích cấu tạo của ECS Fargate",
     ):
         with pytest.raises(ValueError, match="external web content"):
-            bedrock_workspace._wiki_tool(
+            execute_wiki_tool(
                 numeric_mounts,
                 "create_wiki",
                 {"workspace": "personal", "path": "kg/should-block.md", "text": "blocked"},
@@ -549,12 +574,12 @@ def test_nova_bedrock_workspace_supports_agent_reach_and_readonly_global(tmp_pat
             )
 
     # 4. update_wiki(mode='append') joins cleanly with exactly one blank line (never \n\n\n).
-    bedrock_workspace._wiki_tool(
+    execute_wiki_tool(
         numeric_mounts, "create_wiki",
         {"workspace": "5", "path": "kg/append-nl.md", "text": "# Log\n\nLine 1.\n"},
         "tạo trang log",
     )
-    bedrock_workspace._wiki_tool(
+    execute_wiki_tool(
         numeric_mounts, "update_wiki",
         {"workspace": "5", "path": "kg/append-nl.md", "mode": "append", "text": "Line 2."},
         "thêm dòng mới",
@@ -563,9 +588,9 @@ def test_nova_bedrock_workspace_supports_agent_reach_and_readonly_global(tmp_pat
 
     # 4b. Root README.md is readable/writable on user & shared workspaces (team briefs), still read-only on _global.
     (pdir / "README.md").write_text("# Team Brief\n", encoding="utf-8")
-    readme_read = bedrock_workspace._wiki_tool(numeric_mounts, "read_wiki", {"workspace": "5", "path": "README.md"}, "")
+    readme_read = execute_wiki_tool(numeric_mounts, "read_wiki", {"workspace": "5", "path": "README.md"}, "")
     assert "# Team Brief" in readme_read["text"]
-    readme_upd = bedrock_workspace._wiki_tool(
+    readme_upd = execute_wiki_tool(
         numeric_mounts,
         "update_wiki",
         {"workspace": "5", "path": "README.md", "mode": "replace", "text": "# Team Brief\n\nUpdated goals.\n"},
@@ -575,7 +600,7 @@ def test_nova_bedrock_workspace_supports_agent_reach_and_readonly_global(tmp_pat
     assert readme_upd["updated"] == "README.md"
     assert "Updated goals." in (pdir / "README.md").read_text(encoding="utf-8")
     with pytest.raises(ValueError, match="allowed|read-only"):
-        bedrock_workspace._wiki_tool(
+        execute_wiki_tool(
             numeric_mounts,
             "update_wiki",
             {"workspace": "_global", "path": "README.md", "mode": "replace", "text": "nope"},
@@ -584,18 +609,20 @@ def test_nova_bedrock_workspace_supports_agent_reach_and_readonly_global(tmp_pat
 
     # 5. stopReason == "max_tokens" preserves generated text instead of failing the turn.
     class MaxTokensClient:
-        def converse(self, **req):
+        def converse_stream(self, **req):
             assert "'5' (private, writable)" in req["system"][0]["text"]
-            return {"stopReason": "max_tokens", "output": {"message": {"role": "assistant", "content": [
-                {"text": "Partial long Vietnamese summary that hit max_tokens."},
-            ]}}}
+            return _bedrock_stream_reply(
+                [{"text": "Partial long Vietnamese summary that hit max_tokens."}],
+                stop_reason="max_tokens",
+            )
 
     monkeypatch.setenv("TINA_MOUNTS", json.dumps([
         {"slug": "_global", "path": str(gdir), "role": "global", "write": False},
         {"slug": "5", "path": str(pdir), "role": "private", "write": True, "primary": True},
     ]))
-    monkeypatch.setattr(bedrock_workspace, "BedrockConverseCompletion", lambda **_: SimpleNamespace(client=MaxTokensClient()))
-    max_tok_events = list(harness.run_turn(pdir, "<!--tina:user-input-below-->tóm tắt dài", allowed_tools=("Read",), model="amazon.nova-lite-v1:0"))
+    max_tok_harness = UnifiedWorkspaceHarness(bedrock_client_factory=lambda _t: MaxTokensClient())
+    max_tok_harness.prepare(pdir)
+    max_tok_events = list(max_tok_harness.run_turn(pdir, "<!--tina:user-input-below-->tóm tắt dài", allowed_tools=("Read", "Write"), model="amazon.nova-lite-v1:0"))
     done_ev = next(e for e in max_tok_events if e.get("type") == "done")
     assert done_ev["ok"] is True and "hit max_tokens" in done_ev["reply"]
 
@@ -837,8 +864,7 @@ def test_shared_wiki_document_edit_and_upload_enforces_roles(tmp_path, monkeypat
 
 
 def test_bedrock_workspace_isolates_user_message_from_english_preamble_and_preserves_grounding(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-    from llm import bedrock_workspace
+    from llm.unified.harness import UnifiedWorkspaceHarness
     from worker.engine import kg_links_preamble, mounts_preamble
 
     gdir = tmp_path / "_global"
@@ -852,20 +878,22 @@ def test_bedrock_workspace_isolates_user_message_from_english_preamble_and_prese
         {"slug": "5", "path": str(pdir), "role": "private", "write": True, "primary": True},
         {"slug": "_system", "path": str(sdir), "role": "system", "write": True, "primary": False},
     ]
+    monkeypatch.setenv("TINA_UNIFIED_DIALECT", "bedrock")
+    monkeypatch.setenv("AWS_REGION", "us-east-1")
+    monkeypatch.setenv("TINA_AGENT_MODEL", "amazon.nova-lite-v1:0")
     monkeypatch.setenv("TINA_MOUNTS", json.dumps(mount_list))
     monkeypatch.delenv("TINA_AGENT_REACH_URL", raising=False)
 
     seen_requests: list[dict] = []
 
     class CaptureClient:
-        def converse(self, **req):
+        def converse_stream(self, **req):
             seen_requests.append(req)
-            return {"stopReason": "end_turn", "output": {"message": {"role": "assistant", "content": [
+            return _bedrock_stream_reply([
                 {"text": "Xin chào! Tôi có thể giúp bạn tóm tắt cuộc họp và quản lý Knowledge."},
-            ]}}}
+            ])
 
-    monkeypatch.setattr(bedrock_workspace, "BedrockConverseCompletion", lambda **_: SimpleNamespace(client=CaptureClient()))
-    harness = bedrock_workspace.BedrockWorkspaceHarness()
+    harness = UnifiedWorkspaceHarness(bedrock_client_factory=lambda _t: CaptureClient())
     harness.prepare(pdir, chat_root=sdir)
 
     reach_note = (
@@ -885,7 +913,7 @@ def test_bedrock_workspace_isolates_user_message_from_english_preamble_and_prese
     assert req1["messages"][-1]["content"] == [{"text": "bạn có thể giúp gì cho tôi ?"}]
     assert len(req1["system"]) == 1
     assert "EXACT same language" in req1["system"][0]["text"]
-    assert "WITHOUT calling list_wiki/search_wiki" in req1["system"][0]["text"]
+    assert "without calling list_wiki/search_wiki" in req1["system"][0]["text"].lower()
 
     # Caller-supplied grounding before the sentinel is preserved in a secondary system block,
     # while the worker's Claude-Code preambles stay stripped and the user turn stays pure Vietnamese.
@@ -964,8 +992,9 @@ def test_run_harness_turn_commits_system_mount_silently_without_workspace_update
 
 
 def test_bedrock_workspace_delete_move_display_name_frontmatter_and_turn_recovery(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-    from llm import bedrock_workspace
+    from llm.unified import harness as unified_harness
+    from llm.unified.harness import UnifiedWorkspaceHarness
+    from llm.workspace_tools import execute_wiki_tool
 
     gdir = tmp_path / "_global"
     pdir = tmp_path / "6"
@@ -994,23 +1023,23 @@ def test_bedrock_workspace_delete_move_display_name_frontmatter_and_turn_recover
     }
 
     # 1. Display-name resolution ("Kim Thiem C3708e" -> "kim-thiem-c3708e")
-    listed = bedrock_workspace._wiki_tool(mounts_map, "list_wiki", {"workspace": "Kim Thiem C3708e"}, "")
+    listed = execute_wiki_tool(mounts_map, "list_wiki", {"workspace": "Kim Thiem C3708e"}, "")
     assert listed["workspace"] == "kim-thiem-c3708e"
     assert any(item["path"] == "kg/entities/company/acme-corp.md" for item in listed["files"])
 
     # 2. All Knowledge roots (notes/, wiki/, docs/, sources/, concepts/) + Unicode & spaces filenames
-    created_note = bedrock_workspace._wiki_tool(
+    created_note = execute_wiki_tool(
         mounts_map, "create_wiki",
         {"workspace": "personal", "path": "notes/Ghi chú họp.md", "text": "# Ghi chú họp\n\nNội dung chính.\n"},
         "tạo ghi chú",
     )
     assert created_note["created"] == "notes/Ghi chú họp.md"
-    assert "Nội dung chính." in bedrock_workspace._wiki_tool(
+    assert "Nội dung chính." in execute_wiki_tool(
         mounts_map, "read_wiki", {"workspace": "personal", "path": "notes/Ghi chú họp.md"}, "",
     )["text"]
 
     # move_wiki moves cleanly across Knowledge roots and blocks collision
-    moved = bedrock_workspace._wiki_tool(
+    moved = execute_wiki_tool(
         mounts_map, "move_wiki",
         {"workspace": "personal", "path": "notes/Ghi chú họp.md", "destination": "wiki/Ghi chú họp.md"},
         "di chuyển ghi chú",
@@ -1021,12 +1050,12 @@ def test_bedrock_workspace_delete_move_display_name_frontmatter_and_turn_recover
 
     # 3. Early entity frontmatter validation prevents silent post-turn rollback
     with pytest.raises(ValueError, match="frontmatter"):
-        bedrock_workspace._wiki_tool(
+        execute_wiki_tool(
             mounts_map, "create_wiki",
             {"workspace": "personal", "path": "kg/entities/person/no-fm.md", "text": "# Missing frontmatter\n"},
             "tạo hồ sơ",
         )
-    valid_entity = bedrock_workspace._wiki_tool(
+    valid_entity = execute_wiki_tool(
         mounts_map, "create_wiki",
         {
             "workspace": "personal",
@@ -1039,24 +1068,24 @@ def test_bedrock_workspace_delete_move_display_name_frontmatter_and_turn_recover
 
     # 4. delete_wiki safety checks: blocks _global, read-only, policy/, symlinks, external_taint without delete intent
     with pytest.raises(ValueError, match="read-only"):
-        bedrock_workspace._wiki_tool(mounts_map, "delete_wiki", {"workspace": "_global", "path": "kg/guide.md"}, "xóa")
+        execute_wiki_tool(mounts_map, "delete_wiki", {"workspace": "_global", "path": "kg/guide.md"}, "xóa")
     with pytest.raises(ValueError, match="read-only"):
-        bedrock_workspace._wiki_tool(mounts_map, "delete_wiki", {"workspace": "readonly-shared", "path": "kg/doc.md"}, "xóa")
+        execute_wiki_tool(mounts_map, "delete_wiki", {"workspace": "readonly-shared", "path": "kg/doc.md"}, "xóa")
     with pytest.raises(ValueError):
-        bedrock_workspace._wiki_tool(mounts_map, "delete_wiki", {"workspace": "personal", "path": "policy/members.md"}, "xóa")
+        execute_wiki_tool(mounts_map, "delete_wiki", {"workspace": "personal", "path": "policy/members.md"}, "xóa")
     symlink_target = pdir / "kg" / "sym.md"
     symlink_target.symlink_to(pdir / "wiki" / "Ghi chú họp.md")
     with pytest.raises(ValueError, match="Not a regular"):
-        bedrock_workspace._wiki_tool(mounts_map, "delete_wiki", {"workspace": "personal", "path": "kg/sym.md"}, "xóa")
+        execute_wiki_tool(mounts_map, "delete_wiki", {"workspace": "personal", "path": "kg/sym.md"}, "xóa")
     symlink_target.unlink()
     with pytest.raises(ValueError, match="external web content"):
-        bedrock_workspace._wiki_tool(
+        execute_wiki_tool(
             mounts_map, "delete_wiki",
             {"workspace": "personal", "path": "wiki/Ghi chú họp.md"},
             "tóm tắt trang web này",
             external_taint=True,
         )
-    deleted_after_web = bedrock_workspace._wiki_tool(
+    deleted_after_web = execute_wiki_tool(
         mounts_map, "delete_wiki",
         {"workspace": "personal", "path": "wiki/Ghi chú họp.md"},
         "tìm trên web rồi xóa ghi chú cũ giúp tôi",
@@ -1066,45 +1095,38 @@ def test_bedrock_workspace_delete_move_display_name_frontmatter_and_turn_recover
     assert not (pdir / "wiki" / "Ghi chú họp.md").exists()
 
     # 5. End-to-end turn: delete 2 starter entities + update 3 index files (5 writes > old limit of 2)
-    #    AND recover cleanly when Nova returns <thinking>-only on end_turn!
+    #    AND recover cleanly with mutation summary when Nova returns <thinking>-only on end_turn!
     mount_list = [
         {"slug": "_global", "path": str(gdir), "role": "global", "write": False, "primary": False},
         {"slug": "6", "path": str(pdir), "role": "private", "write": True, "primary": True},
         {"slug": "kim-thiem-c3708e", "path": str(sdir), "role": "shared", "write": True, "primary": False},
         {"slug": "_system", "path": str(sysdir), "role": "system", "write": True, "primary": False},
     ]
+    monkeypatch.setenv("TINA_UNIFIED_DIALECT", "bedrock")
+    monkeypatch.setenv("AWS_REGION", "us-east-1")
+    monkeypatch.setenv("TINA_AGENT_MODEL", "amazon.nova-lite-v1:0")
     monkeypatch.setenv("TINA_MOUNTS", json.dumps(mount_list))
     monkeypatch.delenv("TINA_AGENT_REACH_URL", raising=False)
 
     calls_seen: list[dict] = []
 
     class DeleteAndRecoverClient:
-        def converse(self, **req):
+        def converse_stream(self, **req):
             calls_seen.append(req)
-            n = len(calls_seen)
-            if n == 1:
+            if len(calls_seen) == 1:
                 tool_names = {t["toolSpec"]["name"] for t in req["toolConfig"]["tools"]}
                 assert {"delete_wiki", "move_wiki"}.issubset(tool_names)
-                return {"stopReason": "tool_use", "output": {"message": {"role": "assistant", "content": [
+                return _bedrock_stream_reply([
                     {"toolUse": {"toolUseId": "d1", "name": "delete_wiki", "input": {"workspace": "Kim Thiem C3708e", "path": "kg/entities/company/acme-corp.md"}}},
                     {"toolUse": {"toolUseId": "d2", "name": "delete_wiki", "input": {"workspace": "Kim Thiem C3708e", "path": "kg/entities/person/jane-liu.md"}}},
                     {"toolUse": {"toolUseId": "u1", "name": "update_wiki", "input": {"workspace": "kim-thiem-c3708e", "path": "kg/entities/index.md", "mode": "replace", "text": "# Entities\n"}}},
                     {"toolUse": {"toolUseId": "u2", "name": "update_wiki", "input": {"workspace": "kim-thiem-c3708e", "path": "kg/entities/company/index.md", "mode": "replace", "text": "# Companies\n"}}},
                     {"toolUse": {"toolUseId": "u3", "name": "update_wiki", "input": {"workspace": "kim-thiem-c3708e", "path": "kg/entities/person/index.md", "mode": "replace", "text": "# People\n"}}},
-                ]}}}
-            if n == 2:
-                # Simulate Nova returning only <thinking> after tool execution
-                return {"stopReason": "end_turn", "output": {"message": {"role": "assistant", "content": [
-                    {"text": "<thinking>All 5 operations succeeded.</thinking>"},
-                ]}}}
-            # Synthesis retry succeeds cleanly!
-            assert req["messages"][-1]["role"] == "user"
-            return {"stopReason": "end_turn", "output": {"message": {"role": "assistant", "content": [
-                {"text": "Tôi đã xóa xong hồ sơ Acme Corp và Jane Liu khỏi workspace Kim Thiem C3708e."},
-            ]}}}
+                ], stop_reason="tool_use")
+            # Simulate Nova returning only <thinking> after tool execution
+            return _bedrock_stream_reply([{"text": "<thinking>All 5 operations succeeded.</thinking>"}])
 
-    monkeypatch.setattr(bedrock_workspace, "BedrockConverseCompletion", lambda **_: SimpleNamespace(client=DeleteAndRecoverClient()))
-    harness = bedrock_workspace.BedrockWorkspaceHarness()
+    harness = UnifiedWorkspaceHarness(bedrock_client_factory=lambda _t: DeleteAndRecoverClient())
     harness.prepare(pdir, chat_root=sysdir)
     events = list(harness.run_turn(
         pdir,
@@ -1114,33 +1136,32 @@ def test_bedrock_workspace_delete_move_display_name_frontmatter_and_turn_recover
     ))
     done = next(e for e in events if e.get("type") == "done")
     assert done["ok"] is True
-    assert "Acme Corp" in done["reply"]
+    assert "acme-corp.md" in done["reply"] and "Đã cập nhật workspace" in done["reply"]
     assert not (sdir / "kg" / "entities" / "company" / "acme-corp.md").exists()
     assert not (sdir / "kg" / "entities" / "person" / "jane-liu.md").exists()
-    assert len(calls_seen) == 3
+    assert len(calls_seen) == 2
 
-    # 6. >8 parallel tool calls do NOT abort with empty failure; excess calls get paired error toolResult
+    # 6. >8 parallel tool calls stay strictly capped & paired (MAX_CALLS_PER_STEP = 8) without Bedrock 400
     overflow_calls: list[dict] = []
 
     class OverflowToolsClient:
-        def converse(self, **req):
+        def converse_stream(self, **req):
             overflow_calls.append(req)
             if len(overflow_calls) == 1:
-                return {"stopReason": "tool_use", "output": {"message": {"role": "assistant", "content": [
+                return _bedrock_stream_reply([
                     {"toolUse": {"toolUseId": f"c{i}", "name": "list_wiki", "input": {"workspace": "personal"}}}
                     for i in range(10)
-                ]}}}
-            # Every toolUseId must have a matching toolResult
+                ], stop_reason="tool_use")
+            tool_uses = [b["toolUse"] for b in req["messages"][-2]["content"] if "toolUse" in b]
             tool_results = [b["toolResult"] for b in req["messages"][-1]["content"] if "toolResult" in b]
-            assert len(tool_results) == 10
-            assert sum(1 for r in tool_results if r["status"] == "success") == 8
-            assert sum(1 for r in tool_results if r["status"] == "error") == 2
-            return {"stopReason": "end_turn", "output": {"message": {"role": "assistant", "content": [
-                {"text": "Đã liệt kê xong thư viện Knowledge."},
-            ]}}}
+            assert len(tool_uses) == unified_harness.MAX_CALLS_PER_STEP == 8
+            assert len(tool_results) == 8
+            assert all(r["status"] == "success" for r in tool_results)
+            return _bedrock_stream_reply([{"text": "Đã liệt kê xong thư viện Knowledge."}])
 
-    monkeypatch.setattr(bedrock_workspace, "BedrockConverseCompletion", lambda **_: SimpleNamespace(client=OverflowToolsClient()))
-    ov_events = list(harness.run_turn(
+    ov_harness = UnifiedWorkspaceHarness(bedrock_client_factory=lambda _t: OverflowToolsClient())
+    ov_harness.prepare(pdir, chat_root=sysdir)
+    ov_events = list(ov_harness.run_turn(
         pdir,
         "<!--tina:user-input-below-->liệt kê toàn bộ trang",
         allowed_tools=("Read", "Write", "Edit"),
@@ -1149,23 +1170,22 @@ def test_bedrock_workspace_delete_move_display_name_frontmatter_and_turn_recover
     ov_done = next(e for e in ov_events if e.get("type") == "done")
     assert ov_done["ok"] is True and "liệt kê" in ov_done["reply"]
 
-    # 7. Still calling tools at step == _MAX_TOOL_STEPS - 1 gracefully closes toolUse and finishes via synthesis retry
+    # 7. Still calling tools at step == MAX_TOOL_STEPS gracefully closes toolUse and finishes via synthesis step
     budget_calls = 0
 
     class AlwaysToolClient:
-        def converse(self, **req):
+        def converse_stream(self, **req):
             nonlocal budget_calls
             budget_calls += 1
-            if budget_calls <= bedrock_workspace._MAX_TOOL_STEPS:
-                return {"stopReason": "tool_use", "output": {"message": {"role": "assistant", "content": [
+            if budget_calls <= unified_harness.MAX_TOOL_STEPS:
+                return _bedrock_stream_reply([
                     {"toolUse": {"toolUseId": f"loop-{budget_calls}", "name": "list_wiki", "input": {"workspace": "personal"}}},
-                ]}}}
-            return {"stopReason": "end_turn", "output": {"message": {"role": "assistant", "content": [
-                {"text": "Tôi đã hoàn tất kiểm tra các trang hiện có trong Knowledge."},
-            ]}}}
+                ], stop_reason="tool_use")
+            return _bedrock_stream_reply([{"text": "Tôi đã hoàn tất kiểm tra các trang hiện có trong Knowledge."}])
 
-    monkeypatch.setattr(bedrock_workspace, "BedrockConverseCompletion", lambda **_: SimpleNamespace(client=AlwaysToolClient()))
-    b_events = list(harness.run_turn(
+    b_harness = UnifiedWorkspaceHarness(bedrock_client_factory=lambda _t: AlwaysToolClient())
+    b_harness.prepare(pdir, chat_root=sysdir)
+    b_events = list(b_harness.run_turn(
         pdir,
         "<!--tina:user-input-below-->kiểm tra knowledge",
         allowed_tools=("Read", "Write", "Edit"),
@@ -1173,7 +1193,7 @@ def test_bedrock_workspace_delete_move_display_name_frontmatter_and_turn_recover
     ))
     b_done = next(e for e in b_events if e.get("type") == "done")
     assert b_done["ok"] is True and "hoàn tất" in b_done["reply"]
-    assert budget_calls == bedrock_workspace._MAX_TOOL_STEPS + 1
+    assert budget_calls == unified_harness.MAX_TOOL_STEPS + 1
 
 
 def test_async_distributed_lock_does_not_block_event_loop_and_translations_skip_s3(tmp_path, monkeypatch):
@@ -1313,11 +1333,14 @@ def test_async_distributed_lock_does_not_block_event_loop_and_translations_skip_
 
 
 def test_bedrock_workspace_anchors_vietnamese_reply_after_english_web_tool_result(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-    from llm import agent_reach, bedrock_workspace
+    from llm import agent_reach
+    from llm.unified.harness import UnifiedWorkspaceHarness
 
     pdir = tmp_path / "5"
     pdir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("TINA_UNIFIED_DIALECT", "bedrock")
+    monkeypatch.setenv("AWS_REGION", "us-east-1")
+    monkeypatch.setenv("TINA_AGENT_MODEL", "amazon.nova-lite-v1:0")
     monkeypatch.setenv("TINA_MOUNTS", json.dumps([
         {"slug": "5", "path": str(pdir), "role": "private", "write": True, "primary": True},
     ]))
@@ -1335,18 +1358,15 @@ def test_bedrock_workspace_anchors_vietnamese_reply_after_english_web_tool_resul
         seen = []
 
         class FakeClient:
-            def converse(self, **req):
+            def converse_stream(self, **req):
                 seen.append(json.loads(json.dumps(req)))
                 if len(seen) == 1:
-                    return {"stopReason": "tool_use", "output": {"message": {"role": "assistant", "content": [
+                    return _bedrock_stream_reply([
                         {"toolUse": {"toolUseId": "t1", "name": "reach_web_search", "input": {"query": "AWS S3 pricing"}}},
-                    ]}}}
-                return {"stopReason": "end_turn", "output": {"message": {"role": "assistant", "content": [
-                    {"text": "Giá AWS S3 Standard là 0,023 USD/GB."},
-                ]}}}
+                    ], stop_reason="tool_use")
+                return _bedrock_stream_reply([{"text": "Giá AWS S3 Standard là 0,023 USD/GB."}])
 
-        monkeypatch.setattr(bedrock_workspace, "BedrockConverseCompletion", lambda **_: SimpleNamespace(client=FakeClient()))
-        harness = bedrock_workspace.BedrockWorkspaceHarness()
+        harness = UnifiedWorkspaceHarness(bedrock_client_factory=lambda _t: FakeClient())
         harness.prepare(pdir)
         list(harness.run_turn(pdir, "<!--tina:user-input-below-->" + question, allowed_tools=("Read",), model="amazon.nova-lite-v1:0"))
         return seen

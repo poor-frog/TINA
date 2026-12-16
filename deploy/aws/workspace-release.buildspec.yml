@@ -44,7 +44,7 @@ phases:
             repo=tina-staging/agent-worker
             dockerfile=core/agent/worker/Dockerfile
             executable=python
-            check='import boto3, worker.workspace_sync, worker.workspace_stream; from llm.registry import HARNESS_RUNNERS; assert {"bedrock-workspace", "unified"}.issubset(HARNESS_RUNNERS)'
+            check='import boto3, worker.workspace_sync, worker.workspace_stream; from llm.registry import HARNESS_RUNNERS; assert set(HARNESS_RUNNERS) == {"claude-code", "unified"}'
             ;;
           *)
             printf 'Unknown Workspace release component\n' >&2

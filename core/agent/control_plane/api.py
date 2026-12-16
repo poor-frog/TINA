@@ -1848,11 +1848,21 @@ def create_app(
         # Match the dispatch-time precedence: the caller's effective Settings → Models config
         # overrides deployment defaults, and an explicit workspace meeting pin wins last.
         model_config = dispatcher.resolve_model_config(subject) or {}
-        provider_default = {"groq": "openai/gpt-oss-20b", "deepseek": "deepseek-flash",
-                            "gemini": "gemini-3.8-flash", "openai-api": "gpt-5"}.get(model_config.get("mode"))
+        provider_default = {
+            "groq": "openai/gpt-oss-20b",
+            "deepseek": "deepseek-flash",
+            "gemini": "gemini-3.8-flash",
+            "antigravity": "gemini-3.8-flash",
+            "anthropic": "claude-sonnet-4-6",
+            "openai-api": "gpt-5",
+            "openai-subscription": "gpt-6-luna",
+        }.get(model_config.get("mode"))
         if provider_default:
             chat_model = model_config.get("model") or provider_default
-            if str(model_config.get("meeting_use_default") or "").strip().lower() == "true":
+            if (
+                model_config.get("mode") == "antigravity"
+                or str(model_config.get("meeting_use_default") or "").strip().lower() == "true"
+            ):
                 streaming_model = settings.meeting_model or settings.llm_model or "default"
             elif model_config.get("mode") == "openai-api" and not model_config.get("meeting_model") and chat_model == "gpt-5":
                 streaming_model = "gpt-5-mini"
@@ -3201,16 +3211,12 @@ def create_app(
         # branch returns `<grounding> + body.prompt`, so the user's words are the exact suffix; insert the
         # sentinel right before them (no-op when nothing was folded). The kg/mounts preambles the worker
         # prepends land before `prompt`, hence before the sentinel too — so they're stripped as well.
-        from control_plane.dispatch import unified_harness_enabled
         from control_plane.system_mounts import pilot_allows
         bedrock_workspace = pilot_allows(subject) and (
             pilot_allows(subject, os.getenv("TINA_WORKSPACE_BEDROCK_OWNER", ""))
             or bool((os.getenv("TINA_WORKSPACE_BEDROCK_MODEL") or "").strip())
         )
-        unified_enabled = unified_harness_enabled()
-        if body.prompt and prompt.endswith(body.prompt) and (
-            len(prompt) > len(body.prompt) or bedrock_workspace or unified_enabled
-        ):
+        if body.prompt and prompt.endswith(body.prompt):
             prompt = prompt[: len(prompt) - len(body.prompt)] + CONTEXT_SENTINEL + body.prompt
         # Attribute this turn's commits to the human editor by EMAIL (gateway-injected, trusted) rather
         # than the bare subject id — the git author NAME becomes the email; the synthetic author email

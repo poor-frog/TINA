@@ -1,7 +1,6 @@
 """Automatic thinking policy and runner/model compatibility checks."""
 from __future__ import annotations
 
-import re
 import hashlib
 from functools import lru_cache
 from pathlib import Path
@@ -41,7 +40,3 @@ def groq_chat_model_error(model: str) -> str | None:
             "ALLaM can still be selected as the Meeting model for summaries."
         )
     return None
-
-
-def agy_builtin_model(model: str) -> bool:
-    return bool(re.fullmatch(r"gemini-(?:(?:4-argon|3\.[678]-flash)(?:-(?:low|medium|high))?|3\.1-pro(?:-(?:low|high))?)", model))

@@ -13,12 +13,9 @@ from __future__ import annotations
 import os
 
 from llm.anthropic_api import AnthropicCompletion
-from llm.antigravity import AntigravityHarness
 from llm.bedrock_converse import BedrockConverseCompletion
-from llm.bedrock_workspace import BedrockWorkspaceHarness
 from llm.claude_cli import ClaudeCliCompletion
 from llm.claude_code import ClaudeCodeHarness
-from llm.codex import CodexHarness
 from llm.errors import LLMConfigError
 from llm.openai_compat import OpenAICompatCompletion
 from llm.openai_responses import ChatGPTPlanCompletion, OpenAIResponsesCompletion
@@ -36,10 +33,7 @@ COMPLETION_PROVIDERS: dict[str, type] = {
 }
 
 HARNESS_RUNNERS: dict[str, type] = {
-    "bedrock-workspace": BedrockWorkspaceHarness,
-    "antigravity": AntigravityHarness,
     "claude-code": ClaudeCodeHarness,
-    "codex": CodexHarness,
     "unified": UnifiedWorkspaceHarness,
 }
 

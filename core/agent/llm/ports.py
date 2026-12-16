@@ -81,7 +81,12 @@ def scrubbed_git_env() -> dict[str, str]:
 # identity token is a bearer secret the subprocess has no use for. The model DOES need its MODEL
 # credentials (ANTHROPIC_*/TINA_LLM_*/CLAUDE_CODE_OAUTH_TOKEN) to talk to the provider, so those are
 # deliberately absent here — this is the tight denylist of vars the model has no legitimate reason to hold.
-_HARNESS_SUBPROCESS_DENY_VARS = ("REDIS_URL", "TINA_AGENT_IDENTITY_TOKEN")
+_HARNESS_SUBPROCESS_DENY_VARS = (
+    "REDIS_URL",
+    "TINA_AGENT_IDENTITY_TOKEN",
+    "LANGFUSE_SECRET_KEY",
+    "LANGFUSE_PUBLIC_KEY",
+)
 _HARNESS_ENV_OVERRIDES: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
     "harness_env_overrides", default=None,
 )

@@ -114,8 +114,9 @@ def test_workspace_placement_failure_cleans_only_the_declined_invocation(backend
         "TINA_WORKSPACE_ATTEMPT": "a" * 32, "TINA_OWNER": "11", "TINA_UNIT_ID": uid,
         "TINA_CHAT_SESSION": "smoke", "TINA_UNIT_TRIGGER": "message",
         "TINA_UNIT_IN_TOPIC": f"unit:{uid}:in", "TINA_UNIT_OUT_TOPIC": f"unit:{uid}:out",
-        "TINA_WORKSPACE_PATH": "/workspaces/11", "TINA_RUNNER": "codex",
-        "TINA_CODEX_AUTH_MODE": "chatgpt-plan",
+        "TINA_WORKSPACE_PATH": "/workspaces/11", "TINA_RUNNER": "unified",
+        "TINA_UNIFIED_DIALECT": "openai-responses", "TINA_CODEX_AUTH_MODE": "chatgpt-plan",
+        "ACCESS_TOKEN": "oa-tok-11",
         "TINA_MOUNTS": json.dumps([{"path": p, "write": w} for p, w in mounts.items()]),
     }
     backend.ecs.run_task.return_value = {"failures": [{"reason": "RESOURCE:CPU"}], "tasks": []}

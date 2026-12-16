@@ -209,3 +209,85 @@ def test_ecs_start_routes_unified_nova_through_nova_workspace_and_preserves_dial
     assert "TINA_UNIFIED_DIALECT=bedrock\n" in byo_dotenv
 
 
+def test_phase3_retired_runners_rejected_telemetry_plumbed_and_docker_no_seccomp_unconfined(monkeypatch):
+    from runtime_kernel import docker_backend, egress_proxy
+    from runtime_kernel.ecs_backend import (
+        _NOVA_FIELDS,
+        _WORKSPACE_ALLOWED_ENV_FIELDS,
+        _validate_workspace_runner,
+    )
+    from runtime_kernel.profiles import Runnable
+
+    # 1. Retired runners rejected fail-closed
+    for retired in ("codex", "antigravity", "bedrock-workspace"):
+        with pytest.raises(ValueError, match="Unsupported"):
+            _validate_workspace_runner({"TINA_RUNNER": retired, "OPENAI_API_KEY": "k"}, allow_multi_provider=True)
+
+    # 2. Gemini dialect rejects foreign TINA_LLM_API_KEY when TINA_LLM_BASE_URL is not Google Gemini
+    with pytest.raises(ValueError, match="Gemini API key"):
+        _validate_workspace_runner(
+            {
+                "TINA_RUNNER": "unified",
+                "TINA_UNIFIED_DIALECT": "gemini",
+                "TINA_LLM_API_KEY": "sk-foreign-openai-key",
+                "TINA_LLM_BASE_URL": "https://api.openai.com/v1",
+            },
+            allow_multi_provider=True,
+        )
+    _validate_workspace_runner(
+        {
+            "TINA_RUNNER": "unified",
+            "TINA_UNIFIED_DIALECT": "gemini",
+            "TINA_LLM_API_KEY": "gm-valid-key",
+            "TINA_LLM_BASE_URL": "https://generativelanguage.googleapis.com/v1beta/openai",
+        },
+        allow_multi_provider=True,
+    )
+
+    # 3. Telemetry allowlist plumbed to both regular & Nova S3 workspaces; TINA_ANTIGRAVITY_* removed
+    for key in ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_BASE_URL", "LANGFUSE_HOST", "TINA_TELEMETRY_LOG"):
+        assert key in _WORKSPACE_ALLOWED_ENV_FIELDS
+        assert key in _NOVA_FIELDS
+    assert not any(k.startswith("TINA_ANTIGRAVITY_") for k in _WORKSPACE_ALLOWED_ENV_FIELDS)
+
+    # 4. Egress allowlist dropped retired cloudcode-pa.googleapis.com and allows cloud.langfuse.com
+    assert "cloudcode-pa.googleapis.com" not in egress_proxy.DEFAULT_ALLOWLIST
+    assert "cloud.langfuse.com" in egress_proxy.DEFAULT_ALLOWLIST
+
+    # 5. DockerBackend never applies seccomp=unconfined and forwards telemetry env only when absent
+    captured_payloads = []
+
+    class _FakeResp:
+        def __init__(self, status_code=201, data=None):
+            self.status_code = status_code
+            self._data = data or {"Id": "cid-1"}
+            self.text = ""
+        def json(self):
+            return self._data
+
+    monkeypatch.setenv("TINA_TELEMETRY_LOG", "1")
+    monkeypatch.setenv("LANGFUSE_PUBLIC_KEY", "pk-lf-1")
+    monkeypatch.setenv("GEMINI_API_KEY", "gm-host-key")
+    backend = docker_backend.DockerBackend()
+    def _fake_req(method, path, **kw):
+        if method == "POST" and path.startswith("/containers/create"):
+            captured_payloads.append(kw["json"])
+            return _FakeResp(201, {"Id": "cid-1"})
+        return _FakeResp(204)
+    monkeypatch.setattr(backend, "_req", _fake_req)
+    backend.start(
+        "agent-2-chat-test",
+        Runnable(image="tina/v012-agent-worker:dev", command=["python", "-m", "worker"]),
+        {"TINA_RUNNER": "unified", "TINA_UNIFIED_DIALECT": "gemini", "GEMINI_API_KEY": ""},
+    )
+    assert len(captured_payloads) == 1
+    hc = captured_payloads[0]["HostConfig"]
+    assert "seccomp=unconfined" not in (hc.get("SecurityOpt") or [])
+    env_map = dict(item.split("=", 1) for item in captured_payloads[0]["Env"])
+    assert env_map.get("TINA_TELEMETRY_LOG") == "1"
+    assert env_map.get("LANGFUSE_PUBLIC_KEY") == "pk-lf-1"
+    # Explicitly scrubbed empty key in dispatch env must NOT be overwritten by host env
+    assert env_map.get("GEMINI_API_KEY") == ""
+
+
+

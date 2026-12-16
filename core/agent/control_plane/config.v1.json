@@ -621,15 +621,15 @@
       "class": "defaulted",
       "default": "(unset — a bedrock provider entry must carry its own api_key)",
       "secret": true,
-      "description": "Bedrock API key fallback for mode=bedrock when the provider entry has no api_key. Once the base URL is built the worker env sets it to empty, so the credential itself never reaches a workload (the worker authenticates with ANTHROPIC_API_KEY)",
+      "description": "Bedrock API key fallback for mode=bedrock when the provider entry has no api_key; forwarded to unified/bedrock workers as AWS_BEARER_TOKEN_BEDROCK while suppressing Anthropic/OpenAI credentials.",
       "targets": []
     },
     {
       "key": "GEMINI_API_KEY",
       "class": "defaulted",
-      "default": "(unset — Antigravity can use its stored API key or OAuth credential)",
+      "default": "(unset)",
       "secret": true,
-      "description": "Optional deployment fallback for Google Antigravity Gemini API-key authentication. Dispatch forwards it only to Antigravity agent workers; keep it private.",
+      "description": "Optional deployment fallback for Gemini API-key authentication. Dispatch forwards it only to unified/gemini agent workers; keep it private.",
       "targets": [
         "compose"
       ]
@@ -639,7 +639,7 @@
       "class": "defaulted",
       "default": "(unset — an openai-api provider entry must carry its own api_key)",
       "secret": true,
-      "description": "OpenAI API key fallback for mode=openai-api when the provider entry has no api_key; dispatch stamps it into the Codex worker as OPENAI_API_KEY. Read from the process env only — no deploy surface plumbs it",
+      "description": "OpenAI API key fallback for mode=openai-api when the provider entry has no api_key; dispatch stamps it into unified/openai-responses workers as OPENAI_API_KEY. Read from the process env only — no deploy surface plumbs it",
       "targets": []
     },
     {
@@ -647,20 +647,6 @@
       "class": "defaulted",
       "default": "us-east-1",
       "description": "Fallback AWS region used when AWS_REGION is unset for Bedrock and S3 workspace operations.",
-      "targets": []
-    },
-    {
-      "key": "TINA_UNIFIED_HARNESS",
-      "class": "defaulted",
-      "default": "",
-      "description": "Global switch for TINA_RUNNER=unified across non-subscription modes; unset defaults to ON, set 0/false/no/off for instant rollback to legacy runners.",
-      "targets": []
-    },
-    {
-      "key": "TINA_UNIFIED_PROVIDERS",
-      "class": "defaulted",
-      "default": "",
-      "description": "Optional comma-separated provider mode subset override (e.g. gemini,groq) or 'none' to disable TINA_RUNNER=unified when TINA_UNIFIED_HARNESS is unset.",
       "targets": []
     }
   ],

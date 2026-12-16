@@ -82,23 +82,11 @@ playback and late-result fences across Stop, departure, policy change and a new 
 markers. `test_llm_openai_compat.py` checks typed failure status through all three HTTP completion
 adapters, including quota and timeout, without live credentials.
 
-Codex network/web probes run explicitly in an isolated built worker image. They do not use model
-credentials or production workspace volumes. Run from the repository root (use the appropriate
-Docker context for the host):
-
-```sh
-for probe in codex_network_smoke.py codex_web_smoke.py; do
-  docker run --rm --read-only --tmpfs /tmp --tmpfs /work \
-    --security-opt seccomp=unconfined --security-opt no-new-privileges --cap-drop SYS_ADMIN \
-    -v "$PWD/core/agent/tests/$probe:/smoke.py:ro" \
-    --entrypoint python tina/v012-agent-worker:dev /smoke.py || exit 1
-done
-```
-
-The network probe checks allowed HTTPS/Git, blocked domains/private addresses/proxy bypass,
-offline/read-only turns and metadata/credential protection. The web probe uses a local Responses
-fixture to inspect real Codex requests on new/resumed threads: live, cached and disabled modes.
-It does not claim that a live model/account actually performed a search.
+Unified harness conformance (`test_unified_conformance.py`) exercises all five streaming wire
+transports (`openai-responses`, `openai-compat`, `anthropic`, `gemini`, `bedrock`), mount-scoped
+in-process Markdown tools, gated external MCP approvals, taint persistence, native JSON Schema
+output, citations, secret redaction, and optional Langfuse/structured-log telemetry offline with
+synthetic transports (no live provider credentials required).
 
 Voice regressions: `test_voice_knowledge.py` covers relevance/recency, source budgets, stale history
 and bounded clarifications; `test_meeting_voice.py` checks approved-source isolation and the dedicated
@@ -150,9 +138,7 @@ allowed and successful output still requires the reviewer. Test provider respons
 # Agent Reach
 
 `test_agent_reach.py` covers bounded public retrieval, citation validation, granted MCP operations,
-scrubbed-environment launch, voice routing/verification and Groq namespace compatibility.
-`agent_reach_smoke.py` is an explicit pinned-worker proof with a fake LLM and real public page;
-run it only against a running Agent Reach service. See deploy/agent-reach/README.md.
+scrubbed-environment launch, and voice routing/verification. See `deploy/agent-reach/README.md`.
 
 `test_voice_handoff.py` checks server-derived owner identity on every handoff chat send/reconnect, fail-closed revocation, bounded data grounding and exclusion of ambient full-meeting context.
 
@@ -171,12 +157,10 @@ Whole-Wiki voice cases cover unlinked documents beyond the eight-document select
 private owner isolation, hidden/symlink exclusion, unchanged generic Knowledge scope, oversized
 source failures and fingerprint invalidation after edits, deletion or broad-grant revocation.
 
-Sandbox structured-output regressions exercise native Codex/Claude schema forwarding, final JSON
+Sandbox structured-output regressions exercise native Unified/Claude schema forwarding, final JSON
 extraction without commentary, unchanged ordinary chat calls, one format repair, malformed plans,
 source verification and Stop during repair. Generation-format failures survive reply storage and
 owner handoff and count as service failures rather than evidence refusals in retrieval evaluation.
-The explicit `codex_web_smoke.py` additionally proves outputSchema propagation through the real
-container CLI to a local Responses fixture, with no model credentials or live provider inference.
 
 Voice cancellation regressions cover revoking a Direct LLM lease, stopping only its isolated worker,
 250 ms cancelable output reads with unchanged chat polling, and interrupted heard-prefix history

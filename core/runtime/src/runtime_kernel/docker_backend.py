@@ -276,6 +276,12 @@ class DockerBackend:
             "OPENAI_API_KEY",
             "ACCESS_TOKEN",
             "TINA_CODEX_AUTH_MODE",
+            "GEMINI_API_KEY",
+            "LANGFUSE_PUBLIC_KEY",
+            "LANGFUSE_SECRET_KEY",
+            "LANGFUSE_BASE_URL",
+            "LANGFUSE_HOST",
+            "TINA_TELEMETRY_LOG",
             # claude-code harness credentials (that adapter's concern only)
             "ANTHROPIC_API_KEY",
             "ANTHROPIC_AUTH_TOKEN",
@@ -288,16 +294,6 @@ class DockerBackend:
             value = os.getenv(key)
             if value and key not in spawn_env:
                 spawn_env[key] = value
-
-        # Codex's Linux workspace-write sandbox uses bubblewrap and a nested user namespace for
-        # each tool process. Docker's default seccomp filter blocks CLONE_NEWUSER, which makes every
-        # shell/file tool fail inside a worker even though the text model call succeeds. Permit the
-        # disposable Codex worker to create that namespace without granting SYS_ADMIN; Codex then
-        # applies its own narrower filesystem + network sandbox to tool subprocesses. Keep
-        # no-new-privileges enabled and limit this exception to agent workers using Codex.
-        if workload_id.startswith("agent-") and (spawn_env.get("TINA_RUNNER") or "").strip() == "codex":
-            host_config["CapDrop"] = ["SYS_ADMIN"]
-            host_config["SecurityOpt"] = ["seccomp=unconfined", "no-new-privileges:true"]
 
         if _is_ephemeral_oneshot_worker(workload_id, spawn_env):
             host_config["AutoRemove"] = True

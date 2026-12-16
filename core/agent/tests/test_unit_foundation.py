@@ -214,8 +214,7 @@ def test_dispatcher_worker_env_passes_model_auth_allowlist(monkeypatch):
     d.dispatch(VALID_INV)
     _, _profile, env = rt.spawned[0]
     for key in dispatch.MODEL_AUTH_ENV_ALLOWLIST:
-        if key in {"GEMINI_API_KEY", "TINA_ANTIGRAVITY_AUTH_MODE",
-                   "TINA_ANTIGRAVITY_TERMS_ACKNOWLEDGED"}:
+        if key == "GEMINI_API_KEY":
             assert key not in env
         else:
             assert env[key] == f"val-{key}"
@@ -237,10 +236,9 @@ def test_dispatcher_antigravity_mode_stamps_only_its_model_credentials(monkeypat
     d.dispatch(VALID_INV)
 
     _, _profile, env = rt.spawned[0]
-    assert env["TINA_RUNNER"] == "antigravity"
+    assert env["TINA_RUNNER"] == "unified"
+    assert env["TINA_UNIFIED_DIALECT"] == "gemini"
     assert env["GEMINI_API_KEY"] == "deployment-gemini-key"
-    assert env["TINA_ANTIGRAVITY_AUTH_MODE"] == "gemini-api"
-    assert env["TINA_ANTIGRAVITY_TERMS_ACKNOWLEDGED"] == "true"
 
 
 def test_dispatcher_worker_env_omits_unset_model_auth(monkeypatch):
@@ -497,19 +495,14 @@ def test_dispatcher_antigravity_mode_isolates_agent_model_and_requires_ack(monke
         "antigravity_terms_acknowledged": "true",
     })
 
-    assert env["TINA_RUNNER"] == "antigravity"
+    assert env["TINA_RUNNER"] == "unified"
+    assert env["TINA_UNIFIED_DIALECT"] == "gemini"
     assert env["TINA_AGENT_MODEL"] == "gemini-3.1-pro"
     assert "TINA_LLM_MODEL" not in env
     assert "TINA_MEETING_MODEL" not in env
-    assert env["TINA_ANTIGRAVITY_AUTH_MODE"] == "gemini-api"
-    assert env["TINA_ANTIGRAVITY_TERMS_ACKNOWLEDGED"] == "true"
     assert env["GEMINI_API_KEY"] == "gemini-api-key"
     assert env["ANTHROPIC_API_KEY"] == ""
     assert env["OPENAI_API_KEY"] == ""
-
-    env_without_ack = {}
-    dispatch.overlay_model_config(env_without_ack, {"mode": "antigravity"})
-    assert env_without_ack["TINA_ANTIGRAVITY_TERMS_ACKNOWLEDGED"] == ""
 
 
 def test_dispatcher_model_config_custom_mode_stamps_both_call_shapes():
@@ -589,8 +582,6 @@ def test_api_providers_route_both_call_shapes_and_isolate_defaults(monkeypatch, 
         assert env["ANTHROPIC_DEFAULT_SONNET_MODEL"] == default
     else:
         assert env["GEMINI_API_KEY"] == "own-key"
-        assert env["TINA_ANTIGRAVITY_AUTH_MODE"] == "gemini-api"
-        assert env["TINA_ANTIGRAVITY_TERMS_ACKNOWLEDGED"] == ""
         assert env["ANTHROPIC_BASE_URL"] == env["ANTHROPIC_AUTH_TOKEN"] == ""
 
     dispatch.overlay_model_config(env, {"mode": mode, "model": "chat-override",

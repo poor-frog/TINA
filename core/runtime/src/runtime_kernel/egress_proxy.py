@@ -31,14 +31,13 @@ DEFAULT_ALLOWLIST: tuple[str, ...] = (
     # AWS Bedrock (including cross-region inference profiles)
     "bedrock-runtime.*.amazonaws.com",
     "bedrock.*.amazonaws.com",
-    # LLM APIs (Anthropic / OpenAI / ChatGPT Plan / Gemini / Antigravity / Groq / DeepSeek)
+    # LLM APIs (Anthropic / OpenAI / ChatGPT Plan / Gemini / Groq / DeepSeek)
     "api.anthropic.com",
     "api.openai.com",
     "chatgpt.com",
     "auth.openai.com",
     "generativelanguage.googleapis.com",
     "oauth2.googleapis.com",
-    "cloudcode-pa.googleapis.com",
     "api.groq.com",
     "api.deepseek.com",
     "openrouter.ai",
@@ -46,6 +45,9 @@ DEFAULT_ALLOWLIST: tuple[str, ...] = (
     "api.fireworks.ai",
     "api.mistral.ai",
     "api.x.ai",
+    # Optional metadata-only telemetry (Langfuse)
+    "cloud.langfuse.com",
+    "*.langfuse.com",
     # GitHub (git clone / push / pull / release archives)
     "github.com",
     "api.github.com",

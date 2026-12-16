@@ -10,7 +10,6 @@ import sys
 import pytest
 
 from llm import workspace_mcp
-from llm.groq_responses import restore_reach_event, sanitize_responses_request
 
 
 def _seed_mounts(tmp_path: Path) -> tuple[Path, Path, Path, list[dict]]:
@@ -230,31 +229,6 @@ def test_workspace_mcp_enforces_readonly_security_and_frontmatter(tmp_path: Path
     )
     assert capped["isError"] is True
     assert "Write limit" in capped["content"][0]["text"]
-
-
-def test_groq_workspace_mcp_namespace_round_trip():
-    fn = {"type": "function", "name": "search_wiki", "parameters": {"type": "object"}}
-    call = {
-        "type": "function_call",
-        "namespace": "mcp__tina_workspace",
-        "name": "search_wiki",
-        "call_id": "call-ws-1",
-        "arguments": '{"query":"Jane Liu","workspace":"*"}',
-    }
-    original = {
-        "tools": [
-            {"type": "namespace", "name": "mcp__tina_workspace", "tools": [fn]},
-            {"type": "namespace", "name": "unknown_ns", "tools": [fn]},
-        ],
-        "input": [call],
-    }
-    clean = sanitize_responses_request(original)
-    flat = "mcp__tina_workspace__search_wiki"
-    assert [t["name"] for t in clean["tools"]] == [flat]
-    assert clean["input"][0]["name"] == flat and "namespace" not in clean["input"][0]
-    restored = restore_reach_event({"type": "response.output_item.done", "item": clean["input"][0]})
-    assert restored["item"] == call
-    assert restore_reach_event({"response": {"output": [clean["input"][0]]}})["response"]["output"] == [call]
 
 
 def test_workspace_mcp_accepts_large_ascii_escaped_vietnamese_markdown(tmp_path: Path):

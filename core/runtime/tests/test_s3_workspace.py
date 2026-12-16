@@ -340,7 +340,8 @@ def test_ecs_backend_nova_wildcard_authorizes_any_numeric_owner(monkeypatch):
         "TINA_UNIT_OUT_TOPIC": f"unit:{uid}:out",
         "TINA_WORKSPACE_PATH": "/workspaces/_system/99",
         "TINA_MOUNTS": json.dumps([{"path": "/workspaces/_system/99", "write": True}]),
-        "TINA_RUNNER": "bedrock-workspace",
+        "TINA_RUNNER": "unified",
+        "TINA_UNIFIED_DIALECT": "bedrock",
         "TINA_LLM_PROVIDER": "bedrock-converse",
         "TINA_LLM_MODEL": "amazon.nova-lite-v1:0",
         "TINA_AGENT_MODEL": "amazon.nova-lite-v1:0",
@@ -403,7 +404,8 @@ def test_s3_ephemeral_inline_env_fallback_scopes_sync_creds_only_on_local_emulat
         "TINA_OWNER": "42", "TINA_UNIT_ID": uid, "TINA_CHAT_SESSION": "local",
         "TINA_UNIT_TRIGGER": "message", "TINA_UNIT_IN_TOPIC": f"unit:{uid}:in",
         "TINA_UNIT_OUT_TOPIC": f"unit:{uid}:out", "TINA_WORKSPACE_PATH": "/workspaces/42",
-        "TINA_RUNNER": "codex", "TINA_CODEX_AUTH_MODE": "chatgpt-plan",
+        "TINA_RUNNER": "unified", "TINA_UNIFIED_DIALECT": "openai-responses",
+        "TINA_CODEX_AUTH_MODE": "chatgpt-plan", "ACCESS_TOKEN": "oa-tok-42",
         "TINA_MOUNTS": json.dumps(mounts),
     }
 

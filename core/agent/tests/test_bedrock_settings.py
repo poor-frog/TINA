@@ -75,16 +75,6 @@ def test_bedrock_test_explains_model_access_and_redacts_key(monkeypatch):
     )
     assert iam_res["ok"] and "IAM role" in iam_res["summary"] and len(iam_calls) == 2
 
-    # Emergency rollback TINA_UNIFIED_HARNESS=0 falls back to legacy Anthropic InvokeModelWithResponseStream
-    monkeypatch.setenv("TINA_UNIFIED_HARNESS", "0")
-    def post_legacy(url, body, headers):
-        assert url.endswith("/model/us.anthropic.claude-sonnet-5/invoke-with-response-stream")
-        assert headers == {"Authorization": "Bearer private-test-key"}
-        return 403, json.dumps({"message": "Model is not available for this account. private-test-key"})
-
-    legacy_res = config_test.test_bedrock("private-test-key", "us.anthropic.claude-sonnet-5", "us-east-1", post=post_legacy)
-    assert not legacy_res["ok"] and "private-test-key" not in legacy_res["summary"]
-
 
 def test_bedrock_summary_model_is_tested_separately_and_no_foreign_key_fallback():
     seen = []

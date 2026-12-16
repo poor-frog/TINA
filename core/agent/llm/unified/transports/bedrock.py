@@ -108,7 +108,10 @@ def _encode_messages(messages: list[CanonicalMessage], *, dialect: str) -> list[
                 blocks = [{"text": "(no response)"}]
             encoded.append({"role": "assistant", "content": blocks})
         elif msg.role == "tool" and msg.tool_results:
-            encoded.append({"role": "user", "content": _encode_tool_results(msg.tool_results, id_map)})
+            blocks = _encode_tool_results(msg.tool_results, id_map)
+            if msg.text.strip():
+                blocks.append({"text": msg.text.strip()})
+            encoded.append({"role": "user", "content": blocks})
     return encoded
 
 

@@ -75,18 +75,18 @@ def _encode_messages(
                 blocks = [{"type": "text", "text": "(no response)"}]
             encoded.append({"role": "assistant", "content": blocks})
         elif msg.role == "tool" and msg.tool_results:
-            encoded.append({
-                "role": "user",
-                "content": [
-                    {
-                        "type": "tool_result",
-                        "tool_use_id": tr.call_id,
-                        "content": tr.content or "(empty)",
-                        **({"is_error": True} if tr.is_error else {}),
-                    }
-                    for tr in msg.tool_results
-                ],
-            })
+            blocks: list[dict[str, Any]] = [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": tr.call_id,
+                    "content": tr.content or "(empty)",
+                    **({"is_error": True} if tr.is_error else {}),
+                }
+                for tr in msg.tool_results
+            ]
+            if msg.text.strip():
+                blocks.append({"type": "text", "text": msg.text.strip()})
+            encoded.append({"role": "user", "content": blocks})
     return encoded
 
 

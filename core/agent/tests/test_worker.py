@@ -710,7 +710,7 @@ def test_run_turn_persists_namespaced_session_file(tmp_path):
     assert not (tmp_path / ".claude" / ".session").exists()  # never touched the legacy single-thread file
 
 
-def test_codex_turn_receives_server_owned_mcp_grants_and_scoped_identity_token(tmp_path, monkeypatch):
+def test_unified_turn_receives_server_owned_mcp_grants_and_scoped_identity_token(tmp_path, monkeypatch):
     from worker import engine, worker
 
     tool_dir = tmp_path / "tools"
@@ -736,7 +736,7 @@ def test_codex_turn_receives_server_owned_mcp_grants_and_scoped_identity_token(t
     captured = {}
 
     class Harness:
-        name = "codex"
+        name = "unified"
 
         def prepare(self, *_args, **_kwargs):
             pass
@@ -774,7 +774,7 @@ def test_rotating_provider_threads_keep_the_display_history_index(tmp_path, monk
     from worker import engine
     ids = iter(['thread-old', 'thread-new'])
     class Harness:
-        name = 'codex'
+        name = 'unified'
         def prepare(self, *args, **kwargs): pass
         def transcript_bytes(self, *args): return 100
         def run_turn(self, *args, **kwargs):

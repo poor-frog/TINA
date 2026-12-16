@@ -99,24 +99,6 @@ def test_bridge_launches_with_scrubbed_pythonpath_from_workspace(tmp_path):
     assert [t['name'] for t in rows[1]['result']['tools']] == ['reach_web_read']
 
 
-def test_groq_reach_namespace_round_trip_preserves_grants_and_call_ids():
-    from llm.groq_responses import sanitize_responses_request, restore_reach_event
-    fn={'type':'function','name':'reach_web_read','parameters':{'type':'object'}}
-    call={'type':'function_call','namespace':'mcp__tina_reach','name':'reach_web_read',
-          'call_id':'call-read','arguments':'{"query":"https://example.com"}'}
-    original={'tools':[{'type':'namespace','name':'mcp__tina_reach','tools':[fn]},
-                       {'type':'namespace','name':'other','tools':[fn]}], 'input':[call]}
-    clean=sanitize_responses_request(original)
-    flat='mcp__tina_reach__reach_web_read'
-    assert [t['name'] for t in clean['tools']] == [flat]
-    assert clean['input'][0]['name']==flat and 'namespace' not in clean['input'][0]
-    event={'type':'response.output_item.done','item':clean['input'][0]}
-    restored=restore_reach_event(event)
-    assert restored['item']==call
-    assert restore_reach_event({'response':{'output':[clean['input'][0]]}})['response']['output']==[call]
-    assert original['tools'][0]['tools'][0]['name']=='reach_web_read'
-
-
 @pytest.mark.parametrize('sandbox',[False,True])
 def test_voice_worker_uses_reach_for_non_search_llm_and_emits_verified_links(monkeypatch,sandbox):
     from types import SimpleNamespace
