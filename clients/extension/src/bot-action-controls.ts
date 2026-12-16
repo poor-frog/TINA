@@ -5,7 +5,18 @@
  * Hold-to-stop TINA Bot (#003 hold-to-delete fill) controls.
  */
 
-export type InviteVisualState = 'idle' | 'busy' | 'ok' | 'confirmed' | 'error';
+export type InviteVisualState =
+  | 'idle'
+  | 'busy'
+  | 'joining'
+  | 'waiting'
+  | 'ok'
+  | 'confirmed'
+  | 'error';
+
+export interface InviteButtonOptions {
+  onCancel?: () => void;
+}
 
 export interface InviteButtonController {
   setState(state: InviteVisualState, label?: string): void;
@@ -28,16 +39,42 @@ function prefersReducedMotion(): boolean {
 
 /**
  * Port of Lucian #438 Loading to done button adapted for Invite TINA:
- * idle ("Invite TINA") → busy (36px spinner circle) → ok (mint check + expanding ring)
- * → confirmed ("Invited · Admit in Meet") or error ("Retry Invite").
+ * idle ("Invite TINA") → busy (36px spinner circle) → joining ("Joining…")
+ * → waiting ("Waiting Permission") → ok (mint check + expanding ring on real room admission)
+ * → confirmed ("Joined") or error ("Retry Invite").
+ * During joining/waiting, deliberate hover or keyboard re-focus previews "Cancel join"
+ * without altering pill width (zero hover-shrink jitter), and clicking opens cancel confirmation.
  */
 export function createInviteButton(
   button: HTMLButtonElement,
   onInvite: () => void,
+  options?: InviteButtonOptions,
 ): InviteButtonController {
   const labelEl = button.querySelector<HTMLElement>('.u438-l') ?? button;
+  const textEl = labelEl.querySelector<HTMLElement>('.u438-t') ?? labelEl;
+  const cancelEl = button.querySelector<HTMLElement>('.u438-cancel');
   let current: InviteVisualState = 'idle';
   let growTimer: ReturnType<typeof setTimeout> | undefined;
+  let pointerInside = false;
+  let cancelHoverArmed = false;
+  let cancelFocusArmed = false;
+
+  const isPendingState = (state: InviteVisualState): boolean =>
+    state === 'joining' || state === 'waiting';
+
+  const canCancelNow = (): boolean =>
+    isPendingState(current) && !!options?.onCancel && !button.disabled;
+
+  const isClickableNow = (): boolean =>
+    !button.disabled && (current === 'idle' || current === 'error' || (isPendingState(current) && !!options?.onCancel));
+
+  const safeMatches = (selector: string): boolean => {
+    try {
+      return typeof button.matches === 'function' && button.matches(selector);
+    } catch {
+      return false;
+    }
+  };
 
   const clearGrow = () => {
     if (growTimer !== undefined) {
@@ -46,33 +83,30 @@ export function createInviteButton(
     }
   };
 
-  const measureWidth = (): number => {
+  const readIntrinsicWidth = (el: HTMLElement): number =>
+    Math.ceil(el.offsetWidth || el.scrollWidth || el.getBoundingClientRect?.().width || 0);
+
+  const measureWidth = (state: InviteVisualState): number => {
     // `.u438-l` has `white-space: nowrap` and may be mid-transform (`scale(.9)`),
     // so read transform-invariant layout width (`offsetWidth` / `scrollWidth`) first.
     if (labelEl !== button) {
-      return Math.ceil(
-        labelEl.offsetWidth
-        || labelEl.scrollWidth
-        || labelEl.getBoundingClientRect?.().width
-        || 0,
-      );
+      const labelW = readIntrinsicWidth(labelEl);
+      const cancelW = isPendingState(state) && cancelEl && options?.onCancel
+        ? readIntrinsicWidth(cancelEl)
+        : 0;
+      return Math.max(labelW, cancelW);
     }
     const prev = button.style.getPropertyValue('--w');
     button.style.setProperty('--w', 'auto');
-    const measured = Math.ceil(
-      button.offsetWidth
-      || button.scrollWidth
-      || button.getBoundingClientRect?.().width
-      || 0,
-    );
+    const measured = readIntrinsicWidth(button);
     if (prev) button.style.setProperty('--w', prev);
     else button.style.removeProperty('--w');
     return measured;
   };
 
-  const applyPillWidth = (animateGrow: boolean): void => {
+  const applyPillWidth = (state: InviteVisualState, animateGrow: boolean): void => {
     const rm = prefersReducedMotion();
-    const w = measureWidth();
+    const w = measureWidth(state);
     clearGrow();
     if (animateGrow && !rm) {
       button.classList.add('is-grow');
@@ -88,26 +122,70 @@ export function createInviteButton(
   };
 
   const onPointerDown = (event: PointerEvent) => {
-    if (event.button === 0 && (current === 'idle' || current === 'error') && !button.disabled) {
+    if (event.button === 0 && isClickableNow()) {
       button.classList.add('is-down');
     }
   };
   const clearDown = () => { button.classList.remove('is-down'); };
+  const onPointerEnter = (event: PointerEvent) => {
+    // Touch taps fire synthetic pointerenter without a matching pointerleave;
+    // never leave a sticky red hover preview on touch screens.
+    if (event?.pointerType === 'touch') return;
+    pointerInside = true;
+    if (cancelHoverArmed && canCancelNow()) {
+      button.classList.add('is-cancel-preview');
+    }
+  };
+  const onPointerLeave = () => {
+    pointerInside = false;
+    cancelHoverArmed = true;
+    button.classList.remove('is-down', 'is-cancel-preview');
+  };
+  const onPointerCancel = () => {
+    pointerInside = false;
+    cancelHoverArmed = true;
+    button.classList.remove('is-down', 'is-cancel-preview');
+  };
+  const onWindowBlur = () => {
+    pointerInside = false;
+    cancelHoverArmed = true;
+    cancelFocusArmed = true;
+    button.classList.remove('is-down', 'is-cancel-preview');
+  };
+  const onFocus = () => {
+    if (cancelFocusArmed && canCancelNow() && safeMatches(':focus-visible')) {
+      button.classList.add('is-cancel-preview');
+    }
+  };
+  const onBlur = () => {
+    cancelFocusArmed = true;
+    button.classList.remove('is-cancel-preview');
+  };
   const onClick = () => {
-    if ((current !== 'idle' && current !== 'error') || button.disabled) return;
+    if (!isClickableNow()) return;
     button.classList.remove('is-down');
-    onInvite();
+    if (current === 'idle' || current === 'error') {
+      onInvite();
+    } else if (isPendingState(current)) {
+      options?.onCancel?.();
+    }
   };
 
   button.addEventListener('pointerdown', onPointerDown);
   button.addEventListener('pointerup', clearDown);
-  button.addEventListener('pointerleave', clearDown);
-  button.addEventListener('pointercancel', clearDown);
+  button.addEventListener('pointerenter', onPointerEnter);
+  button.addEventListener('pointerleave', onPointerLeave);
+  button.addEventListener('pointercancel', onPointerCancel);
+  button.addEventListener('focus', onFocus);
+  button.addEventListener('blur', onBlur);
   button.addEventListener('click', onClick);
+  if (typeof window !== 'undefined') {
+    window.addEventListener('blur', onWindowBlur);
+  }
 
   const remeasure = () => {
-    if (current === 'idle' || current === 'confirmed' || current === 'error') {
-      applyPillWidth(false);
+    if (current === 'idle' || current === 'joining' || current === 'waiting' || current === 'confirmed' || current === 'error') {
+      applyPillWidth(current, false);
     }
   };
 
@@ -118,9 +196,9 @@ export function createInviteButton(
   return {
     setState(next: InviteVisualState, label?: string) {
       const prev = current;
-      const prevLabel = labelEl.textContent ?? '';
-      if (label !== undefined && labelEl.textContent !== label) {
-        labelEl.textContent = label;
+      const prevLabel = textEl.textContent ?? '';
+      if (label !== undefined && textEl.textContent !== label) {
+        textEl.textContent = label;
       }
       const labelChanged = label !== undefined && label !== prevLabel;
       if (next === prev && !labelChanged) return;
@@ -128,12 +206,25 @@ export function createInviteButton(
       current = next;
       button.dataset.s = next;
 
+      if (!isPendingState(next)) {
+        button.classList.remove('is-cancel-preview');
+        cancelHoverArmed = false;
+        cancelFocusArmed = false;
+      } else if (!isPendingState(prev)) {
+        // Avoid flashing red "Cancel join" under a stationary cursor or retained focus
+        // right after the user activated "Invite TINA".
+        const hoveringNow = pointerInside || safeMatches(':hover');
+        cancelHoverArmed = !hoveringNow;
+        cancelFocusArmed = typeof document === 'undefined' || document.activeElement !== button;
+        button.classList.remove('is-cancel-preview');
+      }
+
       if (next === 'busy') {
         clearGrow();
         button.classList.remove('is-down', 'is-grow');
         // Ensure a starting pixel width is locked before shrinking to 36px circle.
         if (!button.style.getPropertyValue('--w') || button.style.getPropertyValue('--w') === 'auto') {
-          const startW = measureWidth();
+          const startW = measureWidth(prev);
           if (startW > 0) button.style.setProperty('--w', `${Math.max(CIRCLE_PX, startW)}px`);
           void button.offsetWidth;
         }
@@ -155,23 +246,37 @@ export function createInviteButton(
 
       if (next === 'confirmed') {
         button.setAttribute('aria-disabled', 'true');
-        applyPillWidth(prev === 'ok' || prev === 'busy');
+        applyPillWidth(next, prev === 'ok' || prev === 'busy');
+        return;
+      }
+
+      if (isPendingState(next)) {
+        if (options?.onCancel) button.removeAttribute('aria-disabled');
+        else button.setAttribute('aria-disabled', 'true');
+        applyPillWidth(next, prev !== next);
         return;
       }
 
       // 'idle' or 'error'
       button.removeAttribute('aria-disabled');
-      applyPillWidth(prev === 'busy' || prev === 'ok' || prev === 'confirmed');
+      applyPillWidth(next, prev === 'busy' || prev === 'ok' || prev === 'confirmed' || isPendingState(prev));
     },
     state: () => current,
     remeasure,
     destroy() {
       clearGrow();
+      button.classList.remove('is-down', 'is-grow', 'is-cancel-preview');
       button.removeEventListener('pointerdown', onPointerDown);
       button.removeEventListener('pointerup', clearDown);
-      button.removeEventListener('pointerleave', clearDown);
-      button.removeEventListener('pointercancel', clearDown);
+      button.removeEventListener('pointerenter', onPointerEnter);
+      button.removeEventListener('pointerleave', onPointerLeave);
+      button.removeEventListener('pointercancel', onPointerCancel);
+      button.removeEventListener('focus', onFocus);
+      button.removeEventListener('blur', onBlur);
       button.removeEventListener('click', onClick);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('blur', onWindowBlur);
+      }
     },
   };
 }

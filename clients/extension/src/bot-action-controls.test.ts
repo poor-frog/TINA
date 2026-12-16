@@ -119,6 +119,116 @@ class FakeElement {
   assert.equal(inviteClicks, 2);
 }
 
+// ── 1b) Lucian #438 pre-active lifecycle ("Joining…" / "Waiting Permission") + Option 2 hover-to-cancel ──
+{
+  const textNode = new FakeElement();
+  textNode.textContent = 'Invite TINA';
+  const label = new FakeElement({ '.u438-t': [textNode] });
+  label.offsetWidth = 96;
+  const cancelOverlay = new FakeElement();
+  cancelOverlay.offsetWidth = 112;
+  const btn = new FakeElement({ '.u438-l': [label], '.u438-cancel': [cancelOverlay] });
+  let inviteClicks = 0;
+  let cancelClicks = 0;
+  const ctrl = createInviteButton(
+    btn as unknown as HTMLButtonElement,
+    () => { inviteClicks++; },
+    { onCancel: () => { cancelClicks++; } },
+  );
+
+  // Simulate user clicking Invite TINA while cursor remains parked over the button.
+  btn.emit('pointerenter');
+  btn.emit('click');
+  assert.equal(inviteClicks, 1);
+
+  ctrl.setState('busy', 'Invite TINA');
+  assert.equal(btn.dataset.s, 'busy');
+
+  // Transition into "Joining…" while pointer is STILL inside: must NOT immediately flash red Cancel preview,
+  // and pill width must use Math.max(labelW, cancelW) = 112px so "Cancel join" never clips.
+  ctrl.setState('joining', 'Joining…');
+  assert.equal(btn.dataset.s, 'joining');
+  assert.equal(textNode.textContent, 'Joining…');
+  assert.equal(btn.style.getPropertyValue('--w'), '112px');
+  assert.equal(btn.classList.contains('is-cancel-preview'), false,
+    'stationary cursor from Invite click must not immediately hide Joining… behind Cancel join');
+  assert.equal(btn.getAttribute('aria-disabled'), null);
+
+  // Transition to "Waiting Permission" (wider than Cancel join → expands to 156px).
+  label.offsetWidth = 156;
+  ctrl.setState('waiting', 'Waiting Permission');
+  assert.equal(btn.dataset.s, 'waiting');
+  assert.equal(textNode.textContent, 'Waiting Permission');
+  assert.equal(btn.style.getPropertyValue('--w'), '156px');
+  assert.equal(btn.classList.contains('is-cancel-preview'), false);
+
+  // Moving cursor away arms hover-to-cancel; hovering back activates cancel preview WITHOUT shrinking --w.
+  btn.emit('pointerleave');
+  assert.equal(btn.classList.contains('is-cancel-preview'), false);
+  btn.emit('pointerenter');
+  assert.equal(btn.classList.contains('is-cancel-preview'), true);
+  assert.equal(btn.style.getPropertyValue('--w'), '156px', 'hover cancel preview must never shrink pill width');
+
+  // Clicking while in waiting dispatches onCancel (NOT onInvite).
+  btn.emit('click');
+  assert.equal(cancelClicks, 1);
+  assert.equal(inviteClicks, 1);
+
+  // pointercancel clears sticky hover preview cleanly.
+  btn.emit('pointercancel');
+  assert.equal(btn.classList.contains('is-cancel-preview'), false);
+
+  // Touch pointerenter must NEVER activate sticky hover cancel preview.
+  btn.emit('pointerenter', { pointerType: 'touch' });
+  assert.equal(btn.classList.contains('is-cancel-preview'), false,
+    'touch pointerenter must not trigger sticky hover cancel preview');
+
+  // Mouse pointerenter activates cancel preview; window.blur (e.g. clicking outside Meet iframe) clears it.
+  const winListeners = new Map<string, Array<(e: any) => void>>();
+  const prevWin = (globalThis as any).window;
+  (globalThis as any).window = {
+    addEventListener(type: string, fn: (e: any) => void) {
+      const list = winListeners.get(type) ?? [];
+      list.push(fn);
+      winListeners.set(type, list);
+    },
+    removeEventListener(type: string, fn: (e: any) => void) {
+      const list = winListeners.get(type) ?? [];
+      winListeners.set(type, list.filter(item => item !== fn));
+    },
+  };
+  try {
+    const btn2 = new FakeElement({ '.u438-l': [label], '.u438-cancel': [cancelOverlay] });
+    (btn2 as any).matches = (sel: string) => sel === ':focus-visible';
+    const ctrl2 = createInviteButton(btn2 as unknown as HTMLButtonElement, () => {}, { onCancel: () => {} });
+    ctrl2.setState('waiting', 'Waiting Permission');
+    btn2.emit('pointerenter', { pointerType: 'mouse' });
+    assert.equal(btn2.classList.contains('is-cancel-preview'), true);
+    for (const fn of [...(winListeners.get('blur') ?? [])]) fn({});
+    assert.equal(btn2.classList.contains('is-cancel-preview'), false,
+      'iframe window.blur must clear stuck hover cancel preview');
+    // Keyboard focus after blur activates cancel preview; blur clears it.
+    btn2.emit('focus');
+    assert.equal(btn2.classList.contains('is-cancel-preview'), true);
+    btn2.emit('blur');
+    assert.equal(btn2.classList.contains('is-cancel-preview'), false);
+    ctrl2.destroy();
+    assert.equal((winListeners.get('blur') ?? []).length, 0, 'destroy() must remove window blur listener');
+  } finally {
+    if (prevWin === undefined) delete (globalThis as any).window;
+    else (globalThis as any).window = prevWin;
+  }
+
+  // Transitioning to ok (bot admitted) clears cancel preview cleanly.
+  ctrl.setState('ok', 'Joined');
+  assert.equal(btn.classList.contains('is-cancel-preview'), false);
+  assert.equal(btn.style.getPropertyValue('--w'), '36px');
+  btn.emit('click');
+  assert.equal(cancelClicks, 1);
+
+  ctrl.destroy();
+}
+
 // ── 2) Lucian #003 Hold to stop controller ──
 {
   const frames = new Map<number, FrameRequestCallback>();

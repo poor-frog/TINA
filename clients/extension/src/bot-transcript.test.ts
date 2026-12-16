@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { botBase, botSegments, hasOwnedBotInRoom, listBotMeetings, readBotProcessedNotes, readBotRecap, readBotSpeakerLinks, stopBotMeeting, watchBotTranscript } from './bot-transcript';
+import { botBase, botMeetingFromPostResponse, botSegments, hasOwnedBotInRoom, listBotMeetings, readBotProcessedNotes, readBotRecap, readBotSpeakerLinks, stopBotMeeting, watchBotTranscript } from './bot-transcript';
 import { meetAvatarUrl, readMeetAvatars } from './meet-avatars';
 import { notesPreview, recapGroups, recapText } from './meet-notes';
 import { voiceReplies, voiceReplyTime, voiceSources } from './voice-replies';
@@ -267,5 +267,65 @@ console.log('Bot transcript: scoped history/drafts/edits, reconnect, denied acce
     assert.equal(request?.init.redirect, 'error');
     assert.equal((request?.init.headers as Record<string, string>)['Authorization'], 'Bearer fixture-secret');
     assert.ok(!request?.url.includes('fixture-secret'));
+  } finally { globalThis.fetch = originalFetch; }
+}
+
+// POST /bots response parsing + pre-active transcript metadata & voice polling skip
+{
+  const parsed = botMeetingFromPostResponse({
+    id: 88,
+    platform: 'google_meet',
+    native_meeting_id: 'ABC-DEFG-HIJ',
+    status: 'requested',
+    start_time: '2026-12-15T10:00:00Z',
+    data: { title: 'Weekly Sync' },
+  }, 'google_meet', 'abc-defg-hij');
+  assert.ok(parsed);
+  assert.equal(parsed.id, 88);
+  assert.equal(parsed.status, 'requested');
+  assert.equal(parsed.shared, false);
+  assert.equal(parsed.title, 'Weekly Sync');
+  assert.equal(botMeetingFromPostResponse({ id: 88, platform: 'zoom', native_meeting_id: 'abc-defg-hij' }, 'google_meet', 'abc-defg-hij'), null);
+  assert.equal(botMeetingFromPostResponse({ id: 88, platform: 'google_meet', native_meeting_id: 'zzz-yyyy-xxx' }, 'google_meet', 'abc-defg-hij'), null);
+  assert.equal(botMeetingFromPostResponse({ id: 0, platform: 'google_meet', native_meeting_id: 'abc-defg-hij' }, 'google_meet', 'abc-defg-hij'), null);
+
+  const originalFetch = globalThis.fetch;
+  const requestedUrls: string[] = [];
+  let statusSequence = ['awaiting_admission', 'failed'];
+  globalThis.fetch = (async (input: any) => {
+    const url = String(input);
+    requestedUrls.push(url);
+    if (url.includes('/transcripts/by-id/88')) {
+      const nextStatus = statusSequence.shift() ?? 'failed';
+      return Response.json({
+        id: 88,
+        platform: 'google_meet',
+        native_meeting_id: 'abc-defg-hij',
+        status: nextStatus,
+        start_time: '2026-12-15T10:00:00Z',
+        data: nextStatus === 'failed' ? { join_failure_summary: 'Host denied entry to the meeting.' } : {},
+        segments: [],
+      });
+    }
+    return Response.json({ available: true, policy: { enabled: true }, runtime: { session_active: false } });
+  }) as typeof fetch;
+
+  const updates: Array<{ status: string; summary?: string }> = [];
+  try {
+    const stop = watchBotTranscript(
+      config,
+      { id: 88, platform: 'google_meet', nativeMeetingId: 'abc-defg-hij', title: 'Sync', status: 'requested', startMs: Date.parse('2026-12-15T10:00:00Z'), shared: false },
+      (_rows, status, _replies, _voice, meta) => { updates.push({ status, summary: meta?.joinFailureSummary }); },
+      () => {},
+    );
+    await new Promise(resolve => setTimeout(resolve, 40));
+    assert.equal(updates[0]?.status, 'awaiting_admission');
+    assert.equal(requestedUrls.some(url => url.includes('/voice-assistant')), false,
+      'pre-active awaiting_admission must not hammer /voice-assistant before room admission');
+    stop.nudge();
+    await new Promise(resolve => setTimeout(resolve, 40));
+    assert.equal(updates.some(u => u.status === 'failed' && u.summary === 'Host denied entry to the meeting.'), true,
+      'join_failure_summary must be forwarded from transcript poll metadata');
+    stop();
   } finally { globalThis.fetch = originalFetch; }
 }

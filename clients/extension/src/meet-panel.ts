@@ -11,7 +11,7 @@
 import { createTranscriptFeed } from './transcript-feed';
 import { createHoldStopButton, createInviteButton } from './bot-action-controls';
 import { createAccountMenu, createCopyNotesButton, createLanguageListbox } from './meet-toolbar-controls';
-import { botFetch, hasOwnedBotInRoom, listBotMeetings, noopBotTranscriptHandle, readBotProcessedNotes, readBotRecap, readBotSpeakerLinks, readBotTranscript, stopBotMeeting, watchBotTranscript, type BotConnection, type BotMeeting, type BotProcessedNotes, type BotSpeakerLink, type BotTranscriptHandle } from './bot-transcript';
+import { botFetch, botMeetingFromPostResponse, hasOwnedBotInRoom, listBotMeetings, noopBotTranscriptHandle, readBotProcessedNotes, readBotRecap, readBotSpeakerLinks, readBotTranscript, stopBotMeeting, watchBotTranscript, type BotConnection, type BotMeeting, type BotProcessedNotes, type BotSpeakerLink, type BotTranscriptHandle } from './bot-transcript';
 import { ACCOUNT_KEY, DEFAULT_GATEWAY, DEFAULT_TERMINAL, resolveEndpoint, safeProfileImage, sessionCommand, storedAccount } from './extension-session';
 import { meetAvatarUrl } from './meet-avatars';
 import type { TranscriptSegment } from './transcript-rendering';
@@ -20,7 +20,7 @@ import {
   watchTranslation, LANGUAGE_STORAGE_KEY, parseTranscriptLanguage, prioritizeSegmentIds,
   type TranscriptLanguage, type TranslationHandle, type TranslationSnapshot,
 } from './translation';
-import { currentGoogleMeetBot, isOwnedActiveBot, isTerminalBotStatus, latestMiniCaption } from './meet-panel-state';
+import { currentGoogleMeetBot, isOwnedActiveBot, isOwnedBotInRoom, isOwnedBotJoining, isPreActiveBotStatus, isTerminalBotStatus, latestMiniCaption, ownedBotStage } from './meet-panel-state';
 import { SUBTITLE_BAR_ENABLED_KEY, latestFloatingSubtitle } from './subtitle-bar';
 import { createVoiceActivity } from './voice-activity-view';
 import { createMeetAsk, requestNotesPreview } from './meet-ask';
@@ -59,6 +59,7 @@ let listRequest: AbortController | null = null;
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
 let scope = 0;
 let stopping = false;
+let stoppingPreActive = false;
 let disposed = false;
 let activePanelView: PanelView = 'transcript';
 let tabMotion: Animation | undefined;
@@ -79,11 +80,12 @@ let notesTimer: ReturnType<typeof setTimeout> | undefined;
 let notesScope = 0;
 let notesSkeletonActive = false;
 let notesRevealTimer: ReturnType<typeof setTimeout> | undefined;
-let sendBotState: 'idle' | 'sending' | 'ok' | 'confirmed' | 'sent' | 'error' = 'idle';
+let sendBotState: 'idle' | 'sending' | 'joining' | 'ok' | 'confirmed' | 'error' = 'idle';
 let sendBotMessage = '';
 let sendBotResetTimer: ReturnType<typeof setTimeout> | undefined;
 let sendBotPhaseTimer: ReturnType<typeof setTimeout> | undefined;
 let holdHintTimer: ReturnType<typeof setTimeout> | undefined;
+let cancelDoneTimer: ReturnType<typeof setTimeout> | undefined;
 let lastMiniCaptionPayload = '';
 let subtitleBarEnabled = true;
 
@@ -112,8 +114,16 @@ function setBotStatus(message: string, state: 'loading' | 'active' | 'joining' |
   status.dataset.state = state;
 }
 
+function hasOwnedPendingJoin(): boolean {
+  return isOwnedBotJoining(selected) || sendBotState === 'joining';
+}
+
+function hasInRoomBot(): boolean {
+  return isOwnedBotInRoom(selected);
+}
+
 function hasStoppableBot(): boolean {
-  return isOwnedActiveBot(selected) || sendBotState === 'sent';
+  return isOwnedActiveBot(selected) || sendBotState === 'joining';
 }
 
 function isInviteCelebrating(): boolean {
@@ -124,15 +134,74 @@ function clearSendBotTimers(): void {
   if (sendBotResetTimer) { clearTimeout(sendBotResetTimer); sendBotResetTimer = undefined; }
   if (sendBotPhaseTimer) { clearTimeout(sendBotPhaseTimer); sendBotPhaseTimer = undefined; }
   if (holdHintTimer) { clearTimeout(holdHintTimer); holdHintTimer = undefined; }
+  if (cancelDoneTimer) { clearTimeout(cancelDoneTimer); cancelDoneTimer = undefined; }
+}
+
+function flashCancelDoneMessage(): void {
+  setFooterStatus('Đã hủy yêu cầu TINA Bot.');
+  if (cancelDoneTimer) clearTimeout(cancelDoneTimer);
+  cancelDoneTimer = setTimeout(() => {
+    cancelDoneTimer = undefined;
+    if (sendBotMessage === 'Đã hủy yêu cầu TINA Bot.') setFooterStatus('');
+  }, 3500);
+}
+
+function celebrateJoined(): void {
+  clearSendBotTimers();
+  const accountKey = config.account?.key;
+  const isCurrent = () => !disposed && config.account?.key === accountKey;
+  const rm = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  sendBotState = 'ok';
+  sendBotMessage = '';
+  renderFooterActions();
+  sendBotPhaseTimer = setTimeout(() => {
+    if (!isCurrent() || sendBotState !== 'ok') return;
+    sendBotState = 'confirmed';
+    renderFooterActions();
+    sendBotPhaseTimer = setTimeout(() => {
+      sendBotPhaseTimer = undefined;
+      if (!isCurrent() || sendBotState !== 'confirmed') return;
+      sendBotState = 'idle';
+      renderFooterActions();
+    }, rm ? 400 : 1100);
+  }, rm ? 220 : 680);
+}
+
+function openStopConfirm(mode: 'cancel' | 'stop'): void {
+  const msg = $('stopConfirmMsg');
+  const confirmBtn = $('confirmStop') as HTMLButtonElement;
+  if (mode === 'cancel') {
+    msg.textContent = 'Hủy yêu cầu mời TINA Bot đang chờ vào phòng họp?';
+    confirmBtn.textContent = 'Xác nhận hủy';
+  } else {
+    msg.textContent = 'Dừng các phiên TINA Bot đang chạy cho phòng này. Transcript đã lưu vẫn giữ nguyên.';
+    confirmBtn.textContent = 'Xác nhận dừng';
+  }
+  $('stopConfirm').hidden = false;
+  ($('cancelStop') as HTMLButtonElement).focus({ preventScroll: true });
+}
+
+function restoreFocusAfterStopConfirm(): void {
+  const stopBtn = $('stopBot') as HTMLButtonElement;
+  const sendBtn = $('sendBot') as HTMLButtonElement;
+  if (!stopBtn.hidden && !stopBtn.disabled) stopBtn.focus({ preventScroll: true });
+  else if (!sendBtn.hidden && !sendBtn.disabled) sendBtn.focus({ preventScroll: true });
 }
 
 function renderFooterActions(): void {
   const send = $('sendBot') as HTMLButtonElement;
   const stop = $('stopBot') as HTMLButtonElement;
+  const stage = ownedBotStage(selected);
   const sending = sendBotState === 'sending';
   const celebrating = isInviteCelebrating();
-  const canStop = !!config.account && !sending && !celebrating && (hasStoppableBot() || stopping);
-  const stopPending = stopping || (isOwnedActiveBot(selected) && selected?.status.toLowerCase() === 'stopping');
+  const cancellingPreActive = stopping && stoppingPreActive;
+  // Reveal Hold-to-stop ONLY once the bot has actually entered the room (active / stopping).
+  const canStop = !!config.account && !sending && !celebrating && !cancellingPreActive
+    && (stage === 'in_room' || stage === 'stopping' || (stopping && !stoppingPreActive));
+  const stopPending = (stopping && !stoppingPreActive) || stage === 'stopping';
+  const pendingJoin = !!config.account && !canStop && !sending && !celebrating && !cancellingPreActive
+    && (stage === 'joining' || stage === 'waiting' || stage === 'needs_help' || sendBotState === 'joining');
   const sendWasFocused = document.activeElement === send;
   send.hidden = canStop || !config.account;
   $('signIn').hidden = !!config.account;
@@ -154,34 +223,55 @@ function renderFooterActions(): void {
   }
   accountMenu.sync();
 
-  if (sending) {
-    inviteButton.setState('busy', 'Invite TINA');
+  let defaultHint = '';
+  if (sending || cancellingPreActive) {
+    inviteButton.setState('busy', sending ? 'Invite TINA' : 'Cancelling…');
+    send.setAttribute('aria-label', sending ? 'Inviting TINA Bot' : 'Cancelling TINA Bot join request');
+    send.title = sending ? 'Đang gửi yêu cầu TINA Bot…' : 'Đang hủy yêu cầu TINA Bot…';
+    defaultHint = sending ? 'Đang gửi yêu cầu TINA Bot…' : 'Đang hủy yêu cầu TINA Bot…';
   } else if (sendBotState === 'ok') {
-    inviteButton.setState('ok', 'Invited · Admit in Meet');
+    inviteButton.setState('ok', 'Joined');
+    send.setAttribute('aria-label', 'TINA Bot joined the meeting');
+    send.title = 'TINA Bot đã vào phòng họp.';
+    defaultHint = 'TINA Bot đã vào phòng họp.';
   } else if (sendBotState === 'confirmed') {
-    inviteButton.setState('confirmed', 'Invited · Admit in Meet');
+    inviteButton.setState('confirmed', 'Joined');
+    send.setAttribute('aria-label', 'TINA Bot joined the meeting');
+    send.title = 'TINA Bot đã vào phòng họp.';
+    defaultHint = 'TINA Bot đã vào phòng họp.';
+  } else if (pendingJoin) {
+    if (stage === 'waiting') {
+      inviteButton.setState('waiting', 'Waiting Permission');
+      send.setAttribute('aria-label', 'TINA Bot is waiting for permission in Google Meet. Activate to cancel.');
+      send.title = 'TINA Bot đang chờ duyệt trong phòng chờ Google Meet · Bấm để hủy';
+      defaultHint = 'Chấp nhận TINA trong Meet · Bấm nút để hủy';
+    } else if (stage === 'needs_help') {
+      inviteButton.setState('waiting', 'Needs Attention');
+      send.setAttribute('aria-label', 'TINA Bot needs attention to join. Activate to cancel.');
+      send.title = 'TINA Bot cần hỗ trợ xác minh · Mở MeetTina hoặc bấm để hủy';
+      defaultHint = 'Bot cần xác minh · Mở MeetTina hoặc bấm để hủy';
+    } else {
+      inviteButton.setState('joining', 'Joining…');
+      send.setAttribute('aria-label', 'TINA Bot is joining the meeting. Activate to cancel.');
+      send.title = 'TINA Bot đang vào phòng họp · Bấm để hủy';
+      defaultHint = 'Bot đang vào phòng · Bấm nút để hủy';
+    }
   } else if (sendBotState === 'error') {
     inviteButton.setState('error', 'Retry Invite');
+    send.setAttribute('aria-label', 'Retry inviting TINA Bot');
+    send.title = 'Thử gửi lại TINA Bot vào cuộc họp.';
   } else {
     inviteButton.setState('idle', 'Invite TINA');
+    send.removeAttribute('aria-label');
+    send.title = !config.account
+      ? 'Đăng nhập TINA để gửi Bot.'
+      : 'Gửi TINA Bot vào Google Meet hiện tại.';
   }
   // Keep `#sendBot` focusable while sending/celebrating (aria-disabled="true" blocks re-click)
   // so keyboard/SR users do not lose focus to <body> mid-flow.
   send.disabled = !validMeetId || !config.account || canStop;
-  send.title = !config.account
-    ? 'Đăng nhập TINA để gửi Bot.'
-    : sendBotState === 'error'
-      ? 'Thử gửi lại TINA Bot vào cuộc họp.'
-      : 'Gửi TINA Bot vào Google Meet hiện tại.';
 
   stop.hidden = !canStop;
-  if (sendWasFocused && canStop && !stop.hidden) {
-    stop.focus({ preventScroll: true });
-  }
-  if (!canStop) {
-    $('stopConfirm').hidden = true;
-    holdStopButton.reset();
-  }
   stop.disabled = !config.account || stopPending;
   holdStopButton.setPending(stopPending, stopPending ? 'Stopping…' : 'Hold to stop');
   stop.setAttribute('aria-label', stopPending ? 'Stopping TINA Bot' : 'Hold to stop TINA Bot (0.8 seconds)');
@@ -189,9 +279,34 @@ function renderFooterActions(): void {
     ? 'Đang gửi yêu cầu dừng TINA Bot…'
     : 'Nhấn giữ 0.8 giây để dừng TINA Bot (bàn phím: giữ Space/Enter hoặc bấm để xác nhận).';
 
+  const confirmBar = $('stopConfirm');
+  const confirmWasFocused = !confirmBar.hidden && confirmBar.contains(document.activeElement);
+  if (!canStop && !pendingJoin) {
+    confirmBar.hidden = true;
+  }
+  if (!canStop) {
+    holdStopButton.reset();
+  }
+  if (!confirmBar.hidden) {
+    if (canStop) {
+      $('stopConfirmMsg').textContent = 'Dừng các phiên TINA Bot đang chạy cho phòng này. Transcript đã lưu vẫn giữ nguyên.';
+      $('confirmStop').textContent = 'Xác nhận dừng';
+    } else if (pendingJoin) {
+      $('stopConfirmMsg').textContent = 'Hủy yêu cầu mời TINA Bot đang chờ vào phòng họp?';
+      $('confirmStop').textContent = 'Xác nhận hủy';
+    }
+  }
+  if (sendWasFocused && canStop && !stop.hidden && !stop.disabled) {
+    stop.focus({ preventScroll: true });
+  } else if (confirmWasFocused && confirmBar.hidden) {
+    restoreFocusAfterStopConfirm();
+  }
+
   const status = $('footerStatus');
-  status.textContent = sendBotMessage;
-  status.hidden = !sendBotMessage;
+  const displayStatus = sendBotMessage || defaultHint;
+  status.textContent = displayStatus;
+  status.hidden = !displayStatus;
+  if (!sendBotMessage) status.dataset.state = 'ready';
 }
 
 function setFooterStatus(message: string, error = false): void {
@@ -212,14 +327,15 @@ function safeTerminalUrl(path: string): string {
 }
 
 async function sendBot(): Promise<void> {
-  if (!validMeetId || !config.account || sendBotState === 'sending' || isInviteCelebrating() || stopping || hasStoppableBot()) return;
+  if (!validMeetId || !config.account || sendBotState === 'sending' || sendBotState === 'joining' || isInviteCelebrating() || stopping || hasStoppableBot()) return;
   clearSendBotTimers();
   if (retryTimer) { clearTimeout(retryTimer); retryTimer = undefined; }
   const connection = config;
   const account = config.account;
   const isCurrent = () => !disposed && config.account?.key === account.key;
   sendBotState = 'sending';
-  setFooterStatus('Đang gửi yêu cầu TINA Bot…');
+  sendBotMessage = '';
+  voiceActivityView.reset();
   renderFooterActions();
   try {
     const response = await botFetch(connection, '/bots', {
@@ -228,50 +344,60 @@ async function sendBot(): Promise<void> {
       body: JSON.stringify({ platform: 'google_meet', native_meeting_id: meetId, meeting_url: `https://meet.google.com/${meetId}` }),
       signal: AbortSignal.timeout(15000),
     });
-    const body = await response.json().catch(() => ({})) as { detail?: unknown };
+    const body = await response.json().catch(() => ({})) as Record<string, unknown>;
     if (!isCurrent()) return;
     const failure = typeof body?.detail === 'string' && body.detail.trim()
       ? body.detail.slice(0, 300) : `Không gửi được Bot (${response.status}).`;
-    let successMsg = 'Đã gửi Bot · hãy chấp nhận trong Meet nếu được hỏi.';
+    let created: BotMeeting | null = null;
     if (response.status === 409) {
       const confirmed = await hasOwnedBotInRoom(connection, { platform: 'google_meet', nativeMeetingId: meetId });
       if (!isCurrent()) return;
       if (!confirmed) throw new Error(failure);
-      successMsg = 'TINA Bot đã được mời vào phòng này.';
     } else if (response.status === 429) throw new Error('Đã đạt giới hạn Bot đang chạy. Hãy dừng một phiên khác rồi thử lại.');
     else if (response.status === 401) throw new Error('Hãy đăng nhập TINA lại để tiếp tục.');
     else if (response.status === 403) throw new Error('Tài khoản này chưa có quyền mời TINA Bot.');
     else if (!response.ok) throw new Error(failure);
+    else {
+      created = botMeetingFromPostResponse(body, 'google_meet', meetId);
+    }
 
-    const rm = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    // Lucian #438 sequence: mint check inside circle → expand to "Invited · Admit in Meet" → hand off to Hold-to-stop.
-    sendBotState = 'ok';
-    setFooterStatus(successMsg);
+    if (created) {
+      const stage = ownedBotStage(created);
+      sendBotMessage = '';
+      if (stage === 'in_room') {
+        sendBotState = 'ok';
+        clearWatchers();
+        watch(created, scope);
+        celebrateJoined();
+      } else if (stage === 'stopping') {
+        sendBotState = 'idle';
+        clearWatchers();
+        watch(created, scope);
+      } else if (stage === 'none') {
+        if (created.status.toLowerCase() === 'failed') {
+          throw new Error(created.joinFailureSummary || 'TINA Bot không thể vào phòng. Bấm Retry Invite để thử lại.');
+        }
+        sendBotState = 'idle';
+        clearWatchers();
+        watch(created, scope);
+      } else {
+        sendBotState = 'joining';
+        clearWatchers();
+        watch(created, scope);
+      }
+      return;
+    }
+
+    // Fallback when server returned 409 (already active/joining) or a minimal 201 payload:
+    // transition into "Joining…" and discover the live row via connect().
+    sendBotState = 'joining';
+    sendBotMessage = '';
     renderFooterActions();
     void connect();
 
-    sendBotPhaseTimer = setTimeout(() => {
-      if (!isCurrent() || sendBotState !== 'ok') return;
-      sendBotState = 'confirmed';
-      renderFooterActions();
-      sendBotPhaseTimer = setTimeout(() => {
-        sendBotPhaseTimer = undefined;
-        if (!isCurrent() || sendBotState !== 'confirmed') return;
-        if (isOwnedActiveBot(selected)) {
-          sendBotState = 'idle';
-          sendBotMessage = '';
-          if (sendBotResetTimer) { clearTimeout(sendBotResetTimer); sendBotResetTimer = undefined; }
-        } else {
-          sendBotState = 'sent';
-        }
-        renderFooterActions();
-      }, rm ? 500 : 1600);
-    }, rm ? 220 : 680);
-
     sendBotResetTimer = setTimeout(() => {
       sendBotResetTimer = undefined;
-      if ((sendBotState === 'sent' || isInviteCelebrating()) && !isOwnedActiveBot(selected) && !stopping) {
+      if (sendBotState === 'joining' && !isOwnedActiveBot(selected) && !stopping) {
         sendBotState = 'idle';
         setFooterStatus('');
         renderFooterActions();
@@ -348,10 +474,20 @@ function nudgePanel(kind: 'move' | 'resize', event: KeyboardEvent): void {
 function statusForMeeting(status: string): { label: string; state: 'active' | 'joining' | 'stopping' | 'ended' | 'error' } {
   const normalized = status.toLowerCase();
   if (normalized === 'active') return { label: 'Bot đang chạy', state: 'active' };
+  if (normalized === 'awaiting_admission') return { label: 'Bot đang chờ duyệt vào phòng', state: 'joining' };
+  if (normalized === 'needs_help' || normalized === 'needs_human_help') return { label: 'Bot cần hỗ trợ vào phòng', state: 'joining' };
   if (normalized === 'stopping') return { label: 'Bot đang dừng', state: 'stopping' };
   if (normalized === 'failed') return { label: 'Bot gặp lỗi', state: 'error' };
   if (isTerminalBotStatus(normalized)) return { label: 'Bot đã kết thúc', state: 'ended' };
-  return { label: 'Bot đang vào', state: 'joining' };
+  return { label: 'Bot đang vào phòng', state: 'joining' };
+}
+
+function waitingTranscriptMessage(meeting: BotMeeting): string {
+  const stage = ownedBotStage(meeting);
+  if (stage === 'waiting') return 'TINA Bot đang chờ bạn chấp nhận (Admit) trong Google Meet.';
+  if (stage === 'needs_help') return 'TINA Bot cần hỗ trợ xác minh · Mở MeetTina để kiểm tra.';
+  if (stage === 'joining') return 'TINA Bot đang kết nối vào phòng Google Meet…';
+  return 'Đang chờ transcript từ TINA Bot…';
 }
 
 function renderTranslationStatus(): void {
@@ -442,7 +578,7 @@ function render(): void {
   renderTranslationStatus();
   emitMiniCaption();
   if (hasText) $('emptyMessage').textContent = '';
-  else if (selected) $('emptyMessage').textContent = 'Đang chờ transcript từ TINA Bot…';
+  else if (selected) $('emptyMessage').textContent = waitingTranscriptMessage(selected);
   renderFooterActions();
 }
 
@@ -459,7 +595,7 @@ function clearWatchers(): void {
   lastConfirmedDigest = '';
   speakerLinkRequest?.abort(); speakerLinkRequest = null;
   speakerLinkKey = ''; speakerLinks.clear(); avatarUrls.clear(); lastAvatarRequest = -Infinity;
-  selected = null; segments = []; replies = []; translation = null; translationError = false; stopping = false;
+  selected = null; segments = []; replies = []; translation = null; translationError = false; stopping = false; stoppingPreActive = false;
   feed.reset();
   voiceActivityView.reset();
   renderNotes();
@@ -493,18 +629,30 @@ function startTranslation(retry = false): void {
 
 function watch(meeting: BotMeeting, token: number): void {
   selected = meeting;
+  if (isOwnedBotJoining(meeting)) {
+    if (sendBotResetTimer) { clearTimeout(sendBotResetTimer); sendBotResetTimer = undefined; }
+    voiceActivityView.reset();
+  } else if (isOwnedBotInRoom(meeting) && sendBotState === 'joining') {
+    celebrateJoined();
+  }
   void openPins(meeting, token);
   $('meetingTitle').textContent = meeting.title;
   const initial = statusForMeeting(meeting.status);
   setBotStatus(initial.label, initial.state);
   $('emptyTitle').textContent = isTerminalBotStatus(meeting.status) ? 'Transcript đã lưu' : 'Transcript trực tiếp';
-  $('emptyMessage').textContent = 'Đang chờ transcript từ TINA Bot…';
+  $('emptyMessage').textContent = waitingTranscriptMessage(meeting);
   render();
-  stopWatching = watchBotTranscript(config, meeting, (rows, nextStatus, nextReplies = [], voiceStatus) => {
+  stopWatching = watchBotTranscript(config, meeting, (rows, nextStatus, nextReplies = [], voiceStatus, meta) => {
     if (disposed || token !== scope || selected?.id !== meeting.id) return;
+    const previousSelected = selected;
     const previousStatus = selected.status;
+    const wasOwnedPreActive = isOwnedBotJoining(previousSelected) || sendBotState === 'joining';
     const hadConfirmed = hasConfirmedTranscript();
-    selected = { ...meeting, status: nextStatus };
+    selected = {
+      ...meeting,
+      status: nextStatus,
+      joinFailureSummary: meta?.joinFailureSummary ?? meeting.joinFailureSummary,
+    };
     segments = rows; replies = nextReplies;
     const liveDigest = rows
       .filter(r => r.segment_id && r.text?.trim())
@@ -515,20 +663,54 @@ function watch(meeting: BotMeeting, token: number): void {
       stopTranslation.nudge();
     }
     void syncSpeakerLinks(meeting.id, rows);
-    voiceActivityView.update(voiceStatus, isTerminalBotStatus(nextStatus));
-    if (isOwnedActiveBot(selected) && (sendBotState === 'sent' || sendBotState === 'error') && !stopping) {
-      sendBotState = 'idle';
-      sendBotMessage = '';
-      if (sendBotResetTimer) { clearTimeout(sendBotResetTimer); sendBotResetTimer = undefined; }
+    if (isPreActiveBotStatus(nextStatus)) {
+      voiceActivityView.reset();
+    } else {
+      voiceActivityView.update(voiceStatus, isTerminalBotStatus(nextStatus));
     }
-    if (!meeting.shared && isTerminalBotStatus(nextStatus) && stopping) {
-      sendBotState = 'idle';
-      sendBotMessage = '';
-      stopping = false;
+    if (isOwnedBotJoining(selected) && sendBotResetTimer) {
+      clearTimeout(sendBotResetTimer);
+      sendBotResetTimer = undefined;
+    }
+    if (isOwnedBotInRoom(selected) && !stopping) {
+      if (sendBotResetTimer) { clearTimeout(sendBotResetTimer); sendBotResetTimer = undefined; }
+      if (wasOwnedPreActive && !isInviteCelebrating()) {
+        // Bot actually entered the meeting room: play #438 mint check → "Joined" → hand off to Hold to stop.
+        celebrateJoined();
+      } else if (sendBotState === 'error') {
+        sendBotState = 'idle';
+        sendBotMessage = '';
+      }
+    }
+    if (!meeting.shared && isTerminalBotStatus(nextStatus)) {
+      if (stopping) {
+        const cancelledPreActive = stoppingPreActive;
+        clearSendBotTimers();
+        sendBotState = 'idle';
+        stopping = false;
+        stoppingPreActive = false;
+        if (cancelledPreActive) flashCancelDoneMessage();
+        else sendBotMessage = '';
+      } else if (wasOwnedPreActive || isInviteCelebrating()) {
+        clearSendBotTimers();
+        if (nextStatus.toLowerCase() === 'failed') {
+          sendBotState = 'error';
+          setFooterStatus(
+            selected.joinFailureSummary || 'TINA Bot không thể vào phòng. Bấm Retry Invite để thử lại.',
+            true,
+          );
+        } else {
+          sendBotState = 'idle';
+          sendBotMessage = '';
+        }
+      }
     }
     const current = statusForMeeting(nextStatus);
     const ownedStopping = stopping && isOwnedActiveBot(selected);
-    setBotStatus(ownedStopping ? 'Đang dừng Bot' : current.label, ownedStopping ? 'stopping' : current.state);
+    setBotStatus(
+      ownedStopping ? (stoppingPreActive ? 'Đang hủy yêu cầu Bot' : 'Đang dừng Bot') : current.label,
+      ownedStopping ? 'stopping' : current.state,
+    );
     // The transcript and voice history finish independently when reopening a saved meeting.
     if (isTerminalBotStatus(nextStatus) && isTerminalBotStatus(previousStatus) && voiceStatus !== undefined) {
       stopWatching(); stopWatching = noopBotTranscriptHandle();
@@ -540,13 +722,23 @@ function watch(meeting: BotMeeting, token: number): void {
     }
   }, (message, denied) => {
     if (disposed || token !== scope || selected?.id !== meeting.id) return;
+    const preActive = isPreActiveBotStatus(selected.status) || (!meeting.shared && sendBotState === 'joining');
     if (denied) {
       segments = []; replies = [];
       void syncSpeakerLinks(meeting.id, []);
       clearPins();
       setBotStatus('Thiếu quyền', 'error');
+      if (!meeting.shared && (preActive || stoppingPreActive)) {
+        clearSendBotTimers();
+        stopping = false;
+        stoppingPreActive = false;
+        selected = { ...selected, status: 'failed' };
+        sendBotState = 'error';
+        setFooterStatus(message, true);
+      }
     } else setBotStatus('Đang kết nối', 'joining');
-    voiceActivityView.update(null);
+    if (preActive && !denied) voiceActivityView.reset();
+    else voiceActivityView.update(null);
     $('emptyMessage').textContent = message;
     render();
     if (denied) {
@@ -1050,24 +1242,32 @@ async function connect(): Promise<void> {
     if (controller.signal.aborted || token !== scope) return;
     const meeting = currentGoogleMeetBot(rows, meetId);
     if (!meeting) {
-      voiceActivityView.update({ runtime: { session_active: false } });
-      setBotStatus('Chưa có Bot', 'joining');
-      $('meetingTitle').textContent = 'Chưa tìm thấy TINA Bot';
-      $('emptyTitle').textContent = 'Bot chưa vào cuộc họp';
-      $('emptyMessage').textContent = 'Gửi TINA Bot vào phòng này từ TINA Terminal. Bảng sẽ tự kiểm tra lại.';
-      $('refreshBot').hidden = false;
+      if (sendBotState === 'joining') {
+        voiceActivityView.reset();
+        setBotStatus('Bot đang vào phòng', 'joining');
+        $('meetingTitle').textContent = 'Đang khởi chạy TINA Bot…';
+        $('emptyTitle').textContent = 'TINA Bot đang vào phòng';
+        $('emptyMessage').textContent = 'TINA Bot đang kết nối vào phòng Google Meet…';
+      } else {
+        voiceActivityView.update({ runtime: { session_active: false } });
+        setBotStatus('Chưa có Bot', 'joining');
+        $('meetingTitle').textContent = 'Chưa tìm thấy TINA Bot';
+        $('emptyTitle').textContent = 'Bot chưa vào cuộc họp';
+        $('emptyMessage').textContent = 'Gửi TINA Bot vào phòng này từ TINA Terminal. Bảng sẽ tự kiểm tra lại.';
+        $('refreshBot').hidden = false;
+      }
       retryTimer = setTimeout(() => {
         retryTimer = undefined;
         if (!disposed && !stopping && sendBotState !== 'sending') void connect();
-      }, 5000);
+      }, sendBotState === 'joining' ? 1500 : 5000);
       return;
     }
     watch(meeting, token);
-    if ((sendBotState === 'sent' || isInviteCelebrating()) && !isOwnedActiveBot(meeting)) {
+    if ((sendBotState === 'joining' || isInviteCelebrating()) && !isOwnedActiveBot(meeting)) {
       retryTimer = setTimeout(() => {
         retryTimer = undefined;
-        if (!disposed && (sendBotState === 'sent' || isInviteCelebrating()) && !stopping) void connect();
-      }, 5000);
+        if (!disposed && (sendBotState === 'joining' || isInviteCelebrating()) && !stopping) void connect();
+      }, 1500);
     }
   } catch (error) {
     if (controller.signal.aborted || token !== scope) return;
@@ -1084,34 +1284,48 @@ async function requestStop(): Promise<void> {
   if (disposed || !config.account || stopping || !hasStoppableBot()) return;
   if (retryTimer) { clearTimeout(retryTimer); retryTimer = undefined; }
   const account = config.account;
-  stopping = true; render();
-  try {
-    await stopBotMeeting(config, { platform: 'google_meet', nativeMeetingId: meetId });
-    if (disposed || config.account?.key !== account?.key) return;
-    if (selected && isOwnedActiveBot(selected)) selected = { ...selected, status: 'stopping' };
-    else {
-      clearSendBotTimers();
-      sendBotState = 'idle';
-      stopping = false;
-      setFooterStatus('Đã gửi yêu cầu dừng TINA Bot.');
-    }
-    if (!selected?.shared) setBotStatus(stopping ? 'Bot đang dừng' : 'Bot đã dừng', stopping ? 'stopping' : 'ended');
-  } catch (error) {
-    if (disposed || config.account?.key !== account?.key) return;
-    stopping = false;
-    setBotStatus('Dừng thất bại', 'error');
-    setFooterStatus(error instanceof Error ? error.message : 'Không dừng được TINA Bot.', true);
-  }
+  const stopScope = scope;
+  const wasInRoom = hasInRoomBot();
   const confirmBar = $('stopConfirm');
   const confirmHadFocus = confirmBar.contains(document.activeElement);
   confirmBar.hidden = true;
+  stopping = true;
+  stoppingPreActive = !wasInRoom;
+  sendBotMessage = '';
   render();
-  if (confirmHadFocus) {
-    const stopBtn = $('stopBot') as HTMLButtonElement;
-    const sendBtn = $('sendBot') as HTMLButtonElement;
-    if (!stopBtn.hidden && !stopBtn.disabled) stopBtn.focus({ preventScroll: true });
-    else if (!sendBtn.hidden && !sendBtn.disabled) sendBtn.focus({ preventScroll: true });
+  if (confirmHadFocus) restoreFocusAfterStopConfirm();
+  try {
+    await stopBotMeeting(config, { platform: 'google_meet', nativeMeetingId: meetId });
+    if (disposed || config.account?.key !== account?.key || stopScope !== scope || !stopping) return;
+    if (selected && isOwnedActiveBot(selected)) {
+      selected = { ...selected, status: 'stopping' };
+      stopWatching.nudge();
+    } else {
+      clearSendBotTimers();
+      sendBotState = 'idle';
+      stopping = false;
+      stoppingPreActive = false;
+      if (wasInRoom) setFooterStatus('Đã gửi yêu cầu dừng TINA Bot.');
+      else flashCancelDoneMessage();
+    }
+    if (!selected?.shared) {
+      setBotStatus(
+        stopping ? (wasInRoom ? 'Bot đang dừng' : 'Đang hủy yêu cầu Bot') : (wasInRoom ? 'Bot đã dừng' : 'Đã hủy yêu cầu Bot'),
+        stopping ? 'stopping' : 'ended',
+      );
+    }
+  } catch (error) {
+    if (disposed || config.account?.key !== account?.key || stopScope !== scope || !stopping) return;
+    stopping = false;
+    stoppingPreActive = false;
+    setBotStatus(wasInRoom ? 'Dừng thất bại' : 'Hủy thất bại', 'error');
+    setFooterStatus(
+      error instanceof Error ? error.message : (wasInRoom ? 'Không dừng được TINA Bot.' : 'Không hủy được yêu cầu TINA Bot.'),
+      true,
+    );
   }
+  render();
+  if (confirmHadFocus && document.activeElement === document.body) restoreFocusAfterStopConfirm();
 }
 
 $('closePanel').addEventListener('click', () => {
@@ -1132,7 +1346,11 @@ for (const id of ['signIn', 'signOut']) {
     } finally { button.disabled = false; }
   });
 }
-const inviteButton = createInviteButton($('sendBot') as HTMLButtonElement, () => { void sendBot(); });
+const inviteButton = createInviteButton(
+  $('sendBot') as HTMLButtonElement,
+  () => { void sendBot(); },
+  { onCancel: () => { if (!stopping && hasOwnedPendingJoin()) openStopConfirm('cancel'); } },
+);
 const accountMenu = createAccountMenu($('panelMenuWrap'), $('panelMenuBtn') as HTMLButtonElement, $('panelMenu'));
 const accountAvatar = $('accountAvatar') as HTMLImageElement;
 accountAvatar.addEventListener('load', () => { accountAvatar.hidden = !accountAvatar.naturalWidth; });
@@ -1164,8 +1382,7 @@ const holdStopButton = createHoldStopButton($('stopBot') as HTMLButtonElement, {
   onEarlyRelease: (source) => {
     if (source === 'keyboard') {
       // Accessible alertdialog fallback for keyboard/switch-access users; focus safe Cancel action first.
-      $('stopConfirm').hidden = false;
-      ($('cancelStop') as HTMLButtonElement).focus({ preventScroll: true });
+      openStopConfirm('stop');
       return;
     }
     if (holdHintTimer) clearTimeout(holdHintTimer);
@@ -1225,7 +1442,7 @@ document.getElementById('toggleSubtitleBar')?.addEventListener('click', () => {
 ($('retryTranslation') as HTMLButtonElement).addEventListener('click', () => startTranslation(true));
 const closeStopConfirm = () => {
   $('stopConfirm').hidden = true;
-  ($('stopBot') as HTMLButtonElement).focus({ preventScroll: true });
+  restoreFocusAfterStopConfirm();
 };
 ($('cancelStop') as HTMLButtonElement).addEventListener('click', closeStopConfirm);
 $('stopConfirm').addEventListener('keydown', event => {
@@ -1256,6 +1473,8 @@ const onStorageChanged: Parameters<typeof chrome.storage.onChanged.addListener>[
       config = { ...config, account: undefined };
       clearSendBotTimers();
       sendBotState = 'idle';
+      stopping = false;
+      stoppingPreActive = false;
       setFooterStatus('');
       $('stopConfirm').hidden = true;
       if (!storedAccount(changes[ACCOUNT_KEY].newValue)) {

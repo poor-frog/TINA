@@ -3,6 +3,9 @@ import type { TranscriptSegment } from './transcript-rendering';
 import { translationSegments, type TranslationGroup } from './translation';
 
 export const TERMINAL_BOT_STATUSES = new Set(['completed', 'failed', 'stopped', 'ended', 'past']);
+export const PRE_ACTIVE_BOT_STATUSES = new Set(['requested', 'joining', 'awaiting_admission', 'needs_help', 'needs_human_help']);
+
+export type OwnedBotStage = 'none' | 'joining' | 'waiting' | 'needs_help' | 'in_room' | 'stopping';
 
 export interface MiniCaption {
   stt: string;
@@ -12,8 +15,33 @@ export function isTerminalBotStatus(status: string): boolean {
   return TERMINAL_BOT_STATUSES.has(status.toLowerCase());
 }
 
+export function isPreActiveBotStatus(status: string): boolean {
+  return PRE_ACTIVE_BOT_STATUSES.has(status.toLowerCase());
+}
+
 export function isOwnedActiveBot(meeting: BotMeeting | null): boolean {
   return meeting?.shared === false && !isTerminalBotStatus(meeting.status);
+}
+
+/** Classify an owned non-terminal bot run into its user-facing lifecycle stage. */
+export function ownedBotStage(meeting: BotMeeting | null): OwnedBotStage {
+  if (!isOwnedActiveBot(meeting) || !meeting) return 'none';
+  const status = meeting.status.toLowerCase();
+  if (status === 'stopping') return 'stopping';
+  if (status === 'active') return 'in_room';
+  if (status === 'awaiting_admission') return 'waiting';
+  if (status === 'needs_help' || status === 'needs_human_help') return 'needs_help';
+  return 'joining';
+}
+
+export function isOwnedBotInRoom(meeting: BotMeeting | null): boolean {
+  const stage = ownedBotStage(meeting);
+  return stage === 'in_room' || stage === 'stopping';
+}
+
+export function isOwnedBotJoining(meeting: BotMeeting | null): boolean {
+  const stage = ownedBotStage(meeting);
+  return stage === 'joining' || stage === 'waiting' || stage === 'needs_help';
 }
 
 /** Prefer an active owned run, while still supporting shared and saved transcripts. */

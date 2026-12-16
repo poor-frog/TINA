@@ -107,6 +107,29 @@ function epoch(value: unknown): number {
   return typeof value === 'string' ? Date.parse(value) : NaN;
 }
 
+export function botMeetingFromPostResponse(row: any, expectedPlatform: string, expectedNativeId: string): BotMeeting | null {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return null;
+  if (!Number.isSafeInteger(row.id) || row.id <= 0) return null;
+  const platform = typeof row.platform === 'string' ? row.platform : '';
+  const nativeId = typeof row.native_meeting_id === 'string' ? row.native_meeting_id
+    : typeof row.platform_specific_id === 'string' ? row.platform_specific_id : '';
+  if (platform !== expectedPlatform || !nativeId) return null;
+  const norm = (value: string) => expectedPlatform === 'google_meet' ? value.toLowerCase() : value;
+  if (norm(nativeId) !== norm(expectedNativeId)) return null;
+  const parsedStart = epoch(row.start_time ?? row.created_at);
+  return {
+    id: row.id,
+    platform,
+    nativeMeetingId: nativeId,
+    title: typeof row.data?.title === 'string' && row.data.title.trim() ? row.data.title : nativeId,
+    status: typeof row.status === 'string' && row.status.trim() ? row.status : 'requested',
+    startMs: Number.isFinite(parsedStart) ? parsedStart : Date.now(),
+    shared: false,
+    autoRetry: row.data?.auto_retry && typeof row.data.auto_retry === 'object' ? row.data.auto_retry : undefined,
+    joinFailureSummary: typeof row.data?.join_failure_summary === 'string' ? row.data.join_failure_summary.slice(0, 300) : undefined,
+  };
+}
+
 export async function listBotMeetings(config: BotConnection, signal?: AbortSignal): Promise<BotMeeting[]> {
   const body = await read(config, '/meetings?limit=100&exclude_planned=true', signal);
   if (!Array.isArray(body?.meetings)) throw new Error('Unsupported meetings response.');
@@ -260,20 +283,31 @@ export function noopBotTranscriptHandle(): BotTranscriptHandle {
   return Object.assign(() => {}, { nudge: () => {}, setPushActive: (_active: boolean) => {} });
 }
 
+export interface BotTranscriptMeta {
+  joinFailureSummary?: string;
+}
+
 // shortcut: poll full snapshots (slowed to 4s heartbeat when SSE push is active, nudged immediately on Redis wake-up).
 /** Exact-row snapshots include Redis drafts and canonical edits, independently of Agent availability. */
 export function watchBotTranscript(config: BotConnection, meeting: BotMeeting,
-  update: (rows: TranscriptSegment[], status: string, replies?: VoiceReply[], voiceStatus?: unknown) => void, error: (message: string, denied: boolean) => void): BotTranscriptHandle {
+  update: (rows: TranscriptSegment[], status: string, replies?: VoiceReply[], voiceStatus?: unknown, meta?: BotTranscriptMeta) => void, error: (message: string, denied: boolean) => void): BotTranscriptHandle {
   const request = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let replies: VoiceReply[] = [], voiceInFlight = false;
   let voiceStatus: unknown;
-  let snapshot: { rows: TranscriptSegment[]; status: string } | undefined;
+  let snapshot: { rows: TranscriptSegment[]; status: string; meta?: BotTranscriptMeta } | undefined;
   let polling = false;
   let queuedNudge = false;
   let pushActive = false;
   const terminalStatuses = new Set(['completed', 'failed', 'stopped', 'ended', 'past']);
-  const liveDelay = () => (pushActive ? 4000 : 450);
+  const fastLifecycleStatuses = new Set(['requested', 'joining', 'awaiting_admission', 'needs_help', 'needs_human_help', 'stopping']);
+  const liveDelay = (status: string) => {
+    const normalized = status.toLowerCase();
+    // Before the bot enters the room (or while stopping), no transcript segments wake SSE,
+    // so keep polling responsive instead of falling back to the 4s SSE heartbeat.
+    if (fastLifecycleStatuses.has(normalized)) return 900;
+    return pushActive ? 4000 : 450;
+  };
   const schedule = (delay: number) => {
     if (request.signal.aborted) return;
     if (timer) clearTimeout(timer);
@@ -288,7 +322,7 @@ export function watchBotTranscript(config: BotConnection, meeting: BotMeeting,
     } catch { replies = []; voiceStatus = null; /* Voice permissions/outages never block the transcript feed. */ }
     finally {
       voiceInFlight = false;
-      if (!request.signal.aborted && snapshot) update(snapshot.rows, snapshot.status, replies, voiceStatus);
+      if (!request.signal.aborted && snapshot) update(snapshot.rows, snapshot.status, replies, voiceStatus, snapshot.meta);
     }
   };
   const poll = async () => {
@@ -301,12 +335,21 @@ export function watchBotTranscript(config: BotConnection, meeting: BotMeeting,
     try {
       const body = await read(config, `/transcripts/by-id/${meeting.id}`, request.signal);
       const rows = botSegments(body, meeting);
-      snapshot = { rows, status: typeof body.status === 'string' ? body.status : meeting.status };
-      const isLive = !terminalStatuses.has(snapshot.status.toLowerCase());
-      retry = isLive ? liveDelay() : 1500;
+      const joinFailureSummary = typeof body?.data?.join_failure_summary === 'string' && body.data.join_failure_summary.trim()
+        ? body.data.join_failure_summary.trim().slice(0, 300) : undefined;
+      snapshot = {
+        rows,
+        status: typeof body.status === 'string' ? body.status : meeting.status,
+        meta: joinFailureSummary ? { joinFailureSummary } : undefined,
+      };
+      const normalized = snapshot.status.toLowerCase();
+      const isLive = !terminalStatuses.has(normalized);
+      retry = isLive ? liveDelay(normalized) : 1500;
       if (!request.signal.aborted) {
-        update(rows, snapshot.status, replies, voiceStatus);
-        if (meeting.platform === 'google_meet' && !voiceInFlight) void refreshVoice();
+        update(rows, snapshot.status, replies, voiceStatus, snapshot.meta);
+        if (meeting.platform === 'google_meet' && !voiceInFlight && !fastLifecycleStatuses.has(normalized)) {
+          void refreshVoice();
+        }
       }
     } catch (failure) {
       if (request.signal.aborted) return;
@@ -337,7 +380,7 @@ export function watchBotTranscript(config: BotConnection, meeting: BotMeeting,
     if (pushActive === active || request.signal.aborted) return;
     pushActive = active;
     if (!polling && snapshot && !terminalStatuses.has(snapshot.status.toLowerCase())) {
-      schedule(liveDelay());
+      schedule(liveDelay(snapshot.status));
     }
   };
   return handle;

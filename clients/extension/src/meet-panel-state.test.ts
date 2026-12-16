@@ -1,5 +1,14 @@
 import assert from 'node:assert/strict';
-import { currentGoogleMeetBot, isOwnedActiveBot, isTerminalBotStatus, latestMiniCaption } from './meet-panel-state';
+import {
+  currentGoogleMeetBot,
+  isOwnedActiveBot,
+  isOwnedBotInRoom,
+  isOwnedBotJoining,
+  isPreActiveBotStatus,
+  isTerminalBotStatus,
+  latestMiniCaption,
+  ownedBotStage,
+} from './meet-panel-state';
 import type { BotMeeting } from './bot-transcript';
 import { pinScope, pinSource, pinsFromStorage } from './meet-pins';
 import { findTranscriptMatches } from './meet-transcript-search';
@@ -29,6 +38,35 @@ assert.equal(isOwnedActiveBot(owned), true);
 assert.equal(isOwnedActiveBot(shared), false);
 assert.equal(isOwnedActiveBot({ ...owned, shared: undefined }), false);
 assert.equal(isOwnedActiveBot({ ...owned, status: 'completed' }), false);
+
+// Pre-active vs in-room bot lifecycle classification
+assert.equal(isPreActiveBotStatus('requested'), true);
+assert.equal(isPreActiveBotStatus('joining'), true);
+assert.equal(isPreActiveBotStatus('awaiting_admission'), true);
+assert.equal(isPreActiveBotStatus('needs_help'), true);
+assert.equal(isPreActiveBotStatus('needs_human_help'), true);
+assert.equal(isPreActiveBotStatus('active'), false);
+assert.equal(isPreActiveBotStatus('completed'), false);
+
+assert.equal(ownedBotStage(null), 'none');
+assert.equal(ownedBotStage(shared), 'none');
+assert.equal(ownedBotStage(meeting(6, 'abc-defg-hij', 'requested', 200)), 'joining');
+assert.equal(ownedBotStage(meeting(6, 'abc-defg-hij', 'joining', 200)), 'joining');
+assert.equal(ownedBotStage(meeting(6, 'abc-defg-hij', 'awaiting_admission', 200)), 'waiting');
+assert.equal(ownedBotStage(meeting(6, 'abc-defg-hij', 'needs_help', 200)), 'needs_help');
+assert.equal(ownedBotStage(meeting(6, 'abc-defg-hij', 'needs_human_help', 200)), 'needs_help');
+assert.equal(ownedBotStage(meeting(6, 'abc-defg-hij', 'active', 200)), 'in_room');
+assert.equal(ownedBotStage(meeting(6, 'abc-defg-hij', 'stopping', 200)), 'stopping');
+assert.equal(ownedBotStage(meeting(6, 'abc-defg-hij', 'failed', 200)), 'none');
+
+assert.equal(isOwnedBotJoining(meeting(6, 'abc-defg-hij', 'joining', 200)), true);
+assert.equal(isOwnedBotJoining(meeting(6, 'abc-defg-hij', 'awaiting_admission', 200)), true);
+assert.equal(isOwnedBotJoining(meeting(6, 'abc-defg-hij', 'active', 200)), false);
+assert.equal(isOwnedBotInRoom(meeting(6, 'abc-defg-hij', 'joining', 200)), false);
+assert.equal(isOwnedBotInRoom(meeting(6, 'abc-defg-hij', 'awaiting_admission', 200)), false);
+assert.equal(isOwnedBotInRoom(meeting(6, 'abc-defg-hij', 'active', 200)), true);
+assert.equal(isOwnedBotInRoom(meeting(6, 'abc-defg-hij', 'stopping', 200)), true);
+assert.equal(isOwnedBotInRoom(shared), false);
 
 const gateway = 'http://127.0.0.1:28056';
 const cfg = { botGatewayUrl: gateway, account: { id: '7', email: 'fixture@example.test',
