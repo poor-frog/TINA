@@ -5,7 +5,7 @@
 import { ApiError } from "./apiClient";
 
 export type ModelPrefs = {
-  mode?: "subscription" | "custom" | "bedrock" | "openai-api" | "openai-subscription" | "antigravity" | "groq" | "deepseek" | "gemini" | null;
+  mode?: "subscription" | "custom" | "bedrock" | "openai-api" | "openai-subscription" | "groq" | "deepseek" | "gemini" | null;
   model?: string | null;
   meeting_model?: string | null;
   meeting_use_default?: string | null;
@@ -14,7 +14,6 @@ export type ModelPrefs = {
   region?: string | null;
   api_key_set?: boolean;
   api_key?: string | null; // masked on read (********abcd) — write-only in the clear
-  antigravity_terms_acknowledged?: string | null;
 };
 
 const API_MODEL_PROVIDERS: Record<string, { label: string; model: string; meetingModel?: string; keyUrl: string }> = {
@@ -29,8 +28,23 @@ export function apiModelProvider(mode: string | undefined) {
     ? API_MODEL_PROVIDERS[mode] : null;
 }
 
-export function canSaveModelPrefs(values: Record<string, string>): boolean {
-  return values.mode !== "antigravity" || values.antigravity_terms_acknowledged === "true";
+/** Normalize legacy saved `antigravity` prefs onto Google Gemini (preserving deployment-default meetings). */
+export function normalizeLegacyModelPrefs(values: Record<string, string>): {
+  values: Record<string, string>;
+  migratedFromAntigravity: boolean;
+} {
+  const next = { ...values };
+  delete next.antigravity_terms_acknowledged;
+  if (next.mode === "antigravity") {
+    next.mode = "gemini";
+    if (!next.meeting_use_default) next.meeting_use_default = "true";
+    return { values: next, migratedFromAntigravity: true };
+  }
+  return { values: next, migratedFromAntigravity: false };
+}
+
+export function canSaveModelPrefs(_values: Record<string, string>): boolean {
+  return true;
 }
 
 export type TranscriptionPrefs = {

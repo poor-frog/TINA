@@ -21,6 +21,7 @@ import {
   getGlobalSetting,
   getModelPrefs,
   getTranscriptionPrefs,
+  normalizeLegacyModelPrefs,
   setAsrRuntime,
   setGlobalSetting,
   setModelPrefs,
@@ -130,16 +131,7 @@ const LEGACY_PROVIDERS: readonly ProviderMeta[] = [
     logo: "openrouter.svg",
     logoStyle: "invertLight",
     group: "api",
-    summary: "OpenAI or Anthropic-compatible URL",
-  },
-  {
-    id: "antigravity",
-    name: "Antigravity CLI",
-    logo: "antigravity.svg",
-    logoStyle: "color",
-    group: "api",
-    badge: "Unsupported",
-    summary: "Consumer CLI (not recommended)",
+    summary: "OpenAI-compatible gateway URL",
   },
 ];
 
@@ -168,7 +160,6 @@ const API_KEY_MODES = new Set([
   "gemini",
   "bedrock",
   "custom",
-  "antigravity",
 ]);
 
 const TRANSCRIPTION_PRESETS: Record<string, { url: string; label: string }> = {
@@ -210,7 +201,7 @@ function asStrings(v: Record<string, unknown> | null | undefined): Record<string
 }
 
 function providerById(id: string | undefined): ProviderMeta {
-  const key = id ?? "";
+  const key = id === "antigravity" ? "gemini" : (id ?? "");
   return (
     PROVIDERS.find((p) => p.id === key) ??
     LEGACY_PROVIDERS.find((p) => p.id === key) ??
@@ -460,6 +451,7 @@ function AgentProviderForm({
   const regionListId = useId();
   const [values, setValues] = useState<Record<string, string>>({});
   const [initial, setInitial] = useState<Record<string, string>>({});
+  const [migratedAntigravity, setMigratedAntigravity] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -474,8 +466,10 @@ function AgentProviderForm({
     let active = true;
     setLoading(true);
     load()
-      .then((loaded) => {
+      .then((raw) => {
         if (!active) return;
+        const { values: loaded, migratedFromAntigravity } = normalizeLegacyModelPrefs(raw);
+        setMigratedAntigravity(migratedFromAntigravity);
         setValues(loaded);
         setInitial(loaded);
         onValues?.(loaded);
@@ -522,7 +516,6 @@ function AgentProviderForm({
       "base_url",
       "region",
       "api_key",
-      "antigravity_terms_acknowledged",
       "model",
       "meeting_model",
       "meeting_use_default",
@@ -575,8 +568,14 @@ function AgentProviderForm({
         update[key] = values[key] ?? "";
       }
     }
+    if (migratedAntigravity) {
+      // Upgrade persisted legacy `antigravity` row cleanly onto the currently selected provider mode.
+      update.mode = values.mode ?? "gemini";
+      if (values.meeting_use_default) update.meeting_use_default = values.meeting_use_default;
+    }
     try {
-      const next = await save(update);
+      const next = normalizeLegacyModelPrefs(await save(update)).values;
+      setMigratedAntigravity(false);
       setValues(next);
       setInitial(next);
       onValues?.(next);
@@ -607,11 +606,9 @@ function AgentProviderForm({
     ? `Provider default (${apiProviderInfo.model})`
     : mode === "subscription"
       ? "Deployment default (e.g. sonnet)"
-      : mode === "antigravity"
-        ? "CLI default"
-        : mode === "bedrock"
-          ? "Choose a regional model (required)"
-          : "Provider default";
+      : mode === "bedrock"
+        ? "Choose a regional model (required)"
+        : "Provider default";
 
   const pickerFieldStyle: CSSProperties = {
     width: "100%",
@@ -633,10 +630,8 @@ function AgentProviderForm({
         : mode === "bedrock"
           ? "Enter the AWS region and Bedrock API credential issued for that region."
           : mode === "custom"
-            ? "Connect an OpenAI or Anthropic-compatible gateway endpoint."
-            : mode === "antigravity"
-              ? "Acknowledge Google Terms of Service restrictions before saving."
-              : `Enter your ${activeMeta.name} key. Stored encrypted and masked on read-back.`;
+            ? "Connect an OpenAI-compatible gateway endpoint."
+            : `Enter your ${activeMeta.name} key. Stored encrypted and masked on read-back.`;
 
   return (
     <div className={styles.flow}>
@@ -734,32 +729,6 @@ function AgentProviderForm({
           </div>
         )}
 
-        {mode === "antigravity" && (
-          <div className={styles.warningBox} role="alert">
-            <div className={styles.warningHead}>
-              <WebIcon name="alertTriangle" size={16} />
-              <span>Account suspension risk (unsupported consumer CLI)</span>
-            </div>
-            <p>
-              Google says third-party access to Antigravity violates its Terms of Service; wrapping{" "}
-              <code>agy</code> in TINA with a consumer-plan login is unsupported and may lead to account
-              suspension or termination. Use a Gemini API key or Gemini Enterprise credential instead.
-              This choice affects agent turns only; meeting summaries continue using the deployment
-              completion provider.
-            </p>
-            <label className={styles.warningCheck}>
-              <input
-                type="checkbox"
-                checked={values.antigravity_terms_acknowledged === "true"}
-                onChange={(e) =>
-                  updateField("antigravity_terms_acknowledged", e.target.checked ? "true" : "")
-                }
-              />
-              <span>I have read this warning and acknowledge the account risk.</span>
-            </label>
-          </div>
-        )}
-
         {(mode === "custom" || mode === "bedrock" || API_KEY_MODES.has(mode)) && (
           <div className={styles.fieldGrid}>
             {mode === "custom" && (
@@ -776,7 +745,7 @@ function AgentProviderForm({
                   value={values.base_url ?? ""}
                   onChange={(e) => updateField("base_url", e.target.value)}
                 />
-                <p className={styles.fieldHint}>OpenAI or Anthropic-compatible root URL.</p>
+                <p className={styles.fieldHint}>OpenAI-compatible root URL.</p>
               </div>
             )}
 
@@ -814,7 +783,7 @@ function AgentProviderForm({
               >
                 <div className={styles.fieldLabelRow}>
                   <label className={styles.fieldLabel} htmlFor={`tina-key-${scope}`}>
-                    {mode === "antigravity" ? "CLI credential (optional)" : "API key"}
+                    API key
                   </label>
                   {isMaskedSecret(values.api_key) && (
                     <span className={styles.savedMask}>Saved ({values.api_key})</span>
@@ -922,7 +891,7 @@ function AgentProviderForm({
         ) : (
           <>
             <div className={styles.fieldGrid}>
-              <div className={`${styles.field} ${mode === "antigravity" ? styles.fieldFull : ""}`}>
+              <div className={styles.field}>
                 <span className={styles.fieldLabel}>Chat Agent model</span>
                 {scope === "personal" && mode === "openai-subscription" ? (
                   <ChatGPTModelInput
@@ -960,68 +929,64 @@ function AgentProviderForm({
                 )}
               </div>
 
-              {mode !== "antigravity" && (
-                <div className={styles.field}>
-                  <span className={styles.fieldLabel}>Voice &amp; Meeting model</span>
-                  {values.meeting_use_default === "true" ? (
-                    <input
-                      type="text"
-                      aria-label="Meeting model"
-                      className={styles.input}
-                      value="Amazon Bedrock (Default)"
-                      disabled
-                    />
-                  ) : useModelPicker ? (
-                    <ModelPicker
-                      key={`meeting-${mode}`}
-                      ariaLabel="Meeting model"
-                      value={values.meeting_model ?? ""}
-                      onChange={(val) => updateField("meeting_model", val)}
-                      mode={mode}
-                      apiKey={values.api_key}
-                      region={values.region}
-                      requiresTools={false}
-                      emptyLabel={
-                        apiProviderInfo?.meetingModel && (!values.model || values.model === apiProviderInfo.model)
-                          ? `Provider default (${apiProviderInfo.meetingModel})`
-                          : "Same as Chat Agent model"
-                      }
-                      style={pickerFieldStyle}
-                    />
-                  ) : (
-                    <input
-                      type="text"
-                      aria-label="Meeting model"
-                      className={styles.input}
-                      value={values.meeting_model ?? ""}
-                      placeholder="Same as Chat Agent model"
-                      onChange={(e) => updateField("meeting_model", e.target.value)}
-                    />
-                  )}
-                  <p className={styles.fieldHint}>
-                    Applies to Voice Agent, Live Translation, and Meeting Notes. Auto-falls back to Amazon Bedrock on 401/429.
-                  </p>
-                </div>
-              )}
+              <div className={styles.field}>
+                <span className={styles.fieldLabel}>Voice &amp; Meeting model</span>
+                {values.meeting_use_default === "true" ? (
+                  <input
+                    type="text"
+                    aria-label="Meeting model"
+                    className={styles.input}
+                    value="Amazon Bedrock (Default)"
+                    disabled
+                  />
+                ) : useModelPicker ? (
+                  <ModelPicker
+                    key={`meeting-${mode}`}
+                    ariaLabel="Meeting model"
+                    value={values.meeting_model ?? ""}
+                    onChange={(val) => updateField("meeting_model", val)}
+                    mode={mode}
+                    apiKey={values.api_key}
+                    region={values.region}
+                    requiresTools={false}
+                    emptyLabel={
+                      apiProviderInfo?.meetingModel && (!values.model || values.model === apiProviderInfo.model)
+                        ? `Provider default (${apiProviderInfo.meetingModel})`
+                        : "Same as Chat Agent model"
+                    }
+                    style={pickerFieldStyle}
+                  />
+                ) : (
+                  <input
+                    type="text"
+                    aria-label="Meeting model"
+                    className={styles.input}
+                    value={values.meeting_model ?? ""}
+                    placeholder="Same as Chat Agent model"
+                    onChange={(e) => updateField("meeting_model", e.target.value)}
+                  />
+                )}
+                <p className={styles.fieldHint}>
+                  Applies to Voice Agent, Live Translation, and Meeting Notes. Auto-falls back to Amazon Bedrock on 401/429.
+                </p>
+              </div>
             </div>
 
-            {mode !== "antigravity" && (
-              <label className={styles.meetingDefaultToggle}>
-                <input
-                  type="checkbox"
-                  checked={values.meeting_use_default === "true"}
-                  onChange={(e) =>
-                    updateField("meeting_use_default", e.target.checked ? "true" : "")
-                  }
-                />
-                <span className={styles.meetingDefaultToggleCopy}>
-                  <strong>Use Amazon Bedrock (Default) for Voice &amp; Meeting</strong>
-                  <span>
-                    Use {activeMeta.name} for Chat Agent only, while Voice Agent, Live Translation, and Meeting Notes stay on built-in Amazon Bedrock.
-                  </span>
+            <label className={styles.meetingDefaultToggle}>
+              <input
+                type="checkbox"
+                checked={values.meeting_use_default === "true"}
+                onChange={(e) =>
+                  updateField("meeting_use_default", e.target.checked ? "true" : "")
+                }
+              />
+              <span className={styles.meetingDefaultToggleCopy}>
+                <strong>Use Amazon Bedrock (Default) for Voice &amp; Meeting</strong>
+                <span>
+                  Use {activeMeta.name} for Chat Agent only, while Voice Agent, Live Translation, and Meeting Notes stay on built-in Amazon Bedrock.
                 </span>
-              </label>
-            )}
+              </span>
+            </label>
           </>
         )}
       </section>
@@ -1058,7 +1023,7 @@ function AgentProviderForm({
           )}
         </div>
 
-        {scope === "personal" && mode !== "antigravity" && (
+        {scope === "personal" && (
           <div className={styles.footerGroup}>
             <button
               type="button"
@@ -1074,13 +1039,7 @@ function AgentProviderForm({
         )}
       </div>
 
-      {scope === "personal" && mode === "antigravity" && (
-        <p role="status" className={styles.footnote}>
-          Antigravity CLI authentication and model availability are validated on the first agent turn.
-        </p>
-      )}
-
-      {dirty && scope === "personal" && mode !== "antigravity" && (
+      {dirty && scope === "personal" && (
         <p className={styles.footnote}>
           Save changes first to run a live credential test against your updated configuration.
         </p>

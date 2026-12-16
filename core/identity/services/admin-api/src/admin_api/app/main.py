@@ -515,7 +515,10 @@ def _apply_config_update(stored: dict, cleaned: dict) -> dict:
     out = dict(stored or {})
     old_mode = out.get("mode")
     new_mode = cleaned.get("mode")
+    # Upgrading a legacy saved `antigravity` config onto `gemini` preserves the user's Gemini API key & model.
+    legacy_antigravity_upgrade = old_mode == "antigravity" and new_mode == "gemini"
     if ("mode" in cleaned and new_mode != old_mode
+            and not legacy_antigravity_upgrade
             and _DIRECT_API_MODES.intersection((old_mode, new_mode))):
         for field in _API_PROVIDER_FIELDS:
             if field not in cleaned:
@@ -525,12 +528,8 @@ def _apply_config_update(stored: dict, cleaned: dict) -> dict:
             out.pop(field, None)
         else:
             out[field] = value
-    if (out.get("mode") == "antigravity"
-            and out.get("antigravity_terms_acknowledged") != "true"):
-        raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="Antigravity requires an explicit Terms of Service risk acknowledgment.",
-        )
+    # Antigravity CLI (agy) is retired; never enforce or retain the legacy Terms acknowledgment flag.
+    out.pop("antigravity_terms_acknowledged", None)
     return out
 
 
@@ -1259,7 +1258,6 @@ def create_app() -> FastAPI:
             "base_url": prefs.get("base_url"),
             "region": prefs.get("region"),
             "effort": prefs.get("effort"),
-            "antigravity_terms_acknowledged": prefs.get("antigravity_terms_acknowledged"),
             "api_key_set": bool(prefs.get("api_key")),
             "api_key": _mask_secret(prefs.get("api_key")),
         }

@@ -23,7 +23,7 @@ import { WorkspaceChatGPTConnection } from "./WorkspaceChatGPTConnection";
 import transcriptionStyles from "./transcriptionPicker.module.css";
 import navigationStyles from "./settingsNavigation.module.css";
 import modelStyles from "./agentModelSettings.module.css";
-import { apiModelProvider, canSaveModelPrefs, getModelPrefs, setModelPrefs, getTranscriptionPrefs, setTranscriptionPrefs, getGlobalSetting, setGlobalSetting, testModels, testTranscription, type ConfigTestResult } from "./settingsApi";
+import { apiModelProvider, canSaveModelPrefs, getModelPrefs, normalizeLegacyModelPrefs, setModelPrefs, getTranscriptionPrefs, setTranscriptionPrefs, getGlobalSetting, setGlobalSetting, testModels, testTranscription, type ConfigTestResult } from "./settingsApi";
 import { getAsrRuntime, setAsrRuntime, type AsrRuntime } from "./settingsApi";
 
 type SectionId = "calendar" | "models" | "word-list" | "voice" | "asr" | "tokens" | "github" | "account";
@@ -459,34 +459,27 @@ export function ModelsSection({ initialScope = "agent" }: { initialScope?: Model
       { value: "groq", label: "Groq API key" },
       { value: "deepseek", label: "DeepSeek API key" },
       { value: "gemini", label: "Gemini API key" },
-      { value: "antigravity", label: "Google Antigravity CLI (agy)" },
       { value: "bedrock", label: "AWS Bedrock" },
       { value: "custom", label: "Custom endpoint (open-source / gateway)" },
     ] },
-    { key: "base_url", label: "Base URL", placeholder: "https://… (Anthropic/OpenAI-compatible gateway)", showIf: (v: Record<string, string>) => v.mode === "custom" },
+    { key: "base_url", label: "Base URL", placeholder: "https://… (OpenAI-compatible gateway)", showIf: (v: Record<string, string>) => v.mode === "custom" },
     { key: "region", label: "AWS Region", placeholder: "Choose or enter a region", showIf: (v: Record<string, string>) => v.mode === "bedrock",
       hint: () => "Use the region where your Bedrock key was generated. Model suggestions refresh for this region; you can also enter another AWS region." },
-    { key: "api_key", label: "Credential", placeholder: (v: Record<string, string>) => apiModelProvider(v.mode) ? `${apiModelProvider(v.mode)!.label} API key — unchanged unless typed` : "unchanged unless typed", secret: true, showIf: (v: Record<string, string>) => ["antigravity", "custom", "bedrock", "openai-api", "groq", "deepseek", "gemini"].includes(v.mode) },
-    { key: "antigravity_terms_acknowledged", label: "I have read this warning and acknowledge the account risk.", checkbox: true, showIf: (v: Record<string, string>) => v.mode === "antigravity" },
+    { key: "api_key", label: "Credential", placeholder: (v: Record<string, string>) => apiModelProvider(v.mode) ? `${apiModelProvider(v.mode)!.label} API key — unchanged unless typed` : "unchanged unless typed", secret: true, showIf: (v: Record<string, string>) => ["custom", "bedrock", "openai-api", "groq", "deepseek", "gemini"].includes(v.mode) },
     { key: "model", label: "Chat model", placeholder: (v: Record<string, string>) => apiModelProvider(v.mode) ? `${apiModelProvider(v.mode)!.model} (default)` : "deployment default (e.g. sonnet)",
       modelPicker: (v: Record<string, string>) => fallbackChoicesForMode(v.mode) !== null,
       modelEmptyLabel: (v: Record<string, string>) => {
         const provider = apiModelProvider(v.mode);
         if (provider) return `Provider default — ${provider.model}`;
         if (v.mode === "subscription") return "Deployment default (e.g. sonnet)";
-        if (v.mode === "antigravity") return "CLI default";
         if (v.mode === "bedrock") return "Choose a regional model (required)";
         return "Provider default";
       } },
-    { key: "meeting_model", label: "Meeting model", placeholder: "defaults to chat model", showIf: (v: Record<string, string>) => v.mode !== "antigravity",
+    { key: "meeting_model", label: "Meeting model", placeholder: "defaults to chat model",
       modelPicker: (v: Record<string, string>) => fallbackChoicesForMode(v.mode) !== null,
       modelEmptyLabel: () => "Same as chat model" },
   ];
-  const renderModelWarning = (values: Record<string, string>) => values.mode === "antigravity" ? (
-    <div role="alert" style={{ border: "1px solid var(--danger)", borderRadius: 8, padding: "10px 12px", background: "color-mix(in srgb, var(--danger) 8%, transparent)", color: "var(--t2)", fontSize: 12.5, lineHeight: 1.55 }}>
-      Google says third-party access to Antigravity violates its Terms of Service; wrapping <code>agy</code> in TINA with a consumer-plan login is unsupported and may lead to account suspension or termination. Acknowledging this warning does not make that use permitted. Use a Gemini API key or Gemini Enterprise credential for TINA. This choice affects agent turns only; meeting summaries continue using the deployment completion provider. CLI authentication and model access are checked on the first agent turn.
-    </div>
-  ) : apiModelProvider(values.mode) ? (
+  const renderModelWarning = (values: Record<string, string>) => apiModelProvider(values.mode) ? (
     <div role="status" style={{ fontSize: 12.5, color: "var(--t3)", lineHeight: 1.55 }}>
       Use your <a href={apiModelProvider(values.mode)!.keyUrl} target="_blank" rel="noopener noreferrer" style={{ color: "var(--t1)" }}>{apiModelProvider(values.mode)!.label} API key</a> for chat and meeting notes.
       {" "}Leave Chat model blank to use <code>{apiModelProvider(values.mode)!.model}</code>; Meeting model follows Chat model unless specified.
@@ -582,13 +575,13 @@ export function ModelsSection({ initialScope = "agent" }: { initialScope?: Model
       </div>
       <div id="models-panel-agent" className={modelStyles.agentPanel} role="tabpanel" aria-labelledby="models-tab-agent" hidden={scope !== "agent"}>
         <h2 className={modelStyles.panelTitle}>Your models</h2>
-        <ConfigForm fields={modelFields} load={async () => asStrings(await getModelPrefs())}
-          save={async (u) => { const saved = await setModelPrefs(u); window.dispatchEvent(new Event("tina-models-changed")); return asStrings(saved); }} chatGPTModelCatalog chatGPTConnection onValues={setModelSummary}
+        <ConfigForm fields={modelFields} load={async () => normalizeLegacyModelPrefs(asStrings(await getModelPrefs())).values}
+          save={async (u) => { const saved = await setModelPrefs(u); window.dispatchEvent(new Event("tina-models-changed")); return normalizeLegacyModelPrefs(asStrings(saved)).values; }} chatGPTModelCatalog chatGPTConnection onValues={setModelSummary}
           renderWarning={renderModelWarning} saveGuard={modelSaveGuard}
-          footer={({ dirty }) => modelSummary.mode === "antigravity"
-            ? <div role="status" style={{ fontSize: 11.5, color: "var(--t3)", lineHeight: 1.5 }}>Antigravity CLI authentication and model availability are validated on the first agent turn.</div>
-            : <TestRow label="Test model credentials" run={testModels} disabled={dirty}
-                hint="Save first — Test checks the saved configuration." />} />
+          footer={({ dirty }) => (
+            <TestRow label="Test model credentials" run={testModels} disabled={dirty}
+              hint="Save first — Test checks the saved configuration." />
+          )} />
       </div>
       <div id="models-panel-transcription" role="tabpanel" aria-labelledby="models-tab-transcription" hidden={scope !== "transcription"}>
         <TranscriptionPicker runtime={runtime} available={availableTranscriptionBackends} busy={runtimeBusy}
@@ -611,7 +604,7 @@ export function ModelsSection({ initialScope = "agent" }: { initialScope?: Model
       </div>
       {globalAdmin && <div id="models-panel-global" role="tabpanel" aria-labelledby="models-tab-global" hidden={scope !== "global"}>
         <div style={{ ...head, marginTop: 10, color: "var(--accent)" }}>Global defaults (admin — every user without own settings)</div>
-        <ConfigForm fields={modelFields} load={async () => (await getGlobalSetting("models")) ?? {}}
+        <ConfigForm fields={modelFields} load={async () => normalizeLegacyModelPrefs((await getGlobalSetting("models")) ?? {}).values}
           save={(u) => setGlobalSetting("models", u)}
           renderWarning={renderModelWarning} saveGuard={modelSaveGuard} />
         <div style={head}>Global transcription backend</div>

@@ -35,7 +35,6 @@ export const MODEL_FALLBACKS: Record<string, ModelChoice[]> = {
     { id: "deepseek-reasoner", label: "DeepSeek Reasoner" },
   ],
   gemini: GEMINI_FALLBACK,
-  antigravity: GEMINI_FALLBACK,
   "openai-api": [
     { id: "gpt-5", label: "GPT-5" },
     { id: "gpt-5-mini", label: "GPT-5 mini" },
@@ -53,7 +52,7 @@ export const MODEL_FALLBACKS: Record<string, ModelChoice[]> = {
 /** Providers whose model list can be fetched with the user's key. The ChatGPT plan has its own
  *  account-bound catalogue (`ChatGPTModelInput`); Bedrock/custom depend on the endpoint/region and
  *  stay free text. */
-const LIVE_MODES = new Set(["groq", "deepseek", "gemini", "antigravity", "openai-api", "bedrock"]);
+const LIVE_MODES = new Set(["groq", "deepseek", "gemini", "openai-api", "bedrock"]);
 
 export const BEDROCK_REGIONS = [
   { value: "us-east-1", label: "US East · N. Virginia" },

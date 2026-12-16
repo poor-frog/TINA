@@ -55,37 +55,13 @@ describe("SetupGate", () => {
     expect(screen.queryByTestId("workbench")).toBeNull();
   });
 
-  it("requires the Antigravity warning acknowledgment before saving and continuing", async () => {
-    const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
-      if (String(url).includes("/api/admin/settings/setup")) {
-        return new Response(JSON.stringify({ key: "setup", value: {} }), { status: 200 });
-      }
-      if (String(url).includes("/api/admin/settings/models") && init?.method === "PUT") {
-        return new Response(JSON.stringify({ key: "models", value: {} }), { status: 200 });
-      }
-      return new Response(JSON.stringify({ ok: false, summary: "stub" }), { status: 200 });
-    });
-    vi.stubGlobal("fetch", fetchMock);
+  it("does not expose the retired Google Antigravity CLI option", async () => {
+    stubSetupProbe({ status: 200, value: {} });
     render(<SetupGate><div data-testid="workbench" /></SetupGate>);
 
     await screen.findByText("How should the agent think?");
-    fireEvent.click(screen.getByRole("radio", { name: /Google Antigravity CLI/ }));
-    expect(screen.getByRole("alert")).toBeTruthy();
-    const acknowledge = screen.getByRole("checkbox");
-    const save = screen.getByRole("button", { name: "Save provider" });
-    const continueButton = screen.getByRole("button", { name: "Continue" });
-    expect((save as HTMLButtonElement).disabled).toBe(true);
-    expect((continueButton as HTMLButtonElement).disabled).toBe(true);
-
-    fireEvent.click(acknowledge);
-    expect((save as HTMLButtonElement).disabled).toBe(false);
-    fireEvent.click(save);
-    await waitFor(() => expect(save.textContent).toBe("Saved"));
-    expect(fetchMock).toHaveBeenCalledWith("/api/admin/settings/models", expect.objectContaining({
-      method: "PUT",
-      body: expect.stringContaining('"antigravity_terms_acknowledged":"true"'),
-    }));
-    expect((continueButton as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByRole("radio", { name: /Antigravity/i })).toBeNull();
+    expect(screen.getByRole("radio", { name: "Gemini API key" })).toBeTruthy();
   });
 
   it("probe failure fails SAFE — workbench renders", async () => {

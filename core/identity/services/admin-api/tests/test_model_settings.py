@@ -274,34 +274,40 @@ def test_api_provider_default_ignores_unbound_personal_credential(client, provid
     assert effective["api_key"] == new_key
 
 
-def test_antigravity_user_mode_requires_and_persists_terms_acknowledgment(client):
+def test_legacy_antigravity_mode_accepted_without_terms_and_upgrades_to_gemini_preserving_key(client):
     uid, tok = _user_token(client, email="agy@example.test")
     headers = {"X-API-Key": tok}
 
-    assert client.put("/user/models", headers=headers, json={
-        "mode": "antigravity",
-    }).status_code == 422
-
+    # Legacy antigravity writes succeed without antigravity_terms_acknowledged and drop that obsolete field.
     response = client.put("/user/models", headers=headers, json={
         "mode": "antigravity",
         "model": "gemini-3.1-pro",
         "api_key": "gemini-secret-1234abcd",
-        "antigravity_terms_acknowledged": "true",
     })
     assert response.status_code == 200, response.text
     prefs = response.json()
     assert prefs["mode"] == "antigravity"
-    assert prefs["antigravity_terms_acknowledged"] == "true"
+    assert "antigravity_terms_acknowledged" not in prefs
     assert prefs["api_key_set"] is True
     assert prefs["api_key"].endswith("abcd")
     assert "gemini-secret" not in prefs["api_key"]
 
+    # Upgrading saved antigravity row to gemini via Settings keeps the existing Gemini API key intact.
+    upgraded = client.put("/user/models", headers=headers, json={
+        "mode": "gemini",
+        "meeting_use_default": "true",
+    })
+    assert upgraded.status_code == 200, upgraded.text
+    assert upgraded.json()["mode"] == "gemini"
+    assert upgraded.json()["api_key_set"] is True
+
     effective = client.get(
         f"/internal/users/{uid}/model-config", headers=_internal(),
     ).json()["models"]
-    assert effective["mode"] == "antigravity"
-    assert effective["antigravity_terms_acknowledged"] == "true"
+    assert effective["mode"] == "gemini"
+    assert effective["meeting_use_default"] == "true"
     assert effective["api_key"] == "gemini-secret-1234abcd"
+    assert "antigravity_terms_acknowledged" not in effective
 
 
 def test_platform_settings_crud_and_gate(client):

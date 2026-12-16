@@ -59,17 +59,16 @@ function TestLine({ res, err, busy }: { res: ConfigTestResult | null; err: strin
 /** Step 1 — agent model: Claude subscription on this machine (detect via the real test edge) or a
  *  custom OpenRouter/OpenAI-compatible endpoint. */
 function ModelsStep({ onNext }: { onNext: (state: StepState) => void }) {
-  type Choice = "subscription" | "openai-subscription" | "openai-api" | "antigravity" | "bedrock" | "custom" | "groq" | "deepseek" | "gemini";
+  type Choice = "subscription" | "openai-subscription" | "openai-api" | "bedrock" | "custom" | "groq" | "deepseek" | "gemini";
   const providers: Array<{ value: Choice; label: string; description: string; logo?: string }> = [
     { value: "subscription", label: "Claude subscription on this machine", description: "Uses the Claude Code credentials already on this computer. No API key needed.", logo: "anthropic.svg" },
-    { value: "openai-subscription", label: "ChatGPT plan (Codex app-server)", description: "Connect your ChatGPT account and allow TINA to use eligible plan usage. Requests count toward that account’s usage.", logo: "openai.svg" },
+    { value: "openai-subscription", label: "ChatGPT plan", description: "Connect your ChatGPT account and allow TINA to use eligible plan usage. Requests count toward that account’s usage.", logo: "openai.svg" },
     { value: "openai-api", label: "OpenAI API key", description: "API usage is billed through your OpenAI API account, separately from your ChatGPT plan.", logo: "openai.svg" },
     { value: "groq", label: "Groq API key", description: "Use a Groq-hosted model for chat and meeting notes. Bring your Groq API key; speech-to-text is configured separately.", logo: "groq.svg" },
     { value: "deepseek", label: "DeepSeek API key", description: "Use DeepSeek for chat and meeting notes with your DeepSeek API key.", logo: "deepseek.svg" },
     { value: "gemini", label: "Gemini API key", description: "Use Google's Gemini API for chat and meeting notes with a key from Google AI Studio.", logo: "gemini.svg" },
-    { value: "antigravity", label: "Google Antigravity CLI (agy)", description: "Use a Gemini API key or Gemini Enterprise credential. This choice affects agent turns; meeting summaries keep using the deployment completion provider. Access is checked on the first agent turn.", logo: "antigravity.svg" },
-    { value: "bedrock", label: "AWS Bedrock", description: "Use a Bedrock API key with a Claude model enabled in your AWS account. Short-term keys expire and may need renewal.", logo: "aws.svg" },
-    { value: "custom", label: "OpenRouter or custom endpoint", description: "Any Anthropic/OpenAI-compatible endpoint. Bring your own key.", logo: "openrouter.svg" },
+    { value: "bedrock", label: "AWS Bedrock", description: "Use a Bedrock API key with a Claude or Nova model enabled in your AWS account. Short-term keys expire and may need renewal.", logo: "aws.svg" },
+    { value: "custom", label: "OpenRouter or custom endpoint", description: "Any OpenAI-compatible endpoint. Bring your own key.", logo: "openrouter.svg" },
   ];
   const [choice, setChoice] = useState<Choice>("subscription");
   const [detect, setDetect] = useState<ConfigTestResult | null>(null);
@@ -82,8 +81,6 @@ function ModelsStep({ onNext }: { onNext: (state: StepState) => void }) {
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [chatgptConnected, setChatgptConnected] = useState(false);
-  const [antigravityAcknowledged, setAntigravityAcknowledged] = useState(false);
-  const [antigravitySaved, setAntigravitySaved] = useState(false);
 
   const recheck = () => {
     setDetecting(true);
@@ -121,14 +118,6 @@ function ModelsStep({ onNext }: { onNext: (state: StepState) => void }) {
         await setGlobalSetting("models", {
           mode: "bedrock", region: region.trim(), api_key: apiKey.trim(), model: model.trim(),
         });
-      } else if (selected === "antigravity") {
-        if (!antigravityAcknowledged) throw new Error("Acknowledge the Antigravity Terms warning before continuing.");
-        await setGlobalSetting("models", {
-          mode: "antigravity", api_key: apiKey.trim(), model: model.trim(),
-          antigravity_terms_acknowledged: "true",
-        });
-        setAntigravitySaved(true);
-        return;
       } else if (selected === "openai-subscription") {
         await setGlobalSetting("models", { mode: "openai-subscription", model: model.trim() });
       } else {
@@ -180,8 +169,7 @@ function ModelsStep({ onNext }: { onNext: (state: StepState) => void }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [model]);
 
-  const canContinue = (choice === "subscription" && detected) || res?.ok === true
-    || (choice === "antigravity" && antigravityAcknowledged && antigravitySaved);
+  const canContinue = (choice === "subscription" && detected) || res?.ok === true;
   const selectedProvider = providers.find((provider) => provider.value === choice)!;
   const selectedApiProvider = choice === "openai-api" ? null : apiModelProvider(choice);
 
@@ -273,27 +261,6 @@ function ModelsStep({ onNext }: { onNext: (state: StepState) => void }) {
                 <button style={{ ...quietBtn, opacity: busy || !apiKey.trim() ? 0.5 : 1 }} disabled={busy || !apiKey.trim()}
                   onClick={() => void saveAndTest(choice)}>{busy ? "Testing…" : "Save & test"}</button>
                 <TestLine res={res} err={err} busy={false} />
-              </div>
-            </div>
-          )}
-
-          {choice === "antigravity" && (
-            <div className={styles.formFields}>
-              <div role="alert" className={styles.warningBox}>
-                Google says third-party access to Antigravity violates its Terms of Service. Using a consumer-plan login with <code>agy</code> inside TINA is unsupported and may lead to account suspension or termination. Acknowledgment does not make it permitted. Use a Gemini API key or Gemini Enterprise for TINA.
-              </div>
-              <input style={field} placeholder="Gemini API key (optional)" value={apiKey} type="password" onChange={(e) => { setApiKey(e.target.value); setAntigravitySaved(false); }} />
-              <input style={field} placeholder="Antigravity model ID (optional)" value={model} onChange={(e) => { setModel(e.target.value); setAntigravitySaved(false); }} />
-              <label className={styles.checkRow}>
-                <input type="checkbox" checked={antigravityAcknowledged} onChange={(e) => { setAntigravityAcknowledged(e.target.checked); setAntigravitySaved(false); }} />
-                I have read this warning and acknowledge the account risk.
-              </label>
-              <div className={styles.actions}>
-                <button style={{ ...quietBtn, opacity: busy || !antigravityAcknowledged ? 0.5 : 1 }} disabled={busy || !antigravityAcknowledged}
-                  onClick={() => void saveAndTest("antigravity")}>
-                  {busy ? "Saving…" : antigravitySaved ? "Saved" : "Save provider"}
-                </button>
-                {antigravitySaved && <span className={styles.detailStatus} role="status">Authentication and model access will be checked on the first agent turn.</span>}
               </div>
             </div>
           )}
