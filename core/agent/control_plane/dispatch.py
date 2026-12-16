@@ -238,6 +238,45 @@ def _allowlisted(model: str, allowlist: str) -> bool:
     return not allowed or model in allowed
 
 
+_UNIFIED_DIALECT_BY_MODE: dict[str, str] = {
+    "groq": "openai-compat",
+    "custom": "openai-compat",
+    "gemini": "gemini",
+    "deepseek": "anthropic",
+    "bedrock": "bedrock",
+    "anthropic": "anthropic",
+    "openai-api": "openai-responses",
+    "openai-subscription": "openai-responses",
+}
+
+
+def _use_unified_harness(mode: str) -> bool:
+    """Return True when ``mode`` is opted into ``TINA_RUNNER=unified`` via env flags.
+
+    Claude Code Subscription (``mode == "subscription"``) is intentionally excluded so
+    Anthropic OAuth subscription sessions remain on ``claude-code``.
+    """
+    normalized = (mode or "").strip().lower()
+    if not normalized or normalized == "subscription" or normalized not in _UNIFIED_DIALECT_BY_MODE:
+        return False
+    global_flag = (os.getenv("TINA_UNIFIED_HARNESS") or "").strip().lower()
+    if global_flag in ("1", "true", "yes"):
+        return True
+    providers_raw = (os.getenv("TINA_UNIFIED_PROVIDERS") or "").strip()
+    if not providers_raw:
+        return False
+    allowed = {item.strip().lower() for item in providers_raw.split(",") if item.strip()}
+    return normalized in allowed
+
+
+def _maybe_enable_unified(env: dict[str, str], mode: str) -> None:
+    if _use_unified_harness(mode):
+        env["TINA_RUNNER"] = "unified"
+        env["TINA_UNIFIED_DIALECT"] = _UNIFIED_DIALECT_BY_MODE[mode.strip().lower()]
+    else:
+        env["TINA_UNIFIED_DIALECT"] = ""
+
+
 def overlay_model_config(env: dict[str, str], config: dict, *, allowlist: str = "",
                          subject: str = "") -> None:
     """Overlay the subject's effective model config (Settings → Models: user pref > platform
@@ -257,6 +296,8 @@ def overlay_model_config(env: dict[str, str], config: dict, *, allowlist: str = 
     a stale pref must not brick a turn."""
     mode = (config.get("mode") or "").strip()
     env["TINA_AGENT_EFFORT"] = ""  # Auto for every provider, including legacy stored pins.
+    if mode:
+        env["TINA_UNIFIED_DIALECT"] = ""
     # Vendor routing must never survive switching back from Bedrock.
     if mode:
         env["CLAUDE_CODE_USE_BEDROCK"] = "1" if mode == "bedrock" else ""
@@ -315,8 +356,12 @@ def overlay_model_config(env: dict[str, str], config: dict, *, allowlist: str = 
                           "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL"):
                 env[alias] = target
         elif mode == "gemini":
+            if not key and _use_unified_harness("gemini"):
+                key = (os.environ.get("GEMINI_API_KEY") or "").strip()
+                env["TINA_LLM_API_KEY"] = key
             env["GEMINI_API_KEY"] = key
             env["TINA_ANTIGRAVITY_AUTH_MODE"] = "gemini-api"
+        _maybe_enable_unified(env, mode)
         return
     if mode == "antigravity":
         env["TINA_RUNNER"] = "antigravity"
@@ -363,10 +408,12 @@ def overlay_model_config(env: dict[str, str], config: dict, *, allowlist: str = 
             env["TINA_LLM_PROVIDER"] = "anthropic"
             env["TINA_LLM_BASE_URL"] = base
             env["TINA_LLM_API_KEY"] = key
+            _maybe_enable_unified(env, "bedrock")
         elif os.getenv("TINA_WORKSPACE_PILOT_USER_IDS"):
             _apply_workspace_bedrock_defaults(
                 env, region=region, model=model, meeting_model=meeting_model, allowlist=allowlist,
             )
+            _maybe_enable_unified(env, "bedrock")
         return
     if mode in ("openai-api", "openai-subscription"):
         env["TINA_RUNNER"] = "codex"
@@ -396,11 +443,19 @@ def overlay_model_config(env: dict[str, str], config: dict, *, allowlist: str = 
                 env["ACCESS_TOKEN"] = ""
                 env["TINA_LLM_API_KEY"] = ""
             env["OPENAI_API_KEY"] = ""
+            target = model or "gpt-6-luna"
+            target = target if _allowlisted(target, allowlist) else ""
+            env["TINA_AGENT_MODEL"] = target
+            env["TINA_LLM_MODEL"] = target
+            env["TINA_MEETING_MODEL"] = (
+                meeting_model if meeting_model and _allowlisted(meeting_model, allowlist) else target
+            )
         # Do not carry another provider's credentials into the Codex worker.
         for key in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
                     "CLAUDE_CODE_OAUTH_TOKEN", "AWS_BEARER_TOKEN_BEDROCK",
                     "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE"):
             env[key] = ""
+        _maybe_enable_unified(env, mode)
         return
     if mode == "anthropic":
         key = (config.get("api_key") or "").strip()
@@ -410,11 +465,20 @@ def overlay_model_config(env: dict[str, str], config: dict, *, allowlist: str = 
         env["TINA_CODEX_AUTH_MODE"] = ""
         env["ANTHROPIC_API_KEY"] = key
         env["TINA_LLM_PROVIDER"] = "anthropic"
+        env["TINA_LLM_BASE_URL"] = ""
         env["TINA_LLM_API_KEY"] = key
+        target = model or "claude-sonnet-4-6"
+        target = target if _allowlisted(target, allowlist) else ""
+        env["TINA_AGENT_MODEL"] = target
+        env["TINA_LLM_MODEL"] = target
+        env["TINA_MEETING_MODEL"] = (
+            meeting_model if meeting_model and _allowlisted(meeting_model, allowlist) else target
+        )
         for other_key in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN",
                           "OPENAI_API_KEY", "ACCESS_TOKEN", "AWS_BEARER_TOKEN_BEDROCK",
                           "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE"):
             env[other_key] = ""
+        _maybe_enable_unified(env, "anthropic")
         return
     if mode != "custom":
         return
@@ -436,17 +500,18 @@ def overlay_model_config(env: dict[str, str], config: dict, *, allowlist: str = 
     ):
         env[other_key] = ""
     target = model if model and _allowlisted(model, allowlist) else ""
+    env["TINA_AGENT_MODEL"] = target
+    env["TINA_LLM_MODEL"] = target
+    env["TINA_MEETING_MODEL"] = (
+        meeting_model if meeting_model and _allowlisted(meeting_model, allowlist) else target
+    )
     if target:
-        env["TINA_AGENT_MODEL"] = target
-        env["TINA_LLM_MODEL"] = target
-        env["TINA_MEETING_MODEL"] = (
-            meeting_model if meeting_model and _allowlisted(meeting_model, allowlist) else target
-        )
         for alias in (
             "ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL",
             "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL",
         ):
             env[alias] = target
+    _maybe_enable_unified(env, "custom")
 
 
 def worker_cwd(root: str, subject: str, mounts: list[dict]) -> str:
@@ -639,8 +704,14 @@ def build_unit_env(settings: Settings, invocation: dict, *, unit_id: str, token:
         "TINA_ANTIGRAVITY_TERMS_ACKNOWLEDGED",
     }
     for key in MODEL_AUTH_ENV_ALLOWLIST:
-        if key in antigravity_keys and env.get("TINA_RUNNER") != "antigravity":
-            continue
+        if key in antigravity_keys:
+            allow_unified_gemini = (
+                key == "GEMINI_API_KEY"
+                and env.get("TINA_RUNNER") == "unified"
+                and env.get("TINA_UNIFIED_DIALECT") == "gemini"
+            )
+            if env.get("TINA_RUNNER") != "antigravity" and not allow_unified_gemini:
+                continue
         value = (os.environ.get(key) or "").strip()
         if value and key not in env:
             env[key] = value
@@ -870,9 +941,19 @@ class Dispatcher:
                 env.update(TINA_CODEX_AUTH_MODE="chatgpt-plan", TINA_RUNNER="codex",
                            TINA_LLM_PROVIDER="chatgpt-plan", TINA_LLM_MODEL="gpt-6-luna",
                            TINA_AGENT_MODEL="gpt-6-luna", ACCESS_TOKEN=workspace_token or "")
+                _maybe_enable_unified(env, "openai-subscription")
             elif workspace_auth_mode == "bedrock-workspace":
+                for stale_key in (
+                    "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
+                    "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "ACCESS_TOKEN",
+                    "GEMINI_API_KEY", "TINA_LLM_API_KEY", "TINA_LLM_BASE_URL",
+                    "AWS_BEARER_TOKEN_BEDROCK", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
+                    "AWS_SESSION_TOKEN", "AWS_PROFILE",
+                ):
+                    env[stale_key] = ""
                 env.update(TINA_RUNNER="bedrock-workspace", TINA_LLM_PROVIDER="bedrock-converse",
                            TINA_LLM_MODEL=WORKSPACE_NOVA_MODEL, TINA_AGENT_MODEL=WORKSPACE_NOVA_MODEL)
+                _maybe_enable_unified(env, "bedrock")
             elif workspace_auth_mode == "bedrock":
                 preferred_bedrock = (
                     WORKSPACE_BEDROCK_SONNET_MODEL
@@ -882,6 +963,7 @@ class Dispatcher:
                 _apply_workspace_bedrock_defaults(
                     env, model=preferred_bedrock, allowlist=self._settings.model_allowlist,
                 )
+                _maybe_enable_unified(env, "bedrock")
             if _s3_workspace_enabled(identity["subject"]):
                 env["TINA_WORKSPACE_STORAGE"] = "s3"
                 env["HOME"] = f"{self._settings.workspaces_dir}/_system/{identity['subject']}"
@@ -931,7 +1013,7 @@ class Dispatcher:
     def _model_fingerprint(self, env: dict[str, str]) -> str:
         from llm.model_capabilities import model_runtime_revision
         selected = {key: value for key, value in env.items() if (
-            key.startswith(("ANTHROPIC_", "AWS_", "GEMINI_", "OPENAI_", "CLAUDE_CODE_", "TINA_LLM_", "TINA_ANTIGRAVITY_"))
+            key.startswith(("ANTHROPIC_", "AWS_", "GEMINI_", "OPENAI_", "CLAUDE_CODE_", "TINA_LLM_", "TINA_ANTIGRAVITY_", "TINA_UNIFIED_"))
             or key in {"TINA_RUNNER", "TINA_AGENT_MODEL", "TINA_AGENT_EFFORT", "TINA_MEETING_MODEL", "TINA_CODEX_AUTH_MODE", "ACCESS_TOKEN"}
         )}
         # The running container retains its original filesystem mounts and tool grants.

@@ -3204,7 +3204,13 @@ def create_app(
             pilot_allows(subject, os.getenv("TINA_WORKSPACE_BEDROCK_OWNER", ""))
             or bool((os.getenv("TINA_WORKSPACE_BEDROCK_MODEL") or "").strip())
         )
-        if body.prompt and prompt.endswith(body.prompt) and (len(prompt) > len(body.prompt) or bedrock_workspace):
+        unified_enabled = (
+            (os.getenv("TINA_UNIFIED_HARNESS") or "").strip().lower() in ("1", "true", "yes")
+            or bool((os.getenv("TINA_UNIFIED_PROVIDERS") or "").strip())
+        )
+        if body.prompt and prompt.endswith(body.prompt) and (
+            len(prompt) > len(body.prompt) or bedrock_workspace or unified_enabled
+        ):
             prompt = prompt[: len(prompt) - len(body.prompt)] + CONTEXT_SENTINEL + body.prompt
         # Attribute this turn's commits to the human editor by EMAIL (gateway-injected, trusted) rather
         # than the bare subject id — the git author NAME becomes the email; the synthetic author email

@@ -517,7 +517,7 @@
    "key": "TINA_RUNNER",
    "class": "defaulted",
    "default": "claude-code",
-   "description": "the agent HARNESS for workspace turns (claude-code or Codex app-server), brokered into spawned workers",
+   "description": "the agent HARNESS for workspace turns (claude-code, codex, antigravity, bedrock-workspace, or unified), brokered into spawned workers",
    "targets": [
     "compose"
    ]
@@ -644,6 +644,13 @@
    "class": "defaulted",
    "default": "",
    "description": "Opt-in local-emulator-only fallback to pass ECS containerOverrides environment alongside S3 environmentFiles; fail-closed unless AWS_ENDPOINT_URL is a local http:// emulator host.",
+   "targets": []
+  },
+  {
+   "key": "TINA_UNIFIED_DIALECT",
+   "class": "defaulted",
+   "default": "",
+   "description": "Explicit wire transport dialect forwarded to workers running TINA_RUNNER=unified (openai-responses, openai-compat, anthropic, gemini, bedrock).",
    "targets": []
   }
  ],

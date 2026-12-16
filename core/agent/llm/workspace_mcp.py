@@ -21,16 +21,16 @@ from urllib.parse import quote, unquote
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from llm.bedrock_workspace import (
-    _WRITE_TOOLS,
-    _extract_title,
-    _iter_workspace_files,
-    _read_regular_file_head,
-    _split_prompt,
-    _user_requested_delete,
-    _user_requested_write,
-    _wiki_parent,
-    _wiki_tool,
+from llm.workspace_tools import (
+    WRITE_TOOLS_SET as _WRITE_TOOLS,
+    execute_wiki_tool as _wiki_tool,
+    extract_title as _extract_title,
+    iter_workspace_files as _iter_workspace_files,
+    read_regular_file_head as _read_regular_file_head,
+    split_prompt as _split_prompt,
+    user_requested_delete as _user_requested_delete,
+    user_requested_write as _user_requested_write,
+    wiki_parent as _wiki_parent,
 )
 
 # Accommodates _MAX_BYTES (32 KB) Markdown payloads even if a JSON-RPC client ASCII-escapes
@@ -159,7 +159,7 @@ def attach_taint_guard(
     allow_tainted_delete: bool | None = None,
 ) -> dict:
     """Couple tina-reach and tina-workspace via a taint marker (persisting across turns of a session)."""
-    eff_allow_delete = allow_tainted_write if allow_tainted_delete is None else allow_tainted_delete
+    eff_allow_delete = False if allow_tainted_delete is None else bool(allow_tainted_delete)
     has_reach = "tina-reach" in mcp_servers
     already_tainted = taint_file.exists()
     if not has_reach and not already_tainted:
@@ -298,7 +298,7 @@ def load_mounts(raw_mounts: object, *, read_only: bool = False) -> dict[str, dic
         path = entry.get("path")
         if not slug or slug == "_system" or not isinstance(path, str) or not Path(path).is_absolute():
             continue
-        role = str(entry.get("role") or "private").strip()
+        role = str(entry.get("role") or "").strip()
         if role not in ("private", "shared", "global"):
             continue
         writable = (not read_only) and role != "global" and entry.get("write") is True
@@ -357,7 +357,10 @@ def _read_resource(mounts: dict[str, dict], uri: object) -> dict:
     raw_slug, raw_rel = remainder.split("/", 1)
     slug = unquote(raw_slug)
     rel = unquote(raw_rel)
-    data = _wiki_tool(mounts, "read_wiki", {"workspace": slug, "path": rel}, "")
+    try:
+        data = _wiki_tool(mounts, "read_wiki", {"workspace": slug, "path": rel}, "")
+    except OSError as exc:
+        raise ValueError("Unable to read workspace resource.") from exc
     return {
         "contents": [{
             "uri": uri,
@@ -509,7 +512,7 @@ def main() -> None:
                     taint_allow_write=args.taint_allow_write,
                 )
             }
-        except (ValueError, TypeError, AttributeError) as exc:
+        except (ValueError, TypeError, AttributeError, OSError) as exc:
             response = {"error": {"code": -32602, "message": str(exc)[:200] or "Invalid workspace request"}}
         print(
             json.dumps({"jsonrpc": "2.0", "id": message.get("id"), **response}, ensure_ascii=False),

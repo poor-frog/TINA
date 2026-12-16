@@ -588,9 +588,53 @@ class WorkspaceReader:
             ordered.append(sid)
         return [turn for item in ordered for turn in self._history_for_id(roots, item, session=session)]
 
+    def _unified_history(self, roots: list[Path], sid: str) -> Optional[list[dict]]:
+        """Read canonical UnifiedWorkspaceHarness JSONL transcript under .claude/tina-unified/<sid>.jsonl."""
+        for ws in roots:
+            claude_dir = ws / ".claude"
+            unified_dir = claude_dir / "tina-unified"
+            lexical_file = unified_dir / f"{sid}.jsonl"
+            if claude_dir.is_symlink() or unified_dir.is_symlink() or lexical_file.is_symlink():
+                continue
+            path = self._workspace_child(ws, Path(".claude/tina-unified") / f"{sid}.jsonl")
+            if path is None or not path.is_file():
+                continue
+            try:
+                raw = _read_jsonl_tail_text(path)
+            except OSError:
+                continue
+            turns: list[dict] = []
+            for line in raw.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except (json.JSONDecodeError, ValueError):
+                    continue
+                if not isinstance(obj, dict):
+                    continue
+                role = obj.get("role")
+                text = obj.get("text")
+                if role == "user" and isinstance(text, str) and text.strip():
+                    turns.append({"role": "user", "text": text})
+                elif role == "agent" and isinstance(text, str):
+                    sources = obj.get("sources") if isinstance(obj.get("sources"), list) else []
+                    rendered = render_citations(text, sources) if sources else text
+                    ops: list[dict] = []
+                    for op in obj.get("ops") or []:
+                        if isinstance(op, dict) and isinstance(op.get("tool"), str) and op["tool"]:
+                            ops.append(_tool_op(op["tool"]) | {"tool": op["tool"]})
+                    turns.append({"role": "agent", "text": rendered, "ops": ops})
+            return turns
+        return None
+
     def _history_for_id(self, roots: list[Path], sid: str, *, session: Optional[str] = None) -> list[dict]:
         if not sid or sid in ('.', '..') or Path(sid).name != sid or '\\' in sid:
             return []
+        if re.fullmatch(r"unified-[a-f0-9]{32}", sid):
+            unified_turns = self._unified_history(roots, sid)
+            return unified_turns if unified_turns is not None else []
         if re.fullmatch(r"bedrock-[a-f0-9]{32}", sid):
             for ws in roots:
                 file = self._workspace_child(ws, Path(".claude/tina-bedrock") / (sid + ".json"))

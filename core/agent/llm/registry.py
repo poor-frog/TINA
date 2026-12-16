@@ -23,6 +23,7 @@ from llm.errors import LLMConfigError
 from llm.openai_compat import OpenAICompatCompletion
 from llm.openai_responses import ChatGPTPlanCompletion, OpenAIResponsesCompletion
 from llm.ports import CompletionPort, HarnessPort
+from llm.unified import UnifiedWorkspaceHarness
 
 COMPLETION_PROVIDERS: dict[str, type] = {
     "openai-compat": OpenAICompatCompletion,
@@ -39,6 +40,7 @@ HARNESS_RUNNERS: dict[str, type] = {
     "antigravity": AntigravityHarness,
     "claude-code": ClaudeCodeHarness,
     "codex": CodexHarness,
+    "unified": UnifiedWorkspaceHarness,
 }
 
 

@@ -272,6 +272,7 @@ class DockerBackend:
             "TINA_LLM_MAX_TOKENS",
             "TINA_MODEL_ALLOWLIST",
             "TINA_RUNNER",
+            "TINA_UNIFIED_DIALECT",
             "OPENAI_API_KEY",
             "ACCESS_TOKEN",
             "TINA_CODEX_AUTH_MODE",

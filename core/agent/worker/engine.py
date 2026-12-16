@@ -181,6 +181,19 @@ def _adopt_legacy_continuity(chat_root: Path, work: Path, session: str) -> None:
                         dst.parent.mkdir(parents=True, exist_ok=True)
                         if not dst.exists():
                             shutil.copyfile(t, dst)
+                if re.fullmatch(r"unified-[a-f0-9]{32}", sid):
+                    u_dir = root / ".claude" / "tina-unified"
+                    u_src = u_dir / f"{sid}.jsonl"
+                    if not (root / ".claude").is_symlink() and not u_dir.is_symlink() and not u_src.is_symlink():
+                        try:
+                            u_resolved = u_src.resolve()
+                            if root in u_resolved.parents and u_resolved.is_file():
+                                u_dst = chat_root / ".claude" / "tina-unified" / f"{sid}.jsonl"
+                                u_dst.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                                if not u_dst.exists():
+                                    shutil.copyfile(u_resolved, u_dst)
+                        except (OSError, RuntimeError):
+                            pass
             return
         except (OSError, RuntimeError):
             continue
@@ -221,7 +234,7 @@ def mounts_preamble(mounts: list[dict]) -> str:
         lines.append(f"- `{m['path']}` — **{m.get('slug')}** ({_tier_label(m)})")
         # A per-workspace PURPOSE (stored in the workspace, travels when shared) tells the agent what THIS
         # workspace is for — so a composition (Personal + a deal ws + a dept ws) self-explains where to write.
-        purpose = (m.get("purpose") or "").strip()
+        purpose = (m.get("purpose") or "").replace("<!--tina:user-input-below-->", "").strip()
         if purpose:
             lines.append(f"    - Purpose: {purpose}")
     lines += [
@@ -607,7 +620,15 @@ def run_turn_over_workspace(
                            mcp_tools=tool_grant.mcp_tools,
                            approval_handler=approval_port.request if approval_port else None)
     first = next(gen, None)
-    if resume and sess_file is not None and first is not None and first.get("type") == "done" and not first.get("ok", True):
+    if (
+        resume
+        and sess_file is not None
+        and first is not None
+        and first.get("type") == "done"
+        and not first.get("ok", True)
+        and first.get("staleSession", True)
+    ):
+        gen.close()
         if sess_file.exists():
             sess_file.unlink()
         gen = run_harness_turn(work, turn_prompt, harness, allowed_tools=allowed, session=None, model=model,

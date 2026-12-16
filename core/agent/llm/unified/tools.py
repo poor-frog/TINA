@@ -1,0 +1,371 @@
+"""Unified in-process ToolRouter for UnifiedWorkspaceHarness.
+
+Dispatches:
+- 7 Knowledge Wiki tools in-process via ``llm/workspace_tools.py``
+- 4 Public retrieval tools (``tina-reach``) in-process via ``llm/agent_reach.py``
+- External & gated MCP servers via ``McpClientPool``
+
+Enforces uniform security invariants across ALL providers:
+- ``allowed_tools == ()`` -> zero tools exposed (voice_sandbox isolation)
+- No ``Bash`` tool exposed in unified mode
+- Fail-closed authorization: external MCP servers require ``mcp__<server>`` in ``allowed_tools``
+  or presence in ``gated_mcp_servers``, AND explicit tool names in ``mcp_tools[server]``
+- Fail-closed ``taint_guard`` activated BEFORE any reach or external MCP call (even on RO turns)
+- Universal ``approval_handler`` (``tool-approval.v1``) for ``gated_mcp_servers`` (incl. ``tina-reach``)
+  with timer pause and secret-redacted parameters
+- Per-turn write quotas, cumulative 140 KB output budget, and secret redaction
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Any, Callable, Iterable, Optional
+
+import httpx
+
+from llm.agent_reach import TOOLS as REACH_TOOLS, query as reach_query
+from llm.citations import safe_web_source
+from llm.errors import LLMError
+from llm.http_client import redact_secrets, redact_value
+from llm.unified.mcp_client import McpClientPool
+from llm.unified.types import ToolSchema
+from llm.workspace_tools import (
+    MAX_TOOL_RESULT_TOTAL_CHARS,
+    WIKI_TOOLS,
+    WRITE_TOOLS_SET,
+    execute_wiki_tool,
+    fit_tool_result,
+    load_mounts,
+    select_workspace_tools,
+    tool_input_schema,
+)
+
+MAX_WRITES_PER_TURN = 12
+_MAX_APPROVAL_PARAMS = 20
+
+_REACH_UNIT_TO_TOOL = {
+    "reach.web.search": "reach_web_search",
+    "reach.web.read": "reach_web_read",
+    "reach.github.search": "reach_github_search",
+    "reach.github.read": "reach_github_read",
+}
+
+
+def _classify_op_label(tool_name: str) -> str:
+    t = (tool_name or "").lower()
+    if any(k in t for k in ("read", "cat", "open", "list")) and "edit" not in t:
+        return "read"
+    if any(k in t for k in ("search", "grep", "find", "glob")):
+        return "search"
+    if any(k in t for k in ("edit", "write", "append", "create", "update", "delete", "move")):
+        return "edit"
+    if any(k in t for k in ("git", "commit")):
+        return "git"
+    if any(k in t for k in ("web", "fetch", "http", "reach")):
+        return "web"
+    return "tool"
+
+
+def _approval_parameters(arguments: dict[str, Any], secrets: Iterable[str] = ()) -> list[dict[str, Any]]:
+    redacted = redact_value(arguments, secrets)
+    params: list[dict[str, Any]] = []
+    for key, value in list(redacted.items())[:_MAX_APPROVAL_PARAMS]:
+        name = str(key)[:128]
+        if not name:
+            continue
+        params.append({"name": name, "display_name": name, "value": value})
+    return params
+
+
+class ToolRouter:
+    """Per-turn tool registry, policy enforcer, and executor."""
+
+    def __init__(
+        self,
+        *,
+        work: Path,
+        allowed_tools: Iterable[str],
+        write_intent_text: str,
+        initial_taint: bool = False,
+        gated_mcp_servers: Iterable[str] = (),
+        mcp_servers: Optional[dict[str, dict[str, Any]]] = None,
+        mcp_env: Optional[dict[str, str]] = None,
+        mcp_tools: Optional[dict[str, list[str]]] = None,
+        approval_handler: Optional[Callable[[dict[str, Any]], Optional[bool]]] = None,
+        secrets: Iterable[str] = (),
+        http_transport: Optional[httpx.BaseTransport] = None,
+    ) -> None:
+        self._allowed_raw = set(allowed_tools)
+        self._write_intent_text = write_intent_text
+        self._gated_servers = set(gated_mcp_servers)
+        self._approval_handler = approval_handler
+        self._secrets: list[str] = [s for s in secrets if isinstance(s, str) and s]
+        self.external_taint = bool(initial_taint)
+        self.cancelled = False
+        self.writes_used = 0
+        self.tool_result_chars = 0
+        self.sources: list[dict[str, str]] = []
+        self._source_urls: set[str] = set()
+        self.ops: list[dict[str, str]] = []
+        self.mutation_summaries: list[str] = []
+
+        self.trusted_trigger = os.environ.get("TINA_UNIT_TRIGGER", "message") in {"message", "scheduled"}
+        try:
+            raw_mounts = json.loads(os.environ.get("TINA_MOUNTS", "[]"))
+        except (TypeError, ValueError):
+            raw_mounts = []
+        writable_grant = self.trusted_trigger and bool({"Write", "Edit"}.intersection(self._allowed_raw))
+        self.mounts = load_mounts(raw_mounts, read_only=not writable_grant) if self._allowed_raw else {}
+        self.read_only = not any(m.get("write") is True for m in self.mounts.values())
+
+        self._wiki_names: list[str] = []
+        self._reach_names: list[str] = []
+        self._schemas: list[ToolSchema] = []
+        self._mcp_pool: Optional[McpClientPool] = None
+
+        if not self._allowed_raw:
+            return
+
+        # 1. Built-in Knowledge Wiki tools (no Bash)
+        if self.mounts:
+            self._wiki_names = select_workspace_tools(self._allowed_raw, read_only=self.read_only)
+            for name in self._wiki_names:
+                spec = WIKI_TOOLS[name]
+                self._schemas.append(ToolSchema(
+                    name=name,
+                    description=spec["description"],
+                    parameters=tool_input_schema(name),
+                ))
+
+        # 2. Built-in tina-reach tools (fail-closed: require explicit mcp_tools["tina-reach"] when mcp args supplied)
+        if self.trusted_trigger and (os.environ.get("TINA_AGENT_REACH_URL") or "").strip():
+            granted_reach: list[str] = []
+            if mcp_servers is not None or mcp_tools is not None:
+                if (mcp_servers is None or "tina-reach" in mcp_servers) and isinstance(mcp_tools, dict):
+                    raw_list = mcp_tools.get("tina-reach")
+                    if isinstance(raw_list, list):
+                        granted_reach = [str(n) for n in raw_list if isinstance(n, str)]
+            else:
+                try:
+                    raw_unit_tools = json.loads(os.environ.get("TINA_UNIT_TOOLS") or "[]")
+                except (TypeError, ValueError):
+                    raw_unit_tools = []
+                if isinstance(raw_unit_tools, list):
+                    granted_reach = [_REACH_UNIT_TO_TOOL[u] for u in raw_unit_tools if u in _REACH_UNIT_TO_TOOL]
+            for name in dict.fromkeys(granted_reach):
+                if name in REACH_TOOLS:
+                    _ch, _act, desc = REACH_TOOLS[name]
+                    self._reach_names.append(name)
+                    self._schemas.append(ToolSchema(
+                        name=name,
+                        description=desc,
+                        parameters={
+                            "type": "object",
+                            "properties": {"query": {"type": "string"}},
+                            "required": ["query"],
+                            "additionalProperties": False,
+                        },
+                    ))
+
+        # 3. External & gated MCP servers (only on trusted trigger AND explicitly authorized)
+        if self.trusted_trigger and mcp_servers:
+            external_servers = {
+                srv: spec for srv, spec in mcp_servers.items()
+                if srv not in ("tina-workspace", "tina-reach")
+                and (f"mcp__{srv}" in self._allowed_raw or srv in self._gated_servers)
+            }
+            if external_servers:
+                self._mcp_pool = McpClientPool(
+                    work=work,
+                    mcp_servers=external_servers,
+                    mcp_env=mcp_env,
+                    mcp_tools=mcp_tools,
+                    http_transport=http_transport,
+                )
+                self._secrets.extend(self._mcp_pool.secrets)
+                self._schemas.extend(self._mcp_pool.schemas())
+
+    @property
+    def schemas(self) -> list[ToolSchema]:
+        return list(self._schemas)
+
+    @property
+    def tool_names(self) -> list[str]:
+        return [s.name for s in self._schemas]
+
+    @property
+    def has_reach(self) -> bool:
+        return bool(self._reach_names)
+
+    @property
+    def all_secrets(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(self._secrets))
+
+    def _record_sources(self, items: object) -> None:
+        if not isinstance(items, list):
+            return
+        for item in items:
+            if not isinstance(item, dict) or len(self.sources) >= 50:
+                continue
+            src = safe_web_source(item)
+            if src and src["url"] not in self._source_urls:
+                self._source_urls.add(src["url"])
+                self.sources.append(src)
+
+    def _request_approval(
+        self,
+        server: str,
+        raw_tool: str,
+        description: str,
+        arguments: dict[str, Any],
+        *,
+        pause_timer: Optional[Callable[[], None]] = None,
+        resume_timer: Optional[Callable[[], None]] = None,
+    ) -> Optional[bool]:
+        if self._approval_handler is None:
+            return False
+        req = {
+            "server": server[:64],
+            "tool": raw_tool[:128],
+            "title": (raw_tool or "MCP tool")[:160],
+            "description": redact_secrets(description or f"Execute {raw_tool} on {server}", self._secrets)[:500],
+            "message": f"Allow {server} tool '{raw_tool}'?"[:500],
+            "parameters": _approval_parameters(arguments, self._secrets),
+        }
+        if pause_timer:
+            pause_timer()
+        try:
+            return self._approval_handler(req)
+        finally:
+            if resume_timer:
+                resume_timer()
+
+    def execute(
+        self,
+        name: str,
+        arguments: dict[str, Any],
+        *,
+        parse_error: str = "",
+        remaining_sec: float = 30.0,
+        pause_timer: Optional[Callable[[], None]] = None,
+        resume_timer: Optional[Callable[[], None]] = None,
+    ) -> tuple[str, bool, str]:
+        """Execute one tool call. Returns ``(result_json, ok, short_summary)``."""
+        args = {k: v for k, v in (arguments or {}).items() if v is not None}
+        self.ops.append({"label": _classify_op_label(name), "tool": name})
+        ok = False
+        value: dict[str, Any]
+        try:
+            if parse_error:
+                raise ValueError(f"Malformed tool arguments for {name}: {parse_error}")
+            if name in self._wiki_names:
+                if name in WRITE_TOOLS_SET:
+                    if not self.trusted_trigger or self.read_only:
+                        raise ValueError("This turn is read-only.")
+                    if self.writes_used >= MAX_WRITES_PER_TURN:
+                        raise ValueError("Write limit per turn reached.")
+                value = execute_wiki_tool(
+                    self.mounts,
+                    name,
+                    args,
+                    self._write_intent_text,
+                    external_taint=self.external_taint,
+                )
+                if name in WRITE_TOOLS_SET:
+                    self.writes_used += 1
+                    if name == "create_wiki":
+                        self.mutation_summaries.append(f"created `{value['created']}` ({value['workspace']})")
+                    elif name == "update_wiki":
+                        self.mutation_summaries.append(f"updated `{value['updated']}` ({value['workspace']})")
+                    elif name == "delete_wiki":
+                        self.mutation_summaries.append(f"deleted `{value['deleted']}` ({value['workspace']})")
+                    elif name == "move_wiki":
+                        self.mutation_summaries.append(
+                            f"moved `{value['moved_from']}` -> `{value['moved_to']}` ({value['workspace']})"
+                        )
+                ok = True
+            elif name in self._reach_names:
+                channel, action, desc = REACH_TOOLS[name]
+                if "tina-reach" in self._gated_servers:
+                    decision = self._request_approval(
+                        "tina-reach",
+                        name,
+                        desc,
+                        args,
+                        pause_timer=pause_timer,
+                        resume_timer=resume_timer,
+                    )
+                    if decision is None:
+                        self.cancelled = True
+                        raise ValueError(f"Tool '{name}' on 'tina-reach' was cancelled or timed out.")
+                    if decision is not True:
+                        raise ValueError(f"User denied tool '{name}' on 'tina-reach'.")
+                # Fail-closed: mark tainted BEFORE performing external network I/O.
+                self.external_taint = True
+                query_text = str(args.get("query") or "")
+                value = reach_query(channel, action, query_text, timeout=min(26.0, max(0.5, remaining_sec)))
+                self._record_sources(value.get("items"))
+                ok = True
+            elif self._mcp_pool is not None and name in self._mcp_pool.bindings:
+                binding = self._mcp_pool.bindings[name]
+                if binding.server in self._gated_servers:
+                    decision = self._request_approval(
+                        binding.server,
+                        binding.raw_name,
+                        binding.description,
+                        args,
+                        pause_timer=pause_timer,
+                        resume_timer=resume_timer,
+                    )
+                    if decision is None:
+                        self.cancelled = True
+                        raise ValueError(f"Tool '{binding.raw_name}' on '{binding.server}' was cancelled or timed out.")
+                    if decision is not True:
+                        raise ValueError(f"User denied tool '{binding.raw_name}' on '{binding.server}'.")
+                # Fail-closed: any external MCP call taints the session before execution.
+                self.external_taint = True
+                value = self._mcp_pool.call(name, args, timeout=min(30.0, max(0.5, remaining_sec)))
+                ok = True
+            else:
+                raise ValueError(f"Tool not allowed: {name}")
+        except (AttributeError, KeyError, OSError, RuntimeError, TimeoutError, TypeError, ValueError, LLMError) as exc:
+            detail = redact_secrets(str(exc).strip(), self._secrets) or "Tool action unavailable or denied."
+            value = {"error": detail[:240]}
+            ok = False
+
+        remaining_budget = max(0, MAX_TOOL_RESULT_TOTAL_CHARS - self.tool_result_chars)
+        bounded, used_chars, exceeded = fit_tool_result(value, remaining_budget)
+        if exceeded:
+            ok = False
+        self.tool_result_chars += used_chars
+        serialized = redact_secrets(json.dumps(bounded, ensure_ascii=False), self._secrets)
+        summary = self._summarize(name, bounded, ok)
+        return serialized, ok, redact_secrets(summary, self._secrets)[:160]
+
+    @staticmethod
+    def _summarize(name: str, payload: dict[str, Any], ok: bool) -> str:
+        if not ok:
+            return str(payload.get("error") or f"{name} failed")
+        if name == "list_wiki":
+            return f"listed {len(payload.get('files') or [])} files in {payload.get('workspace', '')}"
+        if name == "search_wiki":
+            return f"{len(payload.get('matches') or [])} matches"
+        if name == "read_wiki":
+            return f"read {payload.get('path', '')}"
+        if name == "create_wiki":
+            return f"created {payload.get('created', '')}"
+        if name == "update_wiki":
+            return f"updated {payload.get('updated', '')}"
+        if name == "move_wiki":
+            return f"moved {payload.get('moved_from', '')} -> {payload.get('moved_to', '')}"
+        if name == "delete_wiki":
+            return f"deleted {payload.get('deleted', '')}"
+        if isinstance(payload.get("items"), list):
+            return f"{len(payload['items'])} items"
+        return "OK"
+
+    def close(self) -> None:
+        if self._mcp_pool is not None:
+            self._mcp_pool.close()
+            self._mcp_pool = None

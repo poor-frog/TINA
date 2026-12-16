@@ -100,12 +100,28 @@ def _cached_bedrock_client(timeout: float):
         raise LLMConfigError("Bedrock Converse requires the AWS SDK") from exc
     # Keep botocore retries at max_attempts=1 so converse_with_retry owns the single retry/backoff layer
     # (prevents 3x3=9 retry amplification on persistent 429/503 responses).
-    client = boto3.client("bedrock-runtime", config=Config(
-        connect_timeout=connect_timeout,
-        read_timeout=read_timeout,
-        retries={"max_attempts": 1, "mode": "standard"},
-    ))
+    # Strip empty AWS_PROFILE/AWS_DEFAULT_PROFILE (stamped blank by dispatch.py on non-profile modes)
+    # under lock so botocore never raises ProfileNotFound(""), and ensure a fallback region_name.
+    region_name = (os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "us-east-1").strip()
+    cfg_kwargs: dict = {
+        "connect_timeout": connect_timeout,
+        "read_timeout": read_timeout,
+        "retries": {"max_attempts": 1, "mode": "standard"},
+    }
+    if not (os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "").strip():
+        cfg_kwargs["region_name"] = region_name
     with _CLIENT_CACHE_LOCK:
+        cached = _CLIENT_CACHE.get(key)
+        if cached is not None:
+            return cached
+        saved_blank_profiles: dict[str, str] = {}
+        for prof_key in ("AWS_PROFILE", "AWS_DEFAULT_PROFILE"):
+            if prof_key in os.environ and not os.environ[prof_key].strip():
+                saved_blank_profiles[prof_key] = os.environ.pop(prof_key)
+        try:
+            client = boto3.client("bedrock-runtime", config=Config(**cfg_kwargs))
+        finally:
+            os.environ.update(saved_blank_profiles)
         if len(_CLIENT_CACHE) >= _MAX_CACHED_CLIENTS:
             _CLIENT_CACHE.pop(next(iter(_CLIENT_CACHE)), None)
         _CLIENT_CACHE[key] = client

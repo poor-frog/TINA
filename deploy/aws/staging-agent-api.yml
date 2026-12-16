@@ -41,6 +41,8 @@ Parameters:
     AllowedValues: ['true', 'false']
   WorkspacePilotUserIds: {Type: String, Default: '', AllowedPattern: '(|[*]|[0-9]+(,[0-9]+)*)'}
   WorkspaceBedrockModel: {Type: String, Default: 'us.anthropic.claude-sonnet-4-6'}
+  TinaUnifiedHarness: {Type: String, Default: '', AllowedValues: ['', '1', 'true', 'false']}
+  TinaUnifiedProviders: {Type: String, Default: '', AllowedPattern: '(|[a-z-]+(,[a-z-]+)*)'}
   WorkspaceStorage: {Type: String, Default: efs, AllowedValues: [efs, s3]}
   WorkspaceS3Bucket: {Type: String, Default: ''}
   WorkspaceS3DataKeyArn: {Type: String, Default: ''}
@@ -76,6 +78,8 @@ Conditions:
     - !Not [!Equals [!Ref WorkspaceChatGPTOwner, '']]
     - !Not [!Equals [!Ref WorkspaceChatGPTSecretArn, '']]
   WithWorkspacePilot: !Not [!Equals [!Ref WorkspacePilotUserIds, '']]
+  WithUnifiedHarness: !Not [!Equals [!Ref TinaUnifiedHarness, '']]
+  WithUnifiedProviders: !Not [!Equals [!Ref TinaUnifiedProviders, '']]
   WithWikiRoles: !And
     - !Condition WithWorkspacePilotRoles
     - !Not [!Equals [!Ref WorkspaceWikiRoleA, '']]
@@ -495,6 +499,8 @@ Resources:
             - {Name: TINA_WORKSPACE_PILOT_USER_IDS, Value: !Ref WorkspacePilotUserIds}
             - {Name: TINA_WORKSPACE_BEDROCK_OWNER, Value: !Ref WorkspaceBedrockOwner}
             - !If [WithWorkspacePilot, {Name: TINA_WORKSPACE_BEDROCK_MODEL, Value: !Ref WorkspaceBedrockModel}, !Ref 'AWS::NoValue']
+            - !If [WithUnifiedHarness, {Name: TINA_UNIFIED_HARNESS, Value: !Ref TinaUnifiedHarness}, !Ref 'AWS::NoValue']
+            - !If [WithUnifiedProviders, {Name: TINA_UNIFIED_PROVIDERS, Value: !Ref TinaUnifiedProviders}, !Ref 'AWS::NoValue']
             - !If [WithWorkspaceChatGPT, {Name: TINA_CHATGPT_WORKSPACE_OWNER, Value: !Ref WorkspaceChatGPTOwner}, !Ref AWS::NoValue]
             - !If [WithWorkspaceChatGPT, {Name: TINA_CHATGPT_WORKSPACE_SECRET_ARN, Value: !Ref WorkspaceChatGPTSecretArn}, !Ref AWS::NoValue]
             - !If [WithWorkspace, {Name: TINA_POST_MEETING_ECS_DRAFT, Value: '1'}, !Ref 'AWS::NoValue']

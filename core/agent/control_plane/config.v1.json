@@ -648,6 +648,20 @@
       "default": "us-east-1",
       "description": "Fallback AWS region used when AWS_REGION is unset for Bedrock and S3 workspace operations.",
       "targets": []
+    },
+    {
+      "key": "TINA_UNIFIED_HARNESS",
+      "class": "defaulted",
+      "default": "",
+      "description": "Opt-in global switch (1/true) routing all non-subscription provider modes through TINA_RUNNER=unified.",
+      "targets": []
+    },
+    {
+      "key": "TINA_UNIFIED_PROVIDERS",
+      "class": "defaulted",
+      "default": "",
+      "description": "Opt-in comma-separated provider mode allowlist (e.g. gemini,groq,bedrock) routed through TINA_RUNNER=unified.",
+      "targets": []
     }
   ],
   "capabilities": {

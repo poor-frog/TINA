@@ -21,7 +21,7 @@ from .workspace_tasks import WorkspaceTask, parse_workspace_request, select_work
 _WORKSPACE_ALLOWED_ENV_FIELDS = frozenset({
     "HOME", "TINA_OWNER", "TINA_UNIT_ID", "TINA_UNIT_TRIGGER", "TINA_UNIT_IN_TOPIC",
     "TINA_UNIT_OUT_TOPIC", "TINA_START", "TINA_MOUNTS", "TINA_WORKSPACE_PATH",
-    "TINA_CHAT_SESSION", "TINA_TURN_NONCE", "TINA_RUNNER", "TINA_CODEX_AUTH_MODE",
+    "TINA_CHAT_SESSION", "TINA_TURN_NONCE", "TINA_RUNNER", "TINA_UNIFIED_DIALECT", "TINA_CODEX_AUTH_MODE",
     "TINA_AGENT_MODEL", "TINA_AGENT_EFFORT",
     "TINA_LLM_PROVIDER", "TINA_LLM_MODEL", "TINA_LLM_BASE_URL", "TINA_LLM_API_KEY",
     "TINA_PRINCIPAL_NAME", "TINA_PRINCIPAL_EMAIL", "TINA_AGENT_REACH_URL", "TINA_UNIT_TOOLS",
@@ -41,7 +41,8 @@ _WORKSPACE_ALLOWED_ENV_FIELDS = frozenset({
 _NOVA_FIELDS = frozenset({
     "TINA_OWNER", "TINA_UNIT_ID", "TINA_UNIT_TRIGGER", "TINA_UNIT_IN_TOPIC",
     "TINA_UNIT_OUT_TOPIC", "TINA_START", "TINA_MOUNTS", "TINA_WORKSPACE_PATH",
-    "TINA_CHAT_SESSION", "TINA_TURN_NONCE", "TINA_RUNNER", "TINA_PRINCIPAL_NAME", "TINA_PRINCIPAL_EMAIL",
+    "TINA_CHAT_SESSION", "TINA_TURN_NONCE", "TINA_RUNNER", "TINA_UNIFIED_DIALECT",
+    "TINA_LLM_PROVIDER", "TINA_PRINCIPAL_NAME", "TINA_PRINCIPAL_EMAIL",
     "TINA_AGENT_REACH_URL", "TINA_UNIT_TOOLS",
 })
 _NOVA_MODEL = "amazon.nova-lite-v1:0"
@@ -50,10 +51,42 @@ _NOVA_MODEL = "amazon.nova-lite-v1:0"
 def _validate_workspace_runner(env: dict[str, str], *, allow_multi_provider: bool) -> None:
     runner = env.get("TINA_RUNNER", "")
     codex_mode = env.get("TINA_CODEX_AUTH_MODE", "")
+    dialect = (env.get("TINA_UNIFIED_DIALECT") or "").strip().lower()
     if runner == "codex" and codex_mode == "chatgpt-plan":
+        return
+    if runner == "unified" and dialect == "openai-responses" and codex_mode == "chatgpt-plan" and env.get("ACCESS_TOKEN"):
         return
     if not allow_multi_provider:
         raise ValueError("Staging workspace pilot requires the subject's ChatGPT connection")
+    if runner == "unified":
+        if dialect == "openai-responses":
+            if (codex_mode == "chatgpt-plan" and env.get("ACCESS_TOKEN")) or env.get("OPENAI_API_KEY") or env.get("TINA_LLM_API_KEY"):
+                return
+            raise ValueError("Staging workspace unified OpenAI runner requires valid credentials")
+        if dialect == "openai-compat":
+            base_url = (env.get("TINA_LLM_BASE_URL") or "").strip()
+            is_groq = "api.groq.com" in base_url or codex_mode == "groq"
+            if base_url.startswith("https://") and (not is_groq or env.get("TINA_LLM_API_KEY")):
+                return
+            raise ValueError("Staging workspace unified OpenAI-compatible runner requires HTTPS base URL (and API key for Groq)")
+        if dialect == "gemini":
+            if env.get("GEMINI_API_KEY") or env.get("TINA_LLM_API_KEY"):
+                return
+            raise ValueError("Staging workspace unified Gemini runner requires a Gemini API key")
+        if dialect == "anthropic":
+            base_url = (env.get("ANTHROPIC_BASE_URL") or env.get("TINA_LLM_BASE_URL") or "").strip()
+            if base_url and not base_url.startswith("https://"):
+                raise ValueError("Staging workspace unified Anthropic endpoint must use HTTPS")
+            if env.get("ANTHROPIC_API_KEY") or env.get("ANTHROPIC_AUTH_TOKEN") or env.get("TINA_LLM_API_KEY"):
+                return
+            raise ValueError("Staging workspace unified Anthropic runner requires API credentials")
+        if dialect == "bedrock":
+            if (env.get("CLAUDE_CODE_USE_BEDROCK") == "1"
+                    or env.get("TINA_LLM_PROVIDER") == "bedrock-converse"
+                    or env.get("AWS_BEARER_TOKEN_BEDROCK")):
+                return
+            raise ValueError("Staging workspace unified Bedrock runner requires Bedrock configuration")
+        raise ValueError("Unsupported staging workspace unified dialect")
     if runner == "codex":
         if codex_mode == "api-key" and env.get("OPENAI_API_KEY"):
             return
@@ -273,7 +306,14 @@ class ECSBackend:
         sync_env: dict[str, str] | None = None
         if env.get("TINA_WORKSPACE_ATTEMPT"):
             allow_multi = self.dynamic_workspace is not None or self.s3_workspace is not None
-            native_nova = env.get("TINA_RUNNER") == "bedrock-workspace"
+            native_nova = (
+                env.get("TINA_RUNNER") == "bedrock-workspace"
+                or (
+                    env.get("TINA_RUNNER") == "unified"
+                    and (env.get("TINA_UNIFIED_DIALECT") or "").strip().lower() == "bedrock"
+                    and env.get("TINA_AGENT_MODEL") == _NOVA_MODEL
+                )
+            )
             if not native_nova:
                 _validate_workspace_runner(env, allow_multi_provider=allow_multi)
             use_s3 = (
@@ -327,7 +367,7 @@ class ECSBackend:
                     env = {k: v for k, v in env.items() if k in _NOVA_FIELDS}
                     env["TINA_AGENT_MODEL"] = _NOVA_MODEL
                 env.setdefault("HOME", f"/workspaces/_system/{task.owner}")
-                if env.get("TINA_RUNNER") == "codex" and env.get("TINA_CODEX_AUTH_MODE") == "chatgpt-plan":
+                if env.get("TINA_RUNNER") in ("codex", "unified") and env.get("TINA_CODEX_AUTH_MODE") == "chatgpt-plan":
                     env.setdefault("TINA_AGENT_MODEL", "gpt-6-luna")
                 unit_tools = _allowed_workspace_unit_tools(env, native_nova=native_nova)
                 env.update(TINA_IDLE_TIMEOUT_SEC=_workspace_idle_timeout_sec(), TINA_WORKSPACE_STREAM_SIDECAR="1",
@@ -355,7 +395,7 @@ class ECSBackend:
                 key = f"{self._prefix}workspace/{task.owner}/{attempt_token}.env"
                 sidecar = [{"name": "stream", "environment": [{"name": "TINA_UNIT_ID", "value": workload_id}]}]
                 env = {k: v for k, v in env.items() if k in _WORKSPACE_ALLOWED_ENV_FIELDS and v != ""}
-                if env.get("TINA_RUNNER") == "codex" and env.get("TINA_CODEX_AUTH_MODE") == "chatgpt-plan":
+                if env.get("TINA_RUNNER") in ("codex", "unified") and env.get("TINA_CODEX_AUTH_MODE") == "chatgpt-plan":
                     env.setdefault("TINA_AGENT_MODEL", "gpt-6-luna")
                 env.update(TINA_IDLE_TIMEOUT_SEC=_workspace_idle_timeout_sec(),
                            TINA_WORKSPACE_STREAM_SIDECAR="1", TINA_UNIT_TOOLS="[]")
