@@ -73,7 +73,7 @@ import {
 import { useMeetingLive, type LiveSegment } from "../surfaces/meetingLive";
 import { pinSubscriptionUid } from "../canvas/useMeeting";
 import { useMeetingTranslation, type TranscriptLanguage } from "../canvas/MeetingTranslation";
-import type { MeetingAudioPosition } from "../canvas/MeetingAudioPlayer";
+import type { MeetingAudioFragment, MeetingAudioPosition } from "../canvas/MeetingAudioPlayer";
 import { useDurableTranscript } from "./useDurableTranscript";
 import { useLiveAssistState } from "./useLiveAssistState";
 import { useMeetingWorkspaceTasks } from "./useMeetingWorkspaceTasks";
@@ -550,6 +550,88 @@ function formatWallClock(tsMs?: number, rawSeconds?: number | string): string {
     return formatChapterClock(rawSeconds * 1000);
   }
   return "";
+}
+
+export interface ComputedSegmentAudioSeek {
+  fragmentIndex: number;
+  secondsInFragment: number;
+  virtualStartSec: number;
+  virtualEndSec?: number;
+  rawStartSec: number;
+  rawEndSec?: number;
+}
+
+/** Map transcript segments to audio fragment positions plus virtual/raw offsets for karaoke sync.
+ *  Allows segments starting before recording origin to seek to 0s when their tail overlaps the audio
+ *  while keeping rawStartSec negative so karaoke starts at the true mid-sentence progress. */
+export function computeSegmentAudioSeeks(
+  allLines: readonly TranscriptLine[],
+  audioFragments: readonly MeetingAudioFragment[],
+): Map<string, ComputedSegmentAudioSeek> {
+  const seeks = new Map<string, ComputedSegmentAudioSeek>();
+  if (!audioFragments.length) return seeks;
+  const fragmentOffsets: number[] = [];
+  let accOffset = 0;
+  for (const frag of audioFragments) {
+    fragmentOffsets.push(accOffset);
+    if (frag.duration > 0) accOffset += frag.duration;
+  }
+  for (const seg of allLines) {
+    if (!seg.id || typeof seg.tsMs !== "number" || !Number.isFinite(seg.tsMs)) continue;
+    const hasEnd = typeof seg.endTsMs === "number" && Number.isFinite(seg.endTsMs) && seg.endTsMs > seg.tsMs;
+    const candidates = audioFragments.flatMap((fragment, fragmentIndex) => {
+      const origin = fragment.audioStartMs;
+      if (typeof origin !== "number" || !Number.isFinite(origin)) return [];
+      const startsBeforeOrigin = seg.tsMs! < origin - 500;
+      const overlapsOrigin = hasEnd && seg.endTsMs! > origin + 200;
+      if (startsBeforeOrigin && !overlapsOrigin) return [];
+      if (seg.sessionUid && fragment.sessionUid && seg.sessionUid !== fragment.sessionUid) return [];
+      const rawSecInFrag = (seg.tsMs! - origin) / 1000;
+      const secondsInFragment = Math.max(0, rawSecInFrag);
+      if (fragment.duration > 0 && secondsInFragment >= fragment.duration) return [];
+      const fragOffset = fragmentOffsets[fragmentIndex] ?? 0;
+      const rawEndSecInFrag = hasEnd ? (seg.endTsMs! - origin) / 1000 : undefined;
+      const clampedEndSecInFrag =
+        rawEndSecInFrag !== undefined
+          ? fragment.duration > 0
+            ? Math.min(fragment.duration, Math.max(secondsInFragment, rawEndSecInFrag))
+            : Math.max(secondsInFragment, rawEndSecInFrag)
+          : undefined;
+      return [
+        {
+          fragmentIndex,
+          secondsInFragment,
+          virtualStartSec: fragOffset + secondsInFragment,
+          virtualEndSec: clampedEndSecInFrag !== undefined ? fragOffset + clampedEndSecInFrag : undefined,
+          rawStartSec: fragOffset + rawSecInFrag,
+          rawEndSec: rawEndSecInFrag !== undefined ? fragOffset + rawEndSecInFrag : undefined,
+        },
+      ];
+    });
+    if (candidates.length === 1) {
+      seeks.set(seg.id, candidates[0]);
+    } else if (
+      candidates.length === 0 &&
+      audioFragments.length === 1 &&
+      audioFragments[0].audioStartMs == null &&
+      seg.tsMs < 100_000_000_000
+    ) {
+      const secondsInFragment = Math.max(0, seg.tsMs / 1000);
+      if (audioFragments[0].duration <= 0 || secondsInFragment < audioFragments[0].duration) {
+        const endSec =
+          hasEnd && seg.endTsMs! < 100_000_000_000 ? Math.max(secondsInFragment, seg.endTsMs! / 1000) : undefined;
+        seeks.set(seg.id, {
+          fragmentIndex: 0,
+          secondsInFragment,
+          virtualStartSec: secondsInFragment,
+          virtualEndSec: endSec,
+          rawStartSec: secondsInFragment,
+          rawEndSec: endSec,
+        });
+      }
+    }
+  }
+  return seeks;
 }
 
 /** Merge durable REST lines with live SSE segments by segment_id without dropping older durable
@@ -1357,36 +1439,11 @@ export function MeetingDetailView({
     allLines.filter((seg) => !!seg.id && seg.completed !== false).map((seg) => seg.id!),
   );
 
-  // Compute segment <-> audio seek mapping
-  const segmentAudioSeeks = useMemo(() => {
-    const seeks = new Map<string, { fragmentIndex: number; secondsInFragment: number }>();
-    if (!canPlayMeetingAudio || !audioFragments.length) return seeks;
-    for (const seg of allLines) {
-      if (!seg.id || typeof seg.tsMs !== "number" || !Number.isFinite(seg.tsMs)) continue;
-      const candidates = audioFragments.flatMap((fragment, fragmentIndex) => {
-        const origin = fragment.audioStartMs;
-        if (typeof origin !== "number" || !Number.isFinite(origin) || seg.tsMs! < origin - 500) return [];
-        if (seg.sessionUid && fragment.sessionUid && seg.sessionUid !== fragment.sessionUid) return [];
-        const secondsInFragment = Math.max(0, (seg.tsMs! - origin) / 1000);
-        if (fragment.duration > 0 && secondsInFragment >= fragment.duration) return [];
-        return [{ fragmentIndex, secondsInFragment }];
-      });
-      if (candidates.length === 1) {
-        seeks.set(seg.id, candidates[0]);
-      } else if (
-        candidates.length === 0 &&
-        audioFragments.length === 1 &&
-        audioFragments[0].audioStartMs == null &&
-        seg.tsMs < 100_000_000_000
-      ) {
-        const secondsInFragment = seg.tsMs / 1000;
-        if (audioFragments[0].duration <= 0 || secondsInFragment < audioFragments[0].duration) {
-          seeks.set(seg.id, { fragmentIndex: 0, secondsInFragment });
-        }
-      }
-    }
-    return seeks;
-  }, [allLines, audioFragments, canPlayMeetingAudio]);
+  // Compute segment <-> audio seek mapping (including audio-aligned virtual bounds for karaoke & timestamps)
+  const segmentAudioSeeks = useMemo(
+    () => (canPlayMeetingAudio ? computeSegmentAudioSeeks(allLines, audioFragments) : new Map<string, ComputedSegmentAudioSeek>()),
+    [allLines, audioFragments, canPlayMeetingAudio],
+  );
 
   const playableSegmentIds = useMemo(() => new Set(segmentAudioSeeks.keys()), [segmentAudioSeeks]);
 
@@ -1484,6 +1541,20 @@ export function MeetingDetailView({
       playerRef.current?.seekToFragment(seek.fragmentIndex, seek.secondsInFragment);
     },
     [segmentAudioSeeks],
+  );
+
+  const seekVirtualTime = useCallback(
+    (seconds: number) => {
+      if (!canPlayMeetingAudio || !audioFragments.length || !Number.isFinite(seconds)) return;
+      const target = Math.max(0, seconds);
+      setPlaybackActive(true);
+      if (playerRef.current?.seekVirtual) {
+        playerRef.current.seekVirtual(target, true);
+      } else {
+        playerRef.current?.seekToFragment(0, target);
+      }
+    },
+    [audioFragments.length, canPlayMeetingAudio],
   );
 
   const jumpToTranscriptSegment = useCallback(
@@ -4096,10 +4167,13 @@ export function MeetingDetailView({
               onClearSpeaker={() => setSpeakerFilter("")}
               onClearTracker={() => setTrackerFilter("")}
               playableSegmentIds={playableSegmentIds}
+              segmentAudioSpans={segmentAudioSeeks}
               activeSegmentId={activeSegmentId}
+              isAudioPlaying={audioPlaying}
               playbackClock={playbackClock}
               scrollToSegment={scrollToSegment}
               onSegmentClick={canPlayMeetingAudio && audioFragments.length ? seekSegment : undefined}
+              onSeekVirtualSec={canPlayMeetingAudio && audioFragments.length ? seekVirtualTime : undefined}
               pendingPrompt={pendingAskPrompt}
               onConsumePendingPrompt={() => setPendingAskPrompt(null)}
               hidden={fullscreenDoc}

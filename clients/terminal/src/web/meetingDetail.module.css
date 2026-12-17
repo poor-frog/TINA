@@ -3363,11 +3363,26 @@
 }
 
 .transcriptTime {
-  padding: 0 var(--space-1);
+  padding: 1px 5px;
+  border: 0;
+  border-radius: var(--mt-r-sm);
+  background: transparent;
   color: var(--mt-mint);
   font-family: var(--mono);
   font-size: 11.5px;
   font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color var(--mt-dur) ease, color var(--mt-dur) ease, opacity var(--mt-dur) ease;
+}
+
+.transcriptTime:hover:not(:disabled) {
+  background: var(--mt-accent-tint);
+}
+
+.transcriptTime:disabled {
+  color: var(--mt-ink-3);
+  opacity: 0.55;
+  cursor: default;
 }
 
 .transcriptText {
@@ -3385,7 +3400,9 @@
 }
 
 .transcriptTranslated {
-  margin: 0;
+  margin: 2px 0 0;
+  padding-left: var(--space-2);
+  border-left: 2px solid var(--mt-line);
   color: var(--mt-ink-3);
   font-size: 12.5px;
   line-height: 1.5;

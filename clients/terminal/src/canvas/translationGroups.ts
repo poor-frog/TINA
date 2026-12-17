@@ -8,7 +8,7 @@ export interface TranslationGroup {
   retry_after?: number; attempts?: number; error_code?: string;
 }
 
-interface SourceSegment { id?: string; text: string; completed?: boolean; tsMs?: number; speakerId?: string; revision?: number }
+interface SourceSegment { id?: string; text: string; completed?: boolean; tsMs?: number; endTsMs?: number; speakerId?: string; revision?: number }
 export interface PhraseTranslation { groupId: string; text: string | null; ready: boolean; memberIds: string[]; sourceParts?:string[]; status?: TranslationGroup['status'] }
 
 export function projectTranslationGroups<T extends SourceSegment>(segments: T[], groups: TranslationGroup[]): (T & { translation?: PhraseTranslation })[] {
@@ -65,6 +65,7 @@ export function projectTranslationGroups<T extends SourceSegment>(segments: T[],
     }
     result.push({ ...segment, text: group.source_text,
       tsMs: group.start_ms > 100_000_000_000 ? group.start_ms : segment.tsMs,
+      endTsMs: group.end_ms > 100_000_000_000 ? group.end_ms : segment.endTsMs,
       translation: { groupId: group.group_id, text: group.translated_text, ready: group.ready, status: group.status,
         sourceParts:group.members.map(m=>m.source_text), memberIds: group.members.map(m => m.segment_id) } });
   }

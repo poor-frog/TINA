@@ -105,6 +105,7 @@ export function LucianReadAloud({
   showControls = true,
   externalProgress,
   isExternallyPlaying = false,
+  onExternalWordSeek,
   audioUrl,
   highlighted = false,
 }: {
@@ -114,6 +115,8 @@ export function LucianReadAloud({
   /** Optional 0..1 progress driven by external audio playback (e.g., MeetingBottomPlayer). */
   externalProgress?: number;
   isExternallyPlaying?: boolean;
+  /** Optional callback when clicking a word in external-playback mode (receives 0..1 ratio). */
+  onExternalWordSeek?: (ratio: number) => void;
   /** Authenticated endpoint returning audio/wav synthesized by VieNeu TTS. */
   audioUrl?: string;
   /** @deprecated Browser auto-play is intentionally disabled for VieNeu audio playback. */
@@ -420,10 +423,14 @@ export function LucianReadAloud({
   };
 
   const jumpToWord = (wordIndex: number) => {
-    if (isExternal || !audioUrl) return;
     const target = words[wordIndex];
     if (!target) return;
     const targetRatio = totalMs > 0 ? target.start / totalMs : 0;
+    if (isExternal) {
+      onExternalWordSeek?.(targetRatio);
+      return;
+    }
+    if (!audioUrl) return;
     void startPlayback(targetRatio);
   };
 
@@ -497,13 +504,16 @@ export function LucianReadAloud({
               effectivePlaying &&
               effectiveElapsed >= item.start &&
               effectiveElapsed < item.start + item.dur;
+            const wordInteractive = isExternal ? Boolean(onExternalWordSeek) : Boolean(audioUrl);
             return (
               <span
                 key={`${idx}-${item.word}`}
-                className={`u476-w ${isDone ? "is-done" : ""} ${isNow ? "is-now" : ""}`}
+                className={`u476-w ${isDone ? "is-done" : ""} ${isNow ? "is-now" : ""} ${wordInteractive ? "" : "is-static"}`}
                 style={p > 0 && p < 1 ? ({ "--u476-p": p.toFixed(3) } as React.CSSProperties) : undefined}
                 onClick={(e) => {
-                  if (isExternal) return;
+                  if (!wordInteractive) return;
+                  const sel = typeof window.getSelection === "function" ? window.getSelection() : null;
+                  if (sel && !sel.isCollapsed) return;
                   e.stopPropagation();
                   jumpToWord(idx);
                 }}

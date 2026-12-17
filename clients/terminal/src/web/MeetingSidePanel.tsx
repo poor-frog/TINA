@@ -164,19 +164,32 @@ export interface PlaybackClock {
   subscribe: (listener: () => void) => () => void;
 }
 
+export interface SegmentAudioSpan {
+  virtualStartSec: number;
+  virtualEndSec?: number;
+  rawStartSec?: number;
+  rawEndSec?: number;
+}
+
 const ActiveKaraokeText = memo(function ActiveKaraokeText({
   text,
   textClassName,
   rowStartSec,
+  rowDurationSec,
+  isPlaying,
   playbackClock,
   fallbackAudioVirtualSec,
+  onSeekVirtualSec,
   highlighted,
 }: {
   text: string;
   textClassName: string;
   rowStartSec: number;
+  rowDurationSec: number;
+  isPlaying: boolean;
   playbackClock?: PlaybackClock;
   fallbackAudioVirtualSec?: number;
+  onSeekVirtualSec?: (seconds: number) => void;
   highlighted: boolean;
 }) {
   const virtualSec = useSyncExternalStore(
@@ -184,24 +197,28 @@ const ActiveKaraokeText = memo(function ActiveKaraokeText({
     () => (playbackClock ? playbackClock.get() : fallbackAudioVirtualSec),
     () => fallbackAudioVirtualSec,
   );
-  if (typeof virtualSec !== "number" || !Number.isFinite(virtualSec)) {
+  // Render crisp full-contrast prose when paused or without a live audio clock so unread text is never dimmed.
+  if (!isPlaying || typeof virtualSec !== "number" || !Number.isFinite(virtualSec)) {
     return (
       <p className={`${textClassName} u220-s ${highlighted ? "is-hl" : ""}`}>
         {text}
       </p>
     );
   }
-  const progress = Math.max(
-    0.05,
-    Math.min(1, (virtualSec - rowStartSec) / Math.max(2, text.split(/\s+/).length * 0.42)),
-  );
+  const safeDuration = Math.max(0.5, rowDurationSec);
+  const progress = Math.max(0, Math.min(1, (virtualSec - rowStartSec) / safeDuration));
   return (
     <LucianReadAloud
       text={text}
       textClassName={textClassName}
       showControls={false}
       externalProgress={progress}
-      isExternallyPlaying={true}
+      isExternallyPlaying={isPlaying}
+      onExternalWordSeek={
+        onSeekVirtualSec
+          ? (ratio) => onSeekVirtualSec(Math.max(0, rowStartSec + ratio * safeDuration))
+          : undefined
+      }
       highlighted={highlighted}
     />
   );
@@ -260,6 +277,12 @@ type SegmentTimelineItem = {
   memberIdsJson: string;
   speaker: string;
   time: string;
+  wallTime?: string;
+  audioStartSec?: number;
+  audioEndSec?: number;
+  rawAudioStartSec?: number;
+  rawAudioEndSec?: number;
+  durationSec?: number;
   rawText: string;
   primaryText: string;
   secondaryText: string;
@@ -283,32 +306,58 @@ const TranscriptSegmentRow = memo(function TranscriptSegmentRow({
   item,
   isActive,
   isJumped,
+  isAudioPlaying,
   isRowHighlighted,
   meetingStartMs,
   language,
   playbackClock,
   audioVirtualSec,
   onSegmentClick,
+  onSeekVirtualSec,
 }: {
   item: SegmentTimelineItem;
   isActive: boolean;
   isJumped: boolean;
+  isAudioPlaying: boolean;
   isRowHighlighted: boolean;
   meetingStartMs?: number;
   language: TranscriptLanguage;
   playbackClock?: PlaybackClock;
   audioVirtualSec?: number;
   onSegmentClick?: (segmentId: string) => void;
+  onSeekVirtualSec?: (seconds: number) => void;
 }) {
   const displayPrimary =
     item.isDraft && item.primaryText && !/(?:…|\.\.\.)$/.test(item.primaryText.trimEnd())
       ? `${item.primaryText.trimEnd()}…`
       : item.primaryText;
-  const rowStartSec =
+  const fallbackStartSec =
     typeof meetingStartMs === "number" && Number.isFinite(meetingStartMs) && item.sortMs >= meetingStartMs
       ? (item.sortMs - meetingStartMs) / 1000
       : item.sortMs / 1000;
+  const rowStartSec = item.rawAudioStartSec ?? item.audioStartSec ?? fallbackStartSec;
+  const wordCount = Math.max(1, displayPrimary.trim().split(/\s+/).filter(Boolean).length);
+  const rowDurationSec =
+    item.rawAudioStartSec !== undefined &&
+    item.rawAudioEndSec !== undefined &&
+    item.rawAudioEndSec > item.rawAudioStartSec
+      ? item.rawAudioEndSec - item.rawAudioStartSec
+      : item.audioStartSec !== undefined &&
+          item.audioEndSec !== undefined &&
+          item.audioEndSec > item.audioStartSec
+        ? item.audioEndSec - item.audioStartSec
+        : item.durationSec && item.durationSec > 0
+          ? item.durationSec
+          : Math.max(2, wordCount * 0.28);
   const textClassName = `${styles.transcriptText} ${item.isDraft ? styles.transcriptTextDraft : ""}`;
+  const partialStart = item.rawAudioStartSec !== undefined && item.rawAudioStartSec < -0.5;
+  const timeTitle = item.playable
+    ? item.wallTime && item.wallTime !== item.time
+      ? `Jump to ${item.time} (${item.wallTime}${partialStart ? " · recording starts mid-segment" : ""})`
+      : `Jump to ${item.time}${partialStart ? " (recording starts mid-segment)" : ""}`
+    : item.wallTime
+      ? `${item.wallTime} · Audio not available for this segment`
+      : "Audio not available for this segment";
 
   return (
     <div
@@ -341,7 +390,8 @@ const TranscriptSegmentRow = memo(function TranscriptSegmentRow({
             type="button"
             className={styles.transcriptTime}
             disabled={!item.playable}
-            aria-label={`Jump to ${item.time}`}
+            title={timeTitle}
+            aria-label={item.playable ? `Jump to ${item.time}` : `${item.time} (audio unavailable)`}
             onClick={(e) => {
               e.stopPropagation();
               if (item.playable && item.segmentId && onSegmentClick) {
@@ -358,8 +408,11 @@ const TranscriptSegmentRow = memo(function TranscriptSegmentRow({
           text={displayPrimary}
           textClassName={textClassName}
           rowStartSec={rowStartSec}
+          rowDurationSec={rowDurationSec}
+          isPlaying={isAudioPlaying}
           playbackClock={playbackClock}
           fallbackAudioVirtualSec={audioVirtualSec}
+          onSeekVirtualSec={item.playable ? onSeekVirtualSec : undefined}
           highlighted={isRowHighlighted}
         />
       ) : (
@@ -399,11 +452,14 @@ export function MeetingSidePanel({
   onClearSpeaker,
   onClearTracker,
   playableSegmentIds,
+  segmentAudioSpans,
   activeSegmentId,
+  isAudioPlaying = false,
   audioVirtualSec,
   playbackClock,
   scrollToSegment,
   onSegmentClick,
+  onSeekVirtualSec,
   pendingPrompt,
   onConsumePendingPrompt,
   hidden = false,
@@ -437,11 +493,14 @@ export function MeetingSidePanel({
   onClearSpeaker: () => void;
   onClearTracker: () => void;
   playableSegmentIds: ReadonlySet<string>;
+  segmentAudioSpans?: ReadonlyMap<string, SegmentAudioSpan>;
   activeSegmentId: string | null;
+  isAudioPlaying?: boolean;
   audioVirtualSec?: number;
   playbackClock?: PlaybackClock;
   scrollToSegment?: { segmentId: string; seq: number } | null;
   onSegmentClick?: (segmentId: string) => void;
+  onSeekVirtualSec?: (seconds: number) => void;
   pendingPrompt: string | { text: string; forceChat?: boolean } | null;
   onConsumePendingPrompt: () => void;
   hidden?: boolean;
@@ -494,6 +553,8 @@ export function MeetingSidePanel({
   const transcriptRef = useRef<HTMLDivElement>(null);
   const draftInputRef = useRef<HTMLTextAreaElement>(null);
   const followingRef = useRef(true);
+  const lastManualTranscriptScrollAtRef = useRef(0);
+  const lastAutoScrolledActiveKeyRef = useRef<string | null>(null);
   const internalScrollSeqRef = useRef(0);
   const handledScrollKeyRef = useRef("");
   const messagesRef = useRef<SideMessage[]>([]);
@@ -1537,6 +1598,37 @@ export function MeetingSidePanel({
           const secondaryText = language === "bilingual" && translated ? translated : "";
           const memberIds = seg.translation?.memberIds ?? (seg.id ? [seg.id] : []);
           const playableId = memberIds.find((id) => playableSegmentIds.has(id)) ?? seg.id;
+          const matchedSpans = segmentAudioSpans
+            ? (memberIds.length ? memberIds : playableId ? [playableId] : [])
+                .map((id) => segmentAudioSpans.get(id))
+                .filter((s): s is SegmentAudioSpan => Boolean(s))
+            : [];
+          const audioStartSec = matchedSpans.length
+            ? Math.min(...matchedSpans.map((s) => s.virtualStartSec))
+            : undefined;
+          const endCandidates = matchedSpans
+            .map((s) => s.virtualEndSec)
+            .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+          const audioEndSec = endCandidates.length ? Math.max(...endCandidates) : undefined;
+          const rawStartCandidates = matchedSpans
+            .map((s) => s.rawStartSec)
+            .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+          const rawEndCandidates = matchedSpans
+            .map((s) => s.rawEndSec)
+            .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+          const rawAudioStartSec = rawStartCandidates.length ? Math.min(...rawStartCandidates) : undefined;
+          const rawAudioEndSec = rawEndCandidates.length ? Math.max(...rawEndCandidates) : undefined;
+          const durationSec =
+            typeof seg.tsMs === "number" &&
+            typeof seg.endTsMs === "number" &&
+            Number.isFinite(seg.tsMs) &&
+            Number.isFinite(seg.endTsMs) &&
+            seg.endTsMs > seg.tsMs
+              ? (seg.endTsMs - seg.tsMs) / 1000
+              : undefined;
+          const wallTime = seg.t || "";
+          const displayTime =
+            !isDraft && audioStartSec !== undefined ? formatEpochShort(audioStartSec) : wallTime;
           items.push({
             kind: "segment",
             key: seg.id || `seg-${index}`,
@@ -1547,7 +1639,13 @@ export function MeetingSidePanel({
             memberIds,
             memberIdsJson: JSON.stringify(memberIds),
             speaker: seg.speaker || "Speaker",
-            time: seg.t || "",
+            time: displayTime,
+            wallTime: wallTime || undefined,
+            audioStartSec,
+            audioEndSec,
+            rawAudioStartSec,
+            rawAudioEndSec,
+            durationSec,
             rawText: seg.text,
             primaryText,
             secondaryText,
@@ -1589,6 +1687,7 @@ export function MeetingSidePanel({
     playableSegmentIds,
     processedNotes,
     projectedLines,
+    segmentAudioSpans,
     showProcessed,
     smartFilterLines,
     speakerFilter,
@@ -1709,6 +1808,49 @@ export function MeetingSidePanel({
     }, 2400);
     return () => window.clearTimeout(timer);
   }, [activeScrollReq, effectiveTab, hidden, timelineItems, transcriptQuery, transcriptWindowSize]);
+
+  // Smoothly keep the active playing transcript row in view without hijacking manual reading.
+  useEffect(() => {
+    if (!isAudioPlaying || !activeSegmentId || effectiveTab !== "transcript" || hidden) {
+      if (!isAudioPlaying) lastAutoScrolledActiveKeyRef.current = null;
+      return;
+    }
+    const targetIdx = timelineItems.findIndex(
+      (item) =>
+        item.kind === "segment" &&
+        (item.segmentId === activeSegmentId || item.memberIds.includes(activeSegmentId)),
+    );
+    if (targetIdx < 0) return;
+    const matched = timelineItems[targetIdx];
+    const neededWindow = timelineItems.length - targetIdx;
+    if (!transcriptQuery && timelineItems.length > transcriptWindowSize && neededWindow > transcriptWindowSize) {
+      setTranscriptWindowSize(neededWindow);
+      return;
+    }
+    if (lastAutoScrolledActiveKeyRef.current === matched.key) return;
+    if (Date.now() - lastManualTranscriptScrollAtRef.current < 3500) return;
+    const container = transcriptRef.current;
+    if (!container) return;
+    const targetEl = Array.from(container.querySelectorAll<HTMLElement>("[data-quote-key]")).find(
+      (node) => node.dataset.quoteKey === matched.key,
+    );
+    if (!targetEl) return;
+    lastAutoScrolledActiveKeyRef.current = matched.key;
+    const cRect = container.getBoundingClientRect();
+    const tRect = targetEl.getBoundingClientRect();
+    const outOfView = cRect.height > 0 && (tRect.top < cRect.top + 24 || tRect.bottom > cRect.bottom - 24);
+    if (outOfView) {
+      if (typeof container.scrollTo === "function") {
+        const nextTop = Math.max(
+          0,
+          container.scrollTop + (tRect.top - cRect.top) - Math.max(24, (cRect.height - tRect.height) / 2),
+        );
+        container.scrollTo({ top: nextTop, behavior: "smooth" });
+      } else {
+        targetEl.scrollIntoView?.({ behavior: "smooth", block: "center" });
+      }
+    }
+  }, [activeSegmentId, effectiveTab, hidden, isAudioPlaying, timelineItems, transcriptQuery, transcriptWindowSize]);
 
   const renderedTimeline = useMemo(() => {
     if (transcriptQuery || timelineItems.length <= transcriptWindowSize) return timelineItems;
@@ -2447,6 +2589,12 @@ export function MeetingSidePanel({
           <div
             className={styles.transcriptScroll}
             ref={transcriptRef}
+            onWheel={() => {
+              lastManualTranscriptScrollAtRef.current = Date.now();
+            }}
+            onTouchMove={() => {
+              lastManualTranscriptScrollAtRef.current = Date.now();
+            }}
             onScroll={(e) => {
               const el = e.currentTarget;
               const atBottom = el.scrollHeight - el.clientHeight - el.scrollTop < 48;
@@ -2603,12 +2751,14 @@ export function MeetingSidePanel({
                       item={item}
                       isActive={isActive}
                       isJumped={jumpedSegmentKey === item.key}
+                      isAudioPlaying={isAudioPlaying}
                       isRowHighlighted={Boolean(highlightedKeys[item.key])}
                       meetingStartMs={meetingStartMs}
                       language={language}
                       playbackClock={playbackClock}
                       audioVirtualSec={audioVirtualSec}
                       onSegmentClick={onSegmentClick}
+                      onSeekVirtualSec={onSeekVirtualSec}
                     />
                   );
                 })}

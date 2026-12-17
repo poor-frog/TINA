@@ -186,4 +186,46 @@ describe("LucianReadAloud VieNeu playback", () => {
     });
     expect(screen.queryByRole("alert")).toBeNull();
   });
+
+  it("supports external word seeking when onExternalWordSeek is provided and marks words static otherwise", () => {
+    const onSeek = vi.fn();
+    const onParentClick = vi.fn();
+    const { container, rerender } = render(
+      <div onClick={onParentClick}>
+        <LucianReadAloud
+          text="một hai ba bốn năm"
+          showControls={false}
+          externalProgress={0.5}
+          isExternallyPlaying={true}
+          onExternalWordSeek={onSeek}
+        />
+      </div>
+    );
+
+    const words = Array.from(container.querySelectorAll(".u476-w"));
+    expect(words).toHaveLength(5);
+    expect(words.every((w) => !w.classList.contains("is-static"))).toBe(true);
+    fireEvent.click(words[2]);
+    expect(onSeek).toHaveBeenCalledTimes(1);
+    expect(onSeek.mock.calls[0][0]).toBeGreaterThan(0.2);
+    expect(onSeek.mock.calls[0][0]).toBeLessThan(0.8);
+    expect(onParentClick).not.toHaveBeenCalled();
+
+    // Without onExternalWordSeek, words carry is-static and do not swallow parent clicks.
+    rerender(
+      <div onClick={onParentClick}>
+        <LucianReadAloud
+          text="một hai ba bốn năm"
+          showControls={false}
+          externalProgress={0.5}
+          isExternallyPlaying={true}
+        />
+      </div>
+    );
+    const staticWords = Array.from(container.querySelectorAll(".u476-w"));
+    expect(staticWords.every((w) => w.classList.contains("is-static"))).toBe(true);
+    fireEvent.click(staticWords[1]);
+    expect(onSeek).toHaveBeenCalledTimes(1);
+    expect(onParentClick).toHaveBeenCalledTimes(1);
+  });
 });

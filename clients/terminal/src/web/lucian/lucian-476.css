@@ -170,10 +170,18 @@
   color: var(--ux-ink-3);
 }
 
+.u476-tx.is-karaoke.is-hl {
+  background-image: none;
+  background-color: color-mix(in srgb, #fde047 22%, transparent);
+  border-radius: 4px;
+  padding: 1px 4px;
+  margin: 0 -4px;
+}
+
 .u476-w {
   --u476-p: 0;
   --u476-lit: var(--ux-ink);
-  --u476-dim: color-mix(in srgb, var(--ux-ink) 32%, transparent);
+  --u476-dim: color-mix(in srgb, var(--ux-ink) 48%, transparent);
   position: relative;
   color: transparent;
   background-image: linear-gradient(
@@ -186,6 +194,10 @@
   cursor: pointer;
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
+}
+
+.u476-w.is-static {
+  cursor: text;
 }
 
 .u476-w::after {
