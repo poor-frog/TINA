@@ -121,3 +121,49 @@ it('renders internal links and entity paths as keyboard-accessible typed inline 
     window.removeEventListener(OPEN_ENTITY_EVENT, onOpen);
   }
 });
+
+it('renders bold/italic wrapping inline code, backtick-wrapped wikilinks, nested lists with bullets, and overflow-safe chips', () => {
+  const md = [
+    '- **Con người (`Person`):** [[Jane Liu]], [[Thanh Quang]].',
+    '- **Cuộc họp (`Meeting`):**',
+    '  - `[[2026 06 12 acme intro]]`',
+    '  - `[[brief row 48]]`',
+    '- **Công việc (`Task`):**',
+    '  - `[[Giới thiệu bàn chải điện cho mọi người với tiêu đề rất dài]]`',
+    '- Literal `**not bold**` and `snake_case_var` stay literal.',
+  ].join('\n');
+
+  const { container } = render(<Markdown>{md}</Markdown>);
+
+  // 1. Bold wrapping inline code renders <strong> with nested <code> and ZERO raw ** asterisks
+  const strongs = Array.from(container.querySelectorAll('strong')).map((el) => el.textContent);
+  expect(strongs).toEqual(['Con người (Person):', 'Cuộc họp (Meeting):', 'Công việc (Task):']);
+  expect(container.textContent).not.toContain('**Con người');
+  expect(container.textContent).not.toContain('):**');
+
+  // Markers INSIDE inline code remain literal (never turned into <strong> or <em>)
+  const rawCodes = Array.from(container.querySelectorAll('code')).map((el) => el.textContent);
+  expect(rawCodes).toContain('Person');
+  expect(rawCodes).toContain('**not bold**');
+  expect(rawCodes).toContain('snake_case_var');
+
+  // 2. Backtick-wrapped `[[wikilink]]` renders as clickable Wikilink pill (NOT raw <code>[[...]]</code>)
+  expect(rawCodes.some((txt) => txt?.includes('[['))).toBe(false);
+  expect(screen.getByText('2026 06 12 acme intro')).toBeTruthy();
+  expect(screen.getByText('brief row 48')).toBeTruthy();
+
+  // 3. Lists keep native bullet markers (no display:flex blockifying <li>) and preserve nested <ul>
+  const rootUl = container.querySelector('ul') as HTMLUListElement;
+  expect(rootUl).toBeTruthy();
+  expect(rootUl.style.display).not.toBe('flex');
+  expect(rootUl.style.listStyleType).toBe('disc');
+  const nestedUls = rootUl.querySelectorAll('ul');
+  expect(nestedUls).toHaveLength(2);
+  expect((nestedUls[0] as HTMLUListElement).style.listStyleType).toBe('circle');
+
+  // 4. Long Wikilink chip clamps to maxWidth 100% with ellipsis on inner label span
+  const longLabel = screen.getByText('Giới thiệu bàn chải điện cho mọi người với tiêu đề rất dài');
+  expect(longLabel.style.textOverflow).toBe('ellipsis');
+  expect(longLabel.style.overflow).toBe('hidden');
+  expect((longLabel.parentElement as HTMLElement).style.maxWidth).toBe('100%');
+});

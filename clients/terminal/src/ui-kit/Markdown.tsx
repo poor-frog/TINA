@@ -15,6 +15,8 @@ import { WebSourcesLedger, matchWebSourcesBlock } from "./WebSourcesLedger";
 // absolute mount path `<root>/<subject>/kg/...`) plus any doc inside an attached-workspace mount
 // (`<root>/.attached/<subject>/<slug>/...md`) — resolveDocRef translates all of them.
 const ENTITY_PATH = /^(?:(?:[\w./-]*\/)?(?:kg|wiki|notes|sources|concepts|docs|mail)\/(?!.*\.\.)[^\n`]+\.md|\/[\w./-]*\.attached\/(?!.*\.\.)[^\n`]+\.md)$/;
+// A [[wikilink]] wrapped in inline backticks (e.g. `[[brief row 48]]`) → render the same clickable Wikilink pill.
+const WIKILINK_CODE = /^\[\[([^\[\]\n]+)\]\]$/;
 // Clickable `kg/entities/...` inline code — shared inline citation chip from docLinks.
 function EntityCode({ code }: { code: string }) {
   return <EntityPathChip code={code} />;
@@ -88,36 +90,89 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
 }
 
 // ── inline span parsing: code, bold, italic, links, wikilinks ──────────────────────
-// Order matters — `code` is tokenized first so emphasis markers inside it are left literal.
+// Extract inline `code` spans into collision-free placeholders FIRST so emphasis/links wrapping
+// inline code (e.g. `**Con người (`Person`):**`) pair cleanly while markers INSIDE code stay literal.
+function renderCodeSpan(code: string, key: string): ReactNode {
+  const wikiMatch = WIKILINK_CODE.exec(code.trim());
+  if (wikiMatch && wikiMatch[1].trim()) {
+    return <Wikilink key={key} title={wikiMatch[1].trim()} />;
+  }
+  if (ENTITY_PATH.test(code)) {
+    return <EntityCode key={key} code={code} />;
+  }
+  return (
+    <code
+      key={key}
+      style={{
+        fontFamily: "var(--mono)",
+        fontSize: "0.88em",
+        background: "var(--panel2)",
+        border: "1px solid var(--line)",
+        borderRadius: 4,
+        padding: "0.5px 5px",
+        color: "var(--t1)",
+        overflowWrap: "anywhere",
+        wordBreak: "break-word",
+      }}
+    >
+      {code}
+    </code>
+  );
+}
+
+interface InlineCtx {
+  codeSpans: ReactNode[];
+  placeholderRe: RegExp | null;
+}
+
+function hydrateChunk(chunk: string, key: string, ctx: InlineCtx, out: ReactNode[]): void {
+  if (!chunk) return;
+  if (!ctx.placeholderRe) {
+    out.push(<Fragment key={key}>{chunk}</Fragment>);
+    return;
+  }
+  const re = new RegExp(ctx.placeholderRe.source, "g");
+  let last = 0;
+  let m: RegExpExecArray | null;
+  let idx = 0;
+  while ((m = re.exec(chunk)) !== null) {
+    if (m.index > last) out.push(<Fragment key={`${key}-s${idx}`}>{chunk.slice(last, m.index)}</Fragment>);
+    const spanIdx = Number(m[1]);
+    out.push(<Fragment key={`${key}-p${idx}`}>{ctx.codeSpans[spanIdx]}</Fragment>);
+    last = re.lastIndex;
+    idx++;
+  }
+  if (last < chunk.length) out.push(<Fragment key={`${key}-s${idx}`}>{chunk.slice(last)}</Fragment>);
+}
+
 function inline(text: string): ReactNode[] {
-  const out: ReactNode[] = [];
-  // split on inline code first; odd indices are code content
-  const codeParts = text.split(/((?<!\\)`(?:\\.|[^`])+?(?<!\\)`)/g);
-  codeParts.forEach((seg, ci) => {
-    if (seg.startsWith("`") && seg.endsWith("`") && seg.length >= 2) {
-      const code = seg.slice(1, -1);
-      out.push(ENTITY_PATH.test(code)
-        ? <EntityCode key={`c${ci}`} code={code} />
-        : <code key={`c${ci}`}
-            style={{ fontFamily: "var(--mono)", fontSize: "0.88em", background: "var(--panel2)", border: "1px solid var(--line)", borderRadius: 4, padding: "0.5px 5px", color: "var(--t1)" }}>
-            {code}
-          </code>,
-      );
-    } else {
-      emphasis(seg, `${ci}`, out);
-    }
+  const codeSpans: ReactNode[] = [];
+  let marker = "\uE000";
+  while (text.includes(marker)) marker += "\uE000";
+  const open = `${marker}C`;
+  const close = `\uE001`;
+  const protectedText = text.replace(/(?<!\\)`((?:\\.|[^`])+?)(?<!\\)`/g, (_match, raw: string) => {
+    const idx = codeSpans.length;
+    codeSpans.push(renderCodeSpan(raw, `c${idx}`));
+    return `${open}${idx}${close}`;
   });
+  const ctx: InlineCtx = {
+    codeSpans,
+    placeholderRe: codeSpans.length > 0 ? new RegExp(`${open}(\\d+)${close}`, "g") : null,
+  };
+  const out: ReactNode[] = [];
+  emphasis(protectedText, "r", ctx, out);
   return out;
 }
 
-// bold / italic / links / wikilinks within a non-code segment
-function emphasis(text: string, key: string, out: ReactNode[]): void {
-  const re = /(\[\[[^\]]+\]\])|(\[(?:\\.|[^\]\\])*\]\((?:\\.|[^)\\])+\))|(\*\*[^*]+\*\*|__[^_]+__)|(\*[^*]+\*|_[^_]+_)/g;
+// bold / italic / links / wikilinks within a code-protected segment
+function emphasis(text: string, key: string, ctx: InlineCtx, out: ReactNode[]): void {
+  const re = /(\[\[[^\]]+\]\])|(\[(?:\\.|[^\]\\])*\]\((?:\\.|[^)\\])+\))|(\*\*(?:[^*]|\*(?!\*))+\*\*|__(?:[^_]|_(?!_))+__)|(\*[^*]+\*|(?<!\w)_[^_]+_(?!\w))/g;
   let last = 0;
   let m: RegExpExecArray | null;
   let i = 0;
   while ((m = re.exec(text)) !== null) {
-    if (m.index > last) out.push(<Fragment key={`${key}-t${i}`}>{text.slice(last, m.index)}</Fragment>);
+    if (m.index > last) hydrateChunk(text.slice(last, m.index), `${key}-t${i}`, ctx, out);
     const tok = m[0];
     if (m[1]) {
       // [[wikilink]] — the same typed entity chip MdxDoc renders (shared resolver; a
@@ -128,32 +183,39 @@ function emphasis(text: string, key: string, out: ReactNode[]): void {
       // relative paths against the linking doc; external links open a browser tab
       const lm = tok.match(/^\[((?:\\.|[^\]\\])*)\]\(((?:\\.|[^)\\])+)\)$/);
       if (!lm) {
-        out.push(<Fragment key={`${key}-l${i}`}>{tok}</Fragment>);
+        hydrateChunk(tok, `${key}-l${i}`, ctx, out);
       } else {
         const rawHref = lm[2].replace(/\\([()\\])/g, "$1");
-        const title = lm[1].replace(/\\([\\`*{}\[\]()<>_!])/g, "$1") || rawHref;
+        const rawTitle = lm[1].replace(/\\([\\`*{}\[\]()<>_!])/g, "$1") || rawHref;
+        const hasCodeInTitle = Boolean(ctx.placeholderRe && new RegExp(ctx.placeholderRe.source).test(rawTitle));
+        let titleNode: ReactNode = rawTitle;
+        if (hasCodeInTitle) {
+          const parts: ReactNode[] = [];
+          hydrateChunk(rawTitle, `${key}-lt${i}`, ctx, parts);
+          titleNode = parts;
+        }
         out.push(isInternalHref(rawHref)
-          ? <InternalLink key={`${key}-l${i}`} href={rawHref}>{title}</InternalLink>
+          ? <InternalLink key={`${key}-l${i}`} href={rawHref}>{titleNode}</InternalLink>
           : <a key={`${key}-l${i}`} href={/^https?:/i.test(rawHref) || rawHref.startsWith("#") ? rawHref : undefined} target="_blank" rel="noreferrer noopener" style={{ color: "var(--blue)", textDecoration: "underline" }}>
-              {title}
+              {titleNode}
             </a>,
         );
       }
     } else if (m[3]) {
-      // **bold** / __bold__ — recurse so **[[wikilink]]** renders the chip, not literal brackets
+      // **bold** / __bold__ — recurse so **[[wikilink]]** and **text (`code`):** render cleanly
       const inner: ReactNode[] = [];
-      emphasis(tok.slice(2, -2), `${key}-b${i}`, inner);
+      emphasis(tok.slice(2, -2), `${key}-b${i}`, ctx, inner);
       out.push(<strong key={`${key}-b${i}`} style={{ fontWeight: 600, color: "var(--t1)" }}>{inner}</strong>);
     } else if (m[4]) {
       // *italic* / _italic_ — recurse for the same reason
       const innerI: ReactNode[] = [];
-      emphasis(tok.slice(1, -1), `${key}-i${i}`, innerI);
+      emphasis(tok.slice(1, -1), `${key}-i${i}`, ctx, innerI);
       out.push(<em key={`${key}-i${i}`} style={{ fontStyle: "italic" }}>{innerI}</em>);
     }
     last = re.lastIndex;
     i++;
   }
-  if (last < text.length) out.push(<Fragment key={`${key}-t${i}`}>{text.slice(last)}</Fragment>);
+  if (last < text.length) hydrateChunk(text.slice(last), `${key}-t${i}`, ctx, out);
 }
 
 // ── <Card>/<CardGroup> fallback parity ─────────────────────────────────────────────
@@ -239,6 +301,77 @@ function tableStart(lines: string[], index: number): { header: string[]; align: 
   };
 }
 
+interface ListNodeItem {
+  text: string;
+  children: ListNodeGroup[];
+}
+interface ListNodeGroup {
+  ordered: boolean;
+  indent: number;
+  items: ListNodeItem[];
+}
+
+const LIST_LINE_RE = /^([ \t]*)(?:([-*])|(\d+)[.)])\s+(.*)$/;
+
+function parseListBlock(lines: string[], startIndex: number): { group: ListNodeGroup; nextIndex: number } | null {
+  const first = LIST_LINE_RE.exec(lines[startIndex]);
+  if (!first) return null;
+  const root: ListNodeGroup = {
+    ordered: Boolean(first[3]),
+    indent: first[1].replace(/\t/g, "  ").length,
+    items: [],
+  };
+  const stack: ListNodeGroup[] = [root];
+  let idx = startIndex;
+
+  while (idx < lines.length) {
+    const match = LIST_LINE_RE.exec(lines[idx]);
+    if (!match) break;
+    const indent = match[1].replace(/\t/g, "  ").length;
+    const ordered = Boolean(match[3]);
+    const text = match[4];
+
+    while (stack.length > 1 && indent < stack[stack.length - 1].indent) {
+      stack.pop();
+    }
+    const top = stack[stack.length - 1];
+    if (indent > top.indent && top.items.length > 0) {
+      const nested: ListNodeGroup = { ordered, indent, items: [{ text, children: [] }] };
+      top.items[top.items.length - 1].children.push(nested);
+      stack.push(nested);
+    } else if (stack.length === 1 && ordered !== top.ordered) {
+      break;
+    } else {
+      top.items.push({ text, children: [] });
+    }
+    idx++;
+  }
+  return { group: root, nextIndex: idx };
+}
+
+function renderListGroup(group: ListNodeGroup, key: string | number, depth = 0): ReactNode {
+  const Tag = group.ordered ? "ol" : "ul";
+  const bulletStyle = depth === 0 ? "disc" : depth === 1 ? "circle" : "square";
+  return (
+    <Tag
+      key={key}
+      style={{
+        margin: depth === 0 ? "6px 0 11px" : "4px 0 2px",
+        paddingLeft: 21,
+        listStyleType: group.ordered ? "decimal" : bulletStyle,
+        listStylePosition: "outside",
+      }}
+    >
+      {group.items.map((item, j) => (
+        <li key={j} style={{ lineHeight: 1.66, margin: "4px 0", minWidth: 0 }}>
+          {inline(item.text)}
+          {item.children.map((child, ci) => renderListGroup(child, `${key}-${j}-${ci}`, depth + 1))}
+        </li>
+      ))}
+    </Tag>
+  );
+}
+
 // ── block parser: split lines into headings, lists, code fences, quotes, rules, paras ──
 export const Markdown = memo(function Markdown({ children, style }: { children: string; style?: React.CSSProperties }): ReactNode {
   const src = children ?? "";
@@ -246,15 +379,6 @@ export const Markdown = memo(function Markdown({ children, style }: { children: 
   const blocks: ReactNode[] = [];
   let i = 0;
   let key = 0;
-
-  const flushList = (items: string[], ordered: boolean) => {
-    const Tag = ordered ? "ol" : "ul";
-    blocks.push(
-      <Tag key={key++} style={{ margin: "6px 0 11px", paddingLeft: 21, display: "flex", flexDirection: "column", gap: 4 }}>
-        {items.map((it, j) => <li key={j} style={{ lineHeight: 1.66 }}>{inline(it)}</li>)}
-      </Tag>,
-    );
-  };
 
   while (i < lines.length) {
     const line = lines[i];
@@ -318,19 +442,11 @@ export const Markdown = memo(function Markdown({ children, style }: { children: 
       continue;
     }
 
-    // bullet list
-    if (/^\s*[-*]\s+/.test(line)) {
-      const items: string[] = [];
-      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) { items.push(lines[i].replace(/^\s*[-*]\s+/, "")); i++; }
-      flushList(items, false);
-      continue;
-    }
-
-    // numbered list
-    if (/^\s*\d+[.)]\s+/.test(line)) {
-      const items: string[] = [];
-      while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) { items.push(lines[i].replace(/^\s*\d+[.)]\s+/, "")); i++; }
-      flushList(items, true);
+    // bullet or numbered list (supports nested sub-lists with native markers)
+    const parsedList = parseListBlock(lines, i);
+    if (parsedList) {
+      blocks.push(renderListGroup(parsedList.group, key++));
+      i = parsedList.nextIndex;
       continue;
     }
 

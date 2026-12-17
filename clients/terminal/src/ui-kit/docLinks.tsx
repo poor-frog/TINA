@@ -312,28 +312,37 @@ export function Wikilink({ title }: { title: string }) {
   const openEntity = useOpenEntity();
   const missing = target === null;
   const c = (target?.type && ENTITY_CHIP[target.type]) || DEFAULT_ENTITY_CHIP;
+  const labelStyle = {
+    minWidth: 0,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap",
+  } as const;
   if (missing) {
     return (
       <span title={`No entity doc found for “${title}” in the mounted workspaces`}
         style={{ display: "inline-flex", alignItems: "center", gap: 5, verticalAlign: "baseline",
+          maxWidth: "100%", boxSizing: "border-box",
           background: "var(--panel2)", border: "1px dashed var(--line)", borderRadius: 999,
           padding: "0.5px 9px 0.5px 7px", color: "var(--t3)", fontSize: "0.92em",
-          fontWeight: 500, whiteSpace: "nowrap", lineHeight: 1.45 }}>
-        <Icon name="link" size={11} style={{ opacity: 0.5 }} />
-        {label}
+          fontWeight: 500, lineHeight: 1.45 }}>
+        <Icon name="link" size={11} style={{ opacity: 0.5, flexShrink: 0 }} />
+        <span style={labelStyle}>{label}</span>
       </span>
     );
   }
   return (
-    <span onClick={() => { if (target) openEntity({ path: target.path, slug: target.slug }); else openEntity({ wikilink: title }); }}
+    <span title={label}
+      onClick={() => { if (target) openEntity({ path: target.path, slug: target.slug }); else openEntity({ wikilink: title }); }}
       onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
       style={{ display: "inline-flex", alignItems: "center", gap: 5, verticalAlign: "baseline",
+        maxWidth: "100%", boxSizing: "border-box",
         background: hover ? c.bg : "var(--panel2)",
         border: `1px solid ${hover ? c.color : "var(--line)"}`, borderRadius: 999,
         padding: "0.5px 9px 0.5px 7px", color: c.color, fontSize: "0.92em",
-        fontWeight: 500, cursor: "pointer", whiteSpace: "nowrap", lineHeight: 1.45 }}>
-      <Icon name={c.icon} size={11} style={{ opacity: 0.8 }} />
-      {label}
+        fontWeight: 500, cursor: "pointer", lineHeight: 1.45 }}>
+      <Icon name={c.icon} size={11} style={{ opacity: 0.8, flexShrink: 0 }} />
+      <span style={labelStyle}>{label}</span>
     </span>
   );
 }
