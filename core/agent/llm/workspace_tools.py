@@ -19,6 +19,14 @@ import unicodedata
 from urllib.parse import unquote
 from uuid import uuid4
 
+from llm.task_tools import (
+    TASK_READ_TOOLS,
+    TASK_TOOL_SPECS,
+    TASK_TOOLS_SET,
+    TASK_WRITE_TOOLS,
+    execute_task_tool,
+)
+
 MAX_BYTES = 32_000
 MAX_LIST_FILES = 100
 MAX_SEARCH_FILES = 200
@@ -30,8 +38,8 @@ MAX_BACKLINK_RESULTS = 50
 MAX_PATH_LEN = 240
 MAX_TOOL_RESULT_TOTAL_CHARS = 140_000
 
-READ_TOOLS: tuple[str, ...] = ("list_wiki", "search_wiki", "read_wiki", "list_entities", "get_backlinks")
-WRITE_TOOLS: tuple[str, ...] = ("create_wiki", "update_wiki", "patch_wiki", "move_wiki", "delete_wiki")
+READ_TOOLS: tuple[str, ...] = ("list_wiki", "search_wiki", "read_wiki", "list_entities", "get_backlinks", *TASK_READ_TOOLS)
+WRITE_TOOLS: tuple[str, ...] = ("create_wiki", "update_wiki", "patch_wiki", "move_wiki", "delete_wiki", *TASK_WRITE_TOOLS)
 WRITE_TOOLS_SET = frozenset(WRITE_TOOLS)
 
 KNOWLEDGE_ROOTS = ("kg", "wiki", "notes", "sources", "concepts", "docs")
@@ -84,17 +92,33 @@ _EXPLAIN_FRAMING_RE = re.compile(
     r"cách|hướng\s+dẫn|giải\s+thích\s+cách)(?!\w)",
     re.IGNORECASE,
 )
+_READ_ONLY_FRAMING_RE = re.compile(
+    r"(?<!\w)(?:search(?:\s+the)?\s+web\s+for|look\s+up|"
+    r"check(?:\s+\w+){0,2}\s+docs?\s+(?:on|for|about)|"
+    r"read(?:\s+the)?\s+(?:news|article|blog|post|docs?)(?:\s+(?:on|about|for))?|"
+    r"find(?:\s+out)?\s+(?:about|how)|what\s+(?:does|is|are)|"
+    r"(?:can|does|do|will)\s+(?!you\b|tina\b|we\b)[a-z0-9_.-]+|"
+    r"tìm\s+hiểu(?:\s+về)?|đọc\s+(?:bài\s+báo|tin\s+tức|tài\s+liệu)(?:\s+về)?|"
+    r"tra\s+cứu(?:\s+về)?)(?!\w)",
+    re.IGNORECASE,
+)
+_COORDINATOR_SPLIT_RE = re.compile(r"\b(?:and|và)\b|,", re.IGNORECASE)
 _NOUN_READ_PREFIX_RE = re.compile(
     r"(?<!\w)(?:latest|recent|new|release|build|change|audit|error|the|this|that|a|an|its|their|"
     r"xem|đọc|tóm\s+tắt|tìm\s+hiểu|bản|cấu|đào|chế|nhân)\s*$",
     re.IGNORECASE,
 )
-_WIKI_TARGET_SRC = (
-    r"(?:wiki|knowledge|workspace|notes?|(?<!web\s)pages?|docs?|documents?|files?|briefs?|entit(?:y|ies)|"
+_WIKI_DOC_TARGET_SRC = (
+    r"(?:(?:wiki|knowledge|workspace|notes?|(?<!web\s)pages?|docs?|documents?|files?|briefs?|entit(?:y|ies)|"
     r"entr(?:y|ies)|readme(?:\.md)?|"
-    r"(?:kg|wiki|notes|docs|sources|concepts)/|"
-    r"ghi\s+chú|trang(?!\s+web\b)|tài\s+liệu|tệp|hồ\s+sơ|mục|dòng)"
+    r"ghi\s+chú|trang(?!\s+web\b)|tài\s+liệu|tệp|hồ\s+sơ|mục|dòng)(?!\w)|"
+    r"(?:kg|wiki|notes|docs|sources|concepts)/)"
 )
+_TASK_TARGET_SRC = (
+    r"(?:tasks?|to-?dos?|action\s+items?|"
+    r"công\s+việc|đầu\s+việc|nhiệm\s+vụ)(?!\w)"
+)
+_WIKI_TARGET_SRC = r"(?:" + _WIKI_DOC_TARGET_SRC + r"|" + _TASK_TARGET_SRC + r")"
 _COMPOSE_VERBS = frozenset({"create", "write", "draft", "tạo", "viết", "soạn"})
 _SOURCE_PREP_RE = re.compile(r"(?<!\w)(?:of|about|from|của|về|từ)(?!\w)", re.IGNORECASE)
 _DEST_PREP_RE = re.compile(r"(?<!\w)(?:to|into|in|at|vào|lên|trong)(?!\w)", re.IGNORECASE)
@@ -107,7 +131,7 @@ _NEGATION_PREFIX_RE = re.compile(
 )
 _EN_WRITE_TARGET_RE = re.compile(
     r"(?<!\w)(?P<verb>create|add|save|write|update|edit|append|modify|store|record|insert|put|"
-    r"draft|rename|move|delete|remove)(?!\w)"
+    r"draft|rename|move)(?!\w)"
     + r"(?:" + _GAP_WORDS + r"(?P<target>" + _WIKI_TARGET_SRC + r")"
     + r"|\s+(?:it|this|that)\s+(?:to|into|in)(?:\s+(?:my|the|our))?\s+(?P<target2>" + _WIKI_TARGET_SRC + r"))",
     re.IGNORECASE,
@@ -115,6 +139,11 @@ _EN_WRITE_TARGET_RE = re.compile(
 _EN_LOG_TARGET_RE = re.compile(
     r"(?<!\w)(?P<verb>log)(?!\w)\s+(?:it|this|that|the\b[^.!?\n;]{0,40})\s+(?:to|into|in)\s+"
     + r"(?:my\s+|the\s+)?" + _WIKI_TARGET_SRC,
+    re.IGNORECASE,
+)
+_EN_TASK_ACTION_RE = re.compile(
+    r"(?<!\w)(?P<verb>mark|assign|reassign|reopen|close|finish|complete(?=\s+(?:the|this|that|my|our)\b))(?!\w)"
+    + _GAP_WORDS + r"(?P<target>" + _TASK_TARGET_SRC + r")",
     re.IGNORECASE,
 )
 _VI_PERSIST_IDIOM_RE = re.compile(
@@ -127,13 +156,19 @@ _VI_PERSIST_IDIOM_RE = re.compile(
 )
 _VI_WRITE_TARGET_RE = re.compile(
     r"(?<!\w)(?P<verb>lưu(?!\s+ý\b)|tạo|thêm|cập\s+nhật|chỉnh\s+sửa|sửa|viết|ghi(?:\s+chú)?|soạn|bổ\s+sung|chèn|"
-    r"x[oó]a|g[oỡ]\s+b[oỏ]|lo[aạ]i\s+b[oỏ]|d[oọ]n\s+d[eẹ]p|đổi\s+tên|doi\s+ten|di\s+chuyển|di\s+chuyen)(?!\w)"
+    r"đổi\s+tên|doi\s+ten|di\s+chuyển|di\s+chuyen)(?!\w)"
     + _GAP_WORDS + r"(?P<target>" + _WIKI_TARGET_SRC + r")",
+    re.IGNORECASE,
+)
+_VI_TASK_ACTION_RE = re.compile(
+    r"(?<!\w)(?P<verb>đánh\s+dấu|hoàn\s+thành|đóng|mở\s+lại|giao|phân\s+công|"
+    r"đổi\s+(?:hạn|trạng\s+thái|ngày\s+hạn)|chuyển\s+trạng\s+thái)(?!\w)"
+    + _GAP_WORDS + r"(?P<target>" + _TASK_TARGET_SRC + r")",
     re.IGNORECASE,
 )
 _DELETE_TARGET_RE = re.compile(
     r"(?<!\w)(?P<verb>delete|remove|x[oó]a|g[oỡ]\s+b[oỏ]|lo[aạ]i\s+b[oỏ]|d[oọ]n\s+d[eẹ]p)(?!\w)"
-    + _GAP_WORDS + _WIKI_TARGET_SRC,
+    + _GAP_WORDS + _WIKI_DOC_TARGET_SRC,
     re.IGNORECASE,
 )
 
@@ -238,25 +273,48 @@ WIKI_TOOLS: dict[str, dict] = {
         "optional": (),
         "annotations": {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": False},
     },
+    **TASK_TOOL_SPECS,
 }
 
 
 def tool_input_schema(name: str) -> dict:
-    """Return the JSON Schema for a built-in wiki tool."""
+    """Return the JSON Schema for a built-in wiki or task tool."""
     spec = WIKI_TOOLS[name]
     param_types = spec.get("param_types") or {}
+    param_enums = spec.get("param_enums") or {}
     properties: dict[str, dict] = {}
     for key in (*spec["required"], *spec["optional"]):
         if key == "mode":
             properties[key] = {"type": "string", "enum": ["append", "replace"]}
         else:
-            properties[key] = {"type": param_types.get(key, "string")}
+            ptype = param_types.get(key, "string")
+            if ptype == "string_array":
+                prop: dict[str, Any] = {"type": "array", "items": {"type": "string"}}
+            else:
+                prop = {"type": ptype}
+            if key in param_enums:
+                prop["enum"] = list(param_enums[key])
+            properties[key] = prop
     return {
         "type": "object",
         "properties": properties,
         "required": list(spec["required"]),
         "additionalProperties": False,
     }
+
+
+_OPTIONAL_NULL_STRING_KEYS = frozenset({
+    "workspace",
+    "timezone",
+    "status",
+    "priority",
+    "due",
+    "due_before",
+    "assignee",
+    "meeting_title",
+    "notes_mode",
+    "query",
+})
 
 
 def validate_wiki_tool_args(name: str, args: object) -> dict[str, Any]:
@@ -280,14 +338,35 @@ def validate_wiki_tool_args(name: str, args: object) -> dict[str, Any]:
         if expected == "string":
             if not isinstance(val, str):
                 raise ValueError(f"Workspace tool argument '{key}' must be a string.")
-            if key not in required_keys and val.strip().lower() in ("null", "none") and key == "workspace":
+            if (
+                key not in required_keys
+                and val.strip().lower() in ("null", "none")
+                and key in _OPTIONAL_NULL_STRING_KEYS
+            ):
                 continue
             normalized[key] = val
+        elif expected == "string_array":
+            if isinstance(val, list):
+                if not all(isinstance(item, str) for item in val):
+                    raise ValueError(f"Workspace tool argument '{key}' must be a list of strings.")
+                normalized[key] = list(val)
+            elif isinstance(val, str):
+                if key not in required_keys and val.strip().lower() in ("", "null", "none"):
+                    continue
+                normalized[key] = val
+            else:
+                raise ValueError(f"Workspace tool argument '{key}' must be a list of strings.")
         elif expected == "boolean":
             if isinstance(val, bool):
                 normalized[key] = val
-            elif isinstance(val, str) and val.strip().lower() in ("true", "false"):
-                normalized[key] = val.strip().lower() == "true"
+            elif isinstance(val, str):
+                low = val.strip().lower()
+                if low in ("true", "false"):
+                    normalized[key] = low == "true"
+                elif key not in required_keys and low in ("", "null", "none"):
+                    continue
+                else:
+                    raise ValueError(f"Workspace tool argument '{key}' must be a boolean.")
             else:
                 raise ValueError(f"Workspace tool argument '{key}' must be a boolean.")
         elif expected == "integer":
@@ -299,7 +378,7 @@ def validate_wiki_tool_args(name: str, args: object) -> dict[str, Any]:
                 normalized[key] = int(val)
             elif isinstance(val, str) and _INT_STR_RE.fullmatch(val.strip()):
                 normalized[key] = int(val.strip())
-            elif isinstance(val, str) and not val.strip() and key not in required_keys:
+            elif isinstance(val, str) and key not in required_keys and val.strip().lower() in ("", "null", "none"):
                 continue
             else:
                 raise ValueError(f"Workspace tool argument '{key}' must be an integer.")
@@ -370,6 +449,9 @@ def _match_action_clause(user_input: str, patterns: tuple[re.Pattern, ...]) -> b
                     continue
                 if _NOUN_READ_PREFIX_RE.search(before):
                     continue
+                before_sub = _COORDINATOR_SPLIT_RE.split(before)[-1]
+                if _READ_ONLY_FRAMING_RE.search(before_sub):
+                    continue
                 verb = (m.groupdict().get("verb") or "").strip().lower()
                 if verb in _COMPOSE_VERBS and "target" in m.groupdict() and m.group("target"):
                     gap = clause[m.end("verb") : m.start("target")]
@@ -415,7 +497,15 @@ def user_requested_write(user_input: str) -> bool:
         return True
     return _match_action_clause(
         user_input,
-        (_VI_PERSIST_IDIOM_RE, _EN_WRITE_TARGET_RE, _EN_LOG_TARGET_RE, _VI_WRITE_TARGET_RE),
+        (
+            _VI_PERSIST_IDIOM_RE,
+            _EN_WRITE_TARGET_RE,
+            _EN_LOG_TARGET_RE,
+            _EN_TASK_ACTION_RE,
+            _VI_WRITE_TARGET_RE,
+            _VI_TASK_ACTION_RE,
+            _DELETE_TARGET_RE,
+        ),
     )
 
 
@@ -660,7 +750,13 @@ def read_regular_file_head(directory: int, filename: str, *, max_bytes: int = 20
     return data.decode("utf-8", errors="replace")
 
 
-def read_regular_file(directory: int, filename: str, *, max_bytes: int = MAX_BYTES) -> str:
+def read_regular_file(
+    directory: int,
+    filename: str,
+    *,
+    max_bytes: int = MAX_BYTES,
+    strict_utf8: bool = False,
+) -> str:
     fd = os.open(filename, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
     with os.fdopen(fd, "rb") as stream:
         if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
@@ -668,6 +764,11 @@ def read_regular_file(directory: int, filename: str, *, max_bytes: int = MAX_BYT
         data = stream.read(max_bytes + 1)
     if len(data) > max_bytes:
         raise ValueError("Wiki file is too large.")
+    if strict_utf8:
+        try:
+            return data.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError("Wiki file is not valid UTF-8.") from exc
     return data.decode("utf-8", errors="replace")
 
 
@@ -798,8 +899,10 @@ def execute_wiki_tool(
     *,
     external_taint: bool = False,
 ) -> dict:
-    """Execute one of the bounded Knowledge Wiki tools over authorized mounts."""
+    """Execute one of the bounded Knowledge Wiki or Task tools over authorized mounts."""
     args = validate_wiki_tool_args(name, args)
+    if name in TASK_TOOLS_SET:
+        return execute_task_tool(mounts, name, args, user_input, external_taint=external_taint)
     if name == "list_wiki":
         resolved = resolve_mount(mounts, args.get("workspace"))
         if resolved is None:
@@ -1342,6 +1445,11 @@ def fit_tool_result(value: dict, remaining_chars: int) -> tuple[dict, int, bool]
         trimmed["backlinks"] = backlinks
         if "total" in trimmed:
             trimmed["total"] = len(backlinks)
+    elif isinstance(trimmed.get("tasks"), list):
+        tasks = list(trimmed["tasks"])
+        while tasks and len(json.dumps({**trimmed, "tasks": tasks}, ensure_ascii=False)) > remaining_chars:
+            tasks.pop()
+        trimmed["tasks"] = tasks
     else:
         # Generic fallback for arbitrary external MCP dict payloads (e.g. {"data": "..."}).
         allowance = max(256, remaining_chars - 128)

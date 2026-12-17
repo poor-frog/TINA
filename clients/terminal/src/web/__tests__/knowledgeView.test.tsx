@@ -217,6 +217,9 @@ describe("knowledgeFriendly helpers", () => {
     expect(describeAgentTool("patch_wiki").done).toBe("Updated page");
     expect(describeAgentTool("list_entities")).toMatchObject({ kind: "read", done: "Listed Knowledge entities" });
     expect(describeAgentTool("get_backlinks")).toMatchObject({ kind: "read", done: "Found linked references" });
+    expect(describeAgentTool("list_tasks")).toMatchObject({ kind: "read", done: "Checked tasks" });
+    expect(describeAgentTool("create_task")).toMatchObject({ kind: "write", done: "Created task" });
+    expect(describeAgentTool("mcp__tina-workspace__update_task")).toMatchObject({ kind: "write", done: "Updated task" });
     expect(describeAgentTool("calculate")).toMatchObject({ kind: "tool", done: "Calculated" });
     expect(describeAgentTool("current_datetime")).toMatchObject({ kind: "tool", done: "Checked date & time" });
     expect(describeAgentTool("FileChange").kind).toBe("write");
@@ -636,6 +639,27 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
       expect(screen.getByText(/Đã cập nhật đoạn nội dung\./i)).toBeTruthy();
       expect(countTreeFetches()).toBeGreaterThan(treeCallsBeforePatch);
     });
+
+    // Stage 2A task write tools (create_task / update_task) also refresh workspace & dispatch tina:tasks-changed
+    let tasksChangedEvents = 0;
+    const onTasksChanged = () => { tasksChangedEvents += 1; };
+    window.addEventListener("tina:tasks-changed", onTasksChanged);
+    try {
+      const treeCallsBeforeTask = countTreeFetches();
+      mockStreamChatTurn.mockImplementationOnce(async (_req: unknown, cbs: ChatStreamCallbacks) => {
+        cbs.onTool?.("create_task");
+        cbs.onDelta("Đã tạo task mới.");
+        return { sawVisibleOutput: true, terminal: true, aborted: false };
+      });
+      fireEvent.click(screen.getByRole("button", { name: /Summarize space/i }));
+      await waitFor(() => {
+        expect(screen.getByText(/Đã tạo task mới\./i)).toBeTruthy();
+        expect(countTreeFetches()).toBeGreaterThan(treeCallsBeforeTask);
+        expect(tasksChangedEvents).toBeGreaterThanOrEqual(1);
+      });
+    } finally {
+      window.removeEventListener("tina:tasks-changed", onTasksChanged);
+    }
 
     // Timeout surfaces error + Retry instead of sticking on Thinking, and Stop before first token shows "Response stopped."
     mockStreamChatTurn

@@ -57,6 +57,7 @@ def _compact_tool_args(args: object, *, max_keys: int = 12, max_str: int = 240) 
 def _summarize_history_tool_result(content: object, *, tool_name: str = "", max_chars: int = 360) -> str:
     """Derive a concise, secret-redacted summary from a persisted tool result payload."""
     secrets = runtime_env_secrets()
+    tool_name = re.sub(r"^mcp__tina[-_](?:workspace|reach)__", "", tool_name or "")
     if not isinstance(content, str):
         if isinstance(content, list):
             text = _block_text(content).strip()
@@ -83,6 +84,12 @@ def _summarize_history_tool_result(content: object, *, tool_name: str = "", max_
                     summary = f"{len(parsed.get('backlinks') or [])} backlinks"
                 elif tool_name == "search_wiki" or isinstance(parsed.get("matches"), list):
                     summary = f"{len(parsed.get('matches') or [])} matches"
+                elif tool_name == "list_tasks" or isinstance(parsed.get("tasks"), list):
+                    summary = f"listed {len(parsed.get('tasks') or [])} tasks"
+                elif tool_name in ("create_task", "update_task") and isinstance(parsed.get("title"), str):
+                    st_val = str(parsed.get("status") or "").strip()
+                    verb = "created" if tool_name == "create_task" else "updated"
+                    summary = f"{verb} task {parsed['title']}" + (f" ({st_val})" if st_val else "")
                 elif isinstance(parsed.get("created"), str) and parsed["created"]:
                     summary = f"created {parsed['created']}"
                 elif isinstance(parsed.get("updated"), str) and parsed["updated"]:
@@ -95,12 +102,6 @@ def _summarize_history_tool_result(content: object, *, tool_name: str = "", max_
                     summary = f"moved {parsed['moved_from']} -> {parsed['moved_to']}"
                 elif isinstance(parsed.get("deleted"), str) and parsed["deleted"]:
                     summary = f"deleted {parsed['deleted']}"
-                elif isinstance(parsed.get("tasks"), list):
-                    summary = f"listed {len(parsed['tasks'])} tasks"
-                elif tool_name in ("create_task", "update_task") and isinstance(parsed.get("title"), str):
-                    st_val = str(parsed.get("status") or "").strip()
-                    verb = "created" if tool_name == "create_task" else "updated"
-                    summary = f"{verb} task {parsed['title']}" + (f" ({st_val})" if st_val else "")
                 elif tool_name == "calculate" or parsed.get("mode") in ("arithmetic", "date_diff", "date_offset"):
                     if parsed.get("mode") == "arithmetic" and parsed.get("result") is not None:
                         summary = f"= {parsed.get('result')}"

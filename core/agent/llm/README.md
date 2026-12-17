@@ -29,15 +29,15 @@ fakes.
   - `unified/` (`UnifiedWorkspaceHarness`, DEFAULT for all API/BYO/Bedrock/ChatGPT-plan modes):
     one shared in-process Python harness speaking 5 native streaming wire transports
     (`openai-compat`, `openai-responses`, `anthropic`, `gemini`, `bedrock`) with identical
-    mount-scoped Markdown/Knowledge Graph tools (`workspace_tools.py`), deterministic math/date
-    utilities (`utility_tools.py`), Agent-Reach public web/GitHub retrieval,
+    mount-scoped Markdown/Knowledge Graph & Task tools (`workspace_tools.py`, `task_tools.py`),
+    deterministic math/date utilities (`utility_tools.py`), Agent-Reach public web/GitHub retrieval,
     gated external MCP tool approvals (`mcp_client.py`), indirect prompt-injection taint gating,
     JSONL session persistence with cross-provider replay normalization, native `output_schema`
     with bounded validation/repair, and optional zero-SDK telemetry (`telemetry.py`). No shell /
     `Bash` tool is exposed in `unified`.
   - `claude_code.py` (`ClaudeCodeHarness`): kept strictly for **Claude Subscription** OAuth
     (`mode="subscription"`), wrapping the pinned `@anthropic-ai/claude-code` CLI and
-    `workspace_mcp.py` (in Fargate/no-userns runtimes, exposing the same 10 Knowledge Wiki + 2
+    `workspace_mcp.py` (in Fargate/no-userns runtimes, exposing the same 13 Knowledge Wiki & Task + 2
     Utility tools; local userns-capable sandboxes continue using Claude Code's native CLI tools).
 
 HTTP completion adapters and `UnifiedWorkspaceHarness` use raw `httpx` (plus `boto3` for Bedrock

@@ -1,7 +1,7 @@
 """Unified in-process ToolRouter for UnifiedWorkspaceHarness.
 
 Dispatches:
-- 10 Knowledge Wiki tools in-process via ``llm/workspace_tools.py``
+- 13 Knowledge Wiki & Task tools in-process via ``llm/workspace_tools.py`` & ``llm/task_tools.py``
 - 2 pure deterministic utility tools (``calculate``, ``current_datetime``) via ``llm/utility_tools.py``
 - 4 Public retrieval tools (``tina-reach``) in-process via ``llm/agent_reach.py``
 - External & gated MCP servers via ``McpClientPool``
@@ -311,6 +311,12 @@ class ToolRouter:
                         self.mutation_summaries.append(
                             f"moved `{value['moved_from']}` -> `{value['moved_to']}` ({value['workspace']})"
                         )
+                    elif name == "create_task":
+                        self.mutation_summaries.append(f"created task `{value['title']}` ({value['workspace']})")
+                    elif name == "update_task":
+                        self.mutation_summaries.append(
+                            f"updated task `{value['title']}` -> {value['status']} ({value['workspace']})"
+                        )
                 ok = True
             elif name in self._utility_names:
                 value = execute_utility_tool(name, args)
@@ -399,6 +405,12 @@ class ToolRouter:
             return f"moved {payload.get('moved_from', '')} -> {payload.get('moved_to', '')}"
         if name == "delete_wiki":
             return f"deleted {payload.get('deleted', '')}"
+        if name == "list_tasks":
+            return f"listed {len(payload.get('tasks') or [])} tasks"
+        if name == "create_task":
+            return f"created task {payload.get('title', '')}"
+        if name == "update_task":
+            return f"updated task {payload.get('title', '')} ({payload.get('status', '')})"
         if name == "calculate":
             if payload.get("mode") == "arithmetic":
                 return f"= {payload.get('result', '')}"

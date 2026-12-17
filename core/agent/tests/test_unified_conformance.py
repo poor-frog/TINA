@@ -383,8 +383,8 @@ def test_conformance_03_workspace_tools_invariants(tmp_path: Path, monkeypatch: 
     decl_names = {d["name"] for d in sent_decls}
     assert "Bash" not in decl_names and "bash" not in decl_names
     assert {
-        "list_wiki", "search_wiki", "read_wiki", "list_entities", "get_backlinks",
-        "create_wiki", "update_wiki", "patch_wiki", "move_wiki", "delete_wiki",
+        "list_wiki", "search_wiki", "read_wiki", "list_entities", "get_backlinks", "list_tasks",
+        "create_wiki", "update_wiki", "patch_wiki", "move_wiki", "delete_wiki", "create_task", "update_task",
         "calculate", "current_datetime",
     } <= decl_names
 

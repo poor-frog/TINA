@@ -209,7 +209,8 @@ def workspace_mcp_instructions(
         "This turn is read-only; do not attempt to modify files."
         if read_only
         else (
-            "For writes, prefer patch_wiki for targeted edits on existing pages, or use create_wiki, "
+            "For tasks, prefer create_task and update_task so frontmatter stays synced with the Tasks view. "
+            "For general writes, prefer patch_wiki for targeted edits on existing pages, or use create_wiki, "
             "update_wiki (mode='append' or 'replace' after read_wiki), move_wiki, or delete_wiki on "
             "writable workspaces only. Files under kg/entities/<type>/<slug>.md (except index.md/log.md) "
             "must start with YAML frontmatter containing type, id, and title."
@@ -219,12 +220,12 @@ def workspace_mcp_instructions(
         "## Workspace access (MCP)\n"
         "Shell execution is disabled in this container runtime. Do NOT call shell or apply_patch tools. "
         f"Use the connected `{SERVER_NAME}` MCP tools ({tool_list}) to inspect and work with "
-        "workspace Markdown files, Knowledge Graph entities/backlinks, and deterministic date/math utilities.\n"
+        "workspace Markdown files, Knowledge Graph entities/backlinks, workspace tasks, and deterministic date/math utilities.\n"
         f"Authorized workspaces: {mount_summary}.\n"
-        "Pass an exact workspace slug above (or 'personal' for your private space, or '*' with search_wiki/list_entities/get_backlinks) "
+        "Pass an exact workspace slug above (or 'personal' for your private space, or '*' with search_wiki/list_entities/get_backlinks/list_tasks) "
         "and a relative Markdown path under kg/, wiki/, notes/, sources/, concepts/, docs/, README.md, "
         "or onboarding.md (read-only; CLAUDE.md and mail/*.md are also readable in '_global'). "
-        "When calling current_datetime or calculate with 'today', pass the user's IANA timezone from <schedule tz=\"...\"> or their message if present.\n"
+        "When calling current_datetime, calculate with 'today', or list_tasks with overdue_only/due_before='today', pass the user's IANA timezone from <schedule tz=\"...\"> or their message if present.\n"
         + mode_note
     )
 

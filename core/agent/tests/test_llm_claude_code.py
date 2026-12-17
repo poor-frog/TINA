@@ -615,24 +615,33 @@ def test_claude_fargate_strips_bash_and_attaches_workspace_mcp(
     assert "mcp__tina-workspace__search_wiki" in allowed_arg
     assert "mcp__tina-workspace__list_entities" in allowed_arg
     assert "mcp__tina-workspace__get_backlinks" in allowed_arg
+    assert "mcp__tina-workspace__list_tasks" in allowed_arg
     assert "mcp__tina-workspace__calculate" in allowed_arg
     assert "mcp__tina-workspace__current_datetime" in allowed_arg
     assert "mcp__tina-reach__reach_web_search" in allowed_arg
     assert set(captured["mcp"]["mcpServers"]) == {"tina-workspace", "tina-reach"}
     ws_args = captured["mcp"]["mcpServers"]["tina-workspace"]["args"]
-    assert {"list_entities", "get_backlinks", "calculate", "current_datetime"} <= set(ws_args)
+    assert {"list_entities", "get_backlinks", "list_tasks", "calculate", "current_datetime"} <= set(ws_args)
     if read_only_turn:
         assert "--readonly" in ws_args
         assert "create_wiki" not in ws_args
         assert "patch_wiki" not in ws_args
+        assert "create_task" not in ws_args
+        assert "update_task" not in ws_args
         assert "mcp__tina-workspace__create_wiki" not in allowed_arg
         assert "mcp__tina-workspace__patch_wiki" not in allowed_arg
+        assert "mcp__tina-workspace__create_task" not in allowed_arg
+        assert "mcp__tina-workspace__update_task" not in allowed_arg
     else:
         assert "--readonly" not in ws_args
         assert "create_wiki" in ws_args
         assert "patch_wiki" in ws_args
+        assert "create_task" in ws_args
+        assert "update_task" in ws_args
         assert "mcp__tina-workspace__create_wiki" in allowed_arg
         assert "mcp__tina-workspace__patch_wiki" in allowed_arg
+        assert "mcp__tina-workspace__create_task" in allowed_arg
+        assert "mcp__tina-workspace__update_task" in allowed_arg
     assert "tina-workspace" in captured["argv"][captured["argv"].index("-p") + 1]
     assert not captured["cfg_path"].exists()
 

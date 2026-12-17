@@ -103,10 +103,13 @@ def test_unified_bedrock_blocks_reach_and_writes_on_empty_grant_or_untrusted_tri
         "read_wiki",
         "list_entities",
         "get_backlinks",
+        "list_tasks",
         "calculate",
         "current_datetime",
     ]
     assert "patch_wiki" not in captured_tools[-1]
+    assert "create_task" not in captured_tools[-1]
+    assert "update_task" not in captured_tools[-1]
     assert "reach_web_search" not in captured_tools[-1]
     monkeypatch.setenv("TINA_UNIT_TRIGGER", "message")
 
