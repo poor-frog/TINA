@@ -60,6 +60,8 @@ def parse_tool_arguments(raw: Any) -> tuple[dict[str, Any], str]:
         parsed = json.loads(text)
     except ValueError as exc:
         return {}, f"Invalid JSON arguments: {exc}"
+    if parsed is None:
+        return {}, ""
     if not isinstance(parsed, dict):
         return {}, "Tool arguments must be a JSON object."
     return parsed, ""

@@ -52,6 +52,22 @@ export function describeAgentTool(rawTool: string): ToolDescriptor {
         pluralDone: (n) => `Read ${n} pages`,
         kind: "read",
       };
+    case "list_entities":
+      return {
+        icon: "users",
+        active: "Listing Knowledge entities…",
+        done: "Listed Knowledge entities",
+        pluralDone: (n) => `Listed entities (${n})`,
+        kind: "read",
+      };
+    case "get_backlinks":
+      return {
+        icon: "link",
+        active: "Finding linked references…",
+        done: "Found linked references",
+        pluralDone: (n) => `Checked backlinks (${n})`,
+        kind: "read",
+      };
     case "create_wiki":
     case "Write":
       return {
@@ -62,6 +78,7 @@ export function describeAgentTool(rawTool: string): ToolDescriptor {
         kind: "write",
       };
     case "update_wiki":
+    case "patch_wiki":
     case "Edit":
     case "FileChange":
       return {
@@ -86,6 +103,22 @@ export function describeAgentTool(rawTool: string): ToolDescriptor {
         done: "Moved page",
         pluralDone: (n) => `Moved ${n} pages`,
         kind: "write",
+      };
+    case "calculate":
+      return {
+        icon: "chart",
+        active: "Calculating…",
+        done: "Calculated",
+        pluralDone: (n) => `Calculations (${n})`,
+        kind: "tool",
+      };
+    case "current_datetime":
+      return {
+        icon: "clock",
+        active: "Checking date & time…",
+        done: "Checked date & time",
+        pluralDone: (n) => `Checked time (${n})`,
+        kind: "tool",
       };
     case "reach_web_search":
     case "WebSearch":

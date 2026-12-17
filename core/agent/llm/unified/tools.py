@@ -1,7 +1,8 @@
 """Unified in-process ToolRouter for UnifiedWorkspaceHarness.
 
 Dispatches:
-- 7 Knowledge Wiki tools in-process via ``llm/workspace_tools.py``
+- 10 Knowledge Wiki tools in-process via ``llm/workspace_tools.py``
+- 2 pure deterministic utility tools (``calculate``, ``current_datetime``) via ``llm/utility_tools.py``
 - 4 Public retrieval tools (``tina-reach``) in-process via ``llm/agent_reach.py``
 - External & gated MCP servers via ``McpClientPool``
 
@@ -31,6 +32,12 @@ from llm.errors import LLMError
 from llm.http_client import redact_secrets, redact_value
 from llm.unified.mcp_client import McpClientPool
 from llm.unified.types import ToolSchema
+from llm.utility_tools import (
+    UTILITY_TOOLS,
+    UTILITY_TOOL_SPECS,
+    execute_utility_tool,
+    utility_tool_input_schema,
+)
 from llm.workspace_tools import (
     MAX_TOOL_RESULT_TOTAL_CHARS,
     WIKI_TOOLS,
@@ -60,16 +67,16 @@ _REACH_UNIT_TO_TOOL = {
 
 def _classify_op_label(tool_name: str) -> str:
     t = (tool_name or "").lower()
-    if any(k in t for k in ("read", "cat", "open", "list")) and "edit" not in t:
-        return "read"
-    if any(k in t for k in ("search", "grep", "find", "glob")):
-        return "search"
-    if any(k in t for k in ("edit", "write", "append", "create", "update", "delete", "move")):
-        return "edit"
-    if any(k in t for k in ("git", "commit")):
-        return "git"
     if any(k in t for k in ("web", "fetch", "http", "reach")):
         return "web"
+    if any(k in t for k in ("edit", "write", "append", "create", "update", "patch", "delete", "move")):
+        return "edit"
+    if any(k in t for k in ("search", "grep", "find", "glob", "backlink")):
+        return "search"
+    if any(k in t for k in ("read", "cat", "open", "list")) and "edit" not in t:
+        return "read"
+    if any(k in t for k in ("git", "commit")):
+        return "git"
     return "tool"
 
 
@@ -126,6 +133,7 @@ class ToolRouter:
         self.read_only = not any(m.get("write") is True for m in self.mounts.values())
 
         self._wiki_names: list[str] = []
+        self._utility_names: list[str] = []
         self._reach_names: list[str] = []
         self._schemas: list[ToolSchema] = []
         self._mcp_pool: Optional[McpClientPool] = None
@@ -142,6 +150,17 @@ class ToolRouter:
                     name=name,
                     description=spec["description"],
                     parameters=tool_input_schema(name),
+                ))
+
+        # 1b. Pure deterministic read-only utility tools (zero I/O, zero taint, no Bash)
+        if {"Read", "Glob", "Grep", "Bash"}.intersection(self._allowed_raw):
+            for name in UTILITY_TOOLS:
+                spec = UTILITY_TOOL_SPECS[name]
+                self._utility_names.append(name)
+                self._schemas.append(ToolSchema(
+                    name=name,
+                    description=spec["description"],
+                    parameters=utility_tool_input_schema(name),
                 ))
 
         # 2. Built-in tina-reach tools (fail-closed: require explicit mcp_tools["tina-reach"] when mcp args supplied)
@@ -284,12 +303,17 @@ class ToolRouter:
                         self.mutation_summaries.append(f"created `{value['created']}` ({value['workspace']})")
                     elif name == "update_wiki":
                         self.mutation_summaries.append(f"updated `{value['updated']}` ({value['workspace']})")
+                    elif name == "patch_wiki":
+                        self.mutation_summaries.append(f"patched `{value['patched']}` ({value['workspace']})")
                     elif name == "delete_wiki":
                         self.mutation_summaries.append(f"deleted `{value['deleted']}` ({value['workspace']})")
                     elif name == "move_wiki":
                         self.mutation_summaries.append(
                             f"moved `{value['moved_from']}` -> `{value['moved_to']}` ({value['workspace']})"
                         )
+                ok = True
+            elif name in self._utility_names:
+                value = execute_utility_tool(name, args)
                 ok = True
             elif name in self._reach_names:
                 channel, action, desc = REACH_TOOLS[name]
@@ -355,6 +379,10 @@ class ToolRouter:
             return str(payload.get("error") or f"{name} failed")
         if name == "list_wiki":
             return f"listed {len(payload.get('files') or [])} files in {payload.get('workspace', '')}"
+        if name == "list_entities":
+            return f"listed {len(payload.get('entities') or [])} entities"
+        if name == "get_backlinks":
+            return f"{len(payload.get('backlinks') or [])} backlinks"
         if name == "search_wiki":
             return f"{len(payload.get('matches') or [])} matches"
         if name == "read_wiki":
@@ -363,10 +391,22 @@ class ToolRouter:
             return f"created {payload.get('created', '')}"
         if name == "update_wiki":
             return f"updated {payload.get('updated', '')}"
+        if name == "patch_wiki":
+            count = int(payload.get("replacements") or 0)
+            unit = "edit" if count == 1 else "edits"
+            return f"patched {payload.get('patched', '')} ({count} {unit})"
         if name == "move_wiki":
             return f"moved {payload.get('moved_from', '')} -> {payload.get('moved_to', '')}"
         if name == "delete_wiki":
             return f"deleted {payload.get('deleted', '')}"
+        if name == "calculate":
+            if payload.get("mode") == "arithmetic":
+                return f"= {payload.get('result', '')}"
+            if payload.get("mode") == "date_diff":
+                return f"{payload.get('calendar_days', '')} days"
+            return f"-> {payload.get('result_date', '')}"
+        if name == "current_datetime":
+            return f"{payload.get('date', '')} {payload.get('time', '')} ({payload.get('timezone', '')})"
         if isinstance(payload.get("items"), list):
             return f"{len(payload['items'])} items"
         return "OK"

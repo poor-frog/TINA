@@ -382,7 +382,11 @@ def test_conformance_03_workspace_tools_invariants(tmp_path: Path, monkeypatch: 
     sent_decls = recorded[0]["body"]["tools"][0]["functionDeclarations"]
     decl_names = {d["name"] for d in sent_decls}
     assert "Bash" not in decl_names and "bash" not in decl_names
-    assert {"list_wiki", "search_wiki", "read_wiki", "create_wiki", "update_wiki", "move_wiki", "delete_wiki"} <= decl_names
+    assert {
+        "list_wiki", "search_wiki", "read_wiki", "list_entities", "get_backlinks",
+        "create_wiki", "update_wiki", "patch_wiki", "move_wiki", "delete_wiki",
+        "calculate", "current_datetime",
+    } <= decl_names
 
     results = {e["callId"]: e for e in events if e["type"] == "tool-result"}
     assert results["t1"]["ok"] is True

@@ -21,15 +21,27 @@ from urllib.parse import quote, unquote
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from llm.utility_tools import (
+    UTILITY_TOOLS,
+    UTILITY_TOOLS_SET as _UTILITY_TOOLS,
+    UTILITY_TOOL_SPECS as _UTILITY_TOOL_SPECS,
+    execute_utility_tool as _utility_tool,
+    utility_tool_input_schema as _utility_tool_schema,
+)
 from llm.workspace_tools import (
+    READ_TOOLS,
+    WIKI_TOOLS as _WIKI_TOOLS,
+    WRITE_TOOLS,
     WRITE_TOOLS_SET as _WRITE_TOOLS,
     execute_wiki_tool as _wiki_tool,
     extract_title as _extract_title,
     iter_workspace_files as _iter_workspace_files,
     read_regular_file_head as _read_regular_file_head,
     split_prompt as _split_prompt,
+    tool_input_schema as _wiki_tool_schema,
     user_requested_delete as _user_requested_delete,
     user_requested_write as _user_requested_write,
+    validate_wiki_tool_args as _validate_wiki_tool_args,
     wiki_parent as _wiki_parent,
 )
 
@@ -40,9 +52,6 @@ _MAX_WRITES_PER_SESSION = 16
 _MAX_RESOURCES = 100
 _RESOURCE_PREFIX = "tina-workspace://"
 SERVER_NAME = "tina-workspace"
-
-READ_TOOLS: tuple[str, ...] = ("list_wiki", "search_wiki", "read_wiki")
-WRITE_TOOLS: tuple[str, ...] = ("create_wiki", "update_wiki", "move_wiki", "delete_wiki")
 
 
 @functools.lru_cache(maxsize=1)
@@ -87,6 +96,7 @@ def select_workspace_tools(allowed: Iterable[str], *, read_only: bool) -> list[s
     selected: list[str] = []
     if {"Read", "Glob", "Grep", "Bash"}.intersection(granted):
         selected.extend(READ_TOOLS)
+        selected.extend(UTILITY_TOOLS)
     if not read_only and {"Write", "Edit"}.intersection(granted):
         selected.extend(WRITE_TOOLS)
     return selected
@@ -199,91 +209,27 @@ def workspace_mcp_instructions(
         "This turn is read-only; do not attempt to modify files."
         if read_only
         else (
-            "For writes, use create_wiki, update_wiki (mode='append' or 'replace' after read_wiki), "
-            "move_wiki, or delete_wiki on writable workspaces only. Files under "
-            "kg/entities/<type>/<slug>.md (except index.md/log.md) must start with YAML frontmatter "
-            "containing type, id, and title."
+            "For writes, prefer patch_wiki for targeted edits on existing pages, or use create_wiki, "
+            "update_wiki (mode='append' or 'replace' after read_wiki), move_wiki, or delete_wiki on "
+            "writable workspaces only. Files under kg/entities/<type>/<slug>.md (except index.md/log.md) "
+            "must start with YAML frontmatter containing type, id, and title."
         )
     )
     return (
         "## Workspace access (MCP)\n"
         "Shell execution is disabled in this container runtime. Do NOT call shell or apply_patch tools. "
         f"Use the connected `{SERVER_NAME}` MCP tools ({tool_list}) to inspect and work with "
-        "workspace Markdown files.\n"
+        "workspace Markdown files, Knowledge Graph entities/backlinks, and deterministic date/math utilities.\n"
         f"Authorized workspaces: {mount_summary}.\n"
-        "Pass an exact workspace slug above (or 'personal' for your private space, or '*' with search_wiki) "
+        "Pass an exact workspace slug above (or 'personal' for your private space, or '*' with search_wiki/list_entities/get_backlinks) "
         "and a relative Markdown path under kg/, wiki/, notes/, sources/, concepts/, docs/, README.md, "
-        "or onboarding.md (read-only; CLAUDE.md and mail/*.md are also readable in '_global').\n"
+        "or onboarding.md (read-only; CLAUDE.md and mail/*.md are also readable in '_global'). "
+        "When calling current_datetime or calculate with 'today', pass the user's IANA timezone from <schedule tz=\"...\"> or their message if present.\n"
         + mode_note
     )
 
-TOOLS: dict[str, dict] = {
-    "list_wiki": {
-        "description": (
-            "List Markdown files in an authorized workspace (pass the exact mounted workspace slug, "
-            "or 'personal' for your private space)."
-        ),
-        "required": ("workspace",),
-        "optional": ("prefix",),
-        "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
-    },
-    "search_wiki": {
-        "description": (
-            "Search Markdown pages by title or keyword across one workspace slug or '*' "
-            "for all authorized workspaces."
-        ),
-        "required": ("query",),
-        "optional": ("workspace",),
-        "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
-    },
-    "read_wiki": {
-        "description": (
-            "Read one Markdown file from an authorized workspace using a relative path under "
-            "kg/, wiki/, notes/, sources/, concepts/, or docs/ (or README.md; CLAUDE.md and mail/*.md in _global)."
-        ),
-        "required": ("workspace", "path"),
-        "optional": (),
-        "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
-    },
-    "create_wiki": {
-        "description": (
-            "Create a new Markdown page under kg/, wiki/, notes/, sources/, concepts/, or docs/ "
-            "in a writable workspace. Files under kg/entities/<type>/<slug>.md must start with YAML "
-            "frontmatter containing type, id, and title."
-        ),
-        "required": ("workspace", "path", "text"),
-        "optional": (),
-        "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
-    },
-    "update_wiki": {
-        "description": (
-            "Update an existing Markdown page under kg/, wiki/, notes/, sources/, concepts/, or docs/ "
-            "in a writable workspace. Use mode='append' to add content or mode='replace' to rewrite the "
-            "full page (call read_wiki first before replace). Never use update_wiki to delete a file."
-        ),
-        "required": ("workspace", "path", "mode", "text"),
-        "optional": (),
-        "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
-    },
-    "move_wiki": {
-        "description": (
-            "Move or rename an existing Markdown page within a writable workspace from path to destination "
-            "(both under kg/, wiki/, notes/, sources/, concepts/, or docs/)."
-        ),
-        "required": ("workspace", "path", "destination"),
-        "optional": (),
-        "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
-    },
-    "delete_wiki": {
-        "description": (
-            "Delete an existing Markdown page under kg/, wiki/, notes/, sources/, concepts/, or docs/ "
-            "in a writable workspace when the user explicitly asks to delete or remove it."
-        ),
-        "required": ("workspace", "path"),
-        "optional": (),
-        "annotations": {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": False},
-    },
-}
+
+TOOLS: dict[str, dict] = {**_WIKI_TOOLS, **_UTILITY_TOOL_SPECS}
 
 
 def load_mounts(raw_mounts: object, *, read_only: bool = False) -> dict[str, dict]:
@@ -310,17 +256,10 @@ def load_mounts(raw_mounts: object, *, read_only: bool = False) -> dict[str, dic
     return result
 
 
-def _tool_schema(spec: dict) -> dict:
-    properties = {
-        key: {"type": "string"}
-        for key in (*spec["required"], *spec["optional"])
-    }
-    return {
-        "type": "object",
-        "properties": properties,
-        "required": list(spec["required"]),
-        "additionalProperties": False,
-    }
+def _tool_schema(name: str) -> dict:
+    if name in _UTILITY_TOOLS:
+        return _utility_tool_schema(name)
+    return _wiki_tool_schema(name)
 
 
 def _list_resources(mounts: dict[str, dict]) -> list[dict]:
@@ -418,7 +357,7 @@ def handle(
                     "name": name,
                     "description": spec["description"],
                     "annotations": dict(spec["annotations"]),
-                    "inputSchema": _tool_schema(spec),
+                    "inputSchema": _tool_schema(name),
                 }
                 for name, spec in TOOLS.items()
                 if name in allowed_set
@@ -432,24 +371,30 @@ def handle(
             args = {}
         if name not in allowed_set or not isinstance(args, dict):
             raise ValueError("Unknown workspace tool or invalid arguments.")
-        spec = TOOLS[name]
-        allowed_keys = set(spec["required"]) | set(spec["optional"])
-        if not set(args).issubset(allowed_keys):
-            raise ValueError("Unexpected workspace tool argument.")
-        if not set(spec["required"]).issubset(args):
-            missing = ", ".join(sorted(set(spec["required"]) - set(args)))
-            raise ValueError(f"Missing required argument(s): {missing}.")
-        if any(not isinstance(val, str) for val in args.values()):
-            raise ValueError("Workspace tool arguments must be strings.")
-        if name in _WRITE_TOOLS and state is not None:
-            if state.get("writes", 0) >= _MAX_WRITES_PER_SESSION:
+        cleaned_args = {k: v for k, v in args.items() if v is not None}
+        if name in _UTILITY_TOOLS:
+            try:
+                result = _utility_tool(name, cleaned_args)
+            except (ValueError, KeyError, TypeError) as exc:
+                detail = str(exc).strip() or "Utility tool error."
                 return {
-                    "content": [{"type": "text", "text": json.dumps({"error": "Write limit per turn reached."})}],
+                    "content": [{"type": "text", "text": json.dumps({"error": detail[:240]}, ensure_ascii=False)}],
                     "isError": True,
                 }
+            return {
+                "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}],
+                "isError": False,
+            }
         try:
+            validated_args = _validate_wiki_tool_args(name, cleaned_args)
+            if name in _WRITE_TOOLS and state is not None:
+                if state.get("writes", 0) >= _MAX_WRITES_PER_SESSION:
+                    return {
+                        "content": [{"type": "text", "text": json.dumps({"error": "Write limit per turn reached."})}],
+                        "isError": True,
+                    }
             eff_taint = bool(external_taint and (name == "delete_wiki" or not taint_allow_write))
-            result = _wiki_tool(mounts, name, args, "", external_taint=eff_taint)
+            result = _wiki_tool(mounts, name, validated_args, "", external_taint=eff_taint)
         except (ValueError, KeyError, TypeError, OSError) as exc:
             detail = str(exc).strip() or "Workspace tool action denied."
             return {

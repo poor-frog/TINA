@@ -213,6 +213,12 @@ describe("knowledgeFriendly helpers", () => {
     expect(describeAgentTool("mcp__tina-workspace__search_wiki").done).toBe("Searched Knowledge");
     expect(describeAgentTool("mcp__tina-workspace__read_wiki").done).toBe("Read page");
     expect(describeAgentTool("mcp__tina-workspace__update_wiki").kind).toBe("write");
+    expect(describeAgentTool("mcp__tina-workspace__patch_wiki").kind).toBe("write");
+    expect(describeAgentTool("patch_wiki").done).toBe("Updated page");
+    expect(describeAgentTool("list_entities")).toMatchObject({ kind: "read", done: "Listed Knowledge entities" });
+    expect(describeAgentTool("get_backlinks")).toMatchObject({ kind: "read", done: "Found linked references" });
+    expect(describeAgentTool("calculate")).toMatchObject({ kind: "tool", done: "Calculated" });
+    expect(describeAgentTool("current_datetime")).toMatchObject({ kind: "tool", done: "Checked date & time" });
     expect(describeAgentTool("FileChange").kind).toBe("write");
     expect(describeAgentTool("FileChange").done).toBe("Updated page");
     expect(describeAgentTool("mcp__tina-reach__reach_web_read").done).toBe("Read web page");
@@ -602,7 +608,7 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
     });
     expect(screen.queryByText(/Updated space · refreshed/i)).toBeNull();
 
-    // delete_wiki / move_wiki also trigger workspace refresh when finished without explicit commit event
+    // delete_wiki / patch_wiki / move_wiki also trigger workspace refresh when finished without explicit commit event
     const countTreeFetches = () =>
       (globalThis.fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls.filter((call) =>
         String(call[0]).includes("/api/workspace/tree"),
@@ -617,6 +623,18 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
     await waitFor(() => {
       expect(screen.getByText(/Đã xóa hồ sơ mẫu\./i)).toBeTruthy();
       expect(countTreeFetches()).toBeGreaterThan(treeCallsBeforeDelete);
+    });
+
+    const treeCallsBeforePatch = countTreeFetches();
+    mockStreamChatTurn.mockImplementationOnce(async (_req: unknown, cbs: ChatStreamCallbacks) => {
+      cbs.onTool?.("mcp__tina-workspace__patch_wiki");
+      cbs.onDelta("Đã cập nhật đoạn nội dung.");
+      return { sawVisibleOutput: true, terminal: true, aborted: false };
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Summarize space/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Đã cập nhật đoạn nội dung\./i)).toBeTruthy();
+      expect(countTreeFetches()).toBeGreaterThan(treeCallsBeforePatch);
     });
 
     // Timeout surfaces error + Retry instead of sticking on Thinking, and Stop before first token shows "Response stopped."

@@ -16,6 +16,7 @@ import {
 import { ChevronsRight } from "lucide-react";
 import { wikiAnswerIdFromSearch } from "../app/meetingRoute";
 import { WebIcon } from "./Icons";
+import { describeAgentTool } from "./AgentActivitySteps";
 import { WebAvatar } from "./Avatar";
 import { Markdown } from "../ui-kit/Markdown";
 import { computeSpeakerStats, formatTalkDuration } from "./SpeakerTalkTime";
@@ -2537,7 +2538,7 @@ export function MeetingDetailView({
             updateSkillState((cur) => ({
               text: cur?.text ?? "",
               loading: true,
-              status: op || "Analyzing meeting context…",
+              status: op ? describeAgentTool(op).active : "Analyzing meeting context…",
             }));
           },
           onCommit: () => undefined,

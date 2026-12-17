@@ -8,27 +8,42 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import json
+import math
 import os
 from pathlib import Path
+import posixpath
 import re
 import stat
-from typing import Iterable
+from typing import Any, Iterable
+import unicodedata
+from urllib.parse import unquote
 from uuid import uuid4
 
 MAX_BYTES = 32_000
 MAX_LIST_FILES = 100
 MAX_SEARCH_FILES = 200
+MAX_ENTITY_SCAN_FILES = 400
+MAX_TOTAL_SCAN_FILES = 800
 MAX_SEARCH_MATCHES = 12
+MAX_ENTITY_RESULTS = 100
+MAX_BACKLINK_RESULTS = 50
 MAX_PATH_LEN = 240
 MAX_TOOL_RESULT_TOTAL_CHARS = 140_000
 
-READ_TOOLS: tuple[str, ...] = ("list_wiki", "search_wiki", "read_wiki")
-WRITE_TOOLS: tuple[str, ...] = ("create_wiki", "update_wiki", "move_wiki", "delete_wiki")
+READ_TOOLS: tuple[str, ...] = ("list_wiki", "search_wiki", "read_wiki", "list_entities", "get_backlinks")
+WRITE_TOOLS: tuple[str, ...] = ("create_wiki", "update_wiki", "patch_wiki", "move_wiki", "delete_wiki")
 WRITE_TOOLS_SET = frozenset(WRITE_TOOLS)
 
 KNOWLEDGE_ROOTS = ("kg", "wiki", "notes", "sources", "concepts", "docs")
 GLOBAL_ROOTS = ("kg", "docs", "mail")
 ENTITY_RE = re.compile(r"^kg/entities/(?!(?:.*/)?(?:index|log)\.md$).+\.md$")
+_FRONTMATTER_RE = re.compile(r"\A---[ \t]*\n(?:(.*?)\n)??---[ \t]*(?:\n|\Z)", re.DOTALL)
+_FENCED_CODE_RE = re.compile(r"```.*?```|~~~.*?~~~", re.DOTALL)
+_INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
+_WIKILINK_RE = re.compile(r"\[\[([^\]|\n]+)(?:\|[^\]\n]*)?\]\]")
+_MDLINK_RE = re.compile(r"(?<!!)\[[^\]\n]+\]\(([^)\n]+)\)")
+_URI_SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
+_INT_STR_RE = re.compile(r"^[+-]?\d+$")
 CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
 CONTEXT_SENTINEL = "<!--tina:user-input-below-->"
 
@@ -151,6 +166,27 @@ WIKI_TOOLS: dict[str, dict] = {
         "optional": (),
         "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
     },
+    "list_entities": {
+        "description": (
+            "List structured Knowledge Graph entities under kg/entities/ with their type, id, title, "
+            "tags, and aliases across one workspace slug or '*' for all authorized workspaces. "
+            "Optionally filter by entity_type (e.g. person, company, meeting, task, project) and/or query."
+        ),
+        "required": (),
+        "optional": ("workspace", "entity_type", "query", "limit"),
+        "param_types": {"limit": "integer"},
+        "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
+    },
+    "get_backlinks": {
+        "description": (
+            "Find Markdown pages across authorized workspaces that reference a target entity or page "
+            "via [[wikilinks]] (matching title, aliases, or slug) or relative Markdown links."
+        ),
+        "required": ("target",),
+        "optional": ("workspace", "limit"),
+        "param_types": {"limit": "integer"},
+        "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
+    },
     "create_wiki": {
         "description": (
             "Create a new Markdown page under kg/, wiki/, notes/, sources/, concepts/, or docs/ "
@@ -165,10 +201,23 @@ WIKI_TOOLS: dict[str, dict] = {
         "description": (
             "Update an existing Markdown page under kg/, wiki/, notes/, sources/, concepts/, or docs/ "
             "in a writable workspace. Use mode='append' to add content or mode='replace' to rewrite "
-            "the full page (call read_wiki first before replace). Never use update_wiki to delete."
+            "the full page (call read_wiki first before replace). Prefer patch_wiki for targeted edits. "
+            "Never use update_wiki to delete."
         ),
         "required": ("workspace", "path", "mode", "text"),
         "optional": (),
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
+    },
+    "patch_wiki": {
+        "description": (
+            "Apply a targeted search-and-replace edit to an existing Markdown page under "
+            "kg/, wiki/, notes/, sources/, concepts/, docs/, or README.md in a writable workspace "
+            "without rewriting the entire file. By default old_text must match exactly once unless "
+            "replace_all=true. Call read_wiki first to verify exact text."
+        ),
+        "required": ("workspace", "path", "old_text", "new_text"),
+        "optional": ("replace_all",),
+        "param_types": {"replace_all": "boolean"},
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     },
     "move_wiki": {
@@ -195,18 +244,66 @@ WIKI_TOOLS: dict[str, dict] = {
 def tool_input_schema(name: str) -> dict:
     """Return the JSON Schema for a built-in wiki tool."""
     spec = WIKI_TOOLS[name]
+    param_types = spec.get("param_types") or {}
     properties: dict[str, dict] = {}
     for key in (*spec["required"], *spec["optional"]):
         if key == "mode":
             properties[key] = {"type": "string", "enum": ["append", "replace"]}
         else:
-            properties[key] = {"type": "string"}
+            properties[key] = {"type": param_types.get(key, "string")}
     return {
         "type": "object",
         "properties": properties,
         "required": list(spec["required"]),
         "additionalProperties": False,
     }
+
+
+def validate_wiki_tool_args(name: str, args: object) -> dict[str, Any]:
+    """Validate and normalize argument names and primitive types for a wiki tool call."""
+    spec = WIKI_TOOLS.get(name)
+    if spec is None or not isinstance(args, dict):
+        raise ValueError("Unknown workspace tool or invalid arguments.")
+    required_keys = set(spec["required"])
+    allowed_keys = required_keys | set(spec["optional"])
+    if not set(args).issubset(allowed_keys):
+        raise ValueError("Unexpected workspace tool argument.")
+    # Strip None on optional keys so direct callers match ToolRouter/MCP behavior; required keys stay strict.
+    cleaned = {k: v for k, v in args.items() if v is not None or k in required_keys}
+    if not required_keys.issubset(cleaned) or any(cleaned.get(k) is None for k in required_keys):
+        missing = ", ".join(sorted(k for k in required_keys if k not in cleaned or cleaned.get(k) is None))
+        raise ValueError(f"Missing required argument(s): {missing}.")
+    param_types = spec.get("param_types") or {}
+    normalized: dict[str, Any] = {}
+    for key, val in cleaned.items():
+        expected = param_types.get(key, "string")
+        if expected == "string":
+            if not isinstance(val, str):
+                raise ValueError(f"Workspace tool argument '{key}' must be a string.")
+            if key not in required_keys and val.strip().lower() in ("null", "none") and key == "workspace":
+                continue
+            normalized[key] = val
+        elif expected == "boolean":
+            if isinstance(val, bool):
+                normalized[key] = val
+            elif isinstance(val, str) and val.strip().lower() in ("true", "false"):
+                normalized[key] = val.strip().lower() == "true"
+            else:
+                raise ValueError(f"Workspace tool argument '{key}' must be a boolean.")
+        elif expected == "integer":
+            if isinstance(val, bool):
+                raise ValueError(f"Workspace tool argument '{key}' must be an integer.")
+            if isinstance(val, int):
+                normalized[key] = val
+            elif isinstance(val, float) and math.isfinite(val) and val.is_integer():
+                normalized[key] = int(val)
+            elif isinstance(val, str) and _INT_STR_RE.fullmatch(val.strip()):
+                normalized[key] = int(val.strip())
+            elif isinstance(val, str) and not val.strip() and key not in required_keys:
+                continue
+            else:
+                raise ValueError(f"Workspace tool argument '{key}' must be an integer.")
+    return normalized
 
 
 def select_workspace_tools(allowed: Iterable[str], *, read_only: bool) -> list[str]:
@@ -406,20 +503,20 @@ def validate_entity_frontmatter(relative: str, text: str) -> None:
     if not ENTITY_RE.match(relative):
         return
     normalized = text.replace("\r\n", "\n")
-    if not normalized.startswith("---\n"):
+    if not re.match(r"\A---[ \t]*\n", normalized):
         raise ValueError(
             f"Invalid entity frontmatter for '{relative}': files under kg/entities/ must start with YAML "
             "frontmatter ('---') containing non-empty string fields 'type', 'id', and 'title'."
         )
-    end = normalized.find("\n---", 4)
-    if end == -1:
+    match = _FRONTMATTER_RE.match(normalized)
+    if match is None:
         raise ValueError(
             f"Invalid entity frontmatter for '{relative}': closing '---' delimiter is missing."
         )
     import yaml
 
     try:
-        frontmatter = yaml.safe_load(normalized[4:end])
+        frontmatter = yaml.safe_load(match.group(1) or "")
     except Exception as exc:
         raise ValueError(f"Invalid YAML frontmatter for '{relative}': {str(exc).splitlines()[0][:120]}") from exc
     if not isinstance(frontmatter, dict):
@@ -476,6 +573,20 @@ def iter_workspace_files(mount: dict, *, limit: int, prefix: str = "") -> list[t
     def matches_prefix(rel: str) -> bool:
         return not prefix or rel.startswith(prefix) or rel.startswith(f"kg/{prefix}")
 
+    def dir_can_match(rel_dir: str) -> bool:
+        if not prefix:
+            return True
+        dir_slash = f"{rel_dir}/"
+        kg_prefix = f"kg/{prefix}"
+        return (
+            prefix.startswith(dir_slash)
+            or dir_slash.startswith(prefix)
+            or rel_dir == prefix
+            or kg_prefix.startswith(dir_slash)
+            or dir_slash.startswith(kg_prefix)
+            or rel_dir == kg_prefix
+        )
+
     def walk_dir(cur: Path, depth: int) -> None:
         if depth > 8 or len(found) >= limit:
             return
@@ -492,7 +603,9 @@ def iter_workspace_files(mount: dict, *, limit: int, prefix: str = "") -> list[t
                 if entry.is_symlink():
                     continue
                 if entry.is_dir(follow_symlinks=False):
-                    walk_dir(Path(entry.path), depth + 1)
+                    rel_dir = Path(entry.path).relative_to(root).as_posix()
+                    if dir_can_match(rel_dir):
+                        walk_dir(Path(entry.path), depth + 1)
                 elif entry.is_file(follow_symlinks=False) and entry.name.endswith(".md"):
                     rel = Path(entry.path).relative_to(root).as_posix()
                     if matches_prefix(rel) and is_allowed_wiki_path(rel, is_global=is_global, writing=False):
@@ -506,12 +619,13 @@ def iter_workspace_files(mount: dict, *, limit: int, prefix: str = "") -> list[t
         try:
             if item.is_symlink() or not item.exists():
                 continue
+            rel_item = item.relative_to(root).as_posix()
             if item.is_file():
-                rel = item.relative_to(root).as_posix()
-                if matches_prefix(rel) and is_allowed_wiki_path(rel, is_global=is_global, writing=False):
-                    found.append((rel, item))
+                if matches_prefix(rel_item) and is_allowed_wiki_path(rel_item, is_global=is_global, writing=False):
+                    found.append((rel_item, item))
             elif item.is_dir():
-                walk_dir(item, 0)
+                if dir_can_match(rel_item):
+                    walk_dir(item, 0)
         except OSError:
             continue
     return found
@@ -557,6 +671,125 @@ def read_regular_file(directory: int, filename: str, *, max_bytes: int = MAX_BYT
     return data.decode("utf-8", errors="replace")
 
 
+def _fold_text(raw: str) -> str:
+    """Fold case and Vietnamese/Unicode diacritics (đ/Đ -> d) for reliable cross-language lookup."""
+    replaced = raw.replace("đ", "d").replace("Đ", "d")
+    decomposed = unicodedata.normalize("NFD", replaced)
+    stripped = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+    return stripped.lower()
+
+
+def _fold_key(raw: str) -> str:
+    """Normalize an entity title, alias, or filename stem into a comparable slug key."""
+    return re.sub(r"[^a-z0-9]+", "-", _fold_text(raw)).strip("-")
+
+
+def _parse_frontmatter_dict(text: str) -> dict[str, Any]:
+    """Best-effort YAML frontmatter mapping extraction (returns {} when absent or invalid)."""
+    normalized = text.replace("\r\n", "\n")
+    match = _FRONTMATTER_RE.match(normalized)
+    if match is None:
+        return {}
+    import yaml
+
+    try:
+        parsed = yaml.safe_load(match.group(1) or "")
+    except Exception:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _strip_frontmatter(text: str) -> str:
+    normalized = text.replace("\r\n", "\n")
+    match = _FRONTMATTER_RE.match(normalized)
+    if match is None:
+        return normalized
+    return normalized[match.end() :]
+
+
+def _mask_code_spans(body: str) -> str:
+    """Replace fenced and inline code spans with spaces of equal length so match offsets stay aligned."""
+    masked = _FENCED_CODE_RE.sub(lambda m: " " * len(m.group(0)), body)
+    return _INLINE_CODE_RE.sub(lambda m: " " * len(m.group(0)), masked)
+
+
+def _extract_md_link_href(raw_dest: str) -> str:
+    """Extract the unquoted relative destination from a Markdown link target, rejecting external URI schemes."""
+    dest = raw_dest.strip()
+    if not dest:
+        return ""
+    if dest.startswith("<") and ">" in dest:
+        dest = dest[1 : dest.index(">")].strip()
+    else:
+        # Strip optional link title: `[label](path/to/file.md "Title")`.
+        dest = dest.split()[0]
+    if not dest or _URI_SCHEME_RE.match(dest):
+        return ""
+    dest = dest.split("#", 1)[0].split("?", 1)[0].strip()
+    if not dest:
+        return ""
+    return unquote(dest)
+
+
+def _resolve_md_href(current_rel: str, href: str) -> str:
+    """Resolve a relative Markdown link against ``current_rel`` without escaping above workspace root."""
+    if href.startswith("/"):
+        norm = posixpath.normpath(href.lstrip("/"))
+    else:
+        base_dir = posixpath.dirname(current_rel)
+        norm = posixpath.normpath(posixpath.join(base_dir, href)) if base_dir else posixpath.normpath(href)
+    if norm in ("", ".") or norm == ".." or norm.startswith("../"):
+        return ""
+    return norm
+
+
+def _extract_entity_record(slug: str, rel: str, head: str) -> dict[str, Any]:
+    fm = _parse_frontmatter_dict(head)
+    parts = rel.split("/")
+    folder_type = parts[2] if len(parts) >= 4 and parts[0] == "kg" and parts[1] == "entities" else ""
+    raw_type = fm.get("type")
+    entity_type = raw_type.strip().lower() if isinstance(raw_type, str) and raw_type.strip() else folder_type.lower()
+    raw_id = fm.get("id")
+    entity_id = raw_id.strip() if isinstance(raw_id, str) and raw_id.strip() else Path(rel).stem
+    raw_title = fm.get("title")
+    title = raw_title.strip()[:120] if isinstance(raw_title, str) and raw_title.strip() else extract_title(head, rel)
+    raw_tags = fm.get("tags")
+    tags = [t.strip()[:60] for t in raw_tags if isinstance(t, str) and t.strip()][:12] if isinstance(raw_tags, list) else []
+    raw_aliases = fm.get("aliases")
+    aliases = (
+        [a.strip()[:120] for a in raw_aliases if isinstance(a, str) and a.strip()][:12]
+        if isinstance(raw_aliases, list)
+        else []
+    )
+    record: dict[str, Any] = {
+        "workspace": slug,
+        "path": rel,
+        "type": entity_type or "entity",
+        "id": entity_id,
+        "title": title,
+    }
+    if tags:
+        record["tags"] = tags
+    if aliases:
+        record["aliases"] = aliases
+    return record
+
+
+def _atomic_replace_wiki_file(directory: int, filename: str, data: bytes) -> None:
+    tmp_name = f".tina-tmp-{uuid4().hex}"
+    fd = os.open(tmp_name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+        os.replace(tmp_name, filename, src_dir_fd=directory, dst_dir_fd=directory)
+    except BaseException:
+        try:
+            os.unlink(tmp_name, dir_fd=directory)
+        except OSError:
+            pass
+        raise
+
+
 def execute_wiki_tool(
     mounts: dict[str, dict],
     name: str,
@@ -565,18 +798,8 @@ def execute_wiki_tool(
     *,
     external_taint: bool = False,
 ) -> dict:
-    """Execute one of the 7 bounded Knowledge Wiki tools over authorized mounts."""
-    spec = WIKI_TOOLS.get(name)
-    if spec is None or not isinstance(args, dict):
-        raise ValueError("Unknown workspace tool or invalid arguments.")
-    allowed_keys = set(spec["required"]) | set(spec["optional"])
-    if not set(args).issubset(allowed_keys):
-        raise ValueError("Unexpected workspace tool argument.")
-    if not set(spec["required"]).issubset(args):
-        missing = ", ".join(sorted(set(spec["required"]) - set(args)))
-        raise ValueError(f"Missing required argument(s): {missing}.")
-    if any(not isinstance(val, str) for val in args.values()):
-        raise ValueError("Workspace tool arguments must be strings.")
+    """Execute one of the bounded Knowledge Wiki tools over authorized mounts."""
+    args = validate_wiki_tool_args(name, args)
     if name == "list_wiki":
         resolved = resolve_mount(mounts, args.get("workspace"))
         if resolved is None:
@@ -601,6 +824,253 @@ def execute_wiki_tool(
             "workspace": slug,
             "writable": bool(mount.get("write") is True and mount.get("role") != "global"),
             "files": items,
+            "truncated": truncated,
+        }
+
+    if name == "list_entities":
+        target_slug = str(args.get("workspace") or "*").strip() or "*"
+        if target_slug == "*":
+            search_mounts = list(mounts.items())
+        else:
+            resolved = resolve_mount(mounts, target_slug)
+            if resolved is None:
+                available = ", ".join(sorted(mounts))
+                raise ValueError(f"Use an authorized workspace slug ({available}) or '*'.")
+            search_mounts = [resolved]
+            target_slug = resolved[0]
+
+        type_filter = str(args.get("entity_type") or "").strip().lower()
+        query = str(args.get("query") or "").strip()
+        if len(query) > 200:
+            raise ValueError("Provide a short entity filter query (<= 200 chars).")
+        query_terms = [t for t in re.split(r"\s+", _fold_text(query)) if t]
+        raw_limit = args.get("limit")
+        limit = 50 if raw_limit is None else max(1, min(MAX_ENTITY_RESULTS, int(raw_limit)))
+
+        entities: list[dict[str, Any]] = []
+        counts_by_type: dict[str, int] = {}
+        total_matched = 0
+        scan_truncated = False
+        remaining_scan = MAX_TOTAL_SCAN_FILES
+
+        for slug, mount in search_mounts:
+            if remaining_scan <= 0:
+                scan_truncated = True
+                break
+            mount_cap = min(MAX_ENTITY_SCAN_FILES, remaining_scan)
+            scanned = iter_workspace_files(mount, limit=mount_cap + 1, prefix="kg/entities/")
+            if len(scanned) > mount_cap:
+                scan_truncated = True
+                scanned = scanned[:mount_cap]
+            remaining_scan -= len(scanned)
+            for rel, _full_path in scanned:
+                if not ENTITY_RE.match(rel):
+                    continue
+                try:
+                    with wiki_parent(mount["path"], rel) as (directory, file):
+                        head = read_regular_file_head(directory, file, max_bytes=4096)
+                except (OSError, ValueError):
+                    continue
+                record = _extract_entity_record(slug, rel, head)
+                if type_filter and record["type"] != type_filter:
+                    continue
+                if query_terms:
+                    haystack = _fold_text(
+                        " ".join([
+                            record["title"],
+                            record["id"],
+                            record["path"],
+                            *record.get("aliases", []),
+                            *record.get("tags", []),
+                        ])
+                    )
+                    if not all(term in haystack for term in query_terms):
+                        continue
+                total_matched += 1
+                counts_by_type[record["type"]] = counts_by_type.get(record["type"], 0) + 1
+                if len(entities) < limit:
+                    entities.append(record)
+
+        return {
+            "workspace": target_slug,
+            "entity_type": type_filter or None,
+            "total_matched": total_matched,
+            "counts_by_type": dict(sorted(counts_by_type.items())),
+            "entities": entities,
+            "truncated": scan_truncated or total_matched > len(entities),
+        }
+
+    if name == "get_backlinks":
+        raw_target = str(args.get("target") or "").strip()
+        if not raw_target or len(raw_target) > 240:
+            raise ValueError("Provide a non-empty target entity name, wikilink, or relative path.")
+        target_slug = str(args.get("workspace") or "*").strip() or "*"
+        if target_slug == "*":
+            search_mounts = list(mounts.items())
+        else:
+            resolved = resolve_mount(mounts, target_slug)
+            if resolved is None:
+                available = ", ".join(sorted(mounts))
+                raise ValueError(f"Use an authorized workspace slug ({available}) or '*'.")
+            search_mounts = [resolved]
+            target_slug = resolved[0]
+
+        raw_limit = args.get("limit")
+        limit = 25 if raw_limit is None else max(1, min(MAX_BACKLINK_RESULTS, int(raw_limit)))
+
+        cleaned_target = raw_target
+        if cleaned_target.startswith("[[") and cleaned_target.endswith("]]"):
+            cleaned_target = cleaned_target[2:-2].strip()
+        if "|" in cleaned_target:
+            cleaned_target = cleaned_target.split("|", 1)[0].strip()
+        if "#" in cleaned_target:
+            cleaned_target = cleaned_target.split("#", 1)[0].strip()
+
+        seed_keys: set[str] = set()
+        seed_paths: set[str] = set()
+        base_key = _fold_key(cleaned_target)
+        if base_key:
+            seed_keys.add(base_key)
+        norm_rel_target = posixpath.normpath(cleaned_target.lstrip("/")) if cleaned_target else ""
+        if norm_rel_target in (".", "..") or norm_rel_target.startswith("../"):
+            norm_rel_target = ""
+        if norm_rel_target.endswith(".md"):
+            seed_paths.add(norm_rel_target.lower())
+            stem_key = _fold_key(Path(norm_rel_target).stem)
+            if stem_key:
+                seed_keys.add(stem_key)
+
+        frozen_seed_keys = frozenset(seed_keys)
+        frozen_seed_paths = frozenset(seed_paths)
+        target_keys: set[str] = set(frozen_seed_keys)
+        target_paths: set[str] = set(frozen_seed_paths)
+
+        # Resolve matching entity metadata across ALL authorized mounts without mutating match seeds mid-loop.
+        self_files: set[tuple[str, str]] = set()
+        resolved_targets: list[dict[str, str]] = []
+        remaining_entity_scan = MAX_TOTAL_SCAN_FILES
+        for slug, mount in mounts.items():
+            if remaining_entity_scan <= 0:
+                break
+            mount_cap = min(MAX_ENTITY_SCAN_FILES, remaining_entity_scan)
+            entity_files = iter_workspace_files(mount, limit=mount_cap, prefix="kg/entities/")
+            remaining_entity_scan -= len(entity_files)
+            for rel, _full_path in entity_files:
+                if not ENTITY_RE.match(rel):
+                    continue
+                try:
+                    with wiki_parent(mount["path"], rel) as (directory, file):
+                        head = read_regular_file_head(directory, file, max_bytes=4096)
+                except (OSError, ValueError):
+                    continue
+                rec = _extract_entity_record(slug, rel, head)
+                cand_keys = {
+                    k for k in (
+                        _fold_key(rec["title"]),
+                        _fold_key(rec["id"]),
+                        _fold_key(Path(rel).stem),
+                        *(_fold_key(a) for a in rec.get("aliases", [])),
+                    )
+                    if k
+                }
+                if rel.lower() in frozen_seed_paths or bool(frozen_seed_keys & cand_keys):
+                    self_files.add((slug, rel.lower()))
+                    target_paths.add(rel.lower())
+                    target_keys.update(cand_keys)
+                    resolved_targets.append({"workspace": slug, "path": rel, "title": rec["title"]})
+
+        # For non-entity path targets, scope self-exclusion to the requested workspace (or exact path).
+        if not self_files and norm_rel_target.endswith(".md"):
+            if target_slug != "*":
+                self_files.add((target_slug, norm_rel_target.lower()))
+            else:
+                for slug, _mount in search_mounts:
+                    self_files.add((slug, norm_rel_target.lower()))
+
+        if not target_keys and not target_paths:
+            raise ValueError("Target did not contain any searchable characters.")
+
+        backlinks: list[dict[str, Any]] = []
+        truncated = False
+        remaining_content_scan = MAX_TOTAL_SCAN_FILES
+        for slug, mount in search_mounts:
+            if remaining_content_scan <= 0:
+                truncated = True
+                break
+            mount_cap = min(MAX_SEARCH_FILES, remaining_content_scan)
+            scanned_files = iter_workspace_files(mount, limit=mount_cap + 1)
+            if len(scanned_files) > mount_cap:
+                truncated = True
+                scanned_files = scanned_files[:mount_cap]
+            remaining_content_scan -= len(scanned_files)
+            for rel, _full_path in scanned_files:
+                if (slug, rel.lower()) in self_files:
+                    continue
+                try:
+                    with wiki_parent(mount["path"], rel) as (directory, file):
+                        content = read_regular_file(directory, file, max_bytes=MAX_BYTES)
+                except (OSError, ValueError):
+                    continue
+                body = _strip_frontmatter(content)
+                scan_body = _mask_code_spans(body)
+                matched_links: list[str] = []
+                first_pos: int | None = None
+
+                for m in _WIKILINK_RE.finditer(scan_body):
+                    link_target = m.group(1).split("#", 1)[0].strip()
+                    lk = _fold_key(link_target)
+                    if lk and lk in target_keys:
+                        if first_pos is None:
+                            first_pos = m.start()
+                        if m.group(0) not in matched_links:
+                            matched_links.append(m.group(0))
+
+                for m in _MDLINK_RE.finditer(scan_body):
+                    href = _extract_md_link_href(m.group(1))
+                    if not href or not href.lower().endswith(".md"):
+                        continue
+                    resolved_href = _resolve_md_href(rel, href).lower()
+                    direct_href = posixpath.normpath(href.lstrip("/")).lower()
+                    matched = False
+                    if target_paths:
+                        matched = (
+                            (bool(resolved_href) and resolved_href in target_paths)
+                            or direct_href in target_paths
+                        )
+                    else:
+                        href_stem = _fold_key(Path(href).stem)
+                        matched = bool(href_stem and href_stem in target_keys)
+                    if matched:
+                        if first_pos is None:
+                            first_pos = m.start()
+                        if href not in matched_links:
+                            matched_links.append(href)
+
+                if not matched_links:
+                    continue
+                if len(backlinks) >= limit:
+                    truncated = True
+                    break
+                title = extract_title(content, rel)
+                pos = first_pos if first_pos is not None else 0
+                start = max(0, pos - 60)
+                snippet = re.sub(r"\s+", " ", body[start : pos + 180]).strip()
+                backlinks.append({
+                    "workspace": slug,
+                    "path": rel,
+                    "title": title,
+                    "links": matched_links[:5],
+                    "snippet": snippet,
+                })
+            if truncated and len(backlinks) >= limit:
+                break
+
+        return {
+            "target": raw_target,
+            "workspace": target_slug,
+            "resolved_targets": resolved_targets[:10],
+            "total": len(backlinks),
+            "backlinks": backlinks,
             "truncated": truncated,
         }
 
@@ -677,7 +1147,7 @@ def execute_wiki_tool(
             try:
                 fd = os.open(file, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600, dir_fd=directory)
             except FileExistsError as exc:
-                raise ValueError(f"Wiki file already exists: {relative}. Use update_wiki to edit it.") from exc
+                raise ValueError(f"Wiki file already exists: {relative}. Use update_wiki or patch_wiki to edit it.") from exc
             with os.fdopen(fd, "wb") as stream:
                 stream.write(data)
             return {"created": relative, "workspace": mount["slug"], "bytes": len(data)}
@@ -704,19 +1174,64 @@ def execute_wiki_tool(
                 data = updated_text.encode("utf-8")
                 if not data or len(data) > MAX_BYTES:
                     raise ValueError("Updated Wiki file is empty or exceeds size limit.")
-                tmp_name = f".tina-tmp-{uuid4().hex}"
-                fd = os.open(tmp_name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600, dir_fd=directory)
-                try:
-                    with os.fdopen(fd, "wb") as stream:
-                        stream.write(data)
-                    os.replace(tmp_name, file, src_dir_fd=directory, dst_dir_fd=directory)
-                except BaseException:
-                    try:
-                        os.unlink(tmp_name, dir_fd=directory)
-                    except OSError:
-                        pass
-                    raise
+                _atomic_replace_wiki_file(directory, file, data)
                 return {"updated": relative, "workspace": mount["slug"], "mode": mode, "bytes": len(data)}
+        except FileNotFoundError as exc:
+            raise ValueError(f"Wiki file not found: {relative}") from exc
+
+    if name == "patch_wiki":
+        assert relative is not None
+        old_text = str(args["old_text"]).replace("\r\n", "\n")
+        new_text = str(args["new_text"]).replace("\r\n", "\n")
+        replace_all = bool(args.get("replace_all", False))
+        if not old_text:
+            raise ValueError("old_text must be a non-empty string.")
+        if old_text == new_text:
+            raise ValueError("old_text and new_text are identical; nothing to change.")
+        new_bytes = len(new_text.encode("utf-8"))
+        if new_bytes > MAX_BYTES:
+            raise ValueError("Patched Wiki file exceeds size limit.")
+        old_bytes = len(old_text.encode("utf-8"))
+        try:
+            with wiki_parent(mount["path"], relative, create_dirs=False) as (directory, file):
+                raw_existing = read_regular_file(directory, file)
+                had_crlf = "\r\n" in raw_existing and "\n" not in raw_existing.replace("\r\n", "")
+                existing = raw_existing.replace("\r\n", "\n")
+                occurrences = existing.count(old_text)
+                if occurrences == 0:
+                    raise ValueError(
+                        f"old_text was not found in '{relative}'. Call read_wiki first and copy the exact text to replace."
+                    )
+                if occurrences > 1 and not replace_all:
+                    raise ValueError(
+                        f"old_text matched {occurrences} times in '{relative}'. Provide more surrounding context "
+                        "to match uniquely, or pass replace_all=true."
+                    )
+                replaced_count = occurrences if replace_all else 1
+                # Pre-check projected UTF-8 size BEFORE .replace() to prevent multi-GB memory amplification.
+                existing_bytes = len(existing.encode("utf-8"))
+                if existing_bytes + replaced_count * (new_bytes - old_bytes) > MAX_BYTES:
+                    raise ValueError("Patched Wiki file exceeds size limit.")
+                if replace_all:
+                    updated_text = existing.replace(old_text, new_text)
+                else:
+                    updated_text = existing.replace(old_text, new_text, 1)
+                if not updated_text.strip():
+                    raise ValueError("Patched Wiki file would be empty. Use delete_wiki if you want to delete a page.")
+                if not updated_text.endswith("\n"):
+                    updated_text += "\n"
+                validate_entity_frontmatter(relative, updated_text)
+                final_text = updated_text.replace("\n", "\r\n") if had_crlf else updated_text
+                data = final_text.encode("utf-8")
+                if len(data) > MAX_BYTES:
+                    raise ValueError("Patched Wiki file exceeds size limit.")
+                _atomic_replace_wiki_file(directory, file, data)
+                return {
+                    "patched": relative,
+                    "workspace": mount["slug"],
+                    "replacements": replaced_count,
+                    "bytes": len(data),
+                }
         except FileNotFoundError as exc:
             raise ValueError(f"Wiki file not found: {relative}") from exc
 
@@ -815,6 +1330,18 @@ def fit_tool_result(value: dict, remaining_chars: int) -> tuple[dict, int, bool]
         while files and len(json.dumps({**trimmed, "files": files}, ensure_ascii=False)) > remaining_chars:
             files.pop()
         trimmed["files"] = files
+    elif isinstance(trimmed.get("entities"), list):
+        entities = list(trimmed["entities"])
+        while entities and len(json.dumps({**trimmed, "entities": entities}, ensure_ascii=False)) > remaining_chars:
+            entities.pop()
+        trimmed["entities"] = entities
+    elif isinstance(trimmed.get("backlinks"), list):
+        backlinks = list(trimmed["backlinks"])
+        while backlinks and len(json.dumps({**trimmed, "backlinks": backlinks}, ensure_ascii=False)) > remaining_chars:
+            backlinks.pop()
+        trimmed["backlinks"] = backlinks
+        if "total" in trimmed:
+            trimmed["total"] = len(backlinks)
     else:
         # Generic fallback for arbitrary external MCP dict payloads (e.g. {"data": "..."}).
         allowance = max(256, remaining_chars - 128)

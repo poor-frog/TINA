@@ -10,7 +10,8 @@ OpenAI/Anthropic endpoints.
   `preflight`, `run_turn`), streaming frozen `UnitEvent`s (`message-delta`, `tool-call`, `tool-result`,
   `done`), enforcing wall-clock turn timeout, structured `output_schema` + 1-shot validation repair,
   and zero-tool `voice_sandbox` isolation.
-- **`tools.py` (`ToolRouter`)** — executes the 7 Knowledge Wiki tools (`llm/workspace_tools.py`) and
+- **`tools.py` (`ToolRouter`)** — executes the 10 Knowledge Wiki tools (`llm/workspace_tools.py`),
+  2 pure deterministic utility tools (`llm/utility_tools.py`: `calculate`, `current_datetime`), and
   4 public retrieval tools (`llm/agent_reach.py`) in-process, enforces fail-closed `taint_guard`
   across read-only and writable turns, write quotas, output character budgets, and secret redaction.
 - **`mcp_client.py` (`McpClientPool`)** — minimal stdio + HTTP JSON-RPC 2.0 MCP client for external

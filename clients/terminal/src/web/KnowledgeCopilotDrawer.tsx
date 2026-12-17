@@ -78,7 +78,16 @@ function makeSessionId(slug?: string): string {
   return `kb-${safe}-${Date.now().toString(36)}`;
 }
 
-const KNOWLEDGE_WRITE_TOOLS = new Set(["create_wiki", "update_wiki", "delete_wiki", "move_wiki", "Write", "Edit", "FileChange"]);
+const KNOWLEDGE_WRITE_TOOLS = new Set([
+  "create_wiki",
+  "update_wiki",
+  "patch_wiki",
+  "delete_wiki",
+  "move_wiki",
+  "Write",
+  "Edit",
+  "FileChange",
+]);
 
 function toolPhaseLabel(tool: string): string {
   switch (normalizeAgentToolName(tool)) {
@@ -91,10 +100,15 @@ function toolPhaseLabel(tool: string): string {
     case "read_wiki":
     case "Read":
       return "Reading page…";
+    case "list_entities":
+      return "Listing entities…";
+    case "get_backlinks":
+      return "Finding references…";
     case "create_wiki":
     case "Write":
       return "Creating page in Knowledge…";
     case "update_wiki":
+    case "patch_wiki":
     case "Edit":
     case "FileChange":
       return "Updating page in Knowledge…";
@@ -102,6 +116,10 @@ function toolPhaseLabel(tool: string): string {
       return "Deleting page in Knowledge…";
     case "move_wiki":
       return "Moving page in Knowledge…";
+    case "calculate":
+      return "Calculating…";
+    case "current_datetime":
+      return "Checking date & time…";
     case "reach_web_search":
     case "WebSearch":
       return "Searching the web…";

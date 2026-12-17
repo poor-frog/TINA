@@ -94,10 +94,20 @@ def test_unified_bedrock_blocks_reach_and_writes_on_empty_grant_or_untrusted_tri
     assert "reach_web_search" not in captured_tools[-1]
     assert "read_wiki" in captured_tools[-1]
 
-    # 3. Untrusted event trigger -> NO write tools and NO reach tools
+    # 3. Untrusted event trigger -> NO write tools and NO reach tools (only read + pure deterministic utilities)
     monkeypatch.setenv("TINA_UNIT_TRIGGER", "event")
     list(harness.run_turn(ws, "<!--tina:user-input-below-->hi", allowed_tools=("Read", "Write", "Edit"), model="amazon.nova-lite-v1:0"))
-    assert captured_tools[-1] == ["list_wiki", "search_wiki", "read_wiki"]
+    assert captured_tools[-1] == [
+        "list_wiki",
+        "search_wiki",
+        "read_wiki",
+        "list_entities",
+        "get_backlinks",
+        "calculate",
+        "current_datetime",
+    ]
+    assert "patch_wiki" not in captured_tools[-1]
+    assert "reach_web_search" not in captured_tools[-1]
     monkeypatch.setenv("TINA_UNIT_TRIGGER", "message")
 
     # 4. Fail-closed taint BEFORE reach_query executes (even when reach_query raises)

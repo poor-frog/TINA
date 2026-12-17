@@ -132,6 +132,7 @@ class OpenAIResponsesTransport:
                     "name": t.name,
                     "description": t.description,
                     "parameters": t.parameters,
+                    "strict": False,
                 }
                 for t in tools
             ]

@@ -16,19 +16,19 @@ from llm import render_citations, web_sources
 
 
 def _tool_op(name: str) -> dict:
-    """Classify a claude tool name into one of the terminal's op labels (read/search/edit/git/web/tool).
-    Mirrors the frontend ``toolOp`` so the loaded history reads the same as a live turn."""
+    """Classify a tool name into one of the terminal's op labels (read/search/edit/git/web/tool).
+    Mirrors ``llm/unified/tools.py:_classify_op_label`` and the frontend so reloaded history matches live turns."""
     t = (name or "").lower()
-    if any(k in t for k in ("read", "cat", "open", "list")) and "edit" not in t:
-        label = "read"
-    elif any(k in t for k in ("search", "grep", "find", "glob")):
-        label = "search"
-    elif any(k in t for k in ("edit", "write", "append", "create", "update", "delete", "move")):
+    if any(k in t for k in ("web", "fetch", "http", "reach")):
+        label = "web"
+    elif any(k in t for k in ("edit", "write", "append", "create", "update", "patch", "delete", "move")):
         label = "edit"
+    elif any(k in t for k in ("search", "grep", "find", "glob", "backlink")):
+        label = "search"
+    elif any(k in t for k in ("read", "cat", "open", "list")) and "edit" not in t:
+        label = "read"
     elif any(k in t for k in ("git", "commit")):
         label = "git"
-    elif any(k in t for k in ("web", "fetch", "http")):
-        label = "web"
     else:
         label = "tool"
     return {"label": label}
@@ -727,7 +727,11 @@ class WorkspaceReader:
                 cur_agent["text"] += _block_text(content)
                 for b in content:
                     if isinstance(b, dict) and b.get("type") == "tool_use":
-                        cur_agent["ops"].append(_tool_op(b.get("name", "")))
+                        tname = str(b.get("name") or "")
+                        op_rec = _tool_op(tname)
+                        if tname:
+                            op_rec["tool"] = tname
+                        cur_agent["ops"].append(op_rec)
             # all other line kinds (queue-operation/last-prompt/custom-title/mode/attachment/system …) are meta — skip
         flush_agent()
         return turns

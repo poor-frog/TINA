@@ -21,16 +21,19 @@ import { ASK_CHAT_EVENT, ONBOARDING_KICKOFF_MARK, ONBOARDING_SEED_EVENT, ONBOARD
 
 /** classify a tool name into one of the op icons so the operation line reads at a glance */
 function toolOp(tool: string): Op {
-  const t = tool.toLowerCase();
+  const normalized = tool.trim().replace(/^mcp__(?:tina[-_](?:workspace|reach))__/i, "");
+  const t = normalized.toLowerCase();
   // verb-first labels: the op line reads as what the agent is DOING, not an internal tool name
-  const [icon, verb] = /read|cat|open/.test(t) ? [opIcon.read, "Reading"]
-    : /glob|search|grep|find|ls\b/.test(t) ? [opIcon.search, "Searching"]
-    : /edit|write|append/.test(t) ? [opIcon.edit, "Writing"]
+  const [icon, verb] = /web|fetch|http|reach/.test(t) ? [opIcon.web, "Browsing"]
+    : /edit|write|append|create|update|patch|delete|move/.test(t) ? [opIcon.edit, "Writing"]
+    : /glob|search|grep|find|backlink|ls\b/.test(t) ? [opIcon.search, "Searching"]
+    : /read|cat|open|list/.test(t) ? [opIcon.read, "Reading"]
     : /git|commit/.test(t) ? [opIcon.git, "Committing"]
-    : /web|fetch|http/.test(t) ? [opIcon.web, "Browsing"]
+    : /calculate/.test(t) ? [opIcon.tool, "Calculating"]
+    : /datetime/.test(t) ? [opIcon.tool, "Checking time"]
     : /bash|exec|run/.test(t) ? [opIcon.tool, "Running"]
-    : [opIcon.tool, tool];
-  return { icon, label: verb === tool ? tool : `${verb} · ${tool}`, status: "done" };
+    : [opIcon.tool, normalized];
+  return { icon, label: verb === normalized ? normalized : `${verb} · ${normalized}`, status: "done" };
 }
 
 /** the backend history turn shape (GET /api/sessions/:session/history) */

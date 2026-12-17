@@ -26,6 +26,7 @@ from llm.model_capabilities import normalized_effort
 from llm.ports import HarnessExec, harness_subprocess_env, harness_turn_timeout_sec
 from llm.workspace_mcp import (
     SERVER_NAME as _WORKSPACE_MCP_SERVER,
+    UTILITY_TOOLS as _WORKSPACE_UTILITY_TOOLS,
     attach_taint_guard as _attach_workspace_taint_guard,
     build_server_spec as _build_workspace_mcp_spec,
     load_mounts as _load_workspace_mounts,
@@ -442,6 +443,9 @@ class ClaudeCodeHarness:
             )
             ws_mounts = _load_workspace_mounts(raw_mounts, read_only=read_only)
             ws_tools = _select_workspace_mcp_tools(allowed_set, read_only=read_only)
+            # Even when no workspace mounts are attached on Fargate, expose pure deterministic utility tools.
+            if not ws_mounts:
+                ws_tools = [t for t in ws_tools if t in _WORKSPACE_UTILITY_TOOLS]
             effective_prompt = prompt
             effective_allowed = [tool for tool in allowed_list if tool != "Bash"]
             disallowed: tuple[str, ...] = ("Bash",)
@@ -457,7 +461,7 @@ class ClaudeCodeHarness:
                     pass
             merged_servers.update(inline_servers)
             with tempfile.TemporaryDirectory(prefix="tina-mcp-") as directory:
-                if ws_mounts and ws_tools:
+                if ws_tools:
                     mounts_file = Path(directory) / "mounts.json"
                     mounts_file.write_text(
                         json.dumps(list(ws_mounts.values()), ensure_ascii=False),
@@ -472,7 +476,7 @@ class ClaudeCodeHarness:
                     )
                     taint_base = self._chat_root or work
                     taint_file = _session_taint_file(taint_base, session) if session else (Path(directory) / "taint")
-                    if not read_only:
+                    if ws_mounts and not read_only:
                         ws_spec = _attach_workspace_taint_guard(
                             merged_servers,
                             ws_spec,
@@ -490,11 +494,12 @@ class ClaudeCodeHarness:
                         effective_allowed.append(ws_grant)
                     disallowed = _FARGATE_DISALLOWED_WORKSPACE_TOOLS
                     permission_mode = "default"
-                    effective_prompt = (
-                        _workspace_mcp_instructions(ws_mounts, ws_tools, read_only=read_only)
-                        + "\n\n"
-                        + prompt
-                    )
+                    if ws_mounts:
+                        effective_prompt = (
+                            _workspace_mcp_instructions(ws_mounts, ws_tools, read_only=read_only)
+                            + "\n\n"
+                            + prompt
+                        )
                 else:
                     taint_base = None
                     taint_file = None
