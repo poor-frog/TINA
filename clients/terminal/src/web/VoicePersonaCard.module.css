@@ -1,0 +1,146 @@
+/* VoicePersonaCard — Token-aligned persona preview card for both Web Settings and Terminal SettingsDialog. */
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+  border-radius: 14px;
+  background: var(--sidebar, var(--tw-chrome));
+  border: 1px solid var(--line, var(--tw-line));
+}
+
+.compact {
+  padding: 12px 14px;
+  border-radius: 11px;
+  margin-bottom: 16px;
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+}
+
+.identity {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+.orbWrap {
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.statusPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.statusReady {
+  color: var(--accent, var(--tw-mint-bright));
+  background: color-mix(in srgb, var(--accent, var(--tw-teal)) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent, var(--tw-teal)) 30%, transparent);
+}
+
+.statusMuted {
+  color: var(--t3, var(--tw-text-3));
+  background: var(--panel2, var(--tw-raised));
+  border: 1px solid var(--line, var(--tw-line));
+}
+
+.statusDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.action {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.stateRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line, var(--tw-line-soft));
+}
+
+.stateHint {
+  font-size: 11.5px;
+  color: var(--t3, var(--tw-text-3));
+}
+
+.statePills {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.stateBtn {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line, var(--tw-line));
+  background: transparent;
+  color: var(--t2, var(--tw-text-2));
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.stateBtn:hover:not(:disabled) {
+  background: var(--panel2, var(--tw-raised));
+  color: var(--t1, var(--tw-text));
+}
+
+.stateBtnActive {
+  border-color: color-mix(in srgb, var(--accent, var(--tw-teal)) 44%, transparent);
+  background: color-mix(in srgb, var(--accent, var(--tw-teal)) 18%, transparent);
+  color: var(--accent, var(--tw-mint-bright));
+  font-weight: 600;
+}
+
+.stateBtn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.stateBtn:focus-visible {
+  outline: 2px solid var(--accent, var(--tw-mint-bright));
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stateBtn {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .card,
+  .statusPill,
+  .stateBtn {
+    border: 1px solid CanvasText;
+  }
+}

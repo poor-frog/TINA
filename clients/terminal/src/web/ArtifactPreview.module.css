@@ -1,0 +1,498 @@
+/* ArtifactPreview — Inline Artifact card and docked/overlay Markdown preview pane. */
+
+.card {
+  display: flex;
+  align-items: stretch;
+  margin-top: 10px;
+  border-radius: 12px;
+  border: 1px solid var(--tw-line);
+  background: rgba(255, 255, 255, 0.03);
+  overflow: hidden;
+  transition: border-color 140ms ease, background 140ms ease, box-shadow 140ms ease;
+}
+
+.card:hover {
+  border-color: rgba(145, 215, 190, 0.36);
+  background: rgba(23, 107, 91, 0.08);
+}
+
+.cardActive {
+  border-color: rgba(145, 215, 190, 0.56);
+  background: rgba(23, 107, 91, 0.14);
+  box-shadow: 0 0 0 1px rgba(145, 215, 190, 0.2);
+}
+
+.cardCompact {
+  margin-top: 8px;
+  border-radius: 10px;
+}
+
+.cardMain {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 10px 12px;
+  border: none;
+  background: transparent;
+  color: var(--tw-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.cardCompact .cardMain {
+  gap: 9px;
+  padding: 8px 10px;
+}
+
+.cardMain:focus-visible,
+.cardCopyBtn:focus-visible,
+.iconBtn:focus-visible,
+.modeBtn:focus-visible,
+.toolBtn:focus-visible {
+  outline: 2px solid var(--tw-mint-bright);
+  outline-offset: -2px;
+}
+
+.cardIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: rgba(23, 107, 91, 0.24);
+  border: 1px solid rgba(145, 215, 190, 0.24);
+  color: var(--tw-mint-bright);
+  flex-shrink: 0;
+}
+
+.cardCompact .cardIcon {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+}
+
+.cardCopy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.cardTitle {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--tw-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cardMeta {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--tw-text-3);
+}
+
+.cardOpenTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--tw-mint-bright);
+  font-size: 11.5px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.cardCopyBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  border: none;
+  border-left: 1px solid var(--tw-line);
+  background: transparent;
+  color: var(--tw-text-3);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.cardCopyBtn:hover {
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--tw-text);
+}
+
+/* ---------- Side-by-side / Overlay Artifact Pane ---------- */
+
+.pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--tw-chrome);
+  color: var(--tw-text);
+  border-left: 1px solid var(--tw-line-soft);
+}
+
+.pane[hidden] {
+  display: none;
+}
+
+.paneDocked {
+  flex: 0 0 clamp(380px, 42%, 580px);
+  width: clamp(380px, 42%, 580px);
+}
+
+.paneOverlay {
+  position: absolute;
+  inset: 0;
+  z-index: 35;
+  width: 100%;
+  border-left: none;
+  border-radius: inherit;
+  box-shadow: -12px 0 36px rgba(0, 0, 0, 0.42);
+}
+
+.paneHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px 12px;
+  border-bottom: 1px solid var(--tw-line-soft);
+  flex: none;
+}
+
+.paneTitleGroup {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.paneKindPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  margin-bottom: 6px;
+  border-radius: 999px;
+  background: rgba(23, 107, 91, 0.22);
+  border: 1px solid rgba(145, 215, 190, 0.26);
+  color: var(--tw-mint-bright);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.paneTitle {
+  margin: 0;
+  font-size: 15.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--tw-text);
+  overflow-wrap: anywhere;
+}
+
+.paneSub {
+  margin: 3px 0 0;
+  font-size: 11.5px;
+  color: var(--tw-text-3);
+}
+
+.paneHeaderActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.paneNav {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 4px;
+  border-radius: 7px;
+  border: 1px solid var(--tw-line);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.paneNavCount {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--tw-text-2);
+  padding: 0 4px;
+}
+
+.iconBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--tw-text-2);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.iconBtn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--tw-text);
+}
+
+.iconBtn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.paneToolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--tw-line-soft);
+  background: rgba(255, 255, 255, 0.015);
+  flex: none;
+}
+
+.modeGroup {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--tw-line);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.modeBtn {
+  height: 24px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--tw-text-3);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.modeBtnActive {
+  background: var(--tw-raised);
+  color: var(--tw-text);
+  font-weight: 600;
+}
+
+.toolBtns {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.toolBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--tw-line);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--tw-text-2);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.toolBtn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.09);
+  color: var(--tw-text);
+}
+
+.toolBtn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.toolBtnPrimary {
+  border-color: rgba(145, 215, 190, 0.34);
+  background: rgba(23, 107, 91, 0.24);
+  color: var(--tw-mint-bright);
+}
+
+.toolBtnPrimary:hover:not(:disabled) {
+  background: rgba(23, 107, 91, 0.38);
+  border-color: rgba(145, 215, 190, 0.52);
+}
+
+.paneBody {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 18px 20px 28px;
+}
+
+.previewProse {
+  font-size: 14px;
+  line-height: 1.72;
+}
+
+.streamingPlaceholder {
+  padding: 20px 4px;
+  font-size: 13px;
+  color: var(--tw-text-3);
+}
+
+.sourcePre {
+  margin: 0;
+  padding: 14px;
+  border-radius: 10px;
+  border: 1px solid var(--tw-line);
+  background: rgba(0, 0, 0, 0.28);
+  color: var(--tw-text);
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- Light Theme ---------- */
+
+:global(html[data-theme="light"]) .card {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.12);
+}
+
+:global(html[data-theme="light"]) .card:hover {
+  border-color: rgba(23, 107, 91, 0.34);
+  background: rgba(23, 107, 91, 0.04);
+}
+
+:global(html[data-theme="light"]) .cardActive {
+  border-color: rgba(23, 107, 91, 0.5);
+  background: rgba(23, 107, 91, 0.08);
+}
+
+:global(html[data-theme="light"]) .cardIcon,
+:global(html[data-theme="light"]) .paneKindPill {
+  background: rgba(23, 107, 91, 0.12);
+  border-color: rgba(23, 107, 91, 0.24);
+  color: #0f5a4b;
+}
+
+:global(html[data-theme="light"]) .cardOpenTag {
+  background: rgba(23, 107, 91, 0.08);
+  color: #0f5a4b;
+}
+
+:global(html[data-theme="light"]) .cardCopyBtn:hover,
+:global(html[data-theme="light"]) .iconBtn:hover:not(:disabled) {
+  background: rgba(15, 23, 42, 0.06);
+}
+
+:global(html[data-theme="light"]) .toolBtn {
+  background: #ffffff;
+  color: #334155;
+  border-color: rgba(15, 23, 42, 0.14);
+}
+
+:global(html[data-theme="light"]) .toolBtn:hover:not(:disabled) {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+:global(html[data-theme="light"]) .toolBtnPrimary {
+  background: rgba(23, 107, 91, 0.12);
+  border-color: rgba(23, 107, 91, 0.3);
+  color: #0f5a4b;
+}
+
+:global(html[data-theme="light"]) .toolBtnPrimary:hover:not(:disabled) {
+  background: rgba(23, 107, 91, 0.2);
+}
+
+:global(html[data-theme="light"]) .sourcePre {
+  background: #f8fafc;
+  color: #0f172a;
+}
+
+:global(html[data-theme="light"]) .modeGroup,
+:global(html[data-theme="light"]) .paneNav {
+  background: rgba(15, 23, 42, 0.04);
+  border-color: rgba(15, 23, 42, 0.12);
+}
+
+:global(html[data-theme="light"]) .modeBtnActive {
+  background: #ffffff;
+  color: #0f172a;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+:global(html[data-theme="light"]) .cardMain:focus-visible,
+:global(html[data-theme="light"]) .cardCopyBtn:focus-visible,
+:global(html[data-theme="light"]) .iconBtn:focus-visible,
+:global(html[data-theme="light"]) .modeBtn:focus-visible,
+:global(html[data-theme="light"]) .toolBtn:focus-visible {
+  outline-color: #0f4c40;
+}
+
+/* ---------- Responsive ---------- */
+
+@media (max-width: 1360px) {
+  :global(.tina-web-ask[data-sidebar-open]) .paneDocked {
+    position: absolute;
+    inset: 0;
+    z-index: 34;
+    width: 100%;
+    flex: none;
+    border-left: none;
+    box-shadow: -12px 0 36px rgba(0, 0, 0, 0.48);
+  }
+}
+
+@media (max-width: 1080px) {
+  .paneDocked {
+    position: absolute;
+    inset: 0;
+    z-index: 34;
+    width: 100%;
+    flex: none;
+    border-left: none;
+    box-shadow: -12px 0 36px rgba(0, 0, 0, 0.48);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card,
+  .cardCopyBtn,
+  .iconBtn,
+  .modeBtn,
+  .toolBtn {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .card,
+  .pane,
+  .paneKindPill,
+  .modeGroup,
+  .toolBtn,
+  .sourcePre {
+    border: 1px solid CanvasText;
+  }
+}

@@ -1,8 +1,8 @@
 "use client";
 import { useEffect, useId, useRef, useState } from 'react';
-import { Mic } from 'lucide-react';
 import { LucianAudioPreviewPlayer } from '../web/lucian/LucianAudioPreviewPlayer';
-import { LucianRadioCards } from '../web/lucian/LucianRadioCards';
+import { VoicePersonaCard } from '../web/VoicePersonaCard';
+import { VoiceSelector } from '../web/VoiceSelector';
 import styles from './voiceSettings.module.css';
 
 interface Services {
@@ -41,8 +41,15 @@ export function VoiceSettings({
   const [services,setServices]=useState<Services|null>(null),[backend,setBackend]=useState('Unavailable');
   const [saved,setSaved]=useState('default'),[value,setValue]=useState('default');
   const [loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[checking,setChecking]=useState(false),[previewBusy,setPreviewBusy]=useState(false);
+  const [previewPlaying,setPreviewPlaying]=useState(false),[previewVoice,setPreviewVoice]=useState<string|null>(null);
   const [error,setError]=useState(''),[notice,setNotice]=useState(''),[audioUrl,setAudioUrl]=useState('');
   const controller=useRef<AbortController|null>(null),audio=useRef<HTMLAudioElement|null>(null),alive=useRef(true);
+  const previewVoiceRef=useRef<string|null>(null),prevTermsRef=useRef(terms);
+  const previewCacheRef=useRef<Map<string,string>>(new Map());
+  function clearPreviewCache(){
+    for(const url of previewCacheRef.current.values()){URL.revokeObjectURL(url);}
+    previewCacheRef.current.clear();
+  }
   const kwsLabels:Record<string,string>={ready:'Ready',starting:'Starting…',failed:'Unavailable',off:'Disabled',
     unknown:'Needs a new bot',no_active_bot:'No active bot'};
   const kwsLabel = (status?:string) => kwsLabels[status||'']||'Checking…';
@@ -67,11 +74,15 @@ export function VoiceSettings({
         setSpeechVoice(speech.voice);setTerms(speech.terms);setSavedSpeech(speech);setLoaded(true);
       }).catch(()=>{if(!abort.signal.aborted)setError('Could not load voice settings.');})
       .finally(()=>{if(!abort.signal.aborted)setLoading(false);});
-    return()=>{alive.current=false;abort.abort();controller.current?.abort();audio.current?.pause();};
+    return()=>{alive.current=false;abort.abort();controller.current?.abort();audio.current?.pause();clearPreviewCache();};
   },[hideModelHint,voiceOnly]);
-  useEffect(()=>{if(!audioUrl)return;void audio.current?.play()?.catch(()=>{if(alive.current)setNotice('Press Play to hear the preview.');});
-    return()=>URL.revokeObjectURL(audioUrl);},[audioUrl]);
-  useEffect(()=>{controller.current?.abort();audio.current?.pause();setAudioUrl('');setPreviewBusy(false);},[speechVoice,terms]);
+  useEffect(()=>{if(!audioUrl)return;void audio.current?.play()?.catch(()=>{if(alive.current)setNotice('Press Play to hear the preview.');});},[audioUrl]);
+  useEffect(()=>{
+    if(prevTermsRef.current===terms)return;
+    prevTermsRef.current=terms;
+    controller.current?.abort();audio.current?.pause();clearPreviewCache();previewVoiceRef.current=null;
+    setPreviewVoice(null);setAudioUrl('');setPreviewBusy(false);setPreviewPlaying(false);
+  },[terms]);
   async function save(){
     setBusy(true);setError('');setNotice('');
     try{const pronunciations=voiceOnly?savedPronunciationsRef.current:pronunciationMap(terms);
@@ -93,22 +104,63 @@ export function VoiceSettings({
       if(alive.current){setServices(s);setNotice(s.tts.ready?'TTS is connected.':'TTS is unavailable. Check the server configuration.');}
     }catch{if(alive.current)setError('Could not check voice services.');}finally{if(alive.current)setChecking(false);}
   }
-  async function preview(){
+  async function preview(overrideVoice?:string){
+    const targetVoice=overrideVoice??speechVoice;
+    let pronunciations:Record<string,string>;
+    try{pronunciations=voiceOnly?savedPronunciationsRef.current:pronunciationMap(terms);}
+    catch(e){if(alive.current)setError((e as Error).message);return;}
+    if(previewVoiceRef.current===targetVoice){
+      if(previewBusy){
+        controller.current?.abort();previewVoiceRef.current=null;setPreviewVoice(null);setPreviewBusy(false);
+        return;
+      }
+      if(previewPlaying){
+        audio.current?.pause();
+        return;
+      }
+    }
+    const cacheKey=`${targetVoice}\0${JSON.stringify(pronunciations)}`;
+    const cachedUrl=previewCacheRef.current.get(cacheKey);
+    if(cachedUrl){
+      controller.current?.abort();
+      previewVoiceRef.current=targetVoice;setPreviewVoice(targetVoice);
+      setPreviewBusy(false);setError('');setNotice('');
+      if(audioUrl===cachedUrl&&audio.current){
+        audio.current.currentTime=0;
+        void audio.current.play().catch(()=>{if(alive.current)setNotice('Press Play to hear the preview.');});
+      }else{
+        setAudioUrl(cachedUrl);
+      }
+      return;
+    }
     controller.current?.abort();const abort=new AbortController();controller.current=abort;
+    previewVoiceRef.current=targetVoice;setPreviewVoice(targetVoice);
+    setPreviewPlaying(false);
     setPreviewBusy(true);setError('');setNotice('');audio.current?.pause();
-    try{const pronunciations=voiceOnly?savedPronunciationsRef.current:pronunciationMap(terms);const r=await fetch('/api/bots/voice/preview',{method:'POST',signal:abort.signal,
-      headers:{'Content-Type':'application/json'},body:JSON.stringify({voice:speechVoice,pronunciations})});
+    try{const r=await fetch('/api/bots/voice/preview',{method:'POST',signal:abort.signal,
+      headers:{'Content-Type':'application/json'},body:JSON.stringify({voice:targetVoice,pronunciations})});
       if(!r.ok)throw Error(r.status===429?'Wait a few seconds before trying again.':'Could not create the preview. Check TTS.');
-      const blob=await r.blob();if(!abort.signal.aborted&&alive.current)setAudioUrl(URL.createObjectURL(blob));
-    }catch(e){if(!abort.signal.aborted&&alive.current)setError((e as Error).message);}
+      const blob=await r.blob();
+      if(!abort.signal.aborted&&alive.current){
+        const url=URL.createObjectURL(blob);
+        previewCacheRef.current.set(cacheKey,url);
+        setAudioUrl(url);
+      }
+    }catch(e){
+      if(!abort.signal.aborted&&alive.current){
+        previewVoiceRef.current=null;setPreviewVoice(null);setError((e as Error).message);
+      }
+    }
     finally{if(alive.current&&!abort.signal.aborted)setPreviewBusy(false);}
   }
   const dirty=voiceOnly?savedSpeech.voice!==speechVoice:(saved!==value||savedSpeech.voice!==speechVoice||savedSpeech.terms!==terms);
   let pronunciationError='';
   if(!voiceOnly){try{pronunciationMap(terms);}catch(e){pronunciationError=(e as Error).message;}}
   const defaultVoiceId=services?.tts.voice||'Trúc Ly';
-  const selectedVoice=speechVoice==='auto'?defaultVoiceId
-    :services?.tts.voices?.find(voice=>voice.id===speechVoice)?.label||speechVoice;
+  const resolveVoiceLabel=(id:string)=>id==='auto'?defaultVoiceId
+    :services?.tts.voices?.find(voice=>voice.id===id)?.label||id;
+  const selectedVoice=resolveVoiceLabel(speechVoice);
+  const previewVoiceLabel=previewVoice?resolveVoiceLabel(previewVoice):selectedVoice;
   const speechStatus=loading?'Checking…':services?.tts.ready?services.tts.busy?'Synthesizing…':'Ready':services?.tts.configured?'Offline':'Not configured';
   const defaultPreset=(services?.tts.voices||[]).find(voice=>voice.id===defaultVoiceId);
   const voiceOptions:Array<{value:string;label:string;region?:string;isDefault?:boolean}>=[
@@ -118,59 +170,54 @@ export function VoiceSettings({
       .map(voice=>({value:voice.id,label:voice.label,region:voice.region})),
   ];
   function discard(){
-    controller.current?.abort();audio.current?.pause();setAudioUrl('');setPreviewBusy(false);
+    controller.current?.abort();audio.current?.pause();previewVoiceRef.current=null;setPreviewVoice(null);setAudioUrl('');setPreviewBusy(false);setPreviewPlaying(false);
     setValue(saved);setSpeechVoice(savedSpeech.voice);setTerms(savedSpeech.terms);setError('');setNotice('');
   }
+  const primaryWakePhrase=services?.wake.names?.[0]||'TINA ơi';
   if(voiceOnly){
     const profilesDisabled=services?.tts.profiles_supported===false;
     return <div className={`${styles.root} ${styles.voiceOnlyRoot}`} aria-label="Voice assistant settings" aria-busy={loading}>
-      <section className={styles.voiceHero} aria-label="Selected agent voice">
-        <div className={styles.voiceHeroLeft}>
-          <div className={styles.voiceAvatar} aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
-              <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
-              <line x1="12" x2="12" y1="19" y2="22"/>
-            </svg>
-          </div>
-          <div className={styles.voiceHeroCopy}>
-            <span className={styles.eyebrow}>Active agent voice</span>
-            <div className={styles.voiceHeroNameRow}>
-              <strong>{loading?'Loading…':selectedVoice}</strong>
-              <span className={`${styles.statusPill} ${services?.tts.ready?styles.statusReady:styles.statusMuted}`}>
-                <span className={styles.statusDot} aria-hidden="true"/>
-                {speechStatus}
-              </span>
-            </div>
-          </div>
-        </div>
-        <button type="button" className={styles.primary} disabled={!loaded||busy||previewBusy||!services?.tts.ready} onClick={preview}>
-          {previewBusy?'Preparing preview…':'Preview voice'}
-        </button>
-      </section>
+      <VoicePersonaCard
+        voiceName={selectedVoice}
+        loading={loading}
+        statusText={speechStatus}
+        ready={Boolean(services?.tts.ready)}
+        previewBusy={previewBusy}
+        previewPlaying={previewPlaying}
+        wakePhrase={primaryWakePhrase}
+        action={
+          <button type="button" className={styles.primary} disabled={!loaded||busy||previewBusy||!services?.tts.ready} onClick={()=>void preview()}>
+            {previewBusy?'Preparing preview…':'Preview voice'}
+          </button>
+        }
+      />
 
       {audioUrl&&<LucianAudioPreviewPlayer
         src={audioUrl}
         audioRef={audio}
-        title={selectedVoice}
+        title={previewVoiceLabel}
         subtitle="Preview plays in your browser only."
         ariaLabel="TINA voice preview"
+        onPlayingChange={setPreviewPlaying}
       />}
 
       <section className={styles.voicePickerCard} aria-label="Choose agent voice">
         <div className={styles.voicePickerHead}>
           <h2>Choose how TINA sounds</h2>
-          <p className={styles.lead}>Pick a voice for your meeting assistant, then preview how it introduces itself.</p>
+          <p className={styles.lead}>Pick a voice for your meeting assistant, or play a sample directly on each option.</p>
         </div>
-        <LucianRadioCards ariaLabel="Voice preset" value={speechVoice} onChange={setSpeechVoice}
-          disabled={!loaded || busy} options={voiceOptions.map(option => ({
-            value: option.value,
-            label: option.label,
-            icon: <Mic />,
-            disabled: profilesDisabled && option.value !== 'auto',
-            description: option.region || (option.isDefault ? undefined : 'Voice preset'),
-            badge: option.isDefault ? <span className={styles.voiceTagDefault}>Default</span> : undefined,
-          }))} />
+        <VoiceSelector
+          ariaLabel="Voice preset"
+          options={voiceOptions}
+          value={speechVoice}
+          onChange={setSpeechVoice}
+          disabled={!loaded||busy}
+          profilesDisabled={profilesDisabled}
+          canPreview={Boolean(loaded&&!busy&&services?.tts.ready)}
+          previewingVoice={previewBusy?previewVoice:null}
+          playingVoice={previewPlaying?previewVoice:null}
+          onPreviewVoice={(v)=>void preview(v)}
+        />
         {profilesDisabled&&<p role="status" className={styles.helper}>Speech profiles are not configured on this deployment.</p>}
         {services&&!services.voice_pipeline_configured&&<p role="status" className={styles.helper}>Voice assistant is currently disabled in deployment settings.</p>}
       </section>
@@ -211,6 +258,16 @@ export function VoiceSettings({
     </div>
     <div className={styles.content}>
       <section role="tabpanel" id={`${prefix}-panel-voice`} aria-labelledby={`${prefix}-tab-voice`} hidden={tab!=='voice'} tabIndex={0}>
+        {tab==='voice'&&<VoicePersonaCard
+          compact
+          voiceName={selectedVoice}
+          loading={loading}
+          statusText={speechStatus}
+          ready={Boolean(services?.tts.ready)}
+          previewBusy={previewBusy}
+          previewPlaying={previewPlaying}
+          wakePhrase={primaryWakePhrase}
+        />}
         <h2>Choose how TINA sounds</h2><p className={styles.lead}>Pick a voice, then try a short introduction.</p>
         <div className={styles.voiceRow}>
           <div className={styles.voiceSelect}><label htmlFor={`${prefix}-voice`}>Voice preset</label>
@@ -219,16 +276,32 @@ export function VoiceSettings({
               {(services?.tts.voices||[]).filter(voice=>voice.id!==services?.tts.voice).map(voice=><option key={voice.id} value={voice.id}>{voice.label}{voice.region?` · ${voice.region}`:''}</option>)}
             </select>
           </div>
-          <button type="button" className={styles.primary} disabled={!loaded||busy||previewBusy||!services?.tts.ready||!!pronunciationError} onClick={preview}>{previewBusy?'Preparing preview…':'Preview voice'}</button>
+          <button type="button" className={styles.primary} disabled={!loaded||busy||previewBusy||!services?.tts.ready||!!pronunciationError} onClick={()=>void preview()}>{previewBusy?'Preparing preview…':'Preview voice'}</button>
         </div>
+        <VoiceSelector
+          compact
+          ariaLabel="Voice catalog"
+          options={voiceOptions}
+          value={speechVoice}
+          onChange={setSpeechVoice}
+          disabled={!loaded||busy}
+          profilesDisabled={services?.tts.profiles_supported===false}
+          canPreview={Boolean(loaded&&!busy&&services?.tts.ready&&!pronunciationError)}
+          previewingVoice={previewBusy?previewVoice:null}
+          playingVoice={previewPlaying?previewVoice:null}
+          onPreviewVoice={(v)=>void preview(v)}
+          hideDefaultTag
+          formatLabel={(opt)=>opt.isDefault?`${opt.label} (default)`:opt.label}
+        />
         <p className={styles.helper}>Preview plays in your browser only.</p>
         {audioUrl&&<div style={{marginTop:12}}>
           <LucianAudioPreviewPlayer
             src={audioUrl}
             audioRef={audio}
-            title={selectedVoice}
+            title={previewVoiceLabel}
             subtitle="Local WAV preview"
             ariaLabel="TINA voice preview"
+            onPlayingChange={setPreviewPlaying}
           />
         </div>}
         <details className={styles.disclosure}>

@@ -7,6 +7,13 @@ import { BookCheck, BookPlus, Paperclip } from "lucide-react";
 import { WebIcon } from "./Icons";
 import { RoutineCreateDialog } from "./RoutineCreateDialog";
 import { AgentActivitySteps } from "./AgentActivitySteps";
+import {
+  ArtifactCard,
+  ArtifactPane,
+  buildArtifactRecord,
+  extractMessageArtifact,
+  type AskArtifact,
+} from "./ArtifactPreview";
 import { CheckpointDivider } from "./CheckpointDivider";
 import { ComposerModelSelector } from "./ComposerModelSelector";
 import { ExecutionPlanCard } from "./ExecutionPlanCard";
@@ -410,6 +417,8 @@ export function AskTinaView({
   const [activeSpaces, setActiveSpaces] = useState<Array<{ slug: string; name?: string | null }>>([]);
   const [mentionedTargets, setMentionedTargets] = useState<MentionTarget[]>([]);
   const [routineRequest, setRoutineRequest] = useState<string | null>(null);
+  const [activeArtifactMsgId, setActiveArtifactMsgId] = useState<string | null>(null);
+  const artifactTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   const historyRef = useRef<AbortController | null>(null);
   const initialPromptSessionRef = useRef<{ prompt: AskTinaPrompt; session: string } | null>(null);
@@ -818,6 +827,8 @@ export function AskTinaView({
     pendingDequeueRef.current = false;
     setUnreadWhileScrolledUp(false);
     setHistoryLoading(false);
+    setActiveArtifactMsgId(null);
+    artifactTriggerRef.current = null;
   }, [abortRef, inflightRef, persistedTurnCountRef, setBusy, setPhase]);
 
   const startFreshConversation = useCallback(
@@ -866,16 +877,17 @@ export function AskTinaView({
   }, []);
 
   const saveMessageToKnowledge = useCallback(
-    async (replyText: string, msgId?: string) => {
+    async (replyText: string, msgId?: string, titleOverride?: string) => {
       const lockKey = msgId || "__slash_save__";
       if (savingMsgIdsRef.current[lockKey]) return;
       savingMsgIdsRef.current = { ...savingMsgIdsRef.current, [lockKey]: true };
       setSavingMsgIds(savingMsgIdsRef.current);
       try {
-        const titleHint =
+        const fallbackTitle =
           activeConversationTitle !== "New conversation" && activeConversationTitle !== "Ask Tina"
             ? activeConversationTitle
             : undefined;
+        const titleHint = titleOverride?.trim() || fallbackTitle;
         const { path } = await saveReplyToKnowledge({ replyText, titleHint });
         if (msgId) setTransientFeedback(msgId, "Saved");
         emitWebToast({ message: `Saved to Knowledge: ${path}`, tone: "success" });
@@ -1872,6 +1884,75 @@ export function AskTinaView({
 
   const lastMessageId = messages[messages.length - 1]?.id;
 
+  const { artifactByMsgId, artifactList } = useMemo(() => {
+    const byId = new Map<string, AskArtifact>();
+    const list: AskArtifact[] = [];
+    for (let i = 0; i < messages.length; i += 1) {
+      const msg = messages[i];
+      if (!msg || msg.role !== "agent") continue;
+      const isStreamingThis = busy && (streamingAgentId ? msg.id === streamingAgentId : msg.id === lastMessageId);
+      const isPinnedOpen = activeArtifactMsgId === msg.id;
+      if (!msg.text.trim() && !(isPinnedOpen && isStreamingThis)) continue;
+      let prevUser = "";
+      for (let j = i - 1; j >= 0; j -= 1) {
+        if (messages[j]?.role === "user") {
+          prevUser = parsePromptContextBlocks(messages[j].text).body;
+          break;
+        }
+      }
+      const branchTotal = msg.branches?.length ?? 1;
+      const branchLabel = branchTotal > 1 ? `v${(msg.activeBranchIdx ?? 0) + 1}/${branchTotal}` : undefined;
+      const auto = extractMessageArtifact({
+        messageId: msg.id,
+        text: msg.text,
+        userPrompt: prevUser,
+        sources: msg.sources,
+        branchLabel,
+        streaming: isStreamingThis,
+      });
+      if (auto) {
+        byId.set(msg.id, auto);
+        list.push(auto);
+      } else if (isPinnedOpen) {
+        const manual = buildArtifactRecord({
+          messageId: msg.id,
+          text: msg.text,
+          userPrompt: prevUser,
+          sources: msg.sources,
+          branchLabel,
+          streaming: isStreamingThis,
+        });
+        list.push(manual);
+      }
+    }
+    return { artifactByMsgId: byId, artifactList: list };
+  }, [activeArtifactMsgId, busy, lastMessageId, messages, streamingAgentId]);
+
+  const activeArtifact = useMemo(
+    () => (activeArtifactMsgId ? artifactList.find((a) => a.messageId === activeArtifactMsgId) ?? null : null),
+    [activeArtifactMsgId, artifactList],
+  );
+
+  useEffect(() => {
+    if (activeArtifactMsgId && !activeArtifact) {
+      setActiveArtifactMsgId(null);
+    }
+  }, [activeArtifact, activeArtifactMsgId]);
+
+  const openArtifactFor = useCallback((msgId: string, triggerEl: HTMLButtonElement | null) => {
+    if (triggerEl) artifactTriggerRef.current = triggerEl;
+    setActiveArtifactMsgId((cur) => (cur === msgId ? null : msgId));
+  }, []);
+
+  const closeArtifactPane = useCallback(() => {
+    setActiveArtifactMsgId(null);
+    const returnEl = artifactTriggerRef.current;
+    artifactTriggerRef.current = null;
+    if (returnEl && returnEl.isConnected && typeof window !== "undefined") {
+      window.requestAnimationFrame(() => returnEl.focus({ preventScroll: true }));
+    }
+  }, []);
+
   const starterCards = (
     <div className="tina-web-ask-starter-grid" role="group" aria-label="Suggested prompts">
       <button
@@ -2208,6 +2289,7 @@ export function AskTinaView({
       className="tina-web-ask"
       data-home-panel={inHomePanel || undefined}
       data-sidebar-open={!sidebarCollapsed || undefined}
+      data-artifact-open={Boolean(activeArtifact && isActive && !historyOverlay) || undefined}
     >
       {mobileHistoryDrawer && (
         <div
@@ -2622,6 +2704,17 @@ export function AskTinaView({
                           </div>
                         ) : null}
 
+                        {msg.text && artifactByMsgId.has(msg.id) && (
+                          <ArtifactCard
+                            artifact={artifactByMsgId.get(msg.id)!}
+                            active={activeArtifactMsgId === msg.id}
+                            compact={Boolean(inHomePanel)}
+                            copied={actionFeedback[msg.id] === "Copied"}
+                            onOpen={(el) => openArtifactFor(msg.id, el)}
+                            onCopy={() => void copyMessage(msg.id, msg.text)}
+                          />
+                        )}
+
                         {msg.approvals && msg.approvals.length > 0 && (
                           <div className="tina-web-approval-stack">
                             {msg.approvals.map((approval) => (
@@ -2729,6 +2822,19 @@ export function AskTinaView({
                                 <WebIcon name="share" size={13} />
                                 <span>Share</span>
                               </button>
+                              {!artifactByMsgId.has(msg.id) && msg.text.trim().length >= 160 && (
+                                <button
+                                  type="button"
+                                  className="tina-web-msg-action-btn"
+                                  aria-label={activeArtifactMsgId === msg.id ? "Close artifact preview" : "Open response in side preview"}
+                                  aria-pressed={activeArtifactMsgId === msg.id}
+                                  title="Open in side preview pane"
+                                  onClick={(e) => openArtifactFor(msg.id, e.currentTarget)}
+                                >
+                                  <WebIcon name="fileText" size={13} />
+                                  <span>{activeArtifactMsgId === msg.id ? "Viewing" : "Preview"}</span>
+                                </button>
+                              )}
                               {!msg.commit && (
                                 <button
                                   type="button"
@@ -3127,6 +3233,26 @@ export function AskTinaView({
           </div>
         )}
       </section>
+      {activeArtifact && (
+        <ArtifactPane
+          artifact={activeArtifact}
+          artifacts={artifactList}
+          variant={inHomePanel ? "overlay" : "docked"}
+          active={isActive && !historyOverlay}
+          saving={Boolean(savingMsgIds[activeArtifact.messageId])}
+          saved={actionFeedback[activeArtifact.messageId] === "Saved"}
+          onSelectArtifact={(msgId) => setActiveArtifactMsgId(msgId)}
+          onSaveToKnowledge={(art) => void saveMessageToKnowledge(art.content, art.messageId, art.title)}
+          onCopyResult={(ok) =>
+            emitWebToast(
+              ok
+                ? "Copied artifact Markdown to clipboard"
+                : { message: "Copy unavailable", tone: "error" },
+            )
+          }
+          onClose={closeArtifactPane}
+        />
+      )}
       {routineRequest !== null && (
         <RoutineCreateDialog
           request={routineRequest}

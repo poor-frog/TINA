@@ -1,0 +1,356 @@
+/* VoiceSelector — Searchable, region-filterable TTS voice catalog with inline sample buttons. */
+
+.wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.compact {
+  margin-top: 12px;
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.search {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1 1 180px;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line2, var(--tw-line));
+  background: var(--panel, var(--tw-card));
+  color: var(--t3, var(--tw-text-3));
+}
+
+.search:focus-within {
+  border-color: var(--accent, var(--tw-mint-bright));
+}
+
+.search input {
+  width: 100%;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--t1, var(--tw-text));
+  font: inherit;
+  font-size: 13px;
+}
+
+.regions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.regionBtn {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line, var(--tw-line));
+  background: transparent;
+  color: var(--t2, var(--tw-text-2));
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.regionBtn:hover {
+  background: var(--panel2, var(--tw-raised));
+  color: var(--t1, var(--tw-text));
+}
+
+.regionBtnActive {
+  border-color: color-mix(in srgb, var(--accent, var(--tw-teal)) 44%, transparent);
+  background: color-mix(in srgb, var(--accent, var(--tw-teal)) 16%, transparent);
+  color: var(--accent, var(--tw-mint-bright));
+  font-weight: 600;
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px 4px 4px;
+  border-radius: 10px;
+  border: 1px solid var(--line, var(--tw-line));
+  background: var(--sidebar, var(--tw-chrome));
+  transition: border-color 130ms ease, background 130ms ease;
+}
+
+.row:hover:not(.rowDisabled) {
+  border-color: var(--line2, var(--tw-line-strong));
+}
+
+.rowSelected {
+  border-color: color-mix(in srgb, var(--accent, var(--tw-teal)) 55%, var(--line, var(--tw-line)));
+  background: color-mix(in srgb, var(--accent, var(--tw-teal)) 10%, var(--sidebar, var(--tw-chrome)));
+}
+
+.rowDisabled {
+  opacity: 0.52;
+}
+
+.rowLabel {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 7px 8px;
+  cursor: pointer;
+  position: relative;
+}
+
+.rowDisabled .rowLabel {
+  cursor: not-allowed;
+}
+
+.radioInput {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  pointer-events: none;
+}
+
+.radioDot {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1.5px solid var(--line2, var(--tw-line-strong));
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: border-color 120ms ease;
+}
+
+.radioDot::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent, var(--tw-mint-bright));
+  transform: scale(0);
+  transition: transform 120ms ease;
+}
+
+.radioInput:checked + .radioDot {
+  border-color: var(--accent, var(--tw-mint-bright));
+}
+
+.radioInput:checked + .radioDot::after {
+  transform: scale(1);
+}
+
+.radioInput:focus-visible + .radioDot {
+  outline: 2px solid var(--accent, var(--tw-mint-bright));
+  outline-offset: 2px;
+}
+
+.rowCopy {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.nameRow {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.name {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--t1, var(--tw-text));
+  overflow-wrap: anywhere;
+}
+
+.rowSelected .name {
+  font-weight: 600;
+}
+
+.defaultTag {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 7px;
+  border-radius: 999px;
+  color: var(--accent, var(--tw-mint-bright));
+  background: color-mix(in srgb, var(--accent, var(--tw-teal)) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent, var(--tw-teal)) 28%, transparent);
+}
+
+.regionTag {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  color: var(--t3, var(--tw-text-3));
+  background: var(--panel2, var(--tw-raised));
+  border: 1px solid var(--line, var(--tw-line));
+}
+
+.previewBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 68px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--line2, var(--tw-line));
+  background: var(--panel2, var(--tw-raised));
+  color: var(--t2, var(--tw-text-2));
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.previewBtn:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent, var(--tw-teal)) 42%, transparent);
+  color: var(--t1, var(--tw-text));
+}
+
+.previewBtnPlaying {
+  border-color: color-mix(in srgb, var(--accent, var(--tw-teal)) 55%, transparent);
+  background: color-mix(in srgb, var(--accent, var(--tw-teal)) 18%, transparent);
+  color: var(--accent, var(--tw-mint-bright));
+}
+
+.previewBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.regionBtn:focus-visible,
+.previewBtn:focus-visible,
+.clearBtn:focus-visible {
+  outline: 2px solid var(--accent, var(--tw-mint-bright));
+  outline-offset: 2px;
+}
+
+.spinner {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1.5px solid color-mix(in srgb, currentColor 28%, transparent);
+  border-top-color: currentColor;
+  animation: voiceSpin 700ms linear infinite;
+}
+
+@keyframes voiceSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.eq {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 11px;
+}
+
+.eq i {
+  display: block;
+  width: 2px;
+  border-radius: 1px;
+  background: currentColor;
+  animation: voiceEq 650ms ease-in-out infinite alternate;
+}
+
+.eq i:nth-child(1) {
+  height: 5px;
+  animation-delay: 0ms;
+}
+
+.eq i:nth-child(2) {
+  height: 10px;
+  animation-delay: 160ms;
+}
+
+.eq i:nth-child(3) {
+  height: 6px;
+  animation-delay: 320ms;
+}
+
+@keyframes voiceEq {
+  from {
+    transform: scaleY(0.45);
+  }
+  to {
+    transform: scaleY(1);
+  }
+}
+
+.empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px dashed var(--line2, var(--tw-line));
+  font-size: 13px;
+  color: var(--t3, var(--tw-text-3));
+}
+
+.clearBtn {
+  border: 1px solid var(--line2, var(--tw-line));
+  background: transparent;
+  color: var(--t1, var(--tw-text));
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .row,
+  .regionBtn,
+  .previewBtn,
+  .radioDot,
+  .radioDot::after {
+    transition: none;
+  }
+  .spinner,
+  .eq i {
+    animation: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .row,
+  .regionBtn,
+  .previewBtn,
+  .search,
+  .defaultTag {
+    border: 1px solid CanvasText;
+  }
+}

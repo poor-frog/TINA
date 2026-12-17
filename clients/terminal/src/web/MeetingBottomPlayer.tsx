@@ -72,6 +72,7 @@ export const MeetingBottomPlayer = forwardRef<
     copiedTranscript: boolean;
     chapters?: ChapterRailItem[];
     sentimentMarkers?: PlayerSentimentMarker[];
+    nowPlayingLabel?: string;
     onSelectChapter?: (chapter: ChapterRailItem) => void;
     onSelectSentimentMarker?: (marker: PlayerSentimentMarker) => void;
     onCopyTranscript: () => void;
@@ -88,6 +89,7 @@ export const MeetingBottomPlayer = forwardRef<
     copiedTranscript,
     chapters = [],
     sentimentMarkers = [],
+    nowPlayingLabel,
     onSelectChapter,
     onSelectSentimentMarker,
     onCopyTranscript,
@@ -97,6 +99,8 @@ export const MeetingBottomPlayer = forwardRef<
   ref,
 ) {
   const audioRef = useRef<HTMLAudioElement>(null);
+  const chaptersBtnRef = useRef<HTMLButtonElement>(null);
+  const loopBtnRef = useRef<HTMLButtonElement>(null);
   const pendingSeek = useRef<number | null>(null);
   const playAfterLoad = useRef(false);
   const wantPlayingRef = useRef(false);
@@ -116,6 +120,13 @@ export const MeetingBottomPlayer = forwardRef<
   const [loopActive, setLoopActive] = useState(false);
   const [loopStartPct, setLoopStartPct] = useState(20);
   const [loopEndPct, setLoopEndPct] = useState(65);
+  const [bufferedPct, setBufferedPct] = useState(0);
+  const [showRemaining, setShowRemaining] = useState(false);
+  const [hoverPreview, setHoverPreview] = useState<{
+    pct: number;
+    seconds: number;
+    chapterTitle?: string;
+  } | null>(null);
 
   useEffect(() => {
     const storedSpeed = readStoredSpeed();
@@ -139,6 +150,8 @@ export const MeetingBottomPlayer = forwardRef<
     setLoading(false);
     setLoopActive(false);
     setActiveChapterIdx(0);
+    setBufferedPct(0);
+    setHoverPreview(null);
     setError("");
     setDurations(fragments.map((f) => f.duration || 0));
   }, [fragments]);
@@ -185,6 +198,42 @@ export const MeetingBottomPlayer = forwardRef<
 
   const virtualTime = offset + currentTime;
   const progress = totalDuration > 0 ? Math.min(100, Math.max(0, (virtualTime / totalDuration) * 100)) : 0;
+
+  const syncBuffered = (
+    audio: HTMLAudioElement | null,
+    fragIdx = fragmentIndex,
+    durationsList = durations,
+    totalDur = totalDuration,
+  ) => {
+    if (!audio || !audio.buffered || audio.buffered.length === 0 || totalDur <= 0) return;
+    let maxEnd = 0;
+    for (let i = 0; i < audio.buffered.length; i += 1) {
+      const end = audio.buffered.end(i);
+      if (Number.isFinite(end) && end > maxEnd) maxEnd = end;
+    }
+    const base = durationsList.slice(0, fragIdx).reduce((sum, d) => sum + d, 0);
+    const pct = Math.min(100, Math.max(0, ((base + maxEnd) / totalDur) * 100));
+    setBufferedPct(pct);
+  };
+
+  useEffect(() => {
+    setBufferedPct(0);
+  }, [fragmentIndex]);
+
+  useEffect(() => {
+    if (!openDrawer) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      const modal = document.querySelector('[role="dialog"][aria-modal="true"], [role="alertdialog"]');
+      if (modal instanceof HTMLElement && !modal.closest('[hidden], [aria-hidden="true"], [inert]')) return;
+      e.preventDefault();
+      const returnBtn = openDrawer === "chapters" ? chaptersBtnRef.current : loopBtnRef.current;
+      setOpenDrawer(null);
+      window.requestAnimationFrame(() => returnBtn?.focus({ preventScroll: true }));
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [openDrawer]);
 
   useEffect(() => {
     if (audioRef.current) audioRef.current.playbackRate = speed;
@@ -398,7 +447,15 @@ export const MeetingBottomPlayer = forwardRef<
           src={src}
           muted={muted}
           preload="metadata"
-          onLoadedMetadata={onLoadedMetadata}
+          onLoadedMetadata={(e) => {
+            const dur = Number.isFinite(e.currentTarget.duration) ? e.currentTarget.duration : 0;
+            const nextDurations = dur > 0 ? durations.map((val, i) => (i === fragmentIndex ? dur : val)) : durations;
+            const sum = nextDurations.reduce((acc, d) => acc + d, 0);
+            const nextTotal = sum > 0 ? sum : fallbackDurationSec;
+            onLoadedMetadata(e);
+            syncBuffered(e.currentTarget, fragmentIndex, nextDurations, nextTotal);
+          }}
+          onProgress={(e) => syncBuffered(e.currentTarget, fragmentIndex)}
           onTimeUpdate={(e) => {
             if (switchingFragmentRef.current) return;
             const sec = e.currentTarget.currentTime;
@@ -566,8 +623,43 @@ export const MeetingBottomPlayer = forwardRef<
       )}
 
       {/* Full-width top-edge scrubber */}
-      <div className={styles.scrubberWrap}>
+      <div
+        className={styles.scrubberWrap}
+        onPointerMove={(e) => {
+          if (!hasAudio || totalDuration <= 0) return;
+          const rect = e.currentTarget.getBoundingClientRect();
+          if (rect.width <= 0) return;
+          const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+          const seconds = ratio * totalDuration;
+          let chapterTitle: string | undefined;
+          for (let i = 0; i < chapters.length; i += 1) {
+            if (seconds >= chapters[i].seconds) chapterTitle = chapters[i].title;
+          }
+          setHoverPreview({ pct: ratio * 100, seconds, chapterTitle });
+        }}
+        onPointerLeave={() => setHoverPreview(null)}
+      >
+        {hoverPreview && !openDrawer && hasAudio && totalDuration > 0 && (
+          <div
+            className={styles.scrubberTooltip}
+            style={
+              hoverPreview.pct <= 15
+                ? { left: "8px", transform: "none" }
+                : hoverPreview.pct >= 85
+                  ? { right: "8px", left: "auto", transform: "none" }
+                  : { left: `${hoverPreview.pct.toFixed(2)}%`, transform: "translateX(-50%)" }
+            }
+            aria-hidden="true"
+            data-testid="scrubber-hover-tooltip"
+          >
+            <b>{formatClock(hoverPreview.seconds)}</b>
+            {hoverPreview.chapterTitle && <span>{hoverPreview.chapterTitle}</span>}
+          </div>
+        )}
         <div className={styles.scrubberTrack} aria-hidden="true">
+          {bufferedPct > 0 && (
+            <span className={styles.scrubberBuffered} style={{ width: `${bufferedPct}%` }} />
+          )}
           <span className={styles.scrubberFill} style={{ width: `${progress}%` }} />
           {totalDuration > 0 &&
             chapters.map((ch) => {
@@ -598,21 +690,37 @@ export const MeetingBottomPlayer = forwardRef<
           step={0.1}
           value={Math.min(virtualTime, totalDuration || virtualTime)}
           aria-label="Seek in meeting recording"
+          aria-valuetext={`${formatClock(virtualTime)} of ${formatClock(totalDuration)}`}
           disabled={!hasAudio || !totalDuration}
           onChange={(e) => seekVirtual(Number(e.currentTarget.value))}
+          onBlur={() => setHoverPreview(null)}
         />
       </div>
 
       <div className={styles.playerLeft}>
-        <span>
+        <span className={styles.playerClock}>
           {formatClock(virtualTime)}{" "}
-          <span className={styles.playerTotal}>/ {formatClock(totalDuration)}</span>
+          <button
+            type="button"
+            className={styles.playerTotalBtn}
+            disabled={!totalDuration}
+            aria-label={showRemaining ? "Show total duration" : "Show remaining time"}
+            title={showRemaining ? "Click to show total duration" : "Click to show remaining time"}
+            onClick={() => setShowRemaining((v) => !v)}
+          >
+            / {showRemaining && totalDuration > 0 ? `-${formatClock(Math.max(0, totalDuration - virtualTime))}` : formatClock(totalDuration)}
+          </button>
         </span>
-        {statusNote && (
+        {statusNote ? (
           <span className={styles.playerStatus} role="status">
             {statusNote}
           </span>
-        )}
+        ) : nowPlayingLabel ? (
+          <span className={styles.playerNowPlaying} title={nowPlayingLabel} data-testid="player-now-playing">
+            {playing && <span className={styles.playerLiveDot} aria-hidden="true" />}
+            <span>{nowPlayingLabel}</span>
+          </span>
+        ) : null}
       </div>
 
       <div className={styles.playerCenter}>
@@ -642,10 +750,14 @@ export const MeetingBottomPlayer = forwardRef<
           type="button"
           className={styles.playBtn}
           disabled={!hasAudio || (loading && !playing)}
-          aria-label={playing ? "Pause recording" : "Play recording"}
+          aria-label={loading && !playing ? "Loading recording" : playing ? "Pause recording" : "Play recording"}
           onClick={togglePlay}
         >
-          <WebIcon name={playing ? "pause" : "play"} size={15} />
+          {loading && !playing ? (
+            <span className={styles.playSpinner} aria-hidden="true" />
+          ) : (
+            <WebIcon name={playing ? "pause" : "play"} size={15} />
+          )}
         </button>
 
         <button
@@ -706,6 +818,7 @@ export const MeetingBottomPlayer = forwardRef<
       <div className={styles.playerRight}>
         {(chapters.length > 0 || sentimentMarkers.length > 0) && (
           <button
+            ref={chaptersBtnRef}
             type="button"
             className={`${styles.iconBtn} ${openDrawer === "chapters" ? styles.iconBtnActive : ""}`}
             aria-label={chapters.length > 0 ? "Toggle chapter rail" : "Toggle sentiment hotspots"}
@@ -724,6 +837,7 @@ export const MeetingBottomPlayer = forwardRef<
         )}
 
         <button
+          ref={loopBtnRef}
           type="button"
           className={`${styles.iconBtn} ${openDrawer === "loop" || loopActive ? styles.iconBtnActive : ""}`}
           aria-label="Audio loop region"

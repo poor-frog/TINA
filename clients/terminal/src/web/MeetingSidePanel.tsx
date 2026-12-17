@@ -365,6 +365,8 @@ const TranscriptSegmentRow = memo(function TranscriptSegmentRow({
       data-segment-id={item.segmentId}
       data-transcript-segments={item.memberIdsJson}
       data-draft={item.isDraft ? "true" : "false"}
+      data-playing={isActive && isAudioPlaying ? "true" : undefined}
+      aria-current={isActive && isAudioPlaying ? "time" : undefined}
       tabIndex={-1}
       className={`${styles.transcriptRow} ${item.isDraft ? styles.transcriptRowDraft : ""} ${item.playable ? styles.transcriptRowClickable : ""} ${isActive || isJumped ? styles.transcriptRowActive : ""}`}
       onClick={() => {
@@ -378,6 +380,13 @@ const TranscriptSegmentRow = memo(function TranscriptSegmentRow({
       <div className={styles.transcriptRowHead}>
         <span className={styles.transcriptSpeakerGroup}>
           <span className={styles.transcriptSpeaker}>{item.speaker}</span>
+          {isActive && isAudioPlaying && (
+            <span className={styles.transcriptPlayingEq} aria-hidden="true">
+              <i />
+              <i />
+              <i />
+            </span>
+          )}
           {item.isDraft && (
             <span className={styles.transcriptDraftBadge} role="status" aria-label="Live draft">
               <span className={styles.transcriptDraftDot} aria-hidden="true" />
@@ -537,6 +546,7 @@ export function MeetingSidePanel({
   const [tinaOnly, setTinaOnly] = useState(false);
   const [openSourceReplyId, setOpenSourceReplyId] = useState<string | null>(null);
   const [showLatest, setShowLatest] = useState(false);
+  const [followPlayback, setFollowPlayback] = useState(true);
   const [highlightedKeys, setHighlightedKeys] = useState<Record<string, boolean>>({});
   const highlightedKeysRef = useRef(highlightedKeys);
   highlightedKeysRef.current = highlightedKeys;
@@ -554,6 +564,7 @@ export function MeetingSidePanel({
   const draftInputRef = useRef<HTMLTextAreaElement>(null);
   const followingRef = useRef(true);
   const lastManualTranscriptScrollAtRef = useRef(0);
+  const programmaticScrollUntilRef = useRef(0);
   const lastAutoScrolledActiveKeyRef = useRef<string | null>(null);
   const internalScrollSeqRef = useRef(0);
   const handledScrollKeyRef = useRef("");
@@ -1762,7 +1773,10 @@ export function MeetingSidePanel({
   useEffect(() => {
     if (!isLive || sideTab !== "transcript" || !followingRef.current) return;
     const el = transcriptRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (el) {
+      programmaticScrollUntilRef.current = Date.now() + 700;
+      el.scrollTop = el.scrollHeight;
+    }
   }, [timelineItems.length, lastTimelineTail, isLive, sideTab]);
 
   const effectiveTab = meetingsOnly ? "transcript" : sideTab;
@@ -1801,7 +1815,12 @@ export function MeetingSidePanel({
       const targetEl = Array.from(container.querySelectorAll<HTMLElement>("[data-quote-key]")).find(
         (node) => node.dataset.quoteKey === matched.key,
       );
-      targetEl?.scrollIntoView?.({ behavior: "smooth", block: "center" });
+      const reduced =
+        typeof window !== "undefined" &&
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      programmaticScrollUntilRef.current = Date.now() + 700;
+      targetEl?.scrollIntoView?.({ behavior: reduced ? "auto" : "smooth", block: "center" });
     }
     const timer = window.setTimeout(() => {
       setJumpedSegmentKey((cur) => (cur === matched.key ? null : cur));
@@ -1809,12 +1828,68 @@ export function MeetingSidePanel({
     return () => window.clearTimeout(timer);
   }, [activeScrollReq, effectiveTab, hidden, timelineItems, transcriptQuery, transcriptWindowSize]);
 
-  // Smoothly keep the active playing transcript row in view without hijacking manual reading.
+  useEffect(() => {
+    setFollowPlayback(true);
+  }, [meetingId]);
+
+  const activeSegmentItem = useMemo(() => {
+    if (!activeSegmentId) return null;
+    for (const item of timelineItems) {
+      if (
+        item.kind === "segment" &&
+        (item.segmentId === activeSegmentId || item.memberIds.includes(activeSegmentId))
+      ) {
+        return item;
+      }
+    }
+    return null;
+  }, [activeSegmentId, timelineItems]);
+
+  const jumpToPlayingSegment = useCallback(() => {
+    setFollowPlayback(true);
+    lastManualTranscriptScrollAtRef.current = 0;
+    lastAutoScrolledActiveKeyRef.current = null;
+    if (!activeSegmentItem) return;
+    const targetIdx = timelineItems.findIndex((item) => item.key === activeSegmentItem.key);
+    if (targetIdx < 0) return;
+    const neededWindow = timelineItems.length - targetIdx;
+    if (!transcriptQuery && timelineItems.length > transcriptWindowSize && neededWindow > transcriptWindowSize) {
+      setTranscriptWindowSize(neededWindow);
+      return;
+    }
+    const container = transcriptRef.current;
+    if (!container) return;
+    const targetEl = Array.from(container.querySelectorAll<HTMLElement>("[data-quote-key]")).find(
+      (node) => node.dataset.quoteKey === activeSegmentItem.key,
+    );
+    if (!targetEl) return;
+    const reduced =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const behavior: ScrollBehavior = reduced ? "auto" : "smooth";
+    lastAutoScrolledActiveKeyRef.current = activeSegmentItem.key;
+    programmaticScrollUntilRef.current = Date.now() + 700;
+    if (typeof container.scrollTo === "function") {
+      const cRect = container.getBoundingClientRect();
+      const tRect = targetEl.getBoundingClientRect();
+      const nextTop = Math.max(
+        0,
+        container.scrollTop + (tRect.top - cRect.top) - Math.max(24, (cRect.height - tRect.height) / 2),
+      );
+      container.scrollTo({ top: nextTop, behavior });
+    } else {
+      targetEl.scrollIntoView?.({ behavior, block: "center" });
+    }
+  }, [activeSegmentItem, timelineItems, transcriptQuery, transcriptWindowSize]);
+
+  // Smoothly keep the active playing transcript row in view while followPlayback is enabled.
   useEffect(() => {
     if (!isAudioPlaying || !activeSegmentId || effectiveTab !== "transcript" || hidden) {
       if (!isAudioPlaying) lastAutoScrolledActiveKeyRef.current = null;
       return;
     }
+    if (!followPlayback) return;
     const targetIdx = timelineItems.findIndex(
       (item) =>
         item.kind === "segment" &&
@@ -1828,7 +1903,6 @@ export function MeetingSidePanel({
       return;
     }
     if (lastAutoScrolledActiveKeyRef.current === matched.key) return;
-    if (Date.now() - lastManualTranscriptScrollAtRef.current < 3500) return;
     const container = transcriptRef.current;
     if (!container) return;
     const targetEl = Array.from(container.querySelectorAll<HTMLElement>("[data-quote-key]")).find(
@@ -1836,21 +1910,27 @@ export function MeetingSidePanel({
     );
     if (!targetEl) return;
     lastAutoScrolledActiveKeyRef.current = matched.key;
+    const reduced =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const behavior: ScrollBehavior = reduced ? "auto" : "smooth";
     const cRect = container.getBoundingClientRect();
     const tRect = targetEl.getBoundingClientRect();
     const outOfView = cRect.height > 0 && (tRect.top < cRect.top + 24 || tRect.bottom > cRect.bottom - 24);
     if (outOfView) {
+      programmaticScrollUntilRef.current = Date.now() + 700;
       if (typeof container.scrollTo === "function") {
         const nextTop = Math.max(
           0,
           container.scrollTop + (tRect.top - cRect.top) - Math.max(24, (cRect.height - tRect.height) / 2),
         );
-        container.scrollTo({ top: nextTop, behavior: "smooth" });
+        container.scrollTo({ top: nextTop, behavior });
       } else {
-        targetEl.scrollIntoView?.({ behavior: "smooth", block: "center" });
+        targetEl.scrollIntoView?.({ behavior, block: "center" });
       }
     }
-  }, [activeSegmentId, effectiveTab, hidden, isAudioPlaying, timelineItems, transcriptQuery, transcriptWindowSize]);
+  }, [activeSegmentId, effectiveTab, followPlayback, hidden, isAudioPlaying, timelineItems, transcriptQuery, transcriptWindowSize]);
 
   const renderedTimeline = useMemo(() => {
     if (transcriptQuery || timelineItems.length <= transcriptWindowSize) return timelineItems;
@@ -2547,6 +2627,23 @@ export function MeetingSidePanel({
                 </button>
               )}
 
+              {isAudioPlaying && activeSegmentItem && (
+                <button
+                  type="button"
+                  className={`${styles.ghostBtn} ${followPlayback ? styles.ghostBtnActive : ""}`}
+                  style={{ minHeight: 26, padding: "0 8px", fontSize: 12 }}
+                  aria-pressed={followPlayback}
+                  title={followPlayback ? "Auto-scrolling with audio playback" : "Resume auto-scroll with audio"}
+                  onClick={() => {
+                    if (followPlayback) setFollowPlayback(false);
+                    else jumpToPlayingSegment();
+                  }}
+                >
+                  <WebIcon name={followPlayback ? "volume" : "pause"} size={12} />
+                  <span>{followPlayback ? "Following" : "Follow paused"}</span>
+                </button>
+              )}
+
               {showLatest && isLive && (
                 <button
                   type="button"
@@ -2555,7 +2652,10 @@ export function MeetingSidePanel({
                   onClick={() => {
                     followingRef.current = true;
                     setShowLatest(false);
-                    if (transcriptRef.current) transcriptRef.current.scrollTop = transcriptRef.current.scrollHeight;
+                    if (transcriptRef.current) {
+                      programmaticScrollUntilRef.current = Date.now() + 700;
+                      transcriptRef.current.scrollTop = transcriptRef.current.scrollHeight;
+                    }
                   }}
                 >
                   Latest ↓
@@ -2586,20 +2686,36 @@ export function MeetingSidePanel({
             )}
           </div>
 
+          <div className={styles.transcriptBody}>
           <div
             className={styles.transcriptScroll}
             ref={transcriptRef}
-            onWheel={() => {
+            onWheel={(e) => {
+              const el = e.currentTarget;
+              if (el.clientHeight > 0 && el.scrollHeight <= el.clientHeight + 8) return;
               lastManualTranscriptScrollAtRef.current = Date.now();
+              if (isAudioPlaying && followPlayback) setFollowPlayback(false);
             }}
-            onTouchMove={() => {
+            onTouchMove={(e) => {
+              const el = e.currentTarget;
+              if (el.clientHeight > 0 && el.scrollHeight <= el.clientHeight + 8) return;
               lastManualTranscriptScrollAtRef.current = Date.now();
+              if (isAudioPlaying && followPlayback) setFollowPlayback(false);
             }}
             onScroll={(e) => {
               const el = e.currentTarget;
               const atBottom = el.scrollHeight - el.clientHeight - el.scrollTop < 48;
               followingRef.current = atBottom;
               setShowLatest(!atBottom);
+              if (
+                isAudioPlaying &&
+                followPlayback &&
+                el.scrollHeight > el.clientHeight + 8 &&
+                Date.now() > programmaticScrollUntilRef.current
+              ) {
+                lastManualTranscriptScrollAtRef.current = Date.now();
+                setFollowPlayback(false);
+              }
             }}
           >
             <LucianSelectionTooltip
@@ -2757,13 +2873,46 @@ export function MeetingSidePanel({
                       language={language}
                       playbackClock={playbackClock}
                       audioVirtualSec={audioVirtualSec}
-                      onSegmentClick={onSegmentClick}
-                      onSeekVirtualSec={onSeekVirtualSec}
+                      onSegmentClick={
+                        onSegmentClick
+                          ? (segId) => {
+                              setFollowPlayback(true);
+                              onSegmentClick(segId);
+                            }
+                          : undefined
+                      }
+                      onSeekVirtualSec={
+                        onSeekVirtualSec
+                          ? (sec) => {
+                              setFollowPlayback(true);
+                              onSeekVirtualSec(sec);
+                            }
+                          : undefined
+                      }
                     />
                   );
                 })}
               </>
             )}
+          </div>
+          {isAudioPlaying && activeSegmentItem && !followPlayback && (
+            <button
+              type="button"
+              className={styles.jumpPlayingPill}
+              data-testid="transcript-jump-playing"
+              aria-label={`Jump to currently playing segment${activeSegmentItem.time ? ` at ${activeSegmentItem.time}` : ""}`}
+              onClick={jumpToPlayingSegment}
+            >
+              <span className={styles.transcriptPlayingEq} aria-hidden="true">
+                <i />
+                <i />
+                <i />
+              </span>
+              <span>
+                Back to playing{activeSegmentItem.time ? ` · ${activeSegmentItem.time}` : ""}
+              </span>
+            </button>
+          )}
           </div>
         </>
       )}

@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { WebIcon, type WebIconName } from "./Icons";
 import { AgentActivitySteps, normalizeAgentToolName } from "./AgentActivitySteps";
+import { ArtifactCard, ArtifactPane, extractMessageArtifact, type AskArtifact } from "./ArtifactPreview";
 import { ExecutionPlanCard } from "./ExecutionPlanCard";
 import { SourcesBar } from "./SourcesBar";
 import { WorkspaceCommitCard } from "./WorkspaceCommitCard";
@@ -219,6 +220,8 @@ export function KnowledgeCopilotDrawer({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [savedId, setSavedId] = useState<string | null>(null);
   const [savingIds, setSavingIds] = useState<Record<string, boolean>>({});
+  const [activeArtifactMsgId, setActiveArtifactMsgId] = useState<string | null>(null);
+  const artifactTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [workspaceDocs, setWorkspaceDocs] = useState<string[]>([]);
   const [spaces, setSpaces] = useState<Array<{ slug: string; name?: string | null }>>([]);
   const [mentionedItems, setMentionedItems] = useState<MentionTarget[]>([]);
@@ -685,6 +688,8 @@ export function KnowledgeCopilotDrawer({
     setActiveTool(null);
     setSession(activeSessionId);
     setMessages([]);
+    setActiveArtifactMsgId(null);
+    artifactTriggerRef.current = null;
     setMentionedItems([]);
     closePickersRef.current();
     setIncludeSchedule(false);
@@ -817,7 +822,7 @@ export function KnowledgeCopilotDrawer({
   }, [input, open]);
 
   const saveCopilotReply = useCallback(
-    async (replyText: string, msgId?: string) => {
+    async (replyText: string, msgId?: string, titleOverride?: string) => {
       if (isReadOnly) {
         emitWebToast({ message: "Space này đang ở chế độ chỉ đọc (view-only).", tone: "info" });
         return;
@@ -829,7 +834,7 @@ export function KnowledgeCopilotDrawer({
       try {
         const { path } = await saveReplyToKnowledge({
           replyText,
-          titleHint: docTitle || undefined,
+          titleHint: titleOverride?.trim() || docTitle || undefined,
           slug: slug && slug !== "_global" ? slug : undefined,
         });
         if (msgId) {
@@ -864,6 +869,8 @@ export function KnowledgeCopilotDrawer({
       abortRef.current = null;
       active?.abort();
       setMessages([]);
+      setActiveArtifactMsgId(null);
+      artifactTriggerRef.current = null;
       setSession(makeSessionId(slug));
       setBusy(false);
       setPhase(null);
@@ -1067,9 +1074,38 @@ export function KnowledgeCopilotDrawer({
     submitCopilot();
   };
 
+  const lastMessageId = messages[messages.length - 1]?.id;
+  const { copilotArtifacts, copilotArtifactList } = useMemo(() => {
+    const map = new Map<string, AskArtifact>();
+    const list: AskArtifact[] = [];
+    for (let i = 0; i < messages.length; i += 1) {
+      const msg = messages[i];
+      if (!msg || msg.role !== "agent" || !msg.text.trim()) continue;
+      let prevUser = "";
+      for (let j = i - 1; j >= 0; j -= 1) {
+        if (messages[j]?.role === "user") {
+          prevUser = messages[j].text;
+          break;
+        }
+      }
+      const art = extractMessageArtifact({
+        messageId: msg.id,
+        text: msg.text,
+        userPrompt: prevUser,
+        sources: msg.sources,
+        streaming: busy && msg.id === lastMessageId,
+      });
+      if (art) {
+        map.set(msg.id, art);
+        list.push(art);
+      }
+    }
+    return { copilotArtifacts: map, copilotArtifactList: list };
+  }, [busy, lastMessageId, messages]);
+
   if (!open) return null;
 
-  const lastMessageId = messages[messages.length - 1]?.id;
+  const activeCopilotArtifact = activeArtifactMsgId ? copilotArtifacts.get(activeArtifactMsgId) ?? null : null;
 
   return (
     <aside className={styles.copilotDrawer} aria-label="Ask Tina assistant">
@@ -1324,6 +1360,18 @@ export function KnowledgeCopilotDrawer({
                       </div>
                     ) : null}
 
+                    {m.text && copilotArtifacts.has(m.id) && (
+                      <ArtifactCard
+                        artifact={copilotArtifacts.get(m.id)!}
+                        active={activeArtifactMsgId === m.id}
+                        compact
+                        onOpen={(el) => {
+                          if (el) artifactTriggerRef.current = el;
+                          setActiveArtifactMsgId((cur) => (cur === m.id ? null : m.id));
+                        }}
+                      />
+                    )}
+
                     {m.commit && (
                       <WorkspaceCommitCard
                         key={m.commit}
@@ -1503,6 +1551,36 @@ export function KnowledgeCopilotDrawer({
           </div>
         </form>
       </div>
+      {activeCopilotArtifact && (
+        <ArtifactPane
+          artifact={activeCopilotArtifact}
+          artifacts={copilotArtifactList}
+          variant="overlay"
+          saving={Boolean(savingIds[activeCopilotArtifact.messageId])}
+          saved={savedId === activeCopilotArtifact.messageId}
+          onSelectArtifact={(msgId) => setActiveArtifactMsgId(msgId)}
+          onSaveToKnowledge={
+            isReadOnly
+              ? undefined
+              : (art) => void saveCopilotReply(art.content, art.messageId, art.title)
+          }
+          onCopyResult={(ok) =>
+            emitWebToast(
+              ok
+                ? "Copied artifact Markdown to clipboard"
+                : { message: "Copy unavailable", tone: "error" },
+            )
+          }
+          onClose={() => {
+            setActiveArtifactMsgId(null);
+            const el = artifactTriggerRef.current;
+            artifactTriggerRef.current = null;
+            if (el && el.isConnected && typeof window !== "undefined") {
+              window.requestAnimationFrame(() => el.focus({ preventScroll: true }));
+            }
+          }}
+        />
+      )}
     </aside>
   );
 }

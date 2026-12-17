@@ -23,7 +23,7 @@
 }
 
 .u458 .u458-b:focus-visible {
-  outline: 2px solid var(--ux-accent);
+  outline: 2px solid var(--ux-accent, var(--accent));
   outline-offset: 6px;
 }
 
@@ -53,7 +53,7 @@
 .u458-rp {
   inset: 0;
   opacity: 0;
-  transition: opacity .6s var(--ux-ease);
+  transition: opacity .6s var(--ux-ease, ease);
 }
 
 .u458-rp i {
@@ -165,7 +165,7 @@
   margin: 0;
   font-size: 12.5px;
   font-weight: 600;
-  color: var(--ux-ink);
+  color: var(--ux-ink, var(--t1));
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -173,7 +173,7 @@
 
 .u458-sub {
   font-size: 11px;
-  color: var(--ux-ink-3);
+  color: var(--ux-ink-3, var(--t3));
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

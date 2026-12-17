@@ -42,12 +42,14 @@ export function LucianAudioPreviewPlayer({
   title,
   subtitle = "Preview plays in your browser only",
   ariaLabel = "TINA voice preview",
+  onPlayingChange,
 }: {
   src: string;
   audioRef: MutableRefObject<HTMLAudioElement | null>;
   title: string;
   subtitle?: string;
   ariaLabel?: string;
+  onPlayingChange?: (playing: boolean) => void;
 }) {
   const uid = useId().replace(/:/g, "");
   const gradId = `u007-g-${uid}`;
@@ -125,6 +127,19 @@ export function LucianAudioPreviewPlayer({
   useEffect(() => {
     morphTo(playing ? 1 : 0);
   }, [playing, morphTo]);
+
+  const onPlayingChangeRef = useRef(onPlayingChange);
+  onPlayingChangeRef.current = onPlayingChange;
+
+  useEffect(() => {
+    onPlayingChangeRef.current?.(playing);
+  }, [playing]);
+
+  useEffect(() => {
+    return () => {
+      onPlayingChangeRef.current?.(false);
+    };
+  }, []);
 
   useEffect(() => {
     setCurrentTime(0);
