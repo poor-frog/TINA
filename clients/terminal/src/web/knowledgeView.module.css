@@ -3075,6 +3075,24 @@
   box-shadow: 0 6px 16px rgba(15, 23, 42, 0.08);
 }
 
+:global(html[data-theme="light"]) .docProse {
+  --accent: var(--tw-teal);
+  --blue: #1d4ed8;
+  --green: #0f5a4b;
+  --warn: #b45309;
+}
+
+:global(html[data-theme="light"]) .copilotProse {
+  --panel: #f8faf9;
+  --panel2: #eef2f1;
+  --line: rgba(15, 23, 42, 0.12);
+  --line2: rgba(15, 23, 42, 0.2);
+  --accent: var(--tw-teal);
+  --blue: #1d4ed8;
+  --green: #0f5a4b;
+  --warn: #b45309;
+}
+
 @media (max-width: 1180px) {
   .docBodySplit:has(.outlineRail) {
     display: block;

@@ -40,6 +40,9 @@ export function RoutinesBoard({ web }: {
   web?: {
     onCreate: () => void;
     loading: ReactNode;
+    beforeTable?: ReactNode;
+    refreshVersion?: number;
+    onMutated?: () => void;
     renderFilters: (
       value: StatusFilter, onChange: (value: StatusFilter) => void, counts?: Record<StatusFilter, number>,
     ) => ReactNode;
@@ -81,7 +84,7 @@ export function RoutinesBoard({ web }: {
     const timer = window.setInterval(refresh, 15000);
     window.addEventListener('focus', refresh);
     return () => { alive = false; window.clearInterval(timer); window.removeEventListener('focus', refresh); };
-  }, [draft, busy, deleteCandidate, refreshVersion]);
+  }, [draft, busy, deleteCandidate, refreshVersion, web?.refreshVersion]);
   async function mutate(action: () => Promise<void>, closeDraft = false) {
     if (mutationLock.current) return;
     mutationLock.current = true;
@@ -97,6 +100,7 @@ export function RoutinesBoard({ web }: {
       } catch (e) {
         setLoadError(presentError(e).headline);
       }
+      web?.onMutated?.();
     } catch (e) {
       setMutationError(presentError(e).headline);
     } finally {
@@ -166,6 +170,8 @@ export function RoutinesBoard({ web }: {
             </button>
           ) : <span className={styles.total}>{routines.length} {routines.length === 1 ? "routine" : "routines"}</span>}
         </header>
+
+        {web?.beforeTable}
 
         <div className={styles.toolbar}>
           {web?.renderFilters(statusFilter, changeFilter, loaded ? {

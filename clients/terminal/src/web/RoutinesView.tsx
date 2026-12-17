@@ -2,18 +2,27 @@
 import { RoutinesBoard } from "../surfaces/routines";
 import { useState } from "react";
 import { RoutineCreateDialog } from "./RoutineCreateDialog";
+import { RoutineQueuePanel } from "./RoutineQueuePanel";
 import { LucianSlidingTabs } from "./lucian/LucianSlidingTabs";
 import { LucianSkeletonList } from "./lucian/LucianSkeletonCard";
 
 export function RoutinesView() {
   const [creating, setCreating] = useState(false);
-  const [revision, setRevision] = useState(0);
+  const [boardRevision, setBoardRevision] = useState(0);
+  const [queueRevision, setQueueRevision] = useState(0);
   return (
     <div className="tina-web-embedded-surface">
       <RoutinesBoard
-        key={revision}
         web={{
           onCreate: () => setCreating(true),
+          refreshVersion: boardRevision,
+          onMutated: () => setQueueRevision((value) => value + 1),
+          beforeTable: (
+            <RoutineQueuePanel
+              revision={queueRevision}
+              onMutated={() => setBoardRevision((value) => value + 1)}
+            />
+          ),
           loading: <LucianSkeletonList count={4} variant="row" label="Loading routines…" />,
           renderFilters: (value, onChange, counts) => (
             <LucianSlidingTabs
@@ -32,7 +41,11 @@ export function RoutinesView() {
       {creating && (
         <RoutineCreateDialog
           onClose={() => setCreating(false)}
-          onSaved={() => { setCreating(false); setRevision((value) => value + 1); }}
+          onSaved={() => {
+            setCreating(false);
+            setBoardRevision((value) => value + 1);
+            setQueueRevision((value) => value + 1);
+          }}
         />
       )}
     </div>

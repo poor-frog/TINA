@@ -1,0 +1,74 @@
+.nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 4px;
+  border-radius: 7px;
+  border: 1px solid var(--tw-line);
+  background: rgba(255, 255, 255, 0.03);
+  margin-right: 4px;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--tw-text-2);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--tw-text);
+}
+
+.btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.btn:focus-visible {
+  outline: 2px solid var(--tw-mint-bright);
+  outline-offset: 1px;
+}
+
+.counter {
+  padding: 0 4px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--tw-text-2);
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+
+:global(html[data-theme="light"]) .nav {
+  background: rgba(15, 23, 42, 0.03);
+}
+
+:global(html[data-theme="light"]) .btn:hover:not(:disabled) {
+  background: rgba(15, 23, 42, 0.07);
+}
+
+:global(html[data-theme="light"]) .btn:focus-visible {
+  outline-color: #0f4c40;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .nav,
+  .btn {
+    border: 1px solid CanvasText;
+  }
+}

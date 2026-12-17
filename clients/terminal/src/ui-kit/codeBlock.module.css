@@ -1,0 +1,239 @@
+/* CodeBlock — Syntax-highlighted code block using ONLY semantic UI-kit CSS variables
+ * (zero hardcoded hex so Light/Dark themes and colorTokens.test.ts stay 100% aligned). */
+
+.block {
+  margin: 10px 0 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  overflow: hidden;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px 5px 12px;
+  background: var(--panel2);
+  border-bottom: 1px solid var(--line);
+  font-size: 11px;
+  color: var(--t3);
+}
+
+.meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.lang {
+  font-family: var(--mono);
+  font-weight: 600;
+  text-transform: lowercase;
+  letter-spacing: 0.02em;
+  color: var(--t2);
+}
+
+.lineCount {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--t3);
+  font-variant-numeric: tabular-nums;
+}
+
+.actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.actionBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: transparent;
+  border: 1px solid transparent;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--t3);
+  cursor: pointer;
+  transition: color 130ms ease, background 130ms ease, border-color 130ms ease;
+}
+
+.actionBtn:hover {
+  color: var(--t1);
+  background: var(--panel);
+  border-color: var(--line);
+}
+
+.actionBtn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.actionBtnActive {
+  color: var(--accent);
+  background: var(--accentbg);
+  border-color: var(--line2);
+}
+
+.pre {
+  margin: 0;
+  padding: 10px 0;
+  overflow-x: auto;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.58;
+  color: var(--t1);
+}
+
+.preWrapped {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.code {
+  display: block;
+}
+
+.pre:not(.preWrapped) .code {
+  width: max-content;
+  min-width: 100%;
+}
+
+.preWrapped .code {
+  width: 100%;
+  min-width: 0;
+}
+
+.line {
+  display: flex;
+  align-items: flex-start;
+  padding: 0 13px;
+  min-height: 1.58em;
+}
+
+.lineDiffAdd {
+  background: var(--greenbg);
+}
+
+.lineDiffDel {
+  background: var(--dangerbg);
+}
+
+.gutter {
+  flex: 0 0 auto;
+  width: calc(var(--code-digits, 2) * 1ch + 12px);
+  padding-right: 12px;
+  text-align: right;
+  color: var(--t3);
+  opacity: 0.65;
+  user-select: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.lineBody {
+  flex: 1 1 auto;
+}
+
+.pre:not(.preWrapped) .lineBody {
+  min-width: auto;
+}
+
+.preWrapped .lineBody {
+  min-width: 0;
+}
+
+/* Syntax token colors — strictly semantic variables for Light & Dark parity */
+.tokComment {
+  color: var(--t3);
+  font-style: italic;
+}
+
+.tokString {
+  color: var(--green);
+}
+
+.tokKeyword {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.tokNumber,
+.tokLiteral {
+  color: var(--warn);
+}
+
+.tokProperty {
+  color: var(--blue);
+}
+
+.tokType {
+  color: var(--blue);
+  font-weight: 500;
+}
+
+.tokDiffAdd {
+  color: var(--green);
+}
+
+.tokDiffDel {
+  color: var(--danger);
+}
+
+.tokDiffHunk {
+  color: var(--blue);
+  font-weight: 600;
+}
+
+.expandBar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  padding: 6px 12px;
+  border: none;
+  border-top: 1px solid var(--line);
+  background: var(--panel2);
+  color: var(--t2);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 130ms ease, background 130ms ease;
+}
+
+.expandBar:hover {
+  color: var(--t1);
+  background: var(--panel);
+}
+
+.expandBar:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .actionBtn,
+  .expandBar {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .block {
+    border: 1px solid CanvasText;
+  }
+  .actionBtnActive {
+    border: 1px solid Highlight;
+  }
+  .lineDiffAdd,
+  .lineDiffDel {
+    outline: 1px solid CanvasText;
+  }
+}

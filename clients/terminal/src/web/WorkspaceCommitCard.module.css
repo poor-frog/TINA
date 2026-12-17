@@ -1,0 +1,485 @@
+/* WorkspaceCommitCard — Compact git commit summary card with clickable Knowledge files & diff preview. */
+
+.card {
+  margin-top: 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(145, 215, 190, 0.22);
+  background: rgba(23, 107, 91, 0.08);
+  overflow: hidden;
+}
+
+.compact {
+  margin-top: 8px;
+}
+
+.compact .header {
+  flex-wrap: wrap;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+}
+
+.headerToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 auto;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--tw-text);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.headerToggle:focus-visible {
+  outline: 2px solid var(--tw-mint-bright);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.commitDot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: rgba(23, 107, 91, 0.32);
+  color: var(--tw-mint-bright);
+  flex-shrink: 0;
+}
+
+.summary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chevron {
+  display: inline-flex;
+  color: var(--tw-text-3);
+  transition: transform 140ms ease;
+}
+
+.chevronOpen {
+  transform: rotate(180deg);
+}
+
+.headerMeta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.shaBtn,
+.diffBtn {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--tw-text-2);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.shaBtn {
+  font-family: var(--mono, ui-monospace, monospace);
+}
+
+.shaBtn:hover,
+.diffBtn:hover {
+  background: rgba(255, 255, 255, 0.09);
+  color: var(--tw-text);
+}
+
+.diffBtnActive {
+  border-color: rgba(145, 215, 190, 0.38);
+  background: rgba(23, 107, 91, 0.25);
+  color: var(--tw-mint-bright);
+}
+
+.shaBtn:focus-visible,
+.diffBtn:focus-visible,
+.openBtn:focus-visible,
+.diffExpandBtn:focus-visible,
+.diffRetryBtn:focus-visible {
+  outline: 2px solid var(--tw-mint-bright);
+  outline-offset: 1px;
+}
+
+.body {
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  padding: 6px 9px 8px;
+}
+
+.fileList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.fileRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.kindPill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 10.5px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.kindAdded {
+  background: rgba(52, 211, 153, 0.16);
+  color: #6ee7b7;
+}
+
+.kindUpdated {
+  background: rgba(96, 165, 250, 0.16);
+  color: #93c5fd;
+}
+
+.kindMoved {
+  background: rgba(251, 191, 36, 0.16);
+  color: #fcd34d;
+}
+
+.kindDeleted {
+  background: rgba(248, 113, 113, 0.16);
+  color: #fca5a5;
+}
+
+.kindTask {
+  background: rgba(167, 139, 250, 0.18);
+  color: #c4b5fd;
+}
+
+.fileCopy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.fileLabel {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--tw-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.filePath {
+  font-size: 11px;
+  font-family: var(--mono, ui-monospace, monospace);
+  color: var(--tw-text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.openBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(145, 215, 190, 0.25);
+  background: rgba(23, 107, 91, 0.18);
+  color: var(--tw-mint-bright);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.openBtn:hover {
+  background: rgba(23, 107, 91, 0.32);
+  border-color: rgba(145, 215, 190, 0.45);
+}
+
+.emptyFiles {
+  font-size: 12px;
+  color: var(--tw-text-3);
+  padding: 2px 4px;
+}
+
+.diffBox {
+  margin-top: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--tw-line);
+  background: rgba(0, 0, 0, 0.28);
+  overflow: hidden;
+}
+
+.diffNotice {
+  padding: 8px 10px;
+  font-size: 12px;
+  color: var(--tw-text-3);
+}
+
+.diffErrorRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  font-size: 12px;
+  color: #fca5a5;
+}
+
+.diffRetryBtn {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--tw-text);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.diffRetryBtn:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.diffPre {
+  margin: 0;
+  padding: 8px 0;
+  max-height: 280px;
+  overflow: auto;
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.diffPre > code {
+  display: block;
+  min-width: max-content;
+}
+
+.diffAdd,
+.diffDel,
+.diffHunk,
+.diffMeta,
+.diffCtx {
+  display: block;
+  min-height: 1.5em;
+  padding: 0 10px;
+  white-space: pre;
+}
+
+.diffAdd {
+  background: rgba(16, 185, 129, 0.14);
+  color: #86efac;
+}
+
+.diffDel {
+  background: rgba(239, 68, 68, 0.14);
+  color: #fca5a5;
+}
+
+.diffHunk {
+  color: #93c5fd;
+  font-weight: 600;
+}
+
+.diffMeta {
+  color: var(--tw-text-3);
+}
+
+.diffCtx {
+  color: var(--tw-text-2);
+}
+
+.diffExpandBtn {
+  width: 100%;
+  padding: 5px 10px;
+  border: none;
+  border-top: 1px solid var(--tw-line);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--tw-text-2);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.diffExpandBtn:hover {
+  color: var(--tw-text);
+}
+
+:global(html[data-theme="light"]) .card {
+  border-color: rgba(23, 107, 91, 0.2);
+  background: rgba(23, 107, 91, 0.05);
+}
+
+:global(html[data-theme="light"]) .commitDot {
+  background: rgba(23, 107, 91, 0.14);
+  color: #0f5a4b;
+}
+
+:global(html[data-theme="light"]) .body {
+  border-top-color: rgba(15, 23, 42, 0.08);
+}
+
+:global(html[data-theme="light"]) .fileRow {
+  background: rgba(255, 255, 255, 0.72);
+}
+
+:global(html[data-theme="light"]) .shaBtn,
+:global(html[data-theme="light"]) .diffBtn {
+  border-color: rgba(15, 23, 42, 0.12);
+  background: #ffffff;
+  color: #334155;
+}
+
+:global(html[data-theme="light"]) .shaBtn:hover,
+:global(html[data-theme="light"]) .diffBtn:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+  border-color: rgba(15, 23, 42, 0.2);
+}
+
+:global(html[data-theme="light"]) .diffExpandBtn:hover {
+  background: rgba(15, 23, 42, 0.05);
+  color: #0f172a;
+}
+
+:global(html[data-theme="light"]) .diffErrorRow {
+  color: #b91c1c;
+}
+
+:global(html[data-theme="light"]) .diffRetryBtn {
+  border-color: rgba(15, 23, 42, 0.16);
+  background: #ffffff;
+  color: #0f172a;
+}
+
+:global(html[data-theme="light"]) .diffRetryBtn:hover {
+  background: #f1f5f9;
+}
+
+:global(html[data-theme="light"]) .headerToggle:focus-visible,
+:global(html[data-theme="light"]) .shaBtn:focus-visible,
+:global(html[data-theme="light"]) .diffBtn:focus-visible,
+:global(html[data-theme="light"]) .openBtn:focus-visible,
+:global(html[data-theme="light"]) .diffExpandBtn:focus-visible,
+:global(html[data-theme="light"]) .diffRetryBtn:focus-visible {
+  outline-color: #0f4c40;
+}
+
+:global(html[data-theme="light"]) .diffBtnActive {
+  background: rgba(23, 107, 91, 0.12);
+  color: #0f5a4b;
+  border-color: rgba(23, 107, 91, 0.3);
+}
+
+:global(html[data-theme="light"]) .openBtn {
+  background: rgba(23, 107, 91, 0.1);
+  border-color: rgba(23, 107, 91, 0.25);
+  color: #0f5a4b;
+}
+
+:global(html[data-theme="light"]) .openBtn:hover {
+  background: rgba(23, 107, 91, 0.18);
+}
+
+:global(html[data-theme="light"]) .kindAdded {
+  background: rgba(16, 185, 129, 0.14);
+  color: #047857;
+}
+
+:global(html[data-theme="light"]) .kindUpdated {
+  background: rgba(37, 99, 235, 0.12);
+  color: #1d4ed8;
+}
+
+:global(html[data-theme="light"]) .kindMoved {
+  background: rgba(217, 119, 6, 0.12);
+  color: #b45309;
+}
+
+:global(html[data-theme="light"]) .kindDeleted {
+  background: rgba(220, 38, 38, 0.12);
+  color: #b91c1c;
+}
+
+:global(html[data-theme="light"]) .kindTask {
+  background: rgba(124, 58, 237, 0.12);
+  color: #6d28d9;
+}
+
+:global(html[data-theme="light"]) .diffBox {
+  background: #f8fafc;
+}
+
+:global(html[data-theme="light"]) .diffAdd {
+  background: rgba(16, 185, 129, 0.12);
+  color: #065f46;
+}
+
+:global(html[data-theme="light"]) .diffDel {
+  background: rgba(220, 38, 38, 0.1);
+  color: #991b1b;
+}
+
+:global(html[data-theme="light"]) .diffHunk {
+  color: #1d4ed8;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chevron,
+  .shaBtn,
+  .diffBtn,
+  .openBtn,
+  .diffRetryBtn {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .card,
+  .shaBtn,
+  .diffBtn,
+  .openBtn,
+  .diffBox,
+  .diffRetryBtn {
+    border: 1px solid CanvasText;
+  }
+}

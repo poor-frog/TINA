@@ -7,8 +7,14 @@ import { BookCheck, BookPlus, Paperclip } from "lucide-react";
 import { WebIcon } from "./Icons";
 import { RoutineCreateDialog } from "./RoutineCreateDialog";
 import { AgentActivitySteps } from "./AgentActivitySteps";
+import { CheckpointDivider } from "./CheckpointDivider";
+import { ComposerModelSelector } from "./ComposerModelSelector";
+import { ExecutionPlanCard } from "./ExecutionPlanCard";
+import { MessageBranchNav } from "./MessageBranchNav";
+import { PromptQueueBar, type QueuedAskPrompt } from "./PromptQueueBar";
 import { SourcesBar } from "./SourcesBar";
 import { ContextUsageMeter } from "./ContextUsageMeter";
+import { WorkspaceCommitCard, extractCommittedFiles } from "./WorkspaceCommitCard";
 import { LucianThinkingText } from "./lucian/LucianThinkingText";
 import { LucianToolApprovalCard } from "./lucian/LucianToolApprovalCard";
 import { LucianVoiceInputButton } from "./lucian/LucianVoiceInputButton";
@@ -69,6 +75,23 @@ import type { FocusPayload, MeetingFocus } from "../surfaces/chatContext";
 import { meetingPhase, type MeetingMock } from "../surfaces/meetingModel";
 import type { ToolApprovalDecision, ToolApprovalState } from "../workbench/toolApproval";
 
+interface AgentBranchSnapshot {
+  text: string;
+  thinking?: string;
+  thinkingDurationSec?: number;
+  ops?: string[];
+  toolSteps?: ToolStepRecord[];
+  sources?: ChatSource[];
+  usage?: ChatUsage;
+  model?: string;
+  provider?: string;
+  approvals?: ToolApprovalState[];
+  commit?: string;
+  error?: string;
+  stopped?: boolean;
+  grounding?: MeetingGrounding;
+}
+
 interface ChatMessage {
   id: string;
   role: "user" | "agent";
@@ -85,11 +108,64 @@ interface ChatMessage {
   commit?: string;
   error?: string;
   stopped?: boolean;
+  branches?: AgentBranchSnapshot[];
+  activeBranchIdx?: number;
+  checkpoint?: boolean;
   mentions?: MentionTarget[];
   uploadedFiles?: UploadedWorkspaceFile[];
   meetingFocus?: MeetingFocus;
   grounding?: MeetingGrounding;
 }
+
+function snapshotAgentBranch(msg: ChatMessage): AgentBranchSnapshot {
+  return {
+    text: msg.text,
+    ...(msg.thinking !== undefined ? { thinking: msg.thinking } : {}),
+    ...(msg.thinkingDurationSec !== undefined ? { thinkingDurationSec: msg.thinkingDurationSec } : {}),
+    ...(msg.ops !== undefined ? { ops: msg.ops } : {}),
+    ...(msg.toolSteps !== undefined ? { toolSteps: msg.toolSteps } : {}),
+    ...(msg.sources !== undefined ? { sources: msg.sources } : {}),
+    ...(msg.usage !== undefined ? { usage: msg.usage } : {}),
+    ...(msg.model !== undefined ? { model: msg.model } : {}),
+    ...(msg.provider !== undefined ? { provider: msg.provider } : {}),
+    ...(msg.approvals !== undefined ? { approvals: msg.approvals } : {}),
+    ...(msg.commit !== undefined ? { commit: msg.commit } : {}),
+    ...(msg.error !== undefined ? { error: msg.error } : {}),
+    ...(msg.stopped !== undefined ? { stopped: msg.stopped } : {}),
+    ...(msg.grounding !== undefined ? { grounding: msg.grounding } : {}),
+  };
+}
+
+function applyAgentBranch(
+  msg: ChatMessage,
+  snap: AgentBranchSnapshot,
+  branches: AgentBranchSnapshot[],
+  activeBranchIdx: number,
+): ChatMessage {
+  return {
+    id: msg.id,
+    role: "agent",
+    text: snap.text,
+    thinking: snap.thinking,
+    thinkingDurationSec: snap.thinkingDurationSec,
+    ops: snap.ops,
+    toolSteps: snap.toolSteps,
+    sources: snap.sources,
+    usage: snap.usage,
+    model: snap.model,
+    provider: snap.provider,
+    approvals: snap.approvals,
+    commit: snap.commit,
+    error: snap.error,
+    stopped: snap.stopped,
+    grounding: snap.grounding,
+    checkpoint: msg.checkpoint,
+    branches,
+    activeBranchIdx,
+  };
+}
+
+const MAX_QUEUED_PROMPTS = 5;
 
 const scopeDate = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
@@ -189,6 +265,9 @@ export function AskTinaView({
   onConsumeInitialPrompt,
   isActive = true,
   onActivityChange,
+  hideModelSettings = false,
+  onOpenModelSettings,
+  onOpenKnowledgeDoc,
   homePanel,
 }: {
   meetings: MeetingMock[];
@@ -196,6 +275,9 @@ export function AskTinaView({
   onConsumeInitialPrompt: () => void;
   isActive?: boolean;
   onActivityChange?: (status: AskActivityStatus) => void;
+  hideModelSettings?: boolean;
+  onOpenModelSettings?: () => void;
+  onOpenKnowledgeDoc?: (docPath: string, wsSlug?: string) => void;
   homePanel?: { docked: boolean; onToggleDock: () => void; onMinimize: () => void };
 }) {
   const starterId = useId();
@@ -318,6 +400,12 @@ export function AskTinaView({
   }, []);
   const [scopeMenuOpen, setScopeMenuOpen] = useState(false);
   const [showScrollDown, setShowScrollDown] = useState(false);
+  const [unreadWhileScrolledUp, setUnreadWhileScrolledUp] = useState(false);
+  const [streamingAgentId, setStreamingAgentId] = useState<string | null>(null);
+  const [queuedPrompts, setQueuedPrompts] = useState<QueuedAskPrompt[]>([]);
+  const queuedPromptsRef = useRef<QueuedAskPrompt[]>(queuedPrompts);
+  queuedPromptsRef.current = queuedPrompts;
+  const pendingDequeueRef = useRef(false);
   const [workspaceDocs, setWorkspaceDocs] = useState<string[]>([]);
   const [activeSpaces, setActiveSpaces] = useState<Array<{ slug: string; name?: string | null }>>([]);
   const [mentionedTargets, setMentionedTargets] = useState<MentionTarget[]>([]);
@@ -410,6 +498,12 @@ export function AskTinaView({
       }
     },
     onTurnComplete: ({ sawTurnError, aborted }) => {
+      setStreamingAgentId(null);
+      if (!aborted && !sawTurnError && queuedPromptsRef.current.length > 0) {
+        pendingDequeueRef.current = true;
+      } else {
+        pendingDequeueRef.current = false;
+      }
       loadSessionList();
       if (!aborted && !isActiveRef.current) {
         emitWebToast({
@@ -490,18 +584,36 @@ export function AskTinaView({
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
     const nearBottom = distance < 96;
     isNearBottomRef.current = nearBottom;
+    if (nearBottom) setUnreadWhileScrolledUp(false);
     setShowScrollDown(!nearBottom && el.scrollHeight > el.clientHeight + 120);
   }, []);
+
+  const prefersReducedMotion = () =>
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   const scrollToBottom = useCallback(() => {
     isNearBottomRef.current = true;
     setShowScrollDown(false);
-    endRef.current?.scrollIntoView?.({ behavior: "smooth", block: "end" });
+    setUnreadWhileScrolledUp(false);
+    endRef.current?.scrollIntoView?.({
+      behavior: prefersReducedMotion() ? "auto" : "smooth",
+      block: "end",
+    });
   }, []);
 
   useEffect(() => {
-    if (!isNearBottomRef.current) return;
-    endRef.current?.scrollIntoView?.({ behavior: busy ? "auto" : "smooth", block: "end" });
+    if (!isNearBottomRef.current) {
+      if (busy && messages.length > 0) {
+        setUnreadWhileScrolledUp(true);
+      }
+      return;
+    }
+    endRef.current?.scrollIntoView?.({
+      behavior: busy || prefersReducedMotion() ? "auto" : "smooth",
+      block: "end",
+    });
   }, [busy, messages, phase]);
 
   useEffect(() => {
@@ -701,6 +813,10 @@ export function AskTinaView({
     setSessionHistoryFailed(false);
     setBusy(false);
     setPhase(null);
+    setStreamingAgentId(null);
+    setQueuedPrompts([]);
+    pendingDequeueRef.current = false;
+    setUnreadWhileScrolledUp(false);
     setHistoryLoading(false);
   }, [abortRef, inflightRef, persistedTurnCountRef, setBusy, setPhase]);
 
@@ -787,7 +903,7 @@ export function AskTinaView({
       rawPrompt: string,
       meetingOverrideId?: string,
       focusOverride?: MeetingFocus,
-      opts?: { mentions?: MentionTarget[]; uploadedFiles?: UploadedWorkspaceFile[] },
+      opts?: { mentions?: MentionTarget[]; uploadedFiles?: UploadedWorkspaceFile[]; reuseAgentId?: string },
     ) => {
       const trimmed = rawPrompt.trim();
       const uploadedFiles = opts?.uploadedFiles ?? [];
@@ -872,23 +988,66 @@ export function AskTinaView({
         : focusOverride;
       const effectiveFocus: FocusPayload | null = meetingContext ?? mentionCtx.fallbackFocus ?? null;
       const priorTurnCount = persistedTurnCountRef.current;
+      const reuseAgentId = opts?.reuseAgentId;
       const userId = `u-${Date.now()}`;
-      const agentId = `a-${Date.now() + 1}`;
+      const agentId = reuseAgentId ?? `a-${Date.now() + 1}`;
       setSessionPersisted(true);
       writeStoredAskSession(activeSession);
       if (isActiveRef.current) syncAskSessionUrl(activeSession);
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: userId,
-          role: "user",
-          text: displayPrompt,
-          mentions: opts?.mentions?.length ? opts.mentions : undefined,
-          uploadedFiles: uploadedFiles.length ? uploadedFiles : undefined,
-          meetingFocus: meetingContext,
-        },
-        { id: agentId, role: "agent", text: "", ops: [], approvals: [] },
-      ]);
+      if (reuseAgentId) {
+        setMessages((prev) =>
+          prev.map((m) => {
+            if (m.id !== reuseAgentId || m.role !== "agent") return m;
+            const curSnap = snapshotAgentBranch(m);
+            const hasSubstantiveBranch = curSnap.text.trim().length > 0;
+            const emptySnap: AgentBranchSnapshot = { text: "", ops: [], approvals: [] };
+            if (!hasSubstantiveBranch) {
+              if (m.branches && m.branches.length > 0) {
+                const curBranches = [...m.branches];
+                const curIdx = m.activeBranchIdx ?? curBranches.length - 1;
+                curBranches[curIdx] = emptySnap;
+                return applyAgentBranch(m, emptySnap, curBranches, curIdx);
+              }
+              return {
+                ...m,
+                text: "",
+                thinking: undefined,
+                thinkingDurationSec: undefined,
+                ops: [],
+                toolSteps: undefined,
+                sources: undefined,
+                usage: undefined,
+                model: undefined,
+                provider: undefined,
+                commit: undefined,
+                error: undefined,
+                stopped: undefined,
+                approvals: [],
+                grounding: undefined,
+              };
+            }
+            const curBranches = m.branches ? [...m.branches] : [curSnap];
+            const curIdx = m.activeBranchIdx ?? curBranches.length - 1;
+            curBranches[curIdx] = curSnap;
+            const nextBranches = [...curBranches, emptySnap];
+            return applyAgentBranch(m, emptySnap, nextBranches, nextBranches.length - 1);
+          }),
+        );
+      } else {
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: userId,
+            role: "user",
+            text: displayPrompt,
+            mentions: opts?.mentions?.length ? opts.mentions : undefined,
+            uploadedFiles: uploadedFiles.length ? uploadedFiles : undefined,
+            meetingFocus: meetingContext,
+          },
+          { id: agentId, role: "agent", text: "", ops: [], approvals: [] },
+        ]);
+      }
+      setStreamingAgentId(agentId);
 
       const effectiveIncludeSchedule = includeSchedule || mentionCtx.includeSchedule;
       const isPrep =
@@ -1429,12 +1588,17 @@ export function AskTinaView({
   const retryFromMessage = useCallback(
     (agentIndex: number) => {
       if (busy || historyLoading) return;
+      const targetAgent = messages[agentIndex];
+      const isLatestAgent =
+        targetAgent?.role === "agent" && targetAgent.id === messages[messages.length - 1]?.id;
+      const reuseAgentId = isLatestAgent ? targetAgent.id : undefined;
       for (let i = agentIndex - 1; i >= 0; i--) {
         const userMsg = messages[i];
         if (userMsg?.role === "user") {
           void sendMessage(userMsg.text, userMsg.meetingFocus?.meeting_id, userMsg.meetingFocus, {
             mentions: userMsg.mentions,
             uploadedFiles: userMsg.uploadedFiles,
+            reuseAgentId,
           });
           return;
         }
@@ -1442,6 +1606,123 @@ export function AskTinaView({
     },
     [busy, historyLoading, messages, sendMessage],
   );
+
+  const switchMessageBranch = useCallback((msgId: string, nextIndex: number) => {
+    setMessages((prev) =>
+      prev.map((m) => {
+        if (m.id !== msgId || m.role !== "agent" || !m.branches || m.branches.length <= 1) return m;
+        const curIdx = m.activeBranchIdx ?? m.branches.length - 1;
+        const clamped = Math.max(0, Math.min(m.branches.length - 1, nextIndex));
+        if (clamped === curIdx) return m;
+        const nextBranches = [...m.branches];
+        nextBranches[curIdx] = snapshotAgentBranch(m);
+        return applyAgentBranch(m, nextBranches[clamped], nextBranches, clamped);
+      }),
+    );
+  }, []);
+
+  const toggleCheckpoint = useCallback((msgId: string) => {
+    setMessages((prev) =>
+      prev.map((m) => (m.id === msgId ? { ...m, checkpoint: !m.checkpoint } : m)),
+    );
+  }, []);
+
+  const branchFromCheckpoint = useCallback(
+    (agentIndex: number) => {
+      const target = messagesRef.current[agentIndex];
+      if (!target || target.role !== "agent") return;
+      let userPrompt = "";
+      for (let i = agentIndex - 1; i >= 0; i -= 1) {
+        if (messagesRef.current[i]?.role === "user") {
+          userPrompt = parsePromptContextBlocks(messagesRef.current[i].text).body;
+          break;
+        }
+      }
+      const excerpt = (target?.text ?? "").replace(/\s+/g, " ").trim().slice(0, 260);
+      const shaHint = target?.commit && /^[0-9a-f]{7,40}$/i.test(target.commit)
+        ? ` (checkpoint ${target.commit.slice(0, 7)})`
+        : "";
+      startFreshConversation({ toast: "Started a new branch from checkpoint" });
+      const seeded = [
+        `Continuing from previous checkpoint${shaHint}:`,
+        userPrompt ? `Original question: ${userPrompt.slice(0, 180)}` : "",
+        excerpt ? `Prior conclusion: ${excerpt}` : "",
+        "",
+        "Next step: ",
+      ]
+        .filter((line, idx, arr) => line !== "" || arr[idx - 1] !== "")
+        .join("\n");
+      setDraft(seeded);
+      window.requestAnimationFrame(() => composerRef.current?.focus());
+    },
+    [startFreshConversation],
+  );
+
+  const requestRevertCommit = useCallback((commitSha: string, toolSteps?: ToolStepRecord[]) => {
+    const shortSha = commitSha.slice(0, 7);
+    const files = extractCommittedFiles(toolSteps)
+      .map((f) => f.path)
+      .slice(0, 6);
+    const fileNote = files.length > 0 ? ` affecting ${files.join(", ")}` : "";
+    const revertPrompt = `Please review and revert the workspace changes from commit ${shortSha}${fileNote}, restoring the previous content safely.`;
+    setDraft((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${revertPrompt}` : revertPrompt));
+    emitWebToast({ message: `Revert prompt ready for ${shortSha} — press Send to confirm`, tone: "info" });
+    window.requestAnimationFrame(() => composerRef.current?.focus());
+  }, []);
+
+  const enqueueFollowUp = useCallback(
+    (rawText: string, mentions: MentionTarget[]) => {
+      const trimmed = rawText.trim();
+      if (!trimmed) return false;
+      if (isRoutineCommand(trimmed)) {
+        emitWebToast({ message: "Wait for the active reply before creating a routine.", tone: "info" });
+        return false;
+      }
+      const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+      const precheck = compileSlashPrompt(trimmed, {
+        tz,
+        meetingTitle: selectedMeeting ? selectedMeeting.title_custom || selectedMeeting.title : undefined,
+      });
+      if (precheck.kind === "error") {
+        setSessionError(precheck.message);
+        emitWebToast({ message: precheck.message, tone: "error" });
+        return false;
+      }
+      if (precheck.kind === "instant") {
+        emitWebToast({ message: `Finish the current reply before running ${trimmed}.`, tone: "info" });
+        return false;
+      }
+      if (queuedPromptsRef.current.length >= MAX_QUEUED_PROMPTS) {
+        emitWebToast({ message: `Queue is full (up to ${MAX_QUEUED_PROMPTS} follow-ups).`, tone: "info" });
+        return false;
+      }
+      const item: QueuedAskPrompt = {
+        id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        text: trimmed,
+        mentions,
+        meetingId: selectedMeetingId || undefined,
+      };
+      setQueuedPrompts((prev) => [...prev, item]);
+      setDraft("");
+      setMentionedTargets([]);
+      pickers.closePickers();
+      emitWebToast({ message: "Queued follow-up message", tone: "info" });
+      return true;
+    },
+    [pickers, selectedMeeting, selectedMeetingId],
+  );
+
+  useEffect(() => {
+    if (busy || historyLoading || uploading || !pendingDequeueRef.current) return;
+    const [next, ...rest] = queuedPromptsRef.current;
+    if (!next) {
+      pendingDequeueRef.current = false;
+      return;
+    }
+    pendingDequeueRef.current = false;
+    setQueuedPrompts(rest);
+    void sendMessage(next.text, next.meetingId, undefined, { mentions: next.mentions });
+  }, [busy, historyLoading, sendMessage, uploading]);
 
   const editUserMessage = useCallback((rawText: string) => {
     const clean = parsePromptContextBlocks(rawText).body;
@@ -1475,7 +1756,15 @@ export function AskTinaView({
   const submitComposer = useCallback(async () => {
     const trimmed = draft.trim();
     const hasFiles = attachments.length > 0;
-    if ((!trimmed && !hasFiles) || busy || uploading || historyLoading) return;
+    if ((!trimmed && !hasFiles) || uploading || historyLoading) return;
+    if (busy) {
+      if (hasFiles) {
+        emitWebToast({ message: "Wait for the current response before sending file attachments.", tone: "info" });
+        return;
+      }
+      enqueueFollowUp(draft, mentionedTargets);
+      return;
+    }
     if (isRoutineCommand(trimmed)) {
       pickers.closePickers();
       void sendMessage(trimmed);
@@ -1544,6 +1833,7 @@ export function AskTinaView({
     busy,
     clearAttachments,
     draft,
+    enqueueFollowUp,
     historyLoading,
     mentionedTargets,
     pickers,
@@ -2231,7 +2521,16 @@ export function AskTinaView({
                 }
 
                 const isLatest = msg.id === lastMessageId;
-                const isStreamingThis = busy && isLatest;
+                const isStreamingThis = busy && (streamingAgentId ? msg.id === streamingAgentId : isLatest);
+                let precedingUserPrompt = "";
+                for (let j = msgIndex - 1; j >= 0; j -= 1) {
+                  if (messages[j]?.role === "user") {
+                    precedingUserPrompt = parsePromptContextBlocks(messages[j].text).body;
+                    break;
+                  }
+                }
+                const branchCount = msg.branches?.length ?? 1;
+                const activeBranchIdx = msg.activeBranchIdx ?? 0;
 
                 return (
                   <div key={msg.id} className={`tina-web-msg agent ${isLatest ? "latest" : ""}`}>
@@ -2253,6 +2552,17 @@ export function AskTinaView({
                         </div>
                       )}
                       <div className="tina-web-msg-bubble">
+                        <ExecutionPlanCard
+                          userPrompt={precedingUserPrompt}
+                          toolSteps={msg.toolSteps}
+                          ops={msg.ops}
+                          hasThinking={Boolean(msg.thinking?.trim())}
+                          hasAnswerText={Boolean(msg.text)}
+                          hasCommit={Boolean(msg.commit)}
+                          streaming={isStreamingThis}
+                          hasError={Boolean(msg.error)}
+                          stopped={Boolean(msg.stopped)}
+                        />
                         {((msg.ops && msg.ops.length > 0) ||
                           (msg.toolSteps && msg.toolSteps.length > 0) ||
                           Boolean(msg.thinking?.trim())) && (
@@ -2263,7 +2573,6 @@ export function AskTinaView({
                             thinkingDurationSec={msg.thinkingDurationSec}
                             streaming={isStreamingThis}
                             hasAnswerText={Boolean(msg.text)}
-                            commit={msg.commit}
                           />
                         )}
 
@@ -2325,14 +2634,13 @@ export function AskTinaView({
                           </div>
                         )}
 
-                        {msg.commit &&
-                          !msg.thinking?.trim() &&
-                          !(msg.ops && msg.ops.length > 0) &&
-                          !(msg.toolSteps && msg.toolSteps.length > 0) && (
-                          <div className="tina-web-commit-pill">
-                            <WebIcon name="check" size={12} />
-                            <span>Workspace updated ({msg.commit.slice(0, 7)})</span>
-                          </div>
+                        {msg.commit && (
+                          <WorkspaceCommitCard
+                            key={msg.commit}
+                            commit={msg.commit}
+                            toolSteps={msg.toolSteps}
+                            onOpenDoc={onOpenKnowledgeDoc}
+                          />
                         )}
 
                         {msg.error && (
@@ -2353,66 +2661,108 @@ export function AskTinaView({
                         )}
                       </div>
 
-                      {msg.text && !isStreamingThis && (
-                        <div className="tina-web-msg-actions" role="group" aria-label="Response actions">
-                          <button
-                            type="button"
-                            className="tina-web-msg-action-btn"
-                            aria-label={actionFeedback[msg.id] === "Copied" ? "Copied" : "Copy response"}
-                            title="Copy response"
-                            onClick={() => void copyMessage(msg.id, msg.text)}
-                          >
-                            <WebIcon name={actionFeedback[msg.id] === "Copied" ? "check" : "copy"} size={13} />
-                            <span>{actionFeedback[msg.id] === "Copied" ? "Copied" : "Copy"}</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="tina-web-msg-action-btn"
-                            aria-label="Retry response"
-                            title="Regenerate response"
-                            disabled={busy}
-                            onClick={() => retryFromMessage(msgIndex)}
-                          >
-                            <WebIcon name="refresh" size={13} />
-                            <span>Retry</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="tina-web-msg-action-btn"
-                            aria-label="Save response to Knowledge"
-                            title="Save response to Knowledge (/save)"
-                            disabled={Boolean(savingMsgIds[msg.id])}
-                            onClick={() => void saveMessageToKnowledge(msg.text, msg.id)}
-                          >
-                            {!savingMsgIds[msg.id] && actionFeedback[msg.id] === "Saved" ? (
-                              <BookCheck size={13} strokeWidth={1.6} aria-hidden="true" />
-                            ) : (
-                              <BookPlus size={13} strokeWidth={1.6} aria-hidden="true" />
-                            )}
-                            <span>
-                              {savingMsgIds[msg.id]
-                                ? "Saving…"
-                                : actionFeedback[msg.id] === "Saved"
-                                  ? "Saved"
-                                  : "Save"}
-                            </span>
-                          </button>
-                          <button
-                            type="button"
-                            className="tina-web-msg-action-btn"
-                            aria-label="Share response"
-                            title="Share response"
-                            onClick={() => void shareMessage(msg.id, msg.text)}
-                          >
-                            <WebIcon name="share" size={13} />
-                            <span>Share</span>
-                          </button>
+                      {(msg.text || branchCount > 1) && !isStreamingThis && (
+                        <div
+                          className={`tina-web-msg-actions ${branchCount > 1 ? "has-branches" : ""}`}
+                          role="group"
+                          aria-label="Response actions"
+                        >
+                          {branchCount > 1 && (
+                            <MessageBranchNav
+                              index={activeBranchIdx}
+                              total={branchCount}
+                              disabled={busy}
+                              onChange={(nextIdx) => switchMessageBranch(msg.id, nextIdx)}
+                            />
+                          )}
+                          {msg.text && (
+                            <>
+                              <button
+                                type="button"
+                                className="tina-web-msg-action-btn"
+                                aria-label={actionFeedback[msg.id] === "Copied" ? "Copied" : "Copy response"}
+                                title="Copy response"
+                                onClick={() => void copyMessage(msg.id, msg.text)}
+                              >
+                                <WebIcon name={actionFeedback[msg.id] === "Copied" ? "check" : "copy"} size={13} />
+                                <span>{actionFeedback[msg.id] === "Copied" ? "Copied" : "Copy"}</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="tina-web-msg-action-btn"
+                                aria-label="Retry response"
+                                title="Regenerate response (keeps previous versions)"
+                                disabled={busy}
+                                onClick={() => retryFromMessage(msgIndex)}
+                              >
+                                <WebIcon name="refresh" size={13} />
+                                <span>Retry</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="tina-web-msg-action-btn"
+                                aria-label="Save response to Knowledge"
+                                title="Save response to Knowledge (/save)"
+                                disabled={Boolean(savingMsgIds[msg.id])}
+                                onClick={() => void saveMessageToKnowledge(msg.text, msg.id)}
+                              >
+                                {!savingMsgIds[msg.id] && actionFeedback[msg.id] === "Saved" ? (
+                                  <BookCheck size={13} strokeWidth={1.6} aria-hidden="true" />
+                                ) : (
+                                  <BookPlus size={13} strokeWidth={1.6} aria-hidden="true" />
+                                )}
+                                <span>
+                                  {savingMsgIds[msg.id]
+                                    ? "Saving…"
+                                    : actionFeedback[msg.id] === "Saved"
+                                      ? "Saved"
+                                      : "Save"}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                className="tina-web-msg-action-btn"
+                                aria-label="Share response"
+                                title="Share response"
+                                onClick={() => void shareMessage(msg.id, msg.text)}
+                              >
+                                <WebIcon name="share" size={13} />
+                                <span>Share</span>
+                              </button>
+                              {!msg.commit && (
+                                <button
+                                  type="button"
+                                  className="tina-web-msg-action-btn"
+                                  aria-label={msg.checkpoint ? "Remove checkpoint" : "Mark checkpoint"}
+                                  aria-pressed={Boolean(msg.checkpoint)}
+                                  title={msg.checkpoint ? "Remove checkpoint" : "Mark as checkpoint"}
+                                  onClick={() => toggleCheckpoint(msg.id)}
+                                >
+                                  <WebIcon name="gitBranch" size={13} />
+                                  <span>{msg.checkpoint ? "Checkpointed" : "Checkpoint"}</span>
+                                </button>
+                              )}
+                            </>
+                          )}
                           {actionFeedback[msg.id] && actionFeedback[msg.id] !== "Copied" && actionFeedback[msg.id] !== "Saved" && (
                             <span role="status" className="tina-web-msg-feedback">
                               {actionFeedback[msg.id]}
                             </span>
                           )}
                         </div>
+                      )}
+
+                      {!isStreamingThis && (Boolean(msg.commit) || Boolean(msg.checkpoint)) && (
+                        <CheckpointDivider
+                          commit={msg.commit}
+                          disabled={busy}
+                          onBranchFromHere={() => branchFromCheckpoint(msgIndex)}
+                          onRequestRevert={
+                            msg.commit
+                              ? (sha) => requestRevertCommit(sha, msg.toolSteps)
+                              : undefined
+                          }
+                        />
                       )}
                     </div>
                   </div>
@@ -2424,17 +2774,47 @@ export function AskTinaView({
         </div>
 
         <div className="tina-web-ask-footer" inert={historyOverlay}>
-          {showScrollDown && messages.length > 0 && (
+          {showScrollDown && messages.length > 0 && !historyOverlay && (
             <button
               type="button"
-              className="tina-web-ask-scroll-down"
+              className={`tina-web-ask-scroll-down ${unreadWhileScrolledUp ? "has-unread" : ""}`}
               aria-label="Scroll to latest message"
               title="Scroll to latest message"
               onClick={scrollToBottom}
             >
-              <WebIcon name="chevronDown" size={16} />
+              {unreadWhileScrolledUp && <span className="tina-web-ask-scroll-dot" aria-hidden="true" />}
+              <WebIcon name="chevronDown" size={14} />
+              <span aria-live="polite">
+                {unreadWhileScrolledUp || busy ? "New response" : "Jump to latest"}
+              </span>
             </button>
           )}
+          <PromptQueueBar
+            items={queuedPrompts}
+            busy={busy}
+            onSendNow={() => {
+              if (busy || historyLoading || uploading) return;
+              const [next, ...rest] = queuedPromptsRef.current;
+              if (!next) return;
+              pendingDequeueRef.current = false;
+              setQueuedPrompts(rest);
+              void sendMessage(next.text, next.meetingId, undefined, { mentions: next.mentions });
+            }}
+            onRemove={(id) => setQueuedPrompts((prev) => prev.filter((item) => item.id !== id))}
+            onMoveUp={(id) =>
+              setQueuedPrompts((prev) => {
+                const idx = prev.findIndex((item) => item.id === id);
+                if (idx <= 0) return prev;
+                const next = [...prev];
+                [next[idx - 1], next[idx]] = [next[idx], next[idx - 1]];
+                return next;
+              })
+            }
+            onClear={() => {
+              setQueuedPrompts([]);
+              pendingDequeueRef.current = false;
+            }}
+          />
           <LucianPromptBox
             busy={busy}
             className={`tina-web-ask-form ${dragOver ? "is-drag-over" : ""}`}
@@ -2680,6 +3060,14 @@ export function AskTinaView({
                     </div>
                   )}
                 </div>
+                <ComposerModelSelector
+                  hidden={hideModelSettings}
+                  disabled={busy || uploading}
+                  eagerLoad={Boolean(onOpenModelSettings)}
+                  activeModelHint={latestContextMeta?.model}
+                  activeProviderHint={latestContextMeta?.provider}
+                  onOpenSettings={onOpenModelSettings}
+                />
               </div>
 
               <div className="tina-web-ask-bar-right">
@@ -2694,6 +3082,18 @@ export function AskTinaView({
                           : "Working…"}
                     </span>
                   </span>
+                )}
+                {busy && draft.trim().length > 0 && attachments.length === 0 && (
+                  <button
+                    type="button"
+                    className="tina-web-ask-queue-btn"
+                    aria-label="Queue message"
+                    title="Queue this message to run right after the current reply"
+                    onClick={() => enqueueFollowUp(draft, mentionedTargets)}
+                  >
+                    <WebIcon name="plus" size={12} />
+                    <span>Queue</span>
+                  </button>
                 )}
                 {latestContextMeta && (
                   <ContextUsageMeter

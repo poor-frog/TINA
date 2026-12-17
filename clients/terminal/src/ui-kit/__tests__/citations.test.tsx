@@ -18,9 +18,9 @@ it('renders fenced code blocks with language header and working Copy code button
     configurable: true,
   });
 
-  render(<Markdown>{'```python\nprint("hello tina")\n```'}</Markdown>);
+  const { container } = render(<Markdown>{'```python\nprint("hello tina")\n```'}</Markdown>);
   expect(screen.getByText('python')).toBeTruthy();
-  expect(screen.getByText('print("hello tina")')).toBeTruthy();
+  expect(container.querySelector('code')?.textContent?.trim()).toBe('print("hello tina")');
 
   fireEvent.click(screen.getByRole('button', { name: 'Copy code' }));
   expect(writeText).toHaveBeenCalledWith('print("hello tina")');

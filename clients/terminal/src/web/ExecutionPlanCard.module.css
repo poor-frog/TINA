@@ -1,0 +1,249 @@
+.card {
+  margin-bottom: 8px;
+  border-radius: 10px;
+  border: 1px solid var(--tw-line);
+  background: rgba(255, 255, 255, 0.025);
+  overflow: hidden;
+}
+
+.compact {
+  margin-bottom: 6px;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  background: transparent;
+  color: var(--tw-text);
+  font-size: 12.5px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 120ms ease;
+}
+
+.header:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.header:focus-visible {
+  outline: 2px solid var(--tw-mint-bright);
+  outline-offset: -2px;
+}
+
+.headerLeft {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.cmdBadge {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(23, 107, 91, 0.24);
+  color: var(--tw-mint-bright);
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 11px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.title {
+  font-weight: 500;
+  color: var(--tw-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.headerRight {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--tw-text-3);
+  flex-shrink: 0;
+}
+
+.progressText {
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.chevron {
+  display: inline-flex;
+  transition: transform 140ms ease;
+}
+
+.chevronOpen {
+  transform: rotate(180deg);
+}
+
+.barTrack {
+  height: 2px;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.barFill {
+  height: 100%;
+  background: var(--tw-mint-bright);
+  transition: width 220ms ease;
+}
+
+.list {
+  list-style: none;
+  margin: 0;
+  padding: 7px 10px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--tw-text-2);
+}
+
+.item[data-status="done"] {
+  color: var(--tw-text);
+}
+
+.item[data-status="pending"] {
+  color: var(--tw-text-3);
+}
+
+.item[data-status="error"] {
+  color: #fca5a5;
+}
+
+.marker {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.item[data-status="done"] .marker {
+  background: rgba(23, 107, 91, 0.28);
+  color: var(--tw-mint-bright);
+}
+
+.item[data-status="running"] .marker {
+  background: rgba(145, 215, 190, 0.14);
+}
+
+.item[data-status="error"] .marker {
+  background: rgba(239, 68, 68, 0.2);
+  color: #fca5a5;
+}
+
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--tw-text-3);
+  opacity: 0.55;
+}
+
+.spinner {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(145, 215, 190, 0.3);
+  border-top-color: var(--tw-mint-bright);
+  animation: planSpin 750ms linear infinite;
+}
+
+@keyframes planSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.stepLabel {
+  min-width: 0;
+  line-height: 1.4;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+:global(html[data-theme="light"]) .card {
+  background: rgba(15, 23, 42, 0.02);
+}
+
+:global(html[data-theme="light"]) .header:hover {
+  background: rgba(15, 23, 42, 0.035);
+}
+
+:global(html[data-theme="light"]) .header:focus-visible {
+  outline-color: #0f4c40;
+}
+
+:global(html[data-theme="light"]) .cmdBadge {
+  background: rgba(23, 107, 91, 0.12);
+  color: #0f5a4b;
+}
+
+:global(html[data-theme="light"]) .barTrack {
+  background: rgba(15, 23, 42, 0.08);
+}
+
+:global(html[data-theme="light"]) .barFill {
+  background: #176b5b;
+}
+
+:global(html[data-theme="light"]) .item[data-status="done"] .marker {
+  background: rgba(23, 107, 91, 0.14);
+  color: #0f5a4b;
+}
+
+:global(html[data-theme="light"]) .item[data-status="error"] {
+  color: #b91c1c;
+}
+
+:global(html[data-theme="light"]) .item[data-status="error"] .marker {
+  background: rgba(220, 38, 38, 0.14);
+  color: #b91c1c;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .header,
+  .chevron,
+  .barFill {
+    transition: none;
+  }
+  .spinner {
+    animation: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .card,
+  .cmdBadge,
+  .marker {
+    border: 1px solid CanvasText;
+  }
+}

@@ -84,7 +84,12 @@
   padding-bottom: 4px;
   box-shadow: inset 0 -1px 0 var(--tw-text-4);
 }
-.tina-web-ask[data-home-panel] .tina-web-ask-bar-right { margin-inline-start: auto; }
+.tina-web-ask[data-home-panel] .tina-web-ask-bar-right {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: 100%;
+  margin-inline-start: auto;
+}
 .tina-web-ask[data-home-panel] .tina-web-ask-scope-popover-wrap { position: static; }
 .tina-web-ask[data-home-panel] .tina-web-ask-scope-menu { left: 0; right: 0; width: auto; max-width: 100%; }
 .tina-web-ask[data-home-panel] .tina-web-ask-scope-label { max-inline-size: 128px; }
@@ -183,6 +188,7 @@
 
 @container home-ask (max-width: 420px) {
   .tina-web-ask[data-home-panel] .tina-web-ask-scope-label { max-inline-size: 84px; }
+  .tina-web-ask[data-home-panel] .tina-web-ask-bar-right { gap: 5px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

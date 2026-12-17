@@ -184,6 +184,17 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
     }
   }, []);
 
+  const openModelSettings = useCallback(() => {
+    setView("settings");
+    setActiveMeetingId(null);
+    setSidebarCollapsed(true);
+    setAccountMenu(null);
+    if (typeof window !== "undefined") {
+      const target = "/?nav=settings&settingsWorkspace=personal&settingsSection=models";
+      try { window.history.pushState({}, "", target); } catch { /* noop */ }
+    }
+  }, []);
+
   const openKnowledgeDoc = useCallback((docPath: string, wsSlug?: string) => {
     if (meetOnly) return;
     setPendingKnowledge({ doc: docPath, ws: wsSlug, tab: "documents" });
@@ -448,6 +459,9 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
                   onConsumeInitialPrompt={() => setPendingPrompt(null)}
                   isActive={askVisible}
                   onActivityChange={setAskStatus}
+                  hideModelSettings={hideModelSettings}
+                  onOpenModelSettings={openModelSettings}
+                  onOpenKnowledgeDoc={openKnowledgeDoc}
                   homePanel={homeAskOpen ? {
                     docked: homeAskMode === "docked",
                     onToggleDock: () => setHomeAskMode((mode) => mode === "docked" ? "floating" : "docked"),

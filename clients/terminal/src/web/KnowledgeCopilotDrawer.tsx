@@ -6,7 +6,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { WebIcon, type WebIconName } from "./Icons";
 import { AgentActivitySteps, normalizeAgentToolName } from "./AgentActivitySteps";
+import { ExecutionPlanCard } from "./ExecutionPlanCard";
 import { SourcesBar } from "./SourcesBar";
+import { WorkspaceCommitCard } from "./WorkspaceCommitCard";
 import { LucianThinkingText } from "./lucian/LucianThinkingText";
 import {
   LucianMentionChips,
@@ -1236,6 +1238,29 @@ export function KnowledgeCopilotDrawer({
                   </div>
 
                   <div className={styles.copilotAgentBody}>
+                    {(() => {
+                      let prevUserPrompt = "";
+                      for (let j = idx - 1; j >= 0; j -= 1) {
+                        if (messages[j]?.role === "user") {
+                          prevUserPrompt = messages[j].text;
+                          break;
+                        }
+                      }
+                      return (
+                        <ExecutionPlanCard
+                          compact
+                          userPrompt={prevUserPrompt}
+                          toolSteps={m.toolSteps}
+                          ops={m.ops}
+                          hasThinking={Boolean(m.thinking?.trim())}
+                          hasAnswerText={Boolean(m.text)}
+                          hasCommit={Boolean(m.commit)}
+                          streaming={isStreamingThis}
+                          hasError={Boolean(m.error)}
+                          stopped={Boolean(m.stopped)}
+                        />
+                      );
+                    })()}
                     {((m.ops && m.ops.length > 0) ||
                       (m.toolSteps && m.toolSteps.length > 0) ||
                       Boolean(m.thinking?.trim())) && (
@@ -1246,7 +1271,6 @@ export function KnowledgeCopilotDrawer({
                         thinkingDurationSec={m.thinkingDurationSec}
                         streaming={isStreamingThis}
                         hasAnswerText={Boolean(m.text)}
-                        commit={m.commit}
                         compact
                         showRawToolNames={devView}
                       />
@@ -1290,14 +1314,18 @@ export function KnowledgeCopilotDrawer({
                     ) : null}
 
                     {m.commit && (
-                      <div className={styles.copilotCommit}>
-                        <WebIcon name="check" size={12} />
-                        <span>
-                          {devView
-                            ? `Updated workspace (${m.commit.slice(0, 7)}) — refreshed`
-                            : "Updated space · refreshed"}
-                        </span>
-                      </div>
+                      <WorkspaceCommitCard
+                        key={m.commit}
+                        commit={m.commit}
+                        toolSteps={m.toolSteps}
+                        slug={slug}
+                        compact
+                        summaryLabel={
+                          devView
+                            ? "Updated workspace · refreshed"
+                            : "Updated space · refreshed"
+                        }
+                      />
                     )}
 
                     {m.error && (

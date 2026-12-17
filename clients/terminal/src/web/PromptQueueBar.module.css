@@ -1,0 +1,230 @@
+.wrap {
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto 8px;
+  border-radius: 10px;
+  border: 1px solid rgba(145, 215, 190, 0.24);
+  background: rgba(23, 107, 91, 0.09);
+  overflow: hidden;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+}
+
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--tw-mint-bright);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+}
+
+.title {
+  white-space: nowrap;
+}
+
+.hint {
+  color: var(--tw-text-3);
+  font-size: 11px;
+  font-weight: 400;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chevron {
+  display: inline-flex;
+  color: var(--tw-text-3);
+  transition: transform 130ms ease;
+}
+
+.chevronOpen {
+  transform: rotate(180deg);
+}
+
+.headerActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.sendNowBtn {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(145, 215, 190, 0.35);
+  background: rgba(23, 107, 91, 0.28);
+  color: var(--tw-mint-bright);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.sendNowBtn:hover {
+  background: rgba(23, 107, 91, 0.44);
+  border-color: rgba(145, 215, 190, 0.52);
+}
+
+.clearBtn {
+  border: none;
+  background: transparent;
+  color: var(--tw-text-3);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.clearBtn:hover {
+  color: var(--tw-text);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.list {
+  list-style: none;
+  margin: 0;
+  padding: 0 8px 7px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 7px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.035);
+}
+
+.idx {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 5px;
+  background: rgba(23, 107, 91, 0.25);
+  color: var(--tw-mint-bright);
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 10.5px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.text {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--tw-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rowActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.iconBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--tw-text-3);
+  cursor: pointer;
+}
+
+.iconBtn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--tw-text);
+}
+
+.toggle:focus-visible,
+.sendNowBtn:focus-visible,
+.clearBtn:focus-visible,
+.iconBtn:focus-visible {
+  outline: 2px solid var(--tw-mint-bright);
+  outline-offset: 1px;
+}
+
+:global(html[data-theme="light"]) .wrap {
+  border-color: rgba(23, 107, 91, 0.22);
+  background: rgba(23, 107, 91, 0.05);
+}
+
+:global(html[data-theme="light"]) .toggle {
+  color: #0f5a4b;
+}
+
+:global(html[data-theme="light"]) .row {
+  background: rgba(255, 255, 255, 0.8);
+}
+
+:global(html[data-theme="light"]) .idx {
+  background: rgba(23, 107, 91, 0.14);
+  color: #0f5a4b;
+}
+
+:global(html[data-theme="light"]) .clearBtn:hover,
+:global(html[data-theme="light"]) .iconBtn:hover {
+  background: rgba(15, 23, 42, 0.06);
+}
+
+:global(html[data-theme="light"]) .sendNowBtn {
+  border-color: rgba(23, 107, 91, 0.3);
+  background: rgba(23, 107, 91, 0.12);
+  color: #0f5a4b;
+}
+
+:global(html[data-theme="light"]) .sendNowBtn:hover {
+  background: rgba(23, 107, 91, 0.2);
+}
+
+:global(html[data-theme="light"]) .toggle:focus-visible,
+:global(html[data-theme="light"]) .sendNowBtn:focus-visible,
+:global(html[data-theme="light"]) .clearBtn:focus-visible,
+:global(html[data-theme="light"]) .iconBtn:focus-visible {
+  outline-color: #0f4c40;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chevron,
+  .sendNowBtn {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .wrap,
+  .row,
+  .sendNowBtn,
+  .clearBtn,
+  .iconBtn {
+    border: 1px solid CanvasText;
+  }
+}

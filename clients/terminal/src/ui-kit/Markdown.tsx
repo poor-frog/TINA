@@ -6,10 +6,12 @@
  *  GFM pipe tables, paragraphs and line breaks. Intentionally a small subset — robust,
  *  not spec-complete. */
 "use client";
-import { Fragment, memo, useState, type ReactNode } from "react";
+import { Fragment, memo, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Card, CardGroup, EntityPathChip, InternalLink, Wikilink, isInternalHref } from "./docLinks";
 import { InlineCitationBadge, type InlineCitationSource } from "./InlineCitationBadge";
 import { WebSourcesLedger, matchWebSourcesBlock } from "./WebSourcesLedger";
+import { highlightCodeLines, normalizeCodeLang, type HighlightKind } from "./codeHighlight";
+import codeStyles from "./codeBlock.module.css";
 
 // A workspace-doc path in inline code → clickable to open the doc. Matches Knowledge docs by any
 // spelling the agent uses (relative `kg/entities/x.md`, `notes/...md`, `wiki/...md`, or verbatim
@@ -23,69 +25,156 @@ function EntityCode({ code }: { code: string }) {
   return <EntityPathChip code={code} />;
 }
 
+const CODE_COLLAPSE_THRESHOLD = 28;
+const CODE_COLLAPSED_PREVIEW = 18;
+
+const TOKEN_CLASS: Record<HighlightKind, string | undefined> = {
+  plain: undefined,
+  comment: codeStyles.tokComment,
+  string: codeStyles.tokString,
+  keyword: codeStyles.tokKeyword,
+  number: codeStyles.tokNumber,
+  literal: codeStyles.tokLiteral,
+  property: codeStyles.tokProperty,
+  type: codeStyles.tokType,
+  diffAdd: codeStyles.tokDiffAdd,
+  diffDel: codeStyles.tokDiffDel,
+  diffHunk: codeStyles.tokDiffHunk,
+};
+
 function CodeBlock({ lang, code }: { lang: string; code: string }) {
   const [copied, setCopied] = useState(false);
+  const [wrapped, setWrapped] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+  const codeId = useId();
   const label = lang.trim().split(/\s+/)[0] || "code";
+  const normalizedLang = normalizeCodeLang(lang);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const tokenizedLines = useMemo(() => highlightCodeLines(code, lang), [code, lang]);
+  const totalLines = tokenizedLines.length;
+  const collapsible = totalLines > CODE_COLLAPSE_THRESHOLD;
+  const visibleLines = collapsible && !expanded
+    ? tokenizedLines.slice(0, CODE_COLLAPSED_PREVIEW)
+    : tokenizedLines;
+  const showLineNumbers = totalLines >= 2;
+  const showWrapToggle = totalLines > 1 || code.length > 60;
+  const gutterDigits = Math.max(2, String(totalLines).length);
 
   const copy = () => {
     const cb = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
     if (!cb?.writeText) return;
     void cb.writeText(code).then(() => {
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 1800);
     }).catch(() => undefined);
   };
 
   return (
-    <div style={{
-      margin: "10px 0 14px",
-      borderRadius: 10,
-      border: "1px solid var(--line)",
-      background: "var(--panel)",
-      overflow: "hidden",
-    }}>
-      <div style={{
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "space-between",
-        padding: "5px 10px 5px 12px",
-        background: "var(--panel2)",
-        borderBottom: "1px solid var(--line)",
-        fontSize: 11,
-        color: "var(--t3)",
-      }}>
-        <span style={{ fontFamily: "var(--mono)", textTransform: "lowercase", letterSpacing: "0.02em" }}>
-          {label}
+    <div
+      className={codeStyles.block}
+      data-testid="markdown-code-block"
+      data-lang={normalizedLang || "plain"}
+      style={{ "--code-digits": gutterDigits } as CSSProperties}
+    >
+      <div className={codeStyles.header}>
+        <span className={codeStyles.meta}>
+          <span className={codeStyles.lang}>{label}</span>
+          {totalLines > 1 && (
+            <span className={codeStyles.lineCount}>{totalLines} lines</span>
+          )}
         </span>
+        <span className={codeStyles.actions}>
+          {showWrapToggle && (
+            <button
+              type="button"
+              className={`${codeStyles.actionBtn} ${wrapped ? codeStyles.actionBtnActive : ""}`}
+              aria-pressed={wrapped}
+              aria-label={wrapped ? "Disable line wrap" : "Wrap long lines"}
+              onClick={() => setWrapped((v) => !v)}
+            >
+              <span>Wrap</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className={`${codeStyles.actionBtn} ${copied ? codeStyles.actionBtnActive : ""}`}
+            aria-label={copied ? "Copied code" : "Copy code"}
+            onClick={copy}
+          >
+            {copied ? (
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M3.5 8.5 6.5 11.5 12.5 4.5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            ) : (
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <rect x="5" y="5" width="8" height="8" rx="1.5" stroke="currentColor" strokeWidth="1.4" />
+                <path d="M3 10.5V4a1 1 0 0 1 1-1h6.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+              </svg>
+            )}
+            <span>{copied ? "Copied" : "Copy"}</span>
+          </button>
+        </span>
+      </div>
+      <pre id={codeId} className={`${codeStyles.pre} ${wrapped ? codeStyles.preWrapped : ""}`}>
+        <code className={codeStyles.code}>
+          {visibleLines.map((tokens, lineIdx) => {
+            const firstKind = tokens[0]?.kind;
+            const lineTone =
+              normalizedLang === "diff"
+                ? firstKind === "diffAdd"
+                  ? codeStyles.lineDiffAdd
+                  : firstKind === "diffDel"
+                    ? codeStyles.lineDiffDel
+                    : ""
+                : "";
+            return (
+              <span key={lineIdx} className={`${codeStyles.line} ${lineTone}`}>
+                {showLineNumbers && (
+                  <span className={codeStyles.gutter} aria-hidden="true">
+                    {lineIdx + 1}
+                  </span>
+                )}
+                <span className={codeStyles.lineBody}>
+                  {tokens.map((tok, ti) => {
+                    const cls = TOKEN_CLASS[tok.kind];
+                    return cls ? (
+                      <span key={ti} className={cls}>
+                        {tok.text}
+                      </span>
+                    ) : (
+                      <Fragment key={ti}>{tok.text}</Fragment>
+                    );
+                  })}
+                </span>
+              </span>
+            );
+          })}
+        </code>
+      </pre>
+      {collapsible && (
         <button
           type="button"
-          aria-label={copied ? "Copied code" : "Copy code"}
-          onClick={copy}
-          style={{
-            background: "transparent",
-            border: "none",
-            padding: "2px 6px",
-            borderRadius: 5,
-            fontSize: 11,
-            fontWeight: 500,
-            color: copied ? "var(--accent)" : "var(--t3)",
-            cursor: "pointer",
-          }}
+          className={codeStyles.expandBar}
+          aria-expanded={expanded}
+          aria-controls={codeId}
+          onClick={() => setExpanded((v) => !v)}
         >
-          {copied ? "Copied" : "Copy"}
+          {expanded ? "Collapse code" : `Show all ${totalLines} lines (+${totalLines - CODE_COLLAPSED_PREVIEW} more)`}
         </button>
-      </div>
-      <pre style={{
-        margin: 0,
-        padding: "11px 13px",
-        overflowX: "auto",
-        fontFamily: "var(--mono)",
-        fontSize: 12.5,
-        lineHeight: 1.58,
-        color: "var(--t1)",
-      }}>
-        <code>{code}</code>
-      </pre>
+      )}
     </div>
   );
 }
