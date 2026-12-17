@@ -11,6 +11,7 @@ import ipaddress
 import json
 import os
 import random
+import re
 from typing import Any, Iterable, Optional
 from urllib.parse import urlparse
 
@@ -243,6 +244,189 @@ def redact_value(value: Any, secrets: Iterable[str] = ()) -> Any:
         return node
 
     return _walk(value)
+
+
+_SENSITIVE_ARG_KEY_RE = re.compile(
+    r"(?:^|[_\-\s])(password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?key|private[_\-]?key|authorization|auth[_\-]?header|bearer|cookie|credential|session[_\-]?key)(?:$|[_\-\s])",
+    re.IGNORECASE,
+)
+
+_ENV_SECRET_KEYS = (
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "OPENAI_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GROQ_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "TINA_LLM_API_KEY",
+    "TINA_AGENT_IDENTITY_TOKEN",
+    "ACCESS_TOKEN",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+)
+
+
+def runtime_env_secrets(extra: Iterable[str] = ()) -> tuple[str, ...]:
+    """Collect active credential env values + proxy password for secret redaction."""
+    vals: list[str] = []
+    for key in _ENV_SECRET_KEYS:
+        val = (os.environ.get(key) or "").strip()
+        if len(val) >= 6:
+            vals.append(val)
+    vals.extend(configured_https_proxy_secrets())
+    for item in extra:
+        if isinstance(item, str) and len(item) >= 6:
+            vals.append(item)
+    return tuple(_ordered_secrets(vals))
+
+
+def is_sensitive_arg_key(key: str) -> bool:
+    return bool(key and _SENSITIVE_ARG_KEY_RE.search(key))
+
+
+def compact_and_redact_tool_args(
+    args: Any,
+    secrets: Iterable[str] = (),
+    *,
+    max_keys: int = 16,
+    max_str: int = 320,
+    max_list: int = 8,
+    max_depth: int = 3,
+    max_total_chars: int = 3600,
+) -> dict[str, Any]:
+    """Bound & redact tool arguments for live SSE/Redis events and history projection.
+
+    Scrubs both exact secret values and sensitive parameter names (``password``, ``token``,
+    ``api_key``, ``authorization``, etc.) and caps nested sizes so huge file-write payloads never
+    trigger Redis/SSE 413 limits or browser sessionStorage quota overflows.
+    """
+    if not isinstance(args, dict):
+        return {}
+    ordered = tuple(_ordered_secrets(secrets))
+
+    def _scrub_str(text: str, limit: int) -> str:
+        clean = redact_secrets(text, ordered) if ordered else text
+        return clean if len(clean) <= limit else clean[:limit] + "…"
+
+    def _walk(node: Any, depth: int) -> Any:
+        if isinstance(node, str):
+            return _scrub_str(node, max_str)
+        if isinstance(node, (int, float, bool)) or node is None:
+            return node
+        if depth <= 0:
+            raw = json.dumps(node, ensure_ascii=False, separators=(",", ":"), default=str)
+            return _scrub_str(raw, max_str)
+        if isinstance(node, list):
+            items = [_walk(item, depth - 1) for item in node[:max_list]]
+            if len(node) > max_list:
+                items.append(f"…(+{len(node) - max_list} more)")
+            return items
+        if isinstance(node, dict):
+            nested: dict[str, Any] = {}
+            for idx, (k, v) in enumerate(node.items()):
+                if idx >= max_keys:
+                    nested["…"] = f"+{len(node) - max_keys} more keys"
+                    break
+                ks = _scrub_str(str(k), 80)
+                if is_sensitive_arg_key(ks):
+                    nested[ks] = "[redacted]"
+                else:
+                    nested[ks] = _walk(v, depth - 1)
+            return nested
+        return _scrub_str(str(node), max_str)
+
+    out: dict[str, Any] = {}
+    used = 2
+    for idx, (k, v) in enumerate(args.items()):
+        if idx >= max_keys:
+            out["…"] = f"+{len(args) - max_keys} more"
+            break
+        ks = _scrub_str(str(k), 80)
+        val = "[redacted]" if is_sensitive_arg_key(ks) else _walk(v, max_depth - 1)
+        entry_len = len(json.dumps({ks: val}, ensure_ascii=False, separators=(",", ":"), default=str))
+        if used + entry_len > max_total_chars:
+            if isinstance(val, str):
+                room = max(32, max_total_chars - used - len(ks) - 16)
+                out[ks] = val[:room] + "…"
+            else:
+                out["…"] = "truncated"
+            break
+        out[ks] = val
+        used += entry_len
+    return out
+
+
+class StreamingSecretRedactor:
+    """Zero-latency sliding-tail secret redactor safe against chunk splits & prefix overlaps.
+
+    Unlike fixed-holdback redactors that buffer ``max(len(secret))`` chars (stalling live
+    streaming whenever a ~1.5KB JWT is in ``secrets``), this redactor computes the exact
+    dynamic holdback: the longest proper prefix of any secret matching a suffix of the buffer.
+    On normal text the holdback is 0 bytes (immediate emission). Complete secrets inside the
+    buffer are redacted first (longest-first), while deferring any trailing match that is a
+    proper prefix of a longer secret until more bytes arrive or ``flush()`` is called.
+    """
+
+    def __init__(self, secrets: Iterable[str] = ()) -> None:
+        self._secrets = tuple(_ordered_secrets(secrets))
+        # Secrets that are a proper prefix of another longer secret must not be eagerly replaced
+        # when matched at the exact end of the buffer (the next chunk may complete the longer one).
+        self._proper_prefix_secrets = frozenset(
+            s for i, s in enumerate(self._secrets)
+            if any(longer.startswith(s) for longer in self._secrets[:i])
+        )
+        self._buf = ""
+
+    def _tail_prefix_holdback(self, text: str) -> int:
+        if not text or not self._secrets:
+            return 0
+        hold = 0
+        tlen = len(text)
+        for s in self._secrets:
+            max_k = min(len(s) - 1, tlen)
+            if max_k <= hold:
+                continue
+            for k in range(max_k, hold, -1):
+                if text.endswith(s[:k]):
+                    hold = k
+                    break
+        return hold
+
+    def _redact_complete(self, text: str) -> str:
+        buf = text
+        for secret in self._secrets:
+            if secret not in buf:
+                continue
+            if secret in self._proper_prefix_secrets and buf.endswith(secret):
+                # Redact all earlier occurrences, but keep the trailing match intact until next chunk.
+                prefix_part = buf[: len(buf) - len(secret)].replace(secret, "[redacted]")
+                buf = prefix_part + secret
+            else:
+                buf = buf.replace(secret, "[redacted]")
+        return buf
+
+    def feed(self, chunk: str) -> str:
+        if not chunk:
+            return ""
+        if not self._secrets:
+            return chunk
+        self._buf = self._redact_complete(self._buf + chunk)
+        pending_hold = self._tail_prefix_holdback(self._buf)
+        safe_end = len(self._buf) - pending_hold
+        if safe_end <= 0:
+            return ""
+        emit = self._buf[:safe_end]
+        self._buf = self._buf[safe_end:]
+        return emit
+
+    def flush(self) -> str:
+        if not self._buf:
+            return ""
+        out = redact_secrets(self._buf, self._secrets)
+        self._buf = ""
+        return out
 
 
 def extract_error_reason(body: str, secrets: Iterable[str] = (), *, limit: int = 300) -> str:

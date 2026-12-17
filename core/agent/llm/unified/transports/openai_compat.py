@@ -32,6 +32,7 @@ from llm.unified.types import (
     TextDelta,
     ThinkingDelta,
     ThinkingPart,
+    ThinkingTextDelta,
     ToolCallComplete,
     ToolCallPart,
     ToolSchema,
@@ -296,6 +297,15 @@ class OpenAICompatTransport:
             stop_reason = self._map_finish_reason(choice.get("finish_reason"), bool(tool_slots))
             saw_terminal = True
         else:
+            reasoning_chunks: list[str] = []
+
+            def _flush_reasoning() -> Optional[ThinkingDelta]:
+                if not reasoning_chunks:
+                    return None
+                joined = "".join(reasoning_chunks)
+                reasoning_chunks.clear()
+                return ThinkingDelta(ThinkingPart(text=joined, dialect=self.dialect)) if joined else None
+
             for _ev_name, data in iter_sse_data(resp.iter_lines(), deadline=deadline):
                 if time.monotonic() >= deadline:
                     raise TimeoutError(f"{cfg.provider_label} stream exceeded turn deadline.")
@@ -321,11 +331,18 @@ class OpenAICompatTransport:
                 delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
                 reasoning = delta.get("reasoning_content") or delta.get("reasoning")
                 if isinstance(reasoning, str) and reasoning:
-                    yield ThinkingDelta(ThinkingPart(text=reasoning, dialect=self.dialect))
+                    reasoning_chunks.append(reasoning)
+                    yield ThinkingTextDelta(reasoning)
                 text = delta.get("content")
                 if isinstance(text, str) and text:
+                    flushed = _flush_reasoning()
+                    if flushed is not None:
+                        yield flushed
                     yield TextDelta(text)
                 for tc in delta.get("tool_calls") or []:
+                    flushed = _flush_reasoning()
+                    if flushed is not None:
+                        yield flushed
                     if not isinstance(tc, dict):
                         continue
                     raw_idx = tc.get("index")
@@ -374,6 +391,11 @@ class OpenAICompatTransport:
         if not saw_terminal:
             raise LLMError(f"{cfg.provider_label}: stream ended before completion.")
 
+        if "text/event-stream" in content_type:
+            flushed = _flush_reasoning()
+            if flushed is not None:
+                yield flushed
+
         emitted_tools = False
         for slot in tool_slots:
             if not slot["name"]:
@@ -411,7 +433,7 @@ class OpenAICompatTransport:
         return Usage(
             input_tokens=int(raw.get("prompt_tokens") or 0),
             output_tokens=int(raw.get("completion_tokens") or 0),
-            cached_tokens=int(prompt_details.get("cached_tokens") or 0),
+            cached_tokens=int(prompt_details.get("cached_tokens") or raw.get("prompt_cache_hit_tokens") or 0),
             thinking_tokens=int(comp_details.get("reasoning_tokens") or 0),
         )
 

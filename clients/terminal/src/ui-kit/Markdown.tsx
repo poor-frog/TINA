@@ -8,6 +8,7 @@
 "use client";
 import { Fragment, memo, useState, type ReactNode } from "react";
 import { Card, CardGroup, EntityPathChip, InternalLink, Wikilink, isInternalHref } from "./docLinks";
+import { InlineCitationBadge, type InlineCitationSource } from "./InlineCitationBadge";
 import { WebSourcesLedger, matchWebSourcesBlock } from "./WebSourcesLedger";
 
 // A workspace-doc path in inline code → clickable to open the doc. Matches Knowledge docs by any
@@ -145,7 +146,7 @@ function hydrateChunk(chunk: string, key: string, ctx: InlineCtx, out: ReactNode
   if (last < chunk.length) out.push(<Fragment key={`${key}-s${idx}`}>{chunk.slice(last)}</Fragment>);
 }
 
-function inline(text: string): ReactNode[] {
+function inline(text: string, sources?: InlineCitationSource[]): ReactNode[] {
   const codeSpans: ReactNode[] = [];
   let marker = "\uE000";
   while (text.includes(marker)) marker += "\uE000";
@@ -161,13 +162,20 @@ function inline(text: string): ReactNode[] {
     placeholderRe: codeSpans.length > 0 ? new RegExp(`${open}(\\d+)${close}`, "g") : null,
   };
   const out: ReactNode[] = [];
-  emphasis(protectedText, "r", ctx, out);
+  emphasis(protectedText, "r", ctx, out, sources);
   return out;
 }
 
-// bold / italic / links / wikilinks within a code-protected segment
-function emphasis(text: string, key: string, ctx: InlineCtx, out: ReactNode[]): void {
-  const re = /(\[\[[^\]]+\]\])|(\[(?:\\.|[^\]\\])*\]\((?:\\.|[^)\\])+\))|(\*\*(?:[^*]|\*(?!\*))+\*\*|__(?:[^_]|_(?!_))+__)|(\*[^*]+\*|(?<!\w)_[^_]+_(?!\w))/g;
+// bold / italic / links / wikilinks / inline citations within a code-protected segment
+function emphasis(
+  text: string,
+  key: string,
+  ctx: InlineCtx,
+  out: ReactNode[],
+  sources?: InlineCitationSource[],
+): void {
+  const re =
+    /(\[\[[^\]]+\]\])|(\[(?:\\.|[^\]\\])*\]\((?:(?:\([^()\s]*\)|\\.|[^)\\])+)\))|(\*\*(?:[^*]|\*(?!\*))+\*\*|__(?:[^_]|_(?!_))+__)|(\*[^*]+\*|(?<!\w)_[^_]+_(?!\w))|((?<![\w$])\[([1-9]\d?)\](?!\(|\[(?![1-9]\d?\])))/g;
   let last = 0;
   let m: RegExpExecArray | null;
   let i = 0;
@@ -181,36 +189,63 @@ function emphasis(text: string, key: string, ctx: InlineCtx, out: ReactNode[]): 
     } else if (m[2]) {
       // [text](url) — workspace-internal (schemeless) hrefs navigate in place, resolving
       // relative paths against the linking doc; external links open a browser tab
-      const lm = tok.match(/^\[((?:\\.|[^\]\\])*)\]\(((?:\\.|[^)\\])+)\)$/);
+      const lm = tok.match(/^\[((?:\\.|[^\]\\])*)\]\(((?:(?:\([^()\s]*\)|\\.|[^)\\])+))\)$/);
       if (!lm) {
         hydrateChunk(tok, `${key}-l${i}`, ctx, out);
       } else {
         const rawHref = lm[2].replace(/\\([()\\])/g, "$1");
         const rawTitle = lm[1].replace(/\\([\\`*{}\[\]()<>_!])/g, "$1") || rawHref;
-        const hasCodeInTitle = Boolean(ctx.placeholderRe && new RegExp(ctx.placeholderRe.source).test(rawTitle));
-        let titleNode: ReactNode = rawTitle;
-        if (hasCodeInTitle) {
-          const parts: ReactNode[] = [];
-          hydrateChunk(rawTitle, `${key}-lt${i}`, ctx, parts);
-          titleNode = parts;
+        const numericCite = /^[1-9]\d?$/.test(rawTitle.trim()) && /^https?:/i.test(rawHref);
+        if (numericCite) {
+          const idxNum = Number(rawTitle.trim());
+          // Match metadata ONLY by exact URL (never fall back to sources[idx-1] when URLs differ,
+          // preventing host/title spoofing on arbitrary numeric links like [1](https://evil.example)).
+          const matched = sources?.find((s) => s.url === rawHref);
+          out.push(
+            <InlineCitationBadge
+              key={`${key}-cl${i}`}
+              index={idxNum}
+              source={{
+                url: rawHref,
+                ...(matched?.title ? { title: matched.title } : {}),
+                ...(matched?.snippet ? { snippet: matched.snippet } : {}),
+              }}
+            />,
+          );
+        } else {
+          const hasCodeInTitle = Boolean(ctx.placeholderRe && new RegExp(ctx.placeholderRe.source).test(rawTitle));
+          let titleNode: ReactNode = rawTitle;
+          if (hasCodeInTitle) {
+            const parts: ReactNode[] = [];
+            hydrateChunk(rawTitle, `${key}-lt${i}`, ctx, parts);
+            titleNode = parts;
+          }
+          out.push(isInternalHref(rawHref)
+            ? <InternalLink key={`${key}-l${i}`} href={rawHref}>{titleNode}</InternalLink>
+            : <a key={`${key}-l${i}`} href={/^https?:/i.test(rawHref) || rawHref.startsWith("#") ? rawHref : undefined} target="_blank" rel="noreferrer noopener" style={{ color: "var(--blue)", textDecoration: "underline" }}>
+                {titleNode}
+              </a>,
+          );
         }
-        out.push(isInternalHref(rawHref)
-          ? <InternalLink key={`${key}-l${i}`} href={rawHref}>{titleNode}</InternalLink>
-          : <a key={`${key}-l${i}`} href={/^https?:/i.test(rawHref) || rawHref.startsWith("#") ? rawHref : undefined} target="_blank" rel="noreferrer noopener" style={{ color: "var(--blue)", textDecoration: "underline" }}>
-              {titleNode}
-            </a>,
-        );
       }
     } else if (m[3]) {
       // **bold** / __bold__ — recurse so **[[wikilink]]** and **text (`code`):** render cleanly
       const inner: ReactNode[] = [];
-      emphasis(tok.slice(2, -2), `${key}-b${i}`, ctx, inner);
+      emphasis(tok.slice(2, -2), `${key}-b${i}`, ctx, inner, sources);
       out.push(<strong key={`${key}-b${i}`} style={{ fontWeight: 600, color: "var(--t1)" }}>{inner}</strong>);
     } else if (m[4]) {
       // *italic* / _italic_ — recurse for the same reason
       const innerI: ReactNode[] = [];
-      emphasis(tok.slice(1, -1), `${key}-i${i}`, ctx, innerI);
+      emphasis(tok.slice(1, -1), `${key}-i${i}`, ctx, innerI, sources);
       out.push(<em key={`${key}-i${i}`} style={{ fontStyle: "italic" }}>{innerI}</em>);
+    } else if (m[5] && m[6]) {
+      const idxNum = Number(m[6]);
+      const matched = sources && idxNum >= 1 && idxNum <= sources.length ? sources[idxNum - 1] : undefined;
+      if (matched) {
+        out.push(<InlineCitationBadge key={`${key}-c${i}`} index={idxNum} source={matched} />);
+      } else {
+        hydrateChunk(tok, `${key}-cr${i}`, ctx, out);
+      }
     }
     last = re.lastIndex;
     i++;
@@ -349,7 +384,12 @@ function parseListBlock(lines: string[], startIndex: number): { group: ListNodeG
   return { group: root, nextIndex: idx };
 }
 
-function renderListGroup(group: ListNodeGroup, key: string | number, depth = 0): ReactNode {
+function renderListGroup(
+  group: ListNodeGroup,
+  key: string | number,
+  depth = 0,
+  sources?: InlineCitationSource[],
+): ReactNode {
   const Tag = group.ordered ? "ol" : "ul";
   const bulletStyle = depth === 0 ? "disc" : depth === 1 ? "circle" : "square";
   return (
@@ -364,8 +404,8 @@ function renderListGroup(group: ListNodeGroup, key: string | number, depth = 0):
     >
       {group.items.map((item, j) => (
         <li key={j} style={{ lineHeight: 1.66, margin: "4px 0", minWidth: 0 }}>
-          {inline(item.text)}
-          {item.children.map((child, ci) => renderListGroup(child, `${key}-${j}-${ci}`, depth + 1))}
+          {inline(item.text, sources)}
+          {item.children.map((child, ci) => renderListGroup(child, `${key}-${j}-${ci}`, depth + 1, sources))}
         </li>
       ))}
     </Tag>
@@ -373,9 +413,40 @@ function renderListGroup(group: ListNodeGroup, key: string | number, depth = 0):
 }
 
 // ── block parser: split lines into headings, lists, code fences, quotes, rules, paras ──
-export const Markdown = memo(function Markdown({ children, style }: { children: string; style?: React.CSSProperties }): ReactNode {
+export const Markdown = memo(function Markdown({
+  children,
+  style,
+  sources,
+  hideWebSourcesBlock = false,
+}: {
+  children: string;
+  style?: React.CSSProperties;
+  sources?: InlineCitationSource[];
+  hideWebSourcesBlock?: boolean;
+}): ReactNode {
   const src = children ?? "";
   const lines = src.replace(/\r\n/g, "\n").split("\n");
+  let effectiveSources: InlineCitationSource[] | undefined = sources && sources.length > 0 ? sources : undefined;
+  if (!effectiveSources) {
+    const extracted: InlineCitationSource[] = [];
+    let inFence = false;
+    for (let scan = 0; scan < lines.length; scan += 1) {
+      if (/^\s*```/.test(lines[scan])) {
+        inFence = !inFence;
+        continue;
+      }
+      if (inFence) continue;
+      const wb = matchWebSourcesBlock(lines, scan);
+      if (wb) {
+        for (const item of wb.items) {
+          extracted.push({ url: item.href, title: item.title, host: item.host });
+        }
+        scan = wb.nextIndex - 1;
+      }
+    }
+    if (extracted.length > 0) effectiveSources = extracted;
+  }
+  const structuredUrlSet = sources && sources.length > 0 ? new Set(sources.map((s) => s.url)) : null;
   const blocks: ReactNode[] = [];
   let i = 0;
   let key = 0;
@@ -407,13 +478,20 @@ export const Markdown = memo(function Markdown({ children, style }: { children: 
     // web sources bibliography block (Editorial Source Ledger)
     const webSources = matchWebSourcesBlock(lines, i);
     if (webSources) {
-      blocks.push(
-        <WebSourcesLedger
-          key={key++}
-          heading={webSources.heading}
-          items={webSources.items}
-        />,
-      );
+      const isTrailing = lines.slice(webSources.nextIndex).every((ln) => /^\s*$/.test(ln));
+      const isBackendBib = /^nguồn\s+web\s+đã\s+(?:mở|tra\s+cứu)/iu.test(webSources.heading);
+      const isCoveredByStructured =
+        structuredUrlSet !== null && webSources.items.every((item) => structuredUrlSet.has(item.href));
+      const shouldSuppress = hideWebSourcesBlock && isTrailing && (isBackendBib || isCoveredByStructured);
+      if (!shouldSuppress) {
+        blocks.push(
+          <WebSourcesLedger
+            key={key++}
+            heading={webSources.heading}
+            items={webSources.items}
+          />,
+        );
+      }
       i = webSources.nextIndex;
       continue;
     }
@@ -424,7 +502,7 @@ export const Markdown = memo(function Markdown({ children, style }: { children: 
       const lvl = h[1].length;
       blocks.push(
         <div key={key++} style={{ fontSize: HEADING_SIZE[lvl], fontWeight: 600, color: "var(--t1)", lineHeight: 1.35, letterSpacing: lvl <= 2 ? "-0.015em" : undefined, margin: lvl <= 2 ? "16px 0 8px" : "12px 0 6px" }}>
-          {inline(h[2])}
+          {inline(h[2], effectiveSources)}
         </div>,
       );
       i++; continue;
@@ -436,7 +514,7 @@ export const Markdown = memo(function Markdown({ children, style }: { children: 
       while (i < lines.length && /^\s*>/.test(lines[i])) { buf.push(lines[i].replace(/^\s*>\s?/, "")); i++; }
       blocks.push(
         <blockquote key={key++} style={{ borderLeft: "2.5px solid var(--accent)", background: "var(--panel)", borderRadius: "0 8px 8px 0", padding: "8px 13px", margin: "8px 0 12px", color: "var(--t2)", lineHeight: 1.62 }}>
-          {inline(buf.join("\n"))}
+          {inline(buf.join("\n"), effectiveSources)}
         </blockquote>,
       );
       continue;
@@ -445,7 +523,7 @@ export const Markdown = memo(function Markdown({ children, style }: { children: 
     // bullet or numbered list (supports nested sub-lists with native markers)
     const parsedList = parseListBlock(lines, i);
     if (parsedList) {
-      blocks.push(renderListGroup(parsedList.group, key++));
+      blocks.push(renderListGroup(parsedList.group, key++, 0, effectiveSources));
       i = parsedList.nextIndex;
       continue;
     }
@@ -460,11 +538,11 @@ export const Markdown = memo(function Markdown({ children, style }: { children: 
       const parsed = parseCardBlock(buf.join("\n"));
       if (parsed.cards.length === 0) {
         // not actually card markup (e.g. a lone unclosed tag) — show it as literal text
-        blocks.push(<p key={key++} style={{ margin: "0 0 10px", lineHeight: 1.68 }}>{inline(buf.join(" "))}</p>);
+        blocks.push(<p key={key++} style={{ margin: "0 0 10px", lineHeight: 1.68 }}>{inline(buf.join(" "), effectiveSources)}</p>);
         continue;
       }
       const rendered = parsed.cards.map((c, j) => (
-        <Card key={j} title={c.title} icon={c.icon} href={c.href}>{c.body ? inline(c.body.replace(/\s*\n\s*/g, " ")) : undefined}</Card>
+        <Card key={j} title={c.title} icon={c.icon} href={c.href}>{c.body ? inline(c.body.replace(/\s*\n\s*/g, " "), effectiveSources) : undefined}</Card>
       ));
       blocks.push(parsed.grouped
         ? <CardGroup key={key++} cols={parsed.cols}>{rendered}</CardGroup>
@@ -490,7 +568,7 @@ export const Markdown = memo(function Markdown({ children, style }: { children: 
               <tr>
                 {table.header.map((cell, col) => (
                   <th key={col} style={{ background: "var(--panel2)", borderBottom: "1px solid var(--line)", borderRight: col < table.header.length - 1 ? "1px solid var(--line)" : undefined, padding: "8px 11px", textAlign: table.align[col], color: "var(--t1)", fontWeight: 600 }}>
-                    {inline(cell)}
+                    {inline(cell, effectiveSources)}
                   </th>
                 ))}
               </tr>
@@ -500,7 +578,7 @@ export const Markdown = memo(function Markdown({ children, style }: { children: 
                 <tr key={rowIndex}>
                   {row.map((cell, col) => (
                     <td key={col} style={{ borderBottom: rowIndex < rows.length - 1 ? "1px solid var(--line)" : undefined, borderRight: col < table.header.length - 1 ? "1px solid var(--line)" : undefined, padding: "8px 11px", textAlign: table.align[col], color: "var(--t2)", verticalAlign: "top" }}>
-                      {inline(cell)}
+                      {inline(cell, effectiveSources)}
                     </td>
                   ))}
                 </tr>
@@ -519,7 +597,7 @@ export const Markdown = memo(function Markdown({ children, style }: { children: 
     }
     blocks.push(
       <p key={key++} style={{ margin: "0 0 10px", lineHeight: 1.68 }}>
-        {para.map((pl, j) => <Fragment key={j}>{j > 0 && <br />}{inline(pl)}</Fragment>)}
+        {para.map((pl, j) => <Fragment key={j}>{j > 0 && <br />}{inline(pl, effectiveSources)}</Fragment>)}
       </p>,
     );
   }

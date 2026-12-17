@@ -12,7 +12,14 @@ import os
 import re
 from pathlib import Path
 from typing import Optional
-from llm import render_citations, web_sources
+from llm import (
+    compact_and_redact_tool_args,
+    redact_secrets,
+    render_citations,
+    runtime_env_secrets,
+    safe_web_source,
+    web_sources,
+)
 
 
 def _tool_op(name: str) -> dict:
@@ -32,6 +39,142 @@ def _tool_op(name: str) -> dict:
     else:
         label = "tool"
     return {"label": label}
+
+
+def _compact_tool_args(args: object, *, max_keys: int = 12, max_str: int = 240) -> dict:
+    """Bound & redact tool arguments (values + sensitive parameter names) for history projection."""
+    return compact_and_redact_tool_args(
+        args,
+        runtime_env_secrets(),
+        max_keys=max_keys,
+        max_str=max_str,
+        max_list=8,
+        max_depth=3,
+        max_total_chars=3200,
+    )
+
+
+def _summarize_history_tool_result(content: object, *, tool_name: str = "", max_chars: int = 360) -> str:
+    """Derive a concise, secret-redacted summary from a persisted tool result payload."""
+    secrets = runtime_env_secrets()
+    if not isinstance(content, str):
+        if isinstance(content, list):
+            text = _block_text(content).strip()
+        else:
+            text = str(content or "").strip()
+    else:
+        text = content.strip()
+    if not text:
+        return ""
+    if text.startswith("{") and text.endswith("}"):
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, dict):
+                summary = ""
+                if isinstance(parsed.get("error"), str) and parsed["error"].strip():
+                    summary = parsed["error"].strip()
+                elif tool_name == "list_wiki" or isinstance(parsed.get("files"), list):
+                    ws_name = str(parsed.get("workspace") or "").strip()
+                    n = len(parsed.get("files") or [])
+                    summary = f"listed {n} files" + (f" in {ws_name}" if ws_name else "")
+                elif tool_name == "list_entities" or isinstance(parsed.get("entities"), list):
+                    summary = f"listed {len(parsed.get('entities') or [])} entities"
+                elif tool_name == "get_backlinks" or isinstance(parsed.get("backlinks"), list):
+                    summary = f"{len(parsed.get('backlinks') or [])} backlinks"
+                elif tool_name == "search_wiki" or isinstance(parsed.get("matches"), list):
+                    summary = f"{len(parsed.get('matches') or [])} matches"
+                elif isinstance(parsed.get("created"), str) and parsed["created"]:
+                    summary = f"created {parsed['created']}"
+                elif isinstance(parsed.get("updated"), str) and parsed["updated"]:
+                    summary = f"updated {parsed['updated']}"
+                elif isinstance(parsed.get("patched"), str) and parsed["patched"]:
+                    count = int(parsed.get("replacements") or 0)
+                    unit = "edit" if count == 1 else "edits"
+                    summary = f"patched {parsed['patched']} ({count} {unit})" if count else f"patched {parsed['patched']}"
+                elif isinstance(parsed.get("moved_from"), str) and isinstance(parsed.get("moved_to"), str):
+                    summary = f"moved {parsed['moved_from']} -> {parsed['moved_to']}"
+                elif isinstance(parsed.get("deleted"), str) and parsed["deleted"]:
+                    summary = f"deleted {parsed['deleted']}"
+                elif isinstance(parsed.get("tasks"), list):
+                    summary = f"listed {len(parsed['tasks'])} tasks"
+                elif tool_name in ("create_task", "update_task") and isinstance(parsed.get("title"), str):
+                    st_val = str(parsed.get("status") or "").strip()
+                    verb = "created" if tool_name == "create_task" else "updated"
+                    summary = f"{verb} task {parsed['title']}" + (f" ({st_val})" if st_val else "")
+                elif tool_name == "calculate" or parsed.get("mode") in ("arithmetic", "date_diff", "date_offset"):
+                    if parsed.get("mode") == "arithmetic" and parsed.get("result") is not None:
+                        summary = f"= {parsed.get('result')}"
+                    elif parsed.get("mode") == "date_diff" and parsed.get("calendar_days") is not None:
+                        summary = f"{parsed.get('calendar_days')} days"
+                    elif parsed.get("result_date"):
+                        summary = f"-> {parsed.get('result_date')}"
+                elif tool_name == "current_datetime" or (isinstance(parsed.get("date"), str) and isinstance(parsed.get("time"), str)):
+                    tz = str(parsed.get("timezone") or "").strip()
+                    summary = f"{parsed.get('date', '')} {parsed.get('time', '')}" + (f" ({tz})" if tz else "")
+                else:
+                    for key in ("summary", "message", "status"):
+                        val = parsed.get(key)
+                        if isinstance(val, str) and val.strip():
+                            summary = val.strip()
+                            break
+                    if not summary and isinstance(parsed.get("path"), str):
+                        p = parsed["path"]
+                        if isinstance(parsed.get("bytes"), int):
+                            summary = f"{p} ({parsed['bytes']} bytes)"
+                        else:
+                            summary = f"read {p}" if tool_name == "read_wiki" else p
+                    elif not summary and isinstance(parsed.get("hits"), list):
+                        summary = f"{len(parsed['hits'])} matches"
+                    elif not summary and isinstance(parsed.get("items"), list):
+                        summary = f"{len(parsed['items'])} items"
+                    elif not summary and isinstance(parsed.get("results"), list):
+                        summary = f"{len(parsed['results'])} results"
+                if summary:
+                    clean = redact_secrets(summary, secrets)
+                    return clean if len(clean) <= max_chars else clean[:max_chars] + "…"
+        except (ValueError, TypeError):
+            pass
+    one_line = redact_secrets(" ".join(text.splitlines()).strip(), secrets)
+    return one_line if len(one_line) <= max_chars else one_line[:max_chars] + "…"
+
+
+def _safe_history_sources(raw_sources: object) -> list[dict]:
+    """Keep only validated HTTP(S) source entries (via safe_web_source) for UI rendering."""
+    if not isinstance(raw_sources, list):
+        return []
+    secrets = runtime_env_secrets()
+    out: list[dict] = []
+    seen: set[str] = set()
+    for s in raw_sources[:32]:
+        if not isinstance(s, dict):
+            continue
+        validated = safe_web_source(s)
+        if not validated:
+            continue
+        url = validated["url"]
+        if url in seen:
+            continue
+        seen.add(url)
+        item: dict = {"url": url}
+        title = validated.get("title")
+        if isinstance(title, str) and title.strip():
+            item["title"] = redact_secrets(title.strip(), secrets)[:240]
+        snippet = s.get("snippet")
+        if isinstance(snippet, str) and snippet.strip():
+            item["snippet"] = redact_secrets(snippet.strip(), secrets)[:360]
+        out.append(item)
+    return out
+
+
+def _safe_history_usage(raw_usage: object) -> Optional[dict]:
+    if not isinstance(raw_usage, dict):
+        return None
+    out: dict = {}
+    for k in ("input_tokens", "output_tokens", "cached_tokens", "cache_write_tokens", "thinking_tokens", "context_tokens"):
+        val = raw_usage.get(k)
+        if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+            out[k] = val
+    return out or None
 
 
 def _block_text(content) -> str:
@@ -251,7 +394,7 @@ class WorkspaceReader:
         """Resolve a workspace-relative path without following symlinks outside that workspace."""
         try:
             child = (ws / relative).resolve()
-        except (OSError, RuntimeError):
+        except (OSError, RuntimeError, ValueError):
             return None
         return child if ws in child.parents else None
 
@@ -311,6 +454,9 @@ class WorkspaceReader:
                 nonlocal cur_agent, sources, source_turns
                 if cur_agent is not None:
                     cur_agent['text'] = render_citations(cur_agent['text'], sources)
+                    clean_sources = _safe_history_sources(sources)
+                    if clean_sources:
+                        cur_agent['sources'] = clean_sources
                     turns.append(cur_agent)
                     cur_agent = None
                 sources = []
@@ -373,6 +519,18 @@ class WorkspaceReader:
                             if cur_agent is None:
                                 cur_agent = {"role": "agent", "text": "", "ops": []}
                             cur_agent["text"] += ('\n\n' if cur_agent['text'] else '') + text
+                    elif item_type == "reasoning":
+                        summary_parts = [
+                            str(p.get("text") or "").strip()
+                            for p in (item.get("summary") or [])
+                            if isinstance(p, dict) and isinstance(p.get("text"), str) and p.get("text").strip()
+                        ]
+                        if summary_parts:
+                            if cur_agent is None:
+                                cur_agent = {"role": "agent", "text": "", "ops": []}
+                            chunk_th = redact_secrets("\n\n".join(summary_parts), runtime_env_secrets())
+                            prev_th = cur_agent.get("thinking") or ""
+                            cur_agent["thinking"] = (f"{prev_th}\n\n{chunk_th}" if prev_th else chunk_th)[:8000]
                     elif item_type in ("function_call", "mcp_tool_call", "web_search_call"):
                         name = item.get("name")
                         if item_type == 'web_search_call':
@@ -619,13 +777,85 @@ class WorkspaceReader:
                 if role == "user" and isinstance(text, str) and text.strip():
                     turns.append({"role": "user", "text": text})
                 elif role == "agent" and isinstance(text, str):
+                    secrets = runtime_env_secrets()
                     sources = obj.get("sources") if isinstance(obj.get("sources"), list) else []
-                    rendered = render_citations(text, sources) if sources else text
+                    clean_sources = _safe_history_sources(sources)
+                    rendered = render_citations(text, clean_sources) if clean_sources else text
                     ops: list[dict] = []
                     for op in obj.get("ops") or []:
                         if isinstance(op, dict) and isinstance(op.get("tool"), str) and op["tool"]:
                             ops.append(_tool_op(op["tool"]) | {"tool": op["tool"]})
-                    turns.append({"role": "agent", "text": rendered, "ops": ops})
+                    turn: dict = {"role": "agent", "text": rendered, "ops": ops}
+                    # Prefer per-step canonical data (`steps`) when present so >8-step turns and
+                    # taint-persisted turns preserve all reasoning & tool steps; fall back to top-level.
+                    raw_steps = obj.get("steps") if isinstance(obj.get("steps"), list) else []
+                    thinking_entries: list[dict] = []
+                    raw_calls: list[dict] = []
+                    raw_results: list[dict] = []
+                    if raw_steps:
+                        for st in raw_steps:
+                            if not isinstance(st, dict):
+                                continue
+                            if isinstance(st.get("thinking"), list):
+                                thinking_entries.extend(th for th in st["thinking"] if isinstance(th, dict))
+                            if isinstance(st.get("tool_calls"), list):
+                                raw_calls.extend(tc for tc in st["tool_calls"] if isinstance(tc, dict))
+                            if isinstance(st.get("tool_results"), list):
+                                raw_results.extend(tr for tr in st["tool_results"] if isinstance(tr, dict))
+                    if not thinking_entries and isinstance(obj.get("thinking"), list):
+                        thinking_entries = [th for th in obj["thinking"] if isinstance(th, dict)]
+                    if not raw_calls and isinstance(obj.get("tool_calls"), list):
+                        raw_calls = [tc for tc in obj["tool_calls"] if isinstance(tc, dict)]
+                    if not raw_results and isinstance(obj.get("tool_results"), list):
+                        raw_results = [tr for tr in obj["tool_results"] if isinstance(tr, dict)]
+                    if thinking_entries:
+                        thinking_chunks = [
+                            redact_secrets(str(th.get("text") or "").strip(), secrets)
+                            for th in thinking_entries
+                            if isinstance(th.get("text"), str)
+                            and th.get("text").strip()
+                            and not th.get("redacted_data")
+                        ]
+                        if thinking_chunks:
+                            turn["thinking"] = "\n\n".join(thinking_chunks)[:8000]
+                    if raw_calls:
+                        res_by_id: dict[str, dict] = {}
+                        for tr in raw_results:
+                            if isinstance(tr.get("call_id"), str) and tr["call_id"]:
+                                res_by_id[tr["call_id"]] = tr
+                        tool_steps: list[dict] = []
+                        for tc in raw_calls[:24]:
+                            tname = str(tc.get("name") or "").strip()
+                            if not tname:
+                                continue
+                            cid = str(tc.get("call_id") or "").strip()
+                            matched = res_by_id.get(cid) if cid else None
+                            step_rec: dict = {
+                                "tool": tname,
+                                "ok": not bool(matched.get("is_error")) if matched else True,
+                            }
+                            if cid:
+                                step_rec["callId"] = cid
+                            args = _compact_tool_args(tc.get("arguments"))
+                            if args:
+                                step_rec["args"] = args
+                            if matched:
+                                summary = _summarize_history_tool_result(matched.get("content"), tool_name=tname)
+                                if summary:
+                                    step_rec["summary"] = summary
+                            tool_steps.append(step_rec)
+                        if tool_steps:
+                            turn["tool_steps"] = tool_steps
+                    if clean_sources:
+                        turn["sources"] = clean_sources
+                    clean_usage = _safe_history_usage(obj.get("usage"))
+                    if clean_usage:
+                        turn["usage"] = clean_usage
+                    if isinstance(obj.get("model"), str) and obj["model"].strip():
+                        turn["model"] = obj["model"].strip()
+                    if isinstance(obj.get("provider"), str) and obj["provider"].strip():
+                        turn["provider"] = obj["provider"].strip()
+                    turns.append(turn)
             return turns
         return None
 
@@ -661,12 +891,14 @@ class WorkspaceReader:
             if projects is None or not projects.exists():
                 continue
             for cand in projects.glob(f"*/{glob.escape(sid)}.jsonl"):
+                if cand.is_symlink():
+                    continue
                 try:
                     relative = cand.relative_to(ws)
                 except ValueError:
                     continue
                 safe_cand = self._workspace_child(ws, relative)
-                if safe_cand is not None and safe_cand.is_file():
+                if safe_cand is not None and not safe_cand.is_symlink() and safe_cand.is_file():
                     path = safe_cand
                     break
             if path is not None:
@@ -684,6 +916,7 @@ class WorkspaceReader:
 
         turns: list[dict] = []
         cur_agent: Optional[dict] = None  # the open agent turn we accumulate text/ops onto
+        claude_secrets = runtime_env_secrets()
 
         def flush_agent() -> None:
             nonlocal cur_agent
@@ -714,6 +947,22 @@ class WorkspaceReader:
                     and all(isinstance(b, dict) and b.get("type") == "tool_result" for b in content)
                 )
                 if is_tool_result:
+                    if cur_agent is not None and isinstance(cur_agent.get("tool_steps"), list):
+                        for b in content:
+                            if not isinstance(b, dict) or b.get("type") != "tool_result":
+                                continue
+                            tid = str(b.get("tool_use_id") or "")
+                            if not tid:
+                                continue
+                            for st in cur_agent["tool_steps"]:
+                                if st.get("callId") == tid:
+                                    st["ok"] = not bool(b.get("is_error", False))
+                                    summary = _summarize_history_tool_result(
+                                        b.get("content"), tool_name=str(st.get("tool") or ""),
+                                    )
+                                    if summary:
+                                        st["summary"] = summary
+                                    break
                     continue
                 text = _block_text(content)
                 if text.strip():
@@ -724,14 +973,59 @@ class WorkspaceReader:
                     continue
                 if cur_agent is None:
                     cur_agent = {"role": "agent", "text": "", "ops": []}
-                cur_agent["text"] += _block_text(content)
+                cur_agent["text"] += redact_secrets(_block_text(content), claude_secrets)
+                if isinstance(msg, dict):
+                    model_val = msg.get("model")
+                    if isinstance(model_val, str) and model_val.strip():
+                        cur_agent["model"] = model_val.strip()
+                        cur_agent["provider"] = "claude-code"
+                    raw_u = msg.get("usage")
+                    if isinstance(raw_u, dict):
+                        u_in = int(raw_u.get("input_tokens") or 0)
+                        u_out = int(raw_u.get("output_tokens") or 0)
+                        u_cr = int(raw_u.get("cache_read_input_tokens") or 0)
+                        u_cw = int(raw_u.get("cache_creation_input_tokens") or 0)
+                        if u_in or u_out or u_cr or u_cw:
+                            prev_u = cur_agent.get("usage") if isinstance(cur_agent.get("usage"), dict) else {}
+                            next_u: dict = {
+                                "input_tokens": int(prev_u.get("input_tokens") or 0) + u_in,
+                                "output_tokens": int(prev_u.get("output_tokens") or 0) + u_out,
+                            }
+                            tot_cr = int(prev_u.get("cached_tokens") or 0) + u_cr
+                            tot_cw = int(prev_u.get("cache_write_tokens") or 0) + u_cw
+                            if tot_cr:
+                                next_u["cached_tokens"] = tot_cr
+                            if tot_cw:
+                                next_u["cache_write_tokens"] = tot_cw
+                            step_prompt = u_in + u_cr + u_cw
+                            if step_prompt > 0 or not prev_u.get("context_tokens"):
+                                next_u["context_tokens"] = step_prompt + u_out
+                            elif prev_u.get("context_tokens"):
+                                next_u["context_tokens"] = prev_u["context_tokens"]
+                            cur_agent["usage"] = {k: v for k, v in next_u.items() if v}
                 for b in content:
-                    if isinstance(b, dict) and b.get("type") == "tool_use":
+                    if not isinstance(b, dict):
+                        continue
+                    bt = b.get("type")
+                    if bt == "thinking" and isinstance(b.get("thinking"), str) and b["thinking"].strip():
+                        clean_th = redact_secrets(b["thinking"].strip(), claude_secrets)
+                        prev_th = cur_agent.get("thinking") or ""
+                        joined_th = f"{prev_th}\n\n{clean_th}" if prev_th else clean_th
+                        cur_agent["thinking"] = joined_th[:8000]
+                    elif bt == "tool_use":
                         tname = str(b.get("name") or "")
                         op_rec = _tool_op(tname)
                         if tname:
                             op_rec["tool"] = tname
                         cur_agent["ops"].append(op_rec)
+                        if tname and len(cur_agent.get("tool_steps") or []) < 24:
+                            step_rec: dict = {"tool": tname, "ok": True}
+                            if isinstance(b.get("id"), str) and b["id"]:
+                                step_rec["callId"] = b["id"]
+                            args = _compact_tool_args(b.get("input"))
+                            if args:
+                                step_rec["args"] = args
+                            cur_agent.setdefault("tool_steps", []).append(step_rec)
             # all other line kinds (queue-operation/last-prompt/custom-title/mode/attachment/system …) are meta — skip
         flush_agent()
         return turns

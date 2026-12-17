@@ -3,7 +3,15 @@
  *  Centralizes turn resume persistence, `persistedTurnCountRef` accounting, MCP tool-approval
  *  handshake (`/api/chat/approval`), abort-preserving unmount semantics, and timeout/error states. */
 import { useCallback, useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
-import { streamChatTurn, type ChatPhase, type MeetingGrounding } from "../surfaces/chatStream";
+import {
+  streamChatTurn,
+  type ChatPhase,
+  type ChatSource,
+  type ChatUsage,
+  type MeetingGrounding,
+  type ToolStepRecord,
+} from "../surfaces/chatStream";
+import { compactToolArgs } from "../surfaces/chatMeta";
 import { presentError } from "../surfaces/apiClient";
 import type {
   ToolApprovalDecision,
@@ -18,7 +26,14 @@ export interface ResumableChatMessage {
   id: string;
   role: "user" | "agent";
   text: string;
+  thinking?: string;
+  thinkingDurationSec?: number;
   ops?: string[];
+  toolSteps?: ToolStepRecord[];
+  sources?: ChatSource[];
+  usage?: ChatUsage;
+  model?: string;
+  provider?: string;
   approvals?: ToolApprovalState[];
   commit?: string;
   grounding?: MeetingGrounding;
@@ -37,7 +52,9 @@ export interface RunResumableStreamParams {
   research?: boolean;
   priorTurnCount: number;
   initialPartialText?: string;
+  initialPartialThinking?: string;
   initialOps?: string[];
+  initialToolSteps?: ToolStepRecord[];
   resumeTurnId?: string;
   resumeStartedAt?: number;
   initialLastEventId?: string | null;
@@ -148,7 +165,9 @@ export function useResumableChatStream<TMessage extends ResumableChatMessage>(
       research,
       priorTurnCount,
       initialPartialText = "",
+      initialPartialThinking = "",
       initialOps = [],
+      initialToolSteps = [],
       resumeTurnId,
       resumeStartedAt,
       initialLastEventId = null,
@@ -165,19 +184,38 @@ export function useResumableChatStream<TMessage extends ResumableChatMessage>(
     inflightDirtyRef.current = false;
 
     let sawTurnError = false;
-    let sawTools = initialOps.length > 0;
+    let sawTools = initialOps.length > 0 || initialToolSteps.length > 0;
     let sawCommit = false;
     let isTerminal = false;
+    let thinkingAccumMs = 0;
+    let thinkingSegStart: number | null = initialPartialThinking ? (resumeStartedAt ?? Date.now()) : null;
+    let handledCurrentToolCall = false;
+    const seenToolCallIds = new Set<string>(
+      initialToolSteps.map((s) => s.callId).filter((id): id is string => Boolean(id)),
+    );
+
+    const pauseThinkingSegment = (): number | undefined => {
+      if (thinkingSegStart !== null) {
+        thinkingAccumMs += Math.max(0, Date.now() - thinkingSegStart);
+        thinkingSegStart = null;
+      }
+      if (thinkingAccumMs <= 0) return undefined;
+      return Math.max(1, Math.round(thinkingAccumMs / 1000));
+    };
 
     const persistInflight = (patch: Partial<InflightAskTurn>, immediate = false) => {
       if (controller.signal.aborted || abortRef.current !== controller) return;
       const base = inflightRef.current;
       if (!base) return;
+      const nextThinking = patch.partialThinking ?? base.partialThinking;
+      const nextToolSteps = patch.toolSteps ?? base.toolSteps;
       const next: InflightAskTurn = {
         ...base,
         ...patch,
         partialText: (patch.partialText ?? base.partialText).slice(0, 120_000),
-        ops: (patch.ops ?? base.ops).slice(0, 64),
+        ...(nextThinking ? { partialThinking: nextThinking.slice(0, 32_000) } : {}),
+        ops: (patch.ops ?? base.ops).slice(-64),
+        ...(nextToolSteps && nextToolSteps.length > 0 ? { toolSteps: nextToolSteps.slice(-32) } : {}),
       };
       inflightRef.current = next;
       inflightDirtyRef.current = true;
@@ -213,7 +251,9 @@ export function useResumableChatStream<TMessage extends ResumableChatMessage>(
               ...(research !== undefined ? { research } : {}),
               priorTurnCount,
               partialText: initialPartialText,
+              ...(initialPartialThinking ? { partialThinking: initialPartialThinking } : {}),
               ops: [...initialOps],
+              ...(initialToolSteps.length > 0 ? { toolSteps: [...initialToolSteps] } : {}),
               startedAt: resumeStartedAt ?? Date.now(),
             };
             inflightRef.current = snapshot;
@@ -231,10 +271,36 @@ export function useResumableChatStream<TMessage extends ResumableChatMessage>(
           onStatus: (nextPhase) => {
             if (!controller.signal.aborted) setPhase(nextPhase);
           },
+          onThinking: (chunk) => {
+            if (controller.signal.aborted) return;
+            if (thinkingSegStart === null) {
+              thinkingSegStart = Date.now();
+            }
+            optionsRef.current.setMessages((prev) =>
+              prev.map((m) =>
+                m.id === agentId ? { ...m, thinking: ((m.thinking ?? "") + chunk).slice(0, 32_000) } : m,
+              ),
+            );
+            if (inflightRef.current) {
+              persistInflight(
+                { partialThinking: (inflightRef.current.partialThinking ?? "") + chunk },
+                false,
+              );
+            }
+          },
           onDelta: (chunk) => {
             if (controller.signal.aborted) return;
+            const dur = pauseThinkingSegment();
             optionsRef.current.setMessages((prev) =>
-              prev.map((m) => (m.id === agentId ? { ...m, text: m.text + chunk } : m)),
+              prev.map((m) =>
+                m.id === agentId
+                  ? {
+                      ...m,
+                      text: m.text + chunk,
+                      ...(dur !== undefined ? { thinkingDurationSec: dur } : {}),
+                    }
+                  : m,
+              ),
             );
             if (inflightRef.current) {
               persistInflight({ partialText: inflightRef.current.partialText + chunk }, false);
@@ -248,22 +314,125 @@ export function useResumableChatStream<TMessage extends ResumableChatMessage>(
           },
           onTool: (op) => {
             sawTools = true;
+            if (handledCurrentToolCall) {
+              handledCurrentToolCall = false;
+              return;
+            }
             if (controller.signal.aborted) return;
+            const dur = pauseThinkingSegment();
             optionsRef.current.setMessages((prev) =>
-              prev.map((m) => (m.id === agentId ? { ...m, ops: [...(m.ops ?? []), op] } : m)),
+              prev.map((m) =>
+                m.id === agentId
+                  ? {
+                      ...m,
+                      ops: [...(m.ops ?? []), op],
+                      ...(dur !== undefined ? { thinkingDurationSec: dur } : {}),
+                    }
+                  : m,
+              ),
             );
             if (inflightRef.current) {
               persistInflight({ ops: [...inflightRef.current.ops, op] }, true);
             }
           },
+          onToolCall: (ev) => {
+            sawTools = true;
+            handledCurrentToolCall = true;
+            if (controller.signal.aborted) return;
+            const dur = pauseThinkingSegment();
+            if (ev.callId && seenToolCallIds.has(ev.callId)) return;
+            if (ev.callId) seenToolCallIds.add(ev.callId);
+            const compacted = compactToolArgs(ev.args);
+            const record: ToolStepRecord = {
+              ...(ev.callId ? { callId: ev.callId } : {}),
+              tool: ev.tool,
+              ...(compacted ? { args: compacted } : {}),
+              status: "running",
+            };
+            optionsRef.current.setMessages((prev) =>
+              prev.map((m) => {
+                if (m.id !== agentId) return m;
+                const existing = m.toolSteps ?? [];
+                if (record.callId && existing.some((s) => s.callId === record.callId)) {
+                  return m;
+                }
+                return {
+                  ...m,
+                  ops: [...(m.ops ?? []), ev.tool],
+                  toolSteps: [...existing, record],
+                  ...(dur !== undefined ? { thinkingDurationSec: dur } : {}),
+                };
+              }),
+            );
+            if (inflightRef.current) {
+              const cur = inflightRef.current.toolSteps ?? [];
+              if (!(record.callId && cur.some((s) => s.callId === record.callId))) {
+                persistInflight(
+                  { ops: [...inflightRef.current.ops, ev.tool], toolSteps: [...cur, record] },
+                  true,
+                );
+              }
+            }
+          },
+          onToolResult: (ev) => {
+            if (controller.signal.aborted) return;
+            const applyResult = (steps: ToolStepRecord[] | undefined): ToolStepRecord[] | undefined => {
+              if (!steps || steps.length === 0) return steps;
+              let idx = ev.callId ? steps.findIndex((s) => s.callId === ev.callId) : -1;
+              if (idx < 0) {
+                for (let i = steps.length - 1; i >= 0; i -= 1) {
+                  if (steps[i]?.status === "running") {
+                    idx = i;
+                    break;
+                  }
+                }
+              }
+              if (idx < 0) return steps;
+              return steps.map((s, i) =>
+                i === idx
+                  ? {
+                      ...s,
+                      status: ev.ok ? "done" : "error",
+                      ...(ev.summary ? { summary: ev.summary.slice(0, 600) } : {}),
+                    }
+                  : s,
+              );
+            };
+            optionsRef.current.setMessages((prev) =>
+              prev.map((m) => (m.id === agentId ? { ...m, toolSteps: applyResult(m.toolSteps) } : m)),
+            );
+            if (inflightRef.current?.toolSteps) {
+              persistInflight({ toolSteps: applyResult(inflightRef.current.toolSteps) }, true);
+            }
+          },
+          onMeta: (meta) => {
+            if (controller.signal.aborted) return;
+            const dur = pauseThinkingSegment();
+            optionsRef.current.setMessages((prev) =>
+              prev.map((m) =>
+                m.id === agentId
+                  ? {
+                      ...m,
+                      ...(meta.usage ? { usage: meta.usage } : {}),
+                      ...(meta.model ? { model: meta.model } : {}),
+                      ...(meta.provider ? { provider: meta.provider } : {}),
+                      ...(meta.sources && meta.sources.length > 0 ? { sources: meta.sources } : {}),
+                      ...(dur !== undefined ? { thinkingDurationSec: dur } : {}),
+                    }
+                  : m,
+              ),
+            );
+          },
           onApprovalRequest: (request) => {
             if (controller.signal.aborted) return;
+            const dur = pauseThinkingSegment();
             optionsRef.current.setMessages((prev) =>
               prev.map((m) => {
                 if (m.id !== agentId) return m;
                 if (m.approvals?.some((a) => a.approval_id === request.approval_id)) return m;
                 return {
                   ...m,
+                  ...(dur !== undefined ? { thinkingDurationSec: dur } : {}),
                   approvals: [...(m.approvals ?? []), { ...request, status: "pending" }],
                 };
               }),
@@ -374,25 +543,65 @@ export function useResumableChatStream<TMessage extends ResumableChatMessage>(
 
         if (controller.signal.aborted) {
           if (mountedRef.current) {
+            const abortDur = pauseThinkingSegment();
             optionsRef.current.setMessages((prev) =>
               prev.map((m) => {
                 if (m.id !== agentId) return m;
                 const nextApprovals = resolveApprovals(m.approvals, "cancelled");
-                const hasApprovals = Boolean(nextApprovals && nextApprovals.length > 0);
-                if (!m.text && !m.error && !(m.ops && m.ops.length > 0) && !hasApprovals) {
-                  return { ...m, stopped: true };
+                const hasRunning = Boolean(m.toolSteps?.some((s) => s.status === "running"));
+                const settledSteps = hasRunning
+                  ? m.toolSteps?.map((s) =>
+                      s.status === "running"
+                        ? { ...s, status: "error" as const, summary: s.summary || "Stopped before completion." }
+                        : s,
+                    )
+                  : m.toolSteps;
+                const markStopped = !m.text && !m.error;
+                if (
+                  !markStopped &&
+                  nextApprovals === m.approvals &&
+                  settledSteps === m.toolSteps &&
+                  abortDur === undefined
+                ) {
+                  return m;
                 }
-                return nextApprovals !== m.approvals ? { ...m, approvals: nextApprovals } : m;
+                return {
+                  ...m,
+                  ...(markStopped ? { stopped: true } : {}),
+                  approvals: nextApprovals,
+                  ...(settledSteps ? { toolSteps: settledSteps } : {}),
+                  ...(abortDur !== undefined ? { thinkingDurationSec: abortDur } : {}),
+                };
               }),
             );
           }
         } else {
-          if (mountedRef.current && (sawTurnError || !isTerminal)) {
+          if (mountedRef.current) {
+            const finalDur = pauseThinkingSegment();
             optionsRef.current.setMessages((prev) =>
               prev.map((m) => {
                 if (m.id !== agentId) return m;
-                const nextApprovals = resolveApprovals(m.approvals, "expired");
-                return nextApprovals !== m.approvals ? { ...m, approvals: nextApprovals } : m;
+                const nextApprovals =
+                  sawTurnError || !isTerminal ? resolveApprovals(m.approvals, "expired") : m.approvals;
+                const hasRunning = Boolean(m.toolSteps?.some((s) => s.status === "running"));
+                const settledSteps = hasRunning
+                  ? m.toolSteps?.map((s) =>
+                      s.status === "running" ? { ...s, status: sawTurnError ? ("error" as const) : ("done" as const) } : s,
+                    )
+                  : m.toolSteps;
+                if (
+                  nextApprovals === m.approvals &&
+                  settledSteps === m.toolSteps &&
+                  finalDur === undefined
+                ) {
+                  return m;
+                }
+                return {
+                  ...m,
+                  approvals: nextApprovals,
+                  ...(settledSteps ? { toolSteps: settledSteps } : {}),
+                  ...(finalDur !== undefined ? { thinkingDurationSec: finalDur } : {}),
+                };
               }),
             );
           }

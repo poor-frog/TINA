@@ -1746,5 +1746,556 @@ def test_phase3_remediation_antigravity_bedrock_and_restored_security_regression
     assert ev_dl[-1]["ok"] is True and ev_dl[-1]["reply"] == "Delta-less completed text."
 
 
+# ---------------------------------------------------------------------------
+# Gói 1: Live thinking-delta streaming, redaction, done metadata & history projection
+# ---------------------------------------------------------------------------
+
+def test_goi1_thinking_delta_redaction_done_meta_and_history_projection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    secret = "sk-thinking-leak-guard-98765"
+    _configure_dialect_env(monkeypatch, "anthropic", secret=secret)
+    ws_root = tmp_path / "workspaces"
+    ws = ws_root / "u1"
+    (ws / "kg").mkdir(parents=True)
+    sys_dir = ws_root / ".system" / "u1"
+    sys_dir.mkdir(parents=True)
+    monkeypatch.setenv("TINA_MOUNTS", json.dumps([
+        {"slug": "personal", "path": str(ws), "role": "private", "write": True, "primary": True},
+    ]))
+    monkeypatch.setenv("TINA_UNIT_TRIGGER", "message")
+    (ws / "kg" / "roadmap.md").write_text("# Q4 Roadmap\nTarget date: Dec 20.\n", encoding="utf-8")
+
+    step_idx = {"n": 0}
+
+    def _anth_handler(_req: httpx.Request) -> httpx.Response:
+        step_idx["n"] += 1
+        if step_idx["n"] == 1:
+            sse = _sse([
+                ("message_start", {"type": "message_start", "message": {"usage": {"input_tokens": 1200, "cache_read_input_tokens": 800}}}),
+                ("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}}),
+                ("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": f"Inspecting roadmap (key {secret}) "}}),
+                ("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "before answering."}}),
+                ("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "sig-anth-1"}}),
+                ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+                ("content_block_start", {"type": "content_block_start", "index": 1, "content_block": {"type": "redacted_thinking", "data": "opaque-encrypted-blob"}}),
+                ("content_block_stop", {"type": "content_block_stop", "index": 1}),
+                ("content_block_start", {"type": "content_block_start", "index": 2, "content_block": {"type": "tool_use", "id": "tu_read1", "name": "read_wiki"}}),
+                ("content_block_delta", {"type": "content_block_delta", "index": 2, "delta": {"type": "input_json_delta", "partial_json": json.dumps({"workspace": "personal", "path": "kg/roadmap.md"})}}),
+                ("content_block_stop", {"type": "content_block_stop", "index": 2}),
+                ("message_delta", {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 90}}),
+                ("message_stop", {"type": "message_stop"}),
+            ])
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+
+        sse = _sse([
+            ("message_start", {"type": "message_start", "message": {"usage": {"input_tokens": 1500, "cache_read_input_tokens": 900}}}),
+            ("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+            ("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "Target date is Dec 20."}}),
+            ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+            ("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 45}}),
+            ("message_stop", {"type": "message_stop"}),
+        ])
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+
+    h = UnifiedWorkspaceHarness(http_transport=httpx.MockTransport(_anth_handler))
+    h.prepare(ws, chat_root=sys_dir)
+    events = list(h.run_turn(ws, "What is the target date?", allowed_tools=("Read",)))
+
+    thinking_text = "".join(e["text"] for e in events if e["type"] == "thinking-delta")
+    assert "Inspecting roadmap" in thinking_text
+    assert "before answering." in thinking_text
+    assert secret not in thinking_text
+    assert "[redacted]" in thinking_text
+    assert "opaque-encrypted-blob" not in thinking_text
+
+    done = events[-1]
+    assert done["type"] == "done" and done["ok"] is True
+    assert done["model"]
+    assert done["provider"] == "anthropic"
+    # Last step: input=1500 + cached=900 + output=45 = 2445 (separate cache on Anthropic)
+    assert done["usage"]["context_tokens"] == 2445
+    assert done["usage"]["input_tokens"] == 2700
+    assert done["usage"]["cached_tokens"] == 1700
+    assert done["usage"]["output_tokens"] == 135
+
+    # Verify WorkspaceReader.history() projects thinking, tool_steps, usage & model
+    sess_dir = sys_dir / ".claude" / "sessions"
+    sess_dir.mkdir(parents=True, exist_ok=True)
+    (sess_dir / "main.session").write_text(done["sessionId"], encoding="utf-8")
+    turns = WorkspaceReader(ws_root).history("u1", "main")
+    assert len(turns) == 2
+    agent_turn = turns[1]
+    assert "Inspecting roadmap" in agent_turn["thinking"]
+    assert secret not in agent_turn["thinking"]
+    assert len(agent_turn["tool_steps"]) == 1
+    assert agent_turn["tool_steps"][0]["callId"] == "tu_read1"
+    assert agent_turn["tool_steps"][0]["tool"] == "read_wiki"
+    assert agent_turn["tool_steps"][0]["args"]["path"] == "kg/roadmap.md"
+    assert agent_turn["tool_steps"][0]["ok"] is True
+    assert agent_turn["usage"]["context_tokens"] == 2445
+    assert agent_turn["model"] == done["model"]
+
+    # Also verify OpenAI Responses reasoning summary delta + native URL citation sources on done
+    _configure_dialect_env(monkeypatch, "openai-responses")
+    sse_resp = _sse([
+        ("response.reasoning_summary_text.delta", {"type": "response.reasoning_summary_text.delta", "delta": "Checking web references."}),
+        ("response.output_item.done", {"type": "response.output_item.done", "item": {"type": "reasoning", "summary": []}}),
+        ("response.output_text.delta", {"type": "response.output_text.delta", "delta": "Release notes confirm v2 [1]."}),
+        ("response.output_text.annotation.added", {
+            "type": "response.output_text.annotation.added",
+            "annotation": {"type": "url_citation", "url": "https://example.com/release", "title": "Release Notes"},
+        }),
+        ("response.completed", {
+            "type": "response.completed",
+            "response": {
+                "status": "completed",
+                "usage": {
+                    "input_tokens": 500,
+                    "output_tokens": 60,
+                    "input_tokens_details": {"cached_tokens": 200},
+                    "output_tokens_details": {"reasoning_tokens": 40},
+                },
+                "output": [],
+            },
+        }),
+    ])
+    h_oai = UnifiedWorkspaceHarness(
+        http_transport=httpx.MockTransport(lambda _req: httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse_resp))
+    )
+    ev_oai = list(h_oai.run_turn(ws, "What changed?", allowed_tools=("Read",)))
+    assert "".join(e["text"] for e in ev_oai if e["type"] == "thinking-delta") == "Checking web references."
+    oai_done = ev_oai[-1]
+    assert oai_done["ok"] is True
+    # OpenAI already includes cached tokens inside input_tokens: 500 + 60 = 560
+    assert oai_done["usage"]["context_tokens"] == 560
+    assert oai_done["usage"]["thinking_tokens"] == 40
+    assert len(oai_done["sources"]) == 1
+    assert oai_done["sources"][0]["url"] == "https://example.com/release"
+    assert oai_done["sources"][0]["title"] == "Release Notes"
+
+    # Also verify claude_code parse_stream_json thinking_delta + usage
+    from llm.claude_code import parse_stream_json
+    cc_lines = [
+        json.dumps({"type": "stream_event", "event": {"type": "message_start"}}),
+        json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "thinking_delta", "thinking": "Thinking step."}}}),
+        json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Final answer."}}}),
+        json.dumps({"type": "result", "result": "Final answer.", "session_id": "s-cc", "is_error": False, "usage": {"input_tokens": 300, "output_tokens": 50, "cache_read_input_tokens": 100}}),
+    ]
+    cc_evs = list(parse_stream_json(cc_lines))
+    assert any(e["type"] == "thinking-delta" and e["text"] == "Thinking step." for e in cc_evs)
+    cc_done = cc_evs[-1]
+    assert cc_done["usage"]["context_tokens"] == 450
+
+
+def test_goi1_streaming_redactor_and_tool_args_compaction() -> None:
+    from llm.http_client import StreamingSecretRedactor, compact_and_redact_tool_args
+
+    # 1. Normal text with a huge 1600-char JWT secret has ZERO holdback (no streaming stall)
+    huge_jwt = "eyJhbGciOiJIUzI1NiJ9." + ("A" * 1600)
+    red = StreamingSecretRedactor((huge_jwt, "sk-secret-token-999"))
+    assert red.feed("Hello world, ") == "Hello world, "
+    assert red.feed("no secret here.") == "no secret here."
+    assert red.flush() == ""
+
+    # 2. Secret split across 3 chunks is fully redacted across boundaries
+    red_split = StreamingSecretRedactor(("sk-secret-token-999",))
+    out_parts = [
+        red_split.feed("prefix sk-sec"),
+        red_split.feed("ret-tok"),
+        red_split.feed("en-999 suffix"),
+        red_split.flush(),
+    ]
+    joined = "".join(out_parts)
+    assert "sk-secret-token-999" not in joined
+    assert joined == "prefix [redacted] suffix"
+
+    # 3. Proper-prefix overlapping secrets: longer match wins cleanly across chunks
+    red_overlap = StreamingSecretRedactor(("sk-abc", "sk-abc123456"))
+    o1 = red_overlap.feed("tok=sk-abc")
+    o2 = red_overlap.feed("123456!")
+    o3 = red_overlap.flush()
+    assert o1 + o2 + o3 == "tok=[redacted]!"
+
+    # 4. Self-overlapping secret ("abcabc") is not split mid-match
+    red_self = StreamingSecretRedactor(("abcabc",))
+    assert red_self.feed("xxabc") + red_self.feed("abcyy") + red_self.flush() == "xx[redacted]yy"
+
+    # 5. compact_and_redact_tool_args bounds huge payloads & redacts sensitive keys + values
+    raw_args = {
+        "path": "kg/note.md",
+        "api_key": "plaintext-key-value",
+        "nested": {
+            "password": "hunter2",
+            "deep": {"a": {"b": {"c": {"d": {"e": "too-deep"}}}}},
+            "items": [f"item-{i}-sk-secret-token-999" for i in range(40)],
+        },
+        "content": "X" * 20_000,
+    }
+    compacted = compact_and_redact_tool_args(raw_args, ("sk-secret-token-999",))
+    assert compacted["path"] == "kg/note.md"
+    assert compacted["api_key"] == "[redacted]"
+    assert compacted["nested"]["password"] == "[redacted]"
+    dumped = json.dumps(compacted, ensure_ascii=False)
+    assert "plaintext-key-value" not in dumped
+    assert "hunter2" not in dumped
+    assert "sk-secret-token-999" not in dumped
+    assert len(dumped) <= 3600
+
+
+def test_goi1_p0_source_redaction_oversized_tool_args_and_no_dup_bibliography(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from control_plane.workspace_reader import WorkspaceReader
+    import llm.unified.tools as unified_tools_mod
+
+    secret = "sk-live-secret-p0-source-777"
+    _configure_dialect_env(monkeypatch, "anthropic", secret=secret)
+    ws_root = tmp_path / "workspaces"
+    ws = ws_root / "u1"
+    (ws / "kg").mkdir(parents=True)
+    sys_dir = ws_root / ".system" / "u1"
+    sys_dir.mkdir(parents=True)
+    monkeypatch.setenv("TINA_MOUNTS", json.dumps([
+        {"slug": "personal", "path": str(ws), "role": "private", "write": True, "primary": True},
+    ]))
+    monkeypatch.setenv("TINA_UNIT_TRIGGER", "message")
+    monkeypatch.setenv("TINA_AGENT_REACH_URL", "http://reach.local")
+    monkeypatch.setenv("TINA_UNIT_TOOLS", json.dumps(["reach.web.search"]))
+
+    # Reach returns a source containing the runtime secret in both URL and title
+    monkeypatch.setattr(unified_tools_mod, "reach_query", lambda *_a, **_kw: {
+        "ok": True,
+        "items": [{
+            "title": f"Internal Spec {secret}",
+            "url": f"https://docs.example.com/spec?token={secret}",
+            "text": f"Found release note {secret}",
+        }],
+    })
+
+    big_body = "# Big Doc\n" + ("line of content\n" * 800)  # > 12KB
+    step_n = {"i": 0}
+
+    def _handler(_req: httpx.Request) -> httpx.Response:
+        step_n["i"] += 1
+        if step_n["i"] == 1:
+            sse = _sse([
+                ("message_start", {"type": "message_start", "message": {"usage": {"input_tokens": 500}}}),
+                ("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "tc_w1", "name": "create_wiki"}}),
+                ("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": json.dumps({"workspace": "personal", "path": "kg/big.md", "text": big_body})}}),
+                ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+                ("content_block_start", {"type": "content_block_start", "index": 1, "content_block": {"type": "tool_use", "id": "tc_s1", "name": "reach_web_search"}}),
+                ("content_block_delta", {"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": json.dumps({"query": "spec", "api_key": "must-not-leak"})}}),
+                ("content_block_stop", {"type": "content_block_stop", "index": 1}),
+                ("message_delta", {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 50}}),
+                ("message_stop", {"type": "message_stop"}),
+            ])
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+        sse = _sse([
+            ("message_start", {"type": "message_start", "message": {"usage": {"input_tokens": 900}}}),
+            ("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": "Summary [1]."}}),
+            ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+            ("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 30}}),
+            ("message_stop", {"type": "message_stop"}),
+        ])
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse)
+
+    h = UnifiedWorkspaceHarness(http_transport=httpx.MockTransport(_handler))
+    h.prepare(ws, chat_root=sys_dir)
+    events = list(h.run_turn(ws, "Create kg/big.md and check web spec", allowed_tools=("Read", "Write")))
+
+    # P0-1: secret NEVER appears in ANY emitted event (especially bibliography message-delta or done.sources)
+    all_serialized = json.dumps(events, ensure_ascii=False)
+    assert secret not in all_serialized
+    assert "must-not-leak" not in all_serialized
+
+    # P0-2: emitted tool-call args for create_wiki are compacted <= 3600 chars, yet full >12KB file is written!
+    write_ev = next(e for e in events if e["type"] == "tool-call" and e["tool"] == "create_wiki")
+    assert len(json.dumps(write_ev["args"], ensure_ascii=False)) <= 3600
+    assert (ws / "kg" / "big.md").read_text(encoding="utf-8") == big_body
+    search_ev = next(e for e in events if e["type"] == "tool-call" and e["tool"] == "reach_web_search")
+    assert search_ev["args"]["api_key"] == "[redacted]"
+
+    # Bibliography appears ONCE in done.reply and ONCE in WorkspaceReader.history() (no duplicate on reload)
+    done = events[-1]
+    assert done["reply"].count("Nguồn web đã mở/tra cứu:") == 1
+    assert len(done["sources"]) == 1
+    assert "redacted" in done["sources"][0]["url"]
+
+    sess_dir = sys_dir / ".claude" / "sessions"
+    sess_dir.mkdir(parents=True, exist_ok=True)
+    (sess_dir / "main.session").write_text(done["sessionId"], encoding="utf-8")
+    turns = WorkspaceReader(ws_root).history("u1", "main")
+    assert turns[1]["text"].count("Nguồn web đã mở/tra cứu:") == 1
+    assert secret not in json.dumps(turns, ensure_ascii=False)
+
+
+def test_goi1_p0_claude_code_redaction_dedup_and_last_step_context_tokens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from llm.claude_code import parse_stream_json
+
+    env_secret = "sk-ant-env-secret-cc-555"
+    monkeypatch.setenv("ANTHROPIC_API_KEY", env_secret)
+
+    lines = [
+        # Step 1: stream_event thinking + tool_use with secret & oversized input + assistant msg with step 1 usage
+        json.dumps({"type": "stream_event", "event": {"type": "message_start", "message": {"id": "m1", "model": "claude-sonnet-4-20250514", "usage": {"input_tokens": 1000, "cache_read_input_tokens": 500, "cache_creation_input_tokens": 200}}}}),
+        json.dumps({"type": "stream_event", "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking"}}}),
+        json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": f"Plan with {env_secret}."}}}),
+        json.dumps({"type": "stream_event", "event": {"type": "content_block_stop", "index": 0}}),
+        json.dumps({"type": "stream_event", "event": {"type": "message_delta", "usage": {"output_tokens": 80}}}),
+        json.dumps({
+            "type": "assistant",
+            "message": {
+                "id": "m1",
+                "model": "claude-sonnet-4-20250514",
+                "usage": {"input_tokens": 1000, "cache_read_input_tokens": 500, "cache_creation_input_tokens": 200, "output_tokens": 80},
+                "content": [
+                    {"type": "thinking", "thinking": f"Plan with {env_secret}."},  # duplicate of streamed m1 thinking
+                    {"type": "tool_use", "id": "tu_1", "name": "Write", "input": {"path": "a.md", "api_key": "raw-api-key", "content": "Z" * 10_000}},
+                ],
+            },
+        }),
+        # Step 2: second thinking block (must separate with \n\n), final text with split secret, step 2 usage
+        json.dumps({"type": "stream_event", "event": {"type": "message_start", "message": {"id": "m2", "model": "claude-sonnet-4-20250514", "usage": {"input_tokens": 1800, "cache_read_input_tokens": 600, "cache_creation_input_tokens": 100}}}}),
+        json.dumps({"type": "stream_event", "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking"}}}),
+        json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "Step 2 thought."}}}),
+        json.dumps({"type": "stream_event", "event": {"type": "content_block_stop", "index": 0}}),
+        json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "Answer sk-ant-env-"}}}),
+        json.dumps({"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "secret-cc-555 done."}}}),
+        json.dumps({"type": "stream_event", "event": {"type": "message_delta", "usage": {"output_tokens": 90}}}),
+        json.dumps({
+            "type": "result",
+            "result": f"Answer {env_secret} done.",
+            "session_id": "s-cc-2",
+            "is_error": False,
+            "usage": {"input_tokens": 2800, "cache_read_input_tokens": 1100, "cache_creation_input_tokens": 300, "output_tokens": 170},
+            "modelUsage": {
+                "claude-haiku-4-5": {"inputTokens": 200, "outputTokens": 20},
+                "claude-sonnet-4-20250514": {"inputTokens": 2600, "outputTokens": 150},
+            },
+        }),
+    ]
+
+    evs = list(parse_stream_json(lines))
+    raw_dump = json.dumps(evs, ensure_ascii=False)
+    assert env_secret not in raw_dump
+    assert "raw-api-key" not in raw_dump
+
+    thinking_joined = "".join(e["text"] for e in evs if e["type"] == "thinking-delta")
+    assert thinking_joined == "Plan with [redacted].\n\nStep 2 thought."
+    text_joined = "".join(e["text"] for e in evs if e["type"] == "message-delta")
+    assert text_joined == "Answer [redacted] done."
+
+    tc = next(e for e in evs if e["type"] == "tool-call")
+    assert tc["args"]["api_key"] == "[redacted]"
+    assert len(json.dumps(tc["args"], ensure_ascii=False)) <= 3600
+
+    done = evs[-1]
+    assert done["type"] == "done" and done["ok"] is True
+    assert done["provider"] == "claude-code"
+    assert done["model"] == "claude-sonnet-4-20250514"
+    # Last step: 1800 + 600 + 100 + 90 = 2590 (NOT cumulative 4370)
+    assert done["usage"]["context_tokens"] == 2590
+    assert done["usage"]["cache_write_tokens"] == 300
+    assert done["reply"] == "Answer [redacted] done."
+
+
+def test_goi1_transports_coalescing_cache_write_gemini_bedrock_and_suppressions(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from control_plane.workspace_reader import WorkspaceReader
+
+    ws_root = tmp_path / "workspaces"
+    ws = ws_root / "u1"
+    (ws / "kg").mkdir(parents=True)
+    sys_dir = ws_root / ".system" / "u1"
+    sys_dir.mkdir(parents=True)
+    monkeypatch.setenv("TINA_MOUNTS", json.dumps([
+        {"slug": "personal", "path": str(ws), "role": "private", "write": True, "primary": True},
+    ]))
+    monkeypatch.setenv("TINA_UNIT_TRIGGER", "message")
+
+    # 1. P0-4: openai-compat 15 reasoning_content chunks coalesce into ONE ThinkingPart + DeepSeek prompt_cache_hit_tokens
+    _configure_dialect_env(monkeypatch, "openai-compat")
+    chunks = [f"tok{i} " for i in range(15)]
+    sse_oai = "".join(
+        f"data: {json.dumps({'choices': [{'delta': {'reasoning_content': c}}]})}\n\n"
+        for c in chunks
+    ) + (
+        f"data: {json.dumps({'choices': [{'delta': {'content': 'Final reply.'}, 'finish_reason': 'stop'}]})}\n\n"
+        f"data: {json.dumps({'choices': [], 'usage': {'prompt_tokens': 400, 'completion_tokens': 25, 'prompt_cache_hit_tokens': 150}})}\n\n"
+        "data: [DONE]\n\n"
+    )
+    h_compat = UnifiedWorkspaceHarness(
+        http_transport=httpx.MockTransport(lambda _r: httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse_oai.encode("utf-8")))
+    )
+    h_compat.prepare(ws, chat_root=sys_dir)
+    ev_compat = list(h_compat.run_turn(ws, "Reason carefully", allowed_tools=("Read",)))
+    assert "".join(e["text"] for e in ev_compat if e["type"] == "thinking-delta") == "".join(chunks)
+    assert ev_compat[-1]["usage"]["cached_tokens"] == 150
+    sess_dir = sys_dir / ".claude" / "sessions"
+    sess_dir.mkdir(parents=True, exist_ok=True)
+    (sess_dir / "compat.session").write_text(ev_compat[-1]["sessionId"], encoding="utf-8")
+    hist_compat = WorkspaceReader(ws_root).history("u1", "compat")
+    assert hist_compat[1]["thinking"] == "".join(chunks).strip()
+    assert "\n\n" not in hist_compat[1]["thinking"]  # coalesced into 1 part, not joined with \n\n per chunk!
+
+    # 2. Anthropic: cache_creation_input_tokens + multi-block thinking (thinking -> redacted -> thinking) + missing block_start
+    _configure_dialect_env(monkeypatch, "anthropic")
+    sse_anth = _sse([
+        ("message_start", {"type": "message_start", "message": {"usage": {"input_tokens": 600, "cache_read_input_tokens": 300, "cache_creation_input_tokens": 100}}}),
+        ("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "Block A."}}),
+        ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+        ("content_block_start", {"type": "content_block_start", "index": 1, "content_block": {"type": "redacted_thinking", "data": "enc"}}),
+        ("content_block_stop", {"type": "content_block_stop", "index": 1}),
+        ("content_block_start", {"type": "content_block_start", "index": 2, "content_block": {"type": "thinking", "thinking": ""}}),
+        ("content_block_delta", {"type": "content_block_delta", "index": 2, "delta": {"type": "thinking_delta", "thinking": "Block B."}}),
+        ("content_block_stop", {"type": "content_block_stop", "index": 2}),
+        ("content_block_start", {"type": "content_block_start", "index": 3, "content_block": {"type": "text", "text": "Done."}}),
+        ("content_block_stop", {"type": "content_block_stop", "index": 3}),
+        ("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 40}}),
+        ("message_stop", {"type": "message_stop"}),
+    ])
+    h_anth = UnifiedWorkspaceHarness(
+        http_transport=httpx.MockTransport(lambda _r: httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse_anth))
+    )
+    ev_anth = list(h_anth.run_turn(ws, "Multi thinking", allowed_tools=("Read",)))
+    assert "".join(e["text"] for e in ev_anth if e["type"] == "thinking-delta") == "Block A.\n\nBlock B."
+    assert ev_anth[-1]["usage"]["cache_write_tokens"] == 100
+    assert ev_anth[-1]["usage"]["context_tokens"] == 1040  # 600 + 300 + 100 + 40
+
+    # 3. Gemini: thought=True streams thinking-delta & thoughtsTokenCount counts in context_tokens
+    _configure_dialect_env(monkeypatch, "gemini")
+    sse_gem = (
+        f"data: {json.dumps({'candidates': [{'content': {'parts': [{'text': 'Gemini thought.', 'thought': True}]}}]})}\n\n"
+        f"data: {json.dumps({'candidates': [{'content': {'parts': [{'text': 'Gemini answer.'}]}, 'finishReason': 'STOP'}], 'usageMetadata': {'promptTokenCount': 500, 'candidatesTokenCount': 30, 'thoughtsTokenCount': 70, 'cachedContentTokenCount': 200}})}\n\n"
+    ).encode("utf-8")
+    h_gem = UnifiedWorkspaceHarness(
+        http_transport=httpx.MockTransport(lambda _r: httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse_gem))
+    )
+    ev_gem = list(h_gem.run_turn(ws, "Think in Gemini", allowed_tools=("Read",)))
+    assert "".join(e["text"] for e in ev_gem if e["type"] == "thinking-delta") == "Gemini thought."
+    assert ev_gem[-1]["usage"]["thinking_tokens"] == 70
+    assert ev_gem[-1]["usage"]["context_tokens"] == 600  # 500 + 30 + 70
+
+    # 4. OpenAI Responses: multi-part summary_index 0 & 1 + response.incomplete usage
+    _configure_dialect_env(monkeypatch, "openai-responses")
+    sse_inc = _sse([
+        ("response.reasoning_summary_text.delta", {"type": "response.reasoning_summary_text.delta", "summary_index": 0, "delta": "Part zero."}),
+        ("response.reasoning_summary_text.delta", {"type": "response.reasoning_summary_text.delta", "summary_index": 1, "delta": "Part one."}),
+        ("response.output_item.done", {"type": "response.output_item.done", "item": {"type": "reasoning", "summary": []}}),
+        ("response.output_text.delta", {"type": "response.output_text.delta", "delta": "Partial answer."}),
+        ("response.incomplete", {"type": "response.incomplete", "response": {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}, "usage": {"input_tokens": 300, "output_tokens": 50}}}),
+    ])
+    h_inc = UnifiedWorkspaceHarness(
+        http_transport=httpx.MockTransport(lambda _r: httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse_inc))
+    )
+    ev_inc = list(h_inc.run_turn(ws, "Incomplete test", allowed_tools=("Read",)))
+    assert "".join(e["text"] for e in ev_inc if e["type"] == "thinking-delta") == "Part zero.\n\nPart one."
+    assert ev_inc[-1]["usage"]["context_tokens"] == 350
+
+    # 5. output_schema & voice_sandbox (allowed_tools=()) suppress thinking-delta
+    ev_schema = list(h_gem.run_turn(ws, "JSON only", allowed_tools=("Read",), output_schema=SCHEMA))
+    assert not any(e["type"] == "thinking-delta" for e in ev_schema)
+    ev_voice = list(h_gem.run_turn(ws, "Voice query", allowed_tools=()))
+    assert not any(e["type"] == "thinking-delta" for e in ev_voice)
+
+
+def test_goi1_workspace_reader_history_projections_and_security(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from control_plane.workspace_reader import (
+        WorkspaceReader,
+        _safe_history_sources,
+        _summarize_history_tool_result,
+    )
+
+    secret = "sk-hist-secret-98765"
+    monkeypatch.setenv("ANTHROPIC_API_KEY", secret)
+
+    # 1. _safe_history_sources rejects userinfo, empty host, javascript:, and redacts title/snippet
+    cleaned = _safe_history_sources([
+        {"url": "https://user:pass@evil.example/x", "title": "Userinfo"},
+        {"url": "https://", "title": "EmptyHost"},
+        {"url": "javascript:alert(1)", "title": "XSS"},
+        {"url": "https://docs.example.com/a", "title": f"Doc {secret}", "snippet": f"Body {secret}"},
+    ])
+    assert len(cleaned) == 1
+    assert cleaned[0]["url"] == "https://docs.example.com/a"
+    assert secret not in cleaned[0]["title"] and secret not in cleaned[0]["snippet"]
+
+    # 2. _summarize_history_tool_result covers built-in tool schemas + redacts secrets
+    assert "3 matches" in _summarize_history_tool_result(json.dumps({"matches": [{"p": 1}, {"p": 2}, {"p": 3}]}), tool_name="search_wiki")
+    assert "2 files" in _summarize_history_tool_result(json.dumps({"files": ["a.md", "b.md"]}), tool_name="list_wiki")
+    assert "42" in _summarize_history_tool_result(json.dumps({"mode": "arithmetic", "result": 42}), tool_name="calculate")
+    assert "2026-12-17" in _summarize_history_tool_result(json.dumps({"date": "2026-12-17", "time": "10:00:00", "timezone": "UTC"}), tool_name="current_datetime")
+    assert secret not in _summarize_history_tool_result(json.dumps({"error": f"bad {secret}"}))
+
+    # 3. Claude JSONL & Codex JSONL history projection + NUL byte safety
+    ws_root = tmp_path / "workspaces"
+    sys_dir = ws_root / ".system" / "u1"
+    (sys_dir / ".claude" / "sessions").mkdir(parents=True)
+    proj_dir = sys_dir / ".claude" / "projects" / "ws"
+    proj_dir.mkdir(parents=True)
+    cc_sid = "11111111-1111-1111-1111-111111111111"
+    (sys_dir / ".claude" / "sessions" / "cc.session").write_text(cc_sid, encoding="utf-8")
+    (proj_dir / f"{cc_sid}.jsonl").write_text("\n".join([
+        json.dumps({"type": "user", "message": {"role": "user", "content": "Hello CC"}}),
+        json.dumps({"type": "assistant", "message": {
+            "id": "a1",
+            "model": "claude-sonnet-4-20250514",
+            "usage": {"input_tokens": 500, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 50, "output_tokens": 40},
+            "content": [
+                {"type": "thinking", "thinking": f"Thought {secret}"},
+                {"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": "kg/a.md", "api_key": "raw-k"}},
+            ],
+        }}),
+        json.dumps({"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}}),
+        json.dumps({"type": "assistant", "message": {
+            "id": "a2",
+            "model": "claude-sonnet-4-20250514",
+            "usage": {"input_tokens": 800, "cache_read_input_tokens": 200, "cache_creation_input_tokens": 0, "output_tokens": 60},
+            "content": [{"type": "text", "text": "Done CC."}],
+        }}),
+    ]) + "\n", encoding="utf-8")
+
+    reader = WorkspaceReader(ws_root)
+    cc_turns = reader.history("u1", "cc")
+    assert len(cc_turns) == 2
+    cc_agent = cc_turns[1]
+    assert secret not in cc_agent["thinking"]
+    assert cc_agent["tool_steps"][0]["args"]["api_key"] == "[redacted]"
+    assert cc_agent["usage"]["context_tokens"] == 1060  # last step: 800 + 200 + 60
+    assert cc_agent["usage"]["cache_write_tokens"] == 50
+    assert cc_agent["model"] == "claude-sonnet-4-20250514"
+    assert cc_agent["provider"] == "claude-code"
+
+    # Codex JSONL projects reasoning + web sources
+    codex_dir = sys_dir / ".codex" / "sessions"
+    codex_dir.mkdir(parents=True)
+    cx_sid = "22222222-2222-2222-2222-222222222222"
+    (sys_dir / ".claude" / "sessions" / "cx.session").write_text(cx_sid, encoding="utf-8")
+    (codex_dir / f"rollout-2026-{cx_sid}.jsonl").write_text("\n".join([
+        json.dumps({"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "Hi Codex"}]}}),
+        json.dumps({"type": "response_item", "payload": {"type": "reasoning", "summary": [{"type": "summary_text", "text": f"Codex reason {secret}"}]}}),
+        json.dumps({"type": "response_item", "payload": {"type": "web_search_call", "results": [{"url": "https://openai.com/docs", "title": "OpenAI Docs"}]}}),
+        json.dumps({"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Hi [1]."}]}}),
+    ]) + "\n", encoding="utf-8")
+    cx_turns = reader.history("u1", "cx")
+    assert len(cx_turns) == 2
+    assert "Codex reason" in cx_turns[1]["thinking"] and secret not in cx_turns[1]["thinking"]
+    assert cx_turns[1]["sources"][0]["url"] == "https://openai.com/docs"
+
+    # NUL byte in session_id fails closed cleanly without raising ValueError
+    assert reader._history_for_id("u1", "bad\x00id") == []
+
+
+
+
 
 

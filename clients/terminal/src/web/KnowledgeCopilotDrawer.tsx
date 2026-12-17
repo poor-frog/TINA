@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { WebIcon, type WebIconName } from "./Icons";
 import { AgentActivitySteps, normalizeAgentToolName } from "./AgentActivitySteps";
+import { SourcesBar } from "./SourcesBar";
 import { LucianThinkingText } from "./lucian/LucianThinkingText";
 import {
   LucianMentionChips,
@@ -25,6 +26,7 @@ import { useChatComposerPickers } from "./lucian/useChatComposerPickers";
 import { buildMentionCatalog, chatStreamTimeoutMessage, saveReplyToKnowledge } from "./chatComposerUtils";
 import {
   extractSessionTurns,
+  hydrateHistoryTurnMeta,
   isInflightCompletedInHistory,
   knowledgeAskScope,
   readScopedInflightTurn,
@@ -37,7 +39,16 @@ import { emitWebToast } from "./lucian/webToast";
 import { friendlyPageTitle } from "./knowledgeFriendly";
 import { Markdown } from "../ui-kit/Markdown";
 import { stripContextBlocks } from "../surfaces/chat";
-import { streamChatTurn, type ChatPhase } from "../surfaces/chatStream";
+import {
+  streamChatTurn,
+  type ChatPhase,
+} from "../surfaces/chatStream";
+import {
+  compactToolArgs,
+  type ChatSource,
+  type ChatUsage,
+  type ToolStepRecord,
+} from "../surfaces/chatMeta";
 import { presentError } from "../surfaces/apiClient";
 import { sessionHistory } from "../surfaces/sessionsApi";
 import type { FocusPayload } from "../surfaces/chatContext";
@@ -57,7 +68,14 @@ interface CopilotMsg {
   id: string;
   role: "user" | "agent";
   text: string;
+  thinking?: string;
+  thinkingDurationSec?: number;
   ops?: string[];
+  toolSteps?: ToolStepRecord[];
+  sources?: ChatSource[];
+  usage?: ChatUsage;
+  model?: string;
+  provider?: string;
   commit?: string;
   error?: string;
   stopped?: boolean;
@@ -84,6 +102,8 @@ const KNOWLEDGE_WRITE_TOOLS = new Set([
   "patch_wiki",
   "delete_wiki",
   "move_wiki",
+  "create_task",
+  "update_task",
   "Write",
   "Edit",
   "FileChange",
@@ -104,14 +124,20 @@ function toolPhaseLabel(tool: string): string {
       return "Listing entities…";
     case "get_backlinks":
       return "Finding references…";
+    case "list_tasks":
+      return "Checking tasks…";
     case "create_wiki":
     case "Write":
       return "Creating page in Knowledge…";
+    case "create_task":
+      return "Creating task…";
     case "update_wiki":
     case "patch_wiki":
     case "Edit":
     case "FileChange":
       return "Updating page in Knowledge…";
+    case "update_task":
+      return "Updating task…";
     case "delete_wiki":
       return "Deleting page in Knowledge…";
     case "move_wiki":
@@ -252,9 +278,12 @@ export function KnowledgeCopilotDrawer({
       research?: boolean;
       priorTurnCount: number;
       initialPartialText?: string;
+      initialPartialThinking?: string;
       initialOps?: string[];
+      initialToolSteps?: ToolStepRecord[];
       resumeTurnId?: string;
       initialLastEventId?: string | null;
+      resumeStartedAt?: number;
     }) => {
       const {
         scopeKey,
@@ -267,9 +296,12 @@ export function KnowledgeCopilotDrawer({
         research,
         priorTurnCount,
         initialPartialText = "",
+        initialPartialThinking = "",
         initialOps = [],
+        initialToolSteps = [],
         resumeTurnId,
         initialLastEventId = null,
+        resumeStartedAt,
       } = params;
 
       setBusy(true);
@@ -278,6 +310,25 @@ export function KnowledgeCopilotDrawer({
       let mutatedInTurn = initialOps.some((t) => KNOWLEDGE_WRITE_TOOLS.has(normalizeAgentToolName(t)));
       let commitSeen = false;
       let sawTurnError = false;
+      let thinkingSegStart: number | null = null;
+      let thinkingAccumMs = 0;
+      let thinkingDurationFinal: number | undefined;
+      let handledCurrentToolCall = false;
+
+      const pauseThinkingSegment = () => {
+        if (thinkingSegStart !== null) {
+          thinkingAccumMs += Math.max(0, Date.now() - thinkingSegStart);
+          thinkingSegStart = null;
+        }
+      };
+
+      const computeThinkingSec = (): number | undefined => {
+        pauseThinkingSegment();
+        if (thinkingAccumMs <= 0) return thinkingDurationFinal;
+        const sec = Math.max(1, Math.round(thinkingAccumMs / 1000));
+        thinkingDurationFinal = sec;
+        return sec;
+      };
 
       const controller = new AbortController();
       abortRef.current = controller;
@@ -286,11 +337,15 @@ export function KnowledgeCopilotDrawer({
         if (controller.signal.aborted || abortRef.current !== controller) return;
         const base = inflightRef.current;
         if (!base) return;
+        const nextThinking = patch.partialThinking ?? base.partialThinking;
+        const nextToolSteps = patch.toolSteps ?? base.toolSteps;
         const next: InflightAskTurn = {
           ...base,
           ...patch,
           partialText: (patch.partialText ?? base.partialText).slice(0, 120_000),
+          ...(nextThinking ? { partialThinking: nextThinking.slice(0, 32_000) } : {}),
           ops: (patch.ops ?? base.ops).slice(0, 64),
+          ...(nextToolSteps ? { toolSteps: nextToolSteps.slice(-32) } : {}),
         };
         inflightRef.current = next;
         writeScopedInflightTurn(scopeKey, next);
@@ -319,8 +374,10 @@ export function KnowledgeCopilotDrawer({
                 research,
                 priorTurnCount,
                 partialText: initialPartialText,
+                ...(initialPartialThinking ? { partialThinking: initialPartialThinking } : {}),
                 ops: [...initialOps],
-                startedAt: Date.now(),
+                ...(initialToolSteps.length > 0 ? { toolSteps: [...initialToolSteps] } : {}),
+                startedAt: resumeStartedAt ?? Date.now(),
               };
               inflightRef.current = snapshot;
               writeScopedInflightTurn(scopeKey, snapshot);
@@ -334,10 +391,33 @@ export function KnowledgeCopilotDrawer({
             onStatus: (next) => {
               if (!controller.signal.aborted) setPhase(next);
             },
+            onThinking: (chunk) => {
+              if (controller.signal.aborted) return;
+              if (thinkingSegStart === null) thinkingSegStart = Date.now();
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === agentId ? { ...m, thinking: ((m.thinking ?? "") + chunk).slice(0, 32_000) } : m,
+                ),
+              );
+              if (inflightRef.current) {
+                persistInflight({
+                  partialThinking: ((inflightRef.current.partialThinking ?? "") + chunk).slice(0, 32_000),
+                });
+              }
+            },
             onDelta: (chunk) => {
               if (controller.signal.aborted) return;
+              const elapsedSec = computeThinkingSec();
               setMessages((prev) =>
-                prev.map((m) => (m.id === agentId ? { ...m, text: m.text + chunk } : m)),
+                prev.map((m) =>
+                  m.id === agentId
+                    ? {
+                        ...m,
+                        text: m.text + chunk,
+                        ...(elapsedSec !== undefined ? { thinkingDurationSec: elapsedSec } : {}),
+                      }
+                    : m,
+                ),
               );
               if (inflightRef.current) {
                 persistInflight({ partialText: inflightRef.current.partialText + chunk });
@@ -345,13 +425,28 @@ export function KnowledgeCopilotDrawer({
             },
             onReply: (replyText) => {
               if (controller.signal.aborted) return;
+              const elapsedSec = computeThinkingSec();
               setMessages((prev) =>
-                prev.map((m) => (m.id === agentId ? { ...m, text: replyText } : m)),
+                prev.map((m) =>
+                  m.id === agentId
+                    ? {
+                        ...m,
+                        text: replyText || m.text,
+                        ...(elapsedSec !== undefined ? { thinkingDurationSec: elapsedSec } : {}),
+                      }
+                    : m,
+                ),
               );
-              persistInflight({ partialText: replyText });
+              if (replyText) persistInflight({ partialText: replyText });
             },
             onTool: (tool) => {
-              if (!controller.signal.aborted) setActiveTool(tool);
+              if (controller.signal.aborted) return;
+              if (handledCurrentToolCall) {
+                handledCurrentToolCall = false;
+                return;
+              }
+              pauseThinkingSegment();
+              setActiveTool(tool);
               if (KNOWLEDGE_WRITE_TOOLS.has(normalizeAgentToolName(tool))) mutatedInTurn = true;
               setMessages((prev) =>
                 prev.map((m) =>
@@ -362,14 +457,103 @@ export function KnowledgeCopilotDrawer({
                 persistInflight({ ops: [...inflightRef.current.ops, tool] });
               }
             },
+            onToolCall: (ev) => {
+              if (controller.signal.aborted) return;
+              handledCurrentToolCall = true;
+              pauseThinkingSegment();
+              setActiveTool(ev.tool);
+              if (KNOWLEDGE_WRITE_TOOLS.has(normalizeAgentToolName(ev.tool))) mutatedInTurn = true;
+              const safeArgs = compactToolArgs(ev.args);
+              const rec: ToolStepRecord = {
+                ...(ev.callId ? { callId: ev.callId } : {}),
+                tool: ev.tool,
+                ...(safeArgs ? { args: safeArgs } : {}),
+                status: "running",
+              };
+              let duplicate = false;
+              if (inflightRef.current) {
+                const curSteps = inflightRef.current.toolSteps ?? [];
+                duplicate = Boolean(rec.callId && curSteps.some((s) => s.callId === rec.callId));
+                if (!duplicate) {
+                  persistInflight({
+                    ops: [...inflightRef.current.ops, ev.tool],
+                    toolSteps: [...curSteps, rec].slice(-32),
+                  });
+                }
+              }
+              setMessages((prev) =>
+                prev.map((m) => {
+                  if (m.id !== agentId) return m;
+                  const existing = m.toolSteps ?? [];
+                  if (rec.callId && existing.some((s) => s.callId === rec.callId)) return m;
+                  return {
+                    ...m,
+                    ops: [...(m.ops ?? []), ev.tool],
+                    toolSteps: [...existing, rec].slice(-32),
+                  };
+                }),
+              );
+            },
+            onToolResult: (ev) => {
+              if (controller.signal.aborted) return;
+              const applyResult = (steps: ToolStepRecord[]): ToolStepRecord[] => {
+                if (!steps.length) return steps;
+                let idx = ev.callId ? steps.findIndex((s) => s.callId === ev.callId) : -1;
+                if (idx < 0) {
+                  for (let i = steps.length - 1; i >= 0; i -= 1) {
+                    if (steps[i]?.status === "running") {
+                      idx = i;
+                      break;
+                    }
+                  }
+                }
+                if (idx < 0) return steps;
+                return steps.map((s, i) =>
+                  i === idx
+                    ? { ...s, status: ev.ok ? "done" : "error", ...(ev.summary ? { summary: ev.summary } : {}) }
+                    : s,
+                );
+              };
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === agentId && m.toolSteps?.length
+                    ? { ...m, toolSteps: applyResult(m.toolSteps) }
+                    : m,
+                ),
+              );
+              if (inflightRef.current?.toolSteps?.length) {
+                persistInflight({ toolSteps: applyResult(inflightRef.current.toolSteps) });
+              }
+            },
+            onMeta: (meta) => {
+              if (controller.signal.aborted) return;
+              const elapsedSec = computeThinkingSec();
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === agentId
+                    ? {
+                        ...m,
+                        ...(elapsedSec !== undefined ? { thinkingDurationSec: elapsedSec } : {}),
+                        ...(meta.usage ? { usage: meta.usage } : {}),
+                        ...(meta.model ? { model: meta.model } : {}),
+                        ...(meta.provider ? { provider: meta.provider } : {}),
+                        ...(meta.sources && meta.sources.length > 0 ? { sources: meta.sources } : {}),
+                      }
+                    : m,
+                ),
+              );
+            },
             onCommit: (sha) => {
+              if (controller.signal.aborted) return;
               commitSeen = true;
               setMessages((prev) =>
                 prev.map((m) => (m.id === agentId ? { ...m, commit: sha || "saved" } : m)),
               );
               onWorkspaceMutatedRef.current();
+              window.dispatchEvent(new Event("tina:tasks-changed"));
             },
             onRejected: () => {
+              if (controller.signal.aborted) return;
               sawTurnError = true;
               setMessages((prev) =>
                 prev.map((m) =>
@@ -378,6 +562,7 @@ export function KnowledgeCopilotDrawer({
               );
             },
             onModelFailure: (reply) => {
+              if (controller.signal.aborted) return;
               sawTurnError = true;
               setMessages((prev) =>
                 prev.map((m) =>
@@ -386,6 +571,7 @@ export function KnowledgeCopilotDrawer({
               );
             },
             onError: (msg) => {
+              if (controller.signal.aborted) return;
               sawTurnError = true;
               setMessages((prev) =>
                 prev.map((m) => (m.id === agentId ? { ...m, error: msg } : m)),
@@ -415,17 +601,36 @@ export function KnowledgeCopilotDrawer({
         }
       } finally {
         if (abortRef.current === controller) {
-          if (controller.signal.aborted) {
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === agentId && !m.text && !m.error && !(m.ops && m.ops.length > 0)
-                  ? { ...m, stopped: true }
-                  : m,
-              ),
-            );
-          }
-          if (mutatedInTurn && !commitSeen && !controller.signal.aborted) {
+          const finalThinkingSec = computeThinkingSec();
+          const aborted = controller.signal.aborted;
+          setMessages((prev) =>
+            prev.map((m) => {
+              if (m.id !== agentId) return m;
+              const hasRunning = Boolean(m.toolSteps?.some((s) => s.status === "running"));
+              const settledSteps = hasRunning
+                ? m.toolSteps?.map((s) =>
+                    s.status === "running"
+                      ? {
+                          ...s,
+                          status: (aborted || sawTurnError ? "error" : "done") as "error" | "done",
+                          ...(aborted && !s.summary ? { summary: "Stopped before completion." } : {}),
+                        }
+                      : s,
+                  )
+                : m.toolSteps;
+              const markStopped = aborted && !m.text && !m.error;
+              if (!hasRunning && !markStopped && finalThinkingSec === undefined) return m;
+              return {
+                ...m,
+                ...(settledSteps ? { toolSteps: settledSteps } : {}),
+                ...(markStopped ? { stopped: true } : {}),
+                ...(finalThinkingSec !== undefined ? { thinkingDurationSec: finalThinkingSec } : {}),
+              };
+            }),
+          );
+          if (mutatedInTurn && !commitSeen && !aborted) {
             onWorkspaceMutatedRef.current();
+            window.dispatchEvent(new Event("tina:tasks-changed"));
           }
           abortRef.current = null;
           inflightRef.current = null;
@@ -433,7 +638,7 @@ export function KnowledgeCopilotDrawer({
           setBusy(false);
           setPhase(null);
           setActiveTool(null);
-          if (!controller.signal.aborted && !openRef.current) {
+          if (!aborted && !openRef.current) {
             emitWebToast({
               message: sawTurnError
                 ? "Knowledge Copilot encountered an error"
@@ -485,7 +690,7 @@ export function KnowledgeCopilotDrawer({
           id: `${activeSessionId}-${idx}`,
           role: t.role === "user" ? "user" : "agent",
           text: stripContextBlocks(t.text || ""),
-          commit: typeof t.commit === "string" ? t.commit : undefined,
+          ...(t.role === "user" ? {} : hydrateHistoryTurnMeta(t)),
         }));
       } catch {
         if (histController.signal.aborted) return;
@@ -504,7 +709,9 @@ export function KnowledgeCopilotDrawer({
           mapped.length >= matchingInflight.priorTurnCount + 1 &&
           mapped[mapped.length - 1]?.role === "user";
         const initialPartialText = matchingInflight.lastEventId ? matchingInflight.partialText : "";
+        const initialPartialThinking = matchingInflight.lastEventId ? (matchingInflight.partialThinking ?? "") : "";
         const initialOps = matchingInflight.lastEventId ? [...matchingInflight.ops] : [];
+        const initialToolSteps = matchingInflight.lastEventId ? [...(matchingInflight.toolSteps ?? [])] : [];
         const agentId = `ca-resume-${Date.now()}`;
         setMessages([
           ...mapped,
@@ -515,7 +722,9 @@ export function KnowledgeCopilotDrawer({
             id: agentId,
             role: "agent",
             text: initialPartialText,
+            ...(initialPartialThinking ? { thinking: initialPartialThinking } : {}),
             ops: [...initialOps],
+            ...(initialToolSteps.length > 0 ? { toolSteps: [...initialToolSteps] } : {}),
           },
         ]);
         void runCopilotStream({
@@ -529,9 +738,12 @@ export function KnowledgeCopilotDrawer({
           research: matchingInflight.research,
           priorTurnCount: matchingInflight.priorTurnCount,
           initialPartialText,
+          initialPartialThinking,
           initialOps,
+          initialToolSteps,
           resumeTurnId: matchingInflight.turnId,
           initialLastEventId: matchingInflight.lastEventId,
+          resumeStartedAt: matchingInflight.startedAt,
         });
         return;
       }
@@ -1024,10 +1236,16 @@ export function KnowledgeCopilotDrawer({
                   </div>
 
                   <div className={styles.copilotAgentBody}>
-                    {m.ops && m.ops.length > 0 && (
+                    {((m.ops && m.ops.length > 0) ||
+                      (m.toolSteps && m.toolSteps.length > 0) ||
+                      Boolean(m.thinking?.trim())) && (
                       <AgentActivitySteps
                         ops={m.ops}
-                        streaming={isStreamingThis && !m.text}
+                        toolSteps={m.toolSteps}
+                        thinking={m.thinking}
+                        thinkingDurationSec={m.thinkingDurationSec}
+                        streaming={isStreamingThis}
+                        hasAnswerText={Boolean(m.text)}
                         commit={m.commit}
                         compact
                         showRawToolNames={devView}
@@ -1036,9 +1254,19 @@ export function KnowledgeCopilotDrawer({
 
                     {m.text ? (
                       <div className={`${styles.docProse} ${styles.copilotProse}`}>
-                        <Markdown>{m.text}</Markdown>
+                        <Markdown
+                          sources={m.sources}
+                          hideWebSourcesBlock={Boolean(m.sources && m.sources.length > 0) || isStreamingThis}
+                        >
+                          {m.text}
+                        </Markdown>
+                        {m.sources && m.sources.length > 0 && <SourcesBar sources={m.sources} compact />}
                       </div>
-                    ) : isStreamingThis && !m.error && !(m.ops && m.ops.length > 0) ? (
+                    ) : isStreamingThis &&
+                      !m.error &&
+                      !m.thinking?.trim() &&
+                      !(m.ops && m.ops.length > 0) &&
+                      !(m.toolSteps && m.toolSteps.length > 0) ? (
                       <LucianThinkingText
                         compact
                         label={phaseLabel(phase, false, activeTool)}
@@ -1049,7 +1277,7 @@ export function KnowledgeCopilotDrawer({
                             : "Reviewing linked pages & meetings",
                         ]}
                       />
-                    ) : m.stopped && !m.error && !(m.ops && m.ops.length > 0) ? (
+                    ) : m.stopped && !m.error ? (
                       <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: "var(--tw-text-3)" }}>
                         <span>Response stopped.</span>
                         {!busy && (

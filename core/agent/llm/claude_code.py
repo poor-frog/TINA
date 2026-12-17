@@ -22,6 +22,12 @@ from pathlib import Path
 from typing import Callable, Iterable, Iterator, Optional
 
 from llm.errors import LLMError, looks_like_auth_failure, preflight_provider_guard
+from llm.http_client import (
+    StreamingSecretRedactor,
+    compact_and_redact_tool_args,
+    redact_secrets,
+    runtime_env_secrets,
+)
 from llm.model_capabilities import normalized_effort
 from llm.ports import HarnessExec, harness_subprocess_env, harness_turn_timeout_sec
 from llm.workspace_mcp import (
@@ -45,10 +51,8 @@ _FARGATE_DISALLOWED_WORKSPACE_TOOLS = ("Bash", "Read", "Write", "Edit", "Glob", 
 
 
 def _short(content: object, n: int = 80) -> str:
-    s = content if isinstance(content, str) else json.dumps(content, default=str)
-    for key_name in ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "TINA_LLM_API_KEY", "AWS_BEARER_TOKEN_BEDROCK"):
-        if secret := os.environ.get(key_name):
-            s = s.replace(secret, "[redacted]")
+    s = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False, default=str)
+    s = redact_secrets(s, runtime_env_secrets())
     s = " ".join(s.split())
     return s[:n]
 
@@ -56,20 +60,54 @@ def _short(content: object, n: int = 80) -> str:
 def parse_stream_json(lines: Iterable[str], *, structured_output: bool = False) -> Iterator[dict]:
     """Normalize Claude Code `--output-format stream-json` JSONL into UnitEvent dicts.
 
-    assistant text → message-delta · assistant tool_use → tool-call · user tool_result →
-    tool-result · result → done. Malformed lines are skipped (fail-soft on the wire, P18 keeps the
-    structured ones).
+    assistant text → message-delta · assistant thinking → thinking-delta · assistant tool_use →
+    tool-call · user tool_result → tool-result · result → done. Malformed lines are skipped
+    (fail-soft on the wire, P18 keeps the structured ones).
 
-    With ``--include-partial-messages`` the stream also carries ``stream_event`` lines wrapping the
-    Anthropic streaming events; each ``content_block_delta`` with ``delta.type=="text_delta"`` becomes
-    an INCREMENTAL message-delta so the UI renders token-by-token. When partial deltas have been
-    emitted, the consolidated full ``text`` block on the trailing ``assistant`` message is SUPPRESSED
-    (else the prose doubles). The ``result`` event still carries the full ``reply``.
+    All streamed prose, thinking, tool args/summaries, and final replies are scrubbed against
+    runtime credential env vars; tool-call arguments are compacted to prevent SSE/Redis bloat.
     """
+    secrets = runtime_env_secrets()
+    text_redactor = StreamingSecretRedactor(secrets)
+    thinking_redactor = StreamingSecretRedactor(secrets)
     streamed_partial = False  # reset per assistant message so post-tool replies are never dropped
+    streamed_thinking = False
     last_text_ended_nl = True
     emitted_text = False
     need_msg_sep = False
+    emitted_thinking = False
+    need_thinking_sep = False
+    streamed_thinking_msg_ids: set[str] = set()
+    emitted_assistant_thinking_sigs: set[tuple[str, str]] = set()
+    active_stream_msg_id = ""
+    last_step_in = 0
+    last_step_out = 0
+    last_step_cached = 0
+    last_step_cache_write = 0
+    last_model = ""
+
+    def _emit_text(chunk: str) -> Iterator[dict]:
+        nonlocal emitted_text, last_text_ended_nl, need_msg_sep
+        if not chunk:
+            return
+        if need_msg_sep and emitted_text:
+            if not last_text_ended_nl and not chunk.startswith("\n"):
+                chunk = "\n\n" + chunk
+            need_msg_sep = False
+        emitted_text = True
+        last_text_ended_nl = chunk.endswith("\n")
+        yield {"type": "message-delta", "text": chunk}
+
+    def _emit_thinking(chunk: str) -> Iterator[dict]:
+        nonlocal emitted_thinking, need_thinking_sep
+        if not chunk:
+            return
+        if need_thinking_sep and emitted_thinking and not chunk.startswith("\n"):
+            chunk = "\n\n" + chunk
+        need_thinking_sep = False
+        emitted_thinking = True
+        yield {"type": "thinking-delta", "text": chunk}
+
     for raw in lines:
         raw = raw.strip()
         if not raw:
@@ -84,55 +122,127 @@ def parse_stream_json(lines: Iterable[str], *, structured_output: bool = False) 
             ev_type = event.get("type")
             if ev_type == "message_start":
                 streamed_partial = False
+                streamed_thinking = False
+                msg = event.get("message") if isinstance(event.get("message"), dict) else {}
+                active_stream_msg_id = str(msg.get("id") or "")
+                if isinstance(msg.get("model"), str) and msg["model"].strip():
+                    last_model = msg["model"].strip()
+                raw_u = msg.get("usage") if isinstance(msg.get("usage"), dict) else {}
+                if raw_u:
+                    last_step_in = int(raw_u.get("input_tokens") or 0)
+                    last_step_cached = int(raw_u.get("cache_read_input_tokens") or 0)
+                    last_step_cache_write = int(raw_u.get("cache_creation_input_tokens") or 0)
+                    last_step_out = int(raw_u.get("output_tokens") or 0)
+            elif ev_type == "message_delta":
+                raw_u = event.get("usage") if isinstance(event.get("usage"), dict) else {}
+                if raw_u.get("input_tokens") is not None:
+                    last_step_in = int(raw_u["input_tokens"])
+                if raw_u.get("cache_read_input_tokens") is not None:
+                    last_step_cached = int(raw_u["cache_read_input_tokens"])
+                if raw_u.get("cache_creation_input_tokens") is not None:
+                    last_step_cache_write = int(raw_u["cache_creation_input_tokens"])
+                if raw_u.get("output_tokens") is not None:
+                    last_step_out = int(raw_u["output_tokens"])
             elif ev_type == "content_block_delta":
                 delta = event.get("delta", {}) or {}
                 if delta.get("type") == "text_delta" and delta.get("text"):
+                    t_tail = thinking_redactor.flush()
+                    if t_tail:
+                        yield from _emit_thinking(t_tail)
+                        need_thinking_sep = True
                     streamed_partial = True
-                    chunk = delta["text"]
-                    if need_msg_sep and emitted_text:
-                        if not last_text_ended_nl and not chunk.startswith("\n"):
-                            chunk = "\n\n" + chunk
-                        need_msg_sep = False
-                    emitted_text = True
-                    last_text_ended_nl = chunk.endswith("\n")
-                    yield {"type": "message-delta", "text": chunk}
+                    ready = text_redactor.feed(delta["text"])
+                    if ready:
+                        yield from _emit_text(ready)
+                elif not structured_output and delta.get("type") == "thinking_delta" and delta.get("thinking"):
+                    streamed_thinking = True
+                    if active_stream_msg_id:
+                        streamed_thinking_msg_ids.add(active_stream_msg_id)
+                    ready_t = thinking_redactor.feed(delta["thinking"])
+                    if ready_t:
+                        yield from _emit_thinking(ready_t)
+            elif ev_type == "content_block_stop":
+                t_tail = thinking_redactor.flush()
+                if t_tail:
+                    yield from _emit_thinking(t_tail)
+                if streamed_thinking:
+                    need_thinking_sep = True
+                m_tail = text_redactor.flush()
+                if m_tail:
+                    yield from _emit_text(m_tail)
         elif t == "assistant":
-            for block in obj.get("message", {}).get("content", []) or []:
+            msg = obj.get("message", {}) if isinstance(obj.get("message"), dict) else {}
+            msg_id = str(msg.get("id") or "")
+            if isinstance(msg.get("model"), str) and msg["model"].strip():
+                last_model = msg["model"].strip()
+            raw_u = msg.get("usage") if isinstance(msg.get("usage"), dict) else {}
+            if raw_u:
+                u_in = int(raw_u.get("input_tokens") or 0)
+                u_cr = int(raw_u.get("cache_read_input_tokens") or 0)
+                u_cw = int(raw_u.get("cache_creation_input_tokens") or 0)
+                u_out = int(raw_u.get("output_tokens") or 0)
+                if u_in or u_cr or u_cw:
+                    last_step_in = u_in
+                    last_step_cached = u_cr
+                    last_step_cache_write = u_cw
+                if u_out:
+                    last_step_out = u_out
+            t_tail = thinking_redactor.flush()
+            if t_tail:
+                yield from _emit_thinking(t_tail)
+            m_tail = text_redactor.flush()
+            if m_tail:
+                yield from _emit_text(m_tail)
+            already_streamed_th = streamed_thinking or (bool(msg_id) and msg_id in streamed_thinking_msg_ids)
+            for block in msg.get("content", []) or []:
                 bt = block.get("type")
-                if bt == "text" and block.get("text"):
+                if bt == "thinking" and block.get("thinking"):
+                    if not structured_output and not already_streamed_th:
+                        clean_th = redact_secrets(block["thinking"], secrets)
+                        sig = (msg_id, clean_th)
+                        if sig not in emitted_assistant_thinking_sigs:
+                            emitted_assistant_thinking_sigs.add(sig)
+                            yield from _emit_thinking(clean_th)
+                            need_thinking_sep = True
+                elif bt == "text" and block.get("text"):
                     if not streamed_partial:  # no partials for THIS message → emit the whole block
-                        chunk = block["text"]
-                        if need_msg_sep and emitted_text:
-                            if not last_text_ended_nl and not chunk.startswith("\n"):
-                                chunk = "\n\n" + chunk
-                            need_msg_sep = False
-                        emitted_text = True
-                        last_text_ended_nl = chunk.endswith("\n")
-                        yield {"type": "message-delta", "text": chunk}
+                        yield from _emit_text(redact_secrets(block["text"], secrets))
                 elif bt == "tool_use":
                     yield {
                         "type": "tool-call",
                         "tool": block.get("name", ""),
-                        "args": block.get("input", {}),
+                        "args": compact_and_redact_tool_args(block.get("input", {}), secrets),
                         "callId": block.get("id", ""),
                     }
             # End of this assistant message: reset partial state so the next assistant turn can emit.
             streamed_partial = False
+            streamed_thinking = False
             if emitted_text:
                 need_msg_sep = True
+            if emitted_thinking:
+                need_thinking_sep = True
         elif t == "user":
             streamed_partial = False
+            streamed_thinking = False
             if emitted_text:
                 need_msg_sep = True
+            if emitted_thinking:
+                need_thinking_sep = True
             for block in obj.get("message", {}).get("content", []) or []:
                 if block.get("type") == "tool_result":
                     yield {
                         "type": "tool-result",
                         "callId": block.get("tool_use_id", ""),
                         "ok": not block.get("is_error", False),
-                        "summary": _short(block.get("content")),
+                        "summary": _short(block.get("content"), 240),
                     }
         elif t == "result":
+            t_tail = thinking_redactor.flush()
+            if t_tail:
+                yield from _emit_thinking(t_tail)
+            m_tail = text_redactor.flush()
+            if m_tail:
+                yield from _emit_text(m_tail)
             reply = obj.get("result", "")
             failed = obj.get('is_error') is True or obj.get('subtype') == 'error'
             if structured_output and str(obj.get('subtype', '')).startswith('error'):
@@ -141,12 +251,63 @@ def parse_stream_json(lines: Iterable[str], *, structured_output: bool = False) 
                 reply = json.dumps(obj['structured_output'], ensure_ascii=False)
             if obj.get("is_error") or obj.get("subtype") == "error":
                 reply = _short(reply, max(400, len(str(reply))))
+            elif isinstance(reply, str):
+                reply = redact_secrets(reply, secrets)
             done = {
                 "type": "done",
                 "reply": reply,
                 "sessionId": obj.get("session_id"),
                 "ok": not failed,
             }
+            if not failed:
+                raw_usage = obj.get("usage")
+                u_out_dict: dict[str, int] = {}
+                if isinstance(raw_usage, dict):
+                    u_in = int(raw_usage.get("input_tokens") or 0)
+                    u_out = int(raw_usage.get("output_tokens") or 0)
+                    u_cached = int(raw_usage.get("cache_read_input_tokens") or raw_usage.get("cached_tokens") or 0)
+                    u_cw = int(raw_usage.get("cache_creation_input_tokens") or 0)
+                    if u_in:
+                        u_out_dict["input_tokens"] = u_in
+                    if u_out:
+                        u_out_dict["output_tokens"] = u_out
+                    if u_cached:
+                        u_out_dict["cached_tokens"] = u_cached
+                    if u_cw:
+                        u_out_dict["cache_write_tokens"] = u_cw
+                # Use the LAST assistant step's prompt+output tokens for context window fill (not the
+                # multi-step cumulative result.usage sum!). Fall back to result.usage on single-step turns.
+                last_ctx = last_step_in + last_step_cached + last_step_cache_write + last_step_out
+                if last_ctx > 0:
+                    u_out_dict["context_tokens"] = last_ctx
+                elif u_out_dict:
+                    u_out_dict["context_tokens"] = (
+                        u_out_dict.get("input_tokens", 0)
+                        + u_out_dict.get("cached_tokens", 0)
+                        + u_out_dict.get("cache_write_tokens", 0)
+                        + u_out_dict.get("output_tokens", 0)
+                    )
+                if u_out_dict:
+                    done["usage"] = u_out_dict
+                resolved_model = last_model
+                if not resolved_model:
+                    model_usage = obj.get("modelUsage")
+                    if isinstance(model_usage, dict) and model_usage:
+                        # Prefer the model with the highest total token usage when multiple models ran.
+                        best_model = max(
+                            ((k, v) for k, v in model_usage.items() if isinstance(k, str) and k),
+                            key=lambda kv: (
+                                int(kv[1].get("inputTokens") or kv[1].get("input_tokens") or 0)
+                                + int(kv[1].get("outputTokens") or kv[1].get("output_tokens") or 0)
+                                if isinstance(kv[1], dict) else 0
+                            ),
+                            default=(None, None),
+                        )[0]
+                        if best_model:
+                            resolved_model = best_model
+                if resolved_model:
+                    done["model"] = resolved_model
+                    done["provider"] = "claude-code"
             if not done["ok"] and looks_like_auth_failure(reply):
                 # The CLI's own auth text ("Not logged in · Please run /login") is an internal of
                 # THIS adapter — /login doesn't exist for an API consumer. Rewrite to the

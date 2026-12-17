@@ -19,11 +19,40 @@ import type { ChatContext } from "./chatContext";
  *
  *  Extracted from Chat.send so the robustness logic is unit-testable against a faked fetch/SSE. */
 
+import {
+  compactToolArgs,
+  sanitizeChatSources,
+  sanitizeChatUsage,
+  type ChatSource,
+  type ChatTurnMeta,
+  type ChatUsage,
+  type ToolCallEvent,
+  type ToolResultEvent,
+  type ToolStepRecord,
+  type ToolStepStatus,
+} from "./chatMeta";
+
+export {
+  compactToolArgs,
+  sanitizeChatSources,
+  sanitizeChatUsage,
+  type ChatSource,
+  type ChatTurnMeta,
+  type ChatUsage,
+  type ToolCallEvent,
+  type ToolResultEvent,
+  type ToolStepRecord,
+  type ToolStepStatus,
+};
+
 /** A parsed SSE event off the chat stream. `type` is the discriminator; other fields are per-type. */
 export type ChatStreamEvent = {
   type: string;
   text?: string;
   tool?: string;
+  callId?: string;
+  args?: Record<string, unknown>;
+  summary?: string;
   sha?: string;
   ok?: boolean;
   reply?: string;
@@ -31,6 +60,10 @@ export type ChatStreamEvent = {
   meeting_id?: string;
   title?: string;
   source?: string;
+  sources?: unknown[];
+  usage?: unknown;
+  model?: string;
+  provider?: string;
 };
 
 export type MeetingGrounding = {
@@ -49,12 +82,20 @@ export type ChatPhase = "connecting" | "working" | "reconnecting" | "stalled";
 export type ChatStreamCallbacks = {
   /** an agent message-delta with non-empty text (the first one clears the "starting" placeholder) */
   onDelta: (text: string) => void;
+  /** incremental visible chain-of-thought reasoning chunk */
+  onThinking?: (text: string) => void;
   /** Authoritative final text, including resolved citation links. */
   onReply?: (text: string) => void;
   /** Evidence the server selected for this turn, after checking access. */
   onMeetingGrounding?: (grounding: MeetingGrounding) => void;
   /** a tool-call step to show as an operation */
   onTool: (tool: string) => void;
+  /** structured tool-call invocation with optional callId and sanitized arguments */
+  onToolCall?: (ev: ToolCallEvent) => void;
+  /** structured tool-result completion paired to a prior tool-call */
+  onToolResult?: (ev: ToolResultEvent) => void;
+  /** turn completion metadata: token usage, active model/provider, and structured web sources */
+  onMeta?: (meta: ChatTurnMeta) => void;
   /** the turn committed to the workspace (terminal) */
   onCommit: (sha: string | undefined) => void;
   /** the turn was rejected by workspace.v1 governance (terminal) */
@@ -307,14 +348,26 @@ export async function streamChatTurn(
       if (!reader) return "closed";
       const dec = new TextDecoder();
       let buf = "";
+      let pendingEventId: string | null = null;
+
+      const commitPendingCursor = () => {
+        if (pendingEventId) {
+          lastEventId = pendingEventId;
+          cb.onCursor?.(pendingEventId);
+          pendingEventId = null;
+        }
+      };
 
       const processLine = (rawLine: string) => {
         const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+        if (line === "") {
+          commitPendingCursor();
+          return;
+        }
         if (line.startsWith("id: ")) {
           const nextId = line.slice(4).trim();
           if (nextId) {
-            lastEventId = nextId;
-            cb.onCursor?.(nextId);
+            pendingEventId = nextId;
           }
           return;
         }
@@ -339,8 +392,28 @@ export async function streamChatTurn(
           case "message-delta":
             if (ev.text) { sawVisibleOutput = true; cb.onDelta(ev.text); }
             break;
-          case "tool-call":
-            sawVisibleOutput = true; cb.onTool(ev.tool ?? "tool");
+          case "thinking-delta":
+            if (ev.text) { sawVisibleOutput = true; cb.onThinking?.(ev.text); }
+            break;
+          case "tool-call": {
+            const toolName = ev.tool ?? "tool";
+            sawVisibleOutput = true;
+            const compactedArgs = compactToolArgs(ev.args);
+            cb.onToolCall?.({
+              callId: typeof ev.callId === "string" && ev.callId ? ev.callId : undefined,
+              tool: toolName,
+              ...(compactedArgs ? { args: compactedArgs } : {}),
+            });
+            cb.onTool(toolName);
+            break;
+          }
+          case "tool-result":
+            sawVisibleOutput = true;
+            cb.onToolResult?.({
+              callId: typeof ev.callId === "string" && ev.callId ? ev.callId : undefined,
+              ok: ev.ok !== false,
+              summary: typeof ev.summary === "string" && ev.summary ? ev.summary.slice(0, 600) : undefined,
+            });
             break;
           case "tool-approval-request": {
             const approval = parseToolApprovalRequest(ev);
@@ -368,11 +441,31 @@ export async function streamChatTurn(
           case "turn-complete":
             terminal = true;
             break;
-          case "done":
+          case "done": {
             terminal = true;
-            if (ev.ok === false) { sawVisibleOutput = true; cb.onModelFailure(ev.reply); }
-            else if (typeof ev.reply === "string") { sawVisibleOutput = true; cb.onReply?.(ev.reply); }
+            if (ev.ok === false) {
+              sawVisibleOutput = true;
+              cb.onModelFailure(ev.reply);
+            } else {
+              const usage = sanitizeChatUsage(ev.usage);
+              const sources = sanitizeChatSources(ev.sources);
+              const model = typeof ev.model === "string" && ev.model.trim() ? ev.model.trim() : undefined;
+              const provider = typeof ev.provider === "string" && ev.provider.trim() ? ev.provider.trim() : undefined;
+              if (usage || sources.length > 0 || model || provider) {
+                cb.onMeta?.({
+                  ...(usage ? { usage } : {}),
+                  ...(model ? { model } : {}),
+                  ...(provider ? { provider } : {}),
+                  ...(sources.length > 0 ? { sources } : {}),
+                });
+              }
+              if (typeof ev.reply === "string") {
+                sawVisibleOutput = true;
+                cb.onReply?.(ev.reply);
+              }
+            }
             break;
+          }
           // A hard upstream error the proxy folded into the stream: the turn genuinely failed — surface
           // it (do NOT treat as a cold-start close to resume).
           case "error":
@@ -382,6 +475,9 @@ export async function streamChatTurn(
           default:
             break;
         }
+        // Commit the SSE `id:` cursor AFTER the event payload has been applied to caller state so
+        // an immediate reload never advances Last-Event-ID past an unpersisted delta.
+        commitPendingCursor();
       };
 
       for (;;) {
@@ -413,6 +509,7 @@ export async function streamChatTurn(
             buf = "";
             cb.onProgress?.();
           }
+          commitPendingCursor();
           return terminal ? "terminal" : "closed";
         }
         if (chunk && chunk.byteLength > 0) consecutiveRetries = 0;

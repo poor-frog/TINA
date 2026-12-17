@@ -16,6 +16,7 @@ from llm.errors import (
     provider_host,
 )
 from llm.citations import render_citations, web_sources, safe_web_source
+from llm.http_client import compact_and_redact_tool_args, redact_secrets, runtime_env_secrets
 from llm.ports import (
     CompletionPort,
     CompletionResult,
@@ -35,6 +36,9 @@ __all__ = [
     "render_citations",
     "web_sources",
     "safe_web_source",
+    "compact_and_redact_tool_args",
+    "redact_secrets",
+    "runtime_env_secrets",
     "LLMAuthError",
     "LLMConfigError",
     "LLMError",

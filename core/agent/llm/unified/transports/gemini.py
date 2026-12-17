@@ -26,6 +26,7 @@ from llm.unified.types import (
     TextDelta,
     ThinkingDelta,
     ThinkingPart,
+    ThinkingTextDelta,
     ToolCallComplete,
     ToolCallPart,
     ToolSchema,
@@ -341,6 +342,7 @@ class GeminiTransport:
                         if part.get("thought") is True:
                             if isinstance(part.get("text"), str) and part["text"]:
                                 thought_texts.append(part["text"])
+                                yield ThinkingTextDelta(part["text"])
                             if isinstance(part.get("thoughtSignature"), str) and part["thoughtSignature"]:
                                 thought_sig = part["thoughtSignature"]
                             continue

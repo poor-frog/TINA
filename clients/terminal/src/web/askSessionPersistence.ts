@@ -1,6 +1,15 @@
 /** askSessionPersistence — URL + sessionStorage persistence for Ask Tina's active conversation
  *  and in-flight resumable SSE turn across tab navigation and full page reloads (F5). */
 import type { ChatContext } from "../surfaces/chatContext";
+import {
+  compactToolArgs,
+  sanitizeChatSources,
+  sanitizeChatUsage,
+  type ChatSource,
+  type ChatUsage,
+  type ToolStepRecord,
+} from "../surfaces/chatMeta";
+import type { SessionTurn } from "../surfaces/sessionsApi";
 
 export const ACTIVE_ASK_SESSION_KEY = "tina.ask.activeSession.v1";
 export const INFLIGHT_ASK_TURN_KEY = "tina.ask.inflightTurn.v1";
@@ -22,7 +31,9 @@ export interface InflightAskTurn {
   research?: boolean;
   priorTurnCount: number;
   partialText: string;
+  partialThinking?: string;
   ops: string[];
+  toolSteps?: ToolStepRecord[];
   startedAt: number;
 }
 
@@ -38,14 +49,85 @@ export function knowledgeAskScope(slug?: string): string {
   return `knowledge:${slug || "personal"}`;
 }
 
-export function extractSessionTurns(
-  raw: unknown,
-): Array<{ role: string; text: string; ops?: unknown[]; commit?: unknown }> {
+export function sanitizeToolSteps(raw: unknown): ToolStepRecord[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ToolStepRecord[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const tool = typeof rec.tool === "string" && rec.tool.trim() ? rec.tool.trim().slice(0, 120) : "";
+    if (!tool) continue;
+    const callId = typeof rec.callId === "string" && rec.callId.trim() ? rec.callId.trim().slice(0, 128) : undefined;
+    const args = compactToolArgs(rec.args);
+    const summary = typeof rec.summary === "string" && rec.summary.trim() ? rec.summary.trim().slice(0, 600) : undefined;
+    const status: ToolStepRecord["status"] =
+      rec.status === "running" || rec.status === "done" || rec.status === "error"
+        ? rec.status
+        : rec.ok === false
+          ? "error"
+          : "done";
+    out.push({
+      ...(callId ? { callId } : {}),
+      tool,
+      ...(args && Object.keys(args).length > 0 ? { args } : {}),
+      status,
+      ...(summary ? { summary } : {}),
+    });
+    if (out.length >= 32) break;
+  }
+  return out;
+}
+
+export interface HydratedHistoryFields {
+  ops?: string[];
+  thinking?: string;
+  toolSteps?: ToolStepRecord[];
+  sources?: ChatSource[];
+  usage?: ChatUsage;
+  model?: string;
+  provider?: string;
+  commit?: string;
+}
+
+export function hydrateHistoryTurnMeta(turn: SessionTurn): HydratedHistoryFields {
+  const out: HydratedHistoryFields = {};
+  if (typeof turn.commit === "string" && turn.commit) out.commit = turn.commit;
+  if (typeof turn.thinking === "string" && turn.thinking.trim()) {
+    out.thinking = turn.thinking.slice(0, 16_000);
+  }
+  const toolSteps = sanitizeToolSteps(turn.tool_steps);
+  if (toolSteps.length > 0) {
+    out.toolSteps = toolSteps;
+    out.ops = toolSteps.map((s) => s.tool);
+  } else if (Array.isArray(turn.ops) && turn.ops.length > 0) {
+    const names = turn.ops
+      .map((op) => {
+        if (typeof op === "string") return op;
+        if (op && typeof op === "object") {
+          const rec = op as Record<string, unknown>;
+          if (typeof rec.tool === "string" && rec.tool) return rec.tool;
+          if (typeof rec.label === "string" && rec.label) return rec.label;
+        }
+        return "";
+      })
+      .filter(Boolean);
+    if (names.length > 0) out.ops = names;
+  }
+  const sources = sanitizeChatSources(turn.sources);
+  if (sources.length > 0) out.sources = sources;
+  const usage = sanitizeChatUsage(turn.usage);
+  if (usage) out.usage = usage;
+  if (typeof turn.model === "string" && turn.model.trim()) out.model = turn.model.trim();
+  if (typeof turn.provider === "string" && turn.provider.trim()) out.provider = turn.provider.trim();
+  return out;
+}
+
+export function extractSessionTurns(raw: unknown): SessionTurn[] {
   if (Array.isArray(raw)) {
-    return raw as Array<{ role: string; text: string; ops?: unknown[]; commit?: unknown }>;
+    return raw as SessionTurn[];
   }
   if (raw && typeof raw === "object" && Array.isArray((raw as { turns?: unknown }).turns)) {
-    return (raw as { turns: Array<{ role: string; text: string; ops?: unknown[]; commit?: unknown }> }).turns;
+    return (raw as { turns: SessionTurn[] }).turns;
   }
   return [];
 }
@@ -150,7 +232,13 @@ function readInflightByKey(storageKey: string, nowMs: number = Date.now()): Infl
       research: Boolean(parsed.research),
       priorTurnCount: typeof parsed.priorTurnCount === "number" && parsed.priorTurnCount >= 0 ? parsed.priorTurnCount : 0,
       partialText: typeof parsed.partialText === "string" ? parsed.partialText : "",
+      ...(typeof parsed.partialThinking === "string" && parsed.partialThinking
+        ? { partialThinking: parsed.partialThinking.slice(0, 32_000) }
+        : {}),
       ops: Array.isArray(parsed.ops) ? parsed.ops.filter((v): v is string => typeof v === "string") : [],
+      ...(Array.isArray(parsed.toolSteps) && parsed.toolSteps.length > 0
+        ? { toolSteps: sanitizeToolSteps(parsed.toolSteps) }
+        : {}),
       startedAt: parsed.startedAt,
     };
   } catch {
@@ -168,11 +256,48 @@ function writeInflightByKey(storageKey: string, turn: InflightAskTurn | null): v
   try {
     if (!turn) {
       window.sessionStorage.removeItem(storageKey);
-    } else {
-      window.sessionStorage.setItem(storageKey, JSON.stringify(turn));
+      return;
     }
+    const sanitized: InflightAskTurn = {
+      ...turn,
+      partialText: turn.partialText.slice(0, 120_000),
+      ...(turn.partialThinking ? { partialThinking: turn.partialThinking.slice(0, 32_000) } : {}),
+      ops: turn.ops.slice(-64),
+      ...(turn.toolSteps && turn.toolSteps.length > 0 ? { toolSteps: sanitizeToolSteps(turn.toolSteps.slice(-32)) } : {}),
+    };
+    window.sessionStorage.setItem(storageKey, JSON.stringify(sanitized));
   } catch {
-    /* ignore storage errors */
+    // Quota fallback: preserve cursor & turnId by dropping large args/thinking/partialText
+    if (turn) {
+      try {
+        const slim: InflightAskTurn = {
+          session: turn.session,
+          turnId: turn.turnId,
+          lastEventId: turn.lastEventId,
+          prompt: turn.prompt.slice(0, 8_000),
+          displayPrompt: turn.displayPrompt.slice(0, 4_000),
+          active: turn.active,
+          context: turn.context,
+          research: turn.research,
+          priorTurnCount: turn.priorTurnCount,
+          partialText: turn.partialText.slice(0, 8_000),
+          ops: turn.ops.slice(-24),
+          ...(turn.toolSteps && turn.toolSteps.length > 0
+            ? {
+                toolSteps: turn.toolSteps.slice(-16).map((s) => ({
+                  ...(s.callId ? { callId: s.callId } : {}),
+                  tool: s.tool,
+                  status: s.status,
+                })),
+              }
+            : {}),
+          startedAt: turn.startedAt,
+        };
+        window.sessionStorage.setItem(storageKey, JSON.stringify(slim));
+      } catch {
+        /* ignore unrecoverable storage quota errors */
+      }
+    }
   }
 }
 

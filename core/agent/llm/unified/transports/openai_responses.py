@@ -29,6 +29,9 @@ from llm.unified.types import (
     StepComplete,
     StreamEvent,
     TextDelta,
+    ThinkingDelta,
+    ThinkingPart,
+    ThinkingTextDelta,
     ToolCallComplete,
     ToolCallPart,
     ToolSchema,
@@ -180,6 +183,37 @@ class OpenAIResponsesTransport:
                     saw_tool_call = False
                     saw_text_delta = False
                     saw_terminal = False
+                    reasoning_by_index: dict[int, list[str]] = {}
+                    saw_delta_indices: set[int] = set()
+                    emitted_reasoning_any = False
+
+                    def _flush_reasoning() -> Optional[ThinkingDelta]:
+                        nonlocal emitted_reasoning_any
+                        if not reasoning_by_index:
+                            return None
+                        parts = [
+                            "".join(reasoning_by_index[idx])
+                            for idx in sorted(reasoning_by_index.keys())
+                            if "".join(reasoning_by_index[idx])
+                        ]
+                        reasoning_by_index.clear()
+                        saw_delta_indices.clear()
+                        if not parts:
+                            return None
+                        emitted_reasoning_any = True
+                        return ThinkingDelta(ThinkingPart(text="\n\n".join(parts), dialect=self.dialect))
+
+                    def _parse_responses_usage(raw_u: Any) -> Usage:
+                        if not isinstance(raw_u, dict):
+                            return Usage()
+                        in_d = raw_u.get("input_tokens_details") if isinstance(raw_u.get("input_tokens_details"), dict) else {}
+                        out_d = raw_u.get("output_tokens_details") if isinstance(raw_u.get("output_tokens_details"), dict) else {}
+                        return Usage(
+                            input_tokens=int(raw_u.get("input_tokens") or 0),
+                            output_tokens=int(raw_u.get("output_tokens") or 0),
+                            cached_tokens=int(in_d.get("cached_tokens") or 0),
+                            thinking_tokens=int(out_d.get("reasoning_tokens") or 0),
+                        )
 
                     def _record_annotation(ann: Any) -> None:
                         if not isinstance(ann, dict) or ann.get("type") != "url_citation":
@@ -206,6 +240,27 @@ class OpenAIResponsesTransport:
                             if isinstance(delta, str) and delta:
                                 saw_text_delta = True
                                 yield TextDelta(delta)
+                        elif etype == "response.reasoning_summary_text.delta":
+                            delta = event.get("delta")
+                            if isinstance(delta, str) and delta:
+                                sidx = int(event.get("summary_index") or 0)
+                                is_new_part = sidx not in reasoning_by_index and bool(reasoning_by_index)
+                                saw_delta_indices.add(sidx)
+                                reasoning_by_index.setdefault(sidx, []).append(delta)
+                                if is_new_part and not delta.startswith("\n"):
+                                    yield ThinkingTextDelta("\n\n" + delta)
+                                else:
+                                    yield ThinkingTextDelta(delta)
+                        elif etype == "response.reasoning_summary_text.done":
+                            text_done = event.get("text")
+                            sidx = int(event.get("summary_index") or 0)
+                            if sidx not in saw_delta_indices and isinstance(text_done, str) and text_done:
+                                is_new_part = sidx not in reasoning_by_index and bool(reasoning_by_index)
+                                reasoning_by_index.setdefault(sidx, []).append(text_done)
+                                if is_new_part and not text_done.startswith("\n"):
+                                    yield ThinkingTextDelta("\n\n" + text_done)
+                                else:
+                                    yield ThinkingTextDelta(text_done)
                         elif etype == "response.output_text.annotation.added":
                             _record_annotation(event.get("annotation"))
                         elif etype == "response.output_item.added":
@@ -249,6 +304,18 @@ class OpenAIResponsesTransport:
                                         provider_meta={"responses_item_id": item_id} if item_id else {},
                                         parse_error=parse_err,
                                     ))
+                            elif isinstance(item, dict) and item.get("type") == "reasoning":
+                                if not reasoning_by_index:
+                                    for p_idx, part in enumerate(item.get("summary") or []):
+                                        if isinstance(part, dict) and isinstance(part.get("text"), str) and part["text"]:
+                                            is_new = p_idx > 0 and bool(reasoning_by_index)
+                                            reasoning_by_index.setdefault(p_idx, []).append(part["text"])
+                                            yield ThinkingTextDelta(
+                                                ("\n\n" + part["text"]) if (is_new and not part["text"].startswith("\n")) else part["text"]
+                                            )
+                                flushed_r = _flush_reasoning()
+                                if flushed_r is not None:
+                                    yield flushed_r
                             elif isinstance(item, dict) and item.get("type") == "message":
                                 for part in item.get("content") or []:
                                     if not isinstance(part, dict):
@@ -283,6 +350,8 @@ class OpenAIResponsesTransport:
                             reason = str(details.get("reason") or "")
                             if reason == "content_filter":
                                 raise LLMError(f"{cfg.provider_label}: response blocked by content filter.")
+                            if isinstance(resp_obj.get("usage"), dict):
+                                usage = _parse_responses_usage(resp_obj["usage"])
                             stop_reason = "max_tokens"
                         elif etype == "response.completed":
                             completed = event.get("response") if isinstance(event.get("response"), dict) else {}
@@ -290,20 +359,23 @@ class OpenAIResponsesTransport:
                             if status != "completed":
                                 raise LLMError(f"{cfg.provider_label}: Responses stream ended with status={status}.")
                             saw_terminal = True
-                            raw_usage = completed.get("usage") if isinstance(completed.get("usage"), dict) else {}
-                            input_details = raw_usage.get("input_tokens_details") if isinstance(raw_usage.get("input_tokens_details"), dict) else {}
-                            output_details = raw_usage.get("output_tokens_details") if isinstance(raw_usage.get("output_tokens_details"), dict) else {}
-                            usage = Usage(
-                                input_tokens=int(raw_usage.get("input_tokens") or 0),
-                                output_tokens=int(raw_usage.get("output_tokens") or 0),
-                                cached_tokens=int(input_details.get("cached_tokens") or 0),
-                                thinking_tokens=int(output_details.get("reasoning_tokens") or 0),
-                            )
+                            usage = _parse_responses_usage(completed.get("usage"))
                             output_items = completed.get("output") or []
                             for item in output_items:
                                 if not isinstance(item, dict):
                                     continue
-                                if item.get("type") == "function_call":
+                                if item.get("type") == "reasoning" and not emitted_reasoning_any and not reasoning_by_index:
+                                    for p_idx, part in enumerate(item.get("summary") or []):
+                                        if isinstance(part, dict) and isinstance(part.get("text"), str) and part["text"]:
+                                            is_new = p_idx > 0 and bool(reasoning_by_index)
+                                            reasoning_by_index.setdefault(p_idx, []).append(part["text"])
+                                            yield ThinkingTextDelta(
+                                                ("\n\n" + part["text"]) if (is_new and not part["text"].startswith("\n")) else part["text"]
+                                            )
+                                    flushed_r = _flush_reasoning()
+                                    if flushed_r is not None:
+                                        yield flushed_r
+                                elif item.get("type") == "function_call":
                                     call_id = str(item.get("call_id") or item.get("id") or f"fc_{uuid4().hex[:12]}")
                                     name = str(item.get("name") or "")
                                     if name and call_id not in emitted_call_ids:
@@ -337,6 +409,10 @@ class OpenAIResponsesTransport:
                                                     if isinstance(txt, str) and txt:
                                                         saw_text_delta = True
                                                         yield TextDelta(txt)
+
+                    flushed_r = _flush_reasoning()
+                    if flushed_r is not None:
+                        yield flushed_r
 
                     if not saw_terminal:
                         raise LLMError(f"{cfg.provider_label}: stream ended before completion.")

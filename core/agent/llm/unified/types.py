@@ -77,6 +77,7 @@ class Usage:
     input_tokens: int = 0
     output_tokens: int = 0
     cached_tokens: int = 0
+    cache_write_tokens: int = 0
     thinking_tokens: int = 0
 
     def as_dict(self) -> dict[str, int]:
@@ -86,6 +87,8 @@ class Usage:
         }
         if self.cached_tokens:
             out["cached_tokens"] = self.cached_tokens
+        if self.cache_write_tokens:
+            out["cache_write_tokens"] = self.cache_write_tokens
         if self.thinking_tokens:
             out["thinking_tokens"] = self.thinking_tokens
         return out
@@ -95,6 +98,13 @@ class Usage:
 class TextDelta:
     text: str
     provider_meta: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ThinkingTextDelta:
+    """Incremental visible reasoning text chunk streamed to the UI (does not alter replay state)."""
+
+    text: str
 
 
 @dataclass(frozen=True)
@@ -114,7 +124,7 @@ class StepComplete:
     sources: tuple[dict[str, str], ...] = ()
 
 
-StreamEvent = TextDelta | ThinkingDelta | ToolCallComplete | StepComplete
+StreamEvent = TextDelta | ThinkingTextDelta | ThinkingDelta | ToolCallComplete | StepComplete
 
 
 @dataclass(frozen=True)

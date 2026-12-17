@@ -637,7 +637,7 @@ def _sse(events) -> Iterator[str]:
         # Each item is either a bare event dict, or (event, sse_id) — the id makes reconnects resumable.
         ev, sid = item if isinstance(item, tuple) else (item, None)
         prefix = f"id: {sid}\n" if sid else ""
-        yield f"{prefix}data: {json.dumps(ev)}\n\n"
+        yield f"{prefix}data: {json.dumps(ev, ensure_ascii=False, allow_nan=False)}\n\n"
 
 
 def _has_custom_model_endpoint(cfg: dict) -> bool:

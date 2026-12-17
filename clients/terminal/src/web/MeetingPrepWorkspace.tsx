@@ -13,6 +13,7 @@ import { LucianCopyInvite } from "./lucian/LucianCopyInvite";
 import { emitWebToast } from "./lucian/webToast";
 import {
   extractSessionTurns,
+  hydrateHistoryTurnMeta,
   isInflightCompletedInHistory,
   prepAskScope,
   readScopedInflightTurn,
@@ -807,6 +808,7 @@ export function MeetingPrepWorkspace({
     onCommit: () => {
       notifyBriefChanged();
       scheduleBriefRefresh(true);
+      window.dispatchEvent(new Event("tina:tasks-changed"));
     },
     onReply: ({ sawTools, sawCommit }) => {
       if (sawTools || sawCommit) {
@@ -876,9 +878,7 @@ export function MeetingPrepWorkspace({
 
   // Hydrate persisted Brief Assistant session history for this meeting and resume any in-flight turn
   useEffect(() => {
-    const prevAbort = abortRef.current;
-    abortRef.current = null;
-    prevAbort?.abort();
+    abortPreservingInflight();
     historyRef.current?.abort();
     historyRef.current = null;
     inflightRef.current = null;
@@ -910,7 +910,7 @@ export function MeetingPrepWorkspace({
               role,
               text: role === "user" ? entry.text : stripContextBlocks(entry.text || ""),
               displayText: role === "user" ? summarizeKickoffPrompt(entry.text) : undefined,
-              commit: typeof entry.commit === "string" ? entry.commit : undefined,
+              ...(role === "user" ? {} : hydrateHistoryTurnMeta(entry)),
             };
           });
         persistedTurnCountRef.current = hydrated.length;
@@ -935,7 +935,9 @@ export function MeetingPrepWorkspace({
           hydrated.length >= matchingInflight.priorTurnCount + 1 &&
           hydrated[hydrated.length - 1]?.role === "user";
         const initialPartialText = matchingInflight.lastEventId ? matchingInflight.partialText : "";
+        const initialPartialThinking = matchingInflight.lastEventId ? (matchingInflight.partialThinking ?? "") : "";
         const initialOps = matchingInflight.lastEventId ? [...matchingInflight.ops] : [];
+        const initialToolSteps = matchingInflight.lastEventId ? [...(matchingInflight.toolSteps ?? [])] : [];
         const agentId = `a-resume-${Date.now()}`;
         setMessages([
           ...hydrated,
@@ -953,7 +955,9 @@ export function MeetingPrepWorkspace({
             id: agentId,
             role: "agent",
             text: initialPartialText,
+            ...(initialPartialThinking ? { thinking: initialPartialThinking } : {}),
             ops: [...initialOps],
+            ...(initialToolSteps.length > 0 ? { toolSteps: initialToolSteps } : {}),
             approvals: [],
           },
         ]);
@@ -966,9 +970,12 @@ export function MeetingPrepWorkspace({
           displayPrompt: matchingInflight.displayPrompt,
           active: matchingInflight.active,
           context: matchingInflight.context,
+          research: matchingInflight.research,
           priorTurnCount: matchingInflight.priorTurnCount,
           initialPartialText,
+          initialPartialThinking,
           initialOps,
+          initialToolSteps,
           resumeTurnId: matchingInflight.turnId,
           resumeStartedAt: matchingInflight.startedAt,
           initialLastEventId: matchingInflight.lastEventId,

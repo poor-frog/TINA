@@ -11,6 +11,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExterna
 import { wikiAnswerIdFromSearch } from "../app/meetingRoute";
 import { WebIcon } from "./Icons";
 import { AgentActivitySteps } from "./AgentActivitySteps";
+import { SourcesBar } from "./SourcesBar";
 import { LucianThinkingText } from "./lucian/LucianThinkingText";
 import { LucianToolApprovalCard } from "./lucian/LucianToolApprovalCard";
 import { LucianSelectionTooltip } from "./lucian/LucianSelectionTooltip";
@@ -35,6 +36,7 @@ import { useChatComposerPickers } from "./lucian/useChatComposerPickers";
 import { buildMentionCatalog, saveReplyToKnowledge } from "./chatComposerUtils";
 import {
   extractSessionTurns,
+  hydrateHistoryTurnMeta,
   isInflightCompletedInHistory,
   meetingAskScope,
   readScopedInflightTurn,
@@ -47,6 +49,7 @@ import { Markdown } from "../ui-kit/Markdown";
 import { stripContextBlocks } from "../surfaces/chat";
 import { sessionHistory } from "../surfaces/sessionsApi";
 import { listWorkspaceTree } from "../surfaces/workspaceApi";
+import type { ChatSource, ChatUsage, ToolStepRecord } from "../surfaces/chatStream";
 import { useResumableChatStream } from "./useResumableChatStream";
 import { VoiceReplySources } from "../surfaces/VoiceReplySources";
 import type { MeetingWikiCitation } from "../surfaces/meetingWikiSource";
@@ -113,7 +116,14 @@ interface SideMessage {
   id: string;
   role: "user" | "agent";
   text: string;
+  thinking?: string;
+  thinkingDurationSec?: number;
   ops?: string[];
+  toolSteps?: ToolStepRecord[];
+  sources?: ChatSource[];
+  usage?: ChatUsage;
+  model?: string;
+  provider?: string;
   approvals?: ToolApprovalState[];
   error?: string;
   reviewTranscript?: boolean;
@@ -510,6 +520,8 @@ export function MeetingSidePanel({
     inflightRef,
     persistedTurnCountRef,
     runStream: runSideChatStream,
+    stopStream,
+    abortPreservingInflight,
     respondToApproval: respondToStreamApproval,
   } = useResumableChatStream<SideMessage>({
     setMessages,
@@ -637,10 +649,7 @@ export function MeetingSidePanel({
 
   // Hydrate per-meeting Ask Tina history and seamlessly resume any in-flight SSE turn across tab switches / F5
   useEffect(() => {
-    // Detach abortRef BEFORE aborting so finally keeps sessionStorage intact for the previous meeting
-    const prevAbort = abortRef.current;
-    abortRef.current = null;
-    prevAbort?.abort();
+    abortPreservingInflight();
     historyRef.current?.abort();
     historyRef.current = null;
     inflightRef.current = null;
@@ -690,6 +699,7 @@ export function MeetingSidePanel({
           id: `${activeSessionId}-${idx}`,
           role: t.role === "user" ? "user" : "agent",
           text: stripContextBlocks(t.text || ""),
+          ...(t.role === "user" ? {} : hydrateHistoryTurnMeta(t)),
         }));
         persistedTurnCountRef.current = mapped.length;
       } catch {
@@ -711,7 +721,9 @@ export function MeetingSidePanel({
           mapped.length >= matchingInflight.priorTurnCount + 1 &&
           mapped[mapped.length - 1]?.role === "user";
         const initialPartialText = matchingInflight.lastEventId ? matchingInflight.partialText : "";
+        const initialPartialThinking = matchingInflight.lastEventId ? (matchingInflight.partialThinking ?? "") : "";
         const initialOps = matchingInflight.lastEventId ? [...matchingInflight.ops] : [];
+        const initialToolSteps = matchingInflight.lastEventId ? [...(matchingInflight.toolSteps ?? [])] : [];
         const agentId = `a-resume-${Date.now()}`;
         setMessages([
           ...mapped,
@@ -722,7 +734,9 @@ export function MeetingSidePanel({
             id: agentId,
             role: "agent",
             text: initialPartialText,
+            ...(initialPartialThinking ? { thinking: initialPartialThinking } : {}),
             ops: [...initialOps],
+            ...(initialToolSteps.length > 0 ? { toolSteps: initialToolSteps } : {}),
             approvals: [],
           },
         ]);
@@ -737,7 +751,9 @@ export function MeetingSidePanel({
           research: matchingInflight.research,
           priorTurnCount: matchingInflight.priorTurnCount,
           initialPartialText,
+          initialPartialThinking,
           initialOps,
+          initialToolSteps,
           resumeTurnId: matchingInflight.turnId,
           resumeStartedAt: matchingInflight.startedAt,
           initialLastEventId: matchingInflight.lastEventId,
@@ -754,7 +770,7 @@ export function MeetingSidePanel({
       histController.abort();
       if (historyRef.current === histController) historyRef.current = null;
     };
-  }, [meetingId, meetingsOnly, runSideChatStream, scope]);
+  }, [abortPreservingInflight, meetingId, meetingsOnly, runSideChatStream, scope]);
 
   useEffect(() => {
     if (meetingsOnly || sideTab !== "ask") return;
@@ -770,13 +786,11 @@ export function MeetingSidePanel({
   }, [meetingsOnly, sideTab]);
 
   useEffect(() => () => {
-    // Null abortRef before aborting so unmount preserves sessionStorage in-flight turn across tab switch / F5
-    const active = abortRef.current;
-    abortRef.current = null;
-    active?.abort();
+    // Preserve sessionStorage in-flight turn across tab switch / F5
+    abortPreservingInflight();
     historyRef.current?.abort();
     historyRef.current = null;
-  }, []);
+  }, [abortPreservingInflight]);
 
   useEffect(() => {
     setTranscriptWindowSize(TRANSCRIPT_WINDOW_STEP);
@@ -1977,10 +1991,16 @@ export function MeetingSidePanel({
                           </div>
 
                           <div className={styles.bubbleBody}>
-                            {msg.ops && msg.ops.length > 0 && (
+                            {((msg.ops && msg.ops.length > 0) ||
+                              (msg.toolSteps && msg.toolSteps.length > 0) ||
+                              Boolean(msg.thinking?.trim())) && (
                               <AgentActivitySteps
                                 ops={msg.ops}
-                                streaming={isStreamingThis && !msg.text && !msg.citedAnswer}
+                                toolSteps={msg.toolSteps}
+                                thinking={msg.thinking}
+                                thinkingDurationSec={msg.thinkingDurationSec}
+                                streaming={isStreamingThis}
+                                hasAnswerText={Boolean(msg.text || msg.citedAnswer)}
                                 compact
                               />
                             )}
@@ -2011,9 +2031,20 @@ export function MeetingSidePanel({
                               />
                             ) : msg.text ? (
                               <div className={styles.bubbleProse}>
-                                <Markdown>{msg.text}</Markdown>
+                                <Markdown
+                                  sources={msg.sources}
+                                  hideWebSourcesBlock={Boolean(msg.sources && msg.sources.length > 0) || isStreamingThis}
+                                >
+                                  {msg.text}
+                                </Markdown>
+                                {msg.sources && msg.sources.length > 0 && <SourcesBar sources={msg.sources} compact />}
                               </div>
-                            ) : isStreamingThis && !msg.error && !(msg.ops && msg.ops.length > 0) && !(msg.approvals && msg.approvals.length > 0) ? (
+                            ) : isStreamingThis &&
+                              !msg.error &&
+                              !msg.thinking?.trim() &&
+                              !(msg.ops && msg.ops.length > 0) &&
+                              !(msg.toolSteps && msg.toolSteps.length > 0) &&
+                              !(msg.approvals && msg.approvals.length > 0) ? (
                               <LucianThinkingText
                                 compact
                                 label={
@@ -2032,7 +2063,7 @@ export function MeetingSidePanel({
                                   "Checking decisions, speakers & linked notes",
                                 ]}
                               />
-                            ) : msg.stopped && !msg.error && !(msg.ops && msg.ops.length > 0) ? (
+                            ) : msg.stopped && !msg.error ? (
                               <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: "var(--tw-text-3)" }}>
                                 <span>Response stopped.</span>
                                 {!busy && (
@@ -2244,11 +2275,7 @@ export function MeetingSidePanel({
                         type="button"
                         className={styles.stopBtn}
                         aria-label="Stop generating"
-                        onClick={() => {
-                          inflightRef.current = null;
-                          writeScopedInflightTurn(scope, null);
-                          abortRef.current?.abort();
-                        }}
+                        onClick={() => stopStream(scope)}
                       >
                         <WebIcon name="stop" size={11} />
                         <span>Stop</span>

@@ -4,11 +4,12 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { WebIcon } from "./Icons";
 import { AgentActivitySteps } from "./AgentActivitySteps";
+import { SourcesBar } from "./SourcesBar";
 import { LucianThinkingText } from "./lucian/LucianThinkingText";
 import { LucianToolApprovalCard } from "./lucian/LucianToolApprovalCard";
 import { emitWebToast } from "./lucian/webToast";
 import { Markdown } from "../ui-kit/Markdown";
-import type { ChatPhase } from "../surfaces/chatStream";
+import type { ChatPhase, ChatSource, ChatUsage, ToolStepRecord } from "../surfaces/chatStream";
 import type { ToolApprovalDecision, ToolApprovalState } from "../workbench/toolApproval";
 import styles from "./meetingPrepWorkspace.module.css";
 
@@ -17,7 +18,14 @@ export interface PrepChatMessage {
   role: "user" | "agent";
   text: string;
   displayText?: string;
+  thinking?: string;
+  thinkingDurationSec?: number;
   ops?: string[];
+  toolSteps?: ToolStepRecord[];
+  sources?: ChatSource[];
+  usage?: ChatUsage;
+  model?: string;
+  provider?: string;
   approvals?: ToolApprovalState[];
   commit?: string;
   error?: string;
@@ -229,8 +237,18 @@ export function BriefAssistantRail({
                   )}
                 </div>
 
-                {msg.ops && msg.ops.length > 0 && (
-                  <AgentActivitySteps ops={msg.ops} streaming={isStreamingThis && !msg.text} compact />
+                {((msg.ops && msg.ops.length > 0) ||
+                  (msg.toolSteps && msg.toolSteps.length > 0) ||
+                  Boolean(msg.thinking?.trim())) && (
+                  <AgentActivitySteps
+                    ops={msg.ops}
+                    toolSteps={msg.toolSteps}
+                    thinking={msg.thinking}
+                    thinkingDurationSec={msg.thinkingDurationSec}
+                    streaming={isStreamingThis}
+                    hasAnswerText={Boolean(msg.text)}
+                    compact
+                  />
                 )}
 
                 {msg.approvals && msg.approvals.length > 0 && (
@@ -247,9 +265,20 @@ export function BriefAssistantRail({
 
                 {msg.text ? (
                   <div className={styles.bubbleProse}>
-                    <Markdown>{msg.text}</Markdown>
+                    <Markdown
+                      sources={msg.sources}
+                      hideWebSourcesBlock={Boolean(msg.sources && msg.sources.length > 0) || isStreamingThis}
+                    >
+                      {msg.text}
+                    </Markdown>
+                    {msg.sources && msg.sources.length > 0 && <SourcesBar sources={msg.sources} compact />}
                   </div>
-                ) : isStreamingThis && !msg.error && !(msg.ops && msg.ops.length > 0) && !(msg.approvals && msg.approvals.length > 0) ? (
+                ) : isStreamingThis &&
+                  !msg.error &&
+                  !msg.thinking?.trim() &&
+                  !(msg.ops && msg.ops.length > 0) &&
+                  !(msg.toolSteps && msg.toolSteps.length > 0) &&
+                  !(msg.approvals && msg.approvals.length > 0) ? (
                   <LucianThinkingText
                     compact
                     label={
@@ -266,7 +295,7 @@ export function BriefAssistantRail({
                       "Checking past meetings, people & workspace notes",
                     ]}
                   />
-                ) : msg.stopped && !msg.error && !(msg.ops && msg.ops.length > 0) && !(msg.approvals && msg.approvals.length > 0) ? (
+                ) : msg.stopped && !msg.error ? (
                   <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: "var(--tw-text-3)" }}>
                     <span>Response stopped.</span>
                     {!chatBusy && (

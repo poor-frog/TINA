@@ -12,7 +12,20 @@ export interface SessionSummary {
   last_active?: string | number | null;
 }
 
-export interface SessionHistory { turns: { role: string; text: string; ops?: unknown[]; commit?: unknown }[] }
+export interface SessionTurn {
+  role: string;
+  text: string;
+  ops?: unknown[];
+  commit?: unknown;
+  thinking?: string;
+  tool_steps?: unknown[];
+  sources?: unknown[];
+  usage?: unknown;
+  model?: string;
+  provider?: string;
+}
+
+export interface SessionHistory { turns: SessionTurn[] }
 
 export async function listSessions(): Promise<SessionSummary[]> {
   const data = await getJson<{ sessions?: SessionSummary[] }>(`/api/sessions`);

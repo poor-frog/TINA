@@ -7,6 +7,8 @@ import { BookCheck, BookPlus, Paperclip } from "lucide-react";
 import { WebIcon } from "./Icons";
 import { RoutineCreateDialog } from "./RoutineCreateDialog";
 import { AgentActivitySteps } from "./AgentActivitySteps";
+import { SourcesBar } from "./SourcesBar";
+import { ContextUsageMeter } from "./ContextUsageMeter";
 import { LucianThinkingText } from "./lucian/LucianThinkingText";
 import { LucianToolApprovalCard } from "./lucian/LucianToolApprovalCard";
 import { LucianVoiceInputButton } from "./lucian/LucianVoiceInputButton";
@@ -45,6 +47,7 @@ import {
   type UploadedWorkspaceFile,
 } from "./chatComposerUtils";
 import {
+  hydrateHistoryTurnMeta,
   readAskSessionFromUrl,
   readInflightAskTurn,
   readStoredAskSession,
@@ -58,6 +61,7 @@ import { startStreamingDictation, type StreamingDictation } from "../ui-kit/micD
 import { deleteSession, listSessions, sessionHistory, type SessionSummary } from "../surfaces/sessionsApi";
 import { listWorkspaceTree, readActiveSet } from "../surfaces/workspaceApi";
 import type { MeetingGrounding } from "../surfaces/chatStream";
+import { computeTurnTotalTokens, type ChatSource, type ChatUsage, type ToolStepRecord } from "../surfaces/chatMeta";
 import { useResumableChatStream } from "./useResumableChatStream";
 import { isRoutineCommand, routineDescription, stripContextBlocks } from "../surfaces/chat";
 import { ApiError, presentError } from "../surfaces/apiClient";
@@ -69,7 +73,14 @@ interface ChatMessage {
   id: string;
   role: "user" | "agent";
   text: string;
+  thinking?: string;
+  thinkingDurationSec?: number;
   ops?: string[];
+  toolSteps?: ToolStepRecord[];
+  sources?: ChatSource[];
+  usage?: ChatUsage;
+  model?: string;
+  provider?: string;
   approvals?: ToolApprovalState[];
   commit?: string;
   error?: string;
@@ -931,7 +942,7 @@ export function AskTinaView({
           id: `${sessionId}-${idx}`,
           role: t.role === "user" ? "user" : "agent",
           text: stripContextBlocks(t.text || ""),
-          commit: typeof t.commit === "string" ? t.commit : undefined,
+          ...(t.role === "user" ? {} : hydrateHistoryTurnMeta(t)),
         })),
       );
     } catch (err) {
@@ -1160,6 +1171,17 @@ export function AskTinaView({
     onActivityChange?.(activityStatus);
   }, [activityStatus, onActivityChange]);
 
+  const latestContextMeta = useMemo(() => {
+    let latest: { usage: ChatUsage; model?: string; provider?: string } | null = null;
+    let sessionTotalTokens = 0;
+    for (const m of messages) {
+      if (m.role !== "agent" || !m.usage) continue;
+      latest = { usage: m.usage, model: m.model, provider: m.provider };
+      sessionTotalTokens += computeTurnTotalTokens(m.usage, m.model, m.provider);
+    }
+    return latest ? { ...latest, sessionTotalTokens } : null;
+  }, [messages]);
+
   // Restore saved session on mount (e.g. after F5 reload or ?nav=ask&session=...) and resume any in-flight turn
   useEffect(() => {
     const bootSession = bootSessionRef.current;
@@ -1183,7 +1205,7 @@ export function AskTinaView({
           id: `${bootSession}-${idx}`,
           role: t.role === "user" ? "user" : "agent",
           text: stripContextBlocks(t.text || ""),
-          commit: typeof t.commit === "string" ? t.commit : undefined,
+          ...(t.role === "user" ? {} : hydrateHistoryTurnMeta(t)),
         }));
       } catch (err) {
         if (controller.signal.aborted) return;
@@ -1213,7 +1235,9 @@ export function AskTinaView({
           mapped.length >= matchingInflight.priorTurnCount + 1 &&
           mapped[mapped.length - 1]?.role === "user";
         const initialPartialText = matchingInflight.lastEventId ? matchingInflight.partialText : "";
+        const initialPartialThinking = matchingInflight.lastEventId ? (matchingInflight.partialThinking ?? "") : "";
         const initialOps = matchingInflight.lastEventId ? [...matchingInflight.ops] : [];
+        const initialToolSteps = matchingInflight.lastEventId ? [...(matchingInflight.toolSteps ?? [])] : [];
         const agentId = `a-resume-${Date.now()}`;
         const resumedMessages: ChatMessage[] = [
           ...mapped,
@@ -1224,7 +1248,9 @@ export function AskTinaView({
             id: agentId,
             role: "agent",
             text: initialPartialText,
+            ...(initialPartialThinking ? { thinking: initialPartialThinking } : {}),
             ops: [...initialOps],
+            ...(initialToolSteps.length > 0 ? { toolSteps: initialToolSteps } : {}),
             approvals: [],
           },
         ];
@@ -1240,7 +1266,9 @@ export function AskTinaView({
           research: matchingInflight.research,
           priorTurnCount: matchingInflight.priorTurnCount,
           initialPartialText,
+          initialPartialThinking,
           initialOps,
+          initialToolSteps,
           resumeTurnId: matchingInflight.turnId,
           resumeStartedAt: matchingInflight.startedAt,
           initialLastEventId: matchingInflight.lastEventId,
@@ -2225,19 +2253,36 @@ export function AskTinaView({
                         </div>
                       )}
                       <div className="tina-web-msg-bubble">
-                        {msg.ops && msg.ops.length > 0 && (
+                        {((msg.ops && msg.ops.length > 0) ||
+                          (msg.toolSteps && msg.toolSteps.length > 0) ||
+                          Boolean(msg.thinking?.trim())) && (
                           <AgentActivitySteps
                             ops={msg.ops}
-                            streaming={isStreamingThis && !msg.text}
+                            toolSteps={msg.toolSteps}
+                            thinking={msg.thinking}
+                            thinkingDurationSec={msg.thinkingDurationSec}
+                            streaming={isStreamingThis}
+                            hasAnswerText={Boolean(msg.text)}
                             commit={msg.commit}
                           />
                         )}
 
                         {msg.text ? (
                           <div className="tina-web-agent-prose">
-                            <Markdown>{msg.text}</Markdown>
+                            <Markdown
+                              sources={msg.sources}
+                              hideWebSourcesBlock={Boolean(msg.sources && msg.sources.length > 0) || isStreamingThis}
+                            >
+                              {msg.text}
+                            </Markdown>
+                            {msg.sources && msg.sources.length > 0 && <SourcesBar sources={msg.sources} />}
                           </div>
-                        ) : isStreamingThis && !msg.approvals?.length && !msg.error && !(msg.ops && msg.ops.length > 0) ? (
+                        ) : isStreamingThis &&
+                          !msg.approvals?.length &&
+                          !msg.error &&
+                          !msg.thinking?.trim() &&
+                          !(msg.ops && msg.ops.length > 0) &&
+                          !(msg.toolSteps && msg.toolSteps.length > 0) ? (
                           <LucianThinkingText
                             label={
                               phase === "reconnecting"
@@ -2252,7 +2297,7 @@ export function AskTinaView({
                                 : "Preparing response & verifying context",
                             ]}
                           />
-                        ) : msg.stopped && !msg.error && !(msg.ops && msg.ops.length > 0) && !msg.approvals?.length ? (
+                        ) : msg.stopped && !msg.error ? (
                           <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, color: "var(--tw-text-3)" }}>
                             <span>Response stopped.</span>
                             {!busy && (
@@ -2280,7 +2325,10 @@ export function AskTinaView({
                           </div>
                         )}
 
-                        {msg.commit && !(msg.ops && msg.ops.length > 0) && (
+                        {msg.commit &&
+                          !msg.thinking?.trim() &&
+                          !(msg.ops && msg.ops.length > 0) &&
+                          !(msg.toolSteps && msg.toolSteps.length > 0) && (
                           <div className="tina-web-commit-pill">
                             <WebIcon name="check" size={12} />
                             <span>Workspace updated ({msg.commit.slice(0, 7)})</span>
@@ -2646,6 +2694,15 @@ export function AskTinaView({
                           : "Working…"}
                     </span>
                   </span>
+                )}
+                {latestContextMeta && (
+                  <ContextUsageMeter
+                    usage={latestContextMeta.usage}
+                    model={latestContextMeta.model}
+                    provider={latestContextMeta.provider}
+                    sessionTotalTokens={latestContextMeta.sessionTotalTokens}
+                    onStartFresh={startFreshConversation}
+                  />
                 )}
                 <LucianVoiceInputButton
                   recording={dictating}

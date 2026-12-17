@@ -33,6 +33,7 @@ from llm.unified.types import (
     TextDelta,
     ThinkingDelta,
     ThinkingPart,
+    ThinkingTextDelta,
     ToolCallComplete,
     ToolCallPart,
     ToolSchema,
@@ -361,8 +362,9 @@ class BedrockConverseTransport:
                             slot["input_json"] += piece
                     elif isinstance(delta.get("reasoningContent"), dict):
                         rc = delta["reasoningContent"]
-                        if isinstance(rc.get("text"), str):
+                        if isinstance(rc.get("text"), str) and rc["text"]:
                             slot["reasoning"] += rc["text"]
+                            yield ThinkingTextDelta(rc["text"])
                         if isinstance(rc.get("signature"), str):
                             slot["signature"] += rc["signature"]
                         if isinstance(rc.get("redactedContent"), (bytes, bytearray)):
@@ -397,6 +399,35 @@ class BedrockConverseTransport:
                             dialect=self.dialect,
                         ))
                 elif "messageStop" in event:
+                    # Drain any unclosed content blocks (e.g. thinking or toolUse missing contentBlockStop).
+                    for _bidx in sorted(list(blocks.keys())):
+                        slot = blocks.pop(_bidx, None)
+                        if not slot:
+                            continue
+                        if slot["type"] == "toolUse" and slot["name"]:
+                            parsed_args, parse_err = parse_tool_arguments(slot["input_json"])
+                            if forced_structured and slot["name"] == STRUCTURED_OUTPUT_TOOL:
+                                saw_structured_tool = True
+                                if parse_err:
+                                    yield TextDelta(slot["input_json"])
+                                else:
+                                    repaired = _unescape_structured_input(parsed_args, output_schema or {})
+                                    yield TextDelta(json.dumps(repaired, ensure_ascii=False))
+                            else:
+                                saw_tool_call = True
+                                yield ToolCallComplete(ToolCallPart(
+                                    call_id=slot["id"] or f"br_{uuid4().hex[:12]}",
+                                    name=slot["name"],
+                                    arguments=parsed_args,
+                                    parse_error=parse_err,
+                                ))
+                        elif slot.get("reasoning") or slot.get("signature") or slot.get("redacted"):
+                            yield ThinkingDelta(ThinkingPart(
+                                text=slot.get("reasoning", ""),
+                                signature=slot.get("signature", ""),
+                                redacted_data=slot.get("redacted", ""),
+                                dialect=self.dialect,
+                            ))
                     saw_terminal = True
                     raw_stop = str(event["messageStop"].get("stopReason") or "")
                     if raw_stop == "max_tokens":
@@ -410,6 +441,7 @@ class BedrockConverseTransport:
                             input_tokens=int(raw_u.get("inputTokens") or 0),
                             output_tokens=int(raw_u.get("outputTokens") or 0),
                             cached_tokens=int(raw_u.get("cacheReadInputTokens") or 0),
+                            cache_write_tokens=int(raw_u.get("cacheWriteInputTokens") or 0),
                         )
             if stripper is not None:
                 rem = stripper.flush()

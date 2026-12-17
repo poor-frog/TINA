@@ -1209,7 +1209,7 @@ _CHAT_STREAM_TTL_SEC = 86400
 
 def _emit_chat_event(stream: _Stream, out_topic: str, payload: dict, *, refresh_ttl: bool = False) -> bool:
     """Publish a chat event with bounded stream retention; returns False if the stream sidecar/Redis failed."""
-    fields = {"event": json.dumps(payload)}
+    fields = {"event": json.dumps(payload, ensure_ascii=False, allow_nan=False)}
     try:
         try:
             stream.xadd(out_topic, fields, maxlen=_CHAT_STREAM_MAXLEN, approximate=True)

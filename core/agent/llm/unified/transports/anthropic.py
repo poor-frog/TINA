@@ -25,6 +25,7 @@ from llm.unified.types import (
     TextDelta,
     ThinkingDelta,
     ThinkingPart,
+    ThinkingTextDelta,
     ToolCallComplete,
     ToolCallPart,
     ToolSchema,
@@ -203,6 +204,7 @@ class AnthropicTransport:
                 in_tokens = 0
                 out_tokens = 0
                 cached_tokens = 0
+                cache_write_tokens = 0
                 stop_reason = "end_turn"
                 saw_tool_call = False
                 saw_terminal = False
@@ -227,6 +229,7 @@ class AnthropicTransport:
                         raw_u = msg.get("usage") if isinstance(msg.get("usage"), dict) else {}
                         in_tokens = int(raw_u.get("input_tokens") or 0)
                         cached_tokens = int(raw_u.get("cache_read_input_tokens") or 0)
+                        cache_write_tokens = int(raw_u.get("cache_creation_input_tokens") or 0)
                     elif etype == "content_block_start":
                         idx = int(event.get("index") or 0)
                         cb = event.get("content_block") if isinstance(event.get("content_block"), dict) else {}
@@ -248,6 +251,8 @@ class AnthropicTransport:
                                 buffered_forced_text.append(blocks[idx]["text"])
                             else:
                                 yield TextDelta(blocks[idx]["text"])
+                        elif btype == "thinking" and blocks[idx]["thinking"]:
+                            yield ThinkingTextDelta(blocks[idx]["thinking"])
                     elif etype == "content_block_delta":
                         idx = int(event.get("index") or 0)
                         delta = event.get("delta") if isinstance(event.get("delta"), dict) else {}
@@ -271,8 +276,11 @@ class AnthropicTransport:
                                 slot["input_json"] += piece
                         elif dtype == "thinking_delta":
                             piece = delta.get("thinking")
-                            if isinstance(piece, str):
+                            if isinstance(piece, str) and piece:
+                                if not slot["type"]:
+                                    slot["type"] = "thinking"
                                 slot["thinking"] += piece
+                                yield ThinkingTextDelta(piece)
                         elif dtype == "signature_delta":
                             piece = delta.get("signature")
                             if isinstance(piece, str):
@@ -325,6 +333,12 @@ class AnthropicTransport:
                         elif raw_stop == "tool_use" and not forced_structured:
                             stop_reason = "tool_use"
                         raw_u = event.get("usage") if isinstance(event.get("usage"), dict) else {}
+                        if raw_u.get("input_tokens") is not None:
+                            in_tokens = int(raw_u["input_tokens"])
+                        if raw_u.get("cache_read_input_tokens") is not None:
+                            cached_tokens = int(raw_u["cache_read_input_tokens"])
+                        if raw_u.get("cache_creation_input_tokens") is not None:
+                            cache_write_tokens = int(raw_u["cache_creation_input_tokens"])
                         if raw_u.get("output_tokens") is not None:
                             out_tokens = int(raw_u["output_tokens"])
                     elif etype == "message_stop":
@@ -354,6 +368,7 @@ class AnthropicTransport:
                         input_tokens=in_tokens,
                         output_tokens=out_tokens,
                         cached_tokens=cached_tokens,
+                        cache_write_tokens=cache_write_tokens,
                     ),
                 )
         finally:

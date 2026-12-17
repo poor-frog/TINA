@@ -28,6 +28,11 @@
   transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 
+.trigger:focus-visible {
+  outline: 2px solid var(--tw-mint, #91d7be);
+  outline-offset: 2px;
+}
+
 .compact .trigger {
   min-height: 26px;
   padding: 3px 9px 3px 7px;
@@ -107,59 +112,6 @@
   color: var(--tw-mint, #91d7be);
 }
 
-.timeline {
-  list-style: none;
-  margin: 0;
-  padding: 8px 10px 8px 12px;
-  border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.07);
-  background: rgba(255, 255, 255, 0.02);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  max-width: 440px;
-}
-
-.stepRow {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  line-height: 1.4;
-  color: var(--tw-text-2, #d1d5db);
-}
-
-.stepIcon {
-  width: 20px;
-  height: 20px;
-  border-radius: 6px;
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(255, 255, 255, 0.05);
-  color: var(--tw-text-3, #9ca3af);
-}
-
-.kind_write .stepIcon {
-  background: rgba(23, 107, 91, 0.22);
-  color: var(--tw-mint, #91d7be);
-}
-
-.kind_web .stepIcon {
-  background: rgba(96, 165, 250, 0.14);
-  color: #93c5fd;
-}
-
-.stepActive .stepLabel {
-  color: var(--tw-mint-bright, #b5e8d1);
-}
-
-.stepLabel {
-  flex: 1;
-  min-width: 0;
-}
-
 .rawCode {
   flex: none;
   padding: 1px 6px;
@@ -178,6 +130,18 @@
   color: var(--tw-text-3, #9ca3af);
   font-size: 10.5px;
   font-weight: 600;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 @keyframes activityPulse {
@@ -214,30 +178,6 @@
   color: #0f4c41;
 }
 
-:global(html[data-theme="light"]) .timeline {
-  border-color: rgba(15, 23, 42, 0.08);
-  background: rgba(15, 23, 42, 0.02);
-}
-
-:global(html[data-theme="light"]) .stepRow {
-  color: #334155;
-}
-
-:global(html[data-theme="light"]) .stepIcon {
-  background: rgba(15, 23, 42, 0.06);
-  color: #475569;
-}
-
-:global(html[data-theme="light"]) .kind_write .stepIcon {
-  background: rgba(23, 107, 91, 0.12);
-  color: #0f4c41;
-}
-
-:global(html[data-theme="light"]) .kind_web .stepIcon {
-  background: rgba(37, 99, 235, 0.1);
-  color: #1d4ed8;
-}
-
 :global(html[data-theme="light"]) .rawCode,
 :global(html[data-theme="light"]) .countPill {
   background: rgba(15, 23, 42, 0.06);
@@ -245,7 +185,400 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .liveDot {
+  .liveDot,
+  .stepSpin {
     animation: none;
+  }
+
+  .trigger,
+  .chevron,
+  .toolChevron,
+  .toolRowBtn,
+  .reasoningCopy {
+    transition: none;
+  }
+}
+
+/* ── Chain of Thought Reasoning + Expandable Tool Input/Output (Gói 1) ── */
+
+.cotPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(540px, 100%);
+  max-width: 100%;
+  padding: 10px 12px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.compact .cotPanel {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 12px;
+}
+
+.errorPill {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--tw-danger, #f08d90);
+}
+
+.durationHint {
+  flex: none;
+  font-size: 11px;
+  color: var(--tw-text-4, #6b7280);
+  font-variant-numeric: tabular-nums;
+}
+
+.reasoningBox {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.reasoningHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--tw-text-4, #8b949e);
+}
+
+.reasoningCopy {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border: 0;
+  background: transparent;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--tw-text-3, #9ca3af);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.reasoningCopy:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--tw-text, #f5f5f7);
+}
+
+.reasoningCopy:focus-visible {
+  outline: 2px solid var(--tw-mint, #91d7be);
+  outline-offset: 1px;
+}
+
+.reasoningBody {
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 2px 6px 2px 11px;
+  border-left: 2px solid rgba(145, 215, 190, 0.35);
+  color: var(--tw-text-3, #a1a8b3);
+  font-size: 12.5px;
+  line-height: 1.58;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.cotDivider {
+  height: 1px;
+  background: rgba(255, 255, 255, 0.07);
+  margin: 2px 0;
+}
+
+.toolList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.toolItem {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* Connected vertical rail between sibling steps */
+.toolItem:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  left: 9px;
+  top: 23px;
+  bottom: -6px;
+  width: 1.5px;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.toolRow,
+.toolRowBtn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 28px;
+  padding: 3px 6px 3px 0;
+  border-radius: 8px;
+  text-align: left;
+  font-size: 12.5px;
+  color: var(--tw-text-2, #d1d5db);
+}
+
+.toolRowBtn {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.toolRowBtn:hover {
+  background: rgba(255, 255, 255, 0.045);
+  color: var(--tw-text, #f5f5f7);
+}
+
+.toolRowBtn:focus-visible {
+  outline: 2px solid var(--tw-mint, #91d7be);
+  outline-offset: 1px;
+}
+
+.stepDot {
+  position: relative;
+  z-index: 1;
+  width: 19px;
+  height: 19px;
+  border-radius: 999px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--tw-chrome, #1e2024);
+}
+
+.stepDotRun {
+  border: 1px solid rgba(145, 215, 190, 0.3);
+}
+
+.stepSpin {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 1.8px solid rgba(145, 215, 190, 0.25);
+  border-top-color: var(--tw-mint, #91d7be);
+  animation: cotSpin 0.72s linear infinite;
+}
+
+@keyframes cotSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.stepDotDone {
+  background: rgba(23, 107, 91, 0.28);
+  color: var(--tw-mint-bright, #b5e8d1);
+}
+
+.stepDotError {
+  background: var(--tw-danger-bg, rgba(240, 141, 144, 0.16));
+  color: var(--tw-danger, #f08d90);
+}
+
+.toolTitle {
+  font-weight: 500;
+  color: var(--tw-text, #f5f5f7);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.toolTitleRun {
+  color: var(--tw-mint-bright, #b5e8d1);
+}
+
+.toolTitleError {
+  color: var(--tw-danger, #f08d90);
+}
+
+.toolPreview {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, monospace);
+  color: var(--tw-text-3, #9ca3af);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.toolSpacer {
+  flex: 1;
+}
+
+.toolChevron {
+  flex: none;
+  display: inline-flex;
+  color: var(--tw-text-4, #6b7280);
+  transition: transform 140ms ease, color 120ms ease;
+}
+
+.toolChevronOpen {
+  transform: rotate(180deg);
+  color: var(--tw-mint, #91d7be);
+}
+
+.ioDrawer {
+  margin-left: 27px;
+  margin-bottom: 4px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(0, 0, 0, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ioSection {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ioLabel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--tw-text-4, #8b949e);
+}
+
+.ioStatusOk {
+  color: var(--tw-mint, #91d7be);
+}
+
+.ioStatusErr {
+  color: var(--tw-danger, #f08d90);
+}
+
+.ioPre {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  color: var(--tw-text-2, #d1d5db);
+  font-family: var(--mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 11.5px;
+  line-height: 1.48;
+  max-height: 150px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.ioOutputErr {
+  background: var(--tw-danger-bg, rgba(240, 141, 144, 0.14));
+  border-color: rgba(240, 141, 144, 0.28);
+  color: var(--tw-danger, #f08d90);
+}
+
+/* Light theme parity for Chain of Thought + Tool I/O */
+:global(html[data-theme="light"]) .cotPanel {
+  border-color: rgba(15, 23, 42, 0.1);
+  background: rgba(15, 23, 42, 0.02);
+}
+
+:global(html[data-theme="light"]) .reasoningBody {
+  border-left-color: rgba(23, 107, 91, 0.38);
+  color: #475569;
+}
+
+:global(html[data-theme="light"]) .reasoningCopy:hover {
+  background: rgba(15, 23, 42, 0.06);
+  color: #0f172a;
+}
+
+:global(html[data-theme="light"]) .cotDivider {
+  background: rgba(15, 23, 42, 0.08);
+}
+
+:global(html[data-theme="light"]) .toolItem:not(:last-child)::before {
+  background: rgba(15, 23, 42, 0.12);
+}
+
+:global(html[data-theme="light"]) .toolRowBtn:hover {
+  background: rgba(15, 23, 42, 0.05);
+  color: #0f172a;
+}
+
+:global(html[data-theme="light"]) .stepDot {
+  background: #ffffff;
+}
+
+:global(html[data-theme="light"]) .stepDotDone {
+  background: rgba(23, 107, 91, 0.14);
+  color: #0f4c41;
+}
+
+:global(html[data-theme="light"]) .stepDotError {
+  background: rgba(220, 38, 38, 0.12);
+  color: #dc2626;
+}
+
+:global(html[data-theme="light"]) .toolTitle {
+  color: #0f172a;
+}
+
+:global(html[data-theme="light"]) .toolTitleRun {
+  color: #176b5b;
+}
+
+:global(html[data-theme="light"]) .toolTitleError,
+:global(html[data-theme="light"]) .ioStatusErr {
+  color: #dc2626;
+}
+
+:global(html[data-theme="light"]) .ioStatusOk,
+:global(html[data-theme="light"]) .toolChevronOpen {
+  color: #176b5b;
+}
+
+:global(html[data-theme="light"]) .ioDrawer {
+  border-color: rgba(15, 23, 42, 0.1);
+  background: rgba(255, 255, 255, 0.86);
+}
+
+:global(html[data-theme="light"]) .ioPre {
+  background: rgba(15, 23, 42, 0.035);
+  border-color: rgba(15, 23, 42, 0.07);
+  color: #1e293b;
+}
+
+:global(html[data-theme="light"]) .ioOutputErr {
+  background: rgba(220, 38, 38, 0.08);
+  border-color: rgba(220, 38, 38, 0.24);
+  color: #b91c1c;
+}
+
+@media (forced-colors: active) {
+  .cotPanel,
+  .ioDrawer {
+    border: 1px solid CanvasText;
   }
 }

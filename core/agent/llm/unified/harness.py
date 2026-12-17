@@ -28,7 +28,12 @@ from llm.errors import (
     LLMStructuredOutputUnsupported,
     emit_provider_fallback_marker,
 )
-from llm.http_client import redact_secrets, redact_value
+from llm.http_client import (
+    StreamingSecretRedactor,
+    compact_and_redact_tool_args,
+    redact_secrets,
+    redact_value,
+)
 from llm.ports import harness_turn_timeout_sec, schema_system
 from llm.unified.history import (
     append_turn,
@@ -46,6 +51,7 @@ from llm.unified.types import (
     TextDelta,
     ThinkingDelta,
     ThinkingPart,
+    ThinkingTextDelta,
     ToolCallComplete,
     ToolCallPart,
     ToolResultPart,
@@ -84,33 +90,10 @@ def _validate_structured_reply(raw_text: str, schema: dict[str, Any]) -> tuple[O
     return json.dumps(parsed, ensure_ascii=False), None
 
 
-class _StreamingSecretRedactor:
-    """Sliding-tail secret redactor so secrets split across adjacent SSE chunks never leak."""
-
-    def __init__(self, secrets: tuple[str, ...]) -> None:
-        self._secrets = tuple(s for s in secrets if isinstance(s, str) and len(s) >= 6)
-        self._holdback = max((len(s) for s in self._secrets), default=0) - 1
-        self._buf = ""
-
-    def feed(self, chunk: str) -> str:
-        if not chunk:
-            return ""
-        if not self._secrets:
-            return chunk
-        self._buf += chunk
-        self._buf = redact_secrets(self._buf, self._secrets)
-        if len(self._buf) <= self._holdback:
-            return ""
-        emit = self._buf[: len(self._buf) - self._holdback]
-        self._buf = self._buf[len(self._buf) - self._holdback :]
-        return emit
-
-    def flush(self) -> str:
-        if not self._buf:
-            return ""
-        out = redact_secrets(self._buf, self._secrets)
-        self._buf = ""
-        return out
+_StreamingSecretRedactor = StreamingSecretRedactor
+_MAX_STREAMED_THINKING_CHARS = 32_000
+_THINKING_COALESCE_CHARS = 120
+_THINKING_COALESCE_SEC = 0.10
 
 
 def _redact_steps(steps: list[TurnStep], secrets: tuple[str, ...]) -> list[TurnStep]:
@@ -313,7 +296,14 @@ class UnifiedWorkspaceHarness:
             emitted_text_parts: list[str] = []
             provider_sources: list[dict[str, str]] = []
             provider_source_urls: set[str] = set()
-            usage_totals = {"input_tokens": 0, "output_tokens": 0, "cached_tokens": 0, "thinking_tokens": 0}
+            usage_totals = {
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cached_tokens": 0,
+                "cache_write_tokens": 0,
+                "thinking_tokens": 0,
+            }
+            last_step_context_tokens = 0
 
             schema_fallback_active = False
             repair_attempted = False
@@ -321,6 +311,12 @@ class UnifiedWorkspaceHarness:
             synthesis_prompt_sent = False
             vi_reach_system_anchor = False
             needs_paragraph_sep = False
+            emitted_thinking_any = False
+            needs_thinking_sep = False
+            emitted_thinking_chars = 0
+            thinking_buf: list[str] = []
+            thinking_buf_len = 0
+            thinking_last_flush = time.monotonic()
             step_count = 0
             final_reply = ""
             active_sink = self._span_sink if self._span_sink is not None else span_sink_from_env()
@@ -338,6 +334,42 @@ class UnifiedWorkspaceHarness:
                     needs_paragraph_sep = False
                 yield {"type": "message-delta", "text": chunk}
                 emitted_text_parts.append(chunk)
+
+            def _flush_thinking_buf() -> Iterator[dict]:
+                nonlocal thinking_buf_len, thinking_last_flush
+                if not thinking_buf:
+                    return
+                payload = "".join(thinking_buf)
+                thinking_buf.clear()
+                thinking_buf_len = 0
+                thinking_last_flush = time.monotonic()
+                if payload:
+                    yield {"type": "thinking-delta", "text": payload}
+
+            def _emit_thinking_delta(chunk: str, *, force_flush: bool = False) -> Iterator[dict]:
+                nonlocal emitted_thinking_any, needs_thinking_sep, emitted_thinking_chars, thinking_buf_len
+                if not chunk or emitted_thinking_chars >= _MAX_STREAMED_THINKING_CHARS:
+                    return
+                piece = chunk
+                if needs_thinking_sep and emitted_thinking_any and not piece.startswith("\n"):
+                    piece = "\n\n" + piece
+                needs_thinking_sep = False
+                emitted_thinking_any = True
+                room = _MAX_STREAMED_THINKING_CHARS - emitted_thinking_chars
+                if len(piece) > room:
+                    piece = piece[:room]
+                emitted_thinking_chars += len(piece)
+                thinking_buf.append(piece)
+                thinking_buf_len += len(piece)
+                now_mono = time.monotonic()
+                if (
+                    force_flush
+                    or thinking_buf_len >= _THINKING_COALESCE_CHARS
+                    or "\n\n" in piece
+                    or (now_mono - thinking_last_flush) >= _THINKING_COALESCE_SEC
+                    or emitted_thinking_chars >= _MAX_STREAMED_THINKING_CHARS
+                ):
+                    yield from _flush_thinking_buf()
 
             with active_sink.span(
                 "unified.turn",
@@ -387,7 +419,10 @@ class UnifiedWorkspaceHarness:
                     step_thinking: list[ThinkingPart] = []
                     step_tool_calls: list[ToolCallPart] = []
                     step_text_meta: dict[str, Any] = {}
+                    step_streamed_thinking = False
+                    step_emitted_thinking = False
                     stream_redactor = _StreamingSecretRedactor(all_secrets)
+                    thinking_redactor = _StreamingSecretRedactor(all_secrets)
 
                     try:
                         with active_sink.span(
@@ -410,19 +445,74 @@ class UnifiedWorkspaceHarness:
                                     if ev.text:
                                         step_text_chunks.append(ev.text)
                                         if output_schema is None:
+                                            if step_emitted_thinking:
+                                                t_tail = thinking_redactor.flush()
+                                                if t_tail:
+                                                    yield from _emit_thinking_delta(t_tail, force_flush=True)
+                                                yield from _flush_thinking_buf()
+                                                needs_thinking_sep = True
+                                                step_streamed_thinking = False
                                             ready = stream_redactor.feed(ev.text)
                                             if ready:
                                                 yield from _emit_delta(ready)
+                                elif isinstance(ev, ThinkingTextDelta):
+                                    if output_schema is None and not voice_sandbox and ev.text:
+                                        step_streamed_thinking = True
+                                        step_emitted_thinking = True
+                                        ready_t = thinking_redactor.feed(ev.text)
+                                        if ready_t:
+                                            yield from _emit_thinking_delta(ready_t)
                                 elif isinstance(ev, ThinkingDelta):
                                     step_thinking.append(ev.part)
                                     turn_thinking.append(ev.part)
+                                    if output_schema is None and not voice_sandbox:
+                                        if not step_streamed_thinking and ev.part.text and not ev.part.redacted_data:
+                                            step_emitted_thinking = True
+                                            ready_t = thinking_redactor.feed(ev.part.text)
+                                            if ready_t:
+                                                yield from _emit_thinking_delta(ready_t)
+                                        t_tail = thinking_redactor.flush()
+                                        if t_tail:
+                                            yield from _emit_thinking_delta(t_tail, force_flush=True)
+                                        yield from _flush_thinking_buf()
+                                        if step_streamed_thinking or (ev.part.text and not ev.part.redacted_data):
+                                            needs_thinking_sep = True
+                                        step_streamed_thinking = False
                                 elif isinstance(ev, ToolCallComplete):
+                                    if output_schema is None and not voice_sandbox and step_emitted_thinking:
+                                        t_tail = thinking_redactor.flush()
+                                        if t_tail:
+                                            yield from _emit_thinking_delta(t_tail, force_flush=True)
+                                        yield from _flush_thinking_buf()
                                     step_tool_calls.append(ev.call)
                                 elif isinstance(ev, StepComplete):
                                     usage_totals["input_tokens"] += ev.usage.input_tokens
                                     usage_totals["output_tokens"] += ev.usage.output_tokens
                                     usage_totals["cached_tokens"] += ev.usage.cached_tokens
+                                    usage_totals["cache_write_tokens"] += ev.usage.cache_write_tokens
                                     usage_totals["thinking_tokens"] += ev.usage.thinking_tokens
+                                    if (
+                                        ev.usage.input_tokens
+                                        or ev.usage.output_tokens
+                                        or ev.usage.cached_tokens
+                                        or ev.usage.cache_write_tokens
+                                        or ev.usage.thinking_tokens
+                                    ):
+                                        # Anthropic/Bedrock report uncached input_tokens separately from cache
+                                        # read/write tokens; OpenAI and Gemini already include cached tokens inside
+                                        # input_tokens; Gemini candidatesTokenCount excludes thoughtsTokenCount.
+                                        step_prompt_tokens = (
+                                            ev.usage.input_tokens + ev.usage.cached_tokens + ev.usage.cache_write_tokens
+                                            if cfg.dialect in ("anthropic", "bedrock")
+                                            else ev.usage.input_tokens
+                                        )
+                                        step_output_tokens = (
+                                            ev.usage.output_tokens + ev.usage.thinking_tokens
+                                            if cfg.dialect == "gemini"
+                                            else ev.usage.output_tokens
+                                        )
+                                        if step_prompt_tokens > 0 or last_step_context_tokens == 0:
+                                            last_step_context_tokens = step_prompt_tokens + step_output_tokens
                                     step_attrs["input_tokens"] = ev.usage.input_tokens
                                     step_attrs["output_tokens"] = ev.usage.output_tokens
                                     step_attrs["cached_tokens"] = ev.usage.cached_tokens
@@ -440,6 +530,13 @@ class UnifiedWorkspaceHarness:
                                             provider_source_urls.add(src["url"])
                                             provider_sources.append(src)
                             if output_schema is None:
+                                if not voice_sandbox:
+                                    t_tail = thinking_redactor.flush()
+                                    if t_tail:
+                                        yield from _emit_thinking_delta(t_tail, force_flush=True)
+                                    yield from _flush_thinking_buf()
+                                    if step_emitted_thinking:
+                                        needs_thinking_sep = True
                                 tail = stream_redactor.flush()
                                 if tail:
                                     yield from _emit_delta(tail)
@@ -464,7 +561,7 @@ class UnifiedWorkspaceHarness:
                         ))
                         step_results: list[ToolResultPart] = []
                         for tc in exec_calls:
-                            safe_args = redact_value(tc.arguments, all_secrets)
+                            safe_args = compact_and_redact_tool_args(tc.arguments, all_secrets)
                             yield {
                                 "type": "tool-call",
                                 "tool": tc.name,
@@ -486,7 +583,7 @@ class UnifiedWorkspaceHarness:
                                 "type": "tool-result",
                                 "callId": tc.call_id,
                                 "ok": ok,
-                                "summary": summary,
+                                "summary": redact_secrets(summary, all_secrets)[:2000],
                             }
                             tr = ToolResultPart(
                                 call_id=tc.call_id,
@@ -682,8 +779,25 @@ class UnifiedWorkspaceHarness:
                     seen_urls.add(url)
                     combined_sources.append(src)
 
-            if combined_sources and output_schema is None:
-                rendered = render_citations(final_reply, combined_sources)
+            # Redact sources & final_reply BEFORE render_citations so secrets never leak over SSE
+            # and escaped bibliography stays idempotent on history reload.
+            redacted_sources: list[dict[str, str]] = []
+            if combined_sources:
+                for raw_redacted in redact_value(combined_sources, all_secrets):
+                    if not isinstance(raw_redacted, dict):
+                        continue
+                    # Percent-encode brackets produced by "[redacted]" inside URLs before re-validating.
+                    url_val = raw_redacted.get("url")
+                    if isinstance(url_val, str) and "[redacted]" in url_val:
+                        raw_redacted = {**raw_redacted, "url": url_val.replace("[redacted]", "redacted")}
+                    cleaned = safe_web_source(raw_redacted)
+                    if cleaned:
+                        redacted_sources.append(cleaned)
+
+            final_reply = redact_secrets(final_reply, all_secrets)
+
+            if redacted_sources and output_schema is None:
+                rendered = render_citations(final_reply, redacted_sources)
                 if rendered != final_reply:
                     if rendered.startswith(final_reply):
                         suffix = rendered[len(final_reply):]
@@ -696,8 +810,9 @@ class UnifiedWorkspaceHarness:
                             yield {"type": "message-delta", "text": rendered[idx:]}
                     final_reply = rendered
 
-            final_reply = redact_secrets(final_reply, all_secrets)
             usage_out = {k: v for k, v in usage_totals.items() if v}
+            if last_step_context_tokens > 0:
+                usage_out["context_tokens"] = last_step_context_tokens
 
             if not voice_sandbox and chat_root is not None and sid is not None:
                 redacted_steps = _redact_steps(turn_steps, all_secrets)
@@ -738,7 +853,7 @@ class UnifiedWorkspaceHarness:
                         for tr in turn_tool_results
                     ],
                     ops=router.ops,
-                    sources=redact_value(combined_sources, all_secrets),
+                    sources=redacted_sources,
                     external_taint=router.external_taint,
                     usage=usage_out or None,
                     steps=redacted_steps,
@@ -766,15 +881,28 @@ class UnifiedWorkspaceHarness:
                     turn_tool_calls=turn_tool_calls,
                     turn_tool_results=turn_tool_results,
                     secrets=all_secrets,
+                    usage=usage_out or None,
                 )
 
-            yield {
+            done_ev: dict[str, Any] = {
                 "type": "done",
                 "reply": final_reply,
                 "sessionId": sid if (chat_root is not None and not voice_sandbox) else None,
                 "ok": True,
             }
+            if usage_out:
+                done_ev["usage"] = usage_out
+            if cfg.model:
+                done_ev["model"] = cfg.model
+            if cfg.provider_label:
+                done_ev["provider"] = cfg.provider_label
+            if redacted_sources and output_schema is None:
+                done_ev["sources"] = redacted_sources
+            yield done_ev
         except TimeoutError as exc:
+            partial_usage = {k: v for k, v in usage_totals.items() if v}
+            if last_step_context_tokens > 0:
+                partial_usage["context_tokens"] = last_step_context_tokens
             if router is not None and self._persist_taint_on_failure(
                 voice_sandbox=voice_sandbox,
                 persist_root=persist_root,
@@ -788,6 +916,7 @@ class UnifiedWorkspaceHarness:
                 turn_tool_calls=turn_tool_calls,
                 turn_tool_results=turn_tool_results,
                 secrets=all_secrets,
+                usage=partial_usage or None,
             ):
                 session_persisted = True
             safe_detail = redact_secrets(str(exc), all_secrets)[:240]
@@ -801,6 +930,9 @@ class UnifiedWorkspaceHarness:
             }
         except (LLMAuthError, LLMError) as exc:
             emit_provider_fallback_marker(exc)
+            partial_usage = {k: v for k, v in usage_totals.items() if v}
+            if last_step_context_tokens > 0:
+                partial_usage["context_tokens"] = last_step_context_tokens
             if router is not None and self._persist_taint_on_failure(
                 voice_sandbox=voice_sandbox,
                 persist_root=persist_root,
@@ -814,6 +946,7 @@ class UnifiedWorkspaceHarness:
                 turn_tool_calls=turn_tool_calls,
                 turn_tool_results=turn_tool_results,
                 secrets=all_secrets,
+                usage=partial_usage or None,
             ):
                 session_persisted = True
             safe_msg = redact_secrets(str(exc), all_secrets) or "Model provider request failed."
@@ -826,6 +959,9 @@ class UnifiedWorkspaceHarness:
                 "staleSession": False,
             }
         except Exception as exc:  # noqa: BLE001 — never terminate UnitEvent stream without done
+            partial_usage = {k: v for k, v in usage_totals.items() if v}
+            if last_step_context_tokens > 0:
+                partial_usage["context_tokens"] = last_step_context_tokens
             if router is not None and self._persist_taint_on_failure(
                 voice_sandbox=voice_sandbox,
                 persist_root=persist_root,
@@ -839,6 +975,7 @@ class UnifiedWorkspaceHarness:
                 turn_tool_calls=turn_tool_calls,
                 turn_tool_results=turn_tool_results,
                 secrets=all_secrets,
+                usage=partial_usage or None,
             ):
                 session_persisted = True
             safe_detail = redact_secrets(str(exc), all_secrets)[:240]
@@ -869,6 +1006,7 @@ class UnifiedWorkspaceHarness:
         turn_tool_calls: list[ToolCallPart],
         turn_tool_results: list[ToolResultPart],
         secrets: tuple[str, ...],
+        usage: Optional[dict[str, int]] = None,
     ) -> bool:
         """Fail-closed: persist newly acquired external taint even if a subsequent step fails.
 
@@ -910,6 +1048,7 @@ class UnifiedWorkspaceHarness:
                 ops=router.ops,
                 sources=redact_value(router.sources, secrets),
                 external_taint=True,
+                usage=usage or None,
                 steps=_redact_steps(turn_steps, secrets),
             )
             return True
