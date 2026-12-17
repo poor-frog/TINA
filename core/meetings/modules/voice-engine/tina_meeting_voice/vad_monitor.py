@@ -5,6 +5,11 @@ import numpy as np
 from .assets import verify_vad
 from .capture import SileroVad
 
+# Same floor as gmeet-pipeline/gmeet-capture (-80 dBFS): digital zero and sub-floor comfort noise
+# must never trigger a phantom Silero speech onset (Meeting 92 regression).
+_MIN_SPEECH_RMS = 1e-4
+_AUDIBLE_GRACE_MS = 700
+
 
 class VadMonitor:
     def __init__(self, directory, emit, clock, factory=None):
@@ -71,8 +76,9 @@ class VadMonitor:
                 or samples.ndim != 1 or not 0 < len(samples) <= 16000 or not np.isfinite(samples).all()):
             raise ValueError('Invalid VAD frame')
         now = self.clock()
+        rms = float(np.sqrt(np.mean(samples ** 2)))
         if self.state == 'QUIET':
-            if float(np.sqrt(np.mean(samples ** 2))) >= .01:
+            if rms >= .01:
                 self.last_loud = now
             elif now - self.last_loud >= .8:
                 self.state = 'LISTENING'
@@ -91,17 +97,23 @@ class VadMonitor:
         if row is None:
             if len(self.channels) >= 32:
                 return
-            row = {'vad': self._acquire(), 'active': False, 'last_speech': None, 'samples': 0,
-                   'frames': deque(maxlen=2000), 'reported': -math.inf, 'participant': participant}
+            row = {'vad': self._acquire(), 'active': False, 'last_speech': None, 'last_audible': None,
+                   'samples': 0, 'frames': deque(maxlen=2000), 'reported': -math.inf, 'participant': participant}
             self.channels[channel] = row
         # Preserve the last known participant identity when transient glow-less frames send None.
         row['stamp'] = stamp
         row['seen'] = now
         if participant:
             row['participant'] = participant
+        frame_end = stamp + len(samples) / 16
+        if rms >= _MIN_SPEECH_RMS:
+            row['last_audible'] = frame_end
         row['frames'].append((row['samples'], len(samples), stamp))
         row['samples'] += len(samples)
         active, ended = row['vad'].feed(samples)
+        if not row['active'] and (active or ended):
+            if row['last_audible'] is None or stamp - row['last_audible'] > _AUDIBLE_GRACE_MS:
+                return
         boundary = getattr(row['vad'], 'last_end_sample', None)
         if ended and boundary is not None:
             for start, length, capture in row['frames']:
@@ -109,12 +121,12 @@ class VadMonitor:
                     row['last_speech'] = capture + (boundary - start) / 16
                     break
         if active:
-            row['last_speech'] = stamp + len(samples) / 16
+            row['last_speech'] = frame_end
         if active != row['active'] or ended or (active and now - row['reported'] >= 1):
             row['active'] = active
             row['reported'] = now
             self.emit({'event': 'activity', 'channel': channel, 'speech': active,
-                       'endMs': row['last_speech'], 'stamp': stamp + len(samples) / 16})
+                       'endMs': row['last_speech'], 'stamp': frame_end})
 
     def close(self):
         self.channels.clear()

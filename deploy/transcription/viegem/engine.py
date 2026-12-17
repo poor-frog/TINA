@@ -114,6 +114,29 @@ def contextual_biased_decoder(lm, custom_words=None, name_weight=0.0, custom_wei
     return biased
 
 
+def merge_micro_gaps(intervals, max_gap_sec=None):
+    """Merge adjacent FSMN-VAD intervals separated by <=max_gap_sec so short intra-word/clause
+    pauses do not fracture CTC decoding into 1-word fragments."""
+    if not intervals:
+        return []
+    if max_gap_sec is None:
+        try:
+            max_gap_sec = float(os.getenv('TINA_VIEGEM_MERGE_GAP_SEC', '0.35'))
+        except ValueError:
+            max_gap_sec = 0.35
+    if not math.isfinite(max_gap_sec) or max_gap_sec <= 0:
+        return list(intervals)
+    max_gap_samples = int(max_gap_sec * RATE)
+    merged = [intervals[0]]
+    for start, end in intervals[1:]:
+        prev_start, prev_end = merged[-1]
+        if start - prev_end <= max_gap_samples:
+            merged[-1] = (prev_start, max(prev_end, end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
 def split_long_speech_ranges(pcm, intervals, max_segment_sec=None):
     """Deterministically split continuous >max_segment_sec VAD intervals at quietest energy dips.
 
@@ -298,7 +321,7 @@ class VieGemEngine:
         """Stateful FSMN-VAD + single-pass spanned CTC forward pass; must be serialized under the model lock."""
         ranges = self.vad.generate(input=np.pad(pcm, (0, max(0, 3200 - len(pcm)))), cache={},
                                    is_final=True, fs=RATE, max_end_silence_time=silence_ms, disable_pbar=True)
-        intervals = split_long_speech_ranges(pcm, speech_ranges(ranges, len(pcm)))
+        intervals = split_long_speech_ranges(pcm, merge_micro_gaps(speech_ranges(ranges, len(pcm))))
         encoded = []
         for group in group_speech_spans(intervals):
             if len(group) == 1:
@@ -309,10 +332,24 @@ class VieGemEngine:
             span_len = max(1, span_end - span_start)
             probs = self.probabilities(pcm[span_start:span_end])
             n_frames = len(probs)
-            for start, end in group:
-                f0 = max(0, min(n_frames - 1, math.floor((start - span_start) * n_frames / span_len)))
-                f1 = max(f0 + 1, min(n_frames, math.ceil((end - span_start) * n_frames / span_len)))
-                encoded.append((start, end, probs[f0:f1]))
+            # Partition the entire Conformer frame sequence at midpoints of inter-interval silence
+            # gaps rather than tight [start, end] slicing, so delayed CTC spikes at edges are kept.
+            if n_frames < len(group):
+                for start, end in group:
+                    f0 = max(0, min(n_frames - 1, math.floor((start - span_start) * n_frames / span_len)))
+                    f1 = max(f0 + 1, min(n_frames, math.ceil((end - span_start) * n_frames / span_len)))
+                    encoded.append((start, end, probs[f0:f1]))
+                continue
+            cuts = [0]
+            for i in range(len(group) - 1):
+                mid_sample = (group[i][1] + group[i + 1][0]) // 2
+                cut = round((mid_sample - span_start) * n_frames / span_len)
+                min_cut = cuts[-1] + 1
+                max_cut = n_frames - (len(group) - 1 - i)
+                cuts.append(max(min_cut, min(max_cut, cut)))
+            cuts.append(n_frames)
+            for idx, (start, end) in enumerate(group):
+                encoded.append((start, end, probs[cuts[idx]:cuts[idx + 1]]))
         return encoded
 
     def decode_segments(self, encoded, duration):
@@ -333,7 +370,7 @@ class VieGemEngine:
         ranges = self.vad.generate(input=np.pad(pcm, (0, max(0, 3200 - len(pcm)))), cache={},
                                    is_final=True, fs=RATE, max_end_silence_time=silence_ms, disable_pbar=True)
         segments = []
-        intervals = split_long_speech_ranges(pcm, speech_ranges(ranges, len(pcm)))
+        intervals = split_long_speech_ranges(pcm, merge_micro_gaps(speech_ranges(ranges, len(pcm))))
         for start, end in intervals:
             text = self.decode(pcm[start:end]).strip()
             if len(text) > 10000:

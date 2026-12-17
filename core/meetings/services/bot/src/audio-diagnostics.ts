@@ -8,12 +8,22 @@ export interface AudioChannel {
 export interface AudioSnapshot { observed_at_ms: number; channels: AudioChannel[]; noise_suppression?:'off'|'starting'|'low'|'failed' }
 type Row = AudioChannel & { nextSample?: number; lastStart?: number; latestRequest: number };
 const duration = (n: number | undefined) => n !== undefined && Number.isFinite(n) && n >= 0 && n <= 3_600_000 ? n : undefined;
+const PENDING_TTL_MS = 120_000;
 
 /** Bounded, content-free counters; no audio, participant identity or transcript is retained. */
 export class AudioDiagnostics {
   private rows = new Map<number, Row>();
-  private pending = new Map<number, number>();
+  private pending = new Map<number, { channel: number; at: number }>();
   constructor(private now = Date.now) {}
+  private prunePending(now: number) {
+    for (const [request, entry] of this.pending) {
+      if (now - entry.at > PENDING_TTL_MS) {
+        this.pending.delete(request);
+        const staleRow = this.rows.get(entry.channel);
+        if (staleRow) staleRow.asr_inflight = Math.max(0, staleRow.asr_inflight - 1);
+      }
+    }
+  }
   private row(channel: number) {
     if (!Number.isInteger(channel) || channel < 0 || channel >= 65536) return;
     let row = this.rows.get(channel);
@@ -45,12 +55,19 @@ export class AudioDiagnostics {
   asr(event: AsrDiagnostic) {
     const row = this.row(event.channel); if (!row) return;
     if (event.stage === 'started') {
+      if (this.pending.size >= 64) this.prunePending(this.now());
       if (!this.pending.has(event.request) && this.pending.size < 64) {
-        this.pending.set(event.request, event.channel); row.asr_inflight++;
+        this.pending.set(event.request, { channel: event.channel, at: this.now() });
+        row.asr_inflight++;
       }
       row.latestRequest = event.request; row.capture_age_ms = duration(event.capture_age_ms);
     } else {
-      if (this.pending.get(event.request) === event.channel) { this.pending.delete(event.request); row.asr_inflight = Math.max(0, row.asr_inflight - 1); }
+      const entry = this.pending.get(event.request);
+      if (entry && entry.channel === event.channel) {
+        this.pending.delete(event.request);
+        row.asr_inflight = Math.max(0, row.asr_inflight - 1);
+      }
+      if (event.stage === 'cancelled') return;
       if (event.stage === 'failed') row.asr_errors++;
       if (event.request === row.latestRequest) {
         row.roundtrip_ms = duration(event.roundtrip_ms); row.queue_ms = duration(event.queue_ms); row.asr_at_ms = event.at_ms;

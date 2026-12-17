@@ -225,3 +225,39 @@ def test_vad_monitor_emits_speech_false_on_reset_and_preserves_participant_acros
     assert events[-1] == {'event': 'state', 'state': 'THINKING'}
     assert not engine.channels
     engine.close()
+
+
+def test_vad_monitor_suppresses_phantom_speech_on_digital_silence_while_preserving_real_speech_end():
+    """Meeting 92 regression: Silero firing on 100% zero or sub--80 dBFS comfort noise must never emit
+    phantom speech onset/endpoint, whereas real audible speech ending in silence still emits speech=False."""
+    now, events, vads = [0.0], [], []
+
+    def factory():
+        v = Vad(); vads.append(v); return v
+
+    engine = VadMonitor(None, events.append, lambda: now[0], factory)
+    # Feed sub-floor comfort noise (-87 dBFS, rms=4.5e-5 < 1e-4) then pure zeros while Silero hallucinates.
+    vads[0].active = True
+    engine.feed(0, 'Speaker', np.full(1024, 4.5e-5, dtype=np.float32), 1000)
+    engine.feed(0, 'Speaker', np.zeros(1024, dtype=np.float32), 1064)
+    vads[0].active = False; vads[0].ended = True; vads[0].last_end_sample = 1500
+    engine.feed(0, 'Speaker', np.zeros(1024, dtype=np.float32), 1128)
+    assert not any(e.get('event') == 'activity' for e in events), events
+
+    # Real audible speech followed by >700ms silence -> phantom onset after grace window is suppressed.
+    vads[0].active = False; vads[0].ended = False
+    engine.feed(0, 'Speaker', np.full(1024, 0.05, dtype=np.float32), 1192)  # audible up to 1256ms
+    for i in range(1, 14):  # advance >800ms of zeros (1256 -> 2024ms)
+        engine.feed(0, 'Speaker', np.zeros(1024, dtype=np.float32), 1192 + i * 64)
+    vads[0].active = True
+    engine.feed(0, 'Speaker', np.zeros(1024, dtype=np.float32), 2088)
+    assert not any(e.get('event') == 'activity' for e in events), events
+
+    # Now real audible speech triggers onset and later ends in silence (active=True -> False must emit).
+    vads[0].active = True; vads[0].ended = False
+    engine.feed(0, 'Speaker', np.full(1024, 0.05, dtype=np.float32), 2152)
+    assert events[-1]['event'] == 'activity' and events[-1]['speech'] is True
+    vads[0].active = False; vads[0].ended = True; vads[0].last_end_sample = engine.channels[0]['samples']
+    engine.feed(0, 'Speaker', np.zeros(1024, dtype=np.float32), 2216)
+    assert events[-1]['event'] == 'activity' and events[-1]['speech'] is False
+    engine.close()

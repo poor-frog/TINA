@@ -19,6 +19,7 @@ from engine import (
     verify_model_assets,
     name_biased_decoder,
     contextual_biased_decoder,
+    merge_micro_gaps,
     split_long_speech_ranges,
     group_speech_spans,
     load_custom_words,
@@ -154,10 +155,48 @@ class EngineTests(unittest.TestCase):
         # Nearby intervals [0..1.5s] and [2.0..3.5s] merged into ONE 3.5s encoder pass; distant [8.5..9.5s] stays separate.
         self.assertEqual(calls, [int(3.5 * sr), int(1.0 * sr)])
         self.assertEqual([(s, e) for s, e, _ in encoded], [(0, 24000), (32000, 56000), (136000, 152000)])
-        # Sliced frames stay disjoint and non-empty on the original interval boundaries.
+        # Sliced frames stay disjoint and non-empty on the original interval boundaries,
+        # and midpoint partitioning preserves 100% of encoder frames (zero dropped gap frames).
         self.assertGreater(len(encoded[0][2]), 0)
         self.assertGreater(len(encoded[1][2]), 0)
         self.assertLess(encoded[0][2][-1, 0], encoded[1][2][0, 0])
+        self.assertEqual(len(encoded[0][2]) + len(encoded[1][2]), int(3.5 * sr) // 640)
+
+    def test_merge_micro_gaps_merges_short_pauses_and_keeps_longer_splits(self):
+        sr = 16000
+        # 200ms and 350ms dips merge; 500ms pause stays separate for LocalAgreement-2.
+        intervals = [
+            (0, int(1.0 * sr)),
+            (int(1.2 * sr), int(2.0 * sr)),
+            (int(2.35 * sr), int(3.0 * sr)),
+            (int(3.5 * sr), int(4.5 * sr)),
+        ]
+        self.assertEqual(
+            merge_micro_gaps(intervals, max_gap_sec=0.35),
+            [(0, int(3.0 * sr)), (int(3.5 * sr), int(4.5 * sr))],
+        )
+        self.assertEqual(merge_micro_gaps(intervals, max_gap_sec=0), intervals)
+
+    def test_encode_segments_midpoint_partition_merges_micro_gaps_and_handles_tiny_frame_counts(self):
+        sr = 16000
+        vad = Mock()
+        # 200ms micro-gap merges into [0..2.2s]; 600ms pause separates [2.8..4.0s] in the same span.
+        vad.generate.return_value = [{'value': [[0, 1000], [1200, 2200], [2800, 4000]]}]
+        engine = VieGemEngine.__new__(VieGemEngine)
+        engine.vad = vad
+        engine.probabilities = lambda seg: np.arange(max(1, len(seg) // 640), dtype=np.float32)[:, None]
+        pcm = np.full(5 * sr, 0.1, dtype=np.float32)
+        encoded = engine.encode_segments(pcm, silence_ms=500)
+        self.assertEqual([(s, e) for s, e, _ in encoded], [(0, int(2.2 * sr)), (int(2.8 * sr), int(4.0 * sr))])
+        # All 100 frames of the 4.0s span are accounted for with zero dropped frames at the 600ms gap.
+        all_frames = np.concatenate([p[:, 0] for _, _, p in encoded])
+        np.testing.assert_array_equal(all_frames, np.arange(int(4.0 * sr) // 640, dtype=np.float32))
+
+        # Degenerate case where encoder returns fewer frames than intervals in the group must stay non-empty.
+        engine.probabilities = lambda _seg: np.zeros((1, 4), dtype=np.float32)
+        degenerate = engine.encode_segments(pcm, silence_ms=500)
+        self.assertEqual(len(degenerate), 2)
+        self.assertTrue(all(len(p) == 1 for _, _, p in degenerate))
 
     def test_group_speech_spans_respects_span_and_gap_limits(self):
         sr = 16000

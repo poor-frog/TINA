@@ -229,24 +229,51 @@ export function createGmeetSpeakers(opts: GmeetSpeakersOptions = {}): GmeetSpeak
   }
 
   function scanTiles(): GmeetTileInfo[] {
-    const out: GmeetTileInfo[] = [];
-    const seen = new Set<string>();
+    const byId = new Map<string, GmeetTileInfo>();
+    const seenNodes = new Set<HTMLElement>();
     const selfIds = selfParticipantIds();
     for (const sel of PARTICIPANT_SELECTORS) {
       document.querySelectorAll(sel).forEach(node => {
         const el = node as HTMLElement;
+        if (seenNodes.has(el)) return;
+        seenNodes.add(el);
         const id = el.getAttribute('data-participant-id') || '';
-        if (!id || seen.has(id)) return;
-        seen.add(id);
+        if (!id) return;
         const { name, presenting } = readTileName(el);
         const aria = el.getAttribute('aria-label') || '';
         const isPresenting = presenting || /\bpresentation\b|\bpresenting\b/i.test(id) || /\bpresenting\b|\bpresentation\b/i.test(aria);
         const self = isSelf(el, id, selfIds, name);
         const effects = !self && isEffectsTile(el);
-        out.push({ id, name, self, speaking: tileSpeaking(el), presenting: isPresenting, effects });
+        const speaking = tileSpeaking(el);
+        const existing = byId.get(id);
+        if (!existing) {
+          byId.set(id, { id, name, self, speaking, presenting: isPresenting, effects });
+          return;
+        }
+        // Merge duplicate DOM nodes sharing a data-participant-id (e.g., roster item / effects
+        // overlay preceding the live video tile) so an earlier silent node never masks glow.
+        if (existing.effects && !effects) {
+          byId.set(id, {
+            id,
+            name: name ?? existing.name,
+            self: existing.self || self,
+            speaking: existing.speaking || speaking,
+            presenting: isPresenting,
+            effects: false,
+          });
+          return;
+        }
+        if (!existing.effects && effects) {
+          return;
+        }
+        existing.self = existing.self || self;
+        if (existing.self) existing.effects = false;
+        if (!existing.name && name) existing.name = name;
+        existing.speaking = existing.speaking || speaking;
+        existing.presenting = Boolean(existing.presenting) || isPresenting;
       });
     }
-    return out;
+    return [...byId.values()];
   }
 
   // ── Main loop: emit start/stop HINTS on edge changes ─────────────

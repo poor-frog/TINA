@@ -194,5 +194,23 @@ const tile = (id: string, name: string, opts: { speaking?: boolean; self?: boole
   sp.destroy();
 }
 
+// ── duplicate data-participant-id DOM nodes merge glow/name/effects cleanly ────
+{
+  const hints: { name: string; isEnd: boolean }[] = [];
+  const rosterItem = e('div', { 'data-participant-id': 'p-dup' }, [
+    t('span', 'Alice', { class: 'notranslate' }),
+  ]);
+  const liveVideoTile = e('div', { 'data-participant-id': 'p-dup', class: 'Oaajhc' }, []);
+  const effectsFirst = e('div', { 'data-participant-id': 'p-fx', 'aria-label': 'Backgrounds and effects' }, []);
+  const realAfterFx = tile('p-fx', 'Bob', { speaking: true });
+  setDoc(e('body', {}, [rosterItem, liveVideoTile, effectsFirst, realAfterFx]));
+  const sp = createGmeetSpeakers({ pollMs: 10, onSpeaking: (name, isEnd) => hints.push({ name, isEnd }) });
+  tick();
+  check('duplicate participant-id merges speaking glow from later video tile', sp.litNames().includes('Alice'));
+  check('real tile after effects phantom with same id clears effects and preserves glow', sp.litNames().includes('Bob'));
+  check('duplicate participant-ids collapse to unique tiles', sp.getState().tiles.length === 2);
+  sp.destroy();
+}
+
 if (failed) { console.error(`\n❌ gmeet-speakers: ${failed} checks FAILED.`); process.exit(1); }
 console.log(`\n✅ gmeet-speakers: glow→START/END hint edges, selfName backstop, data-audio-level, presentation dedup, linger/overlap, and sole-participant pass.`);

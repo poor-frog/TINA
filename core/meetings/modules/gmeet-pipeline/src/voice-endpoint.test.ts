@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { mock, test } from 'node:test';
-import { createGmeetPipeline, type VoiceHypothesis } from './gmeet-pipeline.js';
+import { createGmeetPipeline, type AsrDiagnostic, type VoiceHypothesis } from './gmeet-pipeline.js';
+import { SpeakerStreamManager } from './speaker-streams.js';
 import { setLogger } from './log.js';
 setLogger(() => {});
 const epoch = 1800000000000;
@@ -271,4 +272,135 @@ test('endpointed and final windows tag timing.priority=high while periodic caden
     assert.deepEqual(priorities, [undefined, 'high']);
     await pipe.dispose();
   } finally { mock.timers.reset(); }
+});
+
+test('endpoint beyond buffered audio tail never loops or spams high-priority ASR (Meeting 92 regression)', async () => {
+  mock.timers.enable({ apis: ['Date', 'setInterval'], now: epoch });
+  const requests: number[] = [];
+  const priorities: Array<string | undefined> = [];
+  const pipe = createGmeetPipeline({
+    config: { submitInterval: 2 },
+    transcribe: async (pcm, _prompt, timing) => {
+      requests.push(pcm.length);
+      priorities.push(timing?.priority);
+      return { text: '', segments: [] };
+    },
+    sink: { segment() {}, finalize() {} },
+  });
+  try {
+    // 1.5s of speech followed by silence (feedAudio stops buffering 300ms after lastSpeechMs).
+    pipe.feedAudio(0, 'Speaker', new Float32Array(1500 * 16).fill(.1), epoch, null, 0);
+    mock.timers.tick(1500);
+    // Endpoint slightly past buffered audio (e.g. 500ms after lastSpeechMs, within 1.5s tolerance):
+    // must submit at most once (never loop when audioEndMs < endpoint - 2).
+    mock.timers.tick(600);
+    pipe.requestEndpoint(0, epoch + 2000);
+    await tick();
+    assert.equal(requests.length, 1, 'unsubmitted tail may run at most one request');
+    assert.equal(priorities[0], 'high');
+
+    // Second late/phantom endpoint 5s after lastSpeechMs (like Meeting 92 seq=1060..1074):
+    // must be rejected outright with zero additional requests.
+    mock.timers.tick(5000);
+    pipe.requestEndpoint(0, epoch + 6500);
+    await tick();
+    assert.equal(requests.length, 1, 'stale phantom endpoint far past lastSpeechMs must not trigger ASR');
+    await pipe.dispose();
+  } finally { mock.timers.reset(); }
+});
+
+test('in-flight request that finishes short of endpoint clears endpoint when no newer audio arrived', async () => {
+  mock.timers.enable({ apis: ['Date', 'setInterval'], now: epoch });
+  const f = fixture(true, { preemptOnEndpoint: false });
+  try {
+    f.feed(2100); mock.timers.tick(2100);
+    assert.equal(f.requests.length, 1);
+    // Endpoint lies 400ms past buffered audio while request #1 is in flight and NO new audio arrives.
+    mock.timers.tick(500);
+    f.pipe.requestEndpoint(0, epoch + 2500);
+    f.pending.shift()!();
+    await tick();
+    assert.equal(f.requests.length, 1, 'must not resubmit identical audio in a loop when audioEndMs < endpoint');
+    await f.pipe.dispose();
+  } finally { mock.timers.reset(); }
+});
+
+test('preempted in-flight ASR emits a single cancelled diagnostic so inflight counters stay balanced', async () => {
+  mock.timers.enable({ apis: ['Date', 'setInterval'], now: epoch });
+  const diag: AsrDiagnostic[] = [];
+  const pending: Array<() => void> = [];
+  let sample = 0;
+  const pipe = createGmeetPipeline({
+    config: { submitInterval: 2 },
+    onAsrDiagnostic: e => diag.push(e),
+    transcribe: async (pcm, _prompt, timing) => {
+      await new Promise<void>((resolve, reject) => {
+        timing?.signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true });
+        pending.push(resolve);
+      });
+      return { text: 'TINA ơi', segments: [{ text: 'TINA ơi', start: 0, end: pcm.length / 16000 }] };
+    },
+    sink: { segment() {}, finalize() {} },
+  });
+  const feed = (ms: number) => {
+    pipe.feedAudio(0, 'Speaker', new Float32Array(ms * 16).fill(.1), epoch + sample / 16, null, sample);
+    sample += ms * 16;
+  };
+  try {
+    feed(2100); mock.timers.tick(2100);
+    feed(600); mock.timers.tick(600);
+    pipe.requestEndpoint(0, epoch + 2700);
+    await tick();
+    const cancelled = diag.filter(d => d.stage === 'cancelled');
+    assert.equal(cancelled.length, 1, 'preempted request must emit exactly one cancelled diagnostic');
+    assert.equal(cancelled[0].request, 1);
+    pending.at(-1)!();
+    await tick();
+    const completed = diag.filter(d => d.stage === 'completed');
+    assert.equal(completed.length, 1);
+    assert.equal(completed[0].request, 2);
+    assert.equal(diag.filter(d => d.stage === 'failed').length, 0);
+    await pipe.dispose();
+  } finally { mock.timers.reset(); }
+});
+
+test('full-text confirmation matches advanceOffset segmentEndSec so consecutive segments never overlap (Meeting 92 #828/#829)', () => {
+  const mgr = new SpeakerStreamManager({
+    sampleRate: 16000,
+    confirmThreshold: 2,
+    scheduleSubmissions: false,
+    callbackStampedFrames: true,
+  });
+  const confirmed: Array<{ text: string; startMs: number; endMs: number }> = [];
+  mgr.onSegmentConfirmed = (_id, _name, text, startMs, endMs) => confirmed.push({ text, startMs, endMs });
+  let submitted = 0;
+  mgr.onSegmentReady = () => { submitted++; };
+  try {
+    mgr.addSpeaker('ch-0:1', 'Speaker');
+    // Feed 4.0s of audio (0..4000ms) in 1s chunks.
+    for (let i = 0; i < 4; i++) {
+      mgr.feedAudio('ch-0:1', new Float32Array(16000).fill(.1), epoch + i * 1000);
+    }
+    // Pass 1 & Pass 2 return identical full text ending at 2.5s (1.5s shorter than the 4.0s window).
+    mgr.requestEarlySubmit('ch-0:1');
+    mgr.handleTranscriptionResult('ch-0:1', 'câu đầu tiên', 2.5, [{ text: 'câu đầu tiên', start: 0, end: 2.5 }], 'vi');
+    mgr.requestEarlySubmit('ch-0:1');
+    mgr.handleTranscriptionResult('ch-0:1', 'câu đầu tiên', 2.5, [{ text: 'câu đầu tiên', start: 0, end: 2.5 }], 'vi');
+    assert.equal(submitted, 2);
+    assert.equal(confirmed.length, 1);
+    assert.equal(confirmed[0].startMs, epoch);
+    assert.equal(confirmed[0].endMs, epoch + 2500, 'confirmed endMs must align with segmentEndSec, not submittedEndSample');
+
+    // Remaining 1.5s tail (2500..4000ms) confirms next and must start at >= previous endMs (zero overlap).
+    mgr.requestEarlySubmit('ch-0:1');
+    mgr.handleTranscriptionResult('ch-0:1', 'câu thứ hai', 1.5, [{ text: 'câu thứ hai', start: 0, end: 1.5 }], 'vi');
+    mgr.requestEarlySubmit('ch-0:1');
+    mgr.handleTranscriptionResult('ch-0:1', 'câu thứ hai', 1.5, [{ text: 'câu thứ hai', start: 0, end: 1.5 }], 'vi');
+    assert.equal(confirmed.length, 2);
+    assert.equal(confirmed[1].startMs, epoch + 2500);
+    assert.equal(confirmed[1].endMs, epoch + 4000);
+    assert(confirmed[0].endMs <= confirmed[1].startMs, 'consecutive segments must not overlap');
+  } finally {
+    mgr.removeAll();
+  }
 });

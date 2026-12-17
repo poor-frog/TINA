@@ -80,9 +80,15 @@ export function localAgreement(
   // word can confirm — until then, hold everything pending.
   const passes = [currentWords, ...history];
   const prefixLen = passes.length >= agree ? commonWordPrefix(passes.slice(0, agree)) : 0;
+  // Also confirm when the entire window has fully stabilized across `agree` identical passes
+  // (same exact word count — never on a transient tail truncation).
+  const fullWindowStable =
+    prefixLen > 0
+    && prefixLen === currentWords.length
+    && passes.slice(0, agree).every((p) => p.length === currentWords.length);
 
   let confirmCount = 0;
-  if (prefixLen > 0 && prefixLen < currentWords.length) {
+  if (prefixLen > 0 && (prefixLen < currentWords.length || fullWindowStable)) {
     let remaining = prefixLen;
     for (const s of segments) {
       const n = words(s.text).length;

@@ -57,5 +57,33 @@ check("commonWordPrefix single pass → full", commonWordPrefix([["a", "b"]]) ==
   check("segment past the read window is held (not confirmed)", r.confirmCount === 0, JSON.stringify(r));
 }
 
+// ── full-window stabilization: 3 identical passes confirm the whole window ─────
+{
+  const segments: AgreementSegment[] = [
+    { text: "xin chào mọi người", endMs: 1200 },
+  ];
+  const history = [
+    ["xin", "chào", "mọi", "người"],
+    ["xin", "chào", "mọi", "người"],
+  ];
+  const r = localAgreement(segments, history, 1500, false, 3);
+  check("3 identical full-window passes confirm all segments and reset history",
+    r.confirmCount === 1 && r.history.length === 0, JSON.stringify(r));
+}
+
+// ── transient tail truncation must NOT trigger full-window confirm ─────────────
+{
+  const segments: AgreementSegment[] = [
+    { text: "xin chào mọi", endMs: 1200 },
+  ];
+  const history = [
+    ["xin", "chào", "mọi", "người"],
+    ["xin", "chào", "mọi", "người"],
+  ];
+  const r = localAgreement(segments, history, 1500, false, 3);
+  check("transiently shortened pass does not confirm via fullWindowStable",
+    r.confirmCount === 0 && r.history.length === 2, JSON.stringify(r));
+}
+
 if (failed) { console.error(`\n❌ local-agreement: ${failed} checks FAILED.`); process.exit(1); }
 console.log(`\n✅ local-agreement: all checks pass — LocalAgreement-N confirms only whole, window-bounded, N-stable prefixes.`);

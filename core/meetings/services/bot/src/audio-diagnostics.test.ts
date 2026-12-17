@@ -30,3 +30,30 @@ test('ASR diagnostics preserve concurrent requests and never invent backend queu
   d.asr({channel:0,request:3,stage:'failed',at_ms:2040});
   assert.equal(d.snapshot().channels[0].asr_errors,1);
 });
+
+test('cancelled ASR decrements inflight without counting errors and stale pending entries are pruned', () => {
+  let now = 5000;
+  const d = new AudioDiagnostics(() => now);
+  d.frame(0, new Float32Array(1024).fill(.1), 4900, 0);
+  d.asr({ channel: 0, request: 1, stage: 'started', at_ms: 5000 });
+  d.asr({ channel: 0, request: 2, stage: 'started', at_ms: 5010 });
+  d.asr({ channel: 0, request: 1, stage: 'cancelled', at_ms: 5020, roundtrip_ms: 20 });
+  let row = d.snapshot().channels[0];
+  assert.equal(row.asr_inflight, 1);
+  assert.equal(row.asr_errors, 0);
+  assert.equal(row.roundtrip_ms, undefined);
+  d.asr({ channel: 0, request: 2, stage: 'completed', at_ms: 5050, roundtrip_ms: 40 });
+  row = d.snapshot().channels[0];
+  assert.equal(row.asr_inflight, 0);
+  assert.equal(row.roundtrip_ms, 40);
+
+  // Fill 64 unclosed entries, advance >2 min, verify stale entries are pruned so tracking never wedges.
+  for (let i = 10; i < 74; i++) d.asr({ channel: 0, request: i, stage: 'started', at_ms: now });
+  assert.equal(d.snapshot().channels[0].asr_inflight, 64);
+  now += 125_000;
+  d.frame(0, new Float32Array(1024).fill(.1), now - 64, 1024);
+  d.asr({ channel: 0, request: 200, stage: 'started', at_ms: now });
+  assert.equal(d.snapshot().channels[0].asr_inflight, 1);
+  d.asr({ channel: 0, request: 200, stage: 'completed', at_ms: now + 30, roundtrip_ms: 30 });
+  assert.equal(d.snapshot().channels[0].asr_inflight, 0);
+});

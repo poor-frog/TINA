@@ -65,7 +65,7 @@ export interface GmeetPipelineOptions {
 }
 
 export interface AsrDiagnostic {
-  channel: number; request: number; stage: 'started' | 'completed' | 'failed'; at_ms: number;
+  channel: number; request: number; stage: 'started' | 'completed' | 'failed' | 'cancelled'; at_ms: number;
   capture_age_ms?: number; roundtrip_ms?: number; queue_ms?: number;
 }
 
@@ -89,7 +89,7 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
   mgr.onLimit=(limit)=>opts.onError?.({source:'buffer',kind:'source-limit',detail:`ASR active turn limit ${limit} reached`});
   mgr.onOverflow=(samples)=>opts.onError?.({source:'buffer',kind:'overflow',detail:`${samples} samples left the live ASR window; use archived audio for recovery`});
   const inflight = new Map<Promise<void>, string>();
-  const activeInflight = new Map<string, { requestSeq: number | undefined; abort: AbortController; promise: Promise<void> }>();
+  const activeInflight = new Map<string, { requestSeq: number | undefined; abort: AbortController; cancel: () => void; promise: Promise<void> }>();
   const closing=new Set<string>();
   const sourceChannels = new Map<string, number>();
   const endpoints = new Map<string, number>();
@@ -133,6 +133,12 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
     const channel = sourceChannels.get(speakerId), request = ++asrRequest, started = Date.now();
     const requestSeq = mgr.getActiveRequestSeq(speakerId);
     const abort = new AbortController();
+    let terminalEmitted = false;
+    const emitCancelled = () => {
+      if (terminalEmitted || channel === undefined || !opts.transcribe) return;
+      terminalEmitted = true;
+      asrDiagnostic({ channel, request, stage: 'cancelled', at_ms: Date.now(), roundtrip_ms: Date.now() - started });
+    };
     const p = (async () => {
       try {
         const audioStartMs = mgr.getBufferStartMs(speakerId);
@@ -153,9 +159,11 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
         const r = await opts.transcribe(audio, continuityPrompt(mgr.getLastConfirmedText(speakerId), audio, opts.config?.sampleRate ?? 16000),
           Object.keys(timing).length?timing:undefined);
         if (abort.signal.aborted || (requestSeq !== undefined && !mgr.isCurrentRequest(speakerId, requestSeq))) {
+          emitCancelled();
           return;
         }
         const asrCompletedAtMs = Date.now();
+        terminalEmitted = true;
         if (channel !== undefined) asrDiagnostic({channel, request, stage:'completed', at_ms:asrCompletedAtMs,
           roundtrip_ms: asrCompletedAtMs - started, queue_ms:r?.queue_ms});
         const segs = r?.segments;
@@ -174,12 +182,20 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
           endpoints.delete(speakerId); lastHypotheses.delete(speakerId);
         }
         mgr.handleTranscriptionResult(speakerId, (r?.text || '').trim(), segs?.[segs.length - 1]?.end, segs, langOf(r?.language), requestSeq);
-        // A request already in flight may have missed the tail. Reuse its result first, then submit once.
-        if (endpoints.has(speakerId)) mgr.requestEarlySubmit(speakerId);
+        // A request already in flight may have missed the tail. Submit once ONLY if newer audio
+        // exists beyond what was just transcribed; otherwise clear the endpoint to avoid looping
+        // when a late/phantom VAD endpoint lies past the buffered speech tail.
+        if (endpoints.has(speakerId)) {
+          if (!mgr.hasUnsubmittedAudio(speakerId) || !mgr.requestEarlySubmit(speakerId)) {
+            endpoints.delete(speakerId);
+          }
+        }
       } catch (e) {
         if (abort.signal.aborted || (requestSeq !== undefined && !mgr.isCurrentRequest(speakerId, requestSeq))) {
+          emitCancelled();
           return;
         }
+        terminalEmitted = true;
         if (channel !== undefined) asrDiagnostic({channel, request, stage:'failed', at_ms:Date.now(), roundtrip_ms:Date.now()-started});
         endpoints.delete(speakerId);
         opts.onError?.(e);                          // P18: report the fault, don't swallow it…
@@ -187,7 +203,7 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
       }
     })();
     inflight.set(p, speakerId);
-    activeInflight.set(speakerId, { requestSeq, abort, promise: p });
+    activeInflight.set(speakerId, { requestSeq, abort, cancel: emitCancelled, promise: p });
     void p.finally(() => {
       inflight.delete(p);
       if (activeInflight.get(speakerId)?.promise === p) activeInflight.delete(speakerId);
@@ -229,6 +245,7 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
       if (st && endMs === null) { endpoints.delete(st.key); return; }
       if (disposed || !st || endMs === null || closing.has(st.key) || !Number.isFinite(endMs) || endMs > Date.now() + 1000
           || endMs < st.onsetMs || endMs < mgr.getBufferStartMs(st.key)
+          || endMs > st.lastSpeechMs + Math.max(ONSET_GAP, 1500)
           || (st.endpointMs !== undefined && endMs <= st.endpointMs)) return;
       st.endpointMs = endMs;
       const previous = lastHypotheses.get(st.key);
@@ -240,12 +257,15 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
         didPreempt = true;
         if (prevInFlight) {
           prevInFlight.abort.abort();
+          prevInFlight.cancel();
           inflight.delete(prevInFlight.promise);
           if (activeInflight.get(st.key) === prevInFlight) activeInflight.delete(st.key);
         }
       });
-      if (!preempted && !didPreempt) {
-        mgr.requestEarlySubmit(st.key);
+      if (!preempted && !didPreempt && !activeInflight.has(st.key)) {
+        if (!mgr.hasUnsubmittedAudio(st.key) || !mgr.requestEarlySubmit(st.key)) {
+          endpoints.delete(st.key);
+        }
       }
     },
     feedAudio: (channel,glowName,pcm,tsMs,participantId,startSample) => {

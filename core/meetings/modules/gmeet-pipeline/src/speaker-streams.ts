@@ -531,7 +531,7 @@ export class SpeakerStreamManager {
     if (buffer.confirmCount >= this.confirmThreshold) {
       this.diagnose('confirm',buffer,'full-text-agreement');
       // CONFIRMED — emit and advance offset to Whisper's segment boundary.
-      this.emitSegment(buffer, trimmed);
+      this.emitSegment(buffer, trimmed, segmentEndSec);
       this.advanceOffset(buffer, segmentEndSec);
     } else if (this.onSegmentPending) {
       this.diagnose('draft',buffer,'waiting-for-agreement');
@@ -685,11 +685,19 @@ export class SpeakerStreamManager {
     return true;
   }
 
-  /** VAD may advance the next request, without closing/resetting the transcript window. */
-  requestEarlySubmit(speakerId: string): void {
+  /** Whether this speaker has buffered unconfirmed audio beyond the latest submitted sample. */
+  hasUnsubmittedAudio(speakerId: string): boolean {
     const buffer = this.buffers.get(speakerId);
-    if (!buffer || buffer.inFlight || buffer.idleSubmitted || buffer.pendingFinal || this.unconfirmedSamples(buffer) <= 0) return;
+    if (!buffer || buffer.totalSamples <= buffer.confirmedSamples) return false;
+    return buffer.submittedEndSample === undefined || buffer.totalSamples > buffer.submittedEndSample;
+  }
+
+  /** VAD may advance the next request, without closing/resetting the transcript window. */
+  requestEarlySubmit(speakerId: string): boolean {
+    const buffer = this.buffers.get(speakerId);
+    if (!buffer || buffer.inFlight || buffer.idleSubmitted || buffer.pendingFinal || this.unconfirmedSamples(buffer) <= 0) return false;
     void this.submitBuffer(buffer);
+    return buffer.inFlight;
   }
 
   getBufferStartMs(speakerId: string): number {
@@ -938,7 +946,7 @@ export class SpeakerStreamManager {
   /**
    * Emit a confirmed segment. Does NOT reset the buffer — just publishes.
    */
-  private emitSegment(buffer: SpeakerBuffer, text: string): void {
+  private emitSegment(buffer: SpeakerBuffer, text: string, segmentEndSec?: number): void {
     if (!text || !this.onSegmentConfirmed) return;
     if (this.hallucinationFilter(text)) {
       log(`[SpeakerStreams] [FILTERED] Hallucination in emit for "${buffer.speakerName}": "${text.substring(0, 60)}"`);
@@ -955,7 +963,12 @@ export class SpeakerStreamManager {
     // Audio-time end via the buffer's gapless timeline — NOT Date.now(),
     // which is submit/commit ARRIVAL time and overstates the span by the
     // whole commit lag (segments then visually overlap their successors).
-    const covered = Math.min(buffer.submittedEndSample ?? buffer.totalSamples, buffer.totalSamples);
+    // When full-text agreement supplies a segment boundary, match advanceOffset()
+    // exactly so the confirmed segment does not overlap the retained audio tail.
+    const windowCovered = Math.min(buffer.submittedEndSample ?? buffer.totalSamples, buffer.totalSamples);
+    const covered = segmentEndSec !== undefined && Number.isFinite(segmentEndSec) && segmentEndSec > 0
+      ? Math.min(buffer.confirmedSamples + Math.floor(segmentEndSec * this.sampleRate), windowCovered)
+      : windowCovered;
     const endMs = this.callbackStampedFrames ? this.captureTimeAt(buffer, covered) : buffer.windowStartMs + (covered - buffer.confirmedSamples) / this.sampleRate * 1000;
     if (!Number.isFinite(endMs) || endMs <= buffer.windowStartMs) { this.clearStaleDraft(buffer); return; }
     const segmentId = `${buffer.speakerId}:${buffer.sequenceNumber}`;
