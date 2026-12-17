@@ -46,6 +46,7 @@ test('gmeet page bridge uses resolvedSpeaker (including sole-participant) and lo
   const fed: any[][] = [];
   const observations: any[] = [];
   const botLogs: string[] = [];
+  const resolvedNowArgs: Array<number | undefined> = [];
   let onAudioCb: ((index: number, pcm: Float32Array, timeline?: { captureMs: number; startSample: number }) => void) | undefined;
   let currentResolved: { name: string; participantId?: string; via: 'glow' | 'linger' | 'sole-participant' } | undefined = {
     name: 'JKY LEE',
@@ -70,7 +71,7 @@ test('gmeet page bridge uses resolvedSpeaker (including sole-participant) and lo
     (globalThis as any).logBot = (m: string) => botLogs.push(m);
     (globalThis as any).TinaBrowserUtils = {
       createGmeetSpeakers: () => ({
-        resolvedSpeaker: () => currentResolved,
+        resolvedSpeaker: (nowMs?: number) => { resolvedNowArgs.push(nowMs); return currentResolved; },
         litNames: () => [],
         participantForName: () => undefined,
         getState: () => ({
@@ -106,12 +107,18 @@ test('gmeet page bridge uses resolvedSpeaker (including sole-participant) and lo
 
     try {
       assert.ok(onAudioCb, 'capture bridge registered gmeet onAudio callback');
-      // 1) Sole-participant fallback carries speaker name + participant_id into pipeline.feedAudio
+      // 1) Sole-participant fallback carries speaker name + participant_id into pipeline.feedAudio,
+      //    and resolvedSpeaker receives wall-clock Date.now() instead of drifted AudioContext captureMs.
+      const wallBefore = Date.now();
       onAudioCb!(3, new Float32Array(1024).fill(0.1), { captureMs: 1800000000100, startSample: 0 });
+      const wallAfter = Date.now();
       assert.equal(fed.length, 1);
       assert.equal(fed[0][0], 3);
       assert.equal(fed[0][1], 'JKY LEE');
+      assert.equal(fed[0][3], 1800000000100, 'audio timeline still carries source captureMs');
       assert.equal(fed[0][4], 'spaces/x/devices/348');
+      assert.ok(resolvedNowArgs[0] !== undefined && resolvedNowArgs[0] >= wallBefore && resolvedNowArgs[0] <= wallAfter,
+        `resolvedSpeaker must receive Date.now() wall clock, not drifted captureMs (got ${resolvedNowArgs[0]})`);
 
       // 2) Audible frame with unresolved speaker emits gmeet-speakers diagnostic observation
       currentResolved = undefined;

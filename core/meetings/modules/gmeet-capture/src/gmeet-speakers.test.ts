@@ -171,6 +171,7 @@ const tile = (id: string, name: string, opts: { speaking?: boolean; self?: boole
   setDoc(e('body', {}, [selfTile, tile('p1', 'JKY LEE'), tile('p2', 'Bob')]));
   clock += 300;
   tick();
+  check('stale timestamp before lastSingleGlow.ts does not linger forever', sp.resolvedSpeaker(clock - 1000) === undefined);
   check('single glow lingers briefly (300ms <= 600ms)', sp.resolvedSpeaker(clock)?.via === 'linger' && sp.resolvedSpeaker(clock)?.name === 'JKY LEE');
   clock += 400;
   check('linger expires after 600ms and never guesses in multi-participant room', sp.resolvedSpeaker(clock) === undefined);

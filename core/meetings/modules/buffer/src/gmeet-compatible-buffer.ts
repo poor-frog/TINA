@@ -64,9 +64,10 @@ interface SpeakerBuffer {
   /** Whether we already submitted a final idle attempt */
   idleSubmitted: boolean;
   /** Segmentation closed this buffer while a draft request was in flight:
-   *  that response's text covers the pre-trim window — discard it and
-   *  resubmit the owned (trimmed) audio as the final window. */
+   *  if trimmed or newer frames arrived, discard the response and resubmit the owned
+   *  audio as the final window; if untrimmed and covering all samples, reuse it directly. */
   pendingFinal: boolean;
+  pendingFinalTrimmed?: boolean;
   /** Samples inherited from a previous speaker via carry-forward */
   carryForwardSamples: number;
   /** Generation counter — incremented on full reset to detect stale responses */
@@ -366,14 +367,27 @@ export class GmeetCompatibleBuffer {
       return false;
     }
 
-    // Segmentation closed this buffer while this request was in flight: the
-    // text covers the pre-trim window (may include the next segment's audio).
-    // Discard it and submit the owned audio as the final window.
+    // Segmentation closed this buffer while this request was in flight:
+    // if untrimmed and this request already covers the entire buffer, finalize directly
+    // instead of firing a duplicate ASR call on identical audio; otherwise resubmit.
     if (buffer.pendingFinal) {
+      const wasTrimmed = buffer.pendingFinalTrimmed === true;
       buffer.pendingFinal = false;
+      buffer.pendingFinalTrimmed = false;
       if (this.unconfirmedSamples(buffer) === 0) {
         this.fullReset(buffer);
         return false;
+      }
+      const trimmedText = (transcript || '').trim();
+      const fullCover = !wasTrimmed
+        && buffer.submittedEndSample !== undefined
+        && buffer.submittedEndSample === buffer.totalSamples
+        && buffer.totalSamples / this.sampleRate <= this.maxBufferDuration;
+      if (fullCover && trimmedText && !this.isHallucination(trimmedText)) {
+        buffer.idleSubmitted = true;
+        buffer.capCutSample = buffer.submittedEndSample;
+        this.finishCappedWindow(buffer, trimmedText);
+        return true;
       }
       buffer.idleSubmitted = true;
       this.log(`[SpeakerStreams] Final resubmit for "${buffer.speakerName}" after deferred close (${(this.unconfirmedSamples(buffer) / this.sampleRate).toFixed(1)}s audio)`);
@@ -655,6 +669,7 @@ export class GmeetCompatibleBuffer {
         // transcript holes). Instead: when the response lands, its text is
         // discarded and the owned audio resubmitted as the final window.
         buffer.pendingFinal = true;
+        buffer.pendingFinalTrimmed = trimAtMs !== undefined;
         this.log(`[SpeakerStreams] Close while in-flight for "${buffer.speakerName}" — finalize deferred to response (${unconfirmedSec.toFixed(1)}s audio held)`);
         return;
       }
@@ -1047,6 +1062,7 @@ export class GmeetCompatibleBuffer {
     buffer.lastAudioTimestamp = this.now();
     buffer.idleSubmitted = false;
     buffer.pendingFinal = false;
+    buffer.pendingFinalTrimmed = false;
     buffer.carryForwardSamples = 0;
     buffer.submittedEndSample = undefined;
     buffer.capCutSample = undefined;

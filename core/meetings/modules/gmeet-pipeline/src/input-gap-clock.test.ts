@@ -22,6 +22,7 @@
  *   tsx src/input-gap-clock.test.ts
  */
 import { SpeakerStreamManager } from './speaker-streams.js';
+import { createGmeetPipeline } from './gmeet-pipeline.js';
 import { setLogger } from './log.js';
 
 let checks = 0;
@@ -113,6 +114,157 @@ function harness(config?: { callbackStampedFrames?: boolean }) {
   for (let k = 0; k < 40; k++) mgr.feedAudio(SID, speech(), t0 + k * 2 * FRAME_MS);
   ok(submitted.length > 0, `without the flag the sample-count comparison is unchanged (${submitted.length} detach(es) on the same stamps)`);
   mgr.removeAll();
+}
+
+// ── Scenario 5 (P0.3): detached idle stretch delivers its response after reset ──────────────
+// A >2 s gap detaches the old stretch and resets the live buffer immediately. The detached submit
+// must expose the snapshot's startMs/isFinal/seq synchronously, NOT poison the live buffer's
+// in-flight request, and emit the detached text under the old timestamp when its response arrives.
+{
+  const mgr = new SpeakerStreamManager(ZOOM);
+  const SID = 'ch-8:1';
+  const reqs: Array<{ seq: number | undefined; startMs: number; isFinal: boolean; detached: boolean; len: number }> = [];
+  const confirmed: Array<{ text: string; startMs: number; endMs: number; lang?: string; id: string }> = [];
+  mgr.onSegmentReady = (id, _name, audio) => {
+    const seq = mgr.getActiveRequestSeq(id);
+    reqs.push({
+      seq,
+      startMs: mgr.getBufferStartMs(id),
+      isFinal: mgr.isFinalSubmission(id),
+      detached: seq !== undefined && mgr.isDetachedRequest(id, seq),
+      len: audio.length,
+    });
+  };
+  mgr.onSegmentConfirmed = (_id, _name, text, startMs, endMs, id, lang) => {
+    confirmed.push({ text, startMs, endMs, lang, id });
+  };
+  mgr.addSpeaker(SID, 'Speaker');
+  const t0 = 1_800_000_000_000;
+  for (let k = 0; k < 4; k++) mgr.feedAudio(SID, speech(), t0 + k * FRAME_MS);
+  const t1 = t0 + 4 * FRAME_MS + 3000;
+  mgr.feedAudio(SID, speech(), t1);
+  ok(reqs.length === 1 && reqs[0].detached && reqs[0].isFinal && reqs[0].startMs === t0 && reqs[0].seq !== undefined,
+    `detached idle submit exposes snapshot seq/startMs/isFinal (${JSON.stringify(reqs[0])})`);
+
+  // Start a concurrent live submission on the new stretch before the detached one returns.
+  mgr.feedAudio(SID, speech(), t1 + FRAME_MS);
+  await mgr.flushSpeaker(SID, true);
+  ok(reqs.length === 2 && !reqs[1].detached && reqs[1].startMs === t1 && reqs[1].seq !== reqs[0].seq,
+    `live stretch submits independently while detached request is in flight (${JSON.stringify(reqs[1])})`);
+  ok(mgr.isCurrentRequest(SID, reqs[0].seq!), 'detached request stays current until resolved');
+
+  const okDetached = mgr.handleTranscriptionResult(SID, 'first stretch before gap', undefined, undefined, 'vi', reqs[0].seq);
+  const okLive = mgr.handleTranscriptionResult(SID, 'second stretch after gap', undefined, undefined, 'vi', reqs[1].seq);
+  ok(okDetached && okLive, `both detached and live responses accepted (${okDetached}, ${okLive})`);
+  ok(confirmed.length === 2
+      && confirmed[0].text === 'first stretch before gap' && confirmed[0].startMs === t0
+      && confirmed[1].text === 'second stretch after gap' && confirmed[1].startMs === t1
+      && confirmed[0].id !== confirmed[1].id,
+    `both stretches emitted with truthful timestamps and distinct ids (${JSON.stringify(confirmed)})`);
+  ok(!mgr.isCurrentRequest(SID, reqs[0].seq!), 'detached request is untracked after resolution');
+  mgr.removeAll();
+}
+
+// ── Scenario 6 (P0.3): detached IN-FLIGHT stretch (full-cover AND partial-cover) ──────────────
+{
+  // 6a: full-cover in-flight request resolves after gap → emitted instead of dropped.
+  const mgr = new SpeakerStreamManager(ZOOM);
+  const SID = 'ch-9:1';
+  const reqSeqs: number[] = [];
+  const confirmed: Array<{ text: string; startMs: number }> = [];
+  mgr.onSegmentReady = (id) => { reqSeqs.push(mgr.getActiveRequestSeq(id)!); };
+  mgr.onSegmentConfirmed = (_id, _name, text, startMs) => confirmed.push({ text, startMs });
+  mgr.addSpeaker(SID, 'Speaker');
+  const t0 = 1_800_000_010_000;
+  for (let k = 0; k < 2; k++) mgr.feedAudio(SID, speech(), t0 + k * FRAME_MS);
+  mgr.requestEarlySubmit(SID);
+  mgr.feedAudio(SID, speech(), t0 + 2 * FRAME_MS + 3500);
+  ok(mgr.isDetachedRequest(SID, reqSeqs[0]), 'in-flight request moved to detached tracking on gap');
+  ok(mgr.handleTranscriptionResult(SID, 'covered in flight', undefined, undefined, 'vi', reqSeqs[0]),
+    'full-cover detached in-flight response accepted');
+  ok(confirmed.length === 1 && confirmed[0].text === 'covered in flight' && confirmed[0].startMs === t0 && reqSeqs.length === 1,
+    `full-cover detached in-flight response emitted without extra resubmit (${JSON.stringify(confirmed)})`);
+  mgr.removeAll();
+
+  // 6b: partial-cover in-flight request (extra frame fed before gap) → resubmits full detached tail once.
+  const mgr2 = new SpeakerStreamManager(ZOOM);
+  const SID2 = 'ch-10:1';
+  const reqs2: Array<{ seq: number; len: number }> = [];
+  const confirmed2: string[] = [];
+  mgr2.onSegmentReady = (id, _n, audio) => reqs2.push({ seq: mgr2.getActiveRequestSeq(id)!, len: audio.length });
+  mgr2.onSegmentConfirmed = (_id, _n, text) => confirmed2.push(text);
+  mgr2.addSpeaker(SID2, 'Speaker');
+  mgr2.feedAudio(SID2, speech(), t0);
+  mgr2.requestEarlySubmit(SID2);
+  mgr2.feedAudio(SID2, speech(), t0 + FRAME_MS);
+  mgr2.feedAudio(SID2, speech(), t0 + 2 * FRAME_MS + 3500);
+  mgr2.handleTranscriptionResult(SID2, 'partial draft', undefined, undefined, 'vi', reqs2[0].seq);
+  ok(reqs2.length === 2 && reqs2[1].len === 2 * FRAME,
+    `partial detached in-flight triggers one final resubmit covering all 2 frames (${JSON.stringify(reqs2)})`);
+  mgr2.handleTranscriptionResult(SID2, 'full detached stretch', undefined, undefined, 'vi', reqs2[1].seq);
+  ok(confirmed2.length === 1 && confirmed2[0] === 'full detached stretch',
+    `partial detached resubmit emits full text (${JSON.stringify(confirmed2)})`);
+  mgr2.removeAll();
+}
+
+// ── Scenario 7 (P0.3): legacy caller omitting expectedRequestSeq & removeSpeaker cleanup ──────
+{
+  const mgr = new SpeakerStreamManager(ZOOM);
+  const SID = 'ch-11:1';
+  const confirmed: string[] = [];
+  mgr.onSegmentReady = () => {};
+  mgr.onSegmentConfirmed = (_id, _n, text) => confirmed.push(text);
+  mgr.addSpeaker(SID, 'Speaker');
+  const t0 = 1_800_000_020_000;
+  mgr.feedAudio(SID, speech(), t0);
+  mgr.feedAudio(SID, speech(), t0 + FRAME_MS + 3000);
+  ok(mgr.handleTranscriptionResult(SID, 'legacy fifo emit'), 'legacy call without expectedRequestSeq routes to detached FIFO');
+  ok(confirmed.length === 1 && confirmed[0] === 'legacy fifo emit', 'legacy FIFO emit published detached text');
+  mgr.removeSpeaker(SID);
+}
+
+// ── Scenario 8 (P0.3): end-to-end through createGmeetPipeline ────────────────────────────────
+// When a >2 s gap detaches audio inside an open turn, createGmeetPipeline must preserve the
+// detached request through settle(), omit live `timing.stream` for detached submits, and publish
+// both pre-gap and post-gap stretches cleanly.
+{
+  const published: Array<{ text: string; start: number; end: number; completed: boolean }> = [];
+  const seenStreams: Array<unknown> = [];
+  const resolvers: Array<(text: string) => void> = [];
+  const pipeline = createGmeetPipeline({
+    onsetGapMs: 5000,
+    onStreamAudio: () => {},
+    config: { submitInterval: 60, minAudioDuration: 2 },
+    transcribe: (_pcm, _prompt, timing) => {
+      seenStreams.push(timing?.stream);
+      return new Promise((resolve) => {
+        resolvers.push((text) => resolve({ text, language: 'vi', duration: 1, segments: [{ text, start: 0, end: 1 }] }));
+      });
+    },
+    sink: {
+      segment(s) { published.push({ text: s.text, start: s.start, end: s.end, completed: s.completed }); },
+      draft() {},
+      async finalize() {},
+    },
+  });
+  const t0 = 1_800_000_050_000;
+  pipeline.feedAudio(0, 'Alice', speech(), t0, 'p1', 0);
+  pipeline.feedAudio(0, 'Alice', speech(), t0 + FRAME_MS, 'p1', FRAME);
+  // 3 s clock jump inside the same turn triggers input-gap detach → submits detached stretch.
+  pipeline.feedAudio(0, 'Alice', speech(), t0 + 2 * FRAME_MS + 3000, 'p1', 2 * FRAME);
+  ok(resolvers.length === 1 && seenStreams[0] === undefined,
+    `createGmeetPipeline detached submit fires without live timing.stream (reqs=${resolvers.length}, stream=${JSON.stringify(seenStreams[0])})`);
+  const flushing = pipeline.flush();
+  ok(resolvers.length === 2 && seenStreams[1] !== undefined,
+    `createGmeetPipeline flush submits post-gap live stretch independently (reqs=${resolvers.length})`);
+  resolvers[0]('before gap text');
+  resolvers[1]('after gap text');
+  await flushing;
+  await pipeline.dispose();
+  ok(published.length === 2
+      && published.some((s) => s.text === 'before gap text' && Math.abs(s.start - t0 / 1000) < 0.01)
+      && published.some((s) => s.text === 'after gap text' && s.start > (t0 + 3000) / 1000),
+    `createGmeetPipeline publishes both detached and post-gap stretches (${JSON.stringify(published)})`);
 }
 
 console.log(`\n✅ input-gap-clock: ${checks} checks passed`);

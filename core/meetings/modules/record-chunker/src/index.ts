@@ -360,11 +360,14 @@ function scanMediaElements(strictOnly = false): HTMLMediaElement[] {
  * Find active media elements (or passive hook fallback streams) that expose audio.
  * Two-pass DOM (strict → relaxed), then passive hook fallback after native grace window.
  */
-async function findAudioSources(retries = 5, delay = 2000): Promise<{
+async function findAudioSources(retries = 40, delay = 250): Promise<{
   elements: HTMLMediaElement[];
   fallbackStreams: MediaStream[];
 }> {
-  const nativeGraceAttempts = Math.min(2, Math.max(1, retries - 1));
+  const nativeGraceAttempts = Math.min(
+    Math.max(1, Math.min(3, Math.ceil(750 / Math.max(1, delay)))),
+    Math.max(1, retries - 1),
+  );
   for (let i = 0; i < retries; i++) {
     const all = queryAllMediaElementsDeep();
     let els = all.filter((el: any) =>
@@ -531,7 +534,7 @@ export interface CreateRecordingTapOptions extends RecordingTapOptions {
   stream?: MediaStream;
   /** Interval (ms) to rescan for newly created/rotated media elements when combining page audio. Default 2000. */
   rescanMs?: number;
-  /** Retry delay (ms) while waiting for initial audio elements / fallback streams. Default 2000. */
+  /** Retry delay (ms) while waiting for initial audio elements / fallback streams. Default 250. */
   findDelayMs?: number;
 }
 
@@ -556,7 +559,9 @@ export function createRecordingTap(opts: CreateRecordingTapOptions): RecordingTa
       starting = (async () => {
         let stream = opts.stream;
         if (!stream) {
-          const { elements, fallbackStreams } = await findAudioSources(5, opts.findDelayMs ?? 2000);
+          const delay = opts.findDelayMs ?? 250;
+          const retries = opts.findDelayMs !== undefined ? 5 : 40;
+          const { elements, fallbackStreams } = await findAudioSources(retries, delay);
           if (elements.length === 0 && fallbackStreams.length === 0) {
             blog("[record-chunker] no media elements — cannot record");
             return;

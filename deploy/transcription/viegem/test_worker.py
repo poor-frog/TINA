@@ -22,6 +22,7 @@ from engine import (
     merge_micro_gaps,
     split_long_speech_ranges,
     group_speech_spans,
+    snap_cut_to_blank,
     load_custom_words,
     configure_cpu_runtime,
 )
@@ -204,6 +205,76 @@ class EngineTests(unittest.TestCase):
         groups = group_speech_spans(intervals, max_span_sec=10.0, max_gap_sec=2.0)
         self.assertEqual(groups, [[(0, 4 * sr), (5 * sr, 9 * sr)], [(10 * sr, 12 * sr)]])
 
+    def test_group_speech_spans_defaults_to_30s_independent_of_max_segment_sec(self):
+        sr = 16000
+        # Two contiguous split segments totaling 14s must share ONE encoder pass by default even
+        # when TINA_VIEGEM_MAX_SEGMENT_SEC=10, and invalid env strings fall back cleanly.
+        intervals = [(0, int(8.4 * sr)), (int(8.4 * sr), 14 * sr)]
+        with patch.dict('os.environ', {'TINA_VIEGEM_MAX_SEGMENT_SEC': '10'}, clear=True):
+            self.assertEqual(group_speech_spans(intervals), [intervals])
+        with patch.dict('os.environ', {'TINA_VIEGEM_MAX_SEGMENT_SEC': 'bad', 'TINA_VIEGEM_MAX_SPAN_SEC': 'nope', 'TINA_VIEGEM_MAX_SPAN_GAP_SEC': 'nan'}, clear=True):
+            self.assertEqual(group_speech_spans(intervals), [[iv] for iv in intervals])
+        with patch.dict('os.environ', {'TINA_VIEGEM_MAX_SEGMENT_SEC': 'bad', 'TINA_VIEGEM_MAX_SPAN_SEC': 'nope'}, clear=True):
+            self.assertEqual(group_speech_spans(intervals), [intervals])
+            self.assertEqual(len(split_long_speech_ranges(np.full(14 * sr, 0.2, dtype=np.float32), [(0, 14 * sr)])), 2)
+
+    def test_split_long_speech_ranges_prefers_original_vad_boundaries_over_energy_dip(self):
+        sr = 16000
+        pcm = np.full(15 * sr, 0.25, dtype=np.float32)
+        # Raw energy dip at 8.0s vs original FSMN-VAD boundary at 8.42s (merged by merge_micro_gaps).
+        pcm[int(7.92 * sr):int(8.08 * sr)] = 0.001
+        vad_cut = int(8.42 * sr)
+        cuts_12 = split_long_speech_ranges(pcm[:12 * sr], [(0, 12 * sr)], max_segment_sec=10.0, preferred_cuts=[vad_cut])
+        cuts_15 = split_long_speech_ranges(pcm, [(0, 15 * sr)], max_segment_sec=10.0, preferred_cuts=[vad_cut])
+        self.assertEqual(cuts_12, [(0, vad_cut), (vad_cut, 12 * sr)])
+        self.assertEqual(cuts_15[0], (0, vad_cut))
+
+        # When two VAD boundaries fall inside [6s, 10s], choose the quieter one.
+        quiet_cut = int(9.1 * sr)
+        pcm[quiet_cut - 1000:quiet_cut + 1000] = 0.0005
+        cuts_two = split_long_speech_ranges(pcm, [(0, 15 * sr)], max_segment_sec=10.0, preferred_cuts=[vad_cut, quiet_cut])
+        self.assertEqual(cuts_two[0], (0, quiet_cut))
+
+    def test_encode_segments_snaps_contiguous_split_to_ctc_blank_and_aligns_timestamp(self):
+        sr = 16000
+        vad = Mock()
+        # 12s speech split into [0..8.4s] and [8.4..12.0s] by FSMN-VAD (0ms gap, merged then split at 8.4s).
+        vad.generate.return_value = [{'value': [[0, 8400], [8400, 12000]]}]
+        engine = VieGemEngine.__new__(VieGemEngine)
+        engine.vad = vad
+        calls = []
+
+        # 25 fps -> 300 frames for 12s; nominal cut at 8.4s = frame 210.
+        # Put a speech token spike at frame 210 (blank logprob -5.0) and a clean blank at frame 213 (-0.01).
+        def fake_probs(seg):
+            calls.append(len(seg))
+            n = len(seg) // 640
+            probs = np.full((n, 4), -5.0, dtype=np.float32)
+            probs[:, 1] = -0.02
+            probs[213, 0] = -0.01
+            probs[213, 1] = -5.0
+            return probs
+
+        engine.probabilities = fake_probs
+        pcm = np.full(12 * sr, 0.2, dtype=np.float32)
+        with patch.dict('os.environ', {}, clear=True):
+            encoded = engine.encode_segments(pcm, silence_ms=500)
+        # Encoded in ONE single pass (default max_span_sec=30 > 12s).
+        self.assertEqual(calls, [12 * sr])
+        self.assertEqual(len(encoded), 2)
+        self.assertEqual(len(encoded[0][2]), 213)
+        self.assertEqual(len(encoded[1][2]), 300 - 213)
+        expected_sample = round(213 * (12 * sr) / 300)
+        self.assertEqual(encoded[0][1], expected_sample)
+        self.assertEqual(encoded[1][0], expected_sample)
+
+        # Already strongly blank nominal frame stays untouched; single-column arrays stay untouched.
+        blank_probs = np.full((10, 4), -5.0, dtype=np.float32)
+        blank_probs[5, 0] = -0.02
+        blank_probs[7, 0] = -0.001
+        self.assertEqual(snap_cut_to_blank(blank_probs, 5, 1, 9), 5)
+        self.assertEqual(snap_cut_to_blank(np.arange(10, dtype=np.float32)[:, None], 5, 1, 9), 5)
+
     def test_custom_words_excludes_vietnamese_collisions_and_dead_punctuated_tokens(self):
         words = set(load_custom_words())
         self.assertIn('kubernetes', words)
@@ -259,6 +330,10 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
                 response = await post(model='5CD-AI/VieGem-ASR', language=language, response_format='verbose_json')
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.json()['language'], language if language != 'auto' else 'unknown')
+            # P2.1: whitespace-padded language hint must strip consistently on both validation and echo.
+            padded = await post(model='5CD-AI/VieGem-ASR', language=' vi ', response_format='verbose_json')
+            self.assertEqual(padded.status_code, 200)
+            self.assertEqual(padded.json()['language'], 'vi')
             self.assertEqual((await post(model='unknown')).status_code, 400)
             self.assertEqual((await post(language='ja')).status_code, 422)
             with patch.object(app.state, 'max_bytes', 100):
@@ -354,6 +429,45 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
             recent = (await client.get('/status')).json()['recent']
             self.assertEqual([row['priority'] for row in recent[:3]].count('high'), 1)
             self.assertEqual([row['priority'] for row in recent[:3]].count('normal'), 2)
+
+    async def test_split_pipeline_skips_kenlm_decode_when_client_disconnects_after_encode(self):
+        from starlette.requests import Request
+        decode_calls = []
+        disconnected = {'flag': False}
+
+        class FakeSplitEngine:
+            def prepare_audio(self, content):
+                return np.full(16000, .1, dtype=np.float32), 1.0, True
+
+            def encode_segments(self, pcm, silence_ms=500):
+                disconnected['flag'] = True
+                return [(0, 16000, 'probs')]
+
+            def decode_segments(self, encoded, duration):
+                decode_calls.append(encoded)
+                return {'text': 'should not run', 'duration': duration, 'segments': []}
+
+        app = create_app(model_id='5CD-AI/VieGem-ASR', name='VieGem + KenLM', prefix='TINA_VIEGEM',
+                         default_directory=Path('.'), load_engine=lambda _: FakeSplitEngine(),
+                         device='cpu', decoder='pytorch-ctc-kenlm', languages=('vi', 'en'), capacity=4)
+        app.state.token = 'private-test-token' * 3
+        app.state.engine = FakeSplitEngine()
+        app.state.lock = asyncio.Semaphore(1)
+        app.state.requests = 0
+        app.state.metrics = AsrMetrics()
+
+        async def fake_is_disconnected(self):
+            return disconnected['flag']
+
+        with patch.object(Request, 'is_disconnected', fake_is_disconnected):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+                resp = await client.post('/v1/audio/transcriptions',
+                                         headers={'Authorization': 'Bearer ' + app.state.token},
+                                         files={'file': ('a.wav', wav(np.full(16000, .1)))})
+        self.assertEqual(resp.status_code, 499)
+        self.assertEqual(decode_calls, [])
+        self.assertFalse(app.state.lock.locked())
+        self.assertEqual(app.state.requests, 0)
 
 
 class DrainTests(unittest.IsolatedAsyncioTestCase):

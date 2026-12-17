@@ -4,7 +4,7 @@ export type NoiseState = 'off' | 'starting' | 'low' | 'failed';
 export interface NoiseFrame { channel:number; pcm:Float32Array; stamp:number; participant?:string|null; startSample?:number }
 interface Worker { send(value:object):boolean; close():void }
 type Event = {ready?:boolean;seq?:number;audio?:string};
-export type NoiseFactory = (event:(value:Event)=>void, failed:()=>void) => Worker;
+export type NoiseFactory = (event:(value:Event)=>void, failed:(permanent?:boolean)=>void) => Worker;
 
 /** Private LiveKit audio preprocessing. Credentials travel in handshake headers, never URL query. */
 export function livekitNoiseFactory(base:string,token:string):NoiseFactory {
@@ -13,8 +13,9 @@ export function livekitNoiseFactory(base:string,token:string):NoiseFactory {
     const socket=new WebSocket(url,['tina-audio-v1','cap.'+token]);
     let closed=false;const queued:string[]=[];
     const close=()=>{if(closed)return;closed=true;queued.length=0;try{socket.close();}catch{/* ignore */}};
-    const fail=()=>{if(!closed){close();failed();}};
-    socket.addEventListener('error',fail);socket.addEventListener('close',fail);
+    const fail=(permanent=false)=>{if(!closed){close();failed(permanent);}};
+    socket.addEventListener('error',()=>fail(false));
+    socket.addEventListener('close',(ev:any)=>fail(ev?.code===1008));
     socket.addEventListener('open',()=>{
       if(closed)return;
       try{for(const line of queued)socket.send(line);queued.length=0;}catch{fail();}
@@ -85,21 +86,22 @@ export class NoiseSuppressor {
   private timer?:ReturnType<typeof setInterval>;
   private finish?:()=>void;
   private pending=new Map<number,{frame:NoiseFrame;deliver:(pcm:Float32Array)=>void;at:number;flushed?:boolean}>();
+  private channelOrder=new Map<number,number[]>();
   constructor(private factory:NoiseFactory=nativeNoiseWorker,
     private log:(state:NoiseState)=>void=state=>console.log(JSON.stringify({type:'noise_suppression',state,at_ms:Date.now()})),
     private frameTimeoutMs=1500, private startupTimeoutMs=5000){}
   private mode(state:NoiseState){if(this.state!==state){this.state=state;try{this.log(state);}catch{ /* Metrics cannot block audio. */ }}}
-  private drain(state:NoiseState){
-    this.retryAt=state==='failed'?Date.now()+5000:0;
+  private drain(state:NoiseState, permanent=false){
+    this.retryAt=state==='failed'?(permanent?Number.POSITIVE_INFINITY:Date.now()+5000):0;
     this.generation++;this.worker?.close();this.worker=undefined;clearInterval(this.timer);this.mode(state);
-    const frames=[...this.pending.values()];this.pending.clear();
+    const frames=[...this.pending.values()];this.pending.clear();this.channelOrder.clear();
     for(const item of frames){try{item.deliver(item.frame.pcm);}catch{console.error('[bot] audio delivery failed');}}
     this.finish?.();this.finish=undefined;
   }
   setEnabled(enabled:boolean){
     if(enabled===this.enabled)return;
     this.enabled=enabled;
-    if(!enabled)this.drain('off');else this.mode('starting');
+    if(!enabled)this.drain('off');else {this.retryAt=0;this.mode('starting');}
   }
   feed(frame:NoiseFrame,deliver:(pcm:Float32Array)=>void){
     if(!this.enabled||this.state==='failed'&&Date.now()<this.retryAt){deliver(frame.pcm);return;}
@@ -122,15 +124,17 @@ export class NoiseSuppressor {
         if(bytes.length!==item.frame.pcm.byteLength){this.drain('failed');return;}
         const pcm=new Float32Array(bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength));
         if(!pcm.every(Number.isFinite)){this.drain('failed');return;}
-        // The native worker emits complete original frames in source order on each channel.
-        const previous=[...this.pending.values()].find(row=>row.frame.channel===item.frame.channel);
-        if(previous!==item){this.drain('failed');return;}
+        // The native worker emits complete original frames in source order on each channel (O(1) FIFO check).
+        const chQueue=this.channelOrder.get(item.frame.channel);
+        if(!chQueue||chQueue[0]!==event.seq!){this.drain('failed');return;}
+        chQueue.shift();
+        if(!chQueue.length)this.channelOrder.delete(item.frame.channel);
         this.pending.delete(event.seq!);item.deliver(pcm);
         if(!this.pending.size){this.finish?.();this.finish=undefined;}
-      },()=>{
+      },(permanent)=>{
         if(generation!==this.generation)return;
         if(this.closing){this.finish?.();this.finish=undefined;return;}
-        this.drain('failed');
+        this.drain('failed',Boolean(permanent));
       }); }
       catch { this.drain('failed');deliver(frame.pcm);return; }
       const tickMs=Math.min(100,Math.max(15,Math.floor(this.frameTimeoutMs/4)));
@@ -164,6 +168,8 @@ export class NoiseSuppressor {
     }
     if(this.pending.size>=64){this.drain('failed');deliver(frame.pcm);return;}
     const seq=++this.seq;this.pending.set(seq,{frame,deliver,at:Date.now()});
+    const chQueue=this.channelOrder.get(frame.channel);
+    if(chQueue)chQueue.push(seq);else this.channelOrder.set(frame.channel,[seq]);
     try { if(!this.worker.send({type:'audio',seq,channel:frame.channel,stamp:frame.stamp,startSample:frame.startSample,
       participant:typeof frame.participant==='string'&&frame.participant.length<=512?frame.participant:null,
       audio:Buffer.from(frame.pcm.buffer,frame.pcm.byteOffset,frame.pcm.byteLength).toString('base64')}))this.drain('failed'); }

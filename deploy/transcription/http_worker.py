@@ -117,6 +117,8 @@ async def infer(request, content, silence_ms):
             state.lock.release()
             acquired = False
             _notify_lock_waiters(state)
+            if await request.is_disconnected():
+                raise HTTPException(499, 'Client disconnected before decode')
             # Shield native C++ KenLM decode too so /internal/drain & capacity wait until the thread exits.
             worker = asyncio.create_task(asyncio.to_thread(state.engine.decode_segments, encoded, audio_dur))
             result = await asyncio.shield(worker)
@@ -297,7 +299,8 @@ def create_app(*, model_id, name, prefix, default_directory, load_engine, device
         # Legacy Custom endpoint callers send whisper-1; this is only a compatibility alias.
         if model not in ('custom', 'whisper-1', model_id):
             raise HTTPException(400, f'This endpoint serves {name}')
-        if language and language.strip().lower() not in (*languages, 'vietnamese', 'auto'):
+        norm_language = language.strip().lower() if language else ''
+        if norm_language and norm_language not in (*languages, 'vietnamese', 'auto'):
             raise HTTPException(422, f'{name} does not support the requested language')
         if response_format not in ('json', 'verbose_json', 'text'):
             raise HTTPException(422, 'Unsupported response format')
@@ -322,6 +325,7 @@ def create_app(*, model_id, name, prefix, default_directory, load_engine, device
             return PlainTextResponse(result['text'])
         if response_format == 'verbose_json':
             # Echo an explicit caller hint; these workers do not detect language.
-            return {'task': 'transcribe', 'language': ('vi' if language.lower() == 'vietnamese' else language.lower()) if language and language.lower() in (*languages, 'vietnamese') else 'unknown', **result}
+            echoed = ('vi' if norm_language == 'vietnamese' else norm_language) if norm_language in (*languages, 'vietnamese') else 'unknown'
+            return {'task': 'transcribe', 'language': echoed, **result}
         return {'text': result['text']}
     return app

@@ -88,6 +88,9 @@ export interface TranscriptionClientConfig {
    *  (Groq, vLLM, gateways) need their served name; the bundled unit ignores it (its model is
    *  the unit's own MODEL_SIZE). Default: "whisper-1". */
   model?: string;
+  /** Whether the target backend uses continuity `prompt` context. Default: true. Set false for
+   *  CTC-only workers (e.g. VieGem / Gipformer) to avoid sending unused prompt text every request. */
+  supportsPrompt?: boolean;
 }
 
 /** The STT boundary's FAILURE vocabulary (P5 + P18: an adapter must translate the
@@ -192,6 +195,7 @@ export class TranscriptionClient {
   private maxSpeechDurationSec: number | undefined;
   private minSilenceDurationMs: number | undefined;
   private model: string;
+  private supportsPrompt: boolean;
   private responseFormat: 'verbose_json' | 'json' = 'verbose_json';
   private source: string;
   constructor(config: TranscriptionClientConfig) {
@@ -214,6 +218,7 @@ export class TranscriptionClient {
     this.maxSpeechDurationSec = config.maxSpeechDurationSec;
     this.minSilenceDurationMs = config.minSilenceDurationMs;
     this.model = config.model ?? 'whisper-1';
+    this.supportsPrompt = config.supportsPrompt ?? true;
   }
 
   /**
@@ -408,9 +413,10 @@ export class TranscriptionClient {
     const signal = timing?.signal ? AbortSignal.any([controller.signal, timing.signal]) : controller.signal;
 
     try {
+      const effectivePrompt = this.supportsPrompt ? prompt : undefined;
       const fields:Record<string,string>={model:this.model,response_format:responseFormat,timestamp_granularities:'word'};
       if(language)fields.language=language;
-      if(prompt)fields.prompt=prompt;
+      if(effectivePrompt)fields.prompt=effectivePrompt;
       if(this.maxSpeechDurationSec!==undefined)fields.max_speech_duration_s=String(this.maxSpeechDurationSec);
       if(this.minSilenceDurationMs!==undefined)fields.min_silence_duration_ms=String(this.minSilenceDurationMs);
       let response: Response | undefined;
@@ -428,7 +434,7 @@ export class TranscriptionClient {
         if (signal.aborted) {
           throw Object.assign(new Error('ASR cancelled'), { name: 'AbortError' });
         }
-        const body = this.buildMultipartBody(boundary, getWav(), responseFormat, language, prompt);
+        const body = this.buildMultipartBody(boundary, getWav(), responseFormat, language, effectivePrompt);
         response = await fetch(this.serviceUrl, {
           method: 'POST',
           headers,

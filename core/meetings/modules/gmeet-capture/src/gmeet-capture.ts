@@ -35,8 +35,8 @@ export interface GmeetCaptureOptions {
   bufferSize?: number;         // 1024 (64 ms) or default 4096 (256 ms), at 16 kHz
   silenceThreshold?: number;   // optional legacy peak gate; default uses RMS 0.0001
   rescanMs?: number;           // default 15000 — discover late joiners
-  findRetries?: number;        // default 10
-  findDelayMs?: number;        // default 2000
+  findRetries?: number;        // default 40 (~10 s max wait at 250 ms poll)
+  findDelayMs?: number;        // default 250
 }
 
 export interface GmeetCapture {
@@ -51,8 +51,8 @@ export function createGmeetCapture(opts: GmeetCaptureOptions): GmeetCapture {
   const SR = opts.targetSampleRate ?? 16000;
   const SILENCE = opts.silenceThreshold;
   const RESCAN = opts.rescanMs ?? 15000;
-  const FIND_RETRIES = opts.findRetries ?? 10;
-  const FIND_DELAY = opts.findDelayMs ?? 2000;
+  const FIND_DELAY = opts.findDelayMs ?? 250;
+  const FIND_RETRIES = opts.findRetries ?? 40;
 
   let running = false;
   let runGen = 0;
@@ -319,10 +319,13 @@ export function createGmeetCapture(opts: GmeetCaptureOptions): GmeetCapture {
       activeSource = 'none';
       loggedRescanZeroProbe = false;
 
-      // Give native DOM <audio> elements a brief grace window first (classic Meet creates them in ~100ms).
-      // Once the grace window elapses with 0 DOM elements, accept passive hook fallbacks immediately
-      // (detached new Audio() → WebAudio destination tee → RTCPeerConnection tracks).
-      const nativeGraceAttempts = Math.min(2, Math.max(1, FIND_RETRIES - 1));
+      // Give native DOM <audio> elements a brief grace window (~750 ms at the 250 ms default poll;
+      // classic Meet creates them in ~100 ms). Once the grace window elapses with 0 DOM elements,
+      // accept passive hook fallbacks immediately (detached new Audio() → WebAudio tee → RTC).
+      const nativeGraceAttempts = Math.min(
+        Math.max(1, Math.min(3, Math.ceil(750 / Math.max(1, FIND_DELAY)))),
+        Math.max(1, FIND_RETRIES - 1),
+      );
       let mediaElements: HTMLMediaElement[] = [];
       let fallbackStreams: MediaStream[] = [];
       let fallbackSource: Exclude<GmeetAudioSourceKind, 'dom'> = 'none';

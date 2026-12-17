@@ -36,8 +36,19 @@ class TinaPcmCapture extends AudioWorkletProcessor {
   }
   process(inputs) {
     const ch = inputs[0] && inputs[0][0];
-    if (!ch) {this._n=0;return true;}
-    if(this._endFrame!==undefined && this._endFrame!==currentFrame)this._n=0;
+    if (!ch) {
+      if (this._n > 0) {
+        const partial = this._buf.slice(0, this._n); this._n = 0;
+        this.port.postMessage({pcm:partial,startFrame:this._startFrame},[partial.buffer]);
+      }
+      return true;
+    }
+    if(this._endFrame!==undefined && this._endFrame!==currentFrame) {
+      if (this._n > 0) {
+        const partial = this._buf.slice(0, this._n); this._n = 0;
+        this.port.postMessage({pcm:partial,startFrame:this._startFrame},[partial.buffer]);
+      }
+    }
     this._endFrame=currentFrame+ch.length;
     for (let i = 0; i < ch.length; i++) {
       if(this._n===0)this._startFrame=currentFrame+i;
@@ -100,6 +111,7 @@ export async function createPcmCaptureNode(
   const epochMs=Date.now()-ctx.currentTime*1000;
   const performanceEpochMs = Date.now() - performance.now();
   let firstFrame:number|undefined;
+  let lastCaptureMs:number|undefined;
   node.port.onmessage = (e:MessageEvent) => {
     if(e.data instanceof Float32Array) {onPcm(e.data);return;} // old worklet during extension reload
     const {pcm,startFrame}=e.data ?? {};
@@ -110,11 +122,17 @@ export async function createPcmCaptureNode(
     const contextTime = output?.contextTime ?? 0;
     const performanceTime = output?.performanceTime ?? 0;
     // AudioContext time can drift or pause relative to the wall clock. Correlate the
-    // source sample with the device clock while preserving delayed frame timestamps.
-    const captureMs = Number.isFinite(contextTime) && contextTime > 0
+    // source sample with the device clock while preserving delayed frame timestamps,
+    // and clamp monotonically so brief getOutputTimestamp() regressions cannot reverse
+    // downstream capture clocks (AudioWindows / Silero VAD).
+    let captureMs = Number.isFinite(contextTime) && contextTime > 0
       && Number.isFinite(performanceTime) && performanceTime > 0
       ? performanceEpochMs + performanceTime + (frameTime - contextTime) * 1000
       : epochMs + frameTime * 1000;
+    if (lastCaptureMs !== undefined && captureMs < lastCaptureMs) {
+      captureMs = lastCaptureMs;
+    }
+    lastCaptureMs = captureMs;
     onPcm(pcm,{startSample:startFrame-firstFrame,captureMs});
   };
   return node;

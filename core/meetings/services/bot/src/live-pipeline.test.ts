@@ -124,22 +124,55 @@ async function main(): Promise<void> {
     check('happy: stop stopped engine', engine.stops === 1);
   }
 
-  // Stop during a pending capture attach must not start later stages, and a late
-  // teardown handle must be invoked instead of being stored after stop has drained.
+  // P0.2: capture-start and recording-start run concurrently (recording does not wait for capture's grace poll).
+  {
+    let captureEnteredResolve!: () => void;
+    const captureEntered = new Promise<void>((resolve) => { captureEnteredResolve = resolve; });
+    let recordingEnteredResolve!: () => void;
+    const recordingEntered = new Promise<void>((resolve) => { recordingEnteredResolve = resolve; });
+    let releaseCapture!: (stop: () => Promise<void>) => void;
+    const pendingCapture = new Promise<() => Promise<void>>((resolve) => { releaseCapture = resolve; });
+    let recordingEnteredWhileCapturePending = false;
+    const capSpy: Spy = { started: 0, stopped: 0 };
+    const recSpy: Spy = { started: 0, stopped: 0 };
+    const engine = fakeEngine();
+    const live = createLivePipeline({
+      startCapture: () => { capSpy.started++; captureEnteredResolve(); return pendingCapture; },
+      startRecording: async () => {
+        recSpy.started++;
+        recordingEnteredWhileCapturePending = capSpy.started === 1;
+        recordingEnteredResolve();
+        return async () => { recSpy.stopped++; };
+      },
+      engine,
+      onFault: () => {},
+    });
+    const starting = live.start();
+    await captureEntered;
+    await recordingEntered;
+    check('concurrent startup: recording starts before slow capture finishes', recordingEnteredWhileCapturePending);
+    releaseCapture(async () => { capSpy.stopped++; });
+    await starting;
+    check('concurrent startup: engine starts after both capture and recording settle', engine.starts === 1);
+    await live.stop();
+    check('concurrent startup: stop tears down both capture and recording', capSpy.stopped === 1 && recSpy.stopped === 1);
+  }
+
+  // Stop during a pending capture/recording attach must not start the engine, and both late
+  // teardown handles must be invoked instead of being stored after stop has drained.
   {
     let captureEnteredResolve!: () => void;
     const captureEntered = new Promise<void>((resolve) => { captureEnteredResolve = resolve; });
     let releaseCapture!: (stop: () => Promise<void>) => void;
     const pendingCapture = new Promise<() => Promise<void>>((resolve) => { releaseCapture = resolve; });
+    let releaseRecording!: (stop: () => Promise<void>) => void;
+    const pendingRecording = new Promise<() => Promise<void>>((resolve) => { releaseRecording = resolve; });
     let captureStops = 0;
-    let recordingStarts = 0;
+    let recordingStops = 0;
     const engine = fakeEngine();
     const live = createLivePipeline({
       startCapture: () => { captureEnteredResolve(); return pendingCapture; },
-      startRecording: async () => {
-        recordingStarts++;
-        return async () => {};
-      },
+      startRecording: () => pendingRecording,
       engine,
       onFault: () => {},
     });
@@ -147,10 +180,11 @@ async function main(): Promise<void> {
     await captureEntered;
     await live.stop();
     releaseCapture(async () => { captureStops++; });
+    releaseRecording(async () => { recordingStops++; });
     await starting;
     check('stop during capture start: late capture handle is torn down', captureStops === 1);
-    check('stop during capture start: recording and engine do not start later',
-      recordingStarts === 0 && engine.starts === 0);
+    check('stop during capture start: late recording handle is torn down and engine does not start',
+      recordingStops === 1 && engine.starts === 0);
   }
 
   // 5) engine retry: fails once then succeeds → self-heals in the background without evicting.

@@ -1704,7 +1704,9 @@ export async function startCaptureBridge(
           let glow: string | undefined;
           let participantId: string | null = null;
           if (audible) {
-            const resolved = w.__tinaGmeetSpeakers?.resolvedSpeaker?.(captureMs);
+            // Compare glow linger on the DOM poll's wall clock (Date.now()), never on AudioContext
+            // `captureMs` which drifts relative to wall time on PulseAudio/Docker (+0.96% observed).
+            const resolved = w.__tinaGmeetSpeakers?.resolvedSpeaker?.(Date.now());
             if (resolved?.name) {
               glow = resolved.name;
               participantId = resolved.participantId ?? null;

@@ -376,7 +376,7 @@ export function createGmeetSpeakers(opts: GmeetSpeakersOptions = {}): GmeetSpeak
       }
       if (speakingNow.size > 1) return undefined;
       const t = nowMs ?? now();
-      if (lastSingleGlow && t - lastSingleGlow.ts <= lingerMs) {
+      if (lastSingleGlow && t >= lastSingleGlow.ts && t - lastSingleGlow.ts <= lingerMs) {
         return { name: lastSingleGlow.name, participantId: lastSingleGlow.participantId, via: 'linger' };
       }
       const sole = computeSoleRemote(observedTiles);

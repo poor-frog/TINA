@@ -77,7 +77,7 @@ interface WebAudioEntry {
   ctx: any;
   dest: MediaStreamAudioDestinationNode;
   stream: MediaStream;
-  connectedNodes: WeakSet<object>;
+  connectedNodes: WeakMap<object, Set<number>>;
   connectCount: number;
   createdAt: number;
 }
@@ -556,7 +556,7 @@ export function installGmeetAudioHook(opts: GmeetAudioHookOptions = {}): boolean
             ctx,
             dest,
             stream: dest.stream,
-            connectedNodes: new WeakSet(),
+            connectedNodes: new WeakMap(),
             connectCount: 0,
             createdAt: Date.now(),
           };
@@ -589,12 +589,20 @@ export function installGmeetAudioHook(opts: GmeetAudioHookOptions = {}): boolean
             && (typeof OfflineCtx !== 'function' || !(ctx instanceof OfflineCtx))
           ) {
             const tee = getOrCreateTee(ctx);
-            if (tee && !tee.connectedNodes.has(this)) {
+            if (tee) {
               const outputIdx = typeof rest[0] === 'number' ? rest[0] : undefined;
-              if (outputIdx !== undefined) origConnect.call(this, tee.dest, outputIdx, 0);
-              else origConnect.call(this, tee.dest);
-              tee.connectedNodes.add(this);
-              tee.connectCount++;
+              const outKey = outputIdx ?? 0;
+              let outputs = tee.connectedNodes.get(this);
+              if (!outputs || !outputs.has(outKey)) {
+                if (outputIdx !== undefined) origConnect.call(this, tee.dest, outputIdx, 0);
+                else origConnect.call(this, tee.dest);
+                if (!outputs) {
+                  outputs = new Set<number>();
+                  tee.connectedNodes.set(this, outputs);
+                }
+                outputs.add(outKey);
+                tee.connectCount++;
+              }
             }
           }
         } catch { /* never break page audio graph */ }
@@ -607,12 +615,29 @@ export function installGmeetAudioHook(opts: GmeetAudioHookOptions = {}): boolean
           try {
             const ctx = this?.context;
             const tee = ctx && !ctx.__tinaInternalAudioCtx ? registry.webAudioByCtx.get(ctx) : undefined;
-            if (tee && tee.connectedNodes.has(this)) {
+            const outputs = tee?.connectedNodes.get(this);
+            if (tee && outputs) {
               if (args.length === 0) {
                 tee.connectedNodes.delete(this);
+              } else if (typeof args[0] === 'number') {
+                const outKey = args[0];
+                if (outputs.has(outKey)) {
+                  try { origDisconnect.call(this, tee.dest, outKey); } catch { /* ignore */ }
+                  outputs.delete(outKey);
+                  if (outputs.size === 0) tee.connectedNodes.delete(this);
+                }
               } else if (args[0] === ctx.destination) {
-                try { origDisconnect.call(this, tee.dest); } catch { /* ignore */ }
-                tee.connectedNodes.delete(this);
+                if (typeof args[1] === 'number') {
+                  const outKey = args[1];
+                  if (outputs.has(outKey)) {
+                    try { origDisconnect.call(this, tee.dest, outKey); } catch { /* ignore */ }
+                    outputs.delete(outKey);
+                    if (outputs.size === 0) tee.connectedNodes.delete(this);
+                  }
+                } else {
+                  try { origDisconnect.call(this, tee.dest); } catch { /* ignore */ }
+                  tee.connectedNodes.delete(this);
+                }
               }
             }
           } catch { /* never break page disconnect */ }
@@ -632,9 +657,21 @@ export function installGmeetAudioHook(opts: GmeetAudioHookOptions = {}): boolean
           const track = event?.track;
           if (!track || track.kind !== 'audio') return;
           if (registry.rtcTracks.has(track.id)) return;
-          const stream: MediaStream | undefined =
-            (event.streams && event.streams[0])
-            || (typeof g.MediaStream === 'function' ? new g.MediaStream([track]) : undefined);
+          const rawStream: MediaStream | undefined = event.streams && event.streams[0];
+          const rawAudioTracks = rawStream && typeof rawStream.getAudioTracks === 'function'
+            ? rawStream.getAudioTracks()
+            : [];
+          const streamAlreadyUsed = Boolean(
+            rawStream && Array.from(registry.rtcTracks.values()).some(
+              (entry) => entry.stream === rawStream || (rawStream.id && entry.stream?.id === rawStream.id),
+            ),
+          );
+          // Isolate each track into its own MediaStream when multiple remote audio tracks share one
+          // event.streams[0] so collectRtcAudioStreams and createMediaStreamSource never drop track 2+.
+          const needsIsolation = !rawStream || rawAudioTracks.length > 1 || streamAlreadyUsed;
+          const stream: MediaStream | undefined = needsIsolation && typeof g.MediaStream === 'function'
+            ? new g.MediaStream([track])
+            : rawStream;
           if (!stream) return;
           registry.rtcTracks.set(track.id, {
             trackId: track.id,

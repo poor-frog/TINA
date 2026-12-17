@@ -118,4 +118,35 @@ const ZOOM = { callbackStampedFrames: true } as const;
   h.mgr.removeAll();
 }
 
+// ── E (P1.5): untrimmed flush while a full-cover request is in flight reuses it without duplicate ASR ──
+{
+  const h = harness(ZOOM); const SID = 'ch-7:1';
+  h.mgr.addSpeaker(SID, 'Speaker');
+  h.feed(SID, 8);
+  await h.submit(SID);                                        // request 1 covers all 8 frames, still in flight
+  await h.mgr.flushSpeaker(SID, true);                        // untrimmed close while in flight, 0 newer frames
+  const accepted = h.mgr.handleTranscriptionResult(SID, 'complete untrimmed turn', 2.0, one('complete untrimmed turn', 2.0), 'vi');
+  ok(accepted && h.requests.length === 1,
+    `untrimmed full-cover in-flight response finalizes directly with 0 duplicate ASR calls (requests: ${JSON.stringify(h.requests)})`);
+  ok(h.confirmed().length === 1 && h.confirmed()[0] === 'complete untrimmed turn' && h.drafts() === 0,
+    `reused full-cover response emits final text cleanly (confirmed: ${JSON.stringify(h.confirmed())})`);
+  h.mgr.removeAll();
+}
+
+// ── F (P1.5): trimmed flush while in flight MUST still discard pre-trim response and resubmit ──
+{
+  const h = harness(ZOOM); const SID = 'ch-7:2';
+  h.mgr.addSpeaker(SID, 'Speaker');
+  h.feed(SID, 8);
+  await h.submit(SID);                                        // request 1 covers all 8 frames (pre-trim)
+  await h.mgr.flushSpeaker(SID, true, 1_800_000_001_000);     // trimAtMs provided -> may exclude tail
+  const accepted = h.mgr.handleTranscriptionResult(SID, 'pre-trim stale', 2.0, one('pre-trim stale', 2.0), 'vi');
+  ok(!accepted && h.requests.length === 2,
+    `trimmed close discards pre-trim response and resubmits owned window (requests: ${JSON.stringify(h.requests)})`);
+  h.mgr.handleTranscriptionResult(SID, 'owned trimmed text', 1.0, one('owned trimmed text', 1.0), 'vi');
+  ok(h.confirmed().length === 1 && h.confirmed()[0] === 'owned trimmed text',
+    `trimmed resubmit emits owned text (confirmed: ${JSON.stringify(h.confirmed())})`);
+  h.mgr.removeAll();
+}
+
 console.log(`\n✅ turn-close-flush: ${checks} checks passed`);

@@ -543,13 +543,15 @@ export function createTranscribe(inv: Invocation, options: { maxRetries?: number
   if (inv.transcribeEnabled === false || !inv.transcriptionServiceUrl) {
     return async () => ({ text: '', language: inv.language ?? 'en', duration: 0, segments: [] });
   }
+  const model = inv.transcriptionModel ?? undefined;
   const client = new TranscriptionClient({
     source: 'meeting-bot',
     maxRetries: options.maxRetries,
     windowRequest:options.windowRequest,
     serviceUrl: inv.transcriptionServiceUrl,
     apiToken: inv.transcriptionServiceToken,
-    model: inv.transcriptionModel ?? undefined,
+    model,
+    supportsPrompt: model ? !/viegem|gipformer/i.test(model) : true,
   });
   const language = inv.language ?? undefined;
   return (pcm, prompt, timing) => client.transcribe(pcm, language, prompt, timing);
@@ -757,20 +759,23 @@ export function createLivePipeline(deps: LivePipelineDeps): Pipeline {
 
   return {
     async start(): Promise<void> {
-      // capture-start — best-effort (a page media Event / exposeFunction reject must not evict).
-      try {
-        const stop = await startCapture();
-        if (stopped) {
-          await stop().catch(() => { /* startup completed after stop; tear it down immediately */ });
-          return;
+      // Run capture-start and recording-start concurrently (both are best-effort and use disjoint
+      // MAIN-world hooks/AudioContexts) so recording does not stall behind capture's DOM grace poll
+      // and open-of-meeting audio stays aligned.
+      const runCapture = async (): Promise<void> => {
+        try {
+          const stop = await startCapture();
+          if (stopped) {
+            await stop().catch(() => { /* startup completed after stop; tear it down immediately */ });
+            return;
+          }
+          stopCapture = stop;
+        } catch (e) {
+          if (!stopped) onFault('capture-start', e);
         }
-        stopCapture = stop;
-      } catch (e) {
-        if (!stopped) onFault('capture-start', e);
-      }
-      if (stopped) return;
-      // recording-start — best-effort.
-      if (startRecording) {
+      };
+      const runRecording = async (): Promise<void> => {
+        if (!startRecording) return;
         try {
           const stop = await startRecording();
           if (stopped) {
@@ -781,7 +786,8 @@ export function createLivePipeline(deps: LivePipelineDeps): Pipeline {
         } catch (e) {
           if (!stopped) onFault('recording-start', e);
         }
-      }
+      };
+      await Promise.all([runCapture(), runRecording()]);
       if (stopped) return;
       // engine-start — non-fatal degrade + bounded retry (the pyannote model load; #593 root cause).
       await startEngineAttempt(1);

@@ -246,8 +246,10 @@ class NoiseStreams:
         row=self.rows.get(channel);output=[]
         def emit(identifier,clean):output.append({'seq':identifier,'audio':base64.b64encode(clean.astype('<f4').tobytes()).decode()})
         if row:row['stream'].emit=emit
+        sample_contiguous = sample is not None and row is not None and row['sample'] is not None and abs(sample - row['sample']) <= 160
+        clock_gap_limit = 120 if sample_contiguous else 80
         if row and (
-            abs(stamp - row['end']) > 80
+            abs(stamp - row['end']) > clock_gap_limit
             or (sample is not None and row['sample'] is not None and abs(sample - row['sample']) > 160)
         ):
             self._close_one(self.rows.pop(channel)['stream'],silent=False);row=None

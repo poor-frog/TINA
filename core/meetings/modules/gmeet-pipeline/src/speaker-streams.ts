@@ -47,9 +47,10 @@ interface SpeakerBuffer {
   /** Whether we already submitted a final idle attempt */
   idleSubmitted: boolean;
   /** Segmentation closed this buffer while a draft request was in flight:
-   *  that response's text covers the pre-trim window — discard it and
-   *  resubmit the owned (trimmed) audio as the final window. */
+   *  if trimmed or newer frames arrived, discard the response and resubmit the owned
+   *  audio as the final window; if untrimmed and covering all samples, reuse it directly. */
   pendingFinal: boolean;
+  pendingFinalTrimmed?: boolean;
   /** Samples inherited from a previous speaker via carry-forward */
   carryForwardSamples: number;
   /** Generation counter — incremented on full reset to detect stale responses */
@@ -171,6 +172,12 @@ export class SpeakerStreamManager {
   private carryForward: Float32Array[] = [];
   /** Generation at time of last submission — used to detect stale responses after fullReset */
   private submitGeneration: Map<string, number> = new Map();
+  /** Detached input-gap snapshots waiting for their final ASR response, keyed by request seq. */
+  private detachedBySeq: Map<number, SpeakerBuffer> = new Map();
+  /** Per-speaker FIFO order of detached request seqs (supports callers omitting expectedRequestSeq). */
+  private detachedOrder: Map<string, number[]> = new Map();
+  /** Buffer currently firing onSegmentReady synchronously so host getters inspect detached snapshots. */
+  private submittingBuffer: SpeakerBuffer | null = null;
 
   onOverflow:((samples:number)=>void)|null=null;
   onLimit:((limit:number)=>void)|null=null;
@@ -285,30 +292,47 @@ export class SpeakerStreamManager {
         ? buffer.lastFedEndMs
         : buffer.windowStartMs + (buffer.totalSamples / this.sampleRate) * 1000;
       if (atMs - prevEndMs > 2000) {
-        const heldSec = (buffer.totalSamples - buffer.confirmedSamples) / this.sampleRate;
-        const outcome = buffer.lastTranscript ? 'emitting its last transcript'
-          : heldSec > 0 && !buffer.inFlight ? 'submitting it'
-          : heldSec > 0 ? 'dropped: a request is in flight'
+        const held = buffer.totalSamples - buffer.confirmedSamples;
+        const heldSec = held / this.sampleRate;
+        const hasCoveringTranscript = !!buffer.lastTranscript && this.lastTranscriptCoversBuffer(buffer);
+        const outcome = hasCoveringTranscript ? 'emitting its last transcript'
+          : held > 0 && !buffer.inFlight ? 'submitting it'
+          : held > 0 && buffer.activeRequestSeq !== undefined ? 'deferring to in-flight request'
           : 'nothing unconfirmed';
         log(`[SpeakerStreams] Input gap for "${buffer.speakerName}": ${((atMs - prevEndMs) / 1000).toFixed(1)}s — ` +
             `detaching ${heldSec.toFixed(1)}s of buffered audio (${outcome})`);
-        // Detach the buffered stretch and finish it asynchronously on the
-        // snapshot, then reset the live buffer NOW — the new turn must never
-        // append to (or race with) the old stretch. fullReset() assigns fresh
-        // arrays, so the snapshot keeps the old chunks untouched.
+        // Detach the buffered stretch and track it by request seq so its final response emits
+        // against the snapshot instead of being discarded as stale against the reset live buffer.
+        // fullReset() assigns fresh arrays, so the snapshot keeps the old chunks untouched.
         const detached: SpeakerBuffer = { ...buffer };
         this.fullReset(buffer);
-        if (detached.lastTranscript) {
+        buffer.pendingDraftText = '';
+        buffer.sequenceNumber = Math.max(buffer.sequenceNumber, detached.sequenceNumber + 1);
+        if (hasCoveringTranscript) {
           this.emitSegment(detached, detached.lastTranscript);
-        } else if (detached.totalSamples - detached.confirmedSamples > 0 && !detached.inFlight) {
-          void this.submitBuffer(detached).then(() => {
-            if (detached.lastTranscript) this.emitSegment(detached, detached.lastTranscript);
+        } else if (held > 0 && !detached.inFlight) {
+          detached.idleSubmitted = true;
+          void this.submitBuffer(detached).then((submitted) => {
+            if (!submitted) {
+              if (detached.lastTranscript) this.emitSegment(detached, detached.lastTranscript);
+              else this.finalizePendingDraft(detached);
+            }
           }).catch((err: any) => {
             // P18 (ADR 0010): fail LOUD + attributed — never drop a transcription failure silently.
             // The typed STT fault carries `.kind` (unauthorized / payment_required / rate_limited / …).
             log(`[SpeakerStreams] [STT-FAULT] ${err?.kind ?? 'error'} on deferred close for ` +
                 `"${detached.speakerName}": ${String(err?.message ?? err)} (audio dropped)`);
           });
+        } else if (held > 0 && detached.activeRequestSeq !== undefined) {
+          detached.idleSubmitted = true;
+          if (detached.submittedEndSample !== detached.totalSamples) {
+            detached.pendingFinal = true;
+          }
+          this.trackDetached(detached.activeRequestSeq, detached);
+        } else if (detached.lastTranscript) {
+          this.emitSegment(detached, detached.lastTranscript);
+        } else {
+          this.finalizePendingDraft(detached);
         }
       }
     }
@@ -346,6 +370,12 @@ export class SpeakerStreamManager {
    *          buffer no longer owns.
    */
   handleTranscriptionResult(speakerId: string, transcript: string, segmentEndSec?: number, segments?: WhisperSegment[], language?: string, expectedRequestSeq?: number): boolean {
+    const detachedSeq = expectedRequestSeq !== undefined
+      ? (this.detachedBySeq.get(expectedRequestSeq)?.speakerId === speakerId ? expectedRequestSeq : undefined)
+      : this.peekDetachedSeq(speakerId);
+    if (detachedSeq !== undefined) {
+      return this.handleDetachedResult(detachedSeq, speakerId, transcript, segmentEndSec, language);
+    }
     const buffer = this.buffers.get(speakerId);
     if (!buffer) return false;
     if (expectedRequestSeq !== undefined && buffer.activeRequestSeq !== expectedRequestSeq) {
@@ -380,15 +410,28 @@ export class SpeakerStreamManager {
       return false;
     }
 
-    // Segmentation closed this buffer while this request was in flight: the
-    // text covers the pre-trim window (may include the next segment's audio).
-    // Discard it and submit the owned audio as the final window.
+    // Segmentation closed this buffer while this request was in flight:
+    // if untrimmed and this request already covers the entire buffer, finalize directly
+    // instead of firing a duplicate ASR call on identical audio; otherwise resubmit.
     if (buffer.pendingFinal) {
+      const wasTrimmed = buffer.pendingFinalTrimmed === true;
       buffer.pendingFinal = false;
+      buffer.pendingFinalTrimmed = false;
       buffer.capCutSample = undefined;
       if (this.unconfirmedSamples(buffer) === 0) {
         this.fullReset(buffer);
         return false;
+      }
+      const trimmedText = (transcript || '').trim();
+      const fullCover = !wasTrimmed
+        && buffer.submittedEndSample !== undefined
+        && buffer.submittedEndSample === buffer.totalSamples
+        && this.audioEndMs(buffer) - buffer.windowStartMs <= this.maxBufferDuration * 1000;
+      if (fullCover && trimmedText && !this.hallucinationFilter(trimmedText)) {
+        buffer.idleSubmitted = true;
+        buffer.capCutSample = buffer.submittedEndSample;
+        this.finishCappedWindow(buffer, trimmedText);
+        return true;
       }
       buffer.idleSubmitted = true;
       log(`[SpeakerStreams] Final resubmit for "${buffer.speakerName}" after deferred close (${(this.unconfirmedSamples(buffer) / this.sampleRate).toFixed(1)}s audio)`);
@@ -561,6 +604,18 @@ export class SpeakerStreamManager {
       this.finalizePendingDraft(buffer);
     }
 
+    const detachedSeqs = this.detachedOrder.get(speakerId);
+    if (detachedSeqs) {
+      for (const seq of [...detachedSeqs]) {
+        const detached = this.detachedBySeq.get(seq);
+        this.untrackDetached(seq, speakerId);
+        if (detached) {
+          if (detached.lastTranscript) this.emitSegment(detached, detached.lastTranscript);
+          else this.finalizePendingDraft(detached);
+        }
+      }
+    }
+
     this.buffers.delete(speakerId);
   }
 
@@ -591,7 +646,7 @@ export class SpeakerStreamManager {
   }
 
   isFinalSubmission(speakerId: string): boolean {
-    return this.buffers.get(speakerId)?.idleSubmitted === true;
+    return this.activeBufferFor(speakerId)?.idleSubmitted === true;
   }
 
   /** Check before observing a result; reset/deferred-close audio no longer owns that request. */
@@ -602,12 +657,17 @@ export class SpeakerStreamManager {
   }
 
   getActiveRequestSeq(speakerId: string): number | undefined {
-    return this.buffers.get(speakerId)?.activeRequestSeq;
+    return this.activeBufferFor(speakerId)?.activeRequestSeq;
+  }
+
+  isDetachedRequest(speakerId: string, requestSeq: number): boolean {
+    const detached = this.detachedBySeq.get(requestSeq);
+    return !!detached && detached.speakerId === speakerId;
   }
 
   isCurrentRequest(speakerId: string, requestSeq: number): boolean {
     const buffer = this.buffers.get(speakerId);
-    return !!buffer && buffer.activeRequestSeq === requestSeq;
+    return (!!buffer && buffer.activeRequestSeq === requestSeq) || this.isDetachedRequest(speakerId, requestSeq);
   }
 
   getInFlightAudioEndMs(speakerId: string): number | undefined {
@@ -701,12 +761,12 @@ export class SpeakerStreamManager {
   }
 
   getBufferStartMs(speakerId: string): number {
-    return this.buffers.get(speakerId)?.windowStartMs ?? Date.now();
+    return this.activeBufferFor(speakerId)?.windowStartMs ?? Date.now();
   }
 
   /** End of this submitted window on the same capture clock used by transcript timestamps. */
   getSubmittedAudioEndMs(speakerId: string, samples: number): number | undefined {
-    const buffer = this.buffers.get(speakerId);
+    const buffer = this.activeBufferFor(speakerId);
     if (!buffer) return undefined;
     return this.callbackStampedFrames
       ? this.captureTimeAt(buffer, buffer.confirmedSamples + samples)
@@ -714,7 +774,7 @@ export class SpeakerStreamManager {
   }
 
   getLastConfirmedText(speakerId: string): string {
-    return this.buffers.get(speakerId)?.lastConfirmedText ?? '';
+    return this.activeBufferFor(speakerId)?.lastConfirmedText ?? '';
   }
 
   removeAll(): void {
@@ -773,6 +833,7 @@ export class SpeakerStreamManager {
         // transcript holes). Instead: when the response lands, its text is
         // discarded and the owned audio resubmitted as the final window.
         buffer.pendingFinal = true;
+        buffer.pendingFinalTrimmed = trimAtMs !== undefined;
         log(`[SpeakerStreams] Close while in-flight for "${buffer.speakerName}" — finalize deferred to response (${unconfirmedSec.toFixed(1)}s audio held)`);
         return;
       }
@@ -925,10 +986,17 @@ export class SpeakerStreamManager {
     buffer.lastSubmitAtMs = Date.now();
     const seq = ++this.requestSequence;
     buffer.activeRequestSeq = seq;
-    this.requestIds.set(buffer.speakerId, seq);
+    const isLive = this.buffers.get(buffer.speakerId) === buffer;
+    if (isLive) {
+      this.requestIds.set(buffer.speakerId, seq);
+      this.submitGeneration.set(buffer.speakerId, buffer.generation);
+    } else {
+      this.trackDetached(seq, buffer);
+    }
     this.diagnose('submit',buffer,buffer.capCutSample!==undefined?'hard-cap':buffer.idleSubmitted?'final':'interval');
-    this.submitGeneration.set(buffer.speakerId, buffer.generation);
 
+    const prevSubmitting = this.submittingBuffer;
+    this.submittingBuffer = buffer;
     try {
       this.onSegmentReady(buffer.speakerId, buffer.speakerName, combined);
     } catch (err: any) {
@@ -936,9 +1004,13 @@ export class SpeakerStreamManager {
       buffer.activeRequestSeq = undefined;
       buffer.capCutSample = prevCapCut;
       buffer.lastSubmitAtMs = undefined;
+      if (!isLive) this.untrackDetached(seq, buffer.speakerId);
       // P18: surface the transcription submit failure with its typed kind — do not swallow it.
       log(`[SpeakerStreams] [STT-FAULT] ${err?.kind ?? 'error'} submitting for ` +
           `"${buffer.speakerName}": ${String(err?.message ?? err)}`);
+      return false;
+    } finally {
+      this.submittingBuffer = prevSubmitting;
     }
     return true;
   }
@@ -1218,14 +1290,99 @@ export class SpeakerStreamManager {
     buffer.pendingDraftText = '';
     if (closing) {
       buffer.idleSubmitted = false;
-      if (buffer.totalSamples > 0) void this.flushSpeaker(buffer.speakerId, true);
-      else this.fullReset(buffer);
+      if (this.buffers.get(buffer.speakerId) === buffer) {
+        if (buffer.totalSamples > 0) void this.flushSpeaker(buffer.speakerId, true);
+        else this.fullReset(buffer);
+      } else if (this.unconfirmedSamples(buffer) > 0) {
+        buffer.idleSubmitted = true;
+        void this.submitBuffer(buffer);
+      }
     }
   }
 
   /**
    * Full reset — discard everything. Used on speaker change and idle cleanup.
    */
+  private activeBufferFor(speakerId: string): SpeakerBuffer | undefined {
+    return this.submittingBuffer?.speakerId === speakerId ? this.submittingBuffer : this.buffers.get(speakerId);
+  }
+
+  private trackDetached(seq: number, buffer: SpeakerBuffer): void {
+    this.detachedBySeq.set(seq, buffer);
+    const queue = this.detachedOrder.get(buffer.speakerId);
+    if (queue) queue.push(seq);
+    else this.detachedOrder.set(buffer.speakerId, [seq]);
+  }
+
+  private untrackDetached(seq: number, speakerId: string): void {
+    this.detachedBySeq.delete(seq);
+    const queue = this.detachedOrder.get(speakerId);
+    if (!queue) return;
+    const idx = queue.indexOf(seq);
+    if (idx >= 0) queue.splice(idx, 1);
+    if (queue.length === 0) this.detachedOrder.delete(speakerId);
+  }
+
+  private peekDetachedSeq(speakerId: string): number | undefined {
+    const queue = this.detachedOrder.get(speakerId);
+    while (queue && queue.length > 0) {
+      const seq = queue[0];
+      if (this.detachedBySeq.has(seq)) return seq;
+      queue.shift();
+    }
+    if (queue && queue.length === 0) this.detachedOrder.delete(speakerId);
+    return undefined;
+  }
+
+  private handleDetachedResult(
+    seq: number,
+    speakerId: string,
+    transcript: string,
+    segmentEndSec?: number,
+    language?: string,
+  ): boolean {
+    const detached = this.detachedBySeq.get(seq);
+    if (!detached) return false;
+    this.untrackDetached(seq, speakerId);
+    detached.inFlight = false;
+    detached.activeRequestSeq = undefined;
+    const trimmed = (transcript || '').trim();
+    if (language) detached.lastLanguage = language;
+
+    if (detached.capCutSample !== undefined) {
+      this.finishCappedWindow(detached, trimmed);
+      return true;
+    }
+
+    if (detached.pendingFinal) {
+      detached.pendingFinal = false;
+      if (trimmed && !this.hallucinationFilter(trimmed)) detached.lastTranscript = trimmed;
+      if (this.unconfirmedSamples(detached) > 0) {
+        detached.idleSubmitted = true;
+        void this.submitBuffer(detached).then((submitted) => {
+          if (!submitted) {
+            if (detached.lastTranscript) this.emitSegment(detached, detached.lastTranscript);
+            else this.finalizePendingDraft(detached);
+          }
+        });
+      } else if (detached.lastTranscript) {
+        this.emitSegment(detached, detached.lastTranscript);
+      } else {
+        this.finalizePendingDraft(detached);
+      }
+      return true;
+    }
+
+    if (trimmed) {
+      this.emitSegment(detached, trimmed, segmentEndSec);
+    } else if (detached.lastTranscript) {
+      this.emitSegment(detached, detached.lastTranscript);
+    } else {
+      this.finalizePendingDraft(detached);
+    }
+    return true;
+  }
+
   private fullReset(buffer: SpeakerBuffer): void {
     buffer.chunks = [];
     buffer.chunkStartMs = [];
@@ -1240,6 +1397,7 @@ export class SpeakerStreamManager {
     buffer.lastAudioTimestamp = Date.now();
     buffer.idleSubmitted = false;
     buffer.pendingFinal = false;
+    buffer.pendingFinalTrimmed = false;
     buffer.carryForwardSamples = 0;
     buffer.lastFedEndMs = undefined;
     buffer.submittedEndSample = undefined;

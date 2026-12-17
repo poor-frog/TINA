@@ -269,6 +269,32 @@ async function main() {
     process.exit(1);
   }
   console.log('✅ PASS — createRecordingTap promotes fallback → DOM atomically, guards dead/paused DOM, recovers on DOM error, and falls back when DOM ends');
+
+  // Regression (P0.2): default createRecordingTap poll cadence attaches fallback in 3 × 250 ms = 750 ms (not 4000 ms).
+  const origSetTimeout = globalThis.setTimeout;
+  const delays: number[] = [];
+  (globalThis as any).setTimeout = (fn: () => void, ms?: number) => {
+    delays.push(ms ?? 0);
+    queueMicrotask(fn);
+    return delays.length;
+  };
+  els.length = 0;
+  (globalThis as any).__tinaGmeetAudioHook = { getFallbackStreams: () => [fbStream] };
+  const fastTap = createRecordingTap({ timesliceMs: 1000, rescanMs: 25, onChunk: async () => true });
+  try {
+    await fastTap.start();
+    globalThis.setTimeout = origSetTimeout;
+    const totalMs = delays.reduce((a, b) => a + b, 0);
+    if (delays.length !== 3 || !delays.every((d) => d === 250) || totalMs !== 750) {
+      console.log('❌ FAIL — default recording tap grace poll expected [250,250,250], got:', delays);
+      process.exit(1);
+    }
+    console.log('✅ PASS — createRecordingTap default fallback grace poll is 3 × 250 ms = 750 ms');
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+    await fastTap.stop();
+    delete (globalThis as any).__tinaGmeetAudioHook;
+  }
   process.exit(0);
 }
 

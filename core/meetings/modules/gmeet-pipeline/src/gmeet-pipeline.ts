@@ -101,6 +101,7 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
   };
   // Per channel: the CURRENT turn's stream key, bound name, last-audio time, turn counter.
   const participants = new Map<string, string | null>();
+  const channelTurns = new Map<number, number>();
   const chan = new Map<number, { key: string; name: string; onsetMs: number; lastMs:number;lastSpeechMs:number;turn:number; endpointMs?: number }>();
 
   const coversEndpoint = (value: VoiceHypothesis, endMs: number) => value.startMs <= endMs && value.endMs >= endMs - 2;
@@ -132,6 +133,8 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
   mgr.onSegmentReady = (speakerId, _name, audio) => {
     const channel = sourceChannels.get(speakerId), request = ++asrRequest, started = Date.now();
     const requestSeq = mgr.getActiveRequestSeq(speakerId);
+    const detachedAtStart = requestSeq !== undefined && mgr.isDetachedRequest(speakerId, requestSeq);
+    const isDetached = () => detachedAtStart || (requestSeq !== undefined && mgr.isDetachedRequest(speakerId, requestSeq));
     const abort = new AbortController();
     let terminalEmitted = false;
     const emitCancelled = () => {
@@ -152,7 +155,7 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
         const highPriority = finalSubmission || endpoints.has(speakerId);
         const timing:TranscriptionTiming={
           ...(audioEndMs==null?{}:{capture_ms:Math.max(0,Date.now()-audioEndMs)}),
-          ...(opts.onStreamAudio?{stream:{id:speakerId,start_ms:audioStartMs}}:{}),
+          ...(opts.onStreamAudio && !detachedAtStart ? {stream:{id:speakerId,start_ms:audioStartMs}} : {}),
           ...(highPriority?{priority:'high'}:{}),
           signal: abort.signal,
         };
@@ -167,7 +170,8 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
         if (channel !== undefined) asrDiagnostic({channel, request, stage:'completed', at_ms:asrCompletedAtMs,
           roundtrip_ms: asrCompletedAtMs - started, queue_ms:r?.queue_ms});
         const segs = r?.segments;
-        if (channel !== undefined && audioEndMs !== undefined && mgr.isCurrentSubmission(speakerId, requestSeq)) {
+        const detachedNow = isDetached();
+        if (channel !== undefined && audioEndMs !== undefined && !detachedNow && mgr.isCurrentSubmission(speakerId, requestSeq)) {
           const value: VoiceHypothesis = { channel, speakerKey: speakerId, participant: participants.get(speakerId),
             startMs: audioStartMs, endMs: audioEndMs, text: r?.text || '', final: finalSubmission,
             asrStartedAtMs, asrCompletedAtMs, speechStartMs,
@@ -178,14 +182,14 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
           else if (endpoint !== undefined && coversEndpoint(value, endpoint)) { value.final = true; endpoints.delete(speakerId); }
           lastHypotheses.set(speakerId, value);
           observe(value);
-        } else {
+        } else if (!detachedNow) {
           endpoints.delete(speakerId); lastHypotheses.delete(speakerId);
         }
         mgr.handleTranscriptionResult(speakerId, (r?.text || '').trim(), segs?.[segs.length - 1]?.end, segs, langOf(r?.language), requestSeq);
         // A request already in flight may have missed the tail. Submit once ONLY if newer audio
         // exists beyond what was just transcribed; otherwise clear the endpoint to avoid looping
         // when a late/phantom VAD endpoint lies past the buffered speech tail.
-        if (endpoints.has(speakerId)) {
+        if (!detachedNow && endpoints.has(speakerId)) {
           if (!mgr.hasUnsubmittedAudio(speakerId) || !mgr.requestEarlySubmit(speakerId)) {
             endpoints.delete(speakerId);
           }
@@ -197,13 +201,15 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
         }
         terminalEmitted = true;
         if (channel !== undefined) asrDiagnostic({channel, request, stage:'failed', at_ms:Date.now(), roundtrip_ms:Date.now()-started});
-        endpoints.delete(speakerId);
+        if (!isDetached()) endpoints.delete(speakerId);
         opts.onError?.(e);                          // P18: report the fault, don't swallow it…
         mgr.handleTranscriptionResult(speakerId, '', undefined, undefined, undefined, requestSeq);   // …but still free the turn (graceful degrade)
       }
     })();
     inflight.set(p, speakerId);
-    activeInflight.set(speakerId, { requestSeq, abort, cancel: emitCancelled, promise: p });
+    if (!detachedAtStart) {
+      activeInflight.set(speakerId, { requestSeq, abort, cancel: emitCancelled, promise: p });
+    }
     void p.finally(() => {
       inflight.delete(p);
       if (activeInflight.get(speakerId)?.promise === p) activeInflight.delete(speakerId);
@@ -251,7 +257,10 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
       const previous = lastHypotheses.get(st.key);
       if (previous && coversEndpoint(previous, endMs)) { observe({ ...previous, final: true }); return; }
       endpoints.set(st.key, endMs);
-      const prevInFlight = activeInflight.get(st.key);
+      const rawInFlight = activeInflight.get(st.key);
+      const prevInFlight = rawInFlight && !(rawInFlight.requestSeq !== undefined && mgr.isDetachedRequest(st.key, rawInFlight.requestSeq))
+        ? rawInFlight
+        : undefined;
       let didPreempt = false;
       const preempted = PREEMPT_ON_ENDPOINT && mgr.preemptForEndpoint(st.key, endMs, () => {
         didPreempt = true;
@@ -262,7 +271,7 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
           if (activeInflight.get(st.key) === prevInFlight) activeInflight.delete(st.key);
         }
       });
-      if (!preempted && !didPreempt && !activeInflight.has(st.key)) {
+      if (!preempted && !didPreempt && !prevInFlight) {
         if (!mgr.hasUnsubmittedAudio(st.key) || !mgr.requestEarlySubmit(st.key)) {
           endpoints.delete(st.key);
         }
@@ -282,11 +291,25 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
       const existing=chan.get(channel);
       let energy=0;for(const value of frame.samples)energy+=value*value;
       const voiced=Math.sqrt(energy/frame.samples.length)>=(opts.config?.silenceRmsThreshold ?? .0001);
-      if(!voiced && (!existing || captureMs-existing.lastSpeechMs>300))return;
+      if(!voiced){
+        if(!existing)return;
+        const silenceMs=captureMs-existing.lastSpeechMs;
+        // Close an idle turn once silence passes the larger of ONSET_GAP and the 1.5s VAD endpoint
+        // grace window so a trailing draft finalizes in ~1.5-2s instead of waiting 15s for idle timeout.
+        if(silenceMs>Math.max(ONSET_GAP,1500)&&!closing.has(existing.key)){
+          chan.delete(channel);
+          closeTurn(existing.key);
+          return;
+        }
+        if(silenceMs>300)return;
+      }
       const onset=!existing || captureMs-existing.lastSpeechMs>ONSET_GAP;
       let readStart=Math.max(0,frame.startSample-(onset?Math.round(timeline.sampleRate*.2):0),frame.endSample-timeline.capacity);
-      if(!timeline.read(session,String(channel),readStart,frame.endSample).samples)readStart=frame.startSample;
-      const read=timeline.read(session,String(channel),readStart,frame.endSample);
+      let read=timeline.read(session,String(channel),readStart,frame.endSample);
+      if(!read.samples && readStart!==frame.startSample){
+        readStart=frame.startSample;
+        read=timeline.read(session,String(channel),readStart,frame.endSample);
+      }
       if(!read.samples||read.captureMs===null)return;
       pcm=read.samples;
       // The archive indexes a fixed sample clock. Live ASR must share VAD's
@@ -304,7 +327,8 @@ export function createGmeetPipeline(opts: GmeetPipelineOptions): GmeetPipeline {
         // TURN ONSET / rotation: close the previous turn and open a fresh stream named
         // from the glow lit RIGHT NOW (fixed for the turn — held through overlap below).
         if (st) closeTurn(st.key);
-        const turn = (st ? st.turn : 0) + 1;
+        const turn = (channelTurns.get(channel) ?? 0) + 1;
+        channelTurns.set(channel, turn);
         const key = `ch-${channel}:${turn}`;
         if(!mgr.addSpeaker(key,glowName || UNKNOWN))return;
         sourceChannels.set(key, channel);

@@ -404,3 +404,38 @@ test('full-text confirmation matches advanceOffset segmentEndSec so consecutive 
     mgr.removeAll();
   }
 });
+
+test('P2.2: trailing silence past endpoint grace closes turn without waiting 15s and keeps turn keys unique', async () => {
+  mock.timers.enable({ apis: ['Date', 'setInterval'], now: epoch });
+  const published: Array<{ key: string; text: string }> = [];
+  let call = 0;
+  const pipe = createGmeetPipeline({
+    onsetGapMs: 1000,
+    config: { submitInterval: 60, idleTimeoutSec: 15 },
+    transcribe: async (pcm) => ({
+      text: `turn-${++call}`,
+      language: 'vi',
+      duration: pcm.length / 16000,
+      segments: [{ text: `turn-${call}`, start: 0, end: pcm.length / 16000 }],
+    }),
+    sink: {
+      segment(s) { published.push({ key: s.speaker_key, text: s.text }); },
+      finalize() {},
+    },
+  });
+  try {
+    // Speak 1.0s (0..1000ms), then feed silent frames past 1500ms grace (at 2600ms) -> turn closes immediately!
+    pipe.feedAudio(0, 'Alice', new Float32Array(16000).fill(.1), epoch, 'p1', 0);
+    pipe.feedAudio(0, 'Alice', new Float32Array(1024), epoch + 2600, 'p1', 16000);
+    await tick();
+    assert.equal(published.length, 1, 'turn finalized on sustained silence without waiting for 15s idle timeout');
+    assert.equal(published[0].key, 'ch-0:1');
+    // Subsequent voiced speech on the same channel opens a distinct monotonic turn key (ch-0:2, never colliding with ch-0:1).
+    pipe.feedAudio(0, 'Alice', new Float32Array(16000).fill(.1), epoch + 4000, 'p1', 17024);
+    await pipe.dispose();
+    assert.equal(published.length, 2);
+    assert.equal(published[1].key, 'ch-0:2');
+  } finally {
+    mock.timers.reset();
+  }
+});

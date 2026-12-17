@@ -329,6 +329,42 @@ check("below the confidence floor → UNKNOWN (leak-free, never a guess)", b2.na
     g.setInterval = origSetInterval;
     g.clearInterval = origClearInterval;
   }
+
+  // Regression (P0.2): default poll cadence attaches fallback in 750 ms (3 × 250 ms), not 4000 ms (2 × 2000 ms).
+  const origSetTimeout = g.setTimeout;
+  const delays: number[] = [];
+  g.setTimeout = (fn: () => void, ms?: number) => {
+    delays.push(ms ?? 0);
+    queueMicrotask(fn);
+    return delays.length;
+  };
+  g.setInterval = () => 888;
+  domList = [];
+  const fastStream = new Stream('webaudio-fast-1', [new Track('t-fast-1', 'live')]);
+  g.__tinaGmeetAudioHook = {
+    installed: true,
+    detached: new Map(),
+    webAudioByCtx: new WeakMap(),
+    webAudioList: [],
+    rtcPeerConnections: new Set(),
+    rtcTracks: new Map([['t-fast-1', { track: fastStream.tracks[0], stream: fastStream, pc: {} }]]),
+    getFallbackStreams: () => [fastStream],
+    inspect: () => ({}),
+  };
+  const fastCapture = createGmeetCapture({ onAudio: () => {}, rescanMs: 60000 });
+  try {
+    await fastCapture.start();
+    const totalGraceMs = delays.reduce((a, b) => a + b, 0);
+    check('P0.2: default fallback startup uses 250 ms poll and stays under 1 s (3 × 250 ms = 750 ms)',
+      fastCapture.streamCount() === 1 && delays.length === 3 && delays.every((d) => d === 250) && totalGraceMs === 750);
+  } finally {
+    fastCapture.stop();
+    g.setTimeout = origSetTimeout;
+    if (prevHook === undefined) delete g.__tinaGmeetAudioHook;
+    else g.__tinaGmeetAudioHook = prevHook;
+    g.setInterval = origSetInterval;
+    g.clearInterval = origClearInterval;
+  }
 }
 
 if (failed) { console.error(`\n❌ gmeet-capture: ${failed} checks FAILED.`); process.exit(1); }

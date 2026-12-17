@@ -230,3 +230,50 @@ test('Gói C review P1 #4: cold-start > frameTimeoutMs survives ready, multi-pac
     assert.deepEqual(delivered,[1,2,3,4]);
   }finally{await ns.close();}
 });
+
+test('P2.5: O(1) channel-order guard fails open on out-of-order reply, and permanent policy close (1008) halts retry loop until re-enabled', async () => {
+  const originalNow = Date.now;
+  let now = 5000;
+  let starts = 0;
+  let emit!: (e: any) => void;
+  let fail!: (permanent?: boolean) => void;
+  const sent: any[] = [];
+  const delivered: number[] = [];
+  const ns = new NoiseSuppressor((e, f) => {
+    starts++;
+    emit = e;
+    fail = f;
+    return { send(v: any) { sent.push(v); return true; }, close() {} };
+  }, () => {});
+  try {
+    Date.now = () => now;
+    ns.setEnabled(true);
+    ns.feed({ ...frame(1), channel: 0 }, () => delivered.push(1));
+    ns.feed({ ...frame(2), channel: 0 }, () => delivered.push(2));
+    emit({ ready: true });
+    // Out-of-order reply (seq 2 before seq 1 on ch=0) must trip O(1) channelOrder guard and fail open.
+    emit({ seq: sent[1].seq, audio: sent[1].audio });
+    assert.equal(ns.state, 'failed');
+    assert.deepEqual(delivered, [1, 2]);
+
+    // After 5s transient cooldown it retries once; a permanent policy rejection (e.g., WS 1008) stops retrying.
+    now += 5000;
+    ns.feed({ ...frame(3), channel: 0 }, () => delivered.push(3));
+    assert.equal(starts, 2);
+    fail(true);
+    assert.equal(ns.state, 'failed');
+    now += 600_000;
+    ns.feed({ ...frame(4), channel: 0 }, () => delivered.push(4));
+    assert.equal(starts, 2, 'permanent failure must not retry endlessly every 5s');
+    assert.deepEqual(delivered, [1, 2, 3, 4]);
+
+    // Re-enabling explicitly clears the permanent hold.
+    ns.setEnabled(false);
+    ns.setEnabled(true);
+    ns.feed({ ...frame(5), channel: 0 }, () => delivered.push(5));
+    assert.equal(starts, 3);
+  } finally {
+    await ns.close();
+    Date.now = originalNow;
+  }
+});

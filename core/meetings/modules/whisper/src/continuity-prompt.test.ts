@@ -23,5 +23,19 @@ try{
  };
  const held=await new TranscriptionClient({serviceUrl:'http://asr.test',maxRetries:0}).transcribe(short,'vi-en',continuityPrompt(text,short));
  assert.equal(held.text,'');assert.deepEqual(held.segments,[]);assert.equal(held.language_review?.original.text,'你好');
+ // P2.3: supportsPrompt=false omits prompt on both windowRequest fields and HTTP multipart fallback.
+ const seenFields: Array<Record<string, string>> = [];
+ globalThis.fetch = async (_url, options) => {
+   assert(!Buffer.from(options!.body as Buffer).toString().includes('name="prompt"'));
+   return Response.json({ text: 'ok', language: 'vi', duration: 2, segments: [] });
+ };
+ await new TranscriptionClient({
+   serviceUrl: 'http://asr.test',
+   maxRetries: 0,
+   supportsPrompt: false,
+   windowRequest: async ({ fields }) => { seenFields.push(fields); return undefined; },
+ }).transcribe(new Float32Array(32000).fill(.1), 'vi', 'should be omitted');
+ assert.equal(seenFields.length, 1);
+ assert.equal('prompt' in seenFields[0], false, 'supportsPrompt=false omits prompt from windowRequest fields');
  console.log('PASS continuity context: actual PCM duration, two-second edge, sample rate, unchanged audio/text and explicit refinement hints');
 }finally{globalThis.fetch=fetch;}

@@ -48,6 +48,12 @@ try {
   node.port.onmessage({data:{pcm:new Float32Array(1024),startFrame:60*16000+1024}});
   assert.equal(timed[1].captureMs,80064,'a queued frame retains its capture time instead of becoming fresh');
   assert.equal(timed[1].startSample,1024,'clock correction preserves source sample positions');
+  // P1.3: a brief backward getOutputTimestamp() regression must clamp monotonically rather than reversing captureMs.
+  output.contextTime=66.2;
+  output.performanceTime=76500;
+  node.port.onmessage({data:{pcm:new Float32Array(1024),startFrame:60*16000+2048}});
+  assert.equal(timed[2].captureMs,80064,'backward getOutputTimestamp() jitter clamps monotonically instead of reversing clock');
+  assert.equal(timed[2].startSample,2048,'clamped frame preserves exact sample offset');
 } finally {
   Date.now=old;
   Object.defineProperty(globalThis,'performance',{configurable:true,value:originalPerformance});
@@ -68,10 +74,12 @@ for (const bufferSize of [1024, 4096]) {
   const restored = new Float32Array(input.length);
   for (const value of outputs) { assert.equal(value.pcm.length, bufferSize); restored.set(value.pcm, value.startFrame); }
   assert.deepEqual(restored, input, 'both sizes preserve exact samples, order and source offsets');
-  scope.currentFrame = 20000; worklet.process([[new Float32Array(128)]]);
+  scope.currentFrame = 20000; worklet.process([[new Float32Array(128).fill(0.42)]]);
   for (let start = 21024; start < 21024 + bufferSize; start += 128) {
     scope.currentFrame = start; worklet.process([[new Float32Array(128)]]);
   }
+  assert.equal(outputs.at(-2).startFrame, 20000, 'P1.3: discontinuity flushes partial pre-gap block instead of discarding it');
+  assert.equal(outputs.at(-2).pcm.length, 128, 'P1.3: flushed partial block carries exact buffered length');
   assert.equal(outputs.at(-1).startFrame, 21024, 'a discontinuity cannot merge stale partial audio');
   assert.throws(() => new scope.Processor({processorOptions:{bufferSize: 513}}));
 }

@@ -60,6 +60,15 @@ class AudioWindows:
     def close(self,key):self.rows.pop(key,None)
 
 
+def _sha256_hex(pcm: bytes) -> str:
+    return hashlib.sha256(pcm).hexdigest()
+
+
+_OFFLOAD_SHA256_BYTES = 65536
+_SLOT_WAIT_HIGH_SEC = 1.0
+_SLOT_WAIT_NORMAL_SEC = 0.25
+
+
 def add_stream_route(router,authorize,recognize,slots):
     connections=set()
 
@@ -94,11 +103,22 @@ def add_stream_route(router,authorize,recognize,slots):
             nonlocal revoked
             identifier=value['id']
             try:
+                expected_sha=value.get('sha256')
+                if not isinstance(expected_sha,str):raise HTTPException(409,'STT window unavailable')
+                digest=await asyncio.to_thread(_sha256_hex,pcm) if len(pcm)>_OFFLOAD_SHA256_BYTES else _sha256_hex(pcm)
+                if expected_sha!=digest:raise HTTPException(409,'STT window unavailable')
                 if revoked:raise HTTPException(409,'Audio session is not current')
                 target=cached_target
                 if target is None:target,_=await authorize(mid,session,token)
-                if slots.locked():raise HTTPException(503,'STT bridge is busy')
-                async with slots:
+                priority=value.get('priority')
+                norm_priority=priority.strip().lower() if isinstance(priority,str) and priority.strip().lower() in ('high','normal') else None
+                wait_sec=_SLOT_WAIT_HIGH_SEC if norm_priority=='high' else _SLOT_WAIT_NORMAL_SEC
+                try:
+                    await asyncio.wait_for(slots.acquire(),timeout=wait_sec)
+                except TimeoutError:
+                    raise HTTPException(503,'STT bridge is busy')
+                try:
+                    if revoked:raise HTTPException(409,'Audio session is not current')
                     fields=value.get('fields',{})
                     allowed={'model','response_format','language','timestamp_granularities','max_speech_duration_s','min_silence_duration_ms','prompt'}
                     if (not isinstance(fields,dict) or not set(fields)<=allowed
@@ -107,9 +127,8 @@ def add_stream_route(router,authorize,recognize,slots):
                     capture=value.get('capture_ms')
                     if type(capture) in (int,float) and math.isfinite(capture) and 0<=capture<=3600000:
                         headers['X-ASR-Capture-Ms']=str(capture)
-                    priority=value.get('priority')
-                    if isinstance(priority,str) and priority.strip().lower() in ('high','normal'):
-                        headers['X-ASR-Priority']=priority.strip().lower()
+                    if norm_priority is not None:
+                        headers['X-ASR-Priority']=norm_priority
                     result,reply_headers=await recognize(target,pcm,fields,headers)
                     try:
                         await authorize(mid,session,token)
@@ -117,6 +136,8 @@ def add_stream_route(router,authorize,recognize,slots):
                         revoked=True
                         raise
                     await send({'type':'draft','id':identifier,'result':result,'server_timing':reply_headers.get('server-timing','')})
+                finally:
+                    slots.release()
             except HTTPException as error:
                 await send({'id':identifier,'status':error.status_code,'detail':error.detail})
             except (ValueError,TypeError):await send({'id':identifier,'status':422,'detail':'Invalid STT window'})
@@ -167,7 +188,6 @@ def add_stream_route(router,authorize,recognize,slots):
                         await send({'id':identifier,'status':503,'detail':'STT bridge is busy'});continue
                     try:
                         pcm=windows.window(value.get('stream'),value.get('start_ms'),value.get('samples'))
-                        if value.get('sha256')!=hashlib.sha256(pcm).hexdigest():raise ValueError()
                     except (ValueError,TypeError):
                         await send({'id':identifier,'status':409,'detail':'STT window unavailable'});continue
                     t=asyncio.create_task(request(value,pcm))

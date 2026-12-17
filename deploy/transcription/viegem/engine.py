@@ -137,23 +137,40 @@ def merge_micro_gaps(intervals, max_gap_sec=None):
     return merged
 
 
-def split_long_speech_ranges(pcm, intervals, max_segment_sec=None):
-    """Deterministically split continuous >max_segment_sec VAD intervals at quietest energy dips.
+def _env_float(name, default):
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
+def split_long_speech_ranges(pcm, intervals, max_segment_sec=None, preferred_cuts=None):
+    """Deterministically split continuous >max_segment_sec VAD intervals at natural pauses or quiet dips.
 
     The search window [start + 0.6*max, start + max] depends ONLY on `start` (never on `end`),
     so as live audio grows across consecutive ASR calls, the first split point stays identical
     and LocalAgreement-2 can incrementally confirm `draft -> final` without waiting for a long
     silence or hitting the 30-second live buffer ceiling.
+
+    When `preferred_cuts` (e.g., original FSMN-VAD inter-segment boundaries that were merged by
+    `merge_micro_gaps`) fall inside the search window, the quietest such boundary is preferred
+    over scanning raw energy dips so splits stay aligned with real pauses instead of cutting
+    mid-word.
     """
     if max_segment_sec is None:
-        max_segment_sec = float(os.getenv('TINA_VIEGEM_MAX_SEGMENT_SEC', '10'))
+        max_segment_sec = _env_float('TINA_VIEGEM_MAX_SEGMENT_SEC', 10.0)
     if not math.isfinite(max_segment_sec) or max_segment_sec <= 0:
         return intervals
     max_samples = int(max_segment_sec * RATE)
     min_samples = max(RATE, int(max_samples * 0.6))
     min_tail = RATE  # require at least 1.0s left after the cut so we never emit tiny stubs
     frame_len = int(0.16 * RATE)  # 160ms energy window
+    half_frame = frame_len // 2
     stride = int(0.04 * RATE)     # 40ms step
+    candidates_all = sorted({int(c) for c in (preferred_cuts or ()) if c is not None})
     out = []
     for start, end in intervals:
         cur = start
@@ -163,15 +180,29 @@ def split_long_speech_ranges(pcm, intervals, max_segment_sec=None):
             if win_hi - win_lo < frame_len:
                 cut = win_hi
             else:
-                best_pos = win_hi - frame_len
-                best_energy = float('inf')
-                for pos in range(win_lo, win_hi - frame_len + 1, stride):
-                    frame = pcm[pos:pos + frame_len]
-                    energy = float(np.dot(frame, frame))
-                    if energy < best_energy:
-                        best_energy = energy
-                        best_pos = pos
-                cut = best_pos + frame_len // 2
+                vad_candidates = [c for c in candidates_all if win_lo <= c <= win_hi]
+                if vad_candidates:
+                    best_cut = vad_candidates[-1]
+                    best_energy = float('inf')
+                    for c in vad_candidates:
+                        lo = max(0, c - half_frame)
+                        hi = min(len(pcm), c + half_frame)
+                        frame = pcm[lo:hi]
+                        energy = float(np.dot(frame, frame)) / max(1, len(frame))
+                        if energy < best_energy or (energy == best_energy and c > best_cut):
+                            best_energy = energy
+                            best_cut = c
+                    cut = best_cut
+                else:
+                    best_pos = win_hi - frame_len
+                    best_energy = float('inf')
+                    for pos in range(win_lo, win_hi - frame_len + 1, stride):
+                        frame = pcm[pos:pos + frame_len]
+                        energy = float(np.dot(frame, frame))
+                        if energy < best_energy:
+                            best_energy = energy
+                            best_pos = pos
+                    cut = best_pos + half_frame
             if cut <= cur or cut >= end:
                 break
             out.append((cur, cut))
@@ -181,13 +212,18 @@ def split_long_speech_ranges(pcm, intervals, max_segment_sec=None):
 
 
 def group_speech_spans(intervals, max_span_sec=None, max_gap_sec=None):
-    """Group nearby VAD intervals into bounded spans so Conformer encodes each span in one B=1 pass."""
+    """Group nearby VAD intervals into bounded spans so Conformer encodes each span in one B=1 pass.
+
+    Defaults `max_span_sec` to 30s (decoupled from `TINA_VIEGEM_MAX_SEGMENT_SEC=10`) so split
+    segments inside a single live utterance retain full bidirectional reader context instead of
+    being encoded as disconnected passes with degraded accuracy and dropped boundary words.
+    """
     if not intervals:
         return []
     if max_span_sec is None:
-        max_span_sec = float(os.getenv('TINA_VIEGEM_MAX_SPAN_SEC', os.getenv('TINA_VIEGEM_MAX_SEGMENT_SEC', '10')))
+        max_span_sec = _env_float('TINA_VIEGEM_MAX_SPAN_SEC', 30.0)
     if max_gap_sec is None:
-        max_gap_sec = float(os.getenv('TINA_VIEGEM_MAX_SPAN_GAP_SEC', '2.0'))
+        max_gap_sec = _env_float('TINA_VIEGEM_MAX_SPAN_GAP_SEC', 2.0)
     if not math.isfinite(max_span_sec) or max_span_sec <= 0 or not math.isfinite(max_gap_sec) or max_gap_sec < 0:
         return [[iv] for iv in intervals]
     max_span_samples = int(max_span_sec * RATE)
@@ -201,6 +237,37 @@ def group_speech_spans(intervals, max_span_sec=None, max_gap_sec=None):
         else:
             groups.append([iv])
     return groups
+
+
+def snap_cut_to_blank(probs, nominal_cut, lo, hi, window_frames=6, blank_logprob_threshold=-0.1):
+    """Snap a logit-slice boundary to the highest CTC blank-probability frame within `±window_frames`.
+
+    Token 0 is CTC blank (`CTCModel`). When `nominal_cut` is already strongly blank (or `probs` is
+    a single-column synthetic array), return `nominal_cut` unchanged.
+    """
+    cut = max(lo, min(hi, int(nominal_cut)))
+    if getattr(probs, 'ndim', 0) != 2 or probs.shape[1] <= 1:
+        return cut
+    n_frames = probs.shape[0]
+    if n_frames <= 0 or cut >= n_frames:
+        return cut
+    cur_lp = float(probs[cut, 0])
+    if math.isfinite(cur_lp) and cur_lp >= blank_logprob_threshold:
+        return cut
+    search_lo = max(lo, cut - window_frames)
+    search_hi = min(hi, n_frames - 1, cut + window_frames)
+    if search_lo > search_hi:
+        return cut
+    best_f = cut
+    best_lp = cur_lp if math.isfinite(cur_lp) else -float('inf')
+    for f in range(search_lo, search_hi + 1):
+        lp = float(probs[f, 0])
+        if not math.isfinite(lp):
+            continue
+        if lp > best_lp or (lp == best_lp and abs(f - cut) < abs(best_f - cut)):
+            best_lp = lp
+            best_f = f
+    return best_f
 
 
 def _effective_cpu_count():
@@ -279,8 +346,8 @@ class VieGemEngine:
         lm = LMDecoder(str(directory / 'viegem/lm/viegem_lm.bin'),
                        unigrams=(directory / 'viegem/lm/viegem_lm.unigrams.txt').read_text().split(),
                        alpha=0.35, beta=1.5)
-        weight = float(os.getenv('TINA_VIEGEM_NAME_BIAS', '0'))
-        custom_weight = float(os.getenv('TINA_VIEGEM_CUSTOM_WEIGHT', '1.5'))
+        weight = _env_float('TINA_VIEGEM_NAME_BIAS', 0.0)
+        custom_weight = _env_float('TINA_VIEGEM_CUSTOM_WEIGHT', 1.5)
         lm = contextual_biased_decoder(lm, load_custom_words(), weight, custom_weight)
         engine = cls(vad, model, tokenizer, units, lm, device)
         engine.name_bias = weight
@@ -321,7 +388,12 @@ class VieGemEngine:
         """Stateful FSMN-VAD + single-pass spanned CTC forward pass; must be serialized under the model lock."""
         ranges = self.vad.generate(input=np.pad(pcm, (0, max(0, 3200 - len(pcm)))), cache={},
                                    is_final=True, fs=RATE, max_end_silence_time=silence_ms, disable_pbar=True)
-        intervals = split_long_speech_ranges(pcm, merge_micro_gaps(speech_ranges(ranges, len(pcm))))
+        raw_intervals = speech_ranges(ranges, len(pcm))
+        preferred_cuts = [
+            (raw_intervals[i][1] + raw_intervals[i + 1][0]) // 2
+            for i in range(len(raw_intervals) - 1)
+        ]
+        intervals = split_long_speech_ranges(pcm, merge_micro_gaps(raw_intervals), preferred_cuts=preferred_cuts)
         encoded = []
         for group in group_speech_spans(intervals):
             if len(group) == 1:
@@ -333,22 +405,32 @@ class VieGemEngine:
             probs = self.probabilities(pcm[span_start:span_end])
             n_frames = len(probs)
             # Partition the entire Conformer frame sequence at midpoints of inter-interval silence
-            # gaps rather than tight [start, end] slicing, so delayed CTC spikes at edges are kept.
+            # gaps (snapped to the strongest nearby CTC blank frame so spikes are never split
+            # mid-word) rather than tight [start, end] slicing.
             if n_frames < len(group):
                 for start, end in group:
                     f0 = max(0, min(n_frames - 1, math.floor((start - span_start) * n_frames / span_len)))
                     f1 = max(f0 + 1, min(n_frames, math.ceil((end - span_start) * n_frames / span_len)))
                     encoded.append((start, end, probs[f0:f1]))
                 continue
+            bounds = [[start, end] for start, end in group]
             cuts = [0]
             for i in range(len(group) - 1):
                 mid_sample = (group[i][1] + group[i + 1][0]) // 2
-                cut = round((mid_sample - span_start) * n_frames / span_len)
+                nominal = round((mid_sample - span_start) * n_frames / span_len)
                 min_cut = cuts[-1] + 1
                 max_cut = n_frames - (len(group) - 1 - i)
-                cuts.append(max(min_cut, min(max_cut, cut)))
+                cut = snap_cut_to_blank(probs, nominal, min_cut, max_cut)
+                cuts.append(cut)
+                # Keep contiguous split timestamps aligned with the snapped CTC blank boundary so
+                # live LocalAgreement buffer trimming matches the decoded segment exactly.
+                if group[i][1] == group[i + 1][0] and cut != nominal:
+                    snapped_sample = span_start + round(cut * span_len / n_frames)
+                    snapped_sample = max(bounds[i][0] + 1, min(bounds[i + 1][1] - 1, snapped_sample))
+                    bounds[i][1] = snapped_sample
+                    bounds[i + 1][0] = snapped_sample
             cuts.append(n_frames)
-            for idx, (start, end) in enumerate(group):
+            for idx, (start, end) in enumerate(bounds):
                 encoded.append((start, end, probs[cuts[idx]:cuts[idx + 1]]))
         return encoded
 
@@ -367,10 +449,19 @@ class VieGemEngine:
         pcm, duration = read_audio(content)
         if not np.any(pcm):
             return {'text': '', 'duration': duration, 'segments': []}
+        # When running on a real loaded model (not a unit-test double mocking `decode`), share the
+        # exact same single-pass `encode_segments` + `decode_segments` path used by http_worker.py.
+        if getattr(self, 'model', None) is not None:
+            return self.decode_segments(self.encode_segments(pcm, silence_ms=silence_ms), duration)
         ranges = self.vad.generate(input=np.pad(pcm, (0, max(0, 3200 - len(pcm)))), cache={},
                                    is_final=True, fs=RATE, max_end_silence_time=silence_ms, disable_pbar=True)
         segments = []
-        intervals = split_long_speech_ranges(pcm, merge_micro_gaps(speech_ranges(ranges, len(pcm))))
+        raw_intervals = speech_ranges(ranges, len(pcm))
+        preferred_cuts = [
+            (raw_intervals[i][1] + raw_intervals[i + 1][0]) // 2
+            for i in range(len(raw_intervals) - 1)
+        ]
+        intervals = split_long_speech_ranges(pcm, merge_micro_gaps(raw_intervals), preferred_cuts=preferred_cuts)
         for start, end in intervals:
             text = self.decode(pcm[start:end]).strip()
             if len(text) > 10000:

@@ -750,3 +750,105 @@ def test_noise_and_stt_close_ws_swallow_websocket_disconnect_on_abrupt_drop(monk
             assert ws.receive_json()['ready'] is True
 
     assert len(close_calls) == 2
+
+
+def test_noise_streams_contiguous_samples_tolerate_100ms_os_clock_jitter(monkeypatch):
+    """P1.3: when startSample is contiguous, up to 120ms OS clock jitter does not reset WebRTC NS."""
+    created = []
+    class Stream:
+        def __init__(self, emit):
+            self.emit = emit; self.frames = []; self.closed = False
+            created.append(self)
+        def feed(self, seq, pcm): self.frames.append((seq, pcm))
+        def close(self):
+            self.closed = True
+            for seq, pcm in self.frames: self.emit(seq, pcm)
+            self.frames.clear()
+    monkeypatch.setitem(sys.modules, 'tina_ns', SimpleNamespace(NsStream=Stream))
+    states = NoiseStreams()
+    audio = base64.b64encode(np.zeros(1024, dtype='<f4').tobytes()).decode()
+    assert states.feed({'channel': 0, 'seq': 1, 'stamp': 1000, 'startSample': 0, 'audio': audio}) == []
+    # Contiguous startSample=1024 with +100ms OS wall-clock jitter (1064 -> 1164) must NOT reset NS.
+    assert states.feed({'channel': 0, 'seq': 2, 'stamp': 1164, 'startSample': 1024, 'audio': audio}) == []
+    assert len(created) == 1 and not created[0].closed
+    # Without startSample, +100ms (>80ms) still resets cleanly.
+    assert states.feed({'channel': 1, 'seq': 3, 'stamp': 1000, 'audio': audio}) == []
+    flushed = states.feed({'channel': 1, 'seq': 4, 'stamp': 1164, 'audio': audio})
+    assert [x['seq'] for x in flushed] == [3]
+    states.close()
+
+
+def test_continuous_stt_offloads_large_sha256_and_queues_brief_slot_contention(monkeypatch):
+    """P1.4 + P1.6: >64KB window sha256 runs off-loop via to_thread, and brief slot contention queues instead of instant 503."""
+    import audio_stream as stream_mod
+    monkeypatch.setenv('LIVEKIT_API_SECRET', 'synthetic-livekit-secret')
+    offloaded = []
+    orig_to_thread = asyncio.to_thread
+
+    async def spy_to_thread(fn, *args, **kwargs):
+        if fn is stream_mod._sha256_hex:
+            offloaded.append(len(args[0]))
+        return await orig_to_thread(fn, *args, **kwargs)
+
+    monkeypatch.setattr(asyncio, 'to_thread', spy_to_thread)
+    monkeypatch.setattr(stream_mod, '_SLOT_WAIT_HIGH_SEC', 0.5)
+    monkeypatch.setattr(stream_mod, '_SLOT_WAIT_NORMAL_SEC', 0.05)
+
+    first_in_asr = asyncio.Event()
+    release_first = asyncio.Event()
+
+    async def upstream(request):
+        if request.url.host == 'core':
+            return httpx.Response(200, json={'current': True})
+        if request.headers.get('x-asr-request-id') == 'hold-1':
+            first_in_asr.set()
+            await release_first.wait()
+        return httpx.Response(200, json={'text': 'ok', 'segments': []})
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(upstream))
+    app = FastAPI()
+    # Use a 1-slot semaphore directly on a custom route to deterministically test slot contention queueing.
+    from audio import build_audio_router as _ignored  # keep import checked
+    from fastapi import APIRouter
+    router = APIRouter()
+    slots = asyncio.Semaphore(1)
+    async def fake_auth(mid, session, tok): return ('http://asr', {'current': True})
+    async def fake_rec(target, pcm, fields, headers):
+        req_id = headers.get('X-ASR-Request-ID')
+        if req_id == 'hold-1':
+            first_in_asr.set()
+            await asyncio.sleep(0.08)
+        return ({'text': f'done-{req_id}', 'segments': []}, {})
+    stream_mod.add_stream_route(router, fake_auth, fake_rec, slots)
+    app.include_router(router)
+
+    # 3 chunks of 16000 samples (32000 bytes each -> 96000 bytes > 65536 offload threshold).
+    chunk = b'\x01\0' * 16000
+    full_pcm = chunk * 3
+    digest = hashlib.sha256(full_pcm).hexdigest()
+    small_pcm = b'\x01\0' * 1024
+    small_digest = hashlib.sha256(small_pcm).hexdigest()
+
+    with TestClient(app) as client:
+        with client.websocket_connect('/audio/1/session-a/stt', subprotocols=['tina-audio-v1', 'cap.' + token()]) as ws:
+            assert ws.receive_json()['ready'] is True
+            for i in range(3):
+                ws.send_json({'type': 'audio', 'stream': 'ch-0:1', 'stamp': 1000 + i * 1000, 'audio': base64.b64encode(chunk).decode()})
+            # Large window (>64KB) verifies sha256 via asyncio.to_thread.
+            ws.send_json({
+                'type': 'window', 'id': 'hold-1', 'stream': 'ch-0:1', 'start_ms': 1000,
+                'samples': 48000, 'sha256': digest, 'fields': {'model': 'viegem'},
+            })
+            # While hold-1 occupies the sole slot (~80ms), high-priority queued-hi waits and succeeds;
+            # normal-priority wait (50ms) times out with 503 if slot stays busy.
+            ws.send_json({
+                'type': 'window', 'id': 'queued-hi', 'stream': 'ch-0:1', 'start_ms': 1000,
+                'samples': 1024, 'sha256': small_digest, 'fields': {'model': 'viegem'}, 'priority': 'high',
+            })
+            r1 = ws.receive_json()
+            r2 = ws.receive_json()
+            by_id = {r['id']: r for r in (r1, r2)}
+            assert by_id['hold-1']['type'] == 'draft' and by_id['hold-1']['result']['text'] == 'done-hold-1'
+            assert by_id['queued-hi']['type'] == 'draft' and by_id['queued-hi']['result']['text'] == 'done-queued-hi'
+            assert offloaded == [len(full_pcm)]
+

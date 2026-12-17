@@ -38,8 +38,19 @@ class FakeTrack {
   }
 }
 
+let synthStreamSeq = 0;
 class FakeMediaStream {
-  constructor(public id: string, private tracks: FakeTrack[] = [new FakeTrack(`trk-${id}`)]) {}
+  id: string;
+  private tracks: FakeTrack[];
+  constructor(idOrTracks: string | FakeTrack[], tracks?: FakeTrack[]) {
+    if (Array.isArray(idOrTracks)) {
+      this.id = `synth-stream-${++synthStreamSeq}`;
+      this.tracks = idOrTracks;
+    } else {
+      this.id = idOrTracks;
+      this.tracks = tracks ?? [new FakeTrack(`trk-${idOrTracks}`)];
+    }
+  }
   getAudioTracks() { return this.tracks.filter((t) => t.kind === 'audio'); }
   getVideoTracks() { return this.tracks.filter((t) => t.kind === 'video'); }
   getTracks() { return this.tracks; }
@@ -62,14 +73,27 @@ class FakeHTMLMediaElement {
 
 class FakeAudioNode {
   connectedTo: any[] = [];
+  connectedEdges: Array<{ target: any; output?: number }> = [];
   constructor(public context: any) {}
-  connect(target: any) {
+  connect(target: any, output?: number) {
     this.connectedTo.push(target);
+    this.connectedEdges.push({ target, output });
     return target;
   }
-  disconnect(target?: any) {
-    if (target === undefined) this.connectedTo = [];
-    else this.connectedTo = this.connectedTo.filter((t) => t !== target);
+  disconnect(targetOrOutput?: any, output?: number) {
+    if (targetOrOutput === undefined) {
+      this.connectedTo = [];
+      this.connectedEdges = [];
+    } else if (typeof targetOrOutput === 'number') {
+      this.connectedEdges = this.connectedEdges.filter((e) => (e.output ?? 0) !== targetOrOutput);
+      this.connectedTo = this.connectedEdges.map((e) => e.target);
+    } else if (typeof output === 'number') {
+      this.connectedEdges = this.connectedEdges.filter((e) => !(e.target === targetOrOutput && (e.output ?? 0) === output));
+      this.connectedTo = this.connectedEdges.map((e) => e.target);
+    } else {
+      this.connectedEdges = this.connectedEdges.filter((e) => e.target !== targetOrOutput);
+      this.connectedTo = this.connectedEdges.map((e) => e.target);
+    }
   }
 }
 
@@ -364,6 +388,52 @@ check('installGmeetAudioHook is idempotent', installGmeetAudioHook() === false);
   pc.close();
   t1.end();
   t2.end();
+}
+
+// 6. P1.1 Regressions: multi-output AudioNode tee + multi-track shared RTCPeerConnection stream
+{
+  // 6a: Multi-output AudioNode connects output 0 and output 1 to ctx.destination → BOTH outputs tee cleanly,
+  //     and disconnecting output 0 removes only output 0 while preserving output 1.
+  const multiCtx = new FakeAudioContext();
+  const splitter = new FakeAudioNode(multiCtx);
+  splitter.connect(multiCtx.destination, 0);
+  splitter.connect(multiCtx.destination, 1);
+  const teeEdges = () => splitter.connectedEdges.filter((e) => e.target !== multiCtx.destination);
+  check('P1.1: multi-output AudioNode tees both output 0 and output 1',
+    teeEdges().length === 2 && teeEdges().some((e) => e.output === 0) && teeEdges().some((e) => e.output === 1),
+    JSON.stringify(teeEdges()));
+  // Re-connecting output 1 must NOT duplicate tee edge.
+  splitter.connect(multiCtx.destination, 1);
+  check('P1.1: duplicate output 1 connect does not double-tee', teeEdges().length === 2);
+  // Disconnecting output 0 detaches only output 0; output 1 stays teed and output 0 can reconnect.
+  splitter.disconnect(multiCtx.destination, 0);
+  check('P1.1: disconnect(dest, 0) removes only output 0 tee edge',
+    teeEdges().length === 1 && teeEdges()[0].output === 1, JSON.stringify(teeEdges()));
+  splitter.connect(multiCtx.destination, 0);
+  check('P1.1: reconnecting output 0 re-tees cleanly', teeEdges().length === 2);
+  // Numeric overload disconnect(1) detaches output 1 too.
+  splitter.disconnect(1);
+  check('P1.1: disconnect(outputIdx) removes that output tee edge',
+    teeEdges().length === 1 && teeEdges()[0].output === 0, JSON.stringify(teeEdges()));
+  multiCtx.close();
+
+  // 6b: Two remote RTC audio tracks sharing the SAME event.streams[0] are isolated so track 2 is never dropped.
+  const pcMulti = new (g.RTCPeerConnection as any)();
+  const mt1 = new FakeTrack('shared-trk-1', 'audio');
+  const mt2 = new FakeTrack('shared-trk-2', 'audio');
+  const sharedStream = new FakeMediaStream('shared-rtc-stream', [mt1, mt2]);
+  pcMulti.emitTrack(mt1, sharedStream);
+  pcMulti.emitTrack(mt2, sharedStream);
+  const fbShared = collectGmeetFallbackStreams();
+  check('P1.1: two RTC audio tracks sharing event.streams[0] both survive as distinct streams',
+    fbShared.source === 'rtc' && fbShared.streams.length === 2
+      && fbShared.streams[0].id !== fbShared.streams[1].id
+      && fbShared.streams[0].getAudioTracks()[0].id === 'shared-trk-1'
+      && fbShared.streams[1].getAudioTracks()[0].id === 'shared-trk-2',
+    `source=${fbShared.source} n=${fbShared.streams.length}`);
+  pcMulti.close();
+  mt1.end();
+  mt2.end();
 }
 
 if (failed) {
