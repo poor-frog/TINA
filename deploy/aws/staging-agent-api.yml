@@ -571,6 +571,7 @@ Resources:
 Outputs:
   ServiceName: {Value: !GetAtt AgentApi.Name}
   AgentApiUrl: {Value: 'http://agent-api.tina-staging.local:8100'}
+  IngressSecurityGroupId: {Value: !GetAtt Ingress.GroupId}
   ClientSecurityGroupId: {Value: !GetAtt ClientSecurityGroup.GroupId}
   TaskDefinitionArn: {Value: !Ref TaskDefinition}
   LogGroupName: {Value: !Ref Logs}

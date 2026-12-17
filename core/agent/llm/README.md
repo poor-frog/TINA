@@ -30,6 +30,7 @@ fakes.
     one shared in-process Python harness speaking 5 native streaming wire transports
     (`openai-compat`, `openai-responses`, `anthropic`, `gemini`, `bedrock`) with identical
     mount-scoped Markdown/Knowledge Graph & Task tools (`workspace_tools.py`, `task_tools.py`),
+    authenticated live Meeting tools (`meeting_tools.py`),
     deterministic math/date utilities (`utility_tools.py`), Agent-Reach public web/GitHub retrieval,
     gated external MCP tool approvals (`mcp_client.py`), indirect prompt-injection taint gating,
     JSONL session persistence with cross-provider replay normalization, native `output_schema`
@@ -37,8 +38,8 @@ fakes.
     `Bash` tool is exposed in `unified`.
   - `claude_code.py` (`ClaudeCodeHarness`): kept strictly for **Claude Subscription** OAuth
     (`mode="subscription"`), wrapping the pinned `@anthropic-ai/claude-code` CLI and
-    `workspace_mcp.py` (in Fargate/no-userns runtimes, exposing the same 13 Knowledge Wiki & Task + 2
-    Utility tools; local userns-capable sandboxes continue using Claude Code's native CLI tools).
+    `workspace_mcp.py` (in Fargate/no-userns runtimes, exposing the same 13 Knowledge Wiki & Task + 5
+    Live Meeting + 2 Utility tools; local userns-capable sandboxes continue using Claude Code's native CLI tools).
 
 HTTP completion adapters and `UnifiedWorkspaceHarness` use raw `httpx` (plus `boto3` for Bedrock
 ConverseStream) so TINA keeps one uniform workspace, approval, citation, and event boundary across
@@ -78,6 +79,7 @@ metadata for isolated phrase retries and shared auth/quota/service cooldowns.
 | `GEMINI_API_KEY` | Google Gemini API-key authentication | — |
 | `AWS_REGION`, `AWS_BEARER_TOKEN_BEDROCK` | AWS Bedrock region and optional bearer token (falls back to SigV4 IAM) | — |
 | `TINA_AGENT_REACH_URL` | Shared public web/GitHub retrieval worker, used by granted tools and explicit room web queries | disabled outside configured deployments |
+| `TINA_MEETING_BRIDGE_URL` | Internal `agent-api` base URL for authenticated worker Meeting tools (Bearer `TINA_AGENT_IDENTITY_TOKEN`) | stamped by `dispatch.py` from `TINA_AGENT_API_SELF_URL` |
 | `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL` | Optional zero-SDK fail-soft Langfuse span sink (`https://` only; metadata-only allowlist) | disabled (`NoopSpanSink`) |
 | `TINA_TELEMETRY_LOG` | Set `1` to emit content-free `tina.span` JSON log lines per turn/step/tool | disabled |
 

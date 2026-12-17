@@ -2,6 +2,7 @@
 
 Dispatches:
 - 13 Knowledge Wiki & Task tools in-process via ``llm/workspace_tools.py`` & ``llm/task_tools.py``
+- 5 Live Meeting tools via ``llm/meeting_tools.py`` (authenticated worker -> agent-api Meeting Bridge)
 - 2 pure deterministic utility tools (``calculate``, ``current_datetime``) via ``llm/utility_tools.py``
 - 4 Public retrieval tools (``tina-reach``) in-process via ``llm/agent_reach.py``
 - External & gated MCP servers via ``McpClientPool``
@@ -30,6 +31,14 @@ from llm.agent_reach import TOOLS as REACH_TOOLS
 from llm.citations import safe_web_source
 from llm.errors import LLMError
 from llm.http_client import redact_secrets, redact_value
+from llm.meeting_tools import (
+    MEETING_TAINT_TOOLS,
+    MEETING_TOOL_SPECS,
+    MEETING_WRITE_TOOLS,
+    execute_meeting_tool,
+    meeting_tool_input_schema,
+    select_meeting_tools,
+)
 from llm.unified.mcp_client import McpClientPool
 from llm.unified.types import ToolSchema
 from llm.utility_tools import (
@@ -69,11 +78,11 @@ def _classify_op_label(tool_name: str) -> str:
     t = (tool_name or "").lower()
     if any(k in t for k in ("web", "fetch", "http", "reach")):
         return "web"
-    if any(k in t for k in ("edit", "write", "append", "create", "update", "patch", "delete", "move")):
+    if any(k in t for k in ("edit", "write", "append", "create", "update", "patch", "delete", "move", "sync")):
         return "edit"
     if any(k in t for k in ("search", "grep", "find", "glob", "backlink")):
         return "search"
-    if any(k in t for k in ("read", "cat", "open", "list")) and "edit" not in t:
+    if any(k in t for k in ("read", "cat", "open", "list", "summary", "window")) and "edit" not in t:
         return "read"
     if any(k in t for k in ("git", "commit")):
         return "git"
@@ -114,6 +123,15 @@ class ToolRouter:
         self._gated_servers = set(gated_mcp_servers)
         self._approval_handler = approval_handler
         self._secrets: list[str] = [s for s in secrets if isinstance(s, str) and s]
+        self._http_transport = http_transport
+        self._meeting_bridge_url = (os.environ.get("TINA_MEETING_BRIDGE_URL") or "").strip()
+        self._meeting_token = (
+            os.environ.get("TINA_AGENT_IDENTITY_TOKEN")
+            or (mcp_env.get("TINA_AGENT_IDENTITY_TOKEN") if isinstance(mcp_env, dict) else "")
+            or ""
+        ).strip()
+        if self._meeting_token:
+            self._secrets.append(self._meeting_token)
         self.external_taint = bool(initial_taint)
         self.cancelled = False
         self.writes_used = 0
@@ -133,6 +151,7 @@ class ToolRouter:
         self.read_only = not any(m.get("write") is True for m in self.mounts.values())
 
         self._wiki_names: list[str] = []
+        self._meeting_names: list[str] = []
         self._utility_names: list[str] = []
         self._reach_names: list[str] = []
         self._schemas: list[ToolSchema] = []
@@ -150,6 +169,18 @@ class ToolRouter:
                     name=name,
                     description=spec["description"],
                     parameters=tool_input_schema(name),
+                ))
+
+        # 1a. Live Meeting tools (Stage 2B, authenticated via signed dispatch token -> agent-api)
+        if self.trusted_trigger and self._meeting_bridge_url and self._meeting_token:
+            meeting_ro = self.read_only or not self.mounts
+            self._meeting_names = select_meeting_tools(self._allowed_raw, read_only=meeting_ro)
+            for name in self._meeting_names:
+                spec = MEETING_TOOL_SPECS[name]
+                self._schemas.append(ToolSchema(
+                    name=name,
+                    description=spec["description"],
+                    parameters=meeting_tool_input_schema(name),
                 ))
 
         # 1b. Pure deterministic read-only utility tools (zero I/O, zero taint, no Bash)
@@ -318,6 +349,37 @@ class ToolRouter:
                             f"updated task `{value['title']}` -> {value['status']} ({value['workspace']})"
                         )
                 ok = True
+            elif name in self._meeting_names:
+                is_meeting_write = name in MEETING_WRITE_TOOLS
+                if is_meeting_write:
+                    if not self.trusted_trigger or self.read_only or not self.mounts:
+                        raise ValueError("This turn is read-only.")
+                    if self.writes_used >= MAX_WRITES_PER_TURN:
+                        raise ValueError("Write limit per turn reached.")
+                if name in MEETING_TAINT_TOOLS:
+                    # External attendee speech/recap may contain indirect prompt injection.
+                    self.external_taint = True
+                value = execute_meeting_tool(
+                    self.mounts,
+                    name,
+                    args,
+                    self._write_intent_text,
+                    bridge_url=self._meeting_bridge_url,
+                    token=self._meeting_token,
+                    external_taint=self.external_taint,
+                    timeout=min(15.0, max(0.5, remaining_sec)),
+                    http_transport=self._http_transport,
+                )
+                if is_meeting_write:
+                    # sync_meeting_tasks returns untrusted meeting_title/paths; taint subsequent calls in this turn.
+                    self.external_taint = True
+                    self.writes_used += 1
+                    created_count = int(value.get("created_count") or 0)
+                    if created_count > 0:
+                        self.mutation_summaries.append(
+                            f"synced {created_count} task(s) from meeting #{value.get('meeting_id')} ({value.get('workspace')})"
+                        )
+                ok = True
             elif name in self._utility_names:
                 value = execute_utility_tool(name, args)
                 ok = True
@@ -411,6 +473,16 @@ class ToolRouter:
             return f"created task {payload.get('title', '')}"
         if name == "update_task":
             return f"updated task {payload.get('title', '')} ({payload.get('status', '')})"
+        if name == "list_meetings":
+            return f"listed {len(payload.get('meetings') or [])} meetings"
+        if name == "get_meeting_summary":
+            return f"read summary for {payload.get('title') or ('meeting #' + str(payload.get('meeting_id', '')))}"
+        if name == "search_transcript":
+            return f"{len(payload.get('hits') or [])} transcript matches"
+        if name == "get_transcript_window":
+            return f"read {len(payload.get('segments') or [])} transcript segments"
+        if name == "sync_meeting_tasks":
+            return f"synced {payload.get('created_count', 0)} tasks ({payload.get('skipped', 0)} skipped)"
         if name == "calculate":
             if payload.get("mode") == "arithmetic":
                 return f"= {payload.get('result', '')}"

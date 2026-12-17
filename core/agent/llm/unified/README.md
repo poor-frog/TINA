@@ -12,6 +12,8 @@ OpenAI/Anthropic endpoints.
   and zero-tool `voice_sandbox` isolation.
 - **`tools.py` (`ToolRouter`)** — executes the 13 Knowledge Wiki & Task tools
   (`llm/workspace_tools.py`, `llm/task_tools.py`),
+  5 authenticated Live Meeting tools (`llm/meeting_tools.py`: `list_meetings`, `get_meeting_summary`,
+  `search_transcript`, `get_transcript_window`, `sync_meeting_tasks`),
   2 pure deterministic utility tools (`llm/utility_tools.py`: `calculate`, `current_datetime`), and
   4 public retrieval tools (`llm/agent_reach.py`) in-process, enforces fail-closed `taint_guard`
   across read-only and writable turns, write quotas, output character budgets, and secret redaction.

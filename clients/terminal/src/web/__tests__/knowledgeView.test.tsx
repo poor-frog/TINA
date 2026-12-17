@@ -16,7 +16,9 @@ import {
   updateCleanDocumentTitle,
   visibleHumanMetadata,
 } from "../knowledgeFriendly";
-import { describeAgentTool, normalizeAgentToolName } from "../AgentActivitySteps";
+import { describeAgentTool, extractToolArgPreview, normalizeAgentToolName } from "../AgentActivitySteps";
+import { deriveExecutionPlan } from "../ExecutionPlanCard";
+import { extractCommittedFiles } from "../WorkspaceCommitCard";
 import {
   buildConstellationGraph,
   computeFitCamera,
@@ -220,11 +222,51 @@ describe("knowledgeFriendly helpers", () => {
     expect(describeAgentTool("list_tasks")).toMatchObject({ kind: "read", done: "Checked tasks" });
     expect(describeAgentTool("create_task")).toMatchObject({ kind: "write", done: "Created task" });
     expect(describeAgentTool("mcp__tina-workspace__update_task")).toMatchObject({ kind: "write", done: "Updated task" });
+    expect(describeAgentTool("list_meetings")).toMatchObject({ kind: "read", done: "Checked meetings" });
+    expect(describeAgentTool("get_meeting_summary")).toMatchObject({ kind: "read", done: "Read meeting summary" });
+    expect(describeAgentTool("search_transcript")).toMatchObject({ kind: "read", done: "Searched transcripts" });
+    expect(describeAgentTool("get_transcript_window")).toMatchObject({ kind: "read", done: "Read transcript" });
+    expect(describeAgentTool("mcp__tina-workspace__sync_meeting_tasks")).toMatchObject({ kind: "write", done: "Synced meeting tasks" });
     expect(describeAgentTool("calculate")).toMatchObject({ kind: "tool", done: "Calculated" });
     expect(describeAgentTool("current_datetime")).toMatchObject({ kind: "tool", done: "Checked date & time" });
     expect(describeAgentTool("FileChange").kind).toBe("write");
     expect(describeAgentTool("FileChange").done).toBe("Updated page");
     expect(describeAgentTool("mcp__tina-reach__reach_web_read").done).toBe("Read web page");
+
+    // Stage 2B arg previews, execution plan classification, and commit card extraction
+    expect(extractToolArgPreview({ meeting_id: 60 })).toBe("#60");
+    expect(extractToolArgPreview({ meeting_id: "60" })).toBe("#60");
+    expect(extractToolArgPreview({ speaker: "Alice" })).toBe("Alice");
+    expect(extractToolArgPreview({ segment_id: "seg-42" })).toBe("seg-42");
+    const recapPlan = deriveExecutionPlan({
+      userPrompt: "/recap",
+      streaming: true,
+      toolSteps: [
+        { tool: "list_meetings", status: "done" },
+        { tool: "get_meeting_summary", status: "running" },
+      ],
+    });
+    expect(recapPlan?.steps.map((s) => s.status)).toEqual(["running", "pending", "pending"]);
+    const syncedPlan = deriveExecutionPlan({
+      userPrompt: "/recap",
+      streaming: true,
+      toolSteps: [
+        { tool: "search_transcript", status: "done" },
+        { tool: "get_transcript_window", status: "done" },
+        { tool: "sync_meeting_tasks", status: "running" },
+      ],
+    });
+    expect(syncedPlan?.steps.map((s) => s.status)).toEqual(["done", "running", "running"]);
+    const committed = extractCommittedFiles([
+      { tool: "sync_meeting_tasks", args: { meeting_id: 60 }, status: "done" },
+    ]);
+    expect(committed).toEqual([
+      expect.objectContaining({
+        kind: "task",
+        openable: false,
+        path: "Synced tasks from meeting #60",
+      }),
+    ]);
   });
 
   it("edits title and body cleanly while preserving multi-line YAML frontmatter", () => {
@@ -656,6 +698,20 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
         expect(screen.getByText(/Đã tạo task mới\./i)).toBeTruthy();
         expect(countTreeFetches()).toBeGreaterThan(treeCallsBeforeTask);
         expect(tasksChangedEvents).toBeGreaterThanOrEqual(1);
+      });
+
+      const treeCallsBeforeSync = countTreeFetches();
+      const tasksEventsBeforeSync = tasksChangedEvents;
+      mockStreamChatTurn.mockImplementationOnce(async (_req: unknown, cbs: ChatStreamCallbacks) => {
+        cbs.onTool?.("sync_meeting_tasks");
+        cbs.onDelta("Đã đồng bộ task từ cuộc họp.");
+        return { sawVisibleOutput: true, terminal: true, aborted: false };
+      });
+      fireEvent.click(screen.getByRole("button", { name: /Summarize space/i }));
+      await waitFor(() => {
+        expect(screen.getByText(/Đã đồng bộ task từ cuộc họp\./i)).toBeTruthy();
+        expect(countTreeFetches()).toBeGreaterThan(treeCallsBeforeSync);
+        expect(tasksChangedEvents).toBeGreaterThan(tasksEventsBeforeSync);
       });
     } finally {
       window.removeEventListener("tina:tasks-changed", onTasksChanged);

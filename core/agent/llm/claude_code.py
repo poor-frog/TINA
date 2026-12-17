@@ -28,6 +28,10 @@ from llm.http_client import (
     redact_secrets,
     runtime_env_secrets,
 )
+from llm.meeting_tools import (
+    MEETING_READ_TOOLS as _WORKSPACE_MEETING_READ_TOOLS,
+    select_meeting_tools as _select_meeting_tools,
+)
 from llm.model_capabilities import normalized_effort
 from llm.ports import HarnessExec, harness_subprocess_env, harness_turn_timeout_sec
 from llm.workspace_mcp import (
@@ -603,10 +607,23 @@ class ClaudeCodeHarness:
                 or not writable_mounts
             )
             ws_mounts = _load_workspace_mounts(raw_mounts, read_only=read_only)
-            ws_tools = _select_workspace_mcp_tools(allowed_set, read_only=read_only)
-            # Even when no workspace mounts are attached on Fargate, expose pure deterministic utility tools.
+            meeting_bridge_url = (os.environ.get("TINA_MEETING_BRIDGE_URL") or "").strip() if trusted_trigger else ""
+            meeting_token = (
+                (os.environ.get("TINA_AGENT_IDENTITY_TOKEN") or (mcp_env.get("TINA_AGENT_IDENTITY_TOKEN") if isinstance(mcp_env, dict) else "") or "").strip()
+                if trusted_trigger
+                else ""
+            )
+            has_meetings = bool(meeting_bridge_url and meeting_token)
+            ws_tools = _select_workspace_mcp_tools(
+                allowed_set,
+                read_only=read_only,
+                include_meetings=has_meetings,
+                meetings_read_only=read_only or not ws_mounts,
+            )
+            # Even when no workspace mounts are attached on Fargate, expose pure utility + read-only meeting tools.
             if not ws_mounts:
-                ws_tools = [t for t in ws_tools if t in _WORKSPACE_UTILITY_TOOLS]
+                non_mount_tools = set(_WORKSPACE_UTILITY_TOOLS) | set(_WORKSPACE_MEETING_READ_TOOLS)
+                ws_tools = [t for t in ws_tools if t in non_mount_tools]
             effective_prompt = prompt
             effective_allowed = [tool for tool in allowed_list if tool != "Bash"]
             disallowed: tuple[str, ...] = ("Bash",)
@@ -632,12 +649,26 @@ class ClaudeCodeHarness:
                         mounts_file.chmod(0o600)
                     except OSError:
                         pass
+                    meeting_token_file: Optional[Path] = None
+                    if has_meetings:
+                        meeting_token_file = Path(directory) / "meeting.token"
+                        meeting_token_file.write_text(meeting_token, encoding="utf-8")
+                        try:
+                            meeting_token_file.chmod(0o600)
+                        except OSError:
+                            pass
                     ws_spec = _build_workspace_mcp_spec(
-                        mounts_file, ws_tools, read_only=read_only,
+                        mounts_file,
+                        ws_tools,
+                        read_only=read_only,
+                        meeting_bridge_url=meeting_bridge_url if has_meetings else None,
+                        meeting_token_file=meeting_token_file,
                     )
                     taint_base = self._chat_root or work
                     taint_file = _session_taint_file(taint_base, session) if session else (Path(directory) / "taint")
-                    if ws_mounts and not read_only:
+                    # Always attach taint guard when meetings or reach are present (even on read-only or mountless turns)
+                    # so reading untrusted transcripts/web pages persists session taint across resumed turns!
+                    if (ws_mounts and not read_only) or has_meetings or ("tina-reach" in merged_servers) or taint_file.exists():
                         ws_spec = _attach_workspace_taint_guard(
                             merged_servers,
                             ws_spec,
@@ -655,12 +686,11 @@ class ClaudeCodeHarness:
                         effective_allowed.append(ws_grant)
                     disallowed = _FARGATE_DISALLOWED_WORKSPACE_TOOLS
                     permission_mode = "default"
-                    if ws_mounts:
-                        effective_prompt = (
-                            _workspace_mcp_instructions(ws_mounts, ws_tools, read_only=read_only)
-                            + "\n\n"
-                            + prompt
-                        )
+                    effective_prompt = (
+                        _workspace_mcp_instructions(ws_mounts, ws_tools, read_only=read_only)
+                        + "\n\n"
+                        + prompt
+                    )
                 else:
                     taint_base = None
                     taint_file = None
@@ -686,6 +716,89 @@ class ClaudeCodeHarness:
                 finally:
                     _persist_session_taint(taint_file, taint_base, returned_sid)
             return
+
+        # Local/Docker Claude Subscription path (`shell_disabled=False`): still expose Stage 2B live meeting tools
+        # via a meeting-only workspace_mcp server (token file unlinked immediately after MCP startup read so Bash/Read cannot steal it).
+        local_trusted = os.environ.get("TINA_UNIT_TRIGGER", "message") in {"message", "scheduled"}
+        local_bridge_url = (os.environ.get("TINA_MEETING_BRIDGE_URL") or "").strip() if local_trusted else ""
+        local_bridge_token = (
+            (os.environ.get("TINA_AGENT_IDENTITY_TOKEN") or (mcp_env.get("TINA_AGENT_IDENTITY_TOKEN") if isinstance(mcp_env, dict) else "") or "").strip()
+            if local_trusted
+            else ""
+        )
+        if allowed_list and local_bridge_url and local_bridge_token:
+            try:
+                raw_local_mounts = json.loads(os.environ.get("TINA_MOUNTS", "[]"))
+            except (TypeError, ValueError):
+                raw_local_mounts = []
+            local_writable = any(
+                isinstance(m, dict) and m.get("write") is True
+                and m.get("role") not in ("global", "system") and m.get("slug") not in ("_global", "_system")
+                for m in (raw_local_mounts if isinstance(raw_local_mounts, list) else [])
+            )
+            local_ro = not {"Write", "Edit"}.intersection(allowed_set) or not local_writable
+            local_mounts = _load_workspace_mounts(raw_local_mounts, read_only=local_ro)
+            local_meeting_tools = _select_meeting_tools(allowed_set, read_only=local_ro or not local_mounts)
+            if local_meeting_tools:
+                local_servers: dict[str, dict] = {}
+                if mcp_config and Path(mcp_config).is_file():
+                    try:
+                        raw_cfg = json.loads(Path(mcp_config).read_text(encoding="utf-8"))
+                        if isinstance(raw_cfg, dict) and isinstance(raw_cfg.get("mcpServers"), dict):
+                            local_servers.update(raw_cfg["mcpServers"])
+                    except (OSError, json.JSONDecodeError):
+                        pass
+                local_servers.update(inline_servers)
+                local_mcp_tools = dict(mcp_tools) if mcp_tools else {}
+                with tempfile.TemporaryDirectory(prefix="tina-meeting-mcp-") as directory:
+                    mounts_file = Path(directory) / "mounts.json"
+                    mounts_file.write_text(json.dumps(list(local_mounts.values()), ensure_ascii=False), encoding="utf-8")
+                    meeting_token_file = Path(directory) / "meeting.token"
+                    meeting_token_file.write_text(local_bridge_token, encoding="utf-8")
+                    try:
+                        mounts_file.chmod(0o600)
+                        meeting_token_file.chmod(0o600)
+                    except OSError:
+                        pass
+                    taint_base = self._chat_root or work
+                    taint_file = _session_taint_file(taint_base, session) if session else (Path(directory) / "taint")
+                    ws_spec = _build_workspace_mcp_spec(
+                        mounts_file,
+                        local_meeting_tools,
+                        read_only=local_ro,
+                        meeting_bridge_url=local_bridge_url,
+                        meeting_token_file=meeting_token_file,
+                        unlink_meeting_token=True,
+                    )
+                    ws_spec = _attach_workspace_taint_guard(
+                        local_servers,
+                        ws_spec,
+                        taint_file=taint_file,
+                        allow_tainted_write=_prompt_allows_tainted_write(prompt),
+                        allow_tainted_delete=_prompt_allows_tainted_delete(prompt),
+                    )
+                    local_servers[_WORKSPACE_MCP_SERVER] = ws_spec
+                    local_mcp_tools[_WORKSPACE_MCP_SERVER] = local_meeting_tools
+                    scoped_allowed = list(allowed_list)
+                    ws_grant = f"mcp__{_WORKSPACE_MCP_SERVER}"
+                    if ws_grant not in scoped_allowed:
+                        scoped_allowed.append(ws_grant)
+                    scoped_allowed = self._expand_mcp_allowed_tools(scoped_allowed, local_servers, local_mcp_tools)
+                    config = Path(directory) / "mcp.json"
+                    config.write_text(json.dumps({"mcpServers": local_servers}), encoding="utf-8")
+                    argv = build_argv(
+                        prompt, allowed_tools=scoped_allowed, session=session, model=model,
+                        effort=effort or None, mcp_config=str(config), output_schema=output_schema,
+                    )
+                    returned_sid = session
+                    try:
+                        for ev in parse_stream_json(self._exec(argv, str(work)), structured_output=output_schema is not None):
+                            if ev.get("type") == "done" and ev.get("sessionId"):
+                                returned_sid = str(ev["sessionId"])
+                            yield ev
+                    finally:
+                        _persist_session_taint(taint_file, taint_base, returned_sid)
+                return
 
         if mcp_config is None and inline_servers:
             # Non-secret granted MCP servers (such as tina-reach) attach for the duration of the turn.

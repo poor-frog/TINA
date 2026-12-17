@@ -277,7 +277,8 @@ def sync_meeting_action_items_at(
 
             contracts.validate_entity_frontmatter(frontmatter)
             link_url = f"/meetings/{meeting_id}?segment={quote(segment_id, safe='')}" if segment_id else f"/meetings/{meeting_id}"
-            body = f"Source: [{clean_meeting_title}]({link_url}).\n"
+            safe_title_md = clean_meeting_title.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]")
+            body = f"Source: [{safe_title_md}]({link_url}).\n"
             rendered = render_entity(WorkspaceWrite(path=rel_path, frontmatter=frontmatter, body=body))
             if _atomic_write_bytes(target, rendered.encode("utf-8"), create_exclusive=True):
                 created_paths.append(rel_path)

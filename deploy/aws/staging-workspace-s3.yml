@@ -27,9 +27,11 @@ Parameters:
   S3PrefixListId: {Type: String, Default: 'pl-63a5400a'}
   EgressAllowlist: {Type: String, Default: ''}
   AgentReachSecurityGroupId: {Type: String, Default: ''}
+  AgentApiSecurityGroupId: {Type: String, Default: ''}
 
 Conditions:
   WithAgentReach: !Not [!Equals [!Ref AgentReachSecurityGroupId, '']]
+  WithAgentApi: !Not [!Equals [!Ref AgentApiSecurityGroupId, '']]
   WithEgressProxy: !And
     - !Equals [!Ref EnableEgressProxy, 'true']
     - !Not [!Equals [!Ref ProxyImage, '']]
@@ -283,6 +285,10 @@ Resources:
           - WithAgentReach
           - {IpProtocol: tcp, FromPort: 8080, ToPort: 8080, DestinationSecurityGroupId: !Ref AgentReachSecurityGroupId}
           - !Ref 'AWS::NoValue'
+        - !If
+          - WithAgentApi
+          - {IpProtocol: tcp, FromPort: 8100, ToPort: 8100, DestinationSecurityGroupId: !Ref AgentApiSecurityGroupId}
+          - !Ref 'AWS::NoValue'
 
   AgentReachIngressFromWorkers:
     Type: AWS::EC2::SecurityGroupIngress
@@ -293,6 +299,16 @@ Resources:
       IpProtocol: tcp
       FromPort: 8080
       ToPort: 8080
+
+  AgentApiIngressFromWorkers:
+    Type: AWS::EC2::SecurityGroupIngress
+    Condition: WithAgentApi
+    Properties:
+      GroupId: !Ref AgentApiSecurityGroupId
+      SourceSecurityGroupId: !GetAtt EphemeralWorkspaceSecurityGroup.GroupId
+      IpProtocol: tcp
+      FromPort: 8100
+      ToPort: 8100
 
   EgressProxyIngressFromWorkers:
     Type: AWS::EC2::SecurityGroupIngress

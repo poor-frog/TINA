@@ -850,6 +850,8 @@ class InMemoryTranscriptStore:
         for mid, m in self._meetings.items():
             if m["user_id"] != user_id:
                 continue          # owner-scoped, fail-closed — mirrors the adapter
+            if isinstance(m.get("data"), dict) and m["data"].get("artifact_deletion"):
+                continue          # erased or pending-erasure meetings stay hidden from FTS
             if platform and m["platform"] != platform:
                 continue
             # The EXACT row wins over the room code, and is checked first: a caller that has

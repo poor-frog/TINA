@@ -77,6 +77,13 @@ export function extractCommittedFiles(toolSteps?: ToolStepRecord[]): CommittedFi
     } else if (norm === "create_task" || norm === "update_task") {
       kind = "task";
       rawPath = readStringArg(args, ["path", "file_path"]) || readStringArg(args, ["title", "id"]);
+    } else if (norm === "sync_meeting_tasks") {
+      kind = "task";
+      const midVal = args?.meeting_id;
+      const midStr = typeof midVal === "number" || (typeof midVal === "string" && midVal.trim())
+        ? String(midVal).trim()
+        : "";
+      rawPath = midStr ? `Synced tasks from meeting #${midStr}` : "Synced meeting tasks";
     }
 
     if (!kind || !rawPath) continue;
@@ -184,10 +191,11 @@ export function WorkspaceCommitCard({
           .slice(0, 20)
           .map((p) => {
             const clean = p.replace(/^\/+/, "");
+            const isTaskFile = /^kg\/entities\/task\/(?!index\.md$|log\.md$)[^/]+\.md$/i.test(clean);
             return {
               path: clean,
               label: /\.md$/i.test(clean) ? friendlyPageTitle(clean) : clean,
-              kind: "updated",
+              kind: isTaskFile ? "task" : "updated",
               ...(slug ? { slug } : {}),
               openable: isSafeRelativePath(clean) && /\.md$/i.test(clean),
             };

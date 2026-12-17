@@ -14,6 +14,8 @@ def test_unified_dialect_allowed_in_ecs_workspace_and_nova_env() -> None:
     assert "TINA_UNIFIED_DIALECT" in _WORKSPACE_ALLOWED_ENV_FIELDS
     assert "TINA_UNIFIED_DIALECT" in _NOVA_FIELDS
     assert "TINA_LLM_PROVIDER" in _NOVA_FIELDS
+    assert {"TINA_MEETING_BRIDGE_URL", "TINA_AGENT_IDENTITY_TOKEN"} <= _WORKSPACE_ALLOWED_ENV_FIELDS
+    assert {"TINA_MEETING_BRIDGE_URL", "TINA_AGENT_IDENTITY_TOKEN"} <= _NOVA_FIELDS
 
 
 def test_ecs_validate_unified_runner_dialects() -> None:
@@ -165,6 +167,8 @@ def test_ecs_start_routes_unified_nova_through_nova_workspace_and_preserves_dial
         "TINA_UNIFIED_DIALECT": "bedrock",
         "TINA_LLM_PROVIDER": "bedrock-converse",
         "TINA_AGENT_MODEL": "amazon.nova-lite-v1:0",
+        "TINA_MEETING_BRIDGE_URL": "http://agent-api.tina-staging.local:8100",
+        "TINA_AGENT_IDENTITY_TOKEN": "scoped-jwt-nova",
         "OPENAI_API_KEY": "should-be-stripped-by-nova-fields",
     }
     backend.start(uid, Runnable(image=ws_img, command=["python", "-m", "worker"]), env)
@@ -173,6 +177,8 @@ def test_ecs_start_routes_unified_nova_through_nova_workspace_and_preserves_dial
     assert "TINA_RUNNER=unified\n" in worker_dotenv
     assert "TINA_UNIFIED_DIALECT=bedrock\n" in worker_dotenv
     assert "TINA_LLM_PROVIDER=bedrock-converse\n" in worker_dotenv
+    assert "TINA_MEETING_BRIDGE_URL=http://agent-api.tina-staging.local:8100\n" in worker_dotenv
+    assert "TINA_AGENT_IDENTITY_TOKEN=scoped-jwt-nova\n" in worker_dotenv
     assert "OPENAI_API_KEY" not in worker_dotenv
 
     # Unauthorized owner still blocked by nova_owners isolation
@@ -199,14 +205,35 @@ def test_ecs_start_routes_unified_nova_through_nova_workspace_and_preserves_dial
         "TINA_AGENT_MODEL": "amazon.nova-lite-v1:0",
         "AWS_REGION": "us-west-2",
         "AWS_BEARER_TOKEN_BEDROCK": "byo-bedrock-key",
+        "TINA_MEETING_BRIDGE_URL": "http://agent-api.tina-staging.local:8100",
+        "TINA_AGENT_IDENTITY_TOKEN": "scoped-jwt-eph",
     }
     backend.start(byo_uid, Runnable(image=ws_img, command=["python", "-m", "worker"]), byo_env)
     assert ecs.run_task.call_args.kwargs["taskDefinition"] == eph_def
     byo_dotenv = next(v.decode() for k, v in uploaded.items() if "/workspace/99/" in k)
     assert "AWS_BEARER_TOKEN_BEDROCK=byo-bedrock-key\n" in byo_dotenv
     assert "AWS_REGION=us-west-2\n" in byo_dotenv
+    assert "TINA_MEETING_BRIDGE_URL=http://agent-api.tina-staging.local:8100\n" in byo_dotenv
+    assert "TINA_AGENT_IDENTITY_TOKEN=scoped-jwt-eph\n" in byo_dotenv
     assert "TINA_RUNNER=unified\n" in byo_dotenv
     assert "TINA_UNIFIED_DIALECT=bedrock\n" in byo_dotenv
+
+    # Stage 2B P1-1: live transcription tasks MUST strip Meeting Bridge URL and identity token.
+    uploaded.clear()
+    tx_uid = "agent-meet-60"
+    tx_env = {
+        **byo_env,
+        "TINA_UNIT_ID": tx_uid,
+        "TINA_UNIT_TRIGGER": "transcription",
+        "TINA_UNIT_IN_TOPIC": f"unit:{tx_uid}:in",
+        "TINA_UNIT_OUT_TOPIC": f"unit:{tx_uid}:out",
+        "TINA_TRANSCRIPT_STREAM": "tc:meeting:60",
+        "TINA_MEETING_NUMERIC_ID": "60",
+    }
+    backend.start(tx_uid, Runnable(image=ws_img, command=["python", "-m", "worker"]), tx_env)
+    tx_dotenv = next(v.decode() for k, v in uploaded.items() if "/workspace/99/" in k)
+    assert "TINA_MEETING_BRIDGE_URL" not in tx_dotenv
+    assert "TINA_AGENT_IDENTITY_TOKEN" not in tx_dotenv
 
 
 def test_phase3_retired_runners_rejected_telemetry_plumbed_and_docker_no_seccomp_unconfined(monkeypatch):

@@ -536,6 +536,16 @@ def worker_cwd(root: str, subject: str, mounts: list[dict]) -> str:
     raise ValueError(f"no workspace mount for subject {subject} under {root}")
 
 
+def _meeting_bridge_allowed(invocation: dict) -> bool:
+    """Only trusted interactive chat and scheduled workspace turns receive Meeting Bridge access."""
+    if invocation.get("trigger") not in ("message", "scheduled"):
+        return False
+    if is_private_transcript_job(invocation):
+        return False
+    launcher = str((invocation.get("identity") or {}).get("launcher") or "")
+    return launcher.startswith(("user:", "schedule:"))
+
+
 def build_unit_env(settings: Settings, invocation: dict, *, unit_id: str, token: str,
                    memberships: Optional[list[dict]] = None,
                    model_config: Optional[dict] = None,
@@ -706,6 +716,8 @@ def build_unit_env(settings: Settings, invocation: dict, *, unit_id: str, token:
             env[key] = value
     if value := os.environ.get('TINA_AGENT_REACH_URL', '').strip():
         env['TINA_AGENT_REACH_URL'] = value
+    if _meeting_bridge_allowed(invocation) and (self_url := (settings.agent_api_self_url or "").strip()):
+        env["TINA_MEETING_BRIDGE_URL"] = self_url.rstrip("/")
     return env
 
 
@@ -877,8 +889,11 @@ class Dispatcher:
         workspace_token: Optional[str] = None
         if workspace_turn and not pilot_allows(identity["subject"], pilot):
             raise ModelConfigRefreshError("Workspace pilot unavailable for this account", 403)
+        minted_tools = list(invocation.get("tools", []))
+        if _meeting_bridge_allowed(invocation) and "meetings.bridge" not in minted_tools:
+            minted_tools.append("meetings.bridge")
         token = self._identity.mint(
-            identity["subject"], identity["launcher"], invocation["workspaces"], invocation.get("tools", []),
+            identity["subject"], identity["launcher"], invocation["workspaces"], minted_tools,
         )
         # Lane A: resolve the subject's shared memberships once (fail soft — a membership-index hiccup must
         # never break a dispatch; the private stack still mounts). Passed as data into the mount builder.
@@ -970,7 +985,7 @@ class Dispatcher:
             env["TINA_TURN_NONCE"] = chat_nonce
         guard = self._chat_config_guard(uid, env) if is_chat else nullcontext()
         with guard:
-            delivery = self._predeliver(uid, invocation, nonce=chat_nonce) if is_chat else None
+            delivery = self._predeliver(uid, invocation, nonce=chat_nonce, identity_token=token) if is_chat else None
             acked = self._runtime.spawn(uid, profile, env)
         if delivery is not None:
             self._watch_delivery(uid, env, tail=delivery, nonce=chat_nonce)
@@ -1121,7 +1136,14 @@ class Dispatcher:
         self._warm_stream = None
         self._warm_retry_at = time.monotonic() + 60.0
 
-    def _predeliver(self, uid: str, invocation: dict, *, nonce: Optional[str] = None) -> Optional[str]:
+    def _predeliver(
+        self,
+        uid: str,
+        invocation: dict,
+        *,
+        nonce: Optional[str] = None,
+        identity_token: Optional[str] = None,
+    ) -> Optional[str]:
         """XADD the message's prompt to ``unit:<uid>:in`` with a matching nonce; returns the
         out-stream TAIL id the watchdog reads the ack from (None = warm path unavailable)."""
         prompt = ((invocation.get("start") or {}).get("entrypoint") or {}).get("inline")
@@ -1134,7 +1156,10 @@ class Dispatcher:
         try:
             entries = r.xrevrange(output_topic(uid), count=1)
             tail = entries[0][0] if entries else "0-0"
-            self._xadd_chat(r, input_topic(uid), {"turn": json.dumps({"type": "message", "prompt": prompt, "nonce": nonce})})
+            payload: dict[str, Any] = {"type": "message", "prompt": prompt, "nonce": nonce}
+            if identity_token:
+                payload["identity_token"] = identity_token
+            self._xadd_chat(r, input_topic(uid), {"turn": json.dumps(payload)})
         except Exception:  # noqa: BLE001 — warm delivery must never break a dispatch
             logger.warning("warm pre-delivery failed for unit=%s — relying on the spawn path", uid)
             self._warm_fail()

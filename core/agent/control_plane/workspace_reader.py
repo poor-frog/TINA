@@ -28,11 +28,11 @@ def _tool_op(name: str) -> dict:
     t = (name or "").lower()
     if any(k in t for k in ("web", "fetch", "http", "reach")):
         label = "web"
-    elif any(k in t for k in ("edit", "write", "append", "create", "update", "patch", "delete", "move")):
+    elif any(k in t for k in ("edit", "write", "append", "create", "update", "patch", "delete", "move", "sync")):
         label = "edit"
     elif any(k in t for k in ("search", "grep", "find", "glob", "backlink")):
         label = "search"
-    elif any(k in t for k in ("read", "cat", "open", "list")) and "edit" not in t:
+    elif any(k in t for k in ("read", "cat", "open", "list", "summary", "window")) and "edit" not in t:
         label = "read"
     elif any(k in t for k in ("git", "commit")):
         label = "git"
@@ -90,6 +90,31 @@ def _summarize_history_tool_result(content: object, *, tool_name: str = "", max_
                     st_val = str(parsed.get("status") or "").strip()
                     verb = "created" if tool_name == "create_task" else "updated"
                     summary = f"{verb} task {parsed['title']}" + (f" ({st_val})" if st_val else "")
+                elif tool_name == "list_meetings" or isinstance(parsed.get("meetings"), list):
+                    summary = f"listed {len(parsed.get('meetings') or [])} meetings"
+                elif tool_name == "get_meeting_summary" or (
+                    isinstance(parsed.get("meeting_id"), int)
+                    and not isinstance(parsed.get("meeting_id"), bool)
+                    and isinstance(parsed.get("action_items"), list)
+                ):
+                    mtitle = str(parsed.get("title") or "").strip()
+                    mid = parsed.get("meeting_id")
+                    summary = f"read summary for {mtitle}" if mtitle else f"read summary for meeting #{mid}"
+                elif tool_name == "search_transcript" or (
+                    isinstance(parsed.get("hits"), list)
+                    and any(isinstance(h, dict) and "meeting_id" in h for h in parsed["hits"][:3])
+                ):
+                    summary = f"{len(parsed.get('hits') or [])} transcript matches"
+                elif tool_name == "get_transcript_window" or (
+                    isinstance(parsed.get("segments"), list) and "meeting_id" in parsed
+                ):
+                    summary = f"read {len(parsed.get('segments') or [])} transcript segments"
+                elif tool_name == "sync_meeting_tasks" or (
+                    isinstance(parsed.get("created_count"), int)
+                    and not isinstance(parsed.get("created_count"), bool)
+                    and "meeting_id" in parsed
+                ):
+                    summary = f"synced {parsed.get('created_count', 0)} tasks ({parsed.get('skipped', 0)} skipped)"
                 elif isinstance(parsed.get("created"), str) and parsed["created"]:
                     summary = f"created {parsed['created']}"
                 elif isinstance(parsed.get("updated"), str) and parsed["updated"]:

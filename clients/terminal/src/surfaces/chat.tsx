@@ -25,9 +25,9 @@ function toolOp(tool: string): Op {
   const t = normalized.toLowerCase();
   // verb-first labels: the op line reads as what the agent is DOING, not an internal tool name
   const [icon, verb] = /web|fetch|http|reach/.test(t) ? [opIcon.web, "Browsing"]
-    : /edit|write|append|create|update|patch|delete|move/.test(t) ? [opIcon.edit, "Writing"]
+    : /edit|write|append|create|update|patch|delete|move|sync/.test(t) ? [opIcon.edit, "Writing"]
     : /glob|search|grep|find|backlink|ls\b/.test(t) ? [opIcon.search, "Searching"]
-    : /read|cat|open|list/.test(t) ? [opIcon.read, "Reading"]
+    : /read|cat|open|list|summary|window/.test(t) ? [opIcon.read, "Reading"]
     : /git|commit/.test(t) ? [opIcon.git, "Committing"]
     : /calculate/.test(t) ? [opIcon.tool, "Calculating"]
     : /datetime/.test(t) ? [opIcon.tool, "Checking time"]

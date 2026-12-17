@@ -1325,6 +1325,9 @@ def serve(stream: _Stream, *, out_topic: str, in_topic: str, turn: TurnFn, start
             return
         if msg.get("type", "message") != "message":
             continue
+        fresh_token = msg.get("identity_token")
+        if isinstance(fresh_token, str) and fresh_token.strip():
+            os.environ["TINA_AGENT_IDENTITY_TOKEN"] = fresh_token.strip()
         n += 1
         run_message(msg.get("prompt", ""), f"t{n}", nonce=msg.get("nonce"))
 

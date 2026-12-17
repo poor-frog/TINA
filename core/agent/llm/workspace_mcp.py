@@ -21,6 +21,17 @@ from urllib.parse import quote, unquote
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from llm.http_client import redact_secrets as _redact_secrets, runtime_env_secrets as _runtime_env_secrets
+from llm.meeting_tools import (
+    MEETING_READ_TOOLS as _MEETING_READ_TOOLS,
+    MEETING_TAINT_TOOLS as _MEETING_TAINT_TOOLS,
+    MEETING_TOOLS_SET as _MEETING_TOOLS,
+    MEETING_TOOL_SPECS as _MEETING_TOOL_SPECS,
+    MEETING_WRITE_TOOLS as _MEETING_WRITE_TOOLS,
+    execute_meeting_tool as _meeting_tool,
+    meeting_tool_input_schema as _meeting_tool_schema,
+    select_meeting_tools as _select_meeting_tools,
+)
 from llm.utility_tools import (
     UTILITY_TOOLS,
     UTILITY_TOOLS_SET as _UTILITY_TOOLS,
@@ -29,12 +40,14 @@ from llm.utility_tools import (
     utility_tool_input_schema as _utility_tool_schema,
 )
 from llm.workspace_tools import (
+    MAX_TOOL_RESULT_TOTAL_CHARS as _MAX_TOOL_RESULT_TOTAL_CHARS,
     READ_TOOLS,
     WIKI_TOOLS as _WIKI_TOOLS,
     WRITE_TOOLS,
     WRITE_TOOLS_SET as _WRITE_TOOLS,
     execute_wiki_tool as _wiki_tool,
     extract_title as _extract_title,
+    fit_tool_result as _fit_tool_result,
     iter_workspace_files as _iter_workspace_files,
     read_regular_file_head as _read_regular_file_head,
     split_prompt as _split_prompt,
@@ -90,7 +103,13 @@ def shell_sandbox_available(*, mocked_runner: bool = False) -> bool:
     return _probe_linux_userns()
 
 
-def select_workspace_tools(allowed: Iterable[str], *, read_only: bool) -> list[str]:
+def select_workspace_tools(
+    allowed: Iterable[str],
+    *,
+    read_only: bool,
+    include_meetings: bool = False,
+    meetings_read_only: bool | None = None,
+) -> list[str]:
     """Select allowed workspace MCP tools matching TINA's turn policy."""
     granted = set(allowed)
     selected: list[str] = []
@@ -99,6 +118,9 @@ def select_workspace_tools(allowed: Iterable[str], *, read_only: bool) -> list[s
         selected.extend(UTILITY_TOOLS)
     if not read_only and {"Write", "Edit"}.intersection(granted):
         selected.extend(WRITE_TOOLS)
+    if include_meetings:
+        m_ro = read_only if meetings_read_only is None else meetings_read_only
+        selected.extend(_select_meeting_tools(granted, read_only=m_ro))
     return selected
 
 
@@ -109,6 +131,10 @@ def build_server_spec(
     read_only: bool,
     taint_file: Path | None = None,
     taint_allow_write: bool = False,
+    taint_allow_delete: bool = False,
+    meeting_bridge_url: str | None = None,
+    meeting_token_file: Path | None = None,
+    unlink_meeting_token: bool = False,
 ) -> dict:
     """Return the stdio MCP server descriptor launching workspace_mcp.py for one turn."""
     args = [
@@ -123,6 +149,12 @@ def build_server_spec(
         args.extend(["--taint-file", str(taint_file)])
     if taint_allow_write:
         args.append("--taint-allow-write")
+    if taint_allow_delete:
+        args.append("--taint-allow-delete")
+    if meeting_bridge_url and meeting_token_file is not None:
+        args.extend(["--meeting-bridge-url", meeting_bridge_url, "--meeting-token-file", str(meeting_token_file)])
+        if unlink_meeting_token:
+            args.append("--unlink-meeting-token-file")
     return {"command": sys.executable, "args": args}
 
 
@@ -171,8 +203,9 @@ def attach_taint_guard(
     """Couple tina-reach and tina-workspace via a taint marker (persisting across turns of a session)."""
     eff_allow_delete = False if allow_tainted_delete is None else bool(allow_tainted_delete)
     has_reach = "tina-reach" in mcp_servers
+    has_meetings = "--meeting-bridge-url" in (ws_spec.get("args") or ())
     already_tainted = taint_file.exists()
-    if not has_reach and not already_tainted:
+    if not has_reach and not has_meetings and not already_tainted:
         return ws_spec
     if has_reach:
         reach = mcp_servers.get("tina-reach")
@@ -183,13 +216,15 @@ def attach_taint_guard(
                 except OSError:
                     pass
                 mcp_servers["tina-reach"] = {**reach, "args": [*reach["args"], "--taint-file", str(taint_file)]}
-    if allow_tainted_write and eff_allow_delete:
+    if allow_tainted_write and eff_allow_delete and not has_meetings:
         return ws_spec
     ws_args = list(ws_spec.get("args") or [])
     if "--taint-file" not in ws_args:
         ws_args.extend(["--taint-file", str(taint_file)])
-    if allow_tainted_write and not eff_allow_delete and "--taint-allow-write" not in ws_args:
+    if allow_tainted_write and "--taint-allow-write" not in ws_args:
         ws_args.append("--taint-allow-write")
+    if eff_allow_delete and "--taint-allow-delete" not in ws_args:
+        ws_args.append("--taint-allow-delete")
     return {**ws_spec, "args": ws_args}
 
 
@@ -216,21 +251,36 @@ def workspace_mcp_instructions(
             "must start with YAML frontmatter containing type, id, and title."
         )
     )
-    return (
-        "## Workspace access (MCP)\n"
-        "Shell execution is disabled in this container runtime. Do NOT call shell or apply_patch tools. "
-        f"Use the connected `{SERVER_NAME}` MCP tools ({tool_list}) to inspect and work with "
-        "workspace Markdown files, Knowledge Graph entities/backlinks, workspace tasks, and deterministic date/math utilities.\n"
+    has_meetings = bool(set(tools) & _MEETING_TOOLS)
+    meeting_note = (
+        " Use list_meetings, get_meeting_summary, search_transcript, and get_transcript_window to inspect live/recent meetings and transcripts"
+        + (" (and sync_meeting_tasks to materialize action items into kg/entities/task/)." if (not read_only and "sync_meeting_tasks" in tools) else ".")
+        if has_meetings
+        else ""
+    )
+    workspace_lines = (
         f"Authorized workspaces: {mount_summary}.\n"
         "Pass an exact workspace slug above (or 'personal' for your private space, or '*' with search_wiki/list_entities/get_backlinks/list_tasks) "
         "and a relative Markdown path under kg/, wiki/, notes/, sources/, concepts/, docs/, README.md, "
         "or onboarding.md (read-only; CLAUDE.md and mail/*.md are also readable in '_global'). "
-        "When calling current_datetime, calculate with 'today', or list_tasks with overdue_only/due_before='today', pass the user's IANA timezone from <schedule tz=\"...\"> or their message if present.\n"
+        if mount_summary
+        else ""
+    )
+    return (
+        "## Workspace access (MCP)\n"
+        "Shell execution is disabled in this container runtime. Do NOT call shell or apply_patch tools. "
+        f"Use the connected `{SERVER_NAME}` MCP tools ({tool_list}) to inspect and work with "
+        "workspace Markdown files, Knowledge Graph entities/backlinks, workspace tasks, live meetings, and deterministic date/math utilities.\n"
+        + workspace_lines
+        + "When calling current_datetime, calculate with 'today', list_tasks with overdue_only/due_before='today', or list_meetings with date filters, "
+        "pass the user's IANA timezone from <schedule tz=\"...\"> or their message if present."
+        + meeting_note + "\n"
         + mode_note
     )
 
 
-TOOLS: dict[str, dict] = {**_WIKI_TOOLS, **_UTILITY_TOOL_SPECS}
+TOOLS: dict[str, dict] = {**_WIKI_TOOLS, **_UTILITY_TOOL_SPECS, **_MEETING_TOOL_SPECS}
+_ALL_WRITE_TOOLS = _WRITE_TOOLS | frozenset(_MEETING_WRITE_TOOLS)
 
 
 def load_mounts(raw_mounts: object, *, read_only: bool = False) -> dict[str, dict]:
@@ -260,6 +310,8 @@ def load_mounts(raw_mounts: object, *, read_only: bool = False) -> dict[str, dic
 def _tool_schema(name: str) -> dict:
     if name in _UTILITY_TOOLS:
         return _utility_tool_schema(name)
+    if name in _MEETING_TOOLS:
+        return _meeting_tool_schema(name)
     return _wiki_tool_schema(name)
 
 
@@ -319,12 +371,46 @@ def handle(
     state: dict | None = None,
     external_taint: bool = False,
     taint_allow_write: bool = False,
+    taint_allow_delete: bool = False,
+    taint_path: Path | None = None,
+    meeting_bridge_url: str = "",
+    meeting_token: str = "",
 ) -> dict:
     """Handle one MCP JSON-RPC request against authorized workspace mounts."""
     allowed_set = {
         name for name in allowed
-        if name in TOOLS and not (read_only and name in _WRITE_TOOLS)
+        if name in TOOLS and not (read_only and name in _ALL_WRITE_TOOLS)
     }
+    secrets = tuple(dict.fromkeys((*_runtime_env_secrets(), *((meeting_token,) if meeting_token else ()))))
+
+    def _touch_taint() -> None:
+        if state is not None:
+            state["tainted"] = True
+        if taint_path is not None:
+            try:
+                taint_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                taint_path.touch(exist_ok=True)
+            except OSError:
+                pass
+
+    def _tool_response(payload: dict, *, is_error: bool) -> dict:
+        used_so_far = int(state.get("result_chars", 0)) if state is not None else 0
+        remaining = max(0, _MAX_TOOL_RESULT_TOTAL_CHARS - used_so_far)
+        bounded, used_chars, exceeded = _fit_tool_result(payload, remaining)
+        if state is not None:
+            state["result_chars"] = used_so_far + used_chars
+        text = _redact_secrets(json.dumps(bounded, ensure_ascii=False), secrets)
+        return {
+            "content": [{"type": "text", "text": text}],
+            "isError": bool(is_error or exceeded),
+        }
+
+    def _error_response(detail: str) -> dict:
+        safe = _redact_secrets(detail, secrets)[:240]
+        return {
+            "content": [{"type": "text", "text": json.dumps({"error": safe}, ensure_ascii=False)}],
+            "isError": True,
+        }
     can_read = bool(allowed_set.intersection(READ_TOOLS))
     method = message.get("method")
 
@@ -378,36 +464,52 @@ def handle(
                 result = _utility_tool(name, cleaned_args)
             except (ValueError, KeyError, TypeError) as exc:
                 detail = str(exc).strip() or "Utility tool error."
-                return {
-                    "content": [{"type": "text", "text": json.dumps({"error": detail[:240]}, ensure_ascii=False)}],
-                    "isError": True,
-                }
-            return {
-                "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}],
-                "isError": False,
-            }
+                return _error_response(detail)
+            return _tool_response(result, is_error=False)
+        if name in _MEETING_TOOLS:
+            is_meeting_write = name in _MEETING_WRITE_TOOLS
+            if is_meeting_write and state is not None and state.get("writes", 0) >= _MAX_WRITES_PER_SESSION:
+                return _error_response("Write limit per turn reached.")
+            if name in _MEETING_TAINT_TOOLS:
+                _touch_taint()
+            effective_taint = bool(external_taint or (state is not None and state.get("tainted")))
+            eff_taint = bool(effective_taint and not taint_allow_write)
+            try:
+                result = _meeting_tool(
+                    mounts,
+                    name,
+                    cleaned_args,
+                    "",
+                    bridge_url=meeting_bridge_url,
+                    token=meeting_token,
+                    external_taint=eff_taint,
+                )
+            except (ValueError, KeyError, TypeError, OSError) as exc:
+                detail = str(exc).strip() or "Meeting tool action denied."
+                return _error_response(detail)
+            if is_meeting_write:
+                # sync_meeting_tasks returns untrusted meeting_title/paths; taint subsequent calls in this session.
+                _touch_taint()
+                if state is not None:
+                    state["writes"] = state.get("writes", 0) + 1
+            return _tool_response(result, is_error=False)
         try:
             validated_args = _validate_wiki_tool_args(name, cleaned_args)
             if name in _WRITE_TOOLS and state is not None:
                 if state.get("writes", 0) >= _MAX_WRITES_PER_SESSION:
-                    return {
-                        "content": [{"type": "text", "text": json.dumps({"error": "Write limit per turn reached."})}],
-                        "isError": True,
-                    }
-            eff_taint = bool(external_taint and (name == "delete_wiki" or not taint_allow_write))
+                    return _error_response("Write limit per turn reached.")
+            effective_taint = bool(external_taint or (state is not None and state.get("tainted")))
+            eff_taint = bool(
+                effective_taint
+                and (not taint_allow_delete if name == "delete_wiki" else not taint_allow_write)
+            )
             result = _wiki_tool(mounts, name, validated_args, "", external_taint=eff_taint)
         except (ValueError, KeyError, TypeError, OSError) as exc:
             detail = str(exc).strip() or "Workspace tool action denied."
-            return {
-                "content": [{"type": "text", "text": json.dumps({"error": detail[:240]}, ensure_ascii=False)}],
-                "isError": True,
-            }
+            return _error_response(detail)
         if name in _WRITE_TOOLS and state is not None:
             state["writes"] = state.get("writes", 0) + 1
-        return {
-            "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}],
-            "isError": False,
-        }
+        return _tool_response(result, is_error=False)
     raise ValueError("Unsupported MCP method.")
 
 
@@ -423,6 +525,22 @@ def _load_raw_mounts(mounts_file: str | None) -> object:
         return []
 
 
+def _read_token_file(path: str | None, *, unlink: bool = False) -> str:
+    if not path:
+        return ""
+    p = Path(path)
+    try:
+        token = p.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+    if unlink:
+        try:
+            p.unlink(missing_ok=True)
+        except OSError:
+            pass
+    return token
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--mounts-file", default=None)
@@ -430,11 +548,18 @@ def main() -> None:
     parser.add_argument("--readonly", action="store_true")
     parser.add_argument("--taint-file", default=None)
     parser.add_argument("--taint-allow-write", action="store_true")
+    parser.add_argument("--taint-allow-delete", action="store_true")
+    parser.add_argument("--meeting-bridge-url", default="")
+    parser.add_argument("--meeting-token-file", default=None)
+    parser.add_argument("--unlink-meeting-token-file", action="store_true")
     args = parser.parse_args()
 
     taint_path = Path(args.taint_file) if args.taint_file else None
+    meeting_bridge_url = (args.meeting_bridge_url or "").strip()
+    meeting_token = _read_token_file(args.meeting_token_file, unlink=args.unlink_meeting_token_file)
+    rpc_secrets = tuple(dict.fromkeys((*_runtime_env_secrets(), *((meeting_token,) if meeting_token else ()))))
     mounts = load_mounts(_load_raw_mounts(args.mounts_file), read_only=args.readonly)
-    state = {"writes": 0}
+    state: dict[str, object] = {"writes": 0, "tainted": False, "result_chars": 0}
     while line := sys.stdin.buffer.readline(_MAX_RPC_LINE_BYTES + 1):
         if len(line) > _MAX_RPC_LINE_BYTES:
             return
@@ -446,7 +571,7 @@ def main() -> None:
             message = parsed
             if "id" not in message:
                 continue
-            tainted = bool(taint_path is not None and taint_path.exists())
+            tainted = bool(state.get("tainted") or (taint_path is not None and taint_path.exists()))
             response = {
                 "result": handle(
                     message,
@@ -456,10 +581,15 @@ def main() -> None:
                     state=state,
                     external_taint=tainted,
                     taint_allow_write=args.taint_allow_write,
+                    taint_allow_delete=args.taint_allow_delete,
+                    taint_path=taint_path,
+                    meeting_bridge_url=meeting_bridge_url,
+                    meeting_token=meeting_token,
                 )
             }
         except (ValueError, TypeError, AttributeError, OSError) as exc:
-            response = {"error": {"code": -32602, "message": str(exc)[:200] or "Invalid workspace request"}}
+            safe_msg = _redact_secrets(str(exc), rpc_secrets)[:200] or "Invalid workspace request"
+            response = {"error": {"code": -32602, "message": safe_msg}}
         print(
             json.dumps({"jsonrpc": "2.0", "id": message.get("id"), **response}, ensure_ascii=False),
             flush=True,

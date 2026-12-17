@@ -25,6 +25,7 @@ _WORKSPACE_ALLOWED_ENV_FIELDS = frozenset({
     "TINA_AGENT_MODEL", "TINA_AGENT_EFFORT",
     "TINA_LLM_PROVIDER", "TINA_LLM_MODEL", "TINA_LLM_BASE_URL", "TINA_LLM_API_KEY",
     "TINA_PRINCIPAL_NAME", "TINA_PRINCIPAL_EMAIL", "TINA_AGENT_REACH_URL", "TINA_UNIT_TOOLS",
+    "TINA_MEETING_BRIDGE_URL", "TINA_AGENT_IDENTITY_TOKEN",
     "TINA_TRANSCRIPT_STREAM", "TINA_TRANSCRIPT_START_ID", "TINA_MEETING_ID",
     "TINA_MEETING_NUMERIC_ID", "TINA_MEETING_SESSION_UID", "TINA_MEETING_PLATFORM",
     "TINA_MEETING_MODEL",
@@ -46,6 +47,7 @@ _NOVA_FIELDS = frozenset({
     "TINA_CHAT_SESSION", "TINA_TURN_NONCE", "TINA_RUNNER", "TINA_UNIFIED_DIALECT",
     "TINA_LLM_PROVIDER", "TINA_PRINCIPAL_NAME", "TINA_PRINCIPAL_EMAIL",
     "TINA_AGENT_REACH_URL", "TINA_UNIT_TOOLS",
+    "TINA_MEETING_BRIDGE_URL", "TINA_AGENT_IDENTITY_TOKEN",
     "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_BASE_URL", "LANGFUSE_HOST",
     "TINA_TELEMETRY_LOG",
 })
@@ -356,6 +358,9 @@ class ECSBackend:
                     ]},
                 ]
                 env = {k: v for k, v in env.items() if k in _WORKSPACE_ALLOWED_ENV_FIELDS and v != ""}
+                if env.get("TINA_UNIT_TRIGGER") == "transcription":
+                    env.pop("TINA_MEETING_BRIDGE_URL", None)
+                    env.pop("TINA_AGENT_IDENTITY_TOKEN", None)
                 if native_nova:
                     env = {k: v for k, v in env.items() if k in _NOVA_FIELDS}
                     env["TINA_AGENT_MODEL"] = _NOVA_MODEL

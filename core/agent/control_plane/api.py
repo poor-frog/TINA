@@ -4710,6 +4710,19 @@ def create_app(
             token = os.environ.get("TRANSCRIPTION_SERVICE_TOKEN", "")
         return _ct.run_transcription_test(url, token, source, model=model,
                                           require_token=configured_backend not in ("funasr", "sherpa"))
+
+    from control_plane.worker_meeting_bridge import build_worker_meeting_router
+
+    app.include_router(
+        build_worker_meeting_router(
+            get_signing_key=lambda: settings.dispatch_signing_key.get_secret_value() if settings is not None else "",
+            get_meeting_api_url=lambda: settings.meeting_api_url if settings is not None else "",
+            list_subject_workspaces=lambda subj: [
+                m["workspace_id"] if isinstance(m, dict) else m.workspace_id
+                for m in mindex.list(subj)
+            ],
+        )
+    )
     return app
 
 

@@ -150,3 +150,12 @@ def test_search_is_not_swallowed_as_a_platform_name():
     `/transcripts/{platform}/{native}` with platform='search'."""
     client, _ = _client()
     assert _search(client, "pricing").status_code == 200
+
+
+def test_search_excludes_pending_or_completed_artifact_deletion():
+    """Stage 2B P1-3: meetings under artifact_deletion must not leak through /transcripts/search."""
+    client, store = _client()
+    store._meetings[1]["data"]["artifact_deletion"] = {"state": "pending"}
+    hits = _search(client, "pricing").json()["hits"]
+    assert all(h["meeting_db_id"] != 1 for h in hits)
+    assert [h["meeting_db_id"] for h in hits] == [2]

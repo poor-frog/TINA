@@ -184,6 +184,26 @@ def _path_segment(value: str) -> Tuple[Optional[str], Optional[Response]]:
     return segment, None
 
 
+def _safe_agent_subpath(path: str) -> Tuple[Optional[str], Optional[Response]]:
+    """Reject path traversal / query-grafting / control characters before proxying `/agent/{path:path}`."""
+    if (
+        not path
+        or path.startswith("/")
+        or "\\" in path
+        or "?" in path
+        or "#" in path
+        or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in path)
+    ):
+        return None, _invalid_path_param_response()
+    parts = path.split("/")
+    encoded: list[str] = []
+    for part in parts:
+        if not part or part in (".", "..") or set(part) == {"."}:
+            return None, _invalid_path_param_response()
+        encoded.append(quote(part, safe="-._~"))
+    return "/".join(encoded), None
+
+
 def _invalid_path_param_response() -> Response:
     return Response(
         content=json.dumps({"detail": "invalid path parameter"}),
@@ -451,6 +471,8 @@ def create_app(
         headers["x-user-id"] = str(user_id)
         if _agent_present and request.url.path.startswith("/agent/"):
             # Only authenticated Gateway requests can carry this marker to the private Agent API.
+            # Never forward client Authorization headers into agent-api (internal worker endpoints use Bearer).
+            headers.pop("authorization", None)
             headers["x-gateway-verified"] = "1"
         # The RESOLVED verified email (never client-declared; /internal/validate returns it). agent-api's
         # membership redeem (Lane M) checks it for RESTRICTED invites (allowed_emails).
@@ -1076,13 +1098,16 @@ def create_app(
 
         @app.api_route("/agent/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
         async def agent_proxy(path: str, request: Request):
-            if request.method == 'GET' and re.fullmatch(r'meeting-translations/[1-9]\d*/stream', path):
-                return await _forward_stream_verbatim('GET', _agent(path), request)
+            safe_path, path_err = _safe_agent_subpath(path)
+            if path_err is not None or safe_path is None:
+                return path_err or _invalid_path_param_response()
+            if request.method == 'GET' and re.fullmatch(r'meeting-translations/[1-9]\d*/stream', safe_path):
+                return await _forward_stream_verbatim('GET', _agent(safe_path), request)
             # Isolated model jobs have a server-side deadline; preserve JSON/errors past cold start.
-            if request.method == 'POST' and (re.fullmatch(r'workspace/meeting-knowledge/[1-9]\d*/(?:ask|recap)', path)
-                                             or re.fullmatch(r'discussion-reviews/[1-9]\d*', path)):
-                return await _forward_stream_verbatim('POST', _agent(path), request)
-            return await _forward(request.method, _agent(path), request)
+            if request.method == 'POST' and (re.fullmatch(r'workspace/meeting-knowledge/[1-9]\d*/(?:ask|recap)', safe_path)
+                                             or re.fullmatch(r'discussion-reviews/[1-9]\d*', safe_path)):
+                return await _forward_stream_verbatim('POST', _agent(safe_path), request)
+            return await _forward(request.method, _agent(safe_path), request)
 
     # ---- the MCP front door (#795): the streamable-HTTP transport, fronted at the edge ----
     # MCP streamable-HTTP is ONE endpoint driven by two methods with opposite lifetimes:

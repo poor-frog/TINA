@@ -2067,6 +2067,7 @@ class SqlAlchemyTranscriptStore:
             JOIN meetings m ON m.id = t.meeting_id,
                  websearch_to_tsquery('{cfg}', :q) AS qq
             WHERE m.user_id = :uid
+              AND NOT (m.data ? 'artifact_deletion')
               AND to_tsvector('{cfg}', COALESCE(t.canonical_text, t.text)) @@ qq
               -- Explicit casts: asyncpg cannot infer a bind parameter's type when it appears
               -- only in `IS NULL` ("could not determine data type of parameter $3"), so an

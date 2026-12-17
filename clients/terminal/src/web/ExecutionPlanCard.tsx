@@ -21,9 +21,9 @@ export interface ExecutionPlanModel {
   steps: ExecutionPlanStep[];
 }
 
-const SEARCH_TOOLS = new Set(["search_wiki", "list_wiki", "list_entities", "get_backlinks", "reach_web_search", "reach_github_search", "WebSearch", "Grep", "Glob", "list_tasks"]);
-const READ_TOOLS = new Set(["read_wiki", "reach_web_read", "reach_github_read", "WebFetch", "Read"]);
-const WRITE_TOOLS = new Set(["create_wiki", "update_wiki", "patch_wiki", "move_wiki", "delete_wiki", "create_task", "update_task", "Write", "Edit", "FileChange"]);
+const SEARCH_TOOLS = new Set(["search_wiki", "list_wiki", "list_entities", "get_backlinks", "reach_web_search", "reach_github_search", "WebSearch", "Grep", "Glob", "list_tasks", "list_meetings", "search_transcript"]);
+const READ_TOOLS = new Set(["read_wiki", "reach_web_read", "reach_github_read", "WebFetch", "Read", "get_meeting_summary", "get_transcript_window"]);
+const WRITE_TOOLS = new Set(["create_wiki", "update_wiki", "patch_wiki", "move_wiki", "delete_wiki", "create_task", "update_task", "sync_meeting_tasks", "Write", "Edit", "FileChange"]);
 
 export interface DerivePlanInput {
   userPrompt?: string;

@@ -186,3 +186,23 @@ def test_verified_email_injected_and_spoof_stripped():
     client.post("/agent/workspace/invites/accept",
                 headers={**AUTH, "x-user-email": "attacker@evil.com"}, json={"token": "t"})
     assert downstream.last["headers"]["x-user-email"] == "u@example.com"  # resolved, not the spoof
+
+
+def test_agent_proxy_blocks_path_traversal_and_strips_authorization():
+    """Stage 2B P0-1: /agent/{path} rejects dot-segments/control chars and strips client Authorization."""
+    client, downstream = _client()
+    for bad in (
+        "/agent/%2e%2e/internal/worker/meetings",
+        "/agent/..%2finternal/worker/meetings",
+        "/agent/sessions/%2e/secret",
+        "/agent/sessions%5csecret",
+        "/agent/sessions%3ffoo=1",
+        "/agent/sessions%23frag",
+    ):
+        r = client.get(bad, headers={**AUTH, "authorization": "Bearer forged.jwt.sig"})
+        assert r.status_code == 400, (bad, r.status_code)
+        assert downstream.last is None
+
+    ok = client.get("/agent/sessions", headers={**AUTH, "authorization": "Bearer client-token"})
+    assert ok.status_code == 200
+    assert "authorization" not in downstream.last["headers"]

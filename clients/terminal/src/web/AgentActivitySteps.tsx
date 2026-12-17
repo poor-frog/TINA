@@ -77,6 +77,46 @@ export function describeAgentTool(rawTool: string): ToolDescriptor {
         pluralDone: (n) => `Checked tasks (${n})`,
         kind: "read",
       };
+    case "list_meetings":
+      return {
+        icon: "calendar",
+        active: "Checking meetings…",
+        done: "Checked meetings",
+        pluralDone: (n) => `Checked meetings (${n})`,
+        kind: "read",
+      };
+    case "get_meeting_summary":
+      return {
+        icon: "video",
+        active: "Reading meeting summary…",
+        done: "Read meeting summary",
+        pluralDone: (n) => `Read ${n} meeting summaries`,
+        kind: "read",
+      };
+    case "search_transcript":
+      return {
+        icon: "search",
+        active: "Searching transcripts…",
+        done: "Searched transcripts",
+        pluralDone: (n) => `Searched transcripts (${n})`,
+        kind: "read",
+      };
+    case "get_transcript_window":
+      return {
+        icon: "mic",
+        active: "Reading transcript…",
+        done: "Read transcript",
+        pluralDone: (n) => `Read ${n} transcript excerpts`,
+        kind: "read",
+      };
+    case "sync_meeting_tasks":
+      return {
+        icon: "refresh",
+        active: "Syncing meeting tasks…",
+        done: "Synced meeting tasks",
+        pluralDone: (n) => `Synced meeting tasks (${n})`,
+        kind: "write",
+      };
     case "create_wiki":
     case "Write":
       return {
@@ -207,6 +247,8 @@ const PREVIEW_ARG_KEYS = [
   "title",
   "topic",
   "meeting_id",
+  "speaker",
+  "segment_id",
   "filename",
   "workspace",
 ];
@@ -215,6 +257,14 @@ function extractRawToolArgValue(args?: Record<string, unknown>): string {
   if (!args) return "";
   for (const key of PREVIEW_ARG_KEYS) {
     const val = args[key];
+    if (key === "meeting_id") {
+      if (typeof val === "number" && Number.isFinite(val)) return `#${val}`;
+      if (typeof val === "string" && val.trim()) {
+        const cleanId = val.trim();
+        return cleanId.startsWith("#") ? cleanId : `#${cleanId}`;
+      }
+      continue;
+    }
     if (typeof val === "string" && val.trim()) {
       return val.trim().replace(/\s+/g, " ");
     }

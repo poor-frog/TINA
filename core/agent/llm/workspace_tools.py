@@ -93,19 +93,21 @@ _EXPLAIN_FRAMING_RE = re.compile(
     re.IGNORECASE,
 )
 _READ_ONLY_FRAMING_RE = re.compile(
-    r"(?<!\w)(?:search(?:\s+the)?\s+web\s+for|look\s+up|"
+    r"(?<!\w)(?:search(?:\s+(?:the\s+)?(?:web|github|google))?\s+for|research|compare|explain|look\s+up|"
     r"check(?:\s+\w+){0,2}\s+docs?\s+(?:on|for|about)|"
     r"read(?:\s+the)?\s+(?:news|article|blog|post|docs?)(?:\s+(?:on|about|for))?|"
     r"find(?:\s+out)?\s+(?:about|how)|what\s+(?:does|is|are)|"
     r"(?:can|does|do|will)\s+(?!you\b|tina\b|we\b)[a-z0-9_.-]+|"
-    r"tìm\s+hiểu(?:\s+về)?|đọc\s+(?:bài\s+báo|tin\s+tức|tài\s+liệu)(?:\s+về)?|"
+    r"tìm\s+(?:hiểu|kiếm)(?:\s+về)?|so\s+sánh|hỏi\s+về|"
+    r"đọc\s+(?:bài\s+báo|tin\s+tức|tài\s+liệu)(?:\s+về)?|"
     r"tra\s+cứu(?:\s+về)?)(?!\w)",
     re.IGNORECASE,
 )
 _COORDINATOR_SPLIT_RE = re.compile(r"\b(?:and|và)\b|,", re.IGNORECASE)
+_IMPERATIVE_LEADIN_RE = re.compile(r"(?:please|also|hãy|giúp(?:\s+tôi)?|cũng)", re.IGNORECASE)
 _NOUN_READ_PREFIX_RE = re.compile(
     r"(?<!\w)(?:latest|recent|new|release|build|change|audit|error|the|this|that|a|an|its|their|"
-    r"xem|đọc|tóm\s+tắt|tìm\s+hiểu|bản|cấu|đào|chế|nhân)\s*$",
+    r"xem|đọc|tóm\s+tắt|tìm\s+hiểu|tính\s+năng|lỗi|tài\s+liệu|báo\s+cáo|bản|cấu|đào|chế|nhân)\s*$",
     re.IGNORECASE,
 )
 _WIKI_DOC_TARGET_SRC = (
@@ -142,7 +144,7 @@ _EN_LOG_TARGET_RE = re.compile(
     re.IGNORECASE,
 )
 _EN_TASK_ACTION_RE = re.compile(
-    r"(?<!\w)(?P<verb>mark|assign|reassign|reopen|close|finish|complete(?=\s+(?:the|this|that|my|our)\b))(?!\w)"
+    r"(?<!\w)(?P<verb>mark|assign|reassign|reopen|close|finish|sync|import|complete(?=\s+(?:the|this|that|my|our)\b))(?!\w)"
     + _GAP_WORDS + r"(?P<target>" + _TASK_TARGET_SRC + r")",
     re.IGNORECASE,
 )
@@ -161,7 +163,7 @@ _VI_WRITE_TARGET_RE = re.compile(
     re.IGNORECASE,
 )
 _VI_TASK_ACTION_RE = re.compile(
-    r"(?<!\w)(?P<verb>đánh\s+dấu|hoàn\s+thành|đóng|mở\s+lại|giao|phân\s+công|"
+    r"(?<!\w)(?P<verb>đánh\s+dấu|hoàn\s+thành|đóng|mở\s+lại|giao|phân\s+công|đồng\s+bộ|"
     r"đổi\s+(?:hạn|trạng\s+thái|ngày\s+hạn)|chuyển\s+trạng\s+thái)(?!\w)"
     + _GAP_WORDS + r"(?P<target>" + _TASK_TARGET_SRC + r")",
     re.IGNORECASE,
@@ -449,8 +451,10 @@ def _match_action_clause(user_input: str, patterns: tuple[re.Pattern, ...]) -> b
                     continue
                 if _NOUN_READ_PREFIX_RE.search(before):
                     continue
-                before_sub = _COORDINATOR_SPLIT_RE.split(before)[-1]
+                before_sub = _COORDINATOR_SPLIT_RE.split(before)[-1].strip()
                 if _READ_ONLY_FRAMING_RE.search(before_sub):
+                    continue
+                if _READ_ONLY_FRAMING_RE.search(before) and before_sub and not _IMPERATIVE_LEADIN_RE.fullmatch(before_sub):
                     continue
                 verb = (m.groupdict().get("verb") or "").strip().lower()
                 if verb in _COMPOSE_VERBS and "target" in m.groupdict() and m.group("target"):
@@ -1450,6 +1454,39 @@ def fit_tool_result(value: dict, remaining_chars: int) -> tuple[dict, int, bool]
         while tasks and len(json.dumps({**trimmed, "tasks": tasks}, ensure_ascii=False)) > remaining_chars:
             tasks.pop()
         trimmed["tasks"] = tasks
+    elif isinstance(trimmed.get("meetings"), list):
+        meetings = list(trimmed["meetings"])
+        while meetings and len(json.dumps({**trimmed, "meetings": meetings}, ensure_ascii=False)) > remaining_chars:
+            meetings.pop()
+        trimmed["meetings"] = meetings
+    elif isinstance(trimmed.get("hits"), list):
+        hits = list(trimmed["hits"])
+        while hits and len(json.dumps({**trimmed, "hits": hits}, ensure_ascii=False)) > remaining_chars:
+            hits.pop()
+        trimmed["hits"] = hits
+    elif isinstance(trimmed.get("segments"), list):
+        segments = list(trimmed["segments"])
+        while segments and len(json.dumps({**trimmed, "segments": segments}, ensure_ascii=False)) > remaining_chars:
+            segments.pop()
+        trimmed["segments"] = segments
+    elif "meeting_id" in trimmed and isinstance(trimmed.get("action_items"), list):
+        # Preserve highest-value fields on get_meeting_summary: trim live_state -> questions -> chapters -> decisions -> action_items -> summary.
+        if "live_state" in trimmed and len(json.dumps(trimmed, ensure_ascii=False)) > remaining_chars:
+            trimmed.pop("live_state", None)
+        for list_key in ("docs", "attendees", "questions", "chapters", "decisions", "action_items"):
+            if isinstance(trimmed.get(list_key), list):
+                items = list(trimmed[list_key])
+                while items and len(json.dumps({**trimmed, list_key: items}, ensure_ascii=False)) > remaining_chars:
+                    items.pop()
+                trimmed[list_key] = items
+        if isinstance(trimmed.get("summary"), str) and len(json.dumps(trimmed, ensure_ascii=False)) > remaining_chars:
+            overhead = len(json.dumps({**trimmed, "summary": ""}, ensure_ascii=False))
+            allowance = max(0, remaining_chars - overhead - 80)
+            suffix = "\n...[truncated due to turn context budget]"
+            trimmed["summary"] = (trimmed["summary"][:allowance] + suffix) if allowance > 0 else ""
+            while trimmed["summary"] and len(json.dumps(trimmed, ensure_ascii=False)) > remaining_chars:
+                cut = max(0, len(trimmed["summary"]) - len(suffix) - 128)
+                trimmed["summary"] = (trimmed["summary"][:cut] + suffix) if cut > 0 else ""
     else:
         # Generic fallback for arbitrary external MCP dict payloads (e.g. {"data": "..."}).
         allowance = max(256, remaining_chars - 128)
@@ -1463,10 +1500,17 @@ def fit_tool_result(value: dict, remaining_chars: int) -> tuple[dict, int, bool]
                     items.pop()
                 trimmed[key] = items
         if len(json.dumps(trimmed, ensure_ascii=False)) > remaining_chars:
-            trimmed = {
-                "text": raw[:allowance] + "\n...[truncated due to turn context budget]",
-                "truncated": True,
-            }
+            suffix = "\n...[truncated due to turn context budget]"
+            # Shrink slice iteratively so JSON-escaped quotes inside `raw` never push final_raw past remaining_chars.
+            hi = min(len(raw), max(0, remaining_chars - len(suffix) - 64))
+            while hi > 0:
+                candidate = {"text": raw[:hi] + suffix, "truncated": True}
+                if len(json.dumps(candidate, ensure_ascii=False)) <= remaining_chars:
+                    trimmed = candidate
+                    break
+                hi = max(0, hi - max(64, (len(json.dumps(candidate, ensure_ascii=False)) - remaining_chars)))
+            else:
+                trimmed = {"text": "", "truncated": True}
     final_raw = json.dumps(trimmed, ensure_ascii=False)
     if len(final_raw) <= remaining_chars:
         return trimmed, len(final_raw), False

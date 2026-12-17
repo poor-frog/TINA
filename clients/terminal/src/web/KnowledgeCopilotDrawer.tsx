@@ -106,6 +106,7 @@ const KNOWLEDGE_WRITE_TOOLS = new Set([
   "move_wiki",
   "create_task",
   "update_task",
+  "sync_meeting_tasks",
   "Write",
   "Edit",
   "FileChange",
@@ -128,6 +129,16 @@ function toolPhaseLabel(tool: string): string {
       return "Finding references…";
     case "list_tasks":
       return "Checking tasks…";
+    case "list_meetings":
+      return "Checking meetings…";
+    case "get_meeting_summary":
+      return "Reading meeting summary…";
+    case "search_transcript":
+      return "Searching transcripts…";
+    case "get_transcript_window":
+      return "Reading transcript…";
+    case "sync_meeting_tasks":
+      return "Syncing meeting tasks…";
     case "create_wiki":
     case "Write":
       return "Creating page in Knowledge…";
