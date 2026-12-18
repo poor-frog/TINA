@@ -117,7 +117,7 @@ class BotVoice:
                         return
                     self.speaker = channel
                     self.capture_started = now
-                    self.capture = QuestionCapture(wake, self.vad_factory())
+                    self.capture = QuestionCapture(wake, self.vad_factory(), allow_pre_roll_question=False)
                     self.change('CAPTURING')
             elif self.state == 'CAPTURING':
                 try:

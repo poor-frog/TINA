@@ -254,7 +254,7 @@ def test_question_capture_survives_pause_after_wake_phrase_and_times_out_on_pure
         + [(True, False)] * speech_blocks  # user speaks their question
         + [(False, True)]                  # VAD endpoints the real question
     )
-    cap = QuestionCapture(SimpleNamespace(pre_roll=np.zeros(3200, dtype=np.float32)), vad)
+    cap = QuestionCapture(SimpleNamespace(pre_roll=np.zeros(3200, dtype=np.float32)), vad, allow_pre_roll_question=False)
     assert cap.started is False
     for _ in range(pause_blocks):
         assert cap.feed(np.zeros(320, dtype=np.float32)) is None
@@ -274,7 +274,7 @@ def test_question_capture_survives_pause_after_wake_phrase_and_times_out_on_pure
         + [(True, False)] * 20    # user asks the actual question
         + [(False, True)]         # Silero ends the actual question
     )
-    cap_active_wake = QuestionCapture(SimpleNamespace(pre_roll=np.zeros(3200, dtype=np.float32)), vad_active_wake)
+    cap_active_wake = QuestionCapture(SimpleNamespace(pre_roll=np.zeros(3200, dtype=np.float32)), vad_active_wake, allow_pre_roll_question=False)
     for _ in range(25):  # 0.5s silence after wake phrase -> wake ends, must still wait!
         assert cap_active_wake.feed(np.zeros(320, dtype=np.float32)) is None
     assert cap_active_wake.started is False
@@ -289,7 +289,23 @@ def test_question_capture_survives_pause_after_wake_phrase_and_times_out_on_pure
     # 3) Wake phrase (ended in pre_roll OR active then ended at 0.5s) followed by 5s silence -> timeout ValueError.
     for init_seq in ([(False, True)], [(True, False)] * 25 + [(False, True)]):
         vad_silent = ScriptedVad(init_seq)
-        cap_silent = QuestionCapture(SimpleNamespace(pre_roll=np.zeros(3200, dtype=np.float32)), vad_silent)
+        cap_silent = QuestionCapture(SimpleNamespace(pre_roll=np.zeros(3200, dtype=np.float32)), vad_silent, allow_pre_roll_question=False)
         with pytest.raises(ValueError, match='No question after wake phrase'):
             for _ in range(255):  # 255 * 20ms = 5.1s
                 cap_silent.feed(np.zeros(320, dtype=np.float32))
+
+    # 4) BotVoice wires allow_pre_roll_question=False, while default preserves the 1.2s pre-roll question contract.
+    engine, _, detectors, _ = fixture()
+    engine.feed(1, 'a', np.ones(320), 1000)
+    detectors[0].kws.trigger = True
+    engine.feed(1, 'a', np.ones(320), 1020)
+    assert engine.capture is not None and engine.capture.allow_pre_roll_question is False
+    engine.close()
+
+    cap_default = QuestionCapture(
+        SimpleNamespace(pre_roll=np.concatenate([np.zeros(30000, dtype=np.float32), np.ones(2000, dtype=np.float32) * 0.1])),
+        ScriptedVad([(False, True)] + [(False, False)] * 60),
+    )
+    for _ in range(59):
+        assert cap_default.feed(np.zeros(320, dtype=np.float32)) is None
+    assert cap_default.feed(np.zeros(320, dtype=np.float32)) is not None
