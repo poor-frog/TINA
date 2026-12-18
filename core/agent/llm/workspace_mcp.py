@@ -33,6 +33,8 @@ from llm.meeting_tools import (
     select_meeting_tools as _select_meeting_tools,
 )
 from llm.utility_tools import (
+    UI_NAVIGATION_TOOLS,
+    UI_NAVIGATION_TOOLS_SET as _UI_TOOLS,
     UTILITY_TOOLS,
     UTILITY_TOOLS_SET as _UTILITY_TOOLS,
     UTILITY_TOOL_SPECS as _UTILITY_TOOL_SPECS,
@@ -109,6 +111,7 @@ def select_workspace_tools(
     read_only: bool,
     include_meetings: bool = False,
     meetings_read_only: bool | None = None,
+    include_ui: bool = False,
 ) -> list[str]:
     """Select allowed workspace MCP tools matching TINA's turn policy."""
     granted = set(allowed)
@@ -116,6 +119,8 @@ def select_workspace_tools(
     if {"Read", "Glob", "Grep", "Bash"}.intersection(granted):
         selected.extend(READ_TOOLS)
         selected.extend(UTILITY_TOOLS)
+        if include_ui:
+            selected.extend(UI_NAVIGATION_TOOLS)
     if not read_only and {"Write", "Edit"}.intersection(granted):
         selected.extend(WRITE_TOOLS)
     if include_meetings:
@@ -270,6 +275,12 @@ def workspace_mcp_instructions(
         if mount_summary
         else ""
     )
+    ui_note = (
+        " Use open_ui only when the user explicitly asks to open or jump to a meeting, workspace document, or view; "
+        "it displays a click-to-open button and never navigates automatically."
+        if "open_ui" in tools
+        else ""
+    )
     return (
         "## Workspace access (MCP)\n"
         "Shell execution is disabled in this container runtime. Do NOT call shell or apply_patch tools. "
@@ -278,7 +289,7 @@ def workspace_mcp_instructions(
         + workspace_lines
         + "When calling current_datetime, calculate with 'today', list_tasks with overdue_only/due_before='today', or list_meetings with date filters, "
         "pass the user's IANA timezone from <schedule tz=\"...\"> or their message if present."
-        + meeting_note + "\n"
+        + meeting_note + ui_note + "\n"
         + mode_note
     )
 
@@ -312,7 +323,7 @@ def load_mounts(raw_mounts: object, *, read_only: bool = False) -> dict[str, dic
 
 
 def _tool_schema(name: str) -> dict:
-    if name in _UTILITY_TOOLS:
+    if name in _UTILITY_TOOLS or name in _UI_TOOLS:
         return _utility_tool_schema(name)
     if name in _MEETING_TOOLS:
         return _meeting_tool_schema(name)
@@ -441,6 +452,7 @@ def handle(
             raise ValueError("Workspace read access is not granted.")
         params = message.get("params") or {}
         return _read_resource(mounts, params.get("uri"))
+    ui_trusted = os.environ.get("TINA_UNIT_TRIGGER", "message") in {"message", "scheduled"}
     if method == "tools/list":
         return {
             "tools": [
@@ -451,7 +463,7 @@ def handle(
                     "inputSchema": _tool_schema(name),
                 }
                 for name, spec in TOOLS.items()
-                if name in allowed_set
+                if name in allowed_set and (ui_trusted or name not in _UI_TOOLS)
             ]
         }
     if method == "tools/call":
@@ -463,7 +475,9 @@ def handle(
         if name not in allowed_set or not isinstance(args, dict):
             raise ValueError("Unknown workspace tool or invalid arguments.")
         cleaned_args = {k: v for k, v in args.items() if v is not None}
-        if name in _UTILITY_TOOLS:
+        if name in _UI_TOOLS and not ui_trusted:
+            return _error_response("UI navigation tool is disabled on untrusted triggers.")
+        if name in _UTILITY_TOOLS or name in _UI_TOOLS:
             try:
                 result = _utility_tool(name, cleaned_args)
             except (ValueError, KeyError, TypeError) as exc:

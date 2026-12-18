@@ -11,6 +11,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExterna
 import { wikiAnswerIdFromSearch } from "../app/meetingRoute";
 import { WebIcon } from "./Icons";
 import { AgentActivitySteps } from "./AgentActivitySteps";
+import { ToolStepGenUiCards } from "./TinaCopilotProvider";
 import { SourcesBar } from "./SourcesBar";
 import { LucianThinkingText } from "./lucian/LucianThinkingText";
 import { LucianToolApprovalCard } from "./lucian/LucianToolApprovalCard";
@@ -2296,6 +2297,10 @@ export function MeetingSidePanel({
                                 )}
                               </div>
                             ) : null}
+
+                            {msg.toolSteps && msg.toolSteps.length > 0 && (
+                              <ToolStepGenUiCards toolSteps={msg.toolSteps} />
+                            )}
 
                             {msg.error && (
                               <div role="alert" className={styles.bubbleError} style={msg.text ? { marginTop: 8 } : undefined}>

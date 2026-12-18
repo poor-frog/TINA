@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { WebIcon } from "./Icons";
 import { AgentActivitySteps } from "./AgentActivitySteps";
+import { ToolStepGenUiCards } from "./TinaCopilotProvider";
 import { SourcesBar } from "./SourcesBar";
 import { LucianThinkingText } from "./lucian/LucianThinkingText";
 import { LucianToolApprovalCard } from "./lucian/LucianToolApprovalCard";
@@ -305,6 +306,10 @@ export function BriefAssistantRail({
                     )}
                   </div>
                 ) : null}
+
+                {msg.toolSteps && msg.toolSteps.length > 0 && (
+                  <ToolStepGenUiCards toolSteps={msg.toolSteps} />
+                )}
 
                 {msg.error && (
                   <div

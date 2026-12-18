@@ -864,6 +864,7 @@ class UnifiedWorkspaceHarness:
                     external_taint=router.external_taint,
                     usage=usage_out or None,
                     steps=redacted_steps,
+                    secrets=all_secrets,
                 )
                 session_persisted = True
             elif (
@@ -1057,6 +1058,7 @@ class UnifiedWorkspaceHarness:
                 external_taint=True,
                 usage=usage or None,
                 steps=_redact_steps(turn_steps, secrets),
+                secrets=secrets,
             )
             return True
         except (OSError, ValueError):

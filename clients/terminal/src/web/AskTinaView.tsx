@@ -7,6 +7,7 @@ import { BookCheck, BookPlus, Paperclip } from "lucide-react";
 import { WebIcon } from "./Icons";
 import { RoutineCreateDialog } from "./RoutineCreateDialog";
 import { AgentActivitySteps } from "./AgentActivitySteps";
+import { ToolStepGenUiCards } from "./TinaCopilotProvider";
 import {
   ArtifactCard,
   ArtifactPane,
@@ -2725,6 +2726,10 @@ export function AskTinaView({
                               />
                             ))}
                           </div>
+                        )}
+
+                        {msg.toolSteps && msg.toolSteps.length > 0 && (
+                          <ToolStepGenUiCards toolSteps={msg.toolSteps} />
                         )}
 
                         {msg.commit && (

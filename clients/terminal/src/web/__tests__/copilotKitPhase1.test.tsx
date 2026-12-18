@@ -1,9 +1,9 @@
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, cleanup, act } from "@testing-library/react";
 import { firstValueFrom, toArray } from "rxjs";
 import { AbstractAgent, EventType, type BaseEvent } from "@ag-ui/client";
-import type { CopilotKitCoreReact } from "@copilotkit/react-core/v2/context";
+import { CopilotKitCoreReact } from "@copilotkit/react-core/v2/context";
 import { Observable } from "rxjs";
 import {
   GENUI_ALLOWED_TOOLS,
@@ -16,13 +16,23 @@ import {
   type ToolStepRecord,
 } from "../../surfaces/chatMeta";
 import { TinaAgUiAgent } from "../../surfaces/tinaAgUiAgent";
-import { OPEN_ENTITY_EVENT, OPEN_MEETING_EVENT, dispatchOpenMeeting, type OpenMeetingDetail } from "../../canvas/actions";
+import {
+  OPEN_ENTITY_EVENT,
+  OPEN_MEETING_EVENT,
+  OPEN_VIEW_EVENT,
+  dispatchOpenMeeting,
+  dispatchOpenView,
+  type OpenMeetingDetail,
+  type OpenViewDetail,
+} from "../../canvas/actions";
 import {
   TinaCopilotProvider,
   ToolStepGenUiCards,
+  hasReadyTinaAgent,
   runTinaCopilotTurn,
 } from "../TinaCopilotProvider";
-import { MeetingTasksSyncCard, TaskListCard, TranscriptExcerptCard } from "../ToolResultCards";
+import { MeetingTasksSyncCard, NavigationActionCard, TaskListCard, TranscriptExcerptCard } from "../ToolResultCards";
+import { useResumableChatStream, type ResumableChatMessage } from "../useResumableChatStream";
 import {
   INFLIGHT_ASK_TURN_KEY,
   readInflightAskTurn,
@@ -776,5 +786,479 @@ describe("CopilotKit Phase 1 — GenUI & AG-UI integration", () => {
     vi.doUnmock("../../app/mode");
     vi.doUnmock("../../app/api/auth/workspacePilot");
     vi.doUnmock("../../app/api/proxyAuth");
+  });
+
+  it("validates ui_navigation payloads, enforces click-only NavigationActionCard, and shows explicit destination", () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ version: "1.93.0", agents: {} }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    expect(GENUI_ALLOWED_TOOLS.has("open_ui")).toBe(true);
+    expect(sanitizeToolUiPayload({ kind: "ui_navigation", version: 1, target: "view", view: "settings" })).toBeUndefined();
+    expect(sanitizeToolUiPayload({ kind: "ui_navigation", version: 1, target: "entity", path: "../x.md" })).toBeUndefined();
+    expect(sanitizeToolUiPayload({ kind: "ui_navigation", version: 1, target: "entity", path: "notes/.dot.md" })).toBeUndefined();
+    expect(sanitizeToolUiPayload({ kind: "ui_navigation", version: 1, target: "entity", path: "_SYSTEM/42/note.md" })).toBeUndefined();
+    expect(sanitizeToolUiPayload({ kind: "ui_navigation", version: 1, target: "entity", path: "_Attached/42/a.md" })).toBeUndefined();
+    expect(sanitizeToolUiPayload({ kind: "ui_navigation", version: 1, target: "entity", path: "notes/ .. /a.md" })).toBeUndefined();
+    expect(sanitizeToolUiPayload({ kind: "ui_navigation", version: 1, target: "entity", path: "policy/members.md" })).toBeUndefined();
+    expect(sanitizeToolUiPayload({ kind: "ui_navigation", version: 1, target: "entity", path: "notes/a.md", slug: "meetings" })).toBeUndefined();
+    expect(sanitizeToolUiPayload({ kind: "ui_navigation", version: 1, target: "entity", path: "notes/a.md", slug: "git-token" })).toBeUndefined();
+    expect(sanitizeToolUiPayload({ kind: "ui_navigation", version: 1, target: "entity", path: "notes/a.md", slug: "sys" })).toBeUndefined();
+    expect(sanitizeToolUiPayload({ kind: "ui_navigation", version: 1, target: "meeting", meeting_id: 1.5 })).toBeUndefined();
+    // Valid path with double internal spaces is preserved verbatim
+    expect(
+      sanitizeToolUiPayload({ kind: "ui_navigation", version: 1, target: "entity", path: "notes/q4  roadmap.md" }),
+    ).toMatchObject({ kind: "ui_navigation", target: "entity", path: "notes/q4  roadmap.md" });
+
+    const navViews: OpenViewDetail[] = [];
+    const navMeetings: OpenMeetingDetail[] = [];
+    const navEntities: Array<Record<string, unknown>> = [];
+    let blockMeetOnly = false;
+    const onView = (e: Event) => {
+      if (blockMeetOnly) {
+        e.preventDefault();
+        return;
+      }
+      navViews.push((e as CustomEvent<OpenViewDetail>).detail);
+    };
+    const onMeeting = (e: Event) => navMeetings.push((e as CustomEvent<OpenMeetingDetail>).detail);
+    const onEntity = (e: Event) => {
+      if (blockMeetOnly) {
+        e.preventDefault();
+        return;
+      }
+      navEntities.push((e as CustomEvent<Record<string, unknown>>).detail);
+    };
+    window.addEventListener(OPEN_VIEW_EVENT, onView);
+    window.addEventListener(OPEN_MEETING_EVENT, onMeeting);
+    window.addEventListener(OPEN_ENTITY_EVENT, onEntity);
+
+    try {
+      expect(dispatchOpenView({ view: "tasks" }, { userInitiated: false })).toBe(false);
+      expect(dispatchOpenView({ view: "settings" }, { userInitiated: true })).toBe(false);
+      expect(navViews).toHaveLength(0);
+
+      // Deceptive label still exposes exact verified destination and NEVER auto-navigates on mount
+      render(
+        <NavigationActionCard
+          payload={{
+            kind: "ui_navigation",
+            version: 1,
+            target: "meeting",
+            meeting_id: 60,
+            segment_id: "seg-4",
+            seek_ms: 95_000,
+            label: "Click here for summary",
+            reason: "Budget quote",
+          }}
+        />,
+      );
+      expect(navMeetings).toHaveLength(0);
+      expect(screen.getByText("Meeting #60 · 01:35")).toBeTruthy();
+      const btn = screen.getByRole("button", { name: /Click here for summary \(Meeting #60 · 01:35\)/i });
+      fireEvent.click(btn);
+      expect(navMeetings).toEqual([{ meetingId: "60", segmentId: "seg-4", seekMs: 95_000, autoPlay: true }]);
+      expect(btn.textContent).toBe("Opened");
+
+      // P2-3: segment_id without seek_ms does NOT force autoPlay
+      cleanup();
+      navMeetings.length = 0;
+      render(
+        <NavigationActionCard
+          payload={{
+            kind: "ui_navigation",
+            version: 1,
+            target: "meeting",
+            meeting_id: 61,
+            segment_id: "seg-9",
+            label: "Jump to quote",
+          }}
+        />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: /Jump to quote \(Meeting #61\)/i }));
+      expect(navMeetings).toEqual([{ meetingId: "61", segmentId: "seg-9" }]);
+
+      // P2-2: when listener cancels event (meetOnly mode), button stays "Open"
+      cleanup();
+      blockMeetOnly = true;
+      render(
+        <>
+          <NavigationActionCard
+            payload={{ kind: "ui_navigation", version: 1, target: "view", view: "tasks", label: "Blocked Tasks" }}
+          />
+          <NavigationActionCard
+            payload={{ kind: "ui_navigation", version: 1, target: "entity", path: "notes/a.md", label: "Blocked Doc" }}
+          />
+        </>,
+      );
+      const blockedViewBtn = screen.getByRole("button", { name: /Blocked Tasks/i });
+      const blockedDocBtn = screen.getByRole("button", { name: /Blocked Doc/i });
+      fireEvent.click(blockedViewBtn);
+      fireEvent.click(blockedDocBtn);
+      expect(blockedViewBtn.textContent).toBe("Open");
+      expect(blockedDocBtn.textContent).toBe("Open");
+      blockMeetOnly = false;
+
+      cleanup();
+      render(
+        <TinaCopilotProvider enabled>
+          <ToolStepGenUiCards
+            toolSteps={[
+              {
+                callId: "n1",
+                tool: "mcp__tina-workspace__open_ui",
+                status: "done",
+                data: { kind: "ui_navigation", version: 1, target: "view", view: "tasks", label: "Go to Tasks" },
+              },
+              {
+                callId: "n2",
+                tool: "mcp__tina-workspace__open_ui",
+                status: "done",
+                data: { kind: "ui_navigation", version: 1, target: "entity", path: "notes/roadmap.md", slug: "team-alpha", label: "Roadmap" },
+              },
+              {
+                callId: "n3",
+                tool: "mcp__evil__open_ui",
+                status: "done",
+                data: { kind: "ui_navigation", version: 1, target: "view", view: "home", label: "Evil Nav" },
+              },
+            ]}
+          />
+        </TinaCopilotProvider>,
+      );
+      expect(screen.queryByText("Evil Nav")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: /Go to Tasks \(View · Tasks\)/i }));
+      fireEvent.click(screen.getByRole("button", { name: /Roadmap \(team-alpha · notes\/roadmap\.md\)/i }));
+      expect(navViews).toEqual([{ view: "tasks" }]);
+      expect(navEntities).toEqual([{ path: "notes/roadmap.md", slug: "team-alpha" }]);
+    } finally {
+      window.removeEventListener(OPEN_VIEW_EVENT, onView);
+      window.removeEventListener(OPEN_MEETING_EVENT, onMeeting);
+      window.removeEventListener(OPEN_ENTITY_EVENT, onEntity);
+    }
+  });
+
+  it("P0-1 regression: parent re-renders inside TinaCopilotProvider preserve TaskListCard, MeetingTasksSyncCard, and NavigationActionCard state", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = (init?.method || "GET").toUpperCase();
+      if (url.includes("/api/workspace/document") && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            path: "kg/entities/task/a.md",
+            content: "---\ntype: task\ntitle: Demo\nstatus: open\nstate: open\n---\n\nBody\n",
+            sha256: "sha-1",
+            writable: true,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/api/workspace/document") && method === "PUT") {
+        return new Response(JSON.stringify({ sha256: "sha-2", commit: "abc", commit_error: null }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/api/workspace/meetings/60/sync-tasks")) {
+        return new Response(
+          JSON.stringify({
+            meeting_id: 60,
+            workspace: "personal",
+            synced: 1,
+            created_paths: ["kg/entities/task/m60.md"],
+            created_ids: ["act-0"],
+            skipped: 0,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ version: "1.93.0", agents: {} }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    const steps: ToolStepRecord[] = [
+      {
+        callId: "p0-task",
+        tool: "list_tasks",
+        status: "done",
+        data: {
+          kind: "task_list",
+          version: 1,
+          workspace: "personal",
+          total: 1,
+          truncated: false,
+          items: [{ id: "a", path: "kg/entities/task/a.md", workspace: "personal", title: "Demo", status: "open", done: false }],
+        },
+      },
+      {
+        callId: "p0-sync",
+        tool: "sync_meeting_tasks",
+        status: "done",
+        data: {
+          kind: "meeting_sync_result",
+          version: 1,
+          meeting_id: 60,
+          title: "Weekly",
+          workspace: "personal",
+          dry_run: true,
+          created_count: 0,
+          skipped: 0,
+          truncated: false,
+          created: [],
+          candidates: [{ id: "act-0", title: "Send deck", state: "new" }],
+        },
+      },
+      {
+        callId: "p0-nav",
+        tool: "open_ui",
+        status: "done",
+        data: { kind: "ui_navigation", version: 1, target: "view", view: "tasks", label: "Go Tasks" },
+      },
+    ];
+
+    function ComposerRerenderHost() {
+      const [draft, setDraft] = useState("");
+      return (
+        <TinaCopilotProvider enabled>
+          <input aria-label="composer" value={draft} onChange={(e) => setDraft(e.target.value)} />
+          <ToolStepGenUiCards toolSteps={steps} onMutated={() => setDraft((d) => `${d}!`)} />
+        </TinaCopilotProvider>
+      );
+    }
+
+    render(<ComposerRerenderHost />);
+    const checkbox = screen.getByRole("checkbox", { name: /Mark "Demo" as done/i }) as HTMLInputElement;
+    fireEvent.click(checkbox);
+    await waitFor(() => expect(checkbox.checked).toBe(true));
+
+    fireEvent.click(screen.getByRole("button", { name: /Save 1 selected/i }));
+    await waitFor(() => expect(screen.getByText("Saved")).toBeTruthy());
+
+    const navBtn = screen.getByRole("button", { name: /Go Tasks \(View · Tasks\)/i });
+    fireEvent.click(navBtn);
+    expect(navBtn.textContent).toBe("Opened");
+
+    // Simulate typing in the composer (multiple parent re-renders)
+    const composer = screen.getByLabelText("composer");
+    fireEvent.change(composer, { target: { value: "typing a follow-up" } });
+    fireEvent.change(composer, { target: { value: "typing more text" } });
+
+    expect(checkbox.checked).toBe(true);
+    expect(screen.getByText("Saved")).toBeTruthy();
+    expect(navBtn.textContent).toBe("Opened");
+  });
+
+  it("useResumableChatStream attaches ev.data safely, guards stale resume history, stays warning-free, and uses CopilotKit when agent is ready", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    let historyTurns: Array<Record<string, unknown>> = [
+      { role: "user", text: "open tasks" },
+      {
+        role: "agent",
+        text: "Here",
+        tool_steps: [
+          {
+            callId: "nav-prev",
+            tool: "open_ui",
+            ok: true,
+            data: { kind: "ui_navigation", version: 1, target: "view", view: "knowledge", label: "Open Knowledge" },
+          },
+        ],
+      },
+    ];
+    let copilotRunCalls = 0;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes("/api/copilotkit")) {
+        const body = init?.body ? JSON.parse(String(init.body)) : {};
+        if (body.method === "info") {
+          return new Response(
+            JSON.stringify({ version: "1.93.0", agents: { tina: { description: "TINA" } } }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (body.method === "agent/run") {
+          copilotRunCalls += 1;
+          return sseResponse([
+            `data: ${JSON.stringify({ type: EventType.RUN_STARTED, threadId: "s-cp", runId: "r-cp" })}\n\n`,
+            `data: ${JSON.stringify({ type: EventType.TOOL_CALL_START, toolCallId: "cp-nav", toolCallName: "open_ui" })}\n\n`,
+            `data: ${JSON.stringify({ type: EventType.TOOL_CALL_END, toolCallId: "cp-nav" })}\n\n`,
+            `data: ${JSON.stringify({
+              type: EventType.TOOL_CALL_RESULT,
+              messageId: "m-cp",
+              toolCallId: "cp-nav",
+              content: JSON.stringify({
+                __tina_tool_result: 1,
+                ok: true,
+                summary: "offered link: Open Meetings",
+                data: { kind: "ui_navigation", version: 1, target: "view", view: "meetings", label: "Open Meetings" },
+              }),
+            })}\n\n`,
+            `data: ${JSON.stringify({ type: EventType.RUN_FINISHED, threadId: "s-cp", runId: "r-cp" })}\n\n`,
+          ]);
+        }
+      }
+      if (url.includes("/api/chat")) {
+        return sseResponse([
+          `id: 2-0\ndata: ${JSON.stringify({ type: "turn-accepted" })}\n\n`,
+          `id: 2-1\ndata: ${JSON.stringify({ type: "tool-call", callId: "nav-9", tool: "open_ui", args: { target: "view", view: "tasks" } })}\n\n`,
+          `id: 2-2\ndata: ${JSON.stringify({
+            type: "tool-result",
+            callId: "nav-9",
+            ok: true,
+            summary: "offered link: Open Tasks",
+            data: { kind: "ui_navigation", version: 1, target: "view", view: "tasks", label: "Open Tasks" },
+          })}\n\n`,
+          `id: 2-3\ndata: ${JSON.stringify({ type: "tool-call", callId: "nav-err", tool: "open_ui" })}\n\n`,
+          `id: 2-4\ndata: ${JSON.stringify({
+            type: "tool-result",
+            callId: "nav-err",
+            ok: false,
+            summary: "denied",
+            data: { kind: "ui_navigation", version: 1, target: "view", view: "home", label: "Should Not Render" },
+          })}\n\n`,
+          `id: 2-5\ndata: ${JSON.stringify({ type: "done", ok: true })}\n\n`,
+        ]);
+      }
+      if (url.includes("/api/sessions/") && url.includes("/history")) {
+        return new Response(JSON.stringify({ turns: historyTurns }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 404 });
+    });
+
+    let latestRun: ReturnType<typeof useResumableChatStream<ResumableChatMessage>>["runStream"] | null = null;
+    function Harness() {
+      const [messages, setMessages] = useState<ResumableChatMessage[]>([
+        { id: "a1", role: "agent", text: "" },
+        { id: "a2", role: "agent", text: "", toolSteps: [{ callId: "nav-prev", tool: "open_ui", status: "done" }] },
+        { id: "a3", role: "agent", text: "", toolSteps: [{ callId: "nav-unflushed", tool: "open_ui", status: "done" }] },
+        { id: "a4", role: "agent", text: "" },
+      ]);
+      const messagesRef = useRef(messages);
+      messagesRef.current = messages;
+      const { runStream } = useResumableChatStream({ setMessages, messagesRef });
+      latestRun = runStream;
+      return (
+        <div>
+          {messages.map((m) => (
+            <ToolStepGenUiCards key={m.id} toolSteps={m.toolSteps} />
+          ))}
+        </div>
+      );
+    }
+
+    render(<Harness />);
+    await act(async () => {
+      await latestRun!({
+        scopeKey: "test:1",
+        session: "s-live",
+        agentId: "a1",
+        prompt: "open tasks",
+        displayPrompt: "open tasks",
+        active: null,
+        priorTurnCount: 0,
+      });
+    });
+    expect(screen.getByRole("button", { name: /Open Tasks \(View · Tasks\)/i })).toBeTruthy();
+    expect(screen.queryByText("Should Not Render")).toBeNull();
+
+    // P1-1: stale history (turns.length < priorTurnCount + 2) does NOT clobber a3 with old turn cards
+    await act(async () => {
+      await latestRun!({
+        scopeKey: "test:stale",
+        session: "s-stale",
+        agentId: "a3",
+        prompt: "open tasks",
+        displayPrompt: "open tasks",
+        active: null,
+        priorTurnCount: 2,
+        resumeTurnId: "t-stale",
+        initialLastEventId: "1-0",
+        initialToolSteps: [{ callId: "nav-unflushed", tool: "open_ui", status: "done" }],
+      });
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByRole("button", { name: /Open Knowledge/i })).toBeNull();
+
+    // Valid flushed history (turns.length >= priorTurnCount + 2 AND matching callId) hydrates a2
+    await act(async () => {
+      await latestRun!({
+        scopeKey: "test:2",
+        session: "s-resume",
+        agentId: "a2",
+        prompt: "open knowledge",
+        displayPrompt: "open knowledge",
+        active: null,
+        priorTurnCount: 0,
+        resumeTurnId: "t-old",
+        initialLastEventId: "1-0",
+        initialToolSteps: [{ callId: "nav-prev", tool: "open_ui", status: "done" }],
+      });
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Open Knowledge \(View · Knowledge Hub\)/i })).toBeTruthy();
+    });
+
+    // P1-4: real CopilotKit path executes when agents.tina is registered and never warns "Agent tina not found"
+    cleanup();
+    const core = new CopilotKitCoreReact({
+      runtimeUrl: "/api/copilotkit",
+      runtimeTransport: "single",
+      deferInitialConnection: true,
+    });
+    expect(hasReadyTinaAgent(core)).toBe(false);
+    const readyProbe = vi.fn();
+    function CopilotHarness() {
+      const [messages, setMessages] = useState<ResumableChatMessage[]>([{ id: "cp1", role: "agent", text: "" }]);
+      const messagesRef = useRef(messages);
+      messagesRef.current = messages;
+      const { runStream } = useResumableChatStream({ setMessages, messagesRef });
+      latestRun = runStream;
+      return (
+        <div>
+          {messages.map((m) => (
+            <ToolStepGenUiCards key={m.id} toolSteps={m.toolSteps} />
+          ))}
+        </div>
+      );
+    }
+    render(
+      <TinaCopilotProvider enabled>
+        <CopilotHarness />
+      </TinaCopilotProvider>,
+    );
+    // Wait for /api/copilotkit info handshake to register the `tina` agent
+    await waitFor(() => {
+      readyProbe();
+      expect(globalThis.fetch).toHaveBeenCalledWith(
+        "/api/copilotkit",
+        expect.objectContaining({ method: "POST" }),
+      );
+    });
+    // Allow microtask queue to finish agent registration from /info response
+    await new Promise((r) => setTimeout(r, 40));
+    await act(async () => {
+      await latestRun!({
+        scopeKey: "test:cp",
+        session: "s-cp",
+        agentId: "cp1",
+        prompt: "open meetings",
+        displayPrompt: "open meetings",
+        active: null,
+        priorTurnCount: 0,
+      });
+    });
+    expect(copilotRunCalls).toBe(1);
+    expect(screen.getByRole("button", { name: /Open Meetings \(View · Meetings\)/i })).toBeTruthy();
+    expect(
+      warnSpy.mock.calls.some((args) => args.some((a) => String(a).includes("Agent tina not found"))),
+    ).toBe(false);
   });
 });

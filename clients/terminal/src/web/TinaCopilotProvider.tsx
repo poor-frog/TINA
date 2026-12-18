@@ -30,6 +30,7 @@ import {
   GENUI_ALLOWED_TOOLS,
   TINA_TOOL_RESULT_SENTINEL,
   compactToolArgs,
+  isAllowedToolUiPayload,
   normalizeUiToolName,
   parseToolResultEnvelope,
   sanitizeChatSources,
@@ -51,21 +52,22 @@ import cardStyles from "./ToolResultCards.module.css";
 const TINA_AGENT_ID = "tina";
 const COPILOT_RUNTIME_URL = "/api/copilotkit";
 const GENUI_TOOL_NAMES = Array.from(GENUI_ALLOWED_TOOLS);
-const TOOL_EXPECTED_KIND: Record<string, ToolUiPayload["kind"]> = {
-  list_tasks: "task_list",
-  get_transcript_window: "transcript_window",
-  search_transcript: "transcript_hits",
-  get_meeting_summary: "meeting_action_items",
-  sync_meeting_tasks: "meeting_sync_result",
-};
 
 const CopilotEnabledContext = createContext<boolean>(false);
 const ToolCardMutationContext = createContext<(() => void) | undefined>(undefined);
 
-function isAllowedPayloadForTool(toolName: string, data: ToolUiPayload | undefined): data is ToolUiPayload {
-  if (!data) return false;
-  const norm = normalizeUiToolName(toolName);
-  return GENUI_ALLOWED_TOOLS.has(norm) && TOOL_EXPECTED_KIND[norm] === data.kind;
+/** Quietly check whether CopilotKit has already discovered & registered TINA's runtime agent
+ *  without invoking `copilotkit.getAgent("tina")` (which logs `console.warn` when absent). */
+export function hasReadyTinaAgent(copilotkit: CopilotKitCoreReact | null | undefined): boolean {
+  if (!copilotkit) return false;
+  return Boolean(copilotkit.agents?.[TINA_AGENT_ID]);
+}
+
+function getTinaAgentQuiet(copilotkit: CopilotKitCoreReact) {
+  if ("agents" in copilotkit && copilotkit.agents && typeof copilotkit.agents === "object") {
+    return copilotkit.agents[TINA_AGENT_ID];
+  }
+  return typeof copilotkit.getAgent === "function" ? copilotkit.getAgent(TINA_AGENT_ID) : undefined;
 }
 
 function CopilotToolCardRenderer({
@@ -81,10 +83,12 @@ function CopilotToolCardRenderer({
   result?: string;
 }): ReactElement | null {
   const onMutated = useContext(ToolCardMutationContext);
-  if (status !== "complete" || typeof result !== "string" || !result) return null;
-  const { ok, data } = parseToolResultEnvelope(result);
-  if (ok === false || !isAllowedPayloadForTool(name, data)) return null;
-  return renderToolUiPayload(data, toolCallId, { onMutated });
+  const parsed = useMemo(
+    () => (status === "complete" && typeof result === "string" && result ? parseToolResultEnvelope(result) : null),
+    [result, status],
+  );
+  if (!parsed || parsed.ok === false || !isAllowedToolUiPayload(name, parsed.data)) return null;
+  return renderToolUiPayload(parsed.data, toolCallId, { onMutated });
 }
 
 export const TINA_TOOL_RENDERERS: ReactToolCallRenderer<unknown>[] = GENUI_TOOL_NAMES.map((name) => ({
@@ -173,7 +177,7 @@ function selectRenderableSteps(
   if (!steps || steps.length === 0) return [];
   const byKey = new Map<string, { key: string; normTool: string; step: ToolStepRecord; data: ToolUiPayload }>();
   steps.forEach((step, idx) => {
-    if (step.status === "error" || !isAllowedPayloadForTool(step.tool, step.data)) return;
+    if (step.status === "error" || !isAllowedToolUiPayload(step.tool, step.data)) return;
     const normTool = normalizeUiToolName(step.tool);
     const key = step.callId || `${normTool}-${idx}`;
     byKey.set(key, { key, normTool, step, data: step.data });
@@ -192,7 +196,7 @@ function CopilotRenderedCards({
   const renderToolCall = useRenderToolCall();
   const nodes: ReactNode[] = [];
   for (const { key, normTool, step, data } of entries) {
-    if (!isAllowedPayloadForTool(normTool, data)) continue;
+    if (!isAllowedToolUiPayload(normTool, data)) continue;
     const rendered = renderToolCall({
       toolCall: {
         id: key,
@@ -252,16 +256,16 @@ export function ToolStepGenUiCards({
 
 async function waitForTinaAgent(copilotkit: CopilotKitCoreReact, signal: AbortSignal, timeoutMs = 1800) {
   if (signal.aborted) return undefined;
-  const existing = copilotkit.getAgent(TINA_AGENT_ID);
+  const existing = getTinaAgentQuiet(copilotkit);
   if (existing) return existing;
   const initialStatus = copilotkit.runtimeConnectionStatus;
   if (initialStatus === "error" || (initialStatus === "disconnected" && !copilotkit.runtimeUrl)) {
     return undefined;
   }
   const deadline = Date.now() + timeoutMs;
-  return new Promise<ReturnType<CopilotKitCoreReact["getAgent"]>>((resolve) => {
+  return new Promise<ReturnType<typeof getTinaAgentQuiet>>((resolve) => {
     let settled = false;
-    const finish = (val: ReturnType<CopilotKitCoreReact["getAgent"]>) => {
+    const finish = (val: ReturnType<typeof getTinaAgentQuiet>) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
@@ -273,15 +277,15 @@ async function waitForTinaAgent(copilotkit: CopilotKitCoreReact, signal: AbortSi
     signal.addEventListener("abort", onAbort, { once: true });
     const sub = copilotkit.subscribe({
       onAgentsChanged: () => {
-        const found = copilotkit.getAgent(TINA_AGENT_ID);
+        const found = getTinaAgentQuiet(copilotkit);
         if (found) finish(found);
       },
       onRuntimeConnectionStatusChanged: ({ status }) => {
-        if (status === "error" || status === "disconnected") finish(copilotkit.getAgent(TINA_AGENT_ID));
+        if (status === "error" || status === "disconnected") finish(getTinaAgentQuiet(copilotkit));
       },
     });
-    const timer = setTimeout(() => finish(copilotkit.getAgent(TINA_AGENT_ID)), Math.max(0, deadline - Date.now()));
-    const nowFound = copilotkit.getAgent(TINA_AGENT_ID);
+    const timer = setTimeout(() => finish(getTinaAgentQuiet(copilotkit)), Math.max(0, deadline - Date.now()));
+    const nowFound = getTinaAgentQuiet(copilotkit);
     if (nowFound) finish(nowFound);
     else if (copilotkit.runtimeConnectionStatus === "error") finish(undefined);
   });
@@ -432,7 +436,7 @@ export async function runTinaCopilotTurn(
         const toolName = (cid && toolNameById.get(cid)) || "";
         const decoded = parseToolResultEnvelope(raw.content);
         const ok = decoded.ok !== false;
-        const safeData = ok && isAllowedPayloadForTool(toolName, decoded.data) ? decoded.data : undefined;
+        const safeData = ok && isAllowedToolUiPayload(toolName, decoded.data) ? decoded.data : undefined;
         sawVisibleOutput = true;
         cb.onToolResult?.({
           ...(cid ? { callId: cid } : {}),

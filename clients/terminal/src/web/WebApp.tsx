@@ -33,8 +33,10 @@ import {
   MEETING_SEEK_EVENT,
   OPEN_ENTITY_EVENT,
   OPEN_MEETING_EVENT,
+  OPEN_VIEW_EVENT,
   type AskChatDetail,
   type OpenMeetingDetail,
+  type OpenViewDetail,
 } from "../canvas/actions";
 import { TinaCopilotProvider } from "./TinaCopilotProvider";
 import { invalidateDocLinkCaches, resolveDocRef } from "../ui-kit/docLinks";
@@ -303,7 +305,10 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
       navigate("ask");
     };
     const onOpenEntity = (e: Event) => {
-      if (meetOnly) return;
+      if (meetOnly) {
+        e.preventDefault();
+        return;
+      }
       const detail = (e as CustomEvent<{ path?: string; wikilink?: string; slug?: string; docPath?: string }>).detail;
       if (!detail?.path && !detail?.wikilink) return;
       invalidateDocLinkCaches();
@@ -351,9 +356,25 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
         setPendingMeetingSeek({ ...detail, meetingId: mid });
       }
     };
+    const onOpenViewEvent = (e: Event) => {
+      const target = (e as CustomEvent<OpenViewDetail>).detail?.view;
+      if (!target) return;
+      if (meetOnly && target !== "home" && target !== "meetings") {
+        e.preventDefault();
+        return;
+      }
+      if (target === "home") {
+        setHomeAskMode((mode) => (mode === "floating" ? "minimized" : mode));
+      }
+      navigate(target);
+    };
     window.addEventListener(OPEN_MEETING_EVENT, onOpenMeetingEvent);
-    return () => window.removeEventListener(OPEN_MEETING_EVENT, onOpenMeetingEvent);
-  }, [activeMeetingId, openMeeting, view]);
+    window.addEventListener(OPEN_VIEW_EVENT, onOpenViewEvent);
+    return () => {
+      window.removeEventListener(OPEN_MEETING_EVENT, onOpenMeetingEvent);
+      window.removeEventListener(OPEN_VIEW_EVENT, onOpenViewEvent);
+    };
+  }, [activeMeetingId, meetOnly, navigate, openMeeting, view]);
 
   const accountMenuTrigger = (source: "sidebar"): ButtonHTMLAttributes<HTMLButtonElement> => ({
     "aria-haspopup": "menu",

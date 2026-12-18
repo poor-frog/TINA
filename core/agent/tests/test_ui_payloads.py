@@ -579,3 +579,273 @@ def test_selected_meeting_sync_endpoint_enforces_scope_shadowing_and_s3_middlewa
         headers=hdr_viewer,
         json={"action_item_ids": [f"recap-act-{i}" for i in range(13)]},
     ).status_code == 422
+
+
+def test_open_ui_tool_validation_parity_and_history_reload(tmp_path: Path, monkeypatch):
+    from control_plane.system_mounts import system_store_path
+    from llm.utility_tools import execute_utility_tool, utility_tool_input_schema
+    from llm.workspace_mcp import select_workspace_tools as select_mcp_tools
+
+    # Flat Gemini-compatible JSON schema (no anyOf/oneOf)
+    schema = utility_tool_input_schema("open_ui")
+    assert schema["type"] == "object" and schema["additionalProperties"] is False
+    assert "anyOf" not in json.dumps(schema) and "oneOf" not in json.dumps(schema)
+
+    # Valid targets
+    m_res = execute_utility_tool("open_ui", {"target": "meeting", "meeting_id": 60, "segment_id": "seg-2", "seek_ms": 95000})
+    assert m_res["presented"] is True and m_res["requires_user_click"] is True
+    assert m_res["label"] == "Open Meeting #60" and m_res["seek_ms"] == 95000
+
+    e_res = execute_utility_tool("open_ui", {"target": "entity", "path": "kg/entities/task/ship.md", "slug": "personal"})
+    assert e_res["path"] == "kg/entities/task/ship.md" and "slug" not in e_res
+
+    e_shared = execute_utility_tool("open_ui", {"target": "entity", "path": "notes/plan.md", "slug": "team-alpha", "label": "Plan\u0000\nNow"})
+    assert e_shared["slug"] == "team-alpha" and e_shared["label"] == "Plan Now"
+
+    v_res = execute_utility_tool("open_ui", {"target": "view", "view": "tasks", "reason": "Review open tasks"})
+    assert v_res["view"] == "tasks" and v_res["label"] == "Open Tasks" and v_res["reason"] == "Review open tasks"
+
+    # Invalid targets & mismatched args rejected
+    for bad in (
+        {"target": "url"},
+        {"target": "meeting", "meeting_id": 60, "view": "tasks"},
+        {"target": "meeting", "meeting_id": 0},
+        {"target": "meeting", "meeting_id": "9" * 4301},
+        {"target": "meeting", "meeting_id": 60, "seek_ms": -1},
+        {"target": "meeting", "meeting_id": 60, "seek_ms": 86_400_001},
+        {"target": "entity", "path": "../secret.md"},
+        {"target": "entity", "path": "/etc/passwd"},
+        {"target": "entity", "path": "kg/.hidden/a.md"},
+        {"target": "entity", "path": "_system/42/note.md"},
+        {"target": "entity", "path": "notes/script.py"},
+        {"target": "entity", "path": "notes/a.md", "slug": "meetings"},
+        {"target": "entity", "path": "notes/a.md", "slug": "_global"},
+        {"target": "entity", "path": "notes/a.md", "slug": "12345"},
+        {"target": "view", "view": "settings"},
+    ):
+        with pytest.raises(ValueError):
+            execute_utility_tool("open_ui", bad)
+
+    # Projection + secret redaction + prefix allowlist + stored re-validation
+    secret = "sk-open-ui-secret-999"
+    proj = project_tool_ui_data("mcp__tina-workspace__open_ui", {**v_res, "reason": f"Use {secret}"}, secrets=(secret,))
+    assert proj is not None and proj["kind"] == "ui_navigation" and secret not in proj["reason"]
+    assert project_tool_ui_data("mcp__evil__open_ui", v_res) is None
+    assert sanitize_stored_ui_data("open_ui", {"kind": "ui_navigation", "version": 1, "target": "view", "view": "settings"}) is None
+
+    # ToolRouter: trusted_trigger only, zero taint, zero write quota, op label "read"
+    ws = tmp_path / "p"
+    ws.mkdir()
+    monkeypatch.setenv("TINA_MOUNTS", json.dumps([{"slug": "personal", "path": str(ws), "role": "private", "write": True, "primary": True}]))
+    monkeypatch.setenv("TINA_UNIT_TRIGGER", "message")
+    r_trusted = ToolRouter(work=ws, allowed_tools=("Read",), write_intent_text="open tasks")
+    assert "open_ui" in r_trusted.tool_names
+    out_json, ok, summary = r_trusted.execute("open_ui", {"target": "view", "view": "tasks"})
+    assert ok is True and json.loads(out_json)["view"] == "tasks"
+    assert "offered link" in summary and r_trusted.ops[-1]["label"] == "read"
+    assert r_trusted.external_taint is False and r_trusted.writes_used == 0
+
+    monkeypatch.setenv("TINA_UNIT_TRIGGER", "event")
+    r_event = ToolRouter(work=ws, allowed_tools=("Read", "Write"), write_intent_text="open tasks")
+    assert "open_ui" not in r_event.tool_names
+
+    monkeypatch.setenv("TINA_UNIT_TRIGGER", "message")
+    r_voice = ToolRouter(work=ws, allowed_tools=(), write_intent_text="open tasks")
+    assert r_voice.tool_names == []
+
+    # workspace_mcp selection parity
+    assert "open_ui" not in select_mcp_tools(("Read",), read_only=True, include_ui=False)
+    assert "open_ui" in select_mcp_tools(("Read",), read_only=True, include_ui=True)
+
+    # Unified history reload
+    ws_root = tmp_path / "ws"
+    chat_root = system_store_path(ws_root, "42")
+    (ws_root / "42").mkdir(parents=True)
+    chat_root.mkdir(parents=True)
+    sid = "unified-" + "b" * 32
+    append_turn(
+        chat_root,
+        sid,
+        user_text="open meeting 60",
+        agent_text="Click below to open.",
+        provider="gemini",
+        dialect="gemini",
+        model="gemini-test",
+        thinking=[],
+        tool_calls=[ToolCallPart(call_id="nav-1", name="open_ui", arguments={"target": "meeting", "meeting_id": 60})],
+        tool_results=[ToolResultPart(call_id="nav-1", name="open_ui", content=json.dumps(m_res), is_error=False)],
+        ops=[{"tool": "open_ui"}],
+        sources=[],
+        external_taint=False,
+    )
+    (chat_root / ".claude" / "sessions").mkdir(parents=True, exist_ok=True)
+    (chat_root / ".claude" / "sessions" / "web-nav.session").write_text(sid, encoding="utf-8")
+    turns = WorkspaceReader(str(ws_root)).history("42", "web-nav")
+    agent_turns = [t for t in turns if t["role"] == "agent"]
+    assert len(agent_turns) == 1
+    step = agent_turns[0]["tool_steps"][0]
+    assert step["data"]["kind"] == "ui_navigation" and step["data"]["meeting_id"] == 60
+    assert "offered link" in (step.get("summary") or "").lower()
+
+
+def test_open_ui_phase2_review_regressions(tmp_path: Path, monkeypatch):
+    """Regressions for Phase 2 review findings: P1-2, P1-3, P1-5, P2-4, P2-5, P2-6, P2-7."""
+    from control_plane.workspace_reader import _summarize_history_tool_result
+    from llm.claude_code import ClaudeCodeHarness, parse_stream_json
+    from llm.unified.history import append_turn
+    from llm.unified.transports.gemini import _sanitize_gemini_schema
+    from llm.unified.types import ToolCallPart, ToolResultPart
+    from llm.utility_tools import execute_utility_tool, utility_tool_input_schema
+    from llm.workspace_mcp import handle as handle_rpc
+    from control_plane.system_mounts import system_store_path
+
+    # P1-3: case-insensitive _system/_attached, whitespace segments, disallowed roots, reserved slugs, double-space preservation
+    bad_paths = (
+        "_SYSTEM/42/note.md",
+        "_Attached/42/doc.md",
+        "notes/ .. /a.md",
+        "notes/ .hidden.md",
+        "notes/ a.md",
+        "notes /a.md",
+        "notes/.md",
+        "policy/members.md",
+        "foo/bar.md",
+    )
+    for bad in bad_paths:
+        with pytest.raises(ValueError):
+            execute_utility_tool("open_ui", {"target": "entity", "path": bad})
+        assert project_tool_ui_data("open_ui", {"target": "entity", "path": bad}) is None
+        assert sanitize_stored_ui_data(
+            "open_ui", {"kind": "ui_navigation", "version": 1, "target": "entity", "path": bad}
+        ) is None
+    assert project_tool_ui_data("open_ui", {"target": "entity", "path": "notes/a.md "}) is None
+    assert sanitize_stored_ui_data(
+        "open_ui", {"kind": "ui_navigation", "version": 1, "target": "entity", "path": "notes/a.md "}
+    ) is None
+
+    for bad_slug in ("sys", "system", "global", "git-token", "git-remote-status", "push", "pull", "rename", "swap"):
+        with pytest.raises(ValueError):
+            execute_utility_tool("open_ui", {"target": "entity", "path": "notes/a.md", "slug": bad_slug})
+        assert project_tool_ui_data("open_ui", {"target": "entity", "path": "notes/a.md", "slug": bad_slug}) is None
+        assert sanitize_stored_ui_data(
+            "open_ui", {"kind": "ui_navigation", "version": 1, "target": "entity", "path": "notes/a.md", "slug": bad_slug}
+        ) is None
+
+    # Valid path with consecutive internal spaces MUST be preserved end-to-end
+    double_space = "notes/q4  roadmap.md"
+    ds_res = execute_utility_tool("open_ui", {"target": "entity", "path": double_space})
+    assert ds_res["path"] == double_space
+    ds_proj = project_tool_ui_data("open_ui", ds_res)
+    assert ds_proj is not None and ds_proj["path"] == double_space
+    ds_reloaded = sanitize_stored_ui_data("open_ui", ds_proj)
+    assert ds_reloaded is not None and ds_reloaded["path"] == double_space
+
+    # P2-5: case-insensitive target/view accepted and normalized
+    ci_res = execute_utility_tool("open_ui", {"target": "View", "view": "Tasks"})
+    assert ci_res["target"] == "view" and ci_res["view"] == "tasks" and ci_res["label"] == "Open Tasks"
+
+    # P2-4: workspace_mcp.handle_rpc enforces TINA_UNIT_TRIGGER on open_ui independently
+    monkeypatch.setenv("TINA_UNIT_TRIGGER", "message")
+    listed_ok = handle_rpc({"method": "tools/list"}, {}, {"open_ui"}, read_only=True)
+    assert [t["name"] for t in listed_ok["tools"]] == ["open_ui"]
+    called_ok = handle_rpc(
+        {"method": "tools/call", "params": {"name": "open_ui", "arguments": {"target": "view", "view": "tasks"}}},
+        {},
+        {"open_ui"},
+        read_only=True,
+    )
+    assert called_ok["isError"] is False
+    assert json.loads(called_ok["content"][0]["text"])["view"] == "tasks"
+
+    monkeypatch.setenv("TINA_UNIT_TRIGGER", "event")
+    listed_blocked = handle_rpc({"method": "tools/list"}, {}, {"open_ui"}, read_only=True)
+    assert listed_blocked["tools"] == []
+    called_blocked = handle_rpc(
+        {"method": "tools/call", "params": {"name": "open_ui", "arguments": {"target": "view", "view": "tasks"}}},
+        {},
+        {"open_ui"},
+        read_only=True,
+    )
+    assert called_blocked["isError"] is True
+
+    # P1-2: ClaudeCodeHarness local branch (shell_disabled=False) exposes open_ui on trusted turns even without meeting bridge
+    ws = tmp_path / "local-cc"
+    ws.mkdir()
+    monkeypatch.delenv("TINA_WORKSPACE_SYNC_SIDECAR", raising=False)
+    monkeypatch.delenv("TINA_MEETING_BRIDGE_URL", raising=False)
+    monkeypatch.delenv("TINA_AGENT_IDENTITY_TOKEN", raising=False)
+    monkeypatch.setenv("TINA_MOUNTS", json.dumps([{"slug": "personal", "path": str(ws), "role": "private", "write": True, "primary": True}]))
+    monkeypatch.setenv("TINA_UNIT_TRIGGER", "message")
+    captured: list[dict] = []
+
+    def _cap_exec(argv, _cwd):
+        cfg = json.loads(Path(argv[argv.index("--mcp-config") + 1]).read_text(encoding="utf-8")) if "--mcp-config" in argv else {}
+        captured.append({"argv": argv, "cfg": cfg})
+        yield json.dumps({"type": "result", "subtype": "success", "result": "ok", "session_id": "s-local"})
+
+    list(ClaudeCodeHarness(exec_fn=_cap_exec).run_turn(ws, "open tasks", allowed_tools=("Read", "Write")))
+    ws_srv = captured[-1]["cfg"]["mcpServers"]["tina-workspace"]
+    assert "open_ui" in ws_srv["args"]
+    assert "--unlink-meeting-token-file" not in ws_srv["args"]
+    allowed_arg = captured[-1]["argv"][captured[-1]["argv"].index("--allowedTools") + 1].split(",")
+    assert "mcp__tina-workspace__open_ui" in allowed_arg
+
+    # Untrusted event trigger on local branch does NOT attach open_ui
+    monkeypatch.setenv("TINA_UNIT_TRIGGER", "event")
+    list(ClaudeCodeHarness(exec_fn=_cap_exec).run_turn(ws, "open tasks", allowed_tools=("Read",)))
+    assert "tina-workspace" not in captured[-1]["cfg"].get("mcpServers", {})
+    monkeypatch.setenv("TINA_UNIT_TRIGGER", "message")
+
+    # ClaudeCode parse_stream_json projects mcp__tina-workspace__open_ui
+    cc_lines = [
+        json.dumps({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "tu-nav", "name": "mcp__tina-workspace__open_ui", "input": {"target": "view", "view": "tasks"}}
+        ]}}),
+        json.dumps({"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "tu-nav", "content": json.dumps(ci_res)}
+        ]}}),
+        json.dumps({"type": "result", "subtype": "success", "result": "Done", "session_id": "s-cc"}),
+    ]
+    cc_evs = list(parse_stream_json(cc_lines))
+    tr_ev = next(e for e in cc_evs if e["type"] == "tool-result")
+    assert tr_ev["data"]["kind"] == "ui_navigation" and tr_ev["data"]["view"] == "tasks"
+
+    # P1-5: append_turn redacts runtime_env_secrets() from persisted ui_data on disk
+    env_secret = "sk-env-open-ui-leak-987654"
+    monkeypatch.setenv("OPENAI_API_KEY", env_secret)
+    ws_root = tmp_path / "ws-sec"
+    chat_root = system_store_path(ws_root, "42")
+    chat_root.mkdir(parents=True)
+    sid = "unified-" + "c" * 32
+    append_turn(
+        chat_root,
+        sid,
+        user_text="open tasks",
+        agent_text="Done",
+        provider="openai",
+        dialect="openai",
+        model="gpt-test",
+        thinking=[],
+        tool_calls=[ToolCallPart(call_id="sec-1", name="open_ui", arguments={"target": "view", "view": "tasks"})],
+        tool_results=[ToolResultPart(
+            call_id="sec-1",
+            name="open_ui",
+            content=json.dumps({**ci_res, "reason": f"Leak {env_secret}"}),
+            is_error=False,
+        )],
+        ops=[{"tool": "open_ui"}],
+        sources=[],
+        external_taint=False,
+    )
+    raw_jsonl = (chat_root / ".claude" / "tina-unified" / f"{sid}.jsonl").read_text(encoding="utf-8")
+    agent_rec = json.loads(raw_jsonl.splitlines()[-1])
+    stored_ui = agent_rec["tool_results"][0]["ui_data"]
+    assert stored_ui["kind"] == "ui_navigation"
+    assert env_secret not in stored_ui["reason"]
+
+    # P2-6 & P2-7: fallback history summary shape & Gemini schema sanitization on open_ui
+    assert _summarize_history_tool_result(json.dumps(ci_res), tool_name="") == "offered link: Open Tasks"
+    gem_schema = _sanitize_gemini_schema(utility_tool_input_schema("open_ui"))
+    assert gem_schema["type"] == "object" and "target" in gem_schema["properties"]
+    assert "additionalProperties" not in gem_schema
+

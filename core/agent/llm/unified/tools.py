@@ -3,7 +3,7 @@
 Dispatches:
 - 13 Knowledge Wiki & Task tools in-process via ``llm/workspace_tools.py`` & ``llm/task_tools.py``
 - 5 Live Meeting tools via ``llm/meeting_tools.py`` (authenticated worker -> agent-api Meeting Bridge)
-- 2 pure deterministic utility tools (``calculate``, ``current_datetime``) via ``llm/utility_tools.py``
+- 2 pure deterministic utility tools (``calculate``, ``current_datetime``) + trusted-trigger click-only ``open_ui`` via ``llm/utility_tools.py``
 - 4 Public retrieval tools (``tina-reach``) in-process via ``llm/agent_reach.py``
 - External & gated MCP servers via ``McpClientPool``
 
@@ -42,6 +42,8 @@ from llm.meeting_tools import (
 from llm.unified.mcp_client import McpClientPool
 from llm.unified.types import ToolSchema
 from llm.utility_tools import (
+    UI_NAVIGATION_TOOLS,
+    UI_NAVIGATION_TOOLS_SET,
     UTILITY_TOOLS,
     UTILITY_TOOL_SPECS,
     execute_utility_tool,
@@ -185,7 +187,10 @@ class ToolRouter:
 
         # 1b. Pure deterministic read-only utility tools (zero I/O, zero taint, no Bash)
         if {"Read", "Glob", "Grep", "Bash"}.intersection(self._allowed_raw):
-            for name in UTILITY_TOOLS:
+            util_names = list(UTILITY_TOOLS)
+            if self.trusted_trigger:
+                util_names.extend(UI_NAVIGATION_TOOLS)
+            for name in util_names:
                 spec = UTILITY_TOOL_SPECS[name]
                 self._utility_names.append(name)
                 self._schemas.append(ToolSchema(
@@ -392,6 +397,8 @@ class ToolRouter:
                         )
                 ok = True
             elif name in self._utility_names:
+                if name in UI_NAVIGATION_TOOLS_SET and not self.trusted_trigger:
+                    raise ValueError("UI navigation shortcuts are unavailable on untrusted triggers.")
                 value = execute_utility_tool(name, args)
                 ok = True
             elif name in self._reach_names:
@@ -505,6 +512,8 @@ class ToolRouter:
             return f"-> {payload.get('result_date', '')}"
         if name == "current_datetime":
             return f"{payload.get('date', '')} {payload.get('time', '')} ({payload.get('timezone', '')})"
+        if name == "open_ui":
+            return f"offered link: {payload.get('label', 'Open')}"
         if isinstance(payload.get("items"), list):
             return f"{len(payload['items'])} items"
         return "OK"

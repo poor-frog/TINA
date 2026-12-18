@@ -365,6 +365,7 @@ def append_turn(
     external_taint: bool,
     usage: Optional[dict[str, int]] = None,
     steps: Optional[list[TurnStep]] = None,
+    secrets: tuple[str, ...] | list[str] = (),
 ) -> None:
     """Atomically append one user+agent exchange to ``unified-<32hex>.jsonl``."""
     if not is_valid_session_id(session_id):
@@ -398,8 +399,17 @@ def append_turn(
                 "ts": now,
             }
 
+            from llm.http_client import runtime_env_secrets
             from llm.ui_payloads import project_tool_ui_data
 
+            ui_secrets = tuple(
+                dict.fromkeys(
+                    (
+                        *(s for s in secrets if isinstance(s, str) and s),
+                        *runtime_env_secrets(),
+                    )
+                )
+            )
             # Precompute bounded (<=12 KB) UI projections from full tool_results BEFORE raw
             # string slicing (`tr.content[:result_cap]`) so reloads never lose GenUI cards on
             # >12 KB tool outputs (e.g. get_meeting_summary, get_transcript_window, list_tasks).
@@ -409,7 +419,7 @@ def append_turn(
                 *tool_results[-24:],
             ):
                 if tr.call_id and tr.name and not tr.is_error and tr.call_id not in ui_data_by_call:
-                    proj = project_tool_ui_data(tr.name, tr.content)
+                    proj = project_tool_ui_data(tr.name, tr.content, ui_secrets)
                     if proj is not None:
                         ui_data_by_call[tr.call_id] = proj
 

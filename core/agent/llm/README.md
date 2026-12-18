@@ -32,7 +32,7 @@ fakes.
     mount-scoped Markdown/Knowledge Graph & Task tools (`workspace_tools.py`, `task_tools.py`),
     authenticated live Meeting tools (`meeting_tools.py`),
     bounded secret-redacted GenUI tool payload projections (`ui_payloads.py`),
-    deterministic math/date utilities (`utility_tools.py`), Agent-Reach public web/GitHub retrieval,
+    deterministic math/date utilities (`utility_tools.py`, plus click-only `open_ui` navigation shortcut on trusted triggers), Agent-Reach public web/GitHub retrieval,
     gated external MCP tool approvals (`mcp_client.py`), indirect prompt-injection taint gating,
     JSONL session persistence with cross-provider replay normalization, native `output_schema`
     with bounded validation/repair, and optional zero-SDK telemetry (`telemetry.py`). No shell /

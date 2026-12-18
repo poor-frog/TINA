@@ -190,6 +190,12 @@ def build_turn_prompts(
                 "and arithmetic. When calling current_datetime or calculate with 'today', pass the user's IANA timezone "
                 "if present in <schedule tz=\"...\"> or in the user's message."
             )
+        if "open_ui" in tool_set:
+            core_rules.append(
+                "Navigation tool rule: Call open_ui only when the user asks to open or jump to a meeting, "
+                "workspace document/entity, or TINA view (home/tasks/knowledge/ask/meetings). "
+                "It renders a click-to-open button and never navigates automatically — never claim the page is already open."
+            )
     if has_reach:
         core_rules.append(
             "Public retrieval rules: Cite returned URLs directly. Send only public queries/URLs explicitly requested "

@@ -185,6 +185,14 @@ export function describeAgentTool(rawTool: string): ToolDescriptor {
         pluralDone: (n) => `Checked time (${n})`,
         kind: "tool",
       };
+    case "open_ui":
+      return {
+        icon: "externalLink",
+        active: "Preparing shortcut…",
+        done: "Prepared shortcut",
+        pluralDone: (n) => `Prepared shortcuts (${n})`,
+        kind: "tool",
+      };
     case "reach_web_search":
     case "WebSearch":
       return {

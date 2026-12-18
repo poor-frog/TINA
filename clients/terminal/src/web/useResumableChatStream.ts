@@ -7,20 +7,78 @@ import {
   streamChatTurn,
   type ChatPhase,
   type ChatSource,
+  type ChatStreamCallbacks,
   type ChatUsage,
   type MeetingGrounding,
   type ToolStepRecord,
 } from "../surfaces/chatStream";
-import { compactToolArgs } from "../surfaces/chatMeta";
+import { compactToolArgs, isAllowedToolUiPayload, normalizeUiToolName } from "../surfaces/chatMeta";
 import { presentError } from "../surfaces/apiClient";
+import { sessionHistory } from "../surfaces/sessionsApi";
 import type {
   ToolApprovalDecision,
   ToolApprovalRequest,
   ToolApprovalResolved,
   ToolApprovalState,
 } from "../workbench/toolApproval";
-import { writeScopedInflightTurn, type InflightAskTurn } from "./askSessionPersistence";
+import {
+  extractSessionTurns,
+  hydrateHistoryTurnMeta,
+  writeScopedInflightTurn,
+  type InflightAskTurn,
+} from "./askSessionPersistence";
 import { chatStreamTimeoutMessage } from "./chatComposerUtils";
+import { hasReadyTinaAgent, runTinaCopilotTurn, useOptionalCopilotKit } from "./TinaCopilotProvider";
+
+/** Safely backfill GenUI `.data` onto resumed `toolSteps` from persisted `sessionHistory`.
+ *  Requires overlapping `callId`s when present (or matching tool-name prefix otherwise) so a
+ *  stale prior turn from an unflushed JSONL file can never clobber the current message's cards. */
+export function mergeResumedToolSteps(
+  existing: ToolStepRecord[] | undefined,
+  hydrated: ToolStepRecord[] | undefined,
+): ToolStepRecord[] | null {
+  if (!existing || existing.length === 0 || !hydrated || hydrated.length === 0) return null;
+  if (!hydrated.some((s) => s.data)) return null;
+
+  const dataByCallId = new Map<string, ToolStepRecord>();
+  for (const step of hydrated) {
+    if (step.callId) dataByCallId.set(step.callId, step);
+  }
+  const existingCallIds = existing.map((s) => s.callId).filter((id): id is string => Boolean(id));
+  if (existingCallIds.length > 0 && dataByCallId.size > 0) {
+    const hasOverlap = existingCallIds.some((id) => dataByCallId.has(id));
+    if (!hasOverlap) return null;
+    let changed = false;
+    const merged = existing.map((step) => {
+      if (step.data || !step.callId) return step;
+      const match = dataByCallId.get(step.callId);
+      if (match?.data && isAllowedToolUiPayload(step.tool, match.data)) {
+        changed = true;
+        return { ...step, data: match.data };
+      }
+      return step;
+    });
+    return changed ? merged : null;
+  }
+
+  if (existingCallIds.length > 0 || hydrated.length < existing.length) return null;
+  for (let i = 0; i < existing.length; i += 1) {
+    if (normalizeUiToolName(existing[i].tool) !== normalizeUiToolName(hydrated[i].tool)) {
+      return null;
+    }
+  }
+  let changed = false;
+  const merged = existing.map((step, idx) => {
+    if (step.data) return step;
+    const match = hydrated[idx];
+    if (match?.data && isAllowedToolUiPayload(step.tool, match.data)) {
+      changed = true;
+      return { ...step, data: match.data };
+    }
+    return step;
+  });
+  return changed ? merged : null;
+}
 
 export interface ResumableChatMessage {
   id: string;
@@ -91,12 +149,18 @@ export function useResumableChatStream<TMessage extends ResumableChatMessage>(
 
   const mountedRef = useRef(true);
   const abortRef = useRef<AbortController | null>(null);
+  const resumeHydrateAbortRef = useRef<AbortController | null>(null);
   const inflightRef = useRef<InflightAskTurn | null>(null);
   const activeScopeKeyRef = useRef<string | null>(null);
+  const activeSessionRef = useRef<string | null>(null);
   const inflightFlushTimerRef = useRef<number | null>(null);
   const inflightDirtyRef = useRef(false);
   const persistedTurnCountRef = useRef(0);
   const submittingApprovalsRef = useRef<Set<string>>(new Set());
+
+  const copilotCtx = useOptionalCopilotKit();
+  const copilotCtxRef = useRef(copilotCtx);
+  copilotCtxRef.current = copilotCtx;
 
   const optionsRef = useRef(options);
   optionsRef.current = options;
@@ -128,6 +192,8 @@ export function useResumableChatStream<TMessage extends ResumableChatMessage>(
     }
     return () => {
       mountedRef.current = false;
+      resumeHydrateAbortRef.current?.abort();
+      resumeHydrateAbortRef.current = null;
       if (typeof window !== "undefined") {
         window.removeEventListener("pagehide", onPageHide);
       }
@@ -138,6 +204,8 @@ export function useResumableChatStream<TMessage extends ResumableChatMessage>(
   const abortPreservingInflight = useCallback(() => {
     // Flush the latest buffered partialText/cursor and null abortRef BEFORE aborting
     // so unmount / scope switch preserves an up-to-date sessionStorage in-flight turn.
+    resumeHydrateAbortRef.current?.abort();
+    resumeHydrateAbortRef.current = null;
     flushInflightNow();
     const active = abortRef.current;
     abortRef.current = null;
@@ -145,6 +213,8 @@ export function useResumableChatStream<TMessage extends ResumableChatMessage>(
   }, [flushInflightNow]);
 
   const stopStream = useCallback((scopeKey: string) => {
+    resumeHydrateAbortRef.current?.abort();
+    resumeHydrateAbortRef.current = null;
     clearInflightTimer();
     inflightDirtyRef.current = false;
     inflightRef.current = null;
@@ -178,8 +248,11 @@ export function useResumableChatStream<TMessage extends ResumableChatMessage>(
     setPhase(resumeTurnId ? "reconnecting" : "connecting");
 
     const controller = new AbortController();
+    resumeHydrateAbortRef.current?.abort();
+    resumeHydrateAbortRef.current = null;
     abortRef.current = controller;
     activeScopeKeyRef.current = scopeKey;
+    activeSessionRef.current = session;
     clearInflightTimer();
     inflightDirtyRef.current = false;
 
@@ -229,15 +302,14 @@ export function useResumableChatStream<TMessage extends ResumableChatMessage>(
     };
 
     try {
-      const result = await streamChatTurn(
-        {
-          prompt,
-          session,
-          active,
-          ...(research !== undefined ? { research } : {}),
-          context,
-        },
-        {
+      const streamReq = {
+        prompt,
+        session,
+        active,
+        ...(research !== undefined ? { research } : {}),
+        context,
+      };
+      const streamCallbacks: ChatStreamCallbacks = {
           onTurnStart: (turnId) => {
             if (controller.signal.aborted || abortRef.current !== controller) return;
             const snapshot: InflightAskTurn = {
@@ -394,6 +466,7 @@ export function useResumableChatStream<TMessage extends ResumableChatMessage>(
                       ...s,
                       status: ev.ok ? "done" : "error",
                       ...(ev.summary ? { summary: ev.summary.slice(0, 600) } : {}),
+                      ...(ev.ok && isAllowedToolUiPayload(s.tool, ev.data) ? { data: ev.data } : {}),
                     }
                   : s,
               );
@@ -496,13 +569,21 @@ export function useResumableChatStream<TMessage extends ResumableChatMessage>(
               prev.map((m) => (m.id === agentId ? { ...m, error: message } : m)),
             );
           },
-        },
-        {
-          signal: controller.signal,
-          turnId: resumeTurnId,
-          initialLastEventId,
-        },
-      );
+      };
+      const streamOpts = {
+        signal: controller.signal,
+        turnId: resumeTurnId,
+        initialLastEventId,
+      };
+      const activeCopilot = copilotCtxRef.current?.copilotkit;
+      // Only await CopilotKit when its `tina` agent is already registered (handshake completes in a
+      // few ms on mount); otherwise fall back synchronously to `/api/chat` so cold-start submits
+      // and F5 resumes never block on `/info` or drop a microtask before starting the SSE turn.
+      const copilotResult =
+        hasReadyTinaAgent(activeCopilot)
+          ? await runTinaCopilotTurn(activeCopilot!, streamReq, streamCallbacks, streamOpts)
+          : null;
+      const result = copilotResult ?? (await streamChatTurn(streamReq, streamCallbacks, streamOpts));
 
       if (result && !result.aborted && !result.terminal && !controller.signal.aborted) {
         sawTurnError = true;
@@ -616,6 +697,37 @@ export function useResumableChatStream<TMessage extends ResumableChatMessage>(
         if (mountedRef.current) {
           setBusy(false);
           setPhase(null);
+        }
+        if (resumeTurnId && initialToolSteps.length > 0 && !controller.signal.aborted && !sawTurnError) {
+          const hydrateController = new AbortController();
+          const prevHydrate = resumeHydrateAbortRef.current as AbortController | null;
+          prevHydrate?.abort();
+          resumeHydrateAbortRef.current = hydrateController;
+          void sessionHistory(session, hydrateController.signal)
+            .then((res) => {
+              if (!mountedRef.current || hydrateController.signal.aborted || activeSessionRef.current !== session) {
+                return;
+              }
+              const turns = extractSessionTurns(res);
+              if (turns.length < priorTurnCount + 2) return;
+              for (let i = turns.length - 1; i >= 0; i -= 1) {
+                const t = turns[i];
+                if (t && t.role !== "user") {
+                  const meta = hydrateHistoryTurnMeta(t);
+                  if (meta.toolSteps && meta.toolSteps.some((s) => s.data)) {
+                    optionsRef.current.setMessages((prev) =>
+                      prev.map((m) => {
+                        if (m.id !== agentId) return m;
+                        const merged = mergeResumedToolSteps(m.toolSteps, meta.toolSteps);
+                        return merged ? { ...m, toolSteps: merged } : m;
+                      }),
+                    );
+                  }
+                  break;
+                }
+              }
+            })
+            .catch(() => undefined);
         }
         optionsRef.current.onTurnComplete?.({
           sawTurnError,

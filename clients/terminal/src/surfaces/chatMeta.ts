@@ -103,12 +103,29 @@ export interface UiMeetingSyncResultPayload {
   candidates?: UiMeetingActionCandidate[];
 }
 
+export type UiNavigationView = "home" | "tasks" | "knowledge" | "ask" | "meetings";
+
+export interface UiNavigationPayload {
+  kind: "ui_navigation";
+  version: 1;
+  target: "meeting" | "entity" | "view";
+  label: string;
+  reason?: string;
+  meeting_id?: number;
+  segment_id?: string;
+  seek_ms?: number;
+  path?: string;
+  slug?: string;
+  view?: UiNavigationView;
+}
+
 export type ToolUiPayload =
   | UiTaskListPayload
   | UiTranscriptWindowPayload
   | UiTranscriptHitsPayload
   | UiMeetingActionItemsPayload
-  | UiMeetingSyncResultPayload;
+  | UiMeetingSyncResultPayload
+  | UiNavigationPayload;
 
 export type ToolStepRecord = {
   callId?: string;
@@ -322,7 +339,71 @@ export const GENUI_ALLOWED_TOOLS: ReadonlySet<string> = new Set([
   "search_transcript",
   "get_meeting_summary",
   "sync_meeting_tasks",
+  "open_ui",
 ]);
+
+export const GENUI_TOOL_EXPECTED_KIND: Readonly<Record<string, ToolUiPayload["kind"]>> = {
+  list_tasks: "task_list",
+  get_transcript_window: "transcript_window",
+  search_transcript: "transcript_hits",
+  get_meeting_summary: "meeting_action_items",
+  sync_meeting_tasks: "meeting_sync_result",
+  open_ui: "ui_navigation",
+};
+
+export function isAllowedToolUiPayload(
+  toolName: string | undefined | null,
+  data: ToolUiPayload | undefined,
+): data is ToolUiPayload {
+  if (!data) return false;
+  const norm = normalizeUiToolName(toolName);
+  return GENUI_ALLOWED_TOOLS.has(norm) && GENUI_TOOL_EXPECTED_KIND[norm] === data.kind;
+}
+
+const UI_NAV_VIEWS: ReadonlySet<string> = new Set(["home", "tasks", "knowledge", "ask", "meetings"]);
+const UI_NAV_VIEW_LABELS: Readonly<Record<UiNavigationView, string>> = {
+  home: "Home",
+  tasks: "Tasks",
+  knowledge: "Knowledge Hub",
+  ask: "Ask Tina",
+  meetings: "Meetings",
+};
+const UI_NAV_RESERVED_SLUGS: ReadonlySet<string> = new Set([
+  "personal", "sys", "system", "global", "seed", "seed-prev",
+  "meetings", "tasks", "shared", "new", "tree", "file", "search",
+  "document", "git", "git-token", "git-remote-status", "init",
+  "active", "attached", "purpose", "upload", "activate", "deactivate",
+  "rename", "swap", "publish", "push", "pull", "members", "invites",
+  "meeting-knowledge",
+]);
+const UI_NAV_ALLOWED_ROOT_FILES: ReadonlySet<string> = new Set(["README.md", "onboarding.md", "CLAUDE.md"]);
+const UI_NAV_ALLOWED_ROOT_DIRS: ReadonlySet<string> = new Set([
+  "kg", "wiki", "notes", "sources", "concepts", "docs", "mail",
+]);
+const UI_NAV_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$/;
+const UI_NAV_MAX_SEEK_MS = 86_400_000;
+
+function isSafeNavEntityPath(raw: string): boolean {
+  if (
+    !raw ||
+    raw.length > 240 ||
+    raw.startsWith("/") ||
+    raw.endsWith("/") ||
+    raw.includes("\\") ||
+    CTRL_RE.test(raw) ||
+    /[\r\n\t]/.test(raw)
+  ) {
+    return false;
+  }
+  const parts = raw.split("/");
+  if (parts.length > 10) return false;
+  if (parts.some((p) => !p || p !== p.trim() || p === "." || p === ".." || p.startsWith("."))) return false;
+  const firstLower = parts[0].toLowerCase();
+  if (firstLower === "_system" || firstLower === "_attached") return false;
+  const lastLower = parts[parts.length - 1].toLowerCase();
+  if (!lastLower.endsWith(".md") || lastLower === ".md") return false;
+  return UI_NAV_ALLOWED_ROOT_FILES.has(raw) || (parts.length >= 2 && UI_NAV_ALLOWED_ROOT_DIRS.has(parts[0]));
+}
 
 /** Strip ONLY the built-in `mcp__tina[-_]workspace__` prefix so external MCP servers cannot spoof GenUI tools. */
 export function normalizeUiToolName(raw: string | undefined | null): string {
@@ -543,6 +624,64 @@ export function sanitizeToolUiPayload(raw: unknown): ToolUiPayload | undefined {
       truncated: Boolean(r.truncated),
       created,
       ...(candidates !== undefined ? { candidates } : {}),
+    };
+  }
+
+  if (r.kind === "ui_navigation") {
+    const target = cleanUiStr(r.target, 16).toLowerCase();
+    if (target !== "meeting" && target !== "entity" && target !== "view") return undefined;
+    const label = cleanUiStr(r.label, 80);
+    const reason = cleanUiStr(r.reason, 160);
+    if (target === "meeting") {
+      const mid = cleanPosInt(r.meeting_id);
+      if (!mid) return undefined;
+      const seg = cleanUiStr(r.segment_id, 120);
+      const rawSeek = cleanNonNegInt(r.seek_ms);
+      const seekMs = rawSeek !== undefined && rawSeek <= UI_NAV_MAX_SEEK_MS ? rawSeek : undefined;
+      return {
+        kind: "ui_navigation",
+        version: 1,
+        target: "meeting",
+        meeting_id: mid,
+        ...(seg ? { segment_id: seg } : {}),
+        ...(seekMs !== undefined ? { seek_ms: seekMs } : {}),
+        label: label || `Open Meeting #${mid}`,
+        ...(reason ? { reason } : {}),
+      };
+    }
+    if (target === "entity") {
+      if (typeof r.path !== "string") return undefined;
+      const path = r.path;
+      if (!isSafeNavEntityPath(path)) return undefined;
+      const rawSlug = cleanUiStr(r.slug, 120);
+      let slug: string | undefined;
+      if (rawSlug && rawSlug.toLowerCase() !== "personal") {
+        if (!UI_NAV_SLUG_RE.test(rawSlug) || UI_NAV_RESERVED_SLUGS.has(rawSlug.toLowerCase()) || /^\d+$/.test(rawSlug)) {
+          return undefined;
+        }
+        slug = rawSlug;
+      }
+      const stem = path.split("/").pop()?.slice(0, -3).replace(/-/g, " ").trim() || path;
+      return {
+        kind: "ui_navigation",
+        version: 1,
+        target: "entity",
+        path,
+        ...(slug ? { slug } : {}),
+        label: label || `Open ${stem.slice(0, 60)}`,
+        ...(reason ? { reason } : {}),
+      };
+    }
+    const view = cleanUiStr(r.view, 24).toLowerCase();
+    if (!UI_NAV_VIEWS.has(view)) return undefined;
+    const navView = view as UiNavigationView;
+    return {
+      kind: "ui_navigation",
+      version: 1,
+      target: "view",
+      view: navView,
+      label: label || `Open ${UI_NAV_VIEW_LABELS[navView]}`,
+      ...(reason ? { reason } : {}),
     };
   }
 

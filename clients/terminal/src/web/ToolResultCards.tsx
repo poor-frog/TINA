@@ -4,13 +4,15 @@
  *  2. `TaskListCard` — task checklist with direct optimistic Done toggle via `workspaceApi`.
  *  3. `MeetingTasksSyncCard` — selective action-item sync checklist & post-sync result summary. */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { OPEN_ENTITY_EVENT, dispatchOpenMeeting } from "../canvas/actions";
+import { OPEN_ENTITY_EVENT, dispatchOpenMeeting, dispatchOpenView } from "../canvas/actions";
 import { presentError } from "../surfaces/apiClient";
 import type {
   ToolUiPayload,
   UiMeetingActionCandidate,
   UiMeetingActionItemsPayload,
   UiMeetingSyncResultPayload,
+  UiNavigationPayload,
+  UiNavigationView,
   UiTaskListItem,
   UiTaskListPayload,
   UiTranscriptHitsPayload,
@@ -45,14 +47,14 @@ function formatMoment(ms?: number): string {
   return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
 }
 
-function openWorkspaceEntity(path: string, workspace?: string): void {
-  if (typeof window === "undefined" || !path) return;
+function openWorkspaceEntity(path: string, workspace?: string): boolean {
+  if (typeof window === "undefined" || !path) return false;
   const slug = workspace && workspace !== "personal" && workspace !== "*" ? workspace : undefined;
-  window.dispatchEvent(
-    new CustomEvent(OPEN_ENTITY_EVENT, {
-      detail: { path, ...(slug ? { slug } : {}) },
-    }),
-  );
+  const ev = new CustomEvent(OPEN_ENTITY_EVENT, {
+    detail: { path, ...(slug ? { slug } : {}) },
+    cancelable: true,
+  });
+  return window.dispatchEvent(ev);
 }
 
 function isRelativeSeekMs(ms?: number): number | undefined {
@@ -166,13 +168,19 @@ export function TaskListCard({
   const [busyByKey, setBusyByKey] = useState<Record<string, boolean>>({});
   const [deletedByKey, setDeletedByKey] = useState<Record<string, boolean>>({});
   const busyRef = useRef<Set<string>>(new Set());
+  const payloadKey = useMemo(() => JSON.stringify(payload), [payload]);
+  const prevPayloadKeyRef = useRef(payloadKey);
+  const latestPayloadRef = useRef(payload);
+  latestPayloadRef.current = payload;
 
   useEffect(() => {
+    if (prevPayloadKeyRef.current === payloadKey) return;
+    prevPayloadKeyRef.current = payloadKey;
     const next: Record<string, boolean> = {};
-    for (const it of payload.items) next[`${it.workspace}:${it.path}`] = it.done;
+    for (const it of latestPayloadRef.current.items) next[`${it.workspace}:${it.path}`] = it.done;
     setDoneByKey(next);
     setDeletedByKey({});
-  }, [payload]);
+  }, [payloadKey]);
 
   const toggleTask = useCallback(
     async (item: UiTaskListItem) => {
@@ -332,11 +340,18 @@ export function MeetingTasksSyncCard({
   const [savedPaths, setSavedPaths] = useState<string[] | null>(null);
   const [rowOutcome, setRowOutcome] = useState<Record<string, "saved" | "skipped" | "processed">>({});
   const [syncSummary, setSyncSummary] = useState<string | null>(null);
+  const payloadKey = useMemo(() => JSON.stringify(payload), [payload]);
+  const prevPayloadKeyRef = useRef(payloadKey);
+  const latestResetInputRef = useRef({ candidates, isLinkOnlyShared });
+  latestResetInputRef.current = { candidates, isLinkOnlyShared };
 
   useEffect(() => {
+    if (prevPayloadKeyRef.current === payloadKey) return;
+    prevPayloadKeyRef.current = payloadKey;
+    const { candidates: nextCandidates, isLinkOnlyShared: nextLinkOnly } = latestResetInputRef.current;
     const next: Record<string, boolean> = {};
-    if (!isLinkOnlyShared) {
-      for (const c of candidates) {
+    if (!nextLinkOnly) {
+      for (const c of nextCandidates) {
         if (c.state === "new") next[c.id] = true;
       }
     }
@@ -344,7 +359,7 @@ export function MeetingTasksSyncCard({
     setSavedPaths(null);
     setRowOutcome({});
     setSyncSummary(null);
-  }, [candidates, isLinkOnlyShared, payload]);
+  }, [payloadKey]);
 
   const selectedIds = useMemo(
     () =>
@@ -543,6 +558,104 @@ export function MeetingTasksSyncCard({
   );
 }
 
+const VIEW_DISPLAY_LABELS: Record<UiNavigationView, string> = {
+  home: "Home",
+  tasks: "Tasks",
+  knowledge: "Knowledge Hub",
+  ask: "Ask Tina",
+  meetings: "Meetings",
+};
+
+/** Click-only navigation shortcut card. Always displays the verified destination beneath `label`
+ *  so prompt injection cannot disguise where a click will navigate. */
+export function NavigationActionCard({ payload }: { payload: UiNavigationPayload }) {
+  const [opened, setOpened] = useState(false);
+  const payloadKey = useMemo(() => JSON.stringify(payload), [payload]);
+  const prevPayloadKeyRef = useRef(payloadKey);
+
+  useEffect(() => {
+    if (prevPayloadKeyRef.current === payloadKey) return;
+    prevPayloadKeyRef.current = payloadKey;
+    setOpened(false);
+  }, [payloadKey]);
+
+  const { destination, icon } = useMemo(() => {
+    if (payload.target === "meeting" && payload.meeting_id) {
+      const ts = formatMoment(payload.seek_ms);
+      return {
+        destination: `Meeting #${payload.meeting_id}${ts ? ` · ${ts}` : ""}`,
+        icon: "video" as const,
+      };
+    }
+    if (payload.target === "entity" && payload.path) {
+      return {
+        destination: payload.slug ? `${payload.slug} · ${payload.path}` : payload.path,
+        icon: "fileText" as const,
+      };
+    }
+    const v = payload.view ?? "home";
+    const viewIcon =
+      v === "tasks"
+        ? ("listChecks" as const)
+        : v === "knowledge"
+          ? ("bookOpen" as const)
+          : v === "meetings"
+            ? ("calendar" as const)
+            : v === "ask"
+              ? ("tinaAsk" as const)
+              : ("externalLink" as const);
+    return {
+      destination: `View · ${VIEW_DISPLAY_LABELS[v] ?? v}`,
+      icon: viewIcon,
+    };
+  }, [payload]);
+
+  const handleOpen = useCallback(() => {
+    let ok = false;
+    if (payload.target === "meeting" && payload.meeting_id) {
+      ok = dispatchOpenMeeting(
+        {
+          meetingId: payload.meeting_id,
+          segmentId: payload.segment_id,
+          seekMs: isRelativeSeekMs(payload.seek_ms),
+          autoPlay: payload.seek_ms !== undefined,
+        },
+        { userInitiated: true },
+      );
+    } else if (payload.target === "entity" && payload.path) {
+      ok = openWorkspaceEntity(payload.path, payload.slug);
+    } else if (payload.target === "view" && payload.view) {
+      ok = dispatchOpenView({ view: payload.view }, { userInitiated: true });
+    }
+    if (ok) setOpened(true);
+  }, [payload]);
+
+  return (
+    <section className={styles.card} aria-label={payload.label}>
+      <div className={styles.row} style={{ alignItems: "center" }}>
+        <div className={styles.rowMain}>
+          <span className={styles.headerTitle}>
+            <WebIcon name={icon} size={13} />
+            <span className={styles.truncate}>{payload.label}</span>
+          </span>
+          <div className={styles.rowMeta}>
+            <span className={styles.truncate}>{destination}</span>
+            {payload.reason && <span className={styles.truncate}>· {payload.reason}</span>}
+          </div>
+        </div>
+        <button
+          type="button"
+          className={styles.primaryBtn}
+          aria-label={`${payload.label} (${destination})`}
+          onClick={handleOpen}
+        >
+          {opened ? "Opened" : "Open"}
+        </button>
+      </div>
+    </section>
+  );
+}
+
 export function renderToolUiPayload(
   payload: ToolUiPayload,
   key: string,
@@ -557,6 +670,8 @@ export function renderToolUiPayload(
     case "meeting_action_items":
     case "meeting_sync_result":
       return <MeetingTasksSyncCard key={key} payload={payload} onMutated={opts?.onMutated} />;
+    case "ui_navigation":
+      return <NavigationActionCard key={key} payload={payload} />;
     default:
       return null;
   }

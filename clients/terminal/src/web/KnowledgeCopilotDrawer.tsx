@@ -11,9 +11,11 @@ import { ExecutionPlanCard } from "./ExecutionPlanCard";
 import { SourcesBar } from "./SourcesBar";
 import {
   ToolStepGenUiCards,
+  hasReadyTinaAgent,
   runTinaCopilotTurn,
   useOptionalCopilotKit,
 } from "./TinaCopilotProvider";
+import { mergeResumedToolSteps } from "./useResumableChatStream";
 import { WorkspaceCommitCard } from "./WorkspaceCommitCard";
 import { LucianThinkingText } from "./lucian/LucianThinkingText";
 import {
@@ -54,6 +56,7 @@ import {
 } from "../surfaces/chatStream";
 import {
   compactToolArgs,
+  isAllowedToolUiPayload,
   type ChatSource,
   type ChatUsage,
   type ToolStepRecord,
@@ -239,6 +242,8 @@ export function KnowledgeCopilotDrawer({
   const [includeSchedule, setIncludeSchedule] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const historyRef = useRef<AbortController | null>(null);
+  const resumeHydrateAbortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef(true);
   const inflightRef = useRef<InflightAskTurn | null>(null);
   const openRef = useRef(open);
   openRef.current = open;
@@ -251,6 +256,15 @@ export function KnowledgeCopilotDrawer({
   const savingIdsRef = useRef<Record<string, boolean>>({});
   const submitRef = useRef<() => void>(() => undefined);
   const instantSlashRef = useRef<(cmd: SlashCommandDef) => void>(() => undefined);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      resumeHydrateAbortRef.current?.abort();
+      resumeHydrateAbortRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     messagesRef.current = messages;
@@ -358,6 +372,8 @@ export function KnowledgeCopilotDrawer({
       };
 
       const controller = new AbortController();
+      resumeHydrateAbortRef.current?.abort();
+      resumeHydrateAbortRef.current = null;
       abortRef.current = controller;
 
       const persistInflight = (patch: Partial<InflightAskTurn>) => {
@@ -540,7 +556,7 @@ export function KnowledgeCopilotDrawer({
                         ...s,
                         status: ev.ok ? "done" : "error",
                         ...(ev.summary ? { summary: ev.summary } : {}),
-                        ...(ev.data ? { data: ev.data } : {}),
+                        ...(ev.ok && isAllowedToolUiPayload(s.tool, ev.data) ? { data: ev.data } : {}),
                       }
                     : s,
                 );
@@ -615,8 +631,8 @@ export function KnowledgeCopilotDrawer({
           initialLastEventId,
         };
         const activeCopilot = copilotCtxRef.current?.copilotkit;
-        const copilotResult = activeCopilot
-          ? await runTinaCopilotTurn(activeCopilot, streamReq, streamCallbacks, streamOpts)
+        const copilotResult = hasReadyTinaAgent(activeCopilot)
+          ? await runTinaCopilotTurn(activeCopilot!, streamReq, streamCallbacks, streamOpts)
           : null;
         const result =
           copilotResult ?? (await streamChatTurn(streamReq, streamCallbacks, streamOpts));
@@ -675,17 +691,28 @@ export function KnowledgeCopilotDrawer({
           setPhase(null);
           setActiveTool(null);
           if (resumeTurnId && initialToolSteps.length > 0 && !aborted && !sawTurnError) {
-            void sessionHistory(sessionId)
+            const hydrateController = new AbortController();
+            const prevHydrate = resumeHydrateAbortRef.current as AbortController | null;
+            prevHydrate?.abort();
+            resumeHydrateAbortRef.current = hydrateController;
+            void sessionHistory(sessionId, hydrateController.signal)
               .then((res) => {
-                if (sessionRef.current !== sessionId) return;
+                if (!mountedRef.current || hydrateController.signal.aborted || sessionRef.current !== sessionId) {
+                  return;
+                }
                 const turns = extractSessionTurns(res);
+                if (turns.length < priorTurnCount + 2) return;
                 for (let i = turns.length - 1; i >= 0; i -= 1) {
                   const t = turns[i];
                   if (t && t.role !== "user") {
                     const meta = hydrateHistoryTurnMeta(t);
                     if (meta.toolSteps && meta.toolSteps.some((s) => s.data)) {
                       setMessages((prev) =>
-                        prev.map((m) => (m.id === agentId ? { ...m, toolSteps: meta.toolSteps } : m)),
+                        prev.map((m) => {
+                          if (m.id !== agentId) return m;
+                          const merged = mergeResumedToolSteps(m.toolSteps, meta.toolSteps);
+                          return merged ? { ...m, toolSteps: merged } : m;
+                        }),
                       );
                     }
                     break;

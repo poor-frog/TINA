@@ -25,6 +25,9 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 UTILITY_TOOLS: tuple[str, ...] = ("calculate", "current_datetime")
 UTILITY_TOOLS_SET = frozenset(UTILITY_TOOLS)
+# Interactive click-to-open UI navigation tool (exposed only on trusted triggers, never untrusted event turns).
+UI_NAVIGATION_TOOLS: tuple[str, ...] = ("open_ui",)
+UI_NAVIGATION_TOOLS_SET = frozenset(UI_NAVIGATION_TOOLS)
 
 _DEFAULT_TIMEZONE = "Asia/Ho_Chi_Minh"
 _MAX_EXPRESSION_LEN = 200
@@ -44,6 +47,29 @@ _EXPR_CHAR_RE = re.compile(r"^[0-9a-zA-Z_., +*/%()\-]+$")
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _SAFE_TZ_RE = re.compile(r"^[A-Za-z0-9_+\-/]+$")
 _INT_STR_RE = re.compile(r"^[+-]?\d+$")
+_UI_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u0085\u2028\u2029]+")
+_UI_NAV_TARGETS = frozenset({"meeting", "entity", "view"})
+_UI_NAV_VIEWS = frozenset({"home", "tasks", "knowledge", "ask", "meetings"})
+_UI_NAV_VIEW_LABELS = {
+    "home": "Home",
+    "tasks": "Tasks",
+    "knowledge": "Knowledge Hub",
+    "ask": "Ask Tina",
+    "meetings": "Meetings",
+}
+_UI_NAV_RESERVED_SLUGS = frozenset({
+    "personal", "sys", "system", "global", "seed", "seed-prev",
+    "meetings", "tasks", "shared", "new", "tree", "file", "search",
+    "document", "git", "git-token", "git-remote-status", "init",
+    "active", "attached", "purpose", "upload", "activate", "deactivate",
+    "rename", "swap", "publish", "push", "pull", "members", "invites",
+    "meeting-knowledge",
+})
+_UI_NAV_ALLOWED_ROOT_FILES = frozenset({"README.md", "onboarding.md", "CLAUDE.md"})
+_UI_NAV_ALLOWED_ROOT_DIRS = frozenset({"kg", "wiki", "notes", "sources", "concepts", "docs", "mail"})
+_UI_SAFE_SLUG_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_-]{0,119}\Z")
+_UI_MAX_SAFE_INT = (1 << 53) - 1
+_UI_MAX_SEEK_MS = 86_400_000
 
 _ALLOWED_FUNCS = frozenset({"abs", "round", "min", "max", "sqrt", "ceil", "floor"})
 _FALLBACK_ZONES: dict[str, tzinfo] = {
@@ -103,6 +129,56 @@ UTILITY_TOOL_SPECS: dict[str, dict[str, Any]] = {
         },
         "required": (),
         "optional": ("timezone",),
+        "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
+    },
+    "open_ui": {
+        "description": (
+            "Display a click-to-open navigation button in the TINA UI for a meeting (optionally at a segment/timestamp), "
+            "a workspace Markdown document/entity, or a top-level view. Never navigates automatically — the user must click the button. "
+            "Use only when the user explicitly asks to open or jump to a destination."
+        ),
+        "properties": {
+            "target": {
+                "type": "string",
+                "enum": ["meeting", "entity", "view"],
+                "description": "Destination kind: 'meeting', 'entity' (workspace .md file), or 'view'.",
+            },
+            "meeting_id": {
+                "type": "integer",
+                "description": "Positive numeric meeting ID (required when target='meeting').",
+            },
+            "segment_id": {
+                "type": "string",
+                "description": "Optional transcript segment_id to highlight (only when target='meeting').",
+            },
+            "seek_ms": {
+                "type": "integer",
+                "description": "Optional relative audio timestamp in milliseconds, 0..86400000 (only when target='meeting').",
+            },
+            "path": {
+                "type": "string",
+                "description": "Workspace-relative Markdown file path ending in .md, e.g. 'kg/entities/task/ship.md' (required when target='entity').",
+            },
+            "slug": {
+                "type": "string",
+                "description": "Optional shared/secondary workspace slug (only when target='entity'; omit for personal).",
+            },
+            "view": {
+                "type": "string",
+                "enum": ["home", "tasks", "knowledge", "ask", "meetings"],
+                "description": "Top-level view to open (required when target='view').",
+            },
+            "label": {
+                "type": "string",
+                "description": "Optional concise button label (<= 80 chars).",
+            },
+            "reason": {
+                "type": "string",
+                "description": "Optional brief context shown beside the button (<= 160 chars).",
+            },
+        },
+        "required": ("target",),
+        "optional": ("meeting_id", "segment_id", "seek_ms", "path", "slug", "view", "label", "reason"),
         "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
     },
 }
@@ -388,8 +464,10 @@ def _coerce_int(val: Any, key: str) -> int:
         return val
     if isinstance(val, float) and math.isfinite(val) and val.is_integer():
         return int(val)
-    if isinstance(val, str) and _INT_STR_RE.fullmatch(val.strip()):
-        return int(val.strip())
+    if isinstance(val, str):
+        s = val.strip()
+        if len(s) <= 20 and _INT_STR_RE.fullmatch(s):
+            return int(s)
     raise ValueError(f"Argument '{key}' must be an integer.")
 
 
@@ -422,9 +500,110 @@ def _validate_and_normalize_utility_args(name: str, args: object) -> dict[str, A
     return normalized
 
 
+def _clean_ui_text(raw: Any, max_len: int) -> str:
+    if not isinstance(raw, str):
+        return ""
+    text = _UI_CTRL_RE.sub(" ", raw).replace("\r", " ").replace("\n", " ")
+    return " ".join(text.split()).strip()[:max_len]
+
+
+def _validate_nav_entity_path(raw: str) -> str:
+    if not raw or len(raw) > 240 or raw.startswith("/") or raw.endswith("/") or "\\" in raw:
+        raise ValueError("Invalid workspace document 'path'.")
+    if _UI_CTRL_RE.search(raw) or "\r" in raw or "\n" in raw or "\t" in raw:
+        raise ValueError("Invalid workspace document 'path'.")
+    parts = raw.split("/")
+    if len(parts) > 10:
+        raise ValueError("Invalid workspace document 'path'.")
+    if any(not p or p != p.strip() or p in (".", "..") or p.startswith(".") for p in parts):
+        raise ValueError("Invalid workspace document 'path'.")
+    if parts[0].lower() in ("_system", "_attached"):
+        raise ValueError("Workspace document 'path' cannot target internal system folders.")
+    if not parts[-1].lower().endswith(".md") or parts[-1].lower() == ".md":
+        raise ValueError("Workspace document 'path' must be a relative .md file.")
+    if raw not in _UI_NAV_ALLOWED_ROOT_FILES and not (len(parts) >= 2 and parts[0] in _UI_NAV_ALLOWED_ROOT_DIRS):
+        raise ValueError("Workspace document 'path' must be inside an allowed Knowledge root.")
+    return raw
+
+
+def _validate_nav_slug(raw: str) -> str | None:
+    s = raw.strip()
+    if not s or s.lower() == "personal":
+        return None
+    if not _UI_SAFE_SLUG_RE.fullmatch(s) or s.lower() in _UI_NAV_RESERVED_SLUGS or s.isdecimal():
+        raise ValueError("Invalid workspace 'slug'.")
+    return s
+
+
+def _execute_open_ui(cleaned: dict[str, Any]) -> dict[str, Any]:
+    raw_target = cleaned.get("target")
+    target = raw_target.lower() if isinstance(raw_target, str) else ""
+    if target not in _UI_NAV_TARGETS:
+        raise ValueError("'target' must be one of: meeting, entity, view.")
+
+    allowed_by_target = {
+        "meeting": {"target", "meeting_id", "segment_id", "seek_ms", "label", "reason"},
+        "entity": {"target", "path", "slug", "label", "reason"},
+        "view": {"target", "view", "label", "reason"},
+    }
+    extra = set(cleaned) - allowed_by_target[target]
+    if extra:
+        raise ValueError(f"Argument(s) {', '.join(sorted(extra))} are not valid for target='{target}'.")
+
+    label = _clean_ui_text(cleaned.get("label"), 80)
+    reason = _clean_ui_text(cleaned.get("reason"), 160)
+    out: dict[str, Any] = {
+        "presented": True,
+        "requires_user_click": True,
+        "target": target,
+    }
+
+    if target == "meeting":
+        mid = cleaned.get("meeting_id")
+        if not isinstance(mid, int) or mid <= 0 or mid > _UI_MAX_SAFE_INT:
+            raise ValueError("'meeting_id' must be a positive integer when target='meeting'.")
+        out["meeting_id"] = mid
+        seg_id = _clean_ui_text(cleaned.get("segment_id"), 120)
+        if seg_id:
+            out["segment_id"] = seg_id
+        if "seek_ms" in cleaned:
+            seek_ms = cleaned["seek_ms"]
+            if not isinstance(seek_ms, int) or seek_ms < 0 or seek_ms > _UI_MAX_SEEK_MS:
+                raise ValueError(f"'seek_ms' must be between 0 and {_UI_MAX_SEEK_MS}.")
+            out["seek_ms"] = seek_ms
+        out["label"] = label or f"Open Meeting #{mid}"
+    elif target == "entity":
+        raw_path = cleaned.get("path")
+        if not isinstance(raw_path, str):
+            raise ValueError("'path' is required when target='entity'.")
+        path = _validate_nav_entity_path(raw_path)
+        out["path"] = path
+        if "slug" in cleaned:
+            slug = _validate_nav_slug(cleaned["slug"])
+            if slug:
+                out["slug"] = slug
+        stem = path.rsplit("/", 1)[-1][:-3].replace("-", " ").strip()
+        out["label"] = label or f"Open {stem[:60] or path}"
+    else:
+        raw_view = cleaned.get("view")
+        view = raw_view.lower() if isinstance(raw_view, str) else ""
+        if view not in _UI_NAV_VIEWS:
+            raise ValueError("'view' must be one of: home, tasks, knowledge, ask, meetings.")
+        out["view"] = view
+        out["label"] = label or f"Open {_UI_NAV_VIEW_LABELS[view]}"
+
+    if reason:
+        out["reason"] = reason
+    out["note"] = "Displayed a click-to-open button in the UI. It does not navigate automatically until the user clicks it."
+    return out
+
+
 def execute_utility_tool(name: str, args: Any, *, now: datetime | None = None) -> dict[str, Any]:
-    """Execute ``calculate`` or ``current_datetime`` deterministically without I/O."""
+    """Execute ``calculate``, ``current_datetime``, or ``open_ui`` deterministically without I/O."""
     cleaned = _validate_and_normalize_utility_args(name, args)
+
+    if name == "open_ui":
+        return _execute_open_ui(cleaned)
 
     if name == "current_datetime":
         tz_name, tz = _resolve_zone(cleaned.get("timezone"))

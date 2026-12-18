@@ -79,6 +79,31 @@ export const OPEN_ENTITY_EVENT = "tina:terminal:open-entity";
 
 export const OPEN_MEETING_EVENT = "tina:terminal:open-meeting";
 export const MEETING_SEEK_EVENT = "tina:terminal:meeting-seek";
+export const OPEN_VIEW_EVENT = "tina:terminal:open-view";
+
+export const NAVIGABLE_VIEWS = ["home", "tasks", "knowledge", "ask", "meetings"] as const;
+export type OpenViewTarget = (typeof NAVIGABLE_VIEWS)[number];
+const NAVIGABLE_VIEW_SET: ReadonlySet<string> = new Set(NAVIGABLE_VIEWS);
+
+export interface OpenViewDetail {
+  view: OpenViewTarget;
+}
+
+/** Dispatch a validated click-only navigation request to a top-level TINA view.
+ *  Returns `false` if not user-initiated, invalid, or canceled by a listener (e.g. `meetOnly` mode). */
+export function dispatchOpenView(
+  detail: { view: string },
+  opts: { userInitiated: boolean },
+): boolean {
+  if (!opts.userInitiated || typeof window === "undefined") return false;
+  const view = String(detail.view ?? "").trim().toLowerCase();
+  if (!NAVIGABLE_VIEW_SET.has(view)) return false;
+  const ev = new CustomEvent<OpenViewDetail>(OPEN_VIEW_EVENT, {
+    detail: { view: view as OpenViewTarget },
+    cancelable: true,
+  });
+  return window.dispatchEvent(ev);
+}
 
 export interface OpenMeetingDetail {
   meetingId: string;

@@ -37,6 +37,7 @@ from llm.ports import HarnessExec, harness_subprocess_env, harness_turn_timeout_
 from llm.ui_payloads import project_tool_ui_data
 from llm.workspace_mcp import (
     SERVER_NAME as _WORKSPACE_MCP_SERVER,
+    UI_NAVIGATION_TOOLS as _WORKSPACE_UI_TOOLS,
     UTILITY_TOOLS as _WORKSPACE_UTILITY_TOOLS,
     attach_taint_guard as _attach_workspace_taint_guard,
     build_server_spec as _build_workspace_mcp_spec,
@@ -641,10 +642,15 @@ class ClaudeCodeHarness:
                 read_only=read_only,
                 include_meetings=has_meetings,
                 meetings_read_only=read_only or not ws_mounts,
+                include_ui=trusted_trigger,
             )
-            # Even when no workspace mounts are attached on Fargate, expose pure utility + read-only meeting tools.
+            # Even when no workspace mounts are attached on Fargate, expose pure utility + read-only meeting + UI nav tools.
             if not ws_mounts:
-                non_mount_tools = set(_WORKSPACE_UTILITY_TOOLS) | set(_WORKSPACE_MEETING_READ_TOOLS)
+                non_mount_tools = (
+                    set(_WORKSPACE_UTILITY_TOOLS)
+                    | set(_WORKSPACE_MEETING_READ_TOOLS)
+                    | (set(_WORKSPACE_UI_TOOLS) if trusted_trigger else set())
+                )
                 ws_tools = [t for t in ws_tools if t in non_mount_tools]
             effective_prompt = prompt
             effective_allowed = [tool for tool in allowed_list if tool != "Bash"]
@@ -747,7 +753,8 @@ class ClaudeCodeHarness:
             return
 
         # Local/Docker Claude Subscription path (`shell_disabled=False`): still expose Stage 2B live meeting tools
-        # via a meeting-only workspace_mcp server (token file unlinked immediately after MCP startup read so Bash/Read cannot steal it).
+        # and Phase 2 click-only UI navigation (`open_ui`) via a scoped workspace_mcp server (token file unlinked
+        # immediately after MCP startup read so Bash/Read cannot steal it).
         local_trusted = os.environ.get("TINA_UNIT_TRIGGER", "message") in {"message", "scheduled"}
         local_bridge_url = (os.environ.get("TINA_MEETING_BRIDGE_URL") or "").strip() if local_trusted else ""
         local_bridge_token = (
@@ -755,7 +762,8 @@ class ClaudeCodeHarness:
             if local_trusted
             else ""
         )
-        if allowed_list and local_bridge_url and local_bridge_token:
+        has_local_workspace_env = bool(local_bridge_url and local_bridge_token) or bool((os.environ.get("TINA_MOUNTS") or "").strip())
+        if allowed_list and local_trusted and has_local_workspace_env:
             try:
                 raw_local_mounts = json.loads(os.environ.get("TINA_MOUNTS", "[]"))
             except (TypeError, ValueError):
@@ -767,8 +775,14 @@ class ClaudeCodeHarness:
             )
             local_ro = not {"Write", "Edit"}.intersection(allowed_set) or not local_writable
             local_mounts = _load_workspace_mounts(raw_local_mounts, read_only=local_ro)
-            local_meeting_tools = _select_meeting_tools(allowed_set, read_only=local_ro or not local_mounts)
-            if local_meeting_tools:
+            local_meeting_tools = (
+                _select_meeting_tools(allowed_set, read_only=local_ro or not local_mounts)
+                if (local_bridge_url and local_bridge_token)
+                else []
+            )
+            local_ui_tools = list(_WORKSPACE_UI_TOOLS) if bool({"Read", "Glob", "Grep", "Bash"} & allowed_set) else []
+            local_ws_tools = list(dict.fromkeys((*local_meeting_tools, *local_ui_tools)))
+            if local_ws_tools:
                 local_servers: dict[str, dict] = {}
                 if mcp_config and Path(mcp_config).is_file():
                     try:
@@ -781,23 +795,29 @@ class ClaudeCodeHarness:
                 local_mcp_tools = dict(mcp_tools) if mcp_tools else {}
                 with tempfile.TemporaryDirectory(prefix="tina-meeting-mcp-") as directory:
                     mounts_file = Path(directory) / "mounts.json"
-                    mounts_file.write_text(json.dumps(list(local_mounts.values()), ensure_ascii=False), encoding="utf-8")
-                    meeting_token_file = Path(directory) / "meeting.token"
-                    meeting_token_file.write_text(local_bridge_token, encoding="utf-8")
+                    mounts_file.write_text(
+                        json.dumps(list(local_mounts.values()) if local_meeting_tools else [], ensure_ascii=False),
+                        encoding="utf-8",
+                    )
+                    meeting_token_file: Optional[Path] = None
+                    if local_meeting_tools and local_bridge_token:
+                        meeting_token_file = Path(directory) / "meeting.token"
+                        meeting_token_file.write_text(local_bridge_token, encoding="utf-8")
                     try:
                         mounts_file.chmod(0o600)
-                        meeting_token_file.chmod(0o600)
+                        if meeting_token_file is not None:
+                            meeting_token_file.chmod(0o600)
                     except OSError:
                         pass
                     taint_base = self._chat_root or work
                     taint_file = _session_taint_file(taint_base, session) if session else (Path(directory) / "taint")
                     ws_spec = _build_workspace_mcp_spec(
                         mounts_file,
-                        local_meeting_tools,
+                        local_ws_tools,
                         read_only=local_ro,
-                        meeting_bridge_url=local_bridge_url,
+                        meeting_bridge_url=local_bridge_url if local_meeting_tools else None,
                         meeting_token_file=meeting_token_file,
-                        unlink_meeting_token=True,
+                        unlink_meeting_token=bool(meeting_token_file),
                     )
                     ws_spec = _attach_workspace_taint_guard(
                         local_servers,
@@ -807,7 +827,7 @@ class ClaudeCodeHarness:
                         allow_tainted_delete=_prompt_allows_tainted_delete(prompt),
                     )
                     local_servers[_WORKSPACE_MCP_SERVER] = ws_spec
-                    local_mcp_tools[_WORKSPACE_MCP_SERVER] = local_meeting_tools
+                    local_mcp_tools[_WORKSPACE_MCP_SERVER] = local_ws_tools
                     scoped_allowed = list(allowed_list)
                     ws_grant = f"mcp__{_WORKSPACE_MCP_SERVER}"
                     if ws_grant not in scoped_allowed:

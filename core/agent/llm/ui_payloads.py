@@ -15,6 +15,13 @@ import re
 from typing import Any, Iterable, Optional
 
 from llm.http_client import redact_secrets
+from llm.utility_tools import (
+    _UI_MAX_SEEK_MS as _UI_NAV_MAX_SEEK_MS,
+    _UI_NAV_VIEW_LABELS,
+    _UI_NAV_VIEWS,
+    _validate_nav_entity_path,
+    _validate_nav_slug,
+)
 
 UI_PAYLOAD_VERSION = 1
 MAX_UI_PAYLOAD_BYTES = 12 * 1024
@@ -34,6 +41,7 @@ _TOOL_TO_KIND: dict[str, str] = {
     "search_transcript": "transcript_hits",
     "get_meeting_summary": "meeting_action_items",
     "sync_meeting_tasks": "meeting_sync_result",
+    "open_ui": "ui_navigation",
 }
 
 _ALLOWED_TOOLS = frozenset(_TOOL_TO_KIND)
@@ -450,6 +458,66 @@ def _project_meeting_sync_result(parsed: dict[str, Any], secrets: tuple[str, ...
     return _fit_list_payload(payload, "created")
 
 
+def _project_ui_navigation(parsed: dict[str, Any], secrets: tuple[str, ...]) -> Optional[dict[str, Any]]:
+    target = _clean_str(parsed.get("target"), secrets, max_len=16).lower()
+    if target not in ("meeting", "entity", "view"):
+        return None
+    label = _clean_str(parsed.get("label"), secrets, max_len=80)
+    reason = _clean_str(parsed.get("reason"), secrets, max_len=160)
+    payload: dict[str, Any] = {
+        "kind": "ui_navigation",
+        "version": UI_PAYLOAD_VERSION,
+        "target": target,
+    }
+    if target == "meeting":
+        mid = _clean_pos_int(parsed.get("meeting_id"))
+        if mid is None:
+            return None
+        payload["meeting_id"] = mid
+        seg_id = _clean_str(parsed.get("segment_id"), secrets, max_len=120)
+        if seg_id:
+            payload["segment_id"] = seg_id
+        seek_ms = _clean_nonneg_int(parsed.get("seek_ms"))
+        if seek_ms is not None and seek_ms <= _UI_NAV_MAX_SEEK_MS:
+            payload["seek_ms"] = seek_ms
+        payload["label"] = label or f"Open Meeting #{mid}"
+    elif target == "entity":
+        raw_path = parsed.get("path")
+        if not isinstance(raw_path, str):
+            return None
+        redacted_path = redact_secrets(raw_path, secrets) if secrets else raw_path
+        try:
+            path = _validate_nav_entity_path(redacted_path)
+        except ValueError:
+            return None
+        payload["path"] = path
+        raw_slug = parsed.get("slug")
+        if raw_slug is not None:
+            if not isinstance(raw_slug, str):
+                return None
+            redacted_slug = redact_secrets(raw_slug, secrets) if secrets else raw_slug
+            try:
+                slug = _validate_nav_slug(redacted_slug)
+            except ValueError:
+                return None
+            if slug:
+                payload["slug"] = slug
+        stem = path.rsplit("/", 1)[-1][:-3].replace("-", " ").strip()
+        payload["label"] = label or f"Open {stem[:60] or path}"
+    else:
+        view = _clean_str(parsed.get("view"), secrets, max_len=24).lower()
+        if view not in _UI_NAV_VIEWS:
+            return None
+        payload["view"] = view
+        payload["label"] = label or f"Open {_UI_NAV_VIEW_LABELS.get(view, view.capitalize())}"
+    if reason:
+        payload["reason"] = reason
+    try:
+        return payload if _serialized_size(payload) <= MAX_UI_PAYLOAD_BYTES else None
+    except (ValueError, TypeError):
+        return None
+
+
 def project_tool_ui_data(
     tool_name: Any,
     raw_content: object,
@@ -473,6 +541,8 @@ def project_tool_ui_data(
         return _project_meeting_action_items(parsed, secret_tuple)
     if norm == "sync_meeting_tasks":
         return _project_meeting_sync_result(parsed, secret_tuple)
+    if norm == "open_ui":
+        return _project_ui_navigation(parsed, secret_tuple)
     return None
 
 
@@ -517,6 +587,8 @@ def sanitize_stored_ui_data(
         return None
     secret_tuple = tuple(dict.fromkeys(s for s in secrets if isinstance(s, str) and s))
     try:
+        if norm == "open_ui":
+            return _project_ui_navigation(stored, secret_tuple)
         cleaned = _redact_stored_value(stored, secret_tuple, 0)
         if not isinstance(cleaned, dict) or _serialized_size(cleaned) > MAX_UI_PAYLOAD_BYTES:
             return None

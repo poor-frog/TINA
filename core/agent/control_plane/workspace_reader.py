@@ -120,6 +120,12 @@ def _summarize_history_tool_result(content: object, *, tool_name: str = "", max_
                         summary = f"previewed {len(cands)} meeting task candidates"
                     else:
                         summary = f"synced {parsed.get('created_count', 0)} tasks ({parsed.get('skipped', 0)} skipped)"
+                elif (
+                    tool_name == "open_ui"
+                    or (parsed.get("presented") is True and parsed.get("requires_user_click") is True)
+                ) and parsed.get("target") in ("meeting", "entity", "view"):
+                    lbl = str(parsed.get("label") or parsed.get("target") or "Open").strip()
+                    summary = f"offered link: {lbl}"
                 elif isinstance(parsed.get("created"), str) and parsed["created"]:
                     summary = f"created {parsed['created']}"
                 elif isinstance(parsed.get("updated"), str) and parsed["updated"]:
