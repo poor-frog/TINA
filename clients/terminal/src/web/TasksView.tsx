@@ -4,6 +4,14 @@ import { WebIcon } from "./Icons";
 import { LucianSlidingTabs } from "./lucian/LucianSlidingTabs";
 import { LucianSkeletonList } from "./lucian/LucianSkeletonCard";
 import { LucianTaskChecklist } from "./lucian/LucianTaskChecklist";
+import {
+  PinTaskCard,
+  type PinTaskItem,
+  type PinTaskMenuItem,
+  type PinTaskOption,
+  type PinTaskPerson,
+  type PinTaskPropertyRow,
+} from "./PinTaskCard";
 import { emitWebToast } from "./lucian/webToast";
 import { patchFrontmatterField } from "./knowledgeFriendly";
 import { Markdown } from "../ui-kit/Markdown";
@@ -24,15 +32,21 @@ import {
 import type { MeetingMock } from "../surfaces/meetingModel";
 import { presentError } from "../surfaces/apiClient";
 import {
+  appendMarkdownSubtaskInContent,
   applyTaskDocumentEdits,
   buildStandaloneTaskMarkdown,
   buildWorkspaceCatalog,
+  extractTaskAssignees,
   groupWorkspaceTasks,
   isTaskDone,
   matchesAssignedToMe,
+  parseMarkdownSubtasks,
   parseWorkspaceTaskFile,
   PERSONAL_WORKSPACE_KEY,
+  setAllMarkdownSubtasksInContent,
+  stripMarkdownSubtaskLines,
   TASK_FILE_RE,
+  toggleMarkdownSubtaskInContent,
   type TaskGroupMode,
   type WorkspaceCatalogEntry,
   type WorkspaceTaskItem,
@@ -40,6 +54,40 @@ import {
 import styles from "./tasksView.module.css";
 
 const MAX_READ_CONCURRENCY = 6;
+
+const TASK_PRIORITY_OPTIONS: readonly PinTaskOption[] = [
+  { value: "urgent", label: "Urgent", tone: "red" },
+  { value: "high", label: "High", tone: "orange" },
+  { value: "medium", label: "Medium", tone: "blue" },
+  { value: "low", label: "Low", tone: "gray" },
+  { value: "", label: "None", tone: "gray" },
+];
+
+const TASK_STATUS_OPTIONS: readonly PinTaskOption[] = [
+  { value: "open", label: "Open", tone: "blue" },
+  { value: "in_progress", label: "In Progress", tone: "amber" },
+  { value: "draft", label: "Draft", tone: "violet" },
+  { value: "done", label: "Done", tone: "green" },
+];
+
+const GROUP_STATUS_OPTIONS: readonly PinTaskOption[] = [
+  { value: "todo", label: "To Do", tone: "gray" },
+  { value: "in_progress", label: "In Progress", tone: "amber" },
+  { value: "done", label: "Done", tone: "green" },
+];
+
+function normalizeTaskStatusValue(state: string): string {
+  const s = state.trim().toLowerCase();
+  if (isTaskDone(s)) return "done";
+  if (s === "in_progress" || s === "in progress") return "in_progress";
+  if (s === "draft") return "draft";
+  return "open";
+}
+
+function normalizeTaskPriorityValue(priority: string): string {
+  const p = priority.trim().toLowerCase();
+  return ["urgent", "high", "medium", "low"].includes(p) ? p : "";
+}
 
 async function mapWithConcurrency<T, R>(
   items: readonly T[],
@@ -136,6 +184,9 @@ export function TasksView({
   const [savingEdit, setSavingEdit] = useState(false);
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [deletingKey, setDeletingKey] = useState<string | null>(null);
+  const [newSubtaskDraft, setNewSubtaskDraft] = useState("");
+  const [addingSubtask, setAddingSubtask] = useState(false);
+  const [batchBusyGroupKey, setBatchBusyGroupKey] = useState<string | null>(null);
 
   const workspaceCatalog = useMemo(
     () => buildWorkspaceCatalog({ attached, activeSet, memberships }),
@@ -438,6 +489,230 @@ export function TasksView({
     [tasks, workspace],
   );
 
+  const handleQuickPatchTask = useCallback(
+    async (
+      task: WorkspaceTaskItem,
+      transform: (content: string) => string,
+      commitMessage: string,
+      toastMessage?: string,
+    ): Promise<boolean> => {
+      if (!task.workspaceWritable || writeInProgress.current) return false;
+      const reqWorkspace = workspace;
+      const targetSlug = task.workspaceSlug;
+      writeInProgress.current = true;
+      setTogglingKey(task.key);
+      setError(null);
+      try {
+        const doc = targetSlug
+          ? await readWorkspaceDocument(task.path, { slug: targetSlug })
+          : await readWorkspaceDocument(task.path);
+        const patched = transform(doc.content);
+        if (patched === doc.content) return true;
+        await saveWorkspaceDocument({
+          path: task.path,
+          ...(targetSlug ? { slug: targetSlug } : {}),
+          content: patched,
+          expected_sha256: doc.sha256,
+          commit: false,
+          commit_message: commitMessage,
+        });
+        window.dispatchEvent(new CustomEvent("tina:tasks-changed", { detail: { source: "tasks-view" } }));
+        if (!mountedRef.current || activeWorkspaceRef.current !== reqWorkspace) return true;
+        loadVersion.current += 1;
+        const updated = parseWorkspaceTaskFile(task.path, patched, meetingsByIdRef.current, {
+          slug: task.workspaceSlug,
+          label: task.workspaceLabel,
+          kind: task.workspaceKind,
+          writable: task.workspaceWritable,
+        });
+        setTasks((cur) => cur.map((item) => (item.key === task.key ? updated : item)));
+        if (toastMessage) emitWebToast(toastMessage);
+        return true;
+      } catch (err) {
+        if (mountedRef.current && activeWorkspaceRef.current === reqWorkspace) {
+          const msg = presentError(err).headline;
+          setError(msg);
+          emitWebToast({ message: msg, tone: "error" });
+        }
+        return false;
+      } finally {
+        writeInProgress.current = false;
+        if (mountedRef.current) setTogglingKey((cur) => (cur === task.key ? null : cur));
+      }
+    },
+    [workspace],
+  );
+
+  const handleToggleSubtask = useCallback(
+    async (task: WorkspaceTaskItem, subtaskIndex: number, nextDone: boolean) => {
+      await handleQuickPatchTask(
+        task,
+        (content) => {
+          let patched = toggleMarkdownSubtaskInContent(content, subtaskIndex, nextDone);
+          const bodyOnly = patched.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
+          const nextSubs = parseMarkdownSubtasks(bodyOnly);
+          if (nextSubs.length > 0) {
+            const allDoneNow = nextSubs.every((s) => s.done);
+            const anyDoneNow = nextSubs.some((s) => s.done);
+            if (allDoneNow) {
+              patched = patchFrontmatterField(patched, "status", "done");
+              patched = patchFrontmatterField(patched, "state", "done");
+            } else if (isTaskDone(task.state)) {
+              const reopened = anyDoneNow ? "in_progress" : "open";
+              patched = patchFrontmatterField(patched, "status", reopened);
+              patched = patchFrontmatterField(patched, "state", reopened);
+            }
+          }
+          return patched;
+        },
+        `Update subtask on ${task.title.slice(0, 100)}`,
+      );
+    },
+    [handleQuickPatchTask],
+  );
+
+  const handleBulkSubtasks = useCallback(
+    async (task: WorkspaceTaskItem, nextDone: boolean) => {
+      await handleQuickPatchTask(
+        task,
+        (content) => {
+          let patched = setAllMarkdownSubtasksInContent(content, nextDone);
+          if (nextDone) {
+            patched = patchFrontmatterField(patched, "status", "done");
+            patched = patchFrontmatterField(patched, "state", "done");
+          } else if (isTaskDone(task.state)) {
+            patched = patchFrontmatterField(patched, "status", "open");
+            patched = patchFrontmatterField(patched, "state", "open");
+          }
+          return patched;
+        },
+        `${nextDone ? "Complete" : "Reset"} all subtasks on ${task.title.slice(0, 100)}`,
+        nextDone ? `Marked all subtasks done on “${task.title}”` : `Reset subtasks on “${task.title}”`,
+      );
+    },
+    [handleQuickPatchTask],
+  );
+
+  const handleAddSubtask = useCallback(
+    async (e: FormEvent, task: WorkspaceTaskItem) => {
+      e.preventDefault();
+      const label = newSubtaskDraft.trim();
+      if (!label || addingSubtask || !task.workspaceWritable || writeInProgress.current) return;
+      setAddingSubtask(true);
+      try {
+        const ok = await handleQuickPatchTask(
+          task,
+          (content) => {
+            let patched = appendMarkdownSubtaskInContent(content, label);
+            if (isTaskDone(task.state)) {
+              patched = patchFrontmatterField(patched, "status", "in_progress");
+              patched = patchFrontmatterField(patched, "state", "in_progress");
+            }
+            return patched;
+          },
+          `Add subtask to ${task.title.slice(0, 100)}`,
+        );
+        if (ok && mountedRef.current) setNewSubtaskDraft("");
+      } finally {
+        if (mountedRef.current) setAddingSubtask(false);
+      }
+    },
+    [addingSubtask, handleQuickPatchTask, newSubtaskDraft],
+  );
+
+  const handleInlinePriorityChange = useCallback(
+    async (task: WorkspaceTaskItem, nextPriority: string) => {
+      await handleQuickPatchTask(
+        task,
+        (content) => {
+          let patched = patchFrontmatterField(content, "priority", nextPriority);
+          patched = patchFrontmatterField(patched, "updated", new Date().toISOString());
+          return patched;
+        },
+        `Set priority ${nextPriority || "none"} on ${task.title.slice(0, 100)}`,
+        `Priority updated to ${nextPriority ? nextPriority[0].toUpperCase() + nextPriority.slice(1) : "None"}`,
+      );
+    },
+    [handleQuickPatchTask],
+  );
+
+  const handleInlineStatusChange = useCallback(
+    async (task: WorkspaceTaskItem, nextStatus: string) => {
+      const label = TASK_STATUS_OPTIONS.find((o) => o.value === nextStatus)?.label ?? nextStatus;
+      await handleQuickPatchTask(
+        task,
+        (content) => {
+          let patched = patchFrontmatterField(content, "status", nextStatus);
+          patched = patchFrontmatterField(patched, "state", nextStatus);
+          patched = patchFrontmatterField(patched, "updated", new Date().toISOString());
+          return patched;
+        },
+        `Set status ${nextStatus} on ${task.title.slice(0, 100)}`,
+        `Status updated to ${label}`,
+      );
+    },
+    [handleQuickPatchTask],
+  );
+
+  const handleBatchToggleGroup = useCallback(
+    async (sectionKey: string, groupTasks: WorkspaceTaskItem[], nextDone: boolean) => {
+      if (writeInProgress.current) return;
+      const targets = groupTasks.filter((t) => t.workspaceWritable && isTaskDone(t.state) !== nextDone);
+      if (targets.length === 0) return;
+      const reqWorkspace = workspace;
+      const nextState = nextDone ? "done" : "open";
+      writeInProgress.current = true;
+      setBatchBusyGroupKey(sectionKey);
+      setError(null);
+      let changedCount = 0;
+      try {
+        for (const task of targets) {
+          if (!mountedRef.current || activeWorkspaceRef.current !== reqWorkspace) break;
+          const targetSlug = task.workspaceSlug;
+          const doc = targetSlug
+            ? await readWorkspaceDocument(task.path, { slug: targetSlug })
+            : await readWorkspaceDocument(task.path);
+          let patched = patchFrontmatterField(doc.content, "status", nextState);
+          patched = patchFrontmatterField(patched, "state", nextState);
+          patched = patchFrontmatterField(patched, "updated", new Date().toISOString());
+          await saveWorkspaceDocument({
+            path: task.path,
+            ...(targetSlug ? { slug: targetSlug } : {}),
+            content: patched,
+            expected_sha256: doc.sha256,
+            commit: false,
+            commit_message: `${nextDone ? "Complete" : "Reopen"} task ${task.title}`,
+          });
+          changedCount += 1;
+          if (mountedRef.current && activeWorkspaceRef.current === reqWorkspace) {
+            setTasks((cur) => cur.map((t) => (t.key === task.key ? { ...t, state: nextState, done: nextDone } : t)));
+          }
+        }
+        if (changedCount > 0) {
+          loadVersion.current += 1;
+          window.dispatchEvent(new CustomEvent("tina:tasks-changed", { detail: { source: "tasks-view" } }));
+          if (mountedRef.current && activeWorkspaceRef.current === reqWorkspace) {
+            emitWebToast(
+              nextDone
+                ? `Completed ${changedCount} ${changedCount === 1 ? "task" : "tasks"}`
+                : `Reopened ${changedCount} ${changedCount === 1 ? "task" : "tasks"}`,
+            );
+          }
+        }
+      } catch (err) {
+        if (mountedRef.current && activeWorkspaceRef.current === reqWorkspace) {
+          const msg = presentError(err).headline;
+          setError(msg);
+          emitWebToast({ message: msg, tone: "error" });
+        }
+      } finally {
+        writeInProgress.current = false;
+        if (mountedRef.current) setBatchBusyGroupKey((cur) => (cur === sectionKey ? null : cur));
+      }
+    },
+    [workspace],
+  );
+
   const handleConfirmDraft = useCallback(
     async (task: WorkspaceTaskItem) => {
       if (!task.workspaceWritable || writeInProgress.current) return;
@@ -712,6 +987,47 @@ export function TasksView({
 
   const selected = visible.find((t) => t.key === selectedKey) ?? visible[0] ?? null;
   const isEditingSelected = Boolean(selected && editingKey === selected.key);
+  const selectedSubtasks = useMemo(() => (selected ? parseMarkdownSubtasks(selected.body) : []), [selected]);
+  const selectedRemainingBody = useMemo(
+    () => (selected ? stripMarkdownSubtaskLines(selected.body) : ""),
+    [selected],
+  );
+  const selectedPeople = useMemo<PinTaskPerson[]>(
+    () => (selected ? extractTaskAssignees(selected.assignee).map((name) => ({ name })) : []),
+    [selected],
+  );
+  const selectedExtraProperties = useMemo<PinTaskPropertyRow[]>(() => {
+    if (!selected) return [];
+    const rows: PinTaskPropertyRow[] = [
+      {
+        key: "workspace",
+        label: "Workspace",
+        icon: <WebIcon name="layers" size={14} />,
+        value: selected.workspaceLabel,
+      },
+    ];
+    if (selected.due) {
+      rows.push({
+        key: "due",
+        label: "Due",
+        icon: <WebIcon name="calendar" size={14} />,
+        value: selected.due,
+      });
+    }
+    if (selectedPeople.length === 0) {
+      rows.push({
+        key: "assignee",
+        label: "Assignee",
+        icon: <WebIcon name="user" size={14} />,
+        value: "Unassigned",
+      });
+    }
+    return rows;
+  }, [selected, selectedPeople.length]);
+
+  useEffect(() => {
+    setNewSubtaskDraft("");
+  }, [selected?.key]);
   const isFiltered =
     Boolean(query.trim()) || filter !== "all" || assignedToMe || meetingFilter !== "all" || workspace !== "all";
 
@@ -976,6 +1292,7 @@ export function TasksView({
                 <option value="low">Priority: Low</option>
                 <option value="medium">Priority: Medium</option>
                 <option value="high">Priority: High</option>
+                <option value="urgent">Priority: Urgent</option>
               </select>
             </div>
             {workspace === "all" && writableWorkspaces.length > 1 && (
@@ -1087,92 +1404,153 @@ export function TasksView({
               />
             ) : (
               <div className={styles.groupedWrap}>
-                {groupedSections.map((section) => (
-                  <div key={section.key} className={styles.groupSection}>
-                    <div className={styles.groupHeader}>
-                      <span className={styles.groupTitle}>
-                        <span>{section.label}</span>
-                        <span className={styles.groupCount}>{section.tasks.length}</span>
-                        {section.readOnly && <span className={styles.groupReadOnly}>Read only</span>}
-                      </span>
-                      {section.meetingId && (
-                        <button
-                          type="button"
-                          className={styles.groupLinkBtn}
-                          onClick={() => openTaskMeeting(section.meetingId!)}
-                        >
-                          <span>Open meeting</span>
-                          <WebIcon name="chevronRight" size={13} />
-                        </button>
-                      )}
-                      {section.workspaceValue !== undefined && (
-                        <button
-                          type="button"
-                          className={styles.groupLinkBtn}
-                          onClick={() => changeWorkspace(section.workspaceValue!)}
-                        >
-                          <span>Focus workspace</span>
-                          <WebIcon name="chevronRight" size={13} />
-                        </button>
-                      )}
-                    </div>
-                    <ul className={styles.groupList}>
-                      {section.tasks.map((task) => {
-                        const done = isTaskDone(task.state);
-                        const isSel = selected?.key === task.key;
-                        const busy = togglingKey === task.key;
-                        const metaParts = [
-                          showWorkspaceBadges && groupBy !== "workspace" ? task.workspaceLabel : "",
-                          groupBy !== "meeting" ? (task.meetingTitle ?? "") : "",
-                          task.assignee ?? "",
-                          task.due ? `Due ${task.due}` : "",
-                          task.priority,
-                        ].filter(Boolean);
-                        return (
-                          <li key={task.key} className={`${styles.groupItem} ${isSel ? styles.groupItemSelected : ""}`}>
+                {groupedSections.map((section) => {
+                  const sectionDoneCount = section.tasks.filter((t) => isTaskDone(t.state)).length;
+                  const sectionWritableCount = section.tasks.filter((t) => t.workspaceWritable).length;
+                  const sectionPendingWritable = section.tasks.filter(
+                    (t) => t.workspaceWritable && !isTaskDone(t.state),
+                  ).length;
+                  const sectionDoneWritable = section.tasks.filter(
+                    (t) => t.workspaceWritable && isTaskDone(t.state),
+                  ).length;
+                  const sectionBusy = batchBusyGroupKey === section.key;
+                  const sectionStatus =
+                    section.tasks.length > 0 && sectionDoneCount === section.tasks.length
+                      ? "done"
+                      : sectionDoneCount > 0
+                        ? "in_progress"
+                        : "todo";
+
+                  const seenPeople = new Set<string>();
+                  const sectionPeople: PinTaskPerson[] = [];
+                  for (const task of section.tasks) {
+                    for (const name of extractTaskAssignees(task.assignee)) {
+                      const lower = name.toLowerCase();
+                      if (seenPeople.has(lower)) continue;
+                      seenPeople.add(lower);
+                      sectionPeople.push({ name });
+                    }
+                  }
+
+                  const sectionMenuItems: PinTaskMenuItem[] | undefined =
+                    sectionWritableCount > 0
+                      ? [
+                          {
+                            id: "mark-all-complete",
+                            label: "Mark all complete",
+                            icon: <WebIcon name="check" size={14} />,
+                            disabled: sectionBusy || !!togglingKey || sectionPendingWritable === 0,
+                            onSelect: () => void handleBatchToggleGroup(section.key, section.tasks, true),
+                          },
+                          {
+                            id: "reopen-all",
+                            label: "Reset all to open",
+                            icon: <WebIcon name="rotateCcw" size={14} />,
+                            disabled: sectionBusy || !!togglingKey || sectionDoneWritable === 0,
+                            onSelect: () => void handleBatchToggleGroup(section.key, section.tasks, false),
+                          },
+                        ]
+                      : undefined;
+
+                  const sectionItems: PinTaskItem[] = section.tasks.map((task) => {
+                    const done = isTaskDone(task.state);
+                    const isSel = selected?.key === task.key;
+                    const busy = togglingKey === task.key || sectionBusy;
+                    const metaParts = [
+                      showWorkspaceBadges && groupBy !== "workspace" ? task.workspaceLabel : "",
+                      groupBy !== "meeting" ? (task.meetingTitle ?? "") : "",
+                      task.assignee ?? "",
+                      task.due ? `Due ${task.due}` : "",
+                      task.priority,
+                    ].filter(Boolean);
+                    return {
+                      id: task.key,
+                      label: task.title,
+                      done,
+                      selected: isSel,
+                      busy,
+                      disabled: !task.workspaceWritable || !!togglingKey || !!batchBusyGroupKey,
+                      checkAriaLabel: rowCheckLabel(task),
+                      onToggle: () => void handleToggleDone(task.key, !done),
+                      onSelect: (button) => {
+                        selectedButtonRef.current = button;
+                        setSelectedKey(task.key);
+                        setEditingKey(null);
+                        setConfirmDeleteKey(null);
+                        setShowTaskOnMobile(true);
+                      },
+                      meta:
+                        metaParts.length > 0 ? (
+                          <span className={styles.groupRowMeta}>
+                            {metaParts.map((part, idx) => (
+                              <span key={idx}>{part}</span>
+                            ))}
+                          </span>
+                        ) : undefined,
+                    };
+                  });
+
+                  const groupIcon =
+                    groupBy === "meeting" ? (
+                      <WebIcon name="video" size={15} />
+                    ) : groupBy === "workspace" ? (
+                      <WebIcon name="layers" size={15} />
+                    ) : (
+                      <WebIcon name="clock" size={15} />
+                    );
+
+                  return (
+                    <PinTaskCard
+                      key={section.key}
+                      variant="compact"
+                      testId={`task-group-card-${section.key}`}
+                      headingLevel={3}
+                      icon={groupIcon}
+                      title={section.label}
+                      headerBadge={
+                        <>
+                          <span className={styles.groupCount}>{section.tasks.length}</span>
+                          {section.readOnly && <span className={styles.groupReadOnly}>Read only</span>}
+                        </>
+                      }
+                      headerActions={
+                        <>
+                          {section.meetingId && (
                             <button
                               type="button"
-                              role="checkbox"
-                              aria-checked={done}
-                              aria-busy={busy}
-                              aria-label={rowCheckLabel(task)}
-                              className={styles.groupCheckBtn}
-                              disabled={!task.workspaceWritable || !!togglingKey}
-                              onClick={() => void handleToggleDone(task.key, !done)}
+                              className={styles.groupLinkBtn}
+                              onClick={() => openTaskMeeting(section.meetingId!)}
                             >
-                              <span className={`${styles.groupCheckBox} ${done ? styles.groupCheckDone : ""}`} aria-hidden="true">
-                                {done && <WebIcon name="check" size={12} />}
-                              </span>
+                              <span>Open meeting</span>
+                              <WebIcon name="chevronRight" size={13} />
                             </button>
+                          )}
+                          {section.workspaceValue !== undefined && (
                             <button
                               type="button"
-                              className={styles.groupRowBtn}
-                              aria-current={isSel ? "true" : undefined}
-                              onClick={(e) => {
-                                selectedButtonRef.current = e.currentTarget;
-                                setSelectedKey(task.key);
-                                setEditingKey(null);
-                                setConfirmDeleteKey(null);
-                                setShowTaskOnMobile(true);
-                              }}
+                              className={styles.groupLinkBtn}
+                              onClick={() => changeWorkspace(section.workspaceValue!)}
                             >
-                              <span className={`${styles.groupRowTitle} ${done ? styles.groupRowDone : ""}`}>
-                                {task.title}
-                              </span>
-                              {metaParts.length > 0 && (
-                                <span className={styles.groupRowMeta}>
-                                  {metaParts.map((part, idx) => (
-                                    <span key={idx}>{part}</span>
-                                  ))}
-                                </span>
-                              )}
+                              <span>Focus workspace</span>
+                              <WebIcon name="chevronRight" size={13} />
                             </button>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  </div>
-                ))}
+                          )}
+                        </>
+                      }
+                      menuItems={sectionMenuItems}
+                      items={sectionItems}
+                      itemsAriaLabel={`${section.label} tasks`}
+                      progressLabel={`${section.label} progress`}
+                      status={{
+                        value: sectionStatus,
+                        options: GROUP_STATUS_OPTIONS,
+                        readOnly: true,
+                      }}
+                      people={sectionPeople}
+                      maxPeople={4}
+                    />
+                  );
+                })}
               </div>
             )}
           </section>
@@ -1253,6 +1631,7 @@ export function TasksView({
                           onChange={(e) => setEditState(e.target.value)}
                         >
                           <option value="open">Open</option>
+                          <option value="in_progress">In Progress</option>
                           <option value="draft">Draft</option>
                           <option value="done">Done</option>
                         </select>
@@ -1291,6 +1670,7 @@ export function TasksView({
                           <option value="low">Low</option>
                           <option value="medium">Medium</option>
                           <option value="high">High</option>
+                          <option value="urgent">Urgent</option>
                         </select>
                       </label>
                     </div>
@@ -1319,10 +1699,14 @@ export function TasksView({
                     </div>
                   </form>
                 ) : (
-                  <>
-                    <div className={styles.detailTitleRow}>
-                      <h2>{selected.title}</h2>
-                      {selected.workspaceWritable ? (
+                  <PinTaskCard
+                    embedded
+                    testId="task-detail-pin-card"
+                    headingLevel={2}
+                    icon={<WebIcon name={selected.meetingId ? "video" : "tasks"} size={18} />}
+                    title={selected.title}
+                    headerActions={
+                      selected.workspaceWritable ? (
                         <div className={styles.detailTitleActions}>
                           <button
                             type="button"
@@ -1364,19 +1748,108 @@ export function TasksView({
                         </div>
                       ) : (
                         <span className={styles.readOnly}><WebIcon name="eye" size={14} />Read only</span>
-                      )}
-                    </div>
-                    <dl className={styles.metadata}>
-                      <div><dt>Workspace</dt><dd>{selected.workspaceLabel}</dd></div>
-                      <div><dt>Status</dt><dd data-done={isTaskDone(selected.state)}>{selected.state}</dd></div>
-                      <div><dt>Assignee</dt><dd>{selected.assignee || "Unassigned"}</dd></div>
-                      {selected.due && <div><dt>Due</dt><dd>{selected.due}</dd></div>}
-                      {selected.priority && <div><dt>Priority</dt><dd>{selected.priority}</dd></div>}
-                    </dl>
-                    <div className={styles.note}>
-                      {selected.body ? <Markdown>{selected.body}</Markdown> : <p>No additional details in this task note.</p>}
-                    </div>
-                  </>
+                      )
+                    }
+                    menuItems={
+                      selected.workspaceWritable
+                        ? [
+                            ...(selectedSubtasks.length > 0
+                              ? [
+                                  {
+                                    id: "complete-all-subtasks",
+                                    label: "Mark all complete",
+                                    icon: <WebIcon name="check" size={14} />,
+                                    disabled:
+                                      togglingKey === selected.key ||
+                                      selectedSubtasks.every((s) => s.done),
+                                    onSelect: () => void handleBulkSubtasks(selected, true),
+                                  },
+                                  {
+                                    id: "reset-subtasks",
+                                    label: "Reset subtasks",
+                                    icon: <WebIcon name="rotateCcw" size={14} />,
+                                    disabled:
+                                      togglingKey === selected.key ||
+                                      selectedSubtasks.every((s) => !s.done),
+                                    onSelect: () => void handleBulkSubtasks(selected, false),
+                                  },
+                                ]
+                              : []),
+                            {
+                              id: "toggle-task-done",
+                              label: isTaskDone(selected.state) ? "Reopen task" : "Mark task complete",
+                              icon: <WebIcon name={isTaskDone(selected.state) ? "rotateCcw" : "check"} size={14} />,
+                              disabled: togglingKey === selected.key,
+                              onSelect: () => void handleToggleDone(selected.key, !isTaskDone(selected.state)),
+                            },
+                          ]
+                        : undefined
+                    }
+                    items={selectedSubtasks.map((sub) => ({
+                      id: `${selected.key}-sub-${sub.index}`,
+                      label: sub.label,
+                      done: sub.done,
+                      busy: togglingKey === selected.key,
+                      disabled: !selected.workspaceWritable || !!togglingKey,
+                      checkAriaLabel: sub.done
+                        ? `Mark subtask "${sub.label}" as open`
+                        : `Mark subtask "${sub.label}" as done`,
+                      onToggle: () => void handleToggleSubtask(selected, sub.index, !sub.done),
+                    }))}
+                    itemsAriaLabel="Task subtasks"
+                    progressLabel="Subtask progress"
+                    addSlot={
+                      selected.workspaceWritable ? (
+                        <form
+                          className={styles.subtaskAddForm}
+                          onSubmit={(e) => void handleAddSubtask(e, selected)}
+                        >
+                          <input
+                            type="text"
+                            className={styles.subtaskInput}
+                            aria-label="Add subtask"
+                            placeholder="Add a subtask…"
+                            value={newSubtaskDraft}
+                            disabled={addingSubtask || togglingKey === selected.key}
+                            onChange={(e) => setNewSubtaskDraft(e.target.value)}
+                          />
+                          <button
+                            type="submit"
+                            className={styles.subtaskAddBtn}
+                            disabled={addingSubtask || togglingKey === selected.key || !newSubtaskDraft.trim()}
+                          >
+                            {addingSubtask ? "Adding…" : "Add"}
+                          </button>
+                        </form>
+                      ) : undefined
+                    }
+                    priority={{
+                      value: normalizeTaskPriorityValue(selected.priority),
+                      options: TASK_PRIORITY_OPTIONS,
+                      readOnly: !selected.workspaceWritable,
+                      disabled: togglingKey === selected.key,
+                      onChange: (next) => void handleInlinePriorityChange(selected, next),
+                    }}
+                    status={{
+                      value: normalizeTaskStatusValue(selected.state),
+                      options: TASK_STATUS_OPTIONS,
+                      readOnly: !selected.workspaceWritable,
+                      disabled: togglingKey === selected.key,
+                      onChange: (next) => void handleInlineStatusChange(selected, next),
+                    }}
+                    extraProperties={selectedExtraProperties}
+                    people={selectedPeople}
+                  >
+                    {selectedRemainingBody ? (
+                      <div className={styles.note}>
+                        <Markdown>{selectedRemainingBody}</Markdown>
+                      </div>
+                    ) : selectedSubtasks.length === 0 ? (
+                      <div className={styles.note}>
+                        <p>No additional details in this task note.</p>
+                      </div>
+                    ) : null}
+                  </PinTaskCard>
                 )}
 
                 <footer className={styles.detailFooter}>

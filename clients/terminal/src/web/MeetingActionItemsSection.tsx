@@ -2,10 +2,18 @@
 /** Shared Action Items, Key Decisions, Open Questions & Review Cards block used across
  *  both the Notes and Action Items tabs of `MeetingDetailView`. Keeping a single mounted
  *  instance across Notes <-> Action Items preserves in-progress drafts in `MeetingReviewCards`. */
-import { useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { WebIcon } from "./Icons";
 import { MeetingFactReviewsCard, MeetingVoiceDraftsCard } from "./MeetingReviewCards";
+import { PinTaskCard, type PinTaskItem, type PinTaskMenuItem, type PinTaskOption, type PinTaskPerson } from "./PinTaskCard";
+import { extractTaskAssignees } from "./tasksViewHelpers";
 import styles from "./meetingDetail.module.css";
+
+const MEETING_ACTION_STATUS_OPTIONS: readonly PinTaskOption[] = [
+  { value: "todo", label: "To Do", tone: "gray" },
+  { value: "in_progress", label: "In Progress", tone: "amber" },
+  { value: "done", label: "Done", tone: "green" },
+];
 
 export interface MeetingActionItemRow {
   id: string;
@@ -90,7 +98,7 @@ export function MeetingActionItemsSection({
   addingTask?: boolean;
   busyTaskIds?: ReadonlySet<string>;
   readOnly?: boolean;
-  onToggleActionItem: (item: MeetingActionItemRow) => void;
+  onToggleActionItem: (item: MeetingActionItemRow) => Promise<void> | void;
   onAddActionItem: (event: FormEvent) => void;
   onUpdateActionItem?: (
     item: MeetingActionItemRow,
@@ -110,11 +118,47 @@ export function MeetingActionItemsSection({
   const [editDraft, setEditDraft] = useState("");
   const [editAssigneeDraft, setEditAssigneeDraft] = useState("");
   const [editDueDraft, setEditDueDraft] = useState("");
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const mountedRef = useRef(true);
   const editingIdRef = useRef<string | null>(editingId);
   editingIdRef.current = editingId;
   const assigneeListId = useId();
   const showReviewCards = !meetingsOnly && /^[1-9]\d*$/.test(resolvedId);
   const displayedTasks = mode === "tasks" ? visibleTasks : actionItems;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const completedCount = useMemo(
+    () => actionItems.filter((item) => item.done).length,
+    [actionItems],
+  );
+  const pendingCount = actionItems.length - completedCount;
+
+  const people = useMemo<PinTaskPerson[]>(() => {
+    const seen = new Set<string>();
+    const out: PinTaskPerson[] = [];
+    for (const item of actionItems) {
+      for (const name of extractTaskAssignees(item.assignee)) {
+        const key = name.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({ name });
+      }
+    }
+    return out;
+  }, [actionItems]);
+
+  const meetingStatusValue =
+    actionItems.length > 0 && completedCount === actionItems.length
+      ? "done"
+      : completedCount > 0
+        ? "in_progress"
+        : "todo";
 
   const isRowBusy = (item: MeetingActionItemRow) =>
     Boolean(
@@ -165,6 +209,187 @@ export function MeetingActionItemsSection({
           ? "No completed action items yet."
           : "No action items in this view yet.";
 
+  const runBulkToggle = async (nextDone: boolean) => {
+    if (readOnly || bulkBusy) return;
+    const targets = actionItems.filter((item) => item.done !== nextDone && !isRowBusy(item));
+    if (targets.length === 0) return;
+    setBulkBusy(true);
+    try {
+      for (const item of targets) {
+        if (!mountedRef.current) break;
+        await onToggleActionItem(item);
+      }
+    } finally {
+      if (mountedRef.current) setBulkBusy(false);
+    }
+  };
+
+  const menuItems: PinTaskMenuItem[] | undefined =
+    !readOnly && actionItems.length > 0
+      ? [
+          {
+            id: "mark-all-complete",
+            label: "Mark all complete",
+            icon: <WebIcon name="check" size={14} />,
+            disabled: bulkBusy || pendingCount === 0,
+            onSelect: () => void runBulkToggle(true),
+          },
+          {
+            id: "reset-all-pending",
+            label: "Reset all to pending",
+            icon: <WebIcon name="rotateCcw" size={14} />,
+            disabled: bulkBusy || completedCount === 0,
+            onSelect: () => void runBulkToggle(false),
+          },
+        ]
+      : undefined;
+
+  const pinItems: PinTaskItem[] = displayedTasks.map((item) => {
+    const busy = isRowBusy(item) || bulkBusy;
+    const canEdit = Boolean(
+      !readOnly &&
+        ((item.taskPath && (onUpdateActionItem || onRenameActionItem)) ||
+          (item.source === "local" && onUpdateActionItem)),
+    );
+    const canDelete = Boolean(
+      !readOnly &&
+        (item.source === "workspace" || item.source === "local") &&
+        onDeleteActionItem,
+    );
+    const isEditing = !readOnly && editingId === item.id;
+    const hasTags = Boolean(
+      (item.segmentId || item.due || item.assignee || item.source === "local" || canEdit || canDelete) && !isEditing,
+    );
+
+    return {
+      id: item.id,
+      label: item.text,
+      done: item.done,
+      busy,
+      disabled: readOnly,
+      checkAriaLabel: item.done ? `Mark pending: ${item.text}` : `Mark done: ${item.text}`,
+      onToggle: () => void onToggleActionItem(item),
+      editingRender: isEditing ? (
+        <form
+          className={styles.taskInlineEditForm}
+          onSubmit={(e) => void commitEdit(e, item)}
+        >
+          <input
+            type="text"
+            className={styles.taskInlineInput}
+            aria-label="Edit action item"
+            value={editDraft}
+            disabled={busy}
+            autoFocus
+            onChange={(e) => setEditDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.preventDefault();
+                cancelEdit();
+              }
+            }}
+          />
+          {onUpdateActionItem && (
+            <div className={styles.taskInlineMetaRow}>
+              <input
+                type="text"
+                className={styles.taskMetaInput}
+                aria-label="Edit assignee"
+                list={assigneeSuggestions.length > 0 ? assigneeListId : undefined}
+                placeholder="@Assignee"
+                value={editAssigneeDraft}
+                disabled={busy}
+                onChange={(e) => setEditAssigneeDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    cancelEdit();
+                  }
+                }}
+              />
+              <input
+                type="text"
+                className={styles.taskMetaInput}
+                aria-label="Edit due date"
+                placeholder="Due (e.g. Friday)"
+                value={editDueDraft}
+                disabled={busy}
+                onChange={(e) => setEditDueDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    cancelEdit();
+                  }
+                }}
+              />
+            </div>
+          )}
+          <button
+            type="submit"
+            className={styles.summaryActBtn}
+            disabled={busy || !editDraft.trim()}
+          >
+            Save
+          </button>
+          <button
+            type="button"
+            className={styles.summaryActBtn}
+            disabled={busy}
+            onClick={cancelEdit}
+          >
+            Cancel
+          </button>
+        </form>
+      ) : undefined,
+      meta: hasTags ? (
+        <div className={styles.taskTags}>
+          {item.segmentId && (
+            <button
+              type="button"
+              className={styles.outlineTime}
+              aria-label={`Jump to action item at ${item.time || "transcript"}`}
+              onClick={() => onJumpToSegment(item.segmentId!)}
+            >
+              <WebIcon name="play" size={10} />
+              <span>{item.time || "Jump"}</span>
+            </button>
+          )}
+          {item.source === "local" && (
+            <span className={styles.taskDue} title="Saved only in this browser">
+              Local only
+            </span>
+          )}
+          {item.due && <span className={styles.taskDue}>{item.due}</span>}
+          {item.assignee && <span className={styles.taskAssignee}>@{item.assignee}</span>}
+          {canEdit && (
+            <button
+              type="button"
+              className={styles.taskInlineBtn}
+              aria-label={`Edit action item: ${item.text}`}
+              title="Edit task"
+              disabled={busy}
+              onClick={() => startEdit(item)}
+            >
+              <WebIcon name="edit" size={13} />
+            </button>
+          )}
+          {canDelete && (
+            <button
+              type="button"
+              className={styles.taskInlineBtn}
+              aria-label={`Delete action item: ${item.text}`}
+              title="Delete task"
+              disabled={busy}
+              onClick={() => void onDeleteActionItem?.(item)}
+            >
+              <WebIcon name="trash" size={13} />
+            </button>
+          )}
+        </div>
+      ) : undefined,
+    };
+  });
+
   return (
     <>
       {showReviewCards && (
@@ -177,10 +402,19 @@ export function MeetingActionItemsSection({
 
       {/* Action Items Section */}
       <section className={styles.docSection} aria-label="Action items">
-        <div className={styles.docSectionHead}>
-          {mode === "tasks" ? (
-            <>
-              <h2>All Action Items ({actionItems.length})</h2>
+        <PinTaskCard
+          embedded
+          testId="meeting-action-items-card"
+          headingLevel={2}
+          icon={<WebIcon name="listChecks" size={18} />}
+          title={mode === "tasks" ? `All Action Items (${actionItems.length})` : "Action Items"}
+          headerBadge={
+            mode === "notes" ? (
+              <span className={styles.countTag}>{openTaskCount} pending</span>
+            ) : undefined
+          }
+          headerActions={
+            mode === "tasks" ? (
               <div className={styles.docTabList} role="group" aria-label="Filter action items">
                 {(["all", "pending", "done"] as const).map((f) => (
                   <button
@@ -195,192 +429,84 @@ export function MeetingActionItemsSection({
                   </button>
                 ))}
               </div>
-            </>
-          ) : (
-            <>
-              <h2>Action Items</h2>
-              <span className={styles.countTag}>{openTaskCount} pending</span>
-            </>
-          )}
-        </div>
-
-        {displayedTasks.length === 0 ? (
-          mode === "tasks" ? (
-            <p style={{ margin: 0, fontSize: 13.5, color: "var(--tw-text-3)" }}>
-              {emptyFilterMessage}
-            </p>
-          ) : null
-        ) : (
-          <div className={styles.taskList}>
-            {displayedTasks.map((item) => {
-              const busy = isRowBusy(item);
-              const canEdit = Boolean(
-                !readOnly &&
-                  ((item.taskPath && (onUpdateActionItem || onRenameActionItem)) ||
-                    (item.source === "local" && onUpdateActionItem)),
-              );
-              const canDelete = Boolean(
-                !readOnly &&
-                  (item.source === "workspace" || item.source === "local") &&
-                  onDeleteActionItem,
-              );
-              const isEditing = !readOnly && editingId === item.id;
-              return (
-                <div
-                  key={item.id}
-                  className={`${styles.taskRow} ${item.done ? styles.taskRowDone : ""}`}
-                >
+            ) : undefined
+          }
+          menuItems={menuItems}
+          items={pinItems}
+          itemsAriaLabel="Action items checklist"
+          checkRole="button"
+          progressDoneCount={completedCount}
+          progressTotalCount={actionItems.length}
+          progressLabel="Action items progress"
+          status={
+            actionItems.length > 0
+              ? {
+                  value: meetingStatusValue,
+                  options: MEETING_ACTION_STATUS_OPTIONS,
+                  readOnly: true,
+                }
+              : undefined
+          }
+          people={people}
+          emptySlot={
+            mode === "tasks" ? (
+              <p style={{ margin: 0, fontSize: 13.5, color: "var(--tw-text-3)" }}>
+                {emptyFilterMessage}
+              </p>
+            ) : undefined
+          }
+          addSlot={
+            !readOnly ? (
+              <form className={styles.addTaskForm} onSubmit={onAddActionItem}>
+                <div className={styles.addTaskMainRow}>
+                  <input
+                    type="text"
+                    className={styles.addTaskInput}
+                    aria-label="Add new action item"
+                    placeholder="Add new action item…"
+                    value={newTaskDraft}
+                    disabled={addingTask}
+                    onChange={(e) => onNewTaskDraftChange(e.target.value)}
+                  />
                   <button
-                    type="button"
-                    className={`${styles.taskCheck} ${item.done ? styles.taskCheckChecked : ""}`}
-                    aria-label={item.done ? `Mark pending: ${item.text}` : `Mark done: ${item.text}`}
-                    disabled={busy || readOnly || isEditing}
-                    onClick={() => onToggleActionItem(item)}
+                    type="submit"
+                    className={styles.primaryBtn}
+                    disabled={addingTask || !newTaskDraft.trim()}
                   >
-                    {item.done && <WebIcon name="check" size={12} />}
+                    {addingTask ? "Adding…" : "Add"}
                   </button>
-                  <div className={styles.taskBody}>
-                    {isEditing ? (
-                      <form
-                        className={styles.taskInlineEditForm}
-                        onSubmit={(e) => void commitEdit(e, item)}
-                      >
-                        <input
-                          type="text"
-                          className={styles.taskInlineInput}
-                          aria-label="Edit action item"
-                          value={editDraft}
-                          disabled={busy}
-                          autoFocus
-                          onChange={(e) => setEditDraft(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Escape") {
-                              e.preventDefault();
-                              cancelEdit();
-                            }
-                          }}
-                        />
-                        {onUpdateActionItem && (
-                          <div className={styles.taskInlineMetaRow}>
-                            <input
-                              type="text"
-                              className={styles.taskMetaInput}
-                              aria-label="Edit assignee"
-                              list={assigneeSuggestions.length > 0 ? assigneeListId : undefined}
-                              placeholder="@Assignee"
-                              value={editAssigneeDraft}
-                              disabled={busy}
-                              onChange={(e) => setEditAssigneeDraft(e.target.value)}
-                              onKeyDown={(e) => {
-                                if (e.key === "Escape") {
-                                  e.preventDefault();
-                                  cancelEdit();
-                                }
-                              }}
-                            />
-                            <input
-                              type="text"
-                              className={styles.taskMetaInput}
-                              aria-label="Edit due date"
-                              placeholder="Due (e.g. Friday)"
-                              value={editDueDraft}
-                              disabled={busy}
-                              onChange={(e) => setEditDueDraft(e.target.value)}
-                              onKeyDown={(e) => {
-                                if (e.key === "Escape") {
-                                  e.preventDefault();
-                                  cancelEdit();
-                                }
-                              }}
-                            />
-                          </div>
-                        )}
-                        <button
-                          type="submit"
-                          className={styles.summaryActBtn}
-                          disabled={busy || !editDraft.trim()}
-                        >
-                          Save
-                        </button>
-                        <button
-                          type="button"
-                          className={styles.summaryActBtn}
-                          disabled={busy}
-                          onClick={cancelEdit}
-                        >
-                          Cancel
-                        </button>
-                      </form>
-                    ) : (
-                      <span
-                        className={readOnly ? styles.taskTextStatic : styles.taskText}
-                        onClick={
-                          readOnly
-                            ? undefined
-                            : (e) => {
-                                if (busy || e.detail > 1) return;
-                                if (typeof window !== "undefined" && window.getSelection?.()?.toString().trim()) {
-                                  return;
-                                }
-                                onToggleActionItem(item);
-                              }
-                        }
-                      >
-                        {item.text}
-                      </span>
+                </div>
+                {(onNewTaskAssigneeChange || onNewTaskDueChange) && (
+                  <div className={styles.addTaskMetaRow}>
+                    {onNewTaskAssigneeChange && (
+                      <input
+                        type="text"
+                        className={styles.taskMetaInput}
+                        aria-label="Action item assignee"
+                        list={assigneeSuggestions.length > 0 ? assigneeListId : undefined}
+                        placeholder="@Assignee (optional)"
+                        value={newTaskAssignee}
+                        disabled={addingTask}
+                        onChange={(e) => onNewTaskAssigneeChange(e.target.value)}
+                      />
+                    )}
+                    {onNewTaskDueChange && (
+                      <input
+                        type="text"
+                        className={styles.taskMetaInput}
+                        aria-label="Action item due date"
+                        placeholder="Due date (optional)"
+                        value={newTaskDue}
+                        disabled={addingTask}
+                        onChange={(e) => onNewTaskDueChange(e.target.value)}
+                      />
                     )}
                   </div>
-                  {(item.segmentId || item.due || item.assignee || item.source === "local" || canEdit || canDelete) && !isEditing && (
-                    <div className={styles.taskTags}>
-                      {item.segmentId && (
-                        <button
-                          type="button"
-                          className={styles.outlineTime}
-                          aria-label={`Jump to action item at ${item.time || "transcript"}`}
-                          onClick={() => onJumpToSegment(item.segmentId!)}
-                        >
-                          <WebIcon name="play" size={10} />
-                          <span>{item.time || "Jump"}</span>
-                        </button>
-                      )}
-                      {item.source === "local" && (
-                        <span className={styles.taskDue} title="Saved only in this browser">
-                          Local only
-                        </span>
-                      )}
-                      {item.due && <span className={styles.taskDue}>{item.due}</span>}
-                      {item.assignee && <span className={styles.taskAssignee}>@{item.assignee}</span>}
-                      {canEdit && (
-                        <button
-                          type="button"
-                          className={styles.taskInlineBtn}
-                          aria-label={`Edit action item: ${item.text}`}
-                          title="Edit task"
-                          disabled={busy}
-                          onClick={() => startEdit(item)}
-                        >
-                          <WebIcon name="edit" size={13} />
-                        </button>
-                      )}
-                      {canDelete && (
-                        <button
-                          type="button"
-                          className={styles.taskInlineBtn}
-                          aria-label={`Delete action item: ${item.text}`}
-                          title="Delete task"
-                          disabled={busy}
-                          onClick={() => void onDeleteActionItem?.(item)}
-                        >
-                          <WebIcon name="trash" size={13} />
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
+                )}
+              </form>
+            ) : undefined
+          }
+        />
 
         {assigneeSuggestions.length > 0 && (
           <datalist id={assigneeListId}>
@@ -388,56 +514,6 @@ export function MeetingActionItemsSection({
               <option key={person} value={person} />
             ))}
           </datalist>
-        )}
-
-        {!readOnly && (
-          <form className={styles.addTaskForm} onSubmit={onAddActionItem}>
-            <div className={styles.addTaskMainRow}>
-              <input
-                type="text"
-                className={styles.addTaskInput}
-                aria-label="Add new action item"
-                placeholder="Add new action item…"
-                value={newTaskDraft}
-                disabled={addingTask}
-                onChange={(e) => onNewTaskDraftChange(e.target.value)}
-              />
-              <button
-                type="submit"
-                className={styles.primaryBtn}
-                disabled={addingTask || !newTaskDraft.trim()}
-              >
-                {addingTask ? "Adding…" : "Add"}
-              </button>
-            </div>
-            {(onNewTaskAssigneeChange || onNewTaskDueChange) && (
-              <div className={styles.addTaskMetaRow}>
-                {onNewTaskAssigneeChange && (
-                  <input
-                    type="text"
-                    className={styles.taskMetaInput}
-                    aria-label="Action item assignee"
-                    list={assigneeSuggestions.length > 0 ? assigneeListId : undefined}
-                    placeholder="@Assignee (optional)"
-                    value={newTaskAssignee}
-                    disabled={addingTask}
-                    onChange={(e) => onNewTaskAssigneeChange(e.target.value)}
-                  />
-                )}
-                {onNewTaskDueChange && (
-                  <input
-                    type="text"
-                    className={styles.taskMetaInput}
-                    aria-label="Action item due date"
-                    placeholder="Due date (optional)"
-                    value={newTaskDue}
-                    disabled={addingTask}
-                    onChange={(e) => onNewTaskDueChange(e.target.value)}
-                  />
-                )}
-              </div>
-            )}
-          </form>
         )}
       </section>
 

@@ -447,7 +447,7 @@ export function buildStandaloneTaskMarkdown(opts: {
   const cleanDue = opts.due ? sanitizeLine(opts.due) : "";
   if (cleanDue) lines.push(`due: ${formatYamlScalar(cleanDue)}`);
   const cleanPriority = opts.priority ? sanitizeLine(opts.priority).toLowerCase() : "";
-  if (cleanPriority && ["low", "medium", "high"].includes(cleanPriority)) {
+  if (cleanPriority && ["low", "medium", "high", "urgent"].includes(cleanPriority)) {
     lines.push(`priority: ${cleanPriority}`);
   }
   lines.push(`created: ${formatYamlScalar(nowIso)}`);
@@ -490,7 +490,7 @@ export function applyTaskDocumentEdits(
   }
   if (patch.priority !== undefined) {
     const p = sanitizeLine(patch.priority).toLowerCase();
-    next = patchFrontmatterField(next, "priority", ["low", "medium", "high"].includes(p) ? p : "");
+    next = patchFrontmatterField(next, "priority", ["low", "medium", "high", "urgent"].includes(p) ? p : "");
   }
   next = patchFrontmatterField(next, "updated", new Date().toISOString());
 
@@ -502,4 +502,143 @@ export function applyTaskDocumentEdits(
     }
   }
   return next;
+}
+
+export interface MarkdownSubtask {
+  index: number;
+  lineIndex: number;
+  label: string;
+  done: boolean;
+}
+
+const SUBTASK_LINE_RE = /^([ \t]{0,3}[-*+]\s+\[)([ xX])(\]\s+)(.+)$/;
+const FENCE_LINE_RE = /^[ \t]{0,3}(`{3,}|~{3,})/;
+
+function splitTaskFrontmatter(content: string): { frontmatter: string; body: string } {
+  const match = content.match(/^(---\r?\n[\s\S]*?\r?\n---)(\r?\n)?([\s\S]*)$/);
+  if (!match) return { frontmatter: "", body: content };
+  return { frontmatter: match[1], body: match[3] ?? "" };
+}
+
+/** Parse GFM checkbox lines (`- [ ]` / `- [x]`) from a task body while ignoring fenced code blocks. */
+export function parseMarkdownSubtasks(body: string): MarkdownSubtask[] {
+  if (!body) return [];
+  const lines = body.split(/\r?\n/);
+  const out: MarkdownSubtask[] = [];
+  let inFence: string | null = null;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const fence = FENCE_LINE_RE.exec(line);
+    if (fence) {
+      const marker = fence[1][0];
+      if (!inFence) inFence = marker;
+      else if (inFence === marker) inFence = null;
+      continue;
+    }
+    if (inFence) continue;
+    const match = SUBTASK_LINE_RE.exec(line);
+    if (!match) continue;
+    const label = match[4].trim();
+    if (!label) continue;
+    out.push({
+      index: out.length,
+      lineIndex: i,
+      label,
+      done: match[2].toLowerCase() === "x",
+    });
+  }
+  return out;
+}
+
+/** Return the non-subtask Markdown prose so task notes aren't duplicated beneath the subtask tree. */
+export function stripMarkdownSubtaskLines(body: string): string {
+  if (!body) return "";
+  const subtasks = parseMarkdownSubtasks(body);
+  if (subtasks.length === 0) return body.trim();
+  const removeSet = new Set(subtasks.map((s) => s.lineIndex));
+  const lines = body.split(/\r?\n/).filter((_, idx) => !removeSet.has(idx));
+  // Drop an empty "Subtasks" / "Checklist" heading if all its items were extracted
+  const cleaned: string[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (/^#{1,4}\s+(?:subtasks|checklist)\s*$/i.test(line.trim())) {
+      const nextNonEmpty = lines.slice(i + 1).find((l) => l.trim().length > 0);
+      if (!nextNonEmpty || /^#{1,4}\s+/.test(nextNonEmpty.trim())) continue;
+    }
+    cleaned.push(line);
+  }
+  return cleaned.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+/** Toggle a single GFM subtask checkbox inside full Markdown task document content. */
+export function toggleMarkdownSubtaskInContent(
+  docContent: string,
+  subtaskIndex: number,
+  nextDone: boolean,
+): string {
+  const { frontmatter, body } = splitTaskFrontmatter(docContent);
+  const subtasks = parseMarkdownSubtasks(body);
+  const target = subtasks[subtaskIndex];
+  if (!target) return docContent;
+  const lines = body.split(/\r?\n/);
+  const match = SUBTASK_LINE_RE.exec(lines[target.lineIndex] ?? "");
+  if (!match) return docContent;
+  lines[target.lineIndex] = `${match[1]}${nextDone ? "x" : " "}${match[3]}${match[4]}`;
+  const nextBody = lines.join("\n").replace(/\n+$/, "");
+  const rebuilt = frontmatter ? `${frontmatter}\n${nextBody}\n` : `${nextBody}\n`;
+  return frontmatter ? patchFrontmatterField(rebuilt, "updated", new Date().toISOString()) : rebuilt;
+}
+
+/** Set every GFM subtask checkbox in a task document to done or open. */
+export function setAllMarkdownSubtasksInContent(docContent: string, nextDone: boolean): string {
+  const { frontmatter, body } = splitTaskFrontmatter(docContent);
+  const subtasks = parseMarkdownSubtasks(body);
+  if (subtasks.length === 0) return docContent;
+  const lines = body.split(/\r?\n/);
+  for (const item of subtasks) {
+    const match = SUBTASK_LINE_RE.exec(lines[item.lineIndex] ?? "");
+    if (!match) continue;
+    lines[item.lineIndex] = `${match[1]}${nextDone ? "x" : " "}${match[3]}${match[4]}`;
+  }
+  const nextBody = lines.join("\n").replace(/\n+$/, "");
+  const rebuilt = frontmatter ? `${frontmatter}\n${nextBody}\n` : `${nextBody}\n`;
+  return frontmatter ? patchFrontmatterField(rebuilt, "updated", new Date().toISOString()) : rebuilt;
+}
+
+/** Append a new unchecked GFM subtask to a task document, placing it after existing subtasks if present. */
+export function appendMarkdownSubtaskInContent(docContent: string, rawLabel: string): string {
+  const label = sanitizeLine(rawLabel);
+  if (!label) return docContent;
+  const { frontmatter, body } = splitTaskFrontmatter(docContent);
+  const subtasks = parseMarkdownSubtasks(body);
+  const trimmedBody = body.replace(/\r?\n$/, "");
+  let nextBody: string;
+  if (subtasks.length > 0) {
+    const lines = trimmedBody.split(/\r?\n/);
+    const insertAt = subtasks[subtasks.length - 1].lineIndex + 1;
+    lines.splice(insertAt, 0, `- [ ] ${label}`);
+    nextBody = lines.join("\n");
+  } else if (trimmedBody.trim()) {
+    nextBody = `${trimmedBody.trimEnd()}\n\n- [ ] ${label}`;
+  } else {
+    nextBody = `- [ ] ${label}`;
+  }
+  const rebuilt = frontmatter ? `${frontmatter}\n${nextBody}\n` : `${nextBody}\n`;
+  return frontmatter ? patchFrontmatterField(rebuilt, "updated", new Date().toISOString()) : rebuilt;
+}
+
+/** Split an assignee string (e.g. "@Lan, Quang Thanh") into clean, deduplicated display names. */
+export function extractTaskAssignees(raw: string | undefined): string[] {
+  if (!raw) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.split(/[,;&/]+/u)) {
+    const clean = part.replace(/^@+/, "").replace(/\s+/g, " ").trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+  }
+  return out;
 }

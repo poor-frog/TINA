@@ -801,6 +801,53 @@
   overflow-x: auto;
 }
 
+.subtaskAddForm {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.subtaskInput {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--tw-line-strong);
+  border-radius: 8px;
+  background: var(--tw-bg);
+  color: var(--tw-text);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.subtaskInput::placeholder {
+  color: var(--tw-text-3);
+}
+
+.subtaskInput:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.subtaskAddBtn {
+  flex: none;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--tw-line-strong);
+  border-radius: 8px;
+  background: var(--tw-chrome);
+  color: var(--tw-text);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.subtaskAddBtn:hover:not(:disabled) {
+  background: var(--tw-raised);
+  border-color: var(--ux-line-2);
+}
+
 .detailFooter {
   display: flex;
   flex-wrap: wrap;

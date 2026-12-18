@@ -1,13 +1,14 @@
-/* HeroMeetingScene — Interactive layered cel-animation stage for hero.png (1376x768) */
+/* HeroMeetingScene — Upgraded layered hand-drawn cel-animation stage for hero.png (1376x768) */
 
 .stageWrap {
   position: relative;
   width: 100%;
   max-width: none;
-  padding-top: 24px;
+  margin: 0;
+  padding-top: 84px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
 
 .stage {
@@ -16,6 +17,20 @@
   aspect-ratio: 1376 / 768;
   user-select: none;
   touch-action: manipulation;
+}
+
+.underlaySvg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.speakerSpotlight {
+  fill: color-mix(in srgb, var(--lp-lime) 34%, transparent);
+  transition: cx 0.45s cubic-bezier(0.22, 1, 0.36, 1), cy 0.45s cubic-bezier(0.22, 1, 0.36, 1), rx 0.35s ease;
 }
 
 .layerImg {
@@ -40,7 +55,7 @@
   object-fit: contain;
   pointer-events: none;
   mix-blend-mode: multiply;
-  opacity: 0.72;
+  opacity: 0.48;
   transition: opacity 0.3s ease, transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -71,28 +86,103 @@
   overflow: visible;
 }
 
-/* Animated dashed trajectory path */
+/* Hand-drawn ink motion accents (wake-word arcs, voice sparks, synced wiki page) */
+.inkAccent {
+  opacity: 0;
+  transition: opacity 0.28s ease;
+}
+
+.inkAccentVisible {
+  opacity: 1;
+}
+
+.soundArc {
+  fill: none;
+  stroke: var(--lp-teal);
+  stroke-width: 3.4;
+  stroke-linecap: round;
+  animation: tinaArcWave 1.1s ease-in-out infinite;
+}
+
+.soundArc2 {
+  animation-delay: 0.16s;
+}
+
+.soundArc3 {
+  animation-delay: 0.32s;
+}
+
+.voiceSpark {
+  fill: none;
+  stroke: var(--lp-ink);
+  stroke-width: 3.4;
+  stroke-linecap: round;
+  animation: tinaSparkFlicker 0.9s ease-in-out infinite alternate;
+}
+
+.wikiSketch {
+  opacity: 0;
+  transform: translateY(10px) scale(0.92);
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: opacity 0.32s ease, transform 0.4s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.wikiSketchVisible {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+.wikiPage {
+  fill: var(--lp-card);
+  stroke: var(--lp-ink);
+  stroke-width: 3.2;
+}
+
+.wikiLine {
+  fill: none;
+  stroke: var(--lp-ink);
+  stroke-width: 2.8;
+  stroke-linecap: round;
+  opacity: 0.7;
+}
+
+.wikiBadge {
+  fill: var(--lp-lime);
+  stroke: var(--lp-ink);
+  stroke-width: 3;
+}
+
+.wikiCheck {
+  fill: none;
+  stroke: var(--lp-ink);
+  stroke-width: 3.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Animated dashed trajectory path (disappears cleanly once bot is seated) */
 .arrowGroup {
-  transition: opacity 0.45s ease;
+  transition: opacity 0.38s ease;
 }
 
 .arrowHidden {
-  opacity: 0.14;
+  opacity: 0;
 }
 
 .arrowDash {
   fill: none;
   stroke: var(--lp-ink);
-  stroke-width: 5.5;
+  stroke-width: 5;
   stroke-linecap: round;
-  stroke-dasharray: 18 18;
+  stroke-dasharray: 16 16;
   animation: tinaArrowFlow 1.2s linear infinite;
 }
 
 .arrowHead {
   fill: none;
   stroke: var(--lp-ink);
-  stroke-width: 5.5;
+  stroke-width: 5;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -104,7 +194,7 @@
   width: 100%;
   height: 100%;
   transform-origin: 84.1% 70%;
-  transition: transform 0.95s cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 0.9s cubic-bezier(0.22, 1.08, 0.36, 1);
   pointer-events: none;
   will-change: transform;
 }
@@ -114,7 +204,7 @@
 }
 
 .botRigSeated {
-  transform: translate(-25.8%, 10.1%) rotate(-1.6deg);
+  transform: translate(-25.8%, 10.1%) rotate(-1.4deg);
 }
 
 .botCel {
@@ -144,15 +234,15 @@
   animation: tinaPuffBurst 0.85s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
-/* Monitor CRT screen glow + sparkle + voice equalizer */
+/* Monitor CRT screen glow + scanlines + living states */
 .crtGlow {
   fill: var(--lp-lime);
-  opacity: 0;
+  opacity: 0.14;
   transition: opacity 0.35s ease;
 }
 
 .crtGlowActive {
-  opacity: 0.56;
+  opacity: 0.62;
 }
 
 .sparkle {
@@ -165,51 +255,85 @@
   animation: tinaSparklePulse 2.8s ease-in-out infinite;
 }
 
+.listenCore {
+  fill: var(--lp-ink);
+}
+
+.listenRing {
+  fill: none;
+  stroke: var(--lp-ink);
+  stroke-width: 2.8;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: tinaListenPulse 1.3s ease-out infinite;
+}
+
+.listenRing2 {
+  animation-delay: 0.45s;
+}
+
+.crtCheck {
+  fill: none;
+  stroke: var(--lp-ink);
+  stroke-width: 4.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 64;
+  animation: tinaDrawCheck 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 .eqBar {
   fill: var(--lp-ink);
-  rx: 2;
   transform-box: fill-box;
   transform-origin: bottom center;
-  animation: tinaEqBounce 0.65s ease-in-out infinite alternate;
+  animation: tinaEqBounce 0.62s ease-in-out infinite alternate;
 }
 
-.eqBar2 {
-  animation-delay: 0.14s;
-}
+.eqBar1 { animation-delay: 0s; }
+.eqBar2 { animation-delay: 0.12s; }
+.eqBar3 { animation-delay: 0.24s; }
+.eqBar4 { animation-delay: 0.36s; }
+.eqBar5 { animation-delay: 0.08s; }
 
-.eqBar3 {
-  animation-delay: 0.28s;
-}
-
-.eqBar4 {
-  animation-delay: 0.42s;
-}
-
-.eqBar5 {
-  animation-delay: 0.1s;
-}
-
-/* Clickable invisible character hotspots */
+/* Clickable invisible character hotspots with quiet floating name label on hover (no dashed box slop) */
 .hotspot {
   position: absolute;
-  border: 2px dashed transparent;
-  border-radius: 16px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 0 0 6px;
+  border: 0;
+  border-radius: 14px;
   background: transparent;
-  padding: 0;
   cursor: pointer;
   z-index: 6;
-  transition: border-color 0.18s ease, background 0.18s ease, transform 0.95s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.hotspot:hover {
-  border-color: color-mix(in srgb, var(--lp-ink) 35%, transparent);
-  background: color-mix(in srgb, var(--lp-lime) 16%, transparent);
+  transition: transform 0.9s cubic-bezier(0.22, 1.08, 0.36, 1);
 }
 
 .hotspot:focus-visible {
   outline: 2px solid var(--lp-ink);
   outline-offset: 2px;
-  background: color-mix(in srgb, var(--lp-lime) 22%, transparent);
+}
+
+.hotspotTag {
+  padding: 2px 8px;
+  border: 1.5px solid var(--lp-ink);
+  border-radius: 999px;
+  background: var(--lp-card);
+  box-shadow: 2px 2px 0 var(--lp-ink);
+  color: var(--lp-ink);
+  font: 600 11px/1.2 var(--lp-sans);
+  white-space: nowrap;
+  opacity: 0;
+  transform: translateY(4px);
+  pointer-events: none;
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+
+.hotspot:hover .hotspotTag,
+.hotspot:focus-visible .hotspotTag {
+  opacity: 1;
+  transform: translateY(0);
 }
 
 .hotspotMinh {
@@ -251,19 +375,42 @@
   transform: translate(-152%, 20%);
 }
 
-/* Live interactive editorial comic speech card */
+/* Live interactive editorial comic speech bubble (bottom-anchored so faces are NEVER covered) */
 .speechBubble {
   position: absolute;
   z-index: 8;
-  max-width: 248px;
-  padding: 8px 12px;
+  width: min(290px, 88%);
+  padding: 10px 13px;
   border: 1.8px solid var(--lp-ink);
-  border-radius: 12px;
+  border-radius: 13px;
   background: var(--lp-card);
   color: var(--lp-ink);
   box-shadow: 3px 3px 0 var(--lp-ink);
   pointer-events: none;
-  animation: tinaCardIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: tinaCardIn 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Hand-drawn comic speech tail */
+.speechBubble::before,
+.speechBubble::after {
+  content: "";
+  position: absolute;
+  top: 100%;
+  width: 0;
+  height: 0;
+  border-style: solid;
+}
+
+.speechBubble::before {
+  border-width: 10px 8px 0 8px;
+  border-color: var(--lp-ink) transparent transparent transparent;
+}
+
+.speechBubble::after {
+  margin-top: -2px;
+  margin-left: 2px;
+  border-width: 8px 6px 0 6px;
+  border-color: var(--lp-card) transparent transparent transparent;
 }
 
 .speechBubbleAgent {
@@ -271,17 +418,58 @@
   color: var(--lp-ink-on-lime);
 }
 
+.speechBubbleAgent::after {
+  border-color: var(--lp-lime) transparent transparent transparent;
+}
+
+.tailLeft::before,
+.tailLeft::after {
+  left: 24px;
+}
+
+.tailLeftMid::before,
+.tailLeftMid::after {
+  left: 38px;
+}
+
+.tailCenterLeft::before,
+.tailCenterLeft::after {
+  left: 74px;
+}
+
+.tailRightMid::before,
+.tailRightMid::after {
+  right: 48px;
+}
+
+.tailRight::before,
+.tailRight::after {
+  right: 32px;
+}
+
+.tailRightMid::after,
+.tailRight::after {
+  margin-left: 0;
+  margin-right: 2px;
+}
+
 .speechMeta {
   display: flex;
   align-items: center;
-  gap: 4px;
-  margin-bottom: 2px;
-  font: 600 11px/1.3 var(--lp-sans);
+  gap: 5px;
+  margin-bottom: 3px;
+  font: 600 11px/1.25 var(--lp-sans);
   color: var(--lp-muted);
 }
 
 .speechBubbleAgent .speechMeta {
   color: var(--lp-ink-on-lime);
+}
+
+.speechBadge {
+  font-family: var(--lp-mono);
+  font-size: 10px;
+  letter-spacing: 0.02em;
 }
 
 .speechDot {
@@ -294,105 +482,169 @@
 
 .speechText {
   margin: 0;
-  font-size: 12px;
-  line-height: 1.38;
+  font-size: 12.5px;
+  line-height: 1.4;
   font-weight: 600;
   letter-spacing: -0.01em;
 }
 
 .speechSub {
   display: block;
-  margin-top: 4px;
-  font: 400 12px/1.3 "JetBrains Mono", ui-monospace, monospace;
-  opacity: 0.78;
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px dashed color-mix(in srgb, var(--lp-ink) 22%, transparent);
+  font: 400 11.5px/1.35 var(--lp-mono);
+  opacity: 0.82;
 }
 
-/* Speech anchor positions cleanly above characters (zero head/CRT overlap) */
+/* Bottom-anchored positions cleanly ABOVE every teammate's head & CRT */
 .posMinh {
   left: 0%;
-  top: -12%;
+  bottom: 83%;
 }
 
 .posLinh {
-  left: 26%;
-  top: -16%;
+  left: 22%;
+  bottom: 88%;
 }
 
 .posJky {
-  left: 50%;
-  top: -16%;
+  right: 4%;
+  bottom: 89%;
 }
 
 .posBotRight {
   right: 0%;
-  top: -8%;
+  bottom: 78%;
 }
 
 .posBotSeated {
-  left: 44%;
-  top: -8%;
+  left: 14%;
+  bottom: 88%;
 }
 
-/* Compact interactive control strip beneath illustration */
-.controlBar {
+/* Borderless editorial sample-conversation strip (replaces clunky card container) */
+.captionStrip {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 12px;
-  padding: 8px 12px;
-  border: 1.5px solid var(--lp-ink);
-  border-radius: 14px;
-  background: color-mix(in srgb, var(--lp-card) 72%, transparent);
-  box-shadow: 3px 3px 0 var(--lp-ink);
+  gap: 8px 16px;
+  padding: 6px 2px 0;
+  border-top: 1px solid var(--lp-line);
+  color: var(--lp-muted);
+  font: 500 12px/1.3 var(--lp-sans);
 }
 
-.controlGroup {
-  display: flex;
+.captionLeft {
+  display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
+  gap: 8px;
 }
 
-.chip {
-  min-height: 44px;
-  padding: 0 8px;
+.captionLabel {
+  color: var(--lp-muted);
+  font: 600 11.5px/1.2 var(--lp-mono);
+  letter-spacing: 0.02em;
+}
+
+.captionSep {
+  color: var(--lp-line-2);
+}
+
+.beatNav {
   display: inline-flex;
   align-items: center;
-  border: 1.5px solid var(--lp-ink);
-  border-radius: 999px;
-  background: var(--lp-card);
-  color: var(--lp-ink);
-  font: 600 12px/1 var(--lp-sans);
-  letter-spacing: 0.02em;
-  transition: transform 0.14s ease, box-shadow 0.14s ease, background 0.14s ease;
+  gap: 2px;
 }
 
-.chip:hover {
-  transform: translate(-1px, -1px);
-  box-shadow: 2px 2px 0 var(--lp-ink);
-  background: var(--lp-bg);
-}
-
-.chip:active {
-  transform: translate(0, 0);
-  box-shadow: none;
-}
-
-.chipActive {
-  background: var(--lp-lime);
-  color: var(--lp-ink-on-lime);
-  box-shadow: 2px 2px 0 var(--lp-ink);
-}
-
-.chipActive:hover {
-  background: var(--lp-lime-hover);
-}
-
-.hintText {
-  font: 400 12px/1.3 var(--lp-sans);
+.beatTab {
+  position: relative;
+  padding: 4px 7px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
   color: var(--lp-muted);
-  letter-spacing: 0.03em;
+  font: 500 12px/1.2 var(--lp-sans);
+  cursor: pointer;
+  transition: color 0.14s ease, background-color 0.14s ease;
+}
+
+.beatTab:hover {
+  color: var(--lp-ink);
+  background: var(--lp-bg-2);
+}
+
+.beatTabActive {
+  color: var(--lp-ink);
+  font-weight: 700;
+}
+
+.beatTabActive::after {
+  content: "";
+  position: absolute;
+  left: 7px;
+  right: 7px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 999px;
+  background: var(--lp-teal);
+}
+
+.captionActions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.textAction {
+  padding: 4px 2px;
+  border: 0;
+  background: transparent;
+  color: var(--lp-ink);
+  font: 600 12px/1.2 var(--lp-sans);
+  text-decoration: underline;
+  text-decoration-color: var(--lp-line-2);
+  text-underline-offset: 4px;
+  cursor: pointer;
+  transition: color 0.14s ease, text-decoration-color 0.14s ease;
+}
+
+.textAction:hover,
+.textActionActive {
+  color: var(--lp-teal);
+  text-decoration-color: var(--lp-teal);
+}
+
+.playToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 2px;
+  border: 0;
+  background: transparent;
+  color: var(--lp-muted);
+  font: 500 11.5px/1.2 var(--lp-mono);
+  cursor: pointer;
+  transition: color 0.14s ease;
+}
+
+.playToggle:hover {
+  color: var(--lp-ink);
+}
+
+.playDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--lp-line-2);
+}
+
+.playDotLive {
+  background: var(--lp-teal);
+  animation: tinaSparklePulse 1.8s ease-in-out infinite;
 }
 
 /* Keyframes */
@@ -402,10 +654,10 @@
     transform: translate(0%, 0%) rotate(0deg);
   }
   45% {
-    transform: translate(-2.2%, 0.8%) rotate(-1.3deg);
+    transform: translate(-2%, 0.7%) rotate(-1.1deg);
   }
   75% {
-    transform: translate(-0.8%, 0.2%) rotate(0.6deg);
+    transform: translate(-0.7%, 0.2%) rotate(0.5deg);
   }
 }
 
@@ -414,7 +666,7 @@
     stroke-dashoffset: 0;
   }
   to {
-    stroke-dashoffset: 36;
+    stroke-dashoffset: 32;
   }
 }
 
@@ -422,11 +674,11 @@
   0%,
   100% {
     transform: translate(0, 0) scale(1);
-    opacity: 0.88;
+    opacity: 0.85;
   }
   50% {
     transform: translate(1.2%, -0.8%) scale(1.06);
-    opacity: 0.52;
+    opacity: 0.5;
   }
 }
 
@@ -451,7 +703,7 @@
     transform: translateY(0) scale(1);
   }
   50% {
-    transform: translateY(-2.5%) scale(1.08);
+    transform: translateY(-2.2%) scale(1.07);
   }
 }
 
@@ -461,7 +713,46 @@
     transform: scale(1) rotate(0deg);
   }
   50% {
-    transform: scale(1.14) rotate(8deg);
+    transform: scale(1.12) rotate(7deg);
+  }
+}
+
+@keyframes tinaListenPulse {
+  0% {
+    opacity: 0.95;
+    transform: scale(0.65);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.18);
+  }
+}
+
+@keyframes tinaDrawCheck {
+  from {
+    stroke-dashoffset: 64;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes tinaArcWave {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes tinaSparkFlicker {
+  from {
+    opacity: 0.45;
+  }
+  to {
+    opacity: 1;
   }
 }
 
@@ -477,7 +768,7 @@
 @keyframes tinaCardIn {
   from {
     opacity: 0;
-    transform: translateY(6px) scale(0.96);
+    transform: translateY(6px) scale(0.97);
   }
   to {
     opacity: 1;
@@ -489,19 +780,26 @@
   .stageWrap {
     width: 100%;
     max-width: 100%;
+    padding-top: 96px;
   }
 }
 
 @media (max-width: 560px) {
+  .stageWrap {
+    padding-top: 108px;
+  }
+
   .speechBubble {
-    max-width: 205px;
-    padding: 4px 8px;
+    width: min(240px, 92%);
+    padding: 8px 10px;
   }
+
   .speechText {
-    font-size: 11px;
+    font-size: 11.5px;
   }
-  .hintText {
-    flex-basis: 100%;
+
+  .captionStrip {
+    gap: 6px 12px;
   }
 }
 
@@ -511,11 +809,20 @@
   .puffLayer,
   .bubbleActive,
   .sparkle,
-  .eqBar {
+  .listenRing,
+  .crtCheck,
+  .soundArc,
+  .voiceSpark,
+  .eqBar,
+  .playDotLive {
     animation: none !important;
   }
+
   .botRig,
-  .hotspot {
+  .hotspot,
+  .hotspotTag,
+  .speakerSpotlight,
+  .wikiSketch {
     transition-duration: 0.01ms !important;
   }
 }

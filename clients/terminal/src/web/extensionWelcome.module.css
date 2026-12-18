@@ -1,5 +1,6 @@
-/* Hallmark · built: Extension welcome · shape: app screen · scope: app · genre: modern-minimal · theme: TINA Obsidian Teal · v2.0.0 */
-/* Critique · make the actual download prominent and put the install instructions beside it. */
+/* Hallmark · built: Extension welcome · shape: app screen · scope: app · genre: neo-brutalist warm paper · theme: TINA Landing · v3.0.0 */
+/* Matches TinaLanding's Editorial Neo-Brutalist Warm Paper system so post-login onboarding stays visually unified. */
+
 /* Programmatic heading focus announces this step before the tab order starts. */
 h1.title:focus {
   outline: none;
@@ -12,71 +13,94 @@ h1.title:focus {
   justify-content: center;
   gap: 8px;
   max-width: 100%;
-  font: 600 14px/1.3 var(--sans);
+  font: 600 14.5px/1.2 var(--lp-sans);
+  letter-spacing: -0.01em;
+  cursor: pointer;
 }
 
 .primary {
-  width: 236px;
-  min-height: 54px;
-  padding: 8px 16px;
-  border: 1px solid var(--brand);
-  border-radius: 16px;
-  background: var(--brand);
-  color: var(--on-brand);
+  min-width: 224px;
+  min-height: 52px;
+  padding: 0 24px;
+  border: 2px solid var(--lp-ink);
+  border-radius: 999px;
+  background: var(--lp-lime);
+  color: var(--lp-ink-on-lime);
+  box-shadow: var(--lp-stamp-sm);
   text-align: center;
   text-decoration: none;
-  transition: transform 0.15s;
+  transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.16s ease, background-color 0.16s ease;
 }
 
 .primary:hover {
-  border-color: var(--brand-hover);
-  background: var(--brand-hover);
+  background: var(--lp-lime-hover);
+  transform: translate(-2px, -2px);
+  box-shadow: var(--lp-stamp);
 }
 
 .primary:active {
-  transform: scale(0.98);
+  transform: translate(0, 0);
+  box-shadow: 0 0 0 var(--lp-ink);
 }
 
 .continue {
-  min-height: 44px;
-  padding: 0 12px;
-  border: 1px solid transparent;
-  border-radius: 12px;
+  min-height: 50px;
+  padding: 0 18px;
+  border: 1.5px solid transparent;
+  border-radius: 999px;
   background: transparent;
-  color: var(--muted);
+  color: var(--lp-ink);
+  transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 
 .continue:hover,
 .continue:active {
-  background: var(--subtle);
-  color: var(--ink);
+  border-color: var(--lp-line-2);
+  background: var(--lp-bg-2);
+  text-decoration: underline;
+  text-underline-offset: 4px;
 }
 
 .primary:focus-visible,
 .continue:focus-visible {
-  outline: 2px solid var(--focus);
+  outline: 2px solid var(--lp-ink);
   outline-offset: 3px;
 }
 
 .compatibility {
-  max-width: 36ch;
-  margin: 0 0 16px;
-  color: var(--muted);
+  max-width: 40ch;
+  margin: 0 0 20px;
+  padding: 10px 14px;
+  border: 1.5px solid var(--lp-line-2);
+  border-radius: 12px;
+  background: var(--lp-card);
+  color: var(--lp-muted);
   font-size: 14px;
+  line-height: 1.5;
 }
+
+/* ---------- neo-brutalist install guide card ---------- */
 
 .guide {
   min-width: 0;
-  padding: 24px;
-  border: 1px solid var(--line);
-  border-radius: 16px;
-  background: var(--surface);
+  overflow: hidden;
+  border: 2px solid var(--lp-ink);
+  border-radius: 20px;
+  background: var(--lp-card);
+  box-shadow: var(--lp-stamp);
 }
 
 .guide h2 {
-  margin: 0 0 16px;
-  font: 600 18px/1.3 var(--sans);
+  margin: 0;
+  color: var(--lp-ink);
+  font: 700 14px/1.2 var(--lp-sans);
+  letter-spacing: -0.02em;
   text-wrap: balance;
+}
+
+.guideBody {
+  padding: 8px 22px 20px;
+  background: var(--lp-card);
 }
 
 .steps {
@@ -88,19 +112,19 @@ h1.title:focus {
 
 .steps li {
   display: grid;
-  grid-template-columns: 24px minmax(0, 1fr);
-  column-gap: 12px;
+  grid-template-columns: 30px minmax(0, 1fr);
+  column-gap: 14px;
   row-gap: 4px;
-  padding: 12px 0;
+  padding: 16px 0;
   counter-increment: install-step;
 }
 
 .steps li + li {
-  border-top: 1px solid var(--line);
+  border-top: 1px solid var(--lp-line);
 }
 
 .steps li:last-child {
-  padding-bottom: 0;
+  padding-bottom: 4px;
 }
 
 .steps li::before {
@@ -108,38 +132,51 @@ h1.title:focus {
   grid-row: span 2;
   display: grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
-  border: 1px solid var(--line);
-  border-radius: 50%;
-  color: var(--muted);
-  font-size: 12px;
+  width: 30px;
+  height: 30px;
+  border: 1.5px solid var(--lp-ink);
+  border-radius: 8px;
+  background: var(--lp-lime);
+  box-shadow: 2px 2px 0 var(--lp-ink);
+  color: var(--lp-ink);
+  font: 700 13px/1 var(--lp-mono);
   font-variant-numeric: tabular-nums;
 }
 
 .steps li strong {
   align-self: center;
-  font-size: 15px;
+  color: var(--lp-ink);
+  font-size: 15.5px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
 }
 
 .steps li > span {
   grid-column: 2;
   overflow-wrap: break-word;
-  color: var(--muted);
+  color: var(--lp-muted);
   font-size: 14px;
   line-height: 1.5;
 }
 
+.steps li b {
+  color: var(--lp-ink);
+  font-weight: 600;
+}
+
 .steps code {
-  color: var(--ink);
-  font-family: var(--mono);
-  font-size: 0.93em;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--lp-bg-2);
+  color: var(--lp-ink);
+  font-family: var(--lp-mono);
+  font-size: 0.88em;
 }
 
 .copyAddress {
   grid-column: 2;
   min-width: 0;
-  margin-top: 4px;
+  margin-top: 8px;
 }
 
 .copyLine {
@@ -147,16 +184,20 @@ h1.title:focus {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  padding: 4px 4px 4px 12px;
-  border: 1px solid var(--line);
+  padding: 5px 5px 5px 12px;
+  border: 1.5px dashed var(--lp-ink);
   border-radius: 12px;
-  background: var(--subtle);
+  background: var(--lp-bg-2);
 }
 
 .copyLine code {
   min-width: 0;
+  padding: 0;
+  background: transparent;
   overflow-wrap: anywhere;
   user-select: text;
+  font-size: 13px;
+  font-weight: 600;
 }
 
 .copyButton {
@@ -164,30 +205,34 @@ h1.title:focus {
   flex: none;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  min-width: 96px;
-  min-height: 46px;
+  gap: 6px;
+  min-width: 92px;
+  min-height: 40px;
   margin-inline-start: auto;
-  padding: 0 8px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--muted);
-  font: 600 13px/1.2 var(--sans);
-  transition: transform 0.45s cubic-bezier(.34, 1.45, .64, 1);
+  padding: 0 12px;
+  border: 1.5px solid var(--lp-ink);
+  border-radius: 9px;
+  background: var(--lp-card);
+  box-shadow: 2px 2px 0 var(--lp-ink);
+  color: var(--lp-ink);
+  font: 600 13px/1.2 var(--lp-sans);
+  cursor: pointer;
+  transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.16s ease, background-color 0.16s ease, color 0.16s ease;
 }
 
 .copyButton:hover {
-  background: var(--surface);
-  color: var(--ink);
+  background: var(--lp-lime-soft);
+  transform: translate(-1px, -1px);
+  box-shadow: 3px 3px 0 var(--lp-ink);
 }
 
 .copyButton:active {
-  transform: scale(0.88);
+  transform: translate(0, 0);
+  box-shadow: 0 0 0 var(--lp-ink);
 }
 
 .copyButton:focus-visible {
-  outline: 2px solid var(--focus);
+  outline: 2px solid var(--lp-ink);
   outline-offset: 3px;
 }
 
@@ -197,8 +242,8 @@ h1.title:focus {
 
 .copyIcons {
   display: inline-flex;
-  inline-size: 20px;
-  block-size: 20px;
+  inline-size: 18px;
+  block-size: 18px;
 }
 
 .copyIcons svg {
@@ -212,18 +257,18 @@ h1.title:focus {
 }
 
 .checkIcon {
-  animation: revealCheck 0.5s cubic-bezier(.34, 1.45, .64, 1);
+  animation: revealCheck 0.45s cubic-bezier(.34, 1.45, .64, 1);
 }
 
 .checkIcon path {
   stroke-width: 2.6;
   stroke-dasharray: 22;
-  animation: drawCheck 0.4s cubic-bezier(.2, .8, .2, 1) 0.1s backwards;
+  animation: drawCheck 0.35s cubic-bezier(.2, .8, .2, 1) 0.08s backwards;
 }
 
 .copyButton[data-copied="true"] {
-  background: var(--brand);
-  color: var(--on-brand);
+  background: var(--lp-ink);
+  color: var(--lp-lime);
 }
 
 @keyframes revealCheck {
@@ -238,19 +283,25 @@ h1.title:focus {
 }
 
 .copyError {
-  margin: 4px 0 0;
-  color: var(--danger);
+  margin: 8px 0 0;
+  padding: 6px 10px;
+  border: 1.5px solid var(--lp-danger);
+  border-radius: 8px;
+  background: var(--lp-danger-bg);
+  color: var(--lp-danger);
   font-size: 13px;
+  font-weight: 500;
 }
 
 @media (max-width: 720px) {
-  .guide {
-    padding: 16px;
+  .guideBody {
+    padding: 6px 16px 16px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .primary,
+  .continue,
   .copyButton {
     transition: none;
   }
@@ -260,7 +311,9 @@ h1.title:focus {
     animation: none;
   }
 
+  .primary:hover,
   .primary:active,
+  .copyButton:hover,
   .copyButton:active {
     transform: none;
   }

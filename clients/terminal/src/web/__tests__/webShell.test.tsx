@@ -504,14 +504,8 @@ describe("AuthGate pre-login TINA landing", () => {
     fireEvent.click(playPause);
     expect(playPause.getAttribute("aria-label")).toBe("Tạm dừng thanh chữ chạy");
 
-    expect(await screen.findByText("Trong cuộc họp")).toBeTruthy();
+    expect(document.getElementById("transcription")).toBeNull();
     expect(screen.getByText("TINA Chrome Extension")).toBeTruthy();
-    expect(screen.getAllByText("TINA Agent").length).toBeGreaterThan(0);
-
-    const transcriptPause = screen.getByRole("button", { name: "Tạm dừng hội thoại mẫu" });
-    fireEvent.click(transcriptPause);
-    expect(transcriptPause.getAttribute("aria-label")).toBe("Tiếp tục hội thoại mẫu");
-    expect(screen.getByText("Nguồn (2): Đoạn 09:40:12 và biên bản 18/11")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: /Xem TINA trả lời/i }));
     expect(screen.getByText(/Tuần trước nhóm chốt 2 mục/i)).toBeTruthy();
@@ -2175,7 +2169,15 @@ describe("WebShell production UI (Option A & Option B)", () => {
     const kgCard = screen.getByTestId("landing-knowledge-graph");
     expect(kgCard).toBeTruthy();
     expect(kgCard.getAttribute("data-selected-node")).toBe("jane");
-    expect(screen.getByTestId("lucian-bento-grid")).toBeTruthy();
+    const bento = screen.getByTestId("lucian-bento-grid");
+    expect(bento).toBeTruthy();
+    for (const platform of ["google_meet", "zoom", "teams", "jitsi", "discord", "calendar"]) {
+      const badge = bento.querySelector(`[data-platform="${platform}"]`);
+      expect(badge, `missing bento platform badge for ${platform}`).toBeTruthy();
+      expect(badge?.querySelector("svg"), `missing inline SVG logo for ${platform}`).toBeTruthy();
+    }
+    expect(bento.textContent).toContain("Finalizing Q3 rollout roadmap with engineering.");
+    expect(bento.textContent).toContain("[[Acme Corp]]");
     expect(screen.getByTestId("lucian-cursor-glow-grid")).toBeTruthy();
     expect(screen.getByTestId("lucian-glow-cta")).toBeTruthy();
 
@@ -2183,9 +2185,9 @@ describe("WebShell production UI (Option A & Option B)", () => {
     fireEvent.click(screen.getByRole("button", { name: /Chạy thử/i }));
     expect(screen.getByRole("button", { name: /Đang chạy/i })).toBeTruthy();
 
-    // Interactive Knowledge Graph card supports focus cycling, zoom, drag/pan, and reset
-    fireEvent.click(screen.getByRole("button", { name: /Đổi tiêu điểm/i }));
-    expect(kgCard.getAttribute("data-selected-node")).toBe("acme");
+    // Interactive Knowledge Graph card supports zoom and drag/pan without header action buttons
+    expect(screen.queryByRole("button", { name: /Đổi tiêu điểm/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Đặt lại vị trí đồ thị tri thức" })).toBeNull();
 
     const zoomBefore = screen.getByTestId("landing-kg-zoom").textContent;
     fireEvent.click(screen.getByRole("button", { name: "Phóng to đồ thị" }));
@@ -2195,9 +2197,7 @@ describe("WebShell production UI (Option A & Option B)", () => {
     fireEvent.pointerDown(canvas, { clientX: 120, clientY: 120, pointerId: 1 });
     fireEvent.pointerMove(canvas, { clientX: 170, clientY: 150, pointerId: 1 });
     fireEvent.pointerUp(canvas, { clientX: 170, clientY: 150, pointerId: 1 });
-
-    fireEvent.click(screen.getByRole("button", { name: "Đặt lại vị trí đồ thị tri thức" }));
-    expect(kgCard.getAttribute("data-selected-node")).toBe("jane");
+    expect(kgCard.getAttribute("data-selected-node")).toBe("tina-agent");
   });
 
   it("shows MeetTINA Extension under Settings in Account menu: downloads zip + opens modal by default, or links to Chrome Web Store when configured", async () => {

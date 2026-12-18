@@ -2231,10 +2231,10 @@ export function MeetingDetailView({
     }));
   };
 
-  const toggleActionItem = (item: ActionItemRow) => {
+  const toggleActionItem = async (item: ActionItemRow): Promise<void> => {
     if (actionItemsReadOnly) return;
     if (item.source === "live-state" && liveAssistWritable) {
-      void liveAssistAction("edit", {
+      await liveAssistAction("edit", {
         id: item.id,
         expected_revision: item.revision ?? 0,
         patch: { status: item.done ? "accepted" : "completed" },
@@ -2252,12 +2252,10 @@ export function MeetingDetailView({
     const relatedIds = [item.id, ...(item.aliasIds ?? [])];
     if (workspaceTasksEnabled) {
       const existingWs = item.taskPath ? workspaceTasks.find((t) => t.path === item.taskPath) : undefined;
-      void (existingWs
+      const ok = await (existingWs
         ? toggleWorkspaceTask(existingWs, nextDone)
-        : promoteAndToggleActionItem(item, nextDone)
-      ).then((ok) => {
-        if (ok) syncLocalDoneIds(relatedIds, nextDone);
-      });
+        : promoteAndToggleActionItem(item, nextDone));
+      if (ok) syncLocalDoneIds(relatedIds, nextDone);
       return;
     }
     syncLocalDoneIds(relatedIds, nextDone);

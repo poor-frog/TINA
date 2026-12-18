@@ -7,6 +7,7 @@ import { CHROME_EXTENSIONS_URL, EXTENSION_ARCHIVE_NAME, EXTENSION_DOWNLOAD_URL, 
 import { WebIcon } from "./Icons";
 import welcome from "./calendarWelcome.module.css";
 import styles from "./extensionWelcome.module.css";
+import "./tokens.css";
 
 function supportsBrowserInstall() {
   if (typeof navigator === "undefined") return false;
@@ -78,61 +79,99 @@ export function ExtensionWelcome({ storeUrl, onContinue }: {
   }, []);
 
   return (
-    <main className={welcome.screen}>
-      <div className={welcome.layout}>
-        <section className={welcome.intro} aria-labelledby="extension-welcome-title">
+    <main className={`tina-landing ${welcome.screen}`}>
+      <div className={welcome.grain} aria-hidden="true" />
+      <div className={welcome.shell}>
+        <header className={welcome.topBar}>
           <div className={welcome.brand}>
-            <img src="/tina-logo.svg" width={28} height={28} alt="" />
-            <span>TINA</span>
+            <span className={welcome.wordmarkBadge}>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src="/tina-logo.svg" width={20} height={20} alt="" />
+            </span>
+            <span className={welcome.wordmarkName}>TINA</span>
           </div>
-          <h1 ref={heading} tabIndex={-1} id="extension-welcome-title" className={styles.title}>Install MeetTINA Extension</h1>
-          <p className={welcome.summary}>Read live transcripts and ask Tina inside Google Meet.</p>
-
-          {!canInstall && <p className={styles.compatibility}>Open TINA in Chrome on a computer to install the extension.</p>}
-          <div className={welcome.actions}>
-            {canInstall && (
-              <a
-                className={styles.primary}
-                href={storeUrl ?? EXTENSION_DOWNLOAD_URL}
-                download={storeUrl ? undefined : EXTENSION_ARCHIVE_NAME}
-                target={storeUrl ? "_blank" : undefined}
-                rel={storeUrl ? "noopener noreferrer" : undefined}
-              >
-                <WebIcon name={storeUrl ? "externalLink" : "download"} size={18} />
-                {storeUrl ? "Open Chrome Web Store" : "Download extension ZIP"}
-              </a>
-            )}
-            <button
-              type="button"
-              className={canInstall ? styles.continue : styles.primary}
-              onClick={onContinue}
-            >
-              Continue to TINA
-            </button>
-          </div>
-        </section>
-
-        <section className={styles.guide} aria-labelledby="extension-guide-title">
-          <h2 id="extension-guide-title">Install in Chrome</h2>
-          <ol className={styles.steps} role="list">
-            {storeUrl ? (
-              <li><strong>Add the extension</strong><span>Choose Add to Chrome in the Web Store, then confirm.</span></li>
-            ) : (
-              <>
-                <li><strong>Unzip the download</strong><span>Extract the <code>meettina-extension</code> folder.</span></li>
-                <li>
-                  <strong>Load it in Chrome</strong>
-                  <span>
-                    {canInstall ? "Paste the address into a Chrome tab. " : <>Open <code>{CHROME_EXTENSIONS_URL}</code>. </>}
-                    Turn on <b>Developer mode</b> and use <b>Load unpacked</b> to select the folder.
-                  </span>
-                  {canInstall && <ChromeExtensionsCopy />}
-                </li>
-              </>
-            )}
-            <li><strong>Open Google Meet</strong><span>Open the MeetTINA panel and sign in with Google.</span></li>
+          <ol className={welcome.stepTrack} aria-label="Setup steps">
+            <li className={`${welcome.stepPill} ${welcome.stepPillDone}`}>
+              <span>✓</span>
+              <span>Calendar</span>
+            </li>
+            <li className={`${welcome.stepPill} ${welcome.stepPillActive}`} aria-current="step">
+              <span>02</span>
+              <span>Extension</span>
+            </li>
           </ol>
-        </section>
+        </header>
+
+        <div className={welcome.layout}>
+          <section className={welcome.intro} aria-labelledby="extension-welcome-title">
+            <div className={welcome.kicker}>
+              <span className={welcome.kickerDot} aria-hidden="true" />
+              <span>STEP 02 · CHROME EXTENSION</span>
+            </div>
+            <h1 ref={heading} tabIndex={-1} id="extension-welcome-title" className={styles.title}>
+              Install <span className={welcome.titleAccent}>MeetTINA</span>{" "}
+              <span className={welcome.titleSerif}>Extension</span>
+            </h1>
+            <p className={welcome.summary}>Read live transcripts and ask Tina inside Google Meet.</p>
+
+            {!canInstall && <p className={styles.compatibility}>Open TINA in Chrome on a computer to install the extension.</p>}
+            <div className={welcome.actions}>
+              {canInstall && (
+                <a
+                  className={styles.primary}
+                  href={storeUrl ?? EXTENSION_DOWNLOAD_URL}
+                  download={storeUrl ? undefined : EXTENSION_ARCHIVE_NAME}
+                  target={storeUrl ? "_blank" : undefined}
+                  rel={storeUrl ? "noopener noreferrer" : undefined}
+                >
+                  <WebIcon name={storeUrl ? "externalLink" : "download"} size={18} />
+                  {storeUrl ? "Open Chrome Web Store" : "Download extension ZIP"}
+                </a>
+              )}
+              <button
+                type="button"
+                className={canInstall ? styles.continue : styles.primary}
+                onClick={onContinue}
+              >
+                Continue to TINA
+              </button>
+            </div>
+          </section>
+
+          <section className={styles.guide} aria-labelledby="extension-guide-title">
+            <div className={welcome.previewChrome}>
+              <span className={welcome.chromeDots} aria-hidden="true">
+                <i />
+                <i />
+                <i />
+              </span>
+              <h2 id="extension-guide-title">Install in Chrome</h2>
+              <span className={welcome.chromeTag} aria-hidden="true">
+                {storeUrl ? "WEB STORE" : "CHROME ZIP"}
+              </span>
+            </div>
+            <div className={styles.guideBody}>
+              <ol className={styles.steps} role="list">
+                {storeUrl ? (
+                  <li><strong>Add the extension</strong><span>Choose Add to Chrome in the Web Store, then confirm.</span></li>
+                ) : (
+                  <>
+                    <li><strong>Unzip the download</strong><span>Extract the <code>meettina-extension</code> folder.</span></li>
+                    <li>
+                      <strong>Load it in Chrome</strong>
+                      <span>
+                        {canInstall ? "Paste the address into a Chrome tab. " : <>Open <code>{CHROME_EXTENSIONS_URL}</code>. </>}
+                        Turn on <b>Developer mode</b> and use <b>Load unpacked</b> to select the folder.
+                      </span>
+                      {canInstall && <ChromeExtensionsCopy />}
+                    </li>
+                  </>
+                )}
+                <li><strong>Open Google Meet</strong><span>Open the MeetTINA panel and sign in with Google.</span></li>
+              </ol>
+            </div>
+          </section>
+        </div>
       </div>
     </main>
   );

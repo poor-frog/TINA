@@ -1127,7 +1127,7 @@
 /* Chrome Extension Spotlight (02) */
 .extGrid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+  grid-template-columns: minmax(0, 0.84fr) minmax(0, 1.16fr);
   gap: 28px;
   align-items: start;
 }

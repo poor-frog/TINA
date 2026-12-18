@@ -1188,6 +1188,7 @@ services:
       - TINA_API_URL=http://gateway:8000
       - TINA_TERMINAL_PUBLIC_PORT=${TERMINAL_PORT:-13000}
       - TINA_GATEWAY_EXTENSION_ORIGINS=${TINA_GATEWAY_EXTENSION_ORIGINS:-}
+      - MEETTINA_EXTENSION_STORE_URL=${MEETTINA_EXTENSION_STORE_URL:-https://chromewebstore.google.com/detail/meettina/fcogeajjhhcadbnamadikkefdfmaaiil}
       - TINA_OPENAI_AUTH_DIR=/var/lib/tina/openai-auth
       - TINA_ADMIN_API_KEY=${ADMIN_TOKEN:-}
       - TINA_BOT_API_KEY=${TINA_BOT_API_KEY:-}

@@ -1,13 +1,14 @@
 "use client";
-/** LandingKnowledgeGraphCard — Interactive cosmic Knowledge Graph card paired beside
- *  LucianAutomationFlow in section#how of TinaLanding.
+/** LandingKnowledgeGraphCard — Interactive Editorial Paper Knowledge Graph card paired beside
+ *  LucianAutomationFlow (#201) in section#how of TinaLanding.
  *  Features:
- *  - 60fps HTML5 Canvas constellation with dual volumetric nebulae, 2-layer parallax starfield,
- *    faint orbital coordinate rings, curved gradient Bézier filaments, animated energy photons,
- *    layered jewel star nodes with double rotating focus rings, and frosted-glass pill labels.
- *  - Full pointer interactivity: drag any individual node (elastic damped spring physics gently
- *    pulls neighbors), drag background to pan the entire constellation, click any node to focus
- *    its 1-hop neighborhood, zoom via HUD buttons or Ctrl/Cmd+Wheel, and reset view cleanly. */
+ *  - Warm editorial paper + architectural dot-grid canvas matching TINA's landing system, with
+ *    delicate blueprint compass rings, curved graphite/teal Bézier edges, animated TINA teal pulse
+ *    beads, ink-outlined entity markers, and collision-checked paper/ink pill labels.
+ *  - Clean 3-zone flex layout (editorial header, unobstructed interactive canvas, docked footer
+ *    inspector + zoom stepper) so HUD chrome never collides with graph nodes.
+ *  - Full pointer interactivity: drag any node (elastic damped spring physics), pan canvas, click
+ *    to focus 1-hop neighborhood, zoom via HUD or Ctrl/Cmd+Wheel, and reset view cleanly. */
 import {
   useCallback,
   useEffect,
@@ -62,12 +63,12 @@ interface CameraState {
 }
 
 const NODE_COLORS: Record<LandingGraphNodeType, string> = {
-  person: "#4be8ff",
-  meeting: "#5ef2c2",
-  organization: "#9ba8ff",
-  task: "#fbbf24",
-  wiki: "#7dd3fc",
-  tag: "#a78bfa",
+  person: "#176b5b",
+  meeting: "#0d9488",
+  organization: "#4f46e5",
+  task: "#d97706",
+  wiki: "#0284c7",
+  tag: "#64748b",
 };
 
 const TYPE_LABELS: Record<"vi" | "en", Record<LandingGraphNodeType, string>> = {
@@ -334,24 +335,6 @@ const GRAPH_EDGES: readonly GraphEdgeDef[] = [
   { from: "linh", to: "tag-eng", kind: "tag", curve: 10 },
 ];
 
-const SPOTLIGHT_TOUR = ["jane", "acme", "intro-call", "q4-sync", "task-sec", "tina-agent"] as const;
-
-const STAR_DUST = Array.from({ length: 84 }, (_, i) => {
-  const a = Math.sin(i * 12.9898) * 43758.5453;
-  const b = Math.sin(i * 78.233) * 24634.6345;
-  const c = Math.sin(i * 39.425) * 18392.1923;
-  const d = Math.sin(i * 53.719) * 12937.3141;
-  return {
-    nx: a - Math.floor(a),
-    ny: b - Math.floor(b),
-    r: 0.45 + (c - Math.floor(c)) * 1.15,
-    alpha: 0.12 + (c - Math.floor(c)) * 0.34,
-    depth: i % 3 === 0 ? 0.34 : 0.14,
-    phase: (d - Math.floor(d)) * Math.PI * 2,
-    tint: i % 5 === 0 ? "196, 181, 253" : i % 3 === 0 ? "110, 231, 183" : "186, 230, 253",
-  };
-});
-
 function hexToRgba(hex: string, alpha: number): string {
   const clean = hex.replace("#", "");
   const r = parseInt(clean.slice(0, 2), 16);
@@ -399,13 +382,13 @@ function createInitialSim(): Map<string, SimNodeState> {
 
 function computeFitCamera(w: number, h: number): CameraState {
   const spanW = 540;
-  const spanH = 264;
-  const availW = Math.max(240, w - 52);
-  const availH = Math.max(180, h - 122);
-  const scale = Math.max(0.58, Math.min(1.16, Math.min(availW / spanW, availH / spanH)));
+  const spanH = 248;
+  const availW = Math.max(240, w - 44);
+  const availH = Math.max(150, h - 42);
+  const scale = Math.max(0.55, Math.min(1.12, Math.min(availW / spanW, availH / spanH)));
   return {
-    tx: w * 0.5 + 10 * scale,
-    ty: h * 0.47,
+    tx: w * 0.5 + 8 * scale,
+    ty: h * 0.48,
     scale,
   };
 }
@@ -415,13 +398,9 @@ function getCardCopy(lang: "vi" | "en") {
     return {
       heading: "Đồ thị tri thức TINA",
       sub: "18 thực thể · Kéo node hoặc di chuyển bản đồ",
-      explore: "Đổi tiêu điểm",
-      reset: "Đặt lại",
-      dragHint: "Kéo node · Kéo nền để di chuyển",
       linksCount: (n: number) => `${n} liên kết`,
       zoomIn: "Phóng to đồ thị",
       zoomOut: "Thu nhỏ đồ thị",
-      resetAria: "Đặt lại vị trí đồ thị tri thức",
       canvasAria: "Đồ thị tri thức tương tác TINA — kéo từng nút hoặc kéo nền để di chuyển bản đồ",
       legend: [
         { type: "person" as const, label: "Người" },
@@ -434,14 +413,10 @@ function getCardCopy(lang: "vi" | "en") {
   }
   return {
     heading: "TINA Knowledge Graph",
-    sub: "18 entities · Drag nodes or pan constellation",
-    explore: "Next focus",
-    reset: "Reset",
-    dragHint: "Drag nodes · Pan canvas",
+    sub: "18 entities · Drag nodes or pan map",
     linksCount: (n: number) => `${n} links`,
     zoomIn: "Zoom in graph",
     zoomOut: "Zoom out graph",
-    resetAria: "Reset knowledge graph layout",
     canvasAria: "Interactive TINA Knowledge Graph — drag individual nodes or pan the canvas",
     legend: [
       { type: "person" as const, label: "People" },
@@ -469,13 +444,12 @@ export function LandingKnowledgeGraphCard({
   const [zoomPct, setZoomPct] = useState<number>(100);
   const [panning, setPanning] = useState<boolean>(false);
   const [draggingNode, setDraggingNode] = useState<boolean>(false);
-  const [hasInteracted, setHasInteracted] = useState<boolean>(false);
 
   const simRef = useRef<Map<string, SimNodeState>>(createInitialSim());
-  const cameraRef = useRef<CameraState>({ tx: 340, ty: 194, scale: 1 });
-  const viewportRef = useRef<{ w: number; h: number }>({ w: 680, h: 388 });
+  const cameraRef = useRef<CameraState>({ tx: 340, ty: 140, scale: 1 });
+  const viewportRef = useRef<{ w: number; h: number }>({ w: 680, h: 274 });
   const alphaRef = useRef<number>(0);
-  const nebulaRef = useRef<{ x: number; y: number }>({ x: 360, y: 196 });
+  const focusAuraRef = useRef<{ x: number; y: number }>({ x: 360, y: 140 });
   const rippleRef = useRef<{ startedAt: number } | null>(null);
 
   const dragNodeRef = useRef<{ id: string; startX: number; startY: number; moved: boolean } | null>(null);
@@ -504,20 +478,6 @@ export function LandingKnowledgeGraphCard({
   const selectedNode = nodeMap.get(selectedId) ?? GRAPH_NODES[0];
   const selectedLinkCount = adjacency.get(selectedNode.id)?.size ?? 0;
 
-  const fitView = useCallback((resetNodes = false) => {
-    if (resetNodes) {
-      simRef.current = createInitialSim();
-      alphaRef.current = 0;
-    }
-    const el = stageRef.current;
-    const w = Math.max(300, el?.clientWidth || viewportRef.current.w || 680);
-    const h = Math.max(280, el?.clientHeight || viewportRef.current.h || 388);
-    viewportRef.current = { w, h };
-    const cam = computeFitCamera(w, h);
-    cameraRef.current = cam;
-    setZoomPct(Math.round(cam.scale * 100));
-  }, []);
-
   const stepZoom = useCallback((factor: number) => {
     const { w, h } = viewportRef.current;
     const cam = cameraRef.current;
@@ -532,16 +492,6 @@ export function LandingKnowledgeGraphCard({
       ty: cy - wy * nextScale,
     };
     setZoomPct(Math.round(nextScale * 100));
-    setHasInteracted(true);
-  }, []);
-
-  const cycleFocus = useCallback(() => {
-    setSelectedId((prev) => {
-      const idx = SPOTLIGHT_TOUR.indexOf(prev as (typeof SPOTLIGHT_TOUR)[number]);
-      return SPOTLIGHT_TOUR[(idx + 1) % SPOTLIGHT_TOUR.length];
-    });
-    rippleRef.current = { startedAt: performance.now() };
-    setHasInteracted(true);
   }, []);
 
   const renderStateRef = useRef({
@@ -571,8 +521,8 @@ export function LandingKnowledgeGraphCard({
     let initializedCamera = false;
 
     const syncSize = () => {
-      const w = Math.max(300, wrap.clientWidth || 680);
-      const h = Math.max(280, wrap.clientHeight || 388);
+      const w = Math.max(280, wrap.clientWidth || 680);
+      const h = Math.max(200, wrap.clientHeight || 274);
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const changed = viewportRef.current.w !== w || viewportRef.current.h !== h;
       viewportRef.current = { w, h };
@@ -580,7 +530,7 @@ export function LandingKnowledgeGraphCard({
         initializedCamera = true;
         const cam = computeFitCamera(w, h);
         cameraRef.current = cam;
-        nebulaRef.current = { x: w * 0.54, y: h * 0.5 };
+        focusAuraRef.current = { x: w * 0.54, y: h * 0.5 };
         setZoomPct(Math.round(cam.scale * 100));
       } else if (changed && !dragNodeRef.current && !panRef.current) {
         const cam = computeFitCamera(w, h);
@@ -709,82 +659,68 @@ export function LandingKnowledgeGraphCard({
 
       const focusPos = screenPos.get(focusId);
       if (focusPos) {
-        nebulaRef.current.x += (focusPos.x - nebulaRef.current.x) * 0.08;
-        nebulaRef.current.y += (focusPos.y - nebulaRef.current.y) * 0.08;
+        focusAuraRef.current.x += (focusPos.x - focusAuraRef.current.x) * 0.09;
+        focusAuraRef.current.y += (focusPos.y - focusAuraRef.current.y) * 0.09;
       }
 
       ctx.save();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      // 1. Deep Obsidian Cosmic Canvas + Multi-Layer Nebulae
-      const baseBg = ctx.createLinearGradient(0, 0, w, h);
-      baseBg.addColorStop(0, "#050812");
-      baseBg.addColorStop(0.52, "#070d1a");
-      baseBg.addColorStop(1, "#04070f");
-      ctx.fillStyle = baseBg;
+      // 1. Clean Editorial Paper Canvas + Subtle Architectural Dot Grid (matches LucianAutomationFlow)
+      ctx.fillStyle = "#ffffff";
       ctx.fillRect(0, 0, w, h);
 
-      // Ambient corner indigo-violet mist
-      const cornerMist = ctx.createRadialGradient(w * 0.14, h * 0.16, 10, w * 0.14, h * 0.16, w * 0.55);
-      cornerMist.addColorStop(0, "rgba(99, 102, 241, 0.13)");
-      cornerMist.addColorStop(0.55, "rgba(30, 41, 90, 0.06)");
-      cornerMist.addColorStop(1, "rgba(5, 8, 18, 0)");
-      ctx.fillStyle = cornerMist;
-      ctx.fillRect(0, 0, w, h);
-
-      // Dynamic volumetric cyan-emerald spotlight following the focused star
+      // Gentle warm-teal tint aura following the focused entity
       const focusDef = nodeMap.get(focusId);
-      const spotlightHex = focusDef ? NODE_COLORS[focusDef.type] : "#4be8ff";
-      const spotR = Math.max(w, h) * 0.44;
+      const spotlightHex = focusDef ? NODE_COLORS[focusDef.type] : "#176b5b";
+      const spotR = Math.max(w, h) * 0.36;
       const spotGrad = ctx.createRadialGradient(
-        nebulaRef.current.x,
-        nebulaRef.current.y,
-        6,
-        nebulaRef.current.x,
-        nebulaRef.current.y,
+        focusAuraRef.current.x,
+        focusAuraRef.current.y,
+        4,
+        focusAuraRef.current.x,
+        focusAuraRef.current.y,
         spotR,
       );
-      spotGrad.addColorStop(0, hexToRgba(spotlightHex, 0.24));
-      spotGrad.addColorStop(0.36, "rgba(22, 118, 134, 0.14)");
-      spotGrad.addColorStop(0.7, "rgba(11, 35, 58, 0.06)");
-      spotGrad.addColorStop(1, "rgba(5, 8, 18, 0)");
+      spotGrad.addColorStop(0, hexToRgba(spotlightHex, 0.085));
+      spotGrad.addColorStop(0.55, "rgba(23, 107, 91, 0.025)");
+      spotGrad.addColorStop(1, "rgba(255, 255, 255, 0)");
       ctx.fillStyle = spotGrad;
       ctx.fillRect(0, 0, w, h);
 
-      // 2. Parallax 2-Layer Cosmic Starfield Dust
-      const panDx = cam.tx - w * 0.5;
-      const panDy = cam.ty - h * 0.5;
-      for (const s of STAR_DUST) {
-        const sx = (((s.nx * w + panDx * s.depth) % w) + w) % w;
-        const sy = (((s.ny * h + panDy * s.depth) % h) + h) % h;
-        const twinkle = reducedMotion ? 0.85 : 0.62 + 0.38 * Math.sin(t * 1.15 + s.phase);
-        ctx.fillStyle = `rgba(${s.tint}, ${(s.alpha * twinkle).toFixed(3)})`;
-        ctx.beginPath();
-        ctx.arc(sx, sy, s.r, 0, Math.PI * 2);
-        ctx.fill();
+      // 2. Subtle Pan-Linked Architectural Dot Matrix (14px pitch matching .u201)
+      const pitch = 14;
+      const offX = ((cam.tx * 0.35) % pitch + pitch) % pitch;
+      const offY = ((cam.ty * 0.35) % pitch + pitch) % pitch;
+      ctx.fillStyle = "rgba(12, 13, 10, 0.095)";
+      for (let gx = offX; gx < w; gx += pitch) {
+        for (let gy = offY; gy < h; gy += pitch) {
+          ctx.fillRect(gx - 0.5, gy - 0.5, 1.15, 1.15);
+        }
       }
 
-      // 3. Subtle Astronomical Orbital Coordinate Rings anchored to graph center
+      // 3. Delicate Blueprint Compass Rings anchored to graph center
       ctx.save();
-      ctx.strokeStyle = "rgba(148, 197, 255, 0.048)";
+      ctx.strokeStyle = "rgba(12, 13, 10, 0.048)";
       ctx.lineWidth = 1;
-      for (const ringR of [92, 168, 248]) {
+      ctx.setLineDash([3, 5]);
+      for (const ringR of [88, 162, 236]) {
         ctx.beginPath();
         ctx.arc(cam.tx, cam.ty, ringR * cam.scale, 0, Math.PI * 2);
         ctx.stroke();
       }
       ctx.restore();
 
-      // Optional shockwave ripple expanding from focused star
+      // Optional ink shockwave ripple expanding from focused entity
       if (rippleRef.current && focusPos && !reducedMotion) {
         const elapsed = (now - rippleRef.current.startedAt) / 1000;
-        if (elapsed < 1.35) {
-          const p = elapsed / 1.35;
+        if (elapsed < 1.15) {
+          const p = elapsed / 1.15;
           const eased = 1 - Math.pow(1 - p, 3);
-          const rr = focusPos.r + eased * 185;
+          const rr = focusPos.r + eased * 150;
           ctx.save();
-          ctx.strokeStyle = hexToRgba(spotlightHex, (1 - p) * 0.55);
-          ctx.lineWidth = 2 * (1 - p) + 0.6;
+          ctx.strokeStyle = hexToRgba(spotlightHex, (1 - p) * 0.42);
+          ctx.lineWidth = 1.8 * (1 - p) + 0.5;
           ctx.beginPath();
           ctx.arc(focusPos.x, focusPos.y, rr, 0, Math.PI * 2);
           ctx.stroke();
@@ -794,7 +730,7 @@ export function LandingKnowledgeGraphCard({
         }
       }
 
-      // 4. Curved Luminous Silk Filaments + Traveling Energy Photons
+      // 4. Architectural Curved Edges + Traveling TINA Teal Pulse Beads
       ctx.lineCap = "round";
       GRAPH_EDGES.forEach((edge, edgeIdx) => {
         const a = screenPos.get(edge.from);
@@ -814,60 +750,62 @@ export function LandingKnowledgeGraphCard({
         if (touchesFocus) {
           const fromDef = nodeMap.get(edge.from);
           const toDef = nodeMap.get(edge.to);
-          const cA = fromDef ? NODE_COLORS[fromDef.type] : "#4be8ff";
-          const cB = toDef ? NODE_COLORS[toDef.type] : "#9ba8ff";
+          const cA = fromDef ? NODE_COLORS[fromDef.type] : "#176b5b";
+          const cB = toDef ? NODE_COLORS[toDef.type] : "#0d9488";
 
-          // Soft outer luminous bloom pass
-          const bloomGrad = ctx.createLinearGradient(a.x, a.y, b.x, b.y);
-          bloomGrad.addColorStop(0, hexToRgba(cA, 0.32));
-          bloomGrad.addColorStop(1, hexToRgba(cB, 0.32));
+          // Subtle soft mint under-wash
           ctx.beginPath();
           ctx.moveTo(a.x, a.y);
           ctx.quadraticCurveTo(cpx, cpy, b.x, b.y);
-          ctx.strokeStyle = bloomGrad;
-          ctx.lineWidth = 5.5;
+          ctx.strokeStyle = hexToRgba(cA, 0.14);
+          ctx.lineWidth = 4.6;
           ctx.stroke();
 
-          // Crisp incandescent core filament pass
+          // Crisp editorial ink edge
           const coreGrad = ctx.createLinearGradient(a.x, a.y, b.x, b.y);
-          coreGrad.addColorStop(0, hexToRgba(cA, 0.96));
-          coreGrad.addColorStop(0.5, "rgba(235, 250, 255, 0.94)");
-          coreGrad.addColorStop(1, hexToRgba(cB, 0.96));
+          coreGrad.addColorStop(0, hexToRgba(cA, 0.92));
+          coreGrad.addColorStop(1, hexToRgba(cB, 0.88));
+          ctx.save();
+          if (edge.kind === "tag") ctx.setLineDash([4, 3]);
           ctx.beginPath();
           ctx.moveTo(a.x, a.y);
           ctx.quadraticCurveTo(cpx, cpy, b.x, b.y);
           ctx.strokeStyle = coreGrad;
-          ctx.lineWidth = 1.85;
+          ctx.lineWidth = 1.7;
           ctx.stroke();
+          ctx.restore();
 
-          // Animated photon pulse travelling along active filament
+          // Animated TINA teal signal bead travelling along active edge
           if (!reducedMotion) {
-            const u = (t * 0.42 + edgeIdx * 0.19) % 1;
+            const u = (t * 0.38 + edgeIdx * 0.19) % 1;
             const inv = 1 - u;
             const px = inv * inv * a.x + 2 * inv * u * cpx + u * u * b.x;
             const py = inv * inv * a.y + 2 * inv * u * cpy + u * u * b.y;
-            const photonGlow = ctx.createRadialGradient(px, py, 0.5, px, py, 7.5);
-            photonGlow.addColorStop(0, "rgba(255, 255, 255, 0.98)");
-            photonGlow.addColorStop(0.45, hexToRgba(cA, 0.65));
-            photonGlow.addColorStop(1, hexToRgba(cA, 0));
-            ctx.fillStyle = photonGlow;
+            ctx.fillStyle = "rgba(110, 231, 183, 0.45)";
             ctx.beginPath();
-            ctx.arc(px, py, 7.5, 0, Math.PI * 2);
+            ctx.arc(px, py, 5.2, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = "#176b5b";
+            ctx.beginPath();
+            ctx.arc(px, py, 2.5, 0, Math.PI * 2);
             ctx.fill();
           }
         } else {
-          // Delicate background web so full network remains graceful and readable
+          // Fine warm graphite background web
+          ctx.save();
+          if (edge.kind === "tag") ctx.setLineDash([2.5, 3.5]);
           ctx.beginPath();
           ctx.moveTo(a.x, a.y);
           ctx.quadraticCurveTo(cpx, cpy, b.x, b.y);
           ctx.strokeStyle =
-            edge.kind === "tag" ? "rgba(167, 139, 250, 0.095)" : "rgba(125, 211, 252, 0.11)";
-          ctx.lineWidth = 0.85;
+            edge.kind === "tag" ? "rgba(12, 13, 10, 0.085)" : "rgba(12, 13, 10, 0.12)";
+          ctx.lineWidth = 1;
           ctx.stroke();
+          ctx.restore();
         }
       });
 
-      // 5. Layered Jewel Star Nodes (inactive first, then active 1-hop cluster on top)
+      // 5. Crisp Ink-Outlined Editorial Nodes (inactive first, active 1-hop cluster on top)
       const orderedNodes = [...GRAPH_NODES].sort((a, b) => {
         const rank = (id: string) => (id === focusId ? 3 : focusNeighbors.has(id) ? 2 : 1);
         return rank(a.id) - rank(b.id);
@@ -879,86 +817,70 @@ export function LandingKnowledgeGraphCard({
         const isFocus = def.id === focusId;
         const isNeighbor = focusNeighbors.has(def.id);
         const color = NODE_COLORS[def.type];
+        const drawR = isFocus ? Math.max(8, pos.r * 0.96) : isNeighbor ? Math.max(6.2, pos.r * 0.8) : Math.max(4.4, pos.r * 0.62);
 
         if (isNeighbor) {
-          // Volumetric multi-stop bloom aura
-          const haloMult = isFocus ? 4.4 : 3.25;
-          const haloR = pos.r * haloMult;
-          const halo = ctx.createRadialGradient(pos.x, pos.y, pos.r * 0.25, pos.x, pos.y, haloR);
-          halo.addColorStop(0, hexToRgba(color, isFocus ? 0.62 : 0.44));
-          halo.addColorStop(0.42, hexToRgba(color, isFocus ? 0.22 : 0.14));
-          halo.addColorStop(1, hexToRgba(color, 0));
-          ctx.fillStyle = halo;
+          // Soft editorial tint halo
+          ctx.fillStyle = hexToRgba(color, isFocus ? 0.14 : 0.09);
           ctx.beginPath();
-          ctx.arc(pos.x, pos.y, haloR, 0, Math.PI * 2);
+          ctx.arc(pos.x, pos.y, drawR + (isFocus ? 7.5 : 4.2), 0, Math.PI * 2);
           ctx.fill();
 
-          // 3D specular jewel star sphere
-          const bodyGrad = ctx.createRadialGradient(
-            pos.x - pos.r * 0.28,
-            pos.y - pos.r * 0.28,
-            pos.r * 0.1,
-            pos.x,
-            pos.y,
-            pos.r,
-          );
-          bodyGrad.addColorStop(0, "#ffffff");
-          bodyGrad.addColorStop(0.48, color);
-          bodyGrad.addColorStop(1, hexToRgba(color, 0.78));
-          ctx.fillStyle = bodyGrad;
+          // Crisp white knock-out cushion so edges never clash with node rim
+          ctx.fillStyle = "#ffffff";
           ctx.beginPath();
-          ctx.arc(pos.x, pos.y, pos.r, 0, Math.PI * 2);
+          ctx.arc(pos.x, pos.y, drawR + 2, 0, Math.PI * 2);
           ctx.fill();
 
-          // Incandescent crisp star core
-          ctx.fillStyle = isFocus ? "#ffffff" : "rgba(255, 255, 255, 0.92)";
+          // Solid editorial marker fill + crisp ink outline
+          ctx.fillStyle = color;
           ctx.beginPath();
-          ctx.arc(pos.x, pos.y, Math.max(2.1, pos.r * (isFocus ? 0.48 : 0.38)), 0, Math.PI * 2);
+          ctx.arc(pos.x, pos.y, drawR, 0, Math.PI * 2);
           ctx.fill();
 
-          // Double telemetry ring on the focused star
+          ctx.strokeStyle = isFocus ? "#0c0d0a" : "rgba(12, 13, 10, 0.78)";
+          ctx.lineWidth = isFocus ? 1.8 : 1.25;
+          ctx.stroke();
+
+          // Clean white center pip on active nodes
+          ctx.fillStyle = "#ffffff";
+          ctx.beginPath();
+          ctx.arc(pos.x, pos.y, Math.max(2, drawR * (isFocus ? 0.34 : 0.28)), 0, Math.PI * 2);
+          ctx.fill();
+
+          // Subtle rotating blueprint focus ring on the selected entity
           if (isFocus) {
-            const pulse = reducedMotion ? 0 : Math.sin(t * 2.4) * 1.1;
-            ctx.strokeStyle = "rgba(224, 249, 255, 0.92)";
-            ctx.lineWidth = 1.65;
-            ctx.beginPath();
-            ctx.arc(pos.x, pos.y, pos.r + 4.8 + pulse * 0.45, 0, Math.PI * 2);
-            ctx.stroke();
-
+            const pulse = reducedMotion ? 0 : Math.sin(t * 2.2) * 0.85;
             ctx.save();
             ctx.translate(pos.x, pos.y);
-            ctx.rotate(t * 0.35);
-            ctx.setLineDash([4, 5]);
-            ctx.strokeStyle = hexToRgba(color, 0.56);
+            ctx.rotate(t * 0.28);
+            ctx.setLineDash([4, 4]);
+            ctx.strokeStyle = "rgba(12, 13, 10, 0.42)";
             ctx.lineWidth = 1.15;
             ctx.beginPath();
-            ctx.arc(0, 0, pos.r + 10.5 + pulse * 0.6, 0, Math.PI * 2);
+            ctx.arc(0, 0, drawR + 6.5 + pulse * 0.5, 0, Math.PI * 2);
             ctx.stroke();
             ctx.restore();
           }
         } else {
-          // Distant star (soft subtle presence, still immediately clickable/draggable)
-          const faintHalo = ctx.createRadialGradient(pos.x, pos.y, 1, pos.x, pos.y, pos.r * 2.1);
-          faintHalo.addColorStop(0, hexToRgba(color, 0.2));
-          faintHalo.addColorStop(1, hexToRgba(color, 0));
-          ctx.fillStyle = faintHalo;
+          // Quiet background entity (paper-filled with crisp subtle colored outline)
+          ctx.fillStyle = "#ffffff";
           ctx.beginPath();
-          ctx.arc(pos.x, pos.y, pos.r * 2.1, 0, Math.PI * 2);
+          ctx.arc(pos.x, pos.y, drawR + 1, 0, Math.PI * 2);
           ctx.fill();
 
-          ctx.fillStyle = hexToRgba(color, 0.34);
+          ctx.fillStyle = hexToRgba(color, 0.22);
           ctx.beginPath();
-          ctx.arc(pos.x, pos.y, Math.max(3.4, pos.r * 0.72), 0, Math.PI * 2);
+          ctx.arc(pos.x, pos.y, drawR, 0, Math.PI * 2);
           ctx.fill();
 
-          ctx.fillStyle = "rgba(226, 242, 255, 0.38)";
-          ctx.beginPath();
-          ctx.arc(pos.x, pos.y, Math.max(1.1, pos.r * 0.24), 0, Math.PI * 2);
-          ctx.fill();
+          ctx.strokeStyle = hexToRgba(color, 0.56);
+          ctx.lineWidth = 1.1;
+          ctx.stroke();
         }
       }
 
-      // 6. Frosted Glass Pill Labels (collision-checked, high-priority active labels always sharp)
+      // 6. Crisp Editorial Paper & Ink Pill Labels (collision-checked)
       const placedBoxes: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
       const labelOrder = [...GRAPH_NODES].sort((a, b) => {
         const score = (n: GraphNodeDef) =>
@@ -974,20 +896,18 @@ export function LandingKnowledgeGraphCard({
         if (!pos) continue;
         const isFocus = def.id === focusId;
         const isNeighbor = focusNeighbors.has(def.id);
-        // Keep labels strictly inside safe HUD bounds so none ever collide with bottom inspector/legend
-        const bottomSafe = isNeighbor ? h - 62 : h - 78;
-        if (pos.x < 16 || pos.x > w - 16 || pos.y < 54 || pos.y > bottomSafe) continue;
+        if (pos.x < 14 || pos.x > w - 14 || pos.y < 10 || pos.y > h - 22) continue;
         const label = st.lang === "vi" ? def.labelVi : def.labelEn;
-        const fontSize = isFocus ? 12 : isNeighbor ? 11 : 10;
-        ctx.font = `${isFocus ? 700 : isNeighbor ? 600 : 500} ${fontSize}px "Inter", system-ui, -apple-system, sans-serif`;
+        const fontSize = isFocus ? 11.5 : isNeighbor ? 10.5 : 9.8;
+        ctx.font = `${isFocus ? 700 : isNeighbor ? 650 : 500} ${fontSize}px "Inter", system-ui, -apple-system, sans-serif`;
 
         const textW = ctx.measureText(label).width;
-        const dotSpace = isFocus ? 11 : 0;
-        const padX = isNeighbor ? 8 : 6;
+        const dotSpace = isNeighbor ? 10 : 0;
+        const padX = isNeighbor ? 8 : 5;
         const pillW = textW + padX * 2 + dotSpace;
-        const pillH = isFocus ? 22 : isNeighbor ? 20 : 17;
-        const lx = pos.x - pillW / 2;
-        const ly = pos.y + pos.r + (isFocus ? 13 : 7);
+        const pillH = isFocus ? 22 : isNeighbor ? 20 : 16;
+        const lx = Math.max(8, Math.min(w - pillW - 8, pos.x - pillW / 2));
+        const ly = pos.y + pos.r + (isFocus ? 10 : 6);
 
         const box = { x1: lx - 2, y1: ly - 2, x2: lx + pillW + 2, y2: ly + pillH + 2 };
         if (!isFocus) {
@@ -999,26 +919,29 @@ export function LandingKnowledgeGraphCard({
         placedBoxes.push(box);
 
         if (isNeighbor) {
-          drawRoundedRect(ctx, lx, ly, pillW, pillH, 999);
-          ctx.fillStyle = isFocus ? "rgba(7, 15, 29, 0.9)" : "rgba(7, 13, 25, 0.78)";
+          // Subtle tactile editorial shadow under active pills
+          ctx.save();
+          drawRoundedRect(ctx, lx, ly + 1.5, pillW, pillH, 999);
+          ctx.fillStyle = isFocus ? "rgba(12, 13, 10, 0.22)" : "rgba(12, 13, 10, 0.08)";
           ctx.fill();
-          ctx.strokeStyle = isFocus
-            ? hexToRgba(NODE_COLORS[def.type], 0.65)
-            : "rgba(186, 230, 253, 0.16)";
-          ctx.lineWidth = isFocus ? 1.15 : 0.85;
+          ctx.restore();
+
+          drawRoundedRect(ctx, lx, ly, pillW, pillH, 999);
+          ctx.fillStyle = isFocus ? "#0c0d0a" : "#ffffff";
+          ctx.fill();
+          ctx.strokeStyle = isFocus ? "#0c0d0a" : "rgba(12, 13, 10, 0.22)";
+          ctx.lineWidth = isFocus ? 1.2 : 1;
           ctx.stroke();
 
-          if (isFocus) {
-            ctx.fillStyle = NODE_COLORS[def.type];
-            ctx.beginPath();
-            ctx.arc(lx + padX + 3, ly + pillH / 2, 3, 0, Math.PI * 2);
-            ctx.fill();
-          }
+          ctx.fillStyle = isFocus ? "#6ee7b7" : NODE_COLORS[def.type];
+          ctx.beginPath();
+          ctx.arc(lx + padX + 2.5, ly + pillH / 2, 2.7, 0, Math.PI * 2);
+          ctx.fill();
 
-          ctx.fillStyle = isFocus ? "#f8fafc" : "rgba(235, 245, 255, 0.94)";
+          ctx.fillStyle = isFocus ? "#ffffff" : "#0c0d0a";
           ctx.fillText(label, lx + padX + dotSpace, ly + pillH / 2 + 0.5);
         } else {
-          ctx.fillStyle = "rgba(186, 210, 236, 0.34)";
+          ctx.fillStyle = "rgba(47, 49, 43, 0.55)";
           ctx.fillText(label, lx + padX, ly + pillH / 2 + 0.5);
         }
       }
@@ -1063,7 +986,6 @@ export function LandingKnowledgeGraphCard({
     const { x, y } = localPoint(e);
     const hitId = hitTest(x, y);
     e.currentTarget.setPointerCapture?.(e.pointerId);
-    setHasInteracted(true);
 
     if (hitId) {
       const sn = simRef.current.get(hitId);
@@ -1159,7 +1081,6 @@ export function LandingKnowledgeGraphCard({
       ty: y - wy * nextScale,
     };
     setZoomPct(Math.round(nextScale * 100));
-    setHasInteracted(true);
   };
 
   const selectedLabel = lang === "vi" ? selectedNode.labelVi : selectedNode.labelEn;
@@ -1178,37 +1099,6 @@ export function LandingKnowledgeGraphCard({
           <b>{copy.heading}</b>
           <small>{copy.sub}</small>
         </div>
-
-        <div className="tina-kg-actions">
-          <button type="button" className="tina-kg-btn tina-kg-btn-accent" onClick={cycleFocus}>
-            <svg viewBox="0 0 14 14" aria-hidden="true">
-              <circle cx="7" cy="7" r="2.2" fill="currentColor" />
-              <circle cx="7" cy="7" r="5.3" fill="none" stroke="currentColor" strokeWidth="1.35" strokeDasharray="2.5 2.2" />
-            </svg>
-            <span>{copy.explore}</span>
-          </button>
-          <button
-            type="button"
-            className="tina-kg-btn"
-            aria-label={copy.resetAria}
-            onClick={() => {
-              setSelectedId("jane");
-              fitView(true);
-            }}
-          >
-            <svg viewBox="0 0 14 14" aria-hidden="true">
-              <path
-                d="M11.3 7a4.3 4.3 0 1 1-1.2-3M11.3 2.7v2.6H8.7"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.4"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-            <span>{copy.reset}</span>
-          </button>
-        </div>
       </div>
 
       <div ref={stageRef} className="tina-kg-stage">
@@ -1226,17 +1116,24 @@ export function LandingKnowledgeGraphCard({
         />
       </div>
 
-      <div className="tina-kg-hud-bottom">
+      <div className="tina-kg-dock">
         <div className="tina-kg-inspector" role="status" aria-live="polite">
           <span
             className="tina-kg-orb"
-            style={{ background: selectedColor, boxShadow: `0 0 10px ${selectedColor}` }}
+            style={{ background: selectedColor }}
             aria-hidden="true"
           />
           <div className="tina-kg-inspector-body">
             <div className="tina-kg-inspector-top">
               <strong>{selectedLabel}</strong>
-              <span className="tina-kg-badge" style={{ color: selectedColor, borderColor: hexToRgba(selectedColor, 0.36) }}>
+              <span
+                className="tina-kg-badge"
+                style={{
+                  color: selectedColor,
+                  background: hexToRgba(selectedColor, 0.1),
+                  borderColor: hexToRgba(selectedColor, 0.28),
+                }}
+              >
                 {selectedTypeLabel}
               </span>
               <span className="tina-kg-links">{copy.linksCount(selectedLinkCount)}</span>
@@ -1278,22 +1175,6 @@ export function LandingKnowledgeGraphCard({
           </div>
         </div>
       </div>
-
-      {!hasInteracted && (
-        <div className="tina-kg-hint" aria-hidden="true">
-          <svg viewBox="0 0 14 14">
-            <path
-              d="M7 1.5v11M1.5 7h11M7 1.5L5.2 3.3M7 1.5l1.8 1.8M7 12.5l-1.8-1.8M7 12.5l1.8-1.8M1.5 7l1.8-1.8M1.5 7l1.8 1.8M12.5 7l-1.8-1.8M12.5 7l-1.8 1.8"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.25"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
-          <span>{copy.dragHint}</span>
-        </div>
-      )}
     </div>
   );
 }

@@ -1,5 +1,5 @@
-/* LandingKnowledgeGraphCard — Interactive Cosmic Knowledge Graph showcase card
- * Paired side-by-side with LucianAutomationFlow (#201) in section#how of TinaLanding. */
+/* LandingKnowledgeGraphCard — Interactive Editorial Paper Knowledge Map
+ * Visual twin of LucianAutomationFlow (#201) and LucianBentoGrid (#214) in TinaLanding. */
 
 .tina-kg-card {
   position: relative;
@@ -7,29 +7,72 @@
   height: 388px;
   border-radius: 26px;
   overflow: hidden;
-  background: #050812;
+  background: #ffffff;
   box-shadow: 0 0 0 1.5px #0c0d0a, 5px 5px 0 #0c0d0a;
-  color: #f4f8ff;
+  color: #0c0d0a;
   isolation: isolate;
   user-select: none;
   -webkit-user-select: none;
+  display: flex;
+  flex-direction: column;
 }
 
-/* Subtle luminous top-edge rim sheen */
-.tina-kg-card::after {
+/* Editorial header bar — mirrors .u201-hd on the sibling Automation Flow card */
+.tina-kg-hd {
+  flex: none;
+  padding: 13px 16px 12px 18px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: #ffffff;
+  border-bottom: 1px solid rgba(12, 13, 10, 0.09);
+  z-index: 2;
+}
+
+.tina-kg-title {
+  margin-right: auto;
+  min-width: 0;
+}
+
+.tina-kg-title b {
+  display: block;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: #0c0d0a;
+  line-height: 1.2;
+}
+
+.tina-kg-title small {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #5a584f;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tina-kg-title small::before {
   content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  pointer-events: none;
-  box-shadow: inset 0 1px 0 rgba(165, 243, 252, 0.16), inset 0 0 0 1px rgba(148, 197, 255, 0.08);
-  z-index: 4;
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #10b981;
 }
 
+/* Dedicated unobstructed interactive canvas viewport */
 .tina-kg-stage {
-  position: absolute;
-  inset: 0;
-  z-index: 1;
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+  background: #ffffff;
 }
 
 .tina-kg-canvas {
@@ -48,178 +91,25 @@
   cursor: grabbing;
 }
 
-/* Floating translucent header overlay (mirrors .u201-hd structure) */
-.tina-kg-hd {
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 0;
-  padding: 15px 16px 20px 18px;
+/* Docked warm-paper footer strip: active entity inspector (left) + legend & zoom (right) */
+.tina-kg-dock {
+  flex: none;
+  padding: 9px 14px 10px 16px;
+  background: #f6f3eb;
+  border-top: 1px solid rgba(12, 13, 10, 0.1);
   display: flex;
   align-items: center;
-  gap: 10px;
-  z-index: 3;
-  background: linear-gradient(180deg, rgba(5, 8, 18, 0.86) 0%, rgba(5, 8, 18, 0.42) 65%, rgba(5, 8, 18, 0) 100%);
-  pointer-events: none;
-}
-
-.tina-kg-title {
-  margin-right: auto;
-  min-width: 0;
-}
-
-.tina-kg-title b {
-  display: block;
-  font-size: 14px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-  color: #f8fbff;
-  line-height: 1.25;
-}
-
-.tina-kg-title small {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 2px;
-  font-size: 11px;
-  font-weight: 600;
-  color: rgba(196, 218, 242, 0.72);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.tina-kg-title small::before {
-  content: "";
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #4be8ff;
-  box-shadow: 0 0 8px rgba(75, 232, 255, 0.9);
-}
-
-.tina-kg-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  pointer-events: auto;
-}
-
-.tina-kg-card button.tina-kg-btn {
-  min-height: 44px;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 30px;
-  padding: 0 11px 0 9px;
-  border: 1px solid rgba(186, 230, 253, 0.2);
-  border-radius: 999px;
-  background: rgba(11, 20, 38, 0.72);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-  color: #e6f2ff;
-  font-family: inherit;
-  font-size: 11.5px;
-  font-weight: 700;
-  line-height: 1;
-  letter-spacing: -0.01em;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
-}
-
-.tina-kg-card button.tina-kg-btn:hover {
-  background: rgba(20, 35, 62, 0.88);
-  border-color: rgba(125, 211, 252, 0.45);
-  transform: translateY(-1px);
-}
-
-.tina-kg-card button.tina-kg-btn:active {
-  transform: translateY(0);
-}
-
-.tina-kg-card button.tina-kg-btn:focus-visible {
-  outline: 2px solid #4be8ff;
-  outline-offset: 2px;
-}
-
-.tina-kg-card button.tina-kg-btn svg {
-  width: 12px;
-  height: 12px;
-  flex: none;
-}
-
-.tina-kg-card button.tina-kg-btn-accent {
-  border-color: rgba(75, 232, 255, 0.42);
-  background: rgba(13, 44, 62, 0.78);
-  color: #8ef5ff;
-}
-
-.tina-kg-card button.tina-kg-btn-accent:hover {
-  background: rgba(18, 62, 84, 0.92);
-  border-color: rgba(94, 242, 194, 0.65);
-  color: #d7fff8;
-}
-
-/* Floating top-right drag hint pill (fades gracefully once user interacts) */
-.tina-kg-hint {
-  position: absolute;
-  right: 16px;
-  top: 56px;
-  z-index: 3;
-  pointer-events: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  border: 1px solid rgba(148, 197, 255, 0.18);
-  background: rgba(7, 13, 27, 0.66);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  color: rgba(206, 228, 252, 0.78);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.01em;
-}
-
-.tina-kg-hint svg {
-  width: 11px;
-  height: 11px;
-  color: #5ef2c2;
-  flex: none;
-}
-
-/* Bottom floating glass HUD: Inspector chip (left) + Legend & Zoom controls (right) */
-.tina-kg-hud-bottom {
-  position: absolute;
-  left: 14px;
-  right: 14px;
-  bottom: 12px;
-  z-index: 3;
-  display: flex;
-  align-items: flex-end;
   justify-content: space-between;
-  gap: 10px;
-  pointer-events: none;
+  gap: 12px;
+  z-index: 2;
 }
 
 .tina-kg-inspector {
-  pointer-events: auto;
   display: flex;
   align-items: center;
   gap: 9px;
   min-width: 0;
-  max-width: 340px;
-  padding: 7px 11px;
-  border-radius: 14px;
-  border: 1px solid rgba(186, 230, 253, 0.16);
-  background: rgba(6, 12, 24, 0.78);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  box-shadow: 0 10px 24px -12px rgba(0, 0, 0, 0.85);
+  flex: 1 1 auto;
 }
 
 .tina-kg-orb {
@@ -227,6 +117,7 @@
   width: 9px;
   height: 9px;
   border-radius: 50%;
+  box-shadow: 0 0 0 2px #ffffff, 0 0 0 3px rgba(12, 13, 10, 0.14);
 }
 
 .tina-kg-inspector-body {
@@ -241,41 +132,47 @@
 }
 
 .tina-kg-inspector-top strong {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 700;
-  color: #f8fafc;
-  overflow-wrap: anywhere;
+  color: #0c0d0a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .tina-kg-badge {
   flex: none;
   padding: 1px 6px;
   border-radius: 999px;
-  border: 1px solid rgba(75, 232, 255, 0.35);
-  background: rgba(255, 255, 255, 0.04);
-  font-size: 11px;
+  border: 1px solid rgba(23, 107, 91, 0.28);
+  font-family: var(--lp-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 10px;
   font-weight: 700;
-  line-height: 1.4;
+  line-height: 1.45;
+  white-space: nowrap;
 }
 
 .tina-kg-links {
   flex: none;
-  font-size: 11px;
+  font-family: var(--lp-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 10.5px;
   font-weight: 600;
-  color: rgba(186, 210, 236, 0.68);
+  color: #5a584f;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .tina-kg-meta {
-  margin: 2px 0 0;
+  margin: 1px 0 0;
   font-size: 11px;
-  line-height: 1.35;
-  color: rgba(196, 218, 242, 0.72);
-  overflow-wrap: anywhere;
+  line-height: 1.3;
+  color: #5a584f;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .tina-kg-controls {
-  pointer-events: auto;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -285,22 +182,20 @@
 .tina-kg-legend {
   display: inline-flex;
   align-items: center;
-  gap: 9px;
-  padding: 6px 10px;
+  gap: 8px;
+  padding: 4px 10px;
   border-radius: 999px;
-  border: 1px solid rgba(186, 230, 253, 0.13);
-  background: rgba(6, 12, 24, 0.72);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  background: #ffffff;
+  box-shadow: inset 0 0 0 1px rgba(12, 13, 10, 0.11);
 }
 
 .tina-kg-legend-item {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
-  color: rgba(214, 230, 248, 0.78);
+  color: #3f4039;
   white-space: nowrap;
 }
 
@@ -314,23 +209,21 @@
 .tina-kg-zoom {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  padding: 3px;
+  gap: 1px;
+  padding: 2px;
   border-radius: 999px;
-  border: 1px solid rgba(186, 230, 253, 0.18);
-  background: rgba(6, 12, 24, 0.8);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  background: #ffffff;
+  box-shadow: inset 0 0 0 1px rgba(12, 13, 10, 0.15);
 }
 
 .tina-kg-card button.tina-kg-zbtn {
-  width: 44px;
-  height: 44px;
+  width: 26px;
+  height: 26px;
   padding: 0;
   border: 0;
   border-radius: 50%;
   background: transparent;
-  color: #e2f1ff;
+  color: #0c0d0a;
   font-family: inherit;
   font-size: 13px;
   font-weight: 700;
@@ -338,29 +231,30 @@
   display: grid;
   place-items: center;
   cursor: pointer;
-  transition: background 0.14s ease, color 0.14s ease;
+  transition: background-color 0.14s ease, color 0.14s ease;
 }
 
 .tina-kg-card button.tina-kg-zbtn:hover {
-  background: rgba(75, 232, 255, 0.18);
-  color: #ffffff;
+  background: rgba(23, 107, 91, 0.12);
+  color: #176b5b;
 }
 
 .tina-kg-card button.tina-kg-zbtn:focus-visible {
-  outline: 2px solid #4be8ff;
+  outline: 2px solid #176b5b;
   outline-offset: 1px;
 }
 
 .tina-kg-zval {
-  min-width: 36px;
+  min-width: 34px;
   text-align: center;
-  font-size: 11px;
+  font-family: var(--lp-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 10.5px;
   font-weight: 700;
-  color: rgba(214, 232, 250, 0.82);
+  color: #2f312b;
   font-variant-numeric: tabular-nums;
 }
 
-@media (max-width: 1120px) {
+@media (max-width: 1180px) {
   .tina-kg-legend {
     display: none;
   }
@@ -373,17 +267,15 @@
   .tina-kg-title small {
     display: none;
   }
-  .tina-kg-hint {
-    top: 52px;
+  .tina-kg-dock {
+    padding: 8px 12px;
   }
-  .tina-kg-hud-bottom {
-    flex-wrap: wrap;
-    justify-content: flex-end;
+  .tina-kg-meta {
+    display: none;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .tina-kg-btn,
   .tina-kg-zbtn {
     transition: none;
   }

@@ -4,6 +4,7 @@
  *  transcription, "Tina ơi" Voice TTS with source citations, Google Meet Chrome Extension
  *  spotlight, interactive cel-animated Hero scene, and private-infrastructure governance. */
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { ExtensionProductPreview, type ExtPreviewTab } from "./ExtensionProductPreview";
 import { HeroMeetingScene } from "./HeroMeetingScene";
 import { WebIcon } from "./Icons";
 import { LandingKnowledgeGraphCard } from "./LandingKnowledgeGraphCard";
@@ -36,8 +37,6 @@ export interface TinaLandingProps {
   microsoftIcon: ReactNode;
 }
 
-type ExtPreviewTab = "bilingual" | "catchup" | "ask";
-
 export function TinaLanding({
   claiming,
   providers,
@@ -58,8 +57,6 @@ export function TinaLanding({
   const [scrollPct, setScrollPct] = useState(0);
   const [menuOpen, setMenuOpen] = useState(false);
   const [tickerPaused, setTickerPaused] = useState(false);
-  const [activeLine, setActiveLine] = useState(2);
-  const [transcriptPaused, setTranscriptPaused] = useState(false);
   const [extTab, setExtTab] = useState<ExtPreviewTab>("bilingual");
   const [wikiSaved, setWikiSaved] = useState(false);
   const [openFaq, setOpenFaq] = useState<number | null>(0);
@@ -69,8 +66,6 @@ export function TinaLanding({
   const copy = LANDING_COPY[lang];
   const hasOAuth = providers.google || providers.microsoft;
   const tickerAction = tickerPaused ? copy.ticker.resume : copy.ticker.pause;
-  const transcriptLineCount = copy.live.lines.length;
-  const transcriptAction = transcriptPaused ? copy.live.resume : copy.live.pause;
 
   useEffect(() => {
     try {
@@ -110,17 +105,6 @@ export function TinaLanding({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [menuOpen]);
-
-  useEffect(() => {
-    if (transcriptPaused) return;
-    const motion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
-    const timer = window.setInterval(() => {
-      if (!motion?.matches) {
-        setActiveLine((cur) => (cur + 1) % transcriptLineCount);
-      }
-    }, 3000);
-    return () => window.clearInterval(timer);
-  }, [transcriptLineCount, transcriptPaused]);
 
   const triggerPrimarySignIn = () => {
     if (providers.google) {
@@ -162,7 +146,6 @@ export function TinaLanding({
             </a>
 
             <div className={styles.navLinks}>
-              <a href="#transcription">{copy.nav.live}</a>
               <a href="#extension">{copy.nav.extension}</a>
               <a href="#how">{copy.nav.how}</a>
               <a href="#use-cases">{copy.nav.useCases}</a>
@@ -215,7 +198,6 @@ export function TinaLanding({
 
         {menuOpen && (
           <nav className={styles.mobileMenu} aria-label="Mobile navigation">
-            <a href="#transcription" onClick={() => setMenuOpen(false)}>{copy.nav.live}</a>
             <a href="#extension" onClick={() => setMenuOpen(false)}>{copy.nav.extension}</a>
             <a href="#how" onClick={() => setMenuOpen(false)}>{copy.nav.how}</a>
             <a href="#use-cases" onClick={() => setMenuOpen(false)}>{copy.nav.useCases}</a>
@@ -296,7 +278,7 @@ export function TinaLanding({
                       </button>
                     )}
 
-                    <a className={styles.buttonPlain} href="#transcription">
+                    <a className={styles.buttonPlain} href="#extension">
                       <span>{copy.hero.secondaryCta}</span>
                       <span aria-hidden="true">↓</span>
                     </a>
@@ -378,75 +360,7 @@ export function TinaLanding({
           </button>
         </div>
 
-        {/* 01 · LIVE IN-CALL TRANSCRIPT & VOICE AGENT (moved up right after Hero!) */}
-        <section className={styles.homeSection} id="transcription">
-          <div className={styles.container}>
-            <div className={styles.sectionHead}>
-              <span className={styles.sectionLabel}>{copy.live.label}</span>
-              <h2 className={styles.sectionTitle}>
-                {copy.live.titleLead}
-                {copy.live.titleSerif}
-              </h2>
-              <p className={styles.sectionSub}>{copy.live.sub}</p>
-            </div>
-
-            <figure className={styles.transcriptShell}>
-              <figcaption className={styles.transcriptTop}>
-                <span className={styles.transcriptTitle}>{copy.live.shellTitle}</span>
-                <span className={styles.transcriptSample}>{copy.scene.demo}</span>
-                <button
-                  type="button"
-                  className={styles.transcriptToggle}
-                  aria-label={transcriptAction}
-                  title={transcriptAction}
-                  onClick={() => setTranscriptPaused((paused) => !paused)}
-                >
-                  <WebIcon name={transcriptPaused ? "play" : "pause"} size={16} />
-                </button>
-              </figcaption>
-              <div className={styles.transcriptColumns} aria-hidden="true">
-                <span>{copy.live.columns.speaker}</span>
-                <span>{copy.live.columns.original}</span>
-                <span>{copy.live.columns.translation}</span>
-              </div>
-              <ol className={styles.transcriptLines} role="list">
-                {copy.live.lines.map((row, idx) => (
-                  <li
-                    key={row.time}
-                    className={styles.transcriptLine}
-                    data-agent={row.isAgent || undefined}
-                    data-current={idx === activeLine || undefined}
-                  >
-                    <div className={styles.transcriptSpeaker}>
-                      <time className={styles.txTime} dateTime={row.time}>{row.time}</time>
-                      <strong>{row.speaker}</strong>
-                      {row.role && <span>{row.role}</span>}
-                    </div>
-                    {row.isAgent ? (
-                      <div className={styles.transcriptReply}>
-                        <p className={styles.txPrimary}><q>{row.primary}</q></p>
-                        <p className={styles.txSources}>{row.secondary}</p>
-                        <span className={styles.voiceBadge}>{copy.live.voiceReply}</span>
-                      </div>
-                    ) : (
-                      <>
-                        <p className={styles.txPrimary} lang={row.originalLang}><q>{row.primary}</q></p>
-                        <p className={styles.txSecondary} lang={row.originalLang === "en" ? "vi" : "en"}>{row.secondary}</p>
-                      </>
-                    )}
-                  </li>
-                ))}
-              </ol>
-              <ul className={styles.transcriptFoot}>
-                {copy.live.bullets.map((bullet) => (
-                  <li key={bullet}>{bullet}</li>
-                ))}
-              </ul>
-            </figure>
-          </div>
-        </section>
-
-        {/* 02 · TINA CHROME EXTENSION SPOTLIGHT */}
+        {/* 01 · TINA CHROME EXTENSION SPOTLIGHT */}
         <section className={`${styles.homeSection} ${styles.homeSectionTinted}`} id="extension">
           <div className={styles.squiggle} aria-hidden="true" />
           <div className={styles.container}>
@@ -472,89 +386,13 @@ export function TinaLanding({
                 ))}
               </div>
 
-              <div className={styles.extPreview} aria-label="TINA Chrome Extension interactive preview">
-                <div className={styles.extPreviewTop}>
-                  <span className={styles.extPreviewDots} aria-hidden="true">
-                    <i />
-                    <i />
-                    <i />
-                  </span>
-                  <span className={styles.extPreviewUrl}>{copy.scene.demo}</span>
-                </div>
-
-                <div className={styles.extTabBar} role="tablist" aria-label="Chrome Extension features">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={extTab === "bilingual"}
-                    className={`${styles.extTab} ${extTab === "bilingual" ? styles.extTabActive : ""}`}
-                    onClick={() => setExtTab("bilingual")}
-                  >
-                    {copy.extension.tabs.bilingual}
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={extTab === "catchup"}
-                    className={`${styles.extTab} ${extTab === "catchup" ? styles.extTabActive : ""}`}
-                    onClick={() => setExtTab("catchup")}
-                  >
-                    {copy.extension.tabs.catchup}
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={extTab === "ask"}
-                    className={`${styles.extTab} ${extTab === "ask" ? styles.extTabActive : ""}`}
-                    onClick={() => setExtTab("ask")}
-                  >
-                    {copy.extension.tabs.ask}
-                  </button>
-                </div>
-
-                <div className={styles.extBody} role="tabpanel">
-                  {extTab === "bilingual" &&
-                    copy.extension.bilingualRows.map((row) => (
-                      <div key={row.time} className={styles.extRow}>
-                        <div className={styles.extRowMeta}>
-                          <span>{row.speaker}</span>
-                          <span>{row.time}</span>
-                        </div>
-                        <p className={styles.extRowVi}>{row.vi}</p>
-                        <p className={styles.extRowEn}>{row.en}</p>
-                      </div>
-                    ))}
-
-                  {extTab === "catchup" && (
-                    <>
-                      <span className={styles.extCatchupTag}>{copy.extension.catchupWindow}</span>
-                      <p className={styles.extCatchupLead}>{copy.extension.catchupSummary}</p>
-                      <ul className={styles.extCatchupList}>
-                        {copy.extension.catchupBullets.map((item) => (
-                          <li key={item}>{item}</li>
-                        ))}
-                      </ul>
-                    </>
-                  )}
-
-                  {extTab === "ask" && (
-                    <>
-                      <div className={styles.extAskQ}>{copy.extension.askQuestion}</div>
-                      <div className={styles.extAskA}>
-                        <p>{copy.extension.askAnswer}</p>
-                        <span className={styles.extAskCite}>{copy.extension.askCitation}</span>
-                        <button
-                          type="button"
-                          className={styles.extWikiBtn}
-                          onClick={() => setWikiSaved((v) => !v)}
-                        >
-                          {wikiSaved ? copy.extension.askWikiSaved : copy.extension.askWikiBtn}
-                        </button>
-                      </div>
-                    </>
-                  )}
-                </div>
-              </div>
+              <ExtensionProductPreview
+                lang={lang}
+                extTab={extTab}
+                onSelectTab={setExtTab}
+                wikiSaved={wikiSaved}
+                onToggleWikiSaved={() => setWikiSaved((v) => !v)}
+              />
             </div>
           </div>
         </section>
@@ -795,7 +633,6 @@ export function TinaLanding({
             <div className={styles.footerCol}>
               <h4>{copy.footer.col1}</h4>
               <ul>
-                <li><a href="#transcription">{copy.nav.live}</a></li>
                 <li><a href="#extension">{copy.nav.extension}</a></li>
                 <li><a href="#how">{copy.nav.how}</a></li>
                 <li><a href="#use-cases">{copy.nav.useCases}</a></li>

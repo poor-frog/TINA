@@ -1,0 +1,689 @@
+/* ExtensionProductPreview — Real live Product UI card for TinaLanding's #extension section */
+
+.wrap {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+
+.window {
+  width: 100%;
+  overflow: hidden;
+  border: 2px solid var(--lp-ink);
+  border-radius: 20px;
+  background: var(--lp-card);
+  box-shadow: var(--lp-stamp);
+}
+
+/* ---------- browser chrome ---------- */
+
+.chrome {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1.5px solid var(--lp-ink);
+  background: var(--lp-bg-2);
+}
+
+.chromeDots {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.chromeDots i {
+  display: block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1.5px solid var(--lp-ink);
+  background: var(--lp-card);
+}
+
+.chromeDots i:nth-child(1) { background: var(--lp-orange); }
+.chromeDots i:nth-child(2) { background: var(--lp-blue); }
+.chromeDots i:nth-child(3) { background: var(--lp-lime); }
+
+.urlBar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 10px;
+  border: 1.5px solid var(--lp-line-2);
+  border-radius: 999px;
+  background: var(--lp-card);
+  color: var(--lp-muted);
+  font: 500 11px/1.2 var(--lp-mono);
+}
+
+.meetMark {
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+
+.urlText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.livePill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 4px 9px;
+  border: 1.5px solid var(--lp-ink);
+  border-radius: 999px;
+  background: var(--lp-card);
+  color: var(--lp-ink);
+  font: 700 10.5px/1.1 var(--lp-mono);
+  letter-spacing: 0.03em;
+}
+
+.liveDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--lp-orange);
+  animation: extLivePulse 1.8s ease-in-out infinite;
+}
+
+/* ---------- split workspace: Google Meet + MeetTINA panel ---------- */
+
+.workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 0.84fr) minmax(0, 1.16fr);
+  min-height: 416px;
+}
+
+/* Left: Google Meet call stage */
+.meetStage {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px;
+  background: var(--lp-dark);
+  color: var(--lp-bg);
+  border-right: 1.5px solid var(--lp-ink);
+}
+
+.meetHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.meetTitle {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--lp-card);
+  font: 600 12px/1.25 var(--lp-sans);
+  letter-spacing: -0.01em;
+}
+
+.langBadge {
+  flex: none;
+  padding: 3px 7px;
+  border: 1px solid var(--lp-line-dark);
+  border-radius: 999px;
+  background: var(--lp-dark-2);
+  color: var(--lp-lime);
+  font: 600 10px/1.1 var(--lp-mono);
+  letter-spacing: 0.03em;
+}
+
+.tileGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  flex: 1;
+}
+
+.tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: stretch;
+  min-height: 112px;
+  padding: 9px 8px 8px;
+  border: 1.5px solid var(--lp-line-dark);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--lp-dark-2) 86%, var(--lp-card));
+  color: var(--lp-card);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.16s ease, background-color 0.16s ease;
+}
+
+.tile:hover {
+  border-color: color-mix(in srgb, var(--lp-lime) 55%, var(--lp-line-dark));
+  background: color-mix(in srgb, var(--lp-dark-2) 72%, var(--lp-card));
+}
+
+.tileBot {
+  background: color-mix(in srgb, var(--lp-teal) 24%, var(--lp-dark));
+}
+
+.tileActive {
+  border-color: var(--lp-lime);
+  box-shadow: 0 0 0 1px var(--lp-lime);
+}
+
+.tileCenter {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: 1;
+}
+
+.avatar {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.18);
+  font: 700 12.5px/1 var(--lp-sans);
+  letter-spacing: -0.02em;
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
+}
+
+.avatar_slate { background: #334e68; color: #f0f4f8; }
+.avatar_sand { background: #6b5b47; color: #fdf8f0; }
+.avatar_rose { background: #6c4654; color: #fdf2f6; }
+.avatar_tina { background: var(--lp-lime); border-color: var(--lp-ink); color: var(--lp-ink-on-lime); }
+
+.avatarSpeaking {
+  transform: scale(1.06);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--lp-lime) 28%, transparent);
+}
+
+.eq {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 3px;
+  height: 11px;
+}
+
+.eq i {
+  display: block;
+  width: 3px;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--lp-lime);
+  transform-origin: bottom center;
+  animation: extEqBar 0.65s ease-in-out infinite alternate;
+}
+
+.eq i:nth-child(1) { height: 55%; animation-delay: 0s; }
+.eq i:nth-child(2) { height: 100%; animation-delay: 0.14s; }
+.eq i:nth-child(3) { height: 75%; animation-delay: 0.28s; }
+.eq i:nth-child(4) { height: 45%; animation-delay: 0.1s; }
+
+.tileFoot {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+  min-width: 0;
+}
+
+.tileName {
+  font: 600 11px/1.2 var(--lp-sans);
+  color: var(--lp-card);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tileRole {
+  font: 500 9.5px/1.2 var(--lp-mono);
+  color: var(--lp-muted-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.meetDock {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.dockBtn {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 1px solid var(--lp-line-dark);
+  background: var(--lp-dark-2);
+  color: var(--lp-bg-2);
+  font: 700 9.5px/1 var(--lp-mono);
+}
+
+.dockBtnCc {
+  color: var(--lp-lime);
+  border-color: color-mix(in srgb, var(--lp-lime) 40%, var(--lp-line-dark));
+}
+
+.dockBtnActive {
+  background: var(--lp-lime);
+  border-color: var(--lp-lime);
+}
+
+/* ---------- Right: MeetTINA Side Panel ---------- */
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--lp-card);
+}
+
+.panelHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--lp-line);
+  background: var(--lp-bg);
+}
+
+.panelBrand {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--lp-ink);
+  font: 700 13px/1.1 var(--lp-sans);
+  letter-spacing: -0.02em;
+}
+
+.panelLogo {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 1.5px solid var(--lp-ink);
+  background: var(--lp-card);
+}
+
+.voiceState {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border: 1.5px solid var(--lp-line-2);
+  border-radius: 999px;
+  background: var(--lp-card);
+  color: var(--lp-muted);
+  font: 600 11px/1.2 var(--lp-sans);
+  transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+}
+
+.voiceStateSpeaking {
+  border-color: var(--lp-ink);
+  background: var(--lp-lime);
+  color: var(--lp-ink-on-lime);
+}
+
+.voiceOrb {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--lp-teal);
+}
+
+.voiceStateSpeaking .voiceOrb {
+  background: var(--lp-ink);
+  animation: extLivePulse 1.1s ease-in-out infinite;
+}
+
+.tabBar {
+  display: flex;
+  gap: 4px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--lp-line);
+  background: var(--lp-card);
+}
+
+.tabBtn {
+  flex: 1;
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 1.5px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--lp-muted);
+  font: 600 12px/1.2 var(--lp-sans);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.tabBtn:hover {
+  color: var(--lp-ink);
+  background: var(--lp-bg);
+}
+
+.tabBtnActive {
+  border-color: var(--lp-ink);
+  background: var(--lp-lime);
+  color: var(--lp-ink-on-lime);
+  box-shadow: 2px 2px 0 var(--lp-ink);
+}
+
+.panelBody {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  padding: 12px;
+  background: var(--lp-card);
+}
+
+.feed {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.feedCard {
+  padding: 9px 10px;
+  border: 1.5px solid var(--lp-line);
+  border-radius: 11px;
+  background: var(--lp-bg);
+  color: var(--lp-ink);
+  transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.feedCardAgent {
+  background: color-mix(in srgb, var(--lp-lime) 26%, var(--lp-card));
+  border-color: color-mix(in srgb, var(--lp-teal) 45%, var(--lp-line));
+}
+
+.feedCardActive {
+  border-color: var(--lp-ink);
+  background: var(--lp-card);
+  box-shadow: 2px 2px 0 var(--lp-ink);
+}
+
+.feedCardAgent.feedCardActive {
+  background: var(--lp-lime);
+  color: var(--lp-ink-on-lime);
+}
+
+.rowMeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 3px;
+}
+
+.rowSpeaker {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font: 700 11.5px/1.2 var(--lp-sans);
+  color: var(--lp-ink);
+}
+
+.agentDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--lp-orange);
+  flex: none;
+}
+
+.rowBadge {
+  font: 600 10px/1.2 var(--lp-mono);
+  color: var(--lp-muted);
+  white-space: nowrap;
+}
+
+.feedCardAgent.feedCardActive .rowBadge {
+  color: var(--lp-ink-on-lime);
+}
+
+.rowVi {
+  margin: 0;
+  font: 600 12px/1.4 var(--lp-sans);
+  letter-spacing: -0.01em;
+  color: var(--lp-ink);
+}
+
+.rowEn {
+  margin: 3px 0 0;
+  font: 400 11.5px/1.38 var(--lp-sans);
+  color: var(--lp-muted);
+}
+
+.rowCite {
+  display: block;
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px dashed color-mix(in srgb, var(--lp-ink) 22%, transparent);
+  font: 500 10.5px/1.35 var(--lp-mono);
+  color: var(--lp-teal);
+}
+
+.feedCardAgent.feedCardActive .rowCite {
+  color: var(--lp-ink-on-lime);
+  opacity: 0.88;
+}
+
+/* Catch up tab */
+.catchupBox {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.catchupTag {
+  display: inline-flex;
+  width: fit-content;
+  padding: 3px 9px;
+  border: 1.5px solid var(--lp-ink);
+  border-radius: 999px;
+  background: var(--lp-lime-soft);
+  color: var(--lp-ink);
+  font: 600 11px/1.2 var(--lp-mono);
+}
+
+.catchupLead {
+  margin: 0;
+  color: var(--lp-ink);
+  font: 600 13px/1.48 var(--lp-sans);
+}
+
+.catchupList {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.catchupList li {
+  position: relative;
+  padding: 7px 10px 7px 26px;
+  border: 1.5px solid var(--lp-line);
+  border-radius: 9px;
+  background: var(--lp-bg);
+  color: var(--lp-ink-2);
+  font: 500 12px/1.4 var(--lp-sans);
+}
+
+.catchupList li::before {
+  content: "";
+  position: absolute;
+  left: 10px;
+  top: 12px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--lp-teal);
+}
+
+/* Ask TINA tab */
+.askBox {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.askQ {
+  align-self: flex-end;
+  max-width: 92%;
+  padding: 8px 11px;
+  border: 1.5px solid var(--lp-ink);
+  border-radius: 12px 12px 4px 12px;
+  background: var(--lp-bg-2);
+  color: var(--lp-ink);
+  font: 600 12px/1.4 var(--lp-sans);
+}
+
+.askA {
+  padding: 10px 12px;
+  border: 1.5px solid var(--lp-ink);
+  border-radius: 12px;
+  background: var(--lp-lime);
+  box-shadow: 2px 2px 0 var(--lp-ink);
+  color: var(--lp-ink-on-lime);
+}
+
+.askAnswerText {
+  margin: 4px 0 0;
+  font: 600 12.5px/1.45 var(--lp-sans);
+  color: var(--lp-ink-on-lime);
+}
+
+.wikiBtn {
+  margin-top: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 0 12px;
+  border: 1.5px solid var(--lp-ink);
+  border-radius: 999px;
+  background: var(--lp-card);
+  box-shadow: 2px 2px 0 var(--lp-ink);
+  color: var(--lp-ink);
+  font: 600 12px/1.2 var(--lp-sans);
+  cursor: pointer;
+  transition: transform 0.14s ease, box-shadow 0.14s ease, background-color 0.14s ease;
+}
+
+.wikiBtn:hover {
+  transform: translate(-1px, -1px);
+  box-shadow: 3px 3px 0 var(--lp-ink);
+}
+
+.wikiBtnSaved {
+  background: var(--lp-ink);
+  color: var(--lp-lime);
+}
+
+.panelFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 14px;
+  border-top: 1px solid var(--lp-line);
+  background: var(--lp-bg);
+  color: var(--lp-muted);
+  font: 600 11px/1.2 var(--lp-sans);
+}
+
+.syncStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--lp-teal);
+}
+
+.syncCheck {
+  display: grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  border: 1.5px solid var(--lp-ink);
+  background: var(--lp-lime);
+  color: var(--lp-ink);
+  font-size: 9.5px;
+  font-weight: 800;
+}
+
+.panelMode {
+  font-family: var(--lp-mono);
+  font-size: 10.5px;
+  color: var(--lp-muted);
+}
+
+@keyframes extLivePulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
+}
+
+@keyframes extEqBar {
+  0% { transform: scaleY(0.35); }
+  100% { transform: scaleY(1); }
+}
+
+@media (max-width: 640px) {
+  .workspace {
+    grid-template-columns: minmax(0, 1fr);
+    min-height: auto;
+  }
+
+  .meetStage {
+    border-right: 0;
+    border-bottom: 1.5px solid var(--lp-ink);
+  }
+
+  .tile {
+    min-height: 86px;
+  }
+
+  .urlText {
+    max-width: 140px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .liveDot,
+  .voiceOrb,
+  .eq i {
+    animation: none;
+  }
+
+  .tile,
+  .avatar,
+  .feedCard,
+  .voiceState,
+  .tabBtn,
+  .wikiBtn {
+    transition: none;
+  }
+}

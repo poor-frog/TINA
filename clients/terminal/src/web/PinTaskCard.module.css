@@ -1,0 +1,762 @@
+/* ===========================================================================
+   PinTaskCard — TINA adaptation of Pin UI's Task Card.
+   Zero external animation dependency: pure CSS + pixel-snapped SVG connector
+   tree, animated circular ring/tick, progress pill, inline colored Priority &
+   Status popover pills, ⋯ bulk menu, and People avatar pills.
+   Supports TINA Obsidian Teal Dark Mode (default) and html[data-theme="light"].
+   =========================================================================== */
+
+.card {
+  --pt-surface: var(--tw-card, #14171a);
+  --pt-surface-elev: var(--tw-chrome, #1b1f24);
+  --pt-hover: var(--tw-raised, rgba(255, 255, 255, 0.06));
+  --pt-border: var(--tw-line-strong, rgba(255, 255, 255, 0.1));
+  --pt-border-soft: var(--tw-line-soft, rgba(255, 255, 255, 0.06));
+  --pt-line: rgba(148, 163, 184, 0.28);
+  --pt-track: rgba(255, 255, 255, 0.09);
+  --pt-text: var(--tw-text, #f4f4f5);
+  --pt-text-2: var(--tw-text-2, #b4bcc4);
+  --pt-text-3: var(--tw-text-3, #7c8794);
+  --pt-icon-fill: rgba(255, 255, 255, 0.08);
+  --pt-check-ring: rgba(180, 188, 196, 0.45);
+  --pt-check-fill: var(--tw-mint-bright, #34d399);
+  --pt-check-tick: #0b1412;
+  --pt-bar: var(--tw-mint-bright, #22c55e);
+  --pt-shadow-hair: inset 0 1px 0 rgba(255, 255, 255, 0.03);
+  --pt-shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.03), 0 1px 2px rgba(0, 0, 0, 0.24), 0 8px 18px -12px rgba(0, 0, 0, 0.45);
+  --pt-shadow-pop: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 4px 10px rgba(0, 0, 0, 0.32), 0 14px 28px -10px rgba(0, 0, 0, 0.6);
+
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  padding: 16px 18px;
+  border: 1px solid var(--pt-border);
+  border-radius: 16px;
+  background: var(--pt-surface);
+  box-shadow: var(--pt-shadow-card);
+  color: var(--pt-text);
+  box-sizing: border-box;
+}
+
+.cardCompact {
+  padding: 14px 14px 12px;
+  border-radius: 14px;
+}
+
+.cardEmbedded {
+  padding: 14px 16px;
+  border-radius: 14px;
+  box-shadow: none;
+}
+
+:global(html[data-theme="light"]) .card {
+  --pt-surface: var(--tw-card, #ffffff);
+  --pt-surface-elev: var(--tw-chrome, #f4f6f7);
+  --pt-hover: rgba(15, 23, 42, 0.05);
+  --pt-border: rgba(15, 23, 42, 0.1);
+  --pt-border-soft: rgba(15, 23, 42, 0.06);
+  --pt-line: #d4d8de;
+  --pt-track: #e6eaee;
+  --pt-icon-fill: #e7ecef;
+  --pt-check-ring: #adb5bf;
+  --pt-check-fill: #176b5b;
+  --pt-check-tick: #ffffff;
+  --pt-bar: #16a34a;
+  --pt-shadow-hair: 0 1px 1px rgba(15, 23, 42, 0.04);
+  --pt-shadow-card: 0 1px 1px rgba(15, 23, 42, 0.03), 0 2px 4px -1px rgba(15, 23, 42, 0.03), 0 6px 14px -8px rgba(15, 23, 42, 0.08);
+  --pt-shadow-pop: 0 1px 2px rgba(15, 23, 42, 0.05), 0 6px 14px -2px rgba(15, 23, 42, 0.08), 0 14px 24px -8px rgba(15, 23, 42, 0.12);
+}
+
+/* ---------- tone palette (dark default + light override) ---------- */
+
+.card [data-tone="red"] { --t-bg: rgba(239, 68, 68, 0.14); --t-border: rgba(239, 68, 68, 0.3); --t-text: #fca5a5; --t-dot: #ef4444; }
+.card [data-tone="orange"] { --t-bg: rgba(249, 115, 22, 0.15); --t-border: rgba(249, 115, 22, 0.3); --t-text: #fdba74; --t-dot: #f97316; }
+.card [data-tone="blue"] { --t-bg: rgba(59, 130, 246, 0.16); --t-border: rgba(59, 130, 246, 0.32); --t-text: #93c5fd; --t-dot: #3b82f6; }
+.card [data-tone="gray"] { --t-bg: rgba(255, 255, 255, 0.06); --t-border: rgba(255, 255, 255, 0.12); --t-text: #d4d4d8; --t-dot: #a1a1aa; }
+.card [data-tone="amber"] { --t-bg: rgba(245, 158, 11, 0.15); --t-border: rgba(245, 158, 11, 0.3); --t-text: #fcd34d; --t-dot: #f59e0b; }
+.card [data-tone="violet"] { --t-bg: rgba(139, 92, 246, 0.16); --t-border: rgba(139, 92, 246, 0.32); --t-text: #c4b5fd; --t-dot: #8b5cf6; }
+.card [data-tone="green"] { --t-bg: rgba(34, 197, 94, 0.15); --t-border: rgba(34, 197, 94, 0.32); --t-text: #86efac; --t-dot: #22c55e; }
+
+:global(html[data-theme="light"]) .card [data-tone="red"] { --t-bg: #fee2e2; --t-border: #fecaca; --t-text: #b91c1c; --t-dot: #ef4444; }
+:global(html[data-theme="light"]) .card [data-tone="orange"] { --t-bg: #ffedd5; --t-border: #fed7aa; --t-text: #c2410c; --t-dot: #f97316; }
+:global(html[data-theme="light"]) .card [data-tone="blue"] { --t-bg: #dbeafe; --t-border: #bfdbfe; --t-text: #1d4ed8; --t-dot: #3b82f6; }
+:global(html[data-theme="light"]) .card [data-tone="gray"] { --t-bg: #f4f4f5; --t-border: #e4e4e7; --t-text: #52525b; --t-dot: #a1a1aa; }
+:global(html[data-theme="light"]) .card [data-tone="amber"] { --t-bg: #fef3c7; --t-border: #fde68a; --t-text: #92400e; --t-dot: #f59e0b; }
+:global(html[data-theme="light"]) .card [data-tone="violet"] { --t-bg: #ede9fe; --t-border: #ddd6fe; --t-text: #6d28d9; --t-dot: #8b5cf6; }
+:global(html[data-theme="light"]) .card [data-tone="green"] { --t-bg: #dcfce7; --t-border: #bbf7d0; --t-text: #15803d; --t-dot: #22c55e; }
+
+/* ---------- header ---------- */
+
+.head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.logo {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--pt-border);
+  border-radius: 10px;
+  background: var(--pt-surface-elev);
+  box-shadow: var(--pt-shadow-hair);
+  color: var(--tw-mint-bright, var(--pt-text-2));
+}
+
+.cardCompact .logo {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+}
+
+.logo svg {
+  width: 18px;
+  height: 18px;
+}
+
+.cardCompact .logo svg {
+  width: 15px;
+  height: 15px;
+}
+
+.titleWrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  min-width: 0;
+}
+
+.title {
+  margin: 0;
+  color: var(--pt-text);
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.015em;
+  overflow-wrap: anywhere;
+}
+
+.cardCompact .title {
+  font-size: 14.5px;
+  font-weight: 600;
+}
+
+.headControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex: none;
+}
+
+.iconBtn {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid var(--pt-border);
+  border-radius: 8px;
+  background: var(--pt-surface-elev);
+  box-shadow: var(--pt-shadow-hair);
+  color: var(--pt-text-2);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.iconBtn:hover:not(:disabled) {
+  background: var(--pt-hover);
+  color: var(--pt-text);
+}
+
+.iconBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.iconBtn svg {
+  width: 15px;
+  height: 15px;
+}
+
+.card button:focus-visible {
+  outline: 2px solid var(--focus, var(--tw-mint-bright));
+  outline-offset: 2px;
+}
+
+/* ---------- progress pill ---------- */
+
+.progressRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 12px;
+}
+
+.cardCompact .progressRow {
+  margin-top: 10px;
+}
+
+.progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 10px 0 8px;
+  border: 1px solid var(--pt-border);
+  border-radius: 999px;
+  background: var(--pt-surface-elev);
+  box-shadow: var(--pt-shadow-hair);
+}
+
+.progressIcon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--pt-text-3);
+  transition: color 220ms ease;
+}
+
+.progressIcon[data-done] {
+  color: var(--pt-bar);
+}
+
+.count,
+.pct {
+  color: var(--pt-text-2);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.pct {
+  min-width: 30px;
+  text-align: right;
+}
+
+.track {
+  position: relative;
+  width: 96px;
+  height: 5px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--pt-track);
+}
+
+.cardCompact .track {
+  width: 76px;
+}
+
+.bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 999px;
+  background: var(--pt-bar);
+  transition: width 360ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* ---------- subtasks connector tree ---------- */
+
+.tasks {
+  position: relative;
+  margin: 0 0 0 18px;
+  padding: 10px 0 2px;
+  list-style: none;
+}
+
+.cardCompact .tasks {
+  margin-left: 14px;
+  padding-top: 8px;
+}
+
+.tree {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.line {
+  fill: none;
+  stroke: var(--pt-line);
+}
+
+.task {
+  position: relative;
+  min-height: 36px;
+  padding-left: 22px;
+  display: flex;
+  align-items: flex-start;
+}
+
+.cardCompact .task {
+  min-height: 34px;
+  padding-left: 20px;
+}
+
+.rowShell {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 5px 8px 5px 2px;
+  border-radius: 8px;
+  transition: background-color 140ms ease;
+}
+
+.rowShell:hover {
+  background: var(--pt-hover);
+}
+
+.rowShellSelected {
+  background: var(--ux-accent-soft, rgba(52, 211, 153, 0.1));
+}
+
+.checkBtn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin-top: 1px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.card .checkBtn:disabled {
+  background: transparent;
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.checkSvg {
+  display: block;
+  flex: none;
+}
+
+.ring {
+  stroke: var(--pt-check-ring);
+  transition: stroke 180ms ease;
+}
+
+.checkBtn:hover:not(:disabled) .ring {
+  stroke: var(--pt-text-2);
+}
+
+.fill {
+  fill: var(--pt-check-fill);
+  transform-box: fill-box;
+  transform-origin: center;
+  transform: scale(0);
+  transition: transform 240ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.fillDone {
+  transform: scale(1);
+}
+
+.tick {
+  stroke: var(--pt-check-tick);
+  stroke-dasharray: 20;
+  stroke-dashoffset: 20;
+  transition: stroke-dashoffset 220ms cubic-bezier(0.22, 1, 0.36, 1) 50ms;
+}
+
+.tickDone {
+  stroke-dashoffset: 0;
+}
+
+.rowContent {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 10px;
+  flex: 1;
+  min-width: 0;
+}
+
+.labelBtn {
+  flex: 1 1 160px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--pt-text);
+  font: inherit;
+  font-size: 13.5px;
+  line-height: 1.45;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+  transition: color 140ms ease;
+}
+
+.labelText {
+  flex: 1 1 160px;
+  min-width: 0;
+  color: var(--pt-text);
+  font-size: 13.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.labelTextStatic {
+  cursor: default;
+}
+
+.labelDone {
+  color: var(--pt-text-3);
+  text-decoration: line-through;
+  text-decoration-color: var(--pt-line);
+}
+
+.rowMeta {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  font-size: 11.5px;
+  color: var(--pt-text-3);
+}
+
+.emptySlot {
+  margin-top: 10px;
+  font-size: 13px;
+  color: var(--pt-text-3);
+}
+
+.addSlot {
+  margin-top: 10px;
+}
+
+/* ---------- properties & pill selects ---------- */
+
+.props {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--pt-border-soft);
+}
+
+.cardCompact .props {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-top: 10px;
+  padding-top: 8px;
+}
+
+.prop {
+  display: flex;
+  align-items: center;
+  min-height: 34px;
+  gap: 8px;
+}
+
+.cardCompact .prop {
+  min-height: 28px;
+}
+
+.propName {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  width: 108px;
+  flex: none;
+  color: var(--pt-text-3);
+  font-size: 13px;
+}
+
+.cardCompact .propName {
+  width: auto;
+  font-size: 12px;
+}
+
+.propName svg {
+  width: 15px;
+  height: 15px;
+  color: var(--pt-text-3);
+  flex: none;
+}
+
+.iconFill {
+  fill: var(--pt-icon-fill);
+}
+
+.propValue {
+  color: var(--pt-text-2);
+  font-size: 13px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.dd {
+  position: relative;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 6px 0 9px;
+  border: 1px solid var(--t-border);
+  border-radius: 7px;
+  background: var(--t-bg);
+  color: var(--t-text);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease;
+}
+
+.pillStatic {
+  padding-right: 9px;
+  cursor: default;
+}
+
+.pill:disabled {
+  opacity: 0.7;
+  cursor: not-allowed;
+}
+
+.pillLabel {
+  display: inline-flex;
+  overflow: hidden;
+}
+
+.pillLabelInner {
+  display: inline-block;
+  animation: ptLabelIn 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes ptLabelIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.chev {
+  width: 13px;
+  height: 13px;
+  opacity: 0.8;
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.chevOpen {
+  transform: rotate(180deg);
+}
+
+.menu {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 6px);
+  z-index: 40;
+  min-width: 164px;
+  padding: 4px;
+  border: 1px solid var(--pt-border);
+  border-radius: 11px;
+  background: var(--pt-surface);
+  box-shadow: var(--pt-shadow-pop);
+  transform-origin: top left;
+  animation: ptPopIn 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.menuRight {
+  left: auto;
+  right: 0;
+  min-width: 188px;
+  transform-origin: top right;
+}
+
+@keyframes ptPopIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.menuItem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--pt-text);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.menuItem:hover:not(:disabled),
+.menuItem:focus-visible {
+  background: var(--pt-hover);
+  outline: none;
+}
+
+.menuItem:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.menuItemDanger {
+  color: var(--tw-danger, #f87171);
+}
+
+.menuItemIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  color: var(--pt-text-3);
+  flex: none;
+}
+
+.menuItemDanger .menuItemIcon {
+  color: inherit;
+}
+
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--t-dot);
+  flex: none;
+}
+
+.itemName {
+  flex: 1;
+  white-space: nowrap;
+}
+
+.tickmark {
+  width: 14px;
+  height: 14px;
+  color: var(--pt-text-2);
+  opacity: 0;
+  flex: none;
+}
+
+.tickmark[data-on] {
+  opacity: 1;
+}
+
+/* ---------- people chips ---------- */
+
+.people {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cardCompact .people {
+  margin-top: 10px;
+  gap: 6px;
+}
+
+.person {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 11px 0 4px;
+  border: 1px solid var(--pt-border);
+  border-radius: 999px;
+  background: var(--pt-surface-elev);
+  box-shadow: var(--pt-shadow-hair);
+  color: var(--pt-text-2);
+  font-size: 12.5px;
+  max-width: 100%;
+}
+
+.cardCompact .person {
+  height: 28px;
+  padding: 0 9px 0 3px;
+  font-size: 12px;
+}
+
+.personName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.personOverflow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px dashed var(--pt-border);
+  border-radius: 999px;
+  color: var(--pt-text-3);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.bodySlot {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--pt-border-soft);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar,
+  .fill,
+  .tick,
+  .chev,
+  .pill,
+  .pillLabelInner,
+  .menu,
+  .progressIcon,
+  .ring {
+    animation: none !important;
+    transition: none !important;
+  }
+}

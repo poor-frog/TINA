@@ -6,36 +6,91 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { signIn } from "next-auth/react";
 import { TinaLanding } from "../web/TinaLanding";
-import { CALENDAR_WELCOME_SETTINGS, CalendarWelcome } from "../web/CalendarWelcome";
+import { CALENDAR_WELCOME_PENDING_KEY, CALENDAR_WELCOME_SETTINGS, CalendarWelcome } from "../web/CalendarWelcome";
 import { ExtensionWelcome } from "../web/ExtensionWelcome";
 import landingStyles from "../web/tinaLanding.module.css";
 
 type Status = "checking" | "out" | "in";
 export type LandingProviders = { google: boolean; microsoft: boolean };
 const CALENDAR_DISMISSED_KEY = "tina.calendar-welcome-dismissed";
+const CALENDAR_PENDING_TTL_MS = 10 * 60 * 1000;
 
 type WelcomeProfile = { calendarWelcome?: unknown; extensionWelcome?: unknown; extensionStoreUrl?: unknown };
-type WelcomeOffer = { key: string; step: "calendar" | "extension"; storeUrl: string | null };
+type WelcomeOffer = { key: string; step: "calendar" | "extension"; storeUrl: string | null; preview?: boolean };
+
+function hasPendingCalendarWelcome(): boolean {
+  try {
+    const raw = sessionStorage.getItem(CALENDAR_WELCOME_PENDING_KEY);
+    if (!raw) return false;
+    const ts = Number(raw);
+    if (!Number.isFinite(ts) || Date.now() - ts < 0 || Date.now() - ts > CALENDAR_PENDING_TTL_MS) {
+      sessionStorage.removeItem(CALENDAR_WELCOME_PENDING_KEY);
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function clearPendingCalendarWelcome(): void {
+  try {
+    sessionStorage.removeItem(CALENDAR_WELCOME_PENDING_KEY);
+  } catch { /* noop */ }
+}
 
 function readWelcome(profile: WelcomeProfile | null): WelcomeOffer | null {
-  const linked = typeof profile?.extensionWelcome === "string" && !!profile.extensionWelcome;
-  const key = linked ? profile?.extensionWelcome : profile?.calendarWelcome;
-  if (typeof key !== "string" || !key) return null;
-
+  if (!profile) return null;
   const url = new URL(window.location.href);
-  const calendarReturn = linked && url.pathname + url.search === CALENDAR_WELCOME_SETTINGS;
-  if (!calendarReturn && (url.pathname !== "/" || [...url.searchParams.keys()].some(name => name !== "error"))) return null;
+  const storeUrl = typeof profile.extensionStoreUrl === "string" ? profile.extensionStoreUrl : null;
+  const preview = url.searchParams.get("welcome");
+  const pendingOAuthReturn = hasPendingCalendarWelcome();
+  const hasError = url.searchParams.has("error");
 
-  let progress: string | null = null;
-  try {
-    progress = localStorage.getItem(CALENDAR_DISMISSED_KEY);
-  } catch { /* New accounts can still complete onboarding in this tab. */ }
-  if (progress === key) return null;
-  return {
-    key,
-    step: linked || progress === "extension:" + key ? "extension" : "calendar",
-    storeUrl: typeof profile?.extensionStoreUrl === "string" ? profile.extensionStoreUrl : null,
-  };
+  if (url.pathname === "/" && (preview === "calendar" || preview === "extension")) {
+    return {
+      key: `preview:${preview}`,
+      step: preview,
+      storeUrl,
+      preview: true,
+    };
+  }
+
+  const linked = typeof profile.extensionWelcome === "string" && !!profile.extensionWelcome;
+  const key = linked ? profile.extensionWelcome : profile.calendarWelcome;
+
+  if (typeof key === "string" && key) {
+    const calendarReturn =
+      linked &&
+      url.pathname === "/" &&
+      url.searchParams.get("nav") === "settings" &&
+      url.searchParams.get("settingsSection") === "calendar";
+    if (!calendarReturn && (url.pathname !== "/" || [...url.searchParams.keys()].some(name => name !== "error"))) return null;
+
+    let progress: string | null = null;
+    try {
+      progress = localStorage.getItem(CALENDAR_DISMISSED_KEY);
+    } catch { /* New accounts can still complete onboarding in this tab. */ }
+    if (progress === key) return null;
+    return {
+      key,
+      step: linked || progress === "extension:" + key ? "extension" : "calendar",
+      storeUrl,
+    };
+  }
+
+  // Fallback for preview/existing accounts returning from Google Calendar OAuth when
+  // NextAuth strips query params back to `/` or redirects to `/?error=...`.
+  if (pendingOAuthReturn && url.pathname === "/") {
+    return {
+      key: `preview:${hasError ? "calendar" : "extension"}`,
+      step: hasError ? "calendar" : "extension",
+      storeUrl,
+      preview: true,
+    };
+  }
+
+  return null;
 }
 
 function saveWelcomeProgress(value: string) {
@@ -121,12 +176,20 @@ export function AuthGate({
       <CalendarWelcome
         googleIcon={<GoogleMark />}
         initialError={new URLSearchParams(window.location.search).has("error")}
+        callbackPath={welcome.preview ? `${CALENDAR_WELCOME_SETTINGS}&welcome=extension` : CALENDAR_WELCOME_SETTINGS}
         onSkip={() => {
-          saveWelcomeProgress("extension:" + welcome.key);
+          clearPendingCalendarWelcome();
           const url = new URL(window.location.href);
-          if (url.searchParams.has("error")) {
+          if (welcome.preview) {
+            url.searchParams.set("welcome", "extension");
             url.searchParams.delete("error");
             window.history.replaceState(window.history.state, "", url);
+          } else {
+            saveWelcomeProgress("extension:" + welcome.key);
+            if (url.searchParams.has("error")) {
+              url.searchParams.delete("error");
+              window.history.replaceState(window.history.state, "", url);
+            }
           }
           setWelcome({ ...welcome, step: "extension" });
         }}
@@ -135,7 +198,15 @@ export function AuthGate({
   }
   if (status === "in" && welcome?.step === "extension") {
     return <ExtensionWelcome storeUrl={welcome.storeUrl} onContinue={() => {
-      saveWelcomeProgress(welcome.key);
+      clearPendingCalendarWelcome();
+      if (welcome.preview) {
+        const url = new URL(window.location.href);
+        url.searchParams.delete("welcome");
+        url.searchParams.delete("error");
+        window.history.replaceState(window.history.state, "", url);
+      } else {
+        saveWelcomeProgress(welcome.key);
+      }
       setWelcome(null);
     }} />;
   }
