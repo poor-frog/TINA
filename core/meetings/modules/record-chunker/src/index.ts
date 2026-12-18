@@ -398,6 +398,7 @@ async function buildCombinedStream(
   mediaElements: HTMLMediaElement[],
   rescanMs = 2000,
   fallbackStreams: MediaStream[] = [],
+  fallbackRescanMs = 250,
 ): Promise<{ stream: MediaStream; close: () => Promise<void> }> {
   if (mediaElements.length === 0 && fallbackStreams.length === 0) {
     throw new Error("[record-chunker] no media elements to combine");
@@ -469,8 +470,26 @@ async function buildCombinedStream(
   blog(`[record-chunker] combined ${connectedSources.size} streams`);
 
   let closed = false;
-  const rescanTimer = rescanMs > 0 ? setInterval(() => {
-    if (closed) return;
+  let rescanning = false;
+  let rescanTimer: ReturnType<typeof setInterval> | null = null;
+  let rescanIntervalMs: number | null = null;
+  const effectiveFallbackRescanMs = rescanMs > 0 ? Math.max(1, Math.min(rescanMs, fallbackRescanMs)) : 0;
+
+  const syncRescanTimer = () => {
+    if (closed || rescanMs <= 0) return;
+    const desiredMs = anchoredOnDom ? rescanMs : effectiveFallbackRescanMs;
+    if (rescanTimer !== null && rescanIntervalMs === desiredMs) return;
+    if (rescanTimer !== null) {
+      clearInterval(rescanTimer);
+      rescanTimer = null;
+    }
+    rescanIntervalMs = desiredMs;
+    rescanTimer = setInterval(runRescan, desiredMs);
+  };
+
+  const runRescan = () => {
+    if (closed || rescanning) return;
+    rescanning = true;
     try {
       if (ctx.state === "suspended" && typeof ctx.resume === "function") {
         void ctx.resume().catch(() => { /* best-effort */ });
@@ -492,6 +511,7 @@ async function buildCombinedStream(
         }
         if (connectedSources.size > 0) {
           anchoredOnDom = true;
+          syncRescanTimer();
           if (promotingFromFallback) {
             blog(`[record-chunker] promoted recording from fallback to dom (${attachedNow} stream(s))`);
           }
@@ -508,19 +528,36 @@ async function buildCombinedStream(
         }
         if (attachedFb > 0) {
           anchoredOnDom = false;
+          syncRescanTimer();
           if (wasDom) {
             blog(`[record-chunker] fell back to hook audio (${attachedFb} stream(s))`);
           }
         }
       }
-    } catch { /* rescan is best-effort */ }
-  }, rescanMs) : null;
+    } catch { /* rescan is best-effort */ } finally {
+      rescanning = false;
+    }
+  };
+
+  let unsubscribeMediaChange: (() => void) | null = null;
+  try {
+    const hook = (globalThis as any).__tinaGmeetAudioHook;
+    if (hook && typeof hook.onMediaChange === "function") {
+      unsubscribeMediaChange = hook.onMediaChange(runRescan);
+    }
+  } catch { /* best-effort */ }
+  syncRescanTimer();
 
   return {
     stream: dest.stream,
     close: async () => {
       closed = true;
-      if (rescanTimer !== null) clearInterval(rescanTimer);
+      if (unsubscribeMediaChange) {
+        try { unsubscribeMediaChange(); } catch { /* ignore */ }
+        unsubscribeMediaChange = null;
+      }
+      if (rescanTimer !== null) { clearInterval(rescanTimer); rescanTimer = null; }
+      rescanIntervalMs = null;
       disconnectAllSources();
       dest.stream.getTracks().forEach(t => t.stop());
       await ctx.close();
@@ -534,6 +571,8 @@ export interface CreateRecordingTapOptions extends RecordingTapOptions {
   stream?: MediaStream;
   /** Interval (ms) to rescan for newly created/rotated media elements when combining page audio. Default 2000. */
   rescanMs?: number;
+  /** Faster promotion poll (ms) while anchored on hook fallback (e.g. WebAudio before DOM mounts). Default 250. */
+  fallbackRescanMs?: number;
   /** Retry delay (ms) while waiting for initial audio elements / fallback streams. Default 250. */
   findDelayMs?: number;
 }
@@ -567,7 +606,12 @@ export function createRecordingTap(opts: CreateRecordingTapOptions): RecordingTa
             return;
           }
           if (cancelled) return;
-          const combined = await buildCombinedStream(elements, opts.rescanMs ?? 2000, fallbackStreams);
+          const combined = await buildCombinedStream(
+            elements,
+            opts.rescanMs ?? 2000,
+            fallbackStreams,
+            opts.fallbackRescanMs ?? 250,
+          );
           stream = combined.stream;
           closeCombined = combined.close;
         }

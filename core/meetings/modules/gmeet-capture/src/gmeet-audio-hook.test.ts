@@ -58,6 +58,7 @@ class FakeMediaStream {
 
 class FakeHTMLMediaElement {
   private _src: any = null;
+  private eventListeners = new Map<string, Array<(ev?: any) => void>>();
   paused = false;
   muted = false;
   autoplay = false;
@@ -65,7 +66,19 @@ class FakeHTMLMediaElement {
   tagName = 'AUDIO';
   isConnected = false;
   dataset: Record<string, string> = {};
-  play() { return Promise.resolve(); }
+  addEventListener(ev: string, fn: (e?: any) => void) {
+    const arr = this.eventListeners.get(ev) ?? [];
+    arr.push(fn);
+    this.eventListeners.set(ev, arr);
+  }
+  dispatchEvent(ev: string) {
+    for (const fn of this.eventListeners.get(ev) ?? []) fn({ type: ev });
+  }
+  play() {
+    this.paused = false;
+    this.dispatchEvent('play');
+    return Promise.resolve();
+  }
   pause() { this.paused = true; }
   get srcObject() { return this._src; }
   set srcObject(v: any) { this._src = v; }
@@ -434,6 +447,111 @@ check('installGmeetAudioHook is idempotent', installGmeetAudioHook() === false);
   pcMulti.close();
   mt1.end();
   mt2.end();
+}
+
+// 7. Meeting 94 P0 Regression: instant webaudio → dom promotion via hook events + fast 250ms fallback timer
+{
+  // 7a: Instant promotion on srcObject assignment even with rescanMs=60000 & fallbackRescanMs=60000 (no timer tick!)
+  domMedia = [];
+  const waCtx = new FakeAudioContext();
+  new FakeAudioNode(waCtx).connect(waCtx.destination);
+  const probes: any[] = [];
+  const capInstant = createGmeetCapture({
+    onAudio: () => {},
+    onProbe: (p) => probes.push(p),
+    findRetries: 1,
+    findDelayMs: 5,
+    rescanMs: 60000,
+    fallbackRescanMs: 60000,
+  });
+  await capInstant.start();
+  check('M94-P0 (7a): starts on webaudio fallback', capInstant.streamCount() === 1 && probes.at(-1)?.selectedSource === 'webaudio');
+
+  const domAudio = new FakeHTMLMediaElement();
+  domAudio.isConnected = true;
+  domMedia = [domAudio];
+  domAudio.srcObject = new FakeMediaStream('m94-dom-instant');
+  await new Promise((r) => queueMicrotask(() => r(undefined)));
+  check('M94-P0 (7a): promotes webaudio → dom immediately on srcObject without waiting for 15s rescan',
+    capInstant.streamCount() === 1 && probes.at(-1)?.selectedSource === 'dom',
+    `count=${capInstant.streamCount()} source=${probes.at(-1)?.selectedSource}`);
+
+  // 7d: Late joiner #2 mounts DOM <audio> while already on DOM (rescanMs=60000) → connects immediately!
+  const domAudio2 = new FakeHTMLMediaElement();
+  domAudio2.isConnected = true;
+  domMedia = [domAudio, domAudio2];
+  domAudio2.srcObject = new FakeMediaStream('m94-dom-late-2');
+  await new Promise((r) => queueMicrotask(() => r(undefined)));
+  check('M94-P0 (7d): late DOM participant connects immediately on srcObject without waiting 15s',
+    capInstant.streamCount() === 2, `count=${capInstant.streamCount()}`);
+
+  capInstant.stop();
+  domMedia = [];
+  waCtx.close();
+
+  // 7b: Meet assigns srcObject while paused=true, then calls play() later → promotes on 'play' event!
+  const waCtx2 = new FakeAudioContext();
+  new FakeAudioNode(waCtx2).connect(waCtx2.destination);
+  const probes2: any[] = [];
+  const capPlay = createGmeetCapture({
+    onAudio: () => {},
+    onProbe: (p) => probes2.push(p),
+    findRetries: 1,
+    findDelayMs: 5,
+    rescanMs: 60000,
+    fallbackRescanMs: 60000,
+  });
+  await capPlay.start();
+  const pausedEl = new FakeHTMLMediaElement();
+  pausedEl.isConnected = true;
+  pausedEl.paused = true;
+  domMedia = [pausedEl];
+  pausedEl.srcObject = new FakeMediaStream('m94-dom-play-later');
+  await new Promise((r) => queueMicrotask(() => r(undefined)));
+  check('M94-P0 (7b): paused DOM element does not prematurely promote away from webaudio',
+    probes2.at(-1)?.selectedSource === 'webaudio', `source=${probes2.at(-1)?.selectedSource}`);
+
+  await pausedEl.play();
+  await new Promise((r) => queueMicrotask(() => r(undefined)));
+  check('M94-P0 (7b): play() on DOM element triggers instant webaudio → dom promotion',
+    capPlay.streamCount() === 1 && probes2.at(-1)?.selectedSource === 'dom',
+    `count=${capPlay.streamCount()} source=${probes2.at(-1)?.selectedSource}`);
+  capPlay.stop();
+  domMedia = [];
+  waCtx2.close();
+
+  // 7c: Adaptive timer cadence — 250ms while on fallback, slows to 15000ms upon promotion to DOM; stop() unsubscribes!
+  const origSetInterval = g.setInterval;
+  const origClearInterval = g.clearInterval;
+  const scheduledMs: number[] = [];
+  let clearedCount = 0;
+  g.setInterval = (_fn: () => void, ms?: number) => { scheduledMs.push(ms ?? 0); return scheduledMs.length; };
+  g.clearInterval = () => { clearedCount++; };
+  const waCtx3 = new FakeAudioContext();
+  new FakeAudioNode(waCtx3).connect(waCtx3.destination);
+  const capCadence = createGmeetCapture({ onAudio: () => {}, findRetries: 1, findDelayMs: 1 });
+  try {
+    await capCadence.start();
+    const afterStartMs = [...scheduledMs];
+    const promoEl = new FakeHTMLMediaElement();
+    promoEl.isConnected = true;
+    domMedia = [promoEl];
+    promoEl.srcObject = new FakeMediaStream('m94-dom-cadence');
+    await new Promise((r) => queueMicrotask(() => r(undefined)));
+    check('M94-P0 (7c): fallback starts at 250ms poll and adapts to 15000ms after DOM promotion',
+      afterStartMs.length === 1 && afterStartMs[0] === 250
+        && scheduledMs.length === 2 && scheduledMs[1] === 15000 && clearedCount >= 1,
+      `scheduled=${JSON.stringify(scheduledMs)} cleared=${clearedCount}`);
+  } finally {
+    capCadence.stop();
+    domMedia = [];
+    waCtx3.close();
+    g.setInterval = origSetInterval;
+    g.clearInterval = origClearInterval;
+  }
+  const remainingListeners = (g.__tinaGmeetAudioHook?.listeners?.size ?? -1);
+  check('M94-P0 (7e): stop() unsubscribes all hook media-change listeners (zero leaks)',
+    remainingListeners === 0, `listeners=${remainingListeners}`);
 }
 
 if (failed) {

@@ -295,6 +295,53 @@ async function main() {
     await fastTap.stop();
     delete (globalThis as any).__tinaGmeetAudioHook;
   }
+
+  // Regression (Meeting 94 P0): instant fallback → DOM promotion via __tinaGmeetAudioHook.onMediaChange + adaptive 250ms→2000ms timer.
+  const origSetInterval = globalThis.setInterval;
+  const origClearInterval = globalThis.clearInterval;
+  const intervalMs: number[] = [];
+  let intervalClears = 0;
+  (globalThis as any).setInterval = (_fn: () => void, ms?: number) => { intervalMs.push(ms ?? 0); return intervalMs.length; };
+  (globalThis as any).clearInterval = () => { intervalClears++; };
+  els.length = 0;
+  attachedIds.length = 0;
+  const hookListeners = new Set<() => void>();
+  (globalThis as any).__tinaGmeetAudioHook = {
+    getFallbackStreams: () => [fbStream],
+    onMediaChange: (cb: () => void) => {
+      hookListeners.add(cb);
+      return () => { hookListeners.delete(cb); };
+    },
+  };
+  const instantTap = createRecordingTap({
+    timesliceMs: 1000,
+    findDelayMs: 5,
+    onChunk: async () => true,
+  });
+  try {
+    await instantTap.start();
+    if (intervalMs.length !== 1 || intervalMs[0] !== 250 || hookListeners.size !== 1) {
+      console.log('❌ FAIL — fallback recording tap expected 250ms poll + 1 hook listener:', { intervalMs, listeners: hookListeners.size });
+      process.exit(1);
+    }
+    // Mount DOM <audio> and fire onMediaChange without waiting for ANY interval tick.
+    els.push({ paused: false, srcObject: new FakeMediaStream('dom-instant-rec') });
+    for (const cb of Array.from(hookListeners)) cb();
+    if (!attachedIds.includes('dom-instant-rec') || intervalMs.length !== 2 || intervalMs[1] !== 2000 || intervalClears < 1) {
+      console.log('❌ FAIL — onMediaChange did not instantly promote recording tap & adapt timer to 2000ms:', { attachedIds, intervalMs, intervalClears });
+      process.exit(1);
+    }
+  } finally {
+    await instantTap.stop();
+    globalThis.setInterval = origSetInterval;
+    globalThis.clearInterval = origClearInterval;
+    delete (globalThis as any).__tinaGmeetAudioHook;
+  }
+  if (hookListeners.size !== 0) {
+    console.log('❌ FAIL — instantTap.stop() leaked hook media-change listener:', hookListeners.size);
+    process.exit(1);
+  }
+  console.log('✅ PASS — createRecordingTap promotes immediately on onMediaChange, adapts 250ms→2000ms timer, and cleans up listener');
   process.exit(0);
 }
 

@@ -15,6 +15,7 @@ export {
   collectGmeetFallbackStreams,
   collectGmeetFallbackStreamsFor,
   collectDomAudioElements,
+  subscribeGmeetAudioChange,
 } from "./gmeet-audio-hook.js";
 export type {
   GmeetAudioHookOptions,

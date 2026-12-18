@@ -96,6 +96,8 @@ interface GmeetHookRegistry {
   webAudioList: WebAudioEntry[];
   rtcPeerConnections: Set<any>;
   rtcTracks: Map<string, RtcTrackEntry>;
+  listeners: Set<() => void>;
+  onMediaChange: (cb: () => void) => () => void;
   getFallbackStreams: () => MediaStream[];
   inspect: (selectedSource?: GmeetAudioSourceKind, selectedStreams?: number) => GmeetAudioProbe;
 }
@@ -480,6 +482,25 @@ export function inspectGmeetAudioSources(
 }
 
 /**
+ * Subscribe to passive media-element / audio-graph transition notifications from installed
+ * Google Meet audio hooks (e.g. a new DOM `<audio>` receiving `srcObject` or starting playback,
+ * or WebAudio disconnecting so capture/recording can promote `webaudio → dom` immediately).
+ */
+export function subscribeGmeetAudioChange(cb: () => void): () => void {
+  const unsubs: Array<() => void> = [];
+  for (const reg of getRegistries()) {
+    if (typeof reg.onMediaChange === 'function') {
+      unsubs.push(reg.onMediaChange(cb));
+    }
+  }
+  return () => {
+    for (const unsub of unsubs.splice(0)) {
+      try { unsub(); } catch { /* ignore */ }
+    }
+  };
+}
+
+/**
  * Install the passive Google Meet audio probe + fallback hooks (idempotent).
  * Must run at document-start BEFORE Google Meet creates its AudioContexts,
  * HTMLMediaElements, or RTCPeerConnections.
@@ -492,6 +513,24 @@ export function installGmeetAudioHook(opts: GmeetAudioHookOptions = {}): boolean
 
   if (g[HOOK_KEY]?.installed) return false;
 
+  const listeners = new Set<() => void>();
+  let notifyQueued = false;
+  const scheduleMicrotask = typeof queueMicrotask === 'function'
+    ? queueMicrotask
+    : (fn: () => void) => { void Promise.resolve().then(fn); };
+  const scheduleNotify = () => {
+    if (notifyQueued || listeners.size === 0) return;
+    notifyQueued = true;
+    scheduleMicrotask(() => {
+      notifyQueued = false;
+      for (const cb of Array.from(listeners)) {
+        try { cb(); } catch { /* passive hook: listener failure must never break page */ }
+      }
+    });
+  };
+  const watchedPlayElements = new WeakSet<object>();
+  const watchedStreams = new WeakSet<object>();
+
   const registry: GmeetHookRegistry = {
     installed: true,
     detached: new Map(),
@@ -499,6 +538,12 @@ export function installGmeetAudioHook(opts: GmeetAudioHookOptions = {}): boolean
     webAudioList: [],
     rtcPeerConnections: new Set(),
     rtcTracks: new Map(),
+    listeners,
+    onMediaChange: (cb: () => void) => {
+      if (typeof cb !== 'function') return () => {};
+      listeners.add(cb);
+      return () => { listeners.delete(cb); };
+    },
     getFallbackStreams: () => collectGmeetFallbackStreams().streams,
     inspect: (selectedSource, selectedStreams) => inspectGmeetAudioSources(selectedSource, selectedStreams),
   };
@@ -528,6 +573,30 @@ export function installGmeetAudioHook(opts: GmeetAudioHookOptions = {}): boolean
             if (!this?.dataset?.tinaInjected && !this?.dataset?.tinaSilentPump) {
               if (isAudioMediaStream(value)) {
                 registry.detached.set(this, { el: this, stream: value, seenAt: Date.now() });
+                if (typeof this.addEventListener === 'function' && !watchedPlayElements.has(this)) {
+                  watchedPlayElements.add(this);
+                  const onPlay = () => {
+                    try {
+                      if (!this?.dataset?.tinaInjected && !this?.dataset?.tinaSilentPump
+                        && isAudioMediaStream(this?.srcObject) && hasLiveAudioTracks(this.srcObject)) {
+                        scheduleNotify();
+                      }
+                    } catch { /* passive hook */ }
+                  };
+                  this.addEventListener('play', onPlay);
+                  this.addEventListener('playing', onPlay);
+                }
+                if (typeof value.addEventListener === 'function' && !watchedStreams.has(value)) {
+                  watchedStreams.add(value);
+                  value.addEventListener('addtrack', (ev: any) => {
+                    try {
+                      if (!ev?.track || ev.track.kind === 'audio') scheduleNotify();
+                    } catch { /* passive hook */ }
+                  });
+                }
+                if (hasLiveAudioTracks(value)) {
+                  scheduleNotify();
+                }
               } else {
                 registry.detached.delete(this);
               }
@@ -617,14 +686,17 @@ export function installGmeetAudioHook(opts: GmeetAudioHookOptions = {}): boolean
             const tee = ctx && !ctx.__tinaInternalAudioCtx ? registry.webAudioByCtx.get(ctx) : undefined;
             const outputs = tee?.connectedNodes.get(this);
             if (tee && outputs) {
+              let detachedAny = false;
               if (args.length === 0) {
                 tee.connectedNodes.delete(this);
+                detachedAny = true;
               } else if (typeof args[0] === 'number') {
                 const outKey = args[0];
                 if (outputs.has(outKey)) {
                   try { origDisconnect.call(this, tee.dest, outKey); } catch { /* ignore */ }
                   outputs.delete(outKey);
                   if (outputs.size === 0) tee.connectedNodes.delete(this);
+                  detachedAny = true;
                 }
               } else if (args[0] === ctx.destination) {
                 if (typeof args[1] === 'number') {
@@ -633,12 +705,15 @@ export function installGmeetAudioHook(opts: GmeetAudioHookOptions = {}): boolean
                     try { origDisconnect.call(this, tee.dest, outKey); } catch { /* ignore */ }
                     outputs.delete(outKey);
                     if (outputs.size === 0) tee.connectedNodes.delete(this);
+                    detachedAny = true;
                   }
                 } else {
                   try { origDisconnect.call(this, tee.dest); } catch { /* ignore */ }
                   tee.connectedNodes.delete(this);
+                  detachedAny = true;
                 }
               }
+              if (detachedAny) scheduleNotify();
             }
           } catch { /* never break page disconnect */ }
           return result;

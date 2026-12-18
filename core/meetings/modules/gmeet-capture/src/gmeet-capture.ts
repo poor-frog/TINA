@@ -20,6 +20,7 @@ import {
   collectGmeetFallbackStreams,
   collectGmeetFallbackStreamsFor,
   inspectGmeetAudioSources,
+  subscribeGmeetAudioChange,
   type GmeetAudioProbe,
   type GmeetAudioSourceKind,
 } from './gmeet-audio-hook.js';
@@ -34,7 +35,8 @@ export interface GmeetCaptureOptions {
   targetSampleRate?: number;   // default 16000
   bufferSize?: number;         // 1024 (64 ms) or default 4096 (256 ms), at 16 kHz
   silenceThreshold?: number;   // optional legacy peak gate; default uses RMS 0.0001
-  rescanMs?: number;           // default 15000 — discover late joiners
+  rescanMs?: number;           // default 15000 — discover late joiners while anchored on DOM
+  fallbackRescanMs?: number;   // default 250 — fast DOM promotion poll while anchored on fallback
   findRetries?: number;        // default 40 (~10 s max wait at 250 ms poll)
   findDelayMs?: number;        // default 250
 }
@@ -51,12 +53,16 @@ export function createGmeetCapture(opts: GmeetCaptureOptions): GmeetCapture {
   const SR = opts.targetSampleRate ?? 16000;
   const SILENCE = opts.silenceThreshold;
   const RESCAN = opts.rescanMs ?? 15000;
+  const FALLBACK_RESCAN = Math.max(1, Math.min(RESCAN, opts.fallbackRescanMs ?? 250));
   const FIND_DELAY = opts.findDelayMs ?? 250;
   const FIND_RETRIES = opts.findRetries ?? 40;
 
   let running = false;
   let runGen = 0;
   let rescanTimer: ReturnType<typeof setInterval> | null = null;
+  let rescanIntervalMs: number | null = null;
+  let unsubscribeMediaChange: (() => void) | null = null;
+  let rescanning = false;
   const connectedStreamIds = new Set<string>();
   const connectedTrackIds = new Set<string>();
   let connectedStreams = new WeakSet<MediaStream>();
@@ -361,78 +367,103 @@ export function createGmeetCapture(opts: GmeetCaptureOptions): GmeetCapture {
         emitProbe(activeSource);
       }
 
-      rescanTimer = setInterval(() => {
+      const syncRescanTimer = () => {
         if (!running || gen !== runGen) return;
-        // 1. Always check native DOM <audio> elements first: if the bot joined an empty room and
-        //    latched onto a fallback (e.g. a join chime in `webaudio`), promote atomically to DOM
-        //    once real participant <audio> elements mount — tearing down the fallback streams first
-        //    so DOM and fallback never double-capture the same speech.
-        const domElements = findMediaElements();
-        if (domElements.length > 0) {
-          const promotedFrom = activeSource !== 'dom' && activeSource !== 'none' ? activeSource : null;
-          if (promotedFrom) {
-            teardownAllStreams();
-          }
-          let newlyConnectedDom = 0;
-          for (const el of domElements) {
-            const stream: MediaStream = (el as any).srcObject;
-            if (stream && !connectedStreams.has(stream) && (!stream.id || !connectedStreamIds.has(stream.id))) {
-              if (connectElement(el, nextIndex)) {
-                nextIndex++;
-                newlyConnectedDom++;
-              }
-            }
-          }
-          if (connectedStreamIds.size > 0) {
-            activeSource = 'dom';
-            if (promotedFrom) {
-              log(`promoted audio capture from ${promotedFrom} to dom (${newlyConnectedDom} stream(s))`);
-              emitProbe('dom');
-            }
-            return;
-          }
-          // Every DOM candidate failed to connect — fall through to fallback recovery in this same
-          // tick instead of leaving capture deaf for an entire RESCAN interval.
+        const desiredMs = activeSource === 'dom' ? RESCAN : FALLBACK_RESCAN;
+        if (rescanTimer !== null && rescanIntervalMs === desiredMs) return;
+        if (rescanTimer !== null) {
+          clearInterval(rescanTimer);
+          rescanTimer = null;
         }
-        // 2. When no native DOM <audio> elements are mounted, stay on one fallback plane at a time.
-        //    If all prior streams ended, reset activeSource so any plane can re-anchor; otherwise
-        //    query the anchored tier directly so unrelated higher-priority tiers cannot shadow late
-        //    joiners on the anchored tier.
-        if (activeSource !== 'dom') {
-          if (connectedStreamIds.size === 0) {
-            activeSource = 'none';
-          }
-          let candidateSource: Exclude<GmeetAudioSourceKind, 'dom'> = 'none';
-          let candidateStreams: MediaStream[] = [];
-          if (activeSource === 'none') {
-            const fb = collectGmeetFallbackStreams();
-            candidateSource = fb.source;
-            candidateStreams = fb.streams;
-          } else {
-            candidateSource = activeSource;
-            candidateStreams = collectGmeetFallbackStreamsFor(activeSource);
-          }
-          let newlyConnectedFallback = 0;
-          if (candidateSource !== 'none') {
-            for (const stream of candidateStreams) {
-              const sid = stream.id || '';
-              if (!connectedStreams.has(stream) && (!sid || !connectedStreamIds.has(sid))) {
-                if (connectStream(stream, nextIndex, candidateSource)) {
+        rescanIntervalMs = desiredMs;
+        rescanTimer = setInterval(runRescan, desiredMs);
+      };
+
+      const runRescan = () => {
+        if (!running || gen !== runGen || rescanning) return;
+        rescanning = true;
+        try {
+          // 1. Always check native DOM <audio> elements first: if the bot joined an empty room or
+          //    Chromium routed initial playback via WebAudio before mounting `<audio>`, promote
+          //    atomically to DOM once real participant `<audio>` elements mount — tearing down the
+          //    fallback streams first so DOM and fallback never double-capture the same speech.
+          const domElements = findMediaElements();
+          if (domElements.length > 0) {
+            const promotedFrom = activeSource !== 'dom' && activeSource !== 'none' ? activeSource : null;
+            if (promotedFrom) {
+              teardownAllStreams();
+            }
+            let newlyConnectedDom = 0;
+            for (const el of domElements) {
+              const stream: MediaStream = (el as any).srcObject;
+              if (stream && !connectedStreams.has(stream) && (!stream.id || !connectedStreamIds.has(stream.id))) {
+                if (connectElement(el, nextIndex)) {
                   nextIndex++;
-                  newlyConnectedFallback++;
+                  newlyConnectedDom++;
                 }
               }
             }
+            if (connectedStreamIds.size > 0) {
+              activeSource = 'dom';
+              syncRescanTimer();
+              if (promotedFrom) {
+                log(`promoted audio capture from ${promotedFrom} to dom (${newlyConnectedDom} stream(s))`);
+                emitProbe('dom');
+              }
+              return;
+            }
+            // Every DOM candidate failed to connect — fall through to fallback recovery in this same
+            // tick instead of leaving capture deaf for an entire RESCAN interval.
           }
-          if (newlyConnectedFallback > 0) {
-            activeSource = candidateSource;
-            emitProbe(activeSource);
-          } else if (connectedStreamIds.size === 0 && !loggedRescanZeroProbe) {
-            loggedRescanZeroProbe = true;
-            emitProbe('none');
+          // 2. When no native DOM <audio> elements are mounted, stay on one fallback plane at a time.
+          //    If all prior streams ended, reset activeSource so any plane can re-anchor; otherwise
+          //    query the anchored tier directly so unrelated higher-priority tiers cannot shadow late
+          //    joiners on the anchored tier.
+          if (activeSource !== 'dom') {
+            if (connectedStreamIds.size === 0) {
+              activeSource = 'none';
+            }
+            let candidateSource: Exclude<GmeetAudioSourceKind, 'dom'> = 'none';
+            let candidateStreams: MediaStream[] = [];
+            if (activeSource === 'none') {
+              const fb = collectGmeetFallbackStreams();
+              candidateSource = fb.source;
+              candidateStreams = fb.streams;
+            } else {
+              candidateSource = activeSource;
+              candidateStreams = collectGmeetFallbackStreamsFor(activeSource);
+            }
+            let newlyConnectedFallback = 0;
+            if (candidateSource !== 'none') {
+              for (const stream of candidateStreams) {
+                const sid = stream.id || '';
+                if (!connectedStreams.has(stream) && (!sid || !connectedStreamIds.has(sid))) {
+                  if (connectStream(stream, nextIndex, candidateSource)) {
+                    nextIndex++;
+                    newlyConnectedFallback++;
+                  }
+                }
+              }
+            }
+            if (newlyConnectedFallback > 0) {
+              activeSource = candidateSource;
+              emitProbe(activeSource);
+            } else if (connectedStreamIds.size === 0 && !loggedRescanZeroProbe) {
+              loggedRescanZeroProbe = true;
+              emitProbe('none');
+            }
+            syncRescanTimer();
           }
+        } finally {
+          rescanning = false;
         }
-      }, RESCAN);
+      };
+
+      if (unsubscribeMediaChange) {
+        try { unsubscribeMediaChange(); } catch { /* ignore */ }
+      }
+      unsubscribeMediaChange = subscribeGmeetAudioChange(runRescan);
+      syncRescanTimer();
 
       const viaLabel = activeSource === 'dom' || activeSource === 'none' ? '' : ` (via ${activeSource})`;
       log(`capture started with ${connectedStreamIds.size} stream(s)${viaLabel}`);
@@ -441,7 +472,12 @@ export function createGmeetCapture(opts: GmeetCaptureOptions): GmeetCapture {
     stop(): void {
       running = false;
       runGen++;
+      if (unsubscribeMediaChange) {
+        try { unsubscribeMediaChange(); } catch { /* ignore */ }
+        unsubscribeMediaChange = null;
+      }
       if (rescanTimer !== null) { clearInterval(rescanTimer); rescanTimer = null; }
+      rescanIntervalMs = null;
       teardownAllStreams();
       nextIndex = 0;
       loggedRescanZeroProbe = false;
