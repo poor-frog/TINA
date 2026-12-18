@@ -91,9 +91,13 @@ async function main() {
     // Nothing visible at all: no lobby, no denial, no admission indicators. That is genuinely
     // indeterminate — it must NOT be dressed up as a typed admission verdict.
     const page = makePage(() => false);
+    const t0 = Date.now();
     const got = await outcomeOf(waitForTeamsMeetingAdmission(page, 0, cfg));
+    const elapsedMs = Date.now() - t0;
     check("indeterminate state stays a plain Error (transient join_failure at the driver)",
       got.startsWith("Error:"), got);
+    check("timeout=0 does not spin for the 30s fallback poll window",
+      elapsedMs < 5_000, `${elapsedMs}ms`);
   }
 
   console.log(`\n${passed} passed, ${failed} failed`);

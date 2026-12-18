@@ -720,6 +720,27 @@ test('no input ends the idle wait silently and distinguishes capture gaps from s
   }
 });
 
+test('completed answer follow-up does not inherit previous question endMs into waitingCaller',async(t)=>{
+  const wallNow=Date.now.bind(Date);let advance=0;t.mock.method(Date,'now',()=>wallNow()+advance);
+  const f=acousticFixture();
+  try {
+    await f.voice.start();f.emit({event:'state',state:'LISTENING'});f.ready();
+    // Simulate capture sample clock slightly ahead of wall clock (endMs > answer completion wall time).
+    const start=Date.now()+1;await tick(5);f.wake(start);
+    const futureEnd=Date.now()+400;
+    f.voice.hypothesis({channel:2,participant:'transport-id',speakerKey:'s',startMs:start,endMs:futureEnd,text:'TINA ơi ai làm?',final:true});
+    f.emit({event:'activity',channel:2,speech:false,endMs:futureEnd,stamp:futureEnd});await tick(200);
+    const endpointsBeforeListen=f.endpoints.length;
+    f.emit({event:'state',state:'LISTENING'});
+    assert.equal(f.endpoints.length,endpointsBeforeListen,'normal post-answer LISTENING must not replay stale question endMs as a buffered correction endpoint');
+    advance=5001;
+    f.voice.feed(2,new Float32Array(1024),Date.now()-64,'transport-id',4096);
+    await tick(150);
+    assert(f.diagnostics.some(d=>d.code==='no_input'),`expected no_input, got ${JSON.stringify(f.diagnostics.map(d=>d.code))}`);
+    assert(!f.diagnostics.some(d=>d.code==='question_timeout'));
+  }finally{await f.voice.stop();}
+});
+
 test('paused clarification and service failures never arm an automatic same-person follow-up',async()=>{
   for(const reason of ['clarification_exhausted','llm_unavailable','draft_unavailable']){
     const f=acousticFixture(async()=>({text:'Em tạm dừng lượt này.',reason,evidence_available:false}));

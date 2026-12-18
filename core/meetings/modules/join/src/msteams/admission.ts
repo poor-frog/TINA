@@ -292,7 +292,7 @@ export async function waitForTeamsMeetingAdmission(
       // for up to 30 seconds before concluding failure.
       log("No Teams meeting indicators found yet — polling for up to 30s...");
       const pollStart = Date.now();
-      const pollTimeout = 30000;
+      const pollTimeout = Math.min(30000, Math.max(0, timeout));
       const pollInterval = 2000;
 
       while (Date.now() - pollStart < pollTimeout) {

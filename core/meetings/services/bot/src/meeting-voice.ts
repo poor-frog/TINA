@@ -486,7 +486,7 @@ export class MeetingVoice {
     if (!this.vadListening || this.kwsEnabled && this.kwsStatus !== 'ready' || !['OFF', 'QUIET'].includes(this.state)) return;
     const caller = this.waitingCaller && Date.now() < this.waitingCaller.expires ? this.waitingCaller : undefined;
     const buffered = caller ? this.continuationHypotheses : [];
-    if (caller) this.trigger.continueAfter(caller.after, caller, caller.expires);
+    if (caller) this.trigger.continueAfter(caller.after, {channel: caller.channel, participant: caller.participant}, caller.expires);
     else { this.trigger.reset(Date.now()); this.activity.clear(); }
     this.waitingCaller = undefined; this.continuationHypotheses = []; this.recent.clear();
     this.setState('LISTENING'); this.diagnose(this.idleDiagnostic??'listening');this.idleDiagnostic=undefined;
@@ -933,7 +933,7 @@ export class MeetingVoice {
     if (!this.control('THINKING')) { this.processing = false; return; }
     this.setState('THINKING'); this.diagnose('thinking');
     void this.answer(effectiveQuestion, this.requestId, ++this.generation, this.requestSpeakerKey,
-      this.trigger.answeringContinuation, caller);
+      this.trigger.answeringContinuation, caller ? {channel: caller.channel, participant: caller.participant} : undefined);
   }
   private async acknowledge(caller: {channel: number; participant?: string | null}, generation: number) {
     const live = () => !this.closed && this.generation === generation;
@@ -946,7 +946,7 @@ export class MeetingVoice {
       if (!live()) return;
       if (outcome !== 'completed') throw new Error('Acknowledgment playback failed');
       completed = true;
-      this.waitingCaller = {...caller, expires: Date.now() + FOLLOW_UP_MS, after: Date.now()};
+      this.waitingCaller = {channel: caller.channel, participant: caller.participant, expires: Date.now() + FOLLOW_UP_MS, after: Date.now()};
       this.diagnose('waiting_question');
     } catch {
       if (live()) { this.waitingCaller = undefined; this.continuationHypotheses = []; this.diagnose('playback_failed');this.idleDiagnostic='playback_failed'; }
@@ -1142,7 +1142,7 @@ export class MeetingVoice {
       if (answer.reason==='clarification_exhausted') this.idleDiagnostic='dialogue_paused';
       else if (serviceFailure) this.idleDiagnostic='answer_failed';
       if (caller?.participant && speakerKey && (answer.clarification || !unanswered)) {
-        this.waitingCaller = {...caller, after: Date.now(), expires: Date.now() + FOLLOW_UP_MS};
+        this.waitingCaller = {channel: caller.channel, participant: caller.participant, after: Date.now(), expires: Date.now() + FOLLOW_UP_MS};
         this.continuationHypotheses = [];
       }
       if (answer.clarification || answer.evidence_available !== false) this.diagnose('completed');
