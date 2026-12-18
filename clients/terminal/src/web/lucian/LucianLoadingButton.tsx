@@ -15,6 +15,7 @@ export function LucianLoadingButton({
   failed = false,
   disabled = false,
   variant = "default",
+  type = "button",
   onClick,
 }: {
   label: string;
@@ -23,7 +24,8 @@ export function LucianLoadingButton({
   failed?: boolean;
   disabled?: boolean;
   variant?: "default" | "primary";
-  onClick: () => void;
+  type?: "button" | "submit";
+  onClick?: () => void;
 }) {
   const [down, setDown] = useState(false);
   const [done, setDone] = useState(false);
@@ -63,7 +65,7 @@ export function LucianLoadingButton({
   return (
     <span className="ux u438" data-testid="lucian-loading-button">
       <button
-        type="button"
+        type={type}
         className={`u438-b ${variant === "primary" ? "is-primary" : ""} ${down ? "is-down" : ""}`}
         data-s={state}
         aria-busy={busy || undefined}

@@ -2815,4 +2815,116 @@ describe("WebShell production UI (Option A & Option B)", () => {
     expect(searchInput.value).toBe("");
     expect(nav.querySelector("mark.u027-mark")).toBeNull();
   });
+
+  it("renders Capture Meeting Modal Gói 2 (#295 adaptive modes, #434 link states + platform strip, #005 Send TINA bot, #072 alert, #433 auto-join)", async () => {
+    const baseFetch = mockEnvironment({ admin: false });
+    let failFirstBotPost = true;
+    const botBodies: Array<Record<string, unknown>> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === "/api/bots" && init?.method === "POST") {
+        botBodies.push(JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>);
+        if (failFirstBotPost) {
+          failFirstBotPost = false;
+          return new Response(JSON.stringify({ detail: "Meeting lobby rejected bot" }), {
+            status: 400,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            id: 215,
+            platform: "google_meet",
+            native_meeting_id: "abc-defg-hij",
+            status: "requested",
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return baseFetch(input, init);
+    }) as typeof fetch;
+
+    render(<WebShell />);
+    fireEvent.click(screen.getByRole("button", { name: "Capture" }));
+
+    const modal = screen.getByTestId("lucian-capture-modal");
+    expect(modal.getAttribute("data-mode")).toBe("live");
+    expect(screen.queryByPlaceholderText("Weekly Product Review")).toBeNull();
+    // Esc hint and decorative green status dots must not render
+    expect(modal.querySelector(".u295-kbd-hint")).toBeNull();
+    expect(modal.querySelector(".u295-live-dot")).toBeNull();
+    expect(modal.querySelector(".u295-plat-dot")).toBeNull();
+
+    // #295 segmented radio group switches via ArrowRight / ArrowLeft and lazily mounts schedule fields
+    const liveRadio = within(modal).getByRole("radio", { name: /Join live now/i });
+    const scheduleRadio = within(modal).getByRole("radio", { name: /Plan \/ Schedule/i });
+    expect(liveRadio.getAttribute("aria-checked")).toBe("true");
+    fireEvent.keyDown(liveRadio, { key: "ArrowRight" });
+    expect(scheduleRadio.getAttribute("aria-checked")).toBe("true");
+    expect(within(modal).getByPlaceholderText("Weekly Product Review")).toBeTruthy();
+
+    // Pressing Escape while DateTimePicker is open closes ONLY the picker, keeping the Capture modal open
+    fireEvent.click(within(modal).getByRole("button", { name: "Scheduled time" }));
+    const pickerTime = within(modal).getByRole("textbox", { name: "Time" });
+    fireEvent.keyDown(pickerTime, { key: "Escape" });
+    expect(screen.getByRole("dialog", { name: "Capture meeting" })).toBeTruthy();
+    expect(within(modal).queryByRole("textbox", { name: "Time" })).toBeNull();
+
+    // #433 switch for Let TINA join automatically works inside Schedule mode
+    const autoJoinSwitch = within(modal).getByRole("switch", { name: /Let TINA join automatically/i });
+    expect(autoJoinSwitch.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(autoJoinSwitch);
+    expect(autoJoinSwitch.getAttribute("aria-checked")).toBe("false");
+
+    // Switch back to Join live now via ArrowLeft -> schedule fields unmount cleanly
+    fireEvent.keyDown(scheduleRadio, { key: "ArrowLeft" });
+    expect(liveRadio.getAttribute("aria-checked")).toBe("true");
+    expect(screen.queryByPlaceholderText("Weekly Product Review")).toBeNull();
+
+    // #434 input states: invalid submit shakes; editing a valid link back to partial text does NOT immediately re-shake
+    const linkInput = within(modal).getByLabelText("Meeting link or code") as HTMLInputElement;
+    const sendBtn = within(modal).getByRole<HTMLButtonElement>("button", { name: /Send TINA bot/i });
+    expect(sendBtn.disabled).toBe(true);
+
+    fireEvent.change(linkInput, { target: { value: "not-a-meeting-link" } });
+    fireEvent.submit(modal.querySelector("form")!);
+    expect(linkInput.getAttribute("aria-invalid")).toBe("true");
+
+    fireEvent.change(linkInput, { target: { value: "https://meet.google.com/abc-defg-hij" } });
+    expect(linkInput.getAttribute("aria-invalid")).toBe("false");
+    expect(within(modal).getByText("Detected Google Meet")).toBeTruthy();
+    expect(within(modal).getByText("abc-defg-hij")).toBeTruthy();
+    expect(modal.querySelector('.u295-plat[data-platform="google_meet"]')?.getAttribute("data-active")).toBe("true");
+    expect(modal.querySelector(".u295-plat-dot")).toBeNull();
+    expect(modal.querySelector('.u295-plat[data-platform="zoom"]')?.getAttribute("data-dim")).toBe("true");
+    expect(sendBtn.disabled).toBe(false);
+
+    // Editing valid link down to a partial string must return to idle (not immediately err from stale shakeSignal)
+    fireEvent.change(linkInput, { target: { value: "https://meet.google.com/abc" } });
+    expect(linkInput.getAttribute("aria-invalid")).toBe("false");
+    fireEvent.blur(linkInput);
+    expect(linkInput.getAttribute("aria-invalid")).toBe("true");
+
+    fireEvent.change(linkInput, { target: { value: "https://meet.google.com/abc-defg-hij" } });
+    expect(sendBtn.disabled).toBe(false);
+
+    // Failed /api/bots POST surfaces #072 LucianInlineAlert and keeps modal open
+    fireEvent.click(sendBtn);
+    const alert = await within(modal).findByRole("alert");
+    expect(alert.textContent).toContain("Meeting lobby rejected bot");
+    expect(botBodies).toHaveLength(1);
+
+    // Second click succeeds and dispatches TINA bot
+    fireEvent.click(within(modal).getByRole("button", { name: /Send TINA bot/i }));
+    await waitFor(() => {
+      expect(botBodies).toHaveLength(2);
+    });
+    expect(botBodies[1]).toMatchObject({
+      platform: "google_meet",
+      native_meeting_id: "abc-defg-hij",
+      meeting_url: "https://meet.google.com/abc-defg-hij",
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Capture meeting" })).toBeNull();
+    });
+  });
 });

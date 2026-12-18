@@ -1,0 +1,315 @@
+/* Lucian UX/UI Prompt #434 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#434 */
+
+.u434 {
+  position: relative;
+  width: 100%;
+  display: block;
+}
+
+.u434-w {
+  width: 100%;
+}
+
+.u434-w .u434-lb {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 18px;
+  margin: 0 0 8px 2px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ux-ink-2);
+}
+
+.u434-lb-opt {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ux-ink-3);
+}
+
+.u434-f {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 48px;
+  padding: 0 11px 0 12px;
+  border-radius: 14px;
+  background: var(--ux-surface-2);
+  box-shadow: 0 0 0 1px var(--ux-line-2), 0 8px 20px -14px var(--ux-shadow-strong);
+  transition: box-shadow .3s var(--ux-ease), background-color .25s var(--ux-ease);
+  cursor: text;
+}
+
+html[data-theme="light"] .tina-web .u434-f {
+  background: var(--ux-surface);
+}
+
+.u434-f.is-focus {
+  box-shadow:
+    0 0 0 1.5px var(--ux-accent),
+    0 0 0 6px var(--ux-accent-soft),
+    0 8px 20px -14px var(--ux-shadow-strong);
+}
+
+.u434-f.is-err {
+  box-shadow:
+    0 0 0 1.5px var(--ux-danger),
+    0 0 0 6px color-mix(in srgb, var(--ux-danger) 14%, transparent);
+  animation: u434-shake .45s cubic-bezier(.36, .07, .19, .97);
+}
+
+.u434-f.is-ok {
+  box-shadow:
+    0 0 0 1.5px var(--ux-mint),
+    0 0 0 6px color-mix(in srgb, var(--ux-mint) 14%, transparent);
+}
+
+@keyframes u434-shake {
+  15%, 85% { transform: translateX(-2px); }
+  30%, 70% { transform: translateX(5px); }
+  45%, 55% { transform: translateX(-7px); }
+}
+
+.u434-lead {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--ux-ink) 5%, transparent);
+  color: var(--ux-ink-3);
+  transition: background-color .25s var(--ux-ease), color .25s var(--ux-ease), transform .35s var(--ux-spring);
+}
+
+.u434-f.is-focus .u434-lead {
+  color: var(--ux-accent);
+  background: var(--ux-accent-soft);
+}
+
+.u434-f.is-ok .u434-lead {
+  background: transparent;
+  transform: scale(1.04);
+}
+
+.u434-f.is-err .u434-lead {
+  color: var(--ux-danger);
+  background: color-mix(in srgb, var(--ux-danger) 12%, transparent);
+}
+
+.u434-in {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  outline: none;
+  font-size: 14.5px;
+  font-weight: 500;
+  color: var(--ux-ink);
+}
+
+.u434-in::placeholder {
+  color: var(--ux-ink-3);
+  font-weight: 400;
+}
+
+.u434 .u434-in:focus-visible {
+  outline: none;
+}
+
+.u434-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  flex: none;
+}
+
+.u434-paste {
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--ux-line-2);
+  border-radius: 8px;
+  background: var(--ux-surface);
+  color: var(--ux-ink-2);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: -.01em;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition:
+    background-color .2s var(--ux-ease),
+    border-color .2s var(--ux-ease),
+    color .2s var(--ux-ease),
+    transform .25s var(--ux-spring);
+}
+
+.u434-paste:hover:not(:disabled) {
+  border-color: var(--ux-accent);
+  color: var(--ux-ink);
+  background: var(--ux-accent-soft);
+}
+
+.u434-paste:active:not(:disabled) {
+  transform: scale(.95);
+}
+
+.u434-clear {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ux-ink-3);
+  display: grid;
+  place-items: center;
+  transition: background-color .18s var(--ux-ease), color .18s var(--ux-ease);
+}
+
+.u434-clear:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--ux-ink) 9%, transparent);
+  color: var(--ux-ink);
+}
+
+.u434-ic {
+  position: relative;
+  flex: none;
+  width: 0;
+  height: 26px;
+  margin-left: 0;
+  pointer-events: none;
+  transition: width .22s var(--ux-ease), margin-left .22s var(--ux-ease);
+}
+
+.u434-f.is-ok .u434-ic,
+.u434-f.is-err .u434-ic {
+  width: 26px;
+  margin-left: 6px;
+}
+
+.u434-ic span {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  opacity: 0;
+  transform: scale(.2) rotate(-40deg);
+  transition: opacity .15s, transform .25s var(--ux-ease);
+}
+
+.u434-ic svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.u434-ic .ok {
+  background: var(--ux-mint);
+  color: var(--ux-accent-ink);
+}
+
+.u434-ic .no {
+  background: var(--ux-danger);
+  color: var(--ux-surface);
+}
+
+.u434-f.is-ok .u434-ic .ok,
+.u434-f.is-err .u434-ic .no {
+  opacity: 1;
+  transform: none;
+  transition: opacity .15s, transform .6s cubic-bezier(.3, 1.9, .5, 1);
+}
+
+.u434-ok path {
+  stroke-dasharray: 20;
+  stroke-dashoffset: 20;
+  transition: none;
+}
+
+.u434-f.is-ok .u434-ic .ok path {
+  stroke-dashoffset: 0;
+  transition: stroke-dashoffset .35s var(--ux-ease) .12s;
+}
+
+.u434-msg {
+  display: grid;
+  margin: 8px 0 0 2px;
+  min-height: 20px;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.u434-msg > span {
+  grid-area: 1 / 1;
+  opacity: 0;
+  transform: translateY(-6px);
+  transition: opacity .2s var(--ux-ease), transform .45s cubic-bezier(.3, 1.5, .5, 1);
+  pointer-events: none;
+}
+
+.u434-msg .h {
+  color: var(--ux-ink-3);
+}
+
+.u434-msg .e {
+  color: var(--ux-danger);
+  font-weight: 500;
+}
+
+.u434-msg .s {
+  color: var(--ux-mint);
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.u434-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--ux-mint) 14%, transparent);
+  color: var(--ux-ink);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.u434-w[data-s="idle"] .u434-msg .h,
+.u434-w[data-s="err"] .u434-msg .e,
+.u434-w[data-s="ok"] .u434-msg .s {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+
+@media (max-width: 420px) {
+  .u434-f {
+    height: 48px;
+    padding: 0 9px 0 10px;
+    gap: 8px;
+  }
+
+  .u434-in {
+    font-size: 14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .u434-f.is-err {
+    animation: none;
+  }
+}
