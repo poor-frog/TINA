@@ -398,7 +398,39 @@ def append_turn(
                 "ts": now,
             }
 
-            def _build_agent_record(*, result_cap: int = 12_000, thinking_cap: int = _MAX_THINKING_TEXT_CHARS, keep_steps: bool = True) -> dict[str, Any]:
+            from llm.ui_payloads import project_tool_ui_data
+
+            # Precompute bounded (<=12 KB) UI projections from full tool_results BEFORE raw
+            # string slicing (`tr.content[:result_cap]`) so reloads never lose GenUI cards on
+            # >12 KB tool outputs (e.g. get_meeting_summary, get_transcript_window, list_tasks).
+            ui_data_by_call: dict[str, dict[str, Any]] = {}
+            for tr in (
+                *(tr for st in (steps or ())[-20:] for tr in st.tool_results[-12:]),
+                *tool_results[-24:],
+            ):
+                if tr.call_id and tr.name and not tr.is_error and tr.call_id not in ui_data_by_call:
+                    proj = project_tool_ui_data(tr.name, tr.content)
+                    if proj is not None:
+                        ui_data_by_call[tr.call_id] = proj
+
+            def _serialize_tool_result(tr: ToolResultPart, *, result_cap: int, keep_ui: bool) -> dict[str, Any]:
+                rec: dict[str, Any] = {
+                    "call_id": tr.call_id,
+                    "name": tr.name,
+                    "content": tr.content[:result_cap],
+                    "is_error": tr.is_error,
+                }
+                if keep_ui and not tr.is_error and tr.call_id in ui_data_by_call:
+                    rec["ui_data"] = ui_data_by_call[tr.call_id]
+                return rec
+
+            def _build_agent_record(
+                *,
+                result_cap: int = 12_000,
+                thinking_cap: int = _MAX_THINKING_TEXT_CHARS,
+                keep_steps: bool = True,
+                keep_ui: bool = True,
+            ) -> dict[str, Any]:
                 serialized_steps: list[dict[str, Any]] = []
                 if keep_steps and steps:
                     for st in steps[-20:]:
@@ -416,12 +448,7 @@ def append_turn(
                                 if tc.call_id and tc.name
                             ],
                             "tool_results": [
-                                {
-                                    "call_id": tr.call_id,
-                                    "name": tr.name,
-                                    "content": tr.content[:result_cap],
-                                    "is_error": tr.is_error,
-                                }
+                                _serialize_tool_result(tr, result_cap=result_cap, keep_ui=keep_ui)
                                 for tr in st.tool_results[-12:]
                                 if tr.call_id
                             ],
@@ -446,12 +473,7 @@ def append_turn(
                         if tc.call_id and tc.name
                     ],
                     "tool_results": [
-                        {
-                            "call_id": tr.call_id,
-                            "name": tr.name,
-                            "content": tr.content[:result_cap],
-                            "is_error": tr.is_error,
-                        }
+                        _serialize_tool_result(tr, result_cap=result_cap, keep_ui=keep_ui)
                         for tr in tool_results[-24:]
                         if tr.call_id
                     ],
@@ -479,10 +501,20 @@ def append_turn(
                 payload = ("\n".join([*kept_existing, user_line, agent_line]) + "\n").encode("utf-8")
 
             # If the single current turn still exceeds MAX_HISTORY_FILE_BYTES, progressively shrink tool/thinking payloads.
-            for result_cap, thinking_cap, keep_steps in ((2_000, 1_000, True), (512, 0, True), (256, 0, False)):
+            for result_cap, thinking_cap, keep_steps, keep_ui in (
+                (2_000, 1_000, True, True),
+                (2_000, 1_000, True, False),
+                (512, 0, True, False),
+                (256, 0, False, False),
+            ):
                 if len(payload) <= MAX_HISTORY_FILE_BYTES:
                     break
-                agent_record = _build_agent_record(result_cap=result_cap, thinking_cap=thinking_cap, keep_steps=keep_steps)
+                agent_record = _build_agent_record(
+                    result_cap=result_cap,
+                    thinking_cap=thinking_cap,
+                    keep_steps=keep_steps,
+                    keep_ui=keep_ui,
+                )
                 agent_line = json.dumps(agent_record, ensure_ascii=False, separators=(",", ":"))
                 payload = ("\n".join([*kept_existing, user_line, agent_line]) + "\n").encode("utf-8")
 

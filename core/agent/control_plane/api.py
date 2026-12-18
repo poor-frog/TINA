@@ -597,6 +597,13 @@ class SyncMeetingTasksRequest(BaseModel):
     slug: Optional[str] = Field(default=None, max_length=120)
 
 
+class SyncSelectedMeetingTasksRequest(BaseModel):
+    """Request payload for selectively syncing checked action items from one meeting."""
+    model_config = {"extra": "forbid"}
+    action_item_ids: list[str] = Field(..., min_length=1, max_length=12)
+    slug: Optional[str] = Field(default=None, max_length=120)
+
+
 # The meeting copilot's start brief. The in-container worker drives per-beat extraction with its own
 # CARD_PROMPT; this is the envelope's entrypoint (continuity = the session file in the workspace).
 _MEETING_BRIEF = (
@@ -1664,17 +1671,20 @@ def create_app(
                     extra_shared.add(qv)
             if invite_target_ws:
                 extra_shared.add(invite_target_ws)
-            if method in ("POST", "PUT") and path in (
-                "/api/workspace/push", "/api/workspace/pull", "/api/workspace/publish",
-                "/api/workspace/document", "/api/workspace/document/move",
-                "/api/workspace/document/move/preview", "/api/workspace/document/delete",
-                "/api/workspace/tasks/sync-meetings",
+            if method in ("POST", "PUT") and (
+                path in (
+                    "/api/workspace/push", "/api/workspace/pull", "/api/workspace/publish",
+                    "/api/workspace/document", "/api/workspace/document/move",
+                    "/api/workspace/document/move/preview", "/api/workspace/document/delete",
+                    "/api/workspace/tasks/sync-meetings",
+                )
+                or re.fullmatch(r"/api/workspace/meetings/[1-9]\d*/sync-tasks", path) is not None
             ):
                 try:
                     raw = await request.body()
                     parsed = json.loads(raw) if raw else {}
                     bslug = str(parsed.get("slug") or "").strip() if isinstance(parsed, dict) else ""
-                    if (bslug and bslug not in ("seed", "seed-prev")
+                    if (bslug and bslug not in ("seed", "seed-prev", "personal")
                             and not bslug.startswith(".") and not bslug.startswith("_")
                             and not bslug.isdecimal()):
                         extra_shared.add(bslug)
@@ -1688,7 +1698,7 @@ def create_app(
                                           "git-remote-status", "init", "active", "attached",
                                           "shared", "purpose", "new", "upload", "activate", "deactivate",
                                           "rename", "swap", "publish", "push", "pull", "members", "invites",
-                                          "meeting-knowledge", "tasks")
+                                          "meeting-knowledge", "meetings", "tasks")
                         and not cand.startswith(".") and not cand.startswith("_") and not cand.isdecimal()):
                     extra_shared.add(cand)
 
@@ -3726,6 +3736,164 @@ def create_app(
             "synced": len(created_paths),
             "meetings_checked": meetings_checked,
             "created_paths": created_paths,
+        }
+
+    @app.post("/api/workspace/meetings/{meeting_id}/sync-tasks")
+    def sync_selected_meeting_tasks(
+        request: Request,
+        meeting_id: int,
+        body: SyncSelectedMeetingTasksRequest = Body(...),
+    ):
+        """Selectively materialize checked action items from one meeting into kg/entities/task/*.md."""
+        from control_plane.meeting_knowledge import meeting_get
+        from control_plane.meeting_task_sync import (
+            MAX_SYNC_ITEMS_PER_MEETING,
+            resolve_meeting_task_workspace,
+            sync_meeting_action_items_at,
+        )
+        from shared.adapters import WorkspaceBusyError, workspace_write_lock
+
+        if meeting_id <= 0:
+            raise HTTPException(400, "meeting_id must be a positive integer.")
+        selected_ids: set[str] = set()
+        for raw_id in body.action_item_ids:
+            if not isinstance(raw_id, str):
+                raise HTTPException(400, "action_item_ids must be strings.")
+            clean_id = raw_id.strip()
+            if not clean_id or len(clean_id) > 160:
+                raise HTTPException(400, "Each action_item_id must be 1..160 characters.")
+            selected_ids.add(clean_id)
+        if not selected_ids or len(selected_ids) > MAX_SYNC_ITEMS_PER_MEETING:
+            raise HTTPException(400, f"Provide 1..{MAX_SYNC_ITEMS_PER_MEETING} action_item_ids.")
+
+        subject = subject_of(request)
+        raw_slug = (body.slug or "").strip()
+        explicit_personal = raw_slug.lower() == "personal"
+        req_slug = None if (not raw_slug or explicit_personal) else raw_slug
+
+        meeting_api_base = settings.meeting_api_url if settings else ""
+        if not meeting_api_base:
+            raise HTTPException(503, "Meeting service is not configured.")
+        try:
+            raw_memberships = mindex.list(subject)
+        except Exception:  # noqa: BLE001 — degrade gracefully to personal-only meetings
+            logger.warning("membership-index lookup failed for sync-tasks subject=%s", subject)
+            raw_memberships = ()
+        member_ws = tuple(
+            dict.fromkeys(
+                wid.strip()
+                for m in raw_memberships
+                for wid in (m.get("workspace_id") if isinstance(m, dict) else getattr(m, "workspace_id", None),)
+                if isinstance(wid, str)
+                and wid.strip()
+                and "," not in wid
+                and "\r" not in wid
+                and "\n" not in wid
+            )
+        )
+        row = meeting_get(
+            meeting_api_base,
+            subject,
+            meeting_id,
+            f"/meetings/{meeting_id}",
+            workspace_ids=member_ws,
+        )
+        if not isinstance(row, dict):
+            raise HTTPException(404, "Meeting not found.")
+        data_obj = row.get("data") if isinstance(row.get("data"), dict) else {}
+        if data_obj.get("artifact_deletion"):
+            raise HTTPException(404, "Meeting not found.")
+
+        row_ws = str(data_obj.get("workspace_id") or "").strip() or None
+        is_shared = bool(row.get("shared"))
+        if row_ws:
+            # Resolve authoritatively against shared workspace dir + membership to prevent
+            # a private attached workspace with a matching slug from shadowing a shared workspace,
+            # and never disclose row_ws before verifying write permission.
+            target_base, effective_slug = resolve_meeting_task_workspace(
+                wsr, subject, row_ws, s3_store=s3_store,
+            )
+            if target_base is None or not effective_slug:
+                raise HTTPException(403, "Not authorized to sync tasks from this meeting.")
+            if explicit_personal or (req_slug is not None and req_slug != effective_slug):
+                raise HTTPException(403, "Meeting belongs to a different workspace.")
+        elif is_shared:
+            raise HTTPException(403, "Shared transcript-link meetings without a workspace cannot be synced.")
+        else:
+            row_uid = row.get("user_id")
+            if row.get("shared") is not False or row_uid is None or str(row_uid).strip() != subject.strip():
+                raise HTTPException(403, "Not authorized to sync tasks from this meeting.")
+            if req_slug is not None:
+                target_base = _private_write_target(request, req_slug)
+                effective_slug = req_slug
+            else:
+                target_base = _private_write_target(request, None)
+                effective_slug = None
+
+        meta = data_obj.get("metadata") if isinstance(data_obj.get("metadata"), dict) else {}
+        raw_actions = meta.get("tina_action_items") if isinstance(meta.get("tina_action_items"), list) else []
+        if not raw_actions:
+            return {
+                "meeting_id": meeting_id,
+                "workspace": effective_slug or "personal",
+                "synced": 0,
+                "created_paths": [],
+                "created_ids": [],
+                "skipped": len(selected_ids),
+            }
+
+        raw_title = str(data_obj.get("title") or "").strip()
+        native_id = str(row.get("native_meeting_id") or "").strip()
+        platform_raw = str(row.get("platform") or "").strip()
+        platform_label = "Google Meet" if platform_raw == "google_meet" else platform_raw
+        meeting_title = (
+            raw_title
+            or (f"{platform_label} · {native_id}" if native_id and platform_label else native_id)
+            or f"Meeting {meeting_id}"
+        )
+        try:
+            target_base.mkdir(parents=True, exist_ok=True)
+            if s3_store is not None and not row_ws and effective_slug is None and not (target_base / ".git").exists():
+                try:
+                    seed_dir = resolve_seed_dir(
+                        settings.default_template if settings is not None else None,
+                        seeds_root=settings.workspace_seeds_dir if settings is not None else None,
+                    )
+                    if not validate_seed(seed_dir):
+                        seed_workspace(target_base, seed_dir)
+                except Exception:  # noqa: BLE001
+                    logger.warning("Could not seed workspace before sync-tasks subject=%s", subject)
+            with workspace_write_lock(target_base):
+                res = sync_meeting_action_items_at(
+                    target_base,
+                    meeting_id=meeting_id,
+                    meeting_title=meeting_title,
+                    action_items=raw_actions[:30],
+                    acquire_lock=False,
+                    only_action_ids=selected_ids,
+                )
+                created = list(res.get("created") or [])
+                if created and (target_base / ".git").exists():
+                    from llm.ports import commit_workspace_paths
+                    try:
+                        commit_workspace_paths(
+                            target_base,
+                            created,
+                            message=f"Sync {len(created)} task(s) from meeting {meeting_id}",
+                            author=(request.headers.get("x-user-email") or subject, f"{subject}@tina.local"),
+                        )
+                    except Exception:  # noqa: BLE001
+                        logger.warning("Local git commit failed after sync-tasks meeting=%s", meeting_id)
+        except WorkspaceBusyError as exc:
+            raise HTTPException(409, "Workspace is busy. Retry shortly.") from exc
+
+        return {
+            "meeting_id": meeting_id,
+            "workspace": effective_slug or "personal",
+            "synced": len(created),
+            "created_paths": created,
+            "created_ids": list(res.get("created_ids") or []),
+            "skipped": int(res.get("skipped") or 0),
         }
 
     from control_plane.discussion_review import register as register_discussion_review

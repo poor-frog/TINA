@@ -254,7 +254,11 @@ def workspace_mcp_instructions(
     has_meetings = bool(set(tools) & _MEETING_TOOLS)
     meeting_note = (
         " Use list_meetings, get_meeting_summary, search_transcript, and get_transcript_window to inspect live/recent meetings and transcripts"
-        + (" (and sync_meeting_tasks to materialize action items into kg/entities/task/)." if (not read_only and "sync_meeting_tasks" in tools) else ".")
+        + (
+            " (and sync_meeting_tasks to materialize action items into kg/entities/task/; pass dry_run=true to preview candidates before saving)."
+            if (not read_only and "sync_meeting_tasks" in tools)
+            else "."
+        )
         if has_meetings
         else ""
     )
@@ -467,13 +471,19 @@ def handle(
                 return _error_response(detail)
             return _tool_response(result, is_error=False)
         if name in _MEETING_TOOLS:
-            is_meeting_write = name in _MEETING_WRITE_TOOLS
+            raw_dry = cleaned_args.get("dry_run") if isinstance(cleaned_args, dict) else False
+            is_dry_run = name == "sync_meeting_tasks" and (
+                raw_dry is True or (isinstance(raw_dry, str) and raw_dry.strip().lower() == "true")
+            )
+            is_meeting_write = name in _MEETING_WRITE_TOOLS and not is_dry_run
             if is_meeting_write and state is not None and state.get("writes", 0) >= _MAX_WRITES_PER_SESSION:
                 return _error_response("Write limit per turn reached.")
-            if name in _MEETING_TAINT_TOOLS:
-                _touch_taint()
+            # Capture prior taint BEFORE touching taint so an untainted sync_meeting_tasks call
+            # does not self-block while still tainting all subsequent calls in this session.
             effective_taint = bool(external_taint or (state is not None and state.get("tainted")))
             eff_taint = bool(effective_taint and not taint_allow_write)
+            if name in _MEETING_TAINT_TOOLS or name in _MEETING_WRITE_TOOLS:
+                _touch_taint()
             try:
                 result = _meeting_tool(
                     mounts,
@@ -487,11 +497,8 @@ def handle(
             except (ValueError, KeyError, TypeError, OSError) as exc:
                 detail = str(exc).strip() or "Meeting tool action denied."
                 return _error_response(detail)
-            if is_meeting_write:
-                # sync_meeting_tasks returns untrusted meeting_title/paths; taint subsequent calls in this session.
-                _touch_taint()
-                if state is not None:
-                    state["writes"] = state.get("writes", 0) + 1
+            if is_meeting_write and state is not None:
+                state["writes"] = state.get("writes", 0) + 1
             return _tool_response(result, is_error=False)
         try:
             validated_args = _validate_wiki_tool_args(name, cleaned_args)

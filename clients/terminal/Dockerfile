@@ -28,6 +28,8 @@ RUN npm run pack:unpacked
 
 FROM node:22-slim AS build
 WORKDIR /app/clients/terminal
+ENV SCARF_ANALYTICS=false \
+    COPILOTKIT_TELEMETRY_DISABLED=true
 COPY clients/terminal/package.json clients/terminal/package-lock.json ./
 RUN npm ci
 COPY clients/terminal/. .
@@ -63,6 +65,8 @@ RUN npm run build
 # devDependency. So it is COPIED from the build stage — the exact compiler `next build` ran with.
 FROM node:22-slim AS deps-prod
 WORKDIR /app/clients/terminal
+ENV SCARF_ANALYTICS=false \
+    COPILOTKIT_TELEMETRY_DISABLED=true
 COPY clients/terminal/package.json clients/terminal/package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=build /app/clients/terminal/node_modules/typescript ./node_modules/typescript
@@ -81,6 +85,8 @@ ARG NEXT_PUBLIC_HIDE_MODEL_SETTINGS=""
 ENV NODE_ENV=production \
     PORT=3000 \
     HOST=0.0.0.0 \
+    SCARF_ANALYTICS=false \
+    COPILOTKIT_TELEMETRY_DISABLED=true \
     NEXT_PUBLIC_TERMINAL_MODE=$NEXT_PUBLIC_TERMINAL_MODE \
     NEXT_PUBLIC_HIDE_MODEL_SETTINGS=$NEXT_PUBLIC_HIDE_MODEL_SETTINGS
 WORKDIR /app/clients/terminal

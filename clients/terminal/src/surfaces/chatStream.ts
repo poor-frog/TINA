@@ -23,6 +23,7 @@ import {
   compactToolArgs,
   sanitizeChatSources,
   sanitizeChatUsage,
+  sanitizeToolUiPayload,
   type ChatSource,
   type ChatTurnMeta,
   type ChatUsage,
@@ -30,6 +31,7 @@ import {
   type ToolResultEvent,
   type ToolStepRecord,
   type ToolStepStatus,
+  type ToolUiPayload,
 } from "./chatMeta";
 
 export {
@@ -43,6 +45,7 @@ export {
   type ToolResultEvent,
   type ToolStepRecord,
   type ToolStepStatus,
+  type ToolUiPayload,
 };
 
 /** A parsed SSE event off the chat stream. `type` is the discriminator; other fields are per-type. */
@@ -53,6 +56,7 @@ export type ChatStreamEvent = {
   callId?: string;
   args?: Record<string, unknown>;
   summary?: string;
+  data?: unknown;
   sha?: string;
   ok?: boolean;
   reply?: string;
@@ -146,6 +150,10 @@ function mintTurnId(): string {
 export type ChatStreamOptions = {
   /** injected for tests; defaults to global fetch */
   fetchImpl?: typeof fetch;
+  /** override upstream POST URL (defaults to "/api/chat"; used by server-side TinaAgUiAgent) */
+  endpoint?: string;
+  /** extra request headers (e.g. X-API-Key when called server-side from TinaAgUiAgent) */
+  extraHeaders?: Record<string, string>;
   /** cancels the in-flight fetch + the resume loop */
   signal: AbortSignal;
   /** hard cap well beyond a cold start — a turn quiet this long is genuinely stuck */
@@ -213,6 +221,8 @@ export async function streamChatTurn(
   opts: ChatStreamOptions,
 ): Promise<ChatStreamResult> {
   const fetchImpl = opts.fetchImpl ?? fetch;
+  const endpoint = opts.endpoint ?? "/api/chat";
+  const extraHeaders = opts.extraHeaders ?? {};
   const now = opts.now ?? (() => Date.now());
   const signal = opts.signal;
   const sleep =
@@ -303,9 +313,13 @@ export async function streamChatTurn(
             attemptCtrl.abort();
           }, connectTimeoutMs);
         }
-        r = await fetchImpl("/api/chat", {
+        const reqHeaders = new Headers(extraHeaders);
+        reqHeaders.set("Content-Type", "application/json");
+        if (lastEventId) reqHeaders.set("Last-Event-ID", lastEventId);
+        else reqHeaders.delete("Last-Event-ID");
+        r = await fetchImpl(endpoint, {
           method: "POST",
-          headers: { "Content-Type": "application/json", ...(lastEventId ? { "Last-Event-ID": lastEventId } : {}) },
+          headers: reqHeaders,
           body: JSON.stringify({ prompt: req.prompt, session: req.session, active: req.active, context: req.context, research: req.research, turn_id: turnId }),
           signal: attemptCtrl.signal,
         });
@@ -407,14 +421,17 @@ export async function streamChatTurn(
             cb.onTool(toolName);
             break;
           }
-          case "tool-result":
+          case "tool-result": {
             sawVisibleOutput = true;
+            const uiData = ev.ok === false ? undefined : sanitizeToolUiPayload(ev.data);
             cb.onToolResult?.({
               callId: typeof ev.callId === "string" && ev.callId ? ev.callId : undefined,
               ok: ev.ok !== false,
               summary: typeof ev.summary === "string" && ev.summary ? ev.summary.slice(0, 600) : undefined,
+              ...(uiData ? { data: uiData } : {}),
             });
             break;
+          }
           case "tool-approval-request": {
             const approval = parseToolApprovalRequest(ev);
             if (approval) {

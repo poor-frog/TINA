@@ -15,6 +15,7 @@ import {
 } from "react";
 import { ChevronsRight } from "lucide-react";
 import { wikiAnswerIdFromSearch } from "../app/meetingRoute";
+import { MEETING_SEEK_EVENT, type OpenMeetingDetail } from "../canvas/actions";
 import { WebIcon } from "./Icons";
 import { describeAgentTool } from "./AgentActivitySteps";
 import { WebAvatar } from "./Avatar";
@@ -740,6 +741,8 @@ export function MeetingDetailView({
   user,
   autoStartBrief = false,
   onConsumeAutoStartBrief,
+  pendingSeek = null,
+  onConsumePendingSeek,
   onOpenKnowledgeDoc,
   onBack,
   onOpenMeeting,
@@ -755,6 +758,8 @@ export function MeetingDetailView({
   user?: WebUser;
   autoStartBrief?: boolean;
   onConsumeAutoStartBrief?: () => void;
+  pendingSeek?: OpenMeetingDetail | null;
+  onConsumePendingSeek?: () => void;
   onOpenKnowledgeDoc?: (docPath: string, wsSlug?: string) => void;
   onBack: () => void;
   onOpenMeeting?: (meetingId: string) => void;
@@ -1558,26 +1563,57 @@ export function MeetingDetailView({
   );
 
   const jumpToTranscriptSegment = useCallback(
-    (segmentId?: string, fallbackSeconds?: number) => {
+    (segmentId?: string, fallbackSeconds?: number, autoPlay = true, scroll = true): boolean => {
       setFullscreenDoc(false);
       userPickedSideTabRef.current = true;
       setSideTab("transcript");
+      const hasFallback = typeof fallbackSeconds === "number" && Number.isFinite(fallbackSeconds) && fallbackSeconds >= 0;
+      let soughtAudio = false;
       if (segmentId) {
-        setScrollToSegment({ segmentId, seq: ++jumpSeqRef.current });
+        if (scroll) setScrollToSegment({ segmentId, seq: ++jumpSeqRef.current });
         if (canPlayMeetingAudio && audioFragments.length && segmentAudioSeeks.has(segmentId)) {
-          seekSegment(segmentId);
-        }
-      } else if (typeof fallbackSeconds === "number" && fallbackSeconds >= 0 && audioFragments.length) {
-        setPlaybackActive(true);
-        if (playerRef.current?.seekVirtual) {
-          playerRef.current.seekVirtual(fallbackSeconds, true);
-        } else {
-          playerRef.current?.seekToFragment(0, fallbackSeconds);
+          if (autoPlay) seekSegment(segmentId);
+          soughtAudio = true;
         }
       }
+      if (!soughtAudio && hasFallback && canPlayMeetingAudio && audioFragments.length) {
+        if (autoPlay) setPlaybackActive(true);
+        if (playerRef.current?.seekVirtual) {
+          playerRef.current.seekVirtual(fallbackSeconds, autoPlay);
+        } else if (autoPlay) {
+          playerRef.current?.seekToFragment(0, fallbackSeconds);
+        }
+        soughtAudio = true;
+      }
+      return soughtAudio;
     },
     [audioFragments.length, canPlayMeetingAudio, seekSegment, segmentAudioSeeks],
   );
+
+  const scrolledPendingSeekRef = useRef<OpenMeetingDetail | null>(null);
+  useEffect(() => {
+    if (!pendingSeek || pendingSeek.meetingId !== meetingId) return;
+    const sec = typeof pendingSeek.seekMs === "number" && pendingSeek.seekMs >= 0 ? pendingSeek.seekMs / 1000 : undefined;
+    const shouldScroll = scrolledPendingSeekRef.current !== pendingSeek;
+    scrolledPendingSeekRef.current = pendingSeek;
+    const sought = jumpToTranscriptSegment(pendingSeek.segmentId, sec, pendingSeek.autoPlay === true, shouldScroll);
+    const wantsAudio = Boolean(canPlayMeetingAudio && (pendingSeek.segmentId || sec !== undefined));
+    if (sought || !wantsAudio || (!audioLoading && audioFragments.length === 0) || audioFragments.length > 0) {
+      onConsumePendingSeek?.();
+    }
+  }, [audioFragments.length, audioLoading, canPlayMeetingAudio, jumpToTranscriptSegment, meetingId, onConsumePendingSeek, pendingSeek]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onSeekEvent = (e: Event) => {
+      const detail = (e as CustomEvent<OpenMeetingDetail>).detail;
+      if (!detail || detail.meetingId !== meetingId) return;
+      const sec = typeof detail.seekMs === "number" && detail.seekMs >= 0 ? detail.seekMs / 1000 : undefined;
+      jumpToTranscriptSegment(detail.segmentId, sec, detail.autoPlay === true);
+    };
+    window.addEventListener(MEETING_SEEK_EVENT, onSeekEvent);
+    return () => window.removeEventListener(MEETING_SEEK_EVENT, onSeekEvent);
+  }, [jumpToTranscriptSegment, meetingId]);
 
   const firstTsMs = useMemo(() => {
     let min: number | undefined;

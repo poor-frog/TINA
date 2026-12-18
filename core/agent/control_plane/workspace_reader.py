@@ -20,6 +20,7 @@ from llm import (
     safe_web_source,
     web_sources,
 )
+from llm.ui_payloads import project_tool_ui_data, sanitize_stored_ui_data
 
 
 def _tool_op(name: str) -> dict:
@@ -114,7 +115,11 @@ def _summarize_history_tool_result(content: object, *, tool_name: str = "", max_
                     and not isinstance(parsed.get("created_count"), bool)
                     and "meeting_id" in parsed
                 ):
-                    summary = f"synced {parsed.get('created_count', 0)} tasks ({parsed.get('skipped', 0)} skipped)"
+                    if parsed.get("dry_run"):
+                        cands = parsed.get("candidates") if isinstance(parsed.get("candidates"), list) else []
+                        summary = f"previewed {len(cands)} meeting task candidates"
+                    else:
+                        summary = f"synced {parsed.get('created_count', 0)} tasks ({parsed.get('skipped', 0)} skipped)"
                 elif isinstance(parsed.get("created"), str) and parsed["created"]:
                     summary = f"created {parsed['created']}"
                 elif isinstance(parsed.get("updated"), str) and parsed["updated"]:
@@ -787,6 +792,7 @@ class WorkspaceReader:
                 raw = _read_jsonl_tail_text(path)
             except OSError:
                 continue
+            secrets = runtime_env_secrets()
             turns: list[dict] = []
             for line in raw.splitlines():
                 line = line.strip()
@@ -803,7 +809,6 @@ class WorkspaceReader:
                 if role == "user" and isinstance(text, str) and text.strip():
                     turns.append({"role": "user", "text": text})
                 elif role == "agent" and isinstance(text, str):
-                    secrets = runtime_env_secrets()
                     sources = obj.get("sources") if isinstance(obj.get("sources"), list) else []
                     clean_sources = _safe_history_sources(sources)
                     rendered = render_citations(text, clean_sources) if clean_sources else text
@@ -869,6 +874,17 @@ class WorkspaceReader:
                                 summary = _summarize_history_tool_result(matched.get("content"), tool_name=tname)
                                 if summary:
                                     step_rec["summary"] = summary
+                                if step_rec["ok"]:
+                                    stored_ui = matched.get("ui_data")
+                                    ui_data = (
+                                        sanitize_stored_ui_data(tname, stored_ui, secrets)
+                                        if isinstance(stored_ui, dict)
+                                        else None
+                                    )
+                                    if ui_data is None:
+                                        ui_data = project_tool_ui_data(tname, matched.get("content"), secrets)
+                                    if ui_data is not None:
+                                        step_rec["data"] = ui_data
                             tool_steps.append(step_rec)
                         if tool_steps:
                             turn["tool_steps"] = tool_steps
@@ -988,6 +1004,12 @@ class WorkspaceReader:
                                     )
                                     if summary:
                                         st["summary"] = summary
+                                    if st["ok"]:
+                                        ui_data = project_tool_ui_data(
+                                            str(st.get("tool") or ""), b.get("content"), claude_secrets,
+                                        )
+                                        if ui_data is not None:
+                                            st["data"] = ui_data
                                     break
                     continue
                 text = _block_text(content)

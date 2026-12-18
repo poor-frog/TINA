@@ -181,7 +181,7 @@ def build_turn_prompts(
                 + (
                     ""
                     if read_only or "sync_meeting_tasks" not in tool_set
-                    else " Use sync_meeting_tasks to idempotently materialize a meeting's action items into kg/entities/task/."
+                    else " Use sync_meeting_tasks to idempotently materialize a meeting's action items into kg/entities/task/ (pass dry_run=true when the user asks to preview, review, or pick tasks before saving)."
                 )
             )
         if {"calculate", "current_datetime"} & tool_set:

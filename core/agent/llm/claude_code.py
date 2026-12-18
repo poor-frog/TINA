@@ -19,7 +19,7 @@ import subprocess
 import tempfile
 import threading
 from pathlib import Path
-from typing import Callable, Iterable, Iterator, Optional
+from typing import Any, Callable, Iterable, Iterator, Optional
 
 from llm.errors import LLMError, looks_like_auth_failure, preflight_provider_guard
 from llm.http_client import (
@@ -34,6 +34,7 @@ from llm.meeting_tools import (
 )
 from llm.model_capabilities import normalized_effort
 from llm.ports import HarnessExec, harness_subprocess_env, harness_turn_timeout_sec
+from llm.ui_payloads import project_tool_ui_data
 from llm.workspace_mcp import (
     SERVER_NAME as _WORKSPACE_MCP_SERVER,
     UTILITY_TOOLS as _WORKSPACE_UTILITY_TOOLS,
@@ -54,14 +55,19 @@ _DIRECT_WORKSPACE_TOOLS = frozenset({"Bash", "Read", "Write", "Edit", "Glob", "G
 _FARGATE_DISALLOWED_WORKSPACE_TOOLS = ("Bash", "Read", "Write", "Edit", "Glob", "Grep", "NotebookEdit")
 
 
-def _short(content: object, n: int = 80) -> str:
+def _short(content: object, n: int = 80, *, secrets: Optional[tuple[str, ...]] = None) -> str:
     s = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False, default=str)
-    s = redact_secrets(s, runtime_env_secrets())
+    s = redact_secrets(s, runtime_env_secrets() if secrets is None else secrets)
     s = " ".join(s.split())
     return s[:n]
 
 
-def parse_stream_json(lines: Iterable[str], *, structured_output: bool = False) -> Iterator[dict]:
+def parse_stream_json(
+    lines: Iterable[str],
+    *,
+    structured_output: bool = False,
+    extra_secrets: Iterable[str] = (),
+) -> Iterator[dict]:
     """Normalize Claude Code `--output-format stream-json` JSONL into UnitEvent dicts.
 
     assistant text → message-delta · assistant thinking → thinking-delta · assistant tool_use →
@@ -71,7 +77,7 @@ def parse_stream_json(lines: Iterable[str], *, structured_output: bool = False) 
     All streamed prose, thinking, tool args/summaries, and final replies are scrubbed against
     runtime credential env vars; tool-call arguments are compacted to prevent SSE/Redis bloat.
     """
-    secrets = runtime_env_secrets()
+    secrets = runtime_env_secrets(extra_secrets)
     text_redactor = StreamingSecretRedactor(secrets)
     thinking_redactor = StreamingSecretRedactor(secrets)
     streamed_partial = False  # reset per assistant message so post-tool replies are never dropped
@@ -89,6 +95,7 @@ def parse_stream_json(lines: Iterable[str], *, structured_output: bool = False) 
     last_step_cached = 0
     last_step_cache_write = 0
     last_model = ""
+    tool_names_by_id: dict[tuple[str, str], str] = {}
 
     def _emit_text(chunk: str) -> Iterator[dict]:
         nonlocal emitted_text, last_text_ended_nl, need_msg_sep
@@ -212,11 +219,18 @@ def parse_stream_json(lines: Iterable[str], *, structured_output: bool = False) 
                     if not streamed_partial:  # no partials for THIS message → emit the whole block
                         yield from _emit_text(redact_secrets(block["text"], secrets))
                 elif bt == "tool_use":
+                    tname = str(block.get("name") or "")
+                    cid = str(block.get("id") or "")
+                    if cid and tname:
+                        parent_key = str(obj.get("parent_tool_use_id") or "")
+                        tool_names_by_id[(parent_key, cid)] = tname
+                        if len(tool_names_by_id) > 512:
+                            tool_names_by_id.pop(next(iter(tool_names_by_id)))
                     yield {
                         "type": "tool-call",
-                        "tool": block.get("name", ""),
+                        "tool": tname,
                         "args": compact_and_redact_tool_args(block.get("input", {}), secrets),
-                        "callId": block.get("id", ""),
+                        "callId": cid,
                     }
             # End of this assistant message: reset partial state so the next assistant turn can emit.
             streamed_partial = False
@@ -234,12 +248,20 @@ def parse_stream_json(lines: Iterable[str], *, structured_output: bool = False) 
                 need_thinking_sep = True
             for block in obj.get("message", {}).get("content", []) or []:
                 if block.get("type") == "tool_result":
-                    yield {
+                    cid = str(block.get("tool_use_id") or "")
+                    is_ok = not block.get("is_error", False)
+                    parent_key = str(obj.get("parent_tool_use_id") or "")
+                    tname = tool_names_by_id.pop((parent_key, cid), "")
+                    ui_data = project_tool_ui_data(tname, block.get("content"), secrets) if (is_ok and tname) else None
+                    ev_out: dict[str, Any] = {
                         "type": "tool-result",
-                        "callId": block.get("tool_use_id", ""),
-                        "ok": not block.get("is_error", False),
-                        "summary": _short(block.get("content"), 240),
+                        "callId": cid,
+                        "ok": is_ok,
+                        "summary": _short(block.get("content"), 240, secrets=secrets),
                     }
+                    if ui_data is not None:
+                        ev_out["data"] = ui_data
+                    yield ev_out
         elif t == "result":
             t_tail = thinking_redactor.flush()
             if t_tail:
@@ -708,8 +730,15 @@ class ClaudeCodeHarness:
                     effort=effort or None, mcp_config=temp_mcp_config, output_schema=output_schema,
                 )
                 returned_sid: Optional[str] = session
+                fargate_extra_sec = [v for v in (mcp_env or {}).values() if isinstance(v, str) and v]
+                if meeting_token:
+                    fargate_extra_sec.append(meeting_token)
                 try:
-                    for ev in parse_stream_json(self._exec(argv, str(work)), structured_output=output_schema is not None):
+                    for ev in parse_stream_json(
+                        self._exec(argv, str(work)),
+                        structured_output=output_schema is not None,
+                        extra_secrets=fargate_extra_sec,
+                    ):
                         if ev.get("type") == "done" and ev.get("sessionId"):
                             returned_sid = str(ev["sessionId"])
                         yield ev
@@ -791,8 +820,15 @@ class ClaudeCodeHarness:
                         effort=effort or None, mcp_config=str(config), output_schema=output_schema,
                     )
                     returned_sid = session
+                    local_extra_sec = [v for v in (mcp_env or {}).values() if isinstance(v, str) and v]
+                    if local_bridge_token:
+                        local_extra_sec.append(local_bridge_token)
                     try:
-                        for ev in parse_stream_json(self._exec(argv, str(work)), structured_output=output_schema is not None):
+                        for ev in parse_stream_json(
+                            self._exec(argv, str(work)),
+                            structured_output=output_schema is not None,
+                            extra_secrets=local_extra_sec,
+                        ):
                             if ev.get("type") == "done" and ev.get("sessionId"):
                                 returned_sid = str(ev["sessionId"])
                             yield ev

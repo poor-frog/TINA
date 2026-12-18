@@ -135,11 +135,11 @@ describe("streamChatTurn — cold start & resume", () => {
     expect(state.text).toBe("partial done");
     expect(state.commit).toBe("abc123");
     // The resume request carried Last-Event-ID = the last cursor seen on attempt 1 (6-0).
-    const secondCallHeaders = (fetchImpl.mock.calls[1][1] as RequestInit).headers as Record<string, string>;
-    expect(secondCallHeaders["Last-Event-ID"]).toBe("6-0");
+    const secondCallHeaders = new Headers((fetchImpl.mock.calls[1][1] as RequestInit).headers);
+    expect(secondCallHeaders.get("Last-Event-ID")).toBe("6-0");
     // The first request carried NO Last-Event-ID (a fresh dispatch, not a resume).
-    const firstCallHeaders = (fetchImpl.mock.calls[0][1] as RequestInit).headers as Record<string, string>;
-    expect(firstCallHeaders["Last-Event-ID"]).toBeUndefined();
+    const firstCallHeaders = new Headers((fetchImpl.mock.calls[0][1] as RequestInit).headers);
+    expect(firstCallHeaders.get("Last-Event-ID")).toBeNull();
   });
 
   it("surfaces a proxy stream error (terminal) instead of resuming forever", async () => {
@@ -296,7 +296,7 @@ describe("streamChatTurn — cold start & resume", () => {
     expect(state.error).toBe("");              // the network drop was NOT surfaced as a terminal error
     expect(result.terminal).toBe(true);
     expect(fetchImpl).toHaveBeenCalledTimes(2);
-    expect((fetchImpl.mock.calls[1][1] as RequestInit).headers as Record<string, string>).toMatchObject({ "Last-Event-ID": "5-0" });
+    expect(new Headers((fetchImpl.mock.calls[1][1] as RequestInit).headers).get("Last-Event-ID")).toBe("5-0");
   });
 
   it("resumes when the POST itself fails (transient), not a terminal error", async () => {
@@ -513,7 +513,7 @@ describe("streamChatTurn — F5 reload resume options", () => {
     expect(result.terminal).toBe(true);
     const reqInit = fetchImpl.mock.calls[0][1] as RequestInit;
     expect(JSON.parse(reqInit.body as string).turn_id).toBe("resume-turn-42");
-    expect((reqInit.headers as Record<string, string>)["Last-Event-ID"]).toBe("12-0");
+    expect(new Headers(reqInit.headers).get("Last-Event-ID")).toBe("12-0");
   });
 });
 

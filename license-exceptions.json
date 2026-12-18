@@ -49,5 +49,15 @@
       "scope": "frontend build pipeline and Next CSS handling",
       "approved": "ADR-0004"
     }
+  ],
+  "verifiedCatA": [
+    {
+      "package": "khroma",
+      "version": "2.1.0",
+      "license": "MIT",
+      "reason": "Transitive dependency of @copilotkit/react-core (via mermaid/streamdown ecosystem). package.json omits the `license` field, so pnpm reports it as Unknown; upstream `license` file in khroma@2.1.0 is verbatim MIT License (Copyright 2019-present Fabio Spampinato, Andrew Maney). Pinned to exact version 2.1.0 so any future upgrade is re-verified.",
+      "scope": "clients/terminal (transitive, @copilotkit/react-core@1.93.0)",
+      "approved": "ADR-0004 verified Cat-A metadata omission override"
+    }
   ]
 }

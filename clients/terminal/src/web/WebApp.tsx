@@ -28,7 +28,15 @@ import { LayoutServiceId, createLayoutService } from "../workbench/layout";
 import { PaletteServiceId, createPaletteService } from "../workbench/palette";
 import { useLiveMeetings, useLiveMeetingsConnection, useLiveMeetingsLoaded } from "../surfaces/liveMeetings";
 import { meetingPhase } from "../surfaces/meetingModel";
-import { ASK_CHAT_EVENT, OPEN_ENTITY_EVENT, type AskChatDetail } from "../canvas/actions";
+import {
+  ASK_CHAT_EVENT,
+  MEETING_SEEK_EVENT,
+  OPEN_ENTITY_EVENT,
+  OPEN_MEETING_EVENT,
+  type AskChatDetail,
+  type OpenMeetingDetail,
+} from "../canvas/actions";
+import { TinaCopilotProvider } from "./TinaCopilotProvider";
 import { invalidateDocLinkCaches, resolveDocRef } from "../ui-kit/docLinks";
 import { useWebIdentity } from "./useWebIdentity";
 import { WebSidebar, type WebNavView } from "./Sidebar";
@@ -132,6 +140,7 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
   const [captureMode, setCaptureMode] = useState<CaptureModalMode>("live");
   const [pendingPrompt, setPendingPrompt] = useState<AskTinaPrompt | null>(null);
   const [pendingKnowledge, setPendingKnowledge] = useState<KnowledgeDeepLink | null>(null);
+  const [pendingMeetingSeek, setPendingMeetingSeek] = useState<OpenMeetingDetail | null>(null);
   const [autoStartBriefId, setAutoStartBriefId] = useState<string | null>(null);
   const [hasVisitedAsk, setHasVisitedAsk] = useState<boolean>(() => initial.view === "ask");
   const [askStatus, setAskStatus] = useState<AskActivityStatus>("idle");
@@ -198,6 +207,7 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
   const openKnowledgeDoc = useCallback((docPath: string, wsSlug?: string) => {
     if (meetOnly) return;
     setPendingKnowledge({ doc: docPath, ws: wsSlug, tab: "documents" });
+    setPendingMeetingSeek(null);
     setView("knowledge");
     setActiveMeetingId(null);
     setSidebarCollapsed(true);
@@ -214,6 +224,7 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
   const navigate = useCallback((next: Exclude<WebNavView, "meeting">) => {
     setView(next);
     setActiveMeetingId(null);
+    setPendingMeetingSeek(null);
     setSidebarCollapsed(AUTO_COLLAPSE_SIDEBAR_VIEWS.has(next));
     setAccountMenu(null);
     if (typeof window !== "undefined") {
@@ -234,6 +245,7 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
   const openMeeting = useCallback((meetingId: string, opts?: { startBrief?: boolean; segmentId?: string }) => {
     setActiveMeetingId(meetingId);
     setAutoStartBriefId(opts?.startBrief ? meetingId : null);
+    setPendingMeetingSeek(null);
     setView("meeting");
     setSidebarCollapsed(true);
     setAccountMenu(null);
@@ -260,6 +272,7 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
       const route = readInitialRoute();
       setView(route.view);
       setActiveMeetingId(route.meetingId);
+      setPendingMeetingSeek(null);
       setSidebarCollapsed(AUTO_COLLAPSE_SIDEBAR_VIEWS.has(route.view));
       setAccountMenu(null);
     };
@@ -322,6 +335,26 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
     };
   }, [meetOnly, navigate, openKnowledgeDoc]);
 
+  useEffect(() => {
+    const onOpenMeetingEvent = (e: Event) => {
+      const detail = (e as CustomEvent<OpenMeetingDetail>).detail;
+      const mid = typeof detail?.meetingId === "string" ? detail.meetingId.trim() : "";
+      if (!/^[1-9]\d*$/.test(mid)) return;
+      if (view === "meeting" && activeMeetingId === mid) {
+        window.dispatchEvent(new CustomEvent<OpenMeetingDetail>(MEETING_SEEK_EVENT, { detail: { ...detail, meetingId: mid } }));
+        return;
+      }
+      const hasSeek = Boolean(detail.segmentId || typeof detail.seekMs === "number");
+      // Omit `?segment=` when `pendingMeetingSeek` carries the target so MeetingDetailView does not double-scroll.
+      openMeeting(mid);
+      if (hasSeek) {
+        setPendingMeetingSeek({ ...detail, meetingId: mid });
+      }
+    };
+    window.addEventListener(OPEN_MEETING_EVENT, onOpenMeetingEvent);
+    return () => window.removeEventListener(OPEN_MEETING_EVENT, onOpenMeetingEvent);
+  }, [activeMeetingId, openMeeting, view]);
+
   const accountMenuTrigger = (source: "sidebar"): ButtonHTMLAttributes<HTMLButtonElement> => ({
     "aria-haspopup": "menu",
     "aria-controls": accountMenuId,
@@ -348,6 +381,7 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
 
   return (
     <ServicesProvider container={webContainer}>
+      <TinaCopilotProvider enabled={!meetOnly}>
       <div className="tina-web">
         <div className="tina-web-shell">
           <WebSidebar
@@ -437,6 +471,8 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
                 user={user}
                 autoStartBrief={autoStartBriefId === activeMeetingId}
                 onConsumeAutoStartBrief={() => setAutoStartBriefId(null)}
+                pendingSeek={pendingMeetingSeek?.meetingId === activeMeetingId ? pendingMeetingSeek : null}
+                onConsumePendingSeek={() => setPendingMeetingSeek(null)}
                 onOpenKnowledgeDoc={openKnowledgeDoc}
                 onBack={() => navigate("meetings")}
                 onOpenMeeting={openMeeting}
@@ -551,6 +587,7 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
 
         <LucianToastStack />
       </div>
+      </TinaCopilotProvider>
     </ServicesProvider>
   );
 }

@@ -9,6 +9,11 @@ import { AgentActivitySteps, normalizeAgentToolName } from "./AgentActivitySteps
 import { ArtifactCard, ArtifactPane, extractMessageArtifact, type AskArtifact } from "./ArtifactPreview";
 import { ExecutionPlanCard } from "./ExecutionPlanCard";
 import { SourcesBar } from "./SourcesBar";
+import {
+  ToolStepGenUiCards,
+  runTinaCopilotTurn,
+  useOptionalCopilotKit,
+} from "./TinaCopilotProvider";
 import { WorkspaceCommitCard } from "./WorkspaceCommitCard";
 import { LucianThinkingText } from "./lucian/LucianThinkingText";
 import {
@@ -45,6 +50,7 @@ import { stripContextBlocks } from "../surfaces/chat";
 import {
   streamChatTurn,
   type ChatPhase,
+  type ChatStreamCallbacks,
 } from "../surfaces/chatStream";
 import {
   compactToolArgs,
@@ -211,7 +217,12 @@ export function KnowledgeCopilotDrawer({
   onOpenFullAsk?: (prompt: string) => void;
 }) {
   const scope = knowledgeAskScope(slug);
+  const copilotCtx = useOptionalCopilotKit();
+  const copilotCtxRef = useRef(copilotCtx);
+  copilotCtxRef.current = copilotCtx;
   const [session, setSession] = useState<string>(() => readScopedSession(scope) ?? makeSessionId(slug));
+  const sessionRef = useRef(session);
+  sessionRef.current = session;
   const [messages, setMessages] = useState<CopilotMsg[]>([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
@@ -368,15 +379,14 @@ export function KnowledgeCopilotDrawer({
       };
 
       try {
-        const result = await streamChatTurn(
-          {
-            prompt,
-            session: sessionId,
-            active,
-            research,
-            context,
-          },
-          {
+        const streamReq = {
+          prompt,
+          session: sessionId,
+          active,
+          research,
+          context,
+        };
+        const streamCallbacks: ChatStreamCallbacks = {
             onTurnStart: (turnId) => {
               if (controller.signal.aborted || abortRef.current !== controller) return;
               const snapshot: InflightAskTurn = {
@@ -526,7 +536,12 @@ export function KnowledgeCopilotDrawer({
                 if (idx < 0) return steps;
                 return steps.map((s, i) =>
                   i === idx
-                    ? { ...s, status: ev.ok ? "done" : "error", ...(ev.summary ? { summary: ev.summary } : {}) }
+                    ? {
+                        ...s,
+                        status: ev.ok ? "done" : "error",
+                        ...(ev.summary ? { summary: ev.summary } : {}),
+                        ...(ev.data ? { data: ev.data } : {}),
+                      }
                     : s,
                 );
               };
@@ -593,13 +608,18 @@ export function KnowledgeCopilotDrawer({
                 prev.map((m) => (m.id === agentId ? { ...m, error: msg } : m)),
               );
             },
-          },
-          {
-            signal: controller.signal,
-            turnId: resumeTurnId,
-            initialLastEventId,
-          },
-        );
+        };
+        const streamOpts = {
+          signal: controller.signal,
+          turnId: resumeTurnId,
+          initialLastEventId,
+        };
+        const activeCopilot = copilotCtxRef.current?.copilotkit;
+        const copilotResult = activeCopilot
+          ? await runTinaCopilotTurn(activeCopilot, streamReq, streamCallbacks, streamOpts)
+          : null;
+        const result =
+          copilotResult ?? (await streamChatTurn(streamReq, streamCallbacks, streamOpts));
         if (result && !result.aborted && !result.terminal && !controller.signal.aborted) {
           sawTurnError = true;
           const timeoutMsg = chatStreamTimeoutMessage(result.sawVisibleOutput, result.lastHttpStatus);
@@ -654,6 +674,26 @@ export function KnowledgeCopilotDrawer({
           setBusy(false);
           setPhase(null);
           setActiveTool(null);
+          if (resumeTurnId && initialToolSteps.length > 0 && !aborted && !sawTurnError) {
+            void sessionHistory(sessionId)
+              .then((res) => {
+                if (sessionRef.current !== sessionId) return;
+                const turns = extractSessionTurns(res);
+                for (let i = turns.length - 1; i >= 0; i -= 1) {
+                  const t = turns[i];
+                  if (t && t.role !== "user") {
+                    const meta = hydrateHistoryTurnMeta(t);
+                    if (meta.toolSteps && meta.toolSteps.some((s) => s.data)) {
+                      setMessages((prev) =>
+                        prev.map((m) => (m.id === agentId ? { ...m, toolSteps: meta.toolSteps } : m)),
+                      );
+                    }
+                    break;
+                  }
+                }
+              })
+              .catch(() => undefined);
+          }
           if (!aborted && !openRef.current) {
             emitWebToast({
               message: sawTurnError
@@ -1370,6 +1410,10 @@ export function KnowledgeCopilotDrawer({
                           setActiveArtifactMsgId((cur) => (cur === m.id ? null : m.id));
                         }}
                       />
+                    )}
+
+                    {m.toolSteps && m.toolSteps.length > 0 && (
+                      <ToolStepGenUiCards toolSteps={m.toolSteps} onMutated={onWorkspaceMutated} />
                     )}
 
                     {m.commit && (

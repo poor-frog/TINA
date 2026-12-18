@@ -309,7 +309,11 @@ class ToolRouter:
     ) -> tuple[str, bool, str]:
         """Execute one tool call. Returns ``(result_json, ok, short_summary)``."""
         args = {k: v for k, v in (arguments or {}).items() if v is not None}
-        self.ops.append({"label": _classify_op_label(name), "tool": name})
+        raw_dry_flag = args.get("dry_run") if name == "sync_meeting_tasks" else False
+        is_sync_dry_run = name == "sync_meeting_tasks" and (
+            raw_dry_flag is True or (isinstance(raw_dry_flag, str) and raw_dry_flag.strip().lower() == "true")
+        )
+        self.ops.append({"label": "read" if is_sync_dry_run else _classify_op_label(name), "tool": name})
         ok = False
         value: dict[str, Any]
         try:
@@ -350,14 +354,23 @@ class ToolRouter:
                         )
                 ok = True
             elif name in self._meeting_names:
-                is_meeting_write = name in MEETING_WRITE_TOOLS
+                raw_dry = args.get("dry_run") if isinstance(args, dict) else False
+                is_dry_run = name == "sync_meeting_tasks" and (
+                    raw_dry is True or (isinstance(raw_dry, str) and raw_dry.strip().lower() == "true")
+                )
+                is_meeting_write = name in MEETING_WRITE_TOOLS and not is_dry_run
+                if not self.trusted_trigger or (name == "sync_meeting_tasks" and not self.mounts):
+                    raise ValueError("This turn is read-only.")
                 if is_meeting_write:
-                    if not self.trusted_trigger or self.read_only or not self.mounts:
+                    if self.read_only:
                         raise ValueError("This turn is read-only.")
                     if self.writes_used >= MAX_WRITES_PER_TURN:
                         raise ValueError("Write limit per turn reached.")
-                if name in MEETING_TAINT_TOOLS:
+                prior_taint = self.external_taint
+                if name in MEETING_TAINT_TOOLS or name in MEETING_WRITE_TOOLS:
                     # External attendee speech/recap may contain indirect prompt injection.
+                    # Taint subsequent calls in this turn while checking writes against prior taint
+                    # so untainted sync_meeting_tasks calls (e.g. scheduled routines) do not self-block.
                     self.external_taint = True
                 value = execute_meeting_tool(
                     self.mounts,
@@ -366,13 +379,11 @@ class ToolRouter:
                     self._write_intent_text,
                     bridge_url=self._meeting_bridge_url,
                     token=self._meeting_token,
-                    external_taint=self.external_taint,
+                    external_taint=prior_taint if is_meeting_write else self.external_taint,
                     timeout=min(15.0, max(0.5, remaining_sec)),
                     http_transport=self._http_transport,
                 )
                 if is_meeting_write:
-                    # sync_meeting_tasks returns untrusted meeting_title/paths; taint subsequent calls in this turn.
-                    self.external_taint = True
                     self.writes_used += 1
                     created_count = int(value.get("created_count") or 0)
                     if created_count > 0:
@@ -482,6 +493,9 @@ class ToolRouter:
         if name == "get_transcript_window":
             return f"read {len(payload.get('segments') or [])} transcript segments"
         if name == "sync_meeting_tasks":
+            if payload.get("dry_run"):
+                cands = payload.get("candidates") if isinstance(payload.get("candidates"), list) else []
+                return f"previewed {len(cands)} meeting task candidates"
             return f"synced {payload.get('created_count', 0)} tasks ({payload.get('skipped', 0)} skipped)"
         if name == "calculate":
             if payload.get("mode") == "arithmetic":

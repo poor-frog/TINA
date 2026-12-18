@@ -31,6 +31,7 @@ fakes.
     (`openai-compat`, `openai-responses`, `anthropic`, `gemini`, `bedrock`) with identical
     mount-scoped Markdown/Knowledge Graph & Task tools (`workspace_tools.py`, `task_tools.py`),
     authenticated live Meeting tools (`meeting_tools.py`),
+    bounded secret-redacted GenUI tool payload projections (`ui_payloads.py`),
     deterministic math/date utilities (`utility_tools.py`), Agent-Reach public web/GitHub retrieval,
     gated external MCP tool approvals (`mcp_client.py`), indirect prompt-injection taint gating,
     JSONL session persistence with cross-provider replay normalization, native `output_schema`

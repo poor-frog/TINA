@@ -11,6 +11,12 @@ export default defineConfig({
   },
   test: {
     environment: "jsdom",
+    // Inline @copilotkit/* so Vite handles its bundled CSS imports cleanly inside Vitest jsdom runs.
+    server: {
+      deps: {
+        inline: [/@copilotkit\//],
+      },
+    },
     // Multi-step jsdom + Testing Library role queries can exceed 5s under CI CPU contention.
     testTimeout: 15_000,
     // Use jsdom's origin-scoped Storage rather than Node's process-level Web Storage globals.

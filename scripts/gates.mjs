@@ -435,11 +435,53 @@ function gateEvalBaseline() {
 const LICENSE_A = [/^MIT/, /^Apache-2\.0/i, /^BSD\b/, /^BSD-/, /^ISC/, /^0BSD/, /^Unlicense/, /^CC0-/, /^CC-BY-/, /^Python-2\.0/, /^PostgreSQL$/i, /^BlueOak/, /^Zlib/i, /^MIT-0/, /^WTFPL/i, /^SIL OPEN FONT LICENSE/i, /OR CC0-1\.0/];
 const LICENSE_B = [/LGPL/i, /^MPL/i, /^EPL/i];                                    // weak copyleft — needs a logged exception
 const LICENSE_X = [/(^|[^L])GPL/i, /AGPL/i, /SSPL/i, /\bBSL\b/i, /Business Source/i, /Elastic-/i, /Commons.?Clause/i, /Proprietary/i, /UNLICENSED/, /\bRSALv?\d/i, /Redis Source Available/i];
+const LICENSE_RANK = { A: 0, B: 1, "?": 2, X: 3 };
+const RANK_TO_LICENSE = ["A", "B", "?", "X"];
+
+function stripOuterParens(expr) {
+  let s = expr.trim();
+  while (s.startsWith("(") && s.endsWith(")")) {
+    let depth = 0, wraps = true;
+    for (let i = 0; i < s.length; i += 1) {
+      if (s[i] === "(") depth += 1;
+      else if (s[i] === ")") depth -= 1;
+      if (depth === 0 && i < s.length - 1) { wraps = false; break; }
+    }
+    if (!wraps || depth !== 0) break;
+    s = s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+function splitTopLevelOp(expr, op) {
+  const parts = [];
+  let depth = 0, start = 0;
+  for (let i = 0; i < expr.length; i += 1) {
+    const ch = expr[i];
+    if (ch === "(") depth += 1;
+    else if (ch === ")") depth = Math.max(0, depth - 1);
+    else if (depth === 0 && expr.slice(i, i + op.length) === op) {
+      parts.push(expr.slice(start, i).trim());
+      i += op.length - 1;
+      start = i + 1;
+    }
+  }
+  if (parts.length === 0) return null;
+  parts.push(expr.slice(start).trim());
+  return parts;
+}
+
 // → "A" (permissive, passes) | "B" (weak-copyleft, needs a logged exception) | "X" (forbidden) | "?" (unclassified)
 function classifyLicense(lic) {
-  if (LICENSE_A.some((re) => re.test(lic))) return "A";
-  if (LICENSE_B.some((re) => re.test(lic))) return "B";
-  if (LICENSE_X.some((re) => re.test(lic))) return "X";
+  const expr = stripOuterParens(String(lic || ""));
+  if (!expr) return "?";
+  const orParts = splitTopLevelOp(expr, " OR ");
+  if (orParts) return RANK_TO_LICENSE[Math.min(...orParts.map((p) => LICENSE_RANK[classifyLicense(p)]))];
+  const andParts = splitTopLevelOp(expr, " AND ");
+  if (andParts) return RANK_TO_LICENSE[Math.max(...andParts.map((p) => LICENSE_RANK[classifyLicense(p)]))];
+  if (LICENSE_A.some((re) => re.test(expr))) return "A";
+  if (LICENSE_B.some((re) => re.test(expr))) return "B";
+  if (LICENSE_X.some((re) => re.test(expr))) return "X";
   return "?";
 }
 
@@ -450,8 +492,16 @@ function gateLicenses() {
   if (!raw.trim()) { console.log("  ✓ gate:licenses — no resolved deps yet (green-on-empty)"); return true; }
   let data; try { data = JSON.parse(raw); } catch { return fail(["`pnpm licenses list --json` returned non-JSON — run `pnpm install` first"]); }
   const exFile = join(ROOT, "license-exceptions.json");
-  const exceptions = existsSync(exFile) ? (JSON.parse(readFileSync(exFile, "utf8")).categoryB || []) : [];
+  const exJson = existsSync(exFile) ? JSON.parse(readFileSync(exFile, "utf8")) : {};
+  const exceptions = exJson.categoryB || [];
+  const verifiedCatA = exJson.verifiedCatA || [];
   const excepted = (name) => exceptions.some((e) => name === e.package || name.startsWith(e.package));
+  const isVerifiedCatA = (pkg) => verifiedCatA.some((e) => {
+    if (pkg.name !== e.package) return false;
+    if (!e.version) return true;
+    if (Array.isArray(pkg.versions) && pkg.versions.length > 0) return pkg.versions.every((v) => v === e.version);
+    return pkg.version === e.version;
+  });
   const bad = [], flagged = [];
   for (const [lic, pkgs] of Object.entries(data)) {
     const names = pkgs.map((p) => p.name);
@@ -464,7 +514,10 @@ function gateLicenses() {
       continue;
     }
     if (cat === "X") { bad.push(`FORBIDDEN (Cat X) ${lic}: ${names.join(", ")} — replace this dependency`); continue; }
-    bad.push(`unclassified licence "${lic}": ${names.join(", ")} — classify it in scripts/gates.mjs or replace the dep`);
+    const unverified = pkgs.filter((p) => !isVerifiedCatA(p)).map((p) => p.name);
+    const verified = pkgs.filter((p) => isVerifiedCatA(p)).map((p) => p.name);
+    if (verified.length) flagged.push(`verified Cat-A (${verified.join(", ")})`);
+    if (unverified.length) bad.push(`unclassified licence "${lic}": ${unverified.join(", ")} — classify it in scripts/gates.mjs or replace the dep`);
   }
   if (bad.length) return fail(bad);
   const total = Object.values(data).reduce((n, p) => n + p.length, 0);

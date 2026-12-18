@@ -16,6 +16,13 @@ const TINA_API_URL = process.env.TINA_API_URL;
 
 const nextConfig: NextConfig = {
   ...(process.env.BUILD_STANDALONE === "1" ? { output: "standalone" } : {}),
+  serverExternalPackages: [
+    "@copilotkit/runtime",
+    "pino",
+    "pino-pretty",
+    "graphql-yoga",
+    "type-graphql",
+  ],
   turbopack: { root: path.resolve(__dirname) },
   async rewrites() {
     return TINA_API_URL

@@ -144,11 +144,12 @@ MEETING_TOOL_SPECS: dict[str, dict[str, Any]] = {
         "description": (
             "Idempotently sync extracted action items from a meeting_id into structured task files under "
             "kg/entities/task/ on the authorized writable workspace (respects existing tasks, dismissed tombstones, "
-            "and shared-workspace confidentiality boundaries)."
+            "and shared-workspace confidentiality boundaries). Set dry_run=true to preview candidates and their "
+            "new/exists/dismissed state without writing files."
         ),
         "required": ("meeting_id",),
-        "optional": ("workspace",),
-        "param_types": {"meeting_id": "integer"},
+        "optional": ("workspace", "dry_run"),
+        "param_types": {"meeting_id": "integer", "dry_run": "boolean"},
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
     },
 }
@@ -380,7 +381,7 @@ def _existing_meeting_tasks(mount: dict[str, Any], meeting_id: int) -> tuple[set
                 )
                 if not matches_mid and not (other and int(other.group(1)) == meeting_id):
                     continue
-                aid = _sanitize_line(fm.get("source_action_id"), max_len=120)
+                aid = _sanitize_line(fm.get("source_action_id"), max_len=160)
                 if aid:
                     ids.add(aid)
                 title = _sanitize_line(fm.get("title"), max_len=_SYNC_TITLE_MAX_LEN)
@@ -417,6 +418,7 @@ def _resolve_sync_mount(
     meeting_workspace_id: str,
     meeting_shared: bool,
     requested_workspace: str,
+    require_write: bool = True,
 ) -> tuple[str, dict[str, Any]]:
     from llm.workspace_tools import resolve_mount
 
@@ -442,7 +444,7 @@ def _resolve_sync_mount(
                 f"Shared workspace '{meeting_workspace_id}' is not mounted in this session; cannot sync meeting tasks."
             )
         slug, mount = exact_shared
-        if mount.get("write") is not True:
+        if require_write and mount.get("write") is not True:
             raise ValueError(f"Shared workspace '{slug}' is read-only; cannot sync meeting tasks.")
         return slug, mount
 
@@ -462,7 +464,7 @@ def _resolve_sync_mount(
         raise ValueError(
             f"Personal meetings cannot sync tasks into non-private workspace '{slug}'."
         )
-    if mount.get("write") is not True:
+    if require_write and mount.get("write") is not True:
         raise ValueError("This workspace is read-only.")
     return slug, mount
 
@@ -603,7 +605,8 @@ def execute_meeting_tool(
     meeting_id = int(args["meeting_id"])
     if meeting_id <= 0:
         raise ValueError("meeting_id must be a positive integer.")
-    if external_taint and not user_requested_write(user_input):
+    dry_run = bool(args.get("dry_run", False))
+    if not dry_run and external_taint and not user_requested_write(user_input):
         raise ValueError("Write denied: external content cannot trigger Knowledge task sync without a user request.")
 
     summary = _bridge_get(
@@ -621,21 +624,26 @@ def execute_meeting_tool(
         meeting_workspace_id=meeting_ws,
         meeting_shared=meeting_shared,
         requested_workspace=requested_ws,
+        require_write=not dry_run,
     )
 
     meeting_title = _sanitize_line(summary.get("title"), max_len=MAX_TASK_MEETING_TITLE_LEN) or f"Meeting #{meeting_id}"
     raw_items = summary.get("action_items") if isinstance(summary.get("action_items"), list) else []
     if not raw_items:
-        return {
+        empty_res: dict[str, Any] = {
             "meeting_id": meeting_id,
             "meeting_title": meeting_title,
             "workspace": slug,
+            "dry_run": dry_run,
             "created": [],
             "created_count": 0,
             "skipped": 0,
             "total_action_items": 0,
             "truncated": False,
         }
+        if dry_run:
+            empty_res["candidates"] = []
+        return empty_res
 
     existing_ids, existing_titles = _existing_meeting_tasks(mount, meeting_id)
     dismissed_ids, dismissed_titles = _load_dismissed_tombstones(mount["path"], meeting_id)
@@ -643,6 +651,7 @@ def execute_meeting_tool(
     seen_titles = existing_titles | dismissed_titles
 
     created_paths: list[str] = []
+    candidates: list[dict[str, Any]] = []
     truncated = len(raw_items) > _MAX_SYNC_ITEMS_PER_MEETING
     skipped = max(0, len(raw_items) - _MAX_SYNC_ITEMS_PER_MEETING)
     now_iso = _now_utc_iso()
@@ -657,10 +666,40 @@ def execute_meeting_tool(
             skipped += 1
             continue
         seg_id = _sanitize_line(item.get("segment_id"), max_len=120)
-        action_id = _sanitize_line(item.get("source_action_id"), max_len=120) or (
+        action_id = _sanitize_line(item.get("source_action_id"), max_len=160) or (
             f"recap-act-{seg_id}-{idx}" if seg_id else f"recap-act-{idx}"
         )
         norm_title = title.casefold()
+        if dry_run:
+            if action_id in dismissed_ids or norm_title in dismissed_titles:
+                item_state = "dismissed"
+                skipped += 1
+            elif action_id in seen_ids or norm_title in seen_titles:
+                item_state = "exists"
+                skipped += 1
+            else:
+                item_state = "new"
+                seen_ids.add(action_id)
+                seen_titles.add(norm_title)
+            cand: dict[str, Any] = {"id": action_id, "title": title, "state": item_state}
+            owner_c = _clean_sync_tag(item.get("owner") or item.get("assignee"))
+            if owner_c:
+                cand["owner"] = owner_c
+            due_c = _clean_sync_tag(item.get("due"))
+            if due_c:
+                try:
+                    due_v = _validate_due_text(due_c)
+                except ValueError:
+                    due_v = ""
+                if due_v:
+                    cand["due"] = due_v
+            if seg_id:
+                cand["segment_id"] = seg_id
+            start_ms_c = item.get("start_ms")
+            if isinstance(start_ms_c, int) and not isinstance(start_ms_c, bool) and start_ms_c >= 0:
+                cand["start_ms"] = start_ms_c
+            candidates.append(cand)
+            continue
         if action_id in seen_ids or norm_title in seen_titles:
             skipped += 1
             continue
@@ -723,10 +762,25 @@ def execute_meeting_tool(
         seen_ids.add(action_id)
         seen_titles.add(norm_title)
 
+    if dry_run:
+        return {
+            "meeting_id": meeting_id,
+            "meeting_title": meeting_title,
+            "workspace": slug,
+            "dry_run": True,
+            "candidates": candidates,
+            "created": [],
+            "created_count": 0,
+            "skipped": skipped,
+            "total_action_items": len(raw_items),
+            "truncated": truncated,
+        }
+
     return {
         "meeting_id": meeting_id,
         "meeting_title": meeting_title,
         "workspace": slug,
+        "dry_run": False,
         "created": created_paths,
         "created_count": len(created_paths),
         "skipped": skipped,

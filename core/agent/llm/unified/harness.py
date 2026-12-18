@@ -266,7 +266,10 @@ class UnifiedWorkspaceHarness:
                 secrets=cfg.secrets,
                 http_transport=self._http_transport,
             )
-            all_secrets = tuple(dict.fromkeys((*cfg.secrets, *router.all_secrets)))
+            from llm.http_client import runtime_env_secrets
+            from llm.ui_payloads import project_tool_ui_data
+
+            all_secrets = tuple(dict.fromkeys((*cfg.secrets, *router.all_secrets, *runtime_env_secrets())))
 
             system_blocks, effective_user, _wi, prefers_vi = build_turn_prompts(
                 work,
@@ -579,12 +582,16 @@ class UnifiedWorkspaceHarness:
                                     resume_timer=_resume_timer,
                                 )
                                 tool_attrs["ok"] = ok
-                            yield {
+                            ui_data = project_tool_ui_data(tc.name, result_json, all_secrets) if ok else None
+                            tool_ev: dict[str, Any] = {
                                 "type": "tool-result",
                                 "callId": tc.call_id,
                                 "ok": ok,
                                 "summary": redact_secrets(summary, all_secrets)[:2000],
                             }
+                            if ui_data is not None:
+                                tool_ev["data"] = ui_data
+                            yield tool_ev
                             tr = ToolResultPart(
                                 call_id=tc.call_id,
                                 name=tc.name,

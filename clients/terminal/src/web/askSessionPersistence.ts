@@ -5,6 +5,7 @@ import {
   compactToolArgs,
   sanitizeChatSources,
   sanitizeChatUsage,
+  sanitizeToolUiPayload,
   type ChatSource,
   type ChatUsage,
   type ToolStepRecord,
@@ -49,7 +50,10 @@ export function knowledgeAskScope(slug?: string): string {
   return `knowledge:${slug || "personal"}`;
 }
 
-export function sanitizeToolSteps(raw: unknown): ToolStepRecord[] {
+export function sanitizeToolSteps(
+  raw: unknown,
+  opts: { includeData?: boolean } = { includeData: true },
+): ToolStepRecord[] {
   if (!Array.isArray(raw)) return [];
   const out: ToolStepRecord[] = [];
   for (const item of raw) {
@@ -66,12 +70,15 @@ export function sanitizeToolSteps(raw: unknown): ToolStepRecord[] {
         : rec.ok === false
           ? "error"
           : "done";
+    const data =
+      opts.includeData === false || status === "error" ? undefined : sanitizeToolUiPayload(rec.data);
     out.push({
       ...(callId ? { callId } : {}),
       tool,
       ...(args && Object.keys(args).length > 0 ? { args } : {}),
       status,
       ...(summary ? { summary } : {}),
+      ...(data ? { data } : {}),
     });
     if (out.length >= 32) break;
   }
@@ -237,7 +244,7 @@ function readInflightByKey(storageKey: string, nowMs: number = Date.now()): Infl
         : {}),
       ops: Array.isArray(parsed.ops) ? parsed.ops.filter((v): v is string => typeof v === "string") : [],
       ...(Array.isArray(parsed.toolSteps) && parsed.toolSteps.length > 0
-        ? { toolSteps: sanitizeToolSteps(parsed.toolSteps) }
+        ? { toolSteps: sanitizeToolSteps(parsed.toolSteps, { includeData: false }) }
         : {}),
       startedAt: parsed.startedAt,
     };
@@ -263,7 +270,9 @@ function writeInflightByKey(storageKey: string, turn: InflightAskTurn | null): v
       partialText: turn.partialText.slice(0, 120_000),
       ...(turn.partialThinking ? { partialThinking: turn.partialThinking.slice(0, 32_000) } : {}),
       ops: turn.ops.slice(-64),
-      ...(turn.toolSteps && turn.toolSteps.length > 0 ? { toolSteps: sanitizeToolSteps(turn.toolSteps.slice(-32)) } : {}),
+      ...(turn.toolSteps && turn.toolSteps.length > 0
+        ? { toolSteps: sanitizeToolSteps(turn.toolSteps.slice(-32), { includeData: false }) }
+        : {}),
     };
     window.sessionStorage.setItem(storageKey, JSON.stringify(sanitized));
   } catch {

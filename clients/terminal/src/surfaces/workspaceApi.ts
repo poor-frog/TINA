@@ -502,6 +502,28 @@ export async function syncMeetingTasksToWorkspace(opts?: {
   });
 }
 
+export async function syncSelectedMeetingTasks(
+  meetingId: number | string,
+  opts: { actionItemIds: string[]; slug?: string | null },
+): Promise<{
+  meeting_id: number;
+  workspace: string;
+  synced: number;
+  created_paths: string[];
+  created_ids?: string[];
+  skipped: number;
+}> {
+  const cleanId = encodeURIComponent(String(meetingId).trim());
+  return getJson(`/api/workspace/meetings/${cleanId}/sync-tasks`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      action_item_ids: opts.actionItemIds,
+      ...(opts.slug ? { slug: opts.slug } : {}),
+    }),
+  });
+}
+
 export interface WorkspaceSearchHit {
   path: string;
   line: number;

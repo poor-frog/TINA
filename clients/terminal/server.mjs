@@ -21,6 +21,8 @@ import { WebSocketServer, WebSocket } from "ws";
 const dev = process.env.NODE_ENV !== "production";
 const { loadEnvConfig } = nextEnv;
 loadEnvConfig(process.cwd(), dev);
+process.env.COPILOTKIT_TELEMETRY_DISABLED ||= "true";
+process.env.SCARF_ANALYTICS ||= "false";
 
 const port = parseInt(process.env.PORT || "3000", 10);
 const hostname = process.env.HOST || "0.0.0.0";

@@ -203,33 +203,50 @@ def sync_meeting_action_items_at(
     meeting_title: str,
     action_items: list[dict[str, Any]],
     acquire_lock: bool = True,
+    only_action_ids: set[str] | frozenset[str] | None = None,
 ) -> dict[str, Any]:
     """Idempotently materialize meeting action items into ``base/kg/entities/task/*.md``."""
     if meeting_id <= 0 or not action_items:
-        return {"created": [], "skipped": 0}
+        skipped_empty = len(only_action_ids) if only_action_ids is not None else 0
+        return {"created": [], "created_ids": [], "skipped": skipped_empty}
 
     def _run() -> dict[str, Any]:
         task_dir = base / TASK_DIR_REL
         if task_dir.is_symlink():
-            return {"created": [], "skipped": len(action_items)}
+            sym_skipped = len(only_action_ids) if only_action_ids is not None else len(action_items)
+            return {"created": [], "created_ids": [], "skipped": sym_skipped}
         existing_ids, existing_titles = _existing_meeting_tasks(base, meeting_id)
         dismissed_ids, dismissed_titles = _load_dismissed(base, meeting_id)
 
         clean_meeting_title = _sanitize_text(meeting_title, max_len=200) or f"Meeting {meeting_id}"
         now_iso = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
         created_paths: list[str] = []
+        created_ids: list[str] = []
+        matched_selected: set[str] = set()
+        valid_seen = 0
         skipped = 0
 
-        for idx, raw_item in enumerate(action_items[:MAX_SYNC_ITEMS_PER_MEETING]):
+        # Scan up to 30 raw items (matching worker_meeting_bridge.py) while preserving original `idx`
+        # for `recap_action_item_id`, stopping once MAX_SYNC_ITEMS_PER_MEETING valid items are examined.
+        for idx, raw_item in enumerate(action_items[:30]):
+            if valid_seen >= MAX_SYNC_ITEMS_PER_MEETING:
+                break
             if not isinstance(raw_item, dict):
-                skipped += 1
+                if only_action_ids is None:
+                    skipped += 1
                 continue
             title = _sanitize_text(raw_item.get("text"), max_len=400)
             if not title:
-                skipped += 1
+                if only_action_ids is None:
+                    skipped += 1
                 continue
+            valid_seen += 1
             norm_title = title.casefold()
             source_id = recap_action_item_id(raw_item, idx)
+            if only_action_ids is not None:
+                if source_id not in only_action_ids:
+                    continue
+                matched_selected.add(source_id)
             if (
                 source_id in existing_ids
                 or norm_title in existing_titles
@@ -282,12 +299,15 @@ def sync_meeting_action_items_at(
             rendered = render_entity(WorkspaceWrite(path=rel_path, frontmatter=frontmatter, body=body))
             if _atomic_write_bytes(target, rendered.encode("utf-8"), create_exclusive=True):
                 created_paths.append(rel_path)
+                created_ids.append(source_id)
             else:
                 skipped += 1
             existing_ids.add(source_id)
             existing_titles.add(norm_title)
 
-        return {"created": created_paths, "skipped": skipped}
+        if only_action_ids is not None:
+            skipped += len(only_action_ids - matched_selected)
+        return {"created": created_paths, "created_ids": created_ids, "skipped": skipped}
 
     if acquire_lock:
         with workspace_write_lock(base):
@@ -306,6 +326,7 @@ def _valid_shared_slug(raw: Any) -> str | None:
         or "/" in slug
         or "\\" in slug
         or slug in membership_mod.RESERVED_SLUGS
+        or slug.lower() in membership_mod.RESERVED_SLUGS
     ):
         return None
     return slug

@@ -77,6 +77,41 @@ export function requestChat(detail: Pick<AskChatDetail, 'prompt' | 'focus' | 're
 // workbench resolves it to a file and opens the doc (revealing the center if in chat-only mode).
 export const OPEN_ENTITY_EVENT = "tina:terminal:open-entity";
 
+export const OPEN_MEETING_EVENT = "tina:terminal:open-meeting";
+export const MEETING_SEEK_EVENT = "tina:terminal:meeting-seek";
+
+export interface OpenMeetingDetail {
+  meetingId: string;
+  segmentId?: string;
+  seekMs?: number;
+  autoPlay?: boolean;
+}
+
+const POS_INT_STR_RE = /^[1-9]\d*$/;
+
+/** Dispatch a validated click-only navigation/seek request to a meeting transcript moment. */
+export function dispatchOpenMeeting(
+  detail: { meetingId: string | number; segmentId?: string; seekMs?: number; autoPlay?: boolean },
+  opts: { userInitiated: boolean },
+): boolean {
+  if (!opts.userInitiated || typeof window === "undefined") return false;
+  const meetingId = String(detail.meetingId ?? "").trim();
+  if (!POS_INT_STR_RE.test(meetingId)) return false;
+  const segmentId = typeof detail.segmentId === "string" ? detail.segmentId.trim().slice(0, 120) : "";
+  const seekMs =
+    typeof detail.seekMs === "number" && Number.isFinite(detail.seekMs) && detail.seekMs >= 0
+      ? Math.round(detail.seekMs)
+      : undefined;
+  const payload: OpenMeetingDetail = {
+    meetingId,
+    ...(segmentId ? { segmentId } : {}),
+    ...(seekMs !== undefined ? { seekMs } : {}),
+    ...(detail.autoPlay === true ? { autoPlay: true } : {}),
+  };
+  window.dispatchEvent(new CustomEvent<OpenMeetingDetail>(OPEN_MEETING_EVENT, { detail: payload }));
+  return true;
+}
+
 // ASCII sentinel prefixed to the onboarding grounding (robust against bundler/linter normalization). The
 // agent ignores the bracketed tag; the chat uses it to recognize an onboarding turn (filter a pure
 // kickoff, compact the grounding off a real reply, keep it out of the session title).
