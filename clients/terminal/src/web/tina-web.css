@@ -3109,18 +3109,6 @@
   margin-inline-start: auto;
 }
 
-.tina-web-ask-live-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 9px;
-  border-radius: 999px;
-  background: rgba(23, 107, 91, 0.18);
-  color: var(--tw-mint);
-  font-size: 11.5px;
-  font-weight: 500;
-}
-
 .tina-web-ask-send-btn {
   display: inline-flex;
   align-items: center;
@@ -5362,7 +5350,6 @@ html[data-theme="light"] .tina-web .tina-web-agent-avatar {
 
 html[data-theme="light"] .tina-web .tina-web-commit-pill,
 html[data-theme="light"] .tina-web .tina-web-op-chip,
-html[data-theme="light"] .tina-web .tina-web-ask-live-pill,
 html[data-theme="light"] .tina-web .tina-web-ask-slash-btn {
   background: rgba(23, 107, 91, 0.1);
   border-color: rgba(23, 107, 91, 0.22);

@@ -3190,18 +3190,6 @@ export function AskTinaView({
               </div>
 
               <div className="tina-web-ask-bar-right">
-                {phase && (
-                  <span className="tina-web-ask-live-pill">
-                    <span className="tina-web-agent-phase-dot" aria-hidden="true" />
-                    <span>
-                      {phase === "connecting"
-                        ? "Starting…"
-                        : phase === "reconnecting"
-                          ? "Reconnecting…"
-                          : "Working…"}
-                    </span>
-                  </span>
-                )}
                 {busy && draft.trim().length > 0 && attachments.length === 0 && (
                   <button
                     type="button"

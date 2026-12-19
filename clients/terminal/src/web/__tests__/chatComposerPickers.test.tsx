@@ -238,7 +238,8 @@ describe("chatComposerPickers — component integration", () => {
     expect(stop).toBe(send);
     expect(document.activeElement).toBe(stop);
     expect(stop.closest("form")?.classList.contains("is-gen")).toBe(true);
-    expect(screen.getByText("Reconnecting…").closest("form")).toBe(stop.closest("form"));
+    expect(screen.queryByText("Reconnecting…")).toBeNull();
+    expect(screen.getAllByText("Reconnecting to agent…").length).toBeGreaterThan(0);
     fireEvent.click(stop);
     expect(streamSignal?.aborted).toBe(true);
     expect(await screen.findByRole("button", { name: "Send" })).toBe(send);
