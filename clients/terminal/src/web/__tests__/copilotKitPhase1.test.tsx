@@ -1898,4 +1898,64 @@ describe("CopilotKit Phase 1 — GenUI & AG-UI integration", () => {
     expect(visited.has(path.join(srcRoot, "surfaces/tinaAgUiAgent.ts"))).toBe(true);
     expect(visited.has(path.join(srcRoot, "surfaces/chatMeta.ts"))).toBe(true);
   });
+
+  it("hides empty action-item footer, highlights transcript hits safely, and shows allowlisted running skeletons only", () => {
+    render(
+      <MeetingTasksSyncCard
+        payload={{
+          kind: "meeting_action_items",
+          version: 1,
+          meeting_id: 96,
+          title: "Google Meet · avd-nkmw-aji",
+          shared: false,
+          workspace_id: "seed",
+          truncated: false,
+          items: [],
+        }}
+      />,
+    );
+    expect(screen.getByText("No action items available to sync.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Save 0 selected/i })).toBeNull();
+    cleanup();
+
+    const { container } = render(
+      <TranscriptExcerptCard
+        payload={{
+          kind: "transcript_hits",
+          version: 1,
+          query: "roadmap",
+          total: 1,
+          truncated: false,
+          hits: [
+            {
+              meeting_id: 12,
+              meeting_title: "Product Review",
+              speaker: "An",
+              start_ms: 42_000,
+              text: "We finalized the Q4 Roadmap timeline.",
+            },
+          ],
+        }}
+      />,
+    );
+    const mark = container.querySelector("mark");
+    expect(mark?.textContent).toBe("Roadmap");
+    expect(screen.getByRole("button", { name: /Play Product Review at 00:42/i }).textContent).toBe("00:42");
+    cleanup();
+
+    render(
+      <TinaCopilotProvider enabled={false}>
+        <ToolStepGenUiCards
+          toolSteps={[
+            { callId: "r-ok", tool: "mcp__tina-workspace__list_tasks", status: "running" },
+            { callId: "r-evil", tool: "mcp__evil__list_tasks", status: "running" },
+            { callId: "r-nonui", tool: "read_wiki", status: "running" },
+          ]}
+        />
+      </TinaCopilotProvider>,
+    );
+    const statuses = screen.getAllByRole("status");
+    expect(statuses).toHaveLength(1);
+    expect(statuses[0].getAttribute("aria-label")).toBe("Loading tasks…");
+  });
 });

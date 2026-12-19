@@ -215,7 +215,9 @@ function CopilotBackedFollowUpBar({
           disabled={disabled}
           onClick={() => onSelect(item.message)}
         >
-          <WebIcon name="sparkleSmall" size={11} />
+          <span className={styles.suggestionIcon} aria-hidden="true">
+            <WebIcon name="sparkleSmall" size={12} />
+          </span>
           <span className={styles.truncate}>{item.title}</span>
         </button>
       ))}
@@ -269,7 +271,9 @@ export function CopilotFollowUpBar({
           disabled={disabled}
           onClick={() => onSelect(item.message)}
         >
-          <WebIcon name="sparkleSmall" size={11} />
+          <span className={styles.suggestionIcon} aria-hidden="true">
+            <WebIcon name="sparkleSmall" size={12} />
+          </span>
           <span className={styles.truncate}>{item.title}</span>
         </button>
       ))}

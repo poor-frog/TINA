@@ -54,7 +54,7 @@ import type {
   MeetingGrounding,
 } from "../surfaces/chatStream";
 import { parseToolApprovalRequest, parseToolApprovalResolved } from "../workbench/toolApproval";
-import { renderToolUiPayload } from "./ToolResultCards";
+import { ToolCardSkeleton, renderToolUiPayload } from "./ToolResultCards";
 import cardStyles from "./ToolResultCards.module.css";
 
 const TINA_AGENT_ID = "tina";
@@ -289,11 +289,31 @@ function selectRenderableSteps(
   return all.length > 4 ? all.slice(-4) : all;
 }
 
+function selectRunningGenUiSteps(
+  steps?: ToolStepRecord[],
+  completedKeys?: Set<string>,
+): Array<{ key: string; normTool: string }> {
+  if (!steps || steps.length === 0) return [];
+  const byKey = new Map<string, { key: string; normTool: string }>();
+  steps.forEach((step, idx) => {
+    if (step.status !== "running") return;
+    const normTool = normalizeUiToolName(step.tool);
+    if (!GENUI_ALLOWED_TOOLS.has(normTool)) return;
+    const key = step.callId || `run-${normTool}-${idx}`;
+    if (completedKeys?.has(key)) return;
+    byKey.set(key, { key, normTool });
+  });
+  const all = Array.from(byKey.values());
+  return all.length > 2 ? all.slice(-2) : all;
+}
+
 function CopilotRenderedCards({
   entries,
+  running,
   onMutated,
 }: {
   entries: Array<{ key: string; normTool: string; step: ToolStepRecord; data: ToolUiPayload }>;
+  running: Array<{ key: string; normTool: string }>;
   onMutated?: () => void;
 }) {
   const renderToolCall = useRenderToolCall();
@@ -328,12 +348,16 @@ function CopilotRenderedCards({
       if (fallback) nodes.push(fallback);
     }
   }
+  for (const { key, normTool } of running) {
+    nodes.push(<ToolCardSkeleton key={`sk-${key}`} tool={normTool} />);
+  }
   if (nodes.length === 0) return null;
   return <div className={cardStyles.stack}>{nodes}</div>;
 }
 
 /** Render up to 4 interactive GenUI cards for a message's allowlisted tool steps (via CopilotKit's
- *  `useRenderToolCall` registry when inside `TinaCopilotProvider`, or directly in isolation). */
+ *  `useRenderToolCall` registry when inside `TinaCopilotProvider`, or directly in isolation),
+ *  plus compact shimmer skeletons while allowlisted GenUI tools are in-flight. */
 export function ToolStepGenUiCards({
   toolSteps,
   onMutated,
@@ -343,14 +367,22 @@ export function ToolStepGenUiCards({
 }) {
   const ctx = useOptionalCopilotKit();
   const entries = useMemo(() => selectRenderableSteps(toolSteps), [toolSteps]);
-  if (entries.length === 0) return null;
+  const running = useMemo(() => {
+    const doneKeys = new Set(entries.map((e) => e.key));
+    const maxExtra = Math.max(0, 4 - entries.length);
+    return selectRunningGenUiSteps(toolSteps, doneKeys).slice(0, maxExtra);
+  }, [entries, toolSteps]);
+  if (entries.length === 0 && running.length === 0) return null;
   return (
     <ToolCardMutationContext.Provider value={onMutated}>
       {ctx ? (
-        <CopilotRenderedCards entries={entries} onMutated={onMutated} />
+        <CopilotRenderedCards entries={entries} running={running} onMutated={onMutated} />
       ) : (
         <div className={cardStyles.stack}>
           {entries.map(({ key, data }) => renderToolUiPayload(data, key, { onMutated }))}
+          {running.map(({ key, normTool }) => (
+            <ToolCardSkeleton key={`sk-${key}`} tool={normTool} />
+          ))}
         </div>
       )}
     </ToolCardMutationContext.Provider>
