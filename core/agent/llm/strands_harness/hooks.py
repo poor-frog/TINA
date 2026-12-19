@@ -194,7 +194,7 @@ class TinaGovernanceHookProvider(HookProvider):
         if not self._allow_writes or self._allowed_write_paths is not None:
             from llm.meeting_tools import MEETING_WRITE_TOOLS
             from llm.routine_tools import ROUTINE_WRITE_TOOLS
-            from llm.workspace_tools import WRITE_TOOLS_SET
+            from llm.workspace_tools import WRITE_TOOLS_SET, resolve_mount
 
             if name in WRITE_TOOLS_SET or name in MEETING_WRITE_TOOLS or name in ROUTINE_WRITE_TOOLS:
                 if not self._allow_writes:
@@ -208,9 +208,15 @@ class TinaGovernanceHookProvider(HookProvider):
                 if not target_path or target_path not in self._allowed_write_paths:
                     event.cancel_tool = "Write blocked: path is outside the designated research note destination."
                     return
-                if self._allowed_write_workspace and target_ws and target_ws != self._allowed_write_workspace:
-                    event.cancel_tool = "Write blocked: workspace does not match the designated private workspace."
-                    return
+                if self._allowed_write_workspace:
+                    mounts = self._gov.router.mounts
+                    resolved_target = resolve_mount(mounts, target_ws or "personal")
+                    resolved_allowed = resolve_mount(mounts, self._allowed_write_workspace)
+                    target_slug = resolved_target[0] if resolved_target is not None else target_ws
+                    allowed_slug = resolved_allowed[0] if resolved_allowed is not None else self._allowed_write_workspace
+                    if not target_slug or target_slug != allowed_slug:
+                        event.cancel_tool = "Write blocked: workspace does not match the designated private workspace."
+                        return
 
     def _on_after_tool(self, event: AfterToolCallEvent) -> None:
         tool_use = event.tool_use or {}

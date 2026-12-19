@@ -111,6 +111,7 @@ class SharedTurnGovernance:
         self.turn_thinking: list[ThinkingPart] = []
         self.turn_tool_calls: list[ToolCallPart] = []
         self.turn_tool_results: list[ToolResultPart] = []
+        self.ui_tool_steps: list[dict[str, Any]] = []
         self.provider_sources: list[dict[str, str]] = []
         self.usage_totals: dict[str, int] = {
             "input_tokens": 0,
@@ -173,6 +174,7 @@ class SharedTurnGovernance:
         cached_tokens: int = 0,
         cache_write_tokens: int = 0,
         thinking_tokens: int = 0,
+        track_context: bool = True,
     ) -> None:
         with self.lock:
             self.usage_totals["input_tokens"] += max(0, int(input_tokens))
@@ -181,7 +183,7 @@ class SharedTurnGovernance:
             self.usage_totals["cache_write_tokens"] += max(0, int(cache_write_tokens))
             self.usage_totals["thinking_tokens"] += max(0, int(thinking_tokens))
             self.total_tokens = self.usage_totals["input_tokens"] + self.usage_totals["output_tokens"]
-            if input_tokens > 0:
+            if track_context and input_tokens > 0:
                 self.last_step_context_tokens = int(input_tokens) + int(cached_tokens) + int(cache_write_tokens)
 
     def request_external_approval(
@@ -281,10 +283,25 @@ class SharedTurnGovernance:
             "summary": redacted_summary,
         }
         # Strictly project CopilotKit v2 GenUI cards ONLY for built-in TINA tools (never untrusted external MCP).
+        ui_data: Optional[dict[str, Any]] = None
         if not is_external_mcp and ok:
             ui_data = project_tool_ui_data(tool_name, redacted_out, secrets=secrets)
             if ui_data is not None:
                 event["data"] = ui_data
+        with self.lock:
+            if len(self.ui_tool_steps) < 24:
+                ui_rec: dict[str, Any] = {
+                    "callId": call_id,
+                    "tool": tool_name,
+                    "ok": ok,
+                    "summary": redacted_summary,
+                }
+                compact_args = compact_and_redact_tool_args(arguments, secrets)
+                if compact_args:
+                    ui_rec["args"] = compact_args
+                if ui_data is not None:
+                    ui_rec["data"] = ui_data
+                self.ui_tool_steps.append(ui_rec)
         self.emit_event(event)
 
     def flush_step(self, text: str) -> None:

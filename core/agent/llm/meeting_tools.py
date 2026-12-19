@@ -96,7 +96,8 @@ MEETING_TOOL_SPECS: dict[str, dict[str, Any]] = {
     "list_meetings": {
         "description": (
             "List the user's live, upcoming, and recent meetings (including shared-workspace meetings) "
-            "with meeting_id, title, status, platform, time, attendees, workspace_id, and summary/action-item counts. "
+            "with meeting_id, title, status, platform, local_date/local_time/local_end_time (in the user's timezone), "
+            "attendees, workspace_id, and summary/action-item counts. "
             "Filter by status ('all', 'active', 'upcoming', 'completed', 'failed'), workspace, query, from_date, or to_date."
         ),
         "required": (),
@@ -121,10 +122,11 @@ MEETING_TOOL_SPECS: dict[str, dict[str, Any]] = {
     "get_meeting_summary": {
         "description": (
             "Get structured details and recap for one meeting by meeting_id: summary, chapters, decisions, "
-            "action_items (with owner, due, segment_id, start_ms), questions, attendees, linked docs, and live_state."
+            "action_items (with owner, due, segment_id, start_ms), questions, attendees, linked docs, "
+            "local_date/local_time/local_end_time in the user's timezone, and live_state."
         ),
         "required": ("meeting_id",),
-        "optional": ("include_live_state",),
+        "optional": ("include_live_state", "timezone"),
         "param_types": {"meeting_id": "integer", "include_live_state": "boolean"},
         "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
     },
@@ -567,7 +569,10 @@ def execute_meeting_tool(
         if meeting_id <= 0:
             raise ValueError("meeting_id must be a positive integer.")
         include_live = bool(args.get("include_live_state", False))
-        params = {"include_live_state": "true"} if include_live else None
+        tz_name, _tz = _resolve_zone(args.get("timezone"))
+        params: dict[str, Any] = {"timezone": tz_name}
+        if include_live:
+            params["include_live_state"] = "true"
         return _bridge_get(
             bridge_url,
             token,

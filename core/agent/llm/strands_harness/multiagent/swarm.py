@@ -8,13 +8,14 @@ from strands import Agent
 from strands.models import Model
 from strands.multiagent import Status, Swarm
 from strands.types.agent import Limits
-from strands.types.exceptions import EventLoopException
+from strands.types.exceptions import EventLoopException, ModelNetworkException, ModelThrottledException
 
 from llm.errors import LLMAuthError, LLMError
 from llm.http_client import redact_secrets
 from llm.strands_harness.executor import TinaHybridToolExecutor
 from llm.strands_harness.governance import SharedTurnGovernance, TurnCancelledError
 from llm.strands_harness.hooks import TinaGovernanceHookProvider
+from llm.strands_harness.models import build_retry_strategy
 from llm.strands_harness.multiagent.delegation import (
     MEETING_ANALYST_TOOLS,
     WIKI_RESEARCHER_TOOLS,
@@ -107,6 +108,7 @@ async def run_council_swarm(
             gated_servers=gov.gated_servers,
             external_tools=gov.external_tools,
         ),
+        retry_strategy=build_retry_strategy(gov),
         trace_attributes={**base_trace, "tina.multiagent.node": "architect_agent"},
     )
     product_agent = Agent(
@@ -129,6 +131,7 @@ async def run_council_swarm(
             gated_servers=gov.gated_servers,
             external_tools=gov.external_tools,
         ),
+        retry_strategy=build_retry_strategy(gov),
         trace_attributes={**base_trace, "tina.multiagent.node": "product_agent"},
     )
     critic_agent = Agent(
@@ -151,6 +154,7 @@ async def run_council_swarm(
             gated_servers=gov.gated_servers,
             external_tools=gov.external_tools,
         ),
+        retry_strategy=build_retry_strategy(gov),
         trace_attributes={**base_trace, "tina.multiagent.node": "critic_agent"},
     )
 
@@ -174,6 +178,9 @@ async def run_council_swarm(
     node_seq = 0
     handoff_seq = 0
     swarm_result: Any = None
+    critic_streamed_chunks: list[str] = []
+    critic_needs_sep = False
+    critic_handed_off = False
 
     async for ev in swarm.stream_async(question, limits=Limits(turns=18)):
         if cancel_signal.is_set() or gov.cancelled:
@@ -188,6 +195,8 @@ async def run_council_swarm(
                 cid = f"node-{node_id}-{node_seq}"
                 active_node_call_ids[node_id] = cid
                 node_chunks[node_id] = []
+                if node_id == "critic_agent":
+                    critic_handed_off = False
                 gov.emit_event({
                     "type": "tool-call",
                     "tool": f"agent_{node_id}",
@@ -198,6 +207,8 @@ async def run_council_swarm(
             handoff_seq += 1
             from_ids = ev.get("from_node_ids") or []
             to_ids = ev.get("to_node_ids") or []
+            if "critic_agent" in from_ids:
+                critic_handed_off = True
             msg = redact_secrets(str(ev.get("message") or ""), gov.all_secrets)[:200]
             hid = f"handoff-{handoff_seq}"
             gov.emit_event({
@@ -233,8 +244,26 @@ async def run_council_swarm(
             if isinstance(inner, dict):
                 if isinstance(inner.get("reasoningText"), str) and inner["reasoningText"]:
                     on_thinking_delta(inner["reasoningText"])
+                if node_id == "critic_agent" and not critic_handed_off:
+                    msg = inner.get("message")
+                    if isinstance(msg, dict) and msg.get("role") == "assistant":
+                        content = msg.get("content")
+                        if isinstance(content, list) and any(
+                            isinstance(b, dict) and "toolUse" in b for b in content
+                        ):
+                            if critic_streamed_chunks:
+                                critic_needs_sep = True
                 if node_id and isinstance(inner.get("data"), str) and inner["data"]:
-                    node_chunks.setdefault(node_id, []).append(inner["data"])
+                    delta = inner["data"]
+                    node_chunks.setdefault(node_id, []).append(delta)
+                    if node_id == "critic_agent" and not critic_handed_off:
+                        if critic_needs_sep:
+                            if not "".join(critic_streamed_chunks).endswith("\n") and not delta.startswith("\n"):
+                                critic_streamed_chunks.append("\n\n")
+                                on_final_text_delta("\n\n")
+                            critic_needs_sep = False
+                        critic_streamed_chunks.append(delta)
+                        on_final_text_delta(delta)
         elif ev_type == "multiagent_result":
             swarm_result = ev.get("result")
 
@@ -248,10 +277,11 @@ async def run_council_swarm(
             inner_res = getattr(nres, "result", None)
             if isinstance(inner_res, EventLoopException) and isinstance(inner_res.original_exception, BaseException):
                 inner_res = inner_res.original_exception
-            if isinstance(inner_res, (TurnCancelledError, TimeoutError, LLMAuthError, LLMError)):
+            if isinstance(inner_res, (TurnCancelledError, TimeoutError, LLMAuthError, LLMError, ModelThrottledException, ModelNetworkException)):
                 raise inner_res
 
     final_reply = ""
+    final_node_id = ""
     if swarm_result is not None:
         node_history = getattr(swarm_result, "node_history", None) or []
         results_map = getattr(swarm_result, "results", None) or {}
@@ -260,8 +290,10 @@ async def run_council_swarm(
             if final_node_id and final_node_id in results_map:
                 final_reply = str(results_map[final_node_id]).strip()
         if not final_reply and last_completed_node and last_completed_node in results_map:
+            final_node_id = last_completed_node
             final_reply = str(results_map[last_completed_node]).strip()
     if not final_reply and last_completed_node:
+        final_node_id = last_completed_node
         final_reply = "".join(node_chunks.get(last_completed_node, [])).strip()
     if not final_reply:
         raise RuntimeError(
@@ -269,12 +301,17 @@ async def run_council_swarm(
             if prefers_vi
             else "Council swarm completed without producing a final reply."
         )
+    already_streamed = bool(critic_streamed_chunks and final_node_id == "critic_agent" and not critic_handed_off)
+    if not already_streamed:
+        if critic_streamed_chunks:
+            on_final_text_delta("\n\n")
+        on_final_text_delta(final_reply)
     if swarm_result is not None and getattr(swarm_result, "status", None) == Status.FAILED:
         early_stop_note = (
             "\n\n*(Lưu ý: Hội đồng phân tích đã dừng sớm do đạt giới hạn luân chuyển chuyên gia.)*"
             if prefers_vi
             else "\n\n*(Note: The analysis council stopped early after reaching its handoff limit.)*"
         )
+        on_final_text_delta(early_stop_note)
         final_reply = final_reply + early_stop_note
-    on_final_text_delta(final_reply)
     return final_reply

@@ -5,7 +5,7 @@
  *  2. MdxDoc escapes unknown raw angle-bracket text so common agent-written prose
  *     (`<meeting_id>`, `a<b`) stops aborting the MDX compile in the first place. */
 import { describe, it, expect } from "vitest";
-import { parseCardBlock } from "../Markdown";
+import { parseCardBlock, stripHallucinatedHtmlUi } from "../Markdown";
 import { escapeUnknownTags } from "../MdxDoc";
 
 describe("parseCardBlock — <CardGroup>/<Card> in the plain-Markdown fallback", () => {
@@ -49,5 +49,41 @@ describe("escapeUnknownTags — MdxDoc pre-compile hardening", () => {
   it("leaves the registry vocabulary and plain html alone", () => {
     for (const s of ['<CardGroup cols={2}>', '<Card title="x" />', "</Card>", "<Note>", "<br/>", "<div>", "<summary>"])
       expect(escapeUnknownTags(s)).toBe(s);
+  });
+});
+
+describe("stripHallucinatedHtmlUi — Markdown defense-in-depth sanitizer", () => {
+  it("strips hallucinated <br> and <button onclick='TINA.open_ui(...)'> tags", () => {
+    const raw = [
+      "Bạn có muốn tôi mở chi tiết cuộc họp này không?",
+      "",
+      "<br>",
+      `<button onclick="TINA.open_ui({target:'meeting', meeting_id:98})">Mở cuộc họp 98</button>`,
+    ].join("\n");
+    expect(stripHallucinatedHtmlUi(raw)).toBe("Bạn có muốn tôi mở chi tiết cuộc họp này không?");
+  });
+
+  it("strips partial streaming <button onclick=...> lines before closing tag arrives", () => {
+    const streaming =
+      'Mở chi tiết?\n\n<br/>\n<button onclick="TINA.open_ui({target:\'meeting\', meeting_id:98})">Mở';
+    expect(stripHallucinatedHtmlUi(streaming)).toBe("Mở chi tiết?");
+  });
+
+  it("preserves fenced HTML code blocks, inline backtick code, <Card>, and GFM tables", () => {
+    const src = [
+      "```html",
+      "<br>",
+      '<button onclick="TINA.open_ui({meeting_id:98})">Mở</button>',
+      "```",
+      "",
+      'Inline `<button onclick="x()">Click</button>` ok.',
+      "",
+      '<Card title="Solo" href="./x.md">body</Card>',
+      "",
+      "| A | B |",
+      "| - | - |",
+      "| 1<br>2 | 3 |",
+    ].join("\n");
+    expect(stripHallucinatedHtmlUi(src)).toBe(src);
   });
 });

@@ -41,7 +41,7 @@ from llm.unified.history import (
     new_session_id,
     transcript_bytes as history_transcript_bytes,
 )
-from llm.unified.prompt import build_turn_prompts
+from llm.unified.prompt import build_turn_prompts, sanitize_assistant_markdown
 from llm.unified.telemetry import SpanSink, span_sink_from_env
 from llm.unified.tools import ToolRouter
 from llm.unified.transports import StreamingToolTransport, resolve_transport_config, transport_for_dialect
@@ -802,6 +802,8 @@ class UnifiedWorkspaceHarness:
                         redacted_sources.append(cleaned)
 
             final_reply = redact_secrets(final_reply, all_secrets)
+            if output_schema is None:
+                final_reply = sanitize_assistant_markdown(final_reply)
 
             if redacted_sources and output_schema is None:
                 rendered = render_citations(final_reply, redacted_sources)

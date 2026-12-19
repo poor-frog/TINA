@@ -543,3 +543,295 @@ def test_parallel_specialist_delegation_and_threadsafe_router_budget(
     c_comp = _strands_messages_to_canonical(shifted_msgs, dialect="anthropic", prior_thinking_by_idx=stale_thinking, compressed=True)
     assert len(c_comp[1].thinking) == 0
 
+
+def test_strands_aws_wiring_allowlist_and_delegation_routines() -> None:
+    from control_plane.dispatch import MODEL_AUTH_ENV_ALLOWLIST
+    from llm.strands_harness.multiagent.delegation import MEETING_ANALYST_TOOLS
+
+    assert "list_routines" in MEETING_ANALYST_TOOLS
+    for key in (
+        "TINA_STRANDS_PARALLEL_TOOLS",
+        "TINA_STRANDS_MAX_TOOL_CONCURRENCY",
+        "TINA_STRANDS_CONTEXT_COMPRESSION",
+        "TINA_STRANDS_COMPRESSION_THRESHOLD",
+        "TINA_STRANDS_CONTEXT_WINDOW",
+    ):
+        assert key in MODEL_AUTH_ENV_ALLOWLIST
+
+    pilot_dockerfile = Path(__file__).resolve().parents[3] / "deploy" / "aws" / "workspace-pilot.Dockerfile"
+    body = pilot_dockerfile.read_text(encoding="utf-8")
+    assert "strands-agents[" in body
+    assert "COPY core/agent/llm/strands_harness /app/llm/strands_harness" in body
+    for mod in ("meeting_tools.py", "routine_tools.py", "task_tools.py", "ui_payloads.py", "utility_tools.py"):
+        assert mod in body
+
+
+def test_p0_p1_p2_retry_timeouts_deadlock_hooks_uisteps_and_swarm_streaming(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from strands import Agent
+    from strands.models import Model
+    from strands.types.exceptions import ModelThrottledException
+
+    from control_plane.workspace_reader import WorkspaceReader
+    from llm.strands_harness.governance import SharedTurnGovernance
+    from llm.strands_harness.hooks import TinaGovernanceHookProvider
+    from llm.strands_harness.models import (
+        TinaModelRetryStrategy,
+        _ErrorNormalizingModel,
+        _extract_http_status,
+        build_strands_model,
+    )
+    from llm.unified.history import load_session
+    from llm.unified.tools import ToolRouter
+
+    ws = tmp_path / "ws"
+    (ws / "notes" / "research").mkdir(parents=True)
+    (ws / "README.md").write_text("# Root\n", encoding="utf-8")
+    shared = tmp_path / "shared-team"
+    shared.mkdir(parents=True)
+    _clean_env(monkeypatch, ws)
+
+    # ── P0-1 & P1-1: _extract_http_status + _ErrorNormalizingModel preserves ModelThrottledException for retry ──
+    class _NestedRespErr(Exception):
+        def __init__(self, code: int) -> None:
+            super().__init__(f"HTTP {code} rate limit exceeded")
+            self.response = SimpleNamespace(status_code=code)
+
+    class _BotoLikeErr(Exception):
+        def __init__(self, code: int) -> None:
+            super().__init__("ThrottlingException")
+            self.response = {"ResponseMetadata": {"HTTPStatusCode": code}}
+
+    assert _extract_http_status(_NestedRespErr(429)) == 429
+    assert _extract_http_status(_BotoLikeErr(503)) == 503
+
+    attempts = {"n": 0}
+
+    class _FlakyInnerModel(Model):
+        def update_config(self, **kw):
+            pass
+
+        def get_config(self):
+            return {"model_id": "gemini-3.1-flash-lite"}
+
+        async def structured_output(self, *a, **kw):
+            yield {}  # pragma: no cover
+
+        async def stream(self, messages, tool_specs=None, system_prompt=None, **kwargs):
+            del messages, tool_specs, system_prompt, kwargs
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                raise _NestedRespErr(429)
+            yield {"messageStart": {"role": "assistant"}}
+            yield {"contentBlockStart": {"start": {}}}
+            yield {"contentBlockDelta": {"delta": {"text": "Recovered after 429 retry."}}}
+            yield {"contentBlockStop": {}}
+            yield {"messageStop": {"stopReason": "end_turn"}}
+            yield {"metadata": {"usage": {"inputTokens": 200, "outputTokens": 10}, "metrics": {"latencyMs": 5}}}
+
+    router = ToolRouter(work=ws, allowed_tools={"Read", "Write"}, write_intent_text="Save research note")
+    try:
+        gov = SharedTurnGovernance(
+            router=router,
+            deadline=time.monotonic() + 60.0,
+            voice_sandbox=False,
+            emit_event=lambda _e: None,
+        )
+        wrapped = _ErrorNormalizingModel(
+            _FlakyInnerModel(),
+            provider_label="gemini",
+            dialect="gemini",
+            model_id="gemini-3.1-flash-lite",
+            gov=gov,
+        )
+        retry_strat = TinaModelRetryStrategy(gov, max_attempts=3, base_delay=0.05, max_delay=0.1)
+        ag = Agent(model=wrapped, tools=[], callback_handler=None, context_manager=False, retry_strategy=retry_strat)
+        res = ag("Hello")
+        assert attempts["n"] == 2
+        assert "Recovered after 429 retry." in str(res)
+        assert gov.last_step_context_tokens == 200
+
+        # P2-2: aux_model with track_context_tokens=False records billing tokens WITHOUT overwriting last_step_context_tokens
+        aux_wrapped = _ErrorNormalizingModel(
+            _FlakyInnerModel(),
+            provider_label="gemini",
+            dialect="gemini",
+            model_id="gemini-3.1-flash-lite",
+            gov=gov,
+            track_context_tokens=False,
+        )
+        attempts["n"] = 1  # succeed immediately on attempt 2
+        ag_aux = Agent(model=aux_wrapped, tools=[], callback_handler=None, context_manager=False)
+        ag_aux("Summarize")
+        assert gov.usage_totals["input_tokens"] == 400
+        assert gov.last_step_context_tokens == 200  # preserved!
+
+        # Deadline-bounded retry refuses to sleep past gov.deadline
+        tight_gov = SharedTurnGovernance(
+            router=router,
+            deadline=time.monotonic() + 0.5,
+            voice_sandbox=False,
+            emit_event=lambda _e: None,
+        )
+        tight_strat = TinaModelRetryStrategy(tight_gov, max_attempts=3, base_delay=5.0, max_delay=8.0)
+        ev_mock = SimpleNamespace(exception=ModelThrottledException("429"), retry=False, stop_response=None)
+        dec = asyncio.run(tight_strat.compute_retry_decision(ev_mock))
+        assert dec.retry is False
+
+        # P1-1: Native provider builders configure explicit HTTP timeouts (ms for Gemini, sec for Anthropic/OpenAI)
+        captured_init: dict[str, dict] = {}
+        with patch("llm.strands_harness.models.GeminiModel", side_effect=lambda **kw: captured_init.setdefault("gemini", kw) or _FlakyInnerModel()):
+            build_strands_model(
+                TransportConfig(dialect="gemini", provider_label="gemini", model="gemini-2.5-flash", api_key="k"),
+                gov=gov,
+                system_blocks=[],
+            )
+        assert captured_init["gemini"]["client_args"]["http_options"]["timeout"] == 120_000
+
+        with patch("llm.strands_harness.models.AnthropicModel", side_effect=lambda **kw: captured_init.setdefault("anthropic", kw) or _FlakyInnerModel()):
+            build_strands_model(
+                TransportConfig(dialect="anthropic", provider_label="anthropic", model="claude-sonnet-4-6", api_key="k"),
+                gov=gov,
+                system_blocks=[],
+            )
+        assert captured_init["anthropic"]["client_args"]["timeout"] == 120.0
+
+        with patch("llm.strands_harness.models.OpenAIResponsesModel", side_effect=lambda **kw: captured_init.setdefault("openai-responses", kw) or _FlakyInnerModel()):
+            build_strands_model(
+                TransportConfig(dialect="openai-responses", provider_label="openai", model="gpt-5", api_key="k"),
+                gov=gov,
+                system_blocks=[],
+            )
+        assert captured_init["openai-responses"]["client_args"]["timeout"] == 120.0
+
+        # P1-3: note_writer hook resolves "personal" alias to private slug and blocks foreign workspaces
+        router.mounts["shared-team"] = {"path": str(shared), "role": "shared", "write": True}
+        private_slug = next(k for k, v in router.mounts.items() if v.get("role") == "private")
+        hook = TinaGovernanceHookProvider(
+            gov,
+            allow_writes=True,
+            allowed_write_paths=frozenset({"notes/research/r.md"}),
+            allowed_write_workspace=private_slug,
+        )
+        ev_alias = SimpleNamespace(
+            tool_use={"toolUseId": "c1", "name": "create_wiki", "input": {"workspace": "personal", "path": "notes/research/r.md"}},
+            cancel_tool=None,
+        )
+        hook._on_before_tool(ev_alias)
+        assert ev_alias.cancel_tool is None
+
+        ev_shared = SimpleNamespace(
+            tool_use={"toolUseId": "c2", "name": "create_wiki", "input": {"workspace": "shared-team", "path": "notes/research/r.md"}},
+            cancel_tool=None,
+        )
+        hook._on_before_tool(ev_shared)
+        assert ev_shared.cancel_tool is not None and "workspace" in str(ev_shared.cancel_tool).lower()
+    finally:
+        router.close()
+
+    # ── P1-2: Early GeneratorExit on >300 streamed events never deadlocks worker thread ──
+    class _BurstTransport:
+        def preflight(self, cfg: TransportConfig) -> Optional[str]:
+            del cfg
+            return None
+
+        def stream_step(self, *, cfg, system_blocks, messages, tools, output_schema, deadline):
+            del cfg, system_blocks, messages, tools, output_schema, deadline
+            for idx in range(350):
+                yield TextDelta(text=f"chunk-{idx} ")
+            yield StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=50, output_tokens=350))
+
+    h_burst = StrandsWorkspaceHarness(transport_factory=lambda _c: _BurstTransport())
+    h_burst.prepare(ws, chat_root=ws)
+    gen = h_burst.run_turn(ws, "Burst test", allowed_tools=("Read",))
+    first_ev = next(gen)
+    assert first_ev["type"] == "message-delta"
+    t0 = time.monotonic()
+    gen.close()
+    assert (time.monotonic() - t0) < 2.0
+
+    # ── P1-4, P2-1, P2-2: Swarm progressive critic streaming + done metadata + F5 ui_steps persistence ──
+    monkeypatch.setenv("TINA_STRANDS_MULTIAGENT", "swarm")
+    monkeypatch.setenv("TINA_UNIT_TRIGGER", "message")
+    swarm_step = {"arch": 0, "critic": 0}
+
+    class _SwarmStreamTransport:
+        def preflight(self, cfg: TransportConfig) -> Optional[str]:
+            del cfg
+            return None
+
+        def stream_step(self, *, cfg, system_blocks, messages, tools, output_schema, deadline):
+            del cfg, messages, tools, output_schema, deadline
+            sys_txt = "\n".join(system_blocks)
+            if "You are `architect_agent`" in sys_txt:
+                swarm_step["arch"] += 1
+                if swarm_step["arch"] == 1:
+                    yield ToolCallComplete(call=ToolCallPart(
+                        call_id="ho1",
+                        name="handoff_to_agent",
+                        arguments={"agent_name": "critic_agent", "message": "Finalize table"},
+                    ))
+                    yield StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=40, output_tokens=10))
+                    return
+                yield TextDelta(text="Handed off to critic_agent.")
+                yield StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=20, output_tokens=5))
+                return
+            if "You are `critic_agent`" in sys_txt:
+                swarm_step["critic"] += 1
+                if swarm_step["critic"] == 1:
+                    yield ToolCallComplete(call=ToolCallPart(
+                        call_id="ct1",
+                        name="render_table",
+                        arguments={
+                            "title": "Rollout Matrix",
+                            "columns": [{"label": "Option"}, {"label": "Risk"}],
+                            "rows": [[{"text": "Strands"}, {"text": "Low"}]],
+                        },
+                    ))
+                    yield StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=60, output_tokens=20))
+                    return
+                yield TextDelta(text="Part 1: ")
+                yield TextDelta(text="Strands is ready.")
+                yield StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=80, output_tokens=15))
+                return
+            yield TextDelta(text="Done.")
+            yield StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=20, output_tokens=5))
+
+    h_swarm = StrandsWorkspaceHarness(transport_factory=lambda _c: _SwarmStreamTransport())
+    h_swarm.prepare(ws, chat_root=ws)
+    swarm_events = list(h_swarm.run_turn(ws, "/council compare rollout", allowed_tools=("Read", "Grep", "Glob")))
+    done_ev = swarm_events[-1]
+    assert done_ev["ok"] is True
+    assert done_ev["runner"] == "strands"
+    assert done_ev["topology"] == "swarm"
+    assert done_ev["reply"] == "Part 1: Strands is ready."
+
+    # Progressive streaming: critic chunks emitted incrementally (not a single lump, not duplicated)
+    deltas = [e["text"] for e in swarm_events if e["type"] == "message-delta"]
+    assert "".join(deltas) == "Part 1: Strands is ready."
+    assert len(deltas) >= 2
+
+    # P1-4: Turn-2 LLM history has zero tool_calls, while WorkspaceReader F5 reload STILL sees render_table GenUI card!
+    sid = done_ev["sessionId"]
+    assert sid
+    reloaded_msgs, _ = load_session(ws, sid)
+    assert len(reloaded_msgs) == 2
+    assert reloaded_msgs[1].tool_calls == ()
+
+    # Read JSONL directly via WorkspaceReader's unified history parser
+    reader = WorkspaceReader(str(tmp_path))
+    hist = reader._unified_history([ws], sid)
+    assert hist and len(hist) == 2
+    tool_steps = hist[1].get("tool_steps") or []
+    table_steps = [st for st in tool_steps if st.get("tool") == "render_table"]
+    assert len(table_steps) == 1
+    assert table_steps[0]["data"]["kind"] == "viz_table"
+
+
+

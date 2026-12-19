@@ -916,6 +916,33 @@ class WorkspaceReader:
                             tool_steps.append(step_rec)
                         if tool_steps:
                             turn["tool_steps"] = tool_steps
+                    elif isinstance(obj.get("ui_steps"), list) and obj["ui_steps"]:
+                        ui_tool_steps: list[dict] = []
+                        for raw_st in obj["ui_steps"][:24]:
+                            if not isinstance(raw_st, dict):
+                                continue
+                            tname = str(raw_st.get("tool") or "").strip()
+                            if not tname:
+                                continue
+                            step_rec = {
+                                "tool": tname,
+                                "ok": bool(raw_st.get("ok", True)),
+                            }
+                            cid = str(raw_st.get("callId") or "").strip()
+                            if cid:
+                                step_rec["callId"] = cid
+                            args = _compact_tool_args(raw_st.get("args"))
+                            if args:
+                                step_rec["args"] = args
+                            if isinstance(raw_st.get("summary"), str) and raw_st["summary"].strip():
+                                step_rec["summary"] = redact_secrets(raw_st["summary"].strip(), secrets)[:160]
+                            if step_rec["ok"] and isinstance(raw_st.get("data"), dict):
+                                ui_data = sanitize_stored_ui_data(tname, raw_st["data"], secrets)
+                                if ui_data is not None:
+                                    step_rec["data"] = ui_data
+                            ui_tool_steps.append(step_rec)
+                        if ui_tool_steps:
+                            turn["tool_steps"] = ui_tool_steps
                     if clean_sources:
                         turn["sources"] = clean_sources
                     clean_usage = _safe_history_usage(obj.get("usage"))

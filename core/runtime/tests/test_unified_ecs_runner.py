@@ -358,6 +358,11 @@ def test_strands_runner_accepted_on_ecs_fargate_and_docker_with_otel_plumbing(mo
         "TINA_STRANDS_MULTIAGENT",
         "TINA_SUBAGENT_MODEL",
         "TINA_MULTIAGENT_MAX_TOKENS",
+        "TINA_STRANDS_PARALLEL_TOOLS",
+        "TINA_STRANDS_MAX_TOOL_CONCURRENCY",
+        "TINA_STRANDS_CONTEXT_COMPRESSION",
+        "TINA_STRANDS_COMPRESSION_THRESHOLD",
+        "TINA_STRANDS_CONTEXT_WINDOW",
     ):
         assert key in _WORKSPACE_ALLOWED_ENV_FIELDS
         assert key in _NOVA_FIELDS
@@ -424,12 +429,20 @@ def test_strands_runner_accepted_on_ecs_fargate_and_docker_with_otel_plumbing(mo
         "TINA_AGENT_MODEL": "amazon.nova-lite-v1:0",
         "OTEL_EXPORTER_OTLP_ENDPOINT": "https://cloud.langfuse.com/api/public/otel",
         "OTEL_SERVICE_NAME": "tina-agent-worker",
+        "TINA_STRANDS_PARALLEL_TOOLS": "1",
+        "TINA_STRANDS_MAX_TOOL_CONCURRENCY": "4",
+        "TINA_STRANDS_CONTEXT_COMPRESSION": "1",
+        "TINA_STRANDS_COMPRESSION_THRESHOLD": "0.70",
     })
     assert ecs.run_task.call_args.kwargs["taskDefinition"] == nova_def
     dotenv = next(v.decode() for k, v in uploaded.items() if "/workspace/7/" in k)
     assert "TINA_RUNNER=strands\n" in dotenv
     assert "OTEL_EXPORTER_OTLP_ENDPOINT=https://cloud.langfuse.com/api/public/otel\n" in dotenv
     assert "OTEL_SERVICE_NAME=tina-agent-worker\n" in dotenv
+    assert "TINA_STRANDS_PARALLEL_TOOLS=1\n" in dotenv
+    assert "TINA_STRANDS_MAX_TOOL_CONCURRENCY=4\n" in dotenv
+    assert "TINA_STRANDS_CONTEXT_COMPRESSION=1\n" in dotenv
+    assert "TINA_STRANDS_COMPRESSION_THRESHOLD=0.70\n" in dotenv
 
     # 4. DockerBackend forwards OTLP env vars to strands worker
     captured = []

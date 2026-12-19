@@ -686,6 +686,51 @@
       ]
     },
     {
+      "key": "TINA_STRANDS_PARALLEL_TOOLS",
+      "class": "defaulted",
+      "default": "",
+      "description": "Optional kill-switch (0/false) for concurrent read-only tool batches in TinaHybridToolExecutor; empty keeps parallel reads enabled.",
+      "targets": [
+        "compose"
+      ]
+    },
+    {
+      "key": "TINA_STRANDS_MAX_TOOL_CONCURRENCY",
+      "class": "defaulted",
+      "default": "",
+      "description": "Optional max concurrent read-only tool calls per batch in TinaHybridToolExecutor (1..8, default 4).",
+      "targets": [
+        "compose"
+      ]
+    },
+    {
+      "key": "TINA_STRANDS_CONTEXT_COMPRESSION",
+      "class": "defaulted",
+      "default": "",
+      "description": "Optional kill-switch (0/false) for Strands SummarizingConversationManager proactive/reactive context compression; empty keeps compression enabled.",
+      "targets": [
+        "compose"
+      ]
+    },
+    {
+      "key": "TINA_STRANDS_COMPRESSION_THRESHOLD",
+      "class": "defaulted",
+      "default": "",
+      "description": "Optional proactive context-window compression trigger ratio for Strands SummarizingConversationManager (default 0.70).",
+      "targets": [
+        "compose"
+      ]
+    },
+    {
+      "key": "TINA_STRANDS_CONTEXT_WINDOW",
+      "class": "defaulted",
+      "default": "",
+      "description": "Optional model context-window token override for Strands proactive context compression; empty auto-detects per model.",
+      "targets": [
+        "compose"
+      ]
+    },
+    {
       "key": "OTEL_EXPORTER_OTLP_ENDPOINT",
       "class": "defaulted",
       "default": "",

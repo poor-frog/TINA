@@ -291,6 +291,25 @@ def _extract_fallback_summary(data: dict[str, Any]) -> str:
     return ""
 
 
+def _attach_local_times(target: dict[str, Any], row: dict[str, Any], tz: ZoneInfo) -> None:
+    """Attach timezone-converted ``local_date``, ``local_time``, and ``local_end_time`` fields
+    so models quote the user's local clock instead of raw UTC ISO timestamps."""
+    data = row.get("data") if isinstance(row.get("data"), dict) else {}
+    start_dt = (
+        _parse_iso_dt(row.get("start_time"))
+        or _parse_iso_dt(data.get("scheduled_at"))
+        or _parse_iso_dt(row.get("created_at"))
+    )
+    if start_dt is not None:
+        local_start = start_dt.astimezone(tz)
+        target["local_date"] = local_start.date().isoformat()
+        target["local_time"] = local_start.strftime("%H:%M")
+    end_dt = _parse_iso_dt(row.get("end_time"))
+    if end_dt is not None:
+        local_end = end_dt.astimezone(tz)
+        target["local_end_time"] = local_end.strftime("%H:%M")
+
+
 def _project_meeting_list_item(row: dict[str, Any]) -> dict[str, Any]:
     data = row.get("data") if isinstance(row.get("data"), dict) else {}
     meta = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
@@ -642,6 +661,7 @@ def build_worker_meeting_router(
                 if to_iso and ev_day > to_iso:
                     continue
             projected = _project_meeting_list_item(row)
+            _attach_local_times(projected, row, tz)
             if q_terms:
                 hay = _fold_text(
                     " ".join([
@@ -662,6 +682,7 @@ def build_worker_meeting_router(
         filtered.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
         items = [item[3] for item in filtered[:limit]]
         return {
+            "timezone": tz.key,
             "total_matched": len(filtered),
             "meetings": items,
             "truncated": len(filtered) > limit,
@@ -966,10 +987,12 @@ def build_worker_meeting_router(
         request: Request,
         meeting_id: int,
         include_live_state: bool = Query(False),
+        timezone: str = Query("UTC"),
     ) -> dict[str, Any]:
         if meeting_id <= 0:
             raise HTTPException(400, "meeting_id must be a positive integer.")
         subject, workspace_ids = _authenticate(request)
+        tz = _resolve_tz(timezone)
         base = (get_meeting_api_url() or "").strip()
         if not base:
             raise HTTPException(503, "Meeting service is not configured.")
@@ -992,7 +1015,10 @@ def build_worker_meeting_router(
                     live_state = st
             except HTTPException:
                 live_state = None
-        return _project_summary(row, live_state=live_state)
+        summary = _project_summary(row, live_state=live_state)
+        summary["timezone"] = tz.key
+        _attach_local_times(summary, row, tz)
+        return summary
 
     @router.get("/{meeting_id}/transcript-window")
     def worker_transcript_window(

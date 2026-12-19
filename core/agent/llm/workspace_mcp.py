@@ -305,7 +305,8 @@ def workspace_mcp_instructions(
     )
     has_meetings = bool(set(tools) & _MEETING_TOOLS)
     meeting_note = (
-        " Use list_meetings, get_meeting_summary, search_transcript, and get_transcript_window to inspect live/recent meetings and transcripts"
+        " Use list_meetings, get_meeting_summary, search_transcript, and get_transcript_window to inspect live/recent meetings and transcripts "
+        "(always quote meeting times using local_date/local_time/local_end_time in the user's timezone, never raw UTC ISO strings)"
         + (
             " (and sync_meeting_tasks to materialize action items into kg/entities/task/; pass dry_run=true to preview candidates before saving)."
             if (not read_only and "sync_meeting_tasks" in tools)
@@ -324,7 +325,7 @@ def workspace_mcp_instructions(
     )
     ui_note = (
         " Use open_ui only when the user explicitly asks to open or jump to a meeting, workspace document, or view; "
-        "it displays a click-to-open button and never navigates automatically."
+        "it displays a click-to-open button and never navigates automatically. Never write raw HTML (<button>, <br>, onclick) or fake TINA.open_ui(...) in Markdown replies."
         if "open_ui" in tools
         else ""
     )

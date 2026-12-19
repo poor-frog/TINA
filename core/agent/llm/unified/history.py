@@ -365,6 +365,7 @@ def append_turn(
     external_taint: bool,
     usage: Optional[dict[str, int]] = None,
     steps: Optional[list[TurnStep]] = None,
+    ui_steps: Optional[list[dict[str, Any]]] = None,
     secrets: tuple[str, ...] | list[str] = (),
 ) -> None:
     """Atomically append one user+agent exchange to ``unified-<32hex>.jsonl``."""
@@ -463,6 +464,28 @@ def append_turn(
                                 if tr.call_id
                             ],
                         })
+                serialized_ui_steps: list[dict[str, Any]] = []
+                if keep_ui and ui_steps:
+                    for raw_step in ui_steps[:24]:
+                        if not isinstance(raw_step, dict):
+                            continue
+                        tname = str(raw_step.get("tool") or "").strip()
+                        if not tname:
+                            continue
+                        rec: dict[str, Any] = {
+                            "tool": tname[:120],
+                            "ok": bool(raw_step.get("ok", True)),
+                        }
+                        cid = str(raw_step.get("callId") or "").strip()
+                        if cid:
+                            rec["callId"] = cid[:120]
+                        if isinstance(raw_step.get("args"), dict):
+                            rec["args"] = _bound_dict_json(raw_step["args"], _MAX_TOOL_ARG_CHARS)
+                        if isinstance(raw_step.get("summary"), str) and raw_step["summary"].strip():
+                            rec["summary"] = raw_step["summary"].strip()[:160]
+                        if isinstance(raw_step.get("data"), dict):
+                            rec["data"] = raw_step["data"]
+                        serialized_ui_steps.append(rec)
                 return {
                     "v": 1,
                     "role": "agent",
@@ -471,6 +494,7 @@ def append_turn(
                     "model": model,
                     "text": agent_text[:64_000],
                     **({"steps": serialized_steps} if serialized_steps else {}),
+                    **({"ui_steps": serialized_ui_steps} if serialized_ui_steps else {}),
                     "thinking": _serialize_thinking(thinking, dialect, text_cap=thinking_cap),
                     "tool_calls": [
                         {

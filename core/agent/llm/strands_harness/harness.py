@@ -27,7 +27,12 @@ from strands.models import Model
 from strands.tools.executors import SequentialToolExecutor
 from strands.types.agent import Limits
 from strands.types.content import ContentBlock, Message
-from strands.types.exceptions import ContextWindowOverflowException, EventLoopException
+from strands.types.exceptions import (
+    ContextWindowOverflowException,
+    EventLoopException,
+    ModelNetworkException,
+    ModelThrottledException,
+)
 
 from llm.citations import render_citations, safe_web_source
 from llm.errors import LLMAuthError, LLMConfigError, LLMError, emit_provider_fallback_marker
@@ -44,7 +49,7 @@ from llm.strands_harness.governance import (
 )
 from llm.strands_harness.hooks import TinaGovernanceHookProvider
 from llm.strands_harness.mcp_bridge import StrandsMcpBridge
-from llm.strands_harness.models import build_strands_model
+from llm.strands_harness.models import build_retry_strategy, build_strands_model
 from llm.strands_harness.multiagent import (
     SPECIALIST_TOOL_NAMES,
     build_delegation_tools,
@@ -68,7 +73,7 @@ from llm.unified.history import (
     new_session_id,
     transcript_bytes as history_transcript_bytes,
 )
-from llm.unified.prompt import build_turn_prompts
+from llm.unified.prompt import build_turn_prompts, sanitize_assistant_markdown
 from llm.unified.tools import ToolRouter
 from llm.unified.transports import StreamingToolTransport, resolve_transport_config, transport_for_dialect
 from llm.unified.types import (
@@ -360,6 +365,23 @@ class StrandsWorkspaceHarness:
             sentinel = object()
             cancel_signal = threading.Event()
 
+            def _put_out(item: Any) -> bool:
+                """Enqueue ``item`` onto ``out_queue`` without deadlocking if consumer cancels/exits."""
+                while not cancel_signal.is_set():
+                    try:
+                        out_queue.put(item, timeout=0.1)
+                        return True
+                    except queue.Full:
+                        continue
+                return False
+
+            def _drain_out_queue() -> None:
+                while True:
+                    try:
+                        out_queue.get_nowait()
+                    except queue.Empty:
+                        break
+
             def _flushed_approval_handler(req: dict[str, Any]) -> Optional[bool]:
                 assert approval_handler is not None
                 if not cancel_signal.is_set():
@@ -455,7 +477,7 @@ class StrandsWorkspaceHarness:
                 gated_servers=gated_set,
                 approval_handler=effective_approval_handler,
                 secrets=all_secrets,
-                emit_event=lambda ev: out_queue.put(("ev", ev)),
+                emit_event=lambda ev: _put_out(("ev", ev)),
                 external_tools=mcp_bridge.metadata if mcp_bridge is not None else None,
                 max_steps=multiagent_steps,
                 max_calls_per_step=MAX_CALLS_PER_STEP,
@@ -490,7 +512,12 @@ class StrandsWorkspaceHarness:
                     model_factory=self._model_factory,
                 )
 
-            def _make_subagent_model(blocks: list[str], *, disable_caching: bool = False) -> Model:
+            def _make_subagent_model(
+                blocks: list[str],
+                *,
+                disable_caching: bool = False,
+                track_context_tokens: bool = True,
+            ) -> Model:
                 return build_strands_model(
                     sub_cfg,
                     gov=gov,
@@ -498,6 +525,7 @@ class StrandsWorkspaceHarness:
                     output_schema=None,
                     prior_thinking_by_idx=None,
                     disable_caching=disable_caching,
+                    track_context_tokens=track_context_tokens,
                     transport_factory=self._transport_factory,
                     http_transport=self._http_transport,
                     bedrock_client_factory=self._bedrock_client_factory,
@@ -528,7 +556,11 @@ class StrandsWorkspaceHarness:
                 ]
 
             strands_model = _make_primary_model(system_blocks, prior_thinking=prior_thinking_by_idx)
-            aux_summary_model = _make_subagent_model([], disable_caching=True) if compression_enabled else None
+            aux_summary_model = (
+                _make_subagent_model([], disable_caching=True, track_context_tokens=False)
+                if compression_enabled
+                else None
+            )
             hybrid_executor = TinaHybridToolExecutor(
                 gated_servers=gated_set,
                 external_tools=gov.external_tools,
@@ -551,6 +583,7 @@ class StrandsWorkspaceHarness:
                 "context_manager": False,
                 "hooks": hooks,
                 "tool_executor": hybrid_executor,
+                "retry_strategy": build_retry_strategy(gov),
                 "trace_attributes": {
                     "tina.runner": "strands",
                     "tina.dialect": cfg.dialect,
@@ -594,10 +627,10 @@ class StrandsWorkspaceHarness:
                     prev_text = "".join(emitted_text_parts)
                     if prev_text.strip() and not prev_text.endswith("\n\n") and not chunk.startswith("\n"):
                         sep = "\n" if prev_text.endswith("\n") else "\n\n"
-                        out_queue.put(("ev", {"type": "message-delta", "text": sep}))
+                        _put_out(("ev", {"type": "message-delta", "text": sep}))
                         emitted_text_parts.append(sep)
                     needs_paragraph_sep = False
-                out_queue.put(("ev", {"type": "message-delta", "text": chunk}))
+                _put_out(("ev", {"type": "message-delta", "text": chunk}))
                 emitted_text_parts.append(chunk)
 
             def _flush_thinking() -> None:
@@ -609,7 +642,7 @@ class StrandsWorkspaceHarness:
                 thinking_buf_len = 0
                 thinking_last_flush = time.monotonic()
                 if payload:
-                    out_queue.put(("ev", {"type": "thinking-delta", "text": payload}))
+                    _put_out(("ev", {"type": "thinking-delta", "text": payload}))
 
             def _push_thinking_delta(chunk: str, *, force_flush: bool = False) -> None:
                 nonlocal emitted_thinking_any, needs_thinking_sep, emitted_thinking_chars, thinking_buf_len
@@ -657,6 +690,7 @@ class StrandsWorkspaceHarness:
                         context_manager=False,
                         hooks=[TinaGovernanceHookProvider(gov, cancel_signal=cancel_signal, allow_writes=False)],
                         tool_executor=SequentialToolExecutor(),
+                        retry_strategy=build_retry_strategy(gov),
                         trace_attributes={
                             "tina.runner": "strands",
                             "tina.dialect": cfg.dialect,
@@ -665,7 +699,7 @@ class StrandsWorkspaceHarness:
                             "session.id": sid or "ephemeral",
                         },
                     )
-                limits = Limits(turns=MAX_TOOL_STEPS + 2)
+                limits = Limits(turns=max(gov.max_steps, MAX_TOOL_STEPS) + 2)
                 try:
                     async for ev in active_agent.stream_async(effective_run_prompt, limits=limits, cancel_signal=cancel_signal):
                         if cancel_signal.is_set():
@@ -830,7 +864,7 @@ class StrandsWorkspaceHarness:
                         raise ValueError(err)
                     assert validated is not None
                     clean_json = redact_secrets(validated, all_secrets)
-                    out_queue.put(("ev", {"type": "message-delta", "text": clean_json}))
+                    _put_out(("ev", {"type": "message-delta", "text": clean_json}))
                     emitted_text_parts.append(clean_json)
                     gov.flush_step(clean_json)
                     return clean_json
@@ -840,7 +874,7 @@ class StrandsWorkspaceHarness:
                 if not final_reply and router.mutation_summaries:
                     prefix = "Đã cập nhật workspace: " if prefers_vi else "Updated workspace: "
                     fallback_text = prefix + "; ".join(router.mutation_summaries) + "."
-                    out_queue.put(("ev", {"type": "message-delta", "text": fallback_text}))
+                    _put_out(("ev", {"type": "message-delta", "text": fallback_text}))
                     final_reply = fallback_text
                 if (
                     not final_reply
@@ -876,7 +910,17 @@ class StrandsWorkspaceHarness:
                 except BaseException as exc:  # noqa: BLE001
                     result_holder["error"] = exc
                 finally:
-                    out_queue.put(("end", sentinel))
+                    try:
+                        out_queue.put(("end", sentinel), timeout=0.25)
+                    except queue.Full:
+                        try:
+                            out_queue.get_nowait()
+                        except queue.Empty:
+                            pass
+                        try:
+                            out_queue.put_nowait(("end", sentinel))
+                        except queue.Full:
+                            pass
 
             thread = threading.Thread(target=_worker_thread, daemon=True)
             thread.start()
@@ -899,8 +943,12 @@ class StrandsWorkspaceHarness:
                     yield payload
             except GeneratorExit:
                 cancel_signal.set()
+                gov.cancelled = True
+                _drain_out_queue()
                 raise
             finally:
+                if cancel_signal.is_set():
+                    _drain_out_queue()
                 thread.join(timeout=5.0)
 
             if "error" in result_holder:
@@ -930,6 +978,8 @@ class StrandsWorkspaceHarness:
                         redacted_sources.append(cleaned)
 
             final_reply = redact_secrets(final_reply, all_secrets)
+            if output_schema is None:
+                final_reply = sanitize_assistant_markdown(final_reply)
             if redacted_sources and output_schema is None:
                 rendered = render_citations(final_reply, redacted_sources)
                 if rendered != final_reply:
@@ -952,14 +1002,16 @@ class StrandsWorkspaceHarness:
                 used_delegation = any(tc.name in SPECIALIST_TOOL_NAMES for tc in gov.turn_tool_calls)
                 clean_multiagent_history = topology in ("research_graph", "swarm") or used_delegation
                 if clean_multiagent_history:
-                    # Multi-agent turns persist as a clean user -> assistant(final_reply) exchange so Turn 2
-                    # resumes safely on any provider/mode (Bedrock/Anthropic/Gemini/Unified) without foreign
-                    # consult_* toolUse names or dangling toolResult endings.
+                    # Multi-agent turns persist as a clean user -> assistant(final_reply) exchange for LLM
+                    # Turn-2 replay (no foreign consult_* toolUse names), while storing bounded ui_steps
+                    # separately so F5 reloads still render GenUI cards and Chain-of-Thought steps.
                     persisted_thinking: list[ThinkingPart] = []
                     persisted_calls: list[ToolCallPart] = []
                     persisted_results: list[ToolResultPart] = []
                     redacted_steps: list[TurnStep] = []
+                    persisted_ui_steps: Optional[list[dict[str, Any]]] = list(gov.ui_tool_steps) if gov.ui_tool_steps else None
                 else:
+                    persisted_ui_steps = None
                     persisted_thinking = [
                         ThinkingPart(
                             text=redact_secrets(th.text, all_secrets),
@@ -1005,6 +1057,7 @@ class StrandsWorkspaceHarness:
                     external_taint=router.external_taint,
                     usage=usage_out or None,
                     steps=redacted_steps,
+                    ui_steps=persisted_ui_steps,
                     secrets=all_secrets,
                 )
                 session_persisted = True
@@ -1034,6 +1087,8 @@ class StrandsWorkspaceHarness:
                 "reply": final_reply,
                 "sessionId": sid if (chat_root is not None and not voice_sandbox) else None,
                 "ok": True,
+                "runner": "strands",
+                "topology": topology,
             }
             if usage_out:
                 done_ev["usage"] = usage_out
@@ -1110,6 +1165,33 @@ class StrandsWorkspaceHarness:
                 "sessionId": _error_session_id(),
                 "ok": False,
                 "detail": safe_detail,
+                "staleSession": False,
+            }
+        except (ModelThrottledException, ModelNetworkException) as exc:
+            status_code = getattr(exc, "status_code", None)
+            if not isinstance(status_code, int):
+                status_code = 429 if isinstance(exc, ModelThrottledException) else 503
+            wrapped = LLMError(str(exc), status_code=status_code)
+            emit_provider_fallback_marker(wrapped)
+            if router is not None and gov is not None and self._persist_taint_on_failure(
+                voice_sandbox=voice_sandbox,
+                persist_root=persist_root,
+                sid=sid,
+                initial_taint=initial_taint,
+                router=router,
+                gov=gov,
+                effective_user=effective_user,
+                cfg=cfg,
+                secrets=all_secrets,
+            ):
+                session_persisted = True
+            safe_msg = redact_secrets(str(exc), all_secrets) or "Model provider temporarily unavailable."
+            yield {
+                "type": "done",
+                "reply": safe_msg[:600],
+                "sessionId": _error_session_id(),
+                "ok": False,
+                "detail": safe_msg[:240],
                 "staleSession": False,
             }
         except (LLMAuthError, LLMError) as exc:

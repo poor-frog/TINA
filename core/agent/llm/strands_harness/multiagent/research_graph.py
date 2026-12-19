@@ -32,13 +32,14 @@ from strands.telemetry.metrics import EventLoopMetrics
 from strands.tools.executors import SequentialToolExecutor
 from strands.types.agent import Limits
 from strands.types.content import ContentBlock
-from strands.types.exceptions import EventLoopException
+from strands.types.exceptions import EventLoopException, ModelNetworkException, ModelThrottledException
 
 from llm.errors import LLMAuthError, LLMError
 from llm.http_client import redact_secrets
 from llm.strands_harness.executor import TinaHybridToolExecutor
 from llm.strands_harness.governance import SharedTurnGovernance, TurnBudgetExceeded, TurnCancelledError
 from llm.strands_harness.hooks import TinaGovernanceHookProvider
+from llm.strands_harness.models import build_retry_strategy
 from llm.strands_harness.multiagent.delegation import (
     MEETING_ANALYST_TOOLS,
     UTILITY_READ_TOOLS,
@@ -408,6 +409,7 @@ async def run_research_graph(
             gated_servers=gov.gated_servers,
             external_tools=gov.external_tools,
         ),
+        retry_strategy=build_retry_strategy(gov),
         trace_attributes={**base_trace, "tina.multiagent.node": "planner"},
     )
 
@@ -443,6 +445,7 @@ async def run_research_graph(
             gated_servers=gov.gated_servers,
             external_tools=gov.external_tools,
         ),
+        retry_strategy=build_retry_strategy(gov),
         trace_attributes={**base_trace, "tina.multiagent.node": "internal_gatherer"},
     )
     internal_node = _InternalGathererNode(
@@ -524,6 +527,7 @@ async def run_research_graph(
             gated_servers=gov.gated_servers,
             external_tools=gov.external_tools,
         ),
+        retry_strategy=build_retry_strategy(gov),
         trace_attributes={**base_trace, "tina.multiagent.node": "citation_verifier"},
     )
 
@@ -559,6 +563,7 @@ async def run_research_graph(
             )
         ],
         tool_executor=SequentialToolExecutor(),
+        retry_strategy=build_retry_strategy(gov),
         trace_attributes={**base_trace, "tina.multiagent.node": "note_writer"},
     )
 
@@ -643,7 +648,7 @@ async def run_research_graph(
             inner_res = getattr(nres, "result", None)
             if isinstance(inner_res, EventLoopException) and isinstance(inner_res.original_exception, BaseException):
                 inner_res = inner_res.original_exception
-            if isinstance(inner_res, (TurnCancelledError, TimeoutError, LLMAuthError, LLMError)):
+            if isinstance(inner_res, (TurnCancelledError, TimeoutError, LLMAuthError, LLMError, ModelThrottledException, ModelNetworkException)):
                 raise inner_res
 
     reply = "".join(final_writer_chunks).strip()

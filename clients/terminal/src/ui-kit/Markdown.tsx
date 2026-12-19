@@ -501,6 +501,67 @@ function renderListGroup(
   );
 }
 
+const INLINE_CODE_SPAN_RE = /(`+)(?:(?!\1).)*?\1/g;
+const HALLUCINATED_HTML_UI_RE =
+  /<button\b[^>]*>[\s\S]*?<\/button>|<a\b[^>]*\bon[a-z]+\s*=[^>]*>[\s\S]*?<\/a>|<script\b[^>]*>[\s\S]*?<\/script>|<button\b[^>\n]*(?:\bon[a-z]+\s*=|TINA\.open_ui)[^\n]*/gi;
+const STANDALONE_BR_LINE_RE = /^[ \t]*(?:<br\s*\/?>[ \t]*)+$/gim;
+
+function stripInlineHallucinatedHtml(segment: string): string {
+  if (!segment.includes("<")) return segment;
+  let out = "";
+  let pos = 0;
+  INLINE_CODE_SPAN_RE.lastIndex = 0;
+  for (let m = INLINE_CODE_SPAN_RE.exec(segment); m !== null; m = INLINE_CODE_SPAN_RE.exec(segment)) {
+    out += segment.slice(pos, m.index).replace(HALLUCINATED_HTML_UI_RE, "");
+    out += m[0];
+    pos = m.index + m[0].length;
+  }
+  out += segment.slice(pos).replace(HALLUCINATED_HTML_UI_RE, "");
+  return out.replace(STANDALONE_BR_LINE_RE, "");
+}
+
+/** Defense-in-depth sanitizer: removes LLM-hallucinated raw HTML controls
+ *  (`<button onclick="TINA.open_ui(...)">`, `<script>`, standalone `<br>` lines)
+ *  outside fenced code blocks and inline backtick code spans. */
+export function stripHallucinatedHtmlUi(raw: string): string {
+  if (!raw || !raw.includes("<")) return raw;
+  const rawLines = raw.replace(/\r\n/g, "\n").split("\n");
+  let inFence = false;
+  let proseBuf: string[] = [];
+  const out: string[] = [];
+  const flushProse = () => {
+    if (proseBuf.length > 0) {
+      out.push(stripInlineHallucinatedHtml(proseBuf.join("\n")));
+      proseBuf = [];
+    }
+  };
+  for (const ln of rawLines) {
+    if (/^\s*```/.test(ln)) {
+      if (!inFence) {
+        flushProse();
+        inFence = true;
+        out.push(ln);
+      } else {
+        out.push(ln);
+        inFence = false;
+      }
+      continue;
+    }
+    if (inFence) {
+      out.push(ln);
+    } else {
+      proseBuf.push(ln);
+    }
+  }
+  flushProse();
+  const cleaned = out.join("\n");
+  if (cleaned === raw.replace(/\r\n/g, "\n")) return raw;
+  return cleaned
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 // ── block parser: split lines into headings, lists, code fences, quotes, rules, paras ──
 export const Markdown = memo(function Markdown({
   children,
@@ -513,7 +574,7 @@ export const Markdown = memo(function Markdown({
   sources?: InlineCitationSource[];
   hideWebSourcesBlock?: boolean;
 }): ReactNode {
-  const src = children ?? "";
+  const src = stripHallucinatedHtmlUi(children ?? "");
   const lines = src.replace(/\r\n/g, "\n").split("\n");
   let effectiveSources: InlineCitationSource[] | undefined = sources && sources.length > 0 ? sources : undefined;
   if (!effectiveSources) {

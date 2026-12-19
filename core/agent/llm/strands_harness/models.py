@@ -29,8 +29,13 @@ from strands.models.anthropic import AnthropicModel
 from strands.models.gemini import GeminiModel
 from strands.models.openai import OpenAIModel
 from strands.models.openai_responses import OpenAIResponsesModel
+from strands.retry import ExponentialBackoff, ModelRetryStrategy, RetryDecision
 from strands.types.content import Message
-from strands.types.exceptions import ContextWindowOverflowException
+from strands.types.exceptions import (
+    ContextWindowOverflowException,
+    ModelNetworkException,
+    ModelThrottledException,
+)
 from strands.types.streaming import StreamEvent
 from strands.types.tools import ToolSpec
 
@@ -57,6 +62,21 @@ T = TypeVar("T", bound=BaseModel)
 
 _DEFAULT_CONTEXT_WINDOW_LIMIT = 128_000
 _MIN_CONFIGURED_CONTEXT_WINDOW = 1_000
+_DEFAULT_PROVIDER_HTTP_TIMEOUT_SEC = 120.0
+_DEFAULT_RETRY_MAX_ATTEMPTS = 3
+_DEFAULT_RETRY_BASE_DELAY_SEC = 1.5
+_DEFAULT_RETRY_MAX_DELAY_SEC = 8.0
+_THROTTLE_STATUS_CODES = frozenset({429, 503, 529})
+_THROTTLE_MARKERS = (
+    "throttl",
+    "rate limit",
+    "rate_limit",
+    "too many requests",
+    "overloaded",
+    "resource_exhausted",
+    "service unavailable",
+    "temporarily unavailable",
+)
 _OVERFLOW_MARKERS = (
     "context_length_exceeded",
     "maximum context length",
@@ -108,6 +128,93 @@ def _is_context_overflow_error(exc: BaseException) -> bool:
         return True
     msg = str(exc or "").lower()
     return any(marker in msg for marker in _OVERFLOW_MARKERS)
+
+
+def _extract_http_status(exc: BaseException) -> Optional[int]:
+    """Extract an HTTP status code across Anthropic, OpenAI, Gemini, httpx, and botocore exceptions."""
+    for attr in ("status_code", "http_status", "code"):
+        val = getattr(exc, attr, None)
+        if isinstance(val, int) and not isinstance(val, bool) and 100 <= val <= 599:
+            return val
+    resp = getattr(exc, "response", None)
+    if resp is not None:
+        if isinstance(resp, dict):
+            meta = resp.get("ResponseMetadata")
+            if isinstance(meta, dict):
+                code = meta.get("HTTPStatusCode")
+                if isinstance(code, int) and not isinstance(code, bool) and 100 <= code <= 599:
+                    return code
+        else:
+            code = getattr(resp, "status_code", None)
+            if isinstance(code, int) and not isinstance(code, bool) and 100 <= code <= 599:
+                return code
+    return None
+
+
+def _is_throttle_error(exc: BaseException, status: Optional[int]) -> bool:
+    if isinstance(exc, ModelThrottledException):
+        return True
+    if status in _THROTTLE_STATUS_CODES:
+        return True
+    msg = str(exc or "").lower()
+    return any(marker in msg for marker in _THROTTLE_MARKERS)
+
+
+def _is_transient_network_error(exc: BaseException) -> bool:
+    if isinstance(exc, ModelNetworkException):
+        return True
+    return isinstance(
+        exc,
+        (
+            httpx.ConnectError,
+            httpx.RemoteProtocolError,
+            httpx.ReadError,
+            ConnectionError,
+            BrokenPipeError,
+        ),
+    )
+
+
+class TinaModelRetryStrategy(ModelRetryStrategy):
+    """Deadline- and cancellation-aware Strands ``ModelRetryStrategy`` bounded for chat turns.
+
+    Each Strands ``Agent`` MUST receive its own fresh instance (Strands tracks per-invocation retry
+    state on the strategy object).
+    """
+
+    def __init__(
+        self,
+        gov: SharedTurnGovernance,
+        *,
+        max_attempts: int = _DEFAULT_RETRY_MAX_ATTEMPTS,
+        base_delay: float = _DEFAULT_RETRY_BASE_DELAY_SEC,
+        max_delay: float = _DEFAULT_RETRY_MAX_DELAY_SEC,
+    ) -> None:
+        super().__init__(
+            max_attempts=max(1, int(max_attempts)),
+            backoff=ExponentialBackoff(
+                base_delay=max(0.05, float(base_delay)),
+                max_delay=max(0.1, float(max_delay)),
+                jitter="full",
+            ),
+        )
+        self._gov = gov
+
+    async def compute_retry_decision(self, event: Any) -> RetryDecision:
+        if self._gov.cancelled:
+            return RetryDecision(retry=False)
+        decision = await super().compute_retry_decision(event)
+        if not decision.retry or decision.wait is None:
+            return decision
+        remaining = self._gov.remaining_sec()
+        if remaining <= decision.wait + 2.0:
+            return RetryDecision(retry=False)
+        return decision
+
+
+def build_retry_strategy(gov: SharedTurnGovernance) -> TinaModelRetryStrategy:
+    """Create a fresh deadline-bounded retry strategy for one Strands ``Agent``."""
+    return TinaModelRetryStrategy(gov)
 
 
 def _strands_messages_to_canonical(
@@ -270,6 +377,7 @@ class TransportBridgeModel(Model):
         output_schema: Optional[dict[str, Any]] = None,
         prior_thinking_by_idx: Optional[dict[int, tuple[ThinkingPart, ...]]] = None,
         is_compressed: Optional[Callable[[], bool]] = None,
+        track_context_tokens: bool = True,
     ) -> None:
         super().__init__()
         self._cfg = cfg
@@ -280,6 +388,7 @@ class TransportBridgeModel(Model):
         self._schema_fallback_active = False
         self._prior_thinking_by_idx = prior_thinking_by_idx or {}
         self._is_compressed = is_compressed
+        self._track_context_tokens = track_context_tokens
         self._config: dict[str, Any] = {
             "model_id": cfg.model,
             "dialect": cfg.dialect,
@@ -475,6 +584,7 @@ class TransportBridgeModel(Model):
                         cached_tokens=u.cached_tokens,
                         cache_write_tokens=u.cache_write_tokens,
                         thinking_tokens=u.thinking_tokens,
+                        track_context=self._track_context_tokens,
                     )
                     usage_dict = {
                         "inputTokens": u.input_tokens,
@@ -513,6 +623,7 @@ class _ErrorNormalizingModel(Model):
         dialect: str,
         gov: SharedTurnGovernance,
         model_id: str = "",
+        track_context_tokens: bool = True,
     ) -> None:
         super().__init__()
         self._inner = inner
@@ -526,6 +637,7 @@ class _ErrorNormalizingModel(Model):
                 resolved_id = ""
         self._model_id = resolved_id
         self._gov = gov
+        self._track_context_tokens = track_context_tokens
 
     @property
     def context_window_limit(self) -> int:
@@ -623,19 +735,34 @@ class _ErrorNormalizingModel(Model):
                             output_tokens=int(u.get("outputTokens") or 0),
                             cached_tokens=int(u.get("cacheReadInputTokens") or 0),
                             cache_write_tokens=int(u.get("cacheWriteInputTokens") or 0),
+                            track_context=self._track_context_tokens,
                         )
                 yield ev
             _flush_reasoning()
-        except (ContextWindowOverflowException, LLMAuthError, LLMConfigError, LLMError, TimeoutError):
+        except (
+            ContextWindowOverflowException,
+            ModelThrottledException,
+            ModelNetworkException,
+            LLMAuthError,
+            LLMConfigError,
+            LLMError,
+            TimeoutError,
+        ):
             raise
         except Exception as exc:  # noqa: BLE001
             if _is_context_overflow_error(exc):
                 raise ContextWindowOverflowException(str(exc)) from exc
-            status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
+            status = _extract_http_status(exc)
             msg = str(exc)
             if status in (401, 403) or any(tok in msg.lower() for tok in ("unauthorized", "authentication", "invalid api key", "accessdenied", "expiredtoken")):
-                raise LLMAuthError(f"{self._provider_label} authentication failed: {msg}", status_code=status if isinstance(status, int) else 401) from exc
-            raise LLMError(f"{self._provider_label} request failed: {msg}", status_code=status if isinstance(status, int) else None) from exc
+                raise LLMAuthError(f"{self._provider_label} authentication failed: {msg}", status_code=status or 401) from exc
+            if _is_throttle_error(exc, status):
+                err = ModelThrottledException(f"{self._provider_label} throttled ({status or 429}): {msg}")
+                err.status_code = status or 429  # type: ignore[attr-defined]
+                raise err from exc
+            if _is_transient_network_error(exc):
+                raise ModelNetworkException(f"{self._provider_label} network error: {msg}") from exc
+            raise LLMError(f"{self._provider_label} request failed: {msg}", status_code=status) from exc
 
 
 def build_strands_model(
@@ -647,6 +774,7 @@ def build_strands_model(
     prior_thinking_by_idx: Optional[dict[int, tuple[ThinkingPart, ...]]] = None,
     is_compressed: Optional[Callable[[], bool]] = None,
     disable_caching: bool = False,
+    track_context_tokens: bool = True,
     transport_factory: Optional[Callable[[TransportConfig], StreamingToolTransport]] = None,
     http_transport: Optional[httpx.BaseTransport] = None,
     bedrock_client_factory: Optional[Callable[[float], Any]] = None,
@@ -682,6 +810,7 @@ def build_strands_model(
             output_schema=output_schema,
             prior_thinking_by_idx=prior_thinking_by_idx,
             is_compressed=is_compressed,
+            track_context_tokens=track_context_tokens,
         )
 
     # Native Strands SDK Model providers (zero litellm):
@@ -708,10 +837,11 @@ def build_strands_model(
             dialect=cfg.dialect,
             model_id=cfg.model,
             gov=gov,
+            track_context_tokens=track_context_tokens,
         )
 
     if cfg.dialect == "anthropic":
-        client_args: dict[str, Any] = {}
+        client_args: dict[str, Any] = {"timeout": _DEFAULT_PROVIDER_HTTP_TIMEOUT_SEC}
         if cfg.use_bearer_auth and cfg.api_key:
             client_args["auth_token"] = cfg.api_key
         elif cfg.api_key:
@@ -724,19 +854,24 @@ def build_strands_model(
             dialect=cfg.dialect,
             model_id=cfg.model,
             gov=gov,
+            track_context_tokens=track_context_tokens,
         )
 
     if cfg.dialect == "gemini":
         return _ErrorNormalizingModel(
             GeminiModel(
                 model_id=cfg.model,
-                client_args={"api_key": cfg.api_key},
+                client_args={
+                    "api_key": cfg.api_key,
+                    "http_options": {"timeout": int(_DEFAULT_PROVIDER_HTTP_TIMEOUT_SEC * 1000)},
+                },
                 params={"max_output_tokens": cfg.max_tokens},
             ),
             provider_label=cfg.provider_label,
             dialect=cfg.dialect,
             model_id=cfg.model,
             gov=gov,
+            track_context_tokens=track_context_tokens,
         )
 
     if cfg.dialect == "openai-responses":
@@ -744,6 +879,7 @@ def build_strands_model(
         oa_resp_client_args: dict[str, Any] = {
             "api_key": cfg.api_key or "not-required",
             "default_headers": {"User-Agent": USER_AGENT},
+            "timeout": _DEFAULT_PROVIDER_HTTP_TIMEOUT_SEC,
         }
         if cfg.base_url:
             oa_resp_client_args["base_url"] = cfg.base_url
@@ -757,12 +893,14 @@ def build_strands_model(
             dialect=cfg.dialect,
             model_id=cfg.model,
             gov=gov,
+            track_context_tokens=track_context_tokens,
         )
 
     if cfg.dialect == "openai-compat":
         oa_client_args: dict[str, Any] = {
             "api_key": cfg.api_key or "not-required",
             "default_headers": {"User-Agent": USER_AGENT},
+            "timeout": _DEFAULT_PROVIDER_HTTP_TIMEOUT_SEC,
         }
         if cfg.base_url:
             oa_client_args["base_url"] = cfg.base_url
@@ -779,6 +917,7 @@ def build_strands_model(
             dialect=cfg.dialect,
             model_id=cfg.model,
             gov=gov,
+            track_context_tokens=track_context_tokens,
         )
 
     raise LLMConfigError(f"Unsupported Strands model dialect: {cfg.dialect!r}")

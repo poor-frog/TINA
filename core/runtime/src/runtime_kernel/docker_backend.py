@@ -289,6 +289,11 @@ class DockerBackend:
             "TINA_STRANDS_MULTIAGENT",
             "TINA_SUBAGENT_MODEL",
             "TINA_MULTIAGENT_MAX_TOKENS",
+            "TINA_STRANDS_PARALLEL_TOOLS",
+            "TINA_STRANDS_MAX_TOOL_CONCURRENCY",
+            "TINA_STRANDS_CONTEXT_COMPRESSION",
+            "TINA_STRANDS_COMPRESSION_THRESHOLD",
+            "TINA_STRANDS_CONTEXT_WINDOW",
             # claude-code harness credentials (that adapter's concern only)
             "ANTHROPIC_API_KEY",
             "ANTHROPIC_AUTH_TOKEN",

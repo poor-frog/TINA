@@ -1036,3 +1036,134 @@ def test_p1_and_p2_fit_result_taint_mcp_claude_local_and_history_parity(
     assert _summarize_history_tool_result(json.dumps({"meeting_id": 60, "title": "Weekly", "action_items": []}), tool_name="") == "read summary for Weekly"
 
 
+def test_sanitize_assistant_markdown_strips_hallucinated_html_but_preserves_code(tmp_path: Path):
+    from llm.unified.prompt import build_turn_prompts, sanitize_assistant_markdown
+
+    raw = (
+        "Cuộc họp gần nhất của bạn là **Google Meet · rvd-dmge-hwq** (ID: 98), "
+        "diễn ra vào ngày 19 tháng 12 năm 2026, từ 16:43 đến 16:45.\n\n"
+        "Bạn có muốn tôi mở chi tiết cuộc họp này không?\n\n"
+        "<br>\n"
+        '<button onclick="TINA.open_ui({target:\'meeting\', meeting_id:98})">Mở cuộc họp 98</button>'
+    )
+    cleaned = sanitize_assistant_markdown(raw)
+    assert "<button" not in cleaned
+    assert "<br>" not in cleaned
+    assert "TINA.open_ui" not in cleaned
+    assert cleaned.endswith("Bạn có muốn tôi mở chi tiết cuộc họp này không?")
+
+    # Unclosed streaming button + onclick link + script are also removed outside code.
+    partial = (
+        "Đây là cuộc họp:\n\n<br/>\n"
+        '<button onclick="TINA.open_ui({target:\'meeting\', meeting_id:98})">Mở\n'
+        '<a onclick="TINA.open_ui()">link</a><script>alert(1)</script>'
+    )
+    assert sanitize_assistant_markdown(partial) == "Đây là cuộc họp:"
+
+    # Fenced code blocks, inline backtick spans, and pipe tables remain untouched.
+    with_code = (
+        "Ví dụ HTML:\n\n"
+        "```html\n"
+        "<br>\n"
+        '<button onclick="TINA.open_ui({meeting_id:98})">Mở</button>\n'
+        "```\n\n"
+        'Hoặc inline `<button onclick="x()">Click</button>`.\n\n'
+        "| A | B |\n| - | - |\n| 1<br>2 | 3 |"
+    )
+    assert sanitize_assistant_markdown(with_code) == with_code
+
+    # System prompt explicitly forbids raw HTML buttons and directs models to local_time.
+    sys_blocks, *_ = build_turn_prompts(
+        tmp_path,
+        "Cuộc họp gần nhất là gì?",
+        mounts={},
+        tool_names=["list_meetings", "open_ui"],
+        has_reach=False,
+        read_only=False,
+    )
+    joined = "\n".join(sys_blocks)
+    assert "MARKDOWN ONLY" in joined
+    assert "TINA.open_ui" in joined
+    assert "local_date" in joined and "local_time" in joined and "local_end_time" in joined
+
+
+def test_meeting_bridge_list_and_summary_include_local_time_for_timezone():
+    from control_plane.worker_meeting_bridge import build_worker_meeting_router
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from llm.meeting_tools import execute_meeting_tool
+    from shared.adapters import LocalIdentityMinter
+
+    key = "bridge-test-signing-key-32bytes!!"
+    minter = LocalIdentityMinter(key)
+    tok = minter.mint("2", "user:2", [{"id": "2", "mode": "rw"}], ["meetings.bridge"])
+    hdrs = {"Authorization": f"Bearer {tok}"}
+
+    sample_row = {
+        "id": 98,
+        "platform": "google_meet",
+        "native_meeting_id": "rvd-dmge-hwq",
+        "status": "completed",
+        "start_time": "2026-12-19T09:43:56.996737Z",
+        "end_time": "2026-12-19T09:45:12.000000Z",
+        "data": {"summary": "Short recap"},
+    }
+
+    def _fake_fetch(base, subject, mid, suffix, *, workspace_ids=()):
+        if suffix.startswith("/meetings?limit=100"):
+            return {"meetings": [sample_row]}
+        if suffix.startswith("/meetings?"):
+            return {"meetings": []}
+        if suffix == "/meetings/98":
+            return sample_row
+        return {}
+
+    app = FastAPI()
+    app.include_router(
+        build_worker_meeting_router(
+            get_signing_key=lambda: key,
+            get_meeting_api_url=lambda: "http://meeting-api.test",
+            list_subject_workspaces=lambda _s: [],
+            fetch_meeting_json=_fake_fetch,
+        )
+    )
+    client = TestClient(app)
+
+    res = client.get("/internal/worker/meetings?status=completed&timezone=Asia/Ho_Chi_Minh&limit=5", headers=hdrs)
+    assert res.status_code == 200
+    body = res.json()
+    assert body["timezone"] == "Asia/Ho_Chi_Minh"
+    item = body["meetings"][0]
+    assert item["local_date"] == "2026-12-19"
+    assert item["local_time"] == "16:43"
+    assert item["local_end_time"] == "16:45"
+
+    # Also verify get_meeting_summary bridge endpoint and execute_meeting_tool timezone forwarding.
+    s_res = client.get("/internal/worker/meetings/98/summary?timezone=Asia/Ho_Chi_Minh", headers=hdrs)
+    assert s_res.status_code == 200
+    s_body = s_res.json()
+    assert s_body["timezone"] == "Asia/Ho_Chi_Minh"
+    assert s_body["local_date"] == "2026-12-19"
+    assert s_body["local_time"] == "16:43"
+    assert s_body["local_end_time"] == "16:45"
+
+    captured_urls: list[str] = []
+
+    def _handler(req: httpx.Request) -> httpx.Response:
+        captured_urls.append(str(req.url))
+        return httpx.Response(200, json=s_body)
+
+    out = execute_meeting_tool(
+        {},
+        "get_meeting_summary",
+        {"meeting_id": 98, "timezone": "Asia/Ho_Chi_Minh"},
+        "",
+        bridge_url="http://agent-api.internal",
+        token="tok",
+        http_transport=httpx.MockTransport(_handler),
+    )
+    assert out["local_time"] == "16:43"
+    assert "timezone=Asia%2FHo_Chi_Minh" in captured_urls[0]
+
+
+
