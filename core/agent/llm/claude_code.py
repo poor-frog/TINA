@@ -37,7 +37,7 @@ from llm.ports import HarnessExec, harness_subprocess_env, harness_turn_timeout_
 from llm.ui_payloads import project_tool_ui_data
 from llm.workspace_mcp import (
     SERVER_NAME as _WORKSPACE_MCP_SERVER,
-    UI_NAVIGATION_TOOLS as _WORKSPACE_UI_TOOLS,
+    UI_TRUSTED_TOOLS as _WORKSPACE_UI_TOOLS,
     UTILITY_TOOLS as _WORKSPACE_UTILITY_TOOLS,
     attach_taint_guard as _attach_workspace_taint_guard,
     build_server_spec as _build_workspace_mcp_spec,

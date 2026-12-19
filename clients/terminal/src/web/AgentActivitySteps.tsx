@@ -193,6 +193,30 @@ export function describeAgentTool(rawTool: string): ToolDescriptor {
         pluralDone: (n) => `Prepared shortcuts (${n})`,
         kind: "tool",
       };
+    case "render_kpi":
+      return {
+        icon: "chart",
+        active: "Building KPI summary…",
+        done: "Built KPI summary",
+        pluralDone: (n) => `Built ${n} KPI cards`,
+        kind: "tool",
+      };
+    case "render_table":
+      return {
+        icon: "list",
+        active: "Building comparison table…",
+        done: "Built comparison table",
+        pluralDone: (n) => `Built ${n} tables`,
+        kind: "tool",
+      };
+    case "render_chart":
+      return {
+        icon: "chart",
+        active: "Rendering chart…",
+        done: "Rendered chart",
+        pluralDone: (n) => `Rendered ${n} charts`,
+        kind: "tool",
+      };
     case "reach_web_search":
     case "WebSearch":
       return {

@@ -196,6 +196,14 @@ def build_turn_prompts(
                 "workspace document/entity, or TINA view (home/tasks/knowledge/ask/meetings). "
                 "It renders a click-to-open button and never navigates automatically — never claim the page is already open."
             )
+        viz_tools = sorted({"render_kpi", "render_table", "render_chart"} & tool_set)
+        if viz_tools:
+            core_rules.append(
+                f"Visual component rules ({', '.join(viz_tools)}): Use render_kpi for 1-6 metric snapshots/dashboards, "
+                "render_table for structured side-by-side comparisons, and render_chart (bar/horizontal_bar/line/donut) "
+                "for counts, distributions, or trends. Always ground numbers in real tool/workspace data (never invent figures), "
+                "and skip visual cards for simple conversational replies."
+            )
         genui_tools = sorted(
             {
                 "list_tasks",
@@ -209,6 +217,9 @@ def build_turn_prompts(
                 "list_entities",
                 "get_backlinks",
                 "open_ui",
+                "render_kpi",
+                "render_table",
+                "render_chart",
             }
             & tool_set
         )

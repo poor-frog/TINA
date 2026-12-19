@@ -126,6 +126,15 @@ def _summarize_history_tool_result(content: object, *, tool_name: str = "", max_
                 ) and parsed.get("target") in ("meeting", "entity", "view"):
                     lbl = str(parsed.get("label") or parsed.get("target") or "Open").strip()
                     summary = f"offered link: {lbl}"
+                elif tool_name == "render_kpi" or (parsed.get("rendered") is True and parsed.get("kind") == "viz_kpi"):
+                    items = parsed.get("items") if isinstance(parsed.get("items"), list) else []
+                    summary = f"rendered KPI card ({len(items)} metrics)"
+                elif tool_name == "render_table" or (parsed.get("rendered") is True and parsed.get("kind") == "viz_table"):
+                    rows = parsed.get("rows") if isinstance(parsed.get("rows"), list) else []
+                    summary = f"rendered table ({len(rows)} rows)"
+                elif tool_name == "render_chart" or (parsed.get("rendered") is True and parsed.get("kind") == "viz_chart"):
+                    ctype = str(parsed.get("chart_type") or "chart").replace("_", " ")
+                    summary = f"rendered {ctype} chart"
                 elif isinstance(parsed.get("created"), str) and parsed["created"]:
                     summary = f"created {parsed['created']}"
                 elif isinstance(parsed.get("updated"), str) and parsed["updated"]:

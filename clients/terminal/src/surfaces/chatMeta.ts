@@ -196,6 +196,77 @@ export interface UiBacklinkListPayload {
   items: UiBacklinkItem[];
 }
 
+export type UiVizKpiTrend = "up" | "down" | "flat";
+export type UiVizKpiTone = "positive" | "negative" | "neutral" | "warn";
+
+export interface UiVizKpiItem {
+  label: string;
+  value: string;
+  delta?: string;
+  trend?: UiVizKpiTrend;
+  tone?: UiVizKpiTone;
+  note?: string;
+  sparkline?: number[];
+}
+
+export interface UiVizKpiPayload {
+  kind: "viz_kpi";
+  version: 1;
+  title: string;
+  subtitle?: string;
+  items: UiVizKpiItem[];
+}
+
+export type UiVizTableAlign = "left" | "right" | "center";
+export type UiVizTableColKind = "text" | "number" | "badge";
+export type UiVizCellTone = "default" | "accent" | "info" | "warn" | "danger" | "muted";
+
+export interface UiVizTableColumn {
+  key: string;
+  label: string;
+  align?: UiVizTableAlign;
+  kind?: UiVizTableColKind;
+}
+
+export interface UiVizTableCell {
+  text: string;
+  tone?: UiVizCellTone;
+}
+
+export interface UiVizTablePayload {
+  kind: "viz_table";
+  version: 1;
+  title: string;
+  subtitle?: string;
+  columns: UiVizTableColumn[];
+  rows: UiVizTableCell[][];
+  highlight_row?: number;
+  footnote?: string;
+  truncated?: boolean;
+}
+
+export type UiVizChartType = "bar" | "horizontal_bar" | "line" | "donut";
+export type UiVizChartTone = "mint" | "sky" | "indigo" | "amber" | "rose" | "violet";
+export type UiVizUnitPosition = "prefix" | "suffix";
+
+export interface UiVizChartSeries {
+  name: string;
+  values: number[];
+  tone?: UiVizChartTone;
+}
+
+export interface UiVizChartPayload {
+  kind: "viz_chart";
+  version: 1;
+  title: string;
+  subtitle?: string;
+  chart_type: UiVizChartType;
+  categories: string[];
+  series: UiVizChartSeries[];
+  unit?: string;
+  unit_position?: UiVizUnitPosition;
+}
+
 export type ToolUiPayload =
   | UiTaskListPayload
   | UiTaskMutationPayload
@@ -206,7 +277,10 @@ export type ToolUiPayload =
   | UiMeetingSyncResultPayload
   | UiEntityListPayload
   | UiBacklinkListPayload
-  | UiNavigationPayload;
+  | UiNavigationPayload
+  | UiVizKpiPayload
+  | UiVizTablePayload
+  | UiVizChartPayload;
 
 export type ToolStepRecord = {
   callId?: string;
@@ -427,6 +501,15 @@ export const GENUI_ALLOWED_TOOLS: ReadonlySet<string> = new Set([
   "list_entities",
   "get_backlinks",
   "open_ui",
+  "render_kpi",
+  "render_table",
+  "render_chart",
+]);
+
+export const GENUI_VIZ_TOOLS: ReadonlySet<string> = new Set([
+  "render_kpi",
+  "render_table",
+  "render_chart",
 ]);
 
 export const GENUI_TOOL_EXPECTED_KIND: Readonly<Record<string, ToolUiPayload["kind"]>> = {
@@ -441,6 +524,9 @@ export const GENUI_TOOL_EXPECTED_KIND: Readonly<Record<string, ToolUiPayload["ki
   list_entities: "entity_list",
   get_backlinks: "backlink_list",
   open_ui: "ui_navigation",
+  render_kpi: "viz_kpi",
+  render_table: "viz_table",
+  render_chart: "viz_chart",
 };
 
 export function isAllowedToolUiPayload(
@@ -965,6 +1051,193 @@ export function sanitizeToolUiPayload(raw: unknown): ToolUiPayload | undefined {
       view: navView,
       label: label || `Open ${UI_NAV_VIEW_LABELS[navView]}`,
       ...(reason ? { reason } : {}),
+    };
+  }
+
+  const VIZ_MAX_ABS = 1e12;
+  const cleanVizNum = (val: unknown): number | undefined => {
+    if (typeof val !== "number" || !Number.isFinite(val) || Math.abs(val) > VIZ_MAX_ABS) return undefined;
+    return val === 0 ? 0 : Math.round(val * 1e6) / 1e6;
+  };
+
+  if (r.kind === "viz_kpi") {
+    const title = cleanUiStr(r.title, 120);
+    if (!title || !Array.isArray(r.items) || r.items.length < 1 || r.items.length > 6) return undefined;
+    const validTrends = new Set<UiVizKpiTrend>(["up", "down", "flat"]);
+    const validTones = new Set<UiVizKpiTone>(["positive", "negative", "neutral", "warn"]);
+    const items: UiVizKpiItem[] = [];
+    for (const row of r.items) {
+      if (!row || typeof row !== "object" || Array.isArray(row)) return undefined;
+      const it = row as Record<string, unknown>;
+      const label = cleanUiStr(it.label, 48);
+      const value = cleanUiStr(it.value, 32);
+      if (!label || !value) return undefined;
+      const delta = cleanUiStr(it.delta, 24);
+      const tr = cleanUiStr(it.trend, 12).toLowerCase() as UiVizKpiTrend;
+      const tn = cleanUiStr(it.tone, 16).toLowerCase() as UiVizKpiTone;
+      const note = cleanUiStr(it.note, 80);
+      let sparkline: number[] | undefined;
+      if (it.sparkline !== undefined) {
+        if (!Array.isArray(it.sparkline) || it.sparkline.length < 2 || it.sparkline.length > 12) return undefined;
+        sparkline = [];
+        for (const n of it.sparkline) {
+          const cn = cleanVizNum(n);
+          if (cn === undefined) return undefined;
+          sparkline.push(cn);
+        }
+      }
+      items.push({
+        label,
+        value,
+        ...(delta ? { delta } : {}),
+        ...(validTrends.has(tr) ? { trend: tr } : {}),
+        ...(validTones.has(tn) ? { tone: tn } : {}),
+        ...(note ? { note } : {}),
+        ...(sparkline ? { sparkline } : {}),
+      });
+    }
+    const subtitle = cleanUiStr(r.subtitle, 160);
+    return {
+      kind: "viz_kpi",
+      version: 1,
+      title,
+      ...(subtitle ? { subtitle } : {}),
+      items,
+    };
+  }
+
+  if (r.kind === "viz_table") {
+    const title = cleanUiStr(r.title, 120);
+    if (!title || !Array.isArray(r.columns) || r.columns.length < 2 || r.columns.length > 6) return undefined;
+    if (!Array.isArray(r.rows) || r.rows.length < 1 || r.rows.length > 20) return undefined;
+    const validAligns = new Set<UiVizTableAlign>(["left", "right", "center"]);
+    const validKinds = new Set<UiVizTableColKind>(["text", "number", "badge"]);
+    const validTones = new Set<UiVizCellTone>(["default", "accent", "info", "warn", "danger", "muted"]);
+    const keyRe = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
+    const columns: UiVizTableColumn[] = [];
+    const seenKeys = new Set<string>();
+    for (let idx = 0; idx < r.columns.length; idx += 1) {
+      const c = r.columns[idx];
+      if (!c || typeof c !== "object" || Array.isArray(c)) return undefined;
+      const col = c as Record<string, unknown>;
+      const label = cleanUiStr(col.label, 40);
+      if (!label) return undefined;
+      const rawKey = typeof col.key === "string" && keyRe.test(col.key.trim()) ? col.key.trim() : `col_${idx}`;
+      let key = rawKey;
+      if (seenKeys.has(key)) {
+        key = `col_${idx}`;
+        let suffix = 1;
+        while (seenKeys.has(key)) {
+          suffix += 1;
+          key = `col_${idx}_${suffix}`;
+        }
+      }
+      seenKeys.add(key);
+      const align = cleanUiStr(col.align, 12).toLowerCase() as UiVizTableAlign;
+      const kind = cleanUiStr(col.kind, 12).toLowerCase() as UiVizTableColKind;
+      columns.push({
+        key,
+        label,
+        ...(validAligns.has(align) ? { align } : {}),
+        ...(validKinds.has(kind) ? { kind } : {}),
+      });
+    }
+    const rows: UiVizTableCell[][] = [];
+    for (const rawRow of r.rows) {
+      if (!Array.isArray(rawRow) || rawRow.length !== columns.length) return undefined;
+      const cells: UiVizTableCell[] = [];
+      for (const cell of rawRow) {
+        if (!cell || typeof cell !== "object" || Array.isArray(cell)) return undefined;
+        const ce = cell as Record<string, unknown>;
+        const text = cleanUiStr(ce.text, 160);
+        const tn = cleanUiStr(ce.tone, 16).toLowerCase() as UiVizCellTone;
+        cells.push({
+          text,
+          ...(validTones.has(tn) && tn !== "default" ? { tone: tn } : {}),
+        });
+      }
+      rows.push(cells);
+    }
+    const subtitle = cleanUiStr(r.subtitle, 160);
+    const footnote = cleanUiStr(r.footnote, 180);
+    const hr = cleanNonNegInt(r.highlight_row);
+    return {
+      kind: "viz_table",
+      version: 1,
+      title,
+      ...(subtitle ? { subtitle } : {}),
+      columns,
+      rows,
+      ...(hr !== undefined && hr < rows.length ? { highlight_row: hr } : {}),
+      ...(footnote ? { footnote } : {}),
+      ...(r.truncated === true ? { truncated: true } : {}),
+    };
+  }
+
+  if (r.kind === "viz_chart") {
+    const title = cleanUiStr(r.title, 120);
+    const chartType = cleanUiStr(r.chart_type, 24).toLowerCase() as UiVizChartType;
+    const validChartTypes = new Set<UiVizChartType>(["bar", "horizontal_bar", "line", "donut"]);
+    const validChartTones = new Set<UiVizChartTone>(["mint", "sky", "indigo", "amber", "rose", "violet"]);
+    if (
+      !title ||
+      !validChartTypes.has(chartType) ||
+      !Array.isArray(r.categories) ||
+      r.categories.length < 2 ||
+      r.categories.length > 12 ||
+      !Array.isArray(r.series) ||
+      r.series.length < 1 ||
+      r.series.length > 3
+    ) {
+      return undefined;
+    }
+    if (chartType === "donut" && r.series.length !== 1) return undefined;
+    const categories: string[] = [];
+    for (const c of r.categories) {
+      const label = cleanUiStr(c, 32);
+      if (!label) return undefined;
+      categories.push(label);
+    }
+    const series: UiVizChartSeries[] = [];
+    for (const s of r.series) {
+      if (!s || typeof s !== "object" || Array.isArray(s)) return undefined;
+      const se = s as Record<string, unknown>;
+      const name = cleanUiStr(se.name, 32);
+      if (!name || !Array.isArray(se.values) || se.values.length !== categories.length) return undefined;
+      const values: number[] = [];
+      for (const v of se.values) {
+        const cv = cleanVizNum(v);
+        if (cv === undefined) return undefined;
+        values.push(cv);
+      }
+      if (chartType === "donut") {
+        let sum = 0;
+        for (const v of values) {
+          if (v < 0) return undefined;
+          sum += v;
+        }
+        if (sum <= 0) return undefined;
+      }
+      const tone = cleanUiStr(se.tone, 16).toLowerCase() as UiVizChartTone;
+      series.push({
+        name,
+        values,
+        ...(validChartTones.has(tone) ? { tone } : {}),
+      });
+    }
+    const subtitle = cleanUiStr(r.subtitle, 160);
+    const unit = cleanUiStr(r.unit, 16);
+    const upos = cleanUiStr(r.unit_position, 12).toLowerCase() as UiVizUnitPosition;
+    return {
+      kind: "viz_chart",
+      version: 1,
+      title,
+      ...(subtitle ? { subtitle } : {}),
+      chart_type: chartType,
+      categories,
+      series,
+      ...(unit ? { unit } : {}),
+      ...(upos === "prefix" || upos === "suffix" ? { unit_position: upos } : {}),
     };
   }
 

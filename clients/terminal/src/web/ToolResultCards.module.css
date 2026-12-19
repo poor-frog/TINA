@@ -102,6 +102,14 @@
   --gc-ent-topic-fg: #c4b5fd;
   --gc-ent-topic-bg: rgba(196, 181, 253, 0.11);
   --gc-ent-topic-bd: rgba(196, 181, 253, 0.25);
+
+  /* GenUI Level 2 chart palette (Dark) */
+  --gc-chart-mint: #34d399;
+  --gc-chart-sky: #38bdf8;
+  --gc-chart-indigo: #818cf8;
+  --gc-chart-amber: #fbbf24;
+  --gc-chart-rose: #fb7185;
+  --gc-chart-violet: #a78bfa;
 }
 
 :global(html[data-theme="light"]) .card,
@@ -165,6 +173,14 @@
   --gc-ent-topic-fg: #7c3aed;
   --gc-ent-topic-bg: rgba(124, 58, 237, 0.09);
   --gc-ent-topic-bd: rgba(124, 58, 237, 0.24);
+
+  /* GenUI Level 2 chart palette (Light) */
+  --gc-chart-mint: #176b5b;
+  --gc-chart-sky: #0284c7;
+  --gc-chart-indigo: #4f46e5;
+  --gc-chart-amber: #d97706;
+  --gc-chart-rose: #e11d48;
+  --gc-chart-violet: #7c3aed;
 }
 
 /* ── Base Card Shell ──────────────────────────────────────────────────────── */
@@ -957,6 +973,541 @@
   cursor: not-allowed;
 }
 
+/* ── GenUI Level 2: KPI Grid, Comparison Table & Pure SVG Charts ──────────── */
+.vizHeaderStack {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+.vizSubtitle {
+  font-size: 11px;
+  font-weight: 450;
+  line-height: 1.3;
+  color: var(--tw-text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kpiGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 1px;
+  background: var(--gc-border-soft);
+}
+
+.kpiTile {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 12px 14px;
+  background: var(--gc-bg);
+  min-width: 0;
+}
+
+.kpiLabel {
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--tw-text-3);
+  letter-spacing: 0.01em;
+}
+
+.kpiValueRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+
+.kpiValue {
+  font-size: 21px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.025em;
+  color: var(--tw-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.kpiSparkline {
+  width: 68px;
+  height: 22px;
+  flex: 0 0 auto;
+}
+
+.kpiNote {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--tw-text-3);
+}
+
+.vizFilterBar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--gc-border-soft);
+  background: var(--gc-footer-bg);
+  color: var(--tw-text-3);
+}
+
+.vizFilterInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--tw-text);
+  font-size: 12px;
+  outline: none;
+}
+
+.vizFilterInput::placeholder {
+  color: var(--tw-text-3);
+}
+
+.vizTableWrap {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.vizTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+
+.vizTable th {
+  padding: 0;
+  border-bottom: 1px solid var(--gc-border);
+  background: var(--gc-header-bg);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--tw-text-3);
+  white-space: nowrap;
+}
+
+.vizTable td {
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--gc-border-soft);
+  color: var(--tw-text);
+  line-height: 1.4;
+  vertical-align: middle;
+}
+
+.vizTable tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.vizTable tbody tr:hover td {
+  background: var(--gc-row-hover);
+}
+
+.vizRowHighlight td {
+  background: var(--gc-accent-soft);
+}
+
+.vizRowHighlight td:first-child {
+  box-shadow: inset 3px 0 0 var(--gc-accent-strong);
+}
+
+.vizSortBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  padding: 8px 14px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: color 120ms ease;
+}
+
+.vizSortBtn:hover {
+  color: var(--tw-text);
+}
+
+.vizSortGlyph {
+  font-size: 10px;
+  opacity: 0.6;
+}
+
+.vizAlignLeft {
+  text-align: left;
+  justify-content: flex-start;
+}
+
+.vizAlignRight {
+  text-align: right;
+  justify-content: flex-end;
+}
+
+.vizAlignCenter {
+  text-align: center;
+  justify-content: center;
+}
+
+.vizNumCell {
+  font-variant-numeric: tabular-nums;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+}
+
+.vizTableEmpty {
+  padding: 14px;
+  text-align: center;
+  color: var(--tw-text-3);
+  font-size: 12px;
+}
+
+.vizToneAccent {
+  color: var(--gc-accent);
+  font-weight: 600;
+}
+
+.vizToneInfo {
+  color: var(--gc-info);
+  font-weight: 550;
+}
+
+.vizToneWarn {
+  color: var(--gc-warn);
+  font-weight: 550;
+}
+
+.vizToneDanger {
+  color: var(--gc-danger);
+  font-weight: 600;
+}
+
+.vizToneMuted {
+  color: var(--tw-text-3);
+}
+
+.vizModeSwitch {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--gc-border);
+  background: var(--gc-muted-bg);
+}
+
+.vizModeBtn {
+  padding: 2px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--tw-text-3);
+  font-size: 11px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.vizModeBtnActive {
+  background: var(--gc-bg);
+  color: var(--tw-text);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.16);
+}
+
+.chartBody {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px 14px;
+}
+
+.chartLegend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chartLegendBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--gc-border);
+  background: var(--gc-muted-bg);
+  color: var(--tw-text-2);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: opacity 120ms ease, border-color 120ms ease;
+}
+
+.chartLegendBtn:hover {
+  border-color: var(--gc-accent-border);
+}
+
+.chartLegendHidden {
+  opacity: 0.42;
+  text-decoration: line-through;
+}
+
+.legendDot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex: 0 0 auto;
+}
+
+.chartSvg {
+  width: 100%;
+  height: auto;
+  display: block;
+  overflow: visible;
+}
+
+.chartGridLine {
+  stroke: var(--gc-border-soft);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+
+.chartZeroLine {
+  stroke: var(--gc-border);
+  stroke-width: 1.25;
+}
+
+.chartCrosshair {
+  stroke: var(--gc-border);
+  stroke-width: 1;
+}
+
+.chartAxisText {
+  fill: var(--tw-text-3);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.chartInteractive {
+  cursor: pointer;
+  transition: opacity 120ms ease, stroke-width 120ms ease;
+}
+
+.chartInteractive:focus-visible {
+  outline: none;
+  stroke: var(--gc-accent);
+  stroke-width: 2;
+}
+
+.chartReadout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-height: 30px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--gc-border-soft);
+  background: var(--gc-header-bg);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.chartReadoutHint {
+  color: var(--tw-text-3);
+  font-size: 11px;
+}
+
+.chartReadoutCat {
+  font-weight: 650;
+  color: var(--tw-text);
+}
+
+.chartReadoutItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--tw-text-2);
+}
+
+.chartReadoutItem strong {
+  color: var(--tw-text);
+  font-weight: 650;
+}
+
+.hbarList {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.hbarRow {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 4px 6px;
+  border-radius: 8px;
+  transition: background 120ms ease;
+}
+
+.hbarRowActive {
+  background: var(--gc-row-hover);
+}
+
+.hbarRow:focus-visible {
+  outline: 2px solid var(--gc-accent);
+  outline-offset: 1px;
+}
+
+.hbarHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.hbarLabel {
+  color: var(--tw-text);
+  font-weight: 550;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hbarVals {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  flex: 0 0 auto;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11.5px;
+  color: var(--tw-text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.hbarValItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.hbarTracks {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.hbarTrack {
+  position: relative;
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--gc-muted-bg);
+  overflow: hidden;
+}
+
+.hbarTrackDiverge {
+  overflow: visible;
+}
+
+.hbarZeroLine {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 1.5px;
+  background: var(--gc-border);
+  z-index: 2;
+  pointer-events: none;
+}
+
+.hbarFill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 220ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.hbarFillDiverge {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 3px;
+}
+
+.hbarFillNeg {
+  opacity: 0.92;
+}
+
+.donutWrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 18px;
+}
+
+.donutSvg {
+  width: 148px;
+  height: 148px;
+  flex: 0 0 auto;
+}
+
+.donutCenterVal {
+  fill: var(--tw-text);
+  font-size: 16px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.donutCenterValSm {
+  font-size: 13px;
+}
+
+.donutCenterLbl {
+  fill: var(--tw-text-3);
+  font-size: 10.5px;
+  font-weight: 550;
+}
+
+.donutLegend {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.donutLegendItem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--tw-text-2);
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.donutLegendActive,
+.donutLegendItem:hover {
+  background: var(--gc-row-hover);
+  border-color: var(--gc-border-soft);
+  color: var(--tw-text);
+}
+
+.donutLegendVal {
+  margin-left: auto;
+  flex: 0 0 auto;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px;
+  color: var(--tw-text-3);
+  font-variant-numeric: tabular-nums;
+}
+
 /* ── Reduced Motion ───────────────────────────────────────────────────────── */
 @media (prefers-reduced-motion: reduce) {
   .card,
@@ -967,5 +1518,8 @@
   .entityChip:hover,
   .suggestionPill:hover:not(:disabled) {
     transform: none;
+  }
+  .hbarFill {
+    transition: none;
   }
 }

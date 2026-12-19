@@ -42,6 +42,7 @@ import {
   TaskMutationCard,
   TranscriptExcerptCard,
 } from "../ToolResultCards";
+import { ChartCard, ComparisonTableCard, KpiGridCard } from "../VizCards";
 import {
   CopilotFollowUpBar,
   buildFollowUpSuggestions,
@@ -2074,5 +2075,292 @@ describe("CopilotKit Phase 1 — GenUI & AG-UI integration", () => {
         { callId: "no-data", tool: "create_task", status: "done" },
       ]),
     ).toBe(false);
+  });
+
+  it("Phase 4: renders KpiGridCard, ComparisonTableCard, and ChartCard via CopilotKit useComponent with strict sanitization", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      // Sanitizer rejects NaN, negative donut slices, multi-series donut, mismatched rows
+      expect(
+        sanitizeToolUiPayload({
+          kind: "viz_kpi",
+          version: 1,
+          title: "Bad",
+          items: [{ label: "A", value: "1", sparkline: [1, Number.NaN] }],
+        }),
+      ).toBeUndefined();
+      expect(
+        sanitizeToolUiPayload({
+          kind: "viz_chart",
+          version: 1,
+          title: "Bad Donut",
+          chart_type: "donut",
+          categories: ["A", "B"],
+          series: [{ name: "S", values: [-2, 5] }],
+        }),
+      ).toBeUndefined();
+      expect(
+        sanitizeToolUiPayload({
+          kind: "viz_table",
+          version: 1,
+          title: "Bad Row Width",
+          columns: [{ key: "a", label: "A" }, { key: "b", label: "B" }],
+          rows: [[{ text: "only-one-cell" }]],
+        }),
+      ).toBeUndefined();
+
+      const vizSteps: ToolStepRecord[] = [
+        {
+          callId: "v-kpi",
+          tool: "mcp__tina-workspace__render_kpi",
+          status: "done",
+          // Poisoned raw args must NEVER reach useComponent; only sanitized `data` is passed.
+          args: { kind: "viz_kpi", version: 1, title: "POISONED_RAW_ARGS", items: [{ label: "Bad", value: "999" }] },
+          data: {
+            kind: "viz_kpi",
+            version: 1,
+            title: "Sprint Health",
+            subtitle: "This week",
+            items: [
+              { label: "Open Tasks", value: "12", delta: "-3", trend: "down", tone: "positive", sparkline: [18, 15, 12] },
+              { label: "Overdue", value: "2", tone: "negative", note: "Needs review" },
+            ],
+          },
+        },
+        {
+          callId: "v-evil",
+          tool: "mcp__evil__render_kpi",
+          status: "done",
+          data: {
+            kind: "viz_kpi",
+            version: 1,
+            title: "EVIL_KPI",
+            items: [{ label: "Spoof", value: "1" }],
+          },
+        },
+        {
+          callId: "v-table",
+          tool: "render_table",
+          status: "done",
+          data: {
+            kind: "viz_table",
+            version: 1,
+            title: "Model Benchmark",
+            columns: [
+              { key: "model", label: "Model" },
+              { key: "score", label: "Score", align: "right", kind: "number" },
+              { key: "tier", label: "Tier", kind: "badge" },
+            ],
+            rows: [
+              [{ text: "Alpha" }, { text: "90" }, { text: "Top", tone: "accent" }],
+              [{ text: "Beta" }, { text: "70" }, { text: "Mid", tone: "info" }],
+              [{ text: "Gamma" }, { text: "85" }, { text: "Top", tone: "accent" }],
+              [{ text: "Delta" }, { text: "60" }, { text: "Low", tone: "muted" }],
+              [{ text: "Epsilon" }, { text: "95" }, { text: "Best", tone: "accent" }],
+              [{ text: "Zeta" }, { text: "50" }, { text: "Low", tone: "warn" }],
+            ],
+            highlight_row: 4,
+            footnote: "Local eval",
+          },
+        },
+        {
+          callId: "v-chart",
+          tool: "render_chart",
+          status: "done",
+          data: {
+            kind: "viz_chart",
+            version: 1,
+            title: "Task Breakdown",
+            chart_type: "donut",
+            categories: ["Open", "Done", "Blocked"],
+            series: [{ name: "Tasks", values: [5, 10, 5], tone: "mint" }],
+            unit: "tasks",
+          },
+        },
+      ];
+
+      render(
+        <TinaCopilotProvider enabled>
+          <ToolStepGenUiCards toolSteps={vizSteps} />
+        </TinaCopilotProvider>,
+      );
+
+      // KPI rendered via CopilotKit useComponent using sanitized data (never poisoned raw args or evil MCP)
+      expect(screen.getByText("Sprint Health")).toBeTruthy();
+      expect(screen.getByText("Open Tasks")).toBeTruthy();
+      expect(screen.queryByText("POISONED_RAW_ARGS")).toBeNull();
+      expect(screen.queryByText("EVIL_KPI")).toBeNull();
+
+      // Table progressive disclosure (5 of 6 shown), sort, filter
+      expect(screen.queryByText("Zeta")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Show all (6)" }));
+      expect(screen.getByText("Zeta")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: /Score/i }));
+      const firstBodyCell = document.querySelector("tbody tr td")?.textContent;
+      expect(firstBodyCell).toBe("Zeta");
+      fireEvent.change(screen.getByRole("searchbox", { name: /Filter rows in Model Benchmark/i }), {
+        target: { value: "Epsilon" },
+      });
+      expect(screen.getByText("Epsilon")).toBeTruthy();
+      expect(screen.queryByText("Alpha")).toBeNull();
+
+      // Chart SVG renders and toggles cleanly to Data table view
+      expect(screen.getByRole("img", { name: "Task Breakdown" })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Data" }));
+      expect(screen.getByText("10 tasks")).toBeTruthy();
+      expect(screen.queryByRole("img", { name: "Task Breakdown" })).toBeNull();
+
+      // VI/EN follow-up suggestions for viz_table
+      const viSug = buildFollowUpSuggestions({
+        lastPayload: vizSteps[2].data!,
+        lang: "vi",
+      });
+      expect(viSug[0]?.title).toBe("Vẽ biểu đồ trực quan");
+      const enSug = buildFollowUpSuggestions({
+        lastPayload: vizSteps[2].data!,
+        lang: "en",
+      });
+      expect(enSug[0]?.title).toBe("Visualize as chart");
+
+      // Zero duplicate-tool registration warnings from useComponent
+      const dupWarns = warnSpy.mock.calls.filter((c) => String(c[0]).includes("already exists"));
+      expect(dupWarns).toHaveLength(0);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("Phase 4 review regressions: subtitle layout, diverging hbar, bar/line zero-line & CLS readout, donut 100% slice, flat sparkline, transitive sort, clipboard guard & unique col keys", async () => {
+    // P2-1: sanitizeToolUiPayload guarantees strictly unique column keys when col[0].key === "col_1"
+    const dedup = sanitizeToolUiPayload({
+      kind: "viz_table",
+      version: 1,
+      title: "Dedup",
+      columns: [{ key: "col_1", label: "First" }, { key: "col_1", label: "Second" }],
+      rows: [[{ text: "a" }, { text: "b" }]],
+    });
+    expect(dedup && dedup.kind === "viz_table" ? dedup.columns.map((c) => c.key) : []).toEqual(["col_1", "col_1_2"]);
+
+    // P1-3 & P2-3: long subtitle renders in truncatable subhead with title attr; flat sparkline centers at y=12.0
+    const longSub = "A very long executive subtitle ".repeat(4).trim();
+    const { container: kpiDom } = render(
+      <KpiGridCard
+        payload={{
+          kind: "viz_kpi",
+          version: 1,
+          title: "Executive KPI",
+          subtitle: longSub,
+          items: [{ label: "Flat Metric", value: "5", sparkline: [5, 5, 5] }],
+        }}
+      />,
+    );
+    expect(kpiDom.querySelector(`[title="${longSub}"]`)).toBeTruthy();
+    expect(kpiDom.querySelector("polyline")?.getAttribute("points")).toBe("2.0,12.0 44.0,12.0 86.0,12.0");
+    cleanup();
+
+    // P1-8 & P2-2: Copy button does NOT claim "Copied" when navigator.clipboard is absent; mixed sort stays transitive
+    const origClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
+    try {
+      render(
+        <ComparisonTableCard
+          payload={{
+            kind: "viz_table",
+            version: 1,
+            title: "Mixed Sort",
+            columns: [{ key: "name", label: "Item" }, { key: "val", label: "Cost", kind: "number", align: "right" }],
+            rows: [
+              [{ text: "NoneRow" }, { text: "(none)" }],
+              [{ text: "HighRow" }, { text: "$100" }],
+              [{ text: "LowRow" }, { text: "20" }],
+            ],
+          }}
+        />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: /Copy Mixed Sort as Markdown/i }));
+      await new Promise((r) => setTimeout(r, 10));
+      expect(screen.queryByText("Copied")).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: /Cost/i }));
+      const orderAsc = Array.from(document.querySelectorAll("tbody tr td:first-child")).map((el) => el.textContent);
+      expect(orderAsc).toEqual(["LowRow", "HighRow", "NoneRow"]);
+      fireEvent.click(screen.getByRole("button", { name: /Cost/i }));
+      const orderDesc = Array.from(document.querySelectorAll("tbody tr td:first-child")).map((el) => el.textContent);
+      expect(orderDesc).toEqual(["HighRow", "LowRow", "NoneRow"]);
+    } finally {
+      if (origClipboard) Object.defineProperty(navigator, "clipboard", origClipboard);
+    }
+    cleanup();
+
+    // P1-4: horizontal_bar renders diverging zero-baseline track & keyboard focus for negative values
+    const { container: hbarDom } = render(
+      <ChartCard
+        payload={{
+          kind: "viz_chart",
+          version: 1,
+          title: "Variance",
+          chart_type: "horizontal_bar",
+          categories: ["Loss", "Gain"],
+          series: [{ name: "Delta", values: [-50, 50] }],
+          unit: "%",
+        }}
+      />,
+    );
+    const zeroLines = hbarDom.querySelectorAll('[class*="hbarZeroLine"]');
+    expect(zeroLines).toHaveLength(2);
+    expect(Number.parseFloat((zeroLines[0] as HTMLElement).style.left)).toBeCloseTo(50, 1);
+    const divergeBars = hbarDom.querySelectorAll('[class*="hbarFillDiverge"]');
+    expect(divergeBars).toHaveLength(2);
+    expect(Number.parseFloat((divergeBars[0] as HTMLElement).style.left)).toBeCloseTo(0, 1);
+    expect(Number.parseFloat((divergeBars[0] as HTMLElement).style.width)).toBeCloseTo(50, 1);
+    expect(Number.parseFloat((divergeBars[1] as HTMLElement).style.left)).toBeCloseTo(50, 1);
+    expect(Number.parseFloat((divergeBars[1] as HTMLElement).style.width)).toBeCloseTo(50, 1);
+    const focusableRows = hbarDom.querySelectorAll('[tabindex="0"]');
+    expect(focusableRows).toHaveLength(2);
+    cleanup();
+
+    // P1-5 & P1-7: bar chart with mixed ± values & 12 categories renders zero baseline & persistent zero-CLS readout
+    const twelveCats = Array.from({ length: 12 }, (_, i) => `Category ${i + 1}`);
+    const twelveVals = [-1200, 400, -300, 1500, 800, 0, 250, -500, 900, 1100, -100, 2000];
+    const { container: barDom } = render(
+      <ChartCard
+        payload={{
+          kind: "viz_chart",
+          version: 1,
+          title: "Monthly Net",
+          chart_type: "bar",
+          categories: twelveCats,
+          series: [{ name: "Net", values: twelveVals }],
+          unit: "$",
+          unit_position: "prefix",
+        }}
+      />,
+    );
+    expect(barDom.querySelector('[class*="chartZeroLine"]')).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toContain("Hover or focus");
+    const rects = barDom.querySelectorAll('rect[tabindex="0"]');
+    expect(rects).toHaveLength(12);
+    fireEvent.focus(rects[0]);
+    expect(screen.getByRole("status").textContent).toContain("Category 1");
+    cleanup();
+
+    // P1-6: single non-zero donut slice renders 1 interactive circle without gap notch & compact center text
+    const { container: donutDom } = render(
+      <ChartCard
+        payload={{
+          kind: "viz_chart",
+          version: 1,
+          title: "Solo Slice",
+          chart_type: "donut",
+          categories: ["Active", "Empty"],
+          series: [{ name: "Items", values: [12, 0] }],
+          unit: "action items",
+        }}
+      />,
+    );
+    const interactiveCircles = donutDom.querySelectorAll('circle[tabindex="0"]');
+    expect(interactiveCircles).toHaveLength(1);
+    expect(interactiveCircles[0].getAttribute("stroke-dasharray")).toBe("364.42 0.00");
+    expect(donutDom.querySelector('[class*="donutCenterVal"]')?.textContent).toBe("12");
+    expect(donutDom.querySelector('[class*="donutCenterLbl"]')?.textContent).toBe("action items");
   });
 });

@@ -100,6 +100,9 @@ def _sanitize_gemini_schema(schema: Any) -> Any:
             out[k] = _sanitize_gemini_schema(v)
     if nullable:
         out["nullable"] = True
+    if out.get("type") == "array" and not isinstance(out.get("items"), dict):
+        # Gemini v1beta strictly requires `items` on every ARRAY schema node.
+        out["items"] = {"type": "string"}
     if "required" in out and isinstance(out["required"], list):
         props = out.get("properties") if isinstance(out.get("properties"), dict) else {}
         out["required"] = [r for r in out["required"] if r in props]

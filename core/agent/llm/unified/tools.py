@@ -42,8 +42,8 @@ from llm.meeting_tools import (
 from llm.unified.mcp_client import McpClientPool
 from llm.unified.types import ToolSchema
 from llm.utility_tools import (
-    UI_NAVIGATION_TOOLS,
-    UI_NAVIGATION_TOOLS_SET,
+    UI_TRUSTED_TOOLS,
+    UI_TRUSTED_TOOLS_SET,
     UTILITY_TOOLS,
     UTILITY_TOOL_SPECS,
     execute_utility_tool,
@@ -185,11 +185,11 @@ class ToolRouter:
                     parameters=meeting_tool_input_schema(name),
                 ))
 
-        # 1b. Pure deterministic read-only utility tools (zero I/O, zero taint, no Bash)
+        # 1b. Pure deterministic read-only utility & UI component tools (zero I/O, zero taint, no Bash)
         if {"Read", "Glob", "Grep", "Bash"}.intersection(self._allowed_raw):
             util_names = list(UTILITY_TOOLS)
             if self.trusted_trigger:
-                util_names.extend(UI_NAVIGATION_TOOLS)
+                util_names.extend(UI_TRUSTED_TOOLS)
             for name in util_names:
                 spec = UTILITY_TOOL_SPECS[name]
                 self._utility_names.append(name)
@@ -397,8 +397,8 @@ class ToolRouter:
                         )
                 ok = True
             elif name in self._utility_names:
-                if name in UI_NAVIGATION_TOOLS_SET and not self.trusted_trigger:
-                    raise ValueError("UI navigation shortcuts are unavailable on untrusted triggers.")
+                if name in UI_TRUSTED_TOOLS_SET and not self.trusted_trigger:
+                    raise ValueError("UI shortcut and visual component tools are unavailable on untrusted triggers.")
                 value = execute_utility_tool(name, args)
                 ok = True
             elif name in self._reach_names:
@@ -514,6 +514,13 @@ class ToolRouter:
             return f"{payload.get('date', '')} {payload.get('time', '')} ({payload.get('timezone', '')})"
         if name == "open_ui":
             return f"offered link: {payload.get('label', 'Open')}"
+        if name == "render_kpi":
+            return f"rendered KPI card ({len(payload.get('items') or [])} metrics)"
+        if name == "render_table":
+            return f"rendered table ({len(payload.get('rows') or [])} rows)"
+        if name == "render_chart":
+            ctype = str(payload.get("chart_type") or "chart").replace("_", " ")
+            return f"rendered {ctype} chart"
         if isinstance(payload.get("items"), list):
             return f"{len(payload['items'])} items"
         return "OK"

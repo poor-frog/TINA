@@ -33,6 +33,7 @@ import {
 import { friendlyPageTitle, patchFrontmatterField } from "./knowledgeFriendly";
 import { WebIcon, type WebIconName } from "./Icons";
 import { emitWebToast } from "./lucian/webToast";
+import { ChartCard, ComparisonTableCard, KpiGridCard } from "./VizCards";
 import styles from "./ToolResultCards.module.css";
 
 const EPOCH_MS_THRESHOLD = 1_000_000_000_000;
@@ -1447,6 +1448,9 @@ const SKELETON_TOOL_META: Record<string, { icon: WebIconName; label: string }> =
   list_entities: { icon: "layers", label: "Loading entities…" },
   get_backlinks: { icon: "link", label: "Finding backlinks…" },
   open_ui: { icon: "externalLink", label: "Preparing shortcut…" },
+  render_kpi: { icon: "chart", label: "Building KPI summary…" },
+  render_table: { icon: "list", label: "Building comparison table…" },
+  render_chart: { icon: "chart", label: "Rendering chart…" },
 };
 
 /** Compact shimmer skeleton rendered while an allowlisted GenUI tool step is still running. */
@@ -1494,6 +1498,12 @@ export function renderToolUiPayload(
       return <EntityGraphCard key={key} payload={payload} />;
     case "ui_navigation":
       return <NavigationActionCard key={key} payload={payload} />;
+    case "viz_kpi":
+      return <KpiGridCard key={key} payload={payload} />;
+    case "viz_table":
+      return <ComparisonTableCard key={key} payload={payload} />;
+    case "viz_chart":
+      return <ChartCard key={key} payload={payload} />;
     default:
       return null;
   }

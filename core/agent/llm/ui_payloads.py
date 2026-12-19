@@ -58,6 +58,9 @@ _TOOL_TO_KIND: dict[str, str] = {
     "list_entities": "entity_list",
     "get_backlinks": "backlink_list",
     "open_ui": "ui_navigation",
+    "render_kpi": "viz_kpi",
+    "render_table": "viz_table",
+    "render_chart": "viz_chart",
 }
 
 _ALLOWED_TOOLS = frozenset(_TOOL_TO_KIND)
@@ -71,6 +74,16 @@ _MAX_HITS = 15
 _MAX_ACTION_ITEMS = 12
 _MAX_CREATED = 12
 _TASK_MUTATION_FIELDS = frozenset({"title", "status", "assignee", "due", "priority", "notes"})
+_VIZ_MAX_ABS = 1e12
+_VIZ_KPI_TRENDS = frozenset({"up", "down", "flat"})
+_VIZ_KPI_TONES = frozenset({"positive", "negative", "neutral", "warn"})
+_VIZ_TABLE_ALIGNS = frozenset({"left", "right", "center"})
+_VIZ_TABLE_KINDS = frozenset({"text", "number", "badge"})
+_VIZ_CELL_TONES = frozenset({"default", "accent", "info", "warn", "danger", "muted"})
+_VIZ_CHART_TYPES = frozenset({"bar", "horizontal_bar", "line", "donut"})
+_VIZ_CHART_TONES = frozenset({"mint", "sky", "indigo", "amber", "rose", "violet"})
+_VIZ_UNIT_POSITIONS = frozenset({"prefix", "suffix"})
+_VIZ_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 
 
 def normalize_ui_tool_name(raw: Any) -> str:
@@ -154,7 +167,7 @@ def _extract_json_dict(raw_content: object) -> Optional[dict[str, Any]]:
         return None
     try:
         parsed = json.loads(text)
-    except (ValueError, TypeError, RecursionError):
+    except (ValueError, TypeError, RecursionError, OverflowError):
         return None
     return parsed if isinstance(parsed, dict) else None
 
@@ -823,6 +836,274 @@ def _project_backlink_list(parsed: dict[str, Any], secrets: tuple[str, ...]) -> 
     return _fit_list_payload(payload, "items")
 
 
+def _safe_finite_float(raw: Any) -> Optional[float]:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    try:
+        val = float(raw)
+    except OverflowError:
+        return None
+    return val if math.isfinite(val) else None
+
+
+def _clean_viz_num(raw: Any) -> Optional[float]:
+    if isinstance(raw, bool):
+        return None
+    val: Optional[float] = None
+    if isinstance(raw, (int, float)):
+        val = _safe_finite_float(raw)
+    elif isinstance(raw, str):
+        s = raw.strip()
+        if 0 < len(s) <= 32:
+            try:
+                val = float(s)
+            except (ValueError, OverflowError):
+                return None
+    if val is None or not math.isfinite(val) or abs(val) > _VIZ_MAX_ABS:
+        return None
+    if val == 0:
+        return 0.0
+    if val.is_integer():
+        return float(int(val))
+    return round(val, 6)
+
+
+def _unique_viz_col_key(raw_key: Any, idx: int, seen_keys: set[str], secrets: tuple[str, ...]) -> str:
+    candidate = f"col_{idx}"
+    if isinstance(raw_key, str):
+        redacted = redact_secrets(raw_key, secrets) if secrets else raw_key
+        stripped = redacted.strip()
+        if redacted == raw_key and _VIZ_KEY_RE.fullmatch(stripped):
+            candidate = stripped
+    if candidate not in seen_keys:
+        seen_keys.add(candidate)
+        return candidate
+    fallback = f"col_{idx}"
+    suffix = 1
+    while fallback in seen_keys:
+        suffix += 1
+        fallback = f"col_{idx}_{suffix}"
+    seen_keys.add(fallback)
+    return fallback
+
+
+def _project_viz_kpi(parsed: dict[str, Any], secrets: tuple[str, ...]) -> Optional[dict[str, Any]]:
+    title = _clean_str(parsed.get("title"), secrets, max_len=120)
+    raw_items = parsed.get("items")
+    if not title or not isinstance(raw_items, list) or not (1 <= len(raw_items) <= 6):
+        return None
+    items: list[dict[str, Any]] = []
+    for row in raw_items:
+        if not isinstance(row, dict):
+            return None
+        label = _clean_str(row.get("label"), secrets, max_len=48)
+        raw_val = row.get("value")
+        val = (
+            _clean_str(str(raw_val), secrets, max_len=32)
+            if _safe_finite_float(raw_val) is not None
+            else _clean_str(raw_val, secrets, max_len=32)
+        )
+        if not label or not val:
+            return None
+        tile: dict[str, Any] = {"label": label, "value": val}
+        delta = _clean_str(row.get("delta"), secrets, max_len=24)
+        if delta:
+            tile["delta"] = delta
+        trend = _clean_str(row.get("trend"), secrets, max_len=12).lower()
+        if trend in _VIZ_KPI_TRENDS:
+            tile["trend"] = trend
+        tone = _clean_str(row.get("tone"), secrets, max_len=16).lower()
+        if tone in _VIZ_KPI_TONES:
+            tile["tone"] = tone
+        note = _clean_str(row.get("note"), secrets, max_len=80)
+        if note:
+            tile["note"] = note
+        raw_spark = row.get("sparkline")
+        if raw_spark is not None:
+            if not isinstance(raw_spark, list) or not (2 <= len(raw_spark) <= 12):
+                return None
+            spark: list[float] = []
+            for n in raw_spark:
+                cn = _clean_viz_num(n)
+                if cn is None:
+                    return None
+                spark.append(cn)
+            tile["sparkline"] = spark
+        items.append(tile)
+
+    payload: dict[str, Any] = {
+        "kind": "viz_kpi",
+        "version": UI_PAYLOAD_VERSION,
+        "title": title,
+        "items": items,
+    }
+    subtitle = _clean_str(parsed.get("subtitle"), secrets, max_len=160)
+    if subtitle:
+        payload["subtitle"] = subtitle
+    try:
+        return payload if _serialized_size(payload) <= MAX_UI_PAYLOAD_BYTES else None
+    except (ValueError, TypeError):
+        return None
+
+
+def _project_viz_table(parsed: dict[str, Any], secrets: tuple[str, ...]) -> Optional[dict[str, Any]]:
+    title = _clean_str(parsed.get("title"), secrets, max_len=120)
+    raw_cols = parsed.get("columns")
+    raw_rows = parsed.get("rows")
+    if (
+        not title
+        or not isinstance(raw_cols, list)
+        or not (2 <= len(raw_cols) <= 6)
+        or not isinstance(raw_rows, list)
+        or len(raw_rows) == 0
+    ):
+        return None
+    columns: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    for idx, col in enumerate(raw_cols):
+        if not isinstance(col, dict):
+            return None
+        label = _clean_str(col.get("label"), secrets, max_len=40)
+        if not label:
+            return None
+        key = _unique_viz_col_key(col.get("key"), idx, seen_keys, secrets)
+        col_out: dict[str, Any] = {"key": key, "label": label}
+        al = _clean_str(col.get("align"), secrets, max_len=12).lower()
+        if al in _VIZ_TABLE_ALIGNS:
+            col_out["align"] = al
+        kd = _clean_str(col.get("kind"), secrets, max_len=12).lower()
+        if kd in _VIZ_TABLE_KINDS:
+            col_out["kind"] = kd
+        columns.append(col_out)
+
+    col_count = len(columns)
+    rows: list[list[dict[str, Any]]] = []
+    for raw_row in raw_rows[:20]:
+        if not isinstance(raw_row, list) or len(raw_row) != col_count:
+            return None
+        cells: list[dict[str, Any]] = []
+        for cell in raw_row:
+            if isinstance(cell, dict):
+                raw_text = cell.get("text")
+                text = (
+                    _clean_str(str(raw_text), secrets, max_len=160)
+                    if _safe_finite_float(raw_text) is not None
+                    else _clean_str(raw_text, secrets, max_len=160)
+                )
+                c_out: dict[str, Any] = {"text": text}
+                tn = _clean_str(cell.get("tone"), secrets, max_len=16).lower()
+                if tn in _VIZ_CELL_TONES and tn != "default":
+                    c_out["tone"] = tn
+                cells.append(c_out)
+            elif _safe_finite_float(cell) is not None:
+                cells.append({"text": _clean_str(str(cell), secrets, max_len=160)})
+            elif isinstance(cell, str):
+                cells.append({"text": _clean_str(cell, secrets, max_len=160)})
+            elif cell is None:
+                cells.append({"text": ""})
+            else:
+                return None
+        rows.append(cells)
+
+    payload: dict[str, Any] = {
+        "kind": "viz_table",
+        "version": UI_PAYLOAD_VERSION,
+        "title": title,
+        "columns": columns,
+        "rows": rows,
+        "truncated": bool(parsed.get("truncated")) or len(raw_rows) > 20,
+    }
+    subtitle = _clean_str(parsed.get("subtitle"), secrets, max_len=160)
+    if subtitle:
+        payload["subtitle"] = subtitle
+    footnote = _clean_str(parsed.get("footnote"), secrets, max_len=180)
+    if footnote:
+        payload["footnote"] = footnote
+    raw_hr = parsed.get("highlight_row")
+    if isinstance(raw_hr, int) and not isinstance(raw_hr, bool) and 0 <= raw_hr < len(rows):
+        payload["highlight_row"] = raw_hr
+
+    fitted = _fit_list_payload(payload, "rows")
+    if fitted is None:
+        return None
+    if "highlight_row" in fitted and fitted["highlight_row"] >= len(fitted["rows"]):
+        fitted.pop("highlight_row", None)
+    return fitted
+
+
+def _project_viz_chart(parsed: dict[str, Any], secrets: tuple[str, ...]) -> Optional[dict[str, Any]]:
+    title = _clean_str(parsed.get("title"), secrets, max_len=120)
+    chart_type = _clean_str(parsed.get("chart_type"), secrets, max_len=24).lower()
+    raw_cats = parsed.get("categories")
+    raw_series = parsed.get("series")
+    if (
+        not title
+        or chart_type not in _VIZ_CHART_TYPES
+        or not isinstance(raw_cats, list)
+        or not (2 <= len(raw_cats) <= 12)
+        or not isinstance(raw_series, list)
+        or not (1 <= len(raw_series) <= 3)
+    ):
+        return None
+    if chart_type == "donut" and len(raw_series) != 1:
+        return None
+
+    categories: list[str] = []
+    for c in raw_cats:
+        label = (
+            _clean_str(str(c), secrets, max_len=32)
+            if _safe_finite_float(c) is not None
+            else _clean_str(c, secrets, max_len=32)
+        )
+        if not label:
+            return None
+        categories.append(label)
+
+    series: list[dict[str, Any]] = []
+    for s in raw_series:
+        if not isinstance(s, dict):
+            return None
+        s_name = _clean_str(s.get("name"), secrets, max_len=32)
+        raw_vals = s.get("values")
+        if not s_name or not isinstance(raw_vals, list) or len(raw_vals) != len(categories):
+            return None
+        vals: list[float] = []
+        for v in raw_vals:
+            cv = _clean_viz_num(v)
+            if cv is None:
+                return None
+            vals.append(cv)
+        if chart_type == "donut" and (any(v < 0 for v in vals) or sum(vals) <= 0):
+            return None
+        s_out: dict[str, Any] = {"name": s_name, "values": vals}
+        tn = _clean_str(s.get("tone"), secrets, max_len=16).lower()
+        if tn in _VIZ_CHART_TONES:
+            s_out["tone"] = tn
+        series.append(s_out)
+
+    payload: dict[str, Any] = {
+        "kind": "viz_chart",
+        "version": UI_PAYLOAD_VERSION,
+        "title": title,
+        "chart_type": chart_type,
+        "categories": categories,
+        "series": series,
+    }
+    subtitle = _clean_str(parsed.get("subtitle"), secrets, max_len=160)
+    if subtitle:
+        payload["subtitle"] = subtitle
+    unit = _clean_str(parsed.get("unit"), secrets, max_len=16)
+    if unit:
+        payload["unit"] = unit
+    upos = _clean_str(parsed.get("unit_position"), secrets, max_len=12).lower()
+    if upos in _VIZ_UNIT_POSITIONS:
+        payload["unit_position"] = upos
+    try:
+        return payload if _serialized_size(payload) <= MAX_UI_PAYLOAD_BYTES else None
+    except (ValueError, TypeError):
+        return None
+
+
 def project_tool_ui_data(
     tool_name: Any,
     raw_content: object,
@@ -858,6 +1139,12 @@ def project_tool_ui_data(
         return _project_backlink_list(parsed, secret_tuple)
     if norm == "open_ui":
         return _project_ui_navigation(parsed, secret_tuple)
+    if norm == "render_kpi":
+        return _project_viz_kpi(parsed, secret_tuple)
+    if norm == "render_table":
+        return _project_viz_table(parsed, secret_tuple)
+    if norm == "render_chart":
+        return _project_viz_chart(parsed, secret_tuple)
     return None
 
 
@@ -916,9 +1203,15 @@ def sanitize_stored_ui_data(
             return _project_entity_list(stored, secret_tuple)
         if norm == "get_backlinks":
             return _project_backlink_list(stored, secret_tuple)
+        if norm == "render_kpi":
+            return _project_viz_kpi(stored, secret_tuple)
+        if norm == "render_table":
+            return _project_viz_table(stored, secret_tuple)
+        if norm == "render_chart":
+            return _project_viz_chart(stored, secret_tuple)
         cleaned = _redact_stored_value(stored, secret_tuple, 0)
         if not isinstance(cleaned, dict) or _serialized_size(cleaned) > MAX_UI_PAYLOAD_BYTES:
             return None
         return cleaned
-    except (ValueError, TypeError, RecursionError):
+    except (ValueError, TypeError, RecursionError, OverflowError):
         return None

@@ -34,10 +34,12 @@ from llm.meeting_tools import (
 )
 from llm.utility_tools import (
     UI_NAVIGATION_TOOLS,
-    UI_NAVIGATION_TOOLS_SET as _UI_TOOLS,
+    UI_TRUSTED_TOOLS,
+    UI_TRUSTED_TOOLS_SET as _UI_TOOLS,
     UTILITY_TOOLS,
     UTILITY_TOOLS_SET as _UTILITY_TOOLS,
     UTILITY_TOOL_SPECS as _UTILITY_TOOL_SPECS,
+    VIZ_TOOLS_SET as _VIZ_TOOLS,
     execute_utility_tool as _utility_tool,
     utility_tool_input_schema as _utility_tool_schema,
 )
@@ -120,7 +122,7 @@ def select_workspace_tools(
         selected.extend(READ_TOOLS)
         selected.extend(UTILITY_TOOLS)
         if include_ui:
-            selected.extend(UI_NAVIGATION_TOOLS)
+            selected.extend(UI_TRUSTED_TOOLS)
     if not read_only and {"Write", "Edit"}.intersection(granted):
         selected.extend(WRITE_TOOLS)
     if include_meetings:
@@ -281,6 +283,12 @@ def workspace_mcp_instructions(
         if "open_ui" in tools
         else ""
     )
+    viz_present = sorted(_VIZ_TOOLS & set(tools))
+    viz_note = (
+        f" Use {', '.join(viz_present)} when the user asks for KPI dashboards, structured comparisons, or data charts grounded in real tool/workspace numbers (never invent numbers)."
+        if viz_present
+        else ""
+    )
     genui_present = sorted(
         {
             "list_tasks",
@@ -294,6 +302,9 @@ def workspace_mcp_instructions(
             "list_entities",
             "get_backlinks",
             "open_ui",
+            "render_kpi",
+            "render_table",
+            "render_chart",
         }
         & set(tools)
     )
@@ -312,7 +323,7 @@ def workspace_mcp_instructions(
         + workspace_lines
         + "When calling current_datetime, calculate with 'today', list_tasks with overdue_only/due_before='today', or list_meetings with date filters, "
         "pass the user's IANA timezone from <schedule tz=\"...\"> or their message if present."
-        + meeting_note + ui_note + genui_note + "\n"
+        + meeting_note + ui_note + viz_note + genui_note + "\n"
         + mode_note
     )
 
@@ -499,11 +510,11 @@ def handle(
             raise ValueError("Unknown workspace tool or invalid arguments.")
         cleaned_args = {k: v for k, v in args.items() if v is not None}
         if name in _UI_TOOLS and not ui_trusted:
-            return _error_response("UI navigation tool is disabled on untrusted triggers.")
+            return _error_response("UI shortcut and visual component tools are disabled on untrusted triggers.")
         if name in _UTILITY_TOOLS or name in _UI_TOOLS:
             try:
                 result = _utility_tool(name, cleaned_args)
-            except (ValueError, KeyError, TypeError) as exc:
+            except (ValueError, KeyError, TypeError, OverflowError) as exc:
                 detail = str(exc).strip() or "Utility tool error."
                 return _error_response(detail)
             return _tool_response(result, is_error=False)

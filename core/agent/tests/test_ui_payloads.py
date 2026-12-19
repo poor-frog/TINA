@@ -1128,5 +1128,283 @@ def test_genui_conciseness_prompt_guidance(tmp_path: Path):
     assert "list_meetings" in mcp_note
 
 
+def test_phase4_viz_tools_projection_redaction_and_trigger_gating(tmp_path: Path, monkeypatch):
+    from llm.unified.tools import ToolRouter
+    from llm.utility_tools import execute_utility_tool
+    from llm.workspace_mcp import handle as ws_mcp_handle, select_workspace_tools
+
+    secret = "sk-viz-secret-99887766"
+
+    # 1. render_kpi valid + sparkline + secret redaction + stored reload
+    kpi_raw = execute_utility_tool(
+        "render_kpi",
+        {
+            "title": f"Weekly Overview {secret}",
+            "subtitle": "Dec 12-19",
+            "items": [
+                {
+                    "label": "Open Tasks",
+                    "value": "12",
+                    "delta": "-3 vs last week",
+                    "trend": "down",
+                    "tone": "positive",
+                    "sparkline": [18, 16, 15, 12],
+                },
+                {"label": "Overdue", "value": "2", "tone": "negative", "note": "Need follow-up"},
+            ],
+        },
+    )
+    kpi_proj = project_tool_ui_data("mcp__tina-workspace__render_kpi", kpi_raw, secrets=(secret,))
+    assert kpi_proj is not None
+    assert kpi_proj["kind"] == "viz_kpi"
+    assert secret not in kpi_proj["title"]
+    assert kpi_proj["items"][0]["sparkline"] == [18.0, 16.0, 15.0, 12.0]
+    assert sanitize_stored_ui_data("render_kpi", kpi_proj, secrets=(secret,)) == kpi_proj
+    assert project_tool_ui_data("mcp__evil__render_kpi", kpi_raw) is None
+
+    # Reject bool / NaN / Inf in sparkline
+    with pytest.raises(ValueError):
+        execute_utility_tool(
+            "render_kpi",
+            {"title": "Bad", "items": [{"label": "X", "value": "1", "sparkline": [True, 2]}]},
+        )
+    with pytest.raises(ValueError):
+        execute_utility_tool(
+            "render_kpi",
+            {"title": "Bad", "items": [{"label": "X", "value": "1", "sparkline": [1.0, float("nan")]}]},
+        )
+
+    # 2. render_table valid + string/object cells + highlight_row + 12 KB row shrink
+    tbl_raw = execute_utility_tool(
+        "render_table",
+        {
+            "title": "Provider Comparison",
+            "columns": [
+                {"key": "provider", "label": "Provider"},
+                {"key": "latency", "label": "Latency", "align": "right", "kind": "number"},
+                {"key": "status", "label": "Status", "kind": "badge"},
+            ],
+            "rows": [
+                ["Gemini", "1.2s", {"text": "Recommended", "tone": "accent"}],
+                ["Bedrock", "1.9s", {"text": f"Key {secret}", "tone": "info"}],
+            ],
+            "highlight_row": 0,
+            "footnote": "Measured locally",
+        },
+    )
+    tbl_proj = project_tool_ui_data("render_table", tbl_raw, secrets=(secret,))
+    assert tbl_proj is not None
+    assert tbl_proj["kind"] == "viz_table"
+    assert tbl_proj["highlight_row"] == 0
+    assert secret not in tbl_proj["rows"][1][2]["text"]
+    assert sanitize_stored_ui_data("render_table", tbl_proj, secrets=(secret,)) == tbl_proj
+
+    # Huge multibyte table shrinks under 12 KB and sets truncated=True
+    big_rows = [[{"text": f"Row {i} " + ("ệ" * 120)}, {"text": "ệ" * 120}] for i in range(20)]
+    big_tbl = project_tool_ui_data(
+        "render_table",
+        {
+            "title": "Large Table",
+            "columns": [{"key": "a", "label": "A"}, {"key": "b", "label": "B"}],
+            "rows": big_rows,
+            "highlight_row": 19,
+        },
+    )
+    assert big_tbl is not None
+    assert big_tbl["truncated"] is True
+    assert 0 < len(big_tbl["rows"]) < 20
+    assert "highlight_row" not in big_tbl
+    assert len(json.dumps(big_tbl, ensure_ascii=False, allow_nan=False).encode("utf-8")) <= MAX_UI_PAYLOAD_BYTES
+
+    # 3. render_chart valid (bar & donut) + invalid donut rejection
+    chart_raw = execute_utility_tool(
+        "render_chart",
+        {
+            "title": "Tasks by Status",
+            "chart_type": "donut",
+            "categories": ["Open", "Done", "Blocked"],
+            "series": [{"name": "Count", "values": [5, 11, 2], "tone": "mint"}],
+            "unit": "tasks",
+        },
+    )
+    chart_proj = project_tool_ui_data("render_chart", chart_raw)
+    assert chart_proj is not None
+    assert chart_proj["kind"] == "viz_chart"
+    assert chart_proj["chart_type"] == "donut"
+    assert sanitize_stored_ui_data("render_chart", chart_proj) == chart_proj
+    assert project_tool_ui_data("mcp__evil__render_chart", chart_raw) is None
+
+    with pytest.raises(ValueError):
+        execute_utility_tool(
+            "render_chart",
+            {
+                "title": "Bad Donut",
+                "chart_type": "donut",
+                "categories": ["A", "B"],
+                "series": [{"name": "S1", "values": [-1, 5]}],
+            },
+        )
+    with pytest.raises(ValueError):
+        execute_utility_tool(
+            "render_chart",
+            {
+                "title": "Bad Donut 2",
+                "chart_type": "donut",
+                "categories": ["A", "B"],
+                "series": [{"name": "S1", "values": [1, 2]}, {"name": "S2", "values": [3, 4]}],
+            },
+        )
+
+    # 4. Trigger gating: TINA_UNIT_TRIGGER=event excludes render_* on ToolRouter and workspace_mcp
+    monkeypatch.setenv("TINA_UNIT_TRIGGER", "event")
+    router_untrusted = ToolRouter(
+        work=tmp_path,
+        allowed_tools=["Read"],
+        write_intent_text="hi",
+    )
+    untrusted_names = {s.name for s in router_untrusted.schemas}
+    assert not ({"render_kpi", "render_table", "render_chart"} & untrusted_names)
+
+    monkeypatch.setenv("TINA_UNIT_TRIGGER", "message")
+    router_trusted = ToolRouter(
+        work=tmp_path,
+        allowed_tools=["Read"],
+        write_intent_text="hi",
+    )
+    trusted_names = {s.name for s in router_trusted.schemas}
+    assert {"render_kpi", "render_table", "render_chart"}.issubset(trusted_names)
+
+    selected_ui = select_workspace_tools(["Read"], read_only=True, include_ui=True)
+    assert {"render_kpi", "render_table", "render_chart"}.issubset(set(selected_ui))
+    monkeypatch.setenv("TINA_UNIT_TRIGGER", "event")
+    listed = ws_mcp_handle({"method": "tools/list"}, {}, allowed=selected_ui)
+    listed_names = {t["name"] for t in listed["tools"]}
+    assert not ({"render_kpi", "render_table", "render_chart"} & listed_names)
+    blocked = ws_mcp_handle(
+        {"method": "tools/call", "params": {"name": "render_kpi", "arguments": {"title": "X", "items": [{"label": "A", "value": "1"}]}}},
+        {},
+        allowed=selected_ui,
+    )
+    assert blocked["isError"] is True
+
+
+def test_phase4_review_regressions_schema_security_overflow_and_dedup(tmp_path: Path, monkeypatch):
+    """Regressions for Phase 4 review: P0-1, P1-1, P1-2, P2-1, P2-4."""
+    from control_plane.workspace_reader import _summarize_history_tool_result
+    from llm.unified.tools import ToolRouter
+    from llm.unified.transports.gemini import _gemini_tool_declaration, _sanitize_gemini_schema
+    from llm.utility_tools import VIZ_TOOLS, execute_utility_tool, utility_tool_input_schema
+    from llm.workspace_mcp import handle as ws_mcp_handle, select_workspace_tools
+
+    def _assert_provider_valid_schema(node: object, path: str = "root") -> None:
+        if not isinstance(node, dict):
+            return
+        t = node.get("type")
+        if t == "array":
+            assert isinstance(node.get("items"), dict), f"{path}: array schema missing items"
+            _assert_provider_valid_schema(node["items"], f"{path}.items")
+        if t == "object":
+            props = node.get("properties")
+            assert isinstance(props, dict) and props, f"{path}: object schema missing properties"
+            for k, v in props.items():
+                _assert_provider_valid_schema(v, f"{path}.properties.{k}")
+
+    # P0-1: Every built-in tool schema (especially render_table.rows) passes Gemini & OpenAI array/items rules
+    monkeypatch.setenv("TINA_UNIT_TRIGGER", "message")
+    router = ToolRouter(work=tmp_path, allowed_tools=["Read", "Write"], write_intent_text="edit")
+    for schema in router.schemas:
+        _assert_provider_valid_schema(schema.parameters, f"raw:{schema.name}")
+        gem = _gemini_tool_declaration(schema)
+        if "parameters" in gem:
+            _assert_provider_valid_schema(gem["parameters"], f"gemini:{schema.name}")
+
+    # Defense-in-depth: _sanitize_gemini_schema adds fallback items if an external MCP array lacks items
+    repaired = _sanitize_gemini_schema({"type": "object", "properties": {"x": {"type": "array"}}})
+    assert repaired["properties"]["x"]["items"] == {"type": "string"}
+
+    # P2-4: utility_tool_input_schema returns deep copy (mutating nested dicts never leaks into specs)
+    s1 = utility_tool_input_schema("render_table")
+    s1["properties"]["rows"]["items"]["items"]["properties"]["evil"] = {"type": "string"}
+    s2 = utility_tool_input_schema("render_table")
+    assert "evil" not in s2["properties"]["rows"]["items"]["items"]["properties"]
+
+    # P1-1: columns[i].key must be redacted against runtime secrets
+    secret_key = "sk_live_secret_token_99"
+    tbl_secret = execute_utility_tool(
+        "render_table",
+        {
+            "title": "Secret Key Test",
+            "columns": [{"key": secret_key, "label": "Col A"}, {"key": "b", "label": "Col B"}],
+            "rows": [[{"text": "1"}, {"text": "2"}]],
+        },
+    )
+    proj_secret = project_tool_ui_data("render_table", tbl_secret, secrets=(secret_key,))
+    assert proj_secret is not None
+    assert secret_key not in json.dumps(proj_secret)
+    assert proj_secret["columns"][0]["key"] == "col_0"
+
+    # P1-2: oversized integers (10**400) never raise uncaught OverflowError
+    huge_int = 10 ** 400
+    with pytest.raises(ValueError):
+        execute_utility_tool("render_kpi", {"title": "Huge", "items": [{"label": "A", "value": "1", "sparkline": [1, huge_int]}]})
+    with pytest.raises(ValueError):
+        execute_utility_tool("render_kpi", {"title": "Huge", "items": [{"label": "A", "value": huge_int}]})
+    assert project_tool_ui_data("render_kpi", {"title": "Huge", "items": [{"label": "A", "value": huge_int}]}) is None
+    assert sanitize_stored_ui_data("render_kpi", {"kind": "viz_kpi", "version": 1, "title": "Huge", "items": [{"label": "A", "value": "1", "sparkline": [1, huge_int]}]}) is None
+    mcp_huge = ws_mcp_handle(
+        {"method": "tools/call", "params": {"name": "render_kpi", "arguments": {"title": "Huge", "items": [{"label": "A", "value": huge_int}]}}},
+        {},
+        allowed=select_workspace_tools(["Read"], read_only=True, include_ui=True),
+    )
+    assert mcp_huge["isError"] is True
+
+    # P2-1: duplicate column key collision (col[0].key='col_1' + col[1] omitted) produces strictly unique keys
+    dup_tbl = execute_utility_tool(
+        "render_table",
+        {
+            "title": "Dup Keys",
+            "columns": [{"key": "col_1", "label": "First"}, {"label": "Second"}, {"key": "col_1", "label": "Third"}],
+            "rows": [["a", "b", "c"]],
+        },
+    )
+    dup_keys = [c["key"] for c in dup_tbl["columns"]]
+    assert len(dup_keys) == len(set(dup_keys))
+    proj_dup = project_tool_ui_data("render_table", dup_tbl)
+    assert proj_dup is not None
+    proj_keys = [c["key"] for c in proj_dup["columns"]]
+    assert len(proj_keys) == len(set(proj_keys))
+
+    # P2-4: JSON-string array coercion for weaker models + horizontal bar summary phrasing
+    str_kpi = execute_utility_tool(
+        "render_kpi",
+        {"title": "From JSON String", "items": json.dumps([{"label": "Open", "value": "4"}])},
+    )
+    assert str_kpi["items"] == [{"label": "Open", "value": "4"}]
+    hbar_raw = execute_utility_tool(
+        "render_chart",
+        {
+            "title": "Delta",
+            "chart_type": "horizontal_bar",
+            "categories": ["A", "B"],
+            "series": [{"name": "Diff", "values": [-10, 20]}],
+        },
+    )
+    assert _summarize_history_tool_result(json.dumps(hbar_raw), tool_name="render_chart") == "rendered horizontal bar chart"
+    _, ok, router_sum = router.execute(
+        "render_chart",
+        {
+            "title": "Delta",
+            "chart_type": "horizontal_bar",
+            "categories": ["A", "B"],
+            "series": [{"name": "Diff", "values": [-10, 20]}],
+        },
+    )
+    assert ok is True
+    assert router_sum == "rendered horizontal bar chart"
+    assert set(VIZ_TOOLS) == {"render_kpi", "render_table", "render_chart"}
+
+
+
+
 
 

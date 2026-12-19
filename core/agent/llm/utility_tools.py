@@ -6,6 +6,7 @@ No ``eval()`` or shell execution is ever used.
 from __future__ import annotations
 
 import ast
+import copy
 from datetime import date, datetime, timedelta, timezone as dt_timezone, tzinfo
 from decimal import (
     Decimal,
@@ -17,6 +18,7 @@ from decimal import (
     Underflow,
     localcontext,
 )
+import json
 import math
 import os
 import re
@@ -28,6 +30,11 @@ UTILITY_TOOLS_SET = frozenset(UTILITY_TOOLS)
 # Interactive click-to-open UI navigation tool (exposed only on trusted triggers, never untrusted event turns).
 UI_NAVIGATION_TOOLS: tuple[str, ...] = ("open_ui",)
 UI_NAVIGATION_TOOLS_SET = frozenset(UI_NAVIGATION_TOOLS)
+# Catalog-driven GenUI Level 2 visual component tools (pure deterministic, zero I/O, trusted triggers only).
+VIZ_TOOLS: tuple[str, ...] = ("render_kpi", "render_table", "render_chart")
+VIZ_TOOLS_SET = frozenset(VIZ_TOOLS)
+UI_TRUSTED_TOOLS: tuple[str, ...] = (*UI_NAVIGATION_TOOLS, *VIZ_TOOLS)
+UI_TRUSTED_TOOLS_SET = frozenset(UI_TRUSTED_TOOLS)
 
 _DEFAULT_TIMEZONE = "Asia/Ho_Chi_Minh"
 _MAX_EXPRESSION_LEN = 200
@@ -70,6 +77,17 @@ _UI_NAV_ALLOWED_ROOT_DIRS = frozenset({"kg", "wiki", "notes", "sources", "concep
 _UI_SAFE_SLUG_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_-]{0,119}\Z")
 _UI_MAX_SAFE_INT = (1 << 53) - 1
 _UI_MAX_SEEK_MS = 86_400_000
+
+_VIZ_MAX_ABS = 1e12
+_VIZ_KPI_TRENDS = frozenset({"up", "down", "flat"})
+_VIZ_KPI_TONES = frozenset({"positive", "negative", "neutral", "warn"})
+_VIZ_TABLE_ALIGNS = frozenset({"left", "right", "center"})
+_VIZ_TABLE_KINDS = frozenset({"text", "number", "badge"})
+_VIZ_CELL_TONES = frozenset({"default", "accent", "info", "warn", "danger", "muted"})
+_VIZ_CHART_TYPES = frozenset({"bar", "horizontal_bar", "line", "donut"})
+_VIZ_CHART_TONES = frozenset({"mint", "sky", "indigo", "amber", "rose", "violet"})
+_VIZ_UNIT_POSITIONS = frozenset({"prefix", "suffix"})
+_VIZ_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 
 _ALLOWED_FUNCS = frozenset({"abs", "round", "min", "max", "sqrt", "ceil", "floor"})
 _FALLBACK_ZONES: dict[str, tzinfo] = {
@@ -181,6 +199,138 @@ UTILITY_TOOL_SPECS: dict[str, dict[str, Any]] = {
         "optional": ("meeting_id", "segment_id", "seek_ms", "path", "slug", "view", "label", "reason"),
         "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
     },
+    "render_kpi": {
+        "description": (
+            "Render a structured KPI metrics grid card (1-6 metric tiles with optional delta, trend, tone, and mini sparkline). "
+            "Use for executive summaries, workspace/task/meeting counts, or dashboard snapshots grounded in real data."
+        ),
+        "properties": {
+            "title": {"type": "string", "description": "Card title (1-120 chars)."},
+            "subtitle": {"type": "string", "description": "Optional scope or period subtitle (<= 160 chars)."},
+            "items": {
+                "type": "array",
+                "description": "1 to 6 KPI tiles.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "label": {"type": "string", "description": "Short metric label (<= 48 chars)."},
+                        "value": {"type": "string", "description": "Formatted display value, e.g. '12', '84%', '$4.2k' (<= 32 chars)."},
+                        "delta": {"type": "string", "description": "Optional delta text, e.g. '+3 this week' or '-12%' (<= 24 chars)."},
+                        "trend": {"type": "string", "enum": ["up", "down", "flat"]},
+                        "tone": {"type": "string", "enum": ["positive", "negative", "neutral", "warn"]},
+                        "note": {"type": "string", "description": "Optional short footnote inside the tile (<= 80 chars)."},
+                        "sparkline": {
+                            "type": "array",
+                            "description": "Optional 2..12 finite numbers for a mini trend sparkline.",
+                            "items": {"type": "number"},
+                        },
+                    },
+                    "required": ["label", "value"],
+                },
+            },
+        },
+        "required": ("title", "items"),
+        "optional": ("subtitle",),
+        "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
+    },
+    "render_table": {
+        "description": (
+            "Render an interactive sortable & filterable comparison or data table card (2-6 columns, 1-20 rows) "
+            "with Markdown copy support. Use when comparing options, meetings, projects, or structured datasets."
+        ),
+        "properties": {
+            "title": {"type": "string", "description": "Table title (1-120 chars)."},
+            "subtitle": {"type": "string", "description": "Optional subtitle (<= 160 chars)."},
+            "columns": {
+                "type": "array",
+                "description": "2 to 6 column descriptors.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "key": {"type": "string", "description": "Optional short column key (<= 32 chars)."},
+                        "label": {"type": "string", "description": "Column header label (<= 40 chars)."},
+                        "align": {"type": "string", "enum": ["left", "right", "center"]},
+                        "kind": {"type": "string", "enum": ["text", "number", "badge"]},
+                    },
+                    "required": ["label"],
+                },
+            },
+            "rows": {
+                "type": "array",
+                "description": (
+                    "1 to 20 rows. Each row is an array matching columns length; each cell is an object "
+                    "{ text, tone?: 'default'|'accent'|'info'|'warn'|'danger'|'muted' } (plain strings also accepted)."
+                ),
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "text": {"type": "string", "description": "Cell display text (<= 160 chars)."},
+                            "tone": {
+                                "type": "string",
+                                "enum": ["default", "accent", "info", "warn", "danger", "muted"],
+                            },
+                        },
+                        "required": ["text"],
+                    },
+                },
+            },
+            "highlight_row": {
+                "type": "integer",
+                "description": "Optional 0-based row index to highlight (e.g. recommended option).",
+            },
+            "footnote": {"type": "string", "description": "Optional concise source/footnote (<= 180 chars)."},
+        },
+        "required": ("title", "columns", "rows"),
+        "optional": ("subtitle", "highlight_row", "footnote"),
+        "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
+    },
+    "render_chart": {
+        "description": (
+            "Render a responsive pure-SVG chart card (bar, horizontal_bar, line, or donut) with interactive tooltips "
+            "and a Chart/Data toggle. Use for counts, distributions, comparisons, or trends grounded in real data."
+        ),
+        "properties": {
+            "title": {"type": "string", "description": "Chart title (1-120 chars)."},
+            "subtitle": {"type": "string", "description": "Optional subtitle or time range (<= 160 chars)."},
+            "chart_type": {
+                "type": "string",
+                "enum": ["bar", "horizontal_bar", "line", "donut"],
+                "description": "Visualization style.",
+            },
+            "categories": {
+                "type": "array",
+                "description": "2 to 12 category labels (X-axis labels or donut slices, <= 32 chars each).",
+                "items": {"type": "string"},
+            },
+            "series": {
+                "type": "array",
+                "description": "1 to 3 numeric data series (donut requires exactly 1 non-negative series).",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string", "description": "Series label (<= 32 chars)."},
+                        "values": {
+                            "type": "array",
+                            "description": "Finite numbers matching categories length.",
+                            "items": {"type": "number"},
+                        },
+                        "tone": {
+                            "type": "string",
+                            "enum": ["mint", "sky", "indigo", "amber", "rose", "violet"],
+                        },
+                    },
+                    "required": ["name", "values"],
+                },
+            },
+            "unit": {"type": "string", "description": "Optional unit string, e.g. 'tasks', '%', 'h', '$' (<= 16 chars)."},
+            "unit_position": {"type": "string", "enum": ["prefix", "suffix"]},
+        },
+        "required": ("title", "chart_type", "categories", "series"),
+        "optional": ("subtitle", "unit", "unit_position"),
+        "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
+    },
 }
 
 
@@ -189,8 +339,7 @@ def utility_tool_input_schema(name: str) -> dict[str, Any]:
     spec = UTILITY_TOOL_SPECS[name]
     properties: dict[str, dict[str, Any]] = {}
     for key in (*spec["required"], *spec["optional"]):
-        prop = dict(spec["properties"][key])
-        properties[key] = prop
+        properties[key] = copy.deepcopy(spec["properties"][key])
     return {
         "type": "object",
         "properties": properties,
@@ -497,6 +646,19 @@ def _validate_and_normalize_utility_args(name: str, args: object) -> dict[str, A
             if isinstance(val, str) and not val.strip():
                 continue
             normalized[key] = _coerce_int(val, key)
+        elif expected_type == "array":
+            if isinstance(val, str):
+                s = val.strip()
+                if s.startswith("[") and len(s) <= 65_536:
+                    try:
+                        parsed_list = json.loads(s)
+                    except (ValueError, TypeError, RecursionError) as exc:
+                        raise ValueError(f"Argument '{key}' must be a list.") from exc
+                    if isinstance(parsed_list, list):
+                        val = parsed_list
+            if not isinstance(val, list):
+                raise ValueError(f"Argument '{key}' must be a list.")
+            normalized[key] = val
     return normalized
 
 
@@ -598,12 +760,294 @@ def _execute_open_ui(cleaned: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _safe_finite_float(val: Any) -> float | None:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None
+    try:
+        num = float(val)
+    except OverflowError:
+        return None
+    return num if math.isfinite(num) else None
+
+
+def _coerce_finite_number(val: Any, label: str) -> float:
+    if isinstance(val, bool):
+        raise ValueError(f"{label} must be a finite number.")
+    num: float | None = None
+    if isinstance(val, (int, float)):
+        num = _safe_finite_float(val)
+    elif isinstance(val, str):
+        s = val.strip()
+        if 0 < len(s) <= 32:
+            try:
+                num = float(s)
+            except (ValueError, OverflowError):
+                num = None
+    if num is None or not math.isfinite(num) or abs(num) > _VIZ_MAX_ABS:
+        raise ValueError(f"{label} must be a finite number within [-1e12, 1e12].")
+    if num == 0:
+        return 0.0
+    if num.is_integer():
+        return float(int(num))
+    return round(num, 6)
+
+
+def _unique_viz_col_key(raw_key: Any, idx: int, seen_keys: set[str]) -> str:
+    candidate = raw_key.strip() if isinstance(raw_key, str) and _VIZ_KEY_RE.fullmatch(raw_key.strip()) else f"col_{idx}"
+    if candidate not in seen_keys:
+        seen_keys.add(candidate)
+        return candidate
+    fallback = f"col_{idx}"
+    suffix = 1
+    while fallback in seen_keys:
+        suffix += 1
+        fallback = f"col_{idx}_{suffix}"
+    seen_keys.add(fallback)
+    return fallback
+
+
+def _execute_render_kpi(cleaned: dict[str, Any]) -> dict[str, Any]:
+    title = _clean_ui_text(cleaned.get("title"), 120)
+    if not title:
+        raise ValueError("'title' is required for render_kpi.")
+    subtitle = _clean_ui_text(cleaned.get("subtitle"), 160)
+    raw_items = cleaned.get("items")
+    if not isinstance(raw_items, list) or not (1 <= len(raw_items) <= 6):
+        raise ValueError("'items' must contain between 1 and 6 KPI tiles.")
+
+    items: list[dict[str, Any]] = []
+    for idx, row in enumerate(raw_items):
+        if not isinstance(row, dict):
+            raise ValueError(f"items[{idx}] must be an object.")
+        label = _clean_ui_text(row.get("label"), 48)
+        raw_val = row.get("value")
+        if _safe_finite_float(raw_val) is not None:
+            val_str = _clean_ui_text(str(raw_val), 32)
+        else:
+            val_str = _clean_ui_text(raw_val, 32)
+        if not label or not val_str:
+            raise ValueError(f"items[{idx}] requires non-empty 'label' and 'value'.")
+        tile: dict[str, Any] = {"label": label, "value": val_str}
+        delta = _clean_ui_text(row.get("delta"), 24)
+        if delta:
+            tile["delta"] = delta
+        raw_trend = row.get("trend")
+        if isinstance(raw_trend, str) and raw_trend.strip():
+            tr = raw_trend.strip().lower()
+            if tr not in _VIZ_KPI_TRENDS:
+                raise ValueError(f"items[{idx}].trend must be one of: up, down, flat.")
+            tile["trend"] = tr
+        raw_tone = row.get("tone")
+        if isinstance(raw_tone, str) and raw_tone.strip():
+            tn = raw_tone.strip().lower()
+            if tn not in _VIZ_KPI_TONES:
+                raise ValueError(f"items[{idx}].tone must be one of: positive, negative, neutral, warn.")
+            tile["tone"] = tn
+        note = _clean_ui_text(row.get("note"), 80)
+        if note:
+            tile["note"] = note
+        raw_spark = row.get("sparkline")
+        if raw_spark is not None:
+            if not isinstance(raw_spark, list) or not (2 <= len(raw_spark) <= 12):
+                raise ValueError(f"items[{idx}].sparkline must contain 2..12 numbers.")
+            tile["sparkline"] = [_coerce_finite_number(n, f"items[{idx}].sparkline[{j}]") for j, n in enumerate(raw_spark)]
+        items.append(tile)
+
+    out: dict[str, Any] = {
+        "rendered": True,
+        "kind": "viz_kpi",
+        "title": title,
+        "items": items,
+        "note": "Rendered interactive KPI card in the UI. Keep your prose summary to 1-2 concise sentences.",
+    }
+    if subtitle:
+        out["subtitle"] = subtitle
+    return out
+
+
+def _execute_render_table(cleaned: dict[str, Any]) -> dict[str, Any]:
+    title = _clean_ui_text(cleaned.get("title"), 120)
+    if not title:
+        raise ValueError("'title' is required for render_table.")
+    subtitle = _clean_ui_text(cleaned.get("subtitle"), 160)
+    footnote = _clean_ui_text(cleaned.get("footnote"), 180)
+    raw_cols = cleaned.get("columns")
+    raw_rows = cleaned.get("rows")
+    if not isinstance(raw_cols, list) or not (2 <= len(raw_cols) <= 6):
+        raise ValueError("'columns' must contain between 2 and 6 columns.")
+    if not isinstance(raw_rows, list) or not (1 <= len(raw_rows) <= 20):
+        raise ValueError("'rows' must contain between 1 and 20 rows.")
+
+    columns: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    for idx, col in enumerate(raw_cols):
+        if isinstance(col, str):
+            label = _clean_ui_text(col, 40)
+            col_dict: dict[str, Any] = {}
+        elif isinstance(col, dict):
+            label = _clean_ui_text(col.get("label"), 40)
+            col_dict = col
+        else:
+            raise ValueError(f"columns[{idx}] must be an object.")
+        if not label:
+            raise ValueError(f"columns[{idx}] requires a non-empty 'label'.")
+        key = _unique_viz_col_key(col_dict.get("key"), idx, seen_keys)
+        entry: dict[str, Any] = {"key": key, "label": label}
+        raw_align = col_dict.get("align")
+        if isinstance(raw_align, str) and raw_align.strip():
+            al = raw_align.strip().lower()
+            if al not in _VIZ_TABLE_ALIGNS:
+                raise ValueError(f"columns[{idx}].align must be one of: left, right, center.")
+            entry["align"] = al
+        raw_kind = col_dict.get("kind")
+        if isinstance(raw_kind, str) and raw_kind.strip():
+            kd = raw_kind.strip().lower()
+            if kd not in _VIZ_TABLE_KINDS:
+                raise ValueError(f"columns[{idx}].kind must be one of: text, number, badge.")
+            entry["kind"] = kd
+        columns.append(entry)
+
+    col_count = len(columns)
+    rows: list[list[dict[str, Any]]] = []
+    for r_idx, raw_row in enumerate(raw_rows):
+        if not isinstance(raw_row, list) or len(raw_row) != col_count:
+            raise ValueError(f"rows[{r_idx}] must be a list of length {col_count}.")
+        cells: list[dict[str, Any]] = []
+        for c_idx, cell in enumerate(raw_row):
+            if isinstance(cell, dict):
+                raw_text = cell.get("text")
+                text = (
+                    _clean_ui_text(str(raw_text), 160)
+                    if _safe_finite_float(raw_text) is not None
+                    else _clean_ui_text(raw_text, 160)
+                )
+                cell_out: dict[str, Any] = {"text": text}
+                raw_tone = cell.get("tone")
+                if isinstance(raw_tone, str) and raw_tone.strip():
+                    tn = raw_tone.strip().lower()
+                    if tn not in _VIZ_CELL_TONES:
+                        raise ValueError(f"rows[{r_idx}][{c_idx}].tone is invalid.")
+                    if tn != "default":
+                        cell_out["tone"] = tn
+                cells.append(cell_out)
+            elif _safe_finite_float(cell) is not None:
+                cells.append({"text": _clean_ui_text(str(cell), 160)})
+            elif isinstance(cell, str):
+                cells.append({"text": _clean_ui_text(cell, 160)})
+            elif cell is None:
+                cells.append({"text": ""})
+            else:
+                raise ValueError(f"rows[{r_idx}][{c_idx}] must be a string, number, or {{text, tone}} object.")
+        rows.append(cells)
+
+    out: dict[str, Any] = {
+        "rendered": True,
+        "kind": "viz_table",
+        "title": title,
+        "columns": columns,
+        "rows": rows,
+        "note": "Rendered interactive comparison table in the UI. Keep your prose summary to 1-2 concise sentences.",
+    }
+    if subtitle:
+        out["subtitle"] = subtitle
+    if "highlight_row" in cleaned:
+        hr = cleaned["highlight_row"]
+        if not isinstance(hr, int) or hr < 0 or hr >= len(rows):
+            raise ValueError(f"'highlight_row' must be between 0 and {len(rows) - 1}.")
+        out["highlight_row"] = hr
+    if footnote:
+        out["footnote"] = footnote
+    return out
+
+
+def _execute_render_chart(cleaned: dict[str, Any]) -> dict[str, Any]:
+    title = _clean_ui_text(cleaned.get("title"), 120)
+    if not title:
+        raise ValueError("'title' is required for render_chart.")
+    subtitle = _clean_ui_text(cleaned.get("subtitle"), 160)
+    raw_type = cleaned.get("chart_type")
+    chart_type = raw_type.strip().lower() if isinstance(raw_type, str) else ""
+    if chart_type not in _VIZ_CHART_TYPES:
+        raise ValueError("'chart_type' must be one of: bar, horizontal_bar, line, donut.")
+
+    raw_cats = cleaned.get("categories")
+    if not isinstance(raw_cats, list) or not (2 <= len(raw_cats) <= 12):
+        raise ValueError("'categories' must contain between 2 and 12 labels.")
+    categories: list[str] = []
+    for idx, c in enumerate(raw_cats):
+        cat_label = (
+            _clean_ui_text(str(c), 32)
+            if _safe_finite_float(c) is not None
+            else _clean_ui_text(c, 32)
+        )
+        if not cat_label:
+            raise ValueError(f"categories[{idx}] must be a non-empty string.")
+        categories.append(cat_label)
+
+    raw_series = cleaned.get("series")
+    if not isinstance(raw_series, list) or not (1 <= len(raw_series) <= 3):
+        raise ValueError("'series' must contain between 1 and 3 series.")
+    if chart_type == "donut" and len(raw_series) != 1:
+        raise ValueError("chart_type='donut' supports exactly 1 series.")
+
+    series: list[dict[str, Any]] = []
+    for s_idx, s in enumerate(raw_series):
+        if not isinstance(s, dict):
+            raise ValueError(f"series[{s_idx}] must be an object.")
+        s_name = _clean_ui_text(s.get("name"), 32)
+        if not s_name:
+            raise ValueError(f"series[{s_idx}].name must be non-empty.")
+        raw_vals = s.get("values")
+        if not isinstance(raw_vals, list) or len(raw_vals) != len(categories):
+            raise ValueError(f"series[{s_idx}].values must match categories length ({len(categories)}).")
+        vals = [_coerce_finite_number(v, f"series[{s_idx}].values[{v_idx}]") for v_idx, v in enumerate(raw_vals)]
+        if chart_type == "donut":
+            if any(v < 0 for v in vals) or sum(vals) <= 0:
+                raise ValueError("chart_type='donut' requires non-negative values with a positive total.")
+        s_out: dict[str, Any] = {"name": s_name, "values": vals}
+        raw_tone = s.get("tone")
+        if isinstance(raw_tone, str) and raw_tone.strip():
+            tn = raw_tone.strip().lower()
+            if tn not in _VIZ_CHART_TONES:
+                raise ValueError(f"series[{s_idx}].tone must be one of: mint, sky, indigo, amber, rose, violet.")
+            s_out["tone"] = tn
+        series.append(s_out)
+
+    out: dict[str, Any] = {
+        "rendered": True,
+        "kind": "viz_chart",
+        "title": title,
+        "chart_type": chart_type,
+        "categories": categories,
+        "series": series,
+        "note": "Rendered interactive chart in the UI. Keep your prose summary to 1-2 concise sentences.",
+    }
+    if subtitle:
+        out["subtitle"] = subtitle
+    unit = _clean_ui_text(cleaned.get("unit"), 16)
+    if unit:
+        out["unit"] = unit
+    raw_upos = cleaned.get("unit_position")
+    if isinstance(raw_upos, str) and raw_upos.strip():
+        upos = raw_upos.strip().lower()
+        if upos not in _VIZ_UNIT_POSITIONS:
+            raise ValueError("'unit_position' must be 'prefix' or 'suffix'.")
+        out["unit_position"] = upos
+    return out
+
+
 def execute_utility_tool(name: str, args: Any, *, now: datetime | None = None) -> dict[str, Any]:
-    """Execute ``calculate``, ``current_datetime``, or ``open_ui`` deterministically without I/O."""
+    """Execute ``calculate``, ``current_datetime``, ``open_ui``, or ``render_*`` deterministically without I/O."""
     cleaned = _validate_and_normalize_utility_args(name, args)
 
     if name == "open_ui":
         return _execute_open_ui(cleaned)
+    if name == "render_kpi":
+        return _execute_render_kpi(cleaned)
+    if name == "render_table":
+        return _execute_render_table(cleaned)
+    if name == "render_chart":
+        return _execute_render_chart(cleaned)
 
     if name == "current_datetime":
         tz_name, tz = _resolve_zone(cleaned.get("timezone"))

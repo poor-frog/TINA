@@ -36,6 +36,7 @@ import {
 } from "../surfaces/chatContext";
 import {
   GENUI_ALLOWED_TOOLS,
+  GENUI_VIZ_TOOLS,
   TINA_TOOL_RESULT_SENTINEL,
   compactToolArgs,
   isAllowedToolUiPayload,
@@ -55,11 +56,12 @@ import type {
 } from "../surfaces/chatStream";
 import { parseToolApprovalRequest, parseToolApprovalResolved } from "../workbench/toolApproval";
 import { ToolCardSkeleton, renderToolUiPayload } from "./ToolResultCards";
+import { TinaVisualComponentsRegistry } from "./VizCards";
 import cardStyles from "./ToolResultCards.module.css";
 
 const TINA_AGENT_ID = "tina";
 const COPILOT_RUNTIME_URL = "/api/copilotkit";
-const GENUI_TOOL_NAMES = Array.from(GENUI_ALLOWED_TOOLS);
+const GENUI_TOOL_NAMES = Array.from(GENUI_ALLOWED_TOOLS).filter((n) => !GENUI_VIZ_TOOLS.has(n));
 
 const CopilotEnabledContext = createContext<boolean>(false);
 const ToolCardMutationContext = createContext<(() => void) | undefined>(undefined);
@@ -255,6 +257,7 @@ export function TinaCopilotProvider({
           <CopilotKitAgentIdContext.Provider value={TINA_AGENT_ID}>
             <CopilotKitContext.Provider value={contextValue}>
               <CopilotChatConfigurationProvider agentId={TINA_AGENT_ID}>
+                {enabled && <TinaVisualComponentsRegistry />}
                 {enabled && uiSnapshot && <TinaUiContextPublisher snapshot={uiSnapshot} />}
                 {children}
               </CopilotChatConfigurationProvider>
@@ -320,13 +323,16 @@ function CopilotRenderedCards({
   const nodes: ReactNode[] = [];
   for (const { key, normTool, step, data } of entries) {
     if (!isAllowedToolUiPayload(normTool, data)) continue;
+    const toolArguments = GENUI_VIZ_TOOLS.has(normTool)
+      ? JSON.stringify(data)
+      : JSON.stringify(step.args ?? {});
     const rendered = renderToolCall({
       toolCall: {
         id: key,
         type: "function",
         function: {
           name: normTool,
-          arguments: JSON.stringify(step.args ?? {}),
+          arguments: toolArguments,
         },
       },
       toolMessage: {

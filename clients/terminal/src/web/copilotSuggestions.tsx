@@ -250,6 +250,27 @@ export function buildFollowUpSuggestions(opts: {
       );
       return out.slice(0, 3);
     }
+    case "viz_kpi":
+    case "viz_chart":
+      return vi
+        ? [
+            { title: "So sánh bằng bảng", message: "Trình bày lại dữ liệu này dưới dạng bảng so sánh chi tiết." },
+            { title: "Điểm cần ưu tiên", message: "Từ các số liệu trên, đâu là 3 việc cần ưu tiên ngay?" },
+          ]
+        : [
+            { title: "View as comparison table", message: "Present this data as a detailed comparison table." },
+            { title: "Top priorities", message: "Based on these metrics, what are the top 3 priorities right now?" },
+          ];
+    case "viz_table":
+      return vi
+        ? [
+            { title: "Vẽ biểu đồ trực quan", message: "Vẽ biểu đồ trực quan từ các số liệu trong bảng trên." },
+            { title: "Tóm tắt điểm nổi bật", message: "Tóm tắt 3 nhận xét quan trọng nhất từ bảng so sánh trên." },
+          ]
+        : [
+            { title: "Visualize as chart", message: "Plot the key numbers from this table as a chart." },
+            { title: "Key takeaways", message: "Summarize the top 3 takeaways from this comparison table." },
+          ];
     case "ui_navigation":
     default:
       return [];

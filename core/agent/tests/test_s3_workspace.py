@@ -911,9 +911,10 @@ def test_bedrock_workspace_isolates_user_message_from_english_preamble_and_prese
     assert any(e.get("type") == "done" and e.get("ok") is True for e in events)
     req1 = seen_requests[0]
     assert req1["messages"][-1]["content"] == [{"text": "bạn có thể giúp gì cho tôi ?"}]
-    assert len(req1["system"]) == 1
-    assert "EXACT same language" in req1["system"][0]["text"]
-    assert "without calling list_wiki/search_wiki" in req1["system"][0]["text"].lower()
+    sys_texts_1 = [b["text"] for b in req1["system"] if "text" in b]
+    assert len(sys_texts_1) == 1
+    assert "EXACT same language" in sys_texts_1[0]
+    assert "without calling list_wiki/search_wiki" in sys_texts_1[0].lower()
 
     # Caller-supplied grounding before the sentinel is preserved in a secondary system block,
     # while the worker's Claude-Code preambles stay stripped and the user turn stays pure Vietnamese.
@@ -927,10 +928,11 @@ def test_bedrock_workspace_isolates_user_message_from_english_preamble_and_prese
     list(harness.run_turn(pdir, grounded_prompt, allowed_tools=("Read",), model="amazon.nova-lite-v1:0"))
     req2 = seen_requests[1]
     assert req2["messages"][-1]["content"] == [{"text": "tóm tắt cuộc họp này giúp tôi"}]
-    assert len(req2["system"]) == 2
-    assert "Sprint review tuần 4: chốt release Staging" in req2["system"][1]["text"]
-    assert "Always use ABSOLUTE paths" not in req2["system"][1]["text"]
-    assert "Referencing knowledge" not in req2["system"][1]["text"]
+    sys_texts_2 = [b["text"] for b in req2["system"] if "text" in b]
+    assert len(sys_texts_2) == 2
+    assert "Sprint review tuần 4: chốt release Staging" in sys_texts_2[1]
+    assert "Always use ABSOLUTE paths" not in sys_texts_2[1]
+    assert "Referencing knowledge" not in sys_texts_2[1]
 
 
 def test_run_harness_turn_commits_system_mount_silently_without_workspace_updated_badge(tmp_path, monkeypatch):
