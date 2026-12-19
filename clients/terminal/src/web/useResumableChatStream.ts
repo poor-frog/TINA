@@ -28,7 +28,12 @@ import {
   type InflightAskTurn,
 } from "./askSessionPersistence";
 import { chatStreamTimeoutMessage } from "./chatComposerUtils";
-import { hasReadyTinaAgent, runTinaCopilotTurn, useOptionalCopilotKit } from "./TinaCopilotProvider";
+import {
+  hasReadyTinaAgent,
+  runTinaCopilotTurn,
+  useOptionalCopilotKit,
+  useTinaUiStateRef,
+} from "./TinaCopilotProvider";
 
 /** Safely backfill GenUI `.data` onto resumed `toolSteps` from persisted `sessionHistory`.
  *  Requires overlapping `callId`s when present (or matching tool-name prefix otherwise) so a
@@ -161,6 +166,7 @@ export function useResumableChatStream<TMessage extends ResumableChatMessage>(
   const copilotCtx = useOptionalCopilotKit();
   const copilotCtxRef = useRef(copilotCtx);
   copilotCtxRef.current = copilotCtx;
+  const uiStateSnapshotRef = useTinaUiStateRef();
 
   const optionsRef = useRef(options);
   optionsRef.current = options;
@@ -302,12 +308,20 @@ export function useResumableChatStream<TMessage extends ResumableChatMessage>(
     };
 
     try {
+      const uiState = uiStateSnapshotRef.current;
+      const mergedContext =
+        context || uiState
+          ? {
+              ...(context ?? {}),
+              ...(uiState && !context?.ui_state ? { ui_state: uiState } : {}),
+            }
+          : undefined;
       const streamReq = {
         prompt,
         session,
         active,
         ...(research !== undefined ? { research } : {}),
-        context,
+        ...(mergedContext ? { context: mergedContext } : {}),
       };
       const streamCallbacks: ChatStreamCallbacks = {
           onTurnStart: (turnId) => {

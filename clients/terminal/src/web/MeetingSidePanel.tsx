@@ -12,6 +12,7 @@ import { wikiAnswerIdFromSearch } from "../app/meetingRoute";
 import { WebIcon } from "./Icons";
 import { AgentActivitySteps } from "./AgentActivitySteps";
 import { ToolStepGenUiCards } from "./TinaCopilotProvider";
+import { CopilotFollowUpBar } from "./copilotSuggestions";
 import { SourcesBar } from "./SourcesBar";
 import { LucianThinkingText } from "./lucian/LucianThinkingText";
 import { LucianToolApprovalCard } from "./lucian/LucianToolApprovalCard";
@@ -2393,6 +2394,15 @@ export function MeetingSidePanel({
                       </div>
                     )}
                   </div>
+                )}
+
+                {messages.length > 0 && (
+                  <CopilotFollowUpBar
+                    messages={messages}
+                    disabled={busy}
+                    variant={expanded ? "expanded" : "default"}
+                    onSelect={(promptText) => void sendPrompt(promptText)}
+                  />
                 )}
 
                 <form className={styles.composer} onSubmit={handleSubmit}>

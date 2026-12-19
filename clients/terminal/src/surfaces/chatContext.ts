@@ -9,6 +9,16 @@
  */
 import type { ActiveTab } from "../workbench/layout";
 import type { MeetingMock } from "./meetingModel";
+import type { TinaUiStateSnapshot } from "./chatMeta";
+
+export {
+  TINA_UI_STATE_CONTEXT_DESC,
+  sanitizeUiStateSnapshot,
+  type TinaUiStateSnapshot,
+  type TinaUiStateView,
+  type TinaUiTaskStatusFilter,
+  type TinaUiTasksFilter,
+} from "./chatMeta";
 
 export type FocusPayload =
   | { kind: "meeting"; native_id: string; meeting_id?: string; platform?: string;
@@ -34,6 +44,7 @@ export interface ChatContext {
   surface?: { list?: string; tab?: { kind: string } };
   focus?: FocusPayload | null;
   include?: { schedule?: boolean };
+  ui_state?: TinaUiStateSnapshot;
 }
 
 /** The active tab → the focus payload skeleton (meeting enrichment happens in chat.tsx where

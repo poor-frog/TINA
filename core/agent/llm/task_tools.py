@@ -847,7 +847,7 @@ def execute_task_tool(
                     continue
                 with os.fdopen(fd, "wb") as stream:
                     stream.write(data)
-                return {
+                out: dict[str, Any] = {
                     "created": rel,
                     "workspace": slug,
                     "id": frontmatter["id"],
@@ -855,6 +855,13 @@ def execute_task_tool(
                     "status": status,
                     "bytes": len(data),
                 }
+                if priority:
+                    out["priority"] = priority
+                if assignee:
+                    out["assignee"] = assignee
+                if due:
+                    out["due"] = due
+                return out
         raise ValueError("Unable to allocate unique task filename; please retry.")
 
     # update_task
@@ -966,7 +973,7 @@ def execute_task_tool(
                 or "open"
             )
             current_status = _STATUS_ALIASES.get(raw_cur, raw_cur)
-            return {
+            out_upd: dict[str, Any] = {
                 "updated": rel,
                 "workspace": slug,
                 "id": str(fm["id"]),
@@ -975,5 +982,15 @@ def execute_task_tool(
                 "changed_fields": changed_fields,
                 "bytes": len(data),
             }
+            cur_prio = _sanitize_line(fm.get("priority"), max_len=24).lower()
+            cur_assignee = _sanitize_line(fm.get("assignee") or fm.get("owner"), max_len=MAX_TASK_ASSIGNEE_LEN)
+            cur_due = _sanitize_line(fm.get("due") or fm.get("due_date"), max_len=MAX_TASK_DUE_LEN)
+            if cur_prio:
+                out_upd["priority"] = cur_prio
+            if cur_assignee:
+                out_upd["assignee"] = cur_assignee
+            if cur_due:
+                out_upd["due"] = cur_due
+            return out_upd
     except FileNotFoundError as exc:
         raise ValueError(f"Task file not found: {rel}") from exc

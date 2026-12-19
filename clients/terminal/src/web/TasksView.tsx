@@ -1,5 +1,6 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { usePublishTinaUiState } from "./TinaCopilotProvider";
 import { WebIcon } from "./Icons";
 import { LucianSlidingTabs } from "./lucian/LucianSlidingTabs";
 import { LucianSkeletonList } from "./lucian/LucianSkeletonCard";
@@ -157,6 +158,17 @@ export function TasksView({
   const selectedButtonRef = useRef<HTMLButtonElement | null>(null);
   const writeInProgress = useRef(false);
   const [query, setQuery] = useState("");
+  const tasksUiState = useMemo(
+    () => ({
+      tasks_filter: {
+        status: filter,
+        workspace: workspace === "" ? "personal" : workspace,
+        ...(query.trim() ? { search: query.trim() } : {}),
+      },
+    }),
+    [filter, query, workspace],
+  );
+  usePublishTinaUiState("tasks", tasksUiState);
   const [loading, setLoading] = useState(true);
   const [syncingMeetings, setSyncingMeetings] = useState(false);
   const [togglingKey, setTogglingKey] = useState<string | null>(null);
@@ -470,7 +482,16 @@ export function TasksView({
           commit: false,
           commit_message: `${nextDone ? "Complete" : "Reopen"} task ${target.title}`,
         });
-        window.dispatchEvent(new CustomEvent("tina:tasks-changed", { detail: { source: "tasks-view" } }));
+        window.dispatchEvent(
+          new CustomEvent("tina:tasks-changed", {
+            detail: {
+              source: "tasks-view",
+              path: target.path,
+              workspace: targetSlug || "personal",
+              done: nextDone,
+            },
+          }),
+        );
         if (!mountedRef.current || activeWorkspaceRef.current !== reqWorkspace) return;
         loadVersion.current += 1;
         setTasks((cur) => cur.map((t) => (t.key === taskKey ? { ...t, state: nextState, done: nextDone } : t)));
@@ -516,15 +537,24 @@ export function TasksView({
           commit: false,
           commit_message: commitMessage,
         });
-        window.dispatchEvent(new CustomEvent("tina:tasks-changed", { detail: { source: "tasks-view" } }));
-        if (!mountedRef.current || activeWorkspaceRef.current !== reqWorkspace) return true;
-        loadVersion.current += 1;
         const updated = parseWorkspaceTaskFile(task.path, patched, meetingsByIdRef.current, {
           slug: task.workspaceSlug,
           label: task.workspaceLabel,
           kind: task.workspaceKind,
           writable: task.workspaceWritable,
         });
+        window.dispatchEvent(
+          new CustomEvent("tina:tasks-changed", {
+            detail: {
+              source: "tasks-view",
+              path: task.path,
+              workspace: targetSlug || "personal",
+              done: updated.done,
+            },
+          }),
+        );
+        if (!mountedRef.current || activeWorkspaceRef.current !== reqWorkspace) return true;
+        loadVersion.current += 1;
         setTasks((cur) => cur.map((item) => (item.key === task.key ? updated : item)));
         if (toastMessage) emitWebToast(toastMessage);
         return true;
@@ -854,15 +884,24 @@ export function TasksView({
         commit: false,
         commit_message: `Update task ${cleanTitle.slice(0, 120)}`,
       });
-      window.dispatchEvent(new CustomEvent("tina:tasks-changed", { detail: { source: "tasks-view" } }));
-      if (!mountedRef.current || activeWorkspaceRef.current !== reqWorkspace) return;
-      loadVersion.current += 1;
       const updated = parseWorkspaceTaskFile(task.path, patched, meetingsByIdRef.current, {
         slug: task.workspaceSlug,
         label: task.workspaceLabel,
         kind: task.workspaceKind,
         writable: task.workspaceWritable,
       });
+      window.dispatchEvent(
+        new CustomEvent("tina:tasks-changed", {
+          detail: {
+            source: "tasks-view",
+            path: task.path,
+            workspace: targetSlug || "personal",
+            done: updated.done,
+          },
+        }),
+      );
+      if (!mountedRef.current || activeWorkspaceRef.current !== reqWorkspace) return;
+      loadVersion.current += 1;
       setTasks((cur) => cur.map((item) => (item.key === task.key ? updated : item)));
       setEditingKey(null);
       emitWebToast({ message: `Saved “${updated.title}”`, tone: "success" });
@@ -894,7 +933,16 @@ export function TasksView({
         expected_sha256: doc.sha256,
         ...(targetSlug ? { slug: targetSlug } : {}),
       });
-      window.dispatchEvent(new CustomEvent("tina:tasks-changed", { detail: { source: "tasks-view" } }));
+      window.dispatchEvent(
+        new CustomEvent("tina:tasks-changed", {
+          detail: {
+            source: "tasks-view",
+            path: task.path,
+            workspace: targetSlug || "personal",
+            deleted: true,
+          },
+        }),
+      );
       if (!mountedRef.current || activeWorkspaceRef.current !== reqWorkspace) return;
       loadVersion.current += 1;
       setTasks((cur) => {

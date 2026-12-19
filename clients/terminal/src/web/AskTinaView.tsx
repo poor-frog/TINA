@@ -8,6 +8,7 @@ import { WebIcon } from "./Icons";
 import { RoutineCreateDialog } from "./RoutineCreateDialog";
 import { AgentActivitySteps } from "./AgentActivitySteps";
 import { ToolStepGenUiCards } from "./TinaCopilotProvider";
+import { CopilotFollowUpBar } from "./copilotSuggestions";
 import {
   ArtifactCard,
   ArtifactPane,
@@ -2900,6 +2901,13 @@ export function AskTinaView({
               </span>
             </button>
           )}
+          <CopilotFollowUpBar
+            messages={messages}
+            active={Boolean(isActive)}
+            disabled={busy}
+            variant="ask"
+            onSelect={(promptText) => void sendMessage(promptText)}
+          />
           <PromptQueueBar
             items={queuedPrompts}
             busy={busy}

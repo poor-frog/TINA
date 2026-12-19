@@ -9,7 +9,13 @@
 import { AbstractAgent, type BaseEvent, EventType, type RunAgentInput } from "@ag-ui/client";
 import { Observable } from "rxjs";
 import type { ChatContext } from "./chatContext";
-import { normalizeUiToolName, TINA_TOOL_RESULT_SENTINEL } from "./chatMeta";
+import {
+  normalizeUiToolName,
+  sanitizeUiStateSnapshot,
+  TINA_TOOL_RESULT_SENTINEL,
+  TINA_UI_STATE_CONTEXT_DESC,
+  type TinaUiStateSnapshot,
+} from "./chatMeta";
 import { streamChatTurn } from "./chatStream";
 
 function normalizeToolName(raw: string): string {
@@ -35,6 +41,29 @@ function extractLastUserPrompt(messages: RunAgentInput["messages"]): string {
     }
   }
   return "";
+}
+
+const MAX_AGENT_CONTEXT_BYTES = 4096;
+
+/** Extract ONLY TINA's schema-validated read-only UI state entry from CopilotKit `input.context`.
+ *  Arbitrary descriptions/values from untrusted callers are dropped to prevent prompt injection. */
+function extractUiStateFromAgentContext(rawContext: RunAgentInput["context"]): TinaUiStateSnapshot | undefined {
+  if (!Array.isArray(rawContext)) return undefined;
+  for (let i = rawContext.length - 1; i >= 0; i -= 1) {
+    const entry = rawContext[i];
+    if (!entry || typeof entry !== "object") continue;
+    if ((entry as { description?: unknown }).description !== TINA_UI_STATE_CONTEXT_DESC) continue;
+    const rawVal = (entry as { value?: unknown }).value;
+    if (typeof rawVal !== "string" || !rawVal || rawVal.length > MAX_AGENT_CONTEXT_BYTES) continue;
+    try {
+      const parsed = JSON.parse(rawVal);
+      const valid = sanitizeUiStateSnapshot(parsed);
+      if (valid) return valid;
+    } catch {
+      continue;
+    }
+  }
+  return undefined;
 }
 
 function extractForwarded(raw: unknown): {
@@ -123,6 +152,16 @@ export class TinaAgUiAgent extends AbstractAgent {
       const runId = input.runId || `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
       const prompt = extractLastUserPrompt(input.messages);
       const forwarded = extractForwarded(input.forwardedProps);
+      const agentUiState = extractUiStateFromAgentContext(input.context);
+      const forwardedUiState = sanitizeUiStateSnapshot(forwarded.context?.ui_state);
+      const resolvedUiState = agentUiState ?? forwardedUiState;
+      const mergedContext: ChatContext | undefined =
+        forwarded.context || resolvedUiState
+          ? {
+              ...(forwarded.context ?? {}),
+              ...(resolvedUiState ? { ui_state: resolvedUiState } : {}),
+            }
+          : undefined;
 
       const ctrl = new AbortController();
       this.activeAbort = ctrl;
@@ -227,7 +266,7 @@ export class TinaAgUiAgent extends AbstractAgent {
           session: threadId,
           active: forwarded.active,
           research: forwarded.research,
-          context: forwarded.context,
+          context: mergedContext,
         },
         {
           onTurnStart: (turnId) => {

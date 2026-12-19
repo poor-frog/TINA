@@ -14,7 +14,13 @@ import {
   hasReadyTinaAgent,
   runTinaCopilotTurn,
   useOptionalCopilotKit,
+  useTinaUiStateRef,
 } from "./TinaCopilotProvider";
+import {
+  CopilotFollowUpBar,
+  buildFollowUpSuggestions,
+  extractLastToolUiPayload,
+} from "./copilotSuggestions";
 import { mergeResumedToolSteps } from "./useResumableChatStream";
 import { WorkspaceCommitCard } from "./WorkspaceCommitCard";
 import { LucianThinkingText } from "./lucian/LucianThinkingText";
@@ -223,6 +229,7 @@ export function KnowledgeCopilotDrawer({
   const copilotCtx = useOptionalCopilotKit();
   const copilotCtxRef = useRef(copilotCtx);
   copilotCtxRef.current = copilotCtx;
+  const uiStateSnapshotRef = useTinaUiStateRef();
   const [session, setSession] = useState<string>(() => readScopedSession(scope) ?? makeSessionId(slug));
   const sessionRef = useRef(session);
   sessionRef.current = session;
@@ -395,12 +402,20 @@ export function KnowledgeCopilotDrawer({
       };
 
       try {
+        const uiState = uiStateSnapshotRef.current;
+        const mergedContext =
+          context || uiState
+            ? {
+                ...(context ?? {}),
+                ...(uiState && !context?.ui_state ? { ui_state: uiState } : {}),
+              }
+            : undefined;
         const streamReq = {
           prompt,
           session: sessionId,
           active,
           research,
-          context,
+          ...(mergedContext ? { context: mergedContext } : {}),
         };
         const streamCallbacks: ChatStreamCallbacks = {
             onTurnStart: (turnId) => {
@@ -1141,6 +1156,15 @@ export function KnowledgeCopilotDrawer({
     submitCopilot();
   };
 
+  const hasContextualFollowUps = useMemo(
+    () =>
+      buildFollowUpSuggestions({
+        lastPayload: extractLastToolUiPayload(messages),
+        isReadOnly,
+      }).length > 0,
+    [isReadOnly, messages],
+  );
+
   const lastMessageId = messages[messages.length - 1]?.id;
   const { copilotArtifacts, copilotArtifactList } = useMemo(() => {
     const map = new Map<string, AskArtifact>();
@@ -1480,7 +1504,7 @@ export function KnowledgeCopilotDrawer({
       </div>
 
       <div className={styles.copilotDock}>
-        {messages.length > 0 && (
+        {messages.length > 0 && !hasContextualFollowUps && (
           <div className={styles.copilotQuickStrip} role="group" aria-label="Quick follow-up prompts">
             {quickPrompts.map((item) => (
               <button
@@ -1495,6 +1519,17 @@ export function KnowledgeCopilotDrawer({
               </button>
             ))}
           </div>
+        )}
+
+        {messages.length > 0 && hasContextualFollowUps && (
+          <CopilotFollowUpBar
+            messages={messages}
+            active={open}
+            disabled={busy}
+            isReadOnly={isReadOnly}
+            variant="dock"
+            onSelect={(promptText) => void sendPrompt(promptText)}
+          />
         )}
 
         <form className={styles.copilotComposer} onSubmit={handleSubmit}>

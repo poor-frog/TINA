@@ -6,10 +6,12 @@
  *  CopilotKit's Streamdown/Lit/KaTeX UI bundle and default stylesheet are never pulled into TINA. */
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useMemo,
   useRef,
+  useState,
   type ReactElement,
   type ReactNode,
 } from "react";
@@ -23,9 +25,15 @@ import {
 } from "@copilotkit/react-core/v2/context";
 import {
   CopilotChatConfigurationProvider,
+  useAgentContext,
   useRenderToolCall,
   type ReactToolCallRenderer,
 } from "@copilotkit/react-core/v2/headless";
+import {
+  TINA_UI_STATE_CONTEXT_DESC,
+  sanitizeUiStateSnapshot,
+  type TinaUiStateSnapshot,
+} from "../surfaces/chatContext";
 import {
   GENUI_ALLOWED_TOOLS,
   TINA_TOOL_RESULT_SENTINEL,
@@ -55,6 +63,74 @@ const GENUI_TOOL_NAMES = Array.from(GENUI_ALLOWED_TOOLS);
 
 const CopilotEnabledContext = createContext<boolean>(false);
 const ToolCardMutationContext = createContext<(() => void) | undefined>(undefined);
+
+interface UiStateActionsValue {
+  snapshotRef: { current: TinaUiStateSnapshot | null };
+  setPatch: (sourceId: string, patch: Partial<TinaUiStateSnapshot> | null) => void;
+}
+
+const UiStateActionsContext = createContext<UiStateActionsValue | null>(null);
+const UiStateValueContext = createContext<TinaUiStateSnapshot | null>(null);
+
+function mergeUiStatePatches(
+  patches: Record<string, Partial<TinaUiStateSnapshot>>,
+): TinaUiStateSnapshot | null {
+  const merged: Record<string, unknown> = {};
+  for (const key of ["shell", "knowledge", "tasks", ...Object.keys(patches).filter((k) => k !== "shell" && k !== "knowledge" && k !== "tasks")]) {
+    const p = patches[key];
+    if (!p) continue;
+    for (const [field, value] of Object.entries(p)) {
+      if (value !== undefined) merged[field] = value;
+    }
+  }
+  return sanitizeUiStateSnapshot(merged) ?? null;
+}
+
+function TinaUiContextPublisher({ snapshot }: { snapshot: TinaUiStateSnapshot }) {
+  useAgentContext({
+    description: TINA_UI_STATE_CONTEXT_DESC,
+    value: snapshot as unknown as Record<string, string | number | boolean | null>,
+  });
+  return null;
+}
+
+/** Publish a read-only UI state slice (view, active workspace/doc, tasks filter) into CopilotKit's
+ *  `useAgentContext("tina.ui_state.v1")` store and fallback ref. Automatically clears on unmount. */
+export function usePublishTinaUiState(
+  sourceId: string,
+  patch: Partial<TinaUiStateSnapshot> | null,
+): void {
+  const actions = useContext(UiStateActionsContext);
+  const serialized = useMemo(() => (patch ? JSON.stringify(patch) : ""), [patch]);
+  const latestPatchRef = useRef(patch);
+  latestPatchRef.current = patch;
+  useEffect(() => {
+    if (!actions) return;
+    actions.setPatch(sourceId, latestPatchRef.current);
+  }, [actions, sourceId, serialized]);
+  useEffect(() => {
+    if (!actions) return;
+    return () => actions.setPatch(sourceId, null);
+  }, [actions, sourceId]);
+}
+
+/** Read the latest validated `TinaUiStateSnapshot` reactively (for tests/UI) + via stable ref. */
+export function useTinaUiStateSnapshot(): {
+  snapshot: TinaUiStateSnapshot | null;
+  snapshotRef: { current: TinaUiStateSnapshot | null };
+} {
+  const actions = useContext(UiStateActionsContext);
+  const snapshot = useContext(UiStateValueContext);
+  const emptyRef = useRef<TinaUiStateSnapshot | null>(null);
+  return { snapshot, snapshotRef: actions?.snapshotRef ?? emptyRef };
+}
+
+/** Non-reactive ref reader for chat stream hooks (avoids re-rendering chat on unrelated view changes). */
+export function useTinaUiStateRef(): { current: TinaUiStateSnapshot | null } {
+  const actions = useContext(UiStateActionsContext);
+  const emptyRef = useRef<TinaUiStateSnapshot | null>(null);
+  return actions?.snapshotRef ?? emptyRef;
+}
 
 /** Quietly check whether CopilotKit has already discovered & registered TINA's runtime agent
  *  without invoking `copilotkit.getAgent("tina")` (which logs `console.warn` when absent). */
@@ -150,15 +226,42 @@ export function TinaCopilotProvider({
     }
   }, [enabled]);
 
+  const patchesRef = useRef<Record<string, Partial<TinaUiStateSnapshot>>>({});
+  const [uiSnapshot, setUiSnapshot] = useState<TinaUiStateSnapshot | null>(null);
+  const uiSnapshotRef = useRef<TinaUiStateSnapshot | null>(null);
+  uiSnapshotRef.current = uiSnapshot;
+  const setPatch = useCallback((sourceId: string, patch: Partial<TinaUiStateSnapshot> | null) => {
+    const nextPatches = { ...patchesRef.current };
+    if (patch) nextPatches[sourceId] = patch;
+    else delete nextPatches[sourceId];
+    patchesRef.current = nextPatches;
+    const merged = mergeUiStatePatches(nextPatches);
+    const prevKey = uiSnapshotRef.current ? JSON.stringify(uiSnapshotRef.current) : "";
+    const nextKey = merged ? JSON.stringify(merged) : "";
+    if (prevKey !== nextKey) {
+      uiSnapshotRef.current = merged;
+      setUiSnapshot(merged);
+    }
+  }, []);
+  const uiActionsValue = useMemo<UiStateActionsValue>(
+    () => ({ snapshotRef: uiSnapshotRef, setPatch }),
+    [setPatch],
+  );
+
   return (
     <CopilotEnabledContext.Provider value={enabled}>
-      <CopilotKitAgentIdContext.Provider value={TINA_AGENT_ID}>
-        <CopilotKitContext.Provider value={contextValue}>
-          <CopilotChatConfigurationProvider agentId={TINA_AGENT_ID}>
-            {children}
-          </CopilotChatConfigurationProvider>
-        </CopilotKitContext.Provider>
-      </CopilotKitAgentIdContext.Provider>
+      <UiStateActionsContext.Provider value={uiActionsValue}>
+        <UiStateValueContext.Provider value={uiSnapshot}>
+          <CopilotKitAgentIdContext.Provider value={TINA_AGENT_ID}>
+            <CopilotKitContext.Provider value={contextValue}>
+              <CopilotChatConfigurationProvider agentId={TINA_AGENT_ID}>
+                {enabled && uiSnapshot && <TinaUiContextPublisher snapshot={uiSnapshot} />}
+                {children}
+              </CopilotChatConfigurationProvider>
+            </CopilotKitContext.Provider>
+          </CopilotKitAgentIdContext.Provider>
+        </UiStateValueContext.Provider>
+      </UiStateActionsContext.Provider>
     </CopilotEnabledContext.Provider>
   );
 }

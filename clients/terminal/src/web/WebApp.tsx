@@ -38,7 +38,16 @@ import {
   type OpenMeetingDetail,
   type OpenViewDetail,
 } from "../canvas/actions";
-import { TinaCopilotProvider } from "./TinaCopilotProvider";
+import { TinaCopilotProvider, usePublishTinaUiState } from "./TinaCopilotProvider";
+
+function TinaShellUiStateSync({
+  state,
+}: {
+  state: Parameters<typeof usePublishTinaUiState>[1];
+}) {
+  usePublishTinaUiState("shell", state);
+  return null;
+}
 import { invalidateDocLinkCaches, resolveDocRef } from "../ui-kit/docLinks";
 import { useWebIdentity } from "./useWebIdentity";
 import { WebSidebar, type WebNavView } from "./Sidebar";
@@ -149,6 +158,16 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
   const [homeAskMode, setHomeAskMode] = useState<"floating" | "docked" | "minimized" | null>(null);
   const homeAskOpen = view === "home" && !meetOnly && (homeAskMode === "floating" || homeAskMode === "docked");
   const askVisible = view === "ask" || homeAskOpen;
+
+  const shellUiState = useMemo(
+    () => ({
+      view,
+      ...(view === "meeting" && activeMeetingId && /^[1-9]\d*$/.test(activeMeetingId)
+        ? { active_meeting_id: Number(activeMeetingId) }
+        : {}),
+    }),
+    [activeMeetingId, view],
+  );
 
   useEffect(() => {
     if (view === "ask") setHasVisitedAsk(true);
@@ -403,6 +422,7 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
   return (
     <ServicesProvider container={webContainer}>
       <TinaCopilotProvider enabled={!meetOnly}>
+      <TinaShellUiStateSync state={meetOnly ? null : shellUiState} />
       <div className="tina-web">
         <div className="tina-web-shell">
           <WebSidebar

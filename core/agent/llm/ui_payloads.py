@@ -33,24 +33,44 @@ _MAX_ACTION_ID_LEN = 160
 # servers (e.g. mcp__evil__list_tasks or mcp__tina-reach__*) cannot spoof trusted GenUI cards.
 _MCP_WS_PREFIX_RE = re.compile(r"\Amcp__tina[_-]workspace__")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u0085\u2028\u2029]+")
-_SAFE_TASK_PATH_RE = re.compile(r"\Akg/entities/task/(?!(?i:index|log)\.md\Z)(?!\.)[^/\\]+\.md\Z")
+_SAFE_TASK_PATH_RE = re.compile(r"\Akg/entities/task/(?!(?i:index|log)\.md\Z)(?!\.)[^\x00-\x1f\x7f/\\]+\.md\Z")
+_DONE_TASK_STATUSES = frozenset({"done", "completed", "accepted"})
+
+
+def _is_safe_task_path(raw: str) -> bool:
+    if not raw or not _SAFE_TASK_PATH_RE.fullmatch(raw):
+        return False
+    try:
+        _validate_nav_entity_path(raw)
+    except ValueError:
+        return False
+    return True
 
 _TOOL_TO_KIND: dict[str, str] = {
     "list_tasks": "task_list",
+    "create_task": "task_mutation",
+    "update_task": "task_mutation",
+    "list_meetings": "meeting_list",
     "get_transcript_window": "transcript_window",
     "search_transcript": "transcript_hits",
     "get_meeting_summary": "meeting_action_items",
     "sync_meeting_tasks": "meeting_sync_result",
+    "list_entities": "entity_list",
+    "get_backlinks": "backlink_list",
     "open_ui": "ui_navigation",
 }
 
 _ALLOWED_TOOLS = frozenset(_TOOL_TO_KIND)
 
 _MAX_TASKS = 25
+_MAX_MEETINGS = 12
+_MAX_ENTITIES = 20
+_MAX_BACKLINKS = 15
 _MAX_SEGMENTS = 20
 _MAX_HITS = 15
 _MAX_ACTION_ITEMS = 12
 _MAX_CREATED = 12
+_TASK_MUTATION_FIELDS = frozenset({"title", "status", "assignee", "due", "priority", "notes"})
 
 
 def normalize_ui_tool_name(raw: Any) -> str:
@@ -176,23 +196,28 @@ def _fit_list_payload(payload: dict[str, Any], *list_keys: str) -> Optional[dict
 
 
 def _project_task_list(parsed: dict[str, Any], secrets: tuple[str, ...]) -> Optional[dict[str, Any]]:
-    raw_tasks = parsed.get("tasks")
+    raw_tasks = parsed.get("tasks") if isinstance(parsed.get("tasks"), list) else parsed.get("items")
     if not isinstance(raw_tasks, list):
         return None
     items: list[dict[str, Any]] = []
     for row in raw_tasks[:_MAX_TASKS]:
         if not isinstance(row, dict):
             continue
-        path = _clean_str(row.get("path"), secrets, max_len=240)
-        if not _SAFE_TASK_PATH_RE.match(path):
+        raw_path = row.get("path")
+        if not isinstance(raw_path, str):
+            continue
+        path = redact_secrets(raw_path, secrets) if secrets else raw_path
+        if not _is_safe_task_path(path):
             continue
         title = _clean_str(row.get("title"), secrets, max_len=200)
         if not title:
             continue
         task_id = _clean_str(row.get("id"), secrets, max_len=160) or path
-        workspace = _clean_str(row.get("workspace"), secrets, max_len=120) or "personal"
+        workspace = _clean_workspace_slug(row.get("workspace") or "personal", secrets)
+        if not workspace:
+            continue
         status = _clean_str(row.get("status"), secrets, max_len=32).lower() or "open"
-        done = row.get("done") is True or status in ("done", "completed", "accepted")
+        done = row.get("done") is True or status in _DONE_TASK_STATUSES
         entry: dict[str, Any] = {
             "id": task_id,
             "path": path,
@@ -219,8 +244,10 @@ def _project_task_list(parsed: dict[str, Any], secrets: tuple[str, ...]) -> Opti
 
     total = _clean_nonneg_int(parsed.get("total_matched"))
     if total is None:
+        total = _clean_nonneg_int(parsed.get("total"))
+    if total is None:
         total = len(raw_tasks)
-    workspace = _clean_str(parsed.get("workspace"), secrets, max_len=120) or "*"
+    workspace = _clean_workspace_slug(parsed.get("workspace") or "*", secrets, allow_wildcard=True) or "*"
     truncated = bool(parsed.get("truncated")) or len(raw_tasks) > _MAX_TASKS
     payload: dict[str, Any] = {
         "kind": "task_list",
@@ -518,6 +545,284 @@ def _project_ui_navigation(parsed: dict[str, Any], secrets: tuple[str, ...]) -> 
         return None
 
 
+def _clean_workspace_slug(raw: Any, secrets: tuple[str, ...], *, allow_wildcard: bool = False) -> Optional[str]:
+    if not isinstance(raw, str):
+        return None
+    val = redact_secrets(raw, secrets).strip() if secrets else raw.strip()
+    if not val:
+        return "personal"
+    if allow_wildcard and val == "*":
+        return "*"
+    if val.lower() == "personal":
+        return "personal"
+    try:
+        return _validate_nav_slug(val) or "personal"
+    except ValueError:
+        return None
+
+
+def _project_meeting_list(parsed: dict[str, Any], secrets: tuple[str, ...]) -> Optional[dict[str, Any]]:
+    raw_items = parsed.get("meetings") if isinstance(parsed.get("meetings"), list) else parsed.get("items")
+    if not isinstance(raw_items, list):
+        return None
+    items: list[dict[str, Any]] = []
+    for row in raw_items[:_MAX_MEETINGS]:
+        if not isinstance(row, dict):
+            continue
+        mid = _clean_pos_int(row.get("meeting_id"))
+        if mid is None:
+            continue
+        title = _clean_str(row.get("title"), secrets, max_len=140) or f"Meeting #{mid}"
+        status = _clean_str(row.get("status"), secrets, max_len=32).lower() or "unknown"
+        platform = _clean_str(row.get("platform"), secrets, max_len=32).lower() or "unknown"
+        rec: dict[str, Any] = {
+            "meeting_id": mid,
+            "title": title,
+            "status": status,
+            "platform": platform,
+            "shared": bool(row.get("shared")),
+            "has_summary": bool(row.get("has_summary")),
+            "action_item_count": _clean_nonneg_int(row.get("action_item_count")) or 0,
+            "decision_count": _clean_nonneg_int(row.get("decision_count")) or 0,
+        }
+        sched = _clean_str(row.get("scheduled_at"), secrets, max_len=40)
+        start = _clean_str(row.get("start_time"), secrets, max_len=40)
+        if sched:
+            rec["scheduled_at"] = sched
+        if start:
+            rec["start_time"] = start
+        raw_ws = row.get("workspace_id")
+        if isinstance(raw_ws, str) and raw_ws.strip():
+            ws_slug = _clean_workspace_slug(raw_ws, secrets)
+            if ws_slug and ws_slug != "personal":
+                rec["workspace_id"] = ws_slug
+        preview = _clean_str(row.get("summary_preview"), secrets, max_len=180)
+        if preview:
+            rec["summary_preview"] = preview
+        items.append(rec)
+    total = _clean_nonneg_int(parsed.get("total_matched"))
+    if total is None:
+        total = _clean_nonneg_int(parsed.get("total"))
+    if total is None:
+        total = len(raw_items)
+    payload: dict[str, Any] = {
+        "kind": "meeting_list",
+        "version": UI_PAYLOAD_VERSION,
+        "total": max(total, len(items)),
+        "truncated": bool(parsed.get("truncated")) or len(raw_items) > len(items),
+        "items": items,
+    }
+    return _fit_list_payload(payload, "items")
+
+
+def _project_task_mutation(
+    parsed: dict[str, Any],
+    secrets: tuple[str, ...],
+    *,
+    default_action: str = "",
+) -> Optional[dict[str, Any]]:
+    raw_action = _clean_str(parsed.get("action"), secrets, max_len=16).lower()
+    if default_action == "created":
+        if isinstance(parsed.get("created"), str) and parsed["created"]:
+            action = "created"
+            raw_path = parsed["created"]
+        elif raw_action == "created" and isinstance(parsed.get("path"), str):
+            action = "created"
+            raw_path = parsed["path"]
+        else:
+            return None
+    elif default_action == "updated":
+        if isinstance(parsed.get("updated"), str) and parsed["updated"]:
+            action = "updated"
+            raw_path = parsed["updated"]
+        elif raw_action == "updated" and isinstance(parsed.get("path"), str):
+            action = "updated"
+            raw_path = parsed["path"]
+        else:
+            return None
+    elif isinstance(parsed.get("created"), str) and parsed["created"]:
+        action = "created"
+        raw_path = parsed["created"]
+    elif isinstance(parsed.get("updated"), str) and parsed["updated"]:
+        action = "updated"
+        raw_path = parsed["updated"]
+    elif raw_action in ("created", "updated") and isinstance(parsed.get("path"), str):
+        action = raw_action
+        raw_path = parsed["path"]
+    else:
+        return None
+    redacted_path = redact_secrets(raw_path, secrets) if secrets else raw_path
+    if not _is_safe_task_path(redacted_path):
+        return None
+    workspace = _clean_workspace_slug(parsed.get("workspace") or "personal", secrets)
+    if not workspace:
+        return None
+    title = _clean_str(parsed.get("title"), secrets, max_len=160)
+    if not title:
+        return None
+    status = _clean_str(parsed.get("status"), secrets, max_len=32).lower() or "open"
+    done = parsed.get("done") is True or status in _DONE_TASK_STATUSES
+    task_id = _clean_str(parsed.get("id"), secrets, max_len=120) or redacted_path.rsplit("/", 1)[-1][:-3]
+    payload: dict[str, Any] = {
+        "kind": "task_mutation",
+        "version": UI_PAYLOAD_VERSION,
+        "action": action,
+        "workspace": workspace,
+        "path": redacted_path,
+        "id": task_id,
+        "title": title,
+        "status": "done" if done else status,
+        "done": done,
+    }
+    priority = _clean_str(parsed.get("priority"), secrets, max_len=24).lower()
+    assignee = _clean_str(parsed.get("assignee"), secrets, max_len=80)
+    due = _clean_str(parsed.get("due"), secrets, max_len=40)
+    if priority:
+        payload["priority"] = priority
+    if assignee:
+        payload["assignee"] = assignee
+    if due:
+        payload["due"] = due
+    raw_changed = parsed.get("changed_fields")
+    if isinstance(raw_changed, list):
+        changed: list[str] = []
+        for field in raw_changed[:8]:
+            fname = _clean_str(field, secrets, max_len=24).lower()
+            if fname in _TASK_MUTATION_FIELDS and fname not in changed:
+                changed.append(fname)
+        if changed:
+            payload["changed_fields"] = changed
+    try:
+        return payload if _serialized_size(payload) <= MAX_UI_PAYLOAD_BYTES else None
+    except (ValueError, TypeError):
+        return None
+
+
+def _project_entity_list(parsed: dict[str, Any], secrets: tuple[str, ...]) -> Optional[dict[str, Any]]:
+    raw_items = parsed.get("entities") if isinstance(parsed.get("entities"), list) else parsed.get("items")
+    if not isinstance(raw_items, list):
+        return None
+    workspace = _clean_workspace_slug(parsed.get("workspace") or "*", secrets, allow_wildcard=True)
+    if not workspace:
+        return None
+    items: list[dict[str, Any]] = []
+    for row in raw_items[:_MAX_ENTITIES]:
+        if not isinstance(row, dict):
+            continue
+        raw_path = row.get("path")
+        if not isinstance(raw_path, str):
+            continue
+        redacted_path = redact_secrets(raw_path, secrets) if secrets else raw_path
+        try:
+            safe_path = _validate_nav_entity_path(redacted_path)
+        except ValueError:
+            continue
+        row_ws = _clean_workspace_slug(row.get("workspace") or (workspace if workspace != "*" else "personal"), secrets)
+        if not row_ws:
+            continue
+        title = _clean_str(row.get("title"), secrets, max_len=120)
+        if not title:
+            continue
+        etype = _clean_str(row.get("type"), secrets, max_len=32).lower() or "entity"
+        eid = _clean_str(row.get("id"), secrets, max_len=120) or safe_path
+        rec: dict[str, Any] = {
+            "workspace": row_ws,
+            "path": safe_path,
+            "type": etype,
+            "id": eid,
+            "title": title,
+        }
+        raw_tags = row.get("tags")
+        if isinstance(raw_tags, list):
+            tags = [t for t in (_clean_str(x, secrets, max_len=40) for x in raw_tags[:6]) if t]
+            if tags:
+                rec["tags"] = tags
+        items.append(rec)
+    counts_by_type: dict[str, int] = {}
+    raw_counts = parsed.get("counts_by_type")
+    if isinstance(raw_counts, dict):
+        for k, v in list(raw_counts.items())[:12]:
+            ck = _clean_str(k, secrets, max_len=32).lower()
+            cv = _clean_nonneg_int(v)
+            if ck and cv is not None:
+                counts_by_type[ck] = cv
+    total = _clean_nonneg_int(parsed.get("total_matched"))
+    if total is None:
+        total = _clean_nonneg_int(parsed.get("total"))
+    if total is None:
+        total = len(raw_items)
+    payload: dict[str, Any] = {
+        "kind": "entity_list",
+        "version": UI_PAYLOAD_VERSION,
+        "workspace": workspace,
+        "total": max(total, len(items)),
+        "truncated": bool(parsed.get("truncated")) or len(raw_items) > len(items),
+        "counts_by_type": counts_by_type,
+        "items": items,
+    }
+    etype_filter = _clean_str(parsed.get("entity_type"), secrets, max_len=32).lower()
+    if etype_filter:
+        payload["entity_type"] = etype_filter
+    return _fit_list_payload(payload, "items")
+
+
+def _project_backlink_list(parsed: dict[str, Any], secrets: tuple[str, ...]) -> Optional[dict[str, Any]]:
+    raw_items = parsed.get("backlinks") if isinstance(parsed.get("backlinks"), list) else parsed.get("items")
+    if not isinstance(raw_items, list):
+        return None
+    target = _clean_str(parsed.get("target"), secrets, max_len=160)
+    if not target:
+        return None
+    workspace = _clean_workspace_slug(parsed.get("workspace") or "*", secrets, allow_wildcard=True)
+    if not workspace:
+        return None
+    items: list[dict[str, Any]] = []
+    for row in raw_items[:_MAX_BACKLINKS]:
+        if not isinstance(row, dict):
+            continue
+        raw_path = row.get("path")
+        if not isinstance(raw_path, str):
+            continue
+        redacted_path = redact_secrets(raw_path, secrets) if secrets else raw_path
+        try:
+            safe_path = _validate_nav_entity_path(redacted_path)
+        except ValueError:
+            continue
+        row_ws = _clean_workspace_slug(row.get("workspace") or (workspace if workspace != "*" else "personal"), secrets)
+        if not row_ws:
+            continue
+        title = _clean_str(row.get("title"), secrets, max_len=120) or safe_path
+        raw_links = row.get("links")
+        links = (
+            [lk for lk in (_clean_str(x, secrets, max_len=100) for x in raw_links[:5]) if lk]
+            if isinstance(raw_links, list)
+            else []
+        )
+        snippet = _clean_str(row.get("snippet"), secrets, max_len=220)
+        rec: dict[str, Any] = {
+            "workspace": row_ws,
+            "path": safe_path,
+            "title": title,
+            "links": links,
+        }
+        if snippet:
+            rec["snippet"] = snippet
+        items.append(rec)
+    total = _clean_nonneg_int(parsed.get("total"))
+    if total is None:
+        total = len(raw_items)
+    payload: dict[str, Any] = {
+        "kind": "backlink_list",
+        "version": UI_PAYLOAD_VERSION,
+        "target": target,
+        "workspace": workspace,
+        "total": max(total, len(items)),
+        "truncated": bool(parsed.get("truncated")) or len(raw_items) > len(items),
+        "items": items,
+    }
+    return _fit_list_payload(payload, "items")
+
+
 def project_tool_ui_data(
     tool_name: Any,
     raw_content: object,
@@ -533,6 +838,12 @@ def project_tool_ui_data(
     secret_tuple = tuple(dict.fromkeys(s for s in secrets if isinstance(s, str) and s))
     if norm == "list_tasks":
         return _project_task_list(parsed, secret_tuple)
+    if norm == "create_task":
+        return _project_task_mutation(parsed, secret_tuple, default_action="created")
+    if norm == "update_task":
+        return _project_task_mutation(parsed, secret_tuple, default_action="updated")
+    if norm == "list_meetings":
+        return _project_meeting_list(parsed, secret_tuple)
     if norm == "get_transcript_window":
         return _project_transcript_window(parsed, secret_tuple)
     if norm == "search_transcript":
@@ -541,6 +852,10 @@ def project_tool_ui_data(
         return _project_meeting_action_items(parsed, secret_tuple)
     if norm == "sync_meeting_tasks":
         return _project_meeting_sync_result(parsed, secret_tuple)
+    if norm == "list_entities":
+        return _project_entity_list(parsed, secret_tuple)
+    if norm == "get_backlinks":
+        return _project_backlink_list(parsed, secret_tuple)
     if norm == "open_ui":
         return _project_ui_navigation(parsed, secret_tuple)
     return None
@@ -587,8 +902,20 @@ def sanitize_stored_ui_data(
         return None
     secret_tuple = tuple(dict.fromkeys(s for s in secrets if isinstance(s, str) and s))
     try:
+        if norm == "list_tasks":
+            return _project_task_list(stored, secret_tuple)
         if norm == "open_ui":
             return _project_ui_navigation(stored, secret_tuple)
+        if norm == "list_meetings":
+            return _project_meeting_list(stored, secret_tuple)
+        if norm == "create_task":
+            return _project_task_mutation(stored, secret_tuple, default_action="created")
+        if norm == "update_task":
+            return _project_task_mutation(stored, secret_tuple, default_action="updated")
+        if norm == "list_entities":
+            return _project_entity_list(stored, secret_tuple)
+        if norm == "get_backlinks":
+            return _project_backlink_list(stored, secret_tuple)
         cleaned = _redact_stored_value(stored, secret_tuple, 0)
         if not isinstance(cleaned, dict) or _serialized_size(cleaned) > MAX_UI_PAYLOAD_BYTES:
             return None

@@ -119,12 +119,93 @@ export interface UiNavigationPayload {
   view?: UiNavigationView;
 }
 
+export interface UiMeetingListItem {
+  meeting_id: number;
+  title: string;
+  status: string;
+  platform: string;
+  shared: boolean;
+  has_summary: boolean;
+  action_item_count: number;
+  decision_count: number;
+  scheduled_at?: string;
+  start_time?: string;
+  workspace_id?: string;
+  summary_preview?: string;
+}
+
+export interface UiMeetingListPayload {
+  kind: "meeting_list";
+  version: 1;
+  total: number;
+  truncated: boolean;
+  items: UiMeetingListItem[];
+}
+
+export interface UiTaskMutationPayload {
+  kind: "task_mutation";
+  version: 1;
+  action: "created" | "updated";
+  workspace: string;
+  path: string;
+  id: string;
+  title: string;
+  status: string;
+  done: boolean;
+  priority?: string;
+  assignee?: string;
+  due?: string;
+  changed_fields?: string[];
+}
+
+export interface UiEntityListItem {
+  workspace: string;
+  path: string;
+  type: string;
+  id: string;
+  title: string;
+  tags?: string[];
+}
+
+export interface UiEntityListPayload {
+  kind: "entity_list";
+  version: 1;
+  workspace: string;
+  entity_type?: string;
+  total: number;
+  truncated: boolean;
+  counts_by_type: Record<string, number>;
+  items: UiEntityListItem[];
+}
+
+export interface UiBacklinkItem {
+  workspace: string;
+  path: string;
+  title: string;
+  links: string[];
+  snippet?: string;
+}
+
+export interface UiBacklinkListPayload {
+  kind: "backlink_list";
+  version: 1;
+  target: string;
+  workspace: string;
+  total: number;
+  truncated: boolean;
+  items: UiBacklinkItem[];
+}
+
 export type ToolUiPayload =
   | UiTaskListPayload
+  | UiTaskMutationPayload
+  | UiMeetingListPayload
   | UiTranscriptWindowPayload
   | UiTranscriptHitsPayload
   | UiMeetingActionItemsPayload
   | UiMeetingSyncResultPayload
+  | UiEntityListPayload
+  | UiBacklinkListPayload
   | UiNavigationPayload;
 
 export type ToolStepRecord = {
@@ -326,8 +407,9 @@ export function computeTurnTotalTokens(usage: ChatUsage | undefined, model?: str
   );
 }
 
-const SAFE_TASK_PATH_RE = /^kg\/entities\/task\/(?!\.)(?!(?:index|log)\.md$)[^/\\]+\.md$/;
+const SAFE_TASK_PATH_RE = /^kg\/entities\/task\/(?!\.)(?!(?:index|log)\.md$)[^\x00-\x1f\x7f/\\]+\.md$/;
 const SAFE_TASK_RESERVED_RE = /^kg\/entities\/task\/(?:index|log)\.md$/i;
+const DONE_TASK_STATUSES: ReadonlySet<string> = new Set(["done", "completed", "accepted"]);
 const MCP_WS_PREFIX_RE = /^mcp__tina[_-]workspace__/;
 const CTRL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u0085\u2028\u2029]+/g;
 
@@ -335,19 +417,29 @@ export const TINA_TOOL_RESULT_SENTINEL = "__tina_tool_result" as const;
 
 export const GENUI_ALLOWED_TOOLS: ReadonlySet<string> = new Set([
   "list_tasks",
+  "create_task",
+  "update_task",
+  "list_meetings",
   "get_transcript_window",
   "search_transcript",
   "get_meeting_summary",
   "sync_meeting_tasks",
+  "list_entities",
+  "get_backlinks",
   "open_ui",
 ]);
 
 export const GENUI_TOOL_EXPECTED_KIND: Readonly<Record<string, ToolUiPayload["kind"]>> = {
   list_tasks: "task_list",
+  create_task: "task_mutation",
+  update_task: "task_mutation",
+  list_meetings: "meeting_list",
   get_transcript_window: "transcript_window",
   search_transcript: "transcript_hits",
   get_meeting_summary: "meeting_action_items",
   sync_meeting_tasks: "meeting_sync_result",
+  list_entities: "entity_list",
+  get_backlinks: "backlink_list",
   open_ui: "ui_navigation",
 };
 
@@ -383,7 +475,12 @@ const UI_NAV_ALLOWED_ROOT_DIRS: ReadonlySet<string> = new Set([
 const UI_NAV_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$/;
 const UI_NAV_MAX_SEEK_MS = 86_400_000;
 
-function isSafeNavEntityPath(raw: string): boolean {
+export function isValidNavSlug(raw: string): boolean {
+  if (!raw) return false;
+  return UI_NAV_SLUG_RE.test(raw) && !UI_NAV_RESERVED_SLUGS.has(raw.toLowerCase()) && !/^\d+$/.test(raw);
+}
+
+export function isSafeNavEntityPath(raw: string): boolean {
   if (
     !raw ||
     raw.length > 240 ||
@@ -413,7 +510,7 @@ export function normalizeUiToolName(raw: string | undefined | null): string {
 }
 
 function isSafeTaskPath(path: string): boolean {
-  return SAFE_TASK_PATH_RE.test(path) && !SAFE_TASK_RESERVED_RE.test(path);
+  return SAFE_TASK_PATH_RE.test(path) && !SAFE_TASK_RESERVED_RE.test(path) && isSafeNavEntityPath(path);
 }
 
 function cleanUiStr(raw: unknown, maxLen: number): string {
@@ -627,6 +724,192 @@ export function sanitizeToolUiPayload(raw: unknown): ToolUiPayload | undefined {
     };
   }
 
+  if (r.kind === "meeting_list") {
+    if (!Array.isArray(r.items)) return undefined;
+    const items: UiMeetingListItem[] = [];
+    for (const entry of r.items.slice(0, 12)) {
+      if (!entry || typeof entry !== "object") continue;
+      const e = entry as Record<string, unknown>;
+      const mid = cleanPosInt(e.meeting_id);
+      if (!mid) continue;
+      const title = cleanUiStr(e.title, 140) || `Meeting #${mid}`;
+      const status = cleanUiStr(e.status, 32).toLowerCase() || "unknown";
+      const platform = cleanUiStr(e.platform, 32).toLowerCase() || "unknown";
+      const sched = cleanUiStr(e.scheduled_at, 40);
+      const start = cleanUiStr(e.start_time, 40);
+      const rawWs = cleanUiStr(e.workspace_id, 120);
+      const wsId = rawWs && rawWs.toLowerCase() !== "personal" && isValidNavSlug(rawWs) ? rawWs : undefined;
+      const preview = cleanUiStr(e.summary_preview, 180);
+      items.push({
+        meeting_id: mid,
+        title,
+        status,
+        platform,
+        shared: Boolean(e.shared),
+        has_summary: Boolean(e.has_summary),
+        action_item_count: cleanNonNegInt(e.action_item_count) ?? 0,
+        decision_count: cleanNonNegInt(e.decision_count) ?? 0,
+        ...(sched ? { scheduled_at: sched } : {}),
+        ...(start ? { start_time: start } : {}),
+        ...(wsId ? { workspace_id: wsId } : {}),
+        ...(preview ? { summary_preview: preview } : {}),
+      });
+    }
+    return {
+      kind: "meeting_list",
+      version: 1,
+      total: Math.max(cleanNonNegInt(r.total) ?? items.length, items.length),
+      truncated: Boolean(r.truncated),
+      items,
+    };
+  }
+
+  if (r.kind === "task_mutation") {
+    const action = cleanUiStr(r.action, 16).toLowerCase();
+    if (action !== "created" && action !== "updated") return undefined;
+    if (typeof r.path !== "string") return undefined;
+    const path = r.path;
+    if (!isSafeTaskPath(path)) return undefined;
+    const rawWs = cleanUiStr(r.workspace, 120) || "personal";
+    const workspace = rawWs.toLowerCase() === "personal" ? "personal" : isValidNavSlug(rawWs) ? rawWs : "";
+    if (!workspace) return undefined;
+    const title = cleanUiStr(r.title, 160);
+    if (!title) return undefined;
+    const status = cleanUiStr(r.status, 32).toLowerCase() || "open";
+    const done = typeof r.done === "boolean" ? r.done : DONE_TASK_STATUSES.has(status);
+    const id = cleanUiStr(r.id, 120) || path;
+    const priority = cleanUiStr(r.priority, 24).toLowerCase();
+    const assignee = cleanUiStr(r.assignee, 80);
+    const due = cleanUiStr(r.due, 40);
+    const allowedFields = new Set(["title", "status", "assignee", "due", "priority", "notes"]);
+    const changed = Array.isArray(r.changed_fields)
+      ? Array.from(
+          new Set(
+            r.changed_fields
+              .slice(0, 8)
+              .map((x) => cleanUiStr(x, 24).toLowerCase())
+              .filter((x) => allowedFields.has(x)),
+          ),
+        )
+      : [];
+    return {
+      kind: "task_mutation",
+      version: 1,
+      action,
+      workspace,
+      path,
+      id,
+      title,
+      status: done ? "done" : status,
+      done,
+      ...(priority ? { priority } : {}),
+      ...(assignee ? { assignee } : {}),
+      ...(due ? { due } : {}),
+      ...(changed.length > 0 ? { changed_fields: changed } : {}),
+    };
+  }
+
+  if (r.kind === "entity_list") {
+    if (!Array.isArray(r.items)) return undefined;
+    const rawWs = cleanUiStr(r.workspace, 120) || "*";
+    const workspace =
+      rawWs === "*" || rawWs.toLowerCase() === "personal"
+        ? rawWs.toLowerCase()
+        : isValidNavSlug(rawWs)
+          ? rawWs
+          : "";
+    if (!workspace) return undefined;
+    const items: UiEntityListItem[] = [];
+    for (const entry of r.items.slice(0, 20)) {
+      if (!entry || typeof entry !== "object") continue;
+      const e = entry as Record<string, unknown>;
+      if (typeof e.path !== "string" || !isSafeNavEntityPath(e.path)) continue;
+      const rawItemWs = cleanUiStr(e.workspace, 120) || (workspace === "*" ? "personal" : workspace);
+      const itemWs =
+        rawItemWs.toLowerCase() === "personal" ? "personal" : isValidNavSlug(rawItemWs) ? rawItemWs : "";
+      if (!itemWs) continue;
+      const title = cleanUiStr(e.title, 120);
+      if (!title) continue;
+      const type = cleanUiStr(e.type, 32).toLowerCase() || "entity";
+      const id = cleanUiStr(e.id, 120) || e.path;
+      const tags = Array.isArray(e.tags)
+        ? e.tags.slice(0, 6).map((t) => cleanUiStr(t, 40)).filter(Boolean)
+        : [];
+      items.push({
+        workspace: itemWs,
+        path: e.path,
+        type,
+        id,
+        title,
+        ...(tags.length > 0 ? { tags } : {}),
+      });
+    }
+    const countsByType: Record<string, number> = {};
+    if (r.counts_by_type && typeof r.counts_by_type === "object" && !Array.isArray(r.counts_by_type)) {
+      for (const [k, v] of Object.entries(r.counts_by_type as Record<string, unknown>).slice(0, 12)) {
+        const ck = cleanUiStr(k, 32).toLowerCase();
+        const cv = cleanNonNegInt(v);
+        if (ck && cv !== undefined) countsByType[ck] = cv;
+      }
+    }
+    const entityType = cleanUiStr(r.entity_type, 32).toLowerCase();
+    return {
+      kind: "entity_list",
+      version: 1,
+      workspace,
+      ...(entityType ? { entity_type: entityType } : {}),
+      total: Math.max(cleanNonNegInt(r.total) ?? items.length, items.length),
+      truncated: Boolean(r.truncated),
+      counts_by_type: countsByType,
+      items,
+    };
+  }
+
+  if (r.kind === "backlink_list") {
+    if (!Array.isArray(r.items)) return undefined;
+    const target = cleanUiStr(r.target, 160);
+    if (!target) return undefined;
+    const rawWs = cleanUiStr(r.workspace, 120) || "*";
+    const workspace =
+      rawWs === "*" || rawWs.toLowerCase() === "personal"
+        ? rawWs.toLowerCase()
+        : isValidNavSlug(rawWs)
+          ? rawWs
+          : "";
+    if (!workspace) return undefined;
+    const items: UiBacklinkItem[] = [];
+    for (const entry of r.items.slice(0, 15)) {
+      if (!entry || typeof entry !== "object") continue;
+      const e = entry as Record<string, unknown>;
+      if (typeof e.path !== "string" || !isSafeNavEntityPath(e.path)) continue;
+      const rawItemWs = cleanUiStr(e.workspace, 120) || (workspace === "*" ? "personal" : workspace);
+      const itemWs =
+        rawItemWs.toLowerCase() === "personal" ? "personal" : isValidNavSlug(rawItemWs) ? rawItemWs : "";
+      if (!itemWs) continue;
+      const title = cleanUiStr(e.title, 120) || e.path;
+      const links = Array.isArray(e.links)
+        ? e.links.slice(0, 5).map((lk) => cleanUiStr(lk, 100)).filter(Boolean)
+        : [];
+      const snippet = cleanUiStr(e.snippet, 220);
+      items.push({
+        workspace: itemWs,
+        path: e.path,
+        title,
+        links,
+        ...(snippet ? { snippet } : {}),
+      });
+    }
+    return {
+      kind: "backlink_list",
+      version: 1,
+      target,
+      workspace,
+      total: Math.max(cleanNonNegInt(r.total) ?? items.length, items.length),
+      truncated: Boolean(r.truncated),
+      items,
+    };
+  }
+
   if (r.kind === "ui_navigation") {
     const target = cleanUiStr(r.target, 16).toLowerCase();
     if (target !== "meeting" && target !== "entity" && target !== "view") return undefined;
@@ -713,4 +996,99 @@ export function parseToolResultEnvelope(raw: unknown): { summary?: string; ok?: 
     }
   }
   return { summary: trimmed.slice(0, 600) };
+}
+
+export const TINA_UI_STATE_CONTEXT_DESC = "tina.ui_state.v1" as const;
+
+export type TinaUiStateView =
+  | "home"
+  | "meetings"
+  | "meeting"
+  | "tasks"
+  | "knowledge"
+  | "ask"
+  | "routines"
+  | "settings";
+
+export type TinaUiTaskStatusFilter = "all" | "open" | "doing" | "blocked" | "done" | "overdue";
+
+export interface TinaUiTasksFilter {
+  status?: TinaUiTaskStatusFilter;
+  workspace?: string;
+  search?: string;
+}
+
+export interface TinaUiStateSnapshot {
+  view: TinaUiStateView;
+  active_meeting_id?: number;
+  active_workspace_slug?: string;
+  active_doc_path?: string;
+  tasks_filter?: TinaUiTasksFilter;
+}
+
+const UI_STATE_VIEWS: ReadonlySet<string> = new Set([
+  "home",
+  "meetings",
+  "meeting",
+  "tasks",
+  "knowledge",
+  "ask",
+  "routines",
+  "settings",
+]);
+const UI_STATE_TASK_STATUSES: ReadonlySet<string> = new Set([
+  "all",
+  "open",
+  "doing",
+  "blocked",
+  "done",
+  "overdue",
+]);
+const UI_STATE_CTRL_RE = /[\x00-\x1f\x7f\u0085\u2028\u2029\[\]"`·\r\n\t]+/g;
+
+/** Strict allowlist sanitizer for read-only CopilotKit `tina.ui_state.v1` context snapshots.
+ *  Lives in `chatMeta.ts` (server + client safe; NO `"use client"` directive) so Next.js
+ *  route handlers like `/api/copilotkit` can invoke it directly without RSC client-ref errors. */
+export function sanitizeUiStateSnapshot(raw: unknown): TinaUiStateSnapshot | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const r = raw as Record<string, unknown>;
+  const view = typeof r.view === "string" ? r.view.trim().toLowerCase() : "";
+  if (!UI_STATE_VIEWS.has(view)) return undefined;
+
+  const out: TinaUiStateSnapshot = { view: view as TinaUiStateView };
+
+  const mid = cleanPosInt(r.active_meeting_id);
+  if (mid !== undefined) out.active_meeting_id = mid;
+
+  if (typeof r.active_workspace_slug === "string") {
+    const ws = r.active_workspace_slug.trim();
+    if (ws.toLowerCase() === "personal") out.active_workspace_slug = "personal";
+    else if (ws && isValidNavSlug(ws)) out.active_workspace_slug = ws;
+  }
+
+  if (typeof r.active_doc_path === "string" && isSafeNavEntityPath(r.active_doc_path)) {
+    out.active_doc_path = r.active_doc_path;
+  }
+
+  if (r.tasks_filter && typeof r.tasks_filter === "object" && !Array.isArray(r.tasks_filter)) {
+    const tf = r.tasks_filter as Record<string, unknown>;
+    const cleanTf: TinaUiTasksFilter = {};
+    if (typeof tf.status === "string") {
+      const st = tf.status.trim().toLowerCase();
+      if (UI_STATE_TASK_STATUSES.has(st)) cleanTf.status = st as TinaUiTaskStatusFilter;
+    }
+    if (typeof tf.workspace === "string") {
+      const tw = tf.workspace.trim();
+      const lower = tw.toLowerCase();
+      if (lower === "all" || lower === "personal") cleanTf.workspace = lower;
+      else if (tw && isValidNavSlug(tw)) cleanTf.workspace = tw;
+    }
+    if (typeof tf.search === "string") {
+      const q = tf.search.replace(UI_STATE_CTRL_RE, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+      if (q) cleanTf.search = q;
+    }
+    if (Object.keys(cleanTf).length > 0) out.tasks_filter = cleanTf;
+  }
+
+  return out;
 }

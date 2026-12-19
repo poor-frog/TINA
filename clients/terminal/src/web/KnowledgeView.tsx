@@ -21,6 +21,7 @@ import {
 } from "react";
 import { WebIcon } from "./Icons";
 import { KnowledgeGraphCanvas } from "./KnowledgeGraphCanvas";
+import { usePublishTinaUiState } from "./TinaCopilotProvider";
 import { KnowledgeCopilotDrawer } from "./KnowledgeCopilotDrawer";
 import { KnowledgeDocEditor } from "./KnowledgeDocEditor";
 import { LucianSpaceSwitcher, type SpaceSwitcherSection } from "./lucian/LucianSpaceSwitcher";
@@ -827,6 +828,18 @@ export function KnowledgeView({
   }, [wsLoading, activeWs, selectedPath, activeTab]);
 
   // Record Back / Forward reading history whenever a page opens
+  const knowledgeUiState = useMemo(
+    () =>
+      activeWs
+        ? {
+            active_workspace_slug: activeWs.slug || "personal",
+            ...(selectedPath ? { active_doc_path: selectedPath } : {}),
+          }
+        : null,
+    [activeWs, selectedPath],
+  );
+  usePublishTinaUiState("knowledge", knowledgeUiState);
+
   useEffect(() => {
     if (!activeWs || !selectedPath) return;
     if (navigatingHistoryRef.current) {

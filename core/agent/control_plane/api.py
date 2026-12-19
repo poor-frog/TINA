@@ -118,6 +118,7 @@ def _upload_filename(name: str | None) -> str:
 def _truncate_title(text: str, *, limit: int = 60) -> str:
     """A session's default title — the first prompt, single-lined + truncated."""
     question = re.sub(r'^\s*\[Context: Space "[^\r\n]*\]\r?\n\r?\n', "", text or "", count=1)
+    question = re.sub(r'^\s*\[UI state \(read-only metadata\): [^\r\n]*\]\r?\n\r?\n', "", question, count=1)
     title = " ".join(question.split())
     return title[: limit - 1] + "…" if len(title) > limit else title
 
@@ -339,6 +340,7 @@ class ChatContextBody(BaseModel):
     surface: Optional[dict] = None      # {list?: str, tab?: {kind: str}} — the ambient gate signal
     focus: Optional[dict] = None        # the focused thing (meeting/file/workspace/today); None = cleared
     include: Optional[dict] = None      # {schedule?: bool} — explicit user toggle beats the gate
+    ui_state: Optional[dict] = None     # CopilotKit Phase 3 read-only UI view snapshot (server-validated)
 
 
 class ChatBody(BaseModel):
@@ -1018,6 +1020,124 @@ def _authorized_meeting_focus(focus, rows, meeting_document):
     }, row.get("segments") or []
 
 
+_UI_STATE_VIEWS = frozenset({"home", "meetings", "meeting", "tasks", "knowledge", "ask", "routines", "settings"})
+_UI_STATE_TASK_STATUSES = frozenset({"all", "open", "doing", "blocked", "done", "overdue"})
+_UI_STATE_ROOT_FILES = frozenset({"README.md", "onboarding.md", "CLAUDE.md"})
+_UI_STATE_ROOT_DIRS = frozenset({"kg", "wiki", "notes", "sources", "concepts", "docs", "mail"})
+_UI_STATE_CTRL_RE = re.compile(r"[\x00-\x1f\x7f\u0085\u2028\u2029\[\]\"`·\r\n\t]+")
+
+
+def _safe_ui_doc_path(raw: object) -> Optional[str]:
+    if not isinstance(raw, str) or not raw or len(raw) > 240:
+        return None
+    if raw.startswith("/") or raw.endswith("/") or "\\" in raw or _UI_STATE_CTRL_RE.search(raw):
+        return None
+    parts = raw.split("/")
+    if len(parts) > 10:
+        return None
+    if any(not p or p != p.strip() or p in (".", "..") or p.startswith(".") for p in parts):
+        return None
+    if parts[0].lower() in ("_system", "_attached"):
+        return None
+    if not parts[-1].lower().endswith(".md") or parts[-1].lower() == ".md":
+        return None
+    if raw not in _UI_STATE_ROOT_FILES and not (len(parts) >= 2 and parts[0] in _UI_STATE_ROOT_DIRS):
+        return None
+    return raw
+
+
+def _format_ui_state_preamble(
+    ui_state: object,
+    *,
+    mounts_loader: "Callable[[], list]",
+    focus_kind: Optional[str],
+) -> str:
+    """Validate and format a single read-only metadata line from CopilotKit ``ui_state``.
+    Fail-closed: workspace slugs are checked against authorized mounts so clients cannot probe
+    unauthorized workspaces, and no free-text instructions are ever forwarded."""
+    if not isinstance(ui_state, dict):
+        return ""
+    raw_view = ui_state.get("view")
+    view = raw_view.strip().lower() if isinstance(raw_view, str) else ""
+    if view not in _UI_STATE_VIEWS:
+        return ""
+
+    authorized_slugs: Optional[set[str]] = None
+
+    def _is_authorized_slug(candidate: str) -> bool:
+        nonlocal authorized_slugs
+        if candidate == "personal":
+            return True
+        if authorized_slugs is None:
+            authorized_slugs = set()
+            try:
+                for m in mounts_loader() or []:
+                    s = getattr(m, "slug", None)
+                    wid = getattr(m, "workspace_id", None)
+                    if isinstance(s, str) and s.strip() and not s.startswith("_"):
+                        authorized_slugs.add(s.strip())
+                    if isinstance(wid, str) and wid.strip() and not wid.startswith("_"):
+                        authorized_slugs.add(wid.strip())
+            except Exception:  # noqa: BLE001 — fail closed on mount lookup failure
+                authorized_slugs = set()
+        return candidate in authorized_slugs
+
+    parts: list[str] = [f"view={view}"]
+    extra_signal = False
+
+    raw_mid = ui_state.get("active_meeting_id")
+    if (
+        focus_kind != "meeting"
+        and isinstance(raw_mid, int)
+        and not isinstance(raw_mid, bool)
+        and 1 <= raw_mid <= (1 << 53) - 1
+    ):
+        parts.append(f"meeting_id={raw_mid}")
+        extra_signal = True
+
+    raw_ws = ui_state.get("active_workspace_slug")
+    ws_rejected = False
+    if isinstance(raw_ws, str):
+        ws_cand = raw_ws.strip()
+        if ws_cand:
+            if len(ws_cand) <= 120 and _is_authorized_slug(ws_cand):
+                parts.append(f"workspace={ws_cand}")
+                extra_signal = True
+            else:
+                ws_rejected = True
+
+    safe_doc = None if ws_rejected else _safe_ui_doc_path(ui_state.get("active_doc_path"))
+    if safe_doc and focus_kind != "file":
+        parts.append(f"doc={safe_doc}")
+        extra_signal = True
+
+    raw_tf = ui_state.get("tasks_filter")
+    if isinstance(raw_tf, dict):
+        tf_status = raw_tf.get("status")
+        if isinstance(tf_status, str) and tf_status.strip().lower() in _UI_STATE_TASK_STATUSES:
+            st_norm = tf_status.strip().lower()
+            if st_norm != "all":
+                parts.append(f"tasks_status={st_norm}")
+                extra_signal = True
+        tf_ws = raw_tf.get("workspace")
+        if isinstance(tf_ws, str):
+            tw = tf_ws.strip()
+            if tw == "personal" or (tw and tw != "all" and len(tw) <= 120 and _is_authorized_slug(tw)):
+                parts.append(f"tasks_workspace={tw}")
+                extra_signal = True
+        tf_search = raw_tf.get("search")
+        if isinstance(tf_search, str):
+            clean_q = " ".join(_UI_STATE_CTRL_RE.sub(" ", tf_search).split()).strip()[:80]
+            if clean_q:
+                parts.append(f'tasks_search="{clean_q}"')
+                extra_signal = True
+
+    # Avoid noisy metadata on plain Ask/Home turns when no sub-context is active.
+    if view in ("ask", "home") and not extra_signal:
+        return ""
+    return f"[UI state (read-only metadata): {' · '.join(parts)}]\n\n"
+
+
 def _context_grounding(
     body: "ChatBody", session: str, redis_url: "str | None", *,
     schedule_rows: "Callable[[], list[dict]]",
@@ -1047,11 +1167,16 @@ def _context_grounding(
 
     tz = context.tz if context is not None else None
     preamble = ""
+    ui_meta = _format_ui_state_preamble(
+        context.ui_state if context is not None else None,
+        mounts_loader=workspace_mounts,
+        focus_kind=kind if isinstance(kind, str) else None,
+    )
     if kind == "today":
         digest = schedule_digest_mod.build_schedule_digest(rows, tz=tz, full_day=True)
         if digest:
             preamble = digest + meeting_steering.render("schedule", {})
-        return (ctx, [], preamble + prompt)
+        return (ctx, [], ui_meta + preamble + prompt)
 
     if ambient:
         digest = schedule_digest_mod.build_schedule_digest(rows, tz=tz)
@@ -1063,7 +1188,7 @@ def _context_grounding(
         _c, _t, folded_prompt = _meeting_grounding(
             verified, session, prompt, redis_url, saved_segments=segments, on_source=on_meeting_source,
         )
-        return (_c, _t, preamble + folded_prompt if preamble else folded_prompt)
+        return (_c, _t, ui_meta + preamble + folded_prompt if (ui_meta or preamble) else folded_prompt)
 
     if kind == "workspace" and (focus or {}).get("slug"):
         try:
@@ -1071,10 +1196,10 @@ def _context_grounding(
         except Exception:  # noqa: BLE001
             mounts = []
         preamble += _fold_workspace_grounding(mounts, str(focus["slug"]))
-        return (ctx, [], preamble + prompt)
+        return (ctx, [], ui_meta + preamble + prompt)
 
     # file focus stays client-side-preambled; none/unknown kinds fold nothing extra
-    return (ctx, [], preamble + prompt)
+    return (ctx, [], ui_meta + preamble + prompt)
 
 
 def _configured_chat_toolbelt() -> list[str]:
