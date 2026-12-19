@@ -20,7 +20,7 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager, nullcontext
-from typing import Optional
+from typing import Any, Callable, Optional
 
 import contracts
 from control_plane.workspace_attach import active_workspaces, shared_active_mounts
@@ -801,6 +801,9 @@ class Dispatcher:
         # None → deployment env defaults only, exactly as before.
         self._model_config = model_config
         self.dispatched: list[dict] = []  # observability — the dispatches that fired
+        self._watch_lock = threading.Lock()
+        self._retry_armed: dict[str, set[str]] = {}
+        self._stopped_units: dict[str, float] = {}
 
     @property
     def settings(self) -> Settings:
@@ -842,6 +845,22 @@ class Dispatcher:
         ``context.session`` (the chat conversation thread) is an agent-api routing hint, not part of the
         published unit.v1 wire contract — it is stripped before the schema check so the envelope stays
         conformant, while ``dispatch_id`` / ``build_unit_env`` still read it off the in-memory dispatch."""
+        return self._dispatch_impl(
+            invocation,
+            trusted_live_meeting=trusted_live_meeting,
+            trusted_canonical_notes=trusted_canonical_notes,
+            trusted_meeting_state=trusted_meeting_state,
+            trusted_post_meeting_draft=trusted_post_meeting_draft,
+            turn_nonce=turn_nonce,
+            _ecs_retry=False,
+        )
+
+    def _dispatch_impl(
+        self, invocation: dict, *, trusted_live_meeting: bool = False,
+        trusted_canonical_notes: bool = False, trusted_meeting_state: bool = False,
+        trusted_post_meeting_draft: bool = False, turn_nonce: Optional[str] = None,
+        _ecs_retry: bool = False,
+    ) -> str:
         contracts.validate_unit_invocation(_without_chat_session(invocation))  # fail loud at the seam
         if trusted_post_meeting_draft:
             if not is_meeting_knowledge(invocation):
@@ -857,12 +876,13 @@ class Dispatcher:
             if builtin_bedrock_model(draft_cfg) == WORKSPACE_BEDROCK_SONNET_MODEL:
                 draft_env["TINA_LLM_MODEL"] = WORKSPACE_BEDROCK_SONNET_MODEL
             return self._runtime.spawn(uid, self._settings.agent_profile, draft_env)
-        if is_private_transcript_job(invocation):
-            observed = dict(invocation)
-            observed["start"] = {"entrypoint": {"inline": "[dictation text redacted]"}}
-            self.dispatched.append(observed)
-        else:
-            self.dispatched.append(invocation)
+        if not _ecs_retry:
+            if is_private_transcript_job(invocation):
+                observed = dict(invocation)
+                observed["start"] = {"entrypoint": {"inline": "[dictation text redacted]"}}
+                self.dispatched.append(observed)
+            else:
+                self.dispatched.append(invocation)
         identity = invocation["identity"]
         uid = dispatch_id(invocation)
         if (os.environ.get("TINA_LOCAL_COMPLETION_POOL") == "1"
@@ -1005,15 +1025,36 @@ class Dispatcher:
         chat_nonce = (turn_nonce or f"{uid}:{time.time_ns()}") if is_chat else None
         if chat_nonce:
             env["TINA_TURN_NONCE"] = chat_nonce
+        if is_chat and not _ecs_retry:
+            self._clear_stopped_mark(uid)
         guard = self._chat_config_guard(uid, env) if is_chat else nullcontext()
         with guard:
             delivery = self._predeliver(uid, invocation, nonce=chat_nonce, identity_token=token) if is_chat else None
             acked = self._runtime.spawn(uid, profile, env)
-        if delivery is not None:
-            self._watch_delivery(uid, env, tail=delivery, nonce=chat_nonce)
+        if delivery is not None and not _ecs_retry:
+            retry_cb = None
+            if workspace_turn and env.get("TINA_WORKSPACE_ATTEMPT"):
+                def _retry_ecs_dispatch(
+                    inv=invocation,
+                    live=trusted_live_meeting,
+                    canon=trusted_canonical_notes,
+                    mstate=trusted_meeting_state,
+                    nonce_val=chat_nonce,
+                ) -> str:
+                    return self._dispatch_impl(
+                        inv,
+                        trusted_live_meeting=live,
+                        trusted_canonical_notes=canon,
+                        trusted_meeting_state=mstate,
+                        turn_nonce=nonce_val,
+                        _ecs_retry=True,
+                    )
+                retry_cb = _retry_ecs_dispatch
+            self._watch_delivery(uid, env, tail=delivery, nonce=chat_nonce, retry_dispatch=retry_cb)
         logger.info(
-            "dispatch SPAWN workload=%s trigger=%s subject=%s launcher=%s warm_delivery=%s",
-            acked, invocation["trigger"], identity["subject"], identity["launcher"], delivery is not None,
+            "dispatch SPAWN workload=%s trigger=%s subject=%s launcher=%s warm_delivery=%s ecs_retry=%s",
+            acked, invocation["trigger"], identity["subject"], identity["launcher"],
+            delivery is not None, _ecs_retry,
         )
         return acked
 
@@ -1203,6 +1244,7 @@ class Dispatcher:
 
     def stop_chat_unit(self, uid: str) -> None:
         """Best-effort cooperative stop + config fingerprint clear when a chat session is reset."""
+        self._mark_stopped(uid)
         r = self._redis()
         if r is not None:
             try:
@@ -1218,39 +1260,131 @@ class Dispatcher:
             except Exception:  # noqa: BLE001
                 logger.warning("chat reset runtime stop failed for unit=%s", uid)
 
-    def _workload_gone(self, uid: str) -> bool:
-        """True when the runtime says the workload is NOT alive. Errors read as gone: a respawn on
-        uncertainty is SAFE — the runtime's create is a touch for a live workload, never a kill."""
-        try:
-            return self._runtime.await_done(uid, timeout_sec=0.0) not in ("starting", "running")
-        except Exception:  # noqa: BLE001
-            return True
+    def _mark_stopped(self, uid: str) -> None:
+        now = time.monotonic()
+        cutoff = now - max(self._ACK_DEADLINE_SEC, self._ECS_ACK_DEADLINE_SEC) * 4
+        with self._watch_lock:
+            self._stopped_units[uid] = now
+            if len(self._stopped_units) > 128:
+                self._stopped_units = {k: ts for k, ts in self._stopped_units.items() if ts >= cutoff}
 
-    def _watch_delivery(self, uid: str, env: dict[str, str], *, tail: str, nonce: Optional[str] = None) -> None:
+    def _clear_stopped_mark(self, uid: str) -> None:
+        with self._watch_lock:
+            self._stopped_units.pop(uid, None)
+
+    def _was_stopped_since(self, uid: str, since: float) -> bool:
+        with self._watch_lock:
+            return self._stopped_units.get(uid, 0.0) >= since
+
+    def _arm_watch_retry(self, uid: str, watch_id: str) -> None:
+        with self._watch_lock:
+            self._retry_armed.setdefault(uid, set()).add(watch_id)
+
+    def _disarm_watch_retry(self, uid: str, watch_id: str) -> None:
+        with self._watch_lock:
+            tokens = self._retry_armed.get(uid)
+            if tokens is not None:
+                tokens.discard(watch_id)
+                if not tokens:
+                    self._retry_armed.pop(uid, None)
+
+    def _has_armed_retry(self, uid: str) -> bool:
+        with self._watch_lock:
+            return bool(self._retry_armed.get(uid))
+
+    def _probe_workload(self, uid: str) -> Optional[dict[str, Any]]:
+        """Query runtime status for ``uid``; returns ``None`` on transient lookup failure."""
+        status_fn = getattr(self._runtime, "status", None)
+        try:
+            if callable(status_fn):
+                info = status_fn(uid)
+                if isinstance(info, dict):
+                    return info
+            state = self._runtime.await_done(uid, timeout_sec=0.0)
+            return {"state": state}
+        except Exception:  # noqa: BLE001
+            logger.debug("workload status probe failed transiently for unit=%s", uid)
+            return None
+
+    @staticmethod
+    def _is_workload_crash(probe: dict[str, Any]) -> bool:
+        stop_reason = str(probe.get("stopReason") or "").strip().lower()
+        exit_code = probe.get("exitCode")
+        if stop_reason in ("failed", "oom", "start_failed"):
+            return True
+        if isinstance(exit_code, int) and not isinstance(exit_code, bool) and exit_code != 0:
+            return True
+        return False
+
+    @staticmethod
+    def _crash_message(probe: dict[str, Any]) -> str:
+        stop_reason = str(probe.get("stopReason") or "").strip().lower()
+        exit_code = probe.get("exitCode")
+        if stop_reason == "oom":
+            return "The workspace worker ran out of memory while starting. Please resend your message."
+        if stop_reason == "start_failed":
+            return "The workspace worker failed to start. Please try again shortly."
+        if isinstance(exit_code, int) and not isinstance(exit_code, bool) and exit_code != 0:
+            return f"The workspace worker exited unexpectedly while starting (exit code {exit_code}). Please try again shortly."
+        return "The workspace worker stopped unexpectedly while starting. Please try again shortly."
+
+    def _workload_gone(self, uid: str) -> bool:
+        """True ONLY when runtime confirms ``uid`` is in a terminal state and no auto-retry is
+        armed/in-flight. Transient lookup errors return False so a brief runtime hiccup cannot
+        prematurely kill an active SSE stream."""
+        if self._has_armed_retry(uid):
+            return False
+        probe = self._probe_workload(uid)
+        if probe is None:
+            return False
+        return probe.get("state") not in ("starting", "running", "stopping")
+
+    def _watch_delivery(
+        self,
+        uid: str,
+        env: dict[str, str],
+        *,
+        tail: str,
+        nonce: Optional[str] = None,
+        retry_dispatch: Optional[Callable[[], str]] = None,
+    ) -> None:
         """Background ack watchdog: a ``turn-accepted`` event after ``tail`` proves the unit took a
-        turn (ours warm, or the cold entrypoint running the same prompt). None + worker gone = the
-        idle-exit race ate the message → respawn ONCE (the fresh worker's entrypoint re-runs the
-        prompt; the stale in-topic copy is behind its boot anchor). None + worker alive = the
-        message is queued behind a long-running turn — leave it be, log at deadline."""
+        turn (ours warm, or the cold entrypoint running the same prompt).
+
+        - Transient runtime lookup failures are skipped rather than treated as worker exit.
+        - Clean exit before ``turn-accepted`` (idle-exit / drain race):
+          * Non-ECS: respawn ONCE with the existing env.
+          * ECS with ``retry_dispatch``: re-dispatch ONCE through the full pilot dispatch path
+            (fresh membership resolution, fresh ``TINA_WORKSPACE_ATTEMPT``, same ``nonce``) so the
+            open SSE stream recovers seamlessly without forcing the user to resend.
+          * ECS without ``retry_dispatch`` (or if retry fails / exits again): emit an honest error
+            + ``turn-complete`` so the SSE stream terminates cleanly.
+        - Cold-start crash (``exitCode != 0`` or ``failed``/``oom``/``start_failed``): emit an
+          accurate startup-failure error instead of retrying blindly or blaming the previous session."""
+        is_ecs = bool(env.get("TINA_WORKSPACE_ATTEMPT"))
+        watch_started_at = time.monotonic()
+        watch_id = uuid.uuid4().hex
+        retry_armed = (not is_ecs) or (retry_dispatch is not None)
+        if retry_armed:
+            self._arm_watch_retry(uid, watch_id)
+
         def watch() -> None:
             ack_window = (
                 max(self._ACK_DEADLINE_SEC, self._ECS_ACK_DEADLINE_SEC)
-                if (env.get("TINA_WORKSPACE_ATTEMPT") and self._ACK_DEADLINE_SEC == Dispatcher._ACK_DEADLINE_SEC)
+                if (is_ecs and self._ACK_DEADLINE_SEC == Dispatcher._ACK_DEADLINE_SEC)
                 else self._ACK_DEADLINE_SEC
             )
             deadline = time.monotonic() + ack_window
             cursor = tail
             respawned = False
-            while time.monotonic() < deadline:
-                time.sleep(self._ACK_POLL_SEC)
-                r = self._redis()
-                if r is None:
-                    return
+
+            def _poll_turn_accepted(r_client) -> Optional[bool]:
+                nonlocal cursor
                 try:
-                    entries = r.xrange(output_topic(uid), f"({cursor}", "+", count=200)
+                    entries = r_client.xrange(output_topic(uid), f"({cursor}", "+", count=200)
                 except Exception:  # noqa: BLE001
                     self._warm_fail()
-                    return
+                    return None
                 for entry_id, fields in entries:
                     cursor = entry_id
                     try:
@@ -1260,34 +1394,112 @@ class Dispatcher:
                     if ev.get("type") == "turn-accepted":
                         ev_nonce = ev.get("nonce")
                         if not nonce or not ev_nonce or ev_nonce == nonce:
-                            return  # the turn is running
-                if not respawned and self._workload_gone(uid):
-                    # A new pilot dispatch must resolve current membership before starting another task.
-                    if env.get("TINA_WORKSPACE_ATTEMPT"):
+                            return True
+                return False
+
+            def _emit_error(r_client, message: str) -> None:
+                try:
+                    nonce_field = {"nonce": nonce} if nonce else {}
+                    self._xadd_chat(r_client, output_topic(uid), {"event": json.dumps({
+                        "type": "error",
+                        "message": message,
+                        **nonce_field,
+                    })}, set_ttl=False)
+                    self._xadd_chat(r_client, output_topic(uid), {"event": json.dumps({
+                        "type": "turn-complete",
+                        **nonce_field,
+                    })})
+                except Exception:  # noqa: BLE001
+                    self._warm_fail()
+
+            try:
+                while time.monotonic() < deadline:
+                    time.sleep(self._ACK_POLL_SEC)
+                    r = self._redis()
+                    if r is None:
+                        return
+                    accepted = _poll_turn_accepted(r)
+                    if accepted is None or accepted:
+                        return  # Redis failed or the turn is running
+
+                    probe = self._probe_workload(uid)
+                    if probe is None:
+                        continue  # transient runtime lookup error — retry on next poll tick
+                    state = probe.get("state")
+                    if state in ("starting", "running", "stopping"):
+                        continue
+
+                    # Re-check the output stream once after observing a stopped worker to eliminate
+                    # the TOCTOU window where turn-accepted landed between xrange and status probe.
+                    accepted = _poll_turn_accepted(r)
+                    if accepted is None or accepted:
+                        return
+
+                    if self._is_workload_crash(probe):
                         logger.warning(
-                            "warm delivery missed for ECS workspace unit=%s (worker exited) — ending stream cleanly",
-                            uid,
+                            "worker crashed before turn-accepted for unit=%s state=%s exit=%s reason=%s",
+                            uid, state, probe.get("exitCode"), probe.get("stopReason"),
                         )
+                        _emit_error(r, self._crash_message(probe))
+                        return
+
+                    if not respawned and not self._was_stopped_since(uid, watch_started_at):
+                        if is_ecs:
+                            if retry_dispatch is None:
+                                logger.warning(
+                                    "warm delivery missed for ECS workspace unit=%s (worker exited) — ending stream cleanly",
+                                    uid,
+                                )
+                                _emit_error(r, "The previous workspace session just ended. Please resend your message.")
+                                return
+                            logger.warning(
+                                "warm delivery missed for ECS workspace unit=%s (clean exit) — retrying pilot dispatch once",
+                                uid,
+                            )
+                            try:
+                                retry_dispatch()
+                            except ModelConfigRefreshError as exc:
+                                logger.warning("ECS delivery-watchdog retry refused for unit=%s: %s", uid, exc)
+                                _emit_error(r, str(exc))
+                                return
+                            except Exception:  # noqa: BLE001
+                                logger.exception("ECS delivery-watchdog retry failed for unit=%s", uid)
+                                _emit_error(r, "The previous workspace session just ended. Please resend your message.")
+                                return
+                            respawned = True
+                            self._disarm_watch_retry(uid, watch_id)
+                            deadline = time.monotonic() + ack_window
+                            continue
+
+                        logger.warning("warm delivery missed for unit=%s (worker exited) — respawning", uid)
                         try:
-                            nonce_field = {"nonce": nonce} if nonce else {}
-                            self._xadd_chat(r, output_topic(uid), {"event": json.dumps({
-                                "type": "error",
-                                "message": "The previous workspace session just ended. Please resend your message.",
-                                **nonce_field,
-                            })}, set_ttl=False)
-                            self._xadd_chat(r, output_topic(uid), {"event": json.dumps({"type": "turn-complete", **nonce_field})})
+                            self._runtime.spawn(uid, self._settings.agent_profile, env)
                         except Exception:  # noqa: BLE001
-                            self._warm_fail()
-                        return
-                    logger.warning("warm delivery missed for unit=%s (worker exited) — respawning", uid)
-                    try:
-                        self._runtime.spawn(uid, self._settings.agent_profile, env)
-                    except Exception:  # noqa: BLE001
-                        logger.exception("delivery-watchdog respawn failed for unit=%s", uid)
-                        return
-                    respawned = True
-            if not respawned:
-                logger.warning("no turn-accepted within %.0fs for unit=%s — turn queued behind a long "
-                               "turn, or lost to a concurrent boot", ack_window, uid)
+                            logger.exception("delivery-watchdog respawn failed for unit=%s", uid)
+                            _emit_error(r, "The assistant worker could not be restarted. Please resend your message.")
+                            return
+                        respawned = True
+                        self._disarm_watch_retry(uid, watch_id)
+                        deadline = time.monotonic() + ack_window
+                        continue
+
+                    logger.warning(
+                        "worker exited before turn-accepted for unit=%s (respawned=%s)",
+                        uid, respawned,
+                    )
+                    _emit_error(
+                        r,
+                        "The previous workspace session just ended. Please resend your message."
+                        if is_ecs
+                        else "The assistant worker stopped before accepting your message. Please resend your message.",
+                    )
+                    return
+
+                if not respawned:
+                    logger.warning("no turn-accepted within %.0fs for unit=%s — turn queued behind a long "
+                                   "turn, or lost to a concurrent boot", ack_window, uid)
+            finally:
+                if retry_armed:
+                    self._disarm_watch_retry(uid, watch_id)
 
         threading.Thread(target=watch, daemon=True, name=f"warm-watch-{uid}").start()

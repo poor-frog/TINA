@@ -208,6 +208,394 @@ def test_ecs_watch_delivery_terminates_sse_stream_when_warm_worker_exited():
     assert rt.spawns == 0
 
 
+def test_ecs_watch_delivery_ignores_transient_runtime_probe_errors():
+    fake_redis = fakeredis.FakeRedis(decode_responses=True)
+    uid = "agent-2-chat-ecs-transient"
+    nonce = f"{uid}:n1"
+
+    class _FlakyRuntime:
+        def __init__(self) -> None:
+            self.probes = 0
+
+        def spawn(self, *args, **kwargs):
+            return args[0]
+
+        def status(self, wid: str) -> dict:
+            self.probes += 1
+            if self.probes <= 2:
+                raise TimeoutError("transient runtime 502/timeout")
+            if self.probes == 3:
+                fake_redis.xadd(
+                    units.output_topic(wid),
+                    {"event": json.dumps({"type": "turn-accepted", "turn_id": "t0", "nonce": nonce})},
+                )
+            return {"state": "running"}
+
+        def await_done(self, wid: str, timeout_sec: float = 0.0) -> str:
+            return self.status(wid)["state"]
+
+    rt = _FlakyRuntime()
+    dispatcher = Dispatcher(
+        Settings(redis_url="redis://unused:6379/0"),
+        rt,
+        SimpleNamespace(mint=lambda *a, **k: "tok"),
+        warm_stream=fake_redis,
+    )
+    dispatcher._ACK_POLL_SEC = 0.01
+    dispatcher._ACK_DEADLINE_SEC = 1.0
+
+    # Transient lookup errors must NOT read as workload gone (protects SSE liveness too).
+    assert dispatcher._workload_gone(uid) is False
+    rt.probes = 0
+
+    dispatcher._watch_delivery(uid, {"TINA_WORKSPACE_ATTEMPT": "a" * 32}, tail="0-0", nonce=nonce)
+
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline and rt.probes < 3:
+        time.sleep(0.01)
+    time.sleep(0.05)
+
+    events = [json.loads(f["event"]) for _, f in fake_redis.xrange(units.output_topic(uid))]
+    assert [e["type"] for e in events] == ["turn-accepted"]
+    assert rt.probes >= 3
+
+
+def test_ecs_watch_delivery_auto_retries_once_on_idle_exit_with_fresh_membership(tmp_path: Path, monkeypatch):
+    from control_plane.workspace_membership import InMemoryMembershipIndex, grant_membership
+
+    monkeypatch.setenv("TINA_WORKSPACE_PILOT_USER_IDS", "2")
+    monkeypatch.setenv("TINA_WORKSPACE_BEDROCK_MODEL", "us.anthropic.claude-sonnet-4-6")
+    monkeypatch.setenv("TINA_WORKSPACE_S3_USER_IDS", "2")
+
+    ws_root = tmp_path / "workspaces"
+    _init_git_repo(ws_root / "2")
+    _init_git_repo(ws_root / "team-alpha")
+
+    fake_redis = fakeredis.FakeRedis(decode_responses=True)
+    idx = InMemoryMembershipIndex()
+    membership_calls = {"n": 0}
+
+    class _DynamicMembership:
+        def list(self, subject: str):
+            membership_calls["n"] += 1
+            if membership_calls["n"] == 2:
+                grant_membership(ws_root, "team-alpha", subject, "contributor", added_by="1", index=idx)
+            return idx.list(subject)
+
+    class _IdleRaceRuntime:
+        def __init__(self) -> None:
+            self.spawns: list[tuple[str, str, dict]] = []
+            self.state = "stopped"
+
+        def spawn(self, wid: str, profile: str, env: dict) -> str:
+            self.spawns.append((wid, profile, dict(env)))
+            if len(self.spawns) == 1:
+                # Simulate warm touch hitting an old worker that immediately exits cleanly on idle.
+                self.state = "stopped"
+            else:
+                self.state = "running"
+                fake_redis.xadd(
+                    units.output_topic(wid),
+                    {"event": json.dumps({
+                        "type": "turn-accepted",
+                        "turn_id": "t0",
+                        "nonce": env.get("TINA_TURN_NONCE"),
+                    })},
+                )
+            return wid
+
+        def status(self, wid: str) -> dict:
+            if self.state == "stopped":
+                return {"state": "stopped", "exitCode": 0, "stopReason": "idle_timeout"}
+            return {"state": "running"}
+
+        def await_done(self, wid: str, timeout_sec: float = 0.0) -> str:
+            return self.status(wid)["state"]
+
+        def stop(self, wid: str) -> None:
+            self.state = "stopped"
+
+    rt = _IdleRaceRuntime()
+    dispatcher = Dispatcher(
+        Settings(redis_url="redis://unused:6379/0", workspaces_dir=str(ws_root)),
+        rt,
+        SimpleNamespace(mint=lambda *a, **k: f"tok-{membership_calls['n']}"),
+        membership_index=_DynamicMembership(),
+        model_config=SimpleNamespace(resolve=lambda _s: {"mode": "bedrock", "model": "us.anthropic.claude-sonnet-4-6"}),
+        warm_stream=fake_redis,
+    )
+    dispatcher._ACK_POLL_SEC = 0.01
+    dispatcher._ACK_DEADLINE_SEC = 1.0
+
+    inv = units.make_dispatch(
+        subject="2",
+        trigger="message",
+        start=units.entrypoint(inline="Tóm tắt giúp tôi cuộc họp này"),
+        context={"kind": "none", "session": "meeting-91"},
+        tools=[],
+    )
+    nonce = "agent-2-chat-meeting-91:race-nonce"
+    uid = dispatcher.dispatch(inv, turn_nonce=nonce)
+
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline and len(rt.spawns) < 2:
+        time.sleep(0.01)
+    time.sleep(0.05)
+
+    assert len(rt.spawns) == 2
+    assert len(dispatcher.dispatched) == 1
+    assert membership_calls["n"] == 2
+    env1 = rt.spawns[0][2]
+    env2 = rt.spawns[1][2]
+    assert rt.spawns[0][1] == "workspace-agent"
+    assert rt.spawns[1][1] == "workspace-agent"
+    assert env1["TINA_WORKSPACE_ATTEMPT"] != env2["TINA_WORKSPACE_ATTEMPT"]
+    assert env1["TINA_TURN_NONCE"] == nonce
+    assert env2["TINA_TURN_NONCE"] == nonce
+    assert "team-alpha" not in env1["TINA_MOUNTS"]
+    assert "team-alpha" in env2["TINA_MOUNTS"]
+
+    events = [json.loads(f["event"]) for _, f in fake_redis.xrange(units.output_topic(uid))]
+    assert [e["type"] for e in events] == ["turn-accepted"]
+    assert events[0]["nonce"] == nonce
+    assert not dispatcher._has_armed_retry(uid)
+
+
+def test_ecs_watch_delivery_caps_retry_at_one_and_emits_error_on_second_exit():
+    fake_redis = fakeredis.FakeRedis(decode_responses=True)
+    uid = "agent-2-chat-ecs-double-exit"
+    nonce = f"{uid}:n2"
+    retries = {"n": 0}
+
+    class _AlwaysExitingRuntime:
+        def spawn(self, *args, **kwargs):
+            return args[0]
+
+        def status(self, wid: str) -> dict:
+            return {"state": "stopped", "exitCode": 0, "stopReason": "completed"}
+
+        def await_done(self, wid: str, timeout_sec: float = 0.0) -> str:
+            return "stopped"
+
+    dispatcher = Dispatcher(
+        Settings(redis_url="redis://unused:6379/0"),
+        _AlwaysExitingRuntime(),
+        SimpleNamespace(mint=lambda *a, **k: "tok"),
+        warm_stream=fake_redis,
+    )
+    dispatcher._ACK_POLL_SEC = 0.01
+    dispatcher._ACK_DEADLINE_SEC = 1.0
+
+    def _retry() -> str:
+        retries["n"] += 1
+        return uid
+
+    dispatcher._watch_delivery(
+        uid,
+        {"TINA_WORKSPACE_ATTEMPT": "a" * 32},
+        tail="0-0",
+        nonce=nonce,
+        retry_dispatch=_retry,
+    )
+
+    deadline = time.monotonic() + 2.0
+    events: list[dict] = []
+    while time.monotonic() < deadline:
+        events = [json.loads(f["event"]) for _, f in fake_redis.xrange(units.output_topic(uid))]
+        if any(e.get("type") == "turn-complete" for e in events):
+            break
+        time.sleep(0.01)
+
+    assert retries["n"] == 1
+    assert [e["type"] for e in events] == ["error", "turn-complete"]
+    assert events[0]["nonce"] == nonce
+    assert "previous workspace session just ended" in events[0]["message"].lower()
+    assert not dispatcher._has_armed_retry(uid)
+
+
+@pytest.mark.parametrize(
+    ("probe", "expected_fragment"),
+    [
+        ({"state": "stopped", "exitCode": 137, "stopReason": "oom"}, "out of memory"),
+        ({"state": "stopped", "exitCode": 1, "stopReason": "failed"}, "exit code 1"),
+        ({"state": "stopped", "exitCode": None, "stopReason": "start_failed"}, "failed to start"),
+    ],
+)
+def test_ecs_watch_delivery_reports_cold_start_crash_without_retrying(probe, expected_fragment):
+    fake_redis = fakeredis.FakeRedis(decode_responses=True)
+    uid = f"agent-2-chat-ecs-crash-{probe['stopReason']}"
+    nonce = f"{uid}:n-crash"
+    retries = {"n": 0}
+
+    class _CrashingRuntime:
+        def spawn(self, *args, **kwargs):
+            return args[0]
+
+        def status(self, wid: str) -> dict:
+            return dict(probe)
+
+        def await_done(self, wid: str, timeout_sec: float = 0.0) -> str:
+            return probe["state"]
+
+    dispatcher = Dispatcher(
+        Settings(redis_url="redis://unused:6379/0"),
+        _CrashingRuntime(),
+        SimpleNamespace(mint=lambda *a, **k: "tok"),
+        warm_stream=fake_redis,
+    )
+    dispatcher._ACK_POLL_SEC = 0.01
+    dispatcher._ACK_DEADLINE_SEC = 1.0
+
+    dispatcher._watch_delivery(
+        uid,
+        {"TINA_WORKSPACE_ATTEMPT": "b" * 32},
+        tail="0-0",
+        nonce=nonce,
+        retry_dispatch=lambda: (retries.__setitem__("n", retries["n"] + 1) or uid),
+    )
+
+    deadline = time.monotonic() + 2.0
+    events: list[dict] = []
+    while time.monotonic() < deadline:
+        events = [json.loads(f["event"]) for _, f in fake_redis.xrange(units.output_topic(uid))]
+        if any(e.get("type") == "turn-complete" for e in events):
+            break
+        time.sleep(0.01)
+
+    assert retries["n"] == 0
+    assert [e["type"] for e in events] == ["error", "turn-complete"]
+    assert expected_fragment in events[0]["message"].lower()
+    assert "previous workspace session just ended" not in events[0]["message"].lower()
+
+
+def test_ecs_watch_delivery_does_not_retry_after_explicit_stop_and_handles_toctou_ack():
+    fake_redis = fakeredis.FakeRedis(decode_responses=True)
+    uid_stop = "agent-2-chat-ecs-stopped"
+    retries = {"n": 0}
+
+    class _StoppingRuntime:
+        def spawn(self, *args, **kwargs):
+            return args[0]
+
+        def status(self, wid: str) -> dict:
+            return {"state": "stopped", "exitCode": 0, "stopReason": "stopped"}
+
+        def await_done(self, wid: str, timeout_sec: float = 0.0) -> str:
+            return "stopped"
+
+        def stop(self, wid: str) -> None:
+            pass
+
+    dispatcher = Dispatcher(
+        Settings(redis_url="redis://unused:6379/0"),
+        _StoppingRuntime(),
+        SimpleNamespace(mint=lambda *a, **k: "tok"),
+        warm_stream=fake_redis,
+    )
+    dispatcher._ACK_POLL_SEC = 0.03
+    dispatcher._ACK_DEADLINE_SEC = 1.0
+
+    dispatcher._watch_delivery(
+        uid_stop,
+        {"TINA_WORKSPACE_ATTEMPT": "c" * 32},
+        tail="0-0",
+        nonce=f"{uid_stop}:n1",
+        retry_dispatch=lambda: (retries.__setitem__("n", retries["n"] + 1) or uid_stop),
+    )
+    dispatcher.stop_chat_unit(uid_stop)
+
+    deadline = time.monotonic() + 2.0
+    events: list[dict] = []
+    while time.monotonic() < deadline:
+        events = [json.loads(f["event"]) for _, f in fake_redis.xrange(units.output_topic(uid_stop))]
+        if any(e.get("type") == "turn-complete" for e in events):
+            break
+        time.sleep(0.01)
+
+    assert retries["n"] == 0
+    assert [e["type"] for e in events] == ["error", "turn-complete"]
+
+    # TOCTOU: worker writes turn-accepted right as status() flips to stopped → no retry, no error.
+    uid_race = "agent-2-chat-ecs-toctou"
+    race_nonce = f"{uid_race}:n1"
+    race_retries = {"n": 0}
+
+    class _ToctouRuntime:
+        def spawn(self, *args, **kwargs):
+            return args[0]
+
+        def status(self, wid: str) -> dict:
+            fake_redis.xadd(
+                units.output_topic(wid),
+                {"event": json.dumps({"type": "turn-accepted", "turn_id": "t0", "nonce": race_nonce})},
+            )
+            return {"state": "stopped", "exitCode": 0, "stopReason": "completed"}
+
+        def await_done(self, wid: str, timeout_sec: float = 0.0) -> str:
+            return self.status(wid)["state"]
+
+    dispatcher2 = Dispatcher(
+        Settings(redis_url="redis://unused:6379/0"),
+        _ToctouRuntime(),
+        SimpleNamespace(mint=lambda *a, **k: "tok"),
+        warm_stream=fake_redis,
+    )
+    dispatcher2._ACK_POLL_SEC = 0.01
+    dispatcher2._ACK_DEADLINE_SEC = 1.0
+    dispatcher2._watch_delivery(
+        uid_race,
+        {"TINA_WORKSPACE_ATTEMPT": "d" * 32},
+        tail="0-0",
+        nonce=race_nonce,
+        retry_dispatch=lambda: (race_retries.__setitem__("n", race_retries["n"] + 1) or uid_race),
+    )
+    time.sleep(0.1)
+    race_events = [json.loads(f["event"]) for _, f in fake_redis.xrange(units.output_topic(uid_race))]
+    assert race_retries["n"] == 0
+    assert all(e["type"] == "turn-accepted" for e in race_events)
+
+
+def test_runtime_http_client_status_returns_full_payload_and_maps_404(monkeypatch):
+    import io
+    import urllib.error
+    import urllib.request
+    from shared.adapters import RuntimeHttpClient
+
+    client = RuntimeHttpClient("http://runtime.local:8090", timeout=2.0)
+
+    class _FakeResp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda req, timeout=None: _FakeResp(
+            json.dumps({"state": "stopped", "exitCode": 137, "stopReason": "oom"}).encode()
+        ),
+    )
+    st = client.status("w1")
+    assert st == {"state": "stopped", "exitCode": 137, "stopReason": "oom"}
+    assert client.await_done("w1") == "stopped"
+
+    def _raise_404(req, timeout=None):
+        raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, None)
+
+    monkeypatch.setattr(urllib.request, "urlopen", _raise_404)
+    assert client.status("w-missing") == {"state": "unknown"}
+    assert client.await_done("w-missing") == "unknown"
+
+    def _raise_502(req, timeout=None):
+        raise urllib.error.HTTPError(req.full_url, 502, "Bad Gateway", {}, None)
+
+    monkeypatch.setattr(urllib.request, "urlopen", _raise_502)
+    with pytest.raises(urllib.error.HTTPError):
+        client.status("w-502")
+
+
 def test_chat_config_guard_uses_longer_ecs_stop_wait():
     fake_redis = fakeredis.FakeRedis(decode_responses=True)
 

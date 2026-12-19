@@ -338,16 +338,24 @@ class RuntimeHttpClient(RuntimePort):
             status = json.loads(r.read())
         return status.get("workloadId", workload_id)
 
-    def await_done(self, workload_id: str, timeout_sec: float = 0.0) -> str:
+    def status(self, workload_id: str) -> dict:
+        """Fetch full runtime.v1 WorkloadStatus JSON (state, exitCode, stopReason).
+
+        HTTP 404 maps to ``{"state": "unknown"}``; transport / 5xx errors propagate so callers
+        can distinguish transient lookup failures from a confirmed terminal workload state.
+        """
         req = urllib.request.Request(f"{self._base}/workloads/{workload_id}", method="GET")
         try:
             with urllib.request.urlopen(req, timeout=self._timeout) as r:
-                status = json.loads(r.read())
+                data = json.loads(r.read())
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
-                return "unknown"
+                return {"state": "unknown"}
             raise
-        return status.get("state", "unknown")
+        return data if isinstance(data, dict) else {"state": "unknown"}
+
+    def await_done(self, workload_id: str, timeout_sec: float = 0.0) -> str:
+        return str(self.status(workload_id).get("state", "unknown"))
 
     def stop(self, workload_id: str) -> None:
         req = urllib.request.Request(f"{self._base}/workloads/{workload_id}/stop", data=b"{}",
