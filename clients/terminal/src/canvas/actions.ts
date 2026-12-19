@@ -81,7 +81,7 @@ export const OPEN_MEETING_EVENT = "tina:terminal:open-meeting";
 export const MEETING_SEEK_EVENT = "tina:terminal:meeting-seek";
 export const OPEN_VIEW_EVENT = "tina:terminal:open-view";
 
-export const NAVIGABLE_VIEWS = ["home", "tasks", "knowledge", "ask", "meetings"] as const;
+export const NAVIGABLE_VIEWS = ["home", "tasks", "knowledge", "ask", "meetings", "routines"] as const;
 export type OpenViewTarget = (typeof NAVIGABLE_VIEWS)[number];
 const NAVIGABLE_VIEW_SET: ReadonlySet<string> = new Set(NAVIGABLE_VIEWS);
 

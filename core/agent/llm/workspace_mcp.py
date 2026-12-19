@@ -32,6 +32,17 @@ from llm.meeting_tools import (
     meeting_tool_input_schema as _meeting_tool_schema,
     select_meeting_tools as _select_meeting_tools,
 )
+from llm.routine_tools import (
+    ROUTINE_READ_TOOLS as _ROUTINE_READ_TOOLS,
+    ROUTINE_TOOLS_SET as _ROUTINE_TOOLS,
+    ROUTINE_TOOL_SPECS as _ROUTINE_TOOL_SPECS,
+    ROUTINE_WRITE_TOOLS as _ROUTINE_WRITE_TOOLS,
+    execute_routine_tool as _routine_tool,
+    routine_tool_input_schema as _routine_tool_schema,
+    select_routine_tools as _select_routine_tools,
+    user_requested_routine_delete as _user_requested_routine_delete,
+    user_requested_routine_write as _user_requested_routine_write,
+)
 from llm.utility_tools import (
     UI_NAVIGATION_TOOLS,
     UI_TRUSTED_TOOLS,
@@ -113,11 +124,13 @@ def select_workspace_tools(
     read_only: bool,
     include_meetings: bool = False,
     meetings_read_only: bool | None = None,
+    routines_read_only: bool | None = None,
     include_ui: bool = False,
 ) -> list[str]:
     """Select allowed workspace MCP tools matching TINA's turn policy."""
     granted = set(allowed)
     selected: list[str] = []
+    is_interactive = os.environ.get("TINA_UNIT_TRIGGER", "message") == "message"
     if {"Read", "Glob", "Grep", "Bash"}.intersection(granted):
         selected.extend(READ_TOOLS)
         selected.extend(UTILITY_TOOLS)
@@ -127,7 +140,9 @@ def select_workspace_tools(
         selected.extend(WRITE_TOOLS)
     if include_meetings:
         m_ro = read_only if meetings_read_only is None else meetings_read_only
+        r_ro = read_only if routines_read_only is None else routines_read_only
         selected.extend(_select_meeting_tools(granted, read_only=m_ro))
+        selected.extend(_select_routine_tools(granted, read_only=r_ro, interactive=is_interactive))
     return selected
 
 
@@ -139,6 +154,8 @@ def build_server_spec(
     taint_file: Path | None = None,
     taint_allow_write: bool = False,
     taint_allow_delete: bool = False,
+    taint_allow_routine_write: bool = False,
+    taint_allow_routine_delete: bool = False,
     meeting_bridge_url: str | None = None,
     meeting_token_file: Path | None = None,
     unlink_meeting_token: bool = False,
@@ -158,6 +175,10 @@ def build_server_spec(
         args.append("--taint-allow-write")
     if taint_allow_delete:
         args.append("--taint-allow-delete")
+    if taint_allow_routine_write:
+        args.append("--taint-allow-routine-write")
+    if taint_allow_routine_delete:
+        args.append("--taint-allow-routine-delete")
     if meeting_bridge_url and meeting_token_file is not None:
         args.extend(["--meeting-bridge-url", meeting_bridge_url, "--meeting-token-file", str(meeting_token_file)])
         if unlink_meeting_token:
@@ -175,6 +196,18 @@ def prompt_allows_tainted_delete(prompt: str) -> bool:
     """Return True only when authenticated user text after CONTEXT_SENTINEL explicitly requests deletion."""
     _, _, write_intent_text = _split_prompt(prompt)
     return _user_requested_delete(write_intent_text)
+
+
+def prompt_allows_tainted_routine_write(prompt: str) -> bool:
+    """Return True only when authenticated user text after CONTEXT_SENTINEL requests creating/updating a routine."""
+    _, _, write_intent_text = _split_prompt(prompt)
+    return _user_requested_routine_write(write_intent_text)
+
+
+def prompt_allows_tainted_routine_delete(prompt: str) -> bool:
+    """Return True only when authenticated user text after CONTEXT_SENTINEL explicitly requests deleting a routine."""
+    _, _, write_intent_text = _split_prompt(prompt)
+    return _user_requested_routine_delete(write_intent_text)
 
 
 def session_taint_file(base_dir: Path, session_id: str) -> Path:
@@ -206,6 +239,8 @@ def attach_taint_guard(
     taint_file: Path,
     allow_tainted_write: bool,
     allow_tainted_delete: bool | None = None,
+    allow_tainted_routine_write: bool = False,
+    allow_tainted_routine_delete: bool = False,
 ) -> dict:
     """Couple tina-reach and tina-workspace via a taint marker (persisting across turns of a session)."""
     eff_allow_delete = False if allow_tainted_delete is None else bool(allow_tainted_delete)
@@ -232,6 +267,10 @@ def attach_taint_guard(
         ws_args.append("--taint-allow-write")
     if eff_allow_delete and "--taint-allow-delete" not in ws_args:
         ws_args.append("--taint-allow-delete")
+    if allow_tainted_routine_write and "--taint-allow-routine-write" not in ws_args:
+        ws_args.append("--taint-allow-routine-write")
+    if allow_tainted_routine_delete and "--taint-allow-routine-delete" not in ws_args:
+        ws_args.append("--taint-allow-routine-delete")
     return {**ws_spec, "args": ws_args}
 
 
@@ -295,6 +334,11 @@ def workspace_mcp_instructions(
             "create_task",
             "update_task",
             "list_meetings",
+            "list_upcoming_schedule",
+            "list_routines",
+            "create_routine",
+            "update_routine",
+            "delete_routine",
             "get_meeting_summary",
             "search_transcript",
             "get_transcript_window",
@@ -328,8 +372,8 @@ def workspace_mcp_instructions(
     )
 
 
-TOOLS: dict[str, dict] = {**_WIKI_TOOLS, **_UTILITY_TOOL_SPECS, **_MEETING_TOOL_SPECS}
-_ALL_WRITE_TOOLS = _WRITE_TOOLS | frozenset(_MEETING_WRITE_TOOLS)
+TOOLS: dict[str, dict] = {**_WIKI_TOOLS, **_UTILITY_TOOL_SPECS, **_MEETING_TOOL_SPECS, **_ROUTINE_TOOL_SPECS}
+_ALL_WRITE_TOOLS = _WRITE_TOOLS | frozenset(_MEETING_WRITE_TOOLS) | frozenset(_ROUTINE_WRITE_TOOLS)
 
 
 def load_mounts(raw_mounts: object, *, read_only: bool = False) -> dict[str, dict]:
@@ -361,6 +405,8 @@ def _tool_schema(name: str) -> dict:
         return _utility_tool_schema(name)
     if name in _MEETING_TOOLS:
         return _meeting_tool_schema(name)
+    if name in _ROUTINE_TOOLS:
+        return _routine_tool_schema(name)
     return _wiki_tool_schema(name)
 
 
@@ -421,6 +467,8 @@ def handle(
     external_taint: bool = False,
     taint_allow_write: bool = False,
     taint_allow_delete: bool = False,
+    taint_allow_routine_write: bool = False,
+    taint_allow_routine_delete: bool = False,
     taint_path: Path | None = None,
     meeting_bridge_url: str = "",
     meeting_token: str = "",
@@ -548,6 +596,34 @@ def handle(
             if is_meeting_write and state is not None:
                 state["writes"] = state.get("writes", 0) + 1
             return _tool_response(result, is_error=False)
+        if name in _ROUTINE_TOOLS:
+            is_routine_write = name in _ROUTINE_WRITE_TOOLS
+            if is_routine_write and os.environ.get("TINA_UNIT_TRIGGER", "message") != "message":
+                return _error_response("Routine mutations are allowed only from interactive user turns.")
+            if is_routine_write and state is not None and state.get("writes", 0) >= _MAX_WRITES_PER_SESSION:
+                return _error_response("Write limit per turn reached.")
+            effective_taint = bool(external_taint or (state is not None and state.get("tainted")))
+            if name == "delete_routine":
+                eff_taint = bool(effective_taint and not taint_allow_routine_delete)
+                intent_hint = "delete routine" if taint_allow_routine_delete else ""
+            else:
+                eff_taint = bool(effective_taint and not taint_allow_routine_write)
+                intent_hint = "create routine" if taint_allow_routine_write else ""
+            try:
+                result = _routine_tool(
+                    name,
+                    cleaned_args,
+                    intent_hint,
+                    bridge_url=meeting_bridge_url,
+                    token=meeting_token,
+                    external_taint=eff_taint,
+                )
+            except (ValueError, KeyError, TypeError, OSError) as exc:
+                detail = str(exc).strip() or "Routine tool action denied."
+                return _error_response(detail)
+            if is_routine_write and state is not None:
+                state["writes"] = state.get("writes", 0) + 1
+            return _tool_response(result, is_error=False)
         try:
             validated_args = _validate_wiki_tool_args(name, cleaned_args)
             if name in _WRITE_TOOLS and state is not None:
@@ -604,6 +680,8 @@ def main() -> None:
     parser.add_argument("--taint-file", default=None)
     parser.add_argument("--taint-allow-write", action="store_true")
     parser.add_argument("--taint-allow-delete", action="store_true")
+    parser.add_argument("--taint-allow-routine-write", action="store_true")
+    parser.add_argument("--taint-allow-routine-delete", action="store_true")
     parser.add_argument("--meeting-bridge-url", default="")
     parser.add_argument("--meeting-token-file", default=None)
     parser.add_argument("--unlink-meeting-token-file", action="store_true")
@@ -637,6 +715,8 @@ def main() -> None:
                     external_taint=tainted,
                     taint_allow_write=args.taint_allow_write,
                     taint_allow_delete=args.taint_allow_delete,
+                    taint_allow_routine_write=args.taint_allow_routine_write,
+                    taint_allow_routine_delete=args.taint_allow_routine_delete,
                     taint_path=taint_path,
                     meeting_bridge_url=meeting_bridge_url,
                     meeting_token=meeting_token,

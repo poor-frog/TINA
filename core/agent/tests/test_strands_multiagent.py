@@ -344,12 +344,16 @@ def test_delegation_agents_as_tools_least_privilege_and_cross_agent_taint(
     assert subagent_models_seen["wiki"] == "gemini-3.1-flash-lite-sub"
     assert subagent_models_seen["web"] == "gemini-3.1-flash-lite-sub"
 
-    # Least-privilege tool isolation per specialist
+    # Least-privilege tool isolation per specialist (+ deterministic date/math utilities on all specialists)
     assert "read_wiki" in subagent_tools_seen["wiki"]
+    assert "current_datetime" in subagent_tools_seen["wiki"]
+    assert "calculate" in subagent_tools_seen["wiki"]
     assert "create_wiki" not in subagent_tools_seen["wiki"]
     assert "reach_web_search" not in subagent_tools_seen["wiki"]
 
     assert "reach_web_search" in subagent_tools_seen["web"]
+    assert "current_datetime" in subagent_tools_seen["web"]
+    assert "calculate" in subagent_tools_seen["web"]
     assert "read_wiki" not in subagent_tools_seen["web"]
     assert "create_wiki" not in subagent_tools_seen["web"]
     assert "Project OMEGA" not in "\n".join(web_system_seen)
@@ -405,7 +409,7 @@ def test_research_graph_structural_privacy_whitelist_and_otel(
     def _route(call: dict[str, Any]) -> list[Any]:
         sys_txt = call["system_text"]
         if "Research Planner" in sys_txt:
-            assert call["tool_names"] == []
+            assert set(call["tool_names"]) == {"calculate", "current_datetime"}
             plan = {
                 "internal_queries": ["Check Project OMEGA latency targets in seed workspace"],
                 "public_queries": [
@@ -423,6 +427,8 @@ def test_research_graph_structural_privacy_whitelist_and_otel(
         if "Internal Evidence Gatherer" in sys_txt:
             assert "reach_web_search" not in call["tool_names"]
             assert "create_wiki" not in call["tool_names"]
+            assert "current_datetime" in call["tool_names"]
+            assert "calculate" in call["tool_names"]
             counts["internal"] += 1
             if counts["internal"] == 1:
                 return [
@@ -437,6 +443,8 @@ def test_research_graph_structural_privacy_whitelist_and_otel(
         if "Isolated Public Web Gatherer" in sys_txt:
             assert "read_wiki" not in call["tool_names"]
             assert "create_wiki" not in call["tool_names"]
+            assert "current_datetime" in call["tool_names"]
+            assert "calculate" in call["tool_names"]
             # Capture EVERY message & system text ever sent to Public Gatherer
             all_input = sys_txt + "\n" + "\n".join(m.text for m in call["messages"])
             public_inputs_seen.append(all_input)
@@ -452,7 +460,7 @@ def test_research_graph_structural_privacy_whitelist_and_otel(
             ]
 
         if "Research Citation Verifier" in sys_txt:
-            assert call["tool_names"] == []
+            assert set(call["tool_names"]) == {"calculate", "current_datetime"}
             return [
                 TextDelta(text="Verified brief: Internal latency goal <200ms; Public Fargate startup ~12s."),
                 StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=130, output_tokens=25)),
@@ -640,12 +648,14 @@ def test_council_swarm_handoffs_read_only_and_shared_token_budget(
     harness.prepare(ws, chat_root=ws)
     events = list(harness.run_turn(ws, "/council Evaluate Strands Fargate rollout", allowed_tools=_FULL_TOOLS))
 
-    # All 3 Swarm specialists are strictly read-only (zero write tools); critic gets GenUI visual tools
+    # All 3 Swarm specialists are strictly read-only (zero write tools) + deterministic date/math; critic gets GenUI
     for role in ("architect", "product", "critic"):
         assert "create_wiki" not in seen_tools[role]
         assert "delete_wiki" not in seen_tools[role]
         assert "create_task" not in seen_tools[role]
         assert "handoff_to_agent" in seen_tools[role]
+        assert "current_datetime" in seen_tools[role]
+        assert "calculate" in seen_tools[role]
     assert "render_table" in seen_tools["critic"]
     assert "render_kpi" in seen_tools["critic"]
     assert "render_chart" in seen_tools["critic"]
@@ -769,8 +779,10 @@ def test_nested_call_id_collision_immunity_meeting_analyst_and_swarm_loop_guard(
     harness.prepare(ws, chat_root=ws)
     events = list(harness.run_turn(ws, "Cross-check README and meeting 42", allowed_tools=_FULL_TOOLS))
 
-    # Meeting analyst is strictly read-only (no sync_meeting_tasks)
+    # Meeting analyst is strictly read-only (no sync_meeting_tasks) and has deterministic date/math tools
     assert "get_meeting_summary" in meeting_tools_seen
+    assert "current_datetime" in meeting_tools_seen
+    assert "calculate" in meeting_tools_seen
     assert "sync_meeting_tasks" not in meeting_tools_seen
 
     # Every emitted tool-call has a UNIQUE callId and 1:1 matching tool-result (ZERO collision on "call_0")
@@ -1090,4 +1102,102 @@ def test_p2_4_delegation_specialist_approval_cancel_propagates_and_persists_tain
     assert tainted is True
     assert [m.role for m in msgs] == ["user", "assistant"]
     assert all(not m.tool_calls and not m.tool_results for m in msgs)
+
+
+def test_multiagent_planner_and_specialists_execute_datetime_and_calculate_without_leaking_ungranted_tools(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    ws = _make_workspace(tmp_path)
+    _setup_env(monkeypatch, ws, multiagent="1", with_reach=False)
+
+    # 1. Research Graph planner executes current_datetime + calculate before emitting JSON plan
+    dest = ws / "notes" / "research" / "2026-12-19-a1b2c3d4e5f6.md"
+    raw_prompt = (
+        "## Explicit Knowledge research and save request\n"
+        f'Create a NEW note at EXACTLY {json.dumps(str(dest))} in PRIVATE workspace "seed".\n'
+        "Write using frontmatter type: research and created_at: 2026-12-19T12:00:00+00:00.\n"
+        "<!--tina:user-input-below-->\nCheck Q4 budget delta for this week."
+    )
+    planner_step = 0
+    writer_step = 0
+
+    def _route_graph(call: dict[str, Any]) -> list[Any]:
+        nonlocal planner_step, writer_step
+        sys_txt = call["system_text"]
+        if "Research Planner" in sys_txt:
+            planner_step += 1
+            if planner_step == 1:
+                return [
+                    ToolCallComplete(call=ToolCallPart(call_id="p_dt", name="current_datetime", arguments={"timezone": "Asia/Ho_Chi_Minh"})),
+                    ToolCallComplete(call=ToolCallPart(call_id="p_calc", name="calculate", arguments={"expression": "(150 - 120) / 120 * 100"})),
+                    StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=30, output_tokens=15)),
+                ]
+            tool_outputs = "\n".join(
+                tr.content for m in call["messages"] if m.role == "tool" for tr in m.tool_results
+            )
+            assert "25" in tool_outputs  # exact 25% computed by calculate
+            assert "Asia/Ho_Chi_Minh" in tool_outputs
+            return [
+                TextDelta(text='{"internal_queries": ["Check Q4 delta 25%"], "public_queries": [], "language": "en"}'),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=50, output_tokens=15)),
+            ]
+        if "Internal Evidence Gatherer" in sys_txt:
+            return [
+                TextDelta(text="Internal docs confirm 25% delta."),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=30, output_tokens=10)),
+            ]
+        if "Research Citation Verifier" in sys_txt:
+            return [
+                TextDelta(text="Verified: +25% delta."),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=30, output_tokens=10)),
+            ]
+        if "Research Note Writer" in sys_txt:
+            writer_step += 1
+            if writer_step == 1:
+                return [
+                    ToolCallComplete(call=ToolCallPart(
+                        call_id="w_save",
+                        name="create_wiki",
+                        arguments={
+                            "workspace": "seed",
+                            "path": "notes/research/2026-12-19-a1b2c3d4e5f6.md",
+                            "text": "---\ntype: research\n---\nDelta is +25%.\n",
+                        },
+                    )),
+                    StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=40, output_tokens=15)),
+                ]
+            return [
+                TextDelta(text="Saved note at @file: notes/research/2026-12-19-a1b2c3d4e5f6.md (+25%)."),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=40, output_tokens=12)),
+            ]
+        raise AssertionError(f"Unexpected node: {sys_txt[:80]}")
+
+    h = StrandsWorkspaceHarness(transport_factory=lambda _cfg: _DispatchTransport(_route_graph))
+    h.prepare(ws, chat_root=ws)
+    events = list(h.run_turn(ws, raw_prompt, allowed_tools=_FULL_TOOLS))
+    assert events[-1]["ok"] is True
+    assert dest.exists()
+    tc_ids = [e["callId"] for e in events if e["type"] == "tool-call"]
+    assert "planner:p_dt" in tc_ids
+    assert "planner:p_calc" in tc_ids
+
+    # 2. Fail-closed: adding UTILITY_READ_TOOLS never spawns consult_meeting_analyst or consult_web_researcher
+    #    when meeting bridge and reach are disabled!
+    import threading
+    import time
+    from llm.strands_harness.governance import SharedTurnGovernance
+    from llm.strands_harness.multiagent.delegation import build_delegation_tools
+
+    router = ToolRouter(work=ws, allowed_tools=set(_FULL_TOOLS), write_intent_text="")
+    gov = SharedTurnGovernance(router=router, deadline=time.monotonic() + 30.0, voice_sandbox=False, emit_event=lambda _e: None)
+    try:
+        deleg_tools = build_delegation_tools(
+            gov=gov,
+            model_builder=lambda _s: None,  # type: ignore[arg-type]
+            cancel_signal=threading.Event(),
+        )
+        assert [t.tool_name for t in deleg_tools] == ["consult_wiki_researcher"]
+    finally:
+        router.close()
 

@@ -51,6 +51,11 @@ _TOOL_TO_KIND: dict[str, str] = {
     "create_task": "task_mutation",
     "update_task": "task_mutation",
     "list_meetings": "meeting_list",
+    "list_upcoming_schedule": "meeting_list",
+    "list_routines": "routine_list",
+    "create_routine": "routine_mutation",
+    "update_routine": "routine_mutation",
+    "delete_routine": "routine_mutation",
     "get_transcript_window": "transcript_window",
     "search_transcript": "transcript_hits",
     "get_meeting_summary": "meeting_action_items",
@@ -67,6 +72,7 @@ _ALLOWED_TOOLS = frozenset(_TOOL_TO_KIND)
 
 _MAX_TASKS = 25
 _MAX_MEETINGS = 12
+_MAX_ROUTINES = 20
 _MAX_ENTITIES = 20
 _MAX_BACKLINKS = 15
 _MAX_SEGMENTS = 20
@@ -574,8 +580,17 @@ def _clean_workspace_slug(raw: Any, secrets: tuple[str, ...], *, allow_wildcard:
         return None
 
 
+_SCHEDULE_BUCKETS = frozenset({"live", "today", "upcoming", "ended_today"})
+
+
 def _project_meeting_list(parsed: dict[str, Any], secrets: tuple[str, ...]) -> Optional[dict[str, Any]]:
-    raw_items = parsed.get("meetings") if isinstance(parsed.get("meetings"), list) else parsed.get("items")
+    raw_items = (
+        parsed.get("meetings")
+        if isinstance(parsed.get("meetings"), list)
+        else parsed.get("events")
+        if isinstance(parsed.get("events"), list)
+        else parsed.get("items")
+    )
     if not isinstance(raw_items, list):
         return None
     items: list[dict[str, Any]] = []
@@ -604,6 +619,17 @@ def _project_meeting_list(parsed: dict[str, Any], secrets: tuple[str, ...]) -> O
             rec["scheduled_at"] = sched
         if start:
             rec["start_time"] = start
+        bucket = _clean_str(row.get("bucket"), secrets, max_len=24).lower()
+        if bucket in _SCHEDULE_BUCKETS:
+            rec["bucket"] = bucket
+        local_date = _clean_str(row.get("local_date"), secrets, max_len=16)
+        if local_date:
+            rec["local_date"] = local_date
+        local_time = _clean_str(row.get("local_time"), secrets, max_len=12)
+        if local_time:
+            rec["local_time"] = local_time
+        if isinstance(row.get("auto_join"), bool):
+            rec["auto_join"] = row["auto_join"]
         raw_ws = row.get("workspace_id")
         if isinstance(raw_ws, str) and raw_ws.strip():
             ws_slug = _clean_workspace_slug(raw_ws, secrets)
@@ -625,7 +651,115 @@ def _project_meeting_list(parsed: dict[str, Any], secrets: tuple[str, ...]) -> O
         "truncated": bool(parsed.get("truncated")) or len(raw_items) > len(items),
         "items": items,
     }
+    days_ahead = _clean_pos_int(parsed.get("days_ahead"))
+    if days_ahead is not None and days_ahead <= 30:
+        payload["days_ahead"] = days_ahead
+        tz_label = _clean_str(parsed.get("timezone"), secrets, max_len=64)
+        if tz_label:
+            payload["timezone"] = tz_label
+        for ck in ("live_count", "today_count", "upcoming_count", "ended_today_count"):
+            cv = _clean_nonneg_int(parsed.get(ck))
+            if cv is not None:
+                payload[ck] = cv
     return _fit_list_payload(payload, "items")
+
+
+def _project_routine_list(parsed: dict[str, Any], secrets: tuple[str, ...]) -> Optional[dict[str, Any]]:
+    raw_items = parsed.get("routines") if isinstance(parsed.get("routines"), list) else parsed.get("items")
+    if not isinstance(raw_items, list):
+        return None
+    items: list[dict[str, Any]] = []
+    for row in raw_items[:_MAX_ROUTINES]:
+        if not isinstance(row, dict):
+            continue
+        rid = _clean_str(row.get("id"), secrets, max_len=80)
+        name = _clean_str(row.get("name") or row.get("routine_name"), secrets, max_len=140)
+        if not rid or not name:
+            continue
+        cron = _clean_str(row.get("cron"), secrets, max_len=80)
+        tz = _clean_str(row.get("timezone") or "UTC", secrets, max_len=64) or "UTC"
+        enabled = bool(row.get("enabled", True))
+        editable = bool(row.get("editable", True))
+        rec: dict[str, Any] = {
+            "id": rid,
+            "name": name,
+            "cron": cron,
+            "timezone": tz,
+            "enabled": enabled,
+            "editable": editable,
+        }
+        rname = _clean_str(row.get("routine_name"), secrets, max_len=120)
+        if rname:
+            rec["routine_name"] = rname
+        prompt = _clean_str(row.get("prompt") or row.get("plan_summary"), secrets, max_len=240)
+        if prompt:
+            rec["prompt"] = prompt
+        status = _clean_str(row.get("status"), secrets, max_len=32).lower()
+        if status:
+            rec["status"] = status
+        ws = _clean_str(row.get("workspace") or row.get("workspace_label"), secrets, max_len=80)
+        if ws:
+            rec["workspace"] = ws
+        next_run = _clean_nonneg_int(row.get("next_run"))
+        if next_run is not None:
+            rec["next_run"] = next_run
+        items.append(rec)
+    total = _clean_nonneg_int(parsed.get("total"))
+    if total is None:
+        total = len(raw_items)
+    payload: dict[str, Any] = {
+        "kind": "routine_list",
+        "version": UI_PAYLOAD_VERSION,
+        "total": max(total, len(items)),
+        "truncated": bool(parsed.get("truncated")) or len(raw_items) > len(items),
+        "items": items,
+    }
+    return _fit_list_payload(payload, "items")
+
+
+def _project_routine_mutation(
+    parsed: dict[str, Any],
+    secrets: tuple[str, ...],
+    *,
+    default_action: str,
+) -> Optional[dict[str, Any]]:
+    rid = _clean_str(parsed.get("id") or parsed.get("routine_id"), secrets, max_len=80)
+    if not rid:
+        return None
+    raw_action = _clean_str(parsed.get("action"), secrets, max_len=16).lower()
+    action = raw_action if raw_action in ("created", "updated", "deleted") else default_action
+    name = _clean_str(parsed.get("name"), secrets, max_len=140) or rid
+    payload: dict[str, Any] = {
+        "kind": "routine_mutation",
+        "version": UI_PAYLOAD_VERSION,
+        "action": action,
+        "id": rid,
+        "name": name,
+        "enabled": bool(parsed.get("enabled", action != "deleted")),
+    }
+    cron = _clean_str(parsed.get("cron"), secrets, max_len=80)
+    if cron:
+        payload["cron"] = cron
+    tz = _clean_str(parsed.get("timezone"), secrets, max_len=64)
+    if tz:
+        payload["timezone"] = tz
+    prompt = _clean_str(parsed.get("prompt"), secrets, max_len=240)
+    if prompt:
+        payload["prompt"] = prompt
+    raw_changed = parsed.get("changed_fields")
+    if isinstance(raw_changed, list):
+        allowed = {"name", "cron", "timezone", "prompt", "enabled"}
+        changed = [
+            f
+            for f in (_clean_str(x, secrets, max_len=24).lower() for x in raw_changed[:6])
+            if f in allowed
+        ]
+        if changed:
+            payload["changed_fields"] = list(dict.fromkeys(changed))
+    try:
+        return payload if _serialized_size(payload) <= MAX_UI_PAYLOAD_BYTES else None
+    except (ValueError, TypeError):
+        return None
 
 
 def _project_task_mutation(
@@ -1123,8 +1257,16 @@ def project_tool_ui_data(
         return _project_task_mutation(parsed, secret_tuple, default_action="created")
     if norm == "update_task":
         return _project_task_mutation(parsed, secret_tuple, default_action="updated")
-    if norm == "list_meetings":
+    if norm in ("list_meetings", "list_upcoming_schedule"):
         return _project_meeting_list(parsed, secret_tuple)
+    if norm == "list_routines":
+        return _project_routine_list(parsed, secret_tuple)
+    if norm == "create_routine":
+        return _project_routine_mutation(parsed, secret_tuple, default_action="created")
+    if norm == "update_routine":
+        return _project_routine_mutation(parsed, secret_tuple, default_action="updated")
+    if norm == "delete_routine":
+        return _project_routine_mutation(parsed, secret_tuple, default_action="deleted")
     if norm == "get_transcript_window":
         return _project_transcript_window(parsed, secret_tuple)
     if norm == "search_transcript":
@@ -1193,8 +1335,16 @@ def sanitize_stored_ui_data(
             return _project_task_list(stored, secret_tuple)
         if norm == "open_ui":
             return _project_ui_navigation(stored, secret_tuple)
-        if norm == "list_meetings":
+        if norm in ("list_meetings", "list_upcoming_schedule"):
             return _project_meeting_list(stored, secret_tuple)
+        if norm == "list_routines":
+            return _project_routine_list(stored, secret_tuple)
+        if norm == "create_routine":
+            return _project_routine_mutation(stored, secret_tuple, default_action="created")
+        if norm == "update_routine":
+            return _project_routine_mutation(stored, secret_tuple, default_action="updated")
+        if norm == "delete_routine":
+            return _project_routine_mutation(stored, secret_tuple, default_action="deleted")
         if norm == "create_task":
             return _project_task_mutation(stored, secret_tuple, default_action="created")
         if norm == "update_task":

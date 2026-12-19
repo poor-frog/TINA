@@ -56,13 +56,14 @@ _SAFE_TZ_RE = re.compile(r"^[A-Za-z0-9_+\-/]+$")
 _INT_STR_RE = re.compile(r"^[+-]?\d+$")
 _UI_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u0085\u2028\u2029]+")
 _UI_NAV_TARGETS = frozenset({"meeting", "entity", "view"})
-_UI_NAV_VIEWS = frozenset({"home", "tasks", "knowledge", "ask", "meetings"})
+_UI_NAV_VIEWS = frozenset({"home", "tasks", "knowledge", "ask", "meetings", "routines"})
 _UI_NAV_VIEW_LABELS = {
     "home": "Home",
     "tasks": "Tasks",
     "knowledge": "Knowledge Hub",
     "ask": "Ask Tina",
     "meetings": "Meetings",
+    "routines": "Routines",
 }
 _UI_NAV_RESERVED_SLUGS = frozenset({
     "personal", "sys", "system", "global", "seed", "seed-prev",
@@ -183,7 +184,7 @@ UTILITY_TOOL_SPECS: dict[str, dict[str, Any]] = {
             },
             "view": {
                 "type": "string",
-                "enum": ["home", "tasks", "knowledge", "ask", "meetings"],
+                "enum": ["home", "tasks", "knowledge", "ask", "meetings", "routines"],
                 "description": "Top-level view to open (required when target='view').",
             },
             "label": {

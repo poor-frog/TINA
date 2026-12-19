@@ -10,28 +10,35 @@ claims, and resolves shared workspace memberships server-side via ``MembershipIn
 from __future__ import annotations
 
 import base64
-from datetime import date, datetime, timezone as dt_timezone
+from contextlib import contextmanager
+from datetime import date, datetime, timedelta, timezone as dt_timezone
 import hashlib
 import hmac
 import json
 import logging
 import math
 import os
+from pathlib import Path
 import re
 import time
 import unicodedata
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Literal, Optional
 from urllib.parse import quote, urlencode
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Body, HTTPException, Query, Request
+from jsonschema import ValidationError
 
+from control_plane import routines as routines_mod
+from control_plane import workspace_routines as workspace_routines_mod
 from control_plane.meeting_knowledge import meeting_get
 from control_plane.meeting_task_sync import recap_action_item_id
+from shared.adapters import WorkspaceBusyError
 
 logger = logging.getLogger("tina.worker_meeting_bridge")
 
 _CLOCK_SKEW_SEC = 30
+_SCHEDULE_START_GRACE_MINUTES = 15
 _MAX_LIST_LIMIT = 50
 _MAX_SEARCH_LIMIT = 30
 _MAX_WINDOW = 60
@@ -660,6 +667,112 @@ def build_worker_meeting_router(
             "truncated": len(filtered) > limit,
         }
 
+    @router.get("/schedule")
+    def worker_upcoming_schedule(
+        request: Request,
+        days_ahead: int = Query(7, ge=1, le=30),
+        include_today_past: bool = Query(False),
+        workspace: str = Query(""),
+        timezone: str = Query("Asia/Ho_Chi_Minh"),
+        limit: int = Query(25, ge=1, le=_MAX_LIST_LIMIT),
+    ) -> dict[str, Any]:
+        subject, workspace_ids = _authenticate(request)
+        tz = _resolve_tz(timezone)
+        now_utc = datetime.now(dt_timezone.utc)
+        now_local = now_utc.astimezone(tz)
+        day_start_local = now_local.replace(hour=0, minute=0, second=0, microsecond=0)
+        day_start_utc = day_start_local.astimezone(dt_timezone.utc)
+        grace_cutoff_utc = now_utc - timedelta(minutes=_SCHEDULE_START_GRACE_MINUTES)
+        window_end_local = day_start_local + timedelta(days=int(days_ahead))
+        window_start_utc = day_start_utc if include_today_past else grace_cutoff_utc
+        window_end_utc = window_end_local.astimezone(dt_timezone.utc)
+
+        ws_filter = workspace.strip().lower()
+        personal_aliases = {"personal", "private", subject.lower()}
+
+        rows = _fetch_accessible_meetings(subject, workspace_ids)
+        scheduled_items: list[tuple[int, float, int, dict[str, Any]]] = []
+        live_count = 0
+        today_count = 0
+        upcoming_count = 0
+        ended_today_count = 0
+        today_iso = now_local.date().isoformat()
+
+        for row in rows:
+            st = _clean_text(row.get("status"), max_len=40).lower()
+            data = row.get("data") if isinstance(row.get("data"), dict) else {}
+            row_ws = _clean_text(data.get("workspace_id"), max_len=120).lower()
+            if ws_filter:
+                if ws_filter in personal_aliases:
+                    if row_ws or row.get("shared"):
+                        continue
+                elif row_ws != ws_filter:
+                    continue
+
+            is_live = st in _ACTIVE_STATUSES
+            ev_dt = _parse_iso_dt(data.get("scheduled_at")) or _parse_iso_dt(row.get("start_time"))
+            bucket = ""
+            if is_live:
+                bucket = "live"
+            elif st in _UPCOMING_STATUSES:
+                if ev_dt is None:
+                    bucket = "upcoming"
+                elif ev_dt < window_start_utc or ev_dt >= window_end_utc:
+                    continue
+                elif include_today_past and ev_dt < grace_cutoff_utc:
+                    bucket = "ended_today"
+                else:
+                    bucket = "today" if ev_dt.astimezone(tz).date().isoformat() == today_iso else "upcoming"
+            elif include_today_past and st in _COMPLETED_STATUSES:
+                if ev_dt is None or ev_dt < day_start_utc or ev_dt >= now_utc:
+                    continue
+                bucket = "ended_today"
+            else:
+                continue
+
+            projected = _project_meeting_list_item(row)
+            projected["bucket"] = bucket
+            if "auto_join" in data and isinstance(data.get("auto_join"), bool):
+                projected["auto_join"] = data["auto_join"]
+            if ev_dt is not None:
+                local_dt = ev_dt.astimezone(tz)
+                projected["local_date"] = local_dt.date().isoformat()
+                projected["local_time"] = local_dt.strftime("%H:%M")
+
+            if bucket == "live":
+                live_count += 1
+                rank = 0
+                ts = ev_dt.timestamp() if ev_dt is not None else 0.0
+            elif bucket == "today":
+                today_count += 1
+                rank = 1
+                ts = ev_dt.timestamp() if ev_dt is not None else float("inf")
+            elif bucket == "upcoming":
+                upcoming_count += 1
+                rank = 2
+                ts = ev_dt.timestamp() if ev_dt is not None else float("inf")
+            else:
+                ended_today_count += 1
+                rank = 3
+                ts = ev_dt.timestamp() if ev_dt is not None else 0.0
+
+            scheduled_items.append((rank, ts, projected["meeting_id"], projected))
+
+        scheduled_items.sort(key=lambda item: (item[0], item[1], item[2]))
+        items = [item[3] for item in scheduled_items[:limit]]
+        return {
+            "timezone": tz.key,
+            "now": now_local.isoformat(),
+            "days_ahead": int(days_ahead),
+            "live_count": live_count,
+            "today_count": today_count,
+            "upcoming_count": upcoming_count,
+            "ended_today_count": ended_today_count,
+            "total_matched": len(scheduled_items),
+            "events": items,
+            "truncated": len(scheduled_items) > limit,
+        }
+
     @router.get("/transcript-search")
     def worker_search_transcript(
         request: Request,
@@ -964,5 +1077,356 @@ def build_worker_meeting_router(
             "has_more": win_end < total,
             "segments": segs[win_start:win_end],
         }
+
+    return router
+
+
+def _project_worker_routine(card: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "id": _clean_text(card.get("id"), max_len=80),
+        "name": _clean_text(card.get("name"), max_len=160),
+        "routine_name": _clean_text(card.get("routine_name") or card.get("name"), max_len=120),
+        "cron": _clean_text(card.get("cron"), max_len=80),
+        "timezone": _clean_text(card.get("timezone") or "UTC", max_len=64) or "UTC",
+        "enabled": bool(card.get("enabled", True)),
+        "editable": bool(card.get("editable", False)),
+    }
+    prompt_text = _clean_text(card.get("prompt") or card.get("plan_summary"), max_len=600)
+    if prompt_text:
+        out["prompt"] = prompt_text
+    status = _clean_text(card.get("status"), max_len=40)
+    if status:
+        out["status"] = status
+    elif not out["enabled"]:
+        out["status"] = "disabled"
+    ws_label = _clean_text(card.get("workspace_label") or card.get("workspace"), max_len=80)
+    if ws_label:
+        out["workspace"] = ws_label
+    next_run = card.get("next_run")
+    if isinstance(next_run, (int, float)) and not isinstance(next_run, bool) and math.isfinite(float(next_run)):
+        out["next_run"] = int(round(float(next_run)))
+    return out
+
+
+def build_worker_routine_router(
+    *,
+    get_signing_key: Callable[[], str],
+    get_scheduler: Callable[[], Any],
+    get_invocations_url: Callable[[], str],
+    get_workspaces_dir: Callable[[], Path],
+    get_s3_store: Optional[Callable[[], Any]] = None,
+) -> APIRouter:
+    """Create the internal authenticated ``/internal/worker/routines`` FastAPI router.
+
+    Enforces verified HS256 dispatch token authentication, rejects gateway-proxied calls,
+    forbids recursive routine mutations from ``schedule:*`` triggers, and coordinates S3
+    workspace sync + durable runtime scheduler reconciliation.
+    """
+    router = APIRouter(prefix="/internal/worker/routines", include_in_schema=False)
+
+    def _authenticate(request: Request, *, require_user_launcher: bool = False) -> str:
+        if request.headers.get("x-gateway-verified"):
+            raise HTTPException(403, "Worker Routine Bridge is not accessible through the public gateway.")
+        auth = (request.headers.get("authorization") or "").strip()
+        if not auth.lower().startswith("bearer "):
+            raise HTTPException(401, "Missing Bearer worker identity token.")
+        token = auth[7:].strip()
+        claims = verify_dispatch_token(token, get_signing_key())
+        if require_user_launcher:
+            lch = str(claims.get("lch") or "")
+            if not lch.startswith("user:"):
+                raise HTTPException(403, "Routine mutations are allowed only from interactive user turns.")
+        return str(claims["sub"]).strip()
+
+    def _require_scheduler() -> tuple[Any, str]:
+        sched = get_scheduler()
+        inv_url = (get_invocations_url() or "").strip()
+        if sched is None or not inv_url:
+            raise HTTPException(503, "Routine scheduler is not configured for this deployment.")
+        return sched, inv_url
+
+    def _sync_s3_read(subject: str) -> None:
+        if get_s3_store is None:
+            return
+        store = get_s3_store()
+        if store is None or not subject.isdecimal():
+            return
+        try:
+            store.sync_subject_workspaces(subject, force=False)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("worker routine bridge S3 read sync failed for subject=%s: %s", subject, type(exc).__name__)
+
+    def _push_s3_strict(subject: str) -> None:
+        if get_s3_store is None:
+            return
+        store = get_s3_store()
+        if store is None or not subject.isdecimal():
+            return
+        root = get_workspaces_dir()
+        try:
+            store.push_if_changed(root / subject, actor=subject, protect_policy=False)
+            att_dir = root / "_attached" / subject
+            if att_dir.is_dir():
+                for slot in sorted(att_dir.iterdir()):
+                    if slot.is_dir() and not slot.is_symlink() and not slot.name.startswith("."):
+                        store.push_if_changed(slot, actor=subject, protect_policy=False)
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("worker routine bridge S3 push failed for subject=%s", subject)
+            raise HTTPException(503, "Failed to persist routine changes to workspace storage; retry shortly.") from exc
+
+    @contextmanager
+    def _locked_s3_write(subject: str):
+        store = get_s3_store() if get_s3_store is not None else None
+        if store is None or not subject.isdecimal():
+            yield
+            return
+        try:
+            with store.distributed_lock(f"subject:{subject}"):
+                try:
+                    store.sync_subject_workspaces(subject, force=True)
+                except Exception as exc:  # noqa: BLE001
+                    logger.exception("worker routine bridge S3 pre-sync failed for subject=%s", subject)
+                    raise HTTPException(503, "Workspace storage is temporarily unavailable; retry shortly.") from exc
+                yield
+        except WorkspaceBusyError as exc:
+            raise HTTPException(503, "Workspace is busy with another write; retry shortly.") from exc
+
+    @router.get("")
+    def worker_list_routines(
+        request: Request,
+        status: Literal["all", "enabled", "disabled"] = Query("all"),
+    ) -> dict[str, Any]:
+        subject = _authenticate(request, require_user_launcher=False)
+        sched = get_scheduler()
+        if sched is None:
+            return {"total": 0, "routines": [], "scheduler_configured": False}
+        _sync_s3_read(subject)
+        cards = workspace_routines_mod.routine_cards_for_subject(
+            subject,
+            jobs=sched.list_jobs(limit=1000),
+            workspaces_dir=get_workspaces_dir(),
+        )
+        flt = status.strip().lower()
+        out: list[dict[str, Any]] = []
+        for card in cards:
+            proj = _project_worker_routine(card)
+            if flt == "enabled" and not proj["enabled"]:
+                continue
+            if flt == "disabled" and proj["enabled"]:
+                continue
+            out.append(proj)
+        return {
+            "total": len(out),
+            "routines": out[:50],
+            "truncated": len(out) > 50,
+            "scheduler_configured": True,
+        }
+
+    @router.post("", status_code=201)
+    def worker_create_routine(
+        request: Request,
+        body: dict[str, Any] = Body(...),
+    ) -> dict[str, Any]:
+        subject = _authenticate(request, require_user_launcher=True)
+        sched, inv_url = _require_scheduler()
+        if not isinstance(body, dict):
+            raise HTTPException(400, "Invalid routine payload.")
+        name = _clean_text(body.get("name"), max_len=120)
+        cron = _clean_text(body.get("cron"), max_len=80)
+        prompt = str(body.get("prompt") or "").strip()
+        tz_name = _clean_text(body.get("timezone") or "Asia/Ho_Chi_Minh", max_len=64) or "Asia/Ho_Chi_Minh"
+        if not name or not cron or not prompt:
+            raise HTTPException(400, "name, cron, and prompt are required.")
+        if len(prompt) > 8000:
+            raise HTTPException(400, "prompt is too long (max 8000 chars).")
+        try:
+            ZoneInfo(tz_name)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise HTTPException(400, f"Invalid IANA timezone: {tz_name}") from exc
+
+        with _locked_s3_write(subject):
+            try:
+                routine = routines_mod.make_routine(
+                    subject=subject,
+                    name=name,
+                    cron=cron,
+                    prompt=prompt,
+                    timezone=tz_name,
+                )
+                saved = workspace_routines_mod.create_workspace_routine(
+                    routine,
+                    scheduler=sched,
+                    invocations_url=inv_url,
+                    workspaces_dir=get_workspaces_dir(),
+                )
+            except HTTPException:
+                raise
+            except FileExistsError as exc:
+                raise HTTPException(409, str(exc)) from exc
+            except (ValueError, ValidationError) as exc:
+                raise HTTPException(400, str(getattr(exc, "message", exc))) from exc
+            except WorkspaceBusyError as exc:
+                raise HTTPException(503, "Workspace is busy with another write; retry shortly.") from exc
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("worker routine create failed for subject=%s", subject)
+                raise HTTPException(503, "Routine scheduler or storage failed; retry shortly.") from exc
+            _push_s3_strict(subject)
+        return {
+            "action": "created",
+            "id": saved["id"],
+            "name": name,
+            "cron": cron,
+            "timezone": tz_name,
+            "prompt": prompt[:600],
+            "enabled": True,
+            "scheduled": bool(saved.get("scheduled", True)),
+            "path": saved.get("path", ""),
+        }
+
+    @router.patch("/{routine_id}")
+    def worker_update_routine(
+        request: Request,
+        routine_id: str,
+        body: dict[str, Any] = Body(...),
+    ) -> dict[str, Any]:
+        subject = _authenticate(request, require_user_launcher=True)
+        sched, inv_url = _require_scheduler()
+        rid = routine_id.strip()
+        if not rid or "/" in rid or "\\" in rid or rid in {".", ".."}:
+            raise HTTPException(400, "Invalid routine_id.")
+        if not isinstance(body, dict):
+            raise HTTPException(400, "Invalid update payload.")
+        changes: dict[str, Any] = {}
+        if "name" in body and body["name"] is not None:
+            clean_name = _clean_text(body["name"], max_len=120)
+            if not clean_name:
+                raise HTTPException(400, "name cannot be empty.")
+            changes["name"] = clean_name
+        if "cron" in body and body["cron"] is not None:
+            clean_cron = _clean_text(body["cron"], max_len=80)
+            if not clean_cron or not workspace_routines_mod._valid_cron(clean_cron):
+                raise HTTPException(400, "cron must be a valid 5-field cron expression.")
+            changes["cron"] = clean_cron
+        if "timezone" in body and body["timezone"] is not None:
+            clean_tz = _clean_text(body["timezone"], max_len=64)
+            if not clean_tz:
+                raise HTTPException(400, "timezone cannot be empty.")
+            try:
+                ZoneInfo(clean_tz)
+            except (ZoneInfoNotFoundError, ValueError) as exc:
+                raise HTTPException(400, f"Invalid IANA timezone: {clean_tz}") from exc
+            changes["timezone"] = clean_tz
+        if "prompt" in body and body["prompt"] is not None:
+            clean_prompt = str(body["prompt"]).strip()
+            if not clean_prompt or len(clean_prompt) > 8000:
+                raise HTTPException(400, "prompt must be 1..8000 chars.")
+            changes["prompt"] = clean_prompt
+        if "enabled" in body and body["enabled"] is not None:
+            if not isinstance(body["enabled"], bool):
+                raise HTTPException(400, "enabled must be a boolean.")
+            changes["enabled"] = body["enabled"]
+        if not changes:
+            raise HTTPException(400, "Provide at least one field to update (name, cron, timezone, prompt, enabled).")
+
+        with _locked_s3_write(subject):
+            try:
+                workspace_routines_mod.mutate_routine_file(
+                    subject,
+                    rid,
+                    scheduler=sched,
+                    invocations_url=inv_url,
+                    workspaces_dir=get_workspaces_dir(),
+                    changes=changes,
+                )
+            except FileNotFoundError as exc:
+                raise HTTPException(404, "Unknown routine.") from exc
+            except FileExistsError as exc:
+                raise HTTPException(409, str(exc)) from exc
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
+            except WorkspaceBusyError as exc:
+                raise HTTPException(503, "Workspace is busy with another write; retry shortly.") from exc
+            except OSError as exc:
+                logger.exception("worker routine update I/O error for subject=%s rid=%s", subject, rid)
+                raise HTTPException(503, "Routine storage temporarily unavailable.") from exc
+            _push_s3_strict(subject)
+
+            # Read back canonical updated routine state
+            cards = workspace_routines_mod.routine_cards_for_subject(
+                subject,
+                jobs=sched.list_jobs(limit=1000),
+                workspaces_dir=get_workspaces_dir(),
+            )
+        updated_card = next(
+            (c for c in cards if c.get("id") == rid or c.get("routine_name") == rid),
+            None,
+        )
+        proj = _project_worker_routine(updated_card) if updated_card else {"id": rid, **changes}
+        proj["action"] = "updated"
+        proj["changed_fields"] = sorted(changes.keys())
+        return proj
+
+    @router.delete("/{routine_id}")
+    def worker_delete_routine(
+        request: Request,
+        routine_id: str,
+    ) -> dict[str, Any]:
+        subject = _authenticate(request, require_user_launcher=True)
+        sched, inv_url = _require_scheduler()
+        rid = routine_id.strip()
+        if not rid or "/" in rid or "\\" in rid or rid in {".", ".."}:
+            raise HTTPException(400, "Invalid routine_id.")
+
+        with _locked_s3_write(subject):
+            existing_cards = workspace_routines_mod.routine_cards_for_subject(
+                subject,
+                jobs=sched.list_jobs(limit=1000),
+                workspaces_dir=get_workspaces_dir(),
+            )
+            matched_card = next(
+                (c for c in existing_cards if c.get("id") == rid or c.get("routine_name") == rid),
+                None,
+            )
+            canonical_id = _clean_text((matched_card or {}).get("id"), max_len=80) or rid
+            display_name = _clean_text((matched_card or {}).get("name"), max_len=160) or canonical_id
+
+            deleted_file = False
+            try:
+                workspace_routines_mod.mutate_routine_file(
+                    subject,
+                    rid,
+                    delete=True,
+                    scheduler=sched,
+                    invocations_url=inv_url,
+                    workspaces_dir=get_workspaces_dir(),
+                )
+                deleted_file = True
+            except FileNotFoundError:
+                deleted_file = False
+            except FileExistsError as exc:
+                raise HTTPException(409, str(exc)) from exc
+            except ValueError as exc:
+                raise HTTPException(400, str(exc)) from exc
+            except WorkspaceBusyError as exc:
+                raise HTTPException(503, "Workspace is busy with another write; retry shortly.") from exc
+            except OSError as exc:
+                logger.exception("worker routine delete I/O error for subject=%s rid=%s", subject, rid)
+                raise HTTPException(503, "Routine storage temporarily unavailable.") from exc
+
+            if deleted_file:
+                _push_s3_strict(subject)
+                return {"action": "deleted", "ok": True, "id": canonical_id, "name": display_name}
+
+            found = False
+            for job in sched.list_jobs(limit=1000):
+                meta = job.get("metadata") or {}
+                if meta.get("routine_id") == rid and meta.get("owner") == subject:
+                    if not matched_card:
+                        display_name = _clean_text(meta.get("routine_name") or job.get("name"), max_len=160) or canonical_id
+                    sched.cancel_job(job["job_id"])
+                    found = True
+            if found:
+                return {"action": "deleted", "ok": True, "id": canonical_id, "name": display_name}
+            raise HTTPException(404, "Unknown routine.")
 
     return router

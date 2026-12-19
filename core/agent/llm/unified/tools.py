@@ -39,6 +39,15 @@ from llm.meeting_tools import (
     meeting_tool_input_schema,
     select_meeting_tools,
 )
+from llm.routine_tools import (
+    ROUTINE_TOOL_SPECS,
+    ROUTINE_WRITE_TOOLS,
+    execute_routine_tool,
+    routine_tool_input_schema,
+    select_routine_tools,
+    user_requested_routine_delete,
+    validate_routine_tool_args,
+)
 from llm.unified.mcp_client import McpClientPool
 from llm.unified.types import ToolSchema
 from llm.utility_tools import (
@@ -154,6 +163,7 @@ class ToolRouter:
 
         self._wiki_names: list[str] = []
         self._meeting_names: list[str] = []
+        self._routine_names: list[str] = []
         self._utility_names: list[str] = []
         self._reach_names: list[str] = []
         self._schemas: list[ToolSchema] = []
@@ -173,7 +183,7 @@ class ToolRouter:
                     parameters=tool_input_schema(name),
                 ))
 
-        # 1a. Live Meeting tools (Stage 2B, authenticated via signed dispatch token -> agent-api)
+        # 1a. Live Meeting & Calendar tools (Stage 2B, authenticated via signed dispatch token -> agent-api)
         if self.trusted_trigger and self._meeting_bridge_url and self._meeting_token:
             meeting_ro = self.read_only or not self.mounts
             self._meeting_names = select_meeting_tools(self._allowed_raw, read_only=meeting_ro)
@@ -183,6 +193,26 @@ class ToolRouter:
                     name=name,
                     description=spec["description"],
                     parameters=meeting_tool_input_schema(name),
+                ))
+
+            # 1a-2. Recurring Routine tools (Stage 2C; writes allowed only on interactive 'message' turns
+            # and only when the user has a writable private workspace mount).
+            is_interactive = os.environ.get("TINA_UNIT_TRIGGER", "message") == "message"
+            has_writable_private = any(
+                m.get("write") is True and m.get("role", "private") == "private"
+                for m in self.mounts.values()
+            )
+            self._routine_names = select_routine_tools(
+                self._allowed_raw,
+                read_only=self.read_only or not has_writable_private,
+                interactive=is_interactive,
+            )
+            for name in self._routine_names:
+                spec = ROUTINE_TOOL_SPECS[name]
+                self._schemas.append(ToolSchema(
+                    name=name,
+                    description=spec["description"],
+                    parameters=routine_tool_input_schema(name),
                 ))
 
         # 1b. Pure deterministic read-only utility & UI component tools (zero I/O, zero taint, no Bash)
@@ -281,6 +311,8 @@ class ToolRouter:
         description: str,
         arguments: dict[str, Any],
         *,
+        title: str = "",
+        message: str = "",
         pause_timer: Optional[Callable[[], None]] = None,
         resume_timer: Optional[Callable[[], None]] = None,
     ) -> Optional[bool]:
@@ -289,9 +321,9 @@ class ToolRouter:
         req = {
             "server": server[:64],
             "tool": raw_tool[:128],
-            "title": (raw_tool or "MCP tool")[:160],
+            "title": redact_secrets(title or raw_tool or "MCP tool", self._secrets)[:160],
             "description": redact_secrets(description or f"Execute {raw_tool} on {server}", self._secrets)[:500],
-            "message": f"Allow {server} tool '{raw_tool}'?"[:500],
+            "message": redact_secrets(message or f"Allow {server} tool '{raw_tool}'?", self._secrets)[:500],
             "parameters": _approval_parameters(arguments, self._secrets),
         }
         if pause_timer:
@@ -396,6 +428,56 @@ class ToolRouter:
                             f"synced {created_count} task(s) from meeting #{value.get('meeting_id')} ({value.get('workspace')})"
                         )
                 ok = True
+            elif name in self._routine_names:
+                is_routine_write = name in ROUTINE_WRITE_TOOLS
+                if not self.trusted_trigger:
+                    raise ValueError("This turn is read-only.")
+                if is_routine_write:
+                    if os.environ.get("TINA_UNIT_TRIGGER", "message") != "message":
+                        raise ValueError("Routine mutations are allowed only from interactive user turns.")
+                    if self.read_only:
+                        raise ValueError("This turn is read-only.")
+                    if self.writes_used >= MAX_WRITES_PER_TURN:
+                        raise ValueError("Write limit per turn reached.")
+                if name == "delete_routine" and self._approval_handler is not None:
+                    norm_args = validate_routine_tool_args(name, args)
+                    if not user_requested_routine_delete(self._write_intent_text):
+                        raise ValueError("Delete denied: deleting a routine requires an explicit user request.")
+                    rid = str(norm_args["routine_id"]).strip()
+                    decision = self._request_approval(
+                        "tina-workspace",
+                        name,
+                        "Permanently delete this recurring routine and cancel its cron schedule.",
+                        {"routine_id": rid},
+                        title=f"Delete routine {rid}",
+                        message=f"Permanently delete recurring routine '{rid}'?",
+                        pause_timer=pause_timer,
+                        resume_timer=resume_timer,
+                    )
+                    if decision is None:
+                        self.cancelled = True
+                        raise ValueError("Approval for 'delete_routine' was cancelled or timed out.")
+                    if decision is not True:
+                        raise ValueError(f"User denied 'delete_routine' for '{rid}'.")
+                value = execute_routine_tool(
+                    name,
+                    args,
+                    self._write_intent_text,
+                    bridge_url=self._meeting_bridge_url,
+                    token=self._meeting_token,
+                    external_taint=self.external_taint,
+                    timeout=min(15.0, max(0.5, remaining_sec)),
+                    http_transport=self._http_transport,
+                )
+                if is_routine_write:
+                    self.writes_used += 1
+                    if name == "create_routine":
+                        self.mutation_summaries.append(f"created routine `{value.get('name', value.get('id', ''))}`")
+                    elif name == "update_routine":
+                        self.mutation_summaries.append(f"updated routine `{value.get('name', value.get('id', ''))}`")
+                    elif name == "delete_routine":
+                        self.mutation_summaries.append(f"deleted routine `{value.get('name') or value.get('id', '')}`")
+                ok = True
             elif name in self._utility_names:
                 if name in UI_TRUSTED_TOOLS_SET and not self.trusted_trigger:
                     raise ValueError("UI shortcut and visual component tools are unavailable on untrusted triggers.")
@@ -493,6 +575,14 @@ class ToolRouter:
             return f"updated task {payload.get('title', '')} ({payload.get('status', '')})"
         if name == "list_meetings":
             return f"listed {len(payload.get('meetings') or [])} meetings"
+        if name == "list_upcoming_schedule":
+            return f"listed {len(payload.get('events') or [])} upcoming schedule items"
+        if name == "list_routines":
+            return f"listed {len(payload.get('routines') or [])} routines"
+        if name in ("create_routine", "update_routine", "delete_routine"):
+            verb = {"create_routine": "created", "update_routine": "updated", "delete_routine": "deleted"}[name]
+            label = payload.get("name") or payload.get("id") or "routine"
+            return f"{verb} routine {label}"
         if name == "get_meeting_summary":
             return f"read summary for {payload.get('title') or ('meeting #' + str(payload.get('meeting_id', '')))}"
         if name == "search_transcript":

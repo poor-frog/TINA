@@ -193,9 +193,10 @@ class TinaGovernanceHookProvider(HookProvider):
         # Built-in write protection for read-only sub-agents & 1-path whitelisted note writers.
         if not self._allow_writes or self._allowed_write_paths is not None:
             from llm.meeting_tools import MEETING_WRITE_TOOLS
+            from llm.routine_tools import ROUTINE_WRITE_TOOLS
             from llm.workspace_tools import WRITE_TOOLS_SET
 
-            if name in WRITE_TOOLS_SET or name in MEETING_WRITE_TOOLS:
+            if name in WRITE_TOOLS_SET or name in MEETING_WRITE_TOOLS or name in ROUTINE_WRITE_TOOLS:
                 if not self._allow_writes:
                     event.cancel_tool = "Sub-agent is read-only and cannot modify workspace or tasks."
                     return

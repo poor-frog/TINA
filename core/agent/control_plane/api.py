@@ -5004,7 +5004,7 @@ def create_app(
         return _ct.run_transcription_test(url, token, source, model=model,
                                           require_token=configured_backend not in ("funasr", "sherpa"))
 
-    from control_plane.worker_meeting_bridge import build_worker_meeting_router
+    from control_plane.worker_meeting_bridge import build_worker_meeting_router, build_worker_routine_router
 
     app.include_router(
         build_worker_meeting_router(
@@ -5014,6 +5014,15 @@ def create_app(
                 m["workspace_id"] if isinstance(m, dict) else m.workspace_id
                 for m in mindex.list(subj)
             ],
+        )
+    )
+    app.include_router(
+        build_worker_routine_router(
+            get_signing_key=lambda: settings.dispatch_signing_key.get_secret_value() if settings is not None else "",
+            get_scheduler=lambda: scheduler,
+            get_invocations_url=lambda: invocations_url or "",
+            get_workspaces_dir=lambda: wsr.root,
+            get_s3_store=lambda: s3_store,
         )
     )
     return app

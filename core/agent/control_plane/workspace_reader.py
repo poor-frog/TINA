@@ -93,6 +93,16 @@ def _summarize_history_tool_result(content: object, *, tool_name: str = "", max_
                     summary = f"{verb} task {parsed['title']}" + (f" ({st_val})" if st_val else "")
                 elif tool_name == "list_meetings" or isinstance(parsed.get("meetings"), list):
                     summary = f"listed {len(parsed.get('meetings') or [])} meetings"
+                elif tool_name == "list_upcoming_schedule" or (
+                    isinstance(parsed.get("events"), list) and "days_ahead" in parsed
+                ):
+                    summary = f"listed {len(parsed.get('events') or [])} upcoming schedule items"
+                elif tool_name == "list_routines" or isinstance(parsed.get("routines"), list):
+                    summary = f"listed {len(parsed.get('routines') or [])} routines"
+                elif tool_name in ("create_routine", "update_routine", "delete_routine"):
+                    verb = {"create_routine": "created", "update_routine": "updated", "delete_routine": "deleted"}[tool_name]
+                    label = str(parsed.get("name") or parsed.get("id") or "routine").strip()
+                    summary = f"{verb} routine {label}"
                 elif tool_name == "get_meeting_summary" or (
                     isinstance(parsed.get("meeting_id"), int)
                     and not isinstance(parsed.get("meeting_id"), bool)

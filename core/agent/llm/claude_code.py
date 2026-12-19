@@ -34,6 +34,10 @@ from llm.meeting_tools import (
 )
 from llm.model_capabilities import normalized_effort
 from llm.ports import HarnessExec, harness_subprocess_env, harness_turn_timeout_sec
+from llm.routine_tools import (
+    ROUTINE_READ_TOOLS as _WORKSPACE_ROUTINE_READ_TOOLS,
+    select_routine_tools as _select_routine_tools,
+)
 from llm.ui_payloads import project_tool_ui_data
 from llm.workspace_mcp import (
     SERVER_NAME as _WORKSPACE_MCP_SERVER,
@@ -44,6 +48,8 @@ from llm.workspace_mcp import (
     load_mounts as _load_workspace_mounts,
     persist_session_taint as _persist_session_taint,
     prompt_allows_tainted_delete as _prompt_allows_tainted_delete,
+    prompt_allows_tainted_routine_delete as _prompt_allows_tainted_routine_delete,
+    prompt_allows_tainted_routine_write as _prompt_allows_tainted_routine_write,
     prompt_allows_tainted_write as _prompt_allows_tainted_write,
     select_workspace_tools as _select_workspace_mcp_tools,
     session_taint_file as _session_taint_file,
@@ -637,18 +643,24 @@ class ClaudeCodeHarness:
                 else ""
             )
             has_meetings = bool(meeting_bridge_url and meeting_token)
+            has_writable_private = any(
+                m.get("write") is True and m.get("role", "private") == "private"
+                for m in ws_mounts.values()
+            )
             ws_tools = _select_workspace_mcp_tools(
                 allowed_set,
                 read_only=read_only,
                 include_meetings=has_meetings,
                 meetings_read_only=read_only or not ws_mounts,
+                routines_read_only=read_only or not has_writable_private,
                 include_ui=trusted_trigger,
             )
-            # Even when no workspace mounts are attached on Fargate, expose pure utility + read-only meeting + UI nav tools.
+            # Even when no workspace mounts are attached on Fargate, expose pure utility + read-only meeting/routine + UI nav tools.
             if not ws_mounts:
                 non_mount_tools = (
                     set(_WORKSPACE_UTILITY_TOOLS)
                     | set(_WORKSPACE_MEETING_READ_TOOLS)
+                    | set(_WORKSPACE_ROUTINE_READ_TOOLS)
                     | (set(_WORKSPACE_UI_TOOLS) if trusted_trigger else set())
                 )
                 ws_tools = [t for t in ws_tools if t in non_mount_tools]
@@ -703,6 +715,8 @@ class ClaudeCodeHarness:
                             taint_file=taint_file,
                             allow_tainted_write=_prompt_allows_tainted_write(prompt),
                             allow_tainted_delete=_prompt_allows_tainted_delete(prompt),
+                            allow_tainted_routine_write=_prompt_allows_tainted_routine_write(prompt),
+                            allow_tainted_routine_delete=_prompt_allows_tainted_routine_delete(prompt),
                         )
                     merged_servers[_WORKSPACE_MCP_SERVER] = ws_spec
                     effective_mcp_tools[_WORKSPACE_MCP_SERVER] = ws_tools
@@ -775,13 +789,26 @@ class ClaudeCodeHarness:
             )
             local_ro = not {"Write", "Edit"}.intersection(allowed_set) or not local_writable
             local_mounts = _load_workspace_mounts(raw_local_mounts, read_only=local_ro)
+            local_has_private_write = any(
+                m.get("write") is True and m.get("role", "private") == "private"
+                for m in local_mounts.values()
+            )
             local_meeting_tools = (
                 _select_meeting_tools(allowed_set, read_only=local_ro or not local_mounts)
                 if (local_bridge_url and local_bridge_token)
                 else []
             )
+            local_routine_tools = (
+                _select_routine_tools(
+                    allowed_set,
+                    read_only=local_ro or not local_has_private_write,
+                    interactive=os.environ.get("TINA_UNIT_TRIGGER", "message") == "message",
+                )
+                if (local_bridge_url and local_bridge_token)
+                else []
+            )
             local_ui_tools = list(_WORKSPACE_UI_TOOLS) if bool({"Read", "Glob", "Grep", "Bash"} & allowed_set) else []
-            local_ws_tools = list(dict.fromkeys((*local_meeting_tools, *local_ui_tools)))
+            local_ws_tools = list(dict.fromkeys((*local_meeting_tools, *local_routine_tools, *local_ui_tools)))
             if local_ws_tools:
                 local_servers: dict[str, dict] = {}
                 if mcp_config and Path(mcp_config).is_file():
@@ -825,6 +852,8 @@ class ClaudeCodeHarness:
                         taint_file=taint_file,
                         allow_tainted_write=_prompt_allows_tainted_write(prompt),
                         allow_tainted_delete=_prompt_allows_tainted_delete(prompt),
+                        allow_tainted_routine_write=_prompt_allows_tainted_routine_write(prompt),
+                        allow_tainted_routine_delete=_prompt_allows_tainted_routine_delete(prompt),
                     )
                     local_servers[_WORKSPACE_MCP_SERVER] = ws_spec
                     local_mcp_tools[_WORKSPACE_MCP_SERVER] = local_ws_tools

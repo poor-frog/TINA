@@ -47,13 +47,24 @@ async def run_council_swarm(
         "session.id": session_id or "ephemeral",
     }
 
-    arch_tools = [n for n in (*WIKI_RESEARCHER_TOOLS, "calculate", "current_datetime") if n in available]
-    prod_tools = [n for n in (*MEETING_ANALYST_TOOLS, "list_tasks", "read_wiki", "search_wiki") if n in available]
-    critic_tools = [
-        n
-        for n in (*WIKI_RESEARCHER_TOOLS, *MEETING_ANALYST_TOOLS, "render_kpi", "render_table", "render_chart")
+    arch_tools = list(dict.fromkeys(n for n in (*WIKI_RESEARCHER_TOOLS, "calculate", "current_datetime") if n in available))
+    prod_tools = list(dict.fromkeys(
+        n for n in (*MEETING_ANALYST_TOOLS, "list_tasks", "list_routines", "read_wiki", "search_wiki", "calculate", "current_datetime")
         if n in available
-    ]
+    ))
+    critic_tools = list(dict.fromkeys(
+        n
+        for n in (
+            *WIKI_RESEARCHER_TOOLS,
+            *MEETING_ANALYST_TOOLS,
+            "calculate",
+            "current_datetime",
+            "render_kpi",
+            "render_table",
+            "render_chart",
+        )
+        if n in available
+    ))
 
     arch_sys = (
         "You are `architect_agent` in TINA's read-only Council Swarm.\n"

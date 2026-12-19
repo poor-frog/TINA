@@ -172,16 +172,26 @@ def build_turn_prompts(
                     "containing non-empty string fields type, id, and title."
                 )
             )
-        if {"list_meetings", "get_meeting_summary", "search_transcript", "get_transcript_window", "sync_meeting_tasks"} & tool_set:
+        if {"list_meetings", "list_upcoming_schedule", "get_meeting_summary", "search_transcript", "get_transcript_window", "sync_meeting_tasks"} & tool_set:
             core_rules.append(
-                "Meeting tool rules: Use list_meetings to discover live/upcoming/recent meetings (pass the user's IANA timezone "
-                "from <schedule tz=\"...\"> or their message when using from_date/to_date), get_meeting_summary "
-                "for recap/decisions/action items, search_transcript to locate quotes/topics across or within transcripts, "
+                "Meeting & Schedule tool rules: Use list_upcoming_schedule to inspect live, today, and upcoming meetings "
+                "for the next 1-30 days in the user's timezone, list_meetings to discover or filter past/all meetings "
+                "(pass the user's IANA timezone from <schedule tz=\"...\"> or their message when using date filters), "
+                "get_meeting_summary for recap/decisions/action items, search_transcript to locate quotes/topics across or within transcripts, "
                 "and get_transcript_window to inspect exact speaker segments around a segment_id, timestamp (around_ms), or index."
                 + (
                     ""
                     if read_only or "sync_meeting_tasks" not in tool_set
                     else " Use sync_meeting_tasks to idempotently materialize a meeting's action items into kg/entities/task/ (pass dry_run=true when the user asks to preview, review, or pick tasks before saving)."
+                )
+            )
+        if {"list_routines", "create_routine", "update_routine", "delete_routine"} & tool_set:
+            core_rules.append(
+                "Routine tool rules: Use list_routines to inspect scheduled recurring agents. "
+                + (
+                    "This turn is read-only for routines."
+                    if read_only or not ({"create_routine", "update_routine", "delete_routine"} & tool_set)
+                    else "Use create_routine (5-field cron + clear prompt + user's IANA timezone), update_routine (pause/resume via enabled=false/true or edit cron/prompt), and delete_routine ONLY when the user explicitly requests creating, modifying, pausing, or deleting a routine."
                 )
             )
         if {"calculate", "current_datetime"} & tool_set:
@@ -210,6 +220,11 @@ def build_turn_prompts(
                 "create_task",
                 "update_task",
                 "list_meetings",
+                "list_upcoming_schedule",
+                "list_routines",
+                "create_routine",
+                "update_routine",
+                "delete_routine",
                 "get_meeting_summary",
                 "search_transcript",
                 "get_transcript_window",

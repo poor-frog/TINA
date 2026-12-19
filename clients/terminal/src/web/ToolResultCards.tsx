@@ -19,12 +19,16 @@ import type {
   UiMeetingSyncResultPayload,
   UiNavigationPayload,
   UiNavigationView,
+  UiRoutineListItem,
+  UiRoutineListPayload,
+  UiRoutineMutationPayload,
   UiTaskListItem,
   UiTaskListPayload,
   UiTaskMutationPayload,
   UiTranscriptHitsPayload,
   UiTranscriptWindowPayload,
 } from "../surfaces/chatMeta";
+import { setRoutineEnabled } from "../surfaces/routinesApi";
 import {
   readWorkspaceDocument,
   saveWorkspaceDocument,
@@ -903,6 +907,7 @@ const VIEW_DISPLAY_LABELS: Record<UiNavigationView, string> = {
   knowledge: "Knowledge Hub",
   ask: "Ask Tina",
   meetings: "Meetings",
+  routines: "Routines",
 };
 
 /** Click-only navigation shortcut card. Always displays the verified destination beneath `label`
@@ -940,9 +945,11 @@ export function NavigationActionCard({ payload }: { payload: UiNavigationPayload
           ? ("bookOpen" as const)
           : v === "meetings"
             ? ("calendar" as const)
-            : v === "ask"
-              ? ("tinaAsk" as const)
-              : ("externalLink" as const);
+            : v === "routines"
+              ? ("clock" as const)
+              : v === "ask"
+                ? ("tinaAsk" as const)
+                : ("externalLink" as const);
     return {
       destination: `View · ${VIEW_DISPLAY_LABELS[v] ?? v}`,
       icon: viewIcon,
@@ -1164,15 +1171,17 @@ export function MeetingListCard({ payload }: { payload: UiMeetingListPayload }) 
   }, [payloadKey]);
 
   const visibleItems = expanded ? payload.items : payload.items.slice(0, DEFAULT_VISIBLE_ROWS);
+  const isSchedule = typeof payload.days_ahead === "number" && payload.days_ahead > 0;
+  const headerLabel = isSchedule ? `Upcoming schedule (${payload.days_ahead}d)` : "Meetings";
 
   return (
-    <section className={styles.card} aria-label="Meetings">
+    <section className={styles.card} aria-label={headerLabel}>
       <header className={styles.header}>
         <span className={styles.headerTitle}>
           <span className={styles.headerIcon} aria-hidden="true">
             <WebIcon name="calendar" size={12} />
           </span>
-          <span>Meetings</span>
+          <span>{headerLabel}</span>
         </span>
         <span className={styles.badge}>
           {payload.items.length}
@@ -1182,7 +1191,7 @@ export function MeetingListCard({ payload }: { payload: UiMeetingListPayload }) 
       {payload.items.length === 0 ? (
         <div className={styles.empty}>
           <WebIcon name="calendar" size={13} />
-          <span>No matching meetings found.</span>
+          <span>{isSchedule ? `No meetings scheduled in the next ${payload.days_ahead} day(s).` : "No matching meetings found."}</span>
         </div>
       ) : (
         <>
@@ -1190,8 +1199,15 @@ export function MeetingListCard({ payload }: { payload: UiMeetingListPayload }) 
             {visibleItems.map((m) => {
               const tile = parseMeetingDateTile(m.scheduled_at || m.start_time);
               const platformLabel = formatPlatformLabel(m.platform);
-              const isLive = m.status === "active" || m.status === "live" || m.status === "in_progress";
-              const isUpcoming = m.status === "scheduled" || m.status === "upcoming" || m.status === "idle";
+              const isLive =
+                m.bucket === "live" || m.status === "active" || m.status === "live" || m.status === "in_progress";
+              const isUpcoming =
+                m.bucket === "today" ||
+                m.bucket === "upcoming" ||
+                m.status === "scheduled" ||
+                m.status === "upcoming" ||
+                m.status === "idle";
+              const displayTime = m.local_time || tile?.time;
               return (
                 <div key={m.meeting_id} className={styles.row}>
                   <div className={styles.dateTile} aria-hidden="true">
@@ -1221,13 +1237,22 @@ export function MeetingListCard({ payload }: { payload: UiMeetingListPayload }) 
                         }`}
                       >
                         {isLive && <span className={styles.liveDot} aria-hidden="true" />}
-                        <span>{m.status.replace(/_/g, " ")}</span>
+                        <span>
+                          {m.bucket === "today"
+                            ? "Today"
+                            : m.bucket === "ended_today"
+                              ? "Ended today"
+                              : m.status.replace(/_/g, " ")}
+                        </span>
                       </span>
-                      {tile && (
+                      {displayTime && (
                         <span className={styles.metaItem}>
                           <WebIcon name="clock" size={11} />
-                          <span>{tile.time}</span>
+                          <span>{displayTime}</span>
                         </span>
+                      )}
+                      {m.auto_join === true && (
+                        <span className={`${styles.badge} ${styles.badgeInfo}`}>Auto-join</span>
                       )}
                       {platformLabel && (
                         <span className={styles.metaItem}>
@@ -1436,11 +1461,220 @@ export function EntityGraphCard({
   );
 }
 
+function formatRoutineNextRun(ts: number | undefined, timezone?: string): string | null {
+  if (typeof ts !== "number" || !Number.isFinite(ts) || ts <= 0) return null;
+  const ms = ts >= EPOCH_MS_THRESHOLD ? ts : ts * 1000;
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return null;
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+      ...(timezone ? { timeZone: timezone } : {}),
+    }).format(d);
+  } catch {
+    return d.toISOString().slice(0, 16).replace("T", " ");
+  }
+}
+
+export function RoutineListCard({
+  payload,
+  onMutated,
+}: {
+  payload: UiRoutineListPayload;
+  onMutated?: () => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [enabledById, setEnabledById] = useState<Record<string, boolean>>({});
+  const [busyById, setBusyById] = useState<Record<string, boolean>>({});
+  const payloadKey = useMemo(() => JSON.stringify(payload), [payload]);
+  const prevKeyRef = useRef(payloadKey);
+  useEffect(() => {
+    if (prevKeyRef.current === payloadKey) return;
+    prevKeyRef.current = payloadKey;
+    setExpanded(false);
+    setEnabledById({});
+  }, [payloadKey]);
+
+  const toggleRoutine = useCallback(
+    async (item: UiRoutineListItem) => {
+      if (item.editable === false || busyById[item.id]) return;
+      const cur = enabledById[item.id] ?? item.enabled;
+      const next = !cur;
+      setBusyById((prev) => ({ ...prev, [item.id]: true }));
+      setEnabledById((prev) => ({ ...prev, [item.id]: next }));
+      try {
+        await setRoutineEnabled(item.id || item.routine_name || "", next);
+        emitWebToast(next ? `Enabled routine "${item.name}".` : `Paused routine "${item.name}".`);
+        onMutated?.();
+      } catch (err) {
+        setEnabledById((prev) => ({ ...prev, [item.id]: cur }));
+        emitWebToast({ message: presentError(err).headline || "Could not update routine.", tone: "error" });
+      } finally {
+        setBusyById((prev) => ({ ...prev, [item.id]: false }));
+      }
+    },
+    [busyById, enabledById, onMutated],
+  );
+
+  const visible = expanded ? payload.items : payload.items.slice(0, DEFAULT_VISIBLE_ROWS);
+  return (
+    <section className={styles.card} aria-label="Routines">
+      <header className={styles.header}>
+        <span className={styles.headerTitle}>
+          <span className={styles.headerIcon} aria-hidden="true">
+            <WebIcon name="clock" size={12} />
+          </span>
+          <span>Routines</span>
+        </span>
+        <span className={styles.headerRight}>
+          <span className={styles.badge}>
+            {payload.items.length}
+            {payload.total > payload.items.length || payload.truncated ? ` / ${payload.total}` : ""}
+          </span>
+        </span>
+      </header>
+      {payload.items.length === 0 ? (
+        <div className={styles.empty}>
+          <WebIcon name="clock" size={13} />
+          <span>No scheduled routines found.</span>
+        </div>
+      ) : (
+        <>
+          <div className={styles.list}>
+            {visible.map((item) => {
+              const isEnabled = enabledById[item.id] ?? item.enabled;
+              const isEditable = item.editable !== false;
+              const isBusy = Boolean(busyById[item.id]);
+              const nextRunLabel = isEnabled ? formatRoutineNextRun(item.next_run, item.timezone) : null;
+              return (
+                <div key={item.id} className={styles.row}>
+                  {isEditable ? (
+                    <input
+                      type="checkbox"
+                      className={styles.checkbox}
+                      checked={isEnabled}
+                      disabled={isBusy}
+                      aria-label={`${isEnabled ? "Pause" : "Enable"} routine "${item.name}"`}
+                      onChange={() => void toggleRoutine(item)}
+                    />
+                  ) : (
+                    <span
+                      className={styles.rowReadOnlyIcon}
+                      title="Managed by scheduler — cannot toggle from chat"
+                      aria-hidden="true"
+                    >
+                      <WebIcon name="clock" size={12} />
+                    </span>
+                  )}
+                  <div className={styles.rowMain}>
+                    <div className={styles.rowTitle}>{item.name}</div>
+                    <div className={styles.rowMeta}>
+                      <span className={`${styles.badge} ${isEnabled ? styles.badgeSuccess : styles.badgeMuted}`}>
+                        {isEnabled ? "Active" : "Paused"}
+                      </span>
+                      {item.cron && (
+                        <span className={styles.metaItem}>
+                          <WebIcon name="clock" size={11} />
+                          <span>
+                            {item.cron} · {item.timezone}
+                          </span>
+                        </span>
+                      )}
+                      {nextRunLabel && (
+                        <span className={styles.metaItem}>
+                          <WebIcon name="calendar" size={11} />
+                          <span>Next {nextRunLabel}</span>
+                        </span>
+                      )}
+                      {item.workspace && <span className={`${styles.badge} ${styles.badgeMuted}`}>{item.workspace}</span>}
+                    </div>
+                    {item.prompt && <div className={styles.rowSub}>{item.prompt}</div>}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          <CardExpandToggle
+            total={payload.items.length}
+            limit={DEFAULT_VISIBLE_ROWS}
+            expanded={expanded}
+            onToggle={() => setExpanded((e) => !e)}
+          />
+        </>
+      )}
+    </section>
+  );
+}
+
+export function RoutineMutationCard({ payload }: { payload: UiRoutineMutationPayload }) {
+  const actionLabel =
+    payload.action === "created"
+      ? "Routine scheduled"
+      : payload.action === "deleted"
+        ? "Routine deleted"
+        : payload.enabled
+          ? "Routine updated"
+          : "Routine paused";
+  const badgeClass =
+    payload.action === "deleted"
+      ? styles.badgeDanger
+      : payload.enabled
+        ? styles.badgeSuccess
+        : styles.badgeMuted;
+  return (
+    <section className={styles.card} aria-label={actionLabel}>
+      <header className={styles.header}>
+        <span className={styles.headerTitle}>
+          <span className={styles.headerIcon} aria-hidden="true">
+            <WebIcon name={payload.action === "deleted" ? "trash" : "clock"} size={12} />
+          </span>
+          <span>{actionLabel}</span>
+        </span>
+        <span className={styles.headerRight}>
+          <span className={`${styles.badge} ${badgeClass}`}>
+            {payload.action === "deleted" ? "Removed" : payload.enabled ? "Active" : "Paused"}
+          </span>
+        </span>
+      </header>
+      <div className={styles.list}>
+        <div className={styles.row}>
+          <div className={styles.rowMain}>
+            <div className={styles.rowTitle}>{payload.name}</div>
+            {(payload.cron || payload.timezone) && (
+              <div className={styles.rowMeta}>
+                {payload.cron && (
+                  <span className={styles.metaItem}>
+                    <WebIcon name="clock" size={11} />
+                    <span>
+                      {payload.cron}
+                      {payload.timezone ? ` · ${payload.timezone}` : ""}
+                    </span>
+                  </span>
+                )}
+              </div>
+            )}
+            {payload.prompt && <div className={styles.rowSub}>{payload.prompt}</div>}
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 const SKELETON_TOOL_META: Record<string, { icon: WebIconName; label: string }> = {
   list_tasks: { icon: "listChecks", label: "Loading tasks…" },
   create_task: { icon: "check", label: "Creating task…" },
   update_task: { icon: "edit", label: "Updating task…" },
   list_meetings: { icon: "calendar", label: "Loading meetings…" },
+  list_upcoming_schedule: { icon: "calendar", label: "Loading upcoming schedule…" },
+  list_routines: { icon: "clock", label: "Loading routines…" },
+  create_routine: { icon: "clock", label: "Scheduling routine…" },
+  update_routine: { icon: "edit", label: "Updating routine…" },
+  delete_routine: { icon: "trash", label: "Deleting routine…" },
   get_transcript_window: { icon: "video", label: "Loading transcript…" },
   search_transcript: { icon: "search", label: "Searching transcript…" },
   get_meeting_summary: { icon: "listChecks", label: "Loading action items…" },
@@ -1490,6 +1724,10 @@ export function renderToolUiPayload(
       return <TaskMutationCard key={key} payload={payload} onMutated={opts?.onMutated} />;
     case "meeting_list":
       return <MeetingListCard key={key} payload={payload} />;
+    case "routine_list":
+      return <RoutineListCard key={key} payload={payload} onMutated={opts?.onMutated} />;
+    case "routine_mutation":
+      return <RoutineMutationCard key={key} payload={payload} />;
     case "meeting_action_items":
     case "meeting_sync_result":
       return <MeetingTasksSyncCard key={key} payload={payload} onMutated={opts?.onMutated} />;

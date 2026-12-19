@@ -85,6 +85,46 @@ export function describeAgentTool(rawTool: string): ToolDescriptor {
         pluralDone: (n) => `Checked meetings (${n})`,
         kind: "read",
       };
+    case "list_upcoming_schedule":
+      return {
+        icon: "calendar",
+        active: "Checking upcoming schedule…",
+        done: "Checked upcoming schedule",
+        pluralDone: (n) => `Checked schedule (${n})`,
+        kind: "read",
+      };
+    case "list_routines":
+      return {
+        icon: "clock",
+        active: "Checking scheduled routines…",
+        done: "Checked scheduled routines",
+        pluralDone: (n) => `Checked routines (${n})`,
+        kind: "read",
+      };
+    case "create_routine":
+      return {
+        icon: "clock",
+        active: "Scheduling routine…",
+        done: "Scheduled routine",
+        pluralDone: (n) => `Scheduled ${n} routines`,
+        kind: "write",
+      };
+    case "update_routine":
+      return {
+        icon: "edit",
+        active: "Updating routine…",
+        done: "Updated routine",
+        pluralDone: (n) => `Updated ${n} routines`,
+        kind: "write",
+      };
+    case "delete_routine":
+      return {
+        icon: "trash",
+        active: "Deleting routine…",
+        done: "Deleted routine",
+        pluralDone: (n) => `Deleted ${n} routines`,
+        kind: "write",
+      };
     case "get_meeting_summary":
       return {
         icon: "video",

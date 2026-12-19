@@ -39,6 +39,7 @@ from llm.utility_tools import _resolve_zone
 
 MEETING_READ_TOOLS: tuple[str, ...] = (
     "list_meetings",
+    "list_upcoming_schedule",
     "get_meeting_summary",
     "search_transcript",
     "get_transcript_window",
@@ -49,6 +50,7 @@ MEETING_TOOLS_SET = frozenset((*MEETING_READ_TOOLS, *MEETING_WRITE_TOOLS))
 # that could carry indirect prompt injection; reading any of them activates taint_guard.
 MEETING_TAINT_TOOLS = frozenset({
     "list_meetings",
+    "list_upcoming_schedule",
     "get_meeting_summary",
     "search_transcript",
     "get_transcript_window",
@@ -103,6 +105,17 @@ MEETING_TOOL_SPECS: dict[str, dict[str, Any]] = {
         "param_enums": {
             "status": ["all", "active", "upcoming", "completed", "failed"],
         },
+        "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
+    },
+    "list_upcoming_schedule": {
+        "description": (
+            "List the user's live, today, and upcoming scheduled meetings over the next N days (1..30, default 7) "
+            "ordered chronologically in the user's timezone, including local_date, local_time, auto_join state, "
+            "workspace_id, and live/today/upcoming counts. Optionally include already-ended meetings from today."
+        ),
+        "required": (),
+        "optional": ("days_ahead", "include_today_past", "workspace", "timezone", "limit"),
+        "param_types": {"days_ahead": "integer", "include_today_past": "boolean", "limit": "integer"},
         "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
     },
     "get_meeting_summary": {
@@ -524,6 +537,29 @@ def execute_meeting_tool(
         return _bridge_get(
             bridge_url, token, "/internal/worker/meetings",
             params=params, timeout=timeout, http_transport=http_transport,
+        )
+
+    if name == "list_upcoming_schedule":
+        raw_days = args.get("days_ahead")
+        days_ahead = 7 if raw_days is None else max(1, min(30, int(raw_days)))
+        include_past = bool(args.get("include_today_past", False))
+        tz_name, _tz = _resolve_zone(args.get("timezone"))
+        raw_limit = args.get("limit")
+        limit = 25 if raw_limit is None else max(1, min(50, int(raw_limit)))
+        params = {
+            "days_ahead": days_ahead,
+            "include_today_past": "true" if include_past else "false",
+            "workspace": str(args.get("workspace") or "").strip(),
+            "timezone": tz_name,
+            "limit": limit,
+        }
+        return _bridge_get(
+            bridge_url,
+            token,
+            "/internal/worker/meetings/schedule",
+            params=params,
+            timeout=timeout,
+            http_transport=http_transport,
         )
 
     if name == "get_meeting_summary":

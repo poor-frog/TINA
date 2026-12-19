@@ -103,7 +103,7 @@ export interface UiMeetingSyncResultPayload {
   candidates?: UiMeetingActionCandidate[];
 }
 
-export type UiNavigationView = "home" | "tasks" | "knowledge" | "ask" | "meetings";
+export type UiNavigationView = "home" | "tasks" | "knowledge" | "ask" | "meetings" | "routines";
 
 export interface UiNavigationPayload {
   kind: "ui_navigation";
@@ -119,6 +119,8 @@ export interface UiNavigationPayload {
   view?: UiNavigationView;
 }
 
+export type UiScheduleBucket = "live" | "today" | "upcoming" | "ended_today";
+
 export interface UiMeetingListItem {
   meeting_id: number;
   title: string;
@@ -130,6 +132,10 @@ export interface UiMeetingListItem {
   decision_count: number;
   scheduled_at?: string;
   start_time?: string;
+  bucket?: UiScheduleBucket;
+  local_date?: string;
+  local_time?: string;
+  auto_join?: boolean;
   workspace_id?: string;
   summary_preview?: string;
 }
@@ -139,6 +145,12 @@ export interface UiMeetingListPayload {
   version: 1;
   total: number;
   truncated: boolean;
+  days_ahead?: number;
+  timezone?: string;
+  live_count?: number;
+  today_count?: number;
+  upcoming_count?: number;
+  ended_today_count?: number;
   items: UiMeetingListItem[];
 }
 
@@ -267,10 +279,47 @@ export interface UiVizChartPayload {
   unit_position?: UiVizUnitPosition;
 }
 
+export interface UiRoutineListItem {
+  id: string;
+  name: string;
+  routine_name?: string;
+  cron: string;
+  timezone: string;
+  enabled: boolean;
+  editable?: boolean;
+  prompt?: string;
+  status?: string;
+  workspace?: string;
+  next_run?: number;
+}
+
+export interface UiRoutineListPayload {
+  kind: "routine_list";
+  version: 1;
+  total: number;
+  truncated: boolean;
+  items: UiRoutineListItem[];
+}
+
+export interface UiRoutineMutationPayload {
+  kind: "routine_mutation";
+  version: 1;
+  action: "created" | "updated" | "deleted";
+  id: string;
+  name: string;
+  enabled: boolean;
+  cron?: string;
+  timezone?: string;
+  prompt?: string;
+  changed_fields?: string[];
+}
+
 export type ToolUiPayload =
   | UiTaskListPayload
   | UiTaskMutationPayload
   | UiMeetingListPayload
+  | UiRoutineListPayload
+  | UiRoutineMutationPayload
   | UiTranscriptWindowPayload
   | UiTranscriptHitsPayload
   | UiMeetingActionItemsPayload
@@ -494,6 +543,11 @@ export const GENUI_ALLOWED_TOOLS: ReadonlySet<string> = new Set([
   "create_task",
   "update_task",
   "list_meetings",
+  "list_upcoming_schedule",
+  "list_routines",
+  "create_routine",
+  "update_routine",
+  "delete_routine",
   "get_transcript_window",
   "search_transcript",
   "get_meeting_summary",
@@ -517,6 +571,11 @@ export const GENUI_TOOL_EXPECTED_KIND: Readonly<Record<string, ToolUiPayload["ki
   create_task: "task_mutation",
   update_task: "task_mutation",
   list_meetings: "meeting_list",
+  list_upcoming_schedule: "meeting_list",
+  list_routines: "routine_list",
+  create_routine: "routine_mutation",
+  update_routine: "routine_mutation",
+  delete_routine: "routine_mutation",
   get_transcript_window: "transcript_window",
   search_transcript: "transcript_hits",
   get_meeting_summary: "meeting_action_items",
@@ -538,13 +597,14 @@ export function isAllowedToolUiPayload(
   return GENUI_ALLOWED_TOOLS.has(norm) && GENUI_TOOL_EXPECTED_KIND[norm] === data.kind;
 }
 
-const UI_NAV_VIEWS: ReadonlySet<string> = new Set(["home", "tasks", "knowledge", "ask", "meetings"]);
+const UI_NAV_VIEWS: ReadonlySet<string> = new Set(["home", "tasks", "knowledge", "ask", "meetings", "routines"]);
 const UI_NAV_VIEW_LABELS: Readonly<Record<UiNavigationView, string>> = {
   home: "Home",
   tasks: "Tasks",
   knowledge: "Knowledge Hub",
   ask: "Ask Tina",
   meetings: "Meetings",
+  routines: "Routines",
 };
 const UI_NAV_RESERVED_SLUGS: ReadonlySet<string> = new Set([
   "personal", "sys", "system", "global", "seed", "seed-prev",
@@ -826,6 +886,14 @@ export function sanitizeToolUiPayload(raw: unknown): ToolUiPayload | undefined {
       const rawWs = cleanUiStr(e.workspace_id, 120);
       const wsId = rawWs && rawWs.toLowerCase() !== "personal" && isValidNavSlug(rawWs) ? rawWs : undefined;
       const preview = cleanUiStr(e.summary_preview, 180);
+      const rawBucket = cleanUiStr(e.bucket, 24).toLowerCase();
+      const bucket: UiScheduleBucket | undefined =
+        rawBucket === "live" || rawBucket === "today" || rawBucket === "upcoming" || rawBucket === "ended_today"
+          ? rawBucket
+          : undefined;
+      const localDate = cleanUiStr(e.local_date, 16);
+      const localTime = cleanUiStr(e.local_time, 12);
+      const autoJoin = typeof e.auto_join === "boolean" ? e.auto_join : undefined;
       items.push({
         meeting_id: mid,
         title,
@@ -837,15 +905,32 @@ export function sanitizeToolUiPayload(raw: unknown): ToolUiPayload | undefined {
         decision_count: cleanNonNegInt(e.decision_count) ?? 0,
         ...(sched ? { scheduled_at: sched } : {}),
         ...(start ? { start_time: start } : {}),
+        ...(bucket ? { bucket } : {}),
+        ...(localDate ? { local_date: localDate } : {}),
+        ...(localTime ? { local_time: localTime } : {}),
+        ...(autoJoin !== undefined ? { auto_join: autoJoin } : {}),
         ...(wsId ? { workspace_id: wsId } : {}),
         ...(preview ? { summary_preview: preview } : {}),
       });
     }
+    const rawDays = cleanPosInt(r.days_ahead);
+    const daysAhead = rawDays !== undefined && rawDays <= 30 ? rawDays : undefined;
+    const tzLabel = daysAhead !== undefined ? cleanUiStr(r.timezone, 64) : "";
+    const liveCount = daysAhead !== undefined ? cleanNonNegInt(r.live_count) : undefined;
+    const todayCount = daysAhead !== undefined ? cleanNonNegInt(r.today_count) : undefined;
+    const upcomingCount = daysAhead !== undefined ? cleanNonNegInt(r.upcoming_count) : undefined;
+    const endedTodayCount = daysAhead !== undefined ? cleanNonNegInt(r.ended_today_count) : undefined;
     return {
       kind: "meeting_list",
       version: 1,
       total: Math.max(cleanNonNegInt(r.total) ?? items.length, items.length),
       truncated: Boolean(r.truncated),
+      ...(daysAhead !== undefined ? { days_ahead: daysAhead } : {}),
+      ...(tzLabel ? { timezone: tzLabel } : {}),
+      ...(liveCount !== undefined ? { live_count: liveCount } : {}),
+      ...(todayCount !== undefined ? { today_count: todayCount } : {}),
+      ...(upcomingCount !== undefined ? { upcoming_count: upcomingCount } : {}),
+      ...(endedTodayCount !== undefined ? { ended_today_count: endedTodayCount } : {}),
       items,
     };
   }
@@ -1238,6 +1323,82 @@ export function sanitizeToolUiPayload(raw: unknown): ToolUiPayload | undefined {
       series,
       ...(unit ? { unit } : {}),
       ...(upos === "prefix" || upos === "suffix" ? { unit_position: upos } : {}),
+    };
+  }
+
+  if (r.kind === "routine_list") {
+    if (!Array.isArray(r.items)) return undefined;
+    const items: UiRoutineListItem[] = [];
+    for (const entry of r.items.slice(0, 20)) {
+      if (!entry || typeof entry !== "object") continue;
+      const e = entry as Record<string, unknown>;
+      const id = cleanUiStr(e.id, 80);
+      const name = cleanUiStr(e.name, 140);
+      if (!id || !name) continue;
+      const cron = cleanUiStr(e.cron, 80);
+      const timezone = cleanUiStr(e.timezone, 64) || "UTC";
+      const enabled = typeof e.enabled === "boolean" ? e.enabled : true;
+      const editable = typeof e.editable === "boolean" ? e.editable : true;
+      const routineName = cleanUiStr(e.routine_name, 120);
+      const prompt = cleanUiStr(e.prompt, 240);
+      const status = cleanUiStr(e.status, 32).toLowerCase();
+      const workspace = cleanUiStr(e.workspace, 80);
+      const nextRun = cleanNonNegInt(e.next_run);
+      items.push({
+        id,
+        name,
+        ...(routineName ? { routine_name: routineName } : {}),
+        cron,
+        timezone,
+        enabled,
+        editable,
+        ...(prompt ? { prompt } : {}),
+        ...(status ? { status } : {}),
+        ...(workspace ? { workspace } : {}),
+        ...(nextRun !== undefined ? { next_run: nextRun } : {}),
+      });
+    }
+    return {
+      kind: "routine_list",
+      version: 1,
+      total: Math.max(cleanNonNegInt(r.total) ?? items.length, items.length),
+      truncated: Boolean(r.truncated),
+      items,
+    };
+  }
+
+  if (r.kind === "routine_mutation") {
+    const action = cleanUiStr(r.action, 16).toLowerCase();
+    if (action !== "created" && action !== "updated" && action !== "deleted") return undefined;
+    const id = cleanUiStr(r.id, 80);
+    if (!id) return undefined;
+    const name = cleanUiStr(r.name, 140) || id;
+    const enabled = typeof r.enabled === "boolean" ? r.enabled : action !== "deleted";
+    const cron = cleanUiStr(r.cron, 80);
+    const timezone = cleanUiStr(r.timezone, 64);
+    const prompt = cleanUiStr(r.prompt, 240);
+    const allowedFields = new Set(["name", "cron", "timezone", "prompt", "enabled"]);
+    const changed = Array.isArray(r.changed_fields)
+      ? Array.from(
+          new Set(
+            r.changed_fields
+              .slice(0, 6)
+              .map((x) => cleanUiStr(x, 24).toLowerCase())
+              .filter((x) => allowedFields.has(x)),
+          ),
+        )
+      : [];
+    return {
+      kind: "routine_mutation",
+      version: 1,
+      action,
+      id,
+      name,
+      enabled,
+      ...(cron ? { cron } : {}),
+      ...(timezone ? { timezone } : {}),
+      ...(prompt ? { prompt } : {}),
+      ...(changed.length > 0 ? { changed_fields: changed } : {}),
     };
   }
 

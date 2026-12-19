@@ -165,6 +165,19 @@ export function buildFollowUpSuggestions(opts: {
             { title: "Show overdue tasks", message: "List my overdue tasks." },
             { title: "Open Tasks", message: "Open the Tasks view." },
           ];
+    case "routine_list":
+    case "routine_mutation":
+      return vi
+        ? [
+            { title: "Mở Routines", message: "Mở màn hình Routines." },
+            { title: "Xem lịch họp sắp tới", message: "Lịch họp sắp tới trong 7 ngày của tôi có gì?" },
+            { title: "Xem task đang mở", message: "Liệt kê các công việc đang mở của tôi." },
+          ]
+        : [
+            { title: "Open Routines", message: "Open the Routines view." },
+            { title: "Upcoming schedule", message: "What meetings do I have coming up in the next 7 days?" },
+            { title: "Show open tasks", message: "List my open tasks." },
+          ];
     case "entity_list": {
       const out: TinaFollowUpSuggestion[] = [];
       const first = lastPayload.items[0];
