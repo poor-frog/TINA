@@ -38,6 +38,9 @@ _WORKSPACE_ALLOWED_ENV_FIELDS = frozenset({
     "GEMINI_API_KEY",
     "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_BASE_URL", "LANGFUSE_HOST",
     "TINA_TELEMETRY_LOG",
+    "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+    "OTEL_EXPORTER_OTLP_HEADERS", "OTEL_SERVICE_NAME",
+    "TINA_STRANDS_MULTIAGENT", "TINA_SUBAGENT_MODEL", "TINA_MULTIAGENT_MAX_TOKENS",
 })
 
 
@@ -50,6 +53,9 @@ _NOVA_FIELDS = frozenset({
     "TINA_MEETING_BRIDGE_URL", "TINA_AGENT_IDENTITY_TOKEN",
     "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_BASE_URL", "LANGFUSE_HOST",
     "TINA_TELEMETRY_LOG",
+    "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+    "OTEL_EXPORTER_OTLP_HEADERS", "OTEL_SERVICE_NAME",
+    "TINA_STRANDS_MULTIAGENT", "TINA_SUBAGENT_MODEL", "TINA_MULTIAGENT_MAX_TOKENS",
 })
 _NOVA_MODEL = "amazon.nova-lite-v1:0"
 
@@ -58,11 +64,11 @@ def _validate_workspace_runner(env: dict[str, str], *, allow_multi_provider: boo
     runner = env.get("TINA_RUNNER", "")
     codex_mode = env.get("TINA_CODEX_AUTH_MODE", "")
     dialect = (env.get("TINA_UNIFIED_DIALECT") or "").strip().lower()
-    if runner == "unified" and dialect == "openai-responses" and codex_mode == "chatgpt-plan" and env.get("ACCESS_TOKEN"):
+    if runner in ("unified", "strands") and dialect == "openai-responses" and codex_mode == "chatgpt-plan" and env.get("ACCESS_TOKEN"):
         return
     if not allow_multi_provider:
         raise ValueError("Staging workspace pilot requires the subject's ChatGPT connection")
-    if runner == "unified":
+    if runner in ("unified", "strands"):
         if dialect == "openai-responses":
             if (codex_mode == "chatgpt-plan" and env.get("ACCESS_TOKEN")) or env.get("OPENAI_API_KEY") or env.get("TINA_LLM_API_KEY"):
                 return
@@ -304,7 +310,7 @@ class ECSBackend:
         if env.get("TINA_WORKSPACE_ATTEMPT"):
             allow_multi = self.dynamic_workspace is not None or self.s3_workspace is not None
             native_nova = (
-                env.get("TINA_RUNNER") == "unified"
+                env.get("TINA_RUNNER") in ("unified", "strands")
                 and (env.get("TINA_UNIFIED_DIALECT") or "").strip().lower() == "bedrock"
                 and env.get("TINA_AGENT_MODEL") == _NOVA_MODEL
                 and not (env.get("AWS_BEARER_TOKEN_BEDROCK") or "").strip()
@@ -365,7 +371,7 @@ class ECSBackend:
                     env = {k: v for k, v in env.items() if k in _NOVA_FIELDS}
                     env["TINA_AGENT_MODEL"] = _NOVA_MODEL
                 env.setdefault("HOME", f"/workspaces/_system/{task.owner}")
-                if env.get("TINA_RUNNER") == "unified" and env.get("TINA_CODEX_AUTH_MODE") == "chatgpt-plan":
+                if env.get("TINA_RUNNER") in ("unified", "strands") and env.get("TINA_CODEX_AUTH_MODE") == "chatgpt-plan":
                     env.setdefault("TINA_AGENT_MODEL", "gpt-6-luna")
                 unit_tools = _allowed_workspace_unit_tools(env, native_nova=native_nova)
                 env.update(TINA_IDLE_TIMEOUT_SEC=_workspace_idle_timeout_sec(), TINA_WORKSPACE_STREAM_SIDECAR="1",
@@ -393,7 +399,7 @@ class ECSBackend:
                 key = f"{self._prefix}workspace/{task.owner}/{attempt_token}.env"
                 sidecar = [{"name": "stream", "environment": [{"name": "TINA_UNIT_ID", "value": workload_id}]}]
                 env = {k: v for k, v in env.items() if k in _WORKSPACE_ALLOWED_ENV_FIELDS and v != ""}
-                if env.get("TINA_RUNNER") == "unified" and env.get("TINA_CODEX_AUTH_MODE") == "chatgpt-plan":
+                if env.get("TINA_RUNNER") in ("unified", "strands") and env.get("TINA_CODEX_AUTH_MODE") == "chatgpt-plan":
                     env.setdefault("TINA_AGENT_MODEL", "gpt-6-luna")
                 env.update(TINA_IDLE_TIMEOUT_SEC=_workspace_idle_timeout_sec(),
                            TINA_WORKSPACE_STREAM_SIDECAR="1", TINA_UNIT_TOOLS="[]")

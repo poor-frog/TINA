@@ -1,0 +1,678 @@
+"""Strands Model provider factory + ``TransportBridgeModel`` for ChatGPT Plan OAuth & offline tests.
+
+Uses official Strands SDK model providers in production:
+- ``BedrockModel`` (AWS Bedrock IAM Task Role / API key, native prompt & tool caching)
+- ``AnthropicModel`` (Anthropic API & DeepSeek Anthropic-compatible endpoint)
+- ``GeminiModel`` (Google Gemini API)
+- ``OpenAIModel`` (OpenAI API, Groq, Custom OpenAI-compatible gateways — no litellm)
+And uses ``TransportBridgeModel`` (a compliant ``strands.models.Model`` subclass) for:
+- ``chatgpt-plan`` OAuth (custom ``openai-responses`` auth flow not shipped in Strands)
+- Offline wire-level conformance tests injecting ``transport_factory`` / ``http_transport`` / ``bedrock_client_factory``
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import os
+import queue
+import threading
+import time
+from typing import Any, AsyncGenerator, AsyncIterable, Callable, Optional, Type, TypeVar
+
+from botocore.config import Config as BotocoreConfig
+import httpx
+from pydantic import BaseModel
+from strands.models import BedrockModel, Model
+from strands.models.model import CacheConfig
+from strands.models.anthropic import AnthropicModel
+from strands.models.gemini import GeminiModel
+from strands.models.openai import OpenAIModel
+from strands.models.openai_responses import OpenAIResponsesModel
+from strands.types.content import Message
+from strands.types.streaming import StreamEvent
+from strands.types.tools import ToolSpec
+
+from llm.errors import LLMAuthError, LLMConfigError, LLMError, LLMStructuredOutputUnsupported
+from llm.http_client import USER_AGENT
+from llm.ports import schema_system
+from llm.strands_harness.governance import SharedTurnGovernance
+from llm.unified.transports import StreamingToolTransport, transport_for_dialect
+from llm.unified.types import (
+    CanonicalMessage,
+    StepComplete,
+    TextDelta,
+    ThinkingDelta,
+    ThinkingPart,
+    ThinkingTextDelta,
+    ToolCallComplete,
+    ToolCallPart,
+    ToolResultPart,
+    ToolSchema,
+    TransportConfig,
+)
+
+T = TypeVar("T", bound=BaseModel)
+
+
+def _strands_messages_to_canonical(
+    messages: list[Message],
+    *,
+    dialect: str,
+    prior_thinking_by_idx: Optional[dict[int, tuple[ThinkingPart, ...]]] = None,
+    call_provider_meta: Optional[dict[str, dict[str, Any]]] = None,
+) -> list[CanonicalMessage]:
+    """Translate Strands ``Message`` list into TINA ``CanonicalMessage`` list for wire transports."""
+    out: list[CanonicalMessage] = []
+    meta_map = call_provider_meta or {}
+    for idx, msg in enumerate(messages):
+        role = str(msg.get("role") or "user")
+        blocks = msg.get("content") or []
+        text_parts: list[str] = []
+        thinking_parts: list[ThinkingPart] = []
+        tool_calls: list[ToolCallPart] = []
+        tool_results: list[ToolResultPart] = []
+
+        for block in blocks:
+            if not isinstance(block, dict):
+                continue
+            if isinstance(block.get("text"), str):
+                text_parts.append(block["text"])
+            elif isinstance(block.get("reasoningContent"), dict):
+                rc = block["reasoningContent"]
+                rt = rc.get("reasoningText") if isinstance(rc.get("reasoningText"), dict) else {}
+                redacted = rc.get("redactedContent")
+                redacted_str = ""
+                if isinstance(redacted, bytes):
+                    import base64
+                    redacted_str = base64.b64encode(redacted).decode("ascii")
+                elif isinstance(redacted, str):
+                    redacted_str = redacted
+                thinking_parts.append(ThinkingPart(
+                    text=str(rt.get("text") or ""),
+                    signature=str(rt.get("signature") or ""),
+                    redacted_data=redacted_str,
+                    dialect=dialect,
+                ))
+            elif isinstance(block.get("toolUse"), dict):
+                tu = block["toolUse"]
+                cid = str(tu.get("toolUseId") or "")
+                tname = str(tu.get("name") or "")
+                inp = tu.get("input")
+                tool_calls.append(ToolCallPart(
+                    call_id=cid,
+                    name=tname,
+                    arguments=inp if isinstance(inp, dict) else {},
+                    provider_meta=dict(meta_map.get(cid) or {}),
+                ))
+            elif isinstance(block.get("toolResult"), dict):
+                tr = block["toolResult"]
+                cid = str(tr.get("toolUseId") or "")
+                status = str(tr.get("status") or "success")
+                tr_blocks = tr.get("content") or []
+                tr_texts: list[str] = []
+                for tb in tr_blocks:
+                    if isinstance(tb, dict):
+                        if isinstance(tb.get("text"), str):
+                            tr_texts.append(tb["text"])
+                        elif "json" in tb:
+                            tr_texts.append(json.dumps(tb["json"], ensure_ascii=False))
+                tool_results.append(ToolResultPart(
+                    call_id=cid,
+                    name="",
+                    content="\n".join(tr_texts),
+                    is_error=(status == "error"),
+                ))
+
+        if prior_thinking_by_idx and idx in prior_thinking_by_idx and not thinking_parts:
+            thinking_parts = list(prior_thinking_by_idx[idx])
+
+        if role == "user" and tool_results:
+            # Resolve tool names from the preceding assistant message when available.
+            name_by_id: dict[str, str] = {}
+            for prev in reversed(out):
+                if prev.role == "assistant" and prev.tool_calls:
+                    for tc in prev.tool_calls:
+                        name_by_id[tc.call_id] = tc.name
+                    break
+            named_results = tuple(
+                ToolResultPart(
+                    call_id=r.call_id,
+                    name=r.name or name_by_id.get(r.call_id, ""),
+                    content=r.content,
+                    is_error=r.is_error,
+                )
+                for r in tool_results
+            )
+            out.append(CanonicalMessage(
+                role="tool",
+                text="\n".join(text_parts),
+                tool_results=named_results,
+                dialect=dialect,
+            ))
+        elif role == "assistant":
+            out.append(CanonicalMessage(
+                role="assistant",
+                text="\n".join(text_parts),
+                thinking=tuple(thinking_parts),
+                tool_calls=tuple(tool_calls),
+                dialect=dialect,
+            ))
+        else:
+            out.append(CanonicalMessage(
+                role="user",
+                text="\n".join(text_parts),
+                dialect=dialect,
+            ))
+    return out
+
+
+def _tool_specs_to_schemas(tool_specs: Optional[list[ToolSpec]]) -> list[ToolSchema]:
+    if not tool_specs:
+        return []
+    schemas: list[ToolSchema] = []
+    for spec in tool_specs:
+        if not isinstance(spec, dict):
+            continue
+        name = str(spec.get("name") or "").strip()
+        if not name:
+            continue
+        desc = str(spec.get("description") or "")
+        inp_schema = spec.get("inputSchema")
+        params: dict[str, Any] = {"type": "object", "properties": {}}
+        if isinstance(inp_schema, dict) and isinstance(inp_schema.get("json"), dict):
+            params = inp_schema["json"]
+        schemas.append(ToolSchema(name=name, description=desc, parameters=params))
+    return schemas
+
+
+def _map_stop_reason(raw: str) -> str:
+    if raw == "tool_use":
+        return "tool_use"
+    if raw == "max_tokens":
+        return "max_tokens"
+    return "end_turn"
+
+
+class TransportBridgeModel(Model):
+    """Strands ``Model`` adapter over TINA's ``StreamingToolTransport``.
+
+    Powers ``chatgpt-plan`` OAuth in production and enables offline conformance testing across all
+    5 wire dialects through Strands' real ``Agent`` + ``Hooks`` + ``AgentTool`` + OTel stack.
+    """
+
+    def __init__(
+        self,
+        *,
+        cfg: TransportConfig,
+        transport: StreamingToolTransport,
+        gov: SharedTurnGovernance,
+        system_blocks: list[str],
+        output_schema: Optional[dict[str, Any]] = None,
+        prior_thinking_by_idx: Optional[dict[int, tuple[ThinkingPart, ...]]] = None,
+    ) -> None:
+        super().__init__()
+        self._cfg = cfg
+        self._transport = transport
+        self._gov = gov
+        self._system_blocks = list(system_blocks)
+        self._output_schema = output_schema
+        self._schema_fallback_active = False
+        self._prior_thinking_by_idx = prior_thinking_by_idx or {}
+        self._config: dict[str, Any] = {
+            "model_id": cfg.model,
+            "dialect": cfg.dialect,
+            "provider": cfg.provider_label,
+        }
+
+    def update_config(self, **model_config: Any) -> None:
+        self._config.update(model_config)
+
+    def get_config(self) -> dict[str, Any]:
+        return dict(self._config)
+
+    async def structured_output(
+        self,
+        output_model: Type[T],
+        prompt: list[Message],
+        system_prompt: Optional[str] = None,
+        **kwargs: Any,
+    ) -> AsyncGenerator[dict[str, T | Any], None]:
+        del output_model, prompt, system_prompt, kwargs
+        raise NotImplementedError("TINA enforces JSON output_schema validation directly in StrandsWorkspaceHarness.")
+        yield {}  # pragma: no cover
+
+    async def stream(
+        self,
+        messages: list[Message],
+        tool_specs: Optional[list[ToolSpec]] = None,
+        system_prompt: Optional[str] = None,
+        *,
+        tool_choice: Any = None,
+        system_prompt_content: Any = None,
+        invocation_state: Optional[dict[str, Any]] = None,
+        model_state: Optional[dict[str, Any]] = None,
+        dynamic_trailing_blocks: int = 0,
+        cancel_signal: Optional[threading.Event] = None,
+        agent_metadata: Any = None,
+        structured_output_model: Any = None,
+        **kwargs: Any,
+    ) -> AsyncIterable[StreamEvent]:
+        del tool_choice, system_prompt_content, invocation_state, model_state
+        del dynamic_trailing_blocks, agent_metadata, structured_output_model, kwargs
+
+        active_system = list(self._system_blocks)
+        if not active_system and system_prompt:
+            active_system = [system_prompt]
+        if self._schema_fallback_active and self._output_schema is not None:
+            hint = schema_system("", self._output_schema)
+            if hint:
+                active_system.append(hint.strip())
+
+        with self._gov.lock:
+            call_meta = dict(self._gov.call_provider_meta)
+            deadline = self._gov.deadline
+
+        canonical_msgs = _strands_messages_to_canonical(
+            messages,
+            dialect=self._cfg.dialect,
+            prior_thinking_by_idx=self._prior_thinking_by_idx,
+            call_provider_meta=call_meta,
+        )
+        schemas = _tool_specs_to_schemas(tool_specs)
+        step_schema = None if self._schema_fallback_active else self._output_schema
+
+        ev_queue: queue.Queue[Any] = queue.Queue()
+        sentinel = object()
+
+        def _producer() -> None:
+            try:
+                try:
+                    stream_iter = self._transport.stream_step(
+                        cfg=self._cfg,
+                        system_blocks=active_system,
+                        messages=canonical_msgs,
+                        tools=schemas,
+                        output_schema=step_schema,
+                        deadline=deadline,
+                    )
+                    for ev in stream_iter:
+                        if cancel_signal is not None and cancel_signal.is_set():
+                            break
+                        ev_queue.put(("ev", ev))
+                except LLMStructuredOutputUnsupported:
+                    if step_schema is None:
+                        raise
+                    self._schema_fallback_active = True
+                    fallback_system = list(self._system_blocks)
+                    hint = schema_system("", self._output_schema)
+                    if hint:
+                        fallback_system.append(hint.strip())
+                    stream_iter = self._transport.stream_step(
+                        cfg=self._cfg,
+                        system_blocks=fallback_system,
+                        messages=canonical_msgs,
+                        tools=schemas,
+                        output_schema=None,
+                        deadline=deadline,
+                    )
+                    for ev in stream_iter:
+                        if cancel_signal is not None and cancel_signal.is_set():
+                            break
+                        ev_queue.put(("ev", ev))
+            except BaseException as exc:  # noqa: BLE001
+                ev_queue.put(("err", exc))
+            finally:
+                ev_queue.put(("done", sentinel))
+
+        t0 = time.monotonic()
+        worker = threading.Thread(target=_producer, daemon=True)
+        worker.start()
+
+        yield {"messageStart": {"role": "assistant"}}
+        in_text_block = False
+        in_thinking_block = False
+        stop_reason = "end_turn"
+        usage_dict: dict[str, int] = {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0}
+        emitted_tool_calls = False
+
+        try:
+            while True:
+                kind, payload = await asyncio.to_thread(ev_queue.get)
+                if kind == "done":
+                    break
+                if kind == "err":
+                    raise payload
+                ev = payload
+
+                if isinstance(ev, ThinkingTextDelta):
+                    if in_text_block:
+                        yield {"contentBlockStop": {}}
+                        in_text_block = False
+                    if not in_thinking_block:
+                        yield {"contentBlockStart": {"start": {}}}
+                        in_thinking_block = True
+                    yield {"contentBlockDelta": {"delta": {"reasoningContent": {"text": ev.text}}}}
+                elif isinstance(ev, ThinkingDelta):
+                    with self._gov.lock:
+                        self._gov.step_thinking.append(ev.part)
+                        self._gov.turn_thinking.append(ev.part)
+                    if ev.part.signature:
+                        if in_text_block:
+                            yield {"contentBlockStop": {}}
+                            in_text_block = False
+                        if not in_thinking_block:
+                            yield {"contentBlockStart": {"start": {}}}
+                            in_thinking_block = True
+                        yield {"contentBlockDelta": {"delta": {"reasoningContent": {"signature": ev.part.signature}}}}
+                elif isinstance(ev, TextDelta):
+                    if in_thinking_block:
+                        yield {"contentBlockStop": {}}
+                        in_thinking_block = False
+                    if not in_text_block:
+                        yield {"contentBlockStart": {"start": {}}}
+                        in_text_block = True
+                    yield {"contentBlockDelta": {"delta": {"text": ev.text}}}
+                elif isinstance(ev, ToolCallComplete):
+                    if in_thinking_block:
+                        yield {"contentBlockStop": {}}
+                        in_thinking_block = False
+                    if in_text_block:
+                        yield {"contentBlockStop": {}}
+                        in_text_block = False
+                    emitted_tool_calls = True
+                    tc = ev.call
+                    with self._gov.lock:
+                        if tc.parse_error:
+                            self._gov.call_parse_errors[tc.call_id] = tc.parse_error
+                        if tc.provider_meta:
+                            self._gov.call_provider_meta[tc.call_id] = dict(tc.provider_meta)
+                    yield {
+                        "contentBlockStart": {
+                            "start": {"toolUse": {"toolUseId": tc.call_id, "name": tc.name}},
+                        }
+                    }
+                    yield {
+                        "contentBlockDelta": {
+                            "delta": {"toolUse": {"input": json.dumps(tc.arguments, ensure_ascii=False)}},
+                        }
+                    }
+                    yield {"contentBlockStop": {}}
+                elif isinstance(ev, StepComplete):
+                    stop_reason = "tool_use" if emitted_tool_calls else _map_stop_reason(ev.stop_reason)
+                    u = ev.usage
+                    self._gov.record_usage(
+                        input_tokens=u.input_tokens,
+                        output_tokens=u.output_tokens,
+                        cached_tokens=u.cached_tokens,
+                        cache_write_tokens=u.cache_write_tokens,
+                        thinking_tokens=u.thinking_tokens,
+                    )
+                    usage_dict = {
+                        "inputTokens": u.input_tokens,
+                        "outputTokens": u.output_tokens,
+                        "totalTokens": u.input_tokens + u.output_tokens,
+                    }
+                    if u.cached_tokens:
+                        usage_dict["cacheReadInputTokens"] = u.cached_tokens
+                    if u.cache_write_tokens:
+                        usage_dict["cacheWriteInputTokens"] = u.cache_write_tokens
+                    if ev.sources:
+                        with self._gov.lock:
+                            self._gov.provider_sources.extend(ev.sources)
+        finally:
+            worker.join(timeout=2.0)
+
+        if in_thinking_block or in_text_block:
+            yield {"contentBlockStop": {}}
+        yield {"messageStop": {"stopReason": stop_reason}}
+        yield {
+            "metadata": {
+                "usage": usage_dict,
+                "metrics": {"latencyMs": int((time.monotonic() - t0) * 1000)},
+            }
+        }
+
+
+class _ErrorNormalizingModel(Model):
+    """Wraps a native Strands provider ``Model`` to normalize exceptions and capture usage/thinking/signatures."""
+
+    def __init__(self, inner: Model, *, provider_label: str, dialect: str, gov: SharedTurnGovernance) -> None:
+        super().__init__()
+        self._inner = inner
+        self._provider_label = provider_label
+        self._dialect = dialect
+        self._gov = gov
+
+    def update_config(self, **model_config: Any) -> None:
+        self._inner.update_config(**model_config)
+
+    def get_config(self) -> dict[str, Any]:
+        return self._inner.get_config()
+
+    async def structured_output(self, output_model: Type[T], prompt: list[Message], system_prompt: Optional[str] = None, **kwargs: Any) -> AsyncGenerator[dict[str, T | Any], None]:
+        async for ev in self._inner.structured_output(output_model, prompt, system_prompt=system_prompt, **kwargs):
+            yield ev
+
+    async def stream(self, messages: list[Message], tool_specs: Optional[list[ToolSpec]] = None, system_prompt: Optional[str] = None, **kwargs: Any) -> AsyncIterable[StreamEvent]:
+        reasoning_text_buf: list[str] = []
+        reasoning_sig = ""
+        reasoning_redacted = ""
+        active_tool_id = ""
+
+        def _flush_reasoning() -> None:
+            nonlocal reasoning_sig, reasoning_redacted
+            txt = "".join(reasoning_text_buf)
+            if txt or reasoning_sig or reasoning_redacted:
+                part = ThinkingPart(
+                    text=txt,
+                    signature=reasoning_sig,
+                    redacted_data=reasoning_redacted,
+                    dialect=self._dialect,
+                )
+                with self._gov.lock:
+                    self._gov.step_thinking.append(part)
+                    self._gov.turn_thinking.append(part)
+            reasoning_text_buf.clear()
+            reasoning_sig = ""
+            reasoning_redacted = ""
+
+        try:
+            async for ev in self._inner.stream(messages, tool_specs=tool_specs, system_prompt=system_prompt, **kwargs):
+                if isinstance(ev, dict):
+                    cbs = ev.get("contentBlockStart")
+                    if isinstance(cbs, dict):
+                        start = cbs.get("start")
+                        if isinstance(start, dict) and isinstance(start.get("toolUse"), dict):
+                            tu = start["toolUse"]
+                            active_tool_id = str(tu.get("toolUseId") or "")
+                            sig = tu.get("reasoningSignature")
+                            if active_tool_id and isinstance(sig, str) and sig:
+                                with self._gov.lock:
+                                    meta = dict(self._gov.call_provider_meta.get(active_tool_id) or {})
+                                    meta["gemini_thought_signature"] = sig
+                                    self._gov.call_provider_meta[active_tool_id] = meta
+
+                    cbd = ev.get("contentBlockDelta")
+                    if isinstance(cbd, dict):
+                        delta = cbd.get("delta")
+                        if isinstance(delta, dict):
+                            rc = delta.get("reasoningContent")
+                            if isinstance(rc, dict):
+                                if isinstance(rc.get("text"), str):
+                                    reasoning_text_buf.append(rc["text"])
+                                if isinstance(rc.get("signature"), str) and rc["signature"]:
+                                    reasoning_sig = rc["signature"]
+                                raw_red = rc.get("redactedContent")
+                                if isinstance(raw_red, bytes):
+                                    reasoning_redacted = base64.b64encode(raw_red).decode("ascii")
+                                elif isinstance(raw_red, str) and raw_red:
+                                    reasoning_redacted = raw_red
+                            tu_d = delta.get("toolUse")
+                            if isinstance(tu_d, dict) and active_tool_id:
+                                sig_d = tu_d.get("reasoningSignature")
+                                if isinstance(sig_d, str) and sig_d:
+                                    with self._gov.lock:
+                                        meta = dict(self._gov.call_provider_meta.get(active_tool_id) or {})
+                                        meta["gemini_thought_signature"] = sig_d
+                                        self._gov.call_provider_meta[active_tool_id] = meta
+
+                    if "contentBlockStop" in ev:
+                        _flush_reasoning()
+                        active_tool_id = ""
+                    elif "messageStop" in ev:
+                        _flush_reasoning()
+                        active_tool_id = ""
+
+                    meta = ev.get("metadata")
+                    if isinstance(meta, dict) and isinstance(meta.get("usage"), dict):
+                        u = meta["usage"]
+                        self._gov.record_usage(
+                            input_tokens=int(u.get("inputTokens") or 0),
+                            output_tokens=int(u.get("outputTokens") or 0),
+                            cached_tokens=int(u.get("cacheReadInputTokens") or 0),
+                            cache_write_tokens=int(u.get("cacheWriteInputTokens") or 0),
+                        )
+                yield ev
+            _flush_reasoning()
+        except (LLMAuthError, LLMConfigError, LLMError, TimeoutError):
+            raise
+        except Exception as exc:  # noqa: BLE001
+            status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
+            msg = str(exc)
+            if status in (401, 403) or any(tok in msg.lower() for tok in ("unauthorized", "authentication", "invalid api key", "accessdenied", "expiredtoken")):
+                raise LLMAuthError(f"{self._provider_label} authentication failed: {msg}", status_code=status if isinstance(status, int) else 401) from exc
+            raise LLMError(f"{self._provider_label} request failed: {msg}", status_code=status if isinstance(status, int) else None) from exc
+
+
+def build_strands_model(
+    cfg: TransportConfig,
+    *,
+    gov: SharedTurnGovernance,
+    system_blocks: list[str],
+    output_schema: Optional[dict[str, Any]] = None,
+    prior_thinking_by_idx: Optional[dict[int, tuple[ThinkingPart, ...]]] = None,
+    transport_factory: Optional[Callable[[TransportConfig], StreamingToolTransport]] = None,
+    http_transport: Optional[httpx.BaseTransport] = None,
+    bedrock_client_factory: Optional[Callable[[float], Any]] = None,
+    model_factory: Optional[Callable[[TransportConfig], Model]] = None,
+) -> Model:
+    """Resolve the appropriate Strands ``Model`` for ``cfg``."""
+    if model_factory is not None:
+        return model_factory(cfg)
+
+    force_bridge = (
+        transport_factory is not None
+        or http_transport is not None
+        or bedrock_client_factory is not None
+        or cfg.provider_label == "chatgpt-plan"
+        or output_schema is not None
+        or (os.environ.get("TINA_STRANDS_USE_UNIFIED_TRANSPORTS") or "").strip().lower() in ("1", "true", "yes")
+    )
+    if force_bridge:
+        transport = (
+            transport_factory(cfg)
+            if transport_factory is not None
+            else transport_for_dialect(
+                cfg.dialect,
+                http_transport=http_transport,
+                bedrock_client_factory=bedrock_client_factory,
+            )
+        )
+        return TransportBridgeModel(
+            cfg=cfg,
+            transport=transport,
+            gov=gov,
+            system_blocks=system_blocks,
+            output_schema=output_schema,
+            prior_thinking_by_idx=prior_thinking_by_idx,
+        )
+
+    # Native Strands SDK Model providers (zero litellm):
+    if cfg.dialect == "bedrock":
+        is_nova = "nova" in (cfg.model or "").lower()
+        bedrock_kwargs: dict[str, Any] = {
+            "model_id": cfg.model,
+            "region_name": cfg.region or os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "us-east-1",
+            "max_tokens": cfg.max_tokens,
+            # Amazon Nova does not support tool-level cache points; avoid UserWarning & invalid toolConfig blocks.
+            "cache_config": CacheConfig(strategy="auto", system_prompt_ttl=True, tools_ttl=None if is_nova else True),
+            "boto_client_config": BotocoreConfig(read_timeout=120, connect_timeout=15, retries={"max_attempts": 2}),
+        }
+        if cfg.api_key:
+            bedrock_kwargs["api_key"] = cfg.api_key
+        return _ErrorNormalizingModel(
+            BedrockModel(**bedrock_kwargs),
+            provider_label=cfg.provider_label,
+            dialect=cfg.dialect,
+            gov=gov,
+        )
+
+    if cfg.dialect == "anthropic":
+        client_args: dict[str, Any] = {}
+        if cfg.use_bearer_auth and cfg.api_key:
+            client_args["auth_token"] = cfg.api_key
+        elif cfg.api_key:
+            client_args["api_key"] = cfg.api_key
+        if cfg.base_url:
+            client_args["base_url"] = cfg.base_url
+        return _ErrorNormalizingModel(
+            AnthropicModel(model_id=cfg.model, max_tokens=cfg.max_tokens, client_args=client_args),
+            provider_label=cfg.provider_label,
+            dialect=cfg.dialect,
+            gov=gov,
+        )
+
+    if cfg.dialect == "gemini":
+        return _ErrorNormalizingModel(
+            GeminiModel(
+                model_id=cfg.model,
+                client_args={"api_key": cfg.api_key},
+                params={"max_output_tokens": cfg.max_tokens},
+            ),
+            provider_label=cfg.provider_label,
+            dialect=cfg.dialect,
+            gov=gov,
+        )
+
+    if cfg.dialect == "openai-responses":
+        # Direct OpenAI API (e.g. gpt-5 / o3 / o4) speaks the Responses API with max_output_tokens (never max_tokens).
+        oa_resp_client_args: dict[str, Any] = {
+            "api_key": cfg.api_key or "not-required",
+            "default_headers": {"User-Agent": USER_AGENT},
+        }
+        if cfg.base_url:
+            oa_resp_client_args["base_url"] = cfg.base_url
+        return _ErrorNormalizingModel(
+            OpenAIResponsesModel(
+                model_id=cfg.model,
+                client_args=oa_resp_client_args,
+                params={"max_output_tokens": cfg.max_tokens},
+            ),
+            provider_label=cfg.provider_label,
+            dialect=cfg.dialect,
+            gov=gov,
+        )
+
+    if cfg.dialect == "openai-compat":
+        oa_client_args: dict[str, Any] = {
+            "api_key": cfg.api_key or "not-required",
+            "default_headers": {"User-Agent": USER_AGENT},
+        }
+        if cfg.base_url:
+            oa_client_args["base_url"] = cfg.base_url
+        oa_params: dict[str, Any] = {"max_tokens": cfg.max_tokens}
+        if cfg.is_groq:
+            oa_params["parallel_tool_calls"] = False
+        return _ErrorNormalizingModel(
+            OpenAIModel(
+                model_id=cfg.model,
+                client_args=oa_client_args,
+                params=oa_params,
+            ),
+            provider_label=cfg.provider_label,
+            dialect=cfg.dialect,
+            gov=gov,
+        )
+
+    raise LLMConfigError(f"Unsupported Strands model dialect: {cfg.dialect!r}")

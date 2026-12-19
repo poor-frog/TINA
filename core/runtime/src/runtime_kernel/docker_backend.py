@@ -282,6 +282,13 @@ class DockerBackend:
             "LANGFUSE_BASE_URL",
             "LANGFUSE_HOST",
             "TINA_TELEMETRY_LOG",
+            "OTEL_EXPORTER_OTLP_ENDPOINT",
+            "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+            "OTEL_EXPORTER_OTLP_HEADERS",
+            "OTEL_SERVICE_NAME",
+            "TINA_STRANDS_MULTIAGENT",
+            "TINA_SUBAGENT_MODEL",
+            "TINA_MULTIAGENT_MAX_TOKENS",
             # claude-code harness credentials (that adapter's concern only)
             "ANTHROPIC_API_KEY",
             "ANTHROPIC_AUTH_TOKEN",

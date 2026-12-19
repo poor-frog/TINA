@@ -154,6 +154,13 @@ MODEL_AUTH_ENV_ALLOWLIST = (
     "LANGFUSE_BASE_URL",        # Optional Langfuse HTTPS base URL
     "LANGFUSE_HOST",            # Optional Langfuse HTTPS host alias
     "TINA_TELEMETRY_LOG",       # Optional structured span logging toggle (1/true)
+    "OTEL_EXPORTER_OTLP_ENDPOINT",         # Optional standard OTLP trace endpoint (HTTPS or local ADOT sidecar)
+    "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",  # Optional standard OTLP traces endpoint override
+    "OTEL_EXPORTER_OTLP_HEADERS",          # Optional OTLP auth headers (scrubbed from subprocesses & spans)
+    "OTEL_SERVICE_NAME",                   # Optional OTel service name override
+    "TINA_STRANDS_MULTIAGENT",             # Phase 2 Strands multi-agent toggle (0/1)
+    "TINA_SUBAGENT_MODEL",                 # Optional lighter model ID for Phase 2 Strands sub-agents
+    "TINA_MULTIAGENT_MAX_TOKENS",          # Optional per-turn token cap for Phase 2 Strands multi-agent runs
 )
 
 
@@ -221,7 +228,7 @@ def _apply_workspace_bedrock_defaults(env: dict[str, str], *, region: str = "", 
     resolved_region = (region or os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "us-east-1").strip()
     default_model = (os.environ.get("TINA_WORKSPACE_BEDROCK_MODEL") or "us.anthropic.claude-sonnet-4-6").strip()
     target = (model if model and _allowlisted(model, allowlist) else "") or default_model
-    env["TINA_RUNNER"] = "unified"
+    env["TINA_RUNNER"] = "strands" if _strands_enabled_for_mode("bedrock") else "unified"
     env["TINA_UNIFIED_DIALECT"] = "bedrock"
     env["CLAUDE_CODE_USE_BEDROCK"] = "1"
     env["TINA_CODEX_AUTH_MODE"] = ""
@@ -259,9 +266,22 @@ _UNIFIED_DIALECT_BY_MODE: dict[str, str] = {
 }
 
 
+def _strands_enabled_for_mode(mode: str) -> bool:
+    """Opt-in rollout gate ``TINA_STRANDS_PROVIDERS`` (e.g. ``bedrock,gemini`` or ``*``)."""
+    raw = (os.environ.get("TINA_STRANDS_PROVIDERS") or "").strip().lower()
+    if not raw:
+        return False
+    tokens = {tok.strip() for tok in raw.split(",") if tok.strip()}
+    if "*" in tokens or "all" in tokens:
+        return True
+    norm = mode.strip().lower()
+    dialect = _UNIFIED_DIALECT_BY_MODE.get(norm, "")
+    return norm in tokens or (bool(dialect) and dialect in tokens)
+
+
 def _enable_unified(env: dict[str, str], mode: str) -> None:
-    """Route ``mode`` onto ``TINA_RUNNER=unified`` with its canonical wire dialect."""
-    env["TINA_RUNNER"] = "unified"
+    """Route ``mode`` onto ``TINA_RUNNER=strands`` (when opted in) or ``unified`` with its wire dialect."""
+    env["TINA_RUNNER"] = "strands" if _strands_enabled_for_mode(mode) else "unified"
     env["TINA_UNIFIED_DIALECT"] = _UNIFIED_DIALECT_BY_MODE[mode.strip().lower()]
 
 
@@ -708,7 +728,7 @@ def build_unit_env(settings: Settings, invocation: dict, *, unit_id: str, token:
     # dispatch-stamped value (docker_backend copies a key only when it is NOT already in the spec env).
     for key in MODEL_AUTH_ENV_ALLOWLIST:
         if key == "GEMINI_API_KEY" and not (
-            env.get("TINA_RUNNER") == "unified" and env.get("TINA_UNIFIED_DIALECT") == "gemini"
+            env.get("TINA_RUNNER") in ("unified", "strands") and env.get("TINA_UNIFIED_DIALECT") == "gemini"
         ):
             continue
         value = (os.environ.get(key) or "").strip()
@@ -950,7 +970,8 @@ class Dispatcher:
                     "AWS_SESSION_TOKEN", "AWS_PROFILE",
                 ):
                     env[stale_key] = ""
-                env.update(TINA_CODEX_AUTH_MODE="chatgpt-plan", TINA_RUNNER="unified",
+                env.update(TINA_CODEX_AUTH_MODE="chatgpt-plan",
+                           TINA_RUNNER="strands" if _strands_enabled_for_mode("openai-subscription") else "unified",
                            TINA_UNIFIED_DIALECT="openai-responses",
                            TINA_LLM_PROVIDER="chatgpt-plan", TINA_LLM_MODEL="gpt-6-luna",
                            TINA_AGENT_MODEL="gpt-6-luna", ACCESS_TOKEN=workspace_token or "")
@@ -963,7 +984,8 @@ class Dispatcher:
                     "AWS_SESSION_TOKEN", "AWS_PROFILE",
                 ):
                     env[stale_key] = ""
-                env.update(TINA_RUNNER="unified", TINA_UNIFIED_DIALECT="bedrock",
+                env.update(TINA_RUNNER="strands" if _strands_enabled_for_mode("bedrock") else "unified",
+                           TINA_UNIFIED_DIALECT="bedrock",
                            TINA_LLM_PROVIDER="bedrock-converse",
                            TINA_LLM_MODEL=WORKSPACE_NOVA_MODEL, TINA_AGENT_MODEL=WORKSPACE_NOVA_MODEL)
             elif workspace_auth_mode == "bedrock":
@@ -1024,8 +1046,8 @@ class Dispatcher:
     def _model_fingerprint(self, env: dict[str, str]) -> str:
         from llm.model_capabilities import model_runtime_revision
         selected = {key: value for key, value in env.items() if (
-            key.startswith(("ANTHROPIC_", "AWS_", "GEMINI_", "OPENAI_", "CLAUDE_CODE_", "TINA_LLM_", "TINA_UNIFIED_"))
-            or key in {"TINA_RUNNER", "TINA_AGENT_MODEL", "TINA_AGENT_EFFORT", "TINA_MEETING_MODEL", "TINA_CODEX_AUTH_MODE", "ACCESS_TOKEN"}
+            key.startswith(("ANTHROPIC_", "AWS_", "GEMINI_", "OPENAI_", "CLAUDE_CODE_", "TINA_LLM_", "TINA_UNIFIED_", "TINA_STRANDS_"))
+            or key in {"TINA_RUNNER", "TINA_AGENT_MODEL", "TINA_AGENT_EFFORT", "TINA_MEETING_MODEL", "TINA_CODEX_AUTH_MODE", "TINA_SUBAGENT_MODEL", "TINA_MULTIAGENT_MAX_TOKENS", "ACCESS_TOKEN"}
         )}
         # The running container retains its original filesystem mounts and tool grants.
         for key in ("TINA_MOUNTS", "TINA_WORKSPACES", "TINA_WORKSPACE_PATH", "TINA_UNIT_TOOLS"):

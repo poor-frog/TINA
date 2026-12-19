@@ -37,6 +37,15 @@ fakes.
     JSONL session persistence with cross-provider replay normalization, native `output_schema`
     with bounded validation/repair, and optional zero-SDK telemetry (`telemetry.py`). No shell /
     `Bash` tool is exposed in `unified`.
+  - `strands_harness/` (`StrandsWorkspaceHarness`, opt-in via `TINA_RUNNER=strands` or
+    `TINA_STRANDS_PROVIDERS=<modes|all>`): AWS Strands Agents SDK runner running in-process on
+    TINA's existing ECS Fargate / Docker worker (no Bedrock AgentCore). Reuses TINA's exact
+    `ToolRouter`, `StreamingSecretRedactor`, `tool-approval.v1` + indirect prompt-injection taint
+    hooks, CopilotKit v2 GenUI payload projections (`ui_payloads.py`), and `.claude/tina-unified/`
+    JSONL history so switching `unified ↔ strands` mid-conversation stays seamless. Adds official
+    MCP SDK (`strands.tools.mcp.MCPClient` over stdio/SSE/Streamable HTTP) and standard
+    OpenTelemetry (`StrandsTelemetry` + `TinaSanitizingSpanExporter`). No shell / `Bash` tool is
+    exposed in `strands`.
   - `claude_code.py` (`ClaudeCodeHarness`): kept strictly for **Claude Subscription** OAuth
     (`mode="subscription"`), wrapping the pinned `@anthropic-ai/claude-code` CLI and
     `workspace_mcp.py` (in Fargate/no-userns runtimes, exposing the same 13 Knowledge Wiki & Task + 5
@@ -72,8 +81,12 @@ metadata for isolated phrase retries and shared auth/quota/service cooldowns.
 | `TINA_LLM_API_KEY` | credential (optional for local runtimes) | falls back `ANTHROPIC_AUTH_TOKEN` → `ANTHROPIC_API_KEY` |
 | `TINA_LLM_MODEL` | deployment-default model (free string) | empty → fail-loud at completion call |
 | `TINA_LLM_MAX_TOKENS` | Completion output-token cap (also Messages-API `max_tokens`) | 4096 |
-| `TINA_RUNNER` | harness adapter key: `unified` \| `claude-code` | `claude-code` |
-| `TINA_UNIFIED_DIALECT` | wire dialect for `unified`: `openai-compat` \| `openai-responses` \| `anthropic` \| `gemini` \| `bedrock` | auto-detected from provider env |
+| `TINA_RUNNER` | harness adapter key: `unified` \| `strands` \| `claude-code` | `claude-code` |
+| `TINA_UNIFIED_DIALECT` | wire dialect for `unified` / `strands`: `openai-compat` \| `openai-responses` \| `anthropic` \| `gemini` \| `bedrock` | auto-detected from provider env |
+| `TINA_STRANDS_PROVIDERS` | opt-in CSV of provider modes (or `all`) routed to `strands` by `control_plane/dispatch.py` | empty (disabled) |
+| `TINA_STRANDS_MULTIAGENT` | opt-in Phase 2 multi-agent mode for `strands` (`1`/`auto` \| `delegation` \| `graph` \| `swarm`) | disabled (`single`) |
+| `TINA_SUBAGENT_MODEL` | optional lighter model ID for Phase 2 sub-agent gatherers/verifiers/specialists | primary model |
+| `TINA_MULTIAGENT_MAX_TOKENS` | shared input+output token cap across all agents in one Phase 2 turn | `40000` |
 | `TINA_CODEX_AUTH_MODE` | OpenAI/Groq auth discriminator: `api-key` \| `chatgpt-plan` \| `groq` | `api-key` |
 | `ANTHROPIC_*`, `HOST_CLAUDE_CREDENTIALS` | Anthropic API / Claude Subscription credentials | — |
 | `OPENAI_API_KEY`, `ACCESS_TOKEN` | OpenAI API / ChatGPT Plan OAuth credentials | — |
@@ -81,7 +94,8 @@ metadata for isolated phrase retries and shared auth/quota/service cooldowns.
 | `AWS_REGION`, `AWS_BEARER_TOKEN_BEDROCK` | AWS Bedrock region and optional bearer token (falls back to SigV4 IAM) | — |
 | `TINA_AGENT_REACH_URL` | Shared public web/GitHub retrieval worker, used by granted tools and explicit room web queries | disabled outside configured deployments |
 | `TINA_MEETING_BRIDGE_URL` | Internal `agent-api` base URL for authenticated worker Meeting tools (Bearer `TINA_AGENT_IDENTITY_TOKEN`) | stamped by `dispatch.py` from `TINA_AGENT_API_SELF_URL` |
-| `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL` | Optional zero-SDK fail-soft Langfuse span sink (`https://` only; metadata-only allowlist) | disabled (`NoopSpanSink`) |
+| `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, `LANGFUSE_BASE_URL` | Optional zero-SDK fail-soft Langfuse span sink (`https://` only; metadata-only allowlist); also auto-maps to OTLP HTTPS for `strands` | disabled (`NoopSpanSink`) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_SERVICE_NAME` | Standard OpenTelemetry OTLP/HTTP export for `strands` (`https://` or loopback `127.0.0.1:4318` ADOT sidecar; prompts/secrets scrubbed) | disabled |
 | `TINA_TELEMETRY_LOG` | Set `1` to emit content-free `tina.span` JSON log lines per turn/step/tool | disabled |
 
 ## Provider model settings

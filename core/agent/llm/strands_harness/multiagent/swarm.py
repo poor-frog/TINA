@@ -1,0 +1,255 @@
+"""Pattern 3 — Opt-in Read-Only Strands ``Swarm`` for multi-perspective ``/council`` analysis."""
+from __future__ import annotations
+
+import threading
+from typing import Any, Callable, Optional
+
+from strands import Agent
+from strands.models import Model
+from strands.multiagent import Status, Swarm
+from strands.tools.executors import SequentialToolExecutor
+from strands.types.agent import Limits
+from strands.types.exceptions import EventLoopException
+
+from llm.errors import LLMAuthError, LLMError
+from llm.http_client import redact_secrets
+from llm.strands_harness.governance import SharedTurnGovernance, TurnCancelledError
+from llm.strands_harness.hooks import TinaGovernanceHookProvider
+from llm.strands_harness.multiagent.delegation import (
+    MEETING_ANALYST_TOOLS,
+    WIKI_RESEARCHER_TOOLS,
+)
+from llm.strands_harness.multiagent.router import strip_council_prefix
+from llm.strands_harness.tools import build_builtin_strands_tools
+
+
+async def run_council_swarm(
+    *,
+    effective_user: str,
+    prefers_vi: bool,
+    gov: SharedTurnGovernance,
+    primary_model_builder: Callable[[list[str]], Model],
+    subagent_model_builder: Callable[[list[str]], Model],
+    cancel_signal: threading.Event,
+    on_final_text_delta: Callable[[str], None],
+    on_thinking_delta: Callable[[str], None],
+    session_id: Optional[str] = None,
+) -> str:
+    """Run a bounded read-only 3-specialist Strands ``Swarm`` (architect ↔ product ↔ critic)."""
+    available = set(gov.router.tool_names)
+    mount_slugs = ", ".join(sorted(gov.router.mounts.keys())) or "(none)"
+    lang_hint = "Vietnamese" if prefers_vi else "the user's language"
+    question = strip_council_prefix(effective_user)
+
+    base_trace = {
+        "tina.runner": "strands",
+        "tina.multiagent.mode": "swarm",
+        "session.id": session_id or "ephemeral",
+    }
+
+    arch_tools = [n for n in (*WIKI_RESEARCHER_TOOLS, "calculate", "current_datetime") if n in available]
+    prod_tools = [n for n in (*MEETING_ANALYST_TOOLS, "list_tasks", "read_wiki", "search_wiki") if n in available]
+    critic_tools = [n for n in (*WIKI_RESEARCHER_TOOLS, *MEETING_ANALYST_TOOLS) if n in available]
+
+    arch_sys = (
+        "You are `architect_agent` in TINA's read-only Council Swarm.\n"
+        f"Enabled workspaces: {mount_slugs}. Answer in {lang_hint}.\n"
+        "Analyze technical architecture, workspace docs, dependencies, and feasibility using ONLY read-only tools.\n"
+        "Hand off to `product_agent` (for meeting/task alignment) or `critic_agent` (for risk/evidence critique) "
+        "via `handoff_to_agent` when another specialist's perspective is needed."
+    )
+    prod_sys = (
+        "You are `product_agent` in TINA's read-only Council Swarm.\n"
+        f"Enabled workspaces: {mount_slugs}. Answer in {lang_hint}.\n"
+        "Analyze goals, stakeholder decisions, open tasks, and meeting context using ONLY read-only tools.\n"
+        "Hand off to `critic_agent` for contradiction/gap verification or `architect_agent` for technical checks."
+    )
+    critic_sys = (
+        "You are `critic_agent` in TINA's read-only Council Swarm.\n"
+        f"Enabled workspaces: {mount_slugs}. Answer in {lang_hint}.\n"
+        "Identify contradictions, missing evidence, blind spots, and operational risks across the prior analyses.\n"
+        "When you have enough evidence, DO NOT hand off further — write the clear final synthesized council recommendation."
+    )
+
+    architect_agent = Agent(
+        name="architect_agent",
+        model=subagent_model_builder([arch_sys]),
+        tools=build_builtin_strands_tools(gov, only_names=arch_tools, call_id_prefix="architect_agent:"),
+        system_prompt=arch_sys,
+        callback_handler=None,
+        context_manager=False,
+        hooks=[
+            TinaGovernanceHookProvider(
+                gov,
+                cancel_signal=cancel_signal,
+                allow_writes=False,
+                call_id_prefix="architect_agent:",
+                record_in_history=False,
+            )
+        ],
+        tool_executor=SequentialToolExecutor(),
+        trace_attributes={**base_trace, "tina.multiagent.node": "architect_agent"},
+    )
+    product_agent = Agent(
+        name="product_agent",
+        model=subagent_model_builder([prod_sys]),
+        tools=build_builtin_strands_tools(gov, only_names=prod_tools, call_id_prefix="product_agent:"),
+        system_prompt=prod_sys,
+        callback_handler=None,
+        context_manager=False,
+        hooks=[
+            TinaGovernanceHookProvider(
+                gov,
+                cancel_signal=cancel_signal,
+                allow_writes=False,
+                call_id_prefix="product_agent:",
+                record_in_history=False,
+            )
+        ],
+        tool_executor=SequentialToolExecutor(),
+        trace_attributes={**base_trace, "tina.multiagent.node": "product_agent"},
+    )
+    critic_agent = Agent(
+        name="critic_agent",
+        model=primary_model_builder([critic_sys]),
+        tools=build_builtin_strands_tools(gov, only_names=critic_tools, call_id_prefix="critic_agent:"),
+        system_prompt=critic_sys,
+        callback_handler=None,
+        context_manager=False,
+        hooks=[
+            TinaGovernanceHookProvider(
+                gov,
+                cancel_signal=cancel_signal,
+                allow_writes=False,
+                call_id_prefix="critic_agent:",
+                record_in_history=False,
+            )
+        ],
+        tool_executor=SequentialToolExecutor(),
+        trace_attributes={**base_trace, "tina.multiagent.node": "critic_agent"},
+    )
+
+    timeout_sec = min(max(10.0, gov.remaining_sec()), 150.0)
+    swarm = Swarm(
+        nodes=[architect_agent, product_agent, critic_agent],
+        entry_point=architect_agent,
+        max_handoffs=4,
+        max_iterations=6,
+        execution_timeout=timeout_sec,
+        node_timeout=min(timeout_sec, 60.0),
+        repetitive_handoff_detection_window=4,
+        repetitive_handoff_min_unique_agents=2,
+        id="tina_council_swarm",
+        trace_attributes=base_trace,
+    )
+
+    node_chunks: dict[str, list[str]] = {}
+    active_node_call_ids: dict[str, str] = {}
+    last_completed_node = ""
+    node_seq = 0
+    handoff_seq = 0
+    swarm_result: Any = None
+
+    async for ev in swarm.stream_async(question, limits=Limits(turns=18)):
+        if cancel_signal.is_set() or gov.cancelled:
+            raise TurnCancelledError("Council swarm cancelled.")
+        if not isinstance(ev, dict):
+            continue
+        ev_type = ev.get("type")
+        if ev_type == "multiagent_node_start":
+            node_id = str(ev.get("node_id") or "")
+            if node_id:
+                node_seq += 1
+                cid = f"node-{node_id}-{node_seq}"
+                active_node_call_ids[node_id] = cid
+                node_chunks[node_id] = []
+                gov.emit_event({
+                    "type": "tool-call",
+                    "tool": f"agent_{node_id}",
+                    "args": {"stage": node_id},
+                    "callId": cid,
+                })
+        elif ev_type == "multiagent_handoff":
+            handoff_seq += 1
+            from_ids = ev.get("from_node_ids") or []
+            to_ids = ev.get("to_node_ids") or []
+            msg = redact_secrets(str(ev.get("message") or ""), gov.all_secrets)[:200]
+            hid = f"handoff-{handoff_seq}"
+            gov.emit_event({
+                "type": "tool-call",
+                "tool": "swarm_handoff",
+                "args": {"from": list(from_ids), "to": list(to_ids), "message": msg},
+                "callId": hid,
+            })
+            gov.emit_event({
+                "type": "tool-result",
+                "callId": hid,
+                "ok": True,
+                "summary": f"Handed off {','.join(from_ids)} -> {','.join(to_ids)}",
+            })
+        elif ev_type == "multiagent_node_stop":
+            node_id = str(ev.get("node_id") or "")
+            nres = ev.get("node_result")
+            status = getattr(nres, "status", None)
+            ok = status == Status.COMPLETED
+            if ok and node_id:
+                last_completed_node = node_id
+            if node_id:
+                cid = active_node_call_ids.pop(node_id, f"node-{node_id}-{node_seq}")
+                gov.emit_event({
+                    "type": "tool-result",
+                    "callId": cid,
+                    "ok": ok,
+                    "summary": f"{node_id} completed" if ok else f"{node_id} ended ({status})",
+                })
+        elif ev_type == "multiagent_node_stream":
+            node_id = str(ev.get("node_id") or "")
+            inner = ev.get("event")
+            if isinstance(inner, dict):
+                if isinstance(inner.get("reasoningText"), str) and inner["reasoningText"]:
+                    on_thinking_delta(inner["reasoningText"])
+                if node_id and isinstance(inner.get("data"), str) and inner["data"]:
+                    node_chunks.setdefault(node_id, []).append(inner["data"])
+        elif ev_type == "multiagent_result":
+            swarm_result = ev.get("result")
+
+    if gov.cancelled:
+        raise TurnCancelledError("Council swarm cancelled.")
+    if cancel_signal.is_set() and gov.remaining_sec() <= 0.0:
+        raise TimeoutError("Council swarm exceeded wall-clock deadline.")
+
+    if swarm_result is not None:
+        for nres in (getattr(swarm_result, "results", None) or {}).values():
+            inner_res = getattr(nres, "result", None)
+            if isinstance(inner_res, EventLoopException) and isinstance(inner_res.original_exception, BaseException):
+                inner_res = inner_res.original_exception
+            if isinstance(inner_res, (TurnCancelledError, TimeoutError, LLMAuthError, LLMError)):
+                raise inner_res
+
+    final_reply = ""
+    if swarm_result is not None:
+        node_history = getattr(swarm_result, "node_history", None) or []
+        results_map = getattr(swarm_result, "results", None) or {}
+        if node_history:
+            final_node_id = getattr(node_history[-1], "node_id", "")
+            if final_node_id and final_node_id in results_map:
+                final_reply = str(results_map[final_node_id]).strip()
+        if not final_reply and last_completed_node and last_completed_node in results_map:
+            final_reply = str(results_map[last_completed_node]).strip()
+    if not final_reply and last_completed_node:
+        final_reply = "".join(node_chunks.get(last_completed_node, [])).strip()
+    if not final_reply:
+        raise RuntimeError(
+            "Council swarm không tạo được phản hồi cuối cùng."
+            if prefers_vi
+            else "Council swarm completed without producing a final reply."
+        )
+    if swarm_result is not None and getattr(swarm_result, "status", None) == Status.FAILED:
+        early_stop_note = (
+            "\n\n*(Lưu ý: Hội đồng phân tích đã dừng sớm do đạt giới hạn luân chuyển chuyên gia.)*"
+            if prefers_vi
+            else "\n\n*(Note: The analysis council stopped early after reaching its handoff limit.)*"
+        )
+        final_reply = final_reply + early_stop_note
+    on_final_text_delta(final_reply)
+    return final_reply

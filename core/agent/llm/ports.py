@@ -86,6 +86,7 @@ _HARNESS_SUBPROCESS_DENY_VARS = (
     "TINA_AGENT_IDENTITY_TOKEN",
     "LANGFUSE_SECRET_KEY",
     "LANGFUSE_PUBLIC_KEY",
+    "OTEL_EXPORTER_OTLP_HEADERS",
 )
 _HARNESS_ENV_OVERRIDES: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
     "harness_env_overrides", default=None,

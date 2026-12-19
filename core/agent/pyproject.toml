@@ -16,7 +16,9 @@ dependencies = [
     "boto3>=1.39,<2",
     # llm/ completion adapters (openai-compat + anthropic) speak raw HTTP; the worker image installs
     # base deps only, so the LLM port's client must live here, not in a group.
-    "httpx>=0.27,<1",
+    "httpx>=0.28.1,<1",
+    # AWS Strands Agents SDK (in-process, Apache-2.0) + official MCP SDK + OTel OTLP + direct providers (no litellm).
+    "strands-agents[openai,anthropic,gemini,otel]>=1.0,<2",
 ]
 
 [dependency-groups]

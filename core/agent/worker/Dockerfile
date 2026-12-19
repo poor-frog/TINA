@@ -22,12 +22,13 @@ WORKDIR /app
 COPY core/agent/pyproject.toml core/agent/uv.lock ./
 # Worker image installs ONLY base (pydantic/jsonschema/PyYAML/redis) — NO fastapi/uvicorn, NO dev/test
 # (D1). claude-code is an npm global installed below solely for Claude Subscription OAuth sessions;
-# all other providers run in-process via Python UnifiedWorkspaceHarness (TINA_RUNNER=unified).
+# all other providers run in-process via Python UnifiedWorkspaceHarness / StrandsWorkspaceHarness
+# (TINA_RUNNER=unified | TINA_RUNNER=strands).
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-install-project --no-default-groups
 
 # Claude Code CLI (strictly for Claude Subscription OAuth) + git (workspace governance ops).
-# UnifiedWorkspaceHarness runs natively in Python with zero external provider CLIs.
+# UnifiedWorkspaceHarness and StrandsWorkspaceHarness run natively in Python with zero external provider CLIs.
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates curl gnupg && \
     curl -fsSL https://deb.nodesource.com/setup_20.x | bash - && \
     apt-get install -y --no-install-recommends nodejs && \
@@ -36,7 +37,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends git ca-certific
 
 # The worker's own packages (NO control_plane): worker + llm + shared + contracts, copied to /app so
 # `PYTHONPATH=/app` resolves them as top-level imports. llm/ is the provider-agnostic ports module
-# (completion adapters, UnifiedWorkspaceHarness, and the claude-code subscription harness).
+# (completion adapters, UnifiedWorkspaceHarness, StrandsWorkspaceHarness, and the claude-code subscription harness).
 COPY core/agent/worker ./worker
 COPY core/agent/llm ./llm
 COPY core/agent/shared ./shared

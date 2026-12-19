@@ -1,0 +1,1139 @@
+"""StrandsWorkspaceHarness — AWS Strands Agents implementation of TINA's ``HarnessPort``.
+
+Runs in-process inside TINA's isolated ECS Fargate / Docker worker container (zero Bedrock
+AgentCore dependency), bridging Strands ``Agent.stream_async`` onto TINA's frozen ``UnitEvent``
+sync stream while reusing:
+- TINA's 24+ built-in Knowledge Wiki, Task, Live Meeting, Utility, and Reach tools (no Bash)
+- Official MCP Python SDK (``strands.tools.mcp.MCPClient``) for external & gated MCP servers
+- Standard OpenTelemetry (``StrandsTelemetry`` + ``TinaSanitizingSpanExporter``)
+- Canonical cross-provider JSONL session history (``.claude/tina-unified/unified-<32hex>.jsonl``)
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+from pathlib import Path
+import queue
+import threading
+import time
+from typing import Any, Callable, Iterable, Iterator, Optional
+
+import httpx
+from opentelemetry.sdk.trace.export import SpanExporter
+from strands import Agent
+from strands.models import Model
+from strands.tools.executors import SequentialToolExecutor
+from strands.types.agent import Limits
+from strands.types.content import ContentBlock, Message
+from strands.types.exceptions import EventLoopException
+
+from llm.citations import render_citations, safe_web_source
+from llm.errors import LLMAuthError, LLMConfigError, LLMError, emit_provider_fallback_marker
+from llm.http_client import StreamingSecretRedactor, redact_secrets, redact_value, runtime_env_secrets
+from llm.ports import harness_turn_timeout_sec
+from llm.strands_harness.governance import (
+    MAX_CALLS_PER_STEP,
+    MAX_TOOL_STEPS,
+    SharedTurnGovernance,
+    TurnBudgetExceeded,
+    TurnCancelledError,
+)
+from llm.strands_harness.hooks import TinaGovernanceHookProvider
+from llm.strands_harness.mcp_bridge import StrandsMcpBridge
+from llm.strands_harness.models import build_strands_model
+from llm.strands_harness.multiagent import (
+    SPECIALIST_TOOL_NAMES,
+    build_delegation_tools,
+    parse_research_request,
+    resolve_multiagent_max_tokens,
+    resolve_subagent_config,
+    run_council_swarm,
+    run_research_graph,
+    select_topology,
+)
+from llm.strands_harness.telemetry import (
+    attach_span_exporter,
+    configure_strands_telemetry,
+    force_flush_strands_telemetry,
+)
+from llm.strands_harness.tools import build_builtin_strands_tools
+from llm.unified.harness import _redact_steps, _validate_structured_reply
+from llm.unified.history import (
+    append_turn,
+    load_session,
+    new_session_id,
+    transcript_bytes as history_transcript_bytes,
+)
+from llm.unified.prompt import build_turn_prompts
+from llm.unified.tools import ToolRouter
+from llm.unified.transports import StreamingToolTransport, resolve_transport_config, transport_for_dialect
+from llm.unified.types import (
+    CanonicalMessage,
+    ThinkingPart,
+    ToolCallPart,
+    ToolResultPart,
+    TransportConfig,
+    TurnStep,
+)
+from llm.workspace_tools import split_prompt, strip_thinking
+
+_MAX_STREAMED_THINKING_CHARS = 32_000
+_THINKING_COALESCE_CHARS = 120
+_THINKING_COALESCE_SEC = 0.10
+
+
+def _unwrap_strands_exc(exc: BaseException) -> BaseException:
+    """Unwrap Strands ``EventLoopException`` so TINA handles typed domain exceptions cleanly."""
+    seen: set[int] = set()
+    cur: BaseException = exc
+    while isinstance(cur, EventLoopException) and isinstance(cur.original_exception, BaseException):
+        if id(cur) in seen:
+            break
+        seen.add(id(cur))
+        cur = cur.original_exception
+    return cur
+
+
+def _canonical_to_strands_messages(
+    prior: list[CanonicalMessage],
+    *,
+    target_dialect: str = "",
+) -> tuple[list[Message], dict[int, tuple[ThinkingPart, ...]], dict[str, dict[str, Any]]]:
+    """Convert canonical history messages into provider-safe Strands ``Message`` list + replay metadata."""
+    out: list[Message] = []
+    thinking_by_idx: dict[int, tuple[ThinkingPart, ...]] = {}
+    provider_meta_by_call: dict[str, dict[str, Any]] = {}
+
+    for msg in prior:
+        if msg.role == "user":
+            if msg.text:
+                out.append({"role": "user", "content": [{"text": msg.text}]})
+        elif msg.role == "assistant":
+            blocks: list[ContentBlock] = []
+            if msg.thinking:
+                matching = tuple(
+                    th for th in msg.thinking
+                    if not th.truncated and (not target_dialect or not th.dialect or th.dialect == target_dialect)
+                )
+                if matching:
+                    thinking_by_idx[len(out)] = matching
+                    for th in matching:
+                        if th.redacted_data and target_dialect in ("anthropic", "bedrock"):
+                            try:
+                                raw_bytes = base64.b64decode(th.redacted_data)
+                                blocks.append({"reasoningContent": {"redactedContent": raw_bytes}})
+                                continue
+                            except (ValueError, TypeError):
+                                pass
+                        if th.text or th.signature:
+                            # Always populate "text" so GeminiModel._format_request_content_part never KeyErrors.
+                            rt: dict[str, Any] = {"text": th.text or ""}
+                            if th.signature:
+                                rt["signature"] = th.signature
+                            blocks.append({"reasoningContent": {"reasoningText": rt}})
+            if msg.text:
+                blocks.append({"text": msg.text})
+            for tc in msg.tool_calls:
+                if tc.provider_meta:
+                    provider_meta_by_call[tc.call_id] = dict(tc.provider_meta)
+                tu_block: dict[str, Any] = {
+                    "toolUseId": tc.call_id,
+                    "name": tc.name,
+                    "input": tc.arguments if isinstance(tc.arguments, dict) else {},
+                }
+                if target_dialect == "gemini" and isinstance(tc.provider_meta.get("gemini_thought_signature"), str):
+                    sig_val = tc.provider_meta["gemini_thought_signature"].strip()
+                    if sig_val:
+                        tu_block["reasoningSignature"] = sig_val
+                blocks.append({"toolUse": tu_block})
+            if blocks:
+                out.append({"role": "assistant", "content": blocks})
+        elif msg.role == "tool" and msg.tool_results:
+            tr_blocks: list[ContentBlock] = [
+                {
+                    "toolResult": {
+                        "toolUseId": tr.call_id,
+                        "status": "error" if tr.is_error else "success",
+                        "content": [{"text": tr.content}],
+                    }
+                }
+                for tr in msg.tool_results
+            ]
+            out.append({"role": "user", "content": tr_blocks})
+    return out, thinking_by_idx, provider_meta_by_call
+
+
+def _flatten_messages_for_toolless_pass(
+    messages: list[Message],
+    run_prompt: str,
+) -> tuple[list[Message], str]:
+    """Flatten toolUse/toolResult blocks into strictly alternating plain-text messages for ``tools=[]`` passes.
+
+    Bedrock Converse rejects ``toolUse``/``toolResult`` blocks when ``toolConfig`` is absent, and
+    Anthropic/Bedrock reject consecutive ``role='user'`` turns. Flattening guarantees every
+    synthesis/repair/recovery call succeeds across all 5 dialects.
+    """
+    flattened: list[tuple[str, str]] = []
+    for msg in messages:
+        role = "assistant" if msg.get("role") == "assistant" else "user"
+        parts: list[str] = []
+        for block in msg.get("content") or []:
+            if not isinstance(block, dict):
+                continue
+            if isinstance(block.get("text"), str) and block["text"].strip():
+                parts.append(block["text"].strip())
+            elif isinstance(block.get("toolUse"), dict):
+                tu = block["toolUse"]
+                tname = str(tu.get("name") or "tool")
+                inp = tu.get("input")
+                try:
+                    args_str = json.dumps(inp, ensure_ascii=False)[:400]
+                except (TypeError, ValueError):
+                    args_str = str(inp)[:400]
+                parts.append(f"[Called tool {tname}({args_str})]")
+            elif isinstance(block.get("toolResult"), dict):
+                tr = block["toolResult"]
+                status = str(tr.get("status") or "success")
+                tr_texts = [
+                    str(tb.get("text") or "")
+                    for tb in (tr.get("content") or [])
+                    if isinstance(tb, dict) and isinstance(tb.get("text"), str)
+                ]
+                body = "\n".join(t for t in tr_texts if t).strip()[:4000]
+                parts.append(f"[Tool result ({status}): {body}]")
+        combined = "\n".join(parts).strip()
+        if not combined:
+            continue
+        if flattened and flattened[-1][0] == role:
+            prev_role, prev_text = flattened[-1]
+            flattened[-1] = (prev_role, f"{prev_text}\n\n{combined}")
+        else:
+            flattened.append((role, combined))
+
+    while flattened and flattened[0][0] != "user":
+        flattened.pop(0)
+
+    effective_prompt = run_prompt
+    if flattened and flattened[-1][0] == "user":
+        _, trailing_user = flattened.pop()
+        effective_prompt = f"{trailing_user}\n\n{run_prompt}".strip()
+
+    out: list[Message] = [
+        {"role": role, "content": [{"text": text}]}  # type: ignore[typeddict-item]
+        for role, text in flattened
+    ]
+    return out, effective_prompt
+
+
+class StrandsWorkspaceHarness:
+    """AWS Strands Agents ``HarnessPort`` implementation (``TINA_RUNNER=strands``)."""
+
+    name = "strands"
+
+    def __init__(
+        self,
+        *,
+        transport_factory: Optional[Callable[[TransportConfig], StreamingToolTransport]] = None,
+        http_transport: Optional[httpx.BaseTransport] = None,
+        bedrock_client_factory: Optional[Callable[[float], Any]] = None,
+        model_factory: Optional[Callable[[TransportConfig], Model]] = None,
+        span_exporter: Optional[SpanExporter] = None,
+    ) -> None:
+        self._chat_root: Optional[Path] = None
+        self._transport_factory = transport_factory
+        self._http_transport = http_transport
+        self._bedrock_client_factory = bedrock_client_factory
+        self._model_factory = model_factory
+        self._span_exporter = span_exporter
+
+    def prepare(self, work: Path, chat_root: Optional[Path] = None) -> None:
+        self._chat_root = (chat_root or work).resolve()
+
+    def transcript_bytes(self, work: Path, session_id: str) -> int:
+        root = self._chat_root or Path(work)
+        return history_transcript_bytes(root, session_id)
+
+    def preflight(self) -> Optional[str]:
+        try:
+            cfg = resolve_transport_config()
+            transport = (
+                self._transport_factory(cfg)
+                if self._transport_factory is not None
+                else transport_for_dialect(
+                    cfg.dialect,
+                    http_transport=self._http_transport,
+                    bedrock_client_factory=self._bedrock_client_factory,
+                )
+            )
+            return transport.preflight(cfg)
+        except LLMConfigError as exc:
+            return str(exc)
+
+    def run_turn(
+        self,
+        work: Path,
+        prompt: str,
+        *,
+        allowed_tools: Iterable[str] = (),
+        session: Optional[str] = None,
+        model: Optional[str] = None,
+        mcp_config: Optional[str] = None,
+        gated_mcp_servers: Iterable[str] = (),
+        mcp_servers: Optional[dict] = None,
+        mcp_env: Optional[dict[str, str]] = None,
+        mcp_tools: Optional[dict[str, list[str]]] = None,
+        output_schema: Optional[dict] = None,
+        approval_handler: Optional[Callable[[dict], Optional[bool]]] = None,
+    ) -> Iterator[dict]:
+        del mcp_config  # Structured mcp_servers/mcp_env/mcp_tools route through StrandsMcpBridge.
+        work = Path(work)
+        allowed_set = set(allowed_tools)
+        gated_set = set(gated_mcp_servers)
+        voice_sandbox = not bool(allowed_set)
+
+        try:
+            cfg = resolve_transport_config(model=model)
+            preflight_transport = (
+                self._transport_factory(cfg)
+                if self._transport_factory is not None
+                else transport_for_dialect(
+                    cfg.dialect,
+                    http_transport=self._http_transport,
+                    bedrock_client_factory=self._bedrock_client_factory,
+                )
+            )
+            preflight_err = preflight_transport.preflight(cfg)
+        except LLMConfigError as exc:
+            yield {"type": "done", "reply": str(exc), "sessionId": None, "ok": False, "staleSession": False}
+            return
+        if preflight_err:
+            yield {"type": "done", "reply": preflight_err, "sessionId": None, "ok": False, "staleSession": False}
+            return
+
+        chat_root = self._chat_root
+        prior_messages: list[CanonicalMessage] = []
+        initial_taint = False
+        resumed_root: Optional[Path] = None
+        if session and not voice_sandbox:
+            history_root = chat_root or work
+            try:
+                prior_messages, initial_taint = load_session(history_root, session)
+            except (OSError, ValueError):
+                yield {
+                    "type": "done",
+                    "reply": "Workspace session expired or unavailable.",
+                    "sessionId": None,
+                    "ok": False,
+                    "staleSession": True,
+                }
+                return
+            resumed_root = history_root
+            sid: Optional[str] = session
+        elif not voice_sandbox and chat_root is not None:
+            sid = new_session_id()
+        else:
+            sid = None
+
+        persist_root = chat_root or resumed_root
+        session_persisted = bool(session and not voice_sandbox)
+        write_intent_text = "" if voice_sandbox else split_prompt(prompt)[2]
+        if not voice_sandbox and parse_research_request(prompt) is not None:
+            # Server-injected `/research` block (strictly before CONTEXT_SENTINEL) explicitly authorizes
+            # saving one research note; in research_graph mode, note_writer is further locked to that 1 path.
+            write_intent_text = f"{write_intent_text}\nSave research note to wiki".strip()
+
+        def _error_session_id() -> Optional[str]:
+            return sid if session_persisted else None
+
+        router: Optional[ToolRouter] = None
+        mcp_bridge: Optional[StrandsMcpBridge] = None
+        gov: Optional[SharedTurnGovernance] = None
+        all_secrets = cfg.secrets
+        effective_user = prompt.strip()
+
+        try:
+            # Built-in tools (Wiki, Task, Meeting, Utility, open_ui, tina-reach) stay in ToolRouter;
+            # external MCP servers connect via the official Strands MCPClient bridge below.
+            reach_only_servers = (
+                {"tina-reach": mcp_servers["tina-reach"]}
+                if isinstance(mcp_servers, dict) and "tina-reach" in mcp_servers
+                else (None if mcp_servers is None else {})
+            )
+            router = ToolRouter(
+                work=work,
+                allowed_tools=allowed_set,
+                write_intent_text=write_intent_text,
+                initial_taint=initial_taint,
+                gated_mcp_servers=gated_set,
+                mcp_servers=reach_only_servers,
+                mcp_env=mcp_env,
+                mcp_tools=mcp_tools,
+                approval_handler=approval_handler,
+                secrets=cfg.secrets,
+                http_transport=self._http_transport,
+            )
+
+            if not voice_sandbox and router.trusted_trigger and mcp_servers:
+                mcp_bridge = StrandsMcpBridge(
+                    work=work,
+                    allowed_tools=allowed_set,
+                    gated_servers=gated_set,
+                    mcp_servers=mcp_servers,
+                    mcp_env=mcp_env,
+                    mcp_tools=mcp_tools,
+                    http_transport=self._http_transport,
+                )
+
+            all_secrets = tuple(dict.fromkeys((
+                *cfg.secrets,
+                *router.all_secrets,
+                *(mcp_bridge.secrets if mcp_bridge is not None else ()),
+                *runtime_env_secrets(),
+            )))
+            configure_strands_telemetry(custom_exporter=self._span_exporter, secrets=all_secrets)
+
+            all_tool_names = [
+                *router.tool_names,
+                *(t.tool_name for t in (mcp_bridge.tools if mcp_bridge is not None else ())),
+            ]
+            system_blocks, effective_user, _wi, prefers_vi = build_turn_prompts(
+                work,
+                prompt,
+                mounts=router.mounts,
+                tool_names=all_tool_names,
+                has_reach=router.has_reach,
+                read_only=router.read_only,
+                voice_sandbox=voice_sandbox,
+            )
+
+            timeout_sec = harness_turn_timeout_sec(300.0)
+            deadline = (time.monotonic() + timeout_sec) if timeout_sec > 0 else (time.monotonic() + 3600.0)
+
+            topology = select_topology(
+                raw_prompt=prompt,
+                effective_user=effective_user,
+                router=router,
+                voice_sandbox=voice_sandbox,
+                output_schema=output_schema,
+            )
+            research_spec = (
+                parse_research_request(prompt, router.mounts)
+                if topology == "research_graph"
+                else None
+            )
+            if topology == "research_graph" and research_spec is None:
+                topology = "single"
+
+            out_queue: queue.Queue[Any] = queue.Queue(maxsize=256)
+            sentinel = object()
+            cancel_signal = threading.Event()
+
+            multiagent_steps = max(MAX_TOOL_STEPS, 28) if topology != "single" else MAX_TOOL_STEPS
+            multiagent_token_cap = resolve_multiagent_max_tokens() if topology != "single" else 0
+
+            gov = SharedTurnGovernance(
+                router=router,
+                deadline=deadline,
+                voice_sandbox=voice_sandbox,
+                gated_servers=gated_set,
+                approval_handler=approval_handler,
+                secrets=all_secrets,
+                emit_event=lambda ev: out_queue.put(("ev", ev)),
+                external_tools=mcp_bridge.metadata if mcp_bridge is not None else None,
+                max_steps=multiagent_steps,
+                max_calls_per_step=MAX_CALLS_PER_STEP,
+                max_total_tokens=multiagent_token_cap,
+                allow_text_stream=(output_schema is None),
+            )
+
+            prior_strands, prior_thinking_by_idx, prior_call_meta = _canonical_to_strands_messages(
+                prior_messages,
+                target_dialect=cfg.dialect,
+            )
+            gov.call_provider_meta.update(prior_call_meta)
+
+            sub_cfg = resolve_subagent_config(cfg)
+
+            def _make_primary_model(blocks: list[str], *, prior_thinking: Optional[dict] = None) -> Model:
+                return build_strands_model(
+                    cfg,
+                    gov=gov,
+                    system_blocks=blocks,
+                    output_schema=output_schema,
+                    prior_thinking_by_idx=prior_thinking,
+                    transport_factory=self._transport_factory,
+                    http_transport=self._http_transport,
+                    bedrock_client_factory=self._bedrock_client_factory,
+                    model_factory=self._model_factory,
+                )
+
+            def _make_subagent_model(blocks: list[str]) -> Model:
+                return build_strands_model(
+                    sub_cfg,
+                    gov=gov,
+                    system_blocks=blocks,
+                    output_schema=None,
+                    prior_thinking_by_idx=None,
+                    transport_factory=self._transport_factory,
+                    http_transport=self._http_transport,
+                    bedrock_client_factory=self._bedrock_client_factory,
+                    model_factory=self._model_factory,
+                )
+
+            delegation_tools = (
+                build_delegation_tools(
+                    gov=gov,
+                    model_builder=_make_subagent_model,
+                    cancel_signal=cancel_signal,
+                    session_id=sid,
+                )
+                if topology == "delegation"
+                else []
+            )
+            if delegation_tools:
+                delegation_names = ", ".join(t.tool_name for t in delegation_tools)
+                system_blocks = [
+                    *system_blocks,
+                    (
+                        "## Read-only specialist delegation tools\n"
+                        f"You also have read-only specialist sub-agents ({delegation_names}) for complex multi-source "
+                        "investigations across workspace docs, meetings, and public web. Use them when combining "
+                        "multiple sources; answer straightforward single-source questions directly without extra hops. "
+                        "Only you hold write/task/navigation tools."
+                    ),
+                ]
+
+            strands_model = _make_primary_model(system_blocks, prior_thinking=prior_thinking_by_idx)
+
+            agent_tools = [] if voice_sandbox else [
+                *build_builtin_strands_tools(gov),
+                *(mcp_bridge.tools if mcp_bridge is not None else ()),
+                *delegation_tools,
+            ]
+            hooks = [TinaGovernanceHookProvider(gov, cancel_signal=cancel_signal)]
+            system_prompt_text = "\n\n".join(b for b in system_blocks if b)
+
+            agent = Agent(
+                model=strands_model,
+                messages=prior_strands,
+                tools=agent_tools,
+                system_prompt=system_prompt_text,
+                callback_handler=None,
+                context_manager=False,
+                hooks=hooks,
+                tool_executor=SequentialToolExecutor(),
+                trace_attributes={
+                    "tina.runner": "strands",
+                    "tina.dialect": cfg.dialect,
+                    "tina.provider": cfg.provider_label,
+                    "tina.voice_sandbox": voice_sandbox,
+                    "tina.multiagent.mode": topology,
+                    "session.id": sid or "ephemeral",
+                },
+            )
+
+            emitted_text_parts: list[str] = []
+            step_text_parts: list[str] = []
+            needs_paragraph_sep = False
+            emitted_thinking_any = False
+            needs_thinking_sep = False
+            emitted_thinking_chars = 0
+            thinking_buf: list[str] = []
+            thinking_buf_len = 0
+            thinking_last_flush = time.monotonic()
+
+            text_redactor = StreamingSecretRedactor(all_secrets)
+            think_redactor = StreamingSecretRedactor(all_secrets)
+
+            def _push_text_delta(chunk: str) -> None:
+                nonlocal needs_paragraph_sep
+                if not chunk:
+                    return
+                if needs_paragraph_sep:
+                    prev_text = "".join(emitted_text_parts)
+                    if prev_text.strip() and not prev_text.endswith("\n\n") and not chunk.startswith("\n"):
+                        sep = "\n" if prev_text.endswith("\n") else "\n\n"
+                        out_queue.put(("ev", {"type": "message-delta", "text": sep}))
+                        emitted_text_parts.append(sep)
+                    needs_paragraph_sep = False
+                out_queue.put(("ev", {"type": "message-delta", "text": chunk}))
+                emitted_text_parts.append(chunk)
+
+            def _flush_thinking() -> None:
+                nonlocal thinking_buf_len, thinking_last_flush
+                if not thinking_buf:
+                    return
+                payload = "".join(thinking_buf)
+                thinking_buf.clear()
+                thinking_buf_len = 0
+                thinking_last_flush = time.monotonic()
+                if payload:
+                    out_queue.put(("ev", {"type": "thinking-delta", "text": payload}))
+
+            def _push_thinking_delta(chunk: str, *, force_flush: bool = False) -> None:
+                nonlocal emitted_thinking_any, needs_thinking_sep, emitted_thinking_chars, thinking_buf_len
+                if not chunk or emitted_thinking_chars >= _MAX_STREAMED_THINKING_CHARS:
+                    return
+                piece = chunk
+                if needs_thinking_sep and emitted_thinking_any and not piece.startswith("\n"):
+                    piece = "\n\n" + piece
+                needs_thinking_sep = False
+                emitted_thinking_any = True
+                room = _MAX_STREAMED_THINKING_CHARS - emitted_thinking_chars
+                if len(piece) > room:
+                    piece = piece[:room]
+                emitted_thinking_chars += len(piece)
+                thinking_buf.append(piece)
+                thinking_buf_len += len(piece)
+                now_mono = time.monotonic()
+                if (
+                    force_flush
+                    or thinking_buf_len >= _THINKING_COALESCE_CHARS
+                    or "\n\n" in piece
+                    or (now_mono - thinking_last_flush) >= _THINKING_COALESCE_SEC
+                    or emitted_thinking_chars >= _MAX_STREAMED_THINKING_CHARS
+                ):
+                    _flush_thinking()
+
+            async def _run_agent_stream(run_prompt: str, *, use_tools: bool = True) -> str:
+                nonlocal needs_paragraph_sep, needs_thinking_sep
+                local_step_text: list[str] = []
+                pending_tool_step_text = ""
+                active_agent = agent
+                effective_run_prompt = run_prompt
+                if not use_tools:
+                    # Flatten toolUse/toolResult blocks & merge adjacent user turns for strict provider compliance.
+                    flat_msgs, effective_run_prompt = _flatten_messages_for_toolless_pass(
+                        list(agent.messages),
+                        run_prompt,
+                    )
+                    active_agent = Agent(
+                        model=strands_model,
+                        messages=flat_msgs,
+                        tools=[],
+                        system_prompt=system_prompt_text,
+                        callback_handler=None,
+                        context_manager=False,
+                        hooks=[TinaGovernanceHookProvider(gov, cancel_signal=cancel_signal, allow_writes=False)],
+                        tool_executor=SequentialToolExecutor(),
+                        trace_attributes={
+                            "tina.runner": "strands",
+                            "tina.dialect": cfg.dialect,
+                            "tina.provider": cfg.provider_label,
+                            "tina.voice_sandbox": voice_sandbox,
+                            "session.id": sid or "ephemeral",
+                        },
+                    )
+                limits = Limits(turns=MAX_TOOL_STEPS + 2)
+                try:
+                    async for ev in active_agent.stream_async(effective_run_prompt, limits=limits, cancel_signal=cancel_signal):
+                        if cancel_signal.is_set():
+                            break
+                        if not isinstance(ev, dict):
+                            continue
+                        if "reasoningText" in ev and isinstance(ev["reasoningText"], str):
+                            safe_t = think_redactor.feed(ev["reasoningText"])
+                            if safe_t:
+                                _push_thinking_delta(safe_t)
+                        elif "data" in ev and isinstance(ev["data"], str):
+                            local_step_text.append(ev["data"])
+                            step_text_parts.append(ev["data"])
+                            if output_schema is None:
+                                safe_c = text_redactor.feed(ev["data"])
+                                if safe_c:
+                                    _push_text_delta(safe_c)
+                        elif "message" in ev and isinstance(ev["message"], dict):
+                            # End of one assistant/tool message cycle inside the Strands loop.
+                            role = ev["message"].get("role")
+                            if role == "assistant":
+                                tail_t = think_redactor.flush()
+                                if tail_t:
+                                    _push_thinking_delta(tail_t, force_flush=True)
+                                else:
+                                    _flush_thinking()
+                                if output_schema is None:
+                                    tail_c = text_redactor.flush()
+                                    if tail_c:
+                                        _push_text_delta(tail_c)
+                                has_tool_use = any(
+                                    isinstance(b, dict) and "toolUse" in b
+                                    for b in (ev["message"].get("content") or [])
+                                )
+                                if has_tool_use:
+                                    pending_tool_step_text = "".join(local_step_text)
+                                    local_step_text.clear()
+                                    needs_thinking_sep = True
+                                    if "".join(emitted_text_parts).strip():
+                                        needs_paragraph_sep = True
+                            elif role == "user":
+                                has_tool_result = any(
+                                    isinstance(b, dict) and "toolResult" in b
+                                    for b in (ev["message"].get("content") or [])
+                                )
+                                if has_tool_result:
+                                    gov.flush_step(pending_tool_step_text)
+                                    pending_tool_step_text = ""
+                except EventLoopException as exc:
+                    raise _unwrap_strands_exc(exc) from None
+                tail_t = think_redactor.flush()
+                if tail_t:
+                    _push_thinking_delta(tail_t, force_flush=True)
+                else:
+                    _flush_thinking()
+                if output_schema is None:
+                    tail_c = text_redactor.flush()
+                    if tail_c:
+                        _push_text_delta(tail_c)
+                if gov.cancelled:
+                    raise TurnCancelledError("Workspace turn cancelled.")
+                if cancel_signal.is_set() and gov.remaining_sec() <= 0.0:
+                    raise TimeoutError("Workspace turn exceeded wall-clock deadline.")
+                if not use_tools:
+                    agent.messages = active_agent.messages
+                return "".join(local_step_text)
+
+            async def _drive_turn() -> str:
+                def _on_multiagent_text(chunk: str) -> None:
+                    safe_c = text_redactor.feed(chunk)
+                    if safe_c:
+                        _push_text_delta(safe_c)
+
+                def _on_multiagent_thinking(chunk: str) -> None:
+                    safe_t = think_redactor.feed(chunk)
+                    if safe_t:
+                        _push_thinking_delta(safe_t)
+
+                if topology == "research_graph" and research_spec is not None:
+                    await run_research_graph(
+                        research_spec=research_spec,
+                        effective_user=effective_user,
+                        prefers_vi=prefers_vi,
+                        gov=gov,
+                        primary_model_builder=lambda blocks: _make_primary_model(blocks),
+                        subagent_model_builder=_make_subagent_model,
+                        cancel_signal=cancel_signal,
+                        on_final_text_delta=_on_multiagent_text,
+                        on_thinking_delta=_on_multiagent_thinking,
+                        session_id=sid,
+                    )
+                    tail_t = think_redactor.flush()
+                    if tail_t:
+                        _push_thinking_delta(tail_t, force_flush=True)
+                    else:
+                        _flush_thinking()
+                    tail_c = text_redactor.flush()
+                    if tail_c:
+                        _push_text_delta(tail_c)
+                    raw_final = "".join(emitted_text_parts).strip()
+                    final_reply = strip_thinking(raw_final) if "<thinking>" in raw_final else raw_final
+                    gov.flush_step(final_reply)
+                    return final_reply
+
+                if topology == "swarm":
+                    await run_council_swarm(
+                        effective_user=effective_user,
+                        prefers_vi=prefers_vi,
+                        gov=gov,
+                        primary_model_builder=lambda blocks: _make_primary_model(blocks),
+                        subagent_model_builder=_make_subagent_model,
+                        cancel_signal=cancel_signal,
+                        on_final_text_delta=_on_multiagent_text,
+                        on_thinking_delta=_on_multiagent_thinking,
+                        session_id=sid,
+                    )
+                    tail_t = think_redactor.flush()
+                    if tail_t:
+                        _push_thinking_delta(tail_t, force_flush=True)
+                    else:
+                        _flush_thinking()
+                    tail_c = text_redactor.flush()
+                    if tail_c:
+                        _push_text_delta(tail_c)
+                    raw_final = "".join(emitted_text_parts).strip()
+                    final_reply = strip_thinking(raw_final) if "<thinking>" in raw_final else raw_final
+                    gov.flush_step(final_reply)
+                    return final_reply
+
+                try:
+                    last_text = await _run_agent_stream(effective_user, use_tools=not voice_sandbox)
+                except TurnBudgetExceeded:
+                    if not voice_sandbox and gov.remaining_sec() > 2.0:
+                        with gov.lock:
+                            gov.max_steps += 1
+                            if gov.max_total_tokens > 0 and gov.total_tokens >= gov.max_total_tokens:
+                                # Allow one bounded tool-less synthesis call to summarize evidence already gathered.
+                                gov.max_total_tokens = gov.total_tokens + 4096
+                        synth_prompt = (
+                            "Đã hết lượt gọi công cụ trong lượt này. Không gọi thêm công cụ; "
+                            "hãy tổng hợp câu trả lời cuối cùng bằng tiếng Việt dựa trên dữ liệu đã thu thập."
+                            if prefers_vi
+                            else "Tool step budget reached for this turn. Do not call more tools; "
+                            "provide your best final answer now using the evidence already gathered."
+                        )
+                        last_text = await _run_agent_stream(synth_prompt, use_tools=False)
+                    else:
+                        raise
+
+                if output_schema is not None:
+                    validated, err = _validate_structured_reply(last_text, output_schema)
+                    if err is not None and gov.remaining_sec() > 2.0:
+                        with gov.lock:
+                            gov.max_steps += 1
+                        repair_prompt = (
+                            f"Your previous response did not match the required JSON schema ({err}). "
+                            "Return ONLY a single valid JSON document matching the schema, with no extra text."
+                        )
+                        last_text = await _run_agent_stream(repair_prompt, use_tools=False)
+                        validated, err = _validate_structured_reply(last_text, output_schema)
+                    if err is not None:
+                        raise ValueError(err)
+                    assert validated is not None
+                    clean_json = redact_secrets(validated, all_secrets)
+                    out_queue.put(("ev", {"type": "message-delta", "text": clean_json}))
+                    emitted_text_parts.append(clean_json)
+                    gov.flush_step(clean_json)
+                    return clean_json
+
+                raw_final = "".join(emitted_text_parts).strip()
+                final_reply = strip_thinking(raw_final) if "<thinking>" in raw_final else raw_final
+                if not final_reply and router.mutation_summaries:
+                    prefix = "Đã cập nhật workspace: " if prefers_vi else "Updated workspace: "
+                    fallback_text = prefix + "; ".join(router.mutation_summaries) + "."
+                    out_queue.put(("ev", {"type": "message-delta", "text": fallback_text}))
+                    final_reply = fallback_text
+                if (
+                    not final_reply
+                    and not voice_sandbox
+                    and (gov.turn_thinking or "<thinking>" in raw_final or gov.step_count > 0)
+                    and gov.remaining_sec() > 2.0
+                ):
+                    with gov.lock:
+                        gov.max_steps += 1
+                    rec_prompt = (
+                        "Hãy viết câu trả lời trực tiếp bằng tiếng Việt cho người dùng ngay bây giờ (không dùng thẻ <thinking>)."
+                        if prefers_vi
+                        else "Please provide your direct visible answer to the user now (without <thinking> tags)."
+                    )
+                    await _run_agent_stream(rec_prompt, use_tools=False)
+                    raw_final = "".join(emitted_text_parts).strip()
+                    final_reply = strip_thinking(raw_final) if "<thinking>" in raw_final else raw_final
+                if not final_reply:
+                    raise RuntimeError(
+                        "Model không trả về nội dung phản hồi."
+                        if prefers_vi
+                        else "Model returned an empty response."
+                    )
+                gov.flush_step(final_reply)
+                return final_reply
+
+            result_holder: dict[str, Any] = {}
+
+            def _worker_thread() -> None:
+                try:
+                    with attach_span_exporter(self._span_exporter):
+                        result_holder["reply"] = asyncio.run(_drive_turn())
+                except BaseException as exc:  # noqa: BLE001
+                    result_holder["error"] = exc
+                finally:
+                    out_queue.put(("end", sentinel))
+
+            thread = threading.Thread(target=_worker_thread, daemon=True)
+            thread.start()
+
+            try:
+                while True:
+                    try:
+                        kind, payload = out_queue.get(timeout=0.25)
+                    except queue.Empty:
+                        if gov.remaining_sec() <= 0.0 and not cancel_signal.is_set():
+                            cancel_signal.set()
+                        if not thread.is_alive():
+                            break
+                        continue
+                    if kind == "end":
+                        break
+                    yield payload
+            except GeneratorExit:
+                cancel_signal.set()
+                raise
+            finally:
+                thread.join(timeout=5.0)
+
+            if "error" in result_holder:
+                raise result_holder["error"]
+
+            final_reply = str(result_holder.get("reply") or "")
+
+            # Merge ToolRouter reach citations + provider native citations
+            combined_sources: list[dict[str, str]] = []
+            seen_urls: set[str] = set()
+            for src in (*router.sources, *gov.provider_sources):
+                url = src.get("url")
+                if isinstance(url, str) and url not in seen_urls:
+                    seen_urls.add(url)
+                    combined_sources.append(src)
+
+            redacted_sources: list[dict[str, str]] = []
+            if combined_sources:
+                for raw_redacted in redact_value(combined_sources, all_secrets):
+                    if not isinstance(raw_redacted, dict):
+                        continue
+                    url_val = raw_redacted.get("url")
+                    if isinstance(url_val, str) and "[redacted]" in url_val:
+                        raw_redacted = {**raw_redacted, "url": url_val.replace("[redacted]", "redacted")}
+                    cleaned = safe_web_source(raw_redacted)
+                    if cleaned:
+                        redacted_sources.append(cleaned)
+
+            final_reply = redact_secrets(final_reply, all_secrets)
+            if redacted_sources and output_schema is None:
+                rendered = render_citations(final_reply, redacted_sources)
+                if rendered != final_reply:
+                    if rendered.startswith(final_reply):
+                        suffix = rendered[len(final_reply):]
+                        if suffix:
+                            yield {"type": "message-delta", "text": suffix}
+                    else:
+                        bib_marker = "\n\nNguồn web đã mở/tra cứu:\n"
+                        if bib_marker in rendered and bib_marker not in final_reply:
+                            idx = rendered.rfind(bib_marker)
+                            yield {"type": "message-delta", "text": rendered[idx:]}
+                    final_reply = rendered
+
+            usage_out = {k: v for k, v in gov.usage_totals.items() if v}
+            if gov.last_step_context_tokens > 0:
+                usage_out["context_tokens"] = gov.last_step_context_tokens
+
+            if not voice_sandbox and chat_root is not None and sid is not None:
+                used_delegation = any(tc.name in SPECIALIST_TOOL_NAMES for tc in gov.turn_tool_calls)
+                clean_multiagent_history = topology in ("research_graph", "swarm") or used_delegation
+                if clean_multiagent_history:
+                    # Multi-agent turns persist as a clean user -> assistant(final_reply) exchange so Turn 2
+                    # resumes safely on any provider/mode (Bedrock/Anthropic/Gemini/Unified) without foreign
+                    # consult_* toolUse names or dangling toolResult endings.
+                    persisted_thinking: list[ThinkingPart] = []
+                    persisted_calls: list[ToolCallPart] = []
+                    persisted_results: list[ToolResultPart] = []
+                    redacted_steps: list[TurnStep] = []
+                else:
+                    persisted_thinking = [
+                        ThinkingPart(
+                            text=redact_secrets(th.text, all_secrets),
+                            signature=th.signature,
+                            redacted_data=th.redacted_data,
+                            dialect=th.dialect,
+                            truncated=th.truncated,
+                        )
+                        for th in gov.turn_thinking
+                    ]
+                    persisted_calls = [
+                        ToolCallPart(
+                            call_id=tc.call_id,
+                            name=tc.name,
+                            arguments=redact_value(tc.arguments, all_secrets),
+                            provider_meta=tc.provider_meta,
+                        )
+                        for tc in gov.turn_tool_calls
+                    ]
+                    persisted_results = [
+                        ToolResultPart(
+                            call_id=tr.call_id,
+                            name=tr.name,
+                            content=redact_secrets(tr.content, all_secrets),
+                            is_error=tr.is_error,
+                        )
+                        for tr in gov.turn_tool_results
+                    ]
+                    redacted_steps = _redact_steps(gov.turn_steps, all_secrets)
+                append_turn(
+                    chat_root,
+                    sid,
+                    user_text=redact_secrets(effective_user, all_secrets),
+                    agent_text=final_reply,
+                    provider=cfg.provider_label,
+                    dialect=cfg.dialect,
+                    model=cfg.model,
+                    thinking=persisted_thinking,
+                    tool_calls=persisted_calls,
+                    tool_results=persisted_results,
+                    ops=router.ops,
+                    sources=redacted_sources,
+                    external_taint=router.external_taint,
+                    usage=usage_out or None,
+                    steps=redacted_steps,
+                    secrets=all_secrets,
+                )
+                session_persisted = True
+            elif (
+                not voice_sandbox
+                and chat_root is None
+                and resumed_root is not None
+                and sid is not None
+                and router.external_taint
+                and not initial_taint
+            ):
+                self._persist_taint_on_failure(
+                    voice_sandbox=voice_sandbox,
+                    persist_root=resumed_root,
+                    sid=sid,
+                    initial_taint=initial_taint,
+                    router=router,
+                    gov=gov,
+                    effective_user=effective_user,
+                    cfg=cfg,
+                    secrets=all_secrets,
+                    usage=usage_out or None,
+                )
+
+            done_ev: dict[str, Any] = {
+                "type": "done",
+                "reply": final_reply,
+                "sessionId": sid if (chat_root is not None and not voice_sandbox) else None,
+                "ok": True,
+            }
+            if usage_out:
+                done_ev["usage"] = usage_out
+            if cfg.model:
+                done_ev["model"] = cfg.model
+            if cfg.provider_label:
+                done_ev["provider"] = cfg.provider_label
+            if redacted_sources and output_schema is None:
+                done_ev["sources"] = redacted_sources
+            yield done_ev
+
+        except TurnCancelledError:
+            if router is not None and gov is not None and self._persist_taint_on_failure(
+                voice_sandbox=voice_sandbox,
+                persist_root=persist_root,
+                sid=sid,
+                initial_taint=initial_taint,
+                router=router,
+                gov=gov,
+                effective_user=effective_user,
+                cfg=cfg,
+                secrets=all_secrets,
+            ):
+                session_persisted = True
+            yield {
+                "type": "done",
+                "reply": "Tool approval timed out or was cancelled.",
+                "sessionId": _error_session_id(),
+                "ok": False,
+                "staleSession": False,
+            }
+        except TimeoutError as exc:
+            if router is not None and gov is not None and self._persist_taint_on_failure(
+                voice_sandbox=voice_sandbox,
+                persist_root=persist_root,
+                sid=sid,
+                initial_taint=initial_taint,
+                router=router,
+                gov=gov,
+                effective_user=effective_user,
+                cfg=cfg,
+                secrets=all_secrets,
+            ):
+                session_persisted = True
+            safe_detail = redact_secrets(str(exc), all_secrets)[:240]
+            yield {
+                "type": "done",
+                "reply": "Workspace turn timed out before completion.",
+                "sessionId": _error_session_id(),
+                "ok": False,
+                "detail": safe_detail,
+                "staleSession": False,
+            }
+        except (LLMAuthError, LLMError) as exc:
+            emit_provider_fallback_marker(exc)
+            if router is not None and gov is not None and self._persist_taint_on_failure(
+                voice_sandbox=voice_sandbox,
+                persist_root=persist_root,
+                sid=sid,
+                initial_taint=initial_taint,
+                router=router,
+                gov=gov,
+                effective_user=effective_user,
+                cfg=cfg,
+                secrets=all_secrets,
+            ):
+                session_persisted = True
+            safe_msg = redact_secrets(str(exc), all_secrets) or "Model provider request failed."
+            yield {
+                "type": "done",
+                "reply": safe_msg[:600],
+                "sessionId": _error_session_id(),
+                "ok": False,
+                "detail": safe_msg[:240],
+                "staleSession": False,
+            }
+        except Exception as exc:  # noqa: BLE001 — never terminate UnitEvent stream without done
+            if router is not None and gov is not None and self._persist_taint_on_failure(
+                voice_sandbox=voice_sandbox,
+                persist_root=persist_root,
+                sid=sid,
+                initial_taint=initial_taint,
+                router=router,
+                gov=gov,
+                effective_user=effective_user,
+                cfg=cfg,
+                secrets=all_secrets,
+            ):
+                session_persisted = True
+            safe_detail = redact_secrets(str(exc), all_secrets)[:240]
+            yield {
+                "type": "done",
+                "reply": safe_detail if output_schema is not None else f"Strands harness error: {safe_detail or type(exc).__name__}",
+                "sessionId": _error_session_id(),
+                "ok": False,
+                "detail": safe_detail,
+                "staleSession": False,
+            }
+        finally:
+            if mcp_bridge is not None:
+                mcp_bridge.close()
+            if router is not None:
+                router.close()
+            force_flush_strands_telemetry(timeout_millis=1500)
+
+    @staticmethod
+    def _persist_taint_on_failure(
+        *,
+        voice_sandbox: bool,
+        persist_root: Optional[Path],
+        sid: Optional[str],
+        initial_taint: bool,
+        router: ToolRouter,
+        gov: SharedTurnGovernance,
+        effective_user: str,
+        cfg: TransportConfig,
+        secrets: tuple[str, ...],
+        usage: Optional[dict[str, int]] = None,
+    ) -> bool:
+        del gov
+        if voice_sandbox or persist_root is None or sid is None:
+            return False
+        if not router.external_taint or initial_taint:
+            return False
+        try:
+            append_turn(
+                persist_root,
+                sid,
+                user_text=redact_secrets(effective_user, secrets),
+                agent_text="(turn interrupted after external tool call)",
+                provider=cfg.provider_label,
+                dialect=cfg.dialect,
+                model=cfg.model,
+                thinking=[],
+                tool_calls=[],
+                tool_results=[],
+                ops=router.ops,
+                sources=redact_value(router.sources, secrets),
+                external_taint=True,
+                usage=usage or None,
+                steps=[],
+                secrets=secrets,
+            )
+            return True
+        except (OSError, ValueError):
+            return False

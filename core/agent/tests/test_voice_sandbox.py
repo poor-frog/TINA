@@ -483,3 +483,39 @@ def test_cancelable_reader_polls_voice_without_changing_chat_interval(monkeypatc
     assert list(stream)==[] and blocks==[250] and closed==[True]
     chat=reader.read('chat',resume='0-0');assert next(chat) is None;chat.close()
     assert blocks==[250,15000] and closed==[True,True]
+
+
+def test_p0_6_voice_sandbox_strands_harness_uses_clean_claude_md_without_prompt_duplication(tmp_path):
+    seen_calls = []
+
+    class _FakeStrandsHarness:
+        name = 'strands'
+
+        def prepare(self, work, chat_root=None):
+            assert work == chat_root == tmp_path
+
+        def run_turn(self, work, prompt, **kwargs):
+            seen_calls.append((prompt, kwargs))
+            yield {'type': 'done', 'ok': True, 'reply': '{"claims":[]}'}
+
+    result = voice_sandbox.run(
+        {
+            'system': 'STRICT VOICE SYSTEM PROMPT',
+            'prompt': 'Authorized transcript excerpt',
+            'schema': {'type': 'object', 'properties': {'claims': {'type': 'array'}}},
+            'model': 'gemini-3.1-flash-lite',
+        },
+        tmp_path,
+        _FakeStrandsHarness(),
+    )
+    assert result == {'ok': True, 'reply': '{"claims":[]}'}
+    claude_md = (tmp_path / 'CLAUDE.md').read_text(encoding='utf-8')
+    assert 'STRICT VOICE SYSTEM PROMPT' in claude_md
+    assert 'read-only TINA voice agent' in claude_md
+    prompt_sent, kwargs_sent = seen_calls[0]
+    assert 'Authorized transcript excerpt' in prompt_sent
+    assert 'STRICT VOICE SYSTEM PROMPT' not in prompt_sent
+    assert 'Return ONLY valid JSON' not in prompt_sent
+    assert kwargs_sent['allowed_tools'] == ()
+    assert kwargs_sent['session'] is None
+    assert kwargs_sent['output_schema'] == {'type': 'object', 'properties': {'claims': {'type': 'array'}}}

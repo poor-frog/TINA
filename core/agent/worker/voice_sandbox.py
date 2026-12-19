@@ -94,7 +94,7 @@ def run(payload, work, harness):
         + 'Return only JSON matching the required schema.'
     )
     system_text = str(payload['system'])
-    if getattr(harness, 'name', '') == 'unified':
+    if getattr(harness, 'name', '') in ('unified', 'strands'):
         full_system = system_text + '\n\n' + rules
         if len(full_system.encode('utf-8')) <= _MAX_UNIFIED_CLAUDE_MD_BYTES:
             # Unified loads CLAUDE.md directly into system_blocks and sends output_schema natively —

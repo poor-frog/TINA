@@ -13,7 +13,7 @@ import os
 import random
 import re
 from typing import Any, Iterable, Optional
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import httpx
 
@@ -266,16 +266,34 @@ _ENV_SECRET_KEYS = (
     "AWS_SECRET_ACCESS_KEY",
     "AWS_SESSION_TOKEN",
     "AWS_BEARER_TOKEN_BEDROCK",
+    "LANGFUSE_SECRET_KEY",
 )
 
 
 def runtime_env_secrets(extra: Iterable[str] = ()) -> tuple[str, ...]:
-    """Collect active credential env values + proxy password for secret redaction."""
+    """Collect active credential env values + proxy password + OTLP auth headers for redaction."""
     vals: list[str] = []
     for key in _ENV_SECRET_KEYS:
         val = (os.environ.get(key) or "").strip()
         if len(val) >= 6:
             vals.append(val)
+    raw_otel_headers = (os.environ.get("OTEL_EXPORTER_OTLP_HEADERS") or "").strip()
+    if raw_otel_headers:
+        if len(raw_otel_headers) >= 6:
+            vals.append(raw_otel_headers)
+        for part in raw_otel_headers.split(","):
+            if "=" not in part:
+                continue
+            _, raw_val = part.split("=", 1)
+            raw_val = raw_val.strip()
+            if len(raw_val) >= 6:
+                vals.append(raw_val)
+            decoded_val = unquote(raw_val).strip()
+            if len(decoded_val) >= 6:
+                vals.append(decoded_val)
+                parts = decoded_val.split()
+                if len(parts) >= 2 and len(parts[-1]) >= 6:
+                    vals.append(parts[-1])
     vals.extend(configured_https_proxy_secrets())
     for item in extra:
         if isinstance(item, str) and len(item) >= 6:

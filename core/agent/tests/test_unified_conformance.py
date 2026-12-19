@@ -940,7 +940,7 @@ def test_conformance_14_retry_after_and_preflight(tmp_path: Path, monkeypatch: p
 # ---------------------------------------------------------------------------
 
 def test_seam_registry_and_dispatch_permanent_unified_routing(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert set(HARNESS_RUNNERS) == {"claude-code", "unified"}
+    assert set(HARNESS_RUNNERS) == {"claude-code", "unified", "strands"}
     assert HARNESS_RUNNERS["unified"] is UnifiedWorkspaceHarness
     monkeypatch.setenv("TINA_RUNNER", "unified")
     assert isinstance(harness_from_env(), UnifiedWorkspaceHarness)

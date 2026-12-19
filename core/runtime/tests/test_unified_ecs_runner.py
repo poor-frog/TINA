@@ -317,4 +317,144 @@ def test_phase3_retired_runners_rejected_telemetry_plumbed_and_docker_no_seccomp
     assert env_map.get("GEMINI_API_KEY") == ""
 
 
+def test_strands_runner_accepted_on_ecs_fargate_and_docker_with_otel_plumbing(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    import json
+    from unittest.mock import MagicMock
+
+    from runtime_kernel import docker_backend
+    from runtime_kernel.ecs_backend import (
+        ECSBackend,
+        _NOVA_FIELDS,
+        _WORKSPACE_ALLOWED_ENV_FIELDS,
+        _validate_workspace_runner,
+    )
+    from runtime_kernel.profiles import Runnable
+    from runtime_kernel.s3_workspace import S3WorkspaceConfig, S3WorkspaceLauncher
+
+    # 1. All 5 dialects + ChatGPT plan accepted for TINA_RUNNER=strands
+    for env in (
+        {"TINA_RUNNER": "strands", "TINA_UNIFIED_DIALECT": "openai-responses", "OPENAI_API_KEY": "sk-1"},
+        {"TINA_RUNNER": "strands", "TINA_UNIFIED_DIALECT": "openai-responses", "TINA_CODEX_AUTH_MODE": "chatgpt-plan", "ACCESS_TOKEN": "tok-1"},
+        {"TINA_RUNNER": "strands", "TINA_UNIFIED_DIALECT": "openai-compat", "TINA_LLM_BASE_URL": "https://api.groq.com/openai/v1", "TINA_LLM_API_KEY": "gsk-1"},
+        {"TINA_RUNNER": "strands", "TINA_UNIFIED_DIALECT": "gemini", "GEMINI_API_KEY": "gm-1"},
+        {"TINA_RUNNER": "strands", "TINA_UNIFIED_DIALECT": "anthropic", "ANTHROPIC_API_KEY": "ak-1"},
+        {"TINA_RUNNER": "strands", "TINA_UNIFIED_DIALECT": "bedrock", "CLAUDE_CODE_USE_BEDROCK": "1"},
+    ):
+        _validate_workspace_runner(env, allow_multi_provider=True)
+
+    # ChatGPT plan works even when allow_multi_provider=False
+    _validate_workspace_runner(
+        {"TINA_RUNNER": "strands", "TINA_UNIFIED_DIALECT": "openai-responses", "TINA_CODEX_AUTH_MODE": "chatgpt-plan", "ACCESS_TOKEN": "tok-1"},
+        allow_multi_provider=False,
+    )
+
+    # 2. OTLP + Strands multi-agent keys plumbed to both regular and Nova Fargate workspaces
+    for key in (
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+        "OTEL_EXPORTER_OTLP_HEADERS",
+        "OTEL_SERVICE_NAME",
+        "TINA_STRANDS_MULTIAGENT",
+        "TINA_SUBAGENT_MODEL",
+        "TINA_MULTIAGENT_MAX_TOKENS",
+    ):
+        assert key in _WORKSPACE_ALLOWED_ENV_FIELDS
+        assert key in _NOVA_FIELDS
+
+    # 3. Native Nova S3 Fargate chat accepts TINA_RUNNER=strands and writes OTLP env into S3 dotenv
+    bot_img = "111111111111.dkr.ecr.us-east-1.amazonaws.com/tina/bot@sha256:" + "1" * 64
+    ws_img = "111111111111.dkr.ecr.us-east-1.amazonaws.com/tina/ws@sha256:" + "2" * 64
+    bot_def = "arn:aws:ecs:us-east-1:111111111111:task-definition/tina-bot:1"
+    eph_def = "arn:aws:ecs:us-east-1:111111111111:task-definition/tina-ws-eph:1"
+    nova_def = "arn:aws:ecs:us-east-1:111111111111:task-definition/tina-ws-nova:1"
+    ecs = MagicMock()
+    ecs.describe_task_definition.side_effect = lambda taskDefinition: {
+        bot_def: {"taskDefinition": {"requiresCompatibilities": ["FARGATE"], "networkMode": "awsvpc", "cpu": "512", "memory": "1024", "containerDefinitions": [{"name": "bot", "image": bot_img}]}},
+        eph_def: {"taskDefinition": {"requiresCompatibilities": ["FARGATE"], "networkMode": "awsvpc", "cpu": "1024", "memory": "2048", "containerDefinitions": [{"name": "worker", "image": ws_img}, {"name": "stream", "image": ws_img}, {"name": "sync", "image": ws_img}]}},
+        nova_def: {"taskDefinition": {"requiresCompatibilities": ["FARGATE"], "networkMode": "awsvpc", "cpu": "1024", "memory": "2048", "containerDefinitions": [{"name": "worker", "image": ws_img}, {"name": "stream", "image": ws_img}, {"name": "sync", "image": ws_img}]}},
+    }[taskDefinition]
+    ecs.run_task.return_value = {"tasks": [{"taskArn": "arn:aws:ecs:us-east-1:111111111111:task/c/strands-1", "lastStatus": "PROVISIONING"}], "failures": []}
+    sts = MagicMock()
+    sts.assume_role.return_value = {"Credentials": {
+        "AccessKeyId": "ASIA1",
+        "SecretAccessKey": "sec",
+        "SessionToken": "tok",
+        "Expiration": datetime.now(timezone.utc) + timedelta(minutes=15),
+    }}
+    uploaded: dict[str, bytes] = {}
+    s3 = MagicMock()
+    s3.put_object.side_effect = lambda **kw: uploaded.__setitem__(kw["Key"], kw["Body"])
+
+    s3_cfg = S3WorkspaceConfig(
+        task_definition=eph_def,
+        security_group="sg-0123456789abcdef0",
+        broker_role_arn="arn:aws:iam::111111111111:role/BrokerRole",
+        bucket="tina-ws-bucket",
+        kms_key_arn="arn:aws:kms:us-east-1:111111111111:key/data-key",
+    )
+    nova_cfg = S3WorkspaceConfig(
+        task_definition=nova_def,
+        security_group="sg-0123456789abcdef0",
+        broker_role_arn="arn:aws:iam::111111111111:role/BrokerRole",
+        bucket="tina-ws-bucket",
+        kms_key_arn="arn:aws:kms:us-east-1:111111111111:key/data-key",
+    )
+    backend = ECSBackend(
+        ecs=ecs, s3=s3, cluster="c", task_definition=bot_def,
+        subnets=["subnet-1"], security_groups=["sg-bot"], bucket="b",
+        s3_workspace=S3WorkspaceLauncher(ecs=ecs, sts=sts, config=s3_cfg),
+        nova_workspace=S3WorkspaceLauncher(ecs=ecs, sts=sts, config=nova_cfg),
+        nova_owners=frozenset({"*"}),
+    )
+    uid = "agent-7-chat-strands-nova"
+    backend.start(uid, Runnable(image=ws_img, command=["python", "-m", "worker"]), {
+        "TINA_WORKSPACE_ATTEMPT": "e" * 32,
+        "TINA_WORKSPACE_STORAGE": "s3",
+        "TINA_OWNER": "7",
+        "TINA_UNIT_ID": uid,
+        "TINA_CHAT_SESSION": "strands-nova",
+        "TINA_UNIT_TRIGGER": "message",
+        "TINA_UNIT_IN_TOPIC": f"unit:{uid}:in",
+        "TINA_UNIT_OUT_TOPIC": f"unit:{uid}:out",
+        "TINA_WORKSPACE_PATH": "/workspaces/_system/7",
+        "TINA_MOUNTS": json.dumps([{"path": "/workspaces/_system/7", "write": True}]),
+        "TINA_RUNNER": "strands",
+        "TINA_UNIFIED_DIALECT": "bedrock",
+        "TINA_AGENT_MODEL": "amazon.nova-lite-v1:0",
+        "OTEL_EXPORTER_OTLP_ENDPOINT": "https://cloud.langfuse.com/api/public/otel",
+        "OTEL_SERVICE_NAME": "tina-agent-worker",
+    })
+    assert ecs.run_task.call_args.kwargs["taskDefinition"] == nova_def
+    dotenv = next(v.decode() for k, v in uploaded.items() if "/workspace/7/" in k)
+    assert "TINA_RUNNER=strands\n" in dotenv
+    assert "OTEL_EXPORTER_OTLP_ENDPOINT=https://cloud.langfuse.com/api/public/otel\n" in dotenv
+    assert "OTEL_SERVICE_NAME=tina-agent-worker\n" in dotenv
+
+    # 4. DockerBackend forwards OTLP env vars to strands worker
+    captured = []
+    class _FakeResp:
+        def __init__(self, status_code: int = 201):
+            self.status_code = status_code
+            self.text = ""
+        def json(self):
+            return {"Id": "cid-strands"}
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318")
+    d_backend = docker_backend.DockerBackend()
+    monkeypatch.setattr(
+        d_backend,
+        "_req",
+        lambda m, p, **kw: (captured.append(kw["json"]) or _FakeResp(201)) if m == "POST" and p.startswith("/containers/create") else _FakeResp(204),
+    )
+    d_backend.start(
+        "agent-2-chat-strands",
+        Runnable(image="tina/v012-agent-worker:dev", command=["python", "-m", "worker"]),
+        {"TINA_RUNNER": "strands", "TINA_UNIFIED_DIALECT": "gemini", "GEMINI_API_KEY": "gm-1"},
+    )
+    env_map = dict(item.split("=", 1) for item in captured[0]["Env"])
+    assert env_map["TINA_RUNNER"] == "strands"
+    assert env_map["OTEL_EXPORTER_OTLP_ENDPOINT"] == "http://127.0.0.1:4318"
+
+
+
 

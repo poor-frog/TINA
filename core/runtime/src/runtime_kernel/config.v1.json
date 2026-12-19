@@ -517,7 +517,7 @@
    "key": "TINA_RUNNER",
    "class": "defaulted",
    "default": "claude-code",
-   "description": "the agent HARNESS for workspace turns (claude-code for Claude Subscription OAuth, or unified), brokered into spawned workers",
+   "description": "the agent HARNESS for workspace turns (claude-code for Claude Subscription OAuth, unified, or strands), brokered into spawned workers",
    "targets": [
     "compose"
    ]

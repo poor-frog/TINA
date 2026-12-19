@@ -648,6 +648,13 @@
       "default": "us-east-1",
       "description": "Fallback AWS region used when AWS_REGION is unset for Bedrock and S3 workspace operations.",
       "targets": []
+    },
+    {
+      "key": "TINA_STRANDS_PROVIDERS",
+      "class": "defaulted",
+      "default": "",
+      "description": "Optional comma-separated rollout list of provider modes or dialects routed onto TINA_RUNNER=strands (e.g. bedrock,gemini or *); empty keeps unified as default.",
+      "targets": []
     }
   ],
   "capabilities": {
