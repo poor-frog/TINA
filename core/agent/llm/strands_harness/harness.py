@@ -18,6 +18,7 @@ import queue
 import threading
 import time
 from typing import Any, Callable, Iterable, Iterator, Optional
+import warnings
 
 import httpx
 from opentelemetry.sdk.trace.export import SpanExporter
@@ -26,12 +27,14 @@ from strands.models import Model
 from strands.tools.executors import SequentialToolExecutor
 from strands.types.agent import Limits
 from strands.types.content import ContentBlock, Message
-from strands.types.exceptions import EventLoopException
+from strands.types.exceptions import ContextWindowOverflowException, EventLoopException
 
 from llm.citations import render_citations, safe_web_source
 from llm.errors import LLMAuthError, LLMConfigError, LLMError, emit_provider_fallback_marker
 from llm.http_client import StreamingSecretRedactor, redact_secrets, redact_value, runtime_env_secrets
 from llm.ports import harness_turn_timeout_sec
+from llm.strands_harness.context import build_conversation_manager
+from llm.strands_harness.executor import TinaHybridToolExecutor
 from llm.strands_harness.governance import (
     MAX_CALLS_PER_STEP,
     MAX_TOOL_STEPS,
@@ -455,6 +458,11 @@ class StrandsWorkspaceHarness:
 
             sub_cfg = resolve_subagent_config(cfg)
 
+            conv_manager, compression_enabled = build_conversation_manager(
+                voice_sandbox=voice_sandbox,
+                structured_output=(output_schema is not None),
+            )
+
             def _make_primary_model(blocks: list[str], *, prior_thinking: Optional[dict] = None) -> Model:
                 return build_strands_model(
                     cfg,
@@ -462,19 +470,21 @@ class StrandsWorkspaceHarness:
                     system_blocks=blocks,
                     output_schema=output_schema,
                     prior_thinking_by_idx=prior_thinking,
+                    is_compressed=(lambda: bool(getattr(conv_manager, "removed_message_count", 0) > 0)),
                     transport_factory=self._transport_factory,
                     http_transport=self._http_transport,
                     bedrock_client_factory=self._bedrock_client_factory,
                     model_factory=self._model_factory,
                 )
 
-            def _make_subagent_model(blocks: list[str]) -> Model:
+            def _make_subagent_model(blocks: list[str], *, disable_caching: bool = False) -> Model:
                 return build_strands_model(
                     sub_cfg,
                     gov=gov,
                     system_blocks=blocks,
                     output_schema=None,
                     prior_thinking_by_idx=None,
+                    disable_caching=disable_caching,
                     transport_factory=self._transport_factory,
                     http_transport=self._http_transport,
                     bedrock_client_factory=self._bedrock_client_factory,
@@ -505,6 +515,11 @@ class StrandsWorkspaceHarness:
                 ]
 
             strands_model = _make_primary_model(system_blocks, prior_thinking=prior_thinking_by_idx)
+            aux_summary_model = _make_subagent_model([], disable_caching=True) if compression_enabled else None
+            hybrid_executor = TinaHybridToolExecutor(
+                gated_servers=gated_set,
+                external_tools=gov.external_tools,
+            )
 
             agent_tools = [] if voice_sandbox else [
                 *build_builtin_strands_tools(gov),
@@ -514,24 +529,36 @@ class StrandsWorkspaceHarness:
             hooks = [TinaGovernanceHookProvider(gov, cancel_signal=cancel_signal)]
             system_prompt_text = "\n\n".join(b for b in system_blocks if b)
 
-            agent = Agent(
-                model=strands_model,
-                messages=prior_strands,
-                tools=agent_tools,
-                system_prompt=system_prompt_text,
-                callback_handler=None,
-                context_manager=False,
-                hooks=hooks,
-                tool_executor=SequentialToolExecutor(),
-                trace_attributes={
+            agent_kwargs: dict[str, Any] = {
+                "model": strands_model,
+                "messages": prior_strands,
+                "tools": agent_tools,
+                "system_prompt": system_prompt_text,
+                "callback_handler": None,
+                "context_manager": False,
+                "hooks": hooks,
+                "tool_executor": hybrid_executor,
+                "trace_attributes": {
                     "tina.runner": "strands",
                     "tina.dialect": cfg.dialect,
                     "tina.provider": cfg.provider_label,
                     "tina.voice_sandbox": voice_sandbox,
                     "tina.multiagent.mode": topology,
+                    "tina.parallel_tools": hybrid_executor._parallel_enabled,  # noqa: SLF001
+                    "tina.context_compression": compression_enabled,
                     "session.id": sid or "ephemeral",
                 },
-            )
+            }
+            if compression_enabled:
+                agent_kwargs["aux_model"] = aux_summary_model
+                agent_kwargs["conversation_manager"] = conv_manager
+            with warnings.catch_warnings():
+                warnings.filterwarnings(
+                    "ignore",
+                    message=r".*conversation_manager parameter is deprecated.*",
+                    category=DeprecationWarning,
+                )
+                agent = Agent(**agent_kwargs)
 
             emitted_text_parts: list[str] = []
             step_text_parts: list[str] = []
@@ -1039,6 +1066,31 @@ class StrandsWorkspaceHarness:
             yield {
                 "type": "done",
                 "reply": "Workspace turn timed out before completion.",
+                "sessionId": _error_session_id(),
+                "ok": False,
+                "detail": safe_detail,
+                "staleSession": False,
+            }
+        except ContextWindowOverflowException as exc:
+            if router is not None and gov is not None and self._persist_taint_on_failure(
+                voice_sandbox=voice_sandbox,
+                persist_root=persist_root,
+                sid=sid,
+                initial_taint=initial_taint,
+                router=router,
+                gov=gov,
+                effective_user=effective_user,
+                cfg=cfg,
+                secrets=all_secrets,
+            ):
+                session_persisted = True
+            safe_detail = redact_secrets(str(exc), all_secrets)[:240]
+            yield {
+                "type": "done",
+                "reply": (
+                    "Conversation context exceeded the model's window limit even after automatic compression. "
+                    "Please start a new thread or shorten the message."
+                ),
                 "sessionId": _error_session_id(),
                 "ok": False,
                 "detail": safe_detail,

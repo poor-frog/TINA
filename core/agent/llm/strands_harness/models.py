@@ -30,6 +30,7 @@ from strands.models.gemini import GeminiModel
 from strands.models.openai import OpenAIModel
 from strands.models.openai_responses import OpenAIResponsesModel
 from strands.types.content import Message
+from strands.types.exceptions import ContextWindowOverflowException
 from strands.types.streaming import StreamEvent
 from strands.types.tools import ToolSpec
 
@@ -54,17 +55,75 @@ from llm.unified.types import (
 
 T = TypeVar("T", bound=BaseModel)
 
+_DEFAULT_CONTEXT_WINDOW_LIMIT = 128_000
+_MIN_CONFIGURED_CONTEXT_WINDOW = 1_000
+_OVERFLOW_MARKERS = (
+    "context_length_exceeded",
+    "maximum context length",
+    "input is too long",
+    "prompt is too long",
+    "too many tokens",
+    "exceeds the maximum number of tokens",
+    "context window",
+    "input tokens exceed",
+    "max_tokens_exceeded",
+)
+
+
+def resolve_context_window_limit(
+    model_id: str,
+    dialect: str = "",
+    *,
+    inner_limit: Optional[int] = None,
+) -> int:
+    """Resolve accurate context window token limit for proactive compression & utilization tracking."""
+    raw_override = (os.environ.get("TINA_STRANDS_CONTEXT_WINDOW") or "").strip()
+    if raw_override:
+        try:
+            parsed = int(raw_override)
+            if parsed >= _MIN_CONFIGURED_CONTEXT_WINDOW:
+                return parsed
+        except ValueError:
+            pass
+    if isinstance(inner_limit, int) and inner_limit >= _MIN_CONFIGURED_CONTEXT_WINDOW:
+        return inner_limit
+
+    mid = (model_id or "").strip().lower()
+    dl = (dialect or "").strip().lower()
+    if "gemini-2" in mid or "gemini-3" in mid or dl == "gemini":
+        return 1_000_000
+    if "claude" in mid or dl == "anthropic":
+        return 200_000
+    if "gpt-4.1" in mid:
+        return 1_000_000
+    if "gpt-5" in mid:
+        return 400_000
+    if any(tok in mid for tok in ("gpt-4o", "o1", "o3", "o4", "deepseek", "qwen", "llama", "nova")):
+        return 128_000
+    return _DEFAULT_CONTEXT_WINDOW_LIMIT
+
+
+def _is_context_overflow_error(exc: BaseException) -> bool:
+    if isinstance(exc, ContextWindowOverflowException):
+        return True
+    msg = str(exc or "").lower()
+    return any(marker in msg for marker in _OVERFLOW_MARKERS)
+
 
 def _strands_messages_to_canonical(
     messages: list[Message],
     *,
     dialect: str,
     prior_thinking_by_idx: Optional[dict[int, tuple[ThinkingPart, ...]]] = None,
+    compressed: bool = False,
     call_provider_meta: Optional[dict[str, dict[str, Any]]] = None,
 ) -> list[CanonicalMessage]:
     """Translate Strands ``Message`` list into TINA ``CanonicalMessage`` list for wire transports."""
     out: list[CanonicalMessage] = []
     meta_map = call_provider_meta or {}
+    # Once SummarizingConversationManager removes/summarizes earlier turns, original message indices
+    # have shifted; skip stale prior_thinking_by_idx replay permanently for the remainder of the turn.
+    allow_prior_thinking = bool(prior_thinking_by_idx) and not compressed
     for idx, msg in enumerate(messages):
         role = str(msg.get("role") or "user")
         blocks = msg.get("content") or []
@@ -124,7 +183,7 @@ def _strands_messages_to_canonical(
                     is_error=(status == "error"),
                 ))
 
-        if prior_thinking_by_idx and idx in prior_thinking_by_idx and not thinking_parts:
+        if allow_prior_thinking and role == "assistant" and prior_thinking_by_idx and idx in prior_thinking_by_idx and not thinking_parts:
             thinking_parts = list(prior_thinking_by_idx[idx])
 
         if role == "user" and tool_results:
@@ -210,6 +269,7 @@ class TransportBridgeModel(Model):
         system_blocks: list[str],
         output_schema: Optional[dict[str, Any]] = None,
         prior_thinking_by_idx: Optional[dict[int, tuple[ThinkingPart, ...]]] = None,
+        is_compressed: Optional[Callable[[], bool]] = None,
     ) -> None:
         super().__init__()
         self._cfg = cfg
@@ -219,11 +279,16 @@ class TransportBridgeModel(Model):
         self._output_schema = output_schema
         self._schema_fallback_active = False
         self._prior_thinking_by_idx = prior_thinking_by_idx or {}
+        self._is_compressed = is_compressed
         self._config: dict[str, Any] = {
             "model_id": cfg.model,
             "dialect": cfg.dialect,
             "provider": cfg.provider_label,
         }
+
+    @property
+    def context_window_limit(self) -> int:
+        return resolve_context_window_limit(self._cfg.model, self._cfg.dialect)
 
     def update_config(self, **model_config: Any) -> None:
         self._config.update(model_config)
@@ -277,6 +342,7 @@ class TransportBridgeModel(Model):
             messages,
             dialect=self._cfg.dialect,
             prior_thinking_by_idx=self._prior_thinking_by_idx,
+            compressed=bool(self._is_compressed()) if self._is_compressed is not None else False,
             call_provider_meta=call_meta,
         )
         schemas = _tool_specs_to_schemas(tool_specs)
@@ -342,6 +408,8 @@ class TransportBridgeModel(Model):
                 if kind == "done":
                     break
                 if kind == "err":
+                    if _is_context_overflow_error(payload):
+                        raise ContextWindowOverflowException(str(payload)) from payload
                     raise payload
                 ev = payload
 
@@ -437,12 +505,35 @@ class TransportBridgeModel(Model):
 class _ErrorNormalizingModel(Model):
     """Wraps a native Strands provider ``Model`` to normalize exceptions and capture usage/thinking/signatures."""
 
-    def __init__(self, inner: Model, *, provider_label: str, dialect: str, gov: SharedTurnGovernance) -> None:
+    def __init__(
+        self,
+        inner: Model,
+        *,
+        provider_label: str,
+        dialect: str,
+        gov: SharedTurnGovernance,
+        model_id: str = "",
+    ) -> None:
         super().__init__()
         self._inner = inner
         self._provider_label = provider_label
         self._dialect = dialect
+        resolved_id = model_id
+        if not resolved_id:
+            try:
+                resolved_id = str((inner.get_config() or {}).get("model_id") or "")
+            except Exception:  # noqa: BLE001
+                resolved_id = ""
+        self._model_id = resolved_id
         self._gov = gov
+
+    @property
+    def context_window_limit(self) -> int:
+        return resolve_context_window_limit(
+            self._model_id,
+            self._dialect,
+            inner_limit=getattr(self._inner, "context_window_limit", None),
+        )
 
     def update_config(self, **model_config: Any) -> None:
         self._inner.update_config(**model_config)
@@ -535,9 +626,11 @@ class _ErrorNormalizingModel(Model):
                         )
                 yield ev
             _flush_reasoning()
-        except (LLMAuthError, LLMConfigError, LLMError, TimeoutError):
+        except (ContextWindowOverflowException, LLMAuthError, LLMConfigError, LLMError, TimeoutError):
             raise
         except Exception as exc:  # noqa: BLE001
+            if _is_context_overflow_error(exc):
+                raise ContextWindowOverflowException(str(exc)) from exc
             status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
             msg = str(exc)
             if status in (401, 403) or any(tok in msg.lower() for tok in ("unauthorized", "authentication", "invalid api key", "accessdenied", "expiredtoken")):
@@ -552,6 +645,8 @@ def build_strands_model(
     system_blocks: list[str],
     output_schema: Optional[dict[str, Any]] = None,
     prior_thinking_by_idx: Optional[dict[int, tuple[ThinkingPart, ...]]] = None,
+    is_compressed: Optional[Callable[[], bool]] = None,
+    disable_caching: bool = False,
     transport_factory: Optional[Callable[[TransportConfig], StreamingToolTransport]] = None,
     http_transport: Optional[httpx.BaseTransport] = None,
     bedrock_client_factory: Optional[Callable[[float], Any]] = None,
@@ -586,6 +681,7 @@ def build_strands_model(
             system_blocks=system_blocks,
             output_schema=output_schema,
             prior_thinking_by_idx=prior_thinking_by_idx,
+            is_compressed=is_compressed,
         )
 
     # Native Strands SDK Model providers (zero litellm):
@@ -595,16 +691,22 @@ def build_strands_model(
             "model_id": cfg.model,
             "region_name": cfg.region or os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "us-east-1",
             "max_tokens": cfg.max_tokens,
-            # Amazon Nova does not support tool-level cache points; avoid UserWarning & invalid toolConfig blocks.
-            "cache_config": CacheConfig(strategy="auto", system_prompt_ttl=True, tools_ttl=None if is_nova else True),
             "boto_client_config": BotocoreConfig(read_timeout=120, connect_timeout=15, retries={"max_attempts": 2}),
         }
+        if not disable_caching:
+            # Amazon Nova does not support tool-level cache points; avoid UserWarning & invalid toolConfig blocks.
+            bedrock_kwargs["cache_config"] = CacheConfig(
+                strategy="auto",
+                system_prompt_ttl=True,
+                tools_ttl=None if is_nova else True,
+            )
         if cfg.api_key:
             bedrock_kwargs["api_key"] = cfg.api_key
         return _ErrorNormalizingModel(
             BedrockModel(**bedrock_kwargs),
             provider_label=cfg.provider_label,
             dialect=cfg.dialect,
+            model_id=cfg.model,
             gov=gov,
         )
 
@@ -620,6 +722,7 @@ def build_strands_model(
             AnthropicModel(model_id=cfg.model, max_tokens=cfg.max_tokens, client_args=client_args),
             provider_label=cfg.provider_label,
             dialect=cfg.dialect,
+            model_id=cfg.model,
             gov=gov,
         )
 
@@ -632,6 +735,7 @@ def build_strands_model(
             ),
             provider_label=cfg.provider_label,
             dialect=cfg.dialect,
+            model_id=cfg.model,
             gov=gov,
         )
 
@@ -651,6 +755,7 @@ def build_strands_model(
             ),
             provider_label=cfg.provider_label,
             dialect=cfg.dialect,
+            model_id=cfg.model,
             gov=gov,
         )
 
@@ -672,6 +777,7 @@ def build_strands_model(
             ),
             provider_label=cfg.provider_label,
             dialect=cfg.dialect,
+            model_id=cfg.model,
             gov=gov,
         )
 

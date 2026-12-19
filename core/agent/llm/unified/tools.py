@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import threading
 from typing import Any, Callable, Iterable, Optional
 
 import httpx
@@ -143,6 +144,7 @@ class ToolRouter:
         ).strip()
         if self._meeting_token:
             self._secrets.append(self._meeting_token)
+        self._state_lock = threading.RLock()
         self.external_taint = bool(initial_taint)
         self.cancelled = False
         self.writes_used = 0
@@ -296,13 +298,14 @@ class ToolRouter:
     def _record_sources(self, items: object) -> None:
         if not isinstance(items, list):
             return
-        for item in items:
-            if not isinstance(item, dict) or len(self.sources) >= 50:
-                continue
-            src = safe_web_source(item)
-            if src and src["url"] not in self._source_urls:
-                self._source_urls.add(src["url"])
-                self.sources.append(src)
+        with self._state_lock:
+            for item in items:
+                if not isinstance(item, dict) or len(self.sources) >= 50:
+                    continue
+                src = safe_web_source(item)
+                if src and src["url"] not in self._source_urls:
+                    self._source_urls.add(src["url"])
+                    self.sources.append(src)
 
     def _request_approval(
         self,
@@ -350,10 +353,14 @@ class ToolRouter:
         is_sync_dry_run = name == "sync_meeting_tasks" and (
             raw_dry_flag is True or (isinstance(raw_dry_flag, str) and raw_dry_flag.strip().lower() == "true")
         )
-        self.ops.append({"label": "read" if is_sync_dry_run else _classify_op_label(name), "tool": name})
+        with self._state_lock:
+            self.ops.append({"label": "read" if is_sync_dry_run else _classify_op_label(name), "tool": name})
+            is_cancelled = self.cancelled
         ok = False
         value: dict[str, Any]
         try:
+            if is_cancelled:
+                raise ValueError("Turn was cancelled.")
             if parse_error:
                 raise ValueError(f"Malformed tool arguments for {name}: {parse_error}")
             if name in self._wiki_names:
@@ -403,12 +410,14 @@ class ToolRouter:
                         raise ValueError("This turn is read-only.")
                     if self.writes_used >= MAX_WRITES_PER_TURN:
                         raise ValueError("Write limit per turn reached.")
-                prior_taint = self.external_taint
-                if name in MEETING_TAINT_TOOLS or name in MEETING_WRITE_TOOLS:
-                    # External attendee speech/recap may contain indirect prompt injection.
-                    # Taint subsequent calls in this turn while checking writes against prior taint
-                    # so untainted sync_meeting_tasks calls (e.g. scheduled routines) do not self-block.
-                    self.external_taint = True
+                with self._state_lock:
+                    prior_taint = self.external_taint
+                    if name in MEETING_TAINT_TOOLS or name in MEETING_WRITE_TOOLS:
+                        # External attendee speech/recap may contain indirect prompt injection.
+                        # Taint subsequent calls in this turn while checking writes against prior taint
+                        # so untainted sync_meeting_tasks calls (e.g. scheduled routines) do not self-block.
+                        self.external_taint = True
+                    eff_meeting_taint = prior_taint if is_meeting_write else self.external_taint
                 value = execute_meeting_tool(
                     self.mounts,
                     name,
@@ -416,7 +425,7 @@ class ToolRouter:
                     self._write_intent_text,
                     bridge_url=self._meeting_bridge_url,
                     token=self._meeting_token,
-                    external_taint=prior_taint if is_meeting_write else self.external_taint,
+                    external_taint=eff_meeting_taint,
                     timeout=min(15.0, max(0.5, remaining_sec)),
                     http_transport=self._http_transport,
                 )
@@ -500,7 +509,8 @@ class ToolRouter:
                     if decision is not True:
                         raise ValueError(f"User denied tool '{name}' on 'tina-reach'.")
                 # Fail-closed: mark tainted BEFORE performing external network I/O.
-                self.external_taint = True
+                with self._state_lock:
+                    self.external_taint = True
                 query_text = str(args.get("query") or "")
                 value = reach_query(channel, action, query_text, timeout=min(26.0, max(0.5, remaining_sec)))
                 self._record_sources(value.get("items"))
@@ -517,12 +527,14 @@ class ToolRouter:
                         resume_timer=resume_timer,
                     )
                     if decision is None:
-                        self.cancelled = True
+                        with self._state_lock:
+                            self.cancelled = True
                         raise ValueError(f"Tool '{binding.raw_name}' on '{binding.server}' was cancelled or timed out.")
                     if decision is not True:
                         raise ValueError(f"User denied tool '{binding.raw_name}' on '{binding.server}'.")
                 # Fail-closed: any external MCP call taints the session before execution.
-                self.external_taint = True
+                with self._state_lock:
+                    self.external_taint = True
                 value = self._mcp_pool.call(name, args, timeout=min(30.0, max(0.5, remaining_sec)))
                 ok = True
             else:
@@ -532,11 +544,12 @@ class ToolRouter:
             value = {"error": detail[:240]}
             ok = False
 
-        remaining_budget = max(0, MAX_TOOL_RESULT_TOTAL_CHARS - self.tool_result_chars)
-        bounded, used_chars, exceeded = fit_tool_result(value, remaining_budget)
-        if exceeded:
-            ok = False
-        self.tool_result_chars += used_chars
+        with self._state_lock:
+            remaining_budget = max(0, MAX_TOOL_RESULT_TOTAL_CHARS - self.tool_result_chars)
+            bounded, used_chars, exceeded = fit_tool_result(value, remaining_budget)
+            if exceeded:
+                ok = False
+            self.tool_result_chars += used_chars
         serialized = redact_secrets(json.dumps(bounded, ensure_ascii=False), self._secrets)
         summary = self._summarize(name, bounded, ok)
         return serialized, ok, redact_secrets(summary, self._secrets)[:160]

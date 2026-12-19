@@ -6,13 +6,13 @@ from typing import Any, AsyncGenerator, Callable, Iterable, Optional
 
 from strands import Agent
 from strands.models import Model
-from strands.tools.executors import SequentialToolExecutor
 from strands.types._events import ToolResultEvent
 from strands.types.agent import Limits
 from strands.types.exceptions import EventLoopException
 from strands.types.tools import AgentTool, ToolSpec, ToolUse
 
 from llm.http_client import redact_secrets
+from llm.strands_harness.executor import TinaHybridToolExecutor
 from llm.strands_harness.governance import SharedTurnGovernance, TurnBudgetExceeded, TurnCancelledError
 from llm.strands_harness.hooks import TinaGovernanceHookProvider
 from llm.strands_harness.tools import build_builtin_strands_tools
@@ -154,7 +154,10 @@ class _SpecialistAgentTool(AgentTool):
                     record_in_history=False,
                 )
             ],
-            tool_executor=SequentialToolExecutor(),
+            tool_executor=TinaHybridToolExecutor(
+                gated_servers=self._gov.gated_servers,
+                external_tools=self._gov.external_tools,
+            ),
             trace_attributes={
                 "tina.runner": "strands",
                 "tina.multiagent.mode": "delegation",

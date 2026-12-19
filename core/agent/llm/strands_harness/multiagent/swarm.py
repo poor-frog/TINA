@@ -7,12 +7,12 @@ from typing import Any, Callable, Optional
 from strands import Agent
 from strands.models import Model
 from strands.multiagent import Status, Swarm
-from strands.tools.executors import SequentialToolExecutor
 from strands.types.agent import Limits
 from strands.types.exceptions import EventLoopException
 
 from llm.errors import LLMAuthError, LLMError
 from llm.http_client import redact_secrets
+from llm.strands_harness.executor import TinaHybridToolExecutor
 from llm.strands_harness.governance import SharedTurnGovernance, TurnCancelledError
 from llm.strands_harness.hooks import TinaGovernanceHookProvider
 from llm.strands_harness.multiagent.delegation import (
@@ -103,7 +103,10 @@ async def run_council_swarm(
                 record_in_history=False,
             )
         ],
-        tool_executor=SequentialToolExecutor(),
+        tool_executor=TinaHybridToolExecutor(
+            gated_servers=gov.gated_servers,
+            external_tools=gov.external_tools,
+        ),
         trace_attributes={**base_trace, "tina.multiagent.node": "architect_agent"},
     )
     product_agent = Agent(
@@ -122,7 +125,10 @@ async def run_council_swarm(
                 record_in_history=False,
             )
         ],
-        tool_executor=SequentialToolExecutor(),
+        tool_executor=TinaHybridToolExecutor(
+            gated_servers=gov.gated_servers,
+            external_tools=gov.external_tools,
+        ),
         trace_attributes={**base_trace, "tina.multiagent.node": "product_agent"},
     )
     critic_agent = Agent(
@@ -141,7 +147,10 @@ async def run_council_swarm(
                 record_in_history=False,
             )
         ],
-        tool_executor=SequentialToolExecutor(),
+        tool_executor=TinaHybridToolExecutor(
+            gated_servers=gov.gated_servers,
+            external_tools=gov.external_tools,
+        ),
         trace_attributes={**base_trace, "tina.multiagent.node": "critic_agent"},
     )
 

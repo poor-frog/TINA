@@ -36,6 +36,7 @@ from strands.types.exceptions import EventLoopException
 
 from llm.errors import LLMAuthError, LLMError
 from llm.http_client import redact_secrets
+from llm.strands_harness.executor import TinaHybridToolExecutor
 from llm.strands_harness.governance import SharedTurnGovernance, TurnBudgetExceeded, TurnCancelledError
 from llm.strands_harness.hooks import TinaGovernanceHookProvider
 from llm.strands_harness.multiagent.delegation import (
@@ -403,7 +404,10 @@ async def run_research_graph(
                 record_in_history=False,
             )
         ],
-        tool_executor=SequentialToolExecutor(),
+        tool_executor=TinaHybridToolExecutor(
+            gated_servers=gov.gated_servers,
+            external_tools=gov.external_tools,
+        ),
         trace_attributes={**base_trace, "tina.multiagent.node": "planner"},
     )
 
@@ -435,7 +439,10 @@ async def run_research_graph(
                 record_in_history=False,
             )
         ],
-        tool_executor=SequentialToolExecutor(),
+        tool_executor=TinaHybridToolExecutor(
+            gated_servers=gov.gated_servers,
+            external_tools=gov.external_tools,
+        ),
         trace_attributes={**base_trace, "tina.multiagent.node": "internal_gatherer"},
     )
     internal_node = _InternalGathererNode(
@@ -473,7 +480,10 @@ async def run_research_graph(
                     record_in_history=False,
                 )
             ],
-            tool_executor=SequentialToolExecutor(),
+            tool_executor=TinaHybridToolExecutor(
+                gated_servers=gov.gated_servers,
+                external_tools=gov.external_tools,
+            ),
             trace_attributes={**base_trace, "tina.multiagent.node": "public_gatherer"},
         )
     public_node = _IsolatedPublicGathererNode(
@@ -510,7 +520,10 @@ async def run_research_graph(
                 record_in_history=False,
             )
         ],
-        tool_executor=SequentialToolExecutor(),
+        tool_executor=TinaHybridToolExecutor(
+            gated_servers=gov.gated_servers,
+            external_tools=gov.external_tools,
+        ),
         trace_attributes={**base_trace, "tina.multiagent.node": "citation_verifier"},
     )
 

@@ -136,11 +136,11 @@ class SharedTurnGovernance:
 
     @property
     def external_taint(self) -> bool:
-        with self.lock:
+        with self.router._state_lock:  # noqa: SLF001 — unify lock with concurrent ToolRouter reads
             return bool(self.router.external_taint)
 
     def mark_tainted(self) -> None:
-        with self.lock:
+        with self.router._state_lock:  # noqa: SLF001
             self.router.external_taint = True
 
     def remaining_sec(self) -> float:
@@ -232,7 +232,7 @@ class SharedTurnGovernance:
             value = {"error": str(raw_content)} if is_error else {"result": raw_content}
 
         ok = not is_error
-        with self.lock:
+        with self.router._state_lock:  # noqa: SLF001 — unify budget lock with concurrent ToolRouter reads
             remaining_budget = max(0, MAX_TOOL_RESULT_TOTAL_CHARS - self.router.tool_result_chars)
             bounded, used_chars, exceeded = fit_tool_result(value, remaining_budget)
             if exceeded:
@@ -301,5 +301,5 @@ class SharedTurnGovernance:
             self.step_tool_results.clear()
 
     def record_external_op(self, name: str) -> None:
-        with self.lock:
+        with self.router._state_lock:  # noqa: SLF001
             self.router.ops.append({"label": _classify_op_label(name), "tool": name})
