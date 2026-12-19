@@ -68,11 +68,13 @@
   transition: background-color .2s var(--ux-ease), color .2s var(--ux-ease), box-shadow .2s var(--ux-ease), transform .18s var(--ux-ease);
 }
 
-.u233-ch:hover {
-  background: var(--ux-accent-soft);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ux-accent) 42%, transparent);
-  color: var(--ux-ink);
-  transform: translateY(-1px);
+@media (hover: hover) and (pointer: fine) {
+  .u233-ch:hover {
+    background: var(--ux-accent-soft);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ux-accent) 42%, transparent);
+    color: var(--ux-ink);
+    transform: translateY(-1px);
+  }
 }
 
 .u233-ch:active {

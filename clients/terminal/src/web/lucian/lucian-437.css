@@ -14,7 +14,7 @@
 }
 
 .u437-tip.is-glide {
-  transition: transform .42s cubic-bezier(.3, 1.35, .5, 1);
+  transition: transform 300ms linear(0, 0.0233, 0.0813, 0.1598, 0.2483, 0.3396, 0.4288, 0.5126, 0.5894, 0.658, 0.7183, 0.7704, 0.8149, 0.8524, 0.8837, 0.9094, 0.9303, 0.9472, 0.9607, 0.9713, 0.9796, 0.986, 0.9908, 0.9944, 0.997, 0.9988, 1.0001, 1.001, 1.0015, 1);
 }
 
 .u437-in {
@@ -33,13 +33,15 @@
   box-shadow: 0 8px 20px -8px var(--ux-shadow-strong), 0 0 0 1px var(--ux-line-2);
   transform-origin: var(--ax, 50%) 100%;
   opacity: 0;
-  transform: translateY(6px) scale(.6);
-  transition: opacity .14s var(--ux-ease), transform .16s var(--ux-ease);
+  transform: translateY(4px) scale(.7);
+  transition:
+    opacity 150ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 150ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .u437-tip.is-bottom .u437-in {
   transform-origin: var(--ax, 50%) 0%;
-  transform: translateY(-6px) scale(.6);
+  transform: translateY(-4px) scale(.7);
 }
 
 html[data-theme="light"] .u437-in {
@@ -51,7 +53,9 @@ html[data-theme="light"] .u437-in {
 .u437-tip.is-on .u437-in {
   opacity: 1;
   transform: none;
-  transition: opacity .16s var(--ux-ease), transform .5s cubic-bezier(.3, 1.6, .5, 1);
+  transition:
+    opacity 180ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 220ms cubic-bezier(0.215, 0.61, 0.355, 1);
 }
 
 .u437-in kbd {
@@ -75,15 +79,14 @@ html[data-theme="light"] .u437-in {
 
 .u437-ar {
   position: absolute;
-  left: var(--ax, 50%);
+  left: 0;
   bottom: -4px;
   width: 9px;
   height: 9px;
-  margin-left: -4.5px;
-  transform: rotate(45deg);
+  transform: translateX(calc(var(--ax, 48px) - 4.5px)) rotate(45deg);
   border-radius: 2px;
   background: inherit;
-  transition: left .42s cubic-bezier(.3, 1.35, .5, 1);
+  transition: transform 300ms linear(0, 0.0233, 0.0813, 0.1598, 0.2483, 0.3396, 0.4288, 0.5126, 0.5894, 0.658, 0.7183, 0.7704, 0.8149, 0.8524, 0.8837, 0.9094, 0.9303, 0.9472, 0.9607, 0.9713, 0.9796, 0.986, 0.9908, 0.9944, 0.997, 0.9988, 1.0001, 1.001, 1.0015, 1);
 }
 
 .u437-tip.is-bottom .u437-ar {

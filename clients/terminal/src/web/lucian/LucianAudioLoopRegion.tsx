@@ -1,6 +1,7 @@
 "use client";
 // Lucian UX/UI Prompt #194 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#194
 import { useEffect, useState } from "react";
+import { useShouldReduceMotion } from "@animate-ui/react/utils/motion";
 import "./lucian-194.css";
 
 const WAVE_BARS = [
@@ -13,11 +14,6 @@ function fmtSec(sec: number): string {
   const m = Math.floor(safe / 60);
   const s = (safe % 60).toFixed(1).padStart(4, "0");
   return m > 0 ? `${m}:${s}` : `${safe.toFixed(1)}s`;
-}
-
-function prefersReducedMotion(): boolean {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
-  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
 export function LucianAudioLoopRegion({
@@ -39,6 +35,8 @@ export function LucianAudioLoopRegion({
   onChangeRange: (startPct: number, endPct: number) => void;
   onToggleLoop: () => void;
 }) {
+  const reduced = useShouldReduceMotion();
+  const [dragging, setDragging] = useState(false);
   const [simPos, setSimPos] = useState(startPct);
   const effectiveDuration = durationSec > 0 ? durationSec : 10;
 
@@ -48,15 +46,16 @@ export function LucianAudioLoopRegion({
 
   // Silent visual cursor preview when looping without loaded audio
   useEffect(() => {
-    if (!loopActive || hasAudio || prefersReducedMotion()) return;
+    if (!loopActive || hasAudio || reduced) return;
     const timer = window.setInterval(() => {
+      if (document.visibilityState === "hidden") return;
       setSimPos((cur) => {
         const next = cur + 0.8;
         return next > endPct ? startPct : next;
       });
     }, 60);
     return () => window.clearInterval(timer);
-  }, [loopActive, hasAudio, startPct, endPct]);
+  }, [loopActive, hasAudio, reduced, startPct, endPct]);
 
   const startSec = (startPct / 100) * effectiveDuration;
   const endSec = (endPct / 100) * effectiveDuration;
@@ -67,33 +66,42 @@ export function LucianAudioLoopRegion({
     <div
       className={`ux u194 ${loopActive ? "playing" : ""}`}
       data-testid="lucian-audio-loop"
+      data-dragging={dragging ? "true" : undefined}
       data-state={`loop-${startPct}-${endPct}-${loopActive}`}
     >
       <div className="wave">
         {WAVE_BARS.map((h, idx) => (
           <i key={idx} style={{ "--h": `${h}%` } as React.CSSProperties} />
         ))}
-        <span
-          className="band"
-          aria-hidden="true"
-          style={
-            {
-              "--start": `${startPct}%`,
-              "--width": `${Math.max(1, endPct - startPct)}%`,
-            } as React.CSSProperties
-          }
-        />
-        <span
-          className="cursor"
-          aria-hidden="true"
-          style={{ "--cursor": `${cursorPct.toFixed(2)}%` } as React.CSSProperties}
-        />
+        <div className="waveOverlay" aria-hidden="true">
+          <span
+            className="band"
+            style={
+              {
+                "--start": `${startPct}%`,
+                "--end": `${Math.max(startPct + 1, endPct)}%`,
+              } as React.CSSProperties
+            }
+          >
+            <span className="bandFill" />
+            <span className="bandStart" />
+            <span className="bandEnd" />
+          </span>
+          <span
+            className="cursor"
+            style={{ "--cursor": `${cursorPct.toFixed(2)}%` } as React.CSSProperties}
+          />
+        </div>
         <input
           type="range"
           aria-label="Loop start"
           min={0}
           max={100}
           value={startPct}
+          onPointerDown={() => setDragging(true)}
+          onPointerUp={() => setDragging(false)}
+          onPointerCancel={() => setDragging(false)}
+          onBlur={() => setDragging(false)}
           onChange={(e) => {
             const next = Math.min(Number(e.currentTarget.value), endPct - 5);
             onChangeRange(Math.max(0, next), endPct);
@@ -105,6 +113,10 @@ export function LucianAudioLoopRegion({
           min={0}
           max={100}
           value={endPct}
+          onPointerDown={() => setDragging(true)}
+          onPointerUp={() => setDragging(false)}
+          onPointerCancel={() => setDragging(false)}
+          onBlur={() => setDragging(false)}
           onChange={(e) => {
             const next = Math.max(Number(e.currentTarget.value), startPct + 5);
             onChangeRange(startPct, Math.min(100, next));

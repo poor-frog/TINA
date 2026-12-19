@@ -93,13 +93,15 @@
   transition: opacity .3s;
 }
 
-.u211-bt:hover {
-  transform: translateY(-2px);
-  animation-duration: 1.4s;
-}
+@media (hover: hover) and (pointer: fine) {
+  .u211-bt:hover {
+    transform: translateY(-2px);
+    animation-duration: 1.4s;
+  }
 
-.u211-bt:hover::before {
-  opacity: .75;
+  .u211-bt:hover::before {
+    opacity: .75;
+  }
 }
 
 .u211-bt:focus-visible {
@@ -134,8 +136,10 @@
   transition: transform .3s cubic-bezier(.3, 1.6, .5, 1);
 }
 
-.u211-bt:hover .u211-ar {
-  transform: translateX(4px);
+@media (hover: hover) and (pointer: fine) {
+  .u211-bt:hover .u211-ar {
+    transform: translateX(4px);
+  }
 }
 
 .u211-gh {

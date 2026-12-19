@@ -3172,8 +3172,10 @@
   transition: background-color var(--mt-dur) ease-out, transform var(--mt-dur) ease-out;
 }
 
-.sendBtn:hover:not(:disabled) {
-  transform: translateY(-0.5px);
+@media (hover: hover) and (pointer: fine) {
+  .sendBtn:hover:not(:disabled) {
+    transform: translateY(-0.5px);
+  }
 }
 
 .stopBtn {
@@ -3350,9 +3352,11 @@
   transition: transform var(--mt-dur) ease, background-color var(--mt-dur) ease;
 }
 
-.jumpPlayingPill:hover {
-  transform: translateX(-50%) translateY(-1px);
-  background: var(--mt-surface);
+@media (hover: hover) and (pointer: fine) {
+  .jumpPlayingPill:hover {
+    transform: translateX(-50%) translateY(-1px);
+    background: var(--mt-surface);
+  }
 }
 
 .jumpPlayingPill:focus-visible {

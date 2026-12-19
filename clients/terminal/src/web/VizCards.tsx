@@ -16,6 +16,11 @@ import {
 import { WebIcon } from "./Icons";
 import styles from "./ToolResultCards.module.css";
 
+function canHoverPointer(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return true;
+  return !window.matchMedia("(hover: none)").matches;
+}
+
 const DEFAULT_TABLE_ROWS = 5;
 
 const CHART_TONE_ORDER: readonly UiVizChartTone[] = ["mint", "sky", "indigo", "amber", "rose", "violet"];
@@ -495,7 +500,7 @@ export function ChartCard({ payload }: { payload: UiVizChartPayload }) {
                     className={styles.chartInteractive}
                     tabIndex={0}
                     aria-label={`${sl.cat}: ${formatChartValue(sl.val, payload.unit, payload.unit_position)} (${sl.pct.toFixed(1)}%)`}
-                    onMouseEnter={() => setActiveIdx(sl.idx)}
+                    onMouseEnter={() => { if (canHoverPointer()) setActiveIdx(sl.idx); }}
                     onMouseLeave={() => setActiveIdx(null)}
                     onFocus={() => setActiveIdx(sl.idx)}
                     onBlur={() => setActiveIdx(null)}
@@ -520,7 +525,7 @@ export function ChartCard({ payload }: { payload: UiVizChartPayload }) {
                 key={sl.idx}
                 type="button"
                 className={`${styles.donutLegendItem} ${activeIdx === sl.idx ? styles.donutLegendActive : ""}`}
-                onMouseEnter={() => setActiveIdx(sl.idx)}
+                onMouseEnter={() => { if (canHoverPointer()) setActiveIdx(sl.idx); }}
                 onMouseLeave={() => setActiveIdx(null)}
                 onFocus={() => setActiveIdx(sl.idx)}
                 onBlur={() => setActiveIdx(null)}
@@ -557,7 +562,7 @@ export function ChartCard({ payload }: { payload: UiVizChartPayload }) {
                 className={`${styles.hbarRow} ${activeIdx === cIdx ? styles.hbarRowActive : ""}`}
                 tabIndex={0}
                 aria-label={rowAria}
-                onMouseEnter={() => setActiveIdx(cIdx)}
+                onMouseEnter={() => { if (canHoverPointer()) setActiveIdx(cIdx); }}
                 onMouseLeave={() => setActiveIdx(null)}
                 onFocus={() => setActiveIdx(cIdx)}
                 onBlur={() => setActiveIdx(null)}
@@ -612,7 +617,10 @@ export function ChartCard({ payload }: { payload: UiVizChartPayload }) {
                       <div key={s.origIdx} className={styles.hbarTrack}>
                         <div
                           className={styles.hbarFill}
-                          style={{ width: `${val === 0 ? 0 : pct}%`, background: s.color }}
+                          style={{
+                            transform: `translateX(${(val === 0 ? 0 : pct) - 100}%)`,
+                            background: s.color,
+                          }}
                         />
                       </div>
                     );
@@ -709,7 +717,7 @@ export function ChartCard({ payload }: { payload: UiVizChartPayload }) {
                     className={styles.chartInteractive}
                     tabIndex={0}
                     aria-label={`${s.name} · ${cats[i]}: ${formatChartValue(v, payload.unit, payload.unit_position)}`}
-                    onMouseEnter={() => setActiveIdx(i)}
+                    onMouseEnter={() => { if (canHoverPointer()) setActiveIdx(i); }}
                     onMouseLeave={() => setActiveIdx(null)}
                     onFocus={() => setActiveIdx(i)}
                     onBlur={() => setActiveIdx(null)}
@@ -774,7 +782,7 @@ export function ChartCard({ payload }: { payload: UiVizChartPayload }) {
                     className={styles.chartInteractive}
                     tabIndex={0}
                     aria-label={`${s.name} · ${cat}: ${formatChartValue(v, payload.unit, payload.unit_position)}`}
-                    onMouseEnter={() => setActiveIdx(cIdx)}
+                    onMouseEnter={() => { if (canHoverPointer()) setActiveIdx(cIdx); }}
                     onMouseLeave={() => setActiveIdx(null)}
                     onFocus={() => setActiveIdx(cIdx)}
                     onBlur={() => setActiveIdx(null)}

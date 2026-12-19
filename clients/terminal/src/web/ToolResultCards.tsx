@@ -515,7 +515,7 @@ export function TaskListCard({
           {payload.items.length > 0 && doneCount > 0 && (
             <span className={styles.progressWrap} aria-label={`${doneCount} of ${payload.items.length} completed`}>
               <span className={styles.progressTrack} aria-hidden="true">
-                <span className={styles.progressFill} style={{ width: `${pct}%` }} />
+                <span className={styles.progressFill} style={{ transform: `translateX(${pct - 100}%)` }} />
               </span>
             </span>
           )}

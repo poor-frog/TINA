@@ -32,10 +32,12 @@ h1.title:focus {
   transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.16s ease, background-color 0.16s ease;
 }
 
-.primary:hover {
-  background: var(--lp-lime-hover);
-  transform: translate(-2px, -2px);
-  box-shadow: var(--lp-stamp);
+@media (hover: hover) and (pointer: fine) {
+  .primary:hover {
+    background: var(--lp-lime-hover);
+    transform: translate(-2px, -2px);
+    box-shadow: var(--lp-stamp);
+  }
 }
 
 .primary:active {
@@ -220,10 +222,12 @@ h1.title:focus {
   transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.16s ease, background-color 0.16s ease, color 0.16s ease;
 }
 
-.copyButton:hover {
-  background: var(--lp-lime-soft);
-  transform: translate(-1px, -1px);
-  box-shadow: 3px 3px 0 var(--lp-ink);
+@media (hover: hover) and (pointer: fine) {
+  .copyButton:hover {
+    background: var(--lp-lime-soft);
+    transform: translate(-1px, -1px);
+    box-shadow: 3px 3px 0 var(--lp-ink);
+  }
 }
 
 .copyButton:active {

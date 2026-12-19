@@ -32,7 +32,10 @@
   background: var(--ux-ink);
   transform: translateX(var(--x, 4px));
   box-shadow: 0 8px 16px -10px var(--ux-shadow-strong);
-  transition: transform .5s var(--ux-spring), width .5s var(--ux-spring), opacity .2s;
+  transition:
+    transform 300ms linear(0, 0.0233, 0.0813, 0.1598, 0.2483, 0.3396, 0.4288, 0.5126, 0.5894, 0.658, 0.7183, 0.7704, 0.8149, 0.8524, 0.8837, 0.9094, 0.9303, 0.9472, 0.9607, 0.9713, 0.9796, 0.986, 0.9908, 0.9944, 0.997, 0.9988, 1.0001, 1.001, 1.0015, 1),
+    width 300ms linear(0, 0.0233, 0.0813, 0.1598, 0.2483, 0.3396, 0.4288, 0.5126, 0.5894, 0.658, 0.7183, 0.7704, 0.8149, 0.8524, 0.8837, 0.9094, 0.9303, 0.9472, 0.9607, 0.9713, 0.9796, 0.986, 0.9908, 0.9944, 0.997, 0.9988, 1.0001, 1.001, 1.0015, 1),
+    opacity 200ms cubic-bezier(0.25, 0.1, 0.25, 1);
   pointer-events: none;
 }
 
@@ -54,7 +57,7 @@
   color: var(--ux-ink-2);
   white-space: nowrap;
   cursor: pointer;
-  transition: color .32s var(--ux-ease);
+  transition: color 200ms cubic-bezier(0.25, 0.1, 0.25, 1);
 }
 
 .u039-tabs.is-full .u039-tab {

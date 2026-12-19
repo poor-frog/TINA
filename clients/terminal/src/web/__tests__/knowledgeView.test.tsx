@@ -2003,4 +2003,61 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
     expect(screen.queryByText("Stale Alpha leak")).toBeNull();
     expect(within(screen.getByLabelText("Recent Activity")).getByText("My Space fresh commit")).toBeTruthy();
   });
+
+  it("renders uiarc TreeView in both Normal library mode and Developer raw file mode with keyboard nav and synced selection", async () => {
+    render(<KnowledgeView onAskTina={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "My Space" })).toBeTruthy();
+    });
+
+    // Normal mode: role="tree" with topic category folders and child pages
+    const normalTree = screen.getByRole("tree", { name: "Knowledge library" });
+    const peopleFolder = within(normalTree).getByRole("treeitem", { name: "People" });
+    const aliceItem = within(normalTree).getByRole("treeitem", { name: "Alice" });
+    expect(peopleFolder.getAttribute("aria-expanded")).toBe("true");
+    expect(aliceItem.getAttribute("aria-level")).toBe("2");
+
+    // Collapse People via ArrowLeft, then open Alice via Overview card -> auto-re-expands People & selects Alice
+    peopleFolder.focus();
+    fireEvent.keyDown(peopleFolder, { key: "ArrowLeft" });
+    expect(peopleFolder.getAttribute("aria-expanded")).toBe("false");
+    await waitFor(() => {
+      expect(within(normalTree).queryByRole("treeitem", { name: "Alice" })).toBeNull();
+    });
+
+    const library = screen.getByRole("region", { name: "Documents" });
+    fireEvent.click(within(library).getByRole("button", { name: "Alice" }));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Alice Nguyen" })).toBeTruthy();
+      expect(within(normalTree).getByRole("treeitem", { name: "People" }).getAttribute("aria-expanded")).toBe("true");
+      expect(within(normalTree).getByRole("treeitem", { name: "Alice Nguyen" }).getAttribute("aria-selected")).toBe("true");
+    });
+
+    // Keyboard ArrowDown / Enter opens another page directly from the tree
+    const pagesFolder = within(normalTree).getByRole("treeitem", { name: "Pages & Notes" });
+    pagesFolder.focus();
+    fireEvent.keyDown(pagesFolder, { key: "ArrowDown" });
+    const firstPage = document.activeElement as HTMLElement;
+    expect(firstPage.getAttribute("role")).toBe("treeitem");
+    fireEvent.keyDown(firstPage, { key: "Enter" });
+    await waitFor(() => {
+      expect(firstPage.getAttribute("aria-selected")).toBe("true");
+    });
+
+    // Developer view: swaps cleanly to nested raw file tree with auto-expanded ancestors & synced selection
+    fireEvent.click(screen.getByRole("switch", { name: /Developer view/i }));
+    const devTree = await screen.findByRole("tree", { name: "Raw workspace files" });
+    const kgFolder = within(devTree).getByRole("treeitem", { name: "kg" });
+    expect(kgFolder.getAttribute("aria-expanded")).toBe("true");
+    expect(within(devTree).getByRole("treeitem", { name: "CLAUDE.md" })).toBeTruthy();
+
+    // Selecting alice.md via keyboard in Developer tree updates selected doc and aria-selected
+    const aliceRaw = within(devTree).getByRole("treeitem", { name: "alice.md" });
+    aliceRaw.focus();
+    fireEvent.keyDown(aliceRaw, { key: "Enter" });
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Alice Nguyen" })).toBeTruthy();
+      expect(within(devTree).getByRole("treeitem", { name: "alice.md" }).getAttribute("aria-selected")).toBe("true");
+    });
+  });
 });

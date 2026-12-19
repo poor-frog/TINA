@@ -763,3 +763,8 @@
   .metadata { grid-template-columns: minmax(0, 1fr); }
   .metadataRow:last-child { border-bottom: 0; }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .chevron { transition: none; }
+  .workspacePicker:active { transform: none; }
+}

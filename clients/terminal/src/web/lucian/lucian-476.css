@@ -26,16 +26,18 @@
   background: var(--ux-accent);
   color: var(--ux-accent-ink);
   box-shadow: 0 4px 10px -6px var(--ux-accent);
-  transition: transform .5s cubic-bezier(.34, 1.8, .5, 1);
+  transition: transform 140ms cubic-bezier(0.23, 1, 0.32, 1), filter 200ms cubic-bezier(0.25, 0.1, 0.25, 1);
 }
 
-.u476-pl:hover {
-  transform: scale(1.06);
+@media (hover: hover) and (pointer: fine) {
+  .u476-pl:hover {
+    filter: brightness(1.08);
+  }
 }
 
 .u476-pl:active {
-  transform: scale(.9);
-  transition-duration: .12s;
+  transform: scale(.97);
+  transition-duration: 100ms;
 }
 
 .u476 .u476-pl:focus-visible {
@@ -251,5 +253,16 @@
   100% {
     opacity: .7;
     transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .u476-pl,
+  .u476-ic {
+    transition: none;
+  }
+  .u476-w.is-now::before {
+    animation: none;
+    opacity: .7;
   }
 }

@@ -95,7 +95,7 @@
   stroke-width: 2;
   stroke-linecap: round;
   stroke-linejoin: round;
-  transition: transform .45s var(--ux-spring);
+  transition: transform 220ms cubic-bezier(0.215, 0.61, 0.355, 1);
 }
 
 .u037-wrap.is-open .u037-car {
@@ -116,10 +116,13 @@
   box-shadow: 0 0 0 1px var(--ux-line-2), 0 24px 48px -20px var(--ux-shadow-strong);
   transform-origin: 24px 0%;
   opacity: 0;
-  transform: translateY(-8px) scale(.94);
+  transform: translateY(-6px) scale(.9);
   visibility: hidden;
   pointer-events: none;
-  transition: opacity .18s var(--ux-ease), transform .4s var(--ux-spring), visibility 0s .4s;
+  transition:
+    opacity 180ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 220ms cubic-bezier(0.215, 0.61, 0.355, 1),
+    visibility 0s 220ms;
 }
 
 .u037-wrap.is-open .u037-menu {
@@ -127,7 +130,9 @@
   transform: none;
   visibility: visible;
   pointer-events: auto;
-  transition: opacity .2s var(--ux-ease), transform .48s var(--ux-spring);
+  transition:
+    opacity 180ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 220ms cubic-bezier(0.215, 0.61, 0.355, 1);
 }
 
 .u037-sec {
@@ -156,7 +161,9 @@
   background: var(--ux-surface-2);
   transform: translateY(var(--y, 0px));
   opacity: 0;
-  transition: transform .3s var(--ux-spring), height .3s var(--ux-spring), opacity .18s var(--ux-ease);
+  transition:
+    transform 300ms linear(0, 0.0233, 0.0813, 0.1598, 0.2483, 0.3396, 0.4288, 0.5126, 0.5894, 0.658, 0.7183, 0.7704, 0.8149, 0.8524, 0.8837, 0.9094, 0.9303, 0.9472, 0.9607, 0.9713, 0.9796, 0.986, 0.9908, 0.9944, 0.997, 0.9988, 1.0001, 1.001, 1.0015, 1),
+    opacity 180ms cubic-bezier(0.25, 0.1, 0.25, 1);
   pointer-events: none;
 }
 
@@ -181,14 +188,15 @@
   text-align: left;
   cursor: pointer;
   opacity: 0;
-  transform: translateY(6px);
-  transition: opacity .22s var(--ux-ease), transform .42s var(--ux-spring);
+  transform: translateY(4px);
+  transition:
+    opacity 180ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 220ms cubic-bezier(0.215, 0.61, 0.355, 1);
 }
 
 .u037-wrap.is-open .u037-it {
   opacity: 1;
   transform: none;
-  transition-delay: calc(var(--i, 0) * 28ms);
 }
 
 .u037-it:focus-visible {
@@ -274,8 +282,10 @@ html[data-theme="light"] .u037-ws.is-global {
   stroke-linecap: round;
   stroke-linejoin: round;
   opacity: 0;
-  transform: scale(.4);
-  transition: opacity .2s var(--ux-ease), transform .4s var(--ux-spring);
+  transform: scale(.5);
+  transition:
+    opacity 180ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 220ms cubic-bezier(0.215, 0.61, 0.355, 1);
 }
 
 .u037-it[aria-current="true"] .u037-ck {

@@ -290,10 +290,12 @@
   transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.16s ease, background-color 0.16s ease;
 }
 
-.googleButton:hover:not(:disabled) {
-  background: var(--lp-lime-hover);
-  transform: translate(-2px, -2px);
-  box-shadow: var(--lp-stamp);
+@media (hover: hover) and (pointer: fine) {
+  .googleButton:hover:not(:disabled) {
+    background: var(--lp-lime-hover);
+    transform: translate(-2px, -2px);
+    box-shadow: var(--lp-stamp);
+  }
 }
 
 .googleButton:active:not(:disabled) {

@@ -81,11 +81,13 @@ html[data-theme="light"] .tina-web .u005-cta {
     inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
 
-.u005-cta:hover:not(:disabled) {
-  transform: translateY(-1px);
-  box-shadow:
-    0 14px 26px -10px color-mix(in srgb, var(--ux-accent) 70%, transparent),
-    inset 0 1px 0 rgba(255, 255, 255, 0.34);
+@media (hover: hover) and (pointer: fine) {
+  .u005-cta:hover:not(:disabled) {
+    transform: translateY(-1px);
+    box-shadow:
+      0 14px 26px -10px color-mix(in srgb, var(--ux-accent) 70%, transparent),
+      inset 0 1px 0 rgba(255, 255, 255, 0.34);
+  }
 }
 
 .u005-cta:active:not(:disabled) {

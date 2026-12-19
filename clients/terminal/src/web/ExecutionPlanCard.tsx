@@ -270,7 +270,7 @@ export function ExecutionPlanCard({ compact = false, ...input }: ExecutionPlanCa
       </button>
 
       <div className={styles.barTrack} aria-hidden="true">
-        <div className={styles.barFill} style={{ width: `${pct}%` }} />
+        <div className={styles.barFill} style={{ transform: `translateX(${pct - 100}%)` }} />
       </div>
 
       {open && (

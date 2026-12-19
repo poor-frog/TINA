@@ -380,3 +380,17 @@
 .u455-c[data-s="ok"] .u455-lt {
   color: var(--ux-ink-2);
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .u455-c,
+  .u455-full-wrap,
+  .u455-b,
+  .u455-lc::after {
+    transition: none;
+  }
+  .u455-full {
+    transform: none;
+    filter: none;
+    transition: opacity 200ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+}

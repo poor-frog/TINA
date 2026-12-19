@@ -1,6 +1,7 @@
 "use client";
 // Lucian UX/UI Prompt #458 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#458
 import { useEffect, useId, useRef } from "react";
+import { useShouldReduceMotion } from "@animate-ui/react/utils/motion";
 import "./lucian-458.css";
 
 export type VoiceOrbState = "idle" | "listen" | "think" | "speak";
@@ -22,11 +23,6 @@ const STATE_LABELS: Record<VoiceOrbState, string> = {
   speak: "Speaking in meeting…",
 };
 
-function prefersReducedMotion(): boolean {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
-  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-}
-
 export function LucianVoiceOrb({
   state,
   label,
@@ -41,23 +37,26 @@ export function LucianVoiceOrb({
   onClick?: () => void;
 }) {
   const statusId = useId();
+  const reduced = useShouldReduceMotion();
   const stateRef = useRef<VoiceOrbState>(state);
   stateRef.current = state;
 
+  const rootRef = useRef<HTMLDivElement>(null);
   const orbRef = useRef<HTMLSpanElement>(null);
   const glowRef = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
+    const root = rootRef.current;
     const orb = orbRef.current;
     const gw = glowRef.current;
-    if (!orb || !gw) return;
+    if (!root || !orb || !gw) return;
 
     const blobs = Array.from(orb.querySelectorAll("i"));
     const cur = { ...ORB_PARAMS[stateRef.current] };
     let ang = 0;
     let last = 0;
     let raf = 0;
-    const reduced = prefersReducedMotion();
+    let inView = true;
 
     const draw = (t: number, dt: number) => {
       const st = stateRef.current;
@@ -71,10 +70,10 @@ export function LucianVoiceOrb({
       cur.rr += (tg.rr - cur.rr) * f;
 
       ang += cur.sp * dt;
-      const breathe = Math.sin(t * 1.7) * cur.br;
+      const breathe = reduced ? 0 : Math.sin(t * 1.7) * cur.br;
       const env = Math.max(0, Math.sin(t * 9.4)) * (0.55 + 0.45 * Math.sin(t * 2.3 + 0.7));
       const hum = Math.max(0, Math.sin(t * 6.1) * Math.sin(t * 1.9));
-      const pulse = cur.pu * (st === "listen" ? hum : env);
+      const pulse = reduced ? 0 : cur.pu * (st === "listen" ? hum : env);
       const s = cur.base + breathe + pulse;
 
       orb.style.transform = `scale(${s.toFixed(4)})`;
@@ -83,8 +82,8 @@ export function LucianVoiceOrb({
 
       blobs.forEach((el, i) => {
         const a = ang * (1 + i * 0.22) + (i * Math.PI) / 2;
-        const r = cur.rr + Math.sin(t * 0.9 + i * 1.4) * 2.2;
-        const sc = 1 + 0.16 * Math.sin(t * 1.3 + i * 1.7);
+        const r = cur.rr + (reduced ? 0 : Math.sin(t * 0.9 + i * 1.4) * 2.2);
+        const sc = reduced ? 1 : 1 + 0.16 * Math.sin(t * 1.3 + i * 1.7);
         el.style.transform = `translate(${(Math.cos(a) * r).toFixed(2)}px,${(Math.sin(a) * r).toFixed(2)}px) scale(${sc.toFixed(3)})`;
       });
     };
@@ -94,31 +93,67 @@ export function LucianVoiceOrb({
       return;
     }
 
+    const stopLoop = () => {
+      if (raf) {
+        window.cancelAnimationFrame(raf);
+        raf = 0;
+      }
+      last = 0;
+    };
+
     const frame = (now: number) => {
+      raf = 0;
+      if (!inView || document.visibilityState === "hidden") return;
       const dt = last ? Math.min(0.05, (now - last) / 1000) : 0.016;
       last = now;
       draw(now / 1000, dt);
       raf = window.requestAnimationFrame(frame);
     };
-    raf = window.requestAnimationFrame(frame);
-    return () => {
-      if (raf) window.cancelAnimationFrame(raf);
+
+    const syncLoop = () => {
+      if (inView && document.visibilityState !== "hidden") {
+        if (!raf) raf = window.requestAnimationFrame(frame);
+      } else {
+        stopLoop();
+      }
     };
-  }, []);
+
+    const onVisibilityChange = () => syncLoop();
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    let io: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver === "function") {
+      io = new IntersectionObserver((entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        inView = entry.isIntersecting;
+        syncLoop();
+      });
+      io.observe(root);
+    }
+
+    syncLoop();
+    return () => {
+      stopLoop();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      io?.disconnect();
+    };
+  }, [reduced]);
 
   useEffect(() => {
     const orb = orbRef.current;
-    if (!orb || prefersReducedMotion() || typeof orb.animate !== "function") return;
+    if (!orb || reduced || typeof orb.animate !== "function") return;
     orb.animate([{ filter: "brightness(1.22)" }, { filter: "brightness(1)" }], {
-      duration: 420,
+      duration: 240,
       easing: "ease-out",
     });
-  }, [state]);
+  }, [reduced, state]);
 
   const statusText = label ?? STATE_LABELS[state];
 
   return (
     <div
+      ref={rootRef}
       className="ux u458"
       data-s={state}
       data-testid="lucian-voice-orb"

@@ -1,6 +1,7 @@
 "use client";
 // Lucian UX/UI Prompt #457 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#457
 import { useEffect, useRef, useState } from "react";
+import { useShouldReduceMotion } from "@animate-ui/react/utils/motion";
 import "./lucian-457.css";
 
 const BAR_COUNT = 16;
@@ -10,11 +11,6 @@ const PILL_H = 34;
 
 function formatElapsed(sec: number): string {
   return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
-}
-
-function prefersReducedMotion(): boolean {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
-  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
 export interface LucianVoiceInputButtonProps {
@@ -31,6 +27,7 @@ export function LucianVoiceInputButton({
   onCancel,
 }: LucianVoiceInputButtonProps) {
   const [elapsedSec, setElapsedSec] = useState(0);
+  const reduced = useShouldReduceMotion();
   const waveRef = useRef<HTMLSpanElement>(null);
   const onToggleRef = useRef(onToggle);
   onToggleRef.current = onToggle;
@@ -64,37 +61,56 @@ export function LucianVoiceInputButton({
     };
     window.addEventListener("keydown", onKeyDown);
 
-    const reduced = prefersReducedMotion();
     const bars = waveEl ? (Array.from(waveEl.children) as HTMLElement[]) : [];
     const levels = bars.map(() => 0.12);
     let raf = 0;
+
+    const stopWave = () => {
+      if (raf) {
+        window.cancelAnimationFrame(raf);
+        raf = 0;
+      }
+    };
+
+    const tick = (now: number) => {
+      raf = 0;
+      if (document.visibilityState === "hidden") return;
+      const t = (now - t0) / 1000;
+      const env = 0.18 + 0.82 * Math.pow(Math.abs(Math.sin(t * 2.4) * Math.sin(t * 3.9 + 1.2)), 0.55);
+      for (let i = 0; i < bars.length; i++) {
+        const mid = 1 - (Math.abs(i - (bars.length - 1) / 2) / (bars.length / 2)) * 0.5;
+        const n = 0.5 + 0.5 * Math.sin(t * (6.5 + (i % 5) * 1.7) + i * 2.3);
+        const target = 0.12 + 0.88 * env * mid * (0.3 + 0.7 * n);
+        levels[i] += (target - levels[i]) * 0.3;
+        bars[i].style.transform = `scaleY(${levels[i].toFixed(3)})`;
+      }
+      raf = window.requestAnimationFrame(tick);
+    };
+
+    const syncWave = () => {
+      if (document.visibilityState !== "hidden" && !raf) {
+        raf = window.requestAnimationFrame(tick);
+      } else if (document.visibilityState === "hidden") {
+        stopWave();
+      }
+    };
 
     if (reduced) {
       bars.forEach((bar, i) => {
         bar.style.transform = `scaleY(${(0.3 + 0.4 * Math.abs(Math.sin(i * 1.3))).toFixed(2)})`;
       });
     } else if (typeof window.requestAnimationFrame === "function" && bars.length > 0) {
-      const tick = (now: number) => {
-        const t = (now - t0) / 1000;
-        const env = 0.18 + 0.82 * Math.pow(Math.abs(Math.sin(t * 2.4) * Math.sin(t * 3.9 + 1.2)), 0.55);
-        for (let i = 0; i < bars.length; i++) {
-          const mid = 1 - (Math.abs(i - (bars.length - 1) / 2) / (bars.length / 2)) * 0.5;
-          const n = 0.5 + 0.5 * Math.sin(t * (6.5 + (i % 5) * 1.7) + i * 2.3);
-          const target = 0.12 + 0.88 * env * mid * (0.3 + 0.7 * n);
-          levels[i] += (target - levels[i]) * 0.3;
-          bars[i].style.transform = `scaleY(${levels[i].toFixed(3)})`;
-        }
-        raf = window.requestAnimationFrame(tick);
-      };
-      raf = window.requestAnimationFrame(tick);
+      document.addEventListener("visibilitychange", syncWave);
+      syncWave();
     }
 
     return () => {
       window.clearInterval(clock);
       window.removeEventListener("keydown", onKeyDown);
-      if (raf) window.cancelAnimationFrame(raf);
+      document.removeEventListener("visibilitychange", syncWave);
+      stopWave();
     };
-  }, [recording]);
+  }, [recording, reduced]);
 
   return (
     <div className="ux u457" data-testid="lucian-voice-input">

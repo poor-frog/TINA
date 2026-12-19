@@ -591,7 +591,7 @@ export function PinTaskCard({
               {doneCount} of {totalCount}
             </span>
             <span className={styles.track} aria-hidden="true">
-              <span className={styles.bar} style={{ width: `${pct}%` }} />
+              <span className={styles.bar} style={{ transform: `translateX(${pct - 100}%)` }} />
             </span>
             <span className={styles.pct}>{pct}%</span>
           </div>

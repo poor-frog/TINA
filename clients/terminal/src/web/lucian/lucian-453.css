@@ -215,3 +215,16 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .u453-cv,
+  .u453-pn {
+    transition: none;
+  }
+  .u453-ls,
+  .u453-ln {
+    transform: none;
+    filter: none;
+    transition: opacity 200ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+}

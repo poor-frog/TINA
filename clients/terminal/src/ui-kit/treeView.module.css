@@ -1,0 +1,244 @@
+/* uiarc.dev TreeView adapted to TINA's dark & light theme tokens (.tina-web / html[data-theme="light"]). */
+
+.tree {
+  --tv-row-h: 36px;
+  --tv-row-gap: 2px;
+  --tv-border: var(--tw-line-soft, var(--line, rgba(255, 255, 255, 0.1)));
+  --tv-surface: var(--tw-card, var(--panel, #18191d));
+  --tv-hover: rgba(255, 255, 255, 0.055);
+  --tv-selected-bg: var(--tw-surface-teal, rgba(23, 107, 91, 0.22));
+  --tv-selected-ring: rgba(145, 215, 190, 0.24);
+  --tv-selected-fg: var(--tw-mint-bright, #b5e8d1);
+  --tv-fg: var(--tw-text, var(--t1, #f3f4f6));
+  --tv-fg-2: var(--tw-text-2, var(--t2, #d1d5db));
+  --tv-fg-3: var(--tw-text-3, var(--t3, #9ca3af));
+  --tv-fg-4: var(--tw-text-4, var(--t3, #71717a));
+  --tv-focus: var(--tw-mint, #91d7be);
+  --tv-branch: var(--tw-line-soft, rgba(255, 255, 255, 0.1));
+  --tv-folder: var(--tw-text-3, #9ca3af);
+  --tv-md: var(--tw-mint, #91d7be);
+  --tv-ts: #60a5fa;
+  --tv-css: #c084fc;
+  --tv-json: #fbbf24;
+
+  width: 100%;
+  max-width: 340px;
+  padding: 10px;
+  border: 1px solid var(--tv-border);
+  border-radius: 14px;
+  background: var(--tv-surface);
+  user-select: none;
+}
+
+.treeEmbedded {
+  max-width: none;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.treeCompact {
+  --tv-row-h: 32px;
+  --tv-row-gap: 2px;
+}
+
+.rowSlot {
+  overflow: hidden;
+}
+
+.row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: var(--tv-row-h);
+  margin-top: var(--tv-row-gap);
+  padding-right: 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--tv-fg-2);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 450;
+  letter-spacing: -0.005em;
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.row:active {
+  scale: 1;
+}
+
+.rowSlot:first-child .row {
+  margin-top: 0;
+}
+
+.rowFolder {
+  color: var(--tv-fg-3);
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.rowSelected {
+  color: var(--tv-selected-fg);
+  font-weight: 550;
+}
+
+.row:focus-visible {
+  outline: 2px solid var(--tv-focus);
+  outline-offset: -2px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .row:hover {
+    color: var(--tv-fg);
+  }
+
+  .row:hover:not(.rowSelected) {
+    background: var(--tv-hover);
+  }
+}
+
+.selection {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: 8px;
+  background: var(--tv-selected-bg);
+  box-shadow: inset 0 0 0 1px var(--tv-selected-ring);
+  pointer-events: none;
+}
+
+.branch {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--tv-branch);
+  pointer-events: none;
+  transform-origin: top center;
+}
+
+.chevron {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  color: var(--tv-fg-4);
+}
+
+.chevronSpacer {
+  position: relative;
+  z-index: 1;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+
+.icon {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  color: var(--tv-fg-3);
+}
+
+.rowSelected .icon {
+  color: var(--tv-selected-fg);
+}
+
+.iconFolder {
+  color: var(--tv-folder);
+}
+
+.iconMd {
+  color: var(--tv-md);
+}
+
+.iconTs {
+  color: var(--tv-ts);
+}
+
+.iconCss {
+  color: var(--tv-css);
+}
+
+.iconJson {
+  color: var(--tv-json);
+}
+
+.iconStack {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+}
+
+.iconStack > span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.label {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.badge {
+  position: relative;
+  z-index: 1;
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--tv-fg-4);
+  padding-left: 4px;
+}
+
+.rowSelected .badge {
+  color: var(--tv-selected-fg);
+  opacity: 0.85;
+}
+
+/* Light theme token polish */
+:global(html[data-theme="light"]) .tree {
+  --tv-hover: rgba(17, 24, 21, 0.055);
+  --tv-selected-bg: var(--tw-surface-teal, #e5f2ee);
+  --tv-selected-ring: rgba(23, 107, 91, 0.22);
+  --tv-selected-fg: var(--tw-mint-bright, #0f4c40);
+  --tv-branch: var(--tw-line, #dde3e0);
+  --tv-folder: #5b6963;
+  --tv-md: #146353;
+  --tv-ts: #2563eb;
+  --tv-css: #9333ea;
+  --tv-json: #b45309;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .row {
+    transition: none;
+  }
+}

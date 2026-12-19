@@ -2482,11 +2482,13 @@
   transition: border-color 140ms ease, background 140ms ease, transform 140ms ease, box-shadow 140ms ease;
 }
 
-.copilotStarterCard:hover:not(:disabled) {
-  border-color: rgba(145, 215, 190, 0.38);
-  background: var(--tw-raised);
-  transform: translateY(-1px);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
+@media (hover: hover) and (pointer: fine) {
+  .copilotStarterCard:hover:not(:disabled) {
+    border-color: rgba(145, 215, 190, 0.38);
+    background: var(--tw-raised);
+    transform: translateY(-1px);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22);
+  }
 }
 
 .copilotStarterCard:disabled {
@@ -2538,9 +2540,11 @@
   transition: transform 140ms ease, color 140ms ease;
 }
 
-.copilotStarterCard:hover:not(:disabled) .copilotStarterArrow {
-  transform: translateX(2px);
-  color: var(--tw-mint);
+@media (hover: hover) and (pointer: fine) {
+  .copilotStarterCard:hover:not(:disabled) .copilotStarterArrow {
+    transform: translateX(2px);
+    color: var(--tw-mint);
+  }
 }
 
 /* Active Thread & Messages */
@@ -2945,9 +2949,11 @@
   transition: background 120ms ease, transform 120ms ease, opacity 120ms ease;
 }
 
-.copilotSendBtn:hover:not(:disabled) {
-  background: var(--tw-teal-hover);
-  transform: translateY(-1px);
+@media (hover: hover) and (pointer: fine) {
+  .copilotSendBtn:hover:not(:disabled) {
+    background: var(--tw-teal-hover);
+    transform: translateY(-1px);
+  }
 }
 
 .copilotSendBtn:disabled {

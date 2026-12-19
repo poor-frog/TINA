@@ -30,29 +30,83 @@
   height: var(--h);
 }
 
+.u194 .waveOverlay {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
 .u194 .band {
   position: absolute;
-  left: var(--start, 20%);
-  width: var(--width, 45%);
+  inset: 0;
+  pointer-events: none;
+}
+
+.u194 .bandFill {
+  position: absolute;
+  inset: 0;
+  background: color-mix(in srgb, var(--ux-accent) 18%, transparent);
+  clip-path: inset(0 calc(100% - var(--end, 65%)) 0 var(--start, 20%));
+  transition: clip-path 160ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.u194 .bandStart,
+.u194 .bandEnd {
+  position: absolute;
+  inset: 0;
+  transition: transform 160ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.u194 .bandStart {
+  transform: translateX(var(--start, 20%));
+}
+
+.u194 .bandEnd {
+  transform: translateX(var(--end, 65%));
+}
+
+.u194 .bandStart::before,
+.u194 .bandEnd::before {
+  content: "";
+  position: absolute;
   top: 0;
   bottom: 0;
-  border-left: 2.5px solid var(--ux-accent);
-  border-right: 2.5px solid var(--ux-accent);
-  background: color-mix(in srgb, var(--ux-accent) 18%, transparent);
-  transition: left .18s var(--ux-ease), width .18s var(--ux-ease);
-  pointer-events: none;
+  width: 2.5px;
+  background: var(--ux-accent);
+}
+
+.u194 .bandStart::before {
+  left: 0;
+}
+
+.u194 .bandEnd::before {
+  left: -2.5px;
+}
+
+.u194[data-dragging="true"] .bandFill,
+.u194[data-dragging="true"] .bandStart,
+.u194[data-dragging="true"] .bandEnd {
+  transition: none;
 }
 
 .u194 .cursor {
   position: absolute;
-  left: var(--cursor, 20%);
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateX(var(--cursor, 20%));
+  transition: opacity 200ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.u194 .cursor::before {
+  content: "";
+  position: absolute;
+  left: 0;
   top: 0;
   bottom: 0;
   width: 2px;
   background: var(--ux-ink);
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity .2s;
 }
 
 .u194.playing .cursor {

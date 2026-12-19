@@ -59,6 +59,7 @@ import {
   type NewPageKind,
 } from "./knowledgeFriendly";
 import { MdxDoc } from "../ui-kit/MdxDoc";
+import { TreeView, type TreeNode as UiTreeNode } from "../ui-kit/TreeView";
 import {
   DocMetaContext,
   DocNavContext,
@@ -315,6 +316,24 @@ function extractHeadings(markdown: string): OutlineHeading[] {
     }
   }
   return headings;
+}
+
+function toRawUiTreeNodes(nodes: TreeNode[]): UiTreeNode[] {
+  return nodes.map((node) =>
+    node.isDir
+      ? {
+          id: node.path,
+          label: node.name,
+          title: node.path,
+          badge: node.children.length,
+          children: toRawUiTreeNodes(node.children),
+        }
+      : {
+          id: node.path,
+          label: node.name,
+          title: node.path,
+        },
+  );
 }
 
 function renderDiffLines(diff: string): ReactNode {
@@ -1186,24 +1205,40 @@ export function KnowledgeView({
   }, [userVisibleFiles]);
 
   const treeNodes = useMemo(() => buildTree(files), [files]);
+  const rawUiTreeNodes = useMemo(() => toRawUiTreeNodes(treeNodes), [treeNodes]);
+  const expandedDirIds = useMemo(() => [...expandedDirs], [expandedDirs]);
 
-  const toggleDir = (dirPath: string) => {
-    setExpandedDirs((prev) => {
-      const next = new Set(prev);
-      if (next.has(dirPath)) next.delete(dirPath);
-      else next.add(dirPath);
-      return next;
-    });
-  };
+  const handleExpandedDirsChange = useCallback((ids: string[]) => {
+    setExpandedDirs(new Set(ids));
+  }, []);
 
-  const toggleCategory = (cat: LibraryCategory) => {
-    setCollapsedCats((prev) => {
-      const next = new Set(prev);
-      if (next.has(cat)) next.delete(cat);
-      else next.add(cat);
-      return next;
-    });
-  };
+  useEffect(() => {
+    if (!selectedPath) return;
+    const cat = categorizePath(selectedPath);
+    if (cat !== "system") {
+      setCollapsedCats((prev) => {
+        if (!prev.has(cat)) return prev;
+        const next = new Set(prev);
+        next.delete(cat);
+        return next;
+      });
+    }
+    const segs = selectedPath.split("/").filter(Boolean);
+    if (segs.length > 1) {
+      setExpandedDirs((prev) => {
+        let changed = false;
+        const next = new Set(prev);
+        for (let k = 0; k < segs.length - 1; k++) {
+          const dir = segs.slice(0, k + 1).join("/");
+          if (!next.has(dir)) {
+            next.add(dir);
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }
+  }, [selectedPath]);
 
   const openPage = useCallback(
     (path: string, targetWsId?: string) => {
@@ -1850,45 +1885,6 @@ export function KnowledgeView({
     match?.scrollIntoView?.({ behavior: "smooth", block: "start" });
   };
 
-  const renderRawTree = (nodes: TreeNode[], depth = 0): ReactNode =>
-    nodes.map((node) => {
-      if (node.isDir) {
-        const isOpen = expandedDirs.has(node.path);
-        return (
-          <div key={node.path}>
-            <button
-              type="button"
-              className={styles.treeRow}
-              style={{ paddingLeft: 8 + depth * 14 }}
-              onClick={() => toggleDir(node.path)}
-              aria-expanded={isOpen}
-            >
-              <WebIcon name={isOpen ? "chevronDown" : "chevronRight"} size={12} />
-              <WebIcon name="folder" size={13} />
-              <span className={styles.treeLabel}>{node.name}</span>
-              <span className={styles.treeCount}>{node.children.length}</span>
-            </button>
-            {isOpen && renderRawTree(node.children, depth + 1)}
-          </div>
-        );
-      }
-      const isSelected = selectedPath === node.path && activeTab === "documents";
-      return (
-        <button
-          key={node.path}
-          type="button"
-          className={`${styles.treeRow} ${isSelected ? styles.treeRowActive : ""}`}
-          style={{ paddingLeft: 22 + depth * 14 }}
-          onClick={() => openPage(node.path)}
-        >
-          <WebIcon name="fileText" size={13} />
-          <span className={styles.treeLabel} title={node.path}>
-            {node.name}
-          </span>
-        </button>
-      );
-    });
-
   const isSearching = searchQuery.trim().length > 0;
   const openPageCategory = selectedPath ? CATEGORY_BY_ID[categorizePath(selectedPath)] : null;
   const openPageTitle = selectedPath ? parsedDoc?.displayTitle || friendlyPageTitle(selectedPath) : null;
@@ -1965,6 +1961,50 @@ export function KnowledgeView({
     if (meeting && answer) return meetingTitles.get(meeting) || "Meeting note";
     return friendlyPageTitle(path);
   }, [selectedPath, parsedDoc, featuredPath, featuredContent, meetingTitles]);
+
+  const categoryTreeNodes = useMemo<UiTreeNode[]>(
+    () =>
+      groupedLibrary.map(({ meta, items }) => ({
+        id: `cat:${meta.id}`,
+        label: meta.label,
+        badge: items.length,
+        icon: <WebIcon name={meta.icon} size={13} />,
+        children: items.map((path) => ({
+          id: path,
+          label: libraryPageTitle(path),
+          icon: <WebIcon name={meta.icon} size={13} />,
+        })),
+      })),
+    [groupedLibrary, libraryPageTitle],
+  );
+
+  const expandedCategoryIds = useMemo(
+    () => groupedLibrary.filter(({ meta }) => !collapsedCats.has(meta.id)).map(({ meta }) => `cat:${meta.id}`),
+    [groupedLibrary, collapsedCats],
+  );
+
+  const handleExpandedCategoriesChange = useCallback(
+    (nextExpanded: string[]) => {
+      const openSet = new Set(nextExpanded);
+      setCollapsedCats((prev) => {
+        const next = new Set(prev);
+        for (const { meta } of groupedLibrary) {
+          if (openSet.has(`cat:${meta.id}`)) next.delete(meta.id);
+          else next.add(meta.id);
+        }
+        return next;
+      });
+    },
+    [groupedLibrary],
+  );
+
+  const handleTreeSelect = useCallback(
+    (node: UiTreeNode) => {
+      if (node.children) return;
+      openPage(node.id);
+    },
+    [openPage],
+  );
   const query = searchQuery.trim().toLocaleLowerCase();
   const matchingPaths = useMemo(() => query ? userVisibleFiles.filter((path) =>
     (path + " " + libraryPageTitle(path)).toLocaleLowerCase().includes(query),
@@ -2499,48 +2539,36 @@ export function KnowledgeView({
                     <span>Raw files ({files.length})</span>
                     <span className={styles.devPill}>Dev</span>
                   </div>
-                  {treeNodes.length ? (
-                    renderRawTree(treeNodes)
+                  {rawUiTreeNodes.length ? (
+                    <TreeView
+                      key="dev-file-tree"
+                      nodes={rawUiTreeNodes}
+                      expandedIds={expandedDirIds}
+                      onExpandedChange={handleExpandedDirsChange}
+                      selectedId={activeTab === "documents" ? selectedPath : null}
+                      onSelect={handleTreeSelect}
+                      embedded
+                      compact
+                      aria-label="Raw workspace files"
+                    />
                   ) : (
                     <p className={styles.cardSub} style={{ padding: "8px 6px" }}>
                       No files in this space.
                     </p>
                   )}
                 </>
-              ) : groupedLibrary.length > 0 ? (
-                groupedLibrary.map(({ meta, items }) => {
-                  const collapsed = collapsedCats.has(meta.id);
-                  return (
-                    <div key={meta.id} className={styles.catGroup}>
-                      <button
-                        type="button"
-                        className={styles.catHeader}
-                        aria-expanded={!collapsed}
-                        onClick={() => toggleCategory(meta.id)}
-                      >
-                        <WebIcon name={collapsed ? "chevronRight" : "chevronDown"} size={11} />
-                        <span className={styles.treeLabel}>{meta.label}</span>
-                        <span className={styles.treeCount}>{items.length}</span>
-                      </button>
-                      {!collapsed &&
-                        items.map((path) => {
-                          const isSelected = selectedPath === path && activeTab === "documents";
-                          return (
-                            <button
-                              key={path}
-                              type="button"
-                              className={`${styles.treeRow} ${isSelected ? styles.treeRowActive : ""}`}
-                              style={{ paddingLeft: 18 }}
-                              onClick={() => openPage(path)}
-                            >
-                              <WebIcon name={meta.icon} size={13} />
-                              <span className={styles.treeLabel}>{libraryPageTitle(path)}</span>
-                            </button>
-                          );
-                        })}
-                    </div>
-                  );
-                })
+              ) : categoryTreeNodes.length > 0 ? (
+                <TreeView
+                  key="library-category-tree"
+                  nodes={categoryTreeNodes}
+                  expandedIds={expandedCategoryIds}
+                  onExpandedChange={handleExpandedCategoriesChange}
+                  selectedId={activeTab === "documents" ? selectedPath : null}
+                  onSelect={handleTreeSelect}
+                  embedded
+                  compact
+                  aria-label="Knowledge library"
+                />
               ) : (
                 <p className={styles.cardSub} style={{ padding: "10px 8px" }}>
                   No pages yet. Click “New page” to get started.

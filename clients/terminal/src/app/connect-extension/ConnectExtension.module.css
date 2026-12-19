@@ -101,10 +101,12 @@
   font: 500 var(--ui-type-label)/1.4 var(--connect-google-font);
   transition: transform .5s var(--connect-google-ease), box-shadow .3s ease;
 }
-.google:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--google-ink) 6%, var(--google-surface));
-  transform: translateY(-2px);
-  box-shadow: 0 8px 18px -8px var(--connect-shadow);
+@media (hover: hover) and (pointer: fine) {
+  .google:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--google-ink) 6%, var(--google-surface));
+    transform: translateY(-2px);
+    box-shadow: 0 8px 18px -8px var(--connect-shadow);
+  }
 }
 .google:active:not(:disabled) { transform: scale(.95, .92); transition-duration: .12s, .2s; }
 

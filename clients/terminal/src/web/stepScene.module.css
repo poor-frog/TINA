@@ -51,9 +51,14 @@
   transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.stage1:hover .s1Box,
 .stage1.boosted .s1Box {
   transform: scale(1.015, 0.985);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .stage1:hover .s1Box {
+    transform: translateY(-2px);
+  }
 }
 
 .s1CardRig {

@@ -19,7 +19,7 @@
   border-radius: 50%;
   background: none;
   cursor: pointer;
-  transition: transform .5s cubic-bezier(.34, 1.6, .5, 1);
+  transition: transform 140ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .u458 .u458-b:focus-visible {
@@ -28,7 +28,7 @@
 }
 
 .u458-b:active {
-  transform: scale(.95);
+  transform: scale(.97);
 }
 
 .u458-b > span {
@@ -47,7 +47,6 @@
     transparent
   );
   filter: blur(6px);
-  will-change: transform, opacity;
 }
 
 .u458-rp {
@@ -98,7 +97,6 @@
     inset 0 -6px 12px rgba(6, 28, 24, .52),
     inset 0 4px 8px rgba(255, 255, 255, .28),
     0 10px 22px -10px rgba(23, 107, 91, .75);
-  will-change: transform;
 }
 
 .u458-o i {
@@ -111,7 +109,6 @@
   border-radius: 50%;
   filter: blur(7px);
   opacity: .84;
-  will-change: transform;
 }
 
 .u458-o i:nth-child(1) {
@@ -177,4 +174,20 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .u458-b {
+    transition: none;
+  }
+  .u458-rp {
+    transition: opacity 200ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+  .u458-rp i {
+    animation: none;
+  }
+  .u458[data-s="listen"] .u458-rp i:first-child {
+    opacity: .55;
+    transform: scale(1.18);
+  }
 }

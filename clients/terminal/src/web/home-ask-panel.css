@@ -115,9 +115,13 @@
   --arch-y: 0px;
   --deck-dx: 0px;
 }
-.tina-web-ask[data-home-panel] .tina-web-ask-starter-card:hover,
 .tina-web-ask[data-home-panel] .tina-web-ask-starter-card:focus-visible {
-  transform: translateY(-3px);
+  transform: translateY(-2px);
+}
+@media (hover: hover) and (pointer: fine) {
+  .tina-web-ask[data-home-panel] .tina-web-ask-starter-card:hover {
+    transform: translateY(-2px);
+  }
 }
 .tina-web-ask[data-home-panel] .tina-web-ask-starter-copy { padding: 11px 12px 10px; gap: 2px; }
 .tina-web-ask[data-home-panel] .tina-web-ask-starter-copy strong { font-size: 13px; }

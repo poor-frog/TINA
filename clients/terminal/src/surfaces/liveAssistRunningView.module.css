@@ -505,3 +505,10 @@
     justify-content: flex-start;
   }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .actionBtn,
+  .iconBtn {
+    transition: none;
+  }
+}

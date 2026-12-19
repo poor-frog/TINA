@@ -195,7 +195,10 @@ export function ContextUsageMeter({
         <span className={styles.popPct}>{metrics.percentLabel}</span>
       </div>
       <div className={styles.barTrack} aria-hidden="true">
-        <div className={styles.barFill} style={{ width: `${Math.max(2, Math.round(metrics.ratio * 100))}%` }} />
+        <div
+          className={styles.barFill}
+          style={{ transform: `translateX(${Math.max(2, Math.round(metrics.ratio * 100)) - 100}%)` }}
+        />
       </div>
       <div className={styles.capacity}>
         {formatCompactTokens(metrics.usedTokens)} / {formatCompactTokens(metrics.maxTokens)} tokens

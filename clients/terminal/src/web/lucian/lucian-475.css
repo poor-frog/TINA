@@ -36,10 +36,10 @@
     0 2px 4px -2px var(--ux-shadow),
     0 12px 26px -14px var(--ux-shadow-strong);
   transition:
-    width .5s cubic-bezier(.34, 1.3, .5, 1),
-    height .46s cubic-bezier(.4, 0, .25, 1.1),
-    border-radius .45s var(--ux-ease),
-    box-shadow .4s var(--ux-ease);
+    width 240ms cubic-bezier(0.215, 0.61, 0.355, 1),
+    height 240ms cubic-bezier(0.215, 0.61, 0.355, 1),
+    border-radius 220ms cubic-bezier(0.215, 0.61, 0.355, 1),
+    box-shadow 200ms cubic-bezier(0.25, 0.1, 0.25, 1);
 }
 
 .u475-inline.is-left .u475-sh {
@@ -67,10 +67,10 @@ html[data-theme="light"] .u475-sh {
     0 4px 8px -4px var(--ux-shadow),
     0 30px 50px -24px var(--ux-shadow-strong);
   transition:
-    width .52s cubic-bezier(.32, 1.32, .5, 1),
-    height .56s cubic-bezier(.32, 1.25, .5, 1),
-    border-radius .45s var(--ux-ease),
-    box-shadow .4s var(--ux-ease);
+    width 240ms cubic-bezier(0.215, 0.61, 0.355, 1),
+    height 260ms cubic-bezier(0.215, 0.61, 0.355, 1),
+    border-radius 220ms cubic-bezier(0.215, 0.61, 0.355, 1),
+    box-shadow 200ms cubic-bezier(0.25, 0.1, 0.25, 1);
 }
 
 .u475-tg {
@@ -293,10 +293,9 @@ html[data-theme="light"] .u475-hl {
   transform: none;
   filter: none;
   transition:
-    opacity .3s var(--ux-ease),
-    transform .5s cubic-bezier(.34, 1.5, .5, 1),
-    filter .3s var(--ux-ease);
-  transition-delay: calc(var(--u475-i, 0) * 45ms + 110ms);
+    opacity 200ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 220ms cubic-bezier(0.215, 0.61, 0.355, 1),
+    filter 200ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .u475-it:focus-visible {
@@ -313,12 +312,17 @@ html[data-theme="light"] .u475-hl {
   border-radius: 8px;
   background: color-mix(in srgb, var(--u475-c, var(--ux-accent)) 15%, transparent);
   color: var(--u475-c, var(--ux-accent));
-  transition: transform .45s cubic-bezier(.34, 1.8, .5, 1);
+  transition: background-color 200ms cubic-bezier(0.25, 0.1, 0.25, 1);
 }
 
-.u475-it:hover i,
+@media (hover: hover) and (pointer: fine) {
+  .u475-it:hover i {
+    background: color-mix(in srgb, var(--u475-c, var(--ux-accent)) 24%, transparent);
+  }
+}
+
 .u475-it:focus-visible i {
-  transform: scale(1.1) rotate(-6deg);
+  background: color-mix(in srgb, var(--u475-c, var(--ux-accent)) 24%, transparent);
 }
 
 .u475-it[data-tone="blue"] {

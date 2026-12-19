@@ -56,13 +56,15 @@ html[data-theme="light"] .u401-b {
   transition: opacity .2s;
 }
 
-.u401-b:hover:not(:disabled) {
-  transform: translateY(-1.5px);
-  box-shadow: 0 1px 2px var(--u401-sh), 0 8px 18px -8px var(--u401-sh);
-}
+@media (hover: hover) and (pointer: fine) {
+  .u401-b:hover:not(:disabled) {
+    transform: translateY(-1.5px);
+    box-shadow: 0 1px 2px var(--u401-sh), 0 8px 18px -8px var(--u401-sh);
+  }
 
-.u401-b:hover:not(:disabled)::after {
-  opacity: .06;
+  .u401-b:hover:not(:disabled)::after {
+    opacity: .06;
+  }
 }
 
 .u401-b:active:not(:disabled) {

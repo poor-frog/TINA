@@ -334,7 +334,7 @@ export function Wikilink({ title }: { title: string }) {
   return (
     <span title={label}
       onClick={() => { if (target) openEntity({ path: target.path, slug: target.slug }); else openEntity({ wikilink: title }); }}
-      onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
+      onMouseEnter={() => { if (canHoverPointer()) setHover(true); }} onMouseLeave={() => setHover(false)}
       style={{ display: "inline-flex", alignItems: "center", gap: 5, verticalAlign: "baseline",
         maxWidth: "100%", boxSizing: "border-box",
         background: hover ? c.bg : "var(--panel2)",
@@ -345,6 +345,11 @@ export function Wikilink({ title }: { title: string }) {
       <span style={labelStyle}>{label}</span>
     </span>
   );
+}
+
+function canHoverPointer(): boolean {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return true;
+  return !window.matchMedia("(hover: none)").matches;
 }
 
 export type DocLinkKind = "meeting" | "person" | "task" | "org" | "doc";
@@ -498,7 +503,7 @@ export function Card({ title, icon, href, children }: { title?: string; icon?: s
     else if (isInternalHref(href)) openEntity({ path: href.startsWith("/") ? href : normalizeDocPath(href.replace(/^\.\//, ""), meta.path) });
   };
   return (
-    <div onClick={clickable ? open : undefined} onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
+    <div onClick={clickable ? open : undefined} onMouseEnter={() => { if (canHoverPointer()) setHover(true); }} onMouseLeave={() => setHover(false)}
       style={{ border: `1px solid ${hover && clickable ? "var(--line2)" : "var(--line)"}`, borderRadius: 10, background: hover && clickable ? "var(--panel2)" : "var(--panel)", padding: "12px 14px", cursor: clickable ? "pointer" : undefined, minWidth: 0 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: children ? 6 : 0 }}>
         {icon && <span style={{ color: "var(--blue)" }}><Icon name={icon} size={14} /></span>}
