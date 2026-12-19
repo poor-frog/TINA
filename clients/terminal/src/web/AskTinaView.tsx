@@ -23,7 +23,7 @@ import { MessageBranchNav } from "./MessageBranchNav";
 import { PromptQueueBar, type QueuedAskPrompt } from "./PromptQueueBar";
 import { SourcesBar } from "./SourcesBar";
 import { ContextUsageMeter } from "./ContextUsageMeter";
-import { WorkspaceCommitCard, extractCommittedFiles } from "./WorkspaceCommitCard";
+import { WorkspaceCommitCard, extractCommittedFiles, isCommitCoveredByGenUiCards } from "./WorkspaceCommitCard";
 import { LucianThinkingText } from "./lucian/LucianThinkingText";
 import { LucianToolApprovalCard } from "./lucian/LucianToolApprovalCard";
 import { LucianVoiceInputButton } from "./lucian/LucianVoiceInputButton";
@@ -2733,7 +2733,7 @@ export function AskTinaView({
                           <ToolStepGenUiCards toolSteps={msg.toolSteps} />
                         )}
 
-                        {msg.commit && (
+                        {msg.commit && !isCommitCoveredByGenUiCards(msg.toolSteps) && (
                           <WorkspaceCommitCard
                             key={msg.commit}
                             commit={msg.commit}

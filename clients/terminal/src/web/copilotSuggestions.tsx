@@ -13,7 +13,14 @@ export interface TinaFollowUpSuggestion {
   message: string;
 }
 
+export type FollowUpLang = "en" | "vi";
+
 const FOLLOWUP_STRIP_RE = /[\x00-\x1f\x7f\u0085\u2028\u2029"`'\\]+/g;
+const VI_UNIQUE_WORD_RE = /\b[\p{L}]*[ăằắặẳẵầấậẩẫềếệểễồốộổỗơờớợởỡưừứựửữđạảẹẻẽịỉĩọỏụủũỵỷỹ][\p{L}]*\b/giu;
+const VI_FUNCTION_WORDS_RE =
+  /(?:^|[^\p{L}\p{N}_])(?:tôi|bạn|của|không|được|này|những|các|với|là|và|có|đã|đang|sẽ|hãy|giúp|tìm|tóm\s+tắt|cuộc\s+họp|liệt\s+kê|công\s+việc|tài\s+liệu)(?=$|[^\p{L}\p{N}_])/iu;
+const EXPLICIT_ENGLISH_REQ_RE =
+  /bằng tiếng anh|trả lời tiếng anh|dịch sang tiếng anh|\bin english\b|reply in english|answer in english/i;
 
 function cleanFollowUpText(raw: string, maxLen = 80): string {
   return raw
@@ -23,6 +30,31 @@ function cleanFollowUpText(raw: string, maxLen = 80): string {
     .replace(/^\/+/, "")
     .slice(0, maxLen)
     .trim();
+}
+
+function stripContextPrefix(raw: string): string {
+  const sentinel = "<!--tina:user-input-below-->";
+  const idx = raw.lastIndexOf(sentinel);
+  const body = idx >= 0 ? raw.slice(idx + sentinel.length) : raw;
+  return body.replace(/^(?:\[[^\]]+\]\s*\n)+/, "").trim();
+}
+
+/** Detect whether the active conversation should use Vietnamese follow-up pills & prompts
+ *  (mirrors backend `prefers_vietnamese_reply` based on the latest user message). */
+export function detectFollowUpLang(
+  messages: ReadonlyArray<{ role: string; text?: string }>,
+): FollowUpLang {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const msg = messages[i];
+    if (!msg || msg.role !== "user") continue;
+    const text = stripContextPrefix(msg.text || "");
+    if (!text) continue;
+    if (EXPLICIT_ENGLISH_REQ_RE.test(text)) return "en";
+    if (VI_FUNCTION_WORDS_RE.test(text)) return "vi";
+    const uniqueMatches = text.match(VI_UNIQUE_WORD_RE);
+    return uniqueMatches && uniqueMatches.length >= 2 ? "vi" : "en";
+  }
+  return "en";
 }
 
 /** Find the most recent valid GenUI tool payload on the LATEST assistant message in the thread.
@@ -50,59 +82,112 @@ export function extractLastToolUiPayload(
 export function buildFollowUpSuggestions(opts: {
   lastPayload: ToolUiPayload | null;
   isReadOnly?: boolean;
+  lang?: FollowUpLang;
 }): TinaFollowUpSuggestion[] {
-  const { lastPayload, isReadOnly = false } = opts;
+  const { lastPayload, isReadOnly = false, lang = "en" } = opts;
   if (!lastPayload) return [];
+  const vi = lang === "vi";
 
   switch (lastPayload.kind) {
     case "meeting_list": {
       const out: TinaFollowUpSuggestion[] = [];
       const first = lastPayload.items[0];
       if (first) {
-        out.push({
-          title: `Summarize #${first.meeting_id}`,
-          message: `Summarize meeting #${first.meeting_id} with key decisions and action items.`,
-        });
+        out.push(
+          vi
+            ? {
+                title: `Tóm tắt #${first.meeting_id}`,
+                message: `Tóm tắt cuộc họp #${first.meeting_id} gồm các quyết định và mục hành động.`,
+              }
+            : {
+                title: `Summarize #${first.meeting_id}`,
+                message: `Summarize meeting #${first.meeting_id} with key decisions and action items.`,
+              },
+        );
       }
-      out.push({ title: "Show open tasks", message: "List my open tasks." });
-      out.push({ title: "Open Meetings", message: "Open the Meetings view." });
+      out.push(
+        vi
+          ? { title: "Xem task đang mở", message: "Liệt kê các công việc đang mở của tôi." }
+          : { title: "Show open tasks", message: "List my open tasks." },
+      );
+      out.push(
+        vi
+          ? { title: "Mở Cuộc họp", message: "Mở màn hình Meetings." }
+          : { title: "Open Meetings", message: "Open the Meetings view." },
+      );
       return out.slice(0, 3);
     }
     case "meeting_action_items": {
       const out: TinaFollowUpSuggestion[] = [];
       if (!isReadOnly && (!lastPayload.shared || Boolean(lastPayload.workspace_id))) {
-        out.push({
-          title: "Preview task sync",
-          message: `Preview syncing action items from meeting #${lastPayload.meeting_id} as tasks.`,
-        });
+        out.push(
+          vi
+            ? {
+                title: "Xem trước đồng bộ task",
+                message: `Xem trước việc đồng bộ các mục hành động từ cuộc họp #${lastPayload.meeting_id} thành task.`,
+              }
+            : {
+                title: "Preview task sync",
+                message: `Preview syncing action items from meeting #${lastPayload.meeting_id} as tasks.`,
+              },
+        );
       }
-      out.push({ title: "Show open tasks", message: "List my open tasks." });
-      out.push({ title: "Open Tasks", message: "Open the Tasks view." });
+      out.push(
+        vi
+          ? { title: "Xem task đang mở", message: "Liệt kê các công việc đang mở của tôi." }
+          : { title: "Show open tasks", message: "List my open tasks." },
+      );
+      out.push(
+        vi
+          ? { title: "Mở Tasks", message: "Mở màn hình Tasks." }
+          : { title: "Open Tasks", message: "Open the Tasks view." },
+      );
       return out.slice(0, 3);
     }
     case "meeting_sync_result":
-      return [
-        { title: "Show open tasks", message: "List my open tasks." },
-        { title: "Open Tasks", message: "Open the Tasks view." },
-      ];
+      return vi
+        ? [
+            { title: "Xem task đang mở", message: "Liệt kê các công việc đang mở của tôi." },
+            { title: "Mở Tasks", message: "Mở màn hình Tasks." },
+          ]
+        : [
+            { title: "Show open tasks", message: "List my open tasks." },
+            { title: "Open Tasks", message: "Open the Tasks view." },
+          ];
     case "task_list":
     case "task_mutation":
-      return [
-        { title: "Show overdue tasks", message: "List my overdue tasks." },
-        { title: "Open Tasks", message: "Open the Tasks view." },
-      ];
+      return vi
+        ? [
+            { title: "Task quá hạn", message: "Liệt kê các công việc quá hạn của tôi." },
+            { title: "Mở Tasks", message: "Mở màn hình Tasks." },
+          ]
+        : [
+            { title: "Show overdue tasks", message: "List my overdue tasks." },
+            { title: "Open Tasks", message: "Open the Tasks view." },
+          ];
     case "entity_list": {
       const out: TinaFollowUpSuggestion[] = [];
       const first = lastPayload.items[0];
       const safeTitle = first ? cleanFollowUpText(first.title, 80) : "";
       if (safeTitle) {
         const shortTitle = safeTitle.length > 26 ? `${safeTitle.slice(0, 25)}…` : safeTitle;
-        out.push({
-          title: `Backlinks · ${shortTitle}`,
-          message: `Show backlinks referencing ${safeTitle}.`,
-        });
+        out.push(
+          vi
+            ? {
+                title: `Backlinks · ${shortTitle}`,
+                message: `Tìm các tài liệu liên kết tới ${safeTitle}.`,
+              }
+            : {
+                title: `Backlinks · ${shortTitle}`,
+                message: `Show backlinks referencing ${safeTitle}.`,
+              },
+        );
       }
-      out.push({ title: "Open Knowledge Hub", message: "Open Knowledge Hub." });
+      out.push(
+        vi
+          ? { title: "Mở Tri thức", message: "Mở Knowledge Hub." }
+          : { title: "Open Knowledge Hub", message: "Open Knowledge Hub." },
+      );
       return out.slice(0, 3);
     }
     case "backlink_list": {
@@ -110,33 +195,59 @@ export function buildFollowUpSuggestions(opts: {
       return [
         ...(safeTarget
           ? [
-              {
-                title: "List related entities",
-                message: `List Knowledge entities related to ${safeTarget}.`,
-              },
+              vi
+                ? {
+                    title: "Thực thể liên quan",
+                    message: `Liệt kê các thực thể liên quan tới ${safeTarget}.`,
+                  }
+                : {
+                    title: "List related entities",
+                    message: `List Knowledge entities related to ${safeTarget}.`,
+                  },
             ]
           : []),
-        { title: "Open Knowledge Hub", message: "Open Knowledge Hub." },
+        vi
+          ? { title: "Mở Tri thức", message: "Mở Knowledge Hub." }
+          : { title: "Open Knowledge Hub", message: "Open Knowledge Hub." },
       ];
     }
     case "transcript_window":
-      return [
-        {
-          title: `Summary for #${lastPayload.meeting_id}`,
-          message: `Get the summary and action items for meeting #${lastPayload.meeting_id}.`,
-        },
-        { title: "Show open tasks", message: "List my open tasks." },
-      ];
+      return vi
+        ? [
+            {
+              title: `Tóm tắt #${lastPayload.meeting_id}`,
+              message: `Lấy tóm tắt và mục hành động của cuộc họp #${lastPayload.meeting_id}.`,
+            },
+            { title: "Xem task đang mở", message: "Liệt kê các công việc đang mở của tôi." },
+          ]
+        : [
+            {
+              title: `Summary for #${lastPayload.meeting_id}`,
+              message: `Get the summary and action items for meeting #${lastPayload.meeting_id}.`,
+            },
+            { title: "Show open tasks", message: "List my open tasks." },
+          ];
     case "transcript_hits": {
       const out: TinaFollowUpSuggestion[] = [];
       const firstMid = lastPayload.hits[0]?.meeting_id;
       if (firstMid) {
-        out.push({
-          title: `Summary for #${firstMid}`,
-          message: `Get the summary and action items for meeting #${firstMid}.`,
-        });
+        out.push(
+          vi
+            ? {
+                title: `Tóm tắt #${firstMid}`,
+                message: `Lấy tóm tắt và mục hành động của cuộc họp #${firstMid}.`,
+              }
+            : {
+                title: `Summary for #${firstMid}`,
+                message: `Get the summary and action items for meeting #${firstMid}.`,
+              },
+        );
       }
-      out.push({ title: "Show open tasks", message: "List my open tasks." });
+      out.push(
+        vi
+          ? { title: "Xem task đang mở", message: "Liệt kê các công việc đang mở của tôi." }
+          : { title: "Show open tasks", message: "List my open tasks." },
+      );
       return out.slice(0, 3);
     }
     case "ui_navigation":
@@ -237,7 +348,7 @@ export function CopilotFollowUpBar({
   variant = "default",
   onSelect,
 }: {
-  messages: ReadonlyArray<{ role: string; toolSteps?: ToolStepRecord[] }>;
+  messages: ReadonlyArray<{ role: string; text?: string; toolSteps?: ToolStepRecord[] }>;
   active?: boolean;
   disabled?: boolean;
   isReadOnly?: boolean;
@@ -246,9 +357,10 @@ export function CopilotFollowUpBar({
 }) {
   const ctx = useOptionalCopilotKit();
   const lastPayload = useMemo(() => extractLastToolUiPayload(messages), [messages]);
+  const lang = useMemo(() => detectFollowUpLang(messages), [messages]);
   const suggestions = useMemo(
-    () => buildFollowUpSuggestions({ lastPayload, isReadOnly }),
-    [lastPayload, isReadOnly],
+    () => buildFollowUpSuggestions({ lastPayload, isReadOnly, lang }),
+    [lastPayload, isReadOnly, lang],
   );
   if (!active || disabled || suggestions.length === 0) return null;
   if (ctx) {

@@ -5240,9 +5240,12 @@ html[data-theme="light"] .tina-web-row-menu-item:hover:not(:disabled) {
   transition: opacity 130ms ease;
 }
 
+.tina-web-msg.agent.latest .tina-web-msg-actions {
+  opacity: 0.68;
+}
+
 .tina-web-msg.agent:hover .tina-web-msg-actions,
 .tina-web-msg.agent:focus-within .tina-web-msg-actions,
-.tina-web-msg.agent.latest .tina-web-msg-actions,
 .tina-web-msg-actions.has-branches {
   opacity: 1;
 }

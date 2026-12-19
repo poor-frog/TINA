@@ -36,6 +36,33 @@ import { emitWebToast } from "./lucian/webToast";
 import styles from "./ToolResultCards.module.css";
 
 const EPOCH_MS_THRESHOLD = 1_000_000_000_000;
+const DEFAULT_VISIBLE_ROWS = 5;
+const DEFAULT_VISIBLE_CHIPS = 8;
+
+function CardExpandToggle({
+  total,
+  limit,
+  expanded,
+  onToggle,
+}: {
+  total: number;
+  limit: number;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  if (total <= limit) return null;
+  return (
+    <button
+      type="button"
+      className={styles.expandToggle}
+      aria-expanded={expanded}
+      onClick={onToggle}
+    >
+      <span>{expanded ? "Show less" : `Show all (${total})`}</span>
+      <WebIcon name={expanded ? "chevronUp" : "chevronDown"} size={12} />
+    </button>
+  );
+}
 
 function formatMoment(ms?: number): string {
   if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return "";
@@ -240,6 +267,15 @@ export function TranscriptExcerptCard({
 }: {
   payload: UiTranscriptWindowPayload | UiTranscriptHitsPayload;
 }) {
+  const [expanded, setExpanded] = useState(false);
+  const payloadKey = useMemo(() => JSON.stringify(payload), [payload]);
+  const prevKeyRef = useRef(payloadKey);
+  useEffect(() => {
+    if (prevKeyRef.current === payloadKey) return;
+    prevKeyRef.current = payloadKey;
+    setExpanded(false);
+  }, [payloadKey]);
+
   const isWindow = payload.kind === "transcript_window";
   const matchQuery = isWindow ? undefined : payload.query;
   const rows = isWindow
@@ -261,6 +297,7 @@ export function TranscriptExcerptCard({
         startMs: h.start_ms,
         text: h.text,
       }));
+  const visibleRows = expanded ? rows : rows.slice(0, DEFAULT_VISIBLE_ROWS);
 
   const headerText = isWindow
     ? payload.title
@@ -283,7 +320,7 @@ export function TranscriptExcerptCard({
         </span>
       </header>
       <div className={styles.list}>
-        {rows.map((row) => {
+        {visibleRows.map((row) => {
           const ts = formatMoment(row.startMs);
           const avatar = speakerAvatarMeta(row.speaker);
           return (
@@ -323,6 +360,12 @@ export function TranscriptExcerptCard({
           );
         })}
       </div>
+      <CardExpandToggle
+        total={rows.length}
+        limit={DEFAULT_VISIBLE_ROWS}
+        expanded={expanded}
+        onToggle={() => setExpanded((e) => !e)}
+      />
       {payload.truncated && (
         <div className={styles.footer}>
           <span>Showing first {rows.length} excerpts (more available in meeting transcript).</span>
@@ -346,6 +389,7 @@ export function TaskListCard({
   });
   const [busyByKey, setBusyByKey] = useState<Record<string, boolean>>({});
   const [deletedByKey, setDeletedByKey] = useState<Record<string, boolean>>({});
+  const [expanded, setExpanded] = useState(false);
   const busyRef = useRef<Set<string>>(new Set());
   const payloadKey = useMemo(() => JSON.stringify(payload), [payload]);
   const prevPayloadKeyRef = useRef(payloadKey);
@@ -359,6 +403,7 @@ export function TaskListCard({
     for (const it of latestPayloadRef.current.items) next[`${it.workspace}:${it.path}`] = it.done;
     setDoneByKey(next);
     setDeletedByKey({});
+    setExpanded(false);
   }, [payloadKey]);
 
   // Bidirectional cross-card sync: keep checkboxes aligned when another card or TasksView toggles a task.
@@ -480,64 +525,72 @@ export function TaskListCard({
           <span>No matching tasks found.</span>
         </div>
       ) : (
-        <div className={styles.list}>
-          {payload.items.map((item) => {
-            const key = `${item.workspace}:${item.path}`;
-            const isDone = doneByKey[key] ?? item.done;
-            const isBusy = Boolean(busyByKey[key]);
-            const isDeleted = Boolean(deletedByKey[key]);
-            const showOverdue = Boolean(item.overdue && !isDone);
-            return (
-              <div key={key} className={`${styles.row} ${isDeleted ? styles.rowMuted : ""}`}>
-                <input
-                  type="checkbox"
-                  className={styles.checkbox}
-                  checked={isDone}
-                  disabled={isBusy || isDeleted}
-                  aria-label={`Mark "${item.title}" as ${isDone ? "open" : "done"}`}
-                  onChange={() => void toggleTask(item)}
-                />
-                <div className={styles.rowMain}>
-                  <button
-                    type="button"
-                    className={`${styles.linkBtn} ${isDone ? styles.doneText : ""}`}
-                    disabled={isDeleted}
-                    onClick={() => openWorkspaceEntity(item.path, item.workspace)}
-                  >
-                    {item.title}
-                  </button>
-                  {(isDeleted || item.priority || item.assignee || item.due || showOverdue || (payload.workspace === "*" && item.workspace)) && (
-                    <div className={styles.rowMeta}>
-                      {isDeleted && <span className={`${styles.badge} ${styles.badgeMuted}`}>Deleted</span>}
-                      {item.priority && (
-                        <span className={priorityBadgeClass(item.priority)}>
-                          <span className={styles.priorityDot} aria-hidden="true" />
-                          <span>{item.priority}</span>
-                        </span>
-                      )}
-                      {item.assignee && (
-                        <span className={styles.metaItem}>
-                          <WebIcon name="user" size={11} />
-                          <span>{item.assignee}</span>
-                        </span>
-                      )}
-                      {item.due && (
-                        <span className={`${styles.metaItem} ${showOverdue ? styles.metaDanger : ""}`}>
-                          <WebIcon name="clock" size={11} />
-                          <span>Due {item.due}</span>
-                        </span>
-                      )}
-                      {showOverdue && <span className={`${styles.badge} ${styles.badgeDanger}`}>Overdue</span>}
-                      {payload.workspace === "*" && item.workspace && (
-                        <span className={`${styles.badge} ${styles.badgeMuted}`}>{item.workspace}</span>
-                      )}
-                    </div>
-                  )}
+        <>
+          <div className={styles.list}>
+            {(expanded ? payload.items : payload.items.slice(0, DEFAULT_VISIBLE_ROWS)).map((item) => {
+              const key = `${item.workspace}:${item.path}`;
+              const isDone = doneByKey[key] ?? item.done;
+              const isBusy = Boolean(busyByKey[key]);
+              const isDeleted = Boolean(deletedByKey[key]);
+              const showOverdue = Boolean(item.overdue && !isDone);
+              return (
+                <div key={key} className={`${styles.row} ${isDeleted ? styles.rowMuted : ""}`}>
+                  <input
+                    type="checkbox"
+                    className={styles.checkbox}
+                    checked={isDone}
+                    disabled={isBusy || isDeleted}
+                    aria-label={`Mark "${item.title}" as ${isDone ? "open" : "done"}`}
+                    onChange={() => void toggleTask(item)}
+                  />
+                  <div className={styles.rowMain}>
+                    <button
+                      type="button"
+                      className={`${styles.linkBtn} ${isDone ? styles.doneText : ""}`}
+                      disabled={isDeleted}
+                      onClick={() => openWorkspaceEntity(item.path, item.workspace)}
+                    >
+                      {item.title}
+                    </button>
+                    {(isDeleted || item.priority || item.assignee || item.due || showOverdue || (payload.workspace === "*" && item.workspace)) && (
+                      <div className={styles.rowMeta}>
+                        {isDeleted && <span className={`${styles.badge} ${styles.badgeMuted}`}>Deleted</span>}
+                        {item.priority && (
+                          <span className={priorityBadgeClass(item.priority)}>
+                            <span className={styles.priorityDot} aria-hidden="true" />
+                            <span>{item.priority}</span>
+                          </span>
+                        )}
+                        {item.assignee && (
+                          <span className={styles.metaItem}>
+                            <WebIcon name="user" size={11} />
+                            <span>{item.assignee}</span>
+                          </span>
+                        )}
+                        {item.due && (
+                          <span className={`${styles.metaItem} ${showOverdue ? styles.metaDanger : ""}`}>
+                            <WebIcon name="clock" size={11} />
+                            <span>Due {item.due}</span>
+                          </span>
+                        )}
+                        {showOverdue && <span className={`${styles.badge} ${styles.badgeDanger}`}>Overdue</span>}
+                        {payload.workspace === "*" && item.workspace && (
+                          <span className={`${styles.badge} ${styles.badgeMuted}`}>{item.workspace}</span>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+          <CardExpandToggle
+            total={payload.items.length}
+            limit={DEFAULT_VISIBLE_ROWS}
+            expanded={expanded}
+            onToggle={() => setExpanded((e) => !e)}
+          />
+        </>
       )}
     </section>
   );
@@ -575,6 +628,7 @@ export function MeetingTasksSyncCard({
   const [savedPaths, setSavedPaths] = useState<string[] | null>(null);
   const [rowOutcome, setRowOutcome] = useState<Record<string, "saved" | "skipped" | "processed">>({});
   const [syncSummary, setSyncSummary] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(false);
   const payloadKey = useMemo(() => JSON.stringify(payload), [payload]);
   const prevPayloadKeyRef = useRef(payloadKey);
   const latestResetInputRef = useRef({ candidates, isLinkOnlyShared });
@@ -594,6 +648,7 @@ export function MeetingTasksSyncCard({
     setSavedPaths(null);
     setRowOutcome({});
     setSyncSummary(null);
+    setExpanded(false);
   }, [payloadKey]);
 
   const selectedIds = useMemo(
@@ -660,22 +715,30 @@ export function MeetingTasksSyncCard({
           </span>
         </header>
         {payload.created.length > 0 ? (
-          <div className={styles.list}>
-            {payload.created.map((c) => (
-              <div key={c.path} className={`${styles.row} ${styles.rowCenter}`}>
-                <div className={styles.rowMain}>
-                  <button
-                    type="button"
-                    className={styles.linkBtn}
-                    onClick={() => openWorkspaceEntity(c.path, payload.workspace)}
-                  >
-                    {c.title || friendlyPageTitle(c.path)}
-                  </button>
+          <>
+            <div className={styles.list}>
+              {(expanded ? payload.created : payload.created.slice(0, DEFAULT_VISIBLE_ROWS)).map((c) => (
+                <div key={c.path} className={`${styles.row} ${styles.rowCenter}`}>
+                  <div className={styles.rowMain}>
+                    <button
+                      type="button"
+                      className={styles.linkBtn}
+                      onClick={() => openWorkspaceEntity(c.path, payload.workspace)}
+                    >
+                      {c.title || friendlyPageTitle(c.path)}
+                    </button>
+                  </div>
+                  <WebIcon name="chevronRight" size={12} />
                 </div>
-                <WebIcon name="chevronRight" size={12} />
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+            <CardExpandToggle
+              total={payload.created.length}
+              limit={DEFAULT_VISIBLE_ROWS}
+              expanded={expanded}
+              onToggle={() => setExpanded((e) => !e)}
+            />
+          </>
         ) : (
           <div className={styles.empty}>
             <WebIcon name="check" size={13} />
@@ -713,79 +776,87 @@ export function MeetingTasksSyncCard({
           <span>No action items available to sync.</span>
         </div>
       ) : (
-        <div className={styles.list}>
-          {candidates.map((c) => {
-            const outcome = rowOutcome[c.id];
-            const isSettled = Boolean(outcome);
-            const disabled = isLinkOnlyShared || c.state !== "new" || isSettled || saving;
-            const ts = formatMoment(c.start_ms);
-            return (
-              <div key={c.id} className={`${styles.row} ${c.state !== "new" || isSettled || isLinkOnlyShared ? styles.rowMuted : ""}`}>
-                <input
-                  type="checkbox"
-                  className={styles.checkbox}
-                  checked={outcome === "saved" || (!isLinkOnlyShared && !isSettled && c.state === "new" && Boolean(selected[c.id]))}
-                  disabled={disabled}
-                  aria-label={`Select action item "${c.title}"`}
-                  onChange={(e) => setSelected((prev) => ({ ...prev, [c.id]: e.target.checked }))}
-                />
-                <div className={styles.rowMain}>
-                  <span className={styles.quote}>{c.title}</span>
-                  {(outcome || c.state !== "new" || c.owner || c.due) && (
-                    <div className={styles.rowMeta}>
-                      {outcome === "saved" && <span className={styles.badge}>Saved</span>}
-                      {outcome === "skipped" && (
-                        <span className={`${styles.badge} ${styles.badgeMuted}`}>Skipped</span>
-                      )}
-                      {outcome === "processed" && (
-                        <span className={`${styles.badge} ${styles.badgeMuted}`}>Processed</span>
-                      )}
-                      {!outcome && c.state === "exists" && (
-                        <span className={`${styles.badge} ${styles.badgeMuted}`}>Already synced</span>
-                      )}
-                      {!outcome && c.state === "dismissed" && (
-                        <span className={`${styles.badge} ${styles.badgeMuted}`}>Dismissed</span>
-                      )}
-                      {c.owner && (
-                        <span className={styles.metaItem}>
-                          <WebIcon name="user" size={11} />
-                          <span>{c.owner}</span>
-                        </span>
-                      )}
-                      {c.due && (
-                        <span className={styles.metaItem}>
-                          <WebIcon name="clock" size={11} />
-                          <span>Due {c.due}</span>
-                        </span>
-                      )}
-                    </div>
+        <>
+          <div className={styles.list}>
+            {(expanded ? candidates : candidates.slice(0, DEFAULT_VISIBLE_ROWS)).map((c) => {
+              const outcome = rowOutcome[c.id];
+              const isSettled = Boolean(outcome);
+              const disabled = isLinkOnlyShared || c.state !== "new" || isSettled || saving;
+              const ts = formatMoment(c.start_ms);
+              return (
+                <div key={c.id} className={`${styles.row} ${c.state !== "new" || isSettled || isLinkOnlyShared ? styles.rowMuted : ""}`}>
+                  <input
+                    type="checkbox"
+                    className={styles.checkbox}
+                    checked={outcome === "saved" || (!isLinkOnlyShared && !isSettled && c.state === "new" && Boolean(selected[c.id]))}
+                    disabled={disabled}
+                    aria-label={`Select action item "${c.title}"`}
+                    onChange={(e) => setSelected((prev) => ({ ...prev, [c.id]: e.target.checked }))}
+                  />
+                  <div className={styles.rowMain}>
+                    <span className={styles.quote}>{c.title}</span>
+                    {(outcome || c.state !== "new" || c.owner || c.due) && (
+                      <div className={styles.rowMeta}>
+                        {outcome === "saved" && <span className={styles.badge}>Saved</span>}
+                        {outcome === "skipped" && (
+                          <span className={`${styles.badge} ${styles.badgeMuted}`}>Skipped</span>
+                        )}
+                        {outcome === "processed" && (
+                          <span className={`${styles.badge} ${styles.badgeMuted}`}>Processed</span>
+                        )}
+                        {!outcome && c.state === "exists" && (
+                          <span className={`${styles.badge} ${styles.badgeMuted}`}>Already synced</span>
+                        )}
+                        {!outcome && c.state === "dismissed" && (
+                          <span className={`${styles.badge} ${styles.badgeMuted}`}>Dismissed</span>
+                        )}
+                        {c.owner && (
+                          <span className={styles.metaItem}>
+                            <WebIcon name="user" size={11} />
+                            <span>{c.owner}</span>
+                          </span>
+                        )}
+                        {c.due && (
+                          <span className={styles.metaItem}>
+                            <WebIcon name="clock" size={11} />
+                            <span>Due {c.due}</span>
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  {(c.segment_id || isRelativeSeekMs(c.start_ms) !== undefined) && (
+                    <button
+                      type="button"
+                      className={styles.playBtn}
+                      aria-label={`Jump to ${ts || "transcript"} for "${c.title}"`}
+                      onClick={() =>
+                        dispatchOpenMeeting(
+                          {
+                            meetingId: payload.meeting_id,
+                            segmentId: c.segment_id,
+                            seekMs: isRelativeSeekMs(c.start_ms),
+                            autoPlay: true,
+                          },
+                          { userInitiated: true },
+                        )
+                      }
+                    >
+                      <WebIcon name="play" size={9} />
+                      <span>{ts || "Open"}</span>
+                    </button>
                   )}
                 </div>
-                {(c.segment_id || isRelativeSeekMs(c.start_ms) !== undefined) && (
-                  <button
-                    type="button"
-                    className={styles.playBtn}
-                    aria-label={`Jump to ${ts || "transcript"} for "${c.title}"`}
-                    onClick={() =>
-                      dispatchOpenMeeting(
-                        {
-                          meetingId: payload.meeting_id,
-                          segmentId: c.segment_id,
-                          seekMs: isRelativeSeekMs(c.start_ms),
-                          autoPlay: true,
-                        },
-                        { userInitiated: true },
-                      )
-                    }
-                  >
-                    <WebIcon name="play" size={9} />
-                    <span>{ts || "Open"}</span>
-                  </button>
-                )}
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+          <CardExpandToggle
+            total={candidates.length}
+            limit={DEFAULT_VISIBLE_ROWS}
+            expanded={expanded}
+            onToggle={() => setExpanded((e) => !e)}
+          />
+        </>
       )}
       {savedPaths && savedPaths.length > 0 && (
         <div className={styles.list}>
@@ -1082,6 +1153,17 @@ export function TaskMutationCard({
 }
 
 export function MeetingListCard({ payload }: { payload: UiMeetingListPayload }) {
+  const [expanded, setExpanded] = useState(false);
+  const payloadKey = useMemo(() => JSON.stringify(payload), [payload]);
+  const prevKeyRef = useRef(payloadKey);
+  useEffect(() => {
+    if (prevKeyRef.current === payloadKey) return;
+    prevKeyRef.current = payloadKey;
+    setExpanded(false);
+  }, [payloadKey]);
+
+  const visibleItems = expanded ? payload.items : payload.items.slice(0, DEFAULT_VISIBLE_ROWS);
+
   return (
     <section className={styles.card} aria-label="Meetings">
       <header className={styles.header}>
@@ -1102,88 +1184,96 @@ export function MeetingListCard({ payload }: { payload: UiMeetingListPayload }) 
           <span>No matching meetings found.</span>
         </div>
       ) : (
-        <div className={styles.list}>
-          {payload.items.map((m) => {
-            const tile = parseMeetingDateTile(m.scheduled_at || m.start_time);
-            const platformLabel = formatPlatformLabel(m.platform);
-            const isLive = m.status === "active" || m.status === "live" || m.status === "in_progress";
-            const isUpcoming = m.status === "scheduled" || m.status === "upcoming" || m.status === "idle";
-            return (
-              <div key={m.meeting_id} className={styles.row}>
-                <div className={styles.dateTile} aria-hidden="true">
-                  {tile ? (
-                    <>
-                      <span className={styles.dateTileMonth}>{tile.month}</span>
-                      <span className={styles.dateTileDay}>{tile.day}</span>
-                    </>
-                  ) : (
-                    <span className={styles.dateTileIcon}>
-                      <WebIcon name="video" size={14} />
-                    </span>
-                  )}
-                </div>
-                <div className={styles.rowMain}>
-                  <button
-                    type="button"
-                    className={styles.linkBtn}
-                    onClick={() => dispatchOpenMeeting({ meetingId: m.meeting_id }, { userInitiated: true })}
-                  >
-                    {m.title}
-                  </button>
-                  <div className={styles.rowMeta}>
-                    <span
-                      className={`${styles.badge} ${
-                        isLive ? "" : isUpcoming ? styles.badgeWarn : styles.badgeMuted
-                      }`}
-                    >
-                      {isLive && <span className={styles.liveDot} aria-hidden="true" />}
-                      <span>{m.status.replace(/_/g, " ")}</span>
-                    </span>
-                    {tile && (
-                      <span className={styles.metaItem}>
-                        <WebIcon name="clock" size={11} />
-                        <span>{tile.time}</span>
-                      </span>
-                    )}
-                    {platformLabel && (
-                      <span className={styles.metaItem}>
-                        <WebIcon name="video" size={11} />
-                        <span>{platformLabel}</span>
-                      </span>
-                    )}
-                    {m.workspace_id ? (
-                      <span className={`${styles.badge} ${styles.badgeMuted}`}>{m.workspace_id}</span>
-                    ) : m.shared ? (
-                      <span className={`${styles.badge} ${styles.badgeMuted}`}>Shared</span>
-                    ) : null}
-                    {m.action_item_count > 0 && (
-                      <span className={styles.metaItem}>
-                        <WebIcon name="listChecks" size={11} />
-                        <span>{m.action_item_count} action{m.action_item_count === 1 ? "" : "s"}</span>
-                      </span>
-                    )}
-                    {m.decision_count > 0 && (
-                      <span className={styles.metaItem}>
-                        <WebIcon name="check" size={11} />
-                        <span>{m.decision_count} decision{m.decision_count === 1 ? "" : "s"}</span>
+        <>
+          <div className={styles.list}>
+            {visibleItems.map((m) => {
+              const tile = parseMeetingDateTile(m.scheduled_at || m.start_time);
+              const platformLabel = formatPlatformLabel(m.platform);
+              const isLive = m.status === "active" || m.status === "live" || m.status === "in_progress";
+              const isUpcoming = m.status === "scheduled" || m.status === "upcoming" || m.status === "idle";
+              return (
+                <div key={m.meeting_id} className={styles.row}>
+                  <div className={styles.dateTile} aria-hidden="true">
+                    {tile ? (
+                      <>
+                        <span className={styles.dateTileMonth}>{tile.month}</span>
+                        <span className={styles.dateTileDay}>{tile.day}</span>
+                      </>
+                    ) : (
+                      <span className={styles.dateTileIcon}>
+                        <WebIcon name="video" size={14} />
                       </span>
                     )}
                   </div>
-                  {m.summary_preview && <p className={styles.quoteIndented}>{m.summary_preview}</p>}
+                  <div className={styles.rowMain}>
+                    <button
+                      type="button"
+                      className={styles.linkBtn}
+                      onClick={() => dispatchOpenMeeting({ meetingId: m.meeting_id }, { userInitiated: true })}
+                    >
+                      {m.title}
+                    </button>
+                    <div className={styles.rowMeta}>
+                      <span
+                        className={`${styles.badge} ${
+                          isLive ? "" : isUpcoming ? styles.badgeWarn : styles.badgeMuted
+                        }`}
+                      >
+                        {isLive && <span className={styles.liveDot} aria-hidden="true" />}
+                        <span>{m.status.replace(/_/g, " ")}</span>
+                      </span>
+                      {tile && (
+                        <span className={styles.metaItem}>
+                          <WebIcon name="clock" size={11} />
+                          <span>{tile.time}</span>
+                        </span>
+                      )}
+                      {platformLabel && (
+                        <span className={styles.metaItem}>
+                          <WebIcon name="video" size={11} />
+                          <span>{platformLabel}</span>
+                        </span>
+                      )}
+                      {m.workspace_id ? (
+                        <span className={`${styles.badge} ${styles.badgeMuted}`}>{m.workspace_id}</span>
+                      ) : m.shared ? (
+                        <span className={`${styles.badge} ${styles.badgeMuted}`}>Shared</span>
+                      ) : null}
+                      {m.action_item_count > 0 && (
+                        <span className={styles.metaItem}>
+                          <WebIcon name="listChecks" size={11} />
+                          <span>{m.action_item_count} action{m.action_item_count === 1 ? "" : "s"}</span>
+                        </span>
+                      )}
+                      {m.decision_count > 0 && (
+                        <span className={styles.metaItem}>
+                          <WebIcon name="check" size={11} />
+                          <span>{m.decision_count} decision{m.decision_count === 1 ? "" : "s"}</span>
+                        </span>
+                      )}
+                    </div>
+                    {m.summary_preview && <p className={styles.quoteIndented}>{m.summary_preview}</p>}
+                  </div>
+                  <button
+                    type="button"
+                    className={styles.ghostBtn}
+                    aria-label={`Open meeting ${m.title}`}
+                    onClick={() => dispatchOpenMeeting({ meetingId: m.meeting_id }, { userInitiated: true })}
+                  >
+                    <span>Open</span>
+                    <WebIcon name="externalLink" size={10} />
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  className={styles.ghostBtn}
-                  aria-label={`Open meeting ${m.title}`}
-                  onClick={() => dispatchOpenMeeting({ meetingId: m.meeting_id }, { userInitiated: true })}
-                >
-                  <span>Open</span>
-                  <WebIcon name="externalLink" size={10} />
-                </button>
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+          <CardExpandToggle
+            total={payload.items.length}
+            limit={DEFAULT_VISIBLE_ROWS}
+            expanded={expanded}
+            onToggle={() => setExpanded((e) => !e)}
+          />
+        </>
       )}
     </section>
   );
@@ -1194,7 +1284,17 @@ export function EntityGraphCard({
 }: {
   payload: UiEntityListPayload | UiBacklinkListPayload;
 }) {
+  const [expanded, setExpanded] = useState(false);
+  const payloadKey = useMemo(() => JSON.stringify(payload), [payload]);
+  const prevKeyRef = useRef(payloadKey);
+  useEffect(() => {
+    if (prevKeyRef.current === payloadKey) return;
+    prevKeyRef.current = payloadKey;
+    setExpanded(false);
+  }, [payloadKey]);
+
   if (payload.kind === "backlink_list") {
+    const visibleBacklinks = expanded ? payload.items : payload.items.slice(0, DEFAULT_VISIBLE_ROWS);
     return (
       <section className={styles.card} aria-label={`Backlinks to ${payload.target}`}>
         <header className={styles.header}>
@@ -1218,42 +1318,51 @@ export function EntityGraphCard({
             <span>No backlinks found.</span>
           </div>
         ) : (
-          <div className={styles.list}>
-            {payload.items.map((item) => (
-              <div key={`${item.workspace}:${item.path}`} className={styles.row}>
-                <span className={`${styles.headerIcon} ${styles.headerIconMuted}`} aria-hidden="true">
-                  <WebIcon name="fileText" size={11} />
-                </span>
-                <div className={styles.rowMain}>
-                  <button
-                    type="button"
-                    className={styles.linkBtn}
-                    onClick={() => openWorkspaceEntity(item.path, item.workspace)}
-                  >
-                    {item.title}
-                  </button>
-                  <div className={styles.rowMeta}>
-                    <span className={`${styles.monoMeta} ${styles.truncate}`}>{item.path}</span>
-                    {payload.workspace === "*" && item.workspace && (
-                      <span className={`${styles.badge} ${styles.badgeMuted}`}>{item.workspace}</span>
-                    )}
-                    {item.links.slice(0, 3).map((lk) => (
-                      <span key={lk} className={styles.badge}>
-                        {lk}
-                      </span>
-                    ))}
+          <>
+            <div className={styles.list}>
+              {visibleBacklinks.map((item) => (
+                <div key={`${item.workspace}:${item.path}`} className={styles.row}>
+                  <span className={`${styles.headerIcon} ${styles.headerIconMuted}`} aria-hidden="true">
+                    <WebIcon name="fileText" size={11} />
+                  </span>
+                  <div className={styles.rowMain}>
+                    <button
+                      type="button"
+                      className={styles.linkBtn}
+                      onClick={() => openWorkspaceEntity(item.path, item.workspace)}
+                    >
+                      {item.title}
+                    </button>
+                    <div className={styles.rowMeta}>
+                      <span className={`${styles.monoMeta} ${styles.truncate}`}>{item.path}</span>
+                      {payload.workspace === "*" && item.workspace && (
+                        <span className={`${styles.badge} ${styles.badgeMuted}`}>{item.workspace}</span>
+                      )}
+                      {item.links.slice(0, 3).map((lk) => (
+                        <span key={lk} className={styles.badge}>
+                          {lk}
+                        </span>
+                      ))}
+                    </div>
+                    {item.snippet && <p className={styles.quoteIndented}>{item.snippet}</p>}
                   </div>
-                  {item.snippet && <p className={styles.quoteIndented}>{item.snippet}</p>}
                 </div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+            <CardExpandToggle
+              total={payload.items.length}
+              limit={DEFAULT_VISIBLE_ROWS}
+              expanded={expanded}
+              onToggle={() => setExpanded((e) => !e)}
+            />
+          </>
         )}
       </section>
     );
   }
 
   const countEntries = Object.entries(payload.counts_by_type).slice(0, 8);
+  const visibleEntities = expanded ? payload.items : payload.items.slice(0, DEFAULT_VISIBLE_CHIPS);
   return (
     <section className={styles.card} aria-label="Knowledge entities">
       <header className={styles.header}>
@@ -1290,29 +1399,37 @@ export function EntityGraphCard({
           <span>No matching entities found.</span>
         </div>
       ) : (
-        <div className={styles.entityGrid}>
-          {payload.items.map((item) => {
-            const vis = entityVisual(item.type);
-            return (
-              <div key={`${item.workspace}:${item.path}`} className={styles.entityChip}>
-                <span className={`${styles.entityIconDot} ${vis.toneClass}`} aria-hidden="true">
-                  <WebIcon name={vis.icon} size={11} />
-                </span>
-                <button
-                  type="button"
-                  className={styles.entityBtn}
-                  title={`${item.title} (${item.type}${item.workspace ? ` · ${item.workspace}` : ""})`}
-                  onClick={() => openWorkspaceEntity(item.path, item.workspace)}
-                >
-                  {item.title}
-                </button>
-                {payload.workspace === "*" && item.workspace && (
-                  <span className={styles.entitySub}>{item.workspace}</span>
-                )}
-              </div>
-            );
-          })}
-        </div>
+        <>
+          <div className={styles.entityGrid}>
+            {visibleEntities.map((item) => {
+              const vis = entityVisual(item.type);
+              return (
+                <div key={`${item.workspace}:${item.path}`} className={styles.entityChip}>
+                  <span className={`${styles.entityIconDot} ${vis.toneClass}`} aria-hidden="true">
+                    <WebIcon name={vis.icon} size={11} />
+                  </span>
+                  <button
+                    type="button"
+                    className={styles.entityBtn}
+                    title={`${item.title} (${item.type}${item.workspace ? ` · ${item.workspace}` : ""})`}
+                    onClick={() => openWorkspaceEntity(item.path, item.workspace)}
+                  >
+                    {item.title}
+                  </button>
+                  {payload.workspace === "*" && item.workspace && (
+                    <span className={styles.entitySub}>{item.workspace}</span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          <CardExpandToggle
+            total={payload.items.length}
+            limit={DEFAULT_VISIBLE_CHIPS}
+            expanded={expanded}
+            onToggle={() => setExpanded((e) => !e)}
+          />
+        </>
       )}
     </section>
   );

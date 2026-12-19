@@ -281,6 +281,29 @@ def workspace_mcp_instructions(
         if "open_ui" in tools
         else ""
     )
+    genui_present = sorted(
+        {
+            "list_tasks",
+            "create_task",
+            "update_task",
+            "list_meetings",
+            "get_meeting_summary",
+            "search_transcript",
+            "get_transcript_window",
+            "sync_meeting_tasks",
+            "list_entities",
+            "get_backlinks",
+            "open_ui",
+        }
+        & set(tools)
+    )
+    genui_note = (
+        "\nInteractive UI cards: TINA renders clickable cards below your reply for "
+        f"{', '.join(genui_present)}. After calling them, reply with a concise 1-2 sentence takeaway "
+        "instead of repeating every item verbatim unless the user asks for a full Markdown list or table."
+        if genui_present
+        else ""
+    )
     return (
         "## Workspace access (MCP)\n"
         "Shell execution is disabled in this container runtime. Do NOT call shell or apply_patch tools. "
@@ -289,7 +312,7 @@ def workspace_mcp_instructions(
         + workspace_lines
         + "When calling current_datetime, calculate with 'today', list_tasks with overdue_only/due_before='today', or list_meetings with date filters, "
         "pass the user's IANA timezone from <schedule tz=\"...\"> or their message if present."
-        + meeting_note + ui_note + "\n"
+        + meeting_note + ui_note + genui_note + "\n"
         + mode_note
     )
 

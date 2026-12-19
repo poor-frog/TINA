@@ -335,27 +335,38 @@
   animation: livePulse 1.6s ease-in-out infinite;
 }
 
-/* ── Lists & Rows ─────────────────────────────────────────────────────────── */
+/* ── Lists & Rows (natural flow, zero nested scroll trap) ─────────────────── */
 .list {
   display: flex;
   flex-direction: column;
-  max-height: 280px;
-  overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--gc-border) transparent;
 }
 
-.list::-webkit-scrollbar {
-  width: 6px;
+.expandToggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 100%;
+  padding: 8px 14px;
+  border: none;
+  border-top: 1px solid var(--gc-border-soft);
+  background: var(--gc-footer-bg);
+  color: var(--tw-text-3);
+  font-size: 11.5px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
 }
 
-.list::-webkit-scrollbar-track {
-  background: transparent;
+.expandToggle:hover {
+  background: var(--gc-row-hover);
+  color: var(--gc-accent);
 }
 
-.list::-webkit-scrollbar-thumb {
-  background: var(--gc-border);
-  border-radius: 999px;
+.expandToggle:focus-visible {
+  outline: 2px solid var(--gc-accent);
+  outline-offset: -2px;
 }
 
 .row {
@@ -752,10 +763,6 @@
   flex-wrap: wrap;
   gap: 7px;
   padding: 10px 14px 12px;
-  max-height: 260px;
-  overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--gc-border) transparent;
 }
 
 .entityChip {

@@ -7,7 +7,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { WebIcon } from "./Icons";
 import { normalizeAgentToolName } from "./AgentActivitySteps";
 import { friendlyPageTitle } from "./knowledgeFriendly";
-import type { ToolStepRecord } from "../surfaces/chatMeta";
+import { isAllowedToolUiPayload, type ToolStepRecord } from "../surfaces/chatMeta";
 import { readWorkspaceGit, readWorkspaceGitDiff } from "../surfaces/workspaceApi";
 import { OPEN_ENTITY_EVENT } from "../canvas/actions";
 import styles from "./WorkspaceCommitCard.module.css";
@@ -108,6 +108,46 @@ export function extractCommittedFiles(toolSteps?: ToolStepRecord[]): CommittedFi
   }
 
   return Array.from(byKey.values());
+}
+
+const OTHER_WRITE_TOOLS = new Set([
+  "create_wiki",
+  "update_wiki",
+  "patch_wiki",
+  "move_wiki",
+  "delete_wiki",
+  "Write",
+  "Edit",
+  "FileChange",
+]);
+
+/** Return true when every workspace write in `toolSteps` is already rendered by a verified
+ *  GenUI mutation card (`task_mutation` or non-dry-run `meeting_sync_result`) within the 4-card
+ *  display budget, avoiding duplicate WorkspaceCommitCard stacks below the GenUI card. */
+export function isCommitCoveredByGenUiCards(toolSteps?: ToolStepRecord[]): boolean {
+  if (!toolSteps?.length) return false;
+  let coveredMutations = 0;
+  let totalGenUiCards = 0;
+
+  for (const step of toolSteps) {
+    if (step.status === "error") continue;
+    const norm = normalizeAgentToolName(step.tool);
+    if (OTHER_WRITE_TOOLS.has(norm)) return false;
+
+    const validGenUi = isAllowedToolUiPayload(step.tool, step.data);
+    if (validGenUi) totalGenUiCards += 1;
+
+    if (norm === "create_task" || norm === "update_task") {
+      if (!validGenUi || step.data?.kind !== "task_mutation") return false;
+      coveredMutations += 1;
+    } else if (norm === "sync_meeting_tasks") {
+      if (!validGenUi || step.data?.kind !== "meeting_sync_result") return false;
+      if (step.data.dry_run) continue;
+      coveredMutations += 1;
+    }
+  }
+
+  return coveredMutations > 0 && totalGenUiCards <= 4;
 }
 
 const KIND_META: Record<CommittedFileKind, { badge: string; sr: string; cls: string }> = {

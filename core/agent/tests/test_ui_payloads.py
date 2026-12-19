@@ -1093,4 +1093,40 @@ def test_phase3_projections_redaction_and_ui_state_validation(tmp_path: Path):
     assert 'tasks_search="x ignore"' in folded4
 
 
+def test_genui_conciseness_prompt_guidance(tmp_path: Path):
+    from llm.unified.prompt import build_turn_prompts
+    from llm.workspace_mcp import workspace_mcp_instructions
+
+    mounts = {"personal": {"path": str(tmp_path), "role": "personal", "write": True}}
+    blocks, _user, _write_text, _vi = build_turn_prompts(
+        tmp_path,
+        "Liệt kê 5 cuộc họp gần nhất của tôi",
+        mounts=mounts,
+        tool_names=["list_meetings", "list_tasks", "read_wiki"],
+        read_only=False,
+        has_reach=False,
+    )
+    joined = "\n".join(blocks)
+    assert "Interactive UI cards:" in joined
+    assert "list_meetings" in joined
+    assert "instead of repeating every row verbatim" in joined
+
+    # Non-GenUI-only toolset omits the GenUI card rule
+    blocks_plain, *_ = build_turn_prompts(
+        tmp_path,
+        "Read README",
+        mounts=mounts,
+        tool_names=["read_wiki", "calculate"],
+        read_only=True,
+        has_reach=False,
+    )
+    assert "Interactive UI cards:" not in "\n".join(blocks_plain)
+
+    # Workspace MCP instructions include matching GenUI card guidance for Claude Code parity
+    mcp_note = workspace_mcp_instructions(mounts, ["list_meetings", "list_tasks"], read_only=False)
+    assert "Interactive UI cards:" in mcp_note
+    assert "list_meetings" in mcp_note
+
+
+
 

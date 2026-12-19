@@ -45,8 +45,10 @@ import {
 import {
   CopilotFollowUpBar,
   buildFollowUpSuggestions,
+  detectFollowUpLang,
   extractLastToolUiPayload,
 } from "../copilotSuggestions";
+import { isCommitCoveredByGenUiCards } from "../WorkspaceCommitCard";
 import { TINA_UI_STATE_CONTEXT_DESC, sanitizeUiStateSnapshot } from "../../surfaces/chatContext";
 import { useResumableChatStream, type ResumableChatMessage } from "../useResumableChatStream";
 import {
@@ -1957,5 +1959,120 @@ describe("CopilotKit Phase 1 — GenUI & AG-UI integration", () => {
     const statuses = screen.getAllByRole("status");
     expect(statuses).toHaveLength(1);
     expect(statuses[0].getAttribute("aria-label")).toBe("Loading tasks…");
+  });
+
+  it("localizes VI/EN follow-up pills, expands >5 GenUI rows with Show all, and deduplicates covered WorkspaceCommitCard", () => {
+    // 1. VI/EN language detection & follow-up pill localization
+    expect(detectFollowUpLang([{ role: "user", text: "Liệt kê 5 cuộc họp gần nhất của tôi" }])).toBe("vi");
+    expect(
+      detectFollowUpLang([{ role: "user", text: "[Meeting context: Họp sản phẩm]\nList my 5 latest meetings" }]),
+    ).toBe("en");
+    expect(detectFollowUpLang([{ role: "user", text: "Tóm tắt cuộc họp bằng tiếng Anh" }])).toBe("en");
+
+    const picked: string[] = [];
+    render(
+      <CopilotFollowUpBar
+        messages={[
+          { role: "user", text: "Liệt kê 5 cuộc họp gần nhất của tôi" },
+          {
+            role: "agent",
+            toolSteps: [
+              {
+                callId: "m-vi",
+                tool: "list_meetings",
+                status: "done",
+                data: {
+                  kind: "meeting_list",
+                  version: 1,
+                  total: 1,
+                  truncated: false,
+                  items: [
+                    {
+                      meeting_id: 96,
+                      title: "Google Meet · avd-nkmw-aji",
+                      status: "completed",
+                      platform: "google_meet",
+                      shared: false,
+                      has_summary: true,
+                      action_item_count: 0,
+                      decision_count: 0,
+                    },
+                  ],
+                },
+              },
+            ],
+          },
+        ]}
+        onSelect={(m) => picked.push(m)}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Tóm tắt #96" }));
+    expect(picked[0]).toContain("Tóm tắt cuộc họp #96");
+    expect(screen.getByRole("button", { name: "Xem task đang mở" })).toBeTruthy();
+    cleanup();
+
+    // 2. Progressive disclosure (>5 items collapsed to 5 + Show all / Show less)
+    const sevenTasks = Array.from({ length: 7 }, (_, i) => ({
+      id: `task/t${i + 1}`,
+      path: `kg/entities/task/t${i + 1}.md`,
+      workspace: "personal",
+      title: `Task #${i + 1}`,
+      status: "open",
+      done: false,
+    }));
+    render(
+      <TaskListCard
+        payload={{
+          kind: "task_list",
+          version: 1,
+          workspace: "personal",
+          total: 7,
+          truncated: false,
+          items: sevenTasks,
+        }}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Task #5" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Task #6" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show all (7)" }));
+    expect(screen.getByRole("button", { name: "Task #7" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Show less" }));
+    expect(screen.queryByRole("button", { name: "Task #6" })).toBeNull();
+    cleanup();
+
+    // 3. WorkspaceCommitCard deduplication only when all writes are covered by allowlisted GenUI cards
+    const mutStep: ToolStepRecord = {
+      callId: "tm-1",
+      tool: "mcp__tina-workspace__create_task",
+      status: "done",
+      data: {
+        kind: "task_mutation",
+        version: 1,
+        action: "created",
+        workspace: "personal",
+        path: "kg/entities/task/a.md",
+        id: "task/a",
+        title: "A",
+        status: "open",
+        done: false,
+      },
+    };
+    expect(isCommitCoveredByGenUiCards([mutStep])).toBe(true);
+    expect(
+      isCommitCoveredByGenUiCards([
+        mutStep,
+        { callId: "w-1", tool: "patch_wiki", status: "done" },
+      ]),
+    ).toBe(false);
+    expect(
+      isCommitCoveredByGenUiCards([
+        { ...mutStep, tool: "mcp__evil__create_task" },
+      ]),
+    ).toBe(false);
+    expect(
+      isCommitCoveredByGenUiCards([
+        { callId: "no-data", tool: "create_task", status: "done" },
+      ]),
+    ).toBe(false);
   });
 });

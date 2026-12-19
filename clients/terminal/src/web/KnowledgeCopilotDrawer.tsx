@@ -22,7 +22,7 @@ import {
   extractLastToolUiPayload,
 } from "./copilotSuggestions";
 import { mergeResumedToolSteps } from "./useResumableChatStream";
-import { WorkspaceCommitCard } from "./WorkspaceCommitCard";
+import { WorkspaceCommitCard, isCommitCoveredByGenUiCards } from "./WorkspaceCommitCard";
 import { LucianThinkingText } from "./lucian/LucianThinkingText";
 import {
   LucianMentionChips,
@@ -1467,7 +1467,7 @@ export function KnowledgeCopilotDrawer({
                       <ToolStepGenUiCards toolSteps={m.toolSteps} onMutated={onWorkspaceMutated} />
                     )}
 
-                    {m.commit && (
+                    {m.commit && !isCommitCoveredByGenUiCards(m.toolSteps) && (
                       <WorkspaceCommitCard
                         key={m.commit}
                         commit={m.commit}

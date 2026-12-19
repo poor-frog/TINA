@@ -196,6 +196,29 @@ def build_turn_prompts(
                 "workspace document/entity, or TINA view (home/tasks/knowledge/ask/meetings). "
                 "It renders a click-to-open button and never navigates automatically — never claim the page is already open."
             )
+        genui_tools = sorted(
+            {
+                "list_tasks",
+                "create_task",
+                "update_task",
+                "list_meetings",
+                "get_meeting_summary",
+                "search_transcript",
+                "get_transcript_window",
+                "sync_meeting_tasks",
+                "list_entities",
+                "get_backlinks",
+                "open_ui",
+            }
+            & tool_set
+        )
+        if genui_tools:
+            core_rules.append(
+                "Interactive UI cards: TINA automatically renders clickable UI cards below your reply for "
+                f"{', '.join(genui_tools)}. After calling these tools, reply with a concise 1-2 sentence takeaway "
+                "or highlight (totals, urgent/overdue items, key next step) instead of repeating every row verbatim; "
+                "only write out a full Markdown list/table when the user explicitly asks for copyable text, a table, or a detailed breakdown."
+            )
     if has_reach:
         core_rules.append(
             "Public retrieval rules: Cite returned URLs directly. Send only public queries/URLs explicitly requested "
