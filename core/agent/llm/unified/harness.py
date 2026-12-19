@@ -96,16 +96,24 @@ _THINKING_COALESCE_CHARS = 120
 _THINKING_COALESCE_SEC = 0.10
 
 
-def _redact_steps(steps: list[TurnStep], secrets: tuple[str, ...]) -> list[TurnStep]:
-    if not secrets:
+def _redact_steps(
+    steps: list[TurnStep],
+    secrets: tuple[str, ...],
+    *,
+    sanitize_markdown: bool = False,
+) -> list[TurnStep]:
+    if not secrets and not sanitize_markdown:
         return steps
     out: list[TurnStep] = []
     for st in steps:
+        clean_text = redact_secrets(st.text, secrets) if secrets else st.text
+        if sanitize_markdown and clean_text:
+            clean_text = sanitize_assistant_markdown(clean_text)
         out.append(TurnStep(
-            text=redact_secrets(st.text, secrets),
+            text=clean_text,
             thinking=tuple(
                 ThinkingPart(
-                    text=redact_secrets(th.text, secrets),
+                    text=redact_secrets(th.text, secrets) if secrets else th.text,
                     signature=th.signature,
                     redacted_data=th.redacted_data,
                     dialect=th.dialect,
@@ -117,7 +125,7 @@ def _redact_steps(steps: list[TurnStep], secrets: tuple[str, ...]) -> list[TurnS
                 ToolCallPart(
                     call_id=tc.call_id,
                     name=tc.name,
-                    arguments=redact_value(tc.arguments, secrets),
+                    arguments=redact_value(tc.arguments, secrets) if secrets else tc.arguments,
                     provider_meta=tc.provider_meta,
                 )
                 for tc in st.tool_calls
@@ -126,7 +134,7 @@ def _redact_steps(steps: list[TurnStep], secrets: tuple[str, ...]) -> list[TurnS
                 ToolResultPart(
                     call_id=tr.call_id,
                     name=tr.name,
-                    content=redact_secrets(tr.content, secrets),
+                    content=redact_secrets(tr.content, secrets) if secrets else tr.content,
                     is_error=tr.is_error,
                 )
                 for tr in st.tool_results
@@ -824,7 +832,11 @@ class UnifiedWorkspaceHarness:
                 usage_out["context_tokens"] = last_step_context_tokens
 
             if not voice_sandbox and chat_root is not None and sid is not None:
-                redacted_steps = _redact_steps(turn_steps, all_secrets)
+                redacted_steps = _redact_steps(
+                    turn_steps,
+                    all_secrets,
+                    sanitize_markdown=(output_schema is None),
+                )
                 append_turn(
                     chat_root,
                     sid,

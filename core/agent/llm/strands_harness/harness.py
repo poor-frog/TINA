@@ -1040,7 +1040,11 @@ class StrandsWorkspaceHarness:
                         )
                         for tr in gov.turn_tool_results
                     ]
-                    redacted_steps = _redact_steps(gov.turn_steps, all_secrets)
+                    redacted_steps = _redact_steps(
+                        gov.turn_steps,
+                        all_secrets,
+                        sanitize_markdown=(output_schema is None),
+                    )
                 append_turn(
                     chat_root,
                     sid,

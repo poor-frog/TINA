@@ -68,7 +68,7 @@ Parameters:
   StrandsProviders:
     Type: String
     Default: ''
-    Description: Optional comma-separated provider modes/dialects (or *) routed onto TINA_RUNNER=strands.
+    Description: Optional comma-separated provider modes/dialects (or all / *) routed onto TINA_RUNNER=strands.
   StrandsMultiAgent:
     Type: String
     Default: ''
@@ -77,16 +77,50 @@ Parameters:
   StrandsSubagentModel:
     Type: String
     Default: ''
-    Description: Optional lighter model ID for Phase 2 Strands specialist/gatherer/verifier sub-agents.
+    Description: Optional lighter model ID for Phase 2 Strands specialist/gatherer/verifier sub-agents and summarization.
   StrandsMultiAgentMaxTokens:
     Type: String
     Default: ''
     AllowedPattern: '(|[0-9]{4,6})'
     Description: Optional per-turn shared token cap for Phase 2 Strands multi-agent runs (default 40000).
+  StrandsParallelTools:
+    Type: String
+    Default: ''
+    AllowedValues: ['', '0', '1']
+    Description: Optional kill-switch (0) for concurrent read-only tool batches in TinaHybridToolExecutor (default enabled).
+  StrandsMaxToolConcurrency:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|[1-8])'
+    Description: Optional max concurrent read-only tool calls per batch in TinaHybridToolExecutor (1..8, default 4).
+  StrandsContextCompression:
+    Type: String
+    Default: ''
+    AllowedValues: ['', '0', '1']
+    Description: Optional kill-switch (0) for Strands SummarizingConversationManager proactive/reactive context compression.
+  StrandsCompressionThreshold:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|0\.(1[5-9]|[2-8][0-9]?|9[0-5]?))'
+    Description: Optional proactive context-window compression trigger ratio for Strands (0.15..0.95, default 0.70).
+  StrandsContextWindow:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|[1-9][0-9]{3,6})'
+    Description: Optional model context-window token override for Strands proactive compression (empty auto-detects per model).
   OtelExporterOtlpEndpoint:
     Type: String
     Default: ''
-    Description: Optional HTTPS OTLP/HTTP base endpoint forwarded to Strands workers.
+    Description: Optional HTTPS or loopback OTLP/HTTP base endpoint forwarded to Strands workers.
+  OtelExporterOtlpTracesEndpoint:
+    Type: String
+    Default: ''
+    Description: Optional full HTTPS or loopback OTLP/HTTP traces URL forwarded verbatim to Strands workers.
+  OtelExporterOtlpHeadersSecretArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|arn:[a-z0-9-]+:secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:[A-Za-z0-9/_+=.@-]+)'
+    Description: Optional Secrets Manager ARN supplying OTEL_EXPORTER_OTLP_HEADERS to agent-api (never passed as plaintext env).
   OtelServiceName:
     Type: String
     Default: ''
@@ -133,7 +167,14 @@ Conditions:
   WithStrandsMultiAgent: !Not [!Equals [!Ref StrandsMultiAgent, '']]
   WithStrandsSubagentModel: !Not [!Equals [!Ref StrandsSubagentModel, '']]
   WithStrandsMultiAgentMaxTokens: !Not [!Equals [!Ref StrandsMultiAgentMaxTokens, '']]
+  WithStrandsParallelTools: !Not [!Equals [!Ref StrandsParallelTools, '']]
+  WithStrandsMaxToolConcurrency: !Not [!Equals [!Ref StrandsMaxToolConcurrency, '']]
+  WithStrandsContextCompression: !Not [!Equals [!Ref StrandsContextCompression, '']]
+  WithStrandsCompressionThreshold: !Not [!Equals [!Ref StrandsCompressionThreshold, '']]
+  WithStrandsContextWindow: !Not [!Equals [!Ref StrandsContextWindow, '']]
   WithOtelEndpoint: !Not [!Equals [!Ref OtelExporterOtlpEndpoint, '']]
+  WithOtelTracesEndpoint: !Not [!Equals [!Ref OtelExporterOtlpTracesEndpoint, '']]
+  WithOtelHeadersSecret: !Not [!Equals [!Ref OtelExporterOtlpHeadersSecretArn, '']]
   WithOtelServiceName: !Not [!Equals [!Ref OtelServiceName, '']]
   WithChatGPTVoice:
     !And
@@ -211,6 +252,16 @@ Resources:
               - Effect: Allow
                 Action: secretsmanager:GetSecretValue
                 Resource: [!Ref DispatchSigningKey, !Ref ValkeySecretArn, !Ref CoreInternalSecretArn]
+        - !If
+          - WithOtelHeadersSecret
+          - PolicyName: ReadOtelHeadersSecret
+            PolicyDocument:
+              Version: '2012-10-17'
+              Statement:
+                - Effect: Allow
+                  Action: secretsmanager:GetSecretValue
+                  Resource: !Ref OtelExporterOtlpHeadersSecretArn
+          - !Ref 'AWS::NoValue'
   VoiceModelRole:
     Type: AWS::IAM::Role
     Condition: WithTaskRole
@@ -535,7 +586,13 @@ Resources:
             - !If [WithStrandsMultiAgent, {Name: TINA_STRANDS_MULTIAGENT, Value: !Ref StrandsMultiAgent}, !Ref 'AWS::NoValue']
             - !If [WithStrandsSubagentModel, {Name: TINA_SUBAGENT_MODEL, Value: !Ref StrandsSubagentModel}, !Ref 'AWS::NoValue']
             - !If [WithStrandsMultiAgentMaxTokens, {Name: TINA_MULTIAGENT_MAX_TOKENS, Value: !Ref StrandsMultiAgentMaxTokens}, !Ref 'AWS::NoValue']
+            - !If [WithStrandsParallelTools, {Name: TINA_STRANDS_PARALLEL_TOOLS, Value: !Ref StrandsParallelTools}, !Ref 'AWS::NoValue']
+            - !If [WithStrandsMaxToolConcurrency, {Name: TINA_STRANDS_MAX_TOOL_CONCURRENCY, Value: !Ref StrandsMaxToolConcurrency}, !Ref 'AWS::NoValue']
+            - !If [WithStrandsContextCompression, {Name: TINA_STRANDS_CONTEXT_COMPRESSION, Value: !Ref StrandsContextCompression}, !Ref 'AWS::NoValue']
+            - !If [WithStrandsCompressionThreshold, {Name: TINA_STRANDS_COMPRESSION_THRESHOLD, Value: !Ref StrandsCompressionThreshold}, !Ref 'AWS::NoValue']
+            - !If [WithStrandsContextWindow, {Name: TINA_STRANDS_CONTEXT_WINDOW, Value: !Ref StrandsContextWindow}, !Ref 'AWS::NoValue']
             - !If [WithOtelEndpoint, {Name: OTEL_EXPORTER_OTLP_ENDPOINT, Value: !Ref OtelExporterOtlpEndpoint}, !Ref 'AWS::NoValue']
+            - !If [WithOtelTracesEndpoint, {Name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, Value: !Ref OtelExporterOtlpTracesEndpoint}, !Ref 'AWS::NoValue']
             - !If [WithOtelServiceName, {Name: OTEL_SERVICE_NAME, Value: !Ref OtelServiceName}, !Ref 'AWS::NoValue']
             - !If [WithAgentReach, {Name: TINA_AGENT_REACH_URL, Value: !Ref AgentReachUrl}, !Ref 'AWS::NoValue']
             - !If [WithAgentReach, {Name: TINA_CHAT_TOOLBELT, Value: '["reach.web.search","reach.web.read","reach.github.search","reach.github.read"]'}, !Ref 'AWS::NoValue']
@@ -560,6 +617,7 @@ Resources:
             - {Name: VALKEY_PASSWORD, ValueFrom: !Ref ValkeySecretArn}
             - {Name: TINA_INTERNAL_API_SECRET, ValueFrom: !Ref CoreInternalSecretArn}
             - {Name: TINA_DISPATCH_SIGNING_KEY, ValueFrom: !Ref DispatchSigningKey}
+            - !If [WithOtelHeadersSecret, {Name: OTEL_EXPORTER_OTLP_HEADERS, ValueFrom: !Ref OtelExporterOtlpHeadersSecretArn}, !Ref 'AWS::NoValue']
           Command:
             - python
             - -c

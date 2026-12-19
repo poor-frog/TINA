@@ -519,6 +519,14 @@ class TransportBridgeModel(Model):
                 if kind == "err":
                     if _is_context_overflow_error(payload):
                         raise ContextWindowOverflowException(str(payload)) from payload
+                    if not isinstance(payload, (LLMAuthError, LLMConfigError)):
+                        status = _extract_http_status(payload)
+                        if _is_throttle_error(payload, status):
+                            err = ModelThrottledException(str(payload))
+                            setattr(err, "status_code", status or 429)
+                            raise err from payload
+                        if _is_transient_network_error(payload):
+                            raise ModelNetworkException(str(payload)) from payload
                     raise payload
                 ev = payload
 
