@@ -65,6 +65,32 @@ Parameters:
     Type: String
     Default: ''
     AllowedPattern: '(|[*]|[0-9]+(,[0-9]+)*)'
+  StrandsProviders:
+    Type: String
+    Default: ''
+    Description: Optional comma-separated provider modes/dialects (or *) routed onto TINA_RUNNER=strands.
+  StrandsMultiAgent:
+    Type: String
+    Default: ''
+    AllowedValues: ['', '0', '1', 'auto', 'delegation', 'graph', 'swarm']
+    Description: Optional Phase 2 Strands multi-agent topology mode forwarded to Fargate workers.
+  StrandsSubagentModel:
+    Type: String
+    Default: ''
+    Description: Optional lighter model ID for Phase 2 Strands specialist/gatherer/verifier sub-agents.
+  StrandsMultiAgentMaxTokens:
+    Type: String
+    Default: ''
+    AllowedPattern: '(|[0-9]{4,6})'
+    Description: Optional per-turn shared token cap for Phase 2 Strands multi-agent runs (default 40000).
+  OtelExporterOtlpEndpoint:
+    Type: String
+    Default: ''
+    Description: Optional HTTPS OTLP/HTTP base endpoint forwarded to Strands workers.
+  OtelServiceName:
+    Type: String
+    Default: ''
+    Description: Optional OpenTelemetry service name override for Strands worker spans.
 
 Conditions:
   WithAgentReach: !And
@@ -103,6 +129,12 @@ Conditions:
     - !Condition WithLegacyEfs
     - !Equals [!Ref MigrateFromEfs, 'true']
   WithTaskRole: !Or [!Condition WithVoiceCompletion, !Condition WithWorkspace]
+  WithStrandsProviders: !Not [!Equals [!Ref StrandsProviders, '']]
+  WithStrandsMultiAgent: !Not [!Equals [!Ref StrandsMultiAgent, '']]
+  WithStrandsSubagentModel: !Not [!Equals [!Ref StrandsSubagentModel, '']]
+  WithStrandsMultiAgentMaxTokens: !Not [!Equals [!Ref StrandsMultiAgentMaxTokens, '']]
+  WithOtelEndpoint: !Not [!Equals [!Ref OtelExporterOtlpEndpoint, '']]
+  WithOtelServiceName: !Not [!Equals [!Ref OtelServiceName, '']]
   WithChatGPTVoice:
     !And
       - !Condition WithVoiceCompletion
@@ -499,6 +531,12 @@ Resources:
             - !If [WithWorkspaceChatGPT, {Name: TINA_CHATGPT_WORKSPACE_SECRET_ARN, Value: !Ref WorkspaceChatGPTSecretArn}, !Ref AWS::NoValue]
             - !If [WithWorkspace, {Name: TINA_POST_MEETING_ECS_DRAFT, Value: '1'}, !Ref 'AWS::NoValue']
             - !If [WithWorkspace, {Name: TINA_DRAFT_PILOT_USER_IDS, Value: !Ref DraftPilotUserIds}, !Ref 'AWS::NoValue']
+            - !If [WithStrandsProviders, {Name: TINA_STRANDS_PROVIDERS, Value: !Ref StrandsProviders}, !Ref 'AWS::NoValue']
+            - !If [WithStrandsMultiAgent, {Name: TINA_STRANDS_MULTIAGENT, Value: !Ref StrandsMultiAgent}, !Ref 'AWS::NoValue']
+            - !If [WithStrandsSubagentModel, {Name: TINA_SUBAGENT_MODEL, Value: !Ref StrandsSubagentModel}, !Ref 'AWS::NoValue']
+            - !If [WithStrandsMultiAgentMaxTokens, {Name: TINA_MULTIAGENT_MAX_TOKENS, Value: !Ref StrandsMultiAgentMaxTokens}, !Ref 'AWS::NoValue']
+            - !If [WithOtelEndpoint, {Name: OTEL_EXPORTER_OTLP_ENDPOINT, Value: !Ref OtelExporterOtlpEndpoint}, !Ref 'AWS::NoValue']
+            - !If [WithOtelServiceName, {Name: OTEL_SERVICE_NAME, Value: !Ref OtelServiceName}, !Ref 'AWS::NoValue']
             - !If [WithAgentReach, {Name: TINA_AGENT_REACH_URL, Value: !Ref AgentReachUrl}, !Ref 'AWS::NoValue']
             - !If [WithAgentReach, {Name: TINA_CHAT_TOOLBELT, Value: '["reach.web.search","reach.web.read","reach.github.search","reach.github.read"]'}, !Ref 'AWS::NoValue']
             - !If [WithS3Workspace, {Name: TINA_GLOBAL_SYSTEM_WORKSPACE_PATH, Value: '/workspaces/_global'}, !Ref 'AWS::NoValue']

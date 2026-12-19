@@ -654,7 +654,73 @@
       "class": "defaulted",
       "default": "",
       "description": "Optional comma-separated rollout list of provider modes or dialects routed onto TINA_RUNNER=strands (e.g. bedrock,gemini or *); empty keeps unified as default.",
-      "targets": []
+      "targets": [
+        "compose"
+      ]
+    },
+    {
+      "key": "TINA_STRANDS_MULTIAGENT",
+      "class": "defaulted",
+      "default": "",
+      "description": "Optional Phase 2 Strands multi-agent toggle forwarded to spawned workers (1/auto | delegation | graph | swarm); empty keeps single-agent.",
+      "targets": [
+        "compose"
+      ]
+    },
+    {
+      "key": "TINA_SUBAGENT_MODEL",
+      "class": "defaulted",
+      "default": "",
+      "description": "Optional lighter model ID forwarded to Phase 2 Strands specialist/gatherer/verifier sub-agents; empty inherits the primary model.",
+      "targets": [
+        "compose"
+      ]
+    },
+    {
+      "key": "TINA_MULTIAGENT_MAX_TOKENS",
+      "class": "defaulted",
+      "default": "40000",
+      "description": "Shared input+output token cap across all agents within a single Phase 2 Strands multi-agent turn.",
+      "targets": [
+        "compose"
+      ]
+    },
+    {
+      "key": "OTEL_EXPORTER_OTLP_ENDPOINT",
+      "class": "defaulted",
+      "default": "",
+      "description": "Optional standard OpenTelemetry OTLP/HTTP base endpoint forwarded to Strands workers (HTTPS or loopback ADOT sidecar).",
+      "targets": [
+        "compose"
+      ]
+    },
+    {
+      "key": "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+      "class": "defaulted",
+      "default": "",
+      "description": "Optional full OpenTelemetry OTLP/HTTP traces URL forwarded verbatim to Strands workers.",
+      "targets": [
+        "compose"
+      ]
+    },
+    {
+      "key": "OTEL_EXPORTER_OTLP_HEADERS",
+      "class": "defaulted",
+      "default": "",
+      "secret": true,
+      "description": "Optional comma-separated OTLP auth headers forwarded to Strands workers and scrubbed from subprocesses, spans, and responses.",
+      "targets": [
+        "compose"
+      ]
+    },
+    {
+      "key": "OTEL_SERVICE_NAME",
+      "class": "defaulted",
+      "default": "tina-agent-worker",
+      "description": "Optional OpenTelemetry service name override for Strands worker traces.",
+      "targets": [
+        "compose"
+      ]
     }
   ],
   "capabilities": {

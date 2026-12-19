@@ -244,6 +244,103 @@ export function describeAgentTool(rawTool: string): ToolDescriptor {
         pluralDone: (n) => `Checked GitHub (${n})`,
         kind: "web",
       };
+    // Strands Phase 2 Multi-Agent specialists, Graph nodes, and Council Swarm handoffs
+    case "consult_wiki_researcher":
+      return {
+        icon: "bookOpen",
+        active: "Consulting Wiki Researcher…",
+        done: "Consulted Wiki Researcher",
+        pluralDone: (n) => `Consulted Wiki Researcher (${n})`,
+        kind: "read",
+      };
+    case "consult_meeting_analyst":
+      return {
+        icon: "video",
+        active: "Consulting Meeting Analyst…",
+        done: "Consulted Meeting Analyst",
+        pluralDone: (n) => `Consulted Meeting Analyst (${n})`,
+        kind: "read",
+      };
+    case "consult_web_researcher":
+      return {
+        icon: "globe",
+        active: "Consulting Web Researcher…",
+        done: "Consulted Web Researcher",
+        pluralDone: (n) => `Consulted Web Researcher (${n})`,
+        kind: "web",
+      };
+    case "agent_planner":
+      return {
+        icon: "layers",
+        active: "Planning research queries…",
+        done: "Planned research queries",
+        pluralDone: (n) => `Planned research (${n})`,
+        kind: "tool",
+      };
+    case "agent_internal_gatherer":
+      return {
+        icon: "folder",
+        active: "Gathering workspace & meeting evidence…",
+        done: "Gathered internal evidence",
+        pluralDone: (n) => `Gathered internal evidence (${n})`,
+        kind: "read",
+      };
+    case "agent_public_gatherer":
+      return {
+        icon: "globe",
+        active: "Gathering public web sources…",
+        done: "Gathered public web sources",
+        pluralDone: (n) => `Gathered public sources (${n})`,
+        kind: "web",
+      };
+    case "agent_citation_verifier":
+      return {
+        icon: "shield",
+        active: "Verifying citations & facts…",
+        done: "Verified citations & facts",
+        pluralDone: (n) => `Verified citations (${n})`,
+        kind: "tool",
+      };
+    case "agent_note_writer":
+      return {
+        icon: "edit",
+        active: "Writing verified research note…",
+        done: "Wrote verified research note",
+        pluralDone: (n) => `Wrote research notes (${n})`,
+        kind: "write",
+      };
+    case "agent_architect_agent":
+      return {
+        icon: "cpu",
+        active: "Architect analyzing technical options…",
+        done: "Architect reviewed options",
+        pluralDone: (n) => `Architect reviews (${n})`,
+        kind: "read",
+      };
+    case "agent_product_agent":
+      return {
+        icon: "users",
+        active: "Product reviewing goals & tasks…",
+        done: "Product reviewed goals & tasks",
+        pluralDone: (n) => `Product reviews (${n})`,
+        kind: "read",
+      };
+    case "agent_critic_agent":
+      return {
+        icon: "shield",
+        active: "Critic auditing risks & trade-offs…",
+        done: "Critic synthesized council verdict",
+        pluralDone: (n) => `Critic audits (${n})`,
+        kind: "tool",
+      };
+    case "swarm_handoff":
+      return {
+        icon: "network",
+        active: "Handing off between specialists…",
+        done: "Handed off to next specialist",
+        pluralDone: (n) => `Specialist handoffs (${n})`,
+        kind: "tool",
+      };
     default: {
       const pretty = rawTool
         .replace(/[_-]+/g, " ")

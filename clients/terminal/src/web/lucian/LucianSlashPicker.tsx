@@ -8,6 +8,7 @@ import { normalizeSearchText } from "./LucianMentionPicker";
 
 export type SlashCommandId =
   | "research"
+  | "council"
   | "routine"
   | "recap"
   | "prep"
@@ -44,6 +45,15 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     insertTemplate: "/research ",
     keywords: ["nghien cuu", "tim hieu", "web", "source", "save", "wiki"],
     badge: "AI",
+  },
+  {
+    id: "council",
+    command: "/council",
+    label: "Multi-agent council review",
+    description: "Debate trade-offs from Architect, Product, and Critic perspectives (read-only)",
+    insertTemplate: "/council ",
+    keywords: ["hoi dong", "phan bien", "debate", "tradeoff", "architect", "critic", "swarm"],
+    badge: "Multi",
   },
   {
     id: "routine",
@@ -215,6 +225,16 @@ export function compileSlashPrompt(
       };
     }
     return { kind: "prompt", wirePrompt: trimmed, displayPrompt: trimmed, research: true };
+  }
+
+  if (cmd === "council") {
+    if (!rest) {
+      return {
+        kind: "error",
+        message: "Add a decision or topic after /council, e.g. /council Compare ECS Fargate vs Lambda for workers.",
+      };
+    }
+    return { kind: "prompt", wirePrompt: trimmed, displayPrompt: trimmed, research: false };
   }
 
   if (cmd === "routine") {

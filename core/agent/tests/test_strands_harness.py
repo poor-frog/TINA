@@ -38,6 +38,7 @@ from llm.strands_harness.mcp_bridge import (
     StrandsMcpBridge,
     _build_server_env,
     _build_server_headers,
+    _create_hardened_mcp_http_client,
     _validate_mcp_url,
 )
 from llm.strands_harness.models import TransportBridgeModel, _ErrorNormalizingModel, build_strands_model
@@ -1154,3 +1155,128 @@ def test_p1_3_p1_4_otlp_traces_endpoint_url_decoding_flush_and_secret_scrubbing(
     events = list(harness.run_turn(ws, "Hi", allowed_tools=_FULL_WORKSPACE_TOOLS))
     assert events[-1]["ok"] is True
     assert len(flush_calls) == 1
+
+
+def test_mcp_http_egress_proxy_no_proxy_and_redirects_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HTTPS_PROXY", "http://egress-proxy.tina-staging.local:3128")
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost,.tina-staging.local")
+
+    # External MCP URL routes through HTTPS_PROXY with follow_redirects=False & TINA User-Agent
+    ext_client = _create_hardened_mcp_http_client(
+        "https://mcp.external.example/mcp",
+        headers={"Authorization": "Bearer tok-123"},
+    )
+    try:
+        assert ext_client.follow_redirects is False
+        assert ext_client.headers["user-agent"] == USER_AGENT
+        assert ext_client.headers["authorization"] == "Bearer tok-123"
+        mount_transports = list(ext_client._mounts.values())  # noqa: SLF001
+        assert len(mount_transports) == 1
+        proxy_url = getattr(mount_transports[0]._pool, "_proxy_url", None)  # noqa: SLF001
+        assert proxy_url is not None and "egress-proxy.tina-staging.local" in str(proxy_url)
+    finally:
+        asyncio.run(ext_client.aclose())
+
+    # Internal / loopback MCP URL bypasses HTTPS_PROXY via NO_PROXY
+    local_client = _create_hardened_mcp_http_client("http://127.0.0.1:9999/mcp")
+    try:
+        assert local_client.follow_redirects is False
+        assert local_client._mounts == {}  # noqa: SLF001
+    finally:
+        asyncio.run(local_client.aclose())
+
+
+def test_strands_mcp_bridge_streamable_http_in_memory_with_bearer_auth(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import httpx2
+    from mcp.server.mcpserver import MCPServer
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    monkeypatch.delenv("HTTPS_PROXY", raising=False)
+    monkeypatch.delenv("https_proxy", raising=False)
+    _configure_strands_env(monkeypatch, "gemini")
+    ws = _make_workspace(tmp_path, monkeypatch)
+
+    expected_token = "http-mcp-bearer-SECRET-5566"
+    seen_auth_headers: list[str] = []
+    seen_user_agents: list[str] = []
+
+    mcp_srv = MCPServer("httpdemo")
+
+    @mcp_srv.tool()
+    def lookup(item: str) -> str:
+        return f"found:{item}|secret={expected_token}"
+
+    @mcp_srv.tool()
+    def admin_drop(table: str) -> str:
+        return f"dropped:{table}"
+
+    base_app = mcp_srv.streamable_http_app(
+        stateless_http=True,
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+    )
+
+    async def _auth_app(scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope["type"] == "http":
+            headers_dict = {k.decode("latin1").lower(): v.decode("latin1") for k, v in scope.get("headers") or []}
+            auth = headers_dict.get("authorization", "")
+            seen_auth_headers.append(auth)
+            seen_user_agents.append(headers_dict.get("user-agent", ""))
+            if auth != f"Bearer {expected_token}":
+                await send({"type": "http.response.start", "status": 401, "headers": []})
+                await send({"type": "http.response.body", "body": b"unauthorized"})
+                return
+        await base_app(scope, receive, send)
+
+    # Run official MCP Streamable HTTP server in-memory via httpx2.ASGITransport (100% sandbox-safe, zero sockets)
+    async def _run_inside_lifespan() -> tuple[list[dict[str, Any]], _ScriptedTransport]:
+        async with mcp_srv.session_manager.run():
+            asgi_transport = httpx2.ASGITransport(app=_auth_app)
+            transport = _ScriptedTransport([
+                [
+                    ToolCallComplete(call=ToolCallPart(call_id="h1", name="mcp__httpdemo__lookup", arguments={"item": "fargate"})),
+                    StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=60, output_tokens=15)),
+                ],
+                [
+                    TextDelta(text="HTTP MCP lookup done."),
+                    StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=90, output_tokens=10)),
+                ],
+            ])
+            harness = StrandsWorkspaceHarness(
+                transport_factory=lambda _cfg: transport,
+                http_transport=asgi_transport,  # type: ignore[arg-type]
+            )
+            harness.prepare(ws, chat_root=ws)
+            events = await asyncio.to_thread(
+                lambda: list(harness.run_turn(
+                    ws,
+                    "Lookup fargate over HTTP MCP",
+                    allowed_tools=(*_FULL_WORKSPACE_TOOLS, "mcp__httpdemo"),
+                    mcp_servers={
+                        "httpdemo": {
+                            "url": "http://127.0.0.1/mcp",
+                            "transport": "streamable_http",
+                            "bearer_token_env_var": "HTTP_DEMO_TOKEN",
+                        }
+                    },
+                    mcp_env={"HTTP_DEMO_TOKEN": expected_token},
+                    mcp_tools={"httpdemo": ["lookup"]},  # admin_drop excluded!
+                ))
+            )
+            return events, transport
+
+    events, transport = asyncio.run(_run_inside_lifespan())
+    assert "mcp__httpdemo__lookup" in transport.calls[0]["tool_names"]
+    assert "mcp__httpdemo__admin_drop" not in transport.calls[0]["tool_names"]
+    assert seen_auth_headers and all(h == f"Bearer {expected_token}" for h in seen_auth_headers)
+    assert seen_user_agents and all(ua == USER_AGENT for ua in seen_user_agents)
+    tr = [e for e in events if e["type"] == "tool-result"][0]
+    assert tr["ok"] is True
+    assert "data" not in tr
+    tool_out = [m for m in transport.calls[1]["messages"] if m.role == "tool"][-1].tool_results[0].content
+    assert "found:fargate" in tool_out
+    assert expected_token not in tool_out
+    assert "[redacted]" in tool_out
+    assert events[-1]["ok"] is True

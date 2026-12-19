@@ -24,11 +24,16 @@ import httpx2
 from mcp import StdioServerParameters
 from mcp.client.sse import sse_client
 from mcp.client.stdio import stdio_client
-from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
+from mcp.client.streamable_http import streamable_http_client
 from strands.tools.mcp import MCPClient
 from strands.types.tools import AgentTool
 
-from llm.http_client import is_blocked_metadata_url
+from llm.http_client import (
+    USER_AGENT,
+    configured_https_proxy,
+    is_blocked_metadata_url,
+    url_bypasses_proxy,
+)
 from llm.strands_harness.governance import ExternalToolMeta
 
 logger = logging.getLogger("tina.strands.mcp")
@@ -125,6 +130,38 @@ def _build_server_headers(
                 headers[header_name] = mcp_env[env_key]
                 secrets.append(mcp_env[env_key])
     return headers
+
+
+def _create_hardened_mcp_http_client(
+    url: str,
+    *,
+    headers: Optional[dict[str, str]] = None,
+    timeout: Optional[httpx2.Timeout] = None,
+    auth: Optional[httpx2.Auth] = None,
+    transport: Optional[httpx2.AsyncBaseTransport] = None,
+) -> httpx2.AsyncClient:
+    """Create an ``httpx2.AsyncClient`` honoring validated ``HTTPS_PROXY`` + ``NO_PROXY`` with redirects off."""
+    proxy: Optional[str] = None
+    if transport is None:
+        raw_proxy = configured_https_proxy()
+        if raw_proxy and not url_bypasses_proxy(url):
+            proxy = raw_proxy
+    merged_headers: dict[str, str] = {"User-Agent": USER_AGENT}
+    if headers:
+        merged_headers.update(headers)
+    effective_timeout = timeout or httpx2.Timeout(20.0, connect=15.0, read=60.0)
+    kwargs: dict[str, Any] = {
+        "headers": merged_headers,
+        "timeout": effective_timeout,
+        "proxy": proxy,
+        "follow_redirects": False,
+        "trust_env": False,
+    }
+    if transport is not None:
+        kwargs["transport"] = transport
+    if auth is not None:
+        kwargs["auth"] = auth
+    return httpx2.AsyncClient(**kwargs)
 
 
 class StrandsMcpBridge:
@@ -236,21 +273,41 @@ class StrandsMcpBridge:
             url = _validate_mcp_url(spec["url"])
             headers = _build_server_headers(server, spec, mcp_env, self.secrets)
             transport_kind = str(spec.get("transport") or "streamable_http").strip().lower()
+            async_transport = http_transport if isinstance(http_transport, httpx2.AsyncBaseTransport) else None
             if transport_kind == "sse":
+                def _sse_client_factory(
+                    headers: Optional[dict[str, str]] = None,
+                    timeout: Optional[httpx2.Timeout] = None,
+                    auth: Optional[httpx2.Auth] = None,
+                    _u: str = url,
+                    _t: Optional[httpx2.AsyncBaseTransport] = async_transport,
+                ) -> httpx2.AsyncClient:
+                    return _create_hardened_mcp_http_client(
+                        _u, headers=headers, timeout=timeout, auth=auth, transport=_t
+                    )
+
                 return MCPClient(
-                    lambda u=url, h=headers: sse_client(u, headers=h, timeout=15.0),
+                    lambda u=url, h=headers, f=_sse_client_factory: sse_client(
+                        u,
+                        headers=h,
+                        timeout=15.0,
+                        httpx_client_factory=f,
+                    ),
                     prefix=prefix,
                     tool_filters=tool_filters,
                     startup_timeout=15,
                 )
 
             @asynccontextmanager
-            async def _make_streamable_http(u: str = url, h: dict[str, str] = headers):
-                async with create_mcp_http_client(headers=h, timeout=httpx2.Timeout(20.0)) as client:
+            async def _make_streamable_http(
+                u: str = url,
+                h: dict[str, str] = headers,
+                t: Optional[httpx2.AsyncBaseTransport] = async_transport,
+            ):
+                async with _create_hardened_mcp_http_client(u, headers=h, transport=t) as client:
                     async with streamable_http_client(u, http_client=client) as streams:
                         yield streams
 
-            del http_transport  # Official MCP SDK uses httpx2 transport; loopback/live servers connect directly.
             return MCPClient(
                 _make_streamable_http,
                 prefix=prefix,

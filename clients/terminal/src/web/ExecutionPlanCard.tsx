@@ -21,9 +21,9 @@ export interface ExecutionPlanModel {
   steps: ExecutionPlanStep[];
 }
 
-const SEARCH_TOOLS = new Set(["search_wiki", "list_wiki", "list_entities", "get_backlinks", "reach_web_search", "reach_github_search", "WebSearch", "Grep", "Glob", "list_tasks", "list_meetings", "search_transcript"]);
-const READ_TOOLS = new Set(["read_wiki", "reach_web_read", "reach_github_read", "WebFetch", "Read", "get_meeting_summary", "get_transcript_window"]);
-const WRITE_TOOLS = new Set(["create_wiki", "update_wiki", "patch_wiki", "move_wiki", "delete_wiki", "create_task", "update_task", "sync_meeting_tasks", "Write", "Edit", "FileChange"]);
+const SEARCH_TOOLS = new Set(["search_wiki", "list_wiki", "list_entities", "get_backlinks", "reach_web_search", "reach_github_search", "WebSearch", "Grep", "Glob", "list_tasks", "list_meetings", "search_transcript", "agent_planner", "agent_internal_gatherer", "agent_public_gatherer", "agent_architect_agent", "consult_wiki_researcher", "consult_meeting_analyst", "consult_web_researcher"]);
+const READ_TOOLS = new Set(["read_wiki", "reach_web_read", "reach_github_read", "WebFetch", "Read", "get_meeting_summary", "get_transcript_window", "agent_citation_verifier", "agent_product_agent", "agent_critic_agent", "swarm_handoff"]);
+const WRITE_TOOLS = new Set(["create_wiki", "update_wiki", "patch_wiki", "move_wiki", "delete_wiki", "create_task", "update_task", "sync_meeting_tasks", "Write", "Edit", "FileChange", "agent_note_writer"]);
 
 export interface DerivePlanInput {
   userPrompt?: string;
@@ -48,7 +48,7 @@ const STEP_STATUS_LABEL: Record<PlanStepStatus, string> = {
 /** Detect whether a turn belongs to a structured multi-step workflow and compute live step statuses. */
 export function deriveExecutionPlan(input: DerivePlanInput): ExecutionPlanModel | null {
   const prompt = (input.userPrompt ?? "").trim();
-  const cmdMatch = /^\/(research|prep|recap|draft|tasks)\b/i.exec(prompt);
+  const cmdMatch = /^\/(research|council|prep|recap|draft|tasks)\b/i.exec(prompt);
   const cmd = input.research ? "research" : cmdMatch?.[1]?.toLowerCase() ?? null;
   if (!cmd) return null;
 
@@ -153,6 +153,14 @@ export function deriveExecutionPlan(input: DerivePlanInput): ExecutionPlanModel 
         "Scan meetings & workspace tasks",
         "Group priorities, owners & due dates",
         "Compile actionable task summary",
+      ],
+    },
+    council: {
+      title: "Council review plan",
+      labels: [
+        "Architect evaluates technical trade-offs",
+        "Product aligns goals, meetings & tasks",
+        "Critic audits risks & synthesizes verdict",
       ],
     },
   };
