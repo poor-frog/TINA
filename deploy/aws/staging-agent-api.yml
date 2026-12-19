@@ -68,7 +68,7 @@ Parameters:
   StrandsProviders:
     Type: String
     Default: ''
-    Description: Optional comma-separated provider modes/dialects (or all / *) routed onto TINA_RUNNER=strands.
+    Description: Rollout dial and kill-switch for TINA_RUNNER=strands (empty/all/* = default strands ON; none/0/unified = rollback to unified; or CSV e.g. gemini,bedrock).
   StrandsMultiAgent:
     Type: String
     Default: ''

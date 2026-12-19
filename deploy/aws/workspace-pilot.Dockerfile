@@ -13,7 +13,8 @@ COPY core/agent/llm/strands_harness /app/llm/strands_harness
 COPY core/agent/worker/engine.py core/agent/worker/voice_sandbox.py core/agent/worker/workspace_stream.py core/agent/worker/workspace_sync.py /app/worker/
 
 FROM ${AGENT_BASE} AS agent
-RUN rm -f /app/llm/antigravity.py /app/llm/bedrock_workspace.py /app/llm/codex.py /app/llm/groq_responses.py
+RUN uv pip install --python /opt/venv/bin/python --no-cache "strands-agents[openai,anthropic,gemini,otel]>=1.0,<2" && \
+    rm -f /app/llm/antigravity.py /app/llm/bedrock_workspace.py /app/llm/codex.py /app/llm/groq_responses.py
 COPY core/agent/shared/s3_workspace.py core/agent/shared/adapters.py /app/shared/
 COPY core/agent/llm/agent_reach.py core/agent/llm/bedrock_converse.py core/agent/llm/citations.py core/agent/llm/claude_code.py core/agent/llm/errors.py core/agent/llm/http_client.py core/agent/llm/meeting_tools.py core/agent/llm/model_capabilities.py core/agent/llm/ports.py core/agent/llm/registry.py core/agent/llm/routine_tools.py core/agent/llm/task_tools.py core/agent/llm/ui_payloads.py core/agent/llm/utility_tools.py core/agent/llm/workspace_mcp.py core/agent/llm/workspace_tools.py /app/llm/
 COPY core/agent/llm/unified /app/llm/unified

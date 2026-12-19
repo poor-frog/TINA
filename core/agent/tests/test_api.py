@@ -416,7 +416,7 @@ def test_chat_preflight_routes_api_provider_without_deployment_credentials(monke
     response = client.post("/api/chat", json={"prompt": "hi", "session": "provider-session"})
     assert response.status_code == 200
     assert len(runtime.spawned) == 1
-    assert runtime.spawned[0][2]["TINA_RUNNER"] == "unified"
+    assert runtime.spawned[0][2]["TINA_RUNNER"] == "strands"
     assert runtime.spawned[0][2]["TINA_UNIFIED_DIALECT"] == dialect
     assert "own-test-key" not in response.text
 
@@ -434,7 +434,7 @@ def test_chat_preflight_anthropic_mode_and_default_context_sentinel(monkeypatch)
     client, runtime = _preflight_client(_FakeModelConfig({"mode": "anthropic", "api_key": "sk-ant-own"}))
     r = client.post("/api/chat", json={"prompt": "bare hello", "session": "s-anth"})
     assert r.status_code == 200 and len(runtime.spawned) == 1
-    assert runtime.spawned[0][2]["TINA_RUNNER"] == "unified"
+    assert runtime.spawned[0][2]["TINA_RUNNER"] == "strands"
     assert runtime.spawned[0][2]["TINA_UNIFIED_DIALECT"] == "anthropic"
     # Bare prompt always receives CONTEXT_SENTINEL under Phase 3 unified harness
     start_inline = json.loads(runtime.spawned[0][2]["TINA_START"])["entrypoint"]["inline"]

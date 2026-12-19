@@ -175,16 +175,29 @@ class SharedTurnGovernance:
         cache_write_tokens: int = 0,
         thinking_tokens: int = 0,
         track_context: bool = True,
+        dialect: str = "",
     ) -> None:
         with self.lock:
-            self.usage_totals["input_tokens"] += max(0, int(input_tokens))
-            self.usage_totals["output_tokens"] += max(0, int(output_tokens))
-            self.usage_totals["cached_tokens"] += max(0, int(cached_tokens))
-            self.usage_totals["cache_write_tokens"] += max(0, int(cache_write_tokens))
-            self.usage_totals["thinking_tokens"] += max(0, int(thinking_tokens))
+            in_toks = max(0, int(input_tokens))
+            out_toks = max(0, int(output_tokens))
+            cache_r = max(0, int(cached_tokens))
+            cache_w = max(0, int(cache_write_tokens))
+            think_toks = max(0, int(thinking_tokens))
+            self.usage_totals["input_tokens"] += in_toks
+            self.usage_totals["output_tokens"] += out_toks
+            self.usage_totals["cached_tokens"] += cache_r
+            self.usage_totals["cache_write_tokens"] += cache_w
+            self.usage_totals["thinking_tokens"] += think_toks
             self.total_tokens = self.usage_totals["input_tokens"] + self.usage_totals["output_tokens"]
-            if track_context and input_tokens > 0:
-                self.last_step_context_tokens = int(input_tokens) + int(cached_tokens) + int(cache_write_tokens)
+            if track_context and (in_toks > 0 or cache_r > 0 or cache_w > 0):
+                # Anthropic & Bedrock report uncached input_tokens separately from cache read/write tokens;
+                # Gemini & OpenAI already include cached tokens inside input_tokens.
+                if dialect in ("gemini", "openai-responses", "openai-compat"):
+                    step_prompt = in_toks
+                else:
+                    step_prompt = in_toks + cache_r + cache_w
+                if step_prompt > 0:
+                    self.last_step_context_tokens = step_prompt
 
     def request_external_approval(
         self,

@@ -271,21 +271,33 @@ _UNIFIED_DIALECT_BY_MODE: dict[str, str] = {
 }
 
 
+_STRANDS_DISABLE_VALUES = frozenset({"0", "false", "no", "off", "none", "disabled", "unified"})
+
+
 def _strands_enabled_for_mode(mode: str) -> bool:
-    """Opt-in rollout gate ``TINA_STRANDS_PROVIDERS`` (e.g. ``bedrock,gemini`` or ``*``)."""
+    """Default-on rollout gate & instant kill-switch ``TINA_STRANDS_PROVIDERS``.
+
+    - Empty/unset, ``*``, ``all``, ``1``, ``true``, ``yes``, ``on`` -> route onto ``TINA_RUNNER=strands`` (default).
+    - ``none``, ``0``, ``false``, ``off``, ``disabled``, ``unified`` -> instant kill-switch back to ``unified``.
+    - Comma-separated allowlist (e.g. ``bedrock,gemini``) -> ``strands`` only for listed modes/dialects.
+    """
     raw = (os.environ.get("TINA_STRANDS_PROVIDERS") or "").strip().lower()
-    if not raw:
+    if not raw or raw in ("*", "all", "1", "true", "yes", "on"):
+        return True
+    if raw in _STRANDS_DISABLE_VALUES:
         return False
     tokens = {tok.strip() for tok in raw.split(",") if tok.strip()}
     if "*" in tokens or "all" in tokens:
         return True
+    if tokens.issubset(_STRANDS_DISABLE_VALUES):
+        return False
     norm = mode.strip().lower()
     dialect = _UNIFIED_DIALECT_BY_MODE.get(norm, "")
     return norm in tokens or (bool(dialect) and dialect in tokens)
 
 
 def _enable_unified(env: dict[str, str], mode: str) -> None:
-    """Route ``mode`` onto ``TINA_RUNNER=strands`` (when opted in) or ``unified`` with its wire dialect."""
+    """Route ``mode`` onto ``TINA_RUNNER=strands`` (default) or ``unified`` when disabled via kill-switch."""
     env["TINA_RUNNER"] = "strands" if _strands_enabled_for_mode(mode) else "unified"
     env["TINA_UNIFIED_DIALECT"] = _UNIFIED_DIALECT_BY_MODE[mode.strip().lower()]
 

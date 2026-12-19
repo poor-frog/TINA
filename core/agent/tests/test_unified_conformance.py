@@ -961,7 +961,7 @@ def test_seam_registry_and_dispatch_permanent_unified_routing(monkeypatch: pytes
     ):
         env_m: dict[str, str] = {}
         overlay_model_config(env_m, cfg, subject="2")
-        assert env_m["TINA_RUNNER"] == "unified", mode
+        assert env_m["TINA_RUNNER"] == "strands", mode
         assert env_m["TINA_UNIFIED_DIALECT"] == expected_dialect, mode
 
     env_sub: dict[str, str] = {"TINA_RUNNER": "claude-code"}
@@ -1326,7 +1326,7 @@ def test_phase2_bedrock_region_only_client_and_openai_subscription_default(
     monkeypatch.setattr("control_plane.openai_auth.access_token", lambda _subject: "oa-tok")
     env_on: dict[str, str] = {}
     overlay_model_config(env_on, {"mode": "openai-subscription"}, subject="2")
-    assert env_on["TINA_RUNNER"] == "unified"
+    assert env_on["TINA_RUNNER"] == "strands"
     assert env_on["TINA_UNIFIED_DIALECT"] == "openai-responses"
     assert env_on["ACCESS_TOKEN"] == "oa-tok"
 
@@ -1590,7 +1590,7 @@ def test_phase3_remediation_antigravity_bedrock_and_restored_security_regression
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     inv = make_dispatch(subject="2", trigger="message", start=entrypoint(inline="hello"))
     env_agy = build_unit_env(load_settings(), inv, unit_id="u-agy", token="tok", model_config={"mode": "antigravity"})
-    assert env_agy["TINA_RUNNER"] == "unified" and env_agy["TINA_UNIFIED_DIALECT"] == "gemini"
+    assert env_agy["TINA_RUNNER"] == "strands" and env_agy["TINA_UNIFIED_DIALECT"] == "gemini"
     assert env_agy["TINA_AGENT_MODEL"] == "gemini-3.8-flash"
     for k, v in env_agy.items():
         monkeypatch.setenv(k, v)

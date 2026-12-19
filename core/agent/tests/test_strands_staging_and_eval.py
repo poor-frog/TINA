@@ -167,6 +167,14 @@ def test_staging_agent_api_cloudformation_exposes_all_strands_and_otel_config() 
         if key != "TINA_STRANDS_PROVIDERS":
             assert key in MODEL_AUTH_ENV_ALLOWLIST, f"{key} missing from MODEL_AUTH_ENV_ALLOWLIST"
 
+    # Verify AWS deploy buildspec & workspace-pilot.Dockerfile agent stage both include Strands
+    buildspec = (_REPO_ROOT / "deploy" / "aws" / "workspace-release.buildspec.yml").read_text(encoding="utf-8")
+    assert '{"claude-code", "unified", "strands"}' in buildspec
+    assert "import boto3, strands, llm.strands_harness" in buildspec
+
+    pilot_df = (_REPO_ROOT / "deploy" / "aws" / "workspace-pilot.Dockerfile").read_text(encoding="utf-8")
+    assert pilot_df.count('strands-agents[openai,anthropic,gemini,otel]>=1.0,<2') >= 2
+
 
 def test_redact_steps_sanitizes_markdown_without_touching_structured_json() -> None:
     raw = (
@@ -226,3 +234,252 @@ def test_strands_vs_unified_offline_eval_suite_passes_and_emits_scorecards(tmp_p
 def test_strands_vs_unified_rejects_unknown_case_ids() -> None:
     with pytest.raises(ValueError, match="Unknown offline case IDs"):
         run_offline_eval(cases=["does_not_exist"])
+
+
+def test_strands_native_parity_anthropic_cache_nova_strip_vi_anchor_and_citations(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    import asyncio
+    import time
+    from strands.models import Model
+    from strands.models.anthropic import AnthropicModel
+
+    import llm.unified.tools as unified_tools_mod
+    from llm.strands_harness import StrandsWorkspaceHarness
+    from llm.strands_harness.governance import SharedTurnGovernance
+    from llm.strands_harness.hooks import _VI_REACH_REMINDER
+    from llm.strands_harness.models import _ErrorNormalizingModel, build_strands_model
+    from llm.unified.tools import ToolRouter
+    from llm.unified.types import (
+        StepComplete,
+        TextDelta,
+        ToolCallComplete,
+        ToolCallPart,
+        TransportConfig,
+        Usage,
+    )
+
+    ws = tmp_path / "ws"
+    ws.mkdir(parents=True)
+    router = ToolRouter(work=ws, allowed_tools={"Read"}, write_intent_text="")
+    try:
+        gov = SharedTurnGovernance(
+            router=router,
+            voice_sandbox=False,
+            deadline=time.monotonic() + 60.0,
+            emit_event=lambda _e: None,
+        )
+
+        # 1. AnthropicModel enables prompt caching ONLY for first-party Anthropic (never DeepSeek or disable_caching)
+        anth_cfg = TransportConfig(
+            dialect="anthropic",
+            provider_label="anthropic",
+            model="claude-sonnet-4-5",
+            api_key="sk-ant-test-key",
+            base_url="https://api.anthropic.com",
+            max_tokens=4096,
+        )
+        anth_wrapped = build_strands_model(anth_cfg, gov=gov, system_blocks=["sys"])
+        assert isinstance(anth_wrapped, _ErrorNormalizingModel)
+        assert isinstance(anth_wrapped._inner, AnthropicModel)  # noqa: SLF001
+        cc = anth_wrapped._inner.get_config().get("cache_config")  # noqa: SLF001
+        assert cc is not None and cc.strategy == "auto" and cc.system_prompt_ttl is True and cc.tools_ttl is True
+
+        anth_nocache = build_strands_model(anth_cfg, gov=gov, system_blocks=["sys"], disable_caching=True)
+        assert anth_nocache._inner.get_config().get("cache_config") is None  # noqa: SLF001
+
+        deepseek_cfg = TransportConfig(
+            dialect="anthropic",
+            provider_label="deepseek",
+            model="deepseek-chat",
+            api_key="sk-ds-test-key",
+            base_url="https://api.deepseek.com/anthropic",
+            max_tokens=4096,
+        )
+        ds_wrapped = build_strands_model(deepseek_cfg, gov=gov, system_blocks=["sys"])
+        assert ds_wrapped._inner.get_config().get("cache_config") is None  # noqa: SLF001
+
+        # 2. _ErrorNormalizingModel captures native url_citation (safe only, deduplicated), thinking_tokens,
+        #    and dialect-accurate last_step_context_tokens (no double-counting cached_tokens on Gemini/OpenAI).
+        class _CitationAndUsageModel(Model):
+            def update_config(self, **kw: Any) -> None:
+                pass
+
+            def get_config(self) -> dict[str, Any]:
+                return {"model_id": "gpt-5"}
+
+            async def structured_output(self, output_model: Any, prompt: Any, system_prompt: Any = None, **kw: Any):
+                raise NotImplementedError
+                yield  # pragma: no cover
+
+            async def stream(self, messages: Any, tool_specs: Any = None, system_prompt: Any = None, **kw: Any):
+                yield {"messageStart": {"role": "assistant"}}
+                yield {"contentBlockStart": {"start": {}}}
+                yield {"contentBlockDelta": {"delta": {"text": "Answer with citation."}}}
+                yield {
+                    "contentBlockDelta": {
+                        "delta": {
+                            "citation": {
+                                "title": "AWS Strands Docs",
+                                "location": {"web": {"url": "https://strandsagents.com/latest/"}},
+                            }
+                        }
+                    }
+                }
+                # Duplicate + unsafe javascript URL must be deduplicated / rejected
+                yield {
+                    "contentBlockDelta": {
+                        "delta": {
+                            "citation": {
+                                "title": "Duplicate",
+                                "location": {"web": {"url": "https://strandsagents.com/latest/"}},
+                            }
+                        }
+                    }
+                }
+                yield {
+                    "contentBlockDelta": {
+                        "delta": {
+                            "citation": {
+                                "title": "Evil",
+                                "location": {"web": {"url": "javascript:alert(1)"}},
+                            }
+                        }
+                    }
+                }
+                yield {"contentBlockStop": {}}
+                yield {"messageStop": {"stopReason": "end_turn"}}
+                yield {
+                    "metadata": {
+                        "usage": {
+                            "inputTokens": 1000,
+                            "outputTokens": 200,
+                            "cacheReadInputTokens": 400,
+                            "reasoningTokens": 75,
+                        }
+                    }
+                }
+
+        norm_oa = _ErrorNormalizingModel(
+            _CitationAndUsageModel(),
+            provider_label="openai-api",
+            dialect="openai-responses",
+            model_id="gpt-5",
+            gov=gov,
+        )
+
+        async def _consume(model: Any) -> list[dict[str, Any]]:
+            return [ev async for ev in model.stream(messages=[{"role": "user", "content": [{"text": "hi"}]}])]
+
+        asyncio.run(_consume(norm_oa))
+        assert len(gov.provider_sources) == 1
+        assert gov.provider_sources[0]["title"] == "AWS Strands Docs"
+        assert gov.provider_sources[0]["url"] == "https://strandsagents.com/latest/"
+        assert gov.usage_totals["thinking_tokens"] == 75
+        # OpenAI inputTokens (1000) ALREADY includes cacheReadInputTokens (400), so prompt context = 1000 (not 1400)
+        assert gov.last_step_context_tokens == 1000
+
+        # Anthropic reports uncached inputTokens separately from cache read/write, so prompt context = 1000 + 400 + 100 = 1500
+        gov.record_usage(
+            input_tokens=1000,
+            output_tokens=200,
+            cached_tokens=400,
+            cache_write_tokens=100,
+            dialect="anthropic",
+        )
+        assert gov.last_step_context_tokens == 1500
+    finally:
+        router.close()
+
+    # 3. Amazon Nova streaming <thinking>...</thinking> stripper suppresses tags across split SSE chunks
+    for var in (
+        "TINA_RUNNER", "TINA_UNIFIED_DIALECT", "TINA_LLM_PROVIDER", "TINA_AGENT_MODEL",
+        "GEMINI_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "TINA_STRANDS_MULTIAGENT",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("TINA_RUNNER", "strands")
+    monkeypatch.setenv("TINA_UNIFIED_DIALECT", "bedrock")
+    monkeypatch.setenv("CLAUDE_CODE_USE_BEDROCK", "1")
+    monkeypatch.setenv("AWS_REGION", "us-east-1")
+    monkeypatch.setenv("TINA_AGENT_MODEL", "amazon.nova-lite-v1:0")
+    monkeypatch.setenv("TINA_UNIT_TRIGGER", "message")
+    monkeypatch.setenv(
+        "TINA_MOUNTS",
+        json.dumps([{"slug": "seed", "role": "private", "path": str(ws), "write": True, "primary": True}]),
+    )
+
+    class _NovaChunkTransport:
+        def preflight(self, cfg: TransportConfig):
+            del cfg
+            return None
+
+        def stream_step(self, *, cfg, system_blocks, messages, tools, output_schema, deadline):
+            del cfg, system_blocks, messages, tools, output_schema, deadline
+            for piece in ("<thin", "king>private chain", " of thought</think", "ing>Visible ", "Nova answer."):
+                yield TextDelta(text=piece)
+            yield StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=50, output_tokens=20))
+
+    nova_harness = StrandsWorkspaceHarness(transport_factory=lambda _c: _NovaChunkTransport())
+    nova_harness.prepare(ws, chat_root=ws)
+    nova_events = list(nova_harness.run_turn(ws, "<!--tina:user-input-below-->\nHello Nova", allowed_tools=("Read",)))
+    assert nova_events[-1]["ok"] is True
+    streamed = "".join(str(e.get("text") or "") for e in nova_events if e.get("type") == "message-delta")
+    assert "<thinking>" not in streamed
+    assert "private chain" not in streamed
+    assert streamed == "Visible Nova answer."
+
+    # 4. Vietnamese reach_* anchor appended to toolResult content (without mutating system_prompt)
+    monkeypatch.setenv("TINA_UNIFIED_DIALECT", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "sk-vi-anchor-test")
+    monkeypatch.setenv("TINA_AGENT_MODEL", "gemini-2.5-pro")
+    monkeypatch.setenv("TINA_AGENT_REACH_URL", "http://agent-reach.local:8200")
+    monkeypatch.setenv("TINA_UNIT_TOOLS", json.dumps(["reach.web.search"]))
+    monkeypatch.setattr(
+        unified_tools_mod,
+        "reach_query",
+        lambda ch, act, q, timeout=26.0: {
+            "ok": True,
+            "items": [{"title": "English Doc", "url": "https://example.com/en", "snippet": "English content."}],
+        },
+    )
+
+    seen_tool_results: list[str] = []
+    seen_systems: list[list[str]] = []
+
+    class _ViReachTransport:
+        def __init__(self) -> None:
+            self.step = 0
+
+        def preflight(self, cfg: TransportConfig):
+            del cfg
+            return None
+
+        def stream_step(self, *, cfg, system_blocks, messages, tools, output_schema, deadline):
+            del cfg, tools, output_schema, deadline
+            seen_systems.append(list(system_blocks))
+            self.step += 1
+            if self.step == 1:
+                yield ToolCallComplete(call=ToolCallPart(call_id="vr1", name="reach_web_search", arguments={"query": "tina"}))
+                yield StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=80, output_tokens=15))
+            else:
+                for m in messages:
+                    for tr in m.tool_results:
+                        seen_tool_results.append(tr.content)
+                yield TextDelta(text="Tóm tắt tiếng Việt từ nguồn web.")
+                yield StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=140, output_tokens=20))
+
+    vi_harness = StrandsWorkspaceHarness(transport_factory=lambda _c: _ViReachTransport())
+    vi_harness.prepare(ws, chat_root=ws)
+    vi_events = list(vi_harness.run_turn(
+        ws,
+        "<!--tina:user-input-below-->\nHãy tìm trên mạng thông tin mới nhất về TINA giúp tôi",
+        allowed_tools=("Read",),
+        mcp_servers={"tina-reach": {"command": "true", "args": []}},
+        mcp_tools={"tina-reach": ["reach_web_search"]},
+    ))
+    assert vi_events[-1]["ok"] is True
+    assert any(_VI_REACH_REMINDER in txt for txt in seen_tool_results)
+    # System prompt remained identical across steps (prompt cache preserved)
+    assert seen_systems[0] == seen_systems[1]
+

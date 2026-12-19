@@ -399,7 +399,7 @@ services:
       - TINA_MEETING_MODEL=${TINA_MEETING_MODEL:-}
       - TINA_STATE_FAST_MODEL=${TINA_STATE_FAST_MODEL:-}
       - TINA_STATE_REASON_MODEL=${TINA_STATE_REASON_MODEL:-}
-      # Optional AWS Strands Agents harness rollout & multi-agent/OTel dials (empty = unified default).
+      # AWS Strands Agents harness rollout/kill-switch & multi-agent/OTel dials (empty = strands default; set none/0/unified to roll back).
       - TINA_STRANDS_PROVIDERS=${TINA_STRANDS_PROVIDERS:-}
       - TINA_STRANDS_MULTIAGENT=${TINA_STRANDS_MULTIAGENT:-}
       - TINA_SUBAGENT_MODEL=${TINA_SUBAGENT_MODEL:-}

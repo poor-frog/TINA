@@ -653,7 +653,7 @@
       "key": "TINA_STRANDS_PROVIDERS",
       "class": "defaulted",
       "default": "",
-      "description": "Optional comma-separated rollout list of provider modes or dialects routed onto TINA_RUNNER=strands (e.g. bedrock,gemini or *); empty keeps unified as default.",
+      "description": "Rollout dial and kill-switch for TINA_RUNNER=strands: empty/all/* defaults all API/BYO/Bedrock/ChatGPT-plan providers to strands; set none/0/unified to roll back immediately to unified, or pass a CSV allowlist (e.g. bedrock,gemini).",
       "targets": [
         "compose"
       ]

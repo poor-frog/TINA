@@ -23,6 +23,10 @@ from llm.strands_harness.governance import (
 )
 
 _COORDINATION_TOOLS = frozenset({"handoff_to_agent"})
+_VI_REACH_REMINDER = (
+    "Lưu ý ngôn ngữ: Nếu đã đủ thông tin từ kết quả web ở trên, hãy trả lời hoàn toàn bằng "
+    "tiếng Việt kèm nguồn trích dẫn URL; nếu cần, hãy gọi thêm công cụ trước khi trả lời."
+)
 
 
 def _norm_rel_path(raw: Any) -> str:
@@ -72,12 +76,16 @@ class TinaGovernanceHookProvider(HookProvider):
         allowed_write_workspace: Optional[str] = None,
         call_id_prefix: str = "",
         record_in_history: bool = True,
+        prefers_vi: bool = False,
+        structured_output: bool = False,
     ) -> None:
         self._gov = gov
         self._cancel_signal = cancel_signal
         self._allow_writes = allow_writes
         self._call_id_prefix = call_id_prefix
         self._record_in_history = record_in_history
+        self._prefers_vi = bool(prefers_vi)
+        self._structured_output = bool(structured_output)
         self._step_calls = 0
         self._allowed_write_paths = (
             frozenset(_norm_rel_path(p) for p in allowed_write_paths if _norm_rel_path(p))
@@ -280,6 +288,18 @@ class TinaGovernanceHookProvider(HookProvider):
             is_external_mcp=is_external,
             record_in_history=self._record_in_history,
         )
+
+        # Keep Vietnamese replies anchored in Vietnamese after reading English web pages via tina-reach,
+        # without mutating system_prompt (preserves provider prompt caching across all 5 dialects).
+        if (
+            self._prefers_vi
+            and not self._structured_output
+            and ok
+            and name.startswith("reach_")
+            and isinstance(event.result, dict)
+            and isinstance(event.result.get("content"), list)
+        ):
+            event.result["content"].append({"text": _VI_REACH_REMINDER})
 
         if self._gov.cancelled:
             if self._cancel_signal is not None:

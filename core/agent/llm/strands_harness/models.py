@@ -39,6 +39,7 @@ from strands.types.exceptions import (
 from strands.types.streaming import StreamEvent
 from strands.types.tools import ToolSpec
 
+from llm.citations import safe_web_source
 from llm.errors import LLMAuthError, LLMConfigError, LLMError, LLMStructuredOutputUnsupported
 from llm.http_client import USER_AGENT
 from llm.ports import schema_system
@@ -593,6 +594,7 @@ class TransportBridgeModel(Model):
                         cache_write_tokens=u.cache_write_tokens,
                         thinking_tokens=u.thinking_tokens,
                         track_context=self._track_context_tokens,
+                        dialect=self._cfg.dialect,
                     )
                     usage_dict = {
                         "inputTokens": u.input_tokens,
@@ -727,6 +729,19 @@ class _ErrorNormalizingModel(Model):
                                         meta = dict(self._gov.call_provider_meta.get(active_tool_id) or {})
                                         meta["gemini_thought_signature"] = sig_d
                                         self._gov.call_provider_meta[active_tool_id] = meta
+                            cit = delta.get("citation")
+                            if isinstance(cit, dict):
+                                loc = cit.get("location")
+                                web_loc = loc.get("web") if isinstance(loc, dict) else None
+                                raw_url = web_loc.get("url") if isinstance(web_loc, dict) else cit.get("url")
+                                cleaned_src = safe_web_source({
+                                    "title": cit.get("title") or "",
+                                    "url": raw_url or "",
+                                })
+                                if cleaned_src is not None:
+                                    with self._gov.lock:
+                                        if not any(s.get("url") == cleaned_src["url"] for s in self._gov.provider_sources):
+                                            self._gov.provider_sources.append(cleaned_src)
 
                     if "contentBlockStop" in ev:
                         _flush_reasoning()
@@ -738,12 +753,20 @@ class _ErrorNormalizingModel(Model):
                     meta = ev.get("metadata")
                     if isinstance(meta, dict) and isinstance(meta.get("usage"), dict):
                         u = meta["usage"]
+                        thinking_toks = int(
+                            u.get("reasoningTokens")
+                            or u.get("thinkingTokens")
+                            or u.get("thoughtsTokenCount")
+                            or 0
+                        )
                         self._gov.record_usage(
                             input_tokens=int(u.get("inputTokens") or 0),
                             output_tokens=int(u.get("outputTokens") or 0),
                             cached_tokens=int(u.get("cacheReadInputTokens") or 0),
                             cache_write_tokens=int(u.get("cacheWriteInputTokens") or 0),
+                            thinking_tokens=thinking_toks,
                             track_context=self._track_context_tokens,
+                            dialect=self._dialect,
                         )
                 yield ev
             _flush_reasoning()
@@ -856,8 +879,20 @@ def build_strands_model(
             client_args["api_key"] = cfg.api_key
         if cfg.base_url:
             client_args["base_url"] = cfg.base_url
+        anthropic_kwargs: dict[str, Any] = {
+            "model_id": cfg.model,
+            "max_tokens": cfg.max_tokens,
+            "client_args": client_args,
+        }
+        # Only enable Anthropic ephemeral prompt caching on first-party Anthropic (DeepSeek rejects cache_control).
+        if not disable_caching and cfg.provider_label == "anthropic":
+            anthropic_kwargs["cache_config"] = CacheConfig(
+                strategy="auto",
+                system_prompt_ttl=True,
+                tools_ttl=True,
+            )
         return _ErrorNormalizingModel(
-            AnthropicModel(model_id=cfg.model, max_tokens=cfg.max_tokens, client_args=client_args),
+            AnthropicModel(**anthropic_kwargs),
             provider_label=cfg.provider_label,
             dialect=cfg.dialect,
             model_id=cfg.model,

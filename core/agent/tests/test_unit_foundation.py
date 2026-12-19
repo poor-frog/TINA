@@ -236,7 +236,7 @@ def test_dispatcher_antigravity_mode_stamps_only_its_model_credentials(monkeypat
     d.dispatch(VALID_INV)
 
     _, _profile, env = rt.spawned[0]
-    assert env["TINA_RUNNER"] == "unified"
+    assert env["TINA_RUNNER"] == "strands"
     assert env["TINA_UNIFIED_DIALECT"] == "gemini"
     assert env["GEMINI_API_KEY"] == "deployment-gemini-key"
 
@@ -495,7 +495,7 @@ def test_dispatcher_antigravity_mode_isolates_agent_model_and_requires_ack(monke
         "antigravity_terms_acknowledged": "true",
     })
 
-    assert env["TINA_RUNNER"] == "unified"
+    assert env["TINA_RUNNER"] == "strands"
     assert env["TINA_UNIFIED_DIALECT"] == "gemini"
     assert env["TINA_AGENT_MODEL"] == "gemini-3.1-pro"
     assert "TINA_LLM_MODEL" not in env
@@ -530,7 +530,7 @@ def test_groq_overlay_routes_chat_and_summaries_with_isolated_credentials(monkey
     dispatch.overlay_model_config(env, {"mode": "groq", "api_key": "groq-user-key",
                                         "base_url": "https://unrelated.invalid"})
 
-    assert env["TINA_RUNNER"] == "unified"
+    assert env["TINA_RUNNER"] == "strands"
     assert env["TINA_UNIFIED_DIALECT"] == "openai-compat"
     assert env["TINA_CODEX_AUTH_MODE"] == "groq"
     assert env["TINA_LLM_PROVIDER"] == "openai-compat"
@@ -568,7 +568,7 @@ def test_api_providers_route_both_call_shapes_and_isolate_defaults(monkeypatch, 
     env = {key: "foreign-secret" for key in dispatch.MODEL_AUTH_ENV_ALLOWLIST}
     env.update(TINA_AGENT_MODEL="foreign-chat", TINA_MEETING_MODEL="foreign-summary")
     dispatch.overlay_model_config(env, {"mode": mode, "api_key": "own-key"})
-    assert env["TINA_RUNNER"] == "unified"
+    assert env["TINA_RUNNER"] == "strands"
     assert env["TINA_UNIFIED_DIALECT"] == dialect
     assert env["TINA_LLM_PROVIDER"] == "openai-compat"
     assert env["TINA_LLM_BASE_URL"] == base

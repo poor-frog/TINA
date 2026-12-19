@@ -76,6 +76,7 @@ from llm.unified.history import (
 from llm.unified.prompt import build_turn_prompts, sanitize_assistant_markdown
 from llm.unified.tools import ToolRouter
 from llm.unified.transports import StreamingToolTransport, resolve_transport_config, transport_for_dialect
+from llm.unified.transports.bedrock import _ThinkingTagStripper
 from llm.unified.types import (
     CanonicalMessage,
     ThinkingPart,
@@ -571,7 +572,14 @@ class StrandsWorkspaceHarness:
                 *(mcp_bridge.tools if mcp_bridge is not None else ()),
                 *delegation_tools,
             ]
-            hooks = [TinaGovernanceHookProvider(gov, cancel_signal=cancel_signal)]
+            hooks = [
+                TinaGovernanceHookProvider(
+                    gov,
+                    cancel_signal=cancel_signal,
+                    prefers_vi=prefers_vi,
+                    structured_output=(output_schema is not None),
+                )
+            ]
             system_prompt_text = "\n\n".join(b for b in system_blocks if b)
 
             agent_kwargs: dict[str, Any] = {
@@ -669,12 +677,28 @@ class StrandsWorkspaceHarness:
                 ):
                     _flush_thinking()
 
+            is_nova_model = cfg.dialect == "bedrock" and "amazon.nova" in (cfg.model or "").lower()
+
             async def _run_agent_stream(run_prompt: str, *, use_tools: bool = True) -> str:
                 nonlocal needs_paragraph_sep, needs_thinking_sep
                 local_step_text: list[str] = []
                 pending_tool_step_text = ""
                 active_agent = agent
                 effective_run_prompt = run_prompt
+                nova_stripper = _ThinkingTagStripper() if is_nova_model else None
+
+                def _flush_nova() -> None:
+                    if nova_stripper is None:
+                        return
+                    rem = nova_stripper.flush()
+                    if rem:
+                        local_step_text.append(rem)
+                        step_text_parts.append(rem)
+                        if output_schema is None:
+                            safe_rem = text_redactor.feed(rem)
+                            if safe_rem:
+                                _push_text_delta(safe_rem)
+
                 if not use_tools:
                     # Flatten toolUse/toolResult blocks & merge adjacent user turns for strict provider compliance.
                     flat_msgs, effective_run_prompt = _flatten_messages_for_toolless_pass(
@@ -688,7 +712,15 @@ class StrandsWorkspaceHarness:
                         system_prompt=system_prompt_text,
                         callback_handler=None,
                         context_manager=False,
-                        hooks=[TinaGovernanceHookProvider(gov, cancel_signal=cancel_signal, allow_writes=False)],
+                        hooks=[
+                            TinaGovernanceHookProvider(
+                                gov,
+                                cancel_signal=cancel_signal,
+                                allow_writes=False,
+                                prefers_vi=prefers_vi,
+                                structured_output=(output_schema is not None),
+                            )
+                        ],
                         tool_executor=SequentialToolExecutor(),
                         retry_strategy=build_retry_strategy(gov),
                         trace_attributes={
@@ -711,16 +743,20 @@ class StrandsWorkspaceHarness:
                             if safe_t:
                                 _push_thinking_delta(safe_t)
                         elif "data" in ev and isinstance(ev["data"], str):
-                            local_step_text.append(ev["data"])
-                            step_text_parts.append(ev["data"])
+                            visible = nova_stripper.feed(ev["data"]) if nova_stripper is not None else ev["data"]
+                            if not visible:
+                                continue
+                            local_step_text.append(visible)
+                            step_text_parts.append(visible)
                             if output_schema is None:
-                                safe_c = text_redactor.feed(ev["data"])
+                                safe_c = text_redactor.feed(visible)
                                 if safe_c:
                                     _push_text_delta(safe_c)
                         elif "message" in ev and isinstance(ev["message"], dict):
                             # End of one assistant/tool message cycle inside the Strands loop.
                             role = ev["message"].get("role")
                             if role == "assistant":
+                                _flush_nova()
                                 tail_t = think_redactor.flush()
                                 if tail_t:
                                     _push_thinking_delta(tail_t, force_flush=True)
@@ -750,6 +786,7 @@ class StrandsWorkspaceHarness:
                                     pending_tool_step_text = ""
                 except EventLoopException as exc:
                     raise _unwrap_strands_exc(exc) from None
+                _flush_nova()
                 tail_t = think_redactor.flush()
                 if tail_t:
                     _push_thinking_delta(tail_t, force_flush=True)
@@ -768,10 +805,24 @@ class StrandsWorkspaceHarness:
                 return "".join(local_step_text)
 
             async def _drive_turn() -> str:
+                ma_nova_stripper = _ThinkingTagStripper() if is_nova_model else None
+
                 def _on_multiagent_text(chunk: str) -> None:
-                    safe_c = text_redactor.feed(chunk)
+                    visible = ma_nova_stripper.feed(chunk) if ma_nova_stripper is not None else chunk
+                    if not visible:
+                        return
+                    safe_c = text_redactor.feed(visible)
                     if safe_c:
                         _push_text_delta(safe_c)
+
+                def _flush_multiagent_nova() -> None:
+                    if ma_nova_stripper is None:
+                        return
+                    rem = ma_nova_stripper.flush()
+                    if rem:
+                        safe_c = text_redactor.feed(rem)
+                        if safe_c:
+                            _push_text_delta(safe_c)
 
                 def _on_multiagent_thinking(chunk: str) -> None:
                     safe_t = think_redactor.feed(chunk)
@@ -791,6 +842,7 @@ class StrandsWorkspaceHarness:
                         on_thinking_delta=_on_multiagent_thinking,
                         session_id=sid,
                     )
+                    _flush_multiagent_nova()
                     tail_t = think_redactor.flush()
                     if tail_t:
                         _push_thinking_delta(tail_t, force_flush=True)
@@ -816,6 +868,7 @@ class StrandsWorkspaceHarness:
                         on_thinking_delta=_on_multiagent_thinking,
                         session_id=sid,
                     )
+                    _flush_multiagent_nova()
                     tail_t = think_redactor.flush()
                     if tail_t:
                         _push_thinking_delta(tail_t, force_flush=True)

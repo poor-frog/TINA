@@ -106,7 +106,7 @@ def test_bedrock_dispatch_pins_native_auth_and_aliases(monkeypatch):
     env = {}
     dispatch.overlay_model_config(env, {"mode": "bedrock", "api_key": "own-key",
                                        "region": "us-east-1", "model": "us.anthropic.claude-sonnet-4-6"})
-    assert env["TINA_RUNNER"] == "unified"
+    assert env["TINA_RUNNER"] == "strands"
     assert env["TINA_UNIFIED_DIALECT"] == "bedrock"
     assert env["CLAUDE_CODE_USE_BEDROCK"] == "1"
     assert env["AWS_BEARER_TOKEN_BEDROCK"] == "own-key"

@@ -763,6 +763,21 @@ def test_registry_dispatch_strands_opt_in_and_subprocess_scrub(monkeypatch: pyte
     monkeypatch.setenv("TINA_RUNNER", "strands")
     assert isinstance(harness_from_env(), StrandsWorkspaceHarness)
 
+    # Default (TINA_STRANDS_PROVIDERS unset/empty) routes API/BYO/Bedrock to strands, NEVER Claude Subscription
+    monkeypatch.delenv("TINA_STRANDS_PROVIDERS", raising=False)
+    env_default_oa: dict[str, str] = {}
+    overlay_model_config(env_default_oa, {"mode": "openai-api", "api_key": "sk-1", "model": "gpt-5"})
+    assert env_default_oa["TINA_RUNNER"] == "strands"
+    assert env_default_oa["TINA_UNIFIED_DIALECT"] == "openai-responses"
+
+    # Instant kill-switch (none / 0 / off / unified) rolls back immediately to unified
+    for off_val in ("none", "0", "off", "unified"):
+        monkeypatch.setenv("TINA_STRANDS_PROVIDERS", off_val)
+        env_off: dict[str, str] = {}
+        overlay_model_config(env_off, {"mode": "gemini", "api_key": "gm-1", "model": "gemini-3.1-flash-lite"})
+        assert env_off["TINA_RUNNER"] == "unified", off_val
+        assert env_off["TINA_UNIFIED_DIALECT"] == "gemini", off_val
+
     # Selective rollout via TINA_STRANDS_PROVIDERS=gemini,bedrock
     monkeypatch.setenv("TINA_STRANDS_PROVIDERS", "gemini,bedrock")
 
