@@ -36,6 +36,7 @@ import {
 } from "../surfaces/chatContext";
 import {
   GENUI_ALLOWED_TOOLS,
+  GENUI_HITL_TOOLS,
   GENUI_VIZ_TOOLS,
   TINA_TOOL_RESULT_SENTINEL,
   compactToolArgs,
@@ -57,11 +58,14 @@ import type {
 import { parseToolApprovalRequest, parseToolApprovalResolved } from "../workbench/toolApproval";
 import { ToolCardSkeleton, renderToolUiPayload } from "./ToolResultCards";
 import { TinaVisualComponentsRegistry } from "./VizCards";
+import { TinaHitlComponentsRegistry, ToolCardHitlContext, type ToolCardHitlContextValue } from "./HitlCards";
 import cardStyles from "./ToolResultCards.module.css";
 
 const TINA_AGENT_ID = "tina";
 const COPILOT_RUNTIME_URL = "/api/copilotkit";
-const GENUI_TOOL_NAMES = Array.from(GENUI_ALLOWED_TOOLS).filter((n) => !GENUI_VIZ_TOOLS.has(n));
+const GENUI_TOOL_NAMES = Array.from(GENUI_ALLOWED_TOOLS).filter(
+  (n) => !GENUI_VIZ_TOOLS.has(n) && !GENUI_HITL_TOOLS.has(n),
+);
 
 const CopilotEnabledContext = createContext<boolean>(false);
 const ToolCardMutationContext = createContext<(() => void) | undefined>(undefined);
@@ -258,6 +262,7 @@ export function TinaCopilotProvider({
             <CopilotKitContext.Provider value={contextValue}>
               <CopilotChatConfigurationProvider agentId={TINA_AGENT_ID}>
                 {enabled && <TinaVisualComponentsRegistry />}
+                {enabled && <TinaHitlComponentsRegistry />}
                 {enabled && uiSnapshot && <TinaUiContextPublisher snapshot={uiSnapshot} />}
                 {children}
               </CopilotChatConfigurationProvider>
@@ -323,9 +328,10 @@ function CopilotRenderedCards({
   const nodes: ReactNode[] = [];
   for (const { key, normTool, step, data } of entries) {
     if (!isAllowedToolUiPayload(normTool, data)) continue;
-    const toolArguments = GENUI_VIZ_TOOLS.has(normTool)
-      ? JSON.stringify(data)
-      : JSON.stringify(step.args ?? {});
+    const toolArguments =
+      GENUI_VIZ_TOOLS.has(normTool) || GENUI_HITL_TOOLS.has(normTool)
+        ? JSON.stringify(data)
+        : JSON.stringify(step.args ?? {});
     const rendered = renderToolCall({
       toolCall: {
         id: key,
@@ -367,9 +373,17 @@ function CopilotRenderedCards({
 export function ToolStepGenUiCards({
   toolSteps,
   onMutated,
+  onHitlAnswer,
+  hitlDisabled,
+  isLatestAgentTurn,
+  nextUserAnswer,
 }: {
   toolSteps?: ToolStepRecord[];
   onMutated?: () => void;
+  onHitlAnswer?: (answer: string) => void | boolean | Promise<boolean | void>;
+  hitlDisabled?: boolean;
+  isLatestAgentTurn?: boolean;
+  nextUserAnswer?: string;
 }) {
   const ctx = useOptionalCopilotKit();
   const entries = useMemo(() => selectRenderableSteps(toolSteps), [toolSteps]);
@@ -378,19 +392,30 @@ export function ToolStepGenUiCards({
     const maxExtra = Math.max(0, 4 - entries.length);
     return selectRunningGenUiSteps(toolSteps, doneKeys).slice(0, maxExtra);
   }, [entries, toolSteps]);
+  const hitlValue = useMemo<ToolCardHitlContextValue>(
+    () => ({
+      onAnswer: onHitlAnswer,
+      disabled: hitlDisabled,
+      isLatestAgentTurn,
+      nextUserAnswer,
+    }),
+    [hitlDisabled, isLatestAgentTurn, nextUserAnswer, onHitlAnswer],
+  );
   if (entries.length === 0 && running.length === 0) return null;
   return (
     <ToolCardMutationContext.Provider value={onMutated}>
-      {ctx ? (
-        <CopilotRenderedCards entries={entries} running={running} onMutated={onMutated} />
-      ) : (
-        <div className={cardStyles.stack}>
-          {entries.map(({ key, data }) => renderToolUiPayload(data, key, { onMutated }))}
-          {running.map(({ key, normTool }) => (
-            <ToolCardSkeleton key={`sk-${key}`} tool={normTool} />
-          ))}
-        </div>
-      )}
+      <ToolCardHitlContext.Provider value={hitlValue}>
+        {ctx ? (
+          <CopilotRenderedCards entries={entries} running={running} onMutated={onMutated} />
+        ) : (
+          <div className={cardStyles.stack}>
+            {entries.map(({ key, data }) => renderToolUiPayload(data, key, { onMutated }))}
+            {running.map(({ key, normTool }) => (
+              <ToolCardSkeleton key={`sk-${key}`} tool={normTool} />
+            ))}
+          </div>
+        )}
+      </ToolCardHitlContext.Provider>
     </ToolCardMutationContext.Provider>
   );
 }
@@ -485,6 +510,7 @@ export async function runTinaCopilotTurn(
   let lastHttpStatus: number | undefined;
   const toolNameById = new Map<string, string>();
   const toolArgsBuf = new Map<string, string>();
+  const openToolCallIds = new Set<string>();
 
   const onAbort = () => {
     try {
@@ -540,6 +566,7 @@ export async function runTinaCopilotTurn(
         const cid = typeof raw.toolCallId === "string" ? raw.toolCallId : "";
         const name = typeof raw.toolCallName === "string" && raw.toolCallName ? raw.toolCallName : "tool";
         if (cid) {
+          openToolCallIds.add(cid);
           toolNameById.set(cid, name);
           toolArgsBuf.set(cid, "");
         }
@@ -574,6 +601,7 @@ export async function runTinaCopilotTurn(
       }
       case EventType.TOOL_CALL_RESULT: {
         const cid = typeof raw.toolCallId === "string" ? raw.toolCallId : "";
+        if (cid) openToolCallIds.delete(cid);
         const toolName = (cid && toolNameById.get(cid)) || "";
         const decoded = parseToolResultEnvelope(raw.content);
         const ok = decoded.ok !== false;
@@ -638,12 +666,26 @@ export async function runTinaCopilotTurn(
       case EventType.RUN_FINISHED:
         terminal = true;
         cb.onStatus?.(null);
+        if (openToolCallIds.size > 0) {
+          try {
+            runAgent.abortRun();
+          } catch {
+            /* ignore */
+          }
+        }
         break;
       case EventType.RUN_ERROR: {
         terminal = true;
         sawVisibleOutput = true;
         const msg = typeof raw.message === "string" && raw.message ? raw.message : "Chat request failed.";
         cb.onError(msg);
+        if (openToolCallIds.size > 0) {
+          try {
+            runAgent.abortRun();
+          } catch {
+            /* ignore */
+          }
+        }
         break;
       }
       default:
@@ -658,6 +700,13 @@ export async function runTinaCopilotTurn(
       runError = error;
       const st = (error as { status?: unknown } | null)?.status;
       if (typeof st === "number" && Number.isFinite(st)) lastHttpStatus = st;
+      if (openToolCallIds.size > 0) {
+        try {
+          runAgent.abortRun();
+        } catch {
+          /* ignore */
+        }
+      }
     },
   });
 

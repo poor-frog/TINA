@@ -257,6 +257,14 @@ export function describeAgentTool(rawTool: string): ToolDescriptor {
         pluralDone: (n) => `Rendered ${n} charts`,
         kind: "tool",
       };
+    case "ask_user":
+      return {
+        icon: "info",
+        active: "Waiting for your choice…",
+        done: "Asked for clarification",
+        pluralDone: (n) => `Asked ${n} questions`,
+        kind: "tool",
+      };
     case "reach_web_search":
     case "WebSearch":
       return {

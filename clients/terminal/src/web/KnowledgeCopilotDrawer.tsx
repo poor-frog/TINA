@@ -20,10 +20,13 @@ import {
   CopilotFollowUpBar,
   buildFollowUpSuggestions,
   extractLastToolUiPayload,
+  hasActiveHitlQuestion,
 } from "./copilotSuggestions";
 import { mergeResumedToolSteps } from "./useResumableChatStream";
 import { WorkspaceCommitCard, isCommitCoveredByGenUiCards } from "./WorkspaceCommitCard";
 import { LucianThinkingText } from "./lucian/LucianThinkingText";
+import { LucianToolApprovalCard } from "./lucian/LucianToolApprovalCard";
+import type { ToolApprovalDecision, ToolApprovalState } from "../workbench/toolApproval";
 import {
   LucianMentionChips,
   LucianMentionPopover,
@@ -90,6 +93,7 @@ interface CopilotMsg {
   thinkingDurationSec?: number;
   ops?: string[];
   toolSteps?: ToolStepRecord[];
+  approvals?: ToolApprovalState[];
   sources?: ChatSource[];
   usage?: ChatUsage;
   model?: string;
@@ -171,6 +175,8 @@ function toolPhaseLabel(tool: string): string {
       return "Deleting page in Knowledge…";
     case "move_wiki":
       return "Moving page in Knowledge…";
+    case "ask_user":
+      return "Waiting for your choice…";
     case "calculate":
       return "Calculating…";
     case "current_datetime":
@@ -259,7 +265,9 @@ export function KnowledgeCopilotDrawer({
   const endRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const copyTimerRef = useRef<number | null>(null);
-  const messagesRef = useRef<CopilotMsg[]>([]);
+  const messagesRef = useRef<CopilotMsg[]>(messages);
+  messagesRef.current = messages;
+  const submittingApprovalsRef = useRef<Set<string>>(new Set());
   const savingIdsRef = useRef<Record<string, boolean>>({});
   const submitRef = useRef<() => void>(() => undefined);
   const instantSlashRef = useRef<(cmd: SlashCommandDef) => void>(() => undefined);
@@ -272,10 +280,6 @@ export function KnowledgeCopilotDrawer({
       resumeHydrateAbortRef.current = null;
     };
   }, []);
-
-  useEffect(() => {
-    messagesRef.current = messages;
-  }, [messages]);
 
   const mentionCatalog = useMemo(
     () =>
@@ -329,6 +333,7 @@ export function KnowledgeCopilotDrawer({
       initialPartialThinking?: string;
       initialOps?: string[];
       initialToolSteps?: ToolStepRecord[];
+      initialApprovals?: ToolApprovalState[];
       resumeTurnId?: string;
       initialLastEventId?: string | null;
       resumeStartedAt?: number;
@@ -347,6 +352,7 @@ export function KnowledgeCopilotDrawer({
         initialPartialThinking = "",
         initialOps = [],
         initialToolSteps = [],
+        initialApprovals = [],
         resumeTurnId,
         initialLastEventId = null,
         resumeStartedAt,
@@ -389,6 +395,7 @@ export function KnowledgeCopilotDrawer({
         if (!base) return;
         const nextThinking = patch.partialThinking ?? base.partialThinking;
         const nextToolSteps = patch.toolSteps ?? base.toolSteps;
+        const nextApprovals = patch.approvals ?? base.approvals;
         const next: InflightAskTurn = {
           ...base,
           ...patch,
@@ -396,6 +403,7 @@ export function KnowledgeCopilotDrawer({
           ...(nextThinking ? { partialThinking: nextThinking.slice(0, 32_000) } : {}),
           ops: (patch.ops ?? base.ops).slice(0, 64),
           ...(nextToolSteps ? { toolSteps: nextToolSteps.slice(-32) } : {}),
+          ...(nextApprovals && nextApprovals.length > 0 ? { approvals: nextApprovals.slice(-8) } : {}),
         };
         inflightRef.current = next;
         writeScopedInflightTurn(scopeKey, next);
@@ -434,6 +442,7 @@ export function KnowledgeCopilotDrawer({
                 ...(initialPartialThinking ? { partialThinking: initialPartialThinking } : {}),
                 ops: [...initialOps],
                 ...(initialToolSteps.length > 0 ? { toolSteps: [...initialToolSteps] } : {}),
+                ...(initialApprovals.length > 0 ? { approvals: [...initialApprovals] } : {}),
                 startedAt: resumeStartedAt ?? Date.now(),
               };
               inflightRef.current = snapshot;
@@ -587,6 +596,53 @@ export function KnowledgeCopilotDrawer({
                 persistInflight({ toolSteps: applyResult(inflightRef.current.toolSteps) });
               }
             },
+            onApprovalRequest: (request) => {
+              if (controller.signal.aborted) return;
+              if (!openRef.current) {
+                emitWebToast({
+                  message: `Approval required in Knowledge Copilot: ${request.title}`,
+                  tone: "info",
+                });
+              }
+              setMessages((prev) =>
+                prev.map((m) => {
+                  if (m.id !== agentId) return m;
+                  const existing = m.approvals ?? [];
+                  if (existing.some((a) => a.approval_id === request.approval_id)) return m;
+                  return { ...m, approvals: [...existing, { ...request, status: "pending" }] };
+                }),
+              );
+              const curApprovals = inflightRef.current?.approvals ?? [];
+              if (!curApprovals.some((a) => a.approval_id === request.approval_id)) {
+                persistInflight({ approvals: [...curApprovals, { ...request, status: "pending" }] });
+              }
+            },
+            onApprovalResolved: (resolved) => {
+              if (controller.signal.aborted) return;
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === agentId
+                    ? {
+                        ...m,
+                        approvals: m.approvals?.map((a) =>
+                          a.approval_id === resolved.approval_id
+                            ? { ...a, status: resolved.outcome, error: undefined }
+                            : a,
+                        ),
+                      }
+                    : m,
+                ),
+              );
+              if (inflightRef.current?.approvals?.length) {
+                persistInflight({
+                  approvals: inflightRef.current.approvals.map((a) =>
+                    a.approval_id === resolved.approval_id
+                      ? { ...a, status: resolved.outcome, error: undefined }
+                      : a,
+                  ),
+                });
+              }
+            },
             onMeta: (meta) => {
               if (controller.signal.aborted) return;
               const elapsedSec = computeThinkingSec();
@@ -686,10 +742,21 @@ export function KnowledgeCopilotDrawer({
                   )
                 : m.toolSteps;
               const markStopped = aborted && !m.text && !m.error;
-              if (!hasRunning && !markStopped && finalThinkingSec === undefined) return m;
+              const hasOpenApproval = Boolean(
+                m.approvals?.some((a) => a.status === "pending" || a.status === "submitting"),
+              );
+              const settledApprovals = hasOpenApproval
+                ? m.approvals?.map((a) =>
+                    a.status === "pending" || a.status === "submitting"
+                      ? { ...a, status: (aborted ? "cancelled" : "expired") as "cancelled" | "expired", error: undefined }
+                      : a,
+                  )
+                : m.approvals;
+              if (!hasRunning && !markStopped && !hasOpenApproval && finalThinkingSec === undefined) return m;
               return {
                 ...m,
                 ...(settledSteps ? { toolSteps: settledSteps } : {}),
+                ...(settledApprovals ? { approvals: settledApprovals } : {}),
                 ...(markStopped ? { stopped: true } : {}),
                 ...(finalThinkingSec !== undefined ? { thinkingDurationSec: finalThinkingSec } : {}),
               };
@@ -812,6 +879,7 @@ export function KnowledgeCopilotDrawer({
         const initialPartialThinking = matchingInflight.lastEventId ? (matchingInflight.partialThinking ?? "") : "";
         const initialOps = matchingInflight.lastEventId ? [...matchingInflight.ops] : [];
         const initialToolSteps = matchingInflight.lastEventId ? [...(matchingInflight.toolSteps ?? [])] : [];
+        const initialApprovals = matchingInflight.lastEventId ? [...(matchingInflight.approvals ?? [])] : [];
         const agentId = `ca-resume-${Date.now()}`;
         setMessages([
           ...mapped,
@@ -825,6 +893,7 @@ export function KnowledgeCopilotDrawer({
             ...(initialPartialThinking ? { thinking: initialPartialThinking } : {}),
             ops: [...initialOps],
             ...(initialToolSteps.length > 0 ? { toolSteps: [...initialToolSteps] } : {}),
+            ...(initialApprovals.length > 0 ? { approvals: [...initialApprovals] } : {}),
           },
         ]);
         void runCopilotStream({
@@ -841,6 +910,7 @@ export function KnowledgeCopilotDrawer({
           initialPartialThinking,
           initialOps,
           initialToolSteps,
+          initialApprovals,
           resumeTurnId: matchingInflight.turnId,
           initialLastEventId: matchingInflight.lastEventId,
           resumeStartedAt: matchingInflight.startedAt,
@@ -965,12 +1035,14 @@ export function KnowledgeCopilotDrawer({
   );
 
   const sendPrompt = useCallback(
-    async (rawText: string, opts?: { mentions?: MentionTarget[] }) => {
+    async (rawText: string, opts?: { mentions?: MentionTarget[]; literal?: boolean }): Promise<boolean> => {
       const prompt = rawText.trim();
-      if (!prompt || abortRef.current) return;
+      if (!prompt || abortRef.current) return false;
       const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 
-      const compiled = compileSlashPrompt(prompt, { tz, docPath });
+      const compiled = opts?.literal
+        ? { kind: "send" as const, displayPrompt: prompt, wirePrompt: prompt, research: false, cite: false }
+        : compileSlashPrompt(prompt, { tz, docPath });
       if (compiled.kind === "instant") {
         if (compiled.commandId === "new") {
           resetCopilotChat(true);
@@ -994,11 +1066,11 @@ export function KnowledgeCopilotDrawer({
             void saveCopilotReply(lastAgent.text, lastAgent.id);
           }
         }
-        return;
+        return false;
       }
       if (compiled.kind === "error") {
         emitWebToast({ message: compiled.message, tone: "error" });
-        return;
+        return false;
       }
 
       historyRef.current?.abort();
@@ -1051,6 +1123,7 @@ export function KnowledgeCopilotDrawer({
           ...(effectiveIncludeSchedule ? { include: { schedule: true } } : {}),
         },
       });
+      return true;
     },
     [docPath, workspaceName, slug, isReadOnly, session, scope, includeSchedule, resetCopilotChat, runCopilotStream, saveCopilotReply],
   );
@@ -1110,6 +1183,65 @@ export function KnowledgeCopilotDrawer({
       },
     ],
     [docPath, isReadOnly, targetLabel, workspaceName],
+  );
+
+  const respondToApproval = useCallback(
+    async (approvalId: string, decision: ToolApprovalDecision) => {
+      if (submittingApprovalsRef.current.has(approvalId)) return;
+      const turn = messagesRef.current.find(
+        (m) => m.role === "agent" && m.approvals?.some((a) => a.approval_id === approvalId),
+      );
+      const approval = turn?.approvals?.find((a) => a.approval_id === approvalId);
+      if (!turn || !approval || approval.status !== "pending") return;
+
+      const targetSession = sessionRef.current;
+      submittingApprovalsRef.current.add(approvalId);
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === turn.id
+            ? {
+                ...m,
+                approvals: m.approvals?.map((a) =>
+                  a.approval_id === approvalId ? { ...a, status: "submitting", error: undefined } : a,
+                ),
+              }
+            : m,
+        ),
+      );
+
+      try {
+        const res = await fetch("/api/chat/approval", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            session: targetSession,
+            approval_id: approvalId,
+            turn_id: approval.turn_id,
+            decision,
+          }),
+        });
+        if (!res.ok) throw new Error(`Approval failed (${res.status})`);
+      } catch {
+        if (!mountedRef.current || sessionRef.current !== targetSession) return;
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === turn.id
+              ? {
+                  ...m,
+                  approvals: m.approvals?.map((a) =>
+                    a.approval_id === approvalId && a.status === "submitting"
+                      ? { ...a, status: "pending", error: "Could not send your decision. Try again." }
+                      : a,
+                  ),
+                }
+              : m,
+          ),
+        );
+      } finally {
+        submittingApprovalsRef.current.delete(approvalId);
+      }
+    },
+    [],
   );
 
   const handleCopy = useCallback(async (msgId: string, text: string) => {
@@ -1428,7 +1560,8 @@ export function KnowledgeCopilotDrawer({
                       !m.error &&
                       !m.thinking?.trim() &&
                       !(m.ops && m.ops.length > 0) &&
-                      !(m.toolSteps && m.toolSteps.length > 0) ? (
+                      !(m.toolSteps && m.toolSteps.length > 0) &&
+                      !(m.approvals && m.approvals.length > 0) ? (
                       <LucianThinkingText
                         compact
                         label={phaseLabel(phase, false, activeTool)}
@@ -1463,9 +1596,37 @@ export function KnowledgeCopilotDrawer({
                       />
                     )}
 
-                    {m.toolSteps && m.toolSteps.length > 0 && (
-                      <ToolStepGenUiCards toolSteps={m.toolSteps} onMutated={onWorkspaceMutated} />
+                    {m.approvals && m.approvals.length > 0 && (
+                      <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 8 }}>
+                        {m.approvals.map((approval) => (
+                          <LucianToolApprovalCard
+                            key={approval.approval_id}
+                            approval={approval}
+                            onDecision={(id, decision) => void respondToApproval(id, decision)}
+                          />
+                        ))}
+                      </div>
                     )}
+
+                    {m.toolSteps && m.toolSteps.length > 0 && (() => {
+                      let nextUserAnswer: string | undefined;
+                      for (let k = idx + 1; k < messages.length; k += 1) {
+                        if (messages[k]?.role === "user") {
+                          nextUserAnswer = messages[k].text;
+                          break;
+                        }
+                      }
+                      return (
+                        <ToolStepGenUiCards
+                          toolSteps={m.toolSteps}
+                          onMutated={onWorkspaceMutated}
+                          onHitlAnswer={(answer) => sendPrompt(answer, { literal: true })}
+                          hitlDisabled={busy}
+                          isLatestAgentTurn={idx === messages.length - 1 && nextUserAnswer === undefined}
+                          nextUserAnswer={nextUserAnswer}
+                        />
+                      );
+                    })()}
 
                     {m.commit && !isCommitCoveredByGenUiCards(m.toolSteps) && (
                       <WorkspaceCommitCard
@@ -1504,7 +1665,7 @@ export function KnowledgeCopilotDrawer({
       </div>
 
       <div className={styles.copilotDock}>
-        {messages.length > 0 && !hasContextualFollowUps && (
+        {messages.length > 0 && !hasContextualFollowUps && !hasActiveHitlQuestion(messages) && (
           <div className={styles.copilotQuickStrip} role="group" aria-label="Quick follow-up prompts">
             {quickPrompts.map((item) => (
               <button

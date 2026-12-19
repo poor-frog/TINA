@@ -11,6 +11,7 @@ import {
   type ToolStepRecord,
 } from "../surfaces/chatMeta";
 import type { SessionTurn } from "../surfaces/sessionsApi";
+import type { ToolApprovalState } from "../workbench/toolApproval";
 
 export const ACTIVE_ASK_SESSION_KEY = "tina.ask.activeSession.v1";
 export const INFLIGHT_ASK_TURN_KEY = "tina.ask.inflightTurn.v1";
@@ -35,6 +36,7 @@ export interface InflightAskTurn {
   partialThinking?: string;
   ops: string[];
   toolSteps?: ToolStepRecord[];
+  approvals?: ToolApprovalState[];
   startedAt: number;
 }
 
@@ -81,6 +83,66 @@ export function sanitizeToolSteps(
       ...(data ? { data } : {}),
     });
     if (out.length >= 32) break;
+  }
+  return out;
+}
+
+const VALID_APPROVAL_STATUSES = new Set<ToolApprovalState["status"]>([
+  "pending",
+  "submitting",
+  "approved",
+  "denied",
+  "expired",
+  "cancelled",
+]);
+
+export function sanitizeInflightApprovals(raw: unknown): ToolApprovalState[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ToolApprovalState[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const approval_id = typeof rec.approval_id === "string" ? rec.approval_id.trim().slice(0, 128) : "";
+    const turn_id = typeof rec.turn_id === "string" ? rec.turn_id.trim().slice(0, 128) : "";
+    const server = typeof rec.server === "string" ? rec.server.trim().slice(0, 64) : "";
+    const tool = typeof rec.tool === "string" ? rec.tool.trim().slice(0, 128) : "";
+    const title = typeof rec.title === "string" ? rec.title.trim().slice(0, 160) : "";
+    const description = typeof rec.description === "string" ? rec.description.slice(0, 500) : "";
+    const message = typeof rec.message === "string" ? rec.message.slice(0, 500) : "";
+    const rawStatus = rec.status as ToolApprovalState["status"];
+    if (!approval_id || !turn_id || !server || !tool || !title || !VALID_APPROVAL_STATUSES.has(rawStatus)) continue;
+    const parameters: ToolApprovalState["parameters"] = [];
+    if (Array.isArray(rec.parameters)) {
+      for (const p of rec.parameters.slice(0, 20)) {
+        if (!p || typeof p !== "object") continue;
+        const pr = p as Record<string, unknown>;
+        const name = typeof pr.name === "string" ? pr.name.slice(0, 128) : "";
+        const display_name = typeof pr.display_name === "string" ? pr.display_name.slice(0, 128) : name;
+        const value = typeof pr.value === "string" ? pr.value.slice(0, 1000) : "";
+        if (!name) continue;
+        parameters.push({ name, display_name, value });
+      }
+    }
+    // If reload interrupted an in-flight POST, revert "submitting" to "pending" so the user can retry.
+    const status: ToolApprovalState["status"] = rawStatus === "submitting" ? "pending" : rawStatus;
+    const expires_at =
+      typeof rec.expires_at === "number" && Number.isInteger(rec.expires_at)
+        ? rec.expires_at
+        : Date.now() + 120_000;
+    out.push({
+      type: "tool-approval-request",
+      approval_id,
+      turn_id,
+      server,
+      tool,
+      title,
+      description,
+      message,
+      parameters,
+      expires_at,
+      status,
+    });
+    if (out.length >= 8) break;
   }
   return out;
 }
@@ -246,6 +308,9 @@ function readInflightByKey(storageKey: string, nowMs: number = Date.now()): Infl
       ...(Array.isArray(parsed.toolSteps) && parsed.toolSteps.length > 0
         ? { toolSteps: sanitizeToolSteps(parsed.toolSteps, { includeData: false }) }
         : {}),
+      ...(Array.isArray(parsed.approvals) && parsed.approvals.length > 0
+        ? { approvals: sanitizeInflightApprovals(parsed.approvals) }
+        : {}),
       startedAt: parsed.startedAt,
     };
   } catch {
@@ -272,6 +337,9 @@ function writeInflightByKey(storageKey: string, turn: InflightAskTurn | null): v
       ops: turn.ops.slice(-64),
       ...(turn.toolSteps && turn.toolSteps.length > 0
         ? { toolSteps: sanitizeToolSteps(turn.toolSteps.slice(-32), { includeData: false }) }
+        : {}),
+      ...(turn.approvals && turn.approvals.length > 0
+        ? { approvals: sanitizeInflightApprovals(turn.approvals.slice(-8)) }
         : {}),
     };
     window.sessionStorage.setItem(storageKey, JSON.stringify(sanitized));

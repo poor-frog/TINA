@@ -52,6 +52,8 @@ from llm.routine_tools import (
 from llm.unified.mcp_client import McpClientPool
 from llm.unified.types import ToolSchema
 from llm.utility_tools import (
+    HITL_TOOLS,
+    HITL_TOOLS_SET,
     UI_TRUSTED_TOOLS,
     UI_TRUSTED_TOOLS_SET,
     UTILITY_TOOLS,
@@ -60,12 +62,15 @@ from llm.utility_tools import (
     utility_tool_input_schema,
 )
 from llm.workspace_tools import (
+    DESTRUCTIVE_WIKI_TOOLS,
     MAX_TOOL_RESULT_TOTAL_CHARS,
     WIKI_TOOLS,
     WRITE_TOOLS_SET,
+    destructive_wiki_fingerprint,
     execute_wiki_tool,
     fit_tool_result,
     load_mounts,
+    preflight_destructive_wiki,
     select_workspace_tools,
     tool_input_schema,
 )
@@ -127,6 +132,7 @@ class ToolRouter:
         mcp_env: Optional[dict[str, str]] = None,
         mcp_tools: Optional[dict[str, list[str]]] = None,
         approval_handler: Optional[Callable[[dict[str, Any]], Optional[bool]]] = None,
+        require_destructive_approval: bool = False,
         secrets: Iterable[str] = (),
         http_transport: Optional[httpx.BaseTransport] = None,
     ) -> None:
@@ -134,6 +140,8 @@ class ToolRouter:
         self._write_intent_text = write_intent_text
         self._gated_servers = set(gated_mcp_servers)
         self._approval_handler = approval_handler
+        self._require_destructive_approval = bool(require_destructive_approval)
+        self._denied_destructive: set[tuple[str, str, str, str]] = set()
         self._secrets: list[str] = [s for s in secrets if isinstance(s, str) and s]
         self._http_transport = http_transport
         self._meeting_bridge_url = (os.environ.get("TINA_MEETING_BRIDGE_URL") or "").strip()
@@ -155,6 +163,7 @@ class ToolRouter:
         self.mutation_summaries: list[str] = []
 
         self.trusted_trigger = os.environ.get("TINA_UNIT_TRIGGER", "message") in {"message", "scheduled"}
+        self.is_interactive = os.environ.get("TINA_UNIT_TRIGGER", "message") == "message"
         try:
             raw_mounts = json.loads(os.environ.get("TINA_MOUNTS", "[]"))
         except (TypeError, ValueError):
@@ -222,6 +231,8 @@ class ToolRouter:
             util_names = list(UTILITY_TOOLS)
             if self.trusted_trigger:
                 util_names.extend(UI_TRUSTED_TOOLS)
+            if self.is_interactive:
+                util_names.extend(HITL_TOOLS)
             for name in util_names:
                 spec = UTILITY_TOOL_SPECS[name]
                 self._utility_names.append(name)
@@ -369,12 +380,70 @@ class ToolRouter:
                         raise ValueError("This turn is read-only.")
                     if self.writes_used >= MAX_WRITES_PER_TURN:
                         raise ValueError("Write limit per turn reached.")
+                wiki_exec_args: dict[str, Any] = args
+                expected_fp: Optional[tuple[int, int, int, int]] = None
+                if (
+                    name in DESTRUCTIVE_WIKI_TOOLS
+                    and self.is_interactive
+                    and (self._approval_handler is not None or self._require_destructive_approval)
+                ):
+                    if self._approval_handler is None:
+                        raise ValueError(
+                            f"Destructive action '{name}' requires user confirmation, "
+                            "but no approval channel is available."
+                        )
+                    meta = preflight_destructive_wiki(
+                        self.mounts,
+                        name,
+                        args,
+                        self._write_intent_text,
+                        external_taint=self.external_taint,
+                    )
+                    deny_key = (name, meta["workspace"], meta["path"], meta.get("destination", ""))
+                    if deny_key in self._denied_destructive:
+                        raise ValueError(
+                            f"User already denied '{name}' on '{meta['path']}' in workspace '{meta['workspace']}' "
+                            "this turn. Do not retry this action unless the user explicitly asks again in a new message."
+                        )
+                    expected_fp = destructive_wiki_fingerprint(self.mounts, meta)
+                    if name == "delete_wiki":
+                        ap_title = f"Delete {meta['path']}"
+                        ap_desc = "Permanently delete this Markdown page from your Knowledge workspace."
+                        ap_msg = f"Permanently delete '{meta['path']}' in workspace '{meta['workspace']}'?"
+                    else:
+                        ap_title = f"Move {meta['path']}"
+                        ap_desc = "Move or rename this Markdown page inside your Knowledge workspace."
+                        ap_msg = (
+                            f"Move '{meta['path']}' -> '{meta['destination']}' "
+                            f"in workspace '{meta['workspace']}'?"
+                        )
+                    decision = self._request_approval(
+                        "tina-workspace",
+                        name,
+                        ap_desc,
+                        meta,
+                        title=ap_title,
+                        message=ap_msg,
+                        pause_timer=pause_timer,
+                        resume_timer=resume_timer,
+                    )
+                    if decision is None:
+                        self.cancelled = True
+                        raise ValueError(f"Approval for '{name}' was cancelled or timed out.")
+                    if decision is not True:
+                        self._denied_destructive.add(deny_key)
+                        raise ValueError(
+                            f"User denied '{name}' on '{meta['path']}' in workspace '{meta['workspace']}'. "
+                            "Do not retry this action unless the user explicitly asks again in a new message."
+                        )
+                    wiki_exec_args = meta
                 value = execute_wiki_tool(
                     self.mounts,
                     name,
-                    args,
+                    wiki_exec_args,
                     self._write_intent_text,
                     external_taint=self.external_taint,
+                    expected_fingerprint=expected_fp,
                 )
                 if name in WRITE_TOOLS_SET:
                     self.writes_used += 1
@@ -490,6 +559,14 @@ class ToolRouter:
             elif name in self._utility_names:
                 if name in UI_TRUSTED_TOOLS_SET and not self.trusted_trigger:
                     raise ValueError("UI shortcut and visual component tools are unavailable on untrusted triggers.")
+                if name in HITL_TOOLS_SET:
+                    if not self.is_interactive:
+                        raise ValueError("Interactive clarification tools are available only on interactive user turns.")
+                    if self.external_taint:
+                        raise ValueError(
+                            "ask_user is disabled after reading untrusted external content; "
+                            "ask your clarifying question in plain text instead."
+                        )
                 value = execute_utility_tool(name, args)
                 ok = True
             elif name in self._reach_names:
@@ -624,6 +701,9 @@ class ToolRouter:
         if name == "render_chart":
             ctype = str(payload.get("chart_type") or "chart").replace("_", " ")
             return f"rendered {ctype} chart"
+        if name == "ask_user":
+            opts = payload.get("options") if isinstance(payload.get("options"), list) else []
+            return f"asked user ({len(opts)} options)"
         if isinstance(payload.get("items"), list):
             return f"{len(payload['items'])} items"
         return "OK"

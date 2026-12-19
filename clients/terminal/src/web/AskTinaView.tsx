@@ -917,14 +917,19 @@ export function AskTinaView({
       rawPrompt: string,
       meetingOverrideId?: string,
       focusOverride?: MeetingFocus,
-      opts?: { mentions?: MentionTarget[]; uploadedFiles?: UploadedWorkspaceFile[]; reuseAgentId?: string },
-    ) => {
+      opts?: {
+        mentions?: MentionTarget[];
+        uploadedFiles?: UploadedWorkspaceFile[];
+        reuseAgentId?: string;
+        literal?: boolean;
+      },
+    ): Promise<boolean> => {
       const trimmed = rawPrompt.trim();
       const uploadedFiles = opts?.uploadedFiles ?? [];
-      if ((!trimmed && uploadedFiles.length === 0) || abortRef.current || historyRef.current) return;
-      if (isRoutineCommand(trimmed)) {
+      if ((!trimmed && uploadedFiles.length === 0) || abortRef.current || historyRef.current) return false;
+      if (!opts?.literal && isRoutineCommand(trimmed)) {
         setRoutineRequest(routineDescription(trimmed));
-        return;
+        return false;
       }
 
       const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
@@ -935,10 +940,12 @@ export function AskTinaView({
         "";
       const meeting = meetings.find((m) => m.id === effectiveMeetingId);
 
-      const compiled = compileSlashPrompt(trimmed, {
-        tz,
-        meetingTitle: meeting ? meeting.title_custom || meeting.title : focusOverride?.title,
-      });
+      const compiled = opts?.literal
+        ? { kind: "send" as const, displayPrompt: trimmed, wirePrompt: trimmed, research: false, cite: false }
+        : compileSlashPrompt(trimmed, {
+            tz,
+            meetingTitle: meeting ? meeting.title_custom || meeting.title : focusOverride?.title,
+          });
       if (compiled.kind === "instant") {
         if (compiled.commandId === "new") {
           startFreshConversation({ toast: "Started a new conversation" });
@@ -966,12 +973,12 @@ export function AskTinaView({
             tone: "info",
           });
         }
-        return;
+        return false;
       }
       if (compiled.kind === "error") {
         setSessionError(compiled.message);
         emitWebToast({ message: compiled.message, tone: "error" });
-        return;
+        return false;
       }
 
       isNearBottomRef.current = true;
@@ -1089,6 +1096,7 @@ export function AskTinaView({
           ...(effectiveIncludeSchedule ? { include: { schedule: true } } : {}),
         },
       });
+      return true;
     },
     [activeSession, includeSchedule, meetings, runChatStream, saveMessageToKnowledge, selectedMeetingId, startFreshConversation],
   );
@@ -1411,6 +1419,7 @@ export function AskTinaView({
         const initialPartialThinking = matchingInflight.lastEventId ? (matchingInflight.partialThinking ?? "") : "";
         const initialOps = matchingInflight.lastEventId ? [...matchingInflight.ops] : [];
         const initialToolSteps = matchingInflight.lastEventId ? [...(matchingInflight.toolSteps ?? [])] : [];
+        const initialApprovals = matchingInflight.lastEventId ? [...(matchingInflight.approvals ?? [])] : [];
         const agentId = `a-resume-${Date.now()}`;
         const resumedMessages: ChatMessage[] = [
           ...mapped,
@@ -1424,7 +1433,7 @@ export function AskTinaView({
             ...(initialPartialThinking ? { thinking: initialPartialThinking } : {}),
             ops: [...initialOps],
             ...(initialToolSteps.length > 0 ? { toolSteps: initialToolSteps } : {}),
-            approvals: [],
+            approvals: [...initialApprovals],
           },
         ];
         setMessages(resumedMessages);
@@ -1442,6 +1451,7 @@ export function AskTinaView({
           initialPartialThinking,
           initialOps,
           initialToolSteps,
+          initialApprovals,
           resumeTurnId: matchingInflight.turnId,
           resumeStartedAt: matchingInflight.startedAt,
           initialLastEventId: matchingInflight.lastEventId,
@@ -2729,9 +2739,24 @@ export function AskTinaView({
                           </div>
                         )}
 
-                        {msg.toolSteps && msg.toolSteps.length > 0 && (
-                          <ToolStepGenUiCards toolSteps={msg.toolSteps} />
-                        )}
+                        {msg.toolSteps && msg.toolSteps.length > 0 && (() => {
+                          let nextUserAnswer: string | undefined;
+                          for (let k = msgIndex + 1; k < messages.length; k += 1) {
+                            if (messages[k]?.role === "user") {
+                              nextUserAnswer = messages[k].text;
+                              break;
+                            }
+                          }
+                          return (
+                            <ToolStepGenUiCards
+                              toolSteps={msg.toolSteps}
+                              onHitlAnswer={(answer) => sendMessage(answer, undefined, undefined, { literal: true })}
+                              hitlDisabled={busy || uploading || historyLoading}
+                              isLatestAgentTurn={isLatest && nextUserAnswer === undefined}
+                              nextUserAnswer={nextUserAnswer}
+                            />
+                          );
+                        })()}
 
                         {msg.commit && !isCommitCoveredByGenUiCards(msg.toolSteps) && (
                           <WorkspaceCommitCard

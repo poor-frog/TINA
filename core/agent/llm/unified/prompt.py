@@ -214,6 +214,13 @@ def build_turn_prompts(
                 "for counts, distributions, or trends. Always ground numbers in real tool/workspace data (never invent figures), "
                 "and skip visual cards for simple conversational replies."
             )
+        if "ask_user" in tool_set:
+            core_rules.append(
+                "Clarification tool rule (ask_user): Call ask_user ONLY when genuinely blocked by an ambiguous "
+                "decision with 2-5 concrete choices (target workspace, output format, scope, or competing approaches). "
+                "After calling ask_user, write at most 1 brief sentence and stop without calling further tools until the user replies. "
+                "Never call ask_user for trivial follow-ups or when the intent is already clear."
+            )
         genui_tools = sorted(
             {
                 "list_tasks",
@@ -235,6 +242,7 @@ def build_turn_prompts(
                 "render_kpi",
                 "render_table",
                 "render_chart",
+                "ask_user",
             }
             & tool_set
         )

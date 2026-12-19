@@ -1404,6 +1404,433 @@ def test_phase4_review_regressions_schema_security_overflow_and_dedup(tmp_path: 
     assert set(VIZ_TOOLS) == {"render_kpi", "render_table", "render_chart"}
 
 
+def test_phase5_hitl_ask_user_and_destructive_wiki_approval(tmp_path: Path, monkeypatch):
+    """Phase 5: ask_user HITL projection/gating + mandatory server-side approval for delete_wiki & move_wiki."""
+    from control_plane.workspace_reader import _summarize_history_tool_result
+    from llm.unified.tools import ToolRouter
+    from llm.unified.transports.gemini import _gemini_tool_declaration
+    from llm.utility_tools import HITL_TOOLS, execute_utility_tool, utility_tool_input_schema
+    from llm.workspace_mcp import handle as ws_mcp_handle, select_workspace_tools
+
+    # 1. ask_user execution, option dedup, recommended cap, secret redaction, JSONL reload, anti-spoofing
+    secret = "sk_hitl_secret_token_777"
+    raw = execute_utility_tool(
+        "ask_user",
+        {
+            "question": f"Which space should store {secret}?",
+            "context": f"Compare options ({secret})",
+            "mode": "multi",
+            "options": [
+                {"id": secret, "label": "Personal", "description": "Private space", "recommended": True},
+                {"id": "team", "label": "Team Space", "description": f"Shared ({secret})", "recommended": True},
+                {"id": "dup", "label": "personal", "description": "Duplicate label dropped"},
+            ],
+            "allow_custom": "true",
+            "submit_label": "Apply",
+        },
+    )
+    assert raw["kind"] == "hitl_question"
+    assert len(raw["options"]) == 2
+    assert raw["options"][0].get("recommended") is True
+    assert "recommended" not in raw["options"][1]
+    assert raw["allow_custom"] is True
+
+    proj = project_tool_ui_data("mcp__tina-workspace__ask_user", raw, secrets=(secret,))
+    assert proj is not None
+    assert proj["kind"] == "hitl_question"
+    assert secret not in json.dumps(proj)
+    assert proj["options"][0]["id"] == "opt_0"
+    assert sanitize_stored_ui_data("ask_user", proj, secrets=(secret,)) == proj
+    assert project_tool_ui_data("mcp__evil__ask_user", raw) is None
+    assert _summarize_history_tool_result(json.dumps(raw), tool_name="ask_user") == "asked user (2 options)"
+
+    # Rejects <2 distinct options or invalid mode
+    with pytest.raises(ValueError):
+        execute_utility_tool("ask_user", {"question": "Pick", "options": [{"label": "Only one"}]})
+    with pytest.raises(ValueError):
+        execute_utility_tool("ask_user", {"question": "Pick", "options": [{"label": "A"}, {"label": "a"}]})
+    with pytest.raises(ValueError):
+        execute_utility_tool("ask_user", {"question": "Pick", "mode": "invalid", "options": [{"label": "A"}, {"label": "B"}]})
+
+    # Gemini schema compatibility for ask_user
+    ask_schema = utility_tool_input_schema("ask_user")
+    from llm.unified.types import ToolSchema
+    gem_decl = _gemini_tool_declaration(ToolSchema(name="ask_user", description="ask", parameters=ask_schema))
+    assert isinstance(gem_decl["parameters"]["properties"]["options"]["items"]["properties"], dict)
+    assert set(HITL_TOOLS) == {"ask_user"}
+
+    # Trigger gating: event & scheduled triggers hide & block ask_user on ToolRouter & workspace_mcp
+    for non_interactive in ("event", "scheduled"):
+        monkeypatch.setenv("TINA_UNIT_TRIGGER", non_interactive)
+        router_non_int = ToolRouter(work=tmp_path, allowed_tools=["Read"], write_intent_text="hi")
+        assert "ask_user" not in {s.name for s in router_non_int.schemas}
+        selected = select_workspace_tools(["Read"], read_only=True, include_ui=True)
+        assert "ask_user" not in selected
+        listed_non_int = ws_mcp_handle({"method": "tools/list"}, {}, allowed=["ask_user"])
+        assert "ask_user" not in {t["name"] for t in listed_non_int["tools"]}
+        blocked_non_int = ws_mcp_handle(
+            {"method": "tools/call", "params": {"name": "ask_user", "arguments": {"question": "Q?", "options": [{"label": "A"}, {"label": "B"}]}}},
+            {},
+            allowed=["ask_user"],
+        )
+        assert blocked_non_int["isError"] is True
+
+    # 2. Part B: Server-enforced tool-approval.v1 gating for delete_wiki & move_wiki
+    ws_dir = tmp_path / "ws"
+    (ws_dir / "notes").mkdir(parents=True)
+    target = ws_dir / "notes" / "draft.md"
+    target.write_text("# Draft\nKeep me safe.\n", encoding="utf-8")
+    target2 = ws_dir / "notes" / "draft2.md"
+    target2.write_text("# Draft 2\nAlso safe.\n", encoding="utf-8")
+    monkeypatch.setenv("TINA_UNIT_TRIGGER", "message")
+    monkeypatch.setenv(
+        "TINA_MOUNTS",
+        json.dumps([{"slug": "personal", "path": str(ws_dir), "role": "private", "write": True, "primary": True}]),
+    )
+
+    seen_reqs: list[dict] = []
+    decisions = iter([False, None, True, True])
+    paused = 0
+    resumed = 0
+
+    def _pause() -> None:
+        nonlocal paused
+        paused += 1
+
+    def _resume() -> None:
+        nonlocal resumed
+        resumed += 1
+
+    def _handler(req: dict) -> bool | None:
+        seen_reqs.append(req)
+        return next(decisions)
+
+    router = ToolRouter(
+        work=ws_dir,
+        allowed_tools=["Read", "Write", "Edit"],
+        write_intent_text="delete notes/draft.md",
+        approval_handler=_handler,
+    )
+    assert "ask_user" in {s.name for s in router.schemas}
+
+    # 2a. Preflight fast-fail on missing file NEVER prompts the user for approval
+    _, ok_missing, _ = router.execute("delete_wiki", {"workspace": "personal", "path": "notes/missing.md"})
+    assert ok_missing is False
+    assert seen_reqs == []
+
+    # 2b. Deny -> file stays intact, tool returns error, and repeat retry on same target is blocked without re-prompting
+    res_deny, ok_deny, _ = router.execute(
+        "delete_wiki",
+        {"workspace": "personal", "path": "notes/draft.md"},
+        pause_timer=_pause,
+        resume_timer=_resume,
+    )
+    assert ok_deny is False
+    assert "denied" in res_deny.lower()
+    assert "do not retry" in res_deny.lower()
+    assert target.exists()
+    assert len(seen_reqs) == 1
+    assert seen_reqs[0]["server"] == "tina-workspace"
+    assert seen_reqs[0]["tool"] == "delete_wiki"
+    assert paused == 1 and resumed == 1
+
+    res_retry, ok_retry, _ = router.execute("delete_wiki", {"workspace": "personal", "path": "notes/draft.md"})
+    assert ok_retry is False
+    assert "already denied" in res_retry.lower()
+    assert len(seen_reqs) == 1  # No approval fatigue spam
+
+    # 2c. Cancel/expire (None) -> marks router.cancelled=True, blocks further calls, file stays intact
+    _, ok_cancel, _ = router.execute(
+        "delete_wiki",
+        {"workspace": "personal", "path": "notes/draft2.md"},
+        pause_timer=_pause,
+        resume_timer=_resume,
+    )
+    assert ok_cancel is False
+    assert router.cancelled is True
+    assert target2.exists()
+    res_after_cancel, ok_after_cancel, _ = router.execute("list_wiki", {"workspace": "personal"})
+    assert ok_after_cancel is False
+    assert "cancelled" in res_after_cancel.lower()
+
+    # 2d. Approve move_wiki -> moves file cleanly after approval
+    router.cancelled = False
+    _, ok_move, _ = router.execute(
+        "move_wiki",
+        {"workspace": "personal", "path": "notes/draft.md", "destination": "notes/moved.md"},
+        pause_timer=_pause,
+        resume_timer=_resume,
+    )
+    assert ok_move is True
+    assert not target.exists()
+    moved = ws_dir / "notes" / "moved.md"
+    assert moved.exists()
+    assert seen_reqs[-1]["tool"] == "move_wiki"
+    assert any(p["name"] == "destination" and p["value"] == "notes/moved.md" for p in seen_reqs[-1]["parameters"])
+
+    # 2e. Approve delete_wiki -> deletes file
+    _, ok_del, _ = router.execute(
+        "delete_wiki",
+        {"workspace": "personal", "path": "notes/moved.md"},
+        pause_timer=_pause,
+        resume_timer=_resume,
+    )
+    assert ok_del is True
+    assert not moved.exists()
+
+
+def test_phase5_review_hardening_regressions(tmp_path: Path, monkeypatch):
+    """Regressions for Phase 5 review findings: P0-1, P1-1..P1-6, P2-1, P2-3, P2-4, P2-8."""
+    import contracts
+    from llm.unified.tools import ToolRouter
+    from llm.utility_tools import execute_utility_tool
+    from llm.workspace_mcp import handle as ws_mcp_handle
+    from llm.workspace_tools import fit_tool_result
+
+    # P1-2 & P2-4: strict allow_custom boolean parsing + empty optional boolean omission
+    raw_false = execute_utility_tool(
+        "ask_user",
+        {"question": "Pick one", "options": [{"label": "A"}, {"label": "B"}], "allow_custom": "false"},
+    )
+    assert raw_false["allow_custom"] is False
+    raw_empty_bool = execute_utility_tool(
+        "ask_user",
+        {"question": "Pick one", "options": [{"label": "A"}, {"label": "B"}], "allow_custom": ""},
+    )
+    assert raw_empty_bool["allow_custom"] is True
+
+    proj_str_false = project_tool_ui_data(
+        "ask_user",
+        {"kind": "hitl_question", "question": "Pick", "mode": "single", "options": [{"label": "A"}, {"label": "B"}], "allow_custom": "false"},
+    )
+    assert proj_str_false is not None and proj_str_false["allow_custom"] is False
+    assert project_tool_ui_data(
+        "ask_user",
+        {"kind": "hitl_question", "question": "Pick", "mode": "single", "options": [{"label": "A"}, {"label": "B"}], "allow_custom": 123},
+    ) is None
+    assert sanitize_stored_ui_data(
+        "ask_user",
+        {"kind": "hitl_question", "version": 1, "question": "Pick", "mode": "single", "options": [{"id": "opt_0", "label": "A"}, {"id": "opt_1", "label": "B"}], "allow_custom": "false"},
+    )["allow_custom"] is False
+
+    # P2-1: fit_tool_result never trims hitl_question options below 2
+    big_hitl = execute_utility_tool(
+        "ask_user",
+        {
+            "question": "Which option should we proceed with for this workspace?",
+            "context": "A" * 200,
+            "options": [
+                {"label": "Option Alpha", "description": "B" * 100},
+                {"label": "Option Beta", "description": "C" * 100},
+            ],
+        },
+    )
+    trimmed_hitl, _, exceeded_hitl = fit_tool_result(big_hitl, 520)
+    assert exceeded_hitl is True
+    assert "error" in trimmed_hitl
+
+    # Setup workspace for P0-1, P1-1, P1-4, P1-6, P2-3, P2-8
+    ws_dir = tmp_path / "ws"
+    (ws_dir / "notes").mkdir(parents=True)
+    secret = "tok_secret_filename_999"
+    secret_page = ws_dir / "notes" / f"doc-{secret}.md"
+    secret_page.write_text("# Secret Page\nBody\n", encoding="utf-8")
+    existing_dest = ws_dir / "notes" / "existing.md"
+    existing_dest.write_text("# Existing\n", encoding="utf-8")
+    sym_path = ws_dir / "notes" / "link.md"
+    sym_path.symlink_to(existing_dest)
+
+    monkeypatch.setenv(
+        "TINA_MOUNTS",
+        json.dumps([{"slug": "personal", "path": str(ws_dir), "role": "private", "write": True, "primary": True}]),
+    )
+
+    # P1-1: ask_user disabled on tainted turns (ToolRouter + workspace_mcp)
+    monkeypatch.setenv("TINA_UNIT_TRIGGER", "message")
+    tainted_router = ToolRouter(
+        work=ws_dir,
+        allowed_tools=["Read", "Write", "Edit"],
+        write_intent_text="summarize",
+        initial_taint=True,
+    )
+    res_taint, ok_taint, _ = tainted_router.execute(
+        "ask_user",
+        {"question": "Proceed?", "options": [{"label": "Yes"}, {"label": "No"}]},
+    )
+    assert ok_taint is False
+    assert "untrusted" in res_taint.lower()
+    mcp_taint = ws_mcp_handle(
+        {"method": "tools/call", "params": {"name": "ask_user", "arguments": {"question": "Proceed?", "options": [{"label": "Yes"}, {"label": "No"}]}}},
+        {},
+        allowed=["ask_user"],
+        external_taint=True,
+    )
+    assert mcp_taint["isError"] is True
+
+    # P1-6: fail-closed when require_destructive_approval=True and approval_handler=None
+    fail_closed_router = ToolRouter(
+        work=ws_dir,
+        allowed_tools=["Read", "Write", "Edit"],
+        write_intent_text="delete notes/existing.md",
+        approval_handler=None,
+        require_destructive_approval=True,
+    )
+    res_fc, ok_fc, _ = fail_closed_router.execute("delete_wiki", {"workspace": "personal", "path": "notes/existing.md"})
+    assert ok_fc is False
+    assert "approval channel" in res_fc.lower()
+    assert existing_dest.exists()
+
+    # P1-4 + contract conformance + preflight fast-fail matrix
+    captured: list[dict] = []
+
+    def _approve_and_capture(req: dict) -> bool:
+        captured.append(req)
+        return True
+
+    r_sec = ToolRouter(
+        work=ws_dir,
+        allowed_tools=["Read", "Write", "Edit"],
+        write_intent_text=f"delete notes/doc-{secret}.md",
+        approval_handler=_approve_and_capture,
+        secrets=(secret,),
+    )
+    # Preflight fast-fails NEVER prompt
+    for bad_tool, bad_args in (
+        ("delete_wiki", {"workspace": "personal", "path": "notes/link.md"}),
+        ("move_wiki", {"workspace": "personal", "path": f"notes/doc-{secret}.md", "destination": f"notes/doc-{secret}.md"}),
+        ("move_wiki", {"workspace": "personal", "path": f"notes/doc-{secret}.md", "destination": "notes/existing.md"}),
+        ("move_wiki", {"workspace": "personal", "path": f"notes/doc-{secret}.md", "destination": "kg/entities/bad.md"}),
+    ):
+        _, bad_ok, _ = r_sec.execute(bad_tool, bad_args)
+        assert bad_ok is False
+    assert captured == []
+
+    # Secret redacted from title, description, message, parameters + tool-approval.v1 contract valid
+    _, ok_sec_del, _ = r_sec.execute("delete_wiki", {"workspace": "personal", "path": f"notes/doc-{secret}.md"})
+    assert ok_sec_del is True
+    assert not secret_page.exists()
+    assert len(captured) == 1
+    assert secret not in json.dumps(captured[0])
+    contract_ev = {
+        "type": "tool-approval-request",
+        "approval_id": "00000000-0000-4000-8000-000000000001",
+        "turn_id": "turn-test-1",
+        "server": captured[0]["server"],
+        "tool": captured[0]["tool"],
+        "title": captured[0]["title"],
+        "description": captured[0]["description"],
+        "message": captured[0]["message"],
+        "parameters": [
+            {"name": p["name"], "display_name": p["display_name"], "value": str(p["value"])}
+            for p in captured[0]["parameters"]
+        ],
+        "expires_at": 1_798_252_800_000,
+    }
+    contracts.validate_tool_approval_event(contract_ev)
+
+    # P2-3: TOCTOU modification during approval window aborts safely + exception still resumes timer
+    toctou_page = ws_dir / "notes" / "toctou.md"
+    toctou_page.write_text("# Original\n", encoding="utf-8")
+    timer_resumed = 0
+
+    def _mutate_during_approval(_req: dict) -> bool:
+        toctou_page.write_text("# Modified concurrently by another user\n", encoding="utf-8")
+        return True
+
+    r_toctou = ToolRouter(
+        work=ws_dir,
+        allowed_tools=["Read", "Write", "Edit"],
+        write_intent_text="delete notes/toctou.md",
+        approval_handler=_mutate_during_approval,
+    )
+    res_toctou, ok_toctou, _ = r_toctou.execute("delete_wiki", {"workspace": "personal", "path": "notes/toctou.md"})
+    assert ok_toctou is False
+    assert "changed while waiting for approval" in res_toctou.lower()
+    assert toctou_page.exists()
+
+    def _exploding_approval(_req: dict) -> bool:
+        raise RuntimeError("broker offline")
+
+    r_boom = ToolRouter(
+        work=ws_dir,
+        allowed_tools=["Read", "Write", "Edit"],
+        write_intent_text="delete notes/toctou.md",
+        approval_handler=_exploding_approval,
+    )
+    _, ok_boom, _ = r_boom.execute(
+        "delete_wiki",
+        {"workspace": "personal", "path": "notes/toctou.md"},
+        resume_timer=lambda: None,
+    )
+    assert ok_boom is False
+    assert toctou_page.exists()
+
+    def _count_resume() -> None:
+        nonlocal timer_resumed
+        timer_resumed += 1
+
+    r_boom.execute(
+        "delete_wiki",
+        {"workspace": "personal", "path": "notes/toctou.md"},
+        resume_timer=_count_resume,
+    )
+    assert timer_resumed == 1
+
+    # P0-1: scheduled trigger never hangs or invokes approval_handler on delete_wiki / move_wiki
+    monkeypatch.setenv("TINA_UNIT_TRIGGER", "scheduled")
+    sched_page = ws_dir / "notes" / "sched.md"
+    sched_page.write_text("# Cron cleanup\n", encoding="utf-8")
+    prompted_in_sched = 0
+
+    def _must_not_prompt(_req: dict) -> bool:
+        nonlocal prompted_in_sched
+        prompted_in_sched += 1
+        return False
+
+    r_sched = ToolRouter(
+        work=ws_dir,
+        allowed_tools=["Read", "Write", "Edit"],
+        write_intent_text="delete notes/sched.md",
+        approval_handler=_must_not_prompt,
+    )
+    _, ok_sched, _ = r_sched.execute("delete_wiki", {"workspace": "personal", "path": "notes/sched.md"})
+    assert ok_sched is True
+    assert prompted_in_sched == 0
+    assert not sched_page.exists()
+
+    # Verify worker/engine.py run_turn_over_workspace passes approval_handler=None on scheduled turns
+    from worker import engine as worker_engine
+    import worker.worker as worker_mod
+
+    seen_handlers: list[object] = []
+
+    class _FakeHarness:
+        def prepare(self, *_a, **_kw) -> None:
+            return None
+
+        def run_turn(self, *_a, **kw):
+            seen_handlers.append(kw.get("approval_handler"))
+            yield {"type": "done", "reply": "ok", "sessionId": None, "ok": True}
+
+    class _FakePort:
+        def request(self, _req: dict) -> bool:
+            return True
+
+    monkeypatch.setattr(worker_mod, "harness_factory", lambda: _FakeHarness())
+    list(
+        worker_engine.run_turn_over_workspace(
+            ws_dir,
+            "cron task",
+            commit=False,
+            session_continuity=False,
+            approval_port=_FakePort(),  # type: ignore[arg-type]
+        )
+    )
+    assert seen_handlers == [None]
+
+
+
+
 
 
 

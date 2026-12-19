@@ -618,7 +618,7 @@ def run_turn_over_workspace(
                            commit=commit, author=author, extra_mounts=extras,
                            gated_mcp_servers=gated_servers, mcp_servers=mcp_servers, mcp_env=mcp_env,
                            mcp_tools=tool_grant.mcp_tools,
-                           approval_handler=approval_port.request if approval_port else None)
+                           approval_handler=approval_port.request if chat_approval_enabled else None)
     first = next(gen, None)
     if (
         resume
@@ -635,7 +635,7 @@ def run_turn_over_workspace(
                                commit=commit, author=author, extra_mounts=extras,
                                gated_mcp_servers=gated_servers, mcp_servers=mcp_servers, mcp_env=mcp_env,
                                mcp_tools=tool_grant.mcp_tools,
-                               approval_handler=approval_port.request if approval_port else None)
+                               approval_handler=approval_port.request if chat_approval_enabled else None)
         first = next(gen, None)
     captured: str | None = None
     for ev in (gen if first is None else itertools.chain([first], gen)):

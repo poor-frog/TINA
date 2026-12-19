@@ -66,6 +66,14 @@ export function extractLastToolUiPayload(
     const msg = messages[i];
     if (!msg || msg.role === "user") continue;
     if (msg.toolSteps && msg.toolSteps.length > 0) {
+      // Prioritize any non-error HITL question card on the latest assistant turn so competing
+      // follow-up pills stay suppressed even on multi-tool turns like `[ask_user, list_tasks]`.
+      for (let j = msg.toolSteps.length - 1; j >= 0; j -= 1) {
+        const step = msg.toolSteps[j];
+        if (step && step.status !== "error" && step.data?.kind === "hitl_question") {
+          return step.data;
+        }
+      }
       for (let j = msg.toolSteps.length - 1; j >= 0; j -= 1) {
         const step = msg.toolSteps[j];
         if (step && step.status !== "error" && step.data) {
@@ -76,6 +84,15 @@ export function extractLastToolUiPayload(
     return null;
   }
   return null;
+}
+
+/** True when the latest message in the thread is an unanswered assistant turn carrying an `ask_user` card. */
+export function hasActiveHitlQuestion(
+  messages: ReadonlyArray<{ role: string; toolSteps?: ToolStepRecord[] }>,
+): boolean {
+  const last = messages[messages.length - 1];
+  if (!last || last.role === "user" || !last.toolSteps?.length) return false;
+  return last.toolSteps.some((step) => step.status !== "error" && step.data?.kind === "hitl_question");
 }
 
 /** Deterministic follow-up pills derived from the latest GenUI card (zero LLM calls). */
@@ -285,6 +302,7 @@ export function buildFollowUpSuggestions(opts: {
             { title: "Key takeaways", message: "Summarize the top 3 takeaways from this comparison table." },
           ];
     case "ui_navigation":
+    case "hitl_question":
     default:
       return [];
   }

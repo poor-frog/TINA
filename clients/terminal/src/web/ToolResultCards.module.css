@@ -53,6 +53,7 @@
 
   --gc-accent: var(--tw-mint-bright, #b5e8d1);
   --gc-accent-strong: #2ec28b;
+  --gc-accent-ink: #072219;
   --gc-accent-soft: rgba(52, 211, 153, 0.12);
   --gc-accent-hover: rgba(52, 211, 153, 0.2);
   --gc-accent-border: rgba(145, 215, 190, 0.26);
@@ -125,6 +126,7 @@
 
   --gc-accent: #146353;
   --gc-accent-strong: #176b5b;
+  --gc-accent-ink: #ffffff;
   --gc-accent-soft: rgba(23, 107, 91, 0.1);
   --gc-accent-hover: rgba(23, 107, 91, 0.16);
   --gc-accent-border: rgba(23, 107, 91, 0.24);
@@ -1542,6 +1544,179 @@
   font-size: 11px;
   color: var(--tw-text-3);
   font-variant-numeric: tabular-nums;
+}
+
+/* ── Human-in-the-Loop Clarification Card (`ask_user`) ────────────────────── */
+.hitlCardResolved {
+  border-left: 3px solid var(--gc-border);
+}
+
+.hitlQuestionTitle {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.38;
+  color: var(--tw-text);
+  white-space: normal;
+}
+
+.hitlBody {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+}
+
+.hitlOptions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.hitlOptionBtn {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--gc-border);
+  background: var(--gc-muted-bg);
+  color: var(--tw-text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease, transform 120ms ease;
+}
+
+.hitlOptionBtn:hover:not(:disabled) {
+  border-color: var(--gc-accent-border);
+  background: var(--gc-accent-soft);
+}
+
+.hitlOptionBtn:focus-visible {
+  outline: 2px solid var(--gc-accent);
+  outline-offset: 2px;
+}
+
+.hitlOptionBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.hitlOptionRec {
+  border-color: var(--gc-accent-border);
+}
+
+.hitlOptionSelected {
+  border-color: var(--gc-accent-strong);
+  background: var(--gc-accent-soft);
+}
+
+.hitlCheck {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  border-radius: 5px;
+  border: 1.5px solid var(--gc-border);
+  background: var(--gc-bg);
+  color: var(--gc-accent-ink, #072219);
+}
+
+.hitlCheckOn {
+  border-color: var(--gc-accent-strong);
+  background: var(--gc-accent-strong);
+  color: var(--gc-accent-ink, #072219);
+}
+
+.hitlOptionMain {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.hitlOptionLabelRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.hitlOptionLabel {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--tw-text);
+}
+
+.hitlOptionDesc {
+  font-size: 11.5px;
+  line-height: 1.38;
+  color: var(--tw-text-3);
+}
+
+.hitlOptionArrow {
+  flex: 0 0 auto;
+  color: var(--tw-text-3);
+  display: inline-flex;
+}
+
+.hitlCustomRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px 5px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--gc-border);
+  background: var(--gc-bg);
+}
+
+.hitlCustomRow:focus-within {
+  border-color: var(--gc-accent-border);
+}
+
+.hitlCustomInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  color: var(--tw-text);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.hitlCustomInput::placeholder {
+  color: var(--tw-text-3);
+}
+
+.hitlFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 2px;
+}
+
+.hitlCount {
+  font-size: 11.5px;
+  color: var(--tw-text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.hitlResolvedBody {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 14px;
+  color: var(--tw-text-2);
+  font-size: 12.5px;
+}
+
+.hitlResolvedText {
+  color: var(--tw-text);
+  font-weight: 500;
 }
 
 /* ── Reduced Motion ───────────────────────────────────────────────────────── */

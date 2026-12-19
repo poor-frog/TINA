@@ -225,11 +225,26 @@ export class TinaAgUiAgent extends AbstractAgent {
         }
       };
 
+      const closeActiveTools = (reason: string) => {
+        if (activeToolIds.size === 0) return;
+        for (const callId of Array.from(activeToolIds)) {
+          activeToolIds.delete(callId);
+          emit({
+            type: EventType.TOOL_CALL_RESULT,
+            messageId: `tr-${callId}-aborted`,
+            toolCallId: callId,
+            role: "tool",
+            content: JSON.stringify({ [TINA_TOOL_RESULT_SENTINEL]: 1, ok: false, summary: reason }),
+          } as BaseEvent);
+        }
+      };
+
       const finishError = (message: string, code?: string) => {
         if (finished) return;
         finished = true;
         closeReasoning();
         closeText();
+        closeActiveTools(message || "Interrupted before tool result.");
         emit({
           type: EventType.RUN_ERROR,
           message,
@@ -243,6 +258,7 @@ export class TinaAgUiAgent extends AbstractAgent {
         finished = true;
         closeReasoning();
         closeText();
+        closeActiveTools("Stream ended before tool result.");
         emit({
           type: EventType.RUN_FINISHED,
           threadId,

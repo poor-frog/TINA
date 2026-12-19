@@ -798,6 +798,7 @@ export function MeetingSidePanel({
         const initialPartialThinking = matchingInflight.lastEventId ? (matchingInflight.partialThinking ?? "") : "";
         const initialOps = matchingInflight.lastEventId ? [...matchingInflight.ops] : [];
         const initialToolSteps = matchingInflight.lastEventId ? [...(matchingInflight.toolSteps ?? [])] : [];
+        const initialApprovals = matchingInflight.lastEventId ? [...(matchingInflight.approvals ?? [])] : [];
         const agentId = `a-resume-${Date.now()}`;
         setMessages([
           ...mapped,
@@ -811,7 +812,7 @@ export function MeetingSidePanel({
             ...(initialPartialThinking ? { thinking: initialPartialThinking } : {}),
             ops: [...initialOps],
             ...(initialToolSteps.length > 0 ? { toolSteps: initialToolSteps } : {}),
-            approvals: [],
+            approvals: [...initialApprovals],
           },
         ]);
         void runSideChatStream({
@@ -828,6 +829,7 @@ export function MeetingSidePanel({
           initialPartialThinking,
           initialOps,
           initialToolSteps,
+          initialApprovals,
           resumeTurnId: matchingInflight.turnId,
           resumeStartedAt: matchingInflight.startedAt,
           initialLastEventId: matchingInflight.lastEventId,
@@ -1330,20 +1332,23 @@ export function MeetingSidePanel({
         mentions?: MentionTarget[];
         forceCite?: boolean;
         forceChat?: boolean;
+        literal?: boolean;
         citedDocuments?: string[];
         citedMeetingIds?: number[];
         citedTranscriptSegments?: CitedTranscriptSegment[];
       },
-    ) => {
+    ): Promise<boolean> => {
       const prompt = raw.trim();
-      if (!prompt || abortRef.current || meetingsOnly) return;
+      if (!prompt || abortRef.current || meetingsOnly) return false;
       chatFollowingRef.current = true;
 
       const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-      const compiled = compileSlashPrompt(prompt, {
-        tz,
-        meetingTitle: meeting?.title_custom || meeting?.title,
-      });
+      const compiled = opts?.literal
+        ? { kind: "send" as const, displayPrompt: prompt, wirePrompt: prompt, research: false, cite: false }
+        : compileSlashPrompt(prompt, {
+            tz,
+            meetingTitle: meeting?.title_custom || meeting?.title,
+          });
       if (compiled.kind === "instant") {
         if (compiled.commandId === "new") {
           startNewChat();
@@ -1378,14 +1383,14 @@ export function MeetingSidePanel({
             void saveSideReply(lastAgent.text, lastAgent.id);
           }
         }
-        return;
+        return false;
       }
       if (compiled.kind === "error") {
         emitWebToast({ message: compiled.message, tone: "error" });
-        return;
+        return false;
       }
 
-      const isFreeformAgentSlash = CHAT_ONLY_SLASH_RE.test(prompt);
+      const isFreeformAgentSlash = !opts?.literal && CHAT_ONLY_SLASH_RE.test(prompt);
       const wantsCite = Boolean(
         !opts?.forceChat &&
           (opts?.forceCite || compiled.cite || (citeMode && !compiled.research && !isFreeformAgentSlash)),
@@ -1401,7 +1406,7 @@ export function MeetingSidePanel({
           explicitMeetingIds: opts?.citedMeetingIds,
           transcriptSegments: opts?.citedTranscriptSegments,
         });
-        return;
+        return true;
       }
 
       historyRef.current?.abort();
@@ -1460,6 +1465,7 @@ export function MeetingSidePanel({
           ...(effectiveIncludeSchedule ? { include: { schedule: true } } : {}),
         },
       });
+      return true;
     },
     [
       citeMode,
@@ -2299,9 +2305,24 @@ export function MeetingSidePanel({
                               </div>
                             ) : null}
 
-                            {msg.toolSteps && msg.toolSteps.length > 0 && (
-                              <ToolStepGenUiCards toolSteps={msg.toolSteps} />
-                            )}
+                            {msg.toolSteps && msg.toolSteps.length > 0 && (() => {
+                              let nextUserAnswer: string | undefined;
+                              for (let k = idx + 1; k < messages.length; k += 1) {
+                                if (messages[k]?.role === "user") {
+                                  nextUserAnswer = messages[k].text;
+                                  break;
+                                }
+                              }
+                              return (
+                                <ToolStepGenUiCards
+                                  toolSteps={msg.toolSteps}
+                                  onHitlAnswer={(answer) => sendPrompt(answer, { forceChat: true, literal: true })}
+                                  hitlDisabled={busy || meetingsOnly}
+                                  isLatestAgentTurn={idx === messages.length - 1 && nextUserAnswer === undefined}
+                                  nextUserAnswer={nextUserAnswer}
+                                />
+                              );
+                            })()}
 
                             {msg.error && (
                               <div role="alert" className={styles.bubbleError} style={msg.text ? { marginTop: 8 } : undefined}>

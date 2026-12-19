@@ -66,6 +66,7 @@ _TOOL_TO_KIND: dict[str, str] = {
     "render_kpi": "viz_kpi",
     "render_table": "viz_table",
     "render_chart": "viz_chart",
+    "ask_user": "hitl_question",
 }
 
 _ALLOWED_TOOLS = frozenset(_TOOL_TO_KIND)
@@ -90,6 +91,7 @@ _VIZ_CHART_TYPES = frozenset({"bar", "horizontal_bar", "line", "donut"})
 _VIZ_CHART_TONES = frozenset({"mint", "sky", "indigo", "amber", "rose", "violet"})
 _VIZ_UNIT_POSITIONS = frozenset({"prefix", "suffix"})
 _VIZ_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
+_HITL_MODES = frozenset({"single", "multi"})
 
 
 def normalize_ui_tool_name(raw: Any) -> str:
@@ -1002,8 +1004,15 @@ def _clean_viz_num(raw: Any) -> Optional[float]:
     return round(val, 6)
 
 
-def _unique_viz_col_key(raw_key: Any, idx: int, seen_keys: set[str], secrets: tuple[str, ...]) -> str:
-    candidate = f"col_{idx}"
+def _unique_viz_col_key(
+    raw_key: Any,
+    idx: int,
+    seen_keys: set[str],
+    secrets: tuple[str, ...],
+    *,
+    prefix: str = "col",
+) -> str:
+    candidate = f"{prefix}_{idx}"
     if isinstance(raw_key, str):
         redacted = redact_secrets(raw_key, secrets) if secrets else raw_key
         stripped = redacted.strip()
@@ -1012,11 +1021,11 @@ def _unique_viz_col_key(raw_key: Any, idx: int, seen_keys: set[str], secrets: tu
     if candidate not in seen_keys:
         seen_keys.add(candidate)
         return candidate
-    fallback = f"col_{idx}"
+    fallback = f"{prefix}_{idx}"
     suffix = 1
     while fallback in seen_keys:
         suffix += 1
-        fallback = f"col_{idx}_{suffix}"
+        fallback = f"{prefix}_{idx}_{suffix}"
     seen_keys.add(fallback)
     return fallback
 
@@ -1238,6 +1247,71 @@ def _project_viz_chart(parsed: dict[str, Any], secrets: tuple[str, ...]) -> Opti
         return None
 
 
+def _project_hitl_question(parsed: dict[str, Any], secrets: tuple[str, ...]) -> Optional[dict[str, Any]]:
+    question = _clean_str(parsed.get("question"), secrets, max_len=240)
+    raw_options = parsed.get("options")
+    if not question or not isinstance(raw_options, list) or not (2 <= len(raw_options) <= 5):
+        return None
+    mode = _clean_str(parsed.get("mode"), secrets, max_len=12).lower() or "single"
+    if mode not in _HITL_MODES:
+        return None
+
+    options: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    seen_labels: set[str] = set()
+    has_recommended = False
+    for idx, entry in enumerate(raw_options):
+        if not isinstance(entry, dict):
+            return None
+        label = _clean_str(entry.get("label"), secrets, max_len=64)
+        if not label:
+            return None
+        norm_label = label.casefold()
+        if norm_label in seen_labels:
+            continue
+        seen_labels.add(norm_label)
+        opt_id = _unique_viz_col_key(entry.get("id"), idx, seen_ids, secrets, prefix="opt")
+        opt_out: dict[str, Any] = {"id": opt_id, "label": label}
+        desc = _clean_str(entry.get("description"), secrets, max_len=120)
+        if desc:
+            opt_out["description"] = desc
+        if entry.get("recommended") is True and not has_recommended:
+            opt_out["recommended"] = True
+            has_recommended = True
+        options.append(opt_out)
+
+    if len(options) < 2:
+        return None
+
+    raw_ac = parsed.get("allow_custom")
+    if raw_ac is None:
+        allow_custom_bool = True
+    elif isinstance(raw_ac, bool):
+        allow_custom_bool = raw_ac
+    elif isinstance(raw_ac, str) and raw_ac.strip().lower() in ("true", "false"):
+        allow_custom_bool = raw_ac.strip().lower() == "true"
+    else:
+        return None
+    payload: dict[str, Any] = {
+        "kind": "hitl_question",
+        "version": UI_PAYLOAD_VERSION,
+        "question": question,
+        "mode": mode,
+        "options": options,
+        "allow_custom": allow_custom_bool,
+    }
+    context = _clean_str(parsed.get("context"), secrets, max_len=240)
+    if context:
+        payload["context"] = context
+    submit_label = _clean_str(parsed.get("submit_label"), secrets, max_len=32)
+    if submit_label:
+        payload["submit_label"] = submit_label
+    try:
+        return payload if _serialized_size(payload) <= MAX_UI_PAYLOAD_BYTES else None
+    except (ValueError, TypeError):
+        return None
+
+
 def project_tool_ui_data(
     tool_name: Any,
     raw_content: object,
@@ -1287,6 +1361,8 @@ def project_tool_ui_data(
         return _project_viz_table(parsed, secret_tuple)
     if norm == "render_chart":
         return _project_viz_chart(parsed, secret_tuple)
+    if norm == "ask_user":
+        return _project_hitl_question(parsed, secret_tuple)
     return None
 
 
@@ -1359,6 +1435,8 @@ def sanitize_stored_ui_data(
             return _project_viz_table(stored, secret_tuple)
         if norm == "render_chart":
             return _project_viz_chart(stored, secret_tuple)
+        if norm == "ask_user":
+            return _project_hitl_question(stored, secret_tuple)
         cleaned = _redact_stored_value(stored, secret_tuple, 0)
         if not isinstance(cleaned, dict) or _serialized_size(cleaned) > MAX_UI_PAYLOAD_BYTES:
             return None

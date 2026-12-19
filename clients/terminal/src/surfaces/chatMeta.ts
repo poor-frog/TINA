@@ -279,6 +279,26 @@ export interface UiVizChartPayload {
   unit_position?: UiVizUnitPosition;
 }
 
+export type UiHitlQuestionMode = "single" | "multi";
+
+export interface UiHitlQuestionOption {
+  id: string;
+  label: string;
+  description?: string;
+  recommended?: boolean;
+}
+
+export interface UiHitlQuestionPayload {
+  kind: "hitl_question";
+  version: 1;
+  question: string;
+  context?: string;
+  mode: UiHitlQuestionMode;
+  options: UiHitlQuestionOption[];
+  allow_custom: boolean;
+  submit_label?: string;
+}
+
 export interface UiRoutineListItem {
   id: string;
   name: string;
@@ -329,7 +349,8 @@ export type ToolUiPayload =
   | UiNavigationPayload
   | UiVizKpiPayload
   | UiVizTablePayload
-  | UiVizChartPayload;
+  | UiVizChartPayload
+  | UiHitlQuestionPayload;
 
 export type ToolStepRecord = {
   callId?: string;
@@ -558,12 +579,17 @@ export const GENUI_ALLOWED_TOOLS: ReadonlySet<string> = new Set([
   "render_kpi",
   "render_table",
   "render_chart",
+  "ask_user",
 ]);
 
 export const GENUI_VIZ_TOOLS: ReadonlySet<string> = new Set([
   "render_kpi",
   "render_table",
   "render_chart",
+]);
+
+export const GENUI_HITL_TOOLS: ReadonlySet<string> = new Set([
+  "ask_user",
 ]);
 
 export const GENUI_TOOL_EXPECTED_KIND: Readonly<Record<string, ToolUiPayload["kind"]>> = {
@@ -586,6 +612,7 @@ export const GENUI_TOOL_EXPECTED_KIND: Readonly<Record<string, ToolUiPayload["ki
   render_kpi: "viz_kpi",
   render_table: "viz_table",
   render_chart: "viz_chart",
+  ask_user: "hitl_question",
 };
 
 export function isAllowedToolUiPayload(
@@ -1399,6 +1426,74 @@ export function sanitizeToolUiPayload(raw: unknown): ToolUiPayload | undefined {
       ...(timezone ? { timezone } : {}),
       ...(prompt ? { prompt } : {}),
       ...(changed.length > 0 ? { changed_fields: changed } : {}),
+    };
+  }
+
+  if (r.kind === "hitl_question") {
+    const question = cleanUiStr(r.question, 240);
+    if (!question || !Array.isArray(r.options) || r.options.length < 2 || r.options.length > 5) return undefined;
+    const rawMode = cleanUiStr(r.mode, 12).toLowerCase() || "single";
+    if (rawMode !== "single" && rawMode !== "multi") return undefined;
+    const keyRe = /^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/;
+    const options: UiHitlQuestionOption[] = [];
+    const seenIds = new Set<string>();
+    const seenLabels = new Set<string>();
+    let hasRecommended = false;
+    for (let idx = 0; idx < r.options.length; idx += 1) {
+      const rawOpt = r.options[idx];
+      if (!rawOpt || typeof rawOpt !== "object" || Array.isArray(rawOpt)) return undefined;
+      const opt = rawOpt as Record<string, unknown>;
+      const label = cleanUiStr(opt.label, 64);
+      if (!label) return undefined;
+      const normLabel = label.toLowerCase();
+      if (seenLabels.has(normLabel)) continue;
+      seenLabels.add(normLabel);
+      const rawId = typeof opt.id === "string" && keyRe.test(opt.id.trim()) ? opt.id.trim() : `opt_${idx}`;
+      let id = rawId;
+      if (seenIds.has(id)) {
+        id = `opt_${idx}`;
+        let suffix = 1;
+        while (seenIds.has(id)) {
+          suffix += 1;
+          id = `opt_${idx}_${suffix}`;
+        }
+      }
+      seenIds.add(id);
+      const description = cleanUiStr(opt.description, 120);
+      const recommended = opt.recommended === true && !hasRecommended;
+      if (recommended) hasRecommended = true;
+      options.push({
+        id,
+        label,
+        ...(description ? { description } : {}),
+        ...(recommended ? { recommended: true } : {}),
+      });
+    }
+    if (options.length < 2) return undefined;
+    let allowCustom = true;
+    if (r.allow_custom !== undefined && r.allow_custom !== null) {
+      if (typeof r.allow_custom === "boolean") {
+        allowCustom = r.allow_custom;
+      } else if (typeof r.allow_custom === "string") {
+        const normAc = r.allow_custom.trim().toLowerCase();
+        if (normAc === "true") allowCustom = true;
+        else if (normAc === "false") allowCustom = false;
+        else return undefined;
+      } else {
+        return undefined;
+      }
+    }
+    const context = cleanUiStr(r.context, 240);
+    const submitLabel = cleanUiStr(r.submit_label, 32);
+    return {
+      kind: "hitl_question",
+      version: 1,
+      question,
+      ...(context ? { context } : {}),
+      mode: rawMode,
+      options,
+      allow_custom: allowCustom,
+      ...(submitLabel ? { submit_label: submitLabel } : {}),
     };
   }
 

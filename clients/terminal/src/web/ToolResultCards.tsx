@@ -38,6 +38,7 @@ import { friendlyPageTitle, patchFrontmatterField } from "./knowledgeFriendly";
 import { WebIcon, type WebIconName } from "./Icons";
 import { emitWebToast } from "./lucian/webToast";
 import { ChartCard, ComparisonTableCard, KpiGridCard } from "./VizCards";
+import { HitlQuestionCard } from "./HitlCards";
 import styles from "./ToolResultCards.module.css";
 
 const EPOCH_MS_THRESHOLD = 1_000_000_000_000;
@@ -1685,6 +1686,7 @@ const SKELETON_TOOL_META: Record<string, { icon: WebIconName; label: string }> =
   render_kpi: { icon: "chart", label: "Building KPI summary…" },
   render_table: { icon: "list", label: "Building comparison table…" },
   render_chart: { icon: "chart", label: "Rendering chart…" },
+  ask_user: { icon: "info", label: "Preparing choices…" },
 };
 
 /** Compact shimmer skeleton rendered while an allowlisted GenUI tool step is still running. */
@@ -1742,6 +1744,8 @@ export function renderToolUiPayload(
       return <ComparisonTableCard key={key} payload={payload} />;
     case "viz_chart":
       return <ChartCard key={key} payload={payload} />;
+    case "hitl_question":
+      return <HitlQuestionCard key={key} payload={payload} />;
     default:
       return null;
   }

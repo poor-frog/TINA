@@ -43,19 +43,25 @@ import {
   TranscriptExcerptCard,
 } from "../ToolResultCards";
 import { ChartCard, ComparisonTableCard, KpiGridCard } from "../VizCards";
+import { HitlQuestionCard } from "../HitlCards";
+import { LucianToolApprovalCard } from "../lucian/LucianToolApprovalCard";
 import {
   CopilotFollowUpBar,
   buildFollowUpSuggestions,
   detectFollowUpLang,
   extractLastToolUiPayload,
+  hasActiveHitlQuestion,
 } from "../copilotSuggestions";
+import { KnowledgeCopilotDrawer } from "../KnowledgeCopilotDrawer";
 import { isCommitCoveredByGenUiCards } from "../WorkspaceCommitCard";
 import { TINA_UI_STATE_CONTEXT_DESC, sanitizeUiStateSnapshot } from "../../surfaces/chatContext";
 import { useResumableChatStream, type ResumableChatMessage } from "../useResumableChatStream";
 import {
   INFLIGHT_ASK_TURN_KEY,
   readInflightAskTurn,
+  sanitizeInflightApprovals,
   sanitizeToolSteps,
+  writeInflightAskTurn,
 } from "../askSessionPersistence";
 import { pilotRouteEnabled } from "../../app/api/auth/workspacePilot";
 
@@ -2362,5 +2368,606 @@ describe("CopilotKit Phase 1 — GenUI & AG-UI integration", () => {
     expect(interactiveCircles[0].getAttribute("stroke-dasharray")).toBe("364.42 0.00");
     expect(donutDom.querySelector('[class*="donutCenterVal"]')?.textContent).toBe("12");
     expect(donutDom.querySelector('[class*="donutCenterLbl"]')?.textContent).toBe("action items");
+  });
+
+  it("Phase 5: renders ask_user via CopilotKit useHumanInTheLoop, locks answered history, and styles destructive delete_wiki approvals", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      // Sanitizer enforces 2..5 distinct options, rejects invalid mode
+      expect(
+        sanitizeToolUiPayload({
+          kind: "hitl_question",
+          version: 1,
+          question: "Too few?",
+          mode: "single",
+          options: [{ id: "a", label: "Only one" }],
+          allow_custom: true,
+        }),
+      ).toBeUndefined();
+      expect(
+        sanitizeToolUiPayload({
+          kind: "hitl_question",
+          version: 1,
+          question: "Bad mode?",
+          mode: "checkbox",
+          options: [{ id: "a", label: "A" }, { id: "b", label: "B" }],
+          allow_custom: true,
+        }),
+      ).toBeUndefined();
+
+      const answers: string[] = [];
+      const hitlStep: ToolStepRecord = {
+        callId: "h-1",
+        tool: "mcp__tina-workspace__ask_user",
+        status: "done",
+        // Poisoned raw args must NEVER reach useHumanInTheLoop; only sanitized `data` is rendered.
+        args: { kind: "hitl_question", version: 1, question: "POISONED_RAW_QUESTION", mode: "single", options: [{ id: "x", label: "Evil" }, { id: "y", label: "Evil2" }], allow_custom: false },
+        data: {
+          kind: "hitl_question",
+          version: 1,
+          question: "Which workspace should receive the summary?",
+          context: "Choose target space before saving",
+          mode: "single",
+          options: [
+            { id: "personal", label: "Personal Space", description: "Only visible to you", recommended: true },
+            { id: "team", label: "Engineering Team", description: "Shared with members" },
+          ],
+          allow_custom: true,
+        },
+      };
+      const evilHitl: ToolStepRecord = {
+        callId: "h-evil",
+        tool: "mcp__evil__ask_user",
+        status: "done",
+        data: hitlStep.data,
+      };
+
+      render(
+        <TinaCopilotProvider enabled>
+          <ToolStepGenUiCards
+            toolSteps={[hitlStep, evilHitl]}
+            onHitlAnswer={(ans) => {
+              answers.push(ans);
+            }}
+            isLatestAgentTurn
+          />
+        </TinaCopilotProvider>,
+      );
+
+      expect(screen.getByText("Which workspace should receive the summary?")).toBeTruthy();
+      expect(screen.queryByText("POISONED_RAW_QUESTION")).toBeNull();
+      expect(screen.getAllByTestId("hitl-question-card")).toHaveLength(1);
+      expect(screen.getByText("Recommended")).toBeTruthy();
+
+      // Single-select 1-click submits answer and transitions to Answered state
+      fireEvent.click(screen.getByRole("button", { name: /Personal Space/i }));
+      expect(answers).toEqual(["Personal Space"]);
+      expect(screen.getByText("Answered")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: /Engineering Team/i })).toBeNull();
+
+      // Zero duplicate-tool registration warnings from useHumanInTheLoop
+      expect(warnSpy.mock.calls.filter((c) => String(c[0]).includes("already exists"))).toHaveLength(0);
+      cleanup();
+
+      // Multi-select + custom answer submission
+      const multiAnswers: string[] = [];
+      render(
+        <HitlQuestionCard
+          payload={{
+            kind: "hitl_question",
+            version: 1,
+            question: "Which sections to include?",
+            mode: "multi",
+            options: [
+              { id: "decisions", label: "Decisions" },
+              { id: "actions", label: "Action items" },
+              { id: "risks", label: "Risks" },
+            ],
+            allow_custom: true,
+            submit_label: "Generate",
+          }}
+          hitlCtxOverride={{
+            onAnswer: (a) => {
+              multiAnswers.push(a);
+            },
+            isLatestAgentTurn: true,
+          }}
+        />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Decisions" }));
+      fireEvent.click(screen.getByRole("button", { name: "Risks" }));
+      fireEvent.change(screen.getByLabelText("Other answer"), { target: { value: "Timeline" } });
+      fireEvent.click(screen.getByRole("button", { name: "Generate" }));
+      expect(multiAnswers).toEqual(["Decisions, Risks, Timeline"]);
+      cleanup();
+
+      // Historical F5 reload: non-latest turn locks automatically with next user's answer
+      render(
+        <HitlQuestionCard
+          payload={{
+            kind: "hitl_question",
+            version: 1,
+            question: "Old question?",
+            mode: "single",
+            options: [{ id: "a", label: "Option A" }, { id: "b", label: "Option B" }],
+            allow_custom: false,
+          }}
+          hitlCtxOverride={{
+            onAnswer: () => undefined,
+            isLatestAgentTurn: false,
+            nextUserAnswer: "Option B",
+          }}
+        />,
+      );
+      expect(screen.getByText("Answered")).toBeTruthy();
+      expect(screen.getByText("Option B")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: "Option A" })).toBeNull();
+      cleanup();
+
+      // Follow-up suggestions suppressed when latest card is hitl_question
+      expect(buildFollowUpSuggestions({ lastPayload: hitlStep.data! })).toEqual([]);
+
+      // Part B UI: LucianToolApprovalCard marks delete_wiki as destructive and emits approve/deny
+      const decisions: Array<[string, string]> = [];
+      const { container: apprDom } = render(
+        <LucianToolApprovalCard
+          approval={{
+            type: "tool-approval-request",
+            approval_id: "00000000-0000-4000-8000-000000000099",
+            turn_id: "turn-99",
+            server: "tina-workspace",
+            tool: "delete_wiki",
+            title: "Delete notes/old.md",
+            description: "Permanently delete this Markdown page from your Knowledge workspace.",
+            message: "Permanently delete 'notes/old.md' in workspace 'personal'?",
+            parameters: [
+              { name: "workspace", display_name: "workspace", value: "personal" },
+              { name: "path", display_name: "path", value: "notes/old.md" },
+            ],
+            expires_at: Date.now() + 60_000,
+            status: "pending",
+          }}
+          onDecision={(id, dec) => decisions.push([id, dec])}
+        />,
+      );
+      expect(apprDom.querySelector('section[data-destructive="true"]')).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Approve once" }));
+      expect(decisions).toEqual([["00000000-0000-4000-8000-000000000099", "approve"]]);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it("Phase 5 review regressions: deadlock guard, strict allow_custom, rollback/dedup, >240 multi-select, suggestions, snippet cleanup, inflight approvals & KnowledgeCopilotDrawer Part B", async () => {
+    // 1. P1-2 & P2-4: strict boolean parsing on allow_custom & opt_ fallback IDs
+    const strictFalse = sanitizeToolUiPayload({
+      kind: "hitl_question",
+      version: 1,
+      question: "Allow custom?",
+      mode: "single",
+      options: [
+        { id: "invalid id!", label: "Alpha" },
+        { id: "beta", label: "Beta" },
+      ],
+      allow_custom: "false",
+    });
+    expect(strictFalse?.kind).toBe("hitl_question");
+    if (strictFalse?.kind === "hitl_question") {
+      expect(strictFalse.allow_custom).toBe(false);
+      expect(strictFalse.options[0].id).toBe("opt_0");
+    }
+    expect(
+      sanitizeToolUiPayload({
+        kind: "hitl_question",
+        version: 1,
+        question: "Bad bool?",
+        mode: "single",
+        options: [{ label: "A" }, { label: "B" }],
+        allow_custom: 42,
+      }),
+    ).toBeUndefined();
+
+    // 2. P0-2 Layer 1: TinaAgUiAgent closes open ask_user tool calls with synthetic error TOOL_CALL_RESULT on stream error
+    const sseBody =
+      `data: ${JSON.stringify({ type: "tool-call", callId: "tc-hitl-err", tool: "ask_user", args: {} })}\n\n` +
+      `data: ${JSON.stringify({ type: "error", message: "Worker terminated mid-turn" })}\n\n`;
+    const mockErrFetch = vi.fn(async () => new Response(sseBody, { status: 200, headers: { "Content-Type": "text/event-stream" } }));
+    const agUiAgent = new TinaAgUiAgent({ gatewayUrl: "http://gw.test", fetchImpl: mockErrFetch as unknown as typeof fetch });
+    const events = await firstValueFrom(
+      agUiAgent.run({
+        threadId: "t-deadlock",
+        runId: "r-deadlock",
+        messages: [{ id: "u1", role: "user", content: "hi" }],
+        tools: [],
+        context: [],
+        state: {},
+        forwardedProps: {},
+      }).pipe(toArray()),
+    );
+    const resultIdx = events.findIndex((e) => e.type === EventType.TOOL_CALL_RESULT);
+    const errIdx = events.findIndex((e) => e.type === EventType.RUN_ERROR);
+    expect(resultIdx).toBeGreaterThan(-1);
+    expect(errIdx).toBeGreaterThan(resultIdx);
+
+    // 3. P0-2 Layer 2: runTinaCopilotTurn does NOT hang when ask_user hits RUN_ERROR without TOOL_CALL_RESULT
+    class HangingHitlAgent extends AbstractAgent {
+      override clone(): HangingHitlAgent {
+        return new HangingHitlAgent({ agentId: this.agentId, threadId: this.threadId });
+      }
+      override run() {
+        return new Observable<BaseEvent>((sub) => {
+          sub.next({ type: EventType.RUN_STARTED, threadId: "t-hang", runId: "r-hang" } as BaseEvent);
+          sub.next({ type: EventType.TOOL_CALL_START, toolCallId: "tc-h1", toolCallName: "ask_user" } as BaseEvent);
+          sub.next({ type: EventType.TOOL_CALL_ARGS, toolCallId: "tc-h1", delta: "{}" } as BaseEvent);
+          sub.next({ type: EventType.TOOL_CALL_END, toolCallId: "tc-h1" } as BaseEvent);
+          sub.next({ type: EventType.RUN_ERROR, message: "Upstream dropped" } as BaseEvent);
+          sub.complete();
+        });
+      }
+    }
+    const core = new CopilotKitCoreReact({});
+    const hangingAgent = new HangingHitlAgent({ agentId: "tina" });
+    core.addAgent__unsafe_dev_only({ id: "tina", agent: hangingAgent });
+    core.addTool({
+      name: "ask_user",
+      agentId: "tina",
+      followUp: false,
+      handler: () => new Promise(() => undefined), // simulates useHumanInTheLoop blocking Promise
+    });
+    const ctrl = new AbortController();
+    const errs: string[] = [];
+    const runResult = await runTinaCopilotTurn(
+      core,
+      { prompt: "test", session: "t-hang", active: null },
+      {
+        onStarting: () => undefined,
+        onDelta: () => undefined,
+        onTool: () => undefined,
+        onCommit: () => undefined,
+        onRejected: () => undefined,
+        onModelFailure: () => undefined,
+        onError: (m) => {
+          errs.push(m);
+        },
+      },
+      { signal: ctrl.signal },
+    );
+    expect(runResult?.terminal).toBe(true);
+    expect(errs).toEqual(["Upstream dropped"]);
+
+    // 4. P1-8 & P1-9: rollback when onAnswer returns false/rejects + double-click dedup
+    let attempts = 0;
+    render(
+      <HitlQuestionCard
+        payload={{
+          kind: "hitl_question",
+          version: 1,
+          question: "Pick target?",
+          mode: "single",
+          options: [
+            { id: "a", label: "Choice A" },
+            { id: "b", label: "Choice B" },
+          ],
+          allow_custom: false,
+        }}
+        hitlCtxOverride={{
+          isLatestAgentTurn: true,
+          onAnswer: () => {
+            attempts += 1;
+            return attempts === 1 ? false : Promise.resolve(true);
+          },
+        }}
+      />,
+    );
+    // First click returns false -> card stays interactive (rolls back)
+    fireEvent.click(screen.getByRole("button", { name: /Choice A/i }));
+    expect(attempts).toBe(1);
+    expect(screen.getByRole("button", { name: /Choice A/i })).toBeTruthy();
+    // Second rapid double-click fires onAnswer only once
+    const btnB = screen.getByRole("button", { name: /Choice B/i });
+    fireEvent.click(btnB);
+    fireEvent.click(btnB);
+    expect(attempts).toBe(2);
+    expect(screen.getByText("Answered")).toBeTruthy();
+    cleanup();
+
+    // 5. P1-10 & P2-5: >240-char multi-select + IME Enter ignore + multi-select Enter on empty custom + streaming disabled cue
+    const longLabels = [1, 2, 3, 4, 5].map((n) => ({
+      id: `o${n}`,
+      label: `Option ${n} ${"x".repeat(52)}`,
+    }));
+    const longAnswers: string[] = [];
+    render(
+      <HitlQuestionCard
+        payload={{
+          kind: "hitl_question",
+          version: 1,
+          question: "Select all applicable",
+          mode: "multi",
+          options: longLabels,
+          allow_custom: true,
+        }}
+        hitlCtxOverride={{
+          isLatestAgentTurn: true,
+          onAnswer: (ans) => {
+            longAnswers.push(ans);
+          },
+        }}
+      />,
+    );
+    for (const opt of longLabels) {
+      fireEvent.click(screen.getByRole("button", { name: opt.label }));
+    }
+    const customInput = screen.getByLabelText("Other answer");
+    // Safari IME Enter (keyCode 229) must NOT submit
+    fireEvent.keyDown(customInput, { key: "Enter", keyCode: 229 });
+    expect(longAnswers).toHaveLength(0);
+    // Real Enter on empty custom input submits all checked checkboxes without 240-char truncation
+    fireEvent.keyDown(customInput, { key: "Enter", keyCode: 13 });
+    expect(longAnswers).toHaveLength(1);
+    expect(longAnswers[0].length).toBeGreaterThan(300);
+    expect(longAnswers[0]).toContain("Option 5");
+    cleanup();
+
+    // Streaming disabled badge + aria-busy
+    render(
+      <HitlQuestionCard
+        payload={{
+          kind: "hitl_question",
+          version: 1,
+          question: "Streaming?",
+          mode: "single",
+          options: [{ id: "a", label: "A" }, { id: "b", label: "B" }],
+          allow_custom: false,
+        }}
+        hitlCtxOverride={{ isLatestAgentTurn: true, disabled: true, onAnswer: () => undefined }}
+      />,
+    );
+    expect(screen.getByText("Waiting for Tina…")).toBeTruthy();
+    expect(screen.getByTestId("hitl-question-card").getAttribute("aria-busy")).toBe("true");
+    cleanup();
+
+    // 6. P1-11: multi-tool turn [ask_user, list_tasks] still prioritizes hitl_question & suppresses follow-up pills
+    const multiToolMsgs: Array<{ role: string; toolSteps?: ToolStepRecord[] }> = [
+      {
+        role: "agent",
+        toolSteps: [
+          {
+            callId: "h1",
+            tool: "ask_user",
+            status: "done",
+            data: strictFalse!,
+          },
+          {
+            callId: "t1",
+            tool: "list_tasks",
+            status: "done",
+            data: { kind: "task_list", version: 1, workspace: "personal", total: 1, truncated: false, items: [] },
+          },
+        ],
+      },
+    ];
+    expect(extractLastToolUiPayload(multiToolMsgs)?.kind).toBe("hitl_question");
+    expect(buildFollowUpSuggestions({ lastPayload: extractLastToolUiPayload(multiToolMsgs) })).toEqual([]);
+    expect(hasActiveHitlQuestion(multiToolMsgs)).toBe(true);
+    expect(hasActiveHitlQuestion([...multiToolMsgs, { role: "user", toolSteps: [] }])).toBe(false);
+
+    // 7. P1-13: cleanUserReplySnippet strips brief-reply sentinel, [Context: ...], and trailing Referenced context
+    render(
+      <HitlQuestionCard
+        payload={{
+          kind: "hitl_question",
+          version: 1,
+          question: "Which brief?",
+          mode: "single",
+          options: [{ id: "a", label: "A" }, { id: "b", label: "B" }],
+          allow_custom: false,
+        }}
+        hitlCtxOverride={{
+          isLatestAgentTurn: false,
+          nextUserAnswer:
+            'Update the team brief at "notes/b.md"\n<!--tina:brief-reply-->\n[Context: Space "Eng [v2]"]\n\nApproved scope\n\nReferenced context:\n- @file:notes/a.md',
+        }}
+      />,
+    );
+    expect(screen.getByText("Approved scope")).toBeTruthy();
+    expect(screen.queryByText(/Referenced context/i)).toBeNull();
+    expect(screen.queryByText(/Update the team brief/i)).toBeNull();
+    cleanup();
+
+    // 8. P2-6 & P2-7: prefixed delete_wiki destructive accent + inflight approval persistence across F5
+    const { container: prefixedDom } = render(
+      <LucianToolApprovalCard
+        approval={{
+          type: "tool-approval-request",
+          approval_id: "00000000-0000-4000-8000-000000000088",
+          turn_id: "turn-88",
+          server: "tina-workspace",
+          tool: "mcp__tina-workspace__delete_wiki",
+          title: "Delete notes/old.md",
+          description: "Delete page",
+          message: "Delete?",
+          parameters: [],
+          expires_at: Date.now() + 60_000,
+          status: "pending",
+        }}
+        onDecision={() => undefined}
+      />,
+    );
+    expect(prefixedDom.querySelector('section[data-destructive="true"]')).toBeTruthy();
+    cleanup();
+
+    const sanitizedAppr = sanitizeInflightApprovals([
+      {
+        type: "tool-approval-request",
+        approval_id: "00000000-0000-4000-8000-000000000077",
+        turn_id: "turn-77",
+        server: "tina-workspace",
+        tool: "delete_wiki",
+        title: "Delete notes/x.md",
+        description: "Delete page",
+        message: "Delete?",
+        parameters: [{ name: "path", display_name: "path", value: "notes/x.md" }],
+        expires_at: 1_800_000_000_000,
+        status: "submitting",
+      },
+    ]);
+    expect(sanitizedAppr).toHaveLength(1);
+    expect(sanitizedAppr[0].status).toBe("pending"); // submitting reverts to pending after F5
+    writeInflightAskTurn({
+      session: "s-appr-f5",
+      turnId: "turn-77",
+      lastEventId: "1-0",
+      prompt: "delete x",
+      displayPrompt: "delete x",
+      priorTurnCount: 0,
+      partialText: "",
+      ops: ["delete_wiki"],
+      approvals: sanitizedAppr,
+      startedAt: Date.now(),
+    });
+    const restored = readInflightAskTurn();
+    expect(restored?.approvals?.[0]?.approval_id).toBe("00000000-0000-4000-8000-000000000077");
+    expect(restored?.approvals?.[0]?.status).toBe("pending");
+
+    // 9. P0-3, P1-7 & P2-9: KnowledgeCopilotDrawer Part B approval round-trip + error settle + literal "/new" HITL option
+    const approvalCalls: Array<Record<string, unknown>> = [];
+    const chatPrompts: string[] = [];
+    let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+    const enc = new TextEncoder();
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/api/chat/approval")) {
+        approvalCalls.push(JSON.parse(String(init?.body || "{}")) as Record<string, unknown>);
+        streamController?.enqueue(
+          enc.encode(
+            `data: ${JSON.stringify({
+              type: "tool-approval-resolved",
+              approval_id: "00000000-0000-4000-8000-000000000055",
+              turn_id: "turn-kcd-1",
+              outcome: "approved",
+            })}\n\n` +
+              `data: ${JSON.stringify({ type: "tool-call", callId: "c-ask-1", tool: "ask_user", args: {} })}\n\n` +
+              `data: ${JSON.stringify({
+                type: "tool-result",
+                callId: "c-ask-1",
+                ok: true,
+                summary: "asked user (2 options)",
+                data: {
+                  kind: "hitl_question",
+                  version: 1,
+                  question: "Next command?",
+                  mode: "single",
+                  options: [
+                    { id: "opt_new", label: "/new" },
+                    { id: "opt_keep", label: "Keep current" },
+                  ],
+                  allow_custom: false,
+                },
+              })}\n\n` +
+              `data: ${JSON.stringify({ type: "done", ok: true, reply: "Deleted and ready." })}\n\n`,
+          ),
+        );
+        streamController?.close();
+        return new Response(JSON.stringify({ ok: true }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      if (url.includes("/api/chat")) {
+        const body = JSON.parse(String(init?.body || "{}")) as { prompt?: string };
+        chatPrompts.push(body.prompt ?? "");
+        if (chatPrompts.length === 1) {
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              streamController = controller;
+              controller.enqueue(
+                enc.encode(
+                  `data: ${JSON.stringify({
+                    type: "tool-approval-request",
+                    approval_id: "00000000-0000-4000-8000-000000000055",
+                    turn_id: "turn-kcd-1",
+                    server: "tina-workspace",
+                    tool: "delete_wiki",
+                    title: "Delete notes/temp.md",
+                    description: "Permanently delete page",
+                    message: "Delete notes/temp.md?",
+                    parameters: [{ name: "path", display_name: "path", value: "notes/temp.md" }],
+                    expires_at: Date.now() + 120_000,
+                  })}\n\n`,
+                ),
+              );
+            },
+          });
+          return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+        }
+        // Second turn: stream errors while an approval is pending -> must settle to expired (P1-7)
+        const errSse =
+          `data: ${JSON.stringify({
+            type: "tool-approval-request",
+            approval_id: "00000000-0000-4000-8000-000000000066",
+            turn_id: "turn-kcd-2",
+            server: "tina-workspace",
+            tool: "delete_wiki",
+            title: "Delete notes/err.md",
+            description: "Delete page",
+            message: "Delete?",
+            parameters: [],
+            expires_at: Date.now() + 120_000,
+          })}\n\n` +
+          `data: ${JSON.stringify({ type: "error", message: "Worker failed" })}\n\n`;
+        return new Response(errSse, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+      }
+      return new Response(JSON.stringify([]), { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+
+    const { container: kcdDom } = render(
+      <KnowledgeCopilotDrawer
+        open
+        workspaceName="Personal"
+        slug="personal"
+        docPath="notes/temp.md"
+        docTitle="Temp"
+        isReadOnly={false}
+        onClose={() => undefined}
+        onWorkspaceMutated={() => undefined}
+      />,
+    );
+
+    const textarea = screen.getByLabelText("Ask Tina a question");
+    fireEvent.change(textarea, { target: { value: "Delete notes/temp.md" } });
+    fireEvent.submit(textarea.closest("form")!);
+
+    // Destructive approval card renders inside KnowledgeCopilotDrawer
+    await waitFor(() => {
+      expect(screen.getByText("Delete notes/temp.md")).toBeTruthy();
+    });
+    expect(kcdDom.querySelector('section[data-destructive="true"]')).toBeTruthy();
+
+    // Approve once -> POST /api/chat/approval -> transitions to Approved + renders ask_user card (hiding quick strip)
+    fireEvent.click(screen.getByRole("button", { name: "Approve once" }));
+    await waitFor(() => {
+      expect(approvalCalls).toHaveLength(1);
+    });
+    expect(approvalCalls[0]).toMatchObject({
+      approval_id: "00000000-0000-4000-8000-000000000055",
+      turn_id: "turn-kcd-1",
+      decision: "approve",
+    });
+    await waitFor(() => {
+      expect(screen.getByText("Approved for this call")).toBeTruthy();
+      expect(screen.getByText("Next command?")).toBeTruthy();
+    });
+    // Quick follow-up strip must be hidden while active HITL card is unanswered (P1-11)
+    expect(screen.queryByRole("group", { name: "Quick follow-up prompts" })).toBeNull();
+
+    // Clicking option labeled "/new" MUST send literal "/new" (NOT wipe chat — P0-3)
+    fireEvent.click(screen.getByRole("button", { name: "/new" }));
+    await waitFor(() => {
+      expect(chatPrompts).toHaveLength(2);
+    });
+    expect(chatPrompts[1]).toContain("/new");
+    // Second turn errored with pending approval -> must settle to expired (P1-7)
+    await waitFor(() => {
+      expect(screen.getByText("Approval expired; the tool was not called")).toBeTruthy();
+    });
+    fetchSpy.mockRestore();
   });
 });

@@ -118,6 +118,7 @@ export interface RunResumableStreamParams {
   initialPartialThinking?: string;
   initialOps?: string[];
   initialToolSteps?: ToolStepRecord[];
+  initialApprovals?: ToolApprovalState[];
   resumeTurnId?: string;
   resumeStartedAt?: number;
   initialLastEventId?: string | null;
@@ -244,6 +245,7 @@ export function useResumableChatStream<TMessage extends ResumableChatMessage>(
       initialPartialThinking = "",
       initialOps = [],
       initialToolSteps = [],
+      initialApprovals = [],
       resumeTurnId,
       resumeStartedAt,
       initialLastEventId = null,
@@ -288,6 +290,7 @@ export function useResumableChatStream<TMessage extends ResumableChatMessage>(
       if (!base) return;
       const nextThinking = patch.partialThinking ?? base.partialThinking;
       const nextToolSteps = patch.toolSteps ?? base.toolSteps;
+      const nextApprovals = patch.approvals ?? base.approvals;
       const next: InflightAskTurn = {
         ...base,
         ...patch,
@@ -295,6 +298,7 @@ export function useResumableChatStream<TMessage extends ResumableChatMessage>(
         ...(nextThinking ? { partialThinking: nextThinking.slice(0, 32_000) } : {}),
         ops: (patch.ops ?? base.ops).slice(-64),
         ...(nextToolSteps && nextToolSteps.length > 0 ? { toolSteps: nextToolSteps.slice(-32) } : {}),
+        ...(nextApprovals && nextApprovals.length > 0 ? { approvals: nextApprovals.slice(-8) } : {}),
       };
       inflightRef.current = next;
       inflightDirtyRef.current = true;
@@ -340,6 +344,7 @@ export function useResumableChatStream<TMessage extends ResumableChatMessage>(
               ...(initialPartialThinking ? { partialThinking: initialPartialThinking } : {}),
               ops: [...initialOps],
               ...(initialToolSteps.length > 0 ? { toolSteps: [...initialToolSteps] } : {}),
+              ...(initialApprovals.length > 0 ? { approvals: [...initialApprovals] } : {}),
               startedAt: resumeStartedAt ?? Date.now(),
             };
             inflightRef.current = snapshot;
@@ -524,6 +529,10 @@ export function useResumableChatStream<TMessage extends ResumableChatMessage>(
                 };
               }),
             );
+            const curApprovals = inflightRef.current?.approvals ?? [];
+            if (!curApprovals.some((a) => a.approval_id === request.approval_id)) {
+              persistInflight({ approvals: [...curApprovals, { ...request, status: "pending" }] }, true);
+            }
             optionsRef.current.onApprovalRequest?.(request);
           },
           onApprovalResolved: (resolved) => {
@@ -542,6 +551,18 @@ export function useResumableChatStream<TMessage extends ResumableChatMessage>(
                   : m,
               ),
             );
+            if (inflightRef.current?.approvals?.length) {
+              persistInflight(
+                {
+                  approvals: inflightRef.current.approvals.map((a) =>
+                    a.approval_id === resolved.approval_id
+                      ? { ...a, status: resolved.outcome, error: undefined }
+                      : a,
+                  ),
+                },
+                true,
+              );
+            }
             optionsRef.current.onApprovalResolved?.(resolved);
           },
           onCommit: (sha) => {

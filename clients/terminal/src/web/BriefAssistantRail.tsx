@@ -75,7 +75,7 @@ export function BriefAssistantRail({
   onStartPrimaryBrief: () => void;
   onResearchAttendees: () => void;
   onSuggestAgenda: () => void;
-  onSubmitReply: (text: string) => void;
+  onSubmitReply: (text: string) => void | boolean | Promise<boolean | void>;
   onStop: () => void;
   onRetryPrompt: (prompt: string, displayText?: string) => void;
   onApprovalDecision: (approvalId: string, decision: ToolApprovalDecision) => void;
@@ -307,9 +307,24 @@ export function BriefAssistantRail({
                   </div>
                 ) : null}
 
-                {msg.toolSteps && msg.toolSteps.length > 0 && (
-                  <ToolStepGenUiCards toolSteps={msg.toolSteps} />
-                )}
+                {msg.toolSteps && msg.toolSteps.length > 0 && (() => {
+                  let nextUserAnswer: string | undefined;
+                  for (let k = idx + 1; k < messages.length; k += 1) {
+                    if (messages[k]?.role === "user") {
+                      nextUserAnswer = messages[k].displayText || messages[k].text;
+                      break;
+                    }
+                  }
+                  return (
+                    <ToolStepGenUiCards
+                      toolSteps={msg.toolSteps}
+                      onHitlAnswer={(answer) => onSubmitReply(answer)}
+                      hitlDisabled={chatBusy || readOnly || busyAction}
+                      isLatestAgentTurn={idx === messages.length - 1 && nextUserAnswer === undefined}
+                      nextUserAnswer={nextUserAnswer}
+                    />
+                  );
+                })()}
 
                 {msg.error && (
                   <div

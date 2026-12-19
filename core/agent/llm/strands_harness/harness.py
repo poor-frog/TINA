@@ -356,6 +356,23 @@ class StrandsWorkspaceHarness:
         effective_user = prompt.strip()
 
         try:
+            out_queue: queue.Queue[Any] = queue.Queue(maxsize=256)
+            sentinel = object()
+            cancel_signal = threading.Event()
+
+            def _flushed_approval_handler(req: dict[str, Any]) -> Optional[bool]:
+                assert approval_handler is not None
+                if not cancel_signal.is_set():
+                    fence = threading.Event()
+                    try:
+                        out_queue.put(("fence", fence), timeout=0.5)
+                        fence.wait(timeout=1.0)
+                    except queue.Full:
+                        pass
+                return approval_handler(req)
+
+            effective_approval_handler = _flushed_approval_handler if approval_handler is not None else None
+
             # Built-in tools (Wiki, Task, Meeting, Utility, open_ui, tina-reach) stay in ToolRouter;
             # external MCP servers connect via the official Strands MCPClient bridge below.
             reach_only_servers = (
@@ -372,7 +389,7 @@ class StrandsWorkspaceHarness:
                 mcp_servers=reach_only_servers,
                 mcp_env=mcp_env,
                 mcp_tools=mcp_tools,
-                approval_handler=approval_handler,
+                approval_handler=effective_approval_handler,
                 secrets=cfg.secrets,
                 http_transport=self._http_transport,
             )
@@ -428,10 +445,6 @@ class StrandsWorkspaceHarness:
             if topology == "research_graph" and research_spec is None:
                 topology = "single"
 
-            out_queue: queue.Queue[Any] = queue.Queue(maxsize=256)
-            sentinel = object()
-            cancel_signal = threading.Event()
-
             multiagent_steps = max(MAX_TOOL_STEPS, 28) if topology != "single" else MAX_TOOL_STEPS
             multiagent_token_cap = resolve_multiagent_max_tokens() if topology != "single" else 0
 
@@ -440,7 +453,7 @@ class StrandsWorkspaceHarness:
                 deadline=deadline,
                 voice_sandbox=voice_sandbox,
                 gated_servers=gated_set,
-                approval_handler=approval_handler,
+                approval_handler=effective_approval_handler,
                 secrets=all_secrets,
                 emit_event=lambda ev: out_queue.put(("ev", ev)),
                 external_tools=mcp_bridge.metadata if mcp_bridge is not None else None,
@@ -880,6 +893,9 @@ class StrandsWorkspaceHarness:
                         continue
                     if kind == "end":
                         break
+                    if kind == "fence":
+                        payload.set()
+                        continue
                     yield payload
             except GeneratorExit:
                 cancel_signal.set()

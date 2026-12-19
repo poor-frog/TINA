@@ -33,6 +33,9 @@ UI_NAVIGATION_TOOLS_SET = frozenset(UI_NAVIGATION_TOOLS)
 # Catalog-driven GenUI Level 2 visual component tools (pure deterministic, zero I/O, trusted triggers only).
 VIZ_TOOLS: tuple[str, ...] = ("render_kpi", "render_table", "render_chart")
 VIZ_TOOLS_SET = frozenset(VIZ_TOOLS)
+# Interactive Human-in-the-Loop clarification tool (pure display-only, zero I/O, interactive message turns only).
+HITL_TOOLS: tuple[str, ...] = ("ask_user",)
+HITL_TOOLS_SET = frozenset(HITL_TOOLS)
 UI_TRUSTED_TOOLS: tuple[str, ...] = (*UI_NAVIGATION_TOOLS, *VIZ_TOOLS)
 UI_TRUSTED_TOOLS_SET = frozenset(UI_TRUSTED_TOOLS)
 
@@ -89,6 +92,7 @@ _VIZ_CHART_TYPES = frozenset({"bar", "horizontal_bar", "line", "donut"})
 _VIZ_CHART_TONES = frozenset({"mint", "sky", "indigo", "amber", "rose", "violet"})
 _VIZ_UNIT_POSITIONS = frozenset({"prefix", "suffix"})
 _VIZ_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
+_HITL_MODES = frozenset({"single", "multi"})
 
 _ALLOWED_FUNCS = frozenset({"abs", "round", "min", "max", "sqrt", "ceil", "floor"})
 _FALLBACK_ZONES: dict[str, tzinfo] = {
@@ -330,6 +334,48 @@ UTILITY_TOOL_SPECS: dict[str, dict[str, Any]] = {
         },
         "required": ("title", "chart_type", "categories", "series"),
         "optional": ("subtitle", "unit", "unit_position"),
+        "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
+    },
+    "ask_user": {
+        "description": (
+            "Display an interactive Human-in-the-Loop clarification card with 2-5 clickable options "
+            "(single or multi-select, optional custom input) and pause for the user's selection. "
+            "Use ONLY when genuinely blocked by an ambiguous decision (target workspace, output format, "
+            "scope, or competing approaches). After calling ask_user, stop and wait for the user's reply."
+        ),
+        "properties": {
+            "question": {"type": "string", "description": "Concise question for the user (1-240 chars)."},
+            "context": {"type": "string", "description": "Optional brief context or trade-off note (<= 240 chars)."},
+            "mode": {
+                "type": "string",
+                "enum": ["single", "multi"],
+                "description": "Selection mode: 'single' (default, 1-click submit) or 'multi' (checkboxes + Submit).",
+            },
+            "options": {
+                "type": "array",
+                "description": "2 to 5 structured choices.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string", "description": "Optional short option key (<= 32 chars)."},
+                        "label": {"type": "string", "description": "Short button label (<= 64 chars)."},
+                        "description": {"type": "string", "description": "Optional 1-line helper description (<= 120 chars)."},
+                        "recommended": {"type": "boolean", "description": "Mark at most one option as recommended."},
+                    },
+                    "required": ["label"],
+                },
+            },
+            "allow_custom": {
+                "type": "boolean",
+                "description": "Allow the user to type a short custom answer (default true).",
+            },
+            "submit_label": {
+                "type": "string",
+                "description": "Optional submit button label for multi-select (<= 32 chars).",
+            },
+        },
+        "required": ("question", "options"),
+        "optional": ("context", "mode", "allow_custom", "submit_label"),
         "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
     },
 }
@@ -647,6 +693,19 @@ def _validate_and_normalize_utility_args(name: str, args: object) -> dict[str, A
             if isinstance(val, str) and not val.strip():
                 continue
             normalized[key] = _coerce_int(val, key)
+        elif expected_type == "boolean":
+            if isinstance(val, bool):
+                normalized[key] = val
+            elif isinstance(val, str):
+                s = val.strip().lower()
+                if s in ("", "null", "none"):
+                    continue
+                if s in ("true", "false"):
+                    normalized[key] = s == "true"
+                else:
+                    raise ValueError(f"Argument '{key}' must be a boolean.")
+            else:
+                raise ValueError(f"Argument '{key}' must be a boolean.")
         elif expected_type == "array":
             if isinstance(val, str):
                 s = val.strip()
@@ -793,16 +852,16 @@ def _coerce_finite_number(val: Any, label: str) -> float:
     return round(num, 6)
 
 
-def _unique_viz_col_key(raw_key: Any, idx: int, seen_keys: set[str]) -> str:
-    candidate = raw_key.strip() if isinstance(raw_key, str) and _VIZ_KEY_RE.fullmatch(raw_key.strip()) else f"col_{idx}"
+def _unique_viz_col_key(raw_key: Any, idx: int, seen_keys: set[str], *, prefix: str = "col") -> str:
+    candidate = raw_key.strip() if isinstance(raw_key, str) and _VIZ_KEY_RE.fullmatch(raw_key.strip()) else f"{prefix}_{idx}"
     if candidate not in seen_keys:
         seen_keys.add(candidate)
         return candidate
-    fallback = f"col_{idx}"
+    fallback = f"{prefix}_{idx}"
     suffix = 1
     while fallback in seen_keys:
         suffix += 1
-        fallback = f"col_{idx}_{suffix}"
+        fallback = f"{prefix}_{idx}_{suffix}"
     seen_keys.add(fallback)
     return fallback
 
@@ -1037,8 +1096,78 @@ def _execute_render_chart(cleaned: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _execute_ask_user(cleaned: dict[str, Any]) -> dict[str, Any]:
+    question = _clean_ui_text(cleaned.get("question"), 240)
+    if not question:
+        raise ValueError("'question' is required for ask_user.")
+    context = _clean_ui_text(cleaned.get("context"), 240)
+    raw_mode = cleaned.get("mode")
+    mode = raw_mode.strip().lower() if isinstance(raw_mode, str) and raw_mode.strip() else "single"
+    if mode not in _HITL_MODES:
+        raise ValueError("'mode' must be 'single' or 'multi'.")
+
+    raw_options = cleaned.get("options")
+    if not isinstance(raw_options, list) or not (2 <= len(raw_options) <= 5):
+        raise ValueError("'options' must contain between 2 and 5 choices.")
+
+    options: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    seen_labels: set[str] = set()
+    has_recommended = False
+    for idx, entry in enumerate(raw_options):
+        if isinstance(entry, str):
+            label = _clean_ui_text(entry, 64)
+            opt_dict: dict[str, Any] = {}
+        elif isinstance(entry, dict):
+            label = _clean_ui_text(entry.get("label"), 64)
+            opt_dict = entry
+        else:
+            raise ValueError(f"options[{idx}] must be an object.")
+        if not label:
+            raise ValueError(f"options[{idx}] requires a non-empty 'label'.")
+        norm_label = label.casefold()
+        if norm_label in seen_labels:
+            continue
+        seen_labels.add(norm_label)
+        opt_id = _unique_viz_col_key(opt_dict.get("id"), idx, seen_ids, prefix="opt")
+        opt_out: dict[str, Any] = {"id": opt_id, "label": label}
+        desc = _clean_ui_text(opt_dict.get("description"), 120)
+        if desc:
+            opt_out["description"] = desc
+        if opt_dict.get("recommended") is True and not has_recommended:
+            opt_out["recommended"] = True
+            has_recommended = True
+        options.append(opt_out)
+
+    if len(options) < 2:
+        raise ValueError("'options' must contain at least 2 distinct choices.")
+
+    allow_custom = cleaned.get("allow_custom")
+    if allow_custom is None:
+        allow_custom = True
+
+    out: dict[str, Any] = {
+        "rendered": True,
+        "kind": "hitl_question",
+        "question": question,
+        "mode": mode,
+        "options": options,
+        "allow_custom": bool(allow_custom),
+        "note": (
+            "Displayed an interactive question card and paused for the user's selection. "
+            "Write at most 1 concise sentence and stop here without calling more tools until the user replies."
+        ),
+    }
+    if context:
+        out["context"] = context
+    submit_label = _clean_ui_text(cleaned.get("submit_label"), 32)
+    if submit_label:
+        out["submit_label"] = submit_label
+    return out
+
+
 def execute_utility_tool(name: str, args: Any, *, now: datetime | None = None) -> dict[str, Any]:
-    """Execute ``calculate``, ``current_datetime``, ``open_ui``, or ``render_*`` deterministically without I/O."""
+    """Execute ``calculate``, ``current_datetime``, ``open_ui``, ``render_*``, or ``ask_user`` without I/O."""
     cleaned = _validate_and_normalize_utility_args(name, args)
 
     if name == "open_ui":
@@ -1049,6 +1178,8 @@ def execute_utility_tool(name: str, args: Any, *, now: datetime | None = None) -
         return _execute_render_table(cleaned)
     if name == "render_chart":
         return _execute_render_chart(cleaned)
+    if name == "ask_user":
+        return _execute_ask_user(cleaned)
 
     if name == "current_datetime":
         tz_name, tz = _resolve_zone(cleaned.get("timezone"))

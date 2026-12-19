@@ -780,6 +780,7 @@ export function MeetingPrepWorkspace({
   const mountedRef = useRef(true);
   const activeMeetingIdRef = useRef(meeting.id);
   activeMeetingIdRef.current = meeting.id;
+  const submittingBriefReplyRef = useRef(false);
   const activeWorkspaceIdRef = useRef(meeting.workspace_id ?? null);
   activeWorkspaceIdRef.current = meeting.workspace_id ?? null;
   const sendingBotRef = useRef(false);
@@ -938,6 +939,7 @@ export function MeetingPrepWorkspace({
         const initialPartialThinking = matchingInflight.lastEventId ? (matchingInflight.partialThinking ?? "") : "";
         const initialOps = matchingInflight.lastEventId ? [...matchingInflight.ops] : [];
         const initialToolSteps = matchingInflight.lastEventId ? [...(matchingInflight.toolSteps ?? [])] : [];
+        const initialApprovals = matchingInflight.lastEventId ? [...(matchingInflight.approvals ?? [])] : [];
         const agentId = `a-resume-${Date.now()}`;
         setMessages([
           ...hydrated,
@@ -958,7 +960,7 @@ export function MeetingPrepWorkspace({
             ...(initialPartialThinking ? { thinking: initialPartialThinking } : {}),
             ops: [...initialOps],
             ...(initialToolSteps.length > 0 ? { toolSteps: initialToolSteps } : {}),
-            approvals: [],
+            approvals: [...initialApprovals],
           },
         ]);
         setBriefChatStarted(true);
@@ -976,6 +978,7 @@ export function MeetingPrepWorkspace({
           initialPartialThinking,
           initialOps,
           initialToolSteps,
+          initialApprovals,
           resumeTurnId: matchingInflight.turnId,
           resumeStartedAt: matchingInflight.startedAt,
           initialLastEventId: matchingInflight.lastEventId,
@@ -1418,57 +1421,63 @@ export function MeetingPrepWorkspace({
   };
 
   const submitBriefReply = useCallback(
-    async (rawInput: string) => {
+    async (rawInput: string): Promise<boolean> => {
       const userText = rawInput.trim();
-      if (!userText || chatBusy || readOnly) return;
-      const targetMeetingId = meeting.id;
-      const name = title.trim() || headline;
-      if (meeting.workspace_id) {
-        const targetPath =
-          (sharedBrief && !sharedBrief.isLegacyReadme ? sharedBrief.path : null) ||
-          briefNotePath({ meetingId: meeting.id, nativeId: meeting.native_id });
+      if (!userText || chatBusy || readOnly || submittingBriefReplyRef.current) return false;
+      submittingBriefReplyRef.current = true;
+      try {
+        const targetMeetingId = meeting.id;
+        const name = title.trim() || headline;
+        if (meeting.workspace_id) {
+          const targetPath =
+            (sharedBrief && !sharedBrief.isLegacyReadme ? sharedBrief.path : null) ||
+            briefNotePath({ meetingId: meeting.id, nativeId: meeting.native_id });
+          const noteId = targetPath.split("/").pop()!.replace(/\.md$/, "");
+          const legacyNote = sharedBrief?.isLegacyReadme
+            ? ` Also read any relevant legacy context in README.md and fold it into ${JSON.stringify(targetPath)} without overwriting README.md.`
+            : "";
+          const wirePrompt = [
+            `Update the team brief at ${JSON.stringify(targetPath)} in the shared workspace ${JSON.stringify(meeting.workspace_id)} immediately with ALL details I just provided below.`,
+            `Read ${JSON.stringify(targetPath)} first (or create it with YAML frontmatter type: meeting, id: ${JSON.stringify(noteId)}, title: ${JSON.stringify(name)}, meeting_id: ${meeting.id} if missing), preserve team edits, do NOT overwrite README.md, and write/update the complete structured brief (Objective, Attendees, Agenda, Key Points, Action Items & Deadlines) right now — do NOT leave empty placeholder headings and do NOT block or wait on web search.${legacyNote}`,
+            `Reply in the exact language of my message below summarizing what you updated.`,
+            "",
+            BRIEF_REPLY_SENTINEL,
+            userText,
+          ].join("\n");
+          void sendBriefPrompt(wirePrompt, { displayText: userText });
+          return true;
+        }
+        const targetPath = ownBrief?.path || briefNotePath({ meetingId: meeting.id, nativeId: meeting.native_id });
+        let targetSlug = ownBrief?.slug || "";
+        if (!targetSlug) {
+          try {
+            const mounts = (await readActiveSet()).active.filter((mount) => mount.role === "private" && mount.write);
+            if (!mountedRef.current || activeMeetingIdRef.current !== targetMeetingId) return false;
+            const resolvedMount = mounts.find((m) => m.primary) || mounts[0];
+            targetSlug = resolvedMount?.slug || "";
+          } catch {
+            if (!mountedRef.current || activeMeetingIdRef.current !== targetMeetingId) return false;
+          }
+        }
+        if (!targetSlug) {
+          setErr("Enable a private writable workspace before updating a private brief.");
+          return false;
+        }
         const noteId = targetPath.split("/").pop()!.replace(/\.md$/, "");
-        const legacyNote = sharedBrief?.isLegacyReadme
-          ? ` Also read any relevant legacy context in README.md and fold it into ${JSON.stringify(targetPath)} without overwriting README.md.`
-          : "";
         const wirePrompt = [
-          `Update the team brief at ${JSON.stringify(targetPath)} in the shared workspace ${JSON.stringify(meeting.workspace_id)} immediately with ALL details I just provided below.`,
-          `Read ${JSON.stringify(targetPath)} first (or create it with YAML frontmatter type: meeting, id: ${JSON.stringify(noteId)}, title: ${JSON.stringify(name)}, meeting_id: ${meeting.id} if missing), preserve team edits, do NOT overwrite README.md, and write/update the complete structured brief (Objective, Attendees, Agenda, Key Points, Action Items & Deadlines) right now — do NOT leave empty placeholder headings and do NOT block or wait on web search.${legacyNote}`,
+          `Update the meeting brief at ${JSON.stringify(targetPath)} in my private workspace ${JSON.stringify(targetSlug)} immediately with ALL details I just provided below.`,
+          `Read the existing file first (or create it with YAML frontmatter type: meeting, id: ${JSON.stringify(noteId)}, title: ${JSON.stringify(name)}, meeting_id: ${meeting.id} if missing), keep valid frontmatter, and write/update the complete structured brief (Objective, Attendees, Agenda, Key Points to Listen For, Deadlines & Specific Tasks) right now — do NOT leave empty placeholder headings and do NOT block or wait on web search.`,
           `Reply in the exact language of my message below summarizing what you updated.`,
           "",
           BRIEF_REPLY_SENTINEL,
           userText,
         ].join("\n");
+        setBriefChatStarted(true);
         void sendBriefPrompt(wirePrompt, { displayText: userText });
-        return;
+        return true;
+      } finally {
+        submittingBriefReplyRef.current = false;
       }
-      const targetPath = ownBrief?.path || briefNotePath({ meetingId: meeting.id, nativeId: meeting.native_id });
-      let targetSlug = ownBrief?.slug || "";
-      if (!targetSlug) {
-        try {
-          const mounts = (await readActiveSet()).active.filter((mount) => mount.role === "private" && mount.write);
-          if (!mountedRef.current || activeMeetingIdRef.current !== targetMeetingId) return;
-          const resolvedMount = mounts.find((m) => m.primary) || mounts[0];
-          targetSlug = resolvedMount?.slug || "";
-        } catch {
-          if (!mountedRef.current || activeMeetingIdRef.current !== targetMeetingId) return;
-        }
-      }
-      if (!targetSlug) {
-        setErr("Enable a private writable workspace before updating a private brief.");
-        return;
-      }
-      const noteId = targetPath.split("/").pop()!.replace(/\.md$/, "");
-      const wirePrompt = [
-        `Update the meeting brief at ${JSON.stringify(targetPath)} in my private workspace ${JSON.stringify(targetSlug)} immediately with ALL details I just provided below.`,
-        `Read the existing file first (or create it with YAML frontmatter type: meeting, id: ${JSON.stringify(noteId)}, title: ${JSON.stringify(name)}, meeting_id: ${meeting.id} if missing), keep valid frontmatter, and write/update the complete structured brief (Objective, Attendees, Agenda, Key Points to Listen For, Deadlines & Specific Tasks) right now — do NOT leave empty placeholder headings and do NOT block or wait on web search.`,
-        `Reply in the exact language of my message below summarizing what you updated.`,
-        "",
-        BRIEF_REPLY_SENTINEL,
-        userText,
-      ].join("\n");
-      setBriefChatStarted(true);
-      void sendBriefPrompt(wirePrompt, { displayText: userText });
     },
     [chatBusy, headline, meeting.id, meeting.native_id, meeting.workspace_id, ownBrief, readOnly, sendBriefPrompt, sharedBrief, title],
   );

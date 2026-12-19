@@ -1,5 +1,6 @@
 "use client";
 // Lucian UX/UI Prompt #455 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#455
+import { normalizeUiToolName } from "../../surfaces/chatMeta";
 import type { ToolApprovalDecision, ToolApprovalState } from "../../workbench/toolApproval";
 import "./lucian-455.css";
 
@@ -36,6 +37,7 @@ export function LucianToolApprovalCard({
 }) {
   const dataState = mapState(approval.status);
   const isPending = dataState === "ask";
+  const isDestructive = normalizeUiToolName(approval.tool) === "delete_wiki";
   const toolSlug = `${approval.server}/${approval.tool}`;
   const lineStatus = statusText(approval.status);
 
@@ -44,6 +46,7 @@ export function LucianToolApprovalCard({
       <section
         className="u455-c"
         data-s={dataState}
+        data-destructive={isDestructive ? "true" : undefined}
         role="group"
         aria-label={`Approval required: ${approval.title}`}
       >
@@ -52,9 +55,15 @@ export function LucianToolApprovalCard({
             <div className="u455-full">
               <div className="u455-hd">
                 <span className="u455-tl" aria-hidden="true">
-                  <svg viewBox="0 0 24 24">
-                    <path d="m6.5 8 4 4-4 4M12.5 16.5h5" />
-                  </svg>
+                  {isDestructive ? (
+                    <svg viewBox="0 0 24 24">
+                      <path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6" />
+                    </svg>
+                  ) : (
+                    <svg viewBox="0 0 24 24">
+                      <path d="m6.5 8 4 4-4 4M12.5 16.5h5" />
+                    </svg>
+                  )}
                 </span>
                 <span className="u455-tt">
                   <b>{approval.title}</b>

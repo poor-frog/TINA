@@ -41,6 +41,7 @@ MAX_TOOL_RESULT_TOTAL_CHARS = 140_000
 READ_TOOLS: tuple[str, ...] = ("list_wiki", "search_wiki", "read_wiki", "list_entities", "get_backlinks", *TASK_READ_TOOLS)
 WRITE_TOOLS: tuple[str, ...] = ("create_wiki", "update_wiki", "patch_wiki", "move_wiki", "delete_wiki", *TASK_WRITE_TOOLS)
 WRITE_TOOLS_SET = frozenset(WRITE_TOOLS)
+DESTRUCTIVE_WIKI_TOOLS = frozenset({"delete_wiki", "move_wiki"})
 
 KNOWLEDGE_ROOTS = ("kg", "wiki", "notes", "sources", "concepts", "docs")
 GLOBAL_ROOTS = ("kg", "docs", "mail")
@@ -895,6 +896,99 @@ def _atomic_replace_wiki_file(directory: int, filename: str, data: bytes) -> Non
         raise
 
 
+def preflight_destructive_wiki(
+    mounts: dict[str, dict],
+    name: str,
+    raw_args: object,
+    user_input: str = "",
+    *,
+    external_taint: bool = False,
+) -> dict[str, str]:
+    """Validate mount, path allowlist, taint guard, and file state BEFORE prompting for approval.
+
+    Performs zero disk mutations and returns clean canonical parameters for ``tool-approval.v1``.
+    """
+    if name not in DESTRUCTIVE_WIKI_TOOLS:
+        raise ValueError(f"Unsupported destructive wiki tool: {name}")
+    args = validate_wiki_tool_args(name, raw_args)
+    resolved = resolve_mount(mounts, args.get("workspace"))
+    mount = resolved[1] if resolved is not None else None
+    relative = normalize_relative_path(mount, args.get("path")) if mount is not None else None
+    is_global = bool(mount and mount.get("role") == "global")
+    if mount is None or relative is None or not is_allowed_wiki_path(relative, is_global=is_global, writing=True):
+        raise ValueError(
+            "Use a mounted wiki and an allowed Markdown path under kg/, wiki/, notes/, sources/, concepts/, or docs/."
+        )
+    if mount.get("write") is not True or is_global:
+        raise ValueError("This workspace is read-only.")
+    if external_taint:
+        if name == "delete_wiki":
+            if not user_requested_delete(user_input):
+                raise ValueError(
+                    "Delete denied: external web content cannot trigger Knowledge deletion without an explicit delete request."
+                )
+        elif not user_requested_write(user_input):
+            raise ValueError("Write denied: external web content cannot trigger Knowledge edits without a user request.")
+
+    if name == "delete_wiki":
+        try:
+            with wiki_parent(mount["path"], relative, create_dirs=False) as (directory, file):
+                st = os.lstat(file, dir_fd=directory)
+                if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                    raise ValueError("Not a regular Wiki file.")
+        except FileNotFoundError as exc:
+            raise ValueError(f"Wiki file not found: {relative}") from exc
+        return {"workspace": mount["slug"], "path": relative}
+
+    # move_wiki
+    dest_relative = normalize_relative_path(mount, args.get("destination"))
+    if not is_allowed_wiki_path(dest_relative, is_global=False, writing=True):
+        raise ValueError(
+            "Destination must be an allowed Markdown path under kg/, wiki/, notes/, sources/, concepts/, or docs/."
+        )
+    if dest_relative == relative:
+        raise ValueError("Destination must differ from source path.")
+    assert dest_relative is not None
+    try:
+        with wiki_parent(mount["path"], relative, create_dirs=False) as (src_dir, src_file):
+            content = read_regular_file(src_dir, src_file)
+    except FileNotFoundError as exc:
+        raise ValueError(f"Wiki file not found: {relative}") from exc
+    validate_entity_frontmatter(dest_relative, content)
+    if len(content.encode("utf-8")) > MAX_BYTES:
+        raise ValueError("Wiki file is too large.")
+    try:
+        with wiki_parent(mount["path"], dest_relative, create_dirs=False) as (dst_dir, dst_file):
+            try:
+                os.lstat(dst_file, dir_fd=dst_dir)
+                raise ValueError(f"Destination already exists: {dest_relative}")
+            except FileNotFoundError:
+                pass
+    except FileNotFoundError:
+        pass
+    return {"workspace": mount["slug"], "path": relative, "destination": dest_relative}
+
+
+def destructive_wiki_fingerprint(
+    mounts: dict[str, dict],
+    meta: dict[str, str],
+) -> tuple[int, int, int, int]:
+    """Capture ``(st_dev, st_ino, st_size, st_mtime_ns)`` of a preflighted wiki file before approval."""
+    resolved = resolve_mount(mounts, meta.get("workspace"))
+    mount = resolved[1] if resolved is not None else None
+    relative = normalize_relative_path(mount, meta.get("path")) if mount is not None else None
+    if mount is None or relative is None:
+        raise ValueError("Invalid workspace or path for destructive wiki operation.")
+    try:
+        with wiki_parent(mount["path"], relative, create_dirs=False) as (directory, file):
+            st = os.lstat(file, dir_fd=directory)
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                raise ValueError("Not a regular Wiki file.")
+            return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+    except FileNotFoundError as exc:
+        raise ValueError(f"Wiki file not found: {relative}") from exc
+
+
 def execute_wiki_tool(
     mounts: dict[str, dict],
     name: str,
@@ -902,6 +996,7 @@ def execute_wiki_tool(
     user_input: str,
     *,
     external_taint: bool = False,
+    expected_fingerprint: tuple[int, int, int, int] | None = None,
 ) -> dict:
     """Execute one of the bounded Knowledge Wiki or Task tools over authorized mounts."""
     args = validate_wiki_tool_args(name, args)
@@ -1349,6 +1444,13 @@ def execute_wiki_tool(
                 st = os.lstat(file, dir_fd=directory)
                 if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
                     raise ValueError("Not a regular Wiki file.")
+                if expected_fingerprint is not None and (
+                    st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+                ) != expected_fingerprint:
+                    raise ValueError(
+                        f"Aborted 'delete_wiki': '{relative}' changed while waiting for approval. "
+                        "Re-read the page and ask again."
+                    )
                 os.unlink(file, dir_fd=directory)
                 return {"deleted": relative, "workspace": mount["slug"]}
         except FileNotFoundError as exc:
@@ -1366,6 +1468,16 @@ def execute_wiki_tool(
         assert dest_relative is not None
         try:
             with wiki_parent(mount["path"], relative, create_dirs=False) as (src_dir, src_file):
+                st = os.lstat(src_file, dir_fd=src_dir)
+                if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+                    raise ValueError("Not a regular Wiki file.")
+                if expected_fingerprint is not None and (
+                    st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+                ) != expected_fingerprint:
+                    raise ValueError(
+                        f"Aborted 'move_wiki': '{relative}' changed while waiting for approval. "
+                        "Re-read the page and ask again."
+                    )
                 content = read_regular_file(src_dir, src_file)
         except FileNotFoundError as exc:
             raise ValueError(f"Wiki file not found: {relative}") from exc
@@ -1385,6 +1497,13 @@ def execute_wiki_tool(
                     st = os.lstat(src_file, dir_fd=src_dir)
                     if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
                         raise ValueError("Not a regular Wiki file.")
+                    if expected_fingerprint is not None and (
+                        st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+                    ) != expected_fingerprint:
+                        raise ValueError(
+                            f"Aborted 'move_wiki': '{relative}' changed while waiting for approval. "
+                            "Re-read the page and ask again."
+                        )
                     os.unlink(src_file, dir_fd=src_dir)
             except BaseException:
                 try:
@@ -1410,6 +1529,12 @@ def fit_tool_result(value: dict, remaining_chars: int) -> tuple[dict, int, bool]
     if remaining_chars < 512 or not isinstance(value, dict):
         notice = {
             "error": "Tool output budget reached for this turn. Answer using the evidence already gathered.",
+            "truncated": True,
+        }
+        return notice, len(json.dumps(notice, ensure_ascii=False)), True
+    if value.get("kind") == "hitl_question":
+        notice = {
+            "error": "Tool output budget reached for this turn. Ask your clarifying question in plain text.",
             "truncated": True,
         }
         return notice, len(json.dumps(notice, ensure_ascii=False)), True

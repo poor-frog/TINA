@@ -145,6 +145,9 @@ def _summarize_history_tool_result(content: object, *, tool_name: str = "", max_
                 elif tool_name == "render_chart" or (parsed.get("rendered") is True and parsed.get("kind") == "viz_chart"):
                     ctype = str(parsed.get("chart_type") or "chart").replace("_", " ")
                     summary = f"rendered {ctype} chart"
+                elif tool_name == "ask_user" or (parsed.get("rendered") is True and parsed.get("kind") == "hitl_question"):
+                    opts = parsed.get("options") if isinstance(parsed.get("options"), list) else []
+                    summary = f"asked user ({len(opts)} options)"
                 elif isinstance(parsed.get("created"), str) and parsed["created"]:
                     summary = f"created {parsed['created']}"
                 elif isinstance(parsed.get("updated"), str) and parsed["updated"]:

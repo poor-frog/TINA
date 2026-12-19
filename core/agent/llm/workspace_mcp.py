@@ -44,6 +44,8 @@ from llm.routine_tools import (
     user_requested_routine_write as _user_requested_routine_write,
 )
 from llm.utility_tools import (
+    HITL_TOOLS,
+    HITL_TOOLS_SET as _HITL_TOOLS,
     UI_NAVIGATION_TOOLS,
     UI_TRUSTED_TOOLS,
     UI_TRUSTED_TOOLS_SET as _UI_TOOLS,
@@ -126,16 +128,20 @@ def select_workspace_tools(
     meetings_read_only: bool | None = None,
     routines_read_only: bool | None = None,
     include_ui: bool = False,
+    include_hitl: bool | None = None,
 ) -> list[str]:
     """Select allowed workspace MCP tools matching TINA's turn policy."""
     granted = set(allowed)
     selected: list[str] = []
     is_interactive = os.environ.get("TINA_UNIT_TRIGGER", "message") == "message"
+    allow_hitl = (include_ui and is_interactive) if include_hitl is None else bool(include_hitl and is_interactive)
     if {"Read", "Glob", "Grep", "Bash"}.intersection(granted):
         selected.extend(READ_TOOLS)
         selected.extend(UTILITY_TOOLS)
         if include_ui:
             selected.extend(UI_TRUSTED_TOOLS)
+        if allow_hitl:
+            selected.extend(HITL_TOOLS)
     if not read_only and {"Write", "Edit"}.intersection(granted):
         selected.extend(WRITE_TOOLS)
     if include_meetings:
@@ -328,6 +334,11 @@ def workspace_mcp_instructions(
         if viz_present
         else ""
     )
+    hitl_note = (
+        " Use ask_user only when blocked by a genuine 2-5 option ambiguity (workspace, format, scope); after calling it, stop and wait for the user's choice."
+        if "ask_user" in tools
+        else ""
+    )
     genui_present = sorted(
         {
             "list_tasks",
@@ -349,6 +360,7 @@ def workspace_mcp_instructions(
             "render_kpi",
             "render_table",
             "render_chart",
+            "ask_user",
         }
         & set(tools)
     )
@@ -367,7 +379,7 @@ def workspace_mcp_instructions(
         + workspace_lines
         + "When calling current_datetime, calculate with 'today', list_tasks with overdue_only/due_before='today', or list_meetings with date filters, "
         "pass the user's IANA timezone from <schedule tz=\"...\"> or their message if present."
-        + meeting_note + ui_note + viz_note + genui_note + "\n"
+        + meeting_note + ui_note + viz_note + hitl_note + genui_note + "\n"
         + mode_note
     )
 
@@ -535,6 +547,7 @@ def handle(
         params = message.get("params") or {}
         return _read_resource(mounts, params.get("uri"))
     ui_trusted = os.environ.get("TINA_UNIT_TRIGGER", "message") in {"message", "scheduled"}
+    is_interactive = os.environ.get("TINA_UNIT_TRIGGER", "message") == "message"
     if method == "tools/list":
         return {
             "tools": [
@@ -545,7 +558,9 @@ def handle(
                     "inputSchema": _tool_schema(name),
                 }
                 for name, spec in TOOLS.items()
-                if name in allowed_set and (ui_trusted or name not in _UI_TOOLS)
+                if name in allowed_set
+                and (ui_trusted or name not in _UI_TOOLS)
+                and (is_interactive or name not in _HITL_TOOLS)
             ]
         }
     if method == "tools/call":
@@ -559,7 +574,16 @@ def handle(
         cleaned_args = {k: v for k, v in args.items() if v is not None}
         if name in _UI_TOOLS and not ui_trusted:
             return _error_response("UI shortcut and visual component tools are disabled on untrusted triggers.")
-        if name in _UTILITY_TOOLS or name in _UI_TOOLS:
+        if name in _HITL_TOOLS:
+            if not is_interactive:
+                return _error_response("Interactive clarification tools are available only on interactive user turns.")
+            effective_taint = bool(external_taint or (state is not None and state.get("tainted")))
+            if effective_taint:
+                return _error_response(
+                    "ask_user is disabled after reading untrusted external content; "
+                    "ask your clarifying question in plain text instead."
+                )
+        if name in _UTILITY_TOOLS or name in _UI_TOOLS or name in _HITL_TOOLS:
             try:
                 result = _utility_tool(name, cleaned_args)
             except (ValueError, KeyError, TypeError, OverflowError) as exc:

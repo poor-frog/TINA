@@ -40,6 +40,7 @@ from llm.routine_tools import (
 )
 from llm.ui_payloads import project_tool_ui_data
 from llm.workspace_mcp import (
+    HITL_TOOLS as _WORKSPACE_HITL_TOOLS,
     SERVER_NAME as _WORKSPACE_MCP_SERVER,
     UI_TRUSTED_TOOLS as _WORKSPACE_UI_TOOLS,
     UTILITY_TOOLS as _WORKSPACE_UTILITY_TOOLS,
@@ -647,6 +648,7 @@ class ClaudeCodeHarness:
                 m.get("write") is True and m.get("role", "private") == "private"
                 for m in ws_mounts.values()
             )
+            is_interactive = os.environ.get("TINA_UNIT_TRIGGER", "message") == "message"
             ws_tools = _select_workspace_mcp_tools(
                 allowed_set,
                 read_only=read_only,
@@ -654,6 +656,7 @@ class ClaudeCodeHarness:
                 meetings_read_only=read_only or not ws_mounts,
                 routines_read_only=read_only or not has_writable_private,
                 include_ui=trusted_trigger,
+                include_hitl=is_interactive,
             )
             # Even when no workspace mounts are attached on Fargate, expose pure utility + read-only meeting/routine + UI nav tools.
             if not ws_mounts:
@@ -662,6 +665,7 @@ class ClaudeCodeHarness:
                     | set(_WORKSPACE_MEETING_READ_TOOLS)
                     | set(_WORKSPACE_ROUTINE_READ_TOOLS)
                     | (set(_WORKSPACE_UI_TOOLS) if trusted_trigger else set())
+                    | (set(_WORKSPACE_HITL_TOOLS) if is_interactive else set())
                 )
                 ws_tools = [t for t in ws_tools if t in non_mount_tools]
             effective_prompt = prompt
@@ -807,7 +811,12 @@ class ClaudeCodeHarness:
                 if (local_bridge_url and local_bridge_token)
                 else []
             )
-            local_ui_tools = list(_WORKSPACE_UI_TOOLS) if bool({"Read", "Glob", "Grep", "Bash"} & allowed_set) else []
+            local_interactive = os.environ.get("TINA_UNIT_TRIGGER", "message") == "message"
+            local_ui_tools = (
+                list(_WORKSPACE_UI_TOOLS) + (list(_WORKSPACE_HITL_TOOLS) if local_interactive else [])
+                if bool({"Read", "Glob", "Grep", "Bash"} & allowed_set)
+                else []
+            )
             local_ws_tools = list(dict.fromkeys((*local_meeting_tools, *local_routine_tools, *local_ui_tools)))
             if local_ws_tools:
                 local_servers: dict[str, dict] = {}
