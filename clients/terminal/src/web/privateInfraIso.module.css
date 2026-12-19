@@ -14,6 +14,12 @@
   color: #0c0d0a;
 }
 
+.shellPaused .flow,
+.shellPaused .blink,
+.shellPaused .ring {
+  animation-play-state: paused !important;
+}
+
 .stageWrap {
   position: relative;
   flex: 1 1 auto;

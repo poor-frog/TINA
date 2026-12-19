@@ -150,6 +150,7 @@
 }
 
 .navLinks {
+  position: relative;
   display: none;
   align-items: center;
   gap: 4px;
@@ -158,9 +159,29 @@
   border-radius: 999px;
   background: var(--lp-card);
   box-shadow: var(--lp-stamp-sm);
+  isolation: isolate;
+}
+
+/* Gliding pointer/focus highlight (Animate UI indicator recipe: spring.highlight) */
+.navHoverPill {
+  position: absolute;
+  z-index: 0;
+  top: 4px;
+  bottom: 4px;
+  left: 0;
+  border-radius: 999px;
+  background: var(--lp-bg-2);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    transform 0.22s cubic-bezier(0.23, 1, 0.32, 1),
+    width 0.22s cubic-bezier(0.23, 1, 0.32, 1),
+    opacity 0.2s ease;
 }
 
 .navLinks a {
+  position: relative;
+  z-index: 1;
   padding: 8px 12px;
   line-height: 1.4;
   border-radius: 999px;
@@ -168,11 +189,7 @@
   font-weight: 400;
   white-space: nowrap;
   color: var(--lp-ink);
-  transition: background 0.15s ease;
-}
-
-.navLinks a:hover {
-  background: var(--lp-bg-2);
+  transition: color 0.2s ease;
 }
 
 .navActions {
@@ -183,37 +200,58 @@
 }
 
 .langSwitch {
-  display: inline-flex;
+  position: relative;
+  display: inline-grid;
+  grid-template-columns: repeat(2, 36px);
   align-items: center;
   padding: 4px;
   border: 1.5px solid var(--lp-ink);
   border-radius: 999px;
   background: var(--lp-card);
   box-shadow: 2px 2px 0 var(--lp-ink);
+  isolation: isolate;
+}
+
+/* Gliding EN|VI selection pill (Animate UI spring.selection) */
+.langIndicator {
+  position: absolute;
+  z-index: 0;
+  top: 4px;
+  bottom: 4px;
+  left: 4px;
+  width: 36px;
+  border-radius: 999px;
+  background: var(--lp-ink);
+  pointer-events: none;
+  transform: translate3d(calc(var(--lang-idx, 0) * 100%), 0, 0);
+  transition: transform 0.28s cubic-bezier(0.22, 1.04, 0.36, 1);
 }
 
 .langBtn {
-  min-width: 34px;
+  position: relative;
+  z-index: 1;
+  width: 36px;
   height: 28px;
-  padding: 0 8px;
+  padding: 0;
   border: 0;
   border-radius: 999px;
   background: transparent;
   color: var(--lp-muted);
   font: 600 12px/1 var(--lp-sans);
-  transition: background 0.15s ease, color 0.15s ease;
+  transition: color 0.2s ease, transform 0.12s cubic-bezier(0.23, 1, 0.32, 1);
 }
 
-.langBtn:hover {
-  color: var(--lp-ink);
+@media (hover: hover) and (pointer: fine) {
+  .langBtn:hover:not(.langBtnActive) {
+    color: var(--lp-ink);
+  }
+}
+
+.langBtn:active {
+  transform: scale(0.97);
 }
 
 .langBtnActive {
-  background: var(--lp-ink);
-  color: var(--lp-lime);
-}
-
-.langBtnActive:hover {
   color: var(--lp-lime);
 }
 
@@ -248,13 +286,15 @@
   transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.16s ease, background 0.16s ease;
 }
 
-.button:hover:not(:disabled) {
-  transform: translate(-2px, -2px);
-  box-shadow: var(--lp-stamp);
+@media (hover: hover) and (pointer: fine) {
+  .button:hover:not(:disabled) {
+    transform: translate(-2px, -2px);
+    box-shadow: var(--lp-stamp);
+  }
 }
 
 .button:active:not(:disabled) {
-  transform: translate(0, 0);
+  transform: translate(0, 0) scale(0.97);
   box-shadow: 0 0 0 var(--lp-ink);
 }
 
@@ -420,6 +460,18 @@
   letter-spacing: -0.04em;
   font-size: clamp(32px, 4.6vw, 58px);
   line-height: 1.03;
+}
+
+/* Single HighlightText sweep accent on the landing page (#extension heading) */
+.titleHighlight {
+  padding: 0 0.14em;
+  border-radius: 6px;
+  background-image: linear-gradient(
+    to top,
+    color-mix(in srgb, var(--lp-lime) 72%, transparent) 0%,
+    color-mix(in srgb, var(--lp-lime) 72%, transparent) 38%,
+    transparent 38%
+  );
 }
 
 .sectionSub {
@@ -841,11 +893,17 @@
   color: var(--lp-ink);
   text-align: left;
   font: 400 12px/1.45 var(--lp-mono);
-  transition: background 0.15s ease;
+  transition: background-color 0.2s ease, transform 0.12s cubic-bezier(0.23, 1, 0.32, 1);
 }
 
-.snippet:hover {
-  background: var(--lp-lime-soft);
+@media (hover: hover) and (pointer: fine) {
+  .snippet:hover {
+    background: var(--lp-lime-soft);
+  }
+}
+
+.snippet:active {
+  transform: scale(0.985);
 }
 
 .snippet code {
@@ -856,9 +914,44 @@
 
 .copyStatus {
   flex-shrink: 0;
+  display: inline-grid;
+  place-items: center end;
   color: var(--lp-muted);
   font-size: 11px;
   font-weight: 600;
+  transition: color 0.2s ease;
+}
+
+.copyStatus::before,
+.copyStatus::after {
+  grid-area: 1 / 1;
+  visibility: hidden;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.copyStatus::before {
+  content: attr(data-sizer-a);
+}
+
+.copyStatus::after {
+  content: attr(data-sizer-b);
+}
+
+.copyLabel {
+  grid-area: 1 / 1;
+  animation: lpCopySwap 0.15s cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+@keyframes lpCopySwap {
+  from {
+    opacity: 0;
+    filter: blur(2px);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0px);
+  }
 }
 
 .copyStatusDone {
@@ -1616,7 +1709,7 @@
   color: var(--lp-lime);
 }
 
-/* FAQ Accordion */
+/* FAQ Accordion — Animate UI disclosure recipe (350ms ease.soft + 2px blur + rotate sign) */
 .narrow {
   width: min(100%, 820px);
   margin: 0 auto;
@@ -1628,7 +1721,9 @@
 }
 
 .faqItem {
-  overflow: hidden;
+  interpolate-size: allow-keywords;
+  --disclosure: 350ms cubic-bezier(0.215, 0.61, 0.355, 1);
+  overflow: clip;
   border: 2px solid var(--lp-ink);
   border-radius: var(--lp-radius);
   background: var(--lp-card);
@@ -1649,6 +1744,13 @@
   font-weight: 600;
   letter-spacing: -0.015em;
   color: var(--lp-ink);
+  transition: background-color 0.2s ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .faqQ:hover {
+    background: color-mix(in srgb, var(--lp-bg) 55%, var(--lp-card));
+  }
 }
 
 .faqQ::-webkit-details-marker {
@@ -1666,24 +1768,78 @@
   box-shadow: 2px 2px 0 var(--lp-ink);
   font-size: 18px;
   line-height: 1;
-  transition: background 0.18s ease, color 0.18s ease;
+  transform: rotate(0deg);
+  transition:
+    transform var(--disclosure),
+    background-color 0.2s ease,
+    color 0.2s ease,
+    box-shadow 0.2s ease;
 }
 
 .faqSignOpen {
   background: var(--lp-ink);
   color: var(--lp-bg);
   box-shadow: 2px 2px 0 var(--lp-lime);
+  transform: rotate(45deg);
 }
 
-.faqItem:not([open]) .faqAnswer {
-  display: none;
+.faqItem::details-content {
+  height: 0;
+  overflow: clip;
+  opacity: 0;
+  filter: blur(2px);
+  transition:
+    height var(--disclosure),
+    opacity var(--disclosure),
+    filter var(--disclosure),
+    content-visibility var(--disclosure) allow-discrete;
+}
+
+.faqItem[open]::details-content {
+  height: auto;
+  opacity: 1;
+  filter: none;
 }
 
 .faqAnswer {
-  padding: 0 24px 20px;
+  padding: 0 24px 22px;
   color: var(--lp-muted);
   font-size: 14.5px;
   line-height: 1.6;
+}
+
+/* Below-the-fold subtle scroll reveal (Animate UI page recipe: 16px rise + 2px blur + ease.out) */
+.revealSection[data-reveal-ready="true"] {
+  opacity: 0;
+  transform: translate3d(0, 16px, 0);
+  filter: blur(2px);
+  transition:
+    opacity 0.42s cubic-bezier(0.23, 1, 0.32, 1),
+    transform 0.48s cubic-bezier(0.23, 1, 0.32, 1),
+    filter 0.42s cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.revealSection[data-revealed="true"] {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+  filter: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .navHoverPill,
+  .langIndicator,
+  .faqSign {
+    transition: none;
+  }
+
+  .faqItem::details-content {
+    transition-property: opacity, filter, content-visibility;
+  }
+
+  .revealSection[data-reveal-ready="true"] {
+    transform: none;
+    transition-property: opacity, filter;
+  }
 }
 
 /* Bottom CTA */

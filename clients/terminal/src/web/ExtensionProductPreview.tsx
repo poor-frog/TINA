@@ -2,7 +2,7 @@
 /** ExtensionProductPreview — Real live Product UI showcase for TinaLanding's
  *  #extension section: Google Meet call stage beside the MeetTINA Chrome Extension
  *  side panel with interactive Bilingual, 60-second Catch up, and Ask TINA tabs. */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { LANDING_COPY, type LandingLang } from "./landingCopy";
 import styles from "./extensionProductPreview.module.css";
 
@@ -26,6 +26,8 @@ const MEET_PARTICIPANTS: ReadonlyArray<{
   { id: "tina", initials: "T", name: "TINA", roleVi: "Voice Agent", roleEn: "Voice Agent", avatarTone: "tina", isBot: true },
 ];
 
+const TAB_ORDER: readonly ExtPreviewTab[] = ["bilingual", "catchup", "ask"];
+
 export function ExtensionProductPreview({
   lang,
   extTab,
@@ -40,11 +42,48 @@ export function ExtensionProductPreview({
   onToggleWikiSaved: () => void;
 }) {
   const copy = LANDING_COPY[lang];
+  const wrapRef = useRef<HTMLDivElement>(null);
   const [speaker, setSpeaker] = useState<SpeakerKey>("tina");
   const [autoplay, setAutoplay] = useState(true);
+  const [inView, setInView] = useState(true);
+  const [tabVisible, setTabVisible] = useState(true);
+  const prevTabIdxRef = useRef(TAB_ORDER.indexOf(extTab));
+  const [panelDir, setPanelDir] = useState<"next" | "prev">("next");
+
+  const activeTabIdx = Math.max(0, TAB_ORDER.indexOf(extTab));
 
   useEffect(() => {
-    if (!autoplay || typeof window === "undefined") return;
+    const nextIdx = TAB_ORDER.indexOf(extTab);
+    if (nextIdx !== prevTabIdxRef.current) {
+      setPanelDir(nextIdx >= prevTabIdxRef.current ? "next" : "prev");
+      prevTabIdxRef.current = nextIdx;
+    }
+  }, [extTab]);
+
+  // Animate UI Rule A4: pause interval & CSS loops off-screen or when tab is hidden
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver(
+      (entries) => setInView(entries.some((entry) => entry.isIntersecting)),
+      { threshold: 0.05 },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const onVis = () => setTabVisible(document.visibilityState !== "hidden");
+    onVis();
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, []);
+
+  const loopActive = inView && tabVisible;
+
+  useEffect(() => {
+    if (!autoplay || !loopActive || typeof window === "undefined") return;
     if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
 
     const timer = window.setInterval(() => {
@@ -52,7 +91,7 @@ export function ExtensionProductPreview({
     }, 3400);
 
     return () => window.clearInterval(timer);
-  }, [autoplay]);
+  }, [autoplay, loopActive]);
 
   const handleSelectSpeaker = useCallback(
     (next: SpeakerKey) => {
@@ -82,7 +121,11 @@ export function ExtensionProductPreview({
       : lang === "vi" ? "Đang dịch" : "Live VI+EN";
 
   return (
-    <div className={styles.wrap} aria-label="TINA Chrome Extension interactive preview">
+    <div
+      ref={wrapRef}
+      className={`${styles.wrap} ${!loopActive ? styles.wrapPaused : ""}`}
+      aria-label="TINA Chrome Extension interactive preview"
+    >
       <div className={styles.window}>
         {/* Browser chrome */}
         <div className={styles.chrome}>
@@ -197,7 +240,13 @@ export function ExtensionProductPreview({
               </span>
             </div>
 
-            <div className={styles.tabBar} role="tablist" aria-label="Chrome Extension features">
+            <div
+              className={styles.tabBar}
+              role="tablist"
+              aria-label="Chrome Extension features"
+              style={{ "--ext-tab-idx": activeTabIdx } as React.CSSProperties}
+            >
+              <span className={styles.tabHighlight} aria-hidden="true" />
               <button
                 type="button"
                 role="tab"
@@ -228,6 +277,10 @@ export function ExtensionProductPreview({
             </div>
 
             <div className={styles.panelBody} role="tabpanel">
+              <div
+                key={extTab}
+                className={`${styles.panelSwap} ${panelDir === "next" ? styles.panelSwapNext : styles.panelSwapPrev}`}
+              >
               {extTab === "bilingual" && (
                 <div className={styles.feed}>
                   {copy.extension.bilingualRows.map((row, idx) => {
@@ -291,11 +344,20 @@ export function ExtensionProductPreview({
                       className={`${styles.wikiBtn} ${wikiSaved ? styles.wikiBtnSaved : ""}`}
                       onClick={onToggleWikiSaved}
                     >
-                      {wikiSaved ? copy.extension.askWikiSaved : copy.extension.askWikiBtn}
+                      <span
+                        className={styles.swapBox}
+                        data-sizer-a={copy.extension.askWikiBtn}
+                        data-sizer-b={copy.extension.askWikiSaved}
+                      >
+                        <span key={wikiSaved ? "saved" : "idle"} className={styles.swapLabel}>
+                          {wikiSaved ? copy.extension.askWikiSaved : copy.extension.askWikiBtn}
+                        </span>
+                      </span>
                     </button>
                   </div>
                 </div>
               )}
+              </div>
             </div>
 
             <div className={styles.panelFoot}>

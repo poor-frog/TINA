@@ -443,7 +443,7 @@ describe("AuthGate pre-login TINA landing", () => {
     );
     expect(html).toContain("<h1");
     expect(html).toContain('href="/privacy"');
-    expect(html).toContain("Tiếp tục với Google");
+    expect(html).toContain("Continue with Google");
     expect(html).not.toContain("Private meeting workspace");
   });
 
@@ -468,18 +468,18 @@ describe("AuthGate pre-login TINA landing", () => {
     globalThis.fetch = origFetch;
   });
 
-  it("renders OAuth providers and first-run admin claim messaging in VI default and EN toggle", async () => {
+  it("renders OAuth providers and first-run admin claim messaging in EN default and VI toggle", async () => {
     render(<AuthGate><div>App</div></AuthGate>);
-    expect(await screen.findByText("Thiết lập không gian TINA")).toBeTruthy();
-    expect(screen.getByText("Lần đăng nhập đầu tiên = Quản trị viên")).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Tiếp tục với Google/i })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Tiếp tục với Microsoft/i })).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("button", { name: "EN" }));
-    expect(screen.getByText("Set up your instance")).toBeTruthy();
+    expect(await screen.findByText("Set up your instance")).toBeTruthy();
     expect(screen.getByText("First sign-in = administrator")).toBeTruthy();
     expect(screen.getByRole("button", { name: /Continue with Google/i })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Continue with Microsoft/i })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "VI" }));
+    expect(screen.getByText("Thiết lập không gian TINA")).toBeTruthy();
+    expect(screen.getByText("Lần đăng nhập đầu tiên = Quản trị viên")).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Tiếp tục với Google/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Tiếp tục với Microsoft/i })).toBeTruthy();
   });
 
   it("renders bilingual TINA landing, Chrome Extension tabs, interactive Hero scene, and Google OAuth", async () => {
@@ -496,28 +496,32 @@ describe("AuthGate pre-login TINA landing", () => {
     }) as typeof fetch;
 
     render(<AuthGate><div>App</div></AuthGate>);
-    expect(await screen.findByRole("heading", { level: 1, name: "Đồng đội AI biết nghe, dịch và trả lời ngay trong họp." })).toBeTruthy();
-    expect(screen.getByRole("region", { name: "Điểm nổi bật của TINA" })).toBeTruthy();
-    const playPause = screen.getByRole("button", { name: "Tạm dừng thanh chữ chạy" });
+    expect(await screen.findByRole("heading", { level: 1, name: "An AI teammate that listens, translates & speaks in the room." })).toBeTruthy();
+    expect(screen.getByRole("region", { name: "TINA highlights" })).toBeTruthy();
+    const playPause = screen.getByRole("button", { name: "Pause highlights" });
     fireEvent.click(playPause);
-    expect(playPause.getAttribute("aria-label")).toBe("Tiếp tục thanh chữ chạy");
+    expect(playPause.getAttribute("aria-label")).toBe("Resume highlights");
     fireEvent.click(playPause);
-    expect(playPause.getAttribute("aria-label")).toBe("Tạm dừng thanh chữ chạy");
+    expect(playPause.getAttribute("aria-label")).toBe("Pause highlights");
 
     expect(document.getElementById("transcription")).toBeNull();
     expect(screen.getByText("TINA Chrome Extension")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: /Xem TINA trả lời/i }));
-    expect(screen.getByText(/Tuần trước nhóm chốt 2 mục/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /See TINA reply/i }));
+    expect(screen.getByText(/Two items from last week/i)).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("tab", { name: /^Bắt kịp$/i }));
-    expect(screen.getByText(/Cửa sổ 09:40:02/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: /^Catch up$/i }));
+    expect(screen.getByText(/09:40:02 – 09:41:02/i)).toBeTruthy();
     fireEvent.click(screen.getByRole("tab", { name: /Ask TINA/i }));
-    fireEvent.click(screen.getByRole("button", { name: /Lưu vào Wiki/i }));
-    expect(screen.getByText(/Đã mô phỏng lưu vào Wiki/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Save to Wiki/i }));
+    expect(screen.getByText(/Saved to Wiki \(demo\)/i)).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: /Tiếp tục với Google/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Continue with Google/i }));
     expect(signIn).toHaveBeenCalledWith("google", expect.objectContaining({ callbackUrl: expect.any(String) }));
+
+    const footer = screen.getByTestId("tina-footer");
+    expect(footer.textContent).toContain("© 2026 TINA");
+    expect(footer.querySelector('a[href="/privacy"]')).toBeTruthy();
   });
 });
 
@@ -2176,24 +2180,24 @@ describe("WebShell production UI (Option A & Option B)", () => {
       expect(badge, `missing bento platform badge for ${platform}`).toBeTruthy();
       expect(badge?.querySelector("svg"), `missing inline SVG logo for ${platform}`).toBeTruthy();
     }
-    expect(bento.textContent).toContain("Finalizing Q3 rollout roadmap with engineering.");
+    expect(bento.textContent).toContain("Chốt lộ trình triển khai Q3 với đội kỹ thuật.");
     expect(bento.textContent).toContain("[[Acme Corp]]");
     expect(screen.getByTestId("lucian-cursor-glow-grid")).toBeTruthy();
     expect(screen.getByTestId("lucian-glow-cta")).toBeTruthy();
 
     // Run #201 pipeline flow button works cleanly without throwing
-    fireEvent.click(screen.getByRole("button", { name: /Chạy thử/i }));
-    expect(screen.getByRole("button", { name: /Đang chạy/i })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /^Run$/i }));
+    expect(screen.getByRole("button", { name: /^Running$/i })).toBeTruthy();
 
     // Interactive Knowledge Graph card supports zoom and drag/pan without header action buttons
-    expect(screen.queryByRole("button", { name: /Đổi tiêu điểm/i })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Đặt lại vị trí đồ thị tri thức" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Focus next/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reset knowledge graph view" })).toBeNull();
 
     const zoomBefore = screen.getByTestId("landing-kg-zoom").textContent;
-    fireEvent.click(screen.getByRole("button", { name: "Phóng to đồ thị" }));
+    fireEvent.click(screen.getByRole("button", { name: "Zoom in graph" }));
     expect(screen.getByTestId("landing-kg-zoom").textContent).not.toBe(zoomBefore);
 
-    const canvas = screen.getByRole("img", { name: /Đồ thị tri thức tương tác TINA/i });
+    const canvas = screen.getByRole("img", { name: /Interactive TINA Knowledge Graph/i });
     fireEvent.pointerDown(canvas, { clientX: 120, clientY: 120, pointerId: 1 });
     fireEvent.pointerMove(canvas, { clientX: 170, clientY: 150, pointerId: 1 });
     fireEvent.pointerUp(canvas, { clientX: 170, clientY: 150, pointerId: 1 });

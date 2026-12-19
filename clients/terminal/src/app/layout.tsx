@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { AnimateUIProvider } from "@animate-ui/react/provider";
 import "./globals.css";
 import { Analytics } from "./AnalyticsScript";
 
@@ -22,7 +23,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <script dangerouslySetInnerHTML={{ __html: `try{if(localStorage.getItem('tina.terminal.theme')==='light')document.documentElement.setAttribute('data-theme','light')}catch(e){}` }} />
       </head>
       <body>
-        {children}
+        <AnimateUIProvider tempo={1}>
+          {children}
+        </AnimateUIProvider>
         <Analytics />
       </body>
     </html>

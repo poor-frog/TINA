@@ -18,6 +18,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type WheelEvent as ReactWheelEvent,
 } from "react";
+import { SlidingNumber } from "@animate-ui/react/primitives/texts/sliding-number";
 import "./landingKnowledgeGraph.css";
 
 export type LandingGraphNodeType = "person" | "meeting" | "organization" | "task" | "wiki" | "tag";
@@ -163,8 +164,8 @@ const GRAPH_NODES: readonly GraphNodeDef[] = [
     type: "task",
     labelVi: "Đánh giá bảo mật",
     labelEn: "Security Review",
-    metaVi: "kg/entities/task/ · Hạn Thứ 4 · Linh phụ trách",
-    metaEn: "kg/entities/task/ · Due Wed · Owned by Linh",
+    metaVi: "Tasks · Hạn Thứ 4 · Linh phụ trách",
+    metaEn: "Tasks · Due Wed · Owned by Linh",
     x: 148,
     y: -36,
     size: 9.4,
@@ -197,8 +198,8 @@ const GRAPH_NODES: readonly GraphNodeDef[] = [
     type: "wiki",
     labelVi: "TINA Agent",
     labelEn: "TINA Agent",
-    metaVi: "Trợ lý giọng nói có nguồn trích dẫn xác thực",
-    metaEn: "Voice agent with verbatim source citations",
+    metaVi: "Trợ lý giọng nói kèm trích dẫn câu gốc",
+    metaEn: "Voice assistant with source quotes",
     x: -186,
     y: -14,
     size: 9.8,
@@ -219,8 +220,8 @@ const GRAPH_NODES: readonly GraphNodeDef[] = [
     type: "task",
     labelVi: "Chạy thử 20 nhân sự",
     labelEn: "20-Seat Pilot",
-    metaVi: "kg/entities/task/ · Khởi động tuần tới",
-    metaEn: "kg/entities/task/ · Launches next week",
+    metaVi: "Tasks · Khởi động tuần sau",
+    metaEn: "Tasks · Starts next week",
     x: 214,
     y: -96,
     size: 8.2,
@@ -396,8 +397,8 @@ function computeFitCamera(w: number, h: number): CameraState {
 function getCardCopy(lang: "vi" | "en") {
   if (lang === "vi") {
     return {
-      heading: "Đồ thị tri thức TINA",
-      sub: "18 thực thể · Kéo node hoặc di chuyển bản đồ",
+      heading: "Bản đồ tri thức TINA",
+      sub: "18 mục liên kết · Kéo node hoặc di chuyển bản đồ",
       linksCount: (n: number) => `${n} liên kết`,
       zoomIn: "Phóng to đồ thị",
       zoomOut: "Thu nhỏ đồ thị",
@@ -413,7 +414,7 @@ function getCardCopy(lang: "vi" | "en") {
   }
   return {
     heading: "TINA Knowledge Graph",
-    sub: "18 entities · Drag nodes or pan map",
+    sub: "18 linked items · Drag nodes or pan map",
     linksCount: (n: number) => `${n} links`,
     zoomIn: "Zoom in graph",
     zoomOut: "Zoom out graph",
@@ -429,7 +430,7 @@ function getCardCopy(lang: "vi" | "en") {
 }
 
 export function LandingKnowledgeGraphCard({
-  lang = "vi",
+  lang = "en",
   pulseKey = 0,
 }: {
   lang?: "vi" | "en";
@@ -552,6 +553,21 @@ export function LandingKnowledgeGraphCard({
 
     const startMs = performance.now();
     let rafId = 0;
+    let inView = true;
+    let tabVisible = typeof document === "undefined" || document.visibilityState !== "hidden";
+
+    const scheduleFrame = () => {
+      if (!rafId && inView && tabVisible) {
+        rafId = window.requestAnimationFrame(drawFrame);
+      }
+    };
+
+    const stopLoop = () => {
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
 
     const stepElasticPhysics = (activeAlpha: number) => {
       const sim = simRef.current;
@@ -947,12 +963,37 @@ export function LandingKnowledgeGraphCard({
       }
 
       ctx.restore();
-      rafId = window.requestAnimationFrame(drawFrame);
+      rafId = 0;
+      if (!reducedMotion && inView && tabVisible) {
+        rafId = window.requestAnimationFrame(drawFrame);
+      }
     };
 
-    rafId = window.requestAnimationFrame(drawFrame);
+    const io =
+      typeof IntersectionObserver !== "undefined"
+        ? new IntersectionObserver(
+            (entries) => {
+              inView = entries.some((entry) => entry.isIntersecting);
+              if (inView && tabVisible) scheduleFrame();
+              else stopLoop();
+            },
+            { threshold: 0.02 },
+          )
+        : null;
+    io?.observe(wrap);
+
+    const onVisibility = () => {
+      tabVisible = document.visibilityState !== "hidden";
+      if (inView && tabVisible) scheduleFrame();
+      else stopLoop();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+
+    scheduleFrame();
     return () => {
-      window.cancelAnimationFrame(rafId);
+      stopLoop();
+      io?.disconnect();
+      document.removeEventListener("visibilitychange", onVisibility);
       ro?.disconnect();
     };
   }, [adjacency, nodeMap]);
@@ -1161,8 +1202,8 @@ export function LandingKnowledgeGraphCard({
             >
               −
             </button>
-            <span className="tina-kg-zval" data-testid="landing-kg-zoom">
-              {zoomPct}%
+            <span className="tina-kg-zval" data-testid="landing-kg-zoom" style={{ fontVariantNumeric: "tabular-nums" }}>
+              <SlidingNumber number={zoomPct} initiallyStable />%
             </span>
             <button
               type="button"

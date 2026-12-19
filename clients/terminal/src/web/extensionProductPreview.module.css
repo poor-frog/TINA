@@ -6,6 +6,12 @@
   min-width: 0;
 }
 
+.wrapPaused .liveDot,
+.wrapPaused .voiceOrb,
+.wrapPaused .eq i {
+  animation-play-state: paused !important;
+}
+
 .window {
   width: 100%;
   overflow: hidden;
@@ -357,15 +363,36 @@
 }
 
 .tabBar {
-  display: flex;
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 4px;
   padding: 8px 12px;
   border-bottom: 1px solid var(--lp-line);
   background: var(--lp-card);
+  isolation: isolate;
+}
+
+/* Single gliding indicator (Animate UI indicator recipe: spring.selection equivalent) */
+.tabHighlight {
+  position: absolute;
+  z-index: 0;
+  top: 8px;
+  bottom: 8px;
+  left: 12px;
+  width: calc((100% - 24px - 8px) / 3);
+  border: 1.5px solid var(--lp-ink);
+  border-radius: 8px;
+  background: var(--lp-lime);
+  box-shadow: 2px 2px 0 var(--lp-ink);
+  pointer-events: none;
+  transform: translate3d(calc(var(--ext-tab-idx, 0) * (100% + 4px)), 0, 0);
+  transition: transform 0.28s cubic-bezier(0.22, 1.04, 0.36, 1);
 }
 
 .tabBtn {
-  flex: 1;
+  position: relative;
+  z-index: 1;
   min-height: 30px;
   padding: 4px 8px;
   border: 1.5px solid transparent;
@@ -375,19 +402,21 @@
   font: 600 12px/1.2 var(--lp-sans);
   white-space: nowrap;
   cursor: pointer;
-  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+  transition: color 0.2s ease, transform 0.12s cubic-bezier(0.23, 1, 0.32, 1);
 }
 
-.tabBtn:hover {
-  color: var(--lp-ink);
-  background: var(--lp-bg);
+@media (hover: hover) and (pointer: fine) {
+  .tabBtn:hover:not(.tabBtnActive) {
+    color: var(--lp-ink);
+  }
+}
+
+.tabBtn:active {
+  transform: scale(0.97);
 }
 
 .tabBtnActive {
-  border-color: var(--lp-ink);
-  background: var(--lp-lime);
   color: var(--lp-ink-on-lime);
-  box-shadow: 2px 2px 0 var(--lp-ink);
 }
 
 .panelBody {
@@ -396,6 +425,48 @@
   flex: 1;
   padding: 12px;
   background: var(--lp-card);
+  overflow: clip;
+}
+
+/* Directional panel entrance (Animate UI shift.tabs 12px + blur.panel 5px + ease.enter) */
+.panelSwap {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+}
+
+.panelSwapNext {
+  animation: extPanelInNext 0.28s cubic-bezier(0.25, 0.1, 0.35, 1) both;
+}
+
+.panelSwapPrev {
+  animation: extPanelInPrev 0.28s cubic-bezier(0.25, 0.1, 0.35, 1) both;
+}
+
+@keyframes extPanelInNext {
+  from {
+    opacity: 0;
+    filter: blur(4px);
+    transform: translate3d(12px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0px);
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes extPanelInPrev {
+  from {
+    opacity: 0;
+    filter: blur(4px);
+    transform: translate3d(-12px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0px);
+    transform: translate3d(0, 0, 0);
+  }
 }
 
 .feed {
@@ -590,17 +661,62 @@
   color: var(--lp-ink);
   font: 600 12px/1.2 var(--lp-sans);
   cursor: pointer;
-  transition: transform 0.14s ease, box-shadow 0.14s ease, background-color 0.14s ease;
+  transition: transform 0.12s cubic-bezier(0.23, 1, 0.32, 1), box-shadow 0.15s ease, background-color 0.2s ease, color 0.2s ease;
 }
 
-.wikiBtn:hover {
-  transform: translate(-1px, -1px);
-  box-shadow: 3px 3px 0 var(--lp-ink);
+@media (hover: hover) and (pointer: fine) {
+  .wikiBtn:hover {
+    transform: translate(-1px, -1px);
+    box-shadow: 3px 3px 0 var(--lp-ink);
+  }
+}
+
+.wikiBtn:active {
+  transform: scale(0.97);
+  box-shadow: 1px 1px 0 var(--lp-ink);
 }
 
 .wikiBtnSaved {
   background: var(--lp-ink);
   color: var(--lp-lime);
+}
+
+/* Width-reserved blur swap (Animate UI swap recipe: transition.swap 150ms + blur.icon 2px) */
+.swapBox {
+  display: inline-grid;
+  place-items: center;
+}
+
+.swapBox::before,
+.swapBox::after {
+  grid-area: 1 / 1;
+  visibility: hidden;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.swapBox::before {
+  content: attr(data-sizer-a);
+}
+
+.swapBox::after {
+  content: attr(data-sizer-b);
+}
+
+.swapLabel {
+  grid-area: 1 / 1;
+  animation: extLabelSwap 0.16s cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+@keyframes extLabelSwap {
+  from {
+    opacity: 0;
+    filter: blur(2px);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0px);
+  }
 }
 
 .panelFoot {
@@ -674,8 +790,14 @@
 @media (prefers-reduced-motion: reduce) {
   .liveDot,
   .voiceOrb,
-  .eq i {
+  .eq i,
+  .panelSwapNext,
+  .panelSwapPrev {
     animation: none;
+  }
+
+  .tabHighlight {
+    transition: none;
   }
 
   .tile,

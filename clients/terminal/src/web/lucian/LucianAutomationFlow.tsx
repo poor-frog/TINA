@@ -22,38 +22,38 @@ const POS: ReadonlyArray<readonly [number, number, string]> = [
 function getFlowCopy(lang: "vi" | "en") {
   if (lang === "vi") {
     return {
-      heading: "Luồng tự động sau mỗi cuộc họp",
+      heading: "Tự động chạy sau mỗi buổi họp",
       sub: "Đang bật · Bot + Extension + Wiki",
       run: "Chạy thử",
       running: "Đang chạy",
       runAgain: "Chạy lại",
-      finished: (sec: string) => `Hoàn tất quy trình · ${sec} s`,
+      finished: (sec: string) => `Xong luồng mẫu · ${sec} s`,
       nodes: [
         { title: "Vào cuộc họp", idleSub: "Bot · Extension", doneSub: "Đã ghi âm live" },
-        { title: "AI & “Tina ơi”", idleSub: "Song ngữ VI + EN", doneSub: "Trích dẫn · 98%" },
+        { title: "AI & “Tina ơi”", idleSub: "Song ngữ VI + EN", doneSub: "Kèm trích dẫn" },
         { title: "Cập nhật Wiki", idleSub: "My Space · Team", doneSub: "Đã gắn [[Entity]]" },
-        { title: "Tạo đầu việc", idleSub: "kg/entities/task/", doneSub: "Đã nháp 3 việc" },
+        { title: "Tạo đầu việc", idleSub: "Danh sách Tasks", doneSub: "Đã nháp 3 việc" },
       ],
     };
   }
   return {
-    heading: "Autonomous meeting pipeline",
+    heading: "Runs automatically after every call",
     sub: "Live · Bot + Extension + Wiki",
     run: "Run",
     running: "Running",
     runAgain: "Run again",
-    finished: (sec: string) => `Run finished · ${sec} s`,
+    finished: (sec: string) => `Done · ${sec} s`,
     nodes: [
       { title: "Join Meet", idleSub: "Bot · Extension", doneSub: "Captured live" },
-      { title: "Bilingual AI", idleSub: "VI + EN · Voice", doneSub: "Cited brief · 98%" },
+      { title: "Bilingual AI", idleSub: "VI + EN · Voice", doneSub: "Cited recap" },
       { title: "Update Wiki", idleSub: "My Space · Team", doneSub: "Entities linked" },
-      { title: "Draft Tasks", idleSub: "kg/entities/task/", doneSub: "3 tasks drafted" },
+      { title: "Draft Tasks", idleSub: "Workspace tasks", doneSub: "3 tasks drafted" },
     ],
   };
 }
 
 export function LucianAutomationFlow({
-  lang = "vi",
+  lang = "en",
   onRunComplete,
 }: {
   lang?: "vi" | "en";

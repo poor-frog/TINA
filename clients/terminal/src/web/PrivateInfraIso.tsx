@@ -2,7 +2,7 @@
 /** PrivateInfraIso — Interactive 30° isometric private-infrastructure studio diorama
  *  for TINA's Privacy & Data Sovereignty section (Warm Paper / Studio Light + TINA Brand
  *  Teal #176B5B & Mint #6EE7B7, minimal bilingual VI / EN chrome). */
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { LandingLang } from "./landingCopy";
 import styles from "./privateInfraIso.module.css";
 
@@ -382,11 +382,36 @@ function IsoTablet({
   );
 }
 
-export function PrivateInfraIso({ lang = "vi" }: { lang?: LandingLang }) {
+export function PrivateInfraIso({ lang = "en" }: { lang?: LandingLang }) {
   const uid = useId().replace(/:/g, "");
+  const shellRef = useRef<HTMLDivElement>(null);
   const [activeNode, setActiveNode] = useState<IsoNodeId>("core");
+  const [inView, setInView] = useState(true);
+  const [tabVisible, setTabVisible] = useState(true);
   const copy = ISO_COPY[lang];
   const activeCopy = copy.nodes[activeNode];
+
+  // Animate UI Rule A4: pause SVG packet animations off-screen or in background tabs
+  useEffect(() => {
+    const el = shellRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver(
+      (entries) => setInView(entries.some((entry) => entry.isIntersecting)),
+      { threshold: 0.05 },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const onVis = () => setTabVisible(document.visibilityState !== "hidden");
+    onVis();
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, []);
+
+  const loopPaused = !inView || !tabVisible;
 
   // Subtle architectural tile grids
   const outerGridX = [-6, -5, -4, -3];
@@ -468,7 +493,11 @@ export function PrivateInfraIso({ lang = "vi" }: { lang?: LandingLang }) {
   const wikiHot = activeNode === "wiki" || activeNode === "ai" || activeNode === "vault";
 
   return (
-    <div className={styles.shell} aria-label={copy.ariaLabel}>
+    <div
+      ref={shellRef}
+      className={`${styles.shell} ${loopPaused ? styles.shellPaused : ""}`}
+      aria-label={copy.ariaLabel}
+    >
       <div className={styles.stageWrap}>
         <svg viewBox="48 22 450 280" className={styles.svg} role="img" aria-label={copy.ariaLabel}>
           <defs>

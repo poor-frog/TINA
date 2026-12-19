@@ -1,0 +1,62 @@
+// Global jsdom polyfills for browser APIs required by @animate-ui/react and motion
+// (window.matchMedia in useShouldReduceMotion, IntersectionObserver in motion useInView).
+if (typeof window !== "undefined" && typeof window.matchMedia !== "function") {
+  Object.defineProperty(window, "matchMedia", {
+    writable: true,
+    configurable: true,
+    value: (query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    }),
+  });
+}
+
+if (typeof globalThis.IntersectionObserver !== "function") {
+  class MockIntersectionObserver implements IntersectionObserver {
+    readonly root: Element | Document | null = null;
+    readonly rootMargin = "0px";
+    readonly thresholds: ReadonlyArray<number> = [0];
+    private readonly cb: IntersectionObserverCallback;
+
+    constructor(callback: IntersectionObserverCallback) {
+      this.cb = callback;
+    }
+
+    observe(target: Element) {
+      queueMicrotask(() => {
+        this.cb(
+          [
+            {
+              isIntersecting: true,
+              intersectionRatio: 1,
+              target,
+              time: Date.now(),
+              boundingClientRect: target.getBoundingClientRect(),
+              intersectionRect: target.getBoundingClientRect(),
+              rootBounds: null,
+            },
+          ],
+          this,
+        );
+      });
+    }
+
+    unobserve() {}
+    disconnect() {}
+    takeRecords(): IntersectionObserverEntry[] {
+      return [];
+    }
+  }
+
+  Object.defineProperty(globalThis, "IntersectionObserver", {
+    writable: true,
+    configurable: true,
+    value: MockIntersectionObserver,
+  });
+}

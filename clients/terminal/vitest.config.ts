@@ -11,6 +11,7 @@ export default defineConfig({
   },
   test: {
     environment: "jsdom",
+    setupFiles: ["./vitest.setup.ts"],
     // Inline @copilotkit/* so Vite handles its bundled CSS imports cleanly inside Vitest jsdom runs.
     server: {
       deps: {

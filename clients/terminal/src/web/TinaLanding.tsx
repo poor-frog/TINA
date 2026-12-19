@@ -1,16 +1,30 @@
 "use client";
-/** TinaLanding — Bilingual (VI / EN, Vietnamese default) editorial pre-login landing
+/** TinaLanding — Bilingual (EN / VI, English default) editorial pre-login landing
  *  & OAuth gate for TINA. Built for teams and enterprises: real-time VI+EN bilingual
  *  transcription, "Tina ơi" Voice TTS with source citations, Google Meet Chrome Extension
  *  spotlight, interactive cel-animated Hero scene, and private-infrastructure governance. */
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import { AnimatePresence, motion } from "motion/react";
+import { CopyButton } from "@animate-ui/react/primitives/buttons/copy";
+import { Effects } from "@animate-ui/react/primitives/effects/effect";
+import { Shine } from "@animate-ui/react/primitives/effects/shine";
+import { HighlightText } from "@animate-ui/react/primitives/texts/highlight";
+import {
+  blur,
+  scale,
+  transition as motionTransition,
+  useShouldReduceMotion,
+  useTempoTransition,
+} from "@animate-ui/react/utils/motion";
 import { ExtensionProductPreview, type ExtPreviewTab } from "./ExtensionProductPreview";
 import { HeroMeetingScene } from "./HeroMeetingScene";
 import { WebIcon } from "./Icons";
 import { LandingKnowledgeGraphCard } from "./LandingKnowledgeGraphCard";
 import { LANDING_COPY, type LandingLang } from "./landingCopy";
+import { MotionLink } from "./MotionLink";
 import { PrivateInfraIso } from "./PrivateInfraIso";
 import { StepScene } from "./StepScene";
+import { TinaFooter } from "./TinaFooter";
 import "./lucian/lucianTokens.css";
 import { LucianAutomationFlow } from "./lucian/LucianAutomationFlow";
 import { LucianBentoGrid } from "./lucian/LucianBentoGrid";
@@ -52,20 +66,30 @@ export function TinaLanding({
   googleIcon,
   microsoftIcon,
 }: TinaLandingProps) {
-  const [lang, setLang] = useState<LandingLang>("vi");
+  const [lang, setLang] = useState<LandingLang>("en");
   const [scrolled, setScrolled] = useState(false);
-  const [scrollPct, setScrollPct] = useState(0);
   const [menuOpen, setMenuOpen] = useState(false);
   const [tickerPaused, setTickerPaused] = useState(false);
+  const [tickerInView, setTickerInView] = useState(true);
+  const [tabVisible, setTabVisible] = useState(true);
   const [extTab, setExtTab] = useState<ExtPreviewTab>("bilingual");
   const [wikiSaved, setWikiSaved] = useState(false);
   const [openFaq, setOpenFaq] = useState<number | null>(0);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [kgPulseKey, setKgPulseKey] = useState(0);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const tickerRef = useRef<HTMLDivElement>(null);
+  const scrollBarRef = useRef<HTMLDivElement>(null);
+  const navLinksRef = useRef<HTMLDivElement>(null);
+  const navHighlightRef = useRef<HTMLSpanElement>(null);
+  const scrolledRef = useRef(false);
+  const reduceMotion = useShouldReduceMotion();
+  const menuTransition = useTempoTransition(motionTransition.menu);
 
   const copy = LANDING_COPY[lang];
   const hasOAuth = providers.google || providers.microsoft;
   const tickerAction = tickerPaused ? copy.ticker.resume : copy.ticker.pause;
+  const tickerEffectivePaused = tickerPaused || !tickerInView || !tabVisible;
 
   useEffect(() => {
     try {
@@ -85,16 +109,109 @@ export function TinaLanding({
     }
   };
 
+  // Animate UI Rule A10: drive scroll progress bar via DOM transform ref (zero React re-renders per scroll frame)
   useEffect(() => {
     const onScroll = () => {
       const y = window.scrollY || 0;
-      setScrolled(y > 12);
+      const nextScrolled = y > 12;
+      if (nextScrolled !== scrolledRef.current) {
+        scrolledRef.current = nextScrolled;
+        setScrolled(nextScrolled);
+      }
       const max = document.documentElement.scrollHeight - window.innerHeight;
-      setScrollPct(max > 0 ? Math.min(100, (y / max) * 100) : 0);
+      const ratio = max > 0 ? Math.min(1, Math.max(0, y / max)) : 0;
+      if (scrollBarRef.current) {
+        scrollBarRef.current.style.transform = `scaleX(${ratio})`;
+      }
     };
     onScroll();
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  // Animate UI page recipe: reveal below-the-fold sections once on scroll (and immediately on keyboard focus, Rule A17)
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    const targets = Array.from(root.querySelectorAll<HTMLElement>("[data-reveal]"));
+    if (targets.length === 0) return;
+    const reduced =
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduced || typeof IntersectionObserver === "undefined") {
+      targets.forEach((el) => el.setAttribute("data-revealed", "true"));
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            entry.target.setAttribute("data-revealed", "true");
+            io.unobserve(entry.target);
+          }
+        }
+      },
+      { threshold: 0.08, rootMargin: "0px 0px -40px 0px" },
+    );
+    targets.forEach((el) => {
+      const rect = el.getBoundingClientRect();
+      if (rect.top < window.innerHeight * 0.96) {
+        el.setAttribute("data-revealed", "true");
+      } else {
+        el.setAttribute("data-reveal-ready", "true");
+        io.observe(el);
+      }
+    });
+    const onFocusIn = (e: FocusEvent) => {
+      const target = e.target as HTMLElement | null;
+      const host = target?.closest<HTMLElement>("[data-reveal]");
+      if (host && host.getAttribute("data-revealed") !== "true") {
+        host.setAttribute("data-revealed", "true");
+        io.unobserve(host);
+      }
+    };
+    root.addEventListener("focusin", onFocusIn);
+    return () => {
+      io.disconnect();
+      root.removeEventListener("focusin", onFocusIn);
+    };
+  }, []);
+
+  const moveNavHighlight = (el: HTMLAnchorElement) => {
+    const container = navLinksRef.current;
+    const pill = navHighlightRef.current;
+    if (!container || !pill) return;
+    const cr = container.getBoundingClientRect();
+    const er = el.getBoundingClientRect();
+    pill.style.transform = `translate3d(${(er.left - cr.left).toFixed(1)}px, 0, 0)`;
+    pill.style.width = `${er.width.toFixed(1)}px`;
+    pill.style.opacity = "1";
+  };
+
+  const clearNavHighlight = () => {
+    if (navHighlightRef.current) {
+      navHighlightRef.current.style.opacity = "0";
+    }
+  };
+
+  // Animate UI Rule A4: pause marquee ticker when off-screen or when tab is hidden
+  useEffect(() => {
+    const el = tickerRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver(
+      (entries) => setTickerInView(entries.some((entry) => entry.isIntersecting)),
+      { threshold: 0.02 },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const onVis = () => setTabVisible(document.visibilityState !== "hidden");
+    onVis();
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
   }, []);
 
   useEffect(() => {
@@ -119,20 +236,10 @@ export function TinaLanding({
     el?.scrollIntoView({ behavior: "smooth", block: "center" });
   };
 
-  const copyPrompt = async () => {
-    try {
-      await navigator.clipboard?.writeText(copy.how.steps[2].wakePrompt);
-      setCopiedPrompt(true);
-      window.setTimeout(() => setCopiedPrompt(false), 1800);
-    } catch {
-      setCopiedPrompt(false);
-    }
-  };
-
   return (
-    <div className={`tina-landing ${styles.root}`} lang={lang}>
+    <div ref={rootRef} className={`tina-landing ${styles.root}`} lang={lang}>
       <div className={styles.grain} aria-hidden="true" />
-      <div className={styles.scrollBar} style={{ transform: `scaleX(${scrollPct / 100})` }} aria-hidden="true" />
+      <div ref={scrollBarRef} className={styles.scrollBar} style={{ transform: "scaleX(0)" }} aria-hidden="true" />
 
       <header className={`${styles.navWrap} ${scrolled ? styles.navWrapScrolled : ""}`}>
         <div className={styles.container}>
@@ -145,24 +252,32 @@ export function TinaLanding({
               <span className={styles.wordmarkName}>TINA</span>
             </a>
 
-            <div className={styles.navLinks}>
-              <a href="#extension">{copy.nav.extension}</a>
-              <a href="#how">{copy.nav.how}</a>
-              <a href="#use-cases">{copy.nav.useCases}</a>
-              <a href="#privacy">{copy.nav.privacy}</a>
-              <a href="#faq">{copy.nav.faq}</a>
+            <div
+              ref={navLinksRef}
+              className={styles.navLinks}
+              onPointerLeave={(e) => {
+                if (e.pointerType !== "touch") clearNavHighlight();
+              }}
+              onBlur={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) clearNavHighlight();
+              }}
+            >
+              <span ref={navHighlightRef} className={styles.navHoverPill} aria-hidden="true" />
+              <a href="#extension" onPointerEnter={(e) => { if (e.pointerType !== "touch") moveNavHighlight(e.currentTarget); }} onFocus={(e) => moveNavHighlight(e.currentTarget)}>{copy.nav.extension}</a>
+              <a href="#how" onPointerEnter={(e) => { if (e.pointerType !== "touch") moveNavHighlight(e.currentTarget); }} onFocus={(e) => moveNavHighlight(e.currentTarget)}>{copy.nav.how}</a>
+              <a href="#use-cases" onPointerEnter={(e) => { if (e.pointerType !== "touch") moveNavHighlight(e.currentTarget); }} onFocus={(e) => moveNavHighlight(e.currentTarget)}>{copy.nav.useCases}</a>
+              <a href="#privacy" onPointerEnter={(e) => { if (e.pointerType !== "touch") moveNavHighlight(e.currentTarget); }} onFocus={(e) => moveNavHighlight(e.currentTarget)}>{copy.nav.privacy}</a>
+              <a href="#faq" onPointerEnter={(e) => { if (e.pointerType !== "touch") moveNavHighlight(e.currentTarget); }} onFocus={(e) => moveNavHighlight(e.currentTarget)}>{copy.nav.faq}</a>
             </div>
 
             <div className={styles.navActions}>
-              <div className={styles.langSwitch} role="group" aria-label="Language">
-                <button
-                  type="button"
-                  className={`${styles.langBtn} ${lang === "vi" ? styles.langBtnActive : ""}`}
-                  aria-pressed={lang === "vi"}
-                  onClick={() => switchLang("vi")}
-                >
-                  VI
-                </button>
+              <div
+                className={styles.langSwitch}
+                role="group"
+                aria-label="Language"
+                style={{ "--lang-idx": lang === "en" ? 0 : 1 } as CSSProperties}
+              >
+                <span className={styles.langIndicator} aria-hidden="true" />
                 <button
                   type="button"
                   className={`${styles.langBtn} ${lang === "en" ? styles.langBtnActive : ""}`}
@@ -170,6 +285,14 @@ export function TinaLanding({
                   onClick={() => switchLang("en")}
                 >
                   EN
+                </button>
+                <button
+                  type="button"
+                  className={`${styles.langBtn} ${lang === "vi" ? styles.langBtnActive : ""}`}
+                  aria-pressed={lang === "vi"}
+                  onClick={() => switchLang("vi")}
+                >
+                  VI
                 </button>
               </div>
 
@@ -196,15 +319,39 @@ export function TinaLanding({
           </nav>
         </div>
 
-        {menuOpen && (
-          <nav className={styles.mobileMenu} aria-label="Mobile navigation">
-            <a href="#extension" onClick={() => setMenuOpen(false)}>{copy.nav.extension}</a>
-            <a href="#how" onClick={() => setMenuOpen(false)}>{copy.nav.how}</a>
-            <a href="#use-cases" onClick={() => setMenuOpen(false)}>{copy.nav.useCases}</a>
-            <a href="#privacy" onClick={() => setMenuOpen(false)}>{copy.nav.privacy}</a>
-            <a href="#faq" onClick={() => setMenuOpen(false)}>{copy.nav.faq}</a>
-          </nav>
-        )}
+        <AnimatePresence>
+          {menuOpen && (
+            <motion.nav
+              key="mobile-menu"
+              className={styles.mobileMenu}
+              aria-label="Mobile navigation"
+              style={{ transformOrigin: "top center" }}
+              initial={{
+                opacity: 0,
+                filter: blur.surface,
+                transform: reduceMotion ? "scale(1)" : `translateY(-8px) scale(${scale.menu})`,
+              }}
+              animate={{
+                opacity: 1,
+                filter: "blur(0px)",
+                transform: "translateY(0px) scale(1)",
+                transition: menuTransition,
+              }}
+              exit={{
+                opacity: 0,
+                filter: blur.surface,
+                transform: reduceMotion ? "scale(1)" : `translateY(-6px) scale(${scale.menu})`,
+                transition: menuTransition,
+              }}
+            >
+              <a href="#extension" onClick={() => setMenuOpen(false)}>{copy.nav.extension}</a>
+              <a href="#how" onClick={() => setMenuOpen(false)}>{copy.nav.how}</a>
+              <a href="#use-cases" onClick={() => setMenuOpen(false)}>{copy.nav.useCases}</a>
+              <a href="#privacy" onClick={() => setMenuOpen(false)}>{copy.nav.privacy}</a>
+              <a href="#faq" onClick={() => setMenuOpen(false)}>{copy.nav.faq}</a>
+            </motion.nav>
+          )}
+        </AnimatePresence>
       </header>
 
       <main className={styles.main}>
@@ -257,14 +404,16 @@ export function TinaLanding({
 
                   <div className={styles.heroActions}>
                     {providers.google && (
-                      <button
-                        type="button"
-                        className={`${styles.button} ${styles.buttonLime} ${styles.oauthBtn}`}
-                        onClick={() => onOAuthSignIn("google")}
-                      >
-                        {googleIcon}
-                        <span>{copy.hero.googleCta}</span>
-                      </button>
+                      <Shine asChild enableOnHover color="#ffffff" opacity={0.35} duration={850}>
+                        <button
+                          type="button"
+                          className={`${styles.button} ${styles.buttonLime} ${styles.oauthBtn}`}
+                          onClick={() => onOAuthSignIn("google")}
+                        >
+                          {googleIcon}
+                          <span>{copy.hero.googleCta}</span>
+                        </button>
+                      </Shine>
                     )}
 
                     {providers.microsoft && (
@@ -334,9 +483,9 @@ export function TinaLanding({
           </div>
         </section>
 
-        <div className={styles.ticker} role="region" aria-label={copy.ticker.label}>
+        <div ref={tickerRef} className={styles.ticker} role="region" aria-label={copy.ticker.label}>
           <div className={styles.tickerViewport}>
-            <div className={styles.tickerTrack} data-paused={tickerPaused}>
+            <div className={styles.tickerTrack} data-paused={tickerEffectivePaused}>
               {[false, true].map((duplicate) => (
                 <ul key={String(duplicate)} className={styles.tickerList} role="list" aria-hidden={duplicate || undefined}>
                   {copy.ticker.items.map((label) => (
@@ -361,29 +510,44 @@ export function TinaLanding({
         </div>
 
         {/* 01 · TINA CHROME EXTENSION SPOTLIGHT */}
-        <section className={`${styles.homeSection} ${styles.homeSectionTinted}`} id="extension">
+        <section className={`${styles.homeSection} ${styles.homeSectionTinted} ${styles.revealSection}`} id="extension" data-reveal="">
           <div className={styles.squiggle} aria-hidden="true" />
           <div className={styles.container}>
             <div className={styles.sectionHead}>
               <span className={styles.sectionLabel}>{copy.extension.label}</span>
               <h2 className={styles.sectionTitle}>
                 {copy.extension.titleLead}
-                {copy.extension.titleSerif}
+                <HighlightText
+                  text={copy.extension.titleSerif}
+                  inView
+                  inViewOnce
+                  className={styles.titleHighlight}
+                />
               </h2>
               <p className={styles.sectionSub}>{copy.extension.sub}</p>
             </div>
 
             <div className={styles.extGrid}>
               <div className={styles.extPoints}>
-                {copy.extension.points.map((pt) => (
-                  <article key={pt.tag} className={styles.extPointCard}>
-                    <div className={styles.extPointHead}>
-                      <span className={styles.extPointTag}>{pt.tag}</span>
-                      <h3>{pt.title}</h3>
-                    </div>
-                    <p>{pt.body}</p>
-                  </article>
-                ))}
+                <Effects
+                  asChild
+                  inView
+                  inViewOnce
+                  fade
+                  slide={{ offset: 14 }}
+                  blur={{ initialBlur: 3 }}
+                  holdDelay={80}
+                >
+                  {copy.extension.points.map((pt) => (
+                    <article key={pt.tag} className={styles.extPointCard}>
+                      <div className={styles.extPointHead}>
+                        <span className={styles.extPointTag}>{pt.tag}</span>
+                        <h3>{pt.title}</h3>
+                      </div>
+                      <p>{pt.body}</p>
+                    </article>
+                  ))}
+                </Effects>
               </div>
 
               <ExtensionProductPreview
@@ -398,7 +562,7 @@ export function TinaLanding({
         </section>
 
         {/* 03 · HOW IT WORKS (3 hand-drawn illustration cards) */}
-        <section className={styles.homeHow} id="how">
+        <section className={`${styles.homeHow} ${styles.revealSection}`} id="how" data-reveal="">
           <div className={styles.container}>
             <div className={styles.sectionHead}>
               <span className={styles.sectionLabel}>{copy.how.label}</span>
@@ -412,55 +576,78 @@ export function TinaLanding({
             </div>
 
             <div className={styles.stepsGrid}>
-              <article className={styles.stepCard}>
-                <div className={styles.stepArt}>
-                  <StepScene step={1} />
-                </div>
-                <div className={styles.stepBody}>
-                  <div className={styles.stepKicker}>
-                    <span className={styles.stepNumber}>01</span>
-                    <span className={styles.stepSymbol} aria-hidden="true">↓</span>
-                    <span>{copy.how.steps[0].kicker}</span>
+              <Effects
+                asChild
+                inView
+                inViewOnce
+                fade
+                slide={{ offset: 16 }}
+                blur={{ initialBlur: 4 }}
+                holdDelay={90}
+              >
+                <article key="step-1" className={styles.stepCard}>
+                  <div className={styles.stepArt}>
+                    <StepScene step={1} />
                   </div>
-                  <h3>{copy.how.steps[0].title}</h3>
-                  <p>{copy.how.steps[0].body}</p>
-                </div>
-              </article>
+                  <div className={styles.stepBody}>
+                    <div className={styles.stepKicker}>
+                      <span className={styles.stepNumber}>01</span>
+                      <span className={styles.stepSymbol} aria-hidden="true">↓</span>
+                      <span>{copy.how.steps[0].kicker}</span>
+                    </div>
+                    <h3>{copy.how.steps[0].title}</h3>
+                    <p>{copy.how.steps[0].body}</p>
+                  </div>
+                </article>
 
-              <article className={styles.stepCard}>
-                <div className={styles.stepArt}>
-                  <StepScene step={2} />
-                </div>
-                <div className={styles.stepBody}>
-                  <div className={styles.stepKicker}>
-                    <span className={styles.stepNumber}>02</span>
-                    <span className={`${styles.stepSymbol} ${styles.stepSymbolBlue}`} aria-hidden="true">◇</span>
-                    <span>{copy.how.steps[1].kicker}</span>
+                <article key="step-2" className={styles.stepCard}>
+                  <div className={styles.stepArt}>
+                    <StepScene step={2} />
                   </div>
-                  <h3>{copy.how.steps[1].title}</h3>
-                  <p>{copy.how.steps[1].body}</p>
-                </div>
-              </article>
+                  <div className={styles.stepBody}>
+                    <div className={styles.stepKicker}>
+                      <span className={styles.stepNumber}>02</span>
+                      <span className={`${styles.stepSymbol} ${styles.stepSymbolBlue}`} aria-hidden="true">◇</span>
+                      <span>{copy.how.steps[1].kicker}</span>
+                    </div>
+                    <h3>{copy.how.steps[1].title}</h3>
+                    <p>{copy.how.steps[1].body}</p>
+                  </div>
+                </article>
 
-              <article className={styles.stepCard}>
-                <div className={styles.stepArt}>
-                  <StepScene step={3} />
-                </div>
-                <div className={styles.stepBody}>
-                  <div className={styles.stepKicker}>
-                    <span className={styles.stepNumber}>03</span>
-                    <span>{copy.how.steps[2].kicker}</span>
+                <article key="step-3" className={styles.stepCard}>
+                  <div className={styles.stepArt}>
+                    <StepScene step={3} />
                   </div>
-                  <h3>{copy.how.steps[2].title}</h3>
-                  <p>{copy.how.steps[2].body}</p>
-                  <button type="button" className={styles.snippet} onClick={() => void copyPrompt()}>
-                    <code>“{copy.how.steps[2].wakePrompt}”</code>
-                    <span className={`${styles.copyStatus} ${copiedPrompt ? styles.copyStatusDone : ""}`}>
-                      {copiedPrompt ? copy.how.copied : copy.how.copy}
-                    </span>
-                  </button>
-                </div>
-              </article>
+                  <div className={styles.stepBody}>
+                    <div className={styles.stepKicker}>
+                      <span className={styles.stepNumber}>03</span>
+                      <span>{copy.how.steps[2].kicker}</span>
+                    </div>
+                    <h3>{copy.how.steps[2].title}</h3>
+                    <p>{copy.how.steps[2].body}</p>
+                    <CopyButton
+                      type="button"
+                      content={copy.how.steps[2].wakePrompt}
+                      copied={copiedPrompt}
+                      onCopiedChange={(next) => setCopiedPrompt(next)}
+                      delay={1800}
+                      className={styles.snippet}
+                    >
+                      <code>“{copy.how.steps[2].wakePrompt}”</code>
+                      <span
+                        className={`${styles.copyStatus} ${copiedPrompt ? styles.copyStatusDone : ""}`}
+                        data-sizer-a={copy.how.copy}
+                        data-sizer-b={copy.how.copied}
+                      >
+                        <span key={copiedPrompt ? "copied" : "copy"} className={styles.copyLabel}>
+                          {copiedPrompt ? copy.how.copied : copy.how.copy}
+                        </span>
+                      </span>
+                    </CopyButton>
+                  </div>
+                </article>
+              </Effects>
             </div>
 
             <h3 className={styles.workflowHeading}>{copy.how.workflowHeading}</h3>
@@ -472,7 +659,7 @@ export function TinaLanding({
         </section>
 
         {/* 04 · SYNCED SURFACES + ENTERPRISE USE CASES */}
-        <section className={`${styles.homeSection} ${styles.homeSectionTinted}`} id="use-cases">
+        <section className={`${styles.homeSection} ${styles.homeSectionTinted} ${styles.revealSection}`} id="use-cases" data-reveal="">
           <div className={styles.squiggle} aria-hidden="true" />
           <div className={styles.container}>
             <div className={styles.sectionHead}>
@@ -495,7 +682,7 @@ export function TinaLanding({
         </section>
 
         {/* 05 · PRIVACY + SUPPORTED PLATFORMS & MODELS */}
-        <section className={styles.homeSection} id="privacy">
+        <section className={`${styles.homeSection} ${styles.revealSection}`} id="privacy" data-reveal="">
           <div className={styles.squiggle} aria-hidden="true" />
           <div className={styles.container}>
             <div className={styles.sectionHead}>
@@ -505,7 +692,9 @@ export function TinaLanding({
                 {copy.privacy.titleSerif}
               </h2>
               <p className={styles.sectionSub}>{copy.privacy.sub}</p>
-              <a className={styles.privacyPolicyLink} href="/privacy">{copy.privacy.policyLink} <span aria-hidden="true">↗</span></a>
+              <MotionLink className={styles.privacyPolicyLink} href="/privacy" direction="forward">
+                {copy.privacy.policyLink} <span aria-hidden="true">↗</span>
+              </MotionLink>
             </div>
 
             <div className={styles.privacyLayout}>
@@ -514,13 +703,23 @@ export function TinaLanding({
               </div>
 
               <div className={styles.privacyClaims}>
-                {copy.privacy.cards.map((card) => (
-                  <article key={card.tag} className={`${styles.modeCard} ${styles.inkCard}`}>
-                    <span className={styles.miniLabel}>{card.tag}</span>
-                    <h3>{card.title}</h3>
-                    <p>{card.body}</p>
-                  </article>
-                ))}
+                <Effects
+                  asChild
+                  inView
+                  inViewOnce
+                  fade
+                  slide={{ offset: 16 }}
+                  blur={{ initialBlur: 4 }}
+                  holdDelay={85}
+                >
+                  {copy.privacy.cards.map((card) => (
+                    <article key={card.tag} className={`${styles.modeCard} ${styles.inkCard}`}>
+                      <span className={styles.miniLabel}>{card.tag}</span>
+                      <h3>{card.title}</h3>
+                      <p>{card.body}</p>
+                    </article>
+                  ))}
+                </Effects>
               </div>
             </div>
 
@@ -561,7 +760,7 @@ export function TinaLanding({
         </section>
 
         {/* 06 · FAQ */}
-        <section className={styles.homeSection} id="faq">
+        <section className={`${styles.homeSection} ${styles.revealSection}`} id="faq" data-reveal="">
           <div className={styles.squiggle} aria-hidden="true" />
           <div className={styles.container}>
             <div className={`${styles.sectionHead} ${styles.sectionHeadCenter}`}>
@@ -588,7 +787,7 @@ export function TinaLanding({
                       <summary className={styles.faqQ}>
                         <span>{item.q}</span>
                         <span className={`${styles.faqSign} ${isOpen ? styles.faqSignOpen : ""}`} aria-hidden="true">
-                          {isOpen ? "×" : "+"}
+                          +
                         </span>
                       </summary>
                       <div className={styles.faqAnswer}>{item.a}</div>
@@ -616,58 +815,12 @@ export function TinaLanding({
         </section>
       </main>
 
-      <footer className={styles.siteFooter}>
-        <div className={styles.container}>
-          <div className={styles.footerGrid}>
-            <div className={styles.footerBrand}>
-              <a className={styles.wordmark} href="#home-hero" aria-label="TINA home">
-                <span className={styles.wordmarkBadge}>
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src="/tina-logo.svg" alt="" width={20} height={20} />
-                </span>
-                <span className={styles.wordmarkName}>TINA</span>
-              </a>
-              <p>{copy.footer.tagline}</p>
-            </div>
-
-            <div className={styles.footerCol}>
-              <h4>{copy.footer.col1}</h4>
-              <ul>
-                <li><a href="#extension">{copy.nav.extension}</a></li>
-                <li><a href="#how">{copy.nav.how}</a></li>
-                <li><a href="#use-cases">{copy.nav.useCases}</a></li>
-              </ul>
-            </div>
-
-            <div className={styles.footerCol}>
-              <h4>{copy.footer.col2}</h4>
-              <ul>
-                <li><a href="#privacy">{copy.nav.privacy}</a></li>
-                <li><a href="/privacy">{copy.privacy.policyLink}</a></li>
-                <li><a href="#platforms">{copy.privacy.platformsLabel}</a></li>
-                <li><a href="#faq">{copy.nav.faq}</a></li>
-              </ul>
-            </div>
-
-            <div className={styles.footerCol}>
-              <h4>{copy.footer.col3}</h4>
-              <ul>
-                <li>
-                  <button className={styles.footerSignIn} type="button" onClick={triggerPrimarySignIn}>
-                    {claiming ? copy.footer.col3Claim : copy.footer.col3SignIn}
-                  </button>
-                </li>
-                <li><a href="#signin">{copy.footer.col3AuthOptions}</a></li>
-              </ul>
-            </div>
-          </div>
-
-          <div className={styles.footerBottom}>
-            <span>{copy.footer.copyright}</span>
-            <span>{copy.footer.motto}</span>
-          </div>
-        </div>
-      </footer>
+      <TinaFooter
+        lang={lang}
+        claiming={claiming}
+        onPrimarySignIn={triggerPrimarySignIn}
+        onSwitchLang={switchLang}
+      />
     </div>
   );
 }

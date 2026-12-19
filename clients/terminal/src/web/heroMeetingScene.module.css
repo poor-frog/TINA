@@ -17,6 +17,27 @@
   aspect-ratio: 1376 / 768;
   user-select: none;
   touch-action: manipulation;
+  --gaze-x: 0px;
+  --gaze-y: 0px;
+}
+
+.stagePaused * {
+  animation-play-state: paused !important;
+}
+
+.crtGaze {
+  transform: translate(var(--gaze-x), var(--gaze-y));
+  transition: transform 0.14s cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.crtGazeMid {
+  transform: translate(calc(var(--gaze-x) * 0.5), calc(var(--gaze-y) * 0.5));
+  transition: transform 0.14s cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.crtGazeSoft {
+  transform: translate(calc(var(--gaze-x) * 0.35), calc(var(--gaze-y) * 0.35));
+  transition: transform 0.14s cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .underlaySvg {

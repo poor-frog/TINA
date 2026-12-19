@@ -3,6 +3,7 @@
 // Customized for TINA Workspace: bilingual VI→EN transcript, cited Ask Tina + "Tina ơi",
 // speaker talk-time breakdown, tenant-isolated private infra, and inline SVG meeting platform logos.
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { CountingNumber } from "@animate-ui/react/primitives/texts/counting-number";
 import "./lucian-214.css";
 
 interface TalkShare {
@@ -159,41 +160,41 @@ const PLATFORMS: readonly PlatformBadgeSpec[] = [
 function bentoCopy(lang: "vi" | "en") {
   if (lang === "vi") {
     return {
-      kicker: "TINA WORKSPACE · MINH HỌA",
+      kicker: "TINA WORKSPACE · XEM TRƯỚC",
       title: "Công cụ cho cuộc họp",
       statusPill: "Song ngữ VI ⇄ EN · “Tina ơi”",
       aTitle: "Phiên âm song ngữ",
-      aSub: "3 người đang trao đổi trực tiếp",
+      aSub: "3 người đang nói trực tiếp",
       aLiveBadge: "LIVE · VI→EN",
       aSpeaker: "Minh · 09:42",
       aIdle: "Chốt lộ trình triển khai Q3…",
       aTyped: "Chốt lộ trình triển khai Q3 với đội kỹ thuật",
       aTranslation: "Finalizing Q3 rollout roadmap with engineering.",
-      bTitle: "Hỏi Tina tức thì",
+      bTitle: "Hỏi Tina ngay",
       bWake: "“Tina ơi”",
       bIdle: "Kế hoạch Q3?",
       bTyped: "Quyết định cuộc họp Q3?",
-      bCited: "Cited · 2 nguồn",
+      bCited: "2 nguồn",
       bAnswer: "Chốt pilot Q3 trước Thứ 6; Linh phụ trách đánh giá bảo mật.",
       bFollowup: "Đã nháp đầu việc trong Wiki nhóm · Hạn Thứ 4.",
       bCiteTime: "09:42 · Minh",
       bCiteEntity: "[[Acme Corp]]",
       bCiteBrief: "[[Lộ trình Q3]]",
-      cTitle: "Thống kê nói",
+      cTitle: "Tỉ lệ nói",
       cPace: "148 WPM",
       dTitle: "Hạ tầng riêng",
-      dSub: "Mã hóa & cách ly theo tổ chức",
-      dChips: ["Tenant ISO", "E2E · KMS", "No AI Train"],
+      dSub: "Lưu và phân quyền theo tổ chức",
+      dChips: ["Tách workspace", "Mã hóa", "Quyền Admin"],
       eTitle: "Đa nền tảng",
       eSub: "Google Meet, Zoom, Teams, Jitsi, Discord & Calendar",
-      eBadge: "1 chạm gửi Bot",
+      eBadge: "1 bấm gửi Bot",
     };
   }
   return {
-    kicker: "TINA WORKSPACE · LIVE PREVIEW",
+    kicker: "TINA WORKSPACE · PREVIEW",
     title: "Meeting workspace tools",
     statusPill: "Bilingual VI ⇄ EN · “Tina ơi”",
-    aTitle: "Live bilingual capture",
+    aTitle: "Live bilingual captions",
     aSub: "3 speakers transcribed in sync",
     aLiveBadge: "LIVE · VI→EN",
     aSpeaker: "Minh · 09:42",
@@ -204,24 +205,24 @@ function bentoCopy(lang: "vi" | "en") {
     bWake: "“Tina ơi”",
     bIdle: "Q3 decisions?",
     bTyped: "Q3 launch decisions?",
-    bCited: "Cited · 2 sources",
+    bCited: "2 sources",
     bAnswer: "Q3 pilot locked by Friday; Linh owns the security review.",
     bFollowup: "Action item drafted in Team Wiki · Due Wed.",
     bCiteTime: "09:42 · Minh",
     bCiteEntity: "[[Acme Corp]]",
     bCiteBrief: "[[Q3 Rollout]]",
-    cTitle: "Talk-time",
+    cTitle: "Talk time",
     cPace: "148 WPM",
     dTitle: "Private infra",
-    dSub: "Tenant-isolated & encrypted",
-    dChips: ["Tenant ISO", "E2E · KMS", "No AI Train"],
+    dSub: "Isolated per workspace",
+    dChips: ["Isolated", "Encrypted", "Admin storage"],
     eTitle: "All platforms",
     eSub: "Google Meet, Zoom, Teams, Jitsi, Discord & Calendar",
     eBadge: "1-click Bot",
   };
 }
 
-export function LucianBentoGrid({ lang = "vi" }: { lang?: "vi" | "en" }) {
+export function LucianBentoGrid({ lang = "en" }: { lang?: "vi" | "en" }) {
   const copy = bentoCopy(lang);
   const [activeTile, setActiveTile] = useState<number | null>(null);
   const [typedA, setTypedA] = useState(copy.aIdle);
@@ -267,13 +268,16 @@ export function LucianBentoGrid({ lang = "vi" }: { lang?: "vi" | "en" }) {
     tick();
   };
 
-  const enterTile = (idx: number) => {
+  const enterTile = (idx: number, pointerType?: string) => {
+    // Animate UI Rule A3: ignore touch hover so cards never stick active after a tap
+    if (pointerType === "touch") return;
     setActiveTile(idx);
     if (idx === 0) runType(copy.aTyped, setTypedA, timerARef);
     if (idx === 1) runType(copy.bTyped, setTypedB, timerBRef);
   };
 
-  const leaveTile = (idx: number) => {
+  const leaveTile = (idx: number, pointerType?: string) => {
+    if (pointerType === "touch") return;
     setActiveTile((cur) => (cur === idx ? null : cur));
   };
 
@@ -301,8 +305,8 @@ export function LucianBentoGrid({ lang = "vi" }: { lang?: "vi" | "en" }) {
           <div
             className={`u214-t u214-a ${activeTile === 0 ? "is-on" : ""}`}
             tabIndex={0}
-            onPointerEnter={() => enterTile(0)}
-            onPointerLeave={() => leaveTile(0)}
+            onPointerEnter={(e) => enterTile(0, e.pointerType)}
+            onPointerLeave={(e) => leaveTile(0, e.pointerType)}
             onFocus={() => enterTile(0)}
             onBlur={() => leaveTile(0)}
           >
@@ -338,8 +342,8 @@ export function LucianBentoGrid({ lang = "vi" }: { lang?: "vi" | "en" }) {
           <div
             className={`u214-t u214-b ${activeTile === 1 ? "is-on" : ""}`}
             tabIndex={0}
-            onPointerEnter={() => enterTile(1)}
-            onPointerLeave={() => leaveTile(1)}
+            onPointerEnter={(e) => enterTile(1, e.pointerType)}
+            onPointerLeave={(e) => leaveTile(1, e.pointerType)}
             onFocus={() => enterTile(1)}
             onBlur={() => leaveTile(1)}
           >
@@ -383,15 +387,23 @@ export function LucianBentoGrid({ lang = "vi" }: { lang?: "vi" | "en" }) {
           <div
             className={`u214-t u214-c ${activeTile === 2 ? "is-on" : ""}`}
             tabIndex={0}
-            onPointerEnter={() => enterTile(2)}
-            onPointerLeave={() => leaveTile(2)}
+            onPointerEnter={(e) => enterTile(2, e.pointerType)}
+            onPointerLeave={(e) => leaveTile(2, e.pointerType)}
             onFocus={() => enterTile(2)}
             onBlur={() => leaveTile(2)}
           >
             <div className="u214-top">
               <b>{copy.cTitle}</b>
               <span className="u214-pace" aria-hidden="true">
-                {copy.cPace}
+                <CountingNumber
+                  number={148}
+                  fromNumber={110}
+                  inView
+                  inViewOnce
+                  initiallyStable
+                  style={{ fontVariantNumeric: "tabular-nums" }}
+                />{" "}
+                WPM
               </span>
             </div>
             <div className="u214-tk" aria-hidden="true">
@@ -404,7 +416,17 @@ export function LucianBentoGrid({ lang = "vi" }: { lang?: "vi" | "en" }) {
                   <span className="u214-tk-track">
                     <em style={{ "--p": row.pct / 100, background: row.color } as React.CSSProperties} />
                   </span>
-                  <span className="u214-tk-pct">{row.pct}%</span>
+                  <span className="u214-tk-pct">
+                    <CountingNumber
+                      number={row.pct}
+                      inView
+                      inViewOnce
+                      initiallyStable
+                      delay={idx * 90}
+                      style={{ fontVariantNumeric: "tabular-nums" }}
+                    />
+                    %
+                  </span>
                 </div>
               ))}
             </div>
@@ -414,8 +436,8 @@ export function LucianBentoGrid({ lang = "vi" }: { lang?: "vi" | "en" }) {
           <div
             className={`u214-t u214-d ${activeTile === 3 ? "is-on" : ""}`}
             tabIndex={0}
-            onPointerEnter={() => enterTile(3)}
-            onPointerLeave={() => leaveTile(3)}
+            onPointerEnter={(e) => enterTile(3, e.pointerType)}
+            onPointerLeave={(e) => leaveTile(3, e.pointerType)}
             onFocus={() => enterTile(3)}
             onBlur={() => leaveTile(3)}
           >
@@ -439,8 +461,8 @@ export function LucianBentoGrid({ lang = "vi" }: { lang?: "vi" | "en" }) {
           <div
             className={`u214-t u214-e ${activeTile === 4 ? "is-on" : ""}`}
             tabIndex={0}
-            onPointerEnter={() => enterTile(4)}
-            onPointerLeave={() => leaveTile(4)}
+            onPointerEnter={(e) => enterTile(4, e.pointerType)}
+            onPointerLeave={(e) => leaveTile(4, e.pointerType)}
             onFocus={() => enterTile(4)}
             onBlur={() => leaveTile(4)}
           >
