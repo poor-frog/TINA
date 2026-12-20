@@ -402,6 +402,7 @@ services:
       # AWS Strands Agents harness rollout/kill-switch & multi-agent/OTel dials (empty = strands default; set none/0/unified to roll back).
       - TINA_STRANDS_PROVIDERS=${TINA_STRANDS_PROVIDERS:-}
       - TINA_STRANDS_MULTIAGENT=${TINA_STRANDS_MULTIAGENT:-}
+      - TINA_STRANDS_DECIDER=${TINA_STRANDS_DECIDER:-}
       - TINA_SUBAGENT_MODEL=${TINA_SUBAGENT_MODEL:-}
       - TINA_MULTIAGENT_MAX_TOKENS=${TINA_MULTIAGENT_MAX_TOKENS:-}
       - TINA_STRANDS_PARALLEL_TOOLS=${TINA_STRANDS_PARALLEL_TOOLS:-}

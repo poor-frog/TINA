@@ -29,15 +29,16 @@ def test_routing_golden_dataset_invariants_and_headroom() -> None:
     assert any(c.language == "en" for c in dataset)
 
     summary = run_routing_eval()
-    assert summary.selector_name == "rule_based_router_v1"
+    assert summary.selector_name == "hybrid_decider_v2"
     # Tier 1 hard security/contract invariants MUST be 100%
     assert summary.invariant_passed == 18
     assert summary.invariant_total == 18
     assert summary.invariant_accuracy == 1.0
     assert not any(r.forbidden_violated for r in summary.results)
-    # Tier 2 semantic cases quantify headroom for Step 3 Decider
+    # Step 3 Hybrid Decider closes all 12 Tier-2 semantic cases (100% overall vs 60% legacy)
+    assert summary.semantic_passed == 12
     assert summary.semantic_total == 12
-    assert summary.overall_accuracy == round(summary.total_passed / 30, 4)
+    assert summary.overall_accuracy == 1.0
 
 
 def test_routing_eval_supports_pluggable_decider_selector() -> None:

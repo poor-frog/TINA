@@ -1,4 +1,12 @@
-"""Strands Multi-Agent topologies (Agents-as-Tools, Research Graph, Swarm) for TINA."""
+"""Strands Multi-Agent topologies (Agents-as-Tools, Research Graph, Swarm) & Hybrid Decider for TINA."""
+from llm.strands_harness.multiagent.decider import (
+    DeciderMode,
+    RoutingDecision,
+    classify_fast_path,
+    decide_topology_async,
+    decide_topology_sync,
+    resolve_decider_mode,
+)
 from llm.strands_harness.multiagent.delegation import (
     SPECIALIST_TOOL_NAMES,
     build_delegation_tools,
@@ -12,19 +20,27 @@ from llm.strands_harness.multiagent.router import (
     resolve_multiagent_max_tokens,
     resolve_subagent_config,
     select_topology,
+    select_topology_with_decision,
 )
 from llm.strands_harness.multiagent.swarm import run_council_swarm
 
 __all__ = [
+    "DeciderMode",
     "MultiAgentMode",
     "ResearchRequestSpec",
+    "RoutingDecision",
     "SPECIALIST_TOOL_NAMES",
     "build_delegation_tools",
+    "classify_fast_path",
+    "decide_topology_async",
+    "decide_topology_sync",
     "is_council_prompt",
     "parse_research_request",
+    "resolve_decider_mode",
     "resolve_multiagent_max_tokens",
     "resolve_subagent_config",
     "run_council_swarm",
     "run_research_graph",
     "select_topology",
+    "select_topology_with_decision",
 ]

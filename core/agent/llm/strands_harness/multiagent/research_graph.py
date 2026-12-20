@@ -358,6 +358,7 @@ async def run_research_graph(
     on_final_text_delta: Callable[[str], None],
     on_thinking_delta: Callable[[str], None],
     session_id: Optional[str] = None,
+    routing_source: str = "",
 ) -> str:
     """Execute TINA's 5-node Deep Research Graph and return the final user-visible reply."""
     available = set(gov.router.tool_names)
@@ -368,11 +369,13 @@ async def run_research_graph(
     semaphore = asyncio.Semaphore(2)
 
     lang_hint = "Vietnamese" if prefers_vi else "the user's language"
-    base_trace = {
+    base_trace: dict[str, Any] = {
         "tina.runner": "strands",
         "tina.multiagent.mode": "research_graph",
         "session.id": session_id or "ephemeral",
     }
+    if routing_source:
+        base_trace["tina.routing.source"] = routing_source
 
     # 1. Planner Node (pure deterministic date/math utilities only; zero workspace/web I/O)
     planner_tool_names = [n for n in UTILITY_READ_TOOLS if n in available]

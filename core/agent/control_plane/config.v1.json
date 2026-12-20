@@ -668,6 +668,15 @@
       ]
     },
     {
+      "key": "TINA_STRANDS_DECIDER",
+      "class": "defaulted",
+      "default": "",
+      "description": "Two-stage Strands topology decider mode (empty/heuristic = zero-latency semantic fast-path; hybrid = fast-path + strands.decisions LLMDecisionModel on ambiguous prompts; llm = direct LLMDecisionModel; 0/off/rules = legacy rule router).",
+      "targets": [
+        "compose"
+      ]
+    },
+    {
       "key": "TINA_SUBAGENT_MODEL",
       "class": "defaulted",
       "default": "",

@@ -356,6 +356,7 @@ def test_strands_runner_accepted_on_ecs_fargate_and_docker_with_otel_plumbing(mo
         "OTEL_EXPORTER_OTLP_HEADERS",
         "OTEL_SERVICE_NAME",
         "TINA_STRANDS_MULTIAGENT",
+        "TINA_STRANDS_DECIDER",
         "TINA_SUBAGENT_MODEL",
         "TINA_MULTIAGENT_MAX_TOKENS",
         "TINA_STRANDS_PARALLEL_TOOLS",

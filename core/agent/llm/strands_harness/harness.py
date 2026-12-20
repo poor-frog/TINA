@@ -64,6 +64,7 @@ from llm.strands_harness.multiagent import (
     run_council_swarm,
     run_research_graph,
     select_topology,
+    select_topology_with_decision,
 )
 from llm.strands_harness.telemetry import (
     attach_span_exporter,
@@ -398,14 +399,41 @@ class StrandsWorkspaceHarness:
 
             timeout_sec = harness_turn_timeout_sec(300.0)
             deadline = (time.monotonic() + timeout_sec) if timeout_sec > 0 else (time.monotonic() + 3600.0)
+            sub_cfg = resolve_subagent_config(cfg)
+            decider_gov_holder: list[SharedTurnGovernance] = []
 
-            topology = select_topology(
-                raw_prompt=prompt,
-                effective_user=effective_user,
-                router=router,
-                voice_sandbox=voice_sandbox,
-                output_schema=output_schema,
-            )
+            def _make_decider_model() -> Any:
+                dec_gov = SharedTurnGovernance(
+                    router=router,
+                    deadline=min(deadline, time.monotonic() + 3.5),
+                    voice_sandbox=True,
+                    secrets=all_secrets,
+                    emit_event=lambda _ev: None,
+                    allow_text_stream=False,
+                )
+                decider_gov_holder.append(dec_gov)
+                return build_strands_model(
+                    cfg=sub_cfg,
+                    gov=dec_gov,
+                    system_blocks=[],
+                    output_schema=None,
+                    transport_factory=self._transport_factory,
+                    http_transport=self._http_transport,
+                    bedrock_client_factory=self._bedrock_client_factory,
+                    track_context_tokens=False,
+                )
+
+            with attach_span_exporter(self._span_exporter):
+                routing_decision = select_topology_with_decision(
+                    raw_prompt=prompt,
+                    effective_user=effective_user,
+                    router=router,
+                    voice_sandbox=voice_sandbox,
+                    output_schema=output_schema,
+                    decision_model_factory=_make_decider_model,
+                    secrets=all_secrets,
+                )
+            topology = routing_decision.topology
             research_spec = (
                 parse_research_request(prompt, router.mounts)
                 if topology == "research_graph"
@@ -431,14 +459,22 @@ class StrandsWorkspaceHarness:
                 max_total_tokens=multiagent_token_cap,
                 allow_text_stream=(output_schema is None),
             )
+            for dec_gov in decider_gov_holder:
+                gov.record_usage(
+                    input_tokens=dec_gov.usage_totals["input_tokens"],
+                    output_tokens=dec_gov.usage_totals["output_tokens"],
+                    cached_tokens=dec_gov.usage_totals["cached_tokens"],
+                    cache_write_tokens=dec_gov.usage_totals["cache_write_tokens"],
+                    thinking_tokens=dec_gov.usage_totals["thinking_tokens"],
+                    track_context=False,
+                    dialect=sub_cfg.dialect,
+                )
 
             prior_strands, prior_thinking_by_idx, prior_call_meta = _canonical_to_strands_messages(
                 prior_messages,
                 target_dialect=cfg.dialect,
             )
             gov.call_provider_meta.update(prior_call_meta)
-
-            sub_cfg = resolve_subagent_config(cfg)
 
             agent_ref: list[Optional[Agent]] = [None]
             compressed_flag = {"shifted": False}
@@ -569,6 +605,7 @@ class StrandsWorkspaceHarness:
                     "tina.provider": cfg.provider_label,
                     "tina.voice_sandbox": voice_sandbox,
                     "tina.multiagent.mode": topology,
+                    "tina.routing.source": routing_decision.source,
                     "tina.parallel_tools": hybrid_executor._parallel_enabled,  # noqa: SLF001
                     "tina.context_compression": compression_enabled,
                     "tina.archive_enabled": compression_enabled,
@@ -806,6 +843,7 @@ class StrandsWorkspaceHarness:
                         on_final_text_delta=_on_multiagent_text,
                         on_thinking_delta=_on_multiagent_thinking,
                         session_id=sid,
+                        routing_source=routing_decision.source,
                     )
                     _flush_multiagent_nova()
                     tail_t = think_redactor.flush()
@@ -832,6 +870,7 @@ class StrandsWorkspaceHarness:
                         on_final_text_delta=_on_multiagent_text,
                         on_thinking_delta=_on_multiagent_thinking,
                         session_id=sid,
+                        routing_source=routing_decision.source,
                     )
                     _flush_multiagent_nova()
                     tail_t = think_redactor.flush()

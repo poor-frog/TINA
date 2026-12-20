@@ -1010,7 +1010,7 @@ def run_routing_eval(
     *,
     cases: Optional[Sequence[RoutingCase]] = None,
     selector_fn: Callable[..., MultiAgentMode] = select_topology,
-    selector_name: str = "rule_based_router_v1",
+    selector_name: str = "hybrid_decider_v2",
 ) -> RoutingEvalSummary:
     """Benchmark a topology selector across the 30-case golden routing dataset."""
     dataset = list(cases) if cases is not None else build_routing_golden_dataset()
@@ -1147,6 +1147,7 @@ def _isolated_eval_env(overrides: dict[str, Optional[str]]) -> Iterator[None]:
         "TINA_WORKSPACE_MOUNTS",
         "TINA_ACTIVE_WORKSPACE",
         "TINA_STRANDS_MULTIAGENT",
+        "TINA_STRANDS_DECIDER",
         "TINA_SUBAGENT_MODEL",
         "TINA_MULTIAGENT_MAX_TOKENS",
         "TINA_STRANDS_PARALLEL_TOOLS",
@@ -2088,7 +2089,7 @@ def run_offline_trajectory_eval(
     cases: Optional[Sequence[str]] = None,
     io_latency_ms: float = 40.0,
     selector_fn: Callable[..., MultiAgentMode] = select_topology,
-    selector_name: str = "rule_based_router_v1",
+    selector_name: str = "hybrid_decider_v2",
 ) -> TrajectoryEvalReport:
     """Run deterministic offline Routing + OTEL Trajectory & Guardrail benchmarks."""
     routing_summary = (

@@ -413,9 +413,120 @@ class TransportBridgeModel(Model):
         system_prompt: Optional[str] = None,
         **kwargs: Any,
     ) -> AsyncGenerator[dict[str, T | Any], None]:
-        del output_model, prompt, system_prompt, kwargs
-        raise NotImplementedError("TINA enforces JSON output_schema validation directly in StrandsWorkspaceHarness.")
-        yield {}  # pragma: no cover
+        del kwargs
+        schema = output_model.model_json_schema()
+        canonical_msgs = _strands_messages_to_canonical(prompt, dialect=self._cfg.dialect)
+        active_system = [system_prompt] if system_prompt else []
+        with self._gov.lock:
+            deadline = self._gov.deadline
+
+        cancel_event = threading.Event()
+
+        def _collect() -> tuple[str, Any]:
+            chunks: list[str] = []
+            step_usage: Any = None
+            stream_iter: Any = None
+            try:
+                stream_iter = self._transport.stream_step(
+                    cfg=self._cfg,
+                    system_blocks=active_system,
+                    messages=canonical_msgs,
+                    tools=[],
+                    output_schema=schema,
+                    deadline=deadline,
+                )
+                for ev in stream_iter:
+                    if cancel_event.is_set():
+                        break
+                    if isinstance(ev, TextDelta) and ev.text:
+                        chunks.append(ev.text)
+                    elif isinstance(ev, StepComplete):
+                        step_usage = ev.usage
+            except LLMStructuredOutputUnsupported:
+                fallback_system = list(active_system)
+                hint = schema_system("", schema)
+                if hint:
+                    fallback_system.append(hint.strip())
+                stream_iter = self._transport.stream_step(
+                    cfg=self._cfg,
+                    system_blocks=fallback_system,
+                    messages=canonical_msgs,
+                    tools=[],
+                    output_schema=None,
+                    deadline=deadline,
+                )
+                for ev in stream_iter:
+                    if cancel_event.is_set():
+                        break
+                    if isinstance(ev, TextDelta) and ev.text:
+                        chunks.append(ev.text)
+                    elif isinstance(ev, StepComplete):
+                        step_usage = ev.usage
+            finally:
+                if stream_iter is not None and hasattr(stream_iter, "close"):
+                    try:
+                        stream_iter.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+            return "".join(chunks), step_usage
+
+        t0 = time.monotonic()
+        try:
+            raw_text, step_usage = await asyncio.to_thread(_collect)
+        except BaseException as exc:  # noqa: BLE001
+            cancel_event.set()
+            if _is_context_overflow_error(exc):
+                raise ContextWindowOverflowException(str(exc)) from exc
+            if not isinstance(exc, (LLMAuthError, LLMConfigError)):
+                status = _extract_http_status(exc)
+                if _is_throttle_error(exc, status):
+                    err = ModelThrottledException(str(exc))
+                    setattr(err, "status_code", status or 429)
+                    raise err from exc
+                if _is_transient_network_error(exc):
+                    raise ModelNetworkException(str(exc)) from exc
+            raise
+        finally:
+            cancel_event.set()
+
+        latency_ms = max(1, int((time.monotonic() - t0) * 1000))
+        if step_usage is not None:
+            self._gov.record_usage(
+                input_tokens=step_usage.input_tokens,
+                output_tokens=step_usage.output_tokens,
+                cached_tokens=step_usage.cached_tokens,
+                cache_write_tokens=step_usage.cache_write_tokens,
+                thinking_tokens=step_usage.thinking_tokens,
+                track_context=False,
+                dialect=self._cfg.dialect,
+            )
+            yield {
+                "event": {
+                    "metadata": {
+                        "usage": {
+                            "inputTokens": step_usage.input_tokens,
+                            "outputTokens": step_usage.output_tokens,
+                            "totalTokens": step_usage.input_tokens + step_usage.output_tokens,
+                            "cacheReadInputTokens": step_usage.cached_tokens,
+                            "cacheWriteInputTokens": step_usage.cache_write_tokens,
+                        },
+                        "metrics": {"latencyMs": latency_ms},
+                    }
+                }
+            }
+
+        cleaned = raw_text.strip()
+        if cleaned.startswith("```"):
+            lines = cleaned.splitlines()
+            if lines and lines[0].lstrip().startswith("```"):
+                lines = lines[1:]
+            if lines and lines[-1].strip() == "```":
+                lines = lines[:-1]
+            cleaned = "\n".join(lines).strip()
+        if not cleaned:
+            raise ValueError("Empty structured output response from model.")
+        parsed = output_model.model_validate_json(cleaned)
+        yield {"output": parsed}
 
     async def stream(
         self,
@@ -672,8 +783,37 @@ class _ErrorNormalizingModel(Model):
         return self._inner.get_config()
 
     async def structured_output(self, output_model: Type[T], prompt: list[Message], system_prompt: Optional[str] = None, **kwargs: Any) -> AsyncGenerator[dict[str, T | Any], None]:
-        async for ev in self._inner.structured_output(output_model, prompt, system_prompt=system_prompt, **kwargs):
-            yield ev
+        try:
+            async for ev in self._inner.structured_output(output_model, prompt, system_prompt=system_prompt, **kwargs):
+                if isinstance(ev, dict):
+                    inner_ev = ev.get("event")
+                    if isinstance(inner_ev, dict):
+                        meta = inner_ev.get("metadata")
+                        if isinstance(meta, dict) and isinstance(meta.get("usage"), dict):
+                            u = meta["usage"]
+                            self._gov.record_usage(
+                                input_tokens=int(u.get("inputTokens") or 0),
+                                output_tokens=int(u.get("outputTokens") or 0),
+                                cached_tokens=int(u.get("cacheReadInputTokens") or 0),
+                                cache_write_tokens=int(u.get("cacheWriteInputTokens") or 0),
+                                track_context=False,
+                                dialect=self._dialect,
+                            )
+                yield ev
+        except (ContextWindowOverflowException, ModelThrottledException, ModelNetworkException):
+            raise
+        except Exception as exc:  # noqa: BLE001
+            if _is_context_overflow_error(exc):
+                raise ContextWindowOverflowException(str(exc)) from exc
+            if not isinstance(exc, (LLMAuthError, LLMConfigError)):
+                status = _extract_http_status(exc)
+                if _is_throttle_error(exc, status):
+                    err = ModelThrottledException(str(exc))
+                    setattr(err, "status_code", status or 429)
+                    raise err from exc
+                if _is_transient_network_error(exc):
+                    raise ModelNetworkException(str(exc)) from exc
+            raise
 
     async def stream(self, messages: list[Message], tool_specs: Optional[list[ToolSpec]] = None, system_prompt: Optional[str] = None, **kwargs: Any) -> AsyncIterable[StreamEvent]:
         reasoning_text_buf: list[str] = []

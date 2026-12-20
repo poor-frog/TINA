@@ -74,6 +74,11 @@ Parameters:
     Default: ''
     AllowedValues: ['', '0', '1', 'auto', 'delegation', 'graph', 'swarm']
     Description: Optional Phase 2 Strands multi-agent topology mode forwarded to Fargate workers.
+  StrandsDecider:
+    Type: String
+    Default: ''
+    AllowedValues: ['', '0', 'off', 'rules', 'heuristic', 'hybrid', 'llm']
+    Description: Optional Step 3 Strands topology decider mode (empty/heuristic = zero-latency fast-path; hybrid = fast-path + LLMDecisionModel; 0/off/rules = legacy router).
   StrandsSubagentModel:
     Type: String
     Default: ''
@@ -165,6 +170,7 @@ Conditions:
   WithTaskRole: !Or [!Condition WithVoiceCompletion, !Condition WithWorkspace]
   WithStrandsProviders: !Not [!Equals [!Ref StrandsProviders, '']]
   WithStrandsMultiAgent: !Not [!Equals [!Ref StrandsMultiAgent, '']]
+  WithStrandsDecider: !Not [!Equals [!Ref StrandsDecider, '']]
   WithStrandsSubagentModel: !Not [!Equals [!Ref StrandsSubagentModel, '']]
   WithStrandsMultiAgentMaxTokens: !Not [!Equals [!Ref StrandsMultiAgentMaxTokens, '']]
   WithStrandsParallelTools: !Not [!Equals [!Ref StrandsParallelTools, '']]
@@ -584,6 +590,7 @@ Resources:
             - !If [WithWorkspace, {Name: TINA_DRAFT_PILOT_USER_IDS, Value: !Ref DraftPilotUserIds}, !Ref 'AWS::NoValue']
             - !If [WithStrandsProviders, {Name: TINA_STRANDS_PROVIDERS, Value: !Ref StrandsProviders}, !Ref 'AWS::NoValue']
             - !If [WithStrandsMultiAgent, {Name: TINA_STRANDS_MULTIAGENT, Value: !Ref StrandsMultiAgent}, !Ref 'AWS::NoValue']
+            - !If [WithStrandsDecider, {Name: TINA_STRANDS_DECIDER, Value: !Ref StrandsDecider}, !Ref 'AWS::NoValue']
             - !If [WithStrandsSubagentModel, {Name: TINA_SUBAGENT_MODEL, Value: !Ref StrandsSubagentModel}, !Ref 'AWS::NoValue']
             - !If [WithStrandsMultiAgentMaxTokens, {Name: TINA_MULTIAGENT_MAX_TOKENS, Value: !Ref StrandsMultiAgentMaxTokens}, !Ref 'AWS::NoValue']
             - !If [WithStrandsParallelTools, {Name: TINA_STRANDS_PARALLEL_TOOLS, Value: !Ref StrandsParallelTools}, !Ref 'AWS::NoValue']

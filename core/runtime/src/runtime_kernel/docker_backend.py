@@ -287,6 +287,7 @@ class DockerBackend:
             "OTEL_EXPORTER_OTLP_HEADERS",
             "OTEL_SERVICE_NAME",
             "TINA_STRANDS_MULTIAGENT",
+            "TINA_STRANDS_DECIDER",
             "TINA_SUBAGENT_MODEL",
             "TINA_MULTIAGENT_MAX_TOKENS",
             "TINA_STRANDS_PARALLEL_TOOLS",

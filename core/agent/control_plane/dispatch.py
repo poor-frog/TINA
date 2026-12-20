@@ -159,6 +159,7 @@ MODEL_AUTH_ENV_ALLOWLIST = (
     "OTEL_EXPORTER_OTLP_HEADERS",          # Optional OTLP auth headers (scrubbed from subprocesses & spans)
     "OTEL_SERVICE_NAME",                   # Optional OTel service name override
     "TINA_STRANDS_MULTIAGENT",             # Phase 2 Strands multi-agent toggle (0/1)
+    "TINA_STRANDS_DECIDER",                # Step 3 Strands topology decider mode (heuristic|hybrid|llm|off)
     "TINA_SUBAGENT_MODEL",                 # Optional lighter model ID for Phase 2 Strands sub-agents
     "TINA_MULTIAGENT_MAX_TOKENS",          # Optional per-turn token cap for Phase 2 Strands multi-agent runs
     "TINA_STRANDS_PARALLEL_TOOLS",         # Optional kill-switch (0) for concurrent read-only tool batches

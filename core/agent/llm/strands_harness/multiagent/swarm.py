@@ -35,6 +35,7 @@ async def run_council_swarm(
     on_final_text_delta: Callable[[str], None],
     on_thinking_delta: Callable[[str], None],
     session_id: Optional[str] = None,
+    routing_source: str = "",
 ) -> str:
     """Run a bounded read-only 3-specialist Strands ``Swarm`` (architect ↔ product ↔ critic)."""
     available = set(gov.router.tool_names)
@@ -42,11 +43,13 @@ async def run_council_swarm(
     lang_hint = "Vietnamese" if prefers_vi else "the user's language"
     question = strip_council_prefix(effective_user)
 
-    base_trace = {
+    base_trace: dict[str, Any] = {
         "tina.runner": "strands",
         "tina.multiagent.mode": "swarm",
         "session.id": session_id or "ephemeral",
     }
+    if routing_source:
+        base_trace["tina.routing.source"] = routing_source
 
     arch_tools = list(dict.fromkeys(n for n in (*WIKI_RESEARCHER_TOOLS, "calculate", "current_datetime") if n in available))
     prod_tools = list(dict.fromkeys(

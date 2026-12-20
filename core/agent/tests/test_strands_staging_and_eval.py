@@ -59,6 +59,7 @@ def test_staging_agent_api_cloudformation_exposes_all_strands_and_otel_config() 
     expected_env_wiring = {
         "StrandsProviders": ("WithStrandsProviders", "TINA_STRANDS_PROVIDERS"),
         "StrandsMultiAgent": ("WithStrandsMultiAgent", "TINA_STRANDS_MULTIAGENT"),
+        "StrandsDecider": ("WithStrandsDecider", "TINA_STRANDS_DECIDER"),
         "StrandsSubagentModel": ("WithStrandsSubagentModel", "TINA_SUBAGENT_MODEL"),
         "StrandsMultiAgentMaxTokens": ("WithStrandsMultiAgentMaxTokens", "TINA_MULTIAGENT_MAX_TOKENS"),
         "StrandsParallelTools": ("WithStrandsParallelTools", "TINA_STRANDS_PARALLEL_TOOLS"),
@@ -150,6 +151,7 @@ def test_staging_agent_api_cloudformation_exposes_all_strands_and_otel_config() 
     for key in (
         "TINA_STRANDS_PROVIDERS",
         "TINA_STRANDS_MULTIAGENT",
+        "TINA_STRANDS_DECIDER",
         "TINA_SUBAGENT_MODEL",
         "TINA_MULTIAGENT_MAX_TOKENS",
         "TINA_STRANDS_PARALLEL_TOOLS",

@@ -6,8 +6,14 @@ import json
 import os
 from pathlib import Path
 import re
-from typing import Literal, Optional
+from typing import Any, Callable, Literal, Optional, Sequence
 
+from llm.strands_harness.multiagent.decider import (
+    DEFAULT_DECIDER_TIMEOUT_SEC,
+    DeciderMode,
+    RoutingDecision,
+    decide_topology_sync,
+)
 from llm.unified.tools import ToolRouter
 from llm.unified.types import TransportConfig
 from llm.workspace_tools import CONTEXT_SENTINEL
@@ -140,6 +146,38 @@ def _count_distinct_read_sources(router: ToolRouter) -> int:
     return sources
 
 
+def select_topology_with_decision(
+    *,
+    raw_prompt: str,
+    effective_user: str,
+    router: ToolRouter,
+    voice_sandbox: bool,
+    output_schema: Optional[dict],
+    decision_model: Optional[Any] = None,
+    decision_model_factory: Optional[Callable[[], Optional[Any]]] = None,
+    decider_mode: Optional[DeciderMode] = None,
+    timeout_sec: float = DEFAULT_DECIDER_TIMEOUT_SEC,
+    secrets: Sequence[str] = (),
+) -> RoutingDecision:
+    """Choose TINA's Strands topology via two-stage Hybrid Decider and return full provenance."""
+    return decide_topology_sync(
+        raw_prompt=raw_prompt,
+        effective_user=effective_user,
+        router=router,
+        voice_sandbox=voice_sandbox,
+        output_schema=output_schema,
+        parse_research_fn=parse_research_request,
+        is_council_fn=is_council_prompt,
+        multiagent_setting_fn=multiagent_env_setting,
+        count_sources_fn=_count_distinct_read_sources,
+        decision_model=decision_model,
+        decision_model_factory=decision_model_factory,
+        mode=decider_mode,
+        timeout_sec=timeout_sec,
+        secrets=secrets,
+    )
+
+
 def select_topology(
     *,
     raw_prompt: str,
@@ -147,31 +185,22 @@ def select_topology(
     router: ToolRouter,
     voice_sandbox: bool,
     output_schema: Optional[dict],
+    decision_model: Optional[Any] = None,
+    decision_model_factory: Optional[Callable[[], Optional[Any]]] = None,
+    decider_mode: Optional[DeciderMode] = None,
+    timeout_sec: float = DEFAULT_DECIDER_TIMEOUT_SEC,
+    secrets: Sequence[str] = (),
 ) -> MultiAgentMode:
     """Choose the Strands execution topology for the current turn (fail-closed to ``single``)."""
-    if voice_sandbox or output_schema is not None:
-        return "single"
-
-    setting = multiagent_env_setting()
-    if not setting:
-        return "single"
-
-    if not router.trusted_trigger:
-        return "single"
-
-    research_spec = parse_research_request(raw_prompt, router.mounts)
-    if setting == "graph":
-        return "research_graph" if research_spec is not None else "single"
-    if setting == "swarm":
-        return "swarm"
-    if setting == "delegation":
-        return "delegation" if _count_distinct_read_sources(router) >= 1 else "single"
-
-    # Auto mode ("1", "true", "yes", "on", "all", "auto")
-    if research_spec is not None:
-        return "research_graph"
-    if is_council_prompt(effective_user):
-        return "swarm"
-    if _count_distinct_read_sources(router) >= 2:
-        return "delegation"
-    return "single"
+    return select_topology_with_decision(
+        raw_prompt=raw_prompt,
+        effective_user=effective_user,
+        router=router,
+        voice_sandbox=voice_sandbox,
+        output_schema=output_schema,
+        decision_model=decision_model,
+        decision_model_factory=decision_model_factory,
+        decider_mode=decider_mode,
+        timeout_sec=timeout_sec,
+        secrets=secrets,
+    ).topology
