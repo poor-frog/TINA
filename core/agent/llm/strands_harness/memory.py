@@ -19,21 +19,25 @@ Security & Isolation Invariants:
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from pathlib import Path
 import re
+import time
 from typing import TYPE_CHECKING, Any, Callable, Literal, Optional, Sequence
 import unicodedata
 
+from strands.hooks.events import AfterInvocationEvent
+from strands.hooks.registry import HookOrder
 from strands.memory import (
     ExtractionConfig,
     ExtractionResult,
+    ExtractionTrigger,
+    ExtractionTriggerContext,
     ExtractorContext,
     InjectionFormatContext,
     InjectionQueryContext,
-    IntervalTrigger,
-    InvocationTrigger,
     MemoryInjectionConfig,
     MemoryManager,
     MemoryToolConfig,
@@ -41,7 +45,7 @@ from strands.memory import (
 )
 from strands.memory.extraction.types import DEFAULT_MEMORY_MESSAGE_FILTER
 from strands.storage import LocalFileStorage
-from strands.storage.storage import _NAMESPACED, StorageSearchResult
+from strands.storage.storage import _NAMESPACED, StorageSearchResult, _normalize_key
 from strands.types.exceptions import StorageError
 from strands.vended_memory_stores import FileMemoryStore
 
@@ -61,6 +65,8 @@ MEMORY_SEARCH_TOOL_NAME = "search_memory"
 DEFAULT_MAX_SEARCH_RESULTS = 5
 MAX_INJECTED_MEMORY_CHARS = 3_500
 MAX_MEMORY_STORE_BYTES = 2 * 1024 * 1024  # 2 MiB hard cap per workspace memory store
+MAX_MEMORY_FILE_BYTES = 16 * 1024  # 16 KiB per topic file (keeps newest facts un-truncated)
+MAX_FACTS_PER_TOPIC = 40
 MAX_MEMORY_FILES = 64
 
 _CORE_MEMORY_STEMS = frozenset({
@@ -88,8 +94,9 @@ TINA_MEMORY_EXTRACTION_FRAMING = (
     "3. `# Team conventions`: architecture decisions, engineering standards, workflow/review rules, meeting norms.\n"
     "4. `# Stakeholder context`: team roles, ownership boundaries, finalized decisions agreed in meetings/chats.\n"
     "STRICT RULES:\n"
-    "- Group related facts into ONE entry per topic heading. First line MUST be a markdown heading "
-    "(e.g. `# User preferences`, `# Priority projects`, `# Team conventions`, `# Stakeholder context`).\n"
+    "- Group related facts into ONE entry per topic heading. ALWAYS write the first-line markdown heading in "
+    "exact canonical English (`# User preferences`, `# Priority projects`, `# Team conventions`, "
+    "`# Stakeholder context`, or short ASCII topic title); keep bullet facts in the user's language (Vietnamese or English).\n"
     "- Put each concise fact as a single `- ` bullet line below the heading.\n"
     "- NEVER extract raw secrets, API keys, passwords, tokens, one-off transient questions, greetings, "
     "or unverified speculation.\n"
@@ -112,18 +119,6 @@ def resolve_memory_mode() -> MemoryMode:
     return "inject"
 
 
-def resolve_memory_extraction_interval() -> int:
-    """Return turn cadence for automatic memory extraction (default ``1`` = every turn, max ``20``)."""
-    raw = (os.environ.get("TINA_STRANDS_MEMORY_INTERVAL") or "").strip()
-    if not raw:
-        return 1
-    try:
-        parsed = int(raw)
-    except ValueError:
-        return 1
-    return max(1, min(20, parsed))
-
-
 def _fold_text(text: str) -> str:
     """Normalize Vietnamese & Unicode text to lowercase accent-folded ASCII for keyword matching."""
     folded = text.replace("đ", "d").replace("Đ", "d")
@@ -136,29 +131,61 @@ def _tokenize_folded(text: str) -> set[str]:
     return {tok for tok in _TOKEN_RE.findall(_fold_text(text)) if tok not in _STOP_WORDS}
 
 
-def _dedupe_markdown_lines(text: str) -> str:
-    """Preserve heading & order while dropping duplicate normalized fact bullets."""
+def _canonical_topic_slug(first_line: str) -> str:
+    """Fold Vietnamese/Unicode diacritics before slugifying and normalize core topic aliases."""
+    cleaned = re.sub(r"^#+\s*", "", first_line or "").strip()
+    folded = _fold_text(cleaned)
+    slug = re.sub(r"[^a-z0-9\s-]", "", folded).strip()
+    slug = re.sub(r"\s+", "-", slug)[:50].rstrip("-")
+    if not slug:
+        return f"entry-{int(time.time() * 1000)}"
+    if slug.startswith(("user-preference", "so-thich", "thoi-quen", "phong-cach")):
+        return "user-preferences"
+    if slug.startswith(("priority-project", "du-an-trong-tam", "du-an-uu-tien", "muc-tieu")):
+        return "priority-projects"
+    if slug.startswith(("team-convention", "quy-uoc", "nguyen-tac", "chuan-nhom")):
+        return "team-conventions"
+    if slug.startswith(("stakeholder", "doi-tac", "nhan-su", "vai-tro")):
+        return "stakeholder-context"
+    return slug
+
+
+def _dedupe_markdown_lines(
+    text: str,
+    *,
+    max_facts: int = MAX_FACTS_PER_TOPIC,
+    max_bytes: int = MAX_MEMORY_FILE_BYTES,
+) -> str:
+    """Preserve heading, deduplicate facts (keeping newest wording), and retain newest ``max_facts`` <= ``max_bytes``."""
     lines = text.splitlines()
     if not lines:
         return ""
-    out: list[str] = []
+    heading = lines[0].rstrip()
+    # Deduplicate keeping the LAST (newest) occurrence of each normalized fact so updates supersede stale wording.
     seen: set[str] = set()
-    for idx, line in enumerate(lines):
-        stripped = line.strip()
-        if idx == 0:
-            out.append(line.rstrip())
-            continue
+    newest_facts_rev: list[str] = []
+    for raw_line in reversed(lines[1:]):
+        stripped = raw_line.strip()
         if not stripped:
-            if out and out[-1] != "":
-                out.append("")
             continue
         norm = re.sub(r"^[-*•]\s*", "", _fold_text(stripped)).strip()
         if norm and norm in seen:
             continue
         if norm:
             seen.add(norm)
-        out.append(line.rstrip())
-    return "\n".join(out).strip() + "\n"
+        newest_facts_rev.append(raw_line.rstrip())
+    facts = list(reversed(newest_facts_rev))
+    if max_facts > 0 and len(facts) > max_facts:
+        facts = facts[-max_facts:]
+
+    def _render(fact_lines: list[str]) -> str:
+        return ("\n".join([heading, *fact_lines]).strip() + "\n") if fact_lines else (heading + "\n")
+
+    rendered = _render(facts)
+    while len(facts) > 1 and len(rendered.encode("utf-8")) > max_bytes:
+        facts.pop(0)
+        rendered = _render(facts)
+    return rendered
 
 
 def workspace_memory_dir(chat_root: Optional[Path], *, create: bool = False) -> Optional[Path]:
@@ -235,6 +262,7 @@ class _RedactingMemoryStorage:
         self._max_bytes = max(4_096, int(max_bytes))
         self._max_files = max(1, int(max_files))
         self._inner = LocalFileStorage(base_dir=store_dir)
+        self._io_lock = asyncio.Lock()
         self._approx_bytes, self._file_count = self._initial_stats()
 
     def _current_secrets(self) -> tuple[str, ...]:
@@ -291,28 +319,29 @@ class _RedactingMemoryStorage:
             raise StorageError(f"Rejected unsafe memory storage key: {key!r}")
         text = self._scrub_bytes(data).decode("utf-8", errors="replace")
         deduped = _dedupe_markdown_lines(text).encode("utf-8")
-        old_size = 0
-        existed = False
-        try:
-            if target.is_file():
-                old_size = target.stat().st_size
-                existed = True
-        except OSError:
-            pass
-        if not existed and self._file_count >= self._max_files:
-            raise StorageError(f"Workspace memory file limit reached ({self._max_files} files).")
-        projected = max(0, self._approx_bytes - old_size) + len(deduped)
-        if projected > self._max_bytes:
-            raise StorageError(f"Workspace memory byte limit reached ({self._max_bytes} bytes).")
-        await self._inner.write(key, deduped)
-        self._approx_bytes = projected
-        if not existed:
-            self._file_count += 1
-        try:
-            if target.is_file():
-                os.chmod(target, 0o600)
-        except OSError:
-            pass
+        async with self._io_lock:
+            old_size = 0
+            existed = False
+            try:
+                if target.is_file():
+                    old_size = target.stat().st_size
+                    existed = True
+            except OSError:
+                pass
+            if not existed and self._file_count >= self._max_files:
+                raise StorageError(f"Workspace memory file limit reached ({self._max_files} files).")
+            projected = max(0, self._approx_bytes - old_size) + len(deduped)
+            if projected > self._max_bytes:
+                raise StorageError(f"Workspace memory byte limit reached ({self._max_bytes} bytes).")
+            await self._inner.write(key, deduped)
+            self._approx_bytes = projected
+            if not existed:
+                self._file_count += 1
+            try:
+                if target.is_file():
+                    os.chmod(target, 0o600)
+            except OSError:
+                pass
 
     async def read(self, key: str) -> Optional[bytes]:
         target = self._resolve_target(key)
@@ -325,19 +354,20 @@ class _RedactingMemoryStorage:
 
     async def delete(self, key: str) -> None:
         target = self._resolve_target(key)
-        old_size = 0
-        existed = False
-        if target is not None:
-            try:
-                if target.is_file():
-                    old_size = target.stat().st_size
-                    existed = True
-            except OSError:
-                pass
-        await self._inner.delete(key)
-        if existed:
-            self._approx_bytes = max(0, self._approx_bytes - old_size)
-            self._file_count = max(0, self._file_count - 1)
+        async with self._io_lock:
+            old_size = 0
+            existed = False
+            if target is not None:
+                try:
+                    if target.is_file():
+                        old_size = target.stat().st_size
+                        existed = True
+                except OSError:
+                    pass
+            await self._inner.delete(key)
+            if existed:
+                self._approx_bytes = max(0, self._approx_bytes - old_size)
+                self._file_count = max(0, self._file_count - 1)
 
     async def list(self, prefix: str = "") -> list[str]:
         keys = await self._inner.list(prefix)
@@ -373,6 +403,72 @@ class _RedactingMemoryStorage:
 
         scored.sort(key=lambda r: (-r.score, r.key))
         return scored
+
+
+class TinaFileMemoryStore(FileMemoryStore):
+    """``FileMemoryStore`` subclass folding Vietnamese diacritics and canonicalizing core topic slugs."""
+
+    async def add(self, content: str, metadata: Any = None) -> str:
+        del metadata
+        lines = content.split("\n")
+        slug = _canonical_topic_slug(lines[0] if lines else "")
+        key = _normalize_key(f"{slug}.md").lower()
+
+        async with self._write_lock:
+            existing = await self._storage.read(key)
+            if existing:
+                existing_content = existing.decode("utf-8", errors="replace")
+                new_facts = "\n".join(lines[1:]).strip()
+                merged = f"{existing_content.rstrip()}\n{new_facts}" if new_facts else existing_content
+            else:
+                merged = content
+            await self._storage.write(key, merged.encode("utf-8"))
+        return key
+
+
+class _TinaSettledTurnTrigger(ExtractionTrigger):
+    """Extraction trigger that fires ONLY on settled, non-interrupted, non-cancelled, non-tainted turns."""
+
+    name = "tina_settled_turn"
+
+    def __init__(
+        self,
+        *,
+        turns: int = 1,
+        is_tainted: Optional[Callable[[], bool]] = None,
+        is_cancelled: Optional[Callable[[], bool]] = None,
+    ) -> None:
+        self._turns = max(1, int(turns))
+        self._is_tainted = is_tainted
+        self._is_cancelled = is_cancelled
+
+    def attach(self, context: ExtractionTriggerContext) -> None:
+        settled = 0
+
+        def _callback(event: AfterInvocationEvent) -> None:
+            nonlocal settled
+            stop_reason = getattr(getattr(event, "result", None), "stop_reason", None)
+            if stop_reason in ("interrupt", "cancelled"):
+                return
+            if getattr(getattr(event.agent, "_interrupt_state", None), "activated", False):
+                return
+            if self._is_cancelled is not None:
+                try:
+                    if self._is_cancelled():
+                        return
+                except Exception:  # noqa: BLE001
+                    return
+            if self._is_tainted is not None:
+                try:
+                    if self._is_tainted():
+                        return
+                except Exception:  # noqa: BLE001
+                    return
+            settled += 1
+            if settled % self._turns == 0:
+                context.fire(event.invocation_context)
+
+        context.agent.add_hook(_callback, AfterInvocationEvent, order=HookOrder.SDK_LAST)
 
 
 class TinaMemoryExtractor:
@@ -525,7 +621,8 @@ def build_memory_manager(
     secrets: Sequence[str] = (),
     secrets_provider: Optional[Callable[[], Sequence[str]]] = None,
     is_tainted: Optional[Callable[[], bool]] = None,
-    extraction_interval: Optional[int] = None,
+    is_cancelled: Optional[Callable[[], bool]] = None,
+    extraction_interval: int = 1,
 ) -> tuple[Optional[MemoryManager], MemoryMode]:
     """Build TINA's Strands ``MemoryManager`` (``FileMemoryStore`` + ``TinaMemoryExtractor`` + ``InjectionConfig``).
 
@@ -567,15 +664,19 @@ def build_memory_manager(
     )
 
     if effective_mode == "full":
-        cadence = extraction_interval if extraction_interval is not None else resolve_memory_extraction_interval()
-        trigger = InvocationTrigger() if cadence <= 1 else IntervalTrigger(turns=cadence)
+        cadence = max(1, min(20, int(extraction_interval)))
+        trigger = _TinaSettledTurnTrigger(
+            turns=cadence,
+            is_tainted=is_tainted,
+            is_cancelled=is_cancelled,
+        )
         extractor = TinaMemoryExtractor(
             storage=storage,
             model=aux_model,
             is_tainted=is_tainted,
             secrets_provider=secrets_provider,
         )
-        store = FileMemoryStore(
+        store: FileMemoryStore = TinaFileMemoryStore(
             name=MEMORY_STORE_NAME,
             description="Long-term user preferences, priority projects, and team conventions for this TINA workspace.",
             storage=storage,
@@ -595,7 +696,7 @@ def build_memory_manager(
             ),
         )
     else:
-        store = FileMemoryStore(
+        store = TinaFileMemoryStore(
             name=MEMORY_STORE_NAME,
             description="Long-term user preferences, priority projects, and team conventions for this TINA workspace.",
             storage=storage,

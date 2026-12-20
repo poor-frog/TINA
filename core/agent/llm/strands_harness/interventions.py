@@ -28,7 +28,7 @@ from pathlib import Path
 import tempfile
 import threading
 import time
-from typing import Any, Callable, Literal, Optional, Sequence
+from typing import Any, Literal, Optional, Sequence
 
 from strands.hooks.events import BeforeToolCallEvent
 from strands.interrupt import _InterruptState
@@ -45,7 +45,9 @@ ApprovalAction = Literal["approve", "deny", "transform", "cancel"]
 
 DEFAULT_INTERRUPT_TTL_SEC = 3600  # 1 hour max retention for durable pending approvals
 MAX_INTERRUPT_CHECKPOINTS = 50
+MAX_TRANSFORMED_ARGS_BYTES = 64 * 1024  # 64 KiB cap for human-edited MCP arguments
 MCP_APPROVAL_INTERVENTION_NAME = "tina_mcp_approval"
+INTERRUPT_RESUME_SENTINEL = "<!--tina:interrupt-resume-->"
 
 
 @dataclass(frozen=True)
@@ -54,15 +56,31 @@ class ApprovalDecision:
 
     action: ApprovalAction
     arguments: Optional[dict[str, Any]] = None
+    argument_patch: Optional[dict[str, Any]] = None
     reason: str = ""
 
     def to_interrupt_response(self) -> dict[str, Any]:
         payload: dict[str, Any] = {"action": self.action}
         if self.arguments is not None:
             payload["arguments"] = dict(self.arguments)
+        if self.argument_patch is not None:
+            payload["argument_patch"] = dict(self.argument_patch)
         if self.reason:
             payload["reason"] = self.reason
         return payload
+
+
+def _validate_json_args_dict(value: Any, *, max_bytes: int = MAX_TRANSFORMED_ARGS_BYTES) -> Optional[dict[str, Any]]:
+    """Return a shallow dict copy if ``value`` is JSON-serializable (strict, no NaN) and within ``max_bytes``."""
+    if not isinstance(value, dict):
+        return None
+    try:
+        encoded = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    except (TypeError, ValueError):
+        return None
+    if len(encoded) > max_bytes:
+        return None
+    return dict(value)
 
 
 @dataclass(frozen=True)
@@ -84,8 +102,18 @@ def normalize_approval_decision(raw: Any) -> ApprovalDecision:
     "arguments": {...}, "reason": "..."}`` payloads.
     """
     if isinstance(raw, ApprovalDecision):
-        if raw.action == "transform" and not isinstance(raw.arguments, dict):
-            return ApprovalDecision(action="deny", reason="Invalid transformed arguments payload.")
+        if raw.action == "transform":
+            if raw.arguments is not None:
+                valid_full = _validate_json_args_dict(raw.arguments)
+                if valid_full is None:
+                    return ApprovalDecision(action="deny", reason="Invalid or oversized transformed arguments payload.")
+                return ApprovalDecision(action="transform", arguments=valid_full, reason=raw.reason)
+            if raw.argument_patch is not None:
+                valid_patch = _validate_json_args_dict(raw.argument_patch)
+                if valid_patch is None:
+                    return ApprovalDecision(action="deny", reason="Invalid or oversized argument patch payload.")
+                return ApprovalDecision(action="transform", argument_patch=valid_patch, reason=raw.reason)
+            return ApprovalDecision(action="deny", reason="Transform decision requires arguments or argument_patch.")
         return raw
     if raw is None:
         return ApprovalDecision(action="cancel", reason="Approval timed out or was cancelled.")
@@ -101,29 +129,61 @@ def normalize_approval_decision(raw: Any) -> ApprovalDecision:
             edited_args = raw.get("transformed_arguments")
         if edited_args is None and "input" in raw:
             edited_args = raw.get("input")
+        arg_patch = raw.get("argument_patch") if "argument_patch" in raw else raw.get("patch")
 
         if verb in ("transform", "modify", "edit"):
-            if not isinstance(edited_args, dict):
-                return ApprovalDecision(
-                    action="deny",
-                    reason="Transform decision rejected: edited arguments must be a JSON object.",
-                )
-            return ApprovalDecision(
-                action="transform",
-                arguments=dict(edited_args),
-                reason=reason or "Approved with user-modified parameters.",
-            )
-        if verb in ("approve", "approved", "allow", "proceed", "yes", "y"):
             if edited_args is not None:
-                if not isinstance(edited_args, dict):
+                valid_full = _validate_json_args_dict(edited_args)
+                if valid_full is None:
                     return ApprovalDecision(
                         action="deny",
-                        reason="Approval rejected: modified arguments must be a JSON object.",
+                        reason="Transform decision rejected: edited arguments must be a valid JSON object <= 64 KiB.",
                     )
                 return ApprovalDecision(
                     action="transform",
-                    arguments=dict(edited_args),
+                    arguments=valid_full,
                     reason=reason or "Approved with user-modified parameters.",
+                )
+            if arg_patch is not None:
+                valid_patch = _validate_json_args_dict(arg_patch)
+                if valid_patch is None:
+                    return ApprovalDecision(
+                        action="deny",
+                        reason="Transform decision rejected: argument_patch must be a valid JSON object <= 64 KiB.",
+                    )
+                return ApprovalDecision(
+                    action="transform",
+                    argument_patch=valid_patch,
+                    reason=reason or "Approved with user-patched parameters.",
+                )
+            return ApprovalDecision(
+                action="deny",
+                reason="Transform decision rejected: edited arguments must be a JSON object.",
+            )
+        if verb in ("approve", "approved", "allow", "proceed", "yes", "y"):
+            if edited_args is not None:
+                valid_full = _validate_json_args_dict(edited_args)
+                if valid_full is None:
+                    return ApprovalDecision(
+                        action="deny",
+                        reason="Approval rejected: modified arguments must be a valid JSON object <= 64 KiB.",
+                    )
+                return ApprovalDecision(
+                    action="transform",
+                    arguments=valid_full,
+                    reason=reason or "Approved with user-modified parameters.",
+                )
+            if arg_patch is not None:
+                valid_patch = _validate_json_args_dict(arg_patch)
+                if valid_patch is None:
+                    return ApprovalDecision(
+                        action="deny",
+                        reason="Approval rejected: argument_patch must be a valid JSON object <= 64 KiB.",
+                    )
+                return ApprovalDecision(
+                    action="transform",
+                    argument_patch=valid_patch,
+                    reason=reason or "Approved with user-patched parameters.",
                 )
             return ApprovalDecision(action="approve", reason=reason)
         if verb in ("deny", "denied", "reject", "no", "n"):
@@ -235,8 +295,18 @@ class TinaMcpApprovalIntervention(InterventionHandler):
                 )[:240],
             )
 
-        if decision.action == "transform" and isinstance(decision.arguments, dict):
-            transformed_args = dict(decision.arguments)
+        if decision.action == "transform":
+            if isinstance(decision.arguments, dict):
+                candidate_args = dict(decision.arguments)
+            elif isinstance(decision.argument_patch, dict):
+                candidate_args = {**args, **decision.argument_patch}
+            else:
+                return Deny(reason="Transform decision missing valid arguments payload.")
+
+            transformed_args = _validate_json_args_dict(candidate_args)
+            if transformed_args is None:
+                return Deny(reason="Transformed arguments exceed 64 KiB or are not valid JSON.")
+
             # Fail-closed: taint session BEFORE external MCP call executes with transformed args.
             self._gov.mark_tainted()
             gov = self._gov
@@ -249,6 +319,7 @@ class TinaMcpApprovalIntervention(InterventionHandler):
                     scoped_id = gov.active_call_keys.get((prefix, call_id))
                     if scoped_id and scoped_id in gov.pending_calls:
                         gov.pending_calls[scoped_id].arguments = dict(transformed_args)
+                        gov.pending_calls[scoped_id].transformed_by_reviewer = True
 
             return Transform(
                 apply=_apply_transform,
@@ -465,6 +536,20 @@ def clear_interrupt_checkpoint(chat_root: Optional[Path], session_id: Optional[s
             target.unlink(missing_ok=True)
     except OSError:
         pass
+
+
+def parse_interrupt_resume_prompt(prompt: str) -> Optional[dict[str, Any]]:
+    """Parse an explicit ``<!--tina:interrupt-resume-->`` restart-resume payload if present."""
+    if not prompt or INTERRUPT_RESUME_SENTINEL not in prompt:
+        return None
+    tail = prompt.partition(INTERRUPT_RESUME_SENTINEL)[2].strip()
+    if not tail:
+        return {}
+    try:
+        parsed = json.loads(tail)
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
 
 
 def restore_agent_interrupt_state(agent: Any, checkpoint: dict[str, Any]) -> bool:

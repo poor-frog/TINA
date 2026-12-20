@@ -39,6 +39,7 @@ class PendingCallInfo:
     summary_override: Optional[str] = None
     raw_output_override: Optional[str] = None
     emitted_call: bool = False
+    transformed_by_reviewer: bool = False
 
 
 class TurnBudgetExceeded(RuntimeError):
@@ -226,6 +227,37 @@ class SharedTurnGovernance:
             "args": compact_and_redact_tool_args(arguments, secrets),
             "callId": call_id,
         })
+
+    def flush_orphaned_pending_calls(self, reason: str = "Workspace turn cancelled or timed out.") -> int:
+        """Emit fail-closed matching ``tool-result`` events for any emitted ``tool-call`` left orphaned on abort."""
+        with self.lock:
+            orphans = [
+                (cid, info)
+                for cid, info in list(self.pending_calls.items())
+                if info.emitted_call
+            ]
+            for cid, _ in orphans:
+                self.pending_calls.pop(cid, None)
+            self.active_call_keys = {
+                k: v for k, v in self.active_call_keys.items() if v in self.pending_calls
+            }
+        if not orphans:
+            return 0
+        secrets = self.all_secrets
+        safe_reason = redact_secrets(reason, secrets)[:200]
+        err_json = json.dumps({"error": safe_reason}, ensure_ascii=False)
+        for cid, info in orphans:
+            self.emit_tool_result(
+                call_id=cid,
+                tool_name=info.name,
+                arguments=info.arguments,
+                serialized_output=err_json,
+                ok=False,
+                summary=safe_reason,
+                is_external_mcp=info.is_external_mcp,
+                record_in_history=False,
+            )
+        return len(orphans)
 
     def finalize_archive_result(
         self,

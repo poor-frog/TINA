@@ -355,6 +355,8 @@ class TinaGovernanceHookProvider(HookProvider):
             if is_err and not raw_text and event.exception is not None:
                 raw_text = str(event.exception)
             serialized, ok, summary = self._gov.finalize_external_result(name, raw_text, is_error=is_err)
+            if pending is not None and pending.transformed_by_reviewer:
+                summary = f"{summary} [parameters edited by reviewer]"
             if isinstance(event.result, dict):
                 event.result["status"] = "success" if ok else "error"
                 event.result["content"] = [{"text": serialized}]

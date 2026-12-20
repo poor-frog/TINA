@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from dataclasses import replace
 import json
 from pathlib import Path
 import queue
@@ -64,7 +65,10 @@ from llm.strands_harness.hooks import TinaGovernanceHookProvider
 from llm.strands_harness.interventions import (
     TinaMcpApprovalIntervention,
     clear_interrupt_checkpoint,
+    load_interrupt_checkpoint,
     normalize_approval_decision,
+    parse_interrupt_resume_prompt,
+    restore_agent_interrupt_state,
     save_interrupt_checkpoint,
 )
 from llm.strands_harness.mcp_bridge import StrandsMcpBridge
@@ -654,10 +658,18 @@ class StrandsWorkspaceHarness:
             archive_tier = archive_storage_tier(ctx_manager)
             offloaded_tool_results: dict[str, str] = {}
             aux_memory_model = (
-                _make_subagent_model(
-                    [],
+                build_strands_model(
+                    replace(sub_cfg, max_tokens=min(sub_cfg.max_tokens, 512)),
+                    gov=gov,
+                    system_blocks=[],
+                    output_schema=None,
+                    prior_thinking_by_idx=None,
                     disable_caching=True,
                     track_context_tokens=False,
+                    transport_factory=self._transport_factory,
+                    http_transport=self._http_transport,
+                    bedrock_client_factory=self._bedrock_client_factory,
+                    model_factory=self._model_factory,
                 )
                 if (not voice_sandbox and output_schema is None and resolve_memory_mode() == "full")
                 else None
@@ -670,6 +682,7 @@ class StrandsWorkspaceHarness:
                 secrets=all_secrets,
                 secrets_provider=lambda: gov.all_secrets,
                 is_tainted=lambda: bool(effective_initial_taint or gov.external_taint),
+                is_cancelled=lambda: bool(gov.cancelled or cancel_signal.is_set()),
             )
             mcp_intervention = (
                 TinaMcpApprovalIntervention(gov, cancel_signal=cancel_signal)
@@ -729,6 +742,26 @@ class StrandsWorkspaceHarness:
             if memory_manager is not None:
                 agent_kwargs["memory_manager"] = memory_manager
             agent = Agent(**agent_kwargs)
+
+            # Check for a durable interrupt checkpoint left by a restarted worker on this session.
+            resume_prompt_spec = (
+                parse_interrupt_resume_prompt(prompt)
+                if (not voice_sandbox and session is not None)
+                else None
+            )
+            restored_checkpoint: Optional[dict[str, Any]] = None
+            if not voice_sandbox and session is not None and persist_root is not None and sid is not None:
+                saved_chk = load_interrupt_checkpoint(persist_root, sid)
+                if saved_chk is not None:
+                    if (
+                        resume_prompt_spec is not None
+                        and mcp_intervention is not None
+                        and restore_agent_interrupt_state(agent, saved_chk)
+                    ):
+                        restored_checkpoint = saved_chk
+                    else:
+                        # User sent a new unrelated prompt abandoning the interrupted turn -> clean up stale file.
+                        clear_interrupt_checkpoint(persist_root, sid)
             agent_ref[0] = agent
 
             emitted_text_parts: list[str] = []
@@ -816,7 +849,7 @@ class StrandsWorkspaceHarness:
 
             is_nova_model = cfg.dialect == "bedrock" and "amazon.nova" in (cfg.model or "").lower()
 
-            async def _run_agent_stream(run_prompt: str, *, use_tools: bool = True) -> str:
+            async def _run_agent_stream(run_prompt: Any, *, use_tools: bool = True) -> str:
                 nonlocal needs_paragraph_sep, needs_thinking_sep
                 local_step_text: list[str] = []
                 pending_tool_step_text = ""
@@ -949,26 +982,29 @@ class StrandsWorkspaceHarness:
                                 secrets=gov.all_secrets,
                             )
                             resume_responses: list[dict[str, Any]] = []
-                            try:
-                                for intr in interrupts_list:
-                                    meta = mcp_intervention.pending_interrupt_meta.get(intr.id)
-                                    if meta is None:
-                                        decision = normalize_approval_decision(False)
-                                    else:
-                                        raw_decision = await asyncio.to_thread(
-                                            gov.request_external_approval,
-                                            meta.ext_meta,
-                                            meta.arguments,
-                                        )
-                                        decision = normalize_approval_decision(raw_decision)
-                                    resume_responses.append({
-                                        "interruptResponse": {
-                                            "interruptId": intr.id,
-                                            "response": decision.to_interrupt_response(),
-                                        }
-                                    })
-                            finally:
-                                clear_interrupt_checkpoint(persist_root, sid)
+                            for intr in interrupts_list:
+                                meta = mcp_intervention.pending_interrupt_meta.get(intr.id)
+                                if meta is None:
+                                    decision = normalize_approval_decision(False)
+                                else:
+                                    raw_decision = await asyncio.to_thread(
+                                        gov.request_external_approval,
+                                        meta.ext_meta,
+                                        meta.arguments,
+                                    )
+                                    decision = normalize_approval_decision(raw_decision)
+                                resume_responses.append({
+                                    "interruptResponse": {
+                                        "interruptId": intr.id,
+                                        "response": decision.to_interrupt_response(),
+                                    }
+                                })
+                            # Only clear durable checkpoint AFTER human decisions have been collected cleanly
+                            # so an unexpected worker crash/SIGTERM mid-wait preserves the checkpoint on disk.
+                            clear_interrupt_checkpoint(persist_root, sid)
+                            if cancel_signal.is_set():
+                                gov.flush_orphaned_pending_calls("Workspace turn cancelled or timed out during approval.")
+                                break
                             current_input = resume_responses
                             continue
                         break
@@ -986,9 +1022,14 @@ class StrandsWorkspaceHarness:
                 if output_schema is None:
                     _flush_text_stream()
                 if gov.cancelled:
+                    gov.flush_orphaned_pending_calls("Workspace turn cancelled.")
                     raise TurnCancelledError("Workspace turn cancelled.")
                 if cancel_signal.is_set() and gov.remaining_sec() <= 0.0:
+                    gov.flush_orphaned_pending_calls("Workspace turn exceeded wall-clock deadline.")
                     raise TimeoutError("Workspace turn exceeded wall-clock deadline.")
+                if cancel_signal.is_set():
+                    gov.flush_orphaned_pending_calls("Workspace turn cancelled.")
+                    raise TurnCancelledError("Workspace turn cancelled.")
                 if not use_tools:
                     agent.messages = active_agent.messages
                 return "".join(local_step_text)
@@ -1078,8 +1119,49 @@ class StrandsWorkspaceHarness:
                     gov.flush_step(final_reply)
                     return final_reply
 
+                initial_stream_input: Any = effective_user
+                if restored_checkpoint is not None and resume_prompt_spec is not None:
+                    pending_by_id = {
+                        str(item.get("interrupt_id") or ""): item
+                        for item in (restored_checkpoint.get("pending_approvals") or ())
+                        if isinstance(item, dict)
+                    }
+                    per_id_map = (
+                        resume_prompt_spec.get("responses")
+                        if isinstance(resume_prompt_spec.get("responses"), dict)
+                        else {}
+                    )
+                    restored_responses: list[dict[str, Any]] = []
+                    for intr_id in list(agent._interrupt_state.interrupts.keys()):  # noqa: SLF001
+                        if intr_id in per_id_map:
+                            decision = normalize_approval_decision(per_id_map[intr_id])
+                        elif "action" in resume_prompt_spec or "decision" in resume_prompt_spec:
+                            decision = normalize_approval_decision(resume_prompt_spec)
+                        else:
+                            meta_dict = pending_by_id.get(intr_id) or {}
+                            tname = str(meta_dict.get("tool_name") or "")
+                            ext_meta = gov.external_tools.get(tname)
+                            saved_args = meta_dict.get("arguments") if isinstance(meta_dict.get("arguments"), dict) else {}
+                            if ext_meta is None:
+                                decision = normalize_approval_decision(False)
+                            else:
+                                raw_dec = await asyncio.to_thread(
+                                    gov.request_external_approval,
+                                    ext_meta,
+                                    saved_args,
+                                )
+                                decision = normalize_approval_decision(raw_dec)
+                        restored_responses.append({
+                            "interruptResponse": {
+                                "interruptId": intr_id,
+                                "response": decision.to_interrupt_response(),
+                            }
+                        })
+                    clear_interrupt_checkpoint(persist_root, sid)
+                    initial_stream_input = restored_responses
+
                 try:
-                    last_text = await _run_agent_stream(effective_user, use_tools=not voice_sandbox)
+                    last_text = await _run_agent_stream(initial_stream_input, use_tools=not voice_sandbox)
                 except TurnBudgetExceeded:
                     if not voice_sandbox and gov.remaining_sec() > 2.0:
                         with gov.lock:
@@ -1159,7 +1241,7 @@ class StrandsWorkspaceHarness:
                     try:
                         await asyncio.wait_for(
                             memory_manager.flush(),
-                            timeout=min(5.0, max(1.0, gov.remaining_sec() - 0.5)),
+                            timeout=min(3.0, max(0.75, gov.remaining_sec() - 0.5)),
                         )
                     except Exception:  # noqa: BLE001 — automatic memory extraction is strictly best-effort
                         pass
