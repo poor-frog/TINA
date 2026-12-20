@@ -1047,3 +1047,121 @@ def test_memory_e2e_search_tool_taint_firewall_vietnamese_slugs_and_recency_cap(
     assert extractor_calls_on_tainted == []
     t_mem_dir = workspace_memory_dir(tainted_ws, create=False)
     assert t_mem_dir is None or not list(t_mem_dir.glob("*.md"))
+
+
+
+def test_memory_anti_paraphrase_snapshot_greeting_skip_and_near_duplicate_merge(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Verify 3-layer anti-paraphrase deduplication:
+    1. Pure greetings (`xin chào`, `hello`) skip ModelExtractor completely (0 LLM calls).
+    2. `TinaMemoryExtractor` injects `<existing_memory_snapshot>` (secret-scrubbed) into the
+       extraction system prompt so the model knows what is already remembered and returns `[]`.
+    3. `_dedupe_markdown_lines` collapses Vietnamese/English paraphrases (retaining richer wording)
+       while preserving distinct numbered facts (`14 gates` vs `16 gates`, `#1` vs `#2`).
+    """
+    from llm.strands_harness.memory import TinaFileMemoryStore
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    secret = "sk-antipara-secret-8899"
+    _clean_env(monkeypatch, ws, secret=secret)
+    monkeypatch.setenv("TINA_STRANDS_MEMORY", "on")
+
+    mem_dir = workspace_memory_dir(ws, create=True)
+    assert mem_dir is not None
+    storage = _RedactingMemoryStorage(store_dir=mem_dir, secrets=[secret])
+    store = TinaFileMemoryStore(name="tina_workspace_memory", storage=storage, writable=True)
+
+    async def _exercise_paraphrase_dedupe() -> None:
+        # Reproduce exact live :58 paraphrase patterns
+        await store.add(
+            "# User preferences\n"
+            "- Phản hồi bằng tiếng Việt, ngắn gọn, tối đa 4 gạch đầu dòng và luôn mở đầu bằng kết luận 1 câu."
+        )
+        await store.add("# User preferences\n- Phản hồi bằng tiếng Việt ngắn gọn.")
+        pref_txt = (await storage.read("user-preferences.md") or b"").decode("utf-8")
+        pref_bullets = [ln for ln in pref_txt.splitlines()[1:] if ln.strip()]
+        assert len(pref_bullets) == 1
+        assert "tối đa 4 gạch đầu dòng" in pref_bullets[0]
+
+        await store.add(
+            "# Priority projects\n"
+            "- Dự án trọng tâm quý 4: Chiến dịch STRANDS-FARGATE-Q4 (chuyển đổi toàn bộ agent worker sang Strands trên AWS Fargate)."
+        )
+        await store.add(
+            "# Priority projects\n"
+            "- Dự án trọng tâm Q4: Chuyển đổi toàn bộ agent worker sang hệ thống Strands trên AWS Fargate (chiến dịch STRANDS-FARGATE-Q4)."
+        )
+        await store.add(
+            "# Priority projects\n"
+            "- Chiến dịch STRANDS-FARGATE-Q4 là dự án trọng tâm hiện tại."
+        )
+        pp_txt = (await storage.read("priority-projects.md") or b"").decode("utf-8")
+        pp_bullets = [ln for ln in pp_txt.splitlines()[1:] if ln.strip()]
+        assert len(pp_bullets) == 1
+        assert "STRANDS-FARGATE-Q4" in pp_bullets[0] and "AWS Fargate" in pp_bullets[0]
+
+        # Same numeric fact reworded merges to 1, while distinct numeric fact (14 vs 16) is preserved!
+        await store.add(
+            "# Team conventions\n"
+            "- Mọi PR backend bắt buộc phải vượt qua đủ 14 static gates trước khi merge vào main."
+        )
+        await store.add(
+            "# Team conventions\n"
+            "- Quy ước push code: Mọi PR backend bắt buộc phải vượt qua đủ 14 static gates trước khi được phép merge vào nhánh main."
+        )
+        tc_txt = (await storage.read("team-conventions.md") or b"").decode("utf-8")
+        assert len([ln for ln in tc_txt.splitlines()[1:] if ln.strip()]) == 1
+
+        await store.add(
+            "# Team conventions\n"
+            "- Mọi PR backend bắt buộc phải vượt qua đủ 16 static gates trước khi merge vào main."
+        )
+        tc_txt2 = (await storage.read("team-conventions.md") or b"").decode("utf-8")
+        assert len([ln for ln in tc_txt2.splitlines()[1:] if ln.strip()]) == 2
+
+        # Layer 2: Pure greeting skips extractor completely (model=None would raise if invoked!)
+        greeting_ext = TinaMemoryExtractor(storage=storage, model=None)
+        assert await greeting_ext.extract([
+            {"role": "user", "content": [{"text": "xin chào"}]},
+            {"role": "assistant", "content": [{"text": "Chào bạn! Tôi nhớ STRANDS-FARGATE-Q4."}]},
+        ]) == []
+
+    asyncio.run(_exercise_paraphrase_dedupe())
+
+    # Layer 1: End-to-end turn verifies `<existing_memory_snapshot>` is passed into ModelExtractor system prompt
+    # and pure greeting turn triggers ZERO ModelExtractor calls!
+    seen_extractor_prompts: list[str] = []
+
+    def _check_snapshot_handler(call: dict[str, Any]) -> list[Any]:
+        if "extract durable, long-term" in call["system_text"].lower():
+            seen_extractor_prompts.append(call["system_text"])
+            return [
+                TextDelta(text="[]"),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=80, output_tokens=5)),
+            ]
+        return [
+            TextDelta(text="Chào bạn, tôi nhớ dự án STRANDS-FARGATE-Q4."),
+            StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=90, output_tokens=20)),
+        ]
+
+    h_greet = StrandsWorkspaceHarness(transport_factory=lambda _c: _ScriptedTransport(_check_snapshot_handler))
+    h_greet.prepare(ws, chat_root=ws)
+    ev_g = list(h_greet.run_turn(ws, "<!--tina:user-input-below-->\nxin chào", allowed_tools=_FULL_TOOLS))
+    assert ev_g[-1]["ok"] is True
+    assert seen_extractor_prompts == []  # 0 extractor LLM calls on pure greeting!
+
+    h_subst = StrandsWorkspaceHarness(transport_factory=lambda _c: _ScriptedTransport(_check_snapshot_handler))
+    h_subst.prepare(ws, chat_root=ws)
+    ev_s = list(h_subst.run_turn(
+        ws,
+        "<!--tina:user-input-below-->\nHôm nay tôi sẽ bắt đầu thêm dashboard theo dõi latency Fargate.",
+        allowed_tools=_FULL_TOOLS,
+    ))
+    assert ev_s[-1]["ok"] is True
+    assert len(seen_extractor_prompts) == 1
+    assert "<existing_memory_snapshot>" in seen_extractor_prompts[0]
+    assert "STRANDS-FARGATE-Q4" in seen_extractor_prompts[0]
+    assert secret not in seen_extractor_prompts[0]

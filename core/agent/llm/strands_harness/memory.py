@@ -64,6 +64,7 @@ MEMORY_STORE_NAME = "tina_workspace_memory"
 MEMORY_SEARCH_TOOL_NAME = "search_memory"
 DEFAULT_MAX_SEARCH_RESULTS = 5
 MAX_INJECTED_MEMORY_CHARS = 3_500
+MAX_EXTRACTOR_SNAPSHOT_CHARS = 3_000
 MAX_MEMORY_STORE_BYTES = 2 * 1024 * 1024  # 2 MiB hard cap per workspace memory store
 MAX_MEMORY_FILE_BYTES = 16 * 1024  # 16 KiB per topic file (keeps newest facts un-truncated)
 MAX_FACTS_PER_TOPIC = 40
@@ -79,6 +80,12 @@ _INJECTED_BLOCK_RE = re.compile(
     re.DOTALL | re.IGNORECASE,
 )
 _TOKEN_RE = re.compile(r"[a-z0-9]{2,}")
+_NUMBER_RE = re.compile(r"\d+")
+_PURE_GREETING_RE = re.compile(
+    r"^\s*(?:xin\s+chao|chao(?:\s+(?:ban|tina|em|anh|chi))?|hello|hi|hey|yo|"
+    r"good\s+(?:morning|afternoon|evening)|cam\s+on|thanks|thank\s+you|ok|okay)\s*[!.?~]*\s*$",
+    re.IGNORECASE,
+)
 _STOP_WORDS = frozenset({
     "the", "and", "for", "with", "that", "this", "from", "have", "what", "when", "where",
     "which", "will", "your", "about", "into", "please", "help", "can", "you", "are", "was",
@@ -100,7 +107,10 @@ TINA_MEMORY_EXTRACTION_FRAMING = (
     "- Put each concise fact as a single `- ` bullet line below the heading.\n"
     "- NEVER extract raw secrets, API keys, passwords, tokens, one-off transient questions, greetings, "
     "or unverified speculation.\n"
-    "- If the transcript contains NO durable new facts worth remembering across future sessions, return `[]`."
+    "- NEVER restate, reword, or paraphrase facts already covered in `<existing_memory_snapshot>` "
+    "(especially when the assistant simply repeated remembered context back to the user).\n"
+    "- Extract ONLY genuinely NEW facts or explicit user corrections/updates from this turn.\n"
+    "- If the transcript contains NO genuinely new durable facts beyond `<existing_memory_snapshot>`, return `[]`."
 )
 
 
@@ -150,31 +160,93 @@ def _canonical_topic_slug(first_line: str) -> str:
     return slug
 
 
+def _fact_numbers(folded_line: str) -> frozenset[str]:
+    return frozenset(_NUMBER_RE.findall(folded_line))
+
+
+def _is_paraphrase_duplicate(
+    folded_a: str,
+    tokens_a: set[str],
+    folded_b: str,
+    tokens_b: set[str],
+) -> bool:
+    """Return True when two bullets inside the same topic file express the same fact via near-duplicate wording.
+
+    Preserves distinct numbered items (e.g. `#1` vs `#2`, `14 gates` vs `16 gates`) by requiring
+    identical numeric tokens—or one side having no digits while being a lexical subset of the richer bullet.
+    """
+    if not tokens_a or not tokens_b:
+        return False
+    min_len = min(len(tokens_a), len(tokens_b))
+    if min_len < 3:
+        return False
+    overlap = len(tokens_a & tokens_b)
+    containment = overlap / min_len
+    jaccard = overlap / len(tokens_a | tokens_b)
+    if containment < 0.80 and jaccard < 0.65:
+        return False
+    nums_a = _fact_numbers(folded_a)
+    nums_b = _fact_numbers(folded_b)
+    if nums_a == nums_b:
+        return True
+    # Allow dropping a short digitless summary that is lexically subsumed by a richer fact carrying details/numbers.
+    if not nums_a and len(tokens_a) < len(tokens_b) and containment >= 0.80:
+        return True
+    if not nums_b and len(tokens_b) < len(tokens_a) and containment >= 0.80:
+        return True
+    return False
+
+
 def _dedupe_markdown_lines(
     text: str,
     *,
     max_facts: int = MAX_FACTS_PER_TOPIC,
     max_bytes: int = MAX_MEMORY_FILE_BYTES,
 ) -> str:
-    """Preserve heading, deduplicate facts (keeping newest wording), and retain newest ``max_facts`` <= ``max_bytes``."""
+    """Preserve heading, deduplicate exact & near-duplicate paraphrases (preferring richer/newer facts),
+    and retain newest ``max_facts`` <= ``max_bytes``.
+    """
     lines = text.splitlines()
     if not lines:
         return ""
     heading = lines[0].rstrip()
-    # Deduplicate keeping the LAST (newest) occurrence of each normalized fact so updates supersede stale wording.
-    seen: set[str] = set()
-    newest_facts_rev: list[str] = []
-    for raw_line in reversed(lines[1:]):
+
+    # Walk chronologically: exact duplicates keep the newer wording; near-duplicate paraphrases keep the
+    # richer bullet (more distinct tokens; tie-break: newer wording) so short summaries never overwrite detail.
+    kept: list[tuple[str, str, set[str]]] = []  # (raw_line, folded_norm, tokens)
+    for raw_line in lines[1:]:
         stripped = raw_line.strip()
         if not stripped:
             continue
-        norm = re.sub(r"^[-*•]\s*", "", _fold_text(stripped)).strip()
-        if norm and norm in seen:
+        folded_norm = re.sub(r"^[-*•]\s*", "", _fold_text(stripped)).strip()
+        if not folded_norm:
             continue
-        if norm:
-            seen.add(norm)
-        newest_facts_rev.append(raw_line.rstrip())
-    facts = list(reversed(newest_facts_rev))
+        tokens = _tokenize_folded(folded_norm)
+        matched_idx: Optional[int] = None
+        exact_match = False
+        for idx, (_prev_raw, prev_norm, prev_tokens) in enumerate(kept):
+            if folded_norm == prev_norm:
+                matched_idx = idx
+                exact_match = True
+                break
+            if _is_paraphrase_duplicate(prev_norm, prev_tokens, folded_norm, tokens):
+                matched_idx = idx
+                break
+        if matched_idx is None:
+            kept.append((raw_line.rstrip(), folded_norm, tokens))
+        elif exact_match:
+            # Move exact match to newest position with latest wording.
+            kept.pop(matched_idx)
+            kept.append((raw_line.rstrip(), folded_norm, tokens))
+        else:
+            prev_raw, prev_norm, prev_tokens = kept[matched_idx]
+            if len(tokens) >= len(prev_tokens):
+                # New bullet is equally rich or richer -> supersede previous wording at newest slot.
+                kept.pop(matched_idx)
+                kept.append((raw_line.rstrip(), folded_norm, tokens))
+            # Otherwise new bullet is a shorter paraphrase of an already-stored richer bullet -> ignore it.
+
+    facts = [raw for raw, _, _ in kept]
     if max_facts > 0 and len(facts) > max_facts:
         facts = facts[-max_facts:]
 
@@ -513,6 +585,54 @@ class TinaMemoryExtractor:
                 cleaned.append({"role": role, "content": blocks})
         return cleaned
 
+    @staticmethod
+    def _is_trivial_greeting_batch(messages: list[Message]) -> bool:
+        """Return True when every user message in the batch is only a short pure greeting/acknowledgment."""
+        user_texts: list[str] = []
+        for msg in messages:
+            if msg.get("role") != "user":
+                continue
+            txt = " ".join(
+                blk["text"].strip()
+                for blk in (msg.get("content") or ())
+                if isinstance(blk, dict) and isinstance(blk.get("text"), str) and blk["text"].strip()
+            ).strip()
+            if txt:
+                user_texts.append(txt)
+        if not user_texts:
+            return True
+        return all(len(t) <= 40 and bool(_PURE_GREETING_RE.match(_fold_text(t))) for t in user_texts)
+
+    async def _build_existing_snapshot(self, keys: list[str]) -> str:
+        """Render a bounded, redacted snapshot of already-stored memory facts to prevent paraphrase re-extraction."""
+        if not keys:
+            return ""
+        # Prioritize core memory topics first, then remaining topics alphabetically.
+        ordered = sorted(
+            keys,
+            key=lambda k: (
+                0 if k.rsplit("/", maxsplit=1)[-1].removesuffix(".md").lower() in _CORE_MEMORY_STEMS else 1,
+                k,
+            ),
+        )
+        chunks: list[str] = []
+        used = 0
+        for key in ordered:
+            raw = await self._storage.read(key)
+            if not raw:
+                continue
+            body = raw.decode("utf-8", errors="replace").strip()
+            if not body:
+                continue
+            remaining = MAX_EXTRACTOR_SNAPSHOT_CHARS - used
+            if remaining <= 60:
+                break
+            if len(body) > remaining:
+                body = body[: remaining - 20].rstrip() + "\n... [truncated]"
+            chunks.append(body)
+            used += len(body) + 2
+        return "\n\n".join(chunks)
+
     async def extract(
         self,
         messages: list[Message],
@@ -528,16 +648,25 @@ class TinaMemoryExtractor:
                 return []
 
         cleaned_msgs = self._clean_messages(messages)
-        if not cleaned_msgs:
+        if not cleaned_msgs or self._is_trivial_greeting_batch(cleaned_msgs):
             return []
 
         existing_keys = await self._storage.list("")
         headings = [k.rsplit("/", maxsplit=1)[-1].removesuffix(".md").replace("-", " ") for k in existing_keys]
+        snapshot = await self._build_existing_snapshot(existing_keys)
         prompt = TINA_MEMORY_EXTRACTION_FRAMING
         if headings:
             prompt += (
                 f"\n\nExisting memory topics: {', '.join(headings)}. "
                 "Reuse an existing topic heading when new facts belong to it."
+            )
+        if snapshot:
+            prompt += (
+                "\n\n<existing_memory_snapshot>\n"
+                f"{snapshot}\n"
+                "</existing_memory_snapshot>\n"
+                "Do NOT re-extract or paraphrase any fact already covered in <existing_memory_snapshot>. "
+                "Return `[]` unless the user introduced genuinely NEW durable facts or explicit updates."
             )
 
         extractor = ModelExtractor(model=self._model, system_prompt=prompt)
