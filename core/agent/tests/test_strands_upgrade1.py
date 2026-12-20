@@ -1047,4 +1047,316 @@ def test_p0_p1_p2_retry_timeouts_deadlock_hooks_uisteps_and_swarm_streaming(
     assert table_steps[0]["data"]["kind"] == "viz_table"
 
 
+# ---------------------------------------------------------------------------
+# 8. L2 Session Archive (Cross-Turn Durability, Disk Redaction, TTL/Cap) & Specialist Offload
+# ---------------------------------------------------------------------------
+
+
+def test_l2_session_archive_persists_across_turns_and_scrubs_secrets_on_disk(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Turn 1 offloads an oversized doc into L2 Session Archive on disk (scrubbing raw secrets),
+    and a brand-new StrandsWorkspaceHarness on Turn 2 retrieves that exact `[ref: <id>]` directly
+    from disk via `retrieve_context` without calling `read_wiki` again.
+    """
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+    from llm.strands_harness.context import RETRIEVAL_TOOL_NAME, session_archive_dir
+
+    ws = tmp_path / "ws"
+    (ws / "notes").mkdir(parents=True)
+    secret = "sk-l2-archive-secret-991122"
+    filler = "\n".join(
+        f"[00:{i // 60:02d}:{i % 60:02d}] Speaker_{i % 3}: Quarterly roadmap line #{i} discussing Fargate latency metrics."
+        for i in range(1, 140)
+    )
+    needle = f"\n[01:12:30] Minh: DECISION-L2-PERSIST-88 approved with token={secret} for Q4 launch.\n"
+    (ws / "notes" / "big-meeting.md").write_text("# Big Meeting\n" + filler[:6500] + needle + filler[6500:], encoding="utf-8")
+
+    _clean_env(monkeypatch, ws)
+    monkeypatch.setenv("GEMINI_API_KEY", secret)
+    monkeypatch.setenv("TINA_STRANDS_TOOL_OFFLOAD_TOKENS", "1200")
+
+    turn1_ref: dict[str, str] = {}
+    t1_step = 0
+
+    class _Turn1Transport:
+        def preflight(self, cfg: TransportConfig) -> Optional[str]:
+            del cfg
+            return None
+
+        def stream_step(self, *, cfg, system_blocks, messages, tools, output_schema, deadline):
+            nonlocal t1_step
+            del cfg, system_blocks, tools, output_schema, deadline
+            t1_step += 1
+            if t1_step == 1:
+                yield ToolCallComplete(call=ToolCallPart(
+                    call_id="l2_read_1",
+                    name="read_wiki",
+                    arguments={"workspace": "seed", "path": "notes/big-meeting.md"},
+                ))
+                yield StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=400, output_tokens=30))
+                return
+            all_tr = "\n".join(tr.content for m in messages for tr in m.tool_results)
+            m_ref = re.search(r"\[ref:\s*([^\]]+)\]", all_tr)
+            assert m_ref, f"Expected [ref: ...] offload placeholder, got: {all_tr[:300]}"
+            turn1_ref["id"] = m_ref.group(1).strip()
+            yield TextDelta(text=f"Indexed big meeting under ref {turn1_ref['id']}.")
+            yield StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=900, output_tokens=40))
+
+    exp1 = InMemorySpanExporter()
+    h1 = StrandsWorkspaceHarness(transport_factory=lambda _c: _Turn1Transport(), span_exporter=exp1)
+    h1.prepare(ws, chat_root=ws)
+    ev1 = list(h1.run_turn(ws, "Read notes/big-meeting.md", allowed_tools=("Read", "Grep", "Glob")))
+    assert ev1[-1]["ok"] is True
+    sid = ev1[-1]["sessionId"]
+    assert sid and turn1_ref.get("id")
+
+    # Verify L2 archive directory exists on disk and NEVER stores raw secrets on disk
+    arch_dir = session_archive_dir(ws, sid)
+    assert arch_dir is not None and arch_dir.is_dir()
+    arch_files = [p for p in arch_dir.rglob("*") if p.is_file()]
+    assert arch_files, "Expected persisted L2 archive files on disk"
+    for fp in arch_files:
+        raw_disk = fp.read_text(encoding="utf-8", errors="ignore")
+        assert secret not in raw_disk, f"Raw secret leaked to L2 archive disk file {fp}!"
+    assert any("DECISION-L2-PERSIST-88" in fp.read_text(encoding="utf-8", errors="ignore") for fp in arch_files)
+
+    tiers_1 = [
+        (getattr(sp, "attributes", None) or {}).get("tina.archive_tier")
+        for sp in exp1.get_finished_spans()
+        if (getattr(sp, "attributes", None) or {}).get("tina.archive_tier")
+    ]
+    assert "session_disk" in tiers_1
+
+    # Turn 2: BRAND-NEW StrandsWorkspaceHarness (simulating ephemeral ECS container restart!)
+    # Retrieves Turn 1's ref directly from L2 disk archive without calling `read_wiki` again!
+    t2_step = 0
+    retrieved_blob: list[str] = []
+
+    class _Turn2Transport:
+        def preflight(self, cfg: TransportConfig) -> Optional[str]:
+            del cfg
+            return None
+
+        def stream_step(self, *, cfg, system_blocks, messages, tools, output_schema, deadline):
+            nonlocal t2_step
+            del cfg, system_blocks, tools, output_schema, deadline
+            t2_step += 1
+            if t2_step == 1:
+                yield ToolCallComplete(call=ToolCallPart(
+                    call_id="l2_ret_2",
+                    name=RETRIEVAL_TOOL_NAME,
+                    arguments={"reference": turn1_ref["id"], "pattern": "DECISION-L2-PERSIST-88"},
+                ))
+                yield StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=600, output_tokens=30))
+                return
+            for m in messages:
+                for tr in m.tool_results:
+                    if tr.call_id == "l2_ret_2":
+                        retrieved_blob.append(tr.content)
+            yield TextDelta(text="Confirmed from L2 archive: DECISION-L2-PERSIST-88.")
+            yield StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=950, output_tokens=35))
+
+    exp2 = InMemorySpanExporter()
+    h2 = StrandsWorkspaceHarness(transport_factory=lambda _c: _Turn2Transport(), span_exporter=exp2)
+    h2.prepare(ws, chat_root=ws)
+    ev2 = list(h2.run_turn(ws, "Quote DECISION-L2-PERSIST-88 from earlier", session=sid, allowed_tools=("Read", "Grep", "Glob")))
+    assert ev2[-1]["ok"] is True
+    assert "DECISION-L2-PERSIST-88" in ev2[-1]["reply"]
+    joined_ret = "\n".join(retrieved_blob)
+    assert "DECISION-L2-PERSIST-88" in joined_ret
+    assert secret not in joined_ret
+    # Turn 2 never called read_wiki — retrieved purely from L2 disk archive!
+    t2_tools = [e["tool"] for e in ev2 if e["type"] == "tool-call"]
+    assert t2_tools == [RETRIEVAL_TOOL_NAME]
+
+
+def test_l2_archive_security_pruning_size_cap_and_voice_zero_disk(
+    tmp_path: Path,
+) -> None:
+    """Verify path-traversal sanitization, TTL & max-session pruning, per-session byte cap, and voice_sandbox zero-disk."""
+    import asyncio
+    import os
+    from strands.types.exceptions import StorageError
+    from llm.strands_harness.context import (
+        _RedactingSessionStorage,
+        _prune_stale_archives,
+        archive_storage_tier,
+        build_context_manager,
+        sanitize_archive_session_id,
+    )
+
+    assert sanitize_archive_session_id("..") is None
+    assert sanitize_archive_session_id("...") is None
+    assert sanitize_archive_session_id("") is None
+    safe = sanitize_archive_session_id("../etc/passwd")
+    assert safe is not None and ".." not in safe and "/" not in safe
+    # P2: Distinct dirty session IDs that sanitize to similar stems never collide
+    assert sanitize_archive_session_id("session/a") != sanitize_archive_session_id("session:a")
+    assert sanitize_archive_session_id("unified-abc123") == "unified-abc123"
+
+    # Voice sandbox & structured_output MUST create zero archive directories on disk
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    cm_voice, en_voice = build_context_manager(voice_sandbox=True, chat_root=ws, session_id="sess-voice")
+    assert cm_voice is False and en_voice is False
+    assert archive_storage_tier(cm_voice) == "off"
+    assert not (ws / ".claude" / "tina-unified" / "archives").exists()
+
+    cm_json, en_json = build_context_manager(structured_output=True, chat_root=ws, session_id="sess-json")
+    assert cm_json is False and en_json is False
+    assert not (ws / ".claude" / "tina-unified" / "archives").exists()
+
+    # P1: Symlinked session archive path fails closed to L1 memory
+    archives_root = ws / ".claude" / "tina-unified" / "archives"
+    archives_root.mkdir(parents=True)
+    outside = tmp_path / "outside_dir"
+    outside.mkdir()
+    (archives_root / "sym_session").symlink_to(outside)
+    cm_sym, en_sym = build_context_manager(chat_root=ws, session_id="sym_session")
+    assert en_sym is True
+    assert archive_storage_tier(cm_sym) == "memory"
+
+    # TTL & max_sessions pruning removes expired & oldest dirs while preserving active_sid & ignoring symlinks
+    for name, age_sec in (("old_expired", 90 * 3600), ("s1", 300), ("s2", 200), ("s3", 100), ("active_s", 10)):
+        d = archives_root / name
+        d.mkdir()
+        (d / "item").write_text("x", encoding="utf-8")
+        ts = time.time() - age_sec
+        os.utime(d, (ts, ts))
+    _prune_stale_archives(archives_root, active_sid="active_s", ttl_sec=72 * 3600, max_sessions=3)
+    remaining = sorted(p.name for p in archives_root.iterdir() if not p.is_symlink() and p.is_dir())
+    assert "old_expired" not in remaining
+    assert "active_s" in remaining
+    assert len(remaining) == 3
+
+    # P0 + P1: Dynamic secrets_provider redacts write/read/search, and overwrite/delete adjust byte accounting
+    cap_dir = archives_root / "cap_test"
+    cap_dir.mkdir()
+    dynamic_secrets = ["sk-cap-secret-111"]
+    storage = _RedactingSessionStorage(
+        session_dir=cap_dir,
+        secrets_provider=lambda: tuple(dynamic_secrets),
+        max_bytes=64 * 1024,
+    )
+
+    async def _exercise_cap() -> None:
+        await storage.write("ok_key", b"hello sk-cap-secret-111 alpha")
+        got = await storage.read("ok_key")
+        assert got is not None and b"sk-cap-secret-111" not in got
+        # Rotate/add a new dynamic secret mid-turn -> search() MUST also scrub it!
+        await storage.write("dyn_key", b"token sk-rotated-midturn-222 beta")
+        dynamic_secrets.append("sk-rotated-midturn-222")
+        found = await storage.search("beta")
+        assert found and all(b"sk-rotated-midturn-222" not in (r.data or b"") for r in found)
+        # Overwrite + delete keep byte accounting accurate (no false cap exhaustion)
+        for _ in range(4):
+            await storage.write("reuse_key", b"Y" * (30 * 1024))
+        await storage.delete("reuse_key")
+        await storage.write("after_del", b"Z" * (40 * 1024))
+        with pytest.raises(StorageError):
+            await storage.write("too_big", b"X" * (70 * 1024))
+
+    asyncio.run(_exercise_cap())
+
+
+def test_specialist_offload_isolated_l1_archive_in_delegation(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Read-only specialist (`consult_wiki_researcher`) offloads oversized docs into its own isolated
+    ephemeral L1 InMemoryStorage and retrieves exact quotes via `retrieve_context`, without touching
+    the session's L2 disk archive.
+    """
+    from llm.strands_harness.context import RETRIEVAL_TOOL_NAME, build_specialist_context_manager, session_archive_dir
+
+    # Kill-switch respected cleanly
+    assert build_specialist_context_manager(enabled=False) == (False, False)
+    assert build_specialist_context_manager(tool_offload_tokens=0) == (False, False)
+
+    ws = tmp_path / "ws"
+    (ws / "notes").mkdir(parents=True)
+    filler = "\n".join(f"Line {i}: architecture specification notes for service deployment." for i in range(1, 220))
+    (ws / "notes" / "huge-spec.md").write_text(
+        "# Spec\n" + filler[:6500] + "\nSPEC-NEEDLE-7733: Use isolated L1 specialist archive.\n" + filler[6500:],
+        encoding="utf-8",
+    )
+
+    _clean_env(monkeypatch, ws)
+    monkeypatch.setenv("TINA_STRANDS_MULTIAGENT", "delegation")
+    monkeypatch.setenv("TINA_STRANDS_TOOL_OFFLOAD_TOKENS", "1200")
+
+    orch_step = 0
+    sub_step = 0
+    spec_retrieved = False
+
+    class _SpecOffloadTransport:
+        def preflight(self, cfg: TransportConfig) -> Optional[str]:
+            del cfg
+            return None
+
+        def stream_step(self, *, cfg, system_blocks, messages, tools, output_schema, deadline):
+            nonlocal orch_step, sub_step, spec_retrieved
+            del cfg, output_schema, deadline
+            sys_txt = "\n".join(system_blocks)
+            tool_names = [t.name for t in tools]
+            if "Workspace Wiki & Task Researcher" in sys_txt:
+                assert RETRIEVAL_TOOL_NAME in tool_names
+                sub_step += 1
+                if sub_step == 1:
+                    yield ToolCallComplete(call=ToolCallPart(
+                        call_id="sp_big",
+                        name="read_wiki",
+                        arguments={"workspace": "seed", "path": "notes/huge-spec.md"},
+                    ))
+                    yield StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=300, output_tokens=30))
+                    return
+                if sub_step == 2:
+                    all_tr = "\n".join(tr.content for m in messages for tr in m.tool_results)
+                    m_ref = re.search(r"\[ref:\s*([^\]]+)\]", all_tr)
+                    assert m_ref, f"Specialist should offload oversized tool output: {all_tr[:300]}"
+                    yield ToolCallComplete(call=ToolCallPart(
+                        call_id="sp_ret",
+                        name=RETRIEVAL_TOOL_NAME,
+                        arguments={"reference": m_ref.group(1).strip(), "pattern": "SPEC-NEEDLE-7733"},
+                    ))
+                    yield StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=600, output_tokens=30))
+                    return
+                all_tr = "\n".join(tr.content for m in messages for tr in m.tool_results)
+                assert "SPEC-NEEDLE-7733" in all_tr
+                spec_retrieved = True
+                yield TextDelta(text="Specialist verified SPEC-NEEDLE-7733 from @file: notes/huge-spec.md.")
+                yield StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=700, output_tokens=40))
+                return
+
+            orch_step += 1
+            if orch_step == 1:
+                yield ToolCallComplete(call=ToolCallPart(
+                    call_id="orch_sp",
+                    name="consult_wiki_researcher",
+                    arguments={"question": "Find SPEC-NEEDLE-7733 in notes/huge-spec.md"},
+                ))
+                yield StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=350, output_tokens=30))
+                return
+            yield TextDelta(text="Verified via specialist offload: SPEC-NEEDLE-7733 (@file: notes/huge-spec.md).")
+            yield StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=500, output_tokens=35))
+
+    h = StrandsWorkspaceHarness(transport_factory=lambda _c: _SpecOffloadTransport())
+    h.prepare(ws, chat_root=ws)
+    events = list(h.run_turn(ws, "Inspect notes/huge-spec.md", allowed_tools=("Read", "Grep", "Glob")))
+    assert events[-1]["ok"] is True
+    assert spec_retrieved is True
+    assert "SPEC-NEEDLE-7733" in events[-1]["reply"]
+    # Specialist used ephemeral L1 InMemoryStorage -> its raw oversized doc (`sp_big`) NEVER leaked to L2 disk!
+    sid = events[-1]["sessionId"]
+    arch_dir = session_archive_dir(ws, sid)
+    if arch_dir is not None and arch_dir.exists():
+        for fp in arch_dir.rglob("*"):
+            if fp.is_file():
+                assert "sp_big" not in fp.name
+                assert "Line 100: architecture specification notes" not in fp.read_text(encoding="utf-8", errors="ignore")
+
+
+
 

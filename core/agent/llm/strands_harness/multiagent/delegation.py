@@ -13,7 +13,7 @@ from strands.types.exceptions import EventLoopException
 from strands.types.tools import AgentTool, ToolSpec, ToolUse
 
 from llm.http_client import redact_secrets
-from llm.strands_harness.context import flatten_messages_for_toolless_pass
+from llm.strands_harness.context import build_specialist_context_manager, flatten_messages_for_toolless_pass
 from llm.strands_harness.executor import TinaHybridToolExecutor
 from llm.strands_harness.governance import SharedTurnGovernance, TurnBudgetExceeded, TurnCancelledError
 from llm.strands_harness.hooks import TinaGovernanceHookProvider
@@ -142,13 +142,14 @@ class _SpecialistAgentTool(AgentTool):
             call_id_prefix=sub_scope,
         )
         sub_model = self._model_builder([self._specialist_prompt])
+        spec_ctx_mgr, spec_arch_enabled = build_specialist_context_manager()
         sub_agent = Agent(
             name=self._trace_role,
             model=sub_model,
             tools=sub_tools,
             system_prompt=self._specialist_prompt,
             callback_handler=None,
-            context_manager=False,
+            context_manager=spec_ctx_mgr,
             hooks=[
                 TinaGovernanceHookProvider(
                     self._gov,
@@ -167,6 +168,8 @@ class _SpecialistAgentTool(AgentTool):
                 "tina.runner": "strands",
                 "tina.multiagent.mode": "delegation",
                 "tina.multiagent.node": self._trace_role,
+                "tina.archive_enabled": spec_arch_enabled,
+                "tina.archive_tier": "memory" if spec_arch_enabled else "off",
                 "session.id": self._session_id or "ephemeral",
             },
         )

@@ -45,6 +45,7 @@ from llm.ports import harness_turn_timeout_sec
 from llm.strands_harness.context import (
     RETRIEVAL_TOOL_NAME,
     TINA_SUMMARIZATION_SYSTEM_PROMPT,
+    archive_storage_tier,
     build_context_manager,
     flatten_messages_for_toolless_pass,
     resolve_context_compression_enabled,
@@ -595,7 +596,12 @@ class StrandsWorkspaceHarness:
                 aux_model=aux_summary_model,
                 voice_sandbox=voice_sandbox,
                 structured_output=(output_schema is not None),
+                chat_root=persist_root,
+                session_id=sid,
+                secrets=all_secrets,
+                secrets_provider=lambda: gov.all_secrets,
             )
+            archive_tier = archive_storage_tier(ctx_manager)
             hybrid_executor = TinaHybridToolExecutor(
                 gated_servers=gated_set,
                 external_tools=gov.external_tools,
@@ -636,6 +642,7 @@ class StrandsWorkspaceHarness:
                     "tina.parallel_tools": hybrid_executor._parallel_enabled,  # noqa: SLF001
                     "tina.context_compression": compression_enabled,
                     "tina.archive_enabled": compression_enabled,
+                    "tina.archive_tier": archive_tier,
                     "session.id": sid or "ephemeral",
                 },
             }
