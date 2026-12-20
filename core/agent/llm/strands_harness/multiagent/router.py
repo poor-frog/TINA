@@ -109,6 +109,12 @@ def multiagent_env_setting() -> str:
     return raw
 
 
+def openui_multiagent_enabled() -> bool:
+    """Return True unless ``TINA_OPENUI_MULTIAGENT`` is explicitly disabled."""
+    raw = (os.environ.get("TINA_OPENUI_MULTIAGENT") or "").strip().lower()
+    return raw not in ("0", "false", "no", "off", "disabled")
+
+
 def resolve_multiagent_max_tokens() -> int:
     """Return the shared non-cached/weighted token cap for Phase 2 multi-agent turns."""
     raw = (os.environ.get("TINA_MULTIAGENT_MAX_TOKENS") or "").strip()

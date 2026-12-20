@@ -2211,10 +2211,10 @@ describe("CopilotKit Phase 1 — GenUI & AG-UI integration", () => {
       expect(screen.queryByText("Alpha")).toBeNull();
 
       // Chart SVG renders and toggles cleanly to Data table view
-      expect(screen.getByRole("img", { name: "Task Breakdown" })).toBeTruthy();
+      expect(screen.getByRole("group", { name: "Task Breakdown" })).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: "Data" }));
       expect(screen.getByText("10 tasks")).toBeTruthy();
-      expect(screen.queryByRole("img", { name: "Task Breakdown" })).toBeNull();
+      expect(screen.queryByRole("group", { name: "Task Breakdown" })).toBeNull();
 
       // VI/EN follow-up suggestions for viz_table
       const viSug = buildFollowUpSuggestions({

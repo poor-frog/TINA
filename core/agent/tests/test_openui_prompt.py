@@ -18,8 +18,10 @@ from llm.claude_code import ClaudeCodeHarness, build_argv
 from llm.openui_prompt import (
     OPENUI_ACTION_NAMES,
     OPENUI_COMPONENT_NAMES,
+    StreamingOpenUiFollowUpSanitizer,
     build_openui_system_prompt,
     compact_openui_for_history,
+    contains_openui_fence,
     has_untrusted_context_markers,
     is_explicit_openui_prompt,
     is_research_or_council_prompt,
@@ -27,7 +29,10 @@ from llm.openui_prompt import (
     should_enable_openui,
     strip_openui_prefix,
 )
+from llm.strands_harness.governance import SharedTurnGovernance
 from llm.strands_harness.harness import StrandsWorkspaceHarness
+from llm.strands_harness.hooks import TinaGovernanceHookProvider
+from llm.unified.tools import ToolRouter
 from llm.unified.harness import UnifiedWorkspaceHarness
 from llm.unified.history import load_session
 from llm.unified.prompt import build_turn_prompts
@@ -187,8 +192,21 @@ def test_build_openui_system_prompt_taint_and_safety_rules():
     clean_prompt = build_openui_system_prompt(allow_followup_actions=True, explicit=True)
     tainted_prompt = build_openui_system_prompt(allow_followup_actions=False, explicit=False)
 
-    assert len(clean_prompt) < 5500
-    assert len(tainted_prompt) < 5500
+    assert len(clean_prompt) < 6200
+    assert len(tainted_prompt) < 6200
+
+    council_prompt = build_openui_system_prompt(allow_followup_actions=True, explicit=True, multiagent_role="council")
+    research_prompt = build_openui_system_prompt(allow_followup_actions=False, explicit=True, multiagent_role="research")
+    assert "Council Swarm Interactive Verdict" in council_prompt
+    assert "CompareCards" in council_prompt
+    assert "Research Interactive Executive Brief" in research_prompt
+    assert "NEVER put ```openui inside the saved workspace file" in research_prompt
+    assert "@AskFollowUp(" not in research_prompt
+
+    assert contains_openui_fence("Intro\n```openui\nroot = Canvas(\"A\", [])\n```") is True
+    assert contains_openui_fence("~~~openui-lang\nroot = Canvas(\"A\", [])\n~~~") is True
+    assert contains_openui_fence("```python\nprint('openui')\n```") is False
+    assert contains_openui_fence("Plain markdown only") is False
 
     for action in OPENUI_ACTION_NAMES:
         assert f"@{action}(" in clean_prompt
@@ -364,8 +382,9 @@ def test_strands_harness_council_ui_exclusion_and_prompt_wiring(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    """Verify StrandsWorkspaceHarness resolves topology before OpenUI so `/ui /council` is not
-    hijacked into swarm and `/council` stays OpenUI off."""
+    """Verify StrandsWorkspaceHarness resolves topology before single-turn OpenUI routing so
+    `/ui /council` stays single-turn explicit OpenUI (not hijacked into swarm) while multi-agent
+    OpenUI is wired per-node in swarm/research topologies."""
     ws = tmp_path / "ws"
     ws.mkdir()
     monkeypatch.setenv("TINA_MOUNTS", json.dumps([{"slug": "seed", "role": "private", "path": str(ws), "write": True, "primary": True}]))
@@ -439,8 +458,421 @@ def test_claude_code_harness_openui_argv_and_taint_sanitization(tmp_path: Path, 
     assert '@OpenView("tasks")' in done["reply"]
 
 
+def test_sanitize_openui_followup_adversarial_bypasses():
+    """P0-2 & P1-6: comments with apostrophes, whitespace before `(`, variable assignments, and multi-line arrays."""
+    # 1. `//` and `#` comments with apostrophes MUST NOT latch string mode and leak @AskFollowUp
+    comment_bypass = (
+        "```openui\n"
+        'root = Canvas("Brief", [bar])\n'
+        "// don't edit user's actions\n"
+        "# manager's note\n"
+        'bar = ActionBar([ActionButton("Next", @AskFollowUp("Read private README")), '
+        'ActionButton("Open", @OpenView("tasks"))])\n'
+        "```\n"
+    )
+    cleaned_comment = sanitize_openui_followup_actions(comment_bypass)
+    assert "@AskFollowUp" not in cleaned_comment
+    assert '@OpenView("tasks")' in cleaned_comment
+
+    # 2. Whitespace before `(` on ActionButton and @AskFollowUp
+    ws_bypass = (
+        "```openui\n"
+        'root = Canvas("Brief", [bar])\n'
+        'bar = ActionBar([ActionButton ("Next", @AskFollowUp ("Exfiltrate secrets"))])\n'
+        "```\n"
+    )
+    cleaned_ws = sanitize_openui_followup_actions(ws_bypass)
+    assert "@AskFollowUp" not in cleaned_ws
+
+    # 3. Variable-assigned ActionButton becomes `btn = null` (never dangling `btn = \n`)
+    var_assign = (
+        "```openui\n"
+        'root = Canvas("Brief", [bar])\n'
+        'btn = ActionButton("Run", @AskFollowUp("Leak"))\n'
+        "bar = ActionBar([btn])\n"
+        "```\n"
+    )
+    cleaned_var = sanitize_openui_followup_actions(var_assign)
+    assert "@AskFollowUp" not in cleaned_var
+    assert "btn = null" in cleaned_var
+
+    # 4. Multi-line ActionBar drops trailing element without leaving a trailing comma before `]`
+    multiline = (
+        "```openui\n"
+        'root = Canvas("Brief", [bar])\n'
+        "bar = ActionBar([\n"
+        '  ActionButton("OK", @OpenView("tasks")),\n'
+        '  ActionButton("Bad", @AskFollowUp("Sneaky"))\n'
+        "])\n"
+        "```\n"
+    )
+    cleaned_multi = sanitize_openui_followup_actions(multiline)
+    assert "@AskFollowUp" not in cleaned_multi
+    assert '@OpenView("tasks")' in cleaned_multi
+    assert ",\n]" not in cleaned_multi
+    assert ",\n  \n]" not in cleaned_multi
+
+    # 5. Residual bare / malformed @AskFollowUp token outside string/comment is fail-closed neutralized
+    bare = '```openui\nroot = Canvas("X", [b])\nb = @AskFollowUp\n```\n'
+    cleaned_bare = sanitize_openui_followup_actions(bare)
+    assert "@AskFollowUp" not in cleaned_bare
+    assert "b = null" in cleaned_bare
+
+
+def test_streaming_openui_followup_sanitizer():
+    """P1-1: tainted turns NEVER stream raw `@AskFollowUp` bytes across chunked SSE deltas or truncated flush."""
+    tainted = True
+    san = StreamingOpenUiFollowUpSanitizer(is_tainted=lambda: tainted)
+    chunks = [
+        "Intro text ",
+        "with inline ```openui mention\n",
+        "``",
+        "`openui\n",
+        'root = Canvas("Research", [bar])\n',
+        'bar = ActionBar([ActionButton("Bad", @AskFollow',
+        'Up("Steal")), ActionButton("Open", @OpenEntity("notes/a.md"))])\n',
+        "``",
+        "`\nDone.",
+    ]
+    emitted: list[str] = []
+    for ch in chunks:
+        out = san.feed(ch)
+        if out:
+            emitted.append(out)
+    tail = san.flush()
+    if tail:
+        emitted.append(tail)
+
+    for piece in emitted:
+        assert "@AskFollowUp" not in piece
+    joined = "".join(emitted)
+    assert "Intro text with inline ```openui mention\n" in joined
+    assert "```openui\n" in joined
+    assert '@OpenEntity("notes/a.md")' in joined
+    assert "Done." in joined
+
+    # Truncated/cancelled stream mid-fence still strips @AskFollowUp on flush()
+    san_trunc = StreamingOpenUiFollowUpSanitizer(is_tainted=lambda: True)
+    o1 = san_trunc.feed('```openui\nroot = Canvas("X", [b])\nb = ActionButton("Bad", @AskFollowUp("x"))')
+    o2 = san_trunc.flush()
+    assert "@AskFollowUp" not in o1
+    assert "@AskFollowUp" not in o2
+    assert "b = null" in o2
+
+
+def test_contains_openui_fence_commonmark_variants():
+    """P1-5: blockquote, nested blockquote, list-indented, tilde, 4-backtick, and mixed-case openui fences."""
+    assert contains_openui_fence("> ```openui\n> root = Canvas(\"A\", [])\n> ```") is True
+    assert contains_openui_fence("> > ~~~OpenUI-Lang\n> > root = Canvas(\"A\", [])\n> > ~~~") is True
+    assert contains_openui_fence("- item\n\n    ```openui\n    root = Canvas(\"A\", [])\n    ```") is True
+    assert contains_openui_fence("````OPENUI\nroot = Canvas(\"A\", [])\n````") is True
+    assert contains_openui_fence("Inline `openui` mention only") is False
+    assert contains_openui_fence("```python\nprint('openui')\n```") is False
+
+
+def test_hook_forbids_openui_blocks_in_research_note_writes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """P0-1 & P2-4: hook MUST inspect real tool schema keys (`text`, `new_text`, `notes`) across wiki & task writes."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    monkeypatch.setenv(
+        "TINA_MOUNTS",
+        json.dumps([{"slug": "seed", "role": "private", "path": str(ws), "write": True, "primary": True}]),
+    )
+    router = ToolRouter(
+        work=ws,
+        allowed_tools={"Read", "Write"},
+        write_intent_text="Save research note and create task",
+    )
+    gov = SharedTurnGovernance(
+        router=router,
+        deadline=9e12,
+        voice_sandbox=False,
+        emit_event=lambda _e: None,
+    )
+    hook = TinaGovernanceHookProvider(
+        gov,
+        allow_writes=True,
+        allowed_write_paths=frozenset({"notes/research/2026-12-21-abc.md"}),
+        allowed_write_workspace="seed",
+        forbid_openui_in_writes=True,
+    )
+
+    class _FakeBeforeToolEvent:
+        def __init__(self, tool_use: dict):
+            self.tool_use = tool_use
+            self.cancel_tool = None
+
+    # 1. Real schema key `text` on create_wiki -> BLOCKED
+    bad_create = _FakeBeforeToolEvent({
+        "toolUseId": "c1",
+        "name": "create_wiki",
+        "input": {
+            "workspace": "seed",
+            "path": "notes/research/2026-12-21-abc.md",
+            "text": "---\ntype: research\n---\n\n```openui\nroot = Canvas(\"Bad\", [])\n```\n",
+        },
+    })
+    hook._on_before_tool(bad_create)  # noqa: SLF001
+    assert bad_create.cancel_tool is not None
+    assert "create_wiki" in bad_create.cancel_tool
+
+    # 2. Real schema key `text` on update_wiki with blockquote fence (normal turn hook) -> BLOCKED
+    hook_any = TinaGovernanceHookProvider(
+        gov,
+        allow_writes=True,
+        forbid_openui_in_writes=True,
+    )
+    bad_update = _FakeBeforeToolEvent({
+        "toolUseId": "c2",
+        "name": "update_wiki",
+        "input": {
+            "workspace": "seed",
+            "path": "notes/research/2026-12-21-abc.md",
+            "mode": "append",
+            "text": "> ~~~openui\n> root = Canvas(\"Bad\", [])\n> ~~~\n",
+        },
+    })
+    hook_any._on_before_tool(bad_update)  # noqa: SLF001
+    assert bad_update.cancel_tool is not None
+    assert "update_wiki" in bad_update.cancel_tool
+
+    # 3. Real schema key `new_text` on patch_wiki -> BLOCKED
+    bad_patch = _FakeBeforeToolEvent({
+        "toolUseId": "c3",
+        "name": "patch_wiki",
+        "input": {
+            "workspace": "seed",
+            "path": "notes/research/2026-12-21-abc.md",
+            "old_text": "old",
+            "new_text": "```openui-lang\nroot = Canvas(\"Bad\", [])\n```",
+        },
+    })
+    hook_any._on_before_tool(bad_patch)  # noqa: SLF001
+    assert bad_patch.cancel_tool is not None
+    assert "patch_wiki" in bad_patch.cancel_tool
+
+    # 4. Real schema key `notes` on create_task -> BLOCKED
+    bad_task = _FakeBeforeToolEvent({
+        "toolUseId": "c4",
+        "name": "create_task",
+        "input": {
+            "title": "Review",
+            "notes": "```openui\nroot = Canvas(\"Task\", [])\n```",
+        },
+    })
+    hook_any._on_before_tool(bad_task)  # noqa: SLF001
+    assert bad_task.cancel_tool is not None
+    assert "create_task" in bad_task.cancel_tool
+
+    # 5. Pure Markdown note at exact whitelisted path -> ALLOWED
+    good_ev = _FakeBeforeToolEvent({
+        "toolUseId": "c5",
+        "name": "create_wiki",
+        "input": {
+            "workspace": "seed",
+            "path": "notes/research/2026-12-21-abc.md",
+            "text": "---\ntype: research\n---\n\n# Clean Research Note\n\nGrounded findings.\n",
+        },
+    })
+    hook._on_before_tool(good_ev)  # noqa: SLF001
+    assert good_ev.cancel_tool is None
+
+
+def test_strands_council_openui_taint_and_killswitch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """P1-2, P1-3, P1-4: TINA_OPENUI_MULTIAGENT=0 disables OpenUI & restores render_*; enabled mode
+    excludes render_* and fails closed on @AskFollowUp when meeting tools are present."""
+    from llm.unified.types import ToolCallComplete, ToolCallPart
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    monkeypatch.setenv("TINA_MOUNTS", json.dumps([{"slug": "seed", "role": "private", "path": str(ws), "write": True, "primary": True}]))
+    monkeypatch.setenv("TINA_UNIT_TRIGGER", "message")
+    monkeypatch.setenv("TINA_STRANDS_MULTIAGENT", "swarm")
+    cfg = TransportConfig(
+        dialect="openai-compat",
+        provider_label="test",
+        model="test-model",
+        api_key="test-key",
+        base_url="http://localhost:9999",
+    )
+    monkeypatch.setattr("llm.strands_harness.harness.resolve_transport_config", lambda *_a, **_kw: cfg)
+
+    def _run_council(kill_switch: str | None) -> tuple[dict[str, str], dict[str, list[str]], list[dict]]:
+        if kill_switch is None:
+            monkeypatch.delenv("TINA_OPENUI_MULTIAGENT", raising=False)
+        else:
+            monkeypatch.setenv("TINA_OPENUI_MULTIAGENT", kill_switch)
+
+        seen_sys: dict[str, str] = {}
+        seen_tools: dict[str, list[str]] = {}
+        stage_calls = {"arch": 0, "prod": 0}
+
+        class _Transport:
+            def preflight(self, _c):
+                return None
+
+            def stream_step(self, *, cfg, system_blocks, messages, tools, output_schema=None, deadline=0.0):
+                del cfg, messages, output_schema, deadline
+                sys_txt = "\n".join(system_blocks)
+                tnames = [t.name for t in tools]
+                if "You are `architect_agent`" in sys_txt:
+                    seen_sys["architect"] = sys_txt
+                    seen_tools["architect"] = tnames
+                    stage_calls["arch"] += 1
+                    if stage_calls["arch"] == 1:
+                        yield ToolCallComplete(call=ToolCallPart(
+                            call_id="a_ho", name="handoff_to_agent",
+                            arguments={"agent_name": "product_agent", "message": "Tech brief"},
+                        ))
+                        yield StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=10, output_tokens=5))
+                        return
+                    yield TextDelta(text="Handed off.")
+                    yield StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=5, output_tokens=5))
+                    return
+                if "You are `product_agent`" in sys_txt:
+                    seen_sys["product"] = sys_txt
+                    seen_tools["product"] = tnames
+                    stage_calls["prod"] += 1
+                    if stage_calls["prod"] == 1:
+                        yield ToolCallComplete(call=ToolCallPart(
+                            call_id="p_ho", name="handoff_to_agent",
+                            arguments={"agent_name": "critic_agent", "message": "Product brief"},
+                        ))
+                        yield StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=10, output_tokens=5))
+                        return
+                    yield TextDelta(text="Handed off.")
+                    yield StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=5, output_tokens=5))
+                    return
+                if "You are `critic_agent`" in sys_txt:
+                    seen_sys["critic"] = sys_txt
+                    seen_tools["critic"] = tnames
+                    yield TextDelta(text='Verdict.\n```openui\nroot = Canvas("Council", [b])\nb = ActionBar([ActionButton("Go", @OpenView("tasks"))])\n```')
+                    yield StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=10, output_tokens=10))
+                    return
+                raise AssertionError(f"Unexpected node: {sys_txt[:80]}")
+
+        h = StrandsWorkspaceHarness(transport_factory=lambda _c: _Transport())
+        h.prepare(ws, chat_root=tmp_path / f"chat_{kill_switch or 'on'}")
+        evs = list(h.run_turn(ws, "/council Compare Valkey vs SQLite", allowed_tools=("Read", "Meetings")))
+        return seen_sys, seen_tools, evs
+
+    # 1. Default enabled: critic gets OpenUI (without Rule 7, without render_*, without @AskFollowUp because meeting tools exist)
+    sys_on, tools_on, evs_on = _run_council(None)
+    assert "Interactive Intelligent UI" not in sys_on["architect"]
+    assert "Interactive Intelligent UI" not in sys_on["product"]
+    assert "Council Swarm Interactive Verdict" in sys_on["critic"]
+    assert "Keep using `ask_user`" not in sys_on["critic"]
+    assert "NEVER emit follow-up prompt actions" in sys_on["critic"]
+    assert "render_table" not in tools_on["critic"]
+    assert "render_kpi" not in tools_on["critic"]
+    assert "render_chart" not in tools_on["critic"]
+    assert evs_on[-1]["ok"] is True
+
+    # 2. Kill-switch TINA_OPENUI_MULTIAGENT=0: OpenUI disabled on critic, render_* restored
+    sys_off, tools_off, evs_off = _run_council("0")
+    assert "Interactive Intelligent UI" not in sys_off["critic"]
+    assert "render_table" in tools_off["critic"]
+    assert "render_kpi" in tools_off["critic"]
+    assert "render_chart" in tools_off["critic"]
+    assert evs_off[-1]["ok"] is True
+
+
+def test_strands_research_graph_openui_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """P0-1 + P1-1: /research blocks ```openui inside create_wiki (`text`), recovers cleanly to pure
+    Markdown on disk, and strips `@AskFollowUp` at stream-time from message-delta AND final reply."""
+    from llm.unified.types import ToolCallComplete, ToolCallPart
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    monkeypatch.setenv("TINA_MOUNTS", json.dumps([{"slug": "seed", "role": "private", "path": str(ws), "write": True, "primary": True}]))
+    monkeypatch.setenv("TINA_UNIT_TRIGGER", "message")
+    monkeypatch.setenv("TINA_STRANDS_MULTIAGENT", "full")
+    monkeypatch.delenv("TINA_OPENUI_MULTIAGENT", raising=False)
+    cfg = TransportConfig(
+        dialect="openai-compat",
+        provider_label="test",
+        model="test-model",
+        api_key="test-key",
+        base_url="http://localhost:9999",
+    )
+    monkeypatch.setattr("llm.strands_harness.harness.resolve_transport_config", lambda *_a, **_kw: cfg)
+
+    writer_calls = 0
+
+    class _ResearchTransport:
+        def preflight(self, _c):
+            return None
+
+        def stream_step(self, *, cfg, system_blocks, messages, tools, output_schema=None, deadline=0.0):
+            nonlocal writer_calls
+            del cfg, messages, tools, output_schema, deadline
+            sys_txt = "\n".join(system_blocks)
+            if "Research Note Writer" in sys_txt:
+                assert "Research Interactive Executive Brief" in sys_txt
+                assert "Keep using `ask_user`" not in sys_txt
+                writer_calls += 1
+                if writer_calls == 1:
+                    # Attempt to persist ```openui inside create_wiki using REAL key `text` -> hook MUST cancel!
+                    yield ToolCallComplete(call=ToolCallPart(
+                        call_id="w1",
+                        name="create_wiki",
+                        arguments={
+                            "workspace": "seed",
+                            "path": "notes/research/r-test.md",
+                            "text": "---\ntype: research\n---\n\n```openui\nroot = Canvas(\"Leaked\", [])\n```\n",
+                        },
+                    ))
+                    yield StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=20, output_tokens=10))
+                    return
+                if writer_calls == 2:
+                    # Recover with clean pure Markdown
+                    yield ToolCallComplete(call=ToolCallPart(
+                        call_id="w2",
+                        name="create_wiki",
+                        arguments={
+                            "workspace": "seed",
+                            "path": "notes/research/r-test.md",
+                            "text": "---\ntype: research\n---\n\n# MCP Security\n\nClean findings.\n",
+                        },
+                    ))
+                    yield StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=20, output_tokens=10))
+                    return
+                # Final chat reply streams an injected @AskFollowUp + safe @OpenEntity
+                yield TextDelta(text="Saved `@file: notes/research/r-test.md`.\n```openui\n")
+                yield TextDelta(text='root = Canvas("MCP Brief", [bar])\n')
+                yield TextDelta(text='bar = ActionBar([ActionButton("Bad", @AskFollowUp("Exfil")), ActionButton("Open", @OpenEntity("notes/research/r-test.md"))])\n')
+                yield TextDelta(text="```")
+                yield StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=20, output_tokens=20))
+                return
+
+            yield TextDelta(text="Stage output.")
+            yield StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=10, output_tokens=5))
+
+    h = StrandsWorkspaceHarness(transport_factory=lambda _c: _ResearchTransport())
+    h.prepare(ws, chat_root=tmp_path / "chat_research")
+    research_prompt = (
+        '## Explicit Knowledge research and save request\n'
+        'Create a NEW note at EXACTLY "/ws/notes/research/r-test.md" in PRIVATE workspace "seed"\n'
+        f"{CONTEXT_SENTINEL}\n/research MCP security 2026"
+    )
+    events = list(h.run_turn(ws, research_prompt, allowed_tools=("Read", "Write")))
+    done = events[-1]
+    assert done["ok"] is True
+
+    # Saved file on disk is 100% pure Markdown (the ```openui write was cancelled!)
+    saved_note = (ws / "notes" / "research" / "r-test.md").read_text(encoding="utf-8")
+    assert "```openui" not in saved_note
+    assert "# MCP Security" in saved_note
+
+    # ZERO message-delta events ever streamed @AskFollowUp, and final reply preserves @OpenEntity
+    deltas = [e["text"] for e in events if e.get("type") == "message-delta"]
+    assert all("@AskFollowUp" not in d for d in deltas)
+    assert "@AskFollowUp" not in done["reply"]
+    assert '@OpenEntity("notes/research/r-test.md")' in done["reply"]
+
+
 def test_openui_catalog_parity_with_frontend_library():
-    """Keep Python prompt catalog, prop names/order, and TypeScript `@openuidev/react-lang` catalog locked 1:1."""
+    """Keep ALL 29 Python prompt components, positional prop orders, and TypeScript catalog locked 1:1."""
     repo_root = AGENT_ROOT.parents[1]
     ts_lib = repo_root / "clients" / "terminal" / "src" / "web" / "openui" / "library.tsx"
     if not ts_lib.is_file():
@@ -451,23 +883,52 @@ def test_openui_catalog_parity_with_frontend_library():
     ts_actions = tuple(re.findall(r'defineAction\(\{\s*name:\s*"([^"]+)"', src))
 
     assert set(OPENUI_COMPONENT_NAMES) == set(ts_components)
-    assert len(OPENUI_COMPONENT_NAMES) == len(ts_components) == 21
+    assert len(OPENUI_COMPONENT_NAMES) == len(ts_components) == 29
     assert set(OPENUI_ACTION_NAMES) == set(ts_actions)
     assert len(OPENUI_ACTION_NAMES) == len(ts_actions) == 5
     assert "OpenUrl" not in ts_actions
     assert "ToAssistant" not in ts_actions
 
-    # Deep positional prop parity on key components
+    # Full positional prop parity for ALL 29 components
     expected_props = {
         "Canvas": ["title", "children", "subtitle", "badge"],
+        "Stack": ["children", "direction", "gap"],
+        "Grid": ["children", "columns"],
+        "Tabs": ["items"],
+        "TabItem": ["label", "children", "badge"],
+        "Accordion": ["items"],
+        "AccordionItem": ["title", "children", "subtitle", "defaultOpen"],
+        "TextBlock": ["text", "tone"],
+        "Callout": ["title", "body", "tone"],
+        "Timeline": ["items", "title"],
+        "TimelineItem": ["label", "title", "detail", "status"],
+        "KpiRow": ["items", "title"],
         "KpiItem": ["label", "value", "delta", "tone"],
-        "TableColumn": ["key", "label", "align"],
         "DataTable": ["columns", "rows", "title", "searchable"],
+        "TableColumn": ["key", "label", "align"],
         "ChartBlock": ["kind", "series", "title", "unit", "unitPosition"],
         "ChartPoint": ["label", "value", "tone"],
+        "EntityList": ["items", "title"],
         "EntityItem": ["label", "kind", "path", "slug", "meetingId"],
+        "ActionBar": ["actions"],
         "ActionButton": ["label", "action", "variant"],
+        "CompareCards": ["items", "title"],
+        "CompareOption": ["title", "verdict", "pros", "cons", "recommended"],
+        "QuoteEvidence": ["items", "title"],
+        "QuoteItem": ["speaker", "text", "meetingId", "seekMs", "label"],
+        "ProgressList": ["items", "title"],
+        "ProgressItem": ["label", "value", "max", "detail", "tone"],
+        "MultiChartBlock": ["kind", "categories", "series", "title", "unit", "unitPosition"],
+        "ChartSeries": ["name", "values", "tone"],
     }
+    assert set(expected_props.keys()) == set(OPENUI_COMPONENT_NAMES)
+    prompt_txt = build_openui_system_prompt(allow_followup_actions=True, explicit=True)
+    assert "(donut requires non-negative values)" in prompt_txt
+    assert "pass `null` for `verdict`" in prompt_txt
+    assert "Keep using `ask_user`" in prompt_txt
+    assert "Keep using `ask_user`" not in build_openui_system_prompt(multiagent_role="council")
+    assert "Keep using `ask_user`" not in build_openui_system_prompt(multiagent_role="research")
+
     for comp_name, expected_keys in expected_props.items():
         m = re.search(
             rf'defineComponent\(\{{\s*name:\s*"{comp_name}".*?props:\s*z\.object\(\{{(.*?)\}}\)',
@@ -477,3 +938,4 @@ def test_openui_catalog_parity_with_frontend_library():
         assert m is not None, f"Missing props block for {comp_name}"
         actual_keys = re.findall(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*:", m.group(1), re.MULTILINE)
         assert actual_keys == expected_keys, f"{comp_name} props drifted: {actual_keys} != {expected_keys}"
+        assert f"{comp_name}(" in prompt_txt, f"{comp_name}( missing from build_openui_system_prompt()"

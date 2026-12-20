@@ -38,6 +38,7 @@ from llm.citations import render_citations, safe_web_source
 from llm.errors import LLMAuthError, LLMConfigError, LLMError, emit_provider_fallback_marker
 from llm.http_client import StreamingSecretRedactor, redact_secrets, redact_value, runtime_env_secrets
 from llm.openui_prompt import (
+    StreamingOpenUiFollowUpSanitizer,
     has_untrusted_context_markers,
     sanitize_openui_followup_actions,
     should_enable_openui,
@@ -65,6 +66,7 @@ from llm.strands_harness.models import build_retry_strategy, build_strands_model
 from llm.strands_harness.multiagent import (
     SPECIALIST_TOOL_NAMES,
     build_delegation_tools,
+    openui_multiagent_enabled,
     parse_research_request,
     resolve_multiagent_max_tokens,
     resolve_subagent_config,
@@ -457,8 +459,8 @@ class StrandsWorkspaceHarness:
                     track_context_tokens=False,
                 )
 
-            # Resolve topology BEFORE OpenUI routing so `/council`, `/research`, and forced swarm
-            # topologies never receive OpenUI grammar, and stripping `/ui` can never hijack topology.
+            # Resolve topology BEFORE single-turn OpenUI routing so stripping `/ui` can never
+            # hijack `/council` or `/research` topologies (multi-agent OpenUI is wired per-node below).
             with attach_span_exporter(self._span_exporter):
                 routing_decision = select_topology_with_decision(
                     raw_prompt=prompt,
@@ -654,6 +656,7 @@ class StrandsWorkspaceHarness:
                 TinaGovernanceHookProvider(
                     gov,
                     cancel_signal=cancel_signal,
+                    forbid_openui_in_writes=(openui_mode != "off"),
                     prefers_vi=prefers_vi,
                     structured_output=(output_schema is not None),
                 )
@@ -699,8 +702,13 @@ class StrandsWorkspaceHarness:
 
             text_redactor = StreamingSecretRedactor(all_secrets)
             think_redactor = StreamingSecretRedactor(all_secrets)
+            openui_stream_sanitizer = StreamingOpenUiFollowUpSanitizer(
+                is_tainted=lambda: bool(
+                    effective_initial_taint or router.external_taint or topology == "research_graph"
+                )
+            )
 
-            def _push_text_delta(chunk: str) -> None:
+            def _emit_text_delta(chunk: str) -> None:
                 nonlocal needs_paragraph_sep
                 if not chunk:
                     return
@@ -713,6 +721,21 @@ class StrandsWorkspaceHarness:
                     needs_paragraph_sep = False
                 _put_out(("ev", {"type": "message-delta", "text": chunk}))
                 emitted_text_parts.append(chunk)
+
+            def _push_text_delta(chunk: str) -> None:
+                if not chunk:
+                    return
+                sanitized = openui_stream_sanitizer.feed(chunk)
+                if sanitized:
+                    _emit_text_delta(sanitized)
+
+            def _flush_text_stream() -> None:
+                tail_c = text_redactor.flush()
+                if tail_c:
+                    _push_text_delta(tail_c)
+                tail_oui = openui_stream_sanitizer.flush()
+                if tail_oui:
+                    _emit_text_delta(tail_oui)
 
             def _flush_thinking() -> None:
                 nonlocal thinking_buf_len, thinking_last_flush
@@ -837,9 +860,7 @@ class StrandsWorkspaceHarness:
                                 else:
                                     _flush_thinking()
                                 if output_schema is None:
-                                    tail_c = text_redactor.flush()
-                                    if tail_c:
-                                        _push_text_delta(tail_c)
+                                    _flush_text_stream()
                                 has_tool_use = any(
                                     isinstance(b, dict) and "toolUse" in b
                                     for b in (ev["message"].get("content") or [])
@@ -870,9 +891,7 @@ class StrandsWorkspaceHarness:
                 else:
                     _flush_thinking()
                 if output_schema is None:
-                    tail_c = text_redactor.flush()
-                    if tail_c:
-                        _push_text_delta(tail_c)
+                    _flush_text_stream()
                 if gov.cancelled:
                     raise TurnCancelledError("Workspace turn cancelled.")
                 if cancel_signal.is_set() and gov.remaining_sec() <= 0.0:
@@ -906,8 +925,14 @@ class StrandsWorkspaceHarness:
                     if safe_t:
                         _push_thinking_delta(safe_t)
 
+                multiagent_openui_enabled = bool(
+                    openui_multiagent_enabled()
+                    and router.is_interactive
+                    and not voice_sandbox
+                    and output_schema is None
+                )
                 if topology == "research_graph" and research_spec is not None:
-                    await run_research_graph(
+                    research_reply = await run_research_graph(
                         research_spec=research_spec,
                         effective_user=effective_user,
                         prefers_vi=prefers_vi,
@@ -919,6 +944,7 @@ class StrandsWorkspaceHarness:
                         on_thinking_delta=_on_multiagent_thinking,
                         session_id=sid,
                         routing_source=routing_decision.source,
+                        enable_openui=multiagent_openui_enabled,
                     )
                     _flush_multiagent_nova()
                     tail_t = think_redactor.flush()
@@ -926,16 +952,14 @@ class StrandsWorkspaceHarness:
                         _push_thinking_delta(tail_t, force_flush=True)
                     else:
                         _flush_thinking()
-                    tail_c = text_redactor.flush()
-                    if tail_c:
-                        _push_text_delta(tail_c)
-                    raw_final = "".join(emitted_text_parts).strip()
+                    _flush_text_stream()
+                    raw_final = "".join(emitted_text_parts).strip() or (research_reply or "").strip()
                     final_reply = strip_thinking(raw_final) if "<thinking>" in raw_final else raw_final
                     gov.flush_step(final_reply)
                     return final_reply
 
                 if topology == "swarm":
-                    await run_council_swarm(
+                    swarm_reply = await run_council_swarm(
                         effective_user=effective_user,
                         prefers_vi=prefers_vi,
                         gov=gov,
@@ -946,6 +970,8 @@ class StrandsWorkspaceHarness:
                         on_thinking_delta=_on_multiagent_thinking,
                         session_id=sid,
                         routing_source=routing_decision.source,
+                        enable_openui=multiagent_openui_enabled,
+                        allow_followup_actions=not effective_initial_taint,
                     )
                     _flush_multiagent_nova()
                     tail_t = think_redactor.flush()
@@ -953,10 +979,8 @@ class StrandsWorkspaceHarness:
                         _push_thinking_delta(tail_t, force_flush=True)
                     else:
                         _flush_thinking()
-                    tail_c = text_redactor.flush()
-                    if tail_c:
-                        _push_text_delta(tail_c)
-                    raw_final = "".join(emitted_text_parts).strip()
+                    _flush_text_stream()
+                    raw_final = "".join(emitted_text_parts).strip() or (swarm_reply or "").strip()
                     final_reply = strip_thinking(raw_final) if "<thinking>" in raw_final else raw_final
                     gov.flush_step(final_reply)
                     return final_reply
@@ -1112,7 +1136,7 @@ class StrandsWorkspaceHarness:
             final_reply = redact_secrets(final_reply, all_secrets)
             if output_schema is None:
                 final_reply = sanitize_assistant_markdown(final_reply)
-                if effective_initial_taint or router.external_taint:
+                if effective_initial_taint or router.external_taint or topology == "research_graph":
                     final_reply = sanitize_openui_followup_actions(final_reply)
             if redacted_sources and output_schema is None:
                 rendered = render_citations(final_reply, redacted_sources)

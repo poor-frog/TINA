@@ -50,8 +50,8 @@ describe("Intelligent UI Stage 1 — OpenUI catalog, devtools kill-switch & pars
     expect(g[Symbol.for("openui.devtools.autoMount")]).toBe(true);
   });
 
-  it("registers exact 21 components and 5 safe actions (never @OpenUrl / @ToAssistant)", () => {
-    expect(TINA_OPENUI_COMPONENT_NAMES).toHaveLength(21);
+  it("registers exact 29 components and 5 safe actions (never @OpenUrl / @ToAssistant)", () => {
+    expect(TINA_OPENUI_COMPONENT_NAMES).toHaveLength(29);
     expect(TINA_OPENUI_ACTION_NAMES).toEqual([
       "OpenEntity",
       "OpenMeeting",
@@ -471,7 +471,7 @@ describe("Intelligent UI Stage 1 — Security hardening (DoS, Action bundling, p
     expect(onSubmitReply).not.toHaveBeenCalled();
 
     // Copy button copies clean Markdown without raw OpenUI DSL
-    fireEvent.click(screen.getByRole("button", { name: /Copy/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
     await waitFor(() => expect(writeText).toHaveBeenCalled());
     const copiedStr = String(writeText.mock.calls[0]?.[0] ?? "");
     expect(copiedStr).toContain("### Brief");

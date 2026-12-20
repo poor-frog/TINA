@@ -56,6 +56,9 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   isStreaming = false,
   interactive = true,
   allowFollowUp = true,
+  canSave = false,
+  saveSlug,
+  onCanvasSaved,
   onFollowUp,
 }: {
   children: string;
@@ -65,14 +68,26 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   isStreaming?: boolean;
   interactive?: boolean;
   allowFollowUp?: boolean;
+  canSave?: boolean;
+  saveSlug?: string;
+  onCanvasSaved?: (path: string) => void;
   onFollowUp?: (prompt: string) => void | boolean | Promise<boolean | void>;
 }) {
   const onFollowUpRef = useRef(onFollowUp);
   onFollowUpRef.current = onFollowUp;
   const hasFollowUp = typeof onFollowUp === "function";
 
+  const onCanvasSavedRef = useRef(onCanvasSaved);
+  onCanvasSavedRef.current = onCanvasSaved;
+  const hasCanvasSaved = typeof onCanvasSaved === "function";
+
   const stableFollowUp = useCallback(
     (prompt: string) => onFollowUpRef.current?.(prompt),
+    [],
+  );
+
+  const stableCanvasSaved = useCallback(
+    (path: string) => onCanvasSavedRef.current?.(path),
     [],
   );
 
@@ -92,11 +107,25 @@ export const ChatMarkdown = memo(function ChatMarkdown({
           isStreaming={isStreaming}
           interactive={interactive}
           allowFollowUp={allowFollowUp}
+          canSave={canSave}
+          saveSlug={saveSlug}
+          onCanvasSaved={hasCanvasSaved ? stableCanvasSaved : undefined}
           onFollowUp={hasFollowUp ? stableFollowUp : undefined}
         />
       );
     },
-    [allowFollowUp, hasFollowUp, interactive, isStreaming, openUiOrdinals, stableFollowUp],
+    [
+      allowFollowUp,
+      canSave,
+      hasCanvasSaved,
+      hasFollowUp,
+      interactive,
+      isStreaming,
+      openUiOrdinals,
+      saveSlug,
+      stableCanvasSaved,
+      stableFollowUp,
+    ],
   );
 
   return (
@@ -104,6 +133,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
       style={style}
       sources={sources}
       hideWebSourcesBlock={hideWebSourcesBlock}
+      streaming={isStreaming}
       renderCodeBlock={renderCodeBlock}
     >
       {children}

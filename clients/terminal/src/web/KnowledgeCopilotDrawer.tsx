@@ -1571,6 +1571,9 @@ export function KnowledgeCopilotDrawer({
                           isStreaming={isStreamingThis}
                           interactive={!busy}
                           allowFollowUp={idx === messages.length - 1}
+                          canSave={!busy && !isReadOnly}
+                          saveSlug={slug && slug !== "_global" ? slug : undefined}
+                          onCanvasSaved={onWorkspaceMutated}
                           onFollowUp={handleOpenUiFollowUp}
                         >
                           {m.text}

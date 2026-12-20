@@ -36,6 +36,7 @@ from strands.types.exceptions import EventLoopException, ModelNetworkException, 
 
 from llm.errors import LLMAuthError, LLMError
 from llm.http_client import redact_secrets
+from llm.openui_prompt import build_openui_system_prompt
 from llm.strands_harness.context import build_specialist_context_manager
 from llm.strands_harness.executor import TinaHybridToolExecutor
 from llm.strands_harness.governance import SharedTurnGovernance, TurnBudgetExceeded, TurnCancelledError
@@ -360,6 +361,7 @@ async def run_research_graph(
     on_thinking_delta: Callable[[str], None],
     session_id: Optional[str] = None,
     routing_source: str = "",
+    enable_openui: bool = False,
 ) -> str:
     """Execute TINA's 5-node Deep Research Graph and return the final user-visible reply."""
     available = set(gov.router.tool_names)
@@ -553,14 +555,25 @@ async def run_research_graph(
     writer_sys = (
         "You are TINA's Research Note Writer.\n"
         f"Write in {lang_hint}.\n"
-        f"Create ONE NEW Markdown research note at workspace={json.dumps(research_spec.workspace_slug)}, "
+        f"Create ONE NEW pure Markdown research note at workspace={json.dumps(research_spec.workspace_slug)}, "
         f"path={json.dumps(research_spec.destination_rel)} using create_wiki.\n"
         f"Include frontmatter `type: research` and `created_at: {research_spec.created_at or 'UTC'}`.\n"
         "Include: concise summary, key findings tied to sources, limitations/uncertainties, and the verified source table.\n"
+        "NEVER include ```openui blocks inside the saved file passed to create_wiki.\n"
         "After create_wiki succeeds, call read_wiki on that exact path to verify it was saved, "
         f"then write a concise final response to the user citing `@file: {research_spec.destination_rel}`.\n"
         "Never attempt to modify or overwrite any other file."
     )
+    if enable_openui:
+        writer_sys = (
+            writer_sys
+            + "\n\n"
+            + build_openui_system_prompt(
+                allow_followup_actions=False,
+                explicit=True,
+                multiagent_role="research",
+            )
+        )
     writer_agent = Agent(
         name="note_writer",
         model=primary_model_builder([writer_sys]),
@@ -575,6 +588,7 @@ async def run_research_graph(
                 allow_writes=True,
                 allowed_write_paths=frozenset({research_spec.destination_rel}),
                 allowed_write_workspace=research_spec.workspace_slug,
+                forbid_openui_in_writes=True,
                 call_id_prefix="note_writer:",
                 record_in_history=False,
             )

@@ -63,6 +63,8 @@
   font-weight: 600;
   color: var(--tw-text, var(--t1));
   line-height: 1.35;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .canvasSubtitle {
@@ -658,6 +660,404 @@
   line-height: 1;
 }
 
+/* ── Stage 2A: Canvas Header Toolbar & CSV Export ─────────────────────────── */
+.canvasToolbar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.toolIconBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--oui-border-soft);
+  background: transparent;
+  color: var(--tw-text-2, var(--t2));
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.toolIconBtn:hover:not(:disabled) {
+  color: var(--tw-text, var(--t1));
+  border-color: var(--oui-border);
+  background: var(--oui-surface-soft);
+}
+
+.toolIconBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.toolIconBtn:focus-visible {
+  outline: 2px solid var(--oui-accent);
+  outline-offset: 1px;
+}
+
+.tableBarActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* ── Stage 2A: CompareCards ───────────────────────────────────────────────── */
+.compareGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 10px;
+}
+
+@container (max-width: 460px) {
+  .compareGrid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.compareCard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--oui-border-soft);
+  background: var(--oui-surface-soft);
+  min-width: 0;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.toolIconBtnActive {
+  border-color: var(--oui-accent-border);
+  background: var(--oui-accent-soft);
+  color: var(--oui-accent);
+}
+
+.compareCardRec {
+  border-color: var(--oui-accent-border);
+  background: color-mix(in srgb, var(--oui-accent-soft) 55%, var(--oui-bg));
+}
+
+.compareHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.compareTitle {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--tw-text, var(--t1));
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.compareVerdict {
+  font-size: 12px;
+  color: var(--tw-text-2, var(--t2));
+  line-height: 1.45;
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.compareList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--tw-text-2, var(--t2));
+}
+
+.comparePro,
+.compareCon {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.compareProMark {
+  color: var(--oui-accent);
+  font-weight: 700;
+  flex: 0 0 auto;
+}
+
+.compareConMark {
+  color: var(--oui-danger);
+  font-weight: 700;
+  flex: 0 0 auto;
+}
+
+/* ── Stage 2A: QuoteEvidence ──────────────────────────────────────────────── */
+.quoteList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.quoteRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--oui-border-soft);
+  background: var(--oui-surface-soft);
+}
+
+.quoteAvatar {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 650;
+  background: var(--oui-accent-soft);
+  color: var(--oui-accent);
+  border: 1px solid var(--oui-accent-border);
+}
+
+.quoteBody {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.quoteMeta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.quoteSpeaker {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--tw-text, var(--t1));
+}
+
+.quoteLabel {
+  font-size: 11px;
+  color: var(--tw-text-3, var(--t3));
+}
+
+.quoteText {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--tw-text-2, var(--t2));
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.quotePlayBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--oui-accent-border);
+  background: var(--oui-accent-soft);
+  color: var(--oui-accent);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  flex: 0 0 auto;
+  cursor: pointer;
+}
+
+.quotePlayBtn:hover {
+  background: color-mix(in srgb, var(--oui-accent) 22%, transparent);
+}
+
+.quotePlayBtn:focus-visible {
+  outline: 2px solid var(--oui-accent);
+  outline-offset: 2px;
+}
+
+/* ── Stage 2A: ProgressList ───────────────────────────────────────────────── */
+.progressList {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.progressRow {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.progressHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.progressLabel {
+  font-weight: 550;
+  color: var(--tw-text, var(--t1));
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.progressStat {
+  font-size: 11.5px;
+  color: var(--tw-text-2, var(--t2));
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.progressTrack {
+  height: 7px;
+  border-radius: 999px;
+  background: var(--oui-surface-soft);
+  border: 1px solid var(--oui-border-soft);
+  overflow: hidden;
+}
+
+.progressFill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--oui-accent);
+  transition: width 180ms ease;
+}
+
+.progressFillDefault {
+  background: var(--tw-text-2, var(--t2, currentColor));
+}
+
+.progressFillInfo {
+  background: var(--oui-info);
+}
+
+.progressFillWarn {
+  background: var(--oui-warn);
+}
+
+.progressFillDanger {
+  background: var(--oui-danger);
+}
+
+.progressDetail {
+  font-size: 11.5px;
+  color: var(--tw-text-3, var(--t3));
+}
+
+/* ── Stage 2A: Fullscreen Expand Modal ────────────────────────────────────── */
+.modalBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 115;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: color-mix(in srgb, var(--tw-bg, oklch(8% 0 0)) 74%, transparent);
+  backdrop-filter: blur(4px);
+}
+
+@media (max-width: 520px) {
+  .modalBackdrop {
+    padding: 10px;
+  }
+}
+
+.modalDialog {
+  --oui-bg: var(--tw-card, var(--panel, oklch(16.5% 0.005 285)));
+  --oui-surface: color-mix(in srgb, var(--tw-chrome, var(--panel2, oklch(19.5% 0.006 285))) 72%, transparent);
+  --oui-surface-soft: color-mix(in srgb, var(--tw-text, var(--t1, currentColor)) 4%, transparent);
+  --oui-border: var(--tw-line, var(--line, oklch(24% 0.004 285)));
+  --oui-border-soft: var(--tw-line-soft, var(--line, oklch(21% 0.004 285)));
+  --oui-accent: var(--tw-mint-bright, var(--accent, currentColor));
+  --oui-accent-soft: color-mix(in srgb, var(--tw-mint-bright, var(--accent, currentColor)) 14%, transparent);
+  --oui-accent-border: color-mix(in srgb, var(--tw-mint-bright, var(--accent, currentColor)) 32%, transparent);
+  --oui-info: var(--blue, var(--tw-mint-bright, currentColor));
+  --oui-info-soft: color-mix(in srgb, var(--blue, var(--accent, currentColor)) 13%, transparent);
+  --oui-warn: var(--warn, var(--gc-warn, currentColor));
+  --oui-warn-soft: color-mix(in srgb, var(--warn, var(--gc-warn, currentColor)) 13%, transparent);
+  --oui-danger: var(--danger, var(--red, currentColor));
+  --oui-danger-soft: color-mix(in srgb, var(--danger, var(--red, currentColor)) 13%, transparent);
+  --oui-shadow: 0 12px 36px color-mix(in srgb, var(--tw-bg, oklch(8% 0 0)) 46%, transparent);
+
+  width: min(1080px, 94vw);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: 14px;
+  border: 1px solid var(--oui-border);
+  background: var(--oui-bg);
+  box-shadow: var(--oui-shadow);
+  overflow: hidden;
+  container-type: inline-size;
+}
+
+.modalTopBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--oui-border-soft);
+  background: var(--oui-surface);
+}
+
+.modalTitle {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--tw-text, var(--t1));
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.modalContent {
+  padding: 14px;
+  overflow: auto;
+  flex: 1 1 auto;
+}
+
+.fallbackActions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.fallbackBtnPrimary {
+  border-color: var(--oui-accent-border);
+  background: var(--oui-accent-soft);
+  color: var(--oui-accent);
+}
+
 .fallback {
   display: flex;
   flex-direction: column;
@@ -674,6 +1074,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
@@ -685,6 +1086,11 @@
   color: var(--tw-text-2, var(--t2));
   font-size: 11.5px;
   cursor: pointer;
+}
+
+.fallbackBtn:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 .fallbackPre {

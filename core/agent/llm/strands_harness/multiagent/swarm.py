@@ -12,6 +12,7 @@ from strands.types.exceptions import EventLoopException, ModelNetworkException, 
 
 from llm.errors import LLMAuthError, LLMError
 from llm.http_client import redact_secrets
+from llm.openui_prompt import build_openui_system_prompt
 from llm.strands_harness.executor import TinaHybridToolExecutor
 from llm.strands_harness.governance import SharedTurnGovernance, TurnBudgetExceeded, TurnCancelledError
 from llm.strands_harness.hooks import TinaGovernanceHookProvider
@@ -36,6 +37,8 @@ async def run_council_swarm(
     on_thinking_delta: Callable[[str], None],
     session_id: Optional[str] = None,
     routing_source: str = "",
+    enable_openui: bool = False,
+    allow_followup_actions: bool = True,
 ) -> str:
     """Run a bounded read-only 3-specialist Strands ``Swarm`` (architect ↔ product ↔ critic)."""
     available = set(gov.router.tool_names)
@@ -56,19 +59,24 @@ async def run_council_swarm(
         n for n in (*MEETING_ANALYST_TOOLS, "list_tasks", "list_routines", "read_wiki", "search_wiki", "calculate", "current_datetime")
         if n in available
     ))
-    critic_tools = list(dict.fromkeys(
-        n
-        for n in (
-            *WIKI_RESEARCHER_TOOLS,
-            *MEETING_ANALYST_TOOLS,
-            "calculate",
-            "current_datetime",
-            "render_kpi",
-            "render_table",
-            "render_chart",
-        )
-        if n in available
-    ))
+    critic_base_names = (
+        *WIKI_RESEARCHER_TOOLS,
+        *MEETING_ANALYST_TOOLS,
+        "calculate",
+        "current_datetime",
+        *(() if enable_openui else ("render_kpi", "render_table", "render_chart")),
+    )
+    critic_tools = list(dict.fromkeys(n for n in critic_base_names if n in available))
+    # Fail closed on `@AskFollowUp` whenever meeting-transcript tools are available in the swarm,
+    # because product_agent or critic_agent can read external meeting transcripts mid-turn after
+    # critic_agent's system prompt is already built.
+    has_tainting_tools = bool(
+        set(prod_tools).intersection(MEETING_ANALYST_TOOLS)
+        or set(critic_tools).intersection(MEETING_ANALYST_TOOLS)
+    )
+    effective_allow_followup = bool(
+        allow_followup_actions and not gov.router.external_taint and not has_tainting_tools
+    )
 
     arch_sys = (
         "You are `architect_agent` (Role 1 of 3 — Technical Architect) in TINA's read-only Council Swarm.\n"
@@ -93,6 +101,11 @@ async def run_council_swarm(
         "- You MUST finish your turn by calling `handoff_to_agent` with `agent_name='critic_agent'` and passing BOTH "
         "positions and their key disagreements in `message` so `critic_agent` can audit risks and write the final verdict."
     )
+    critic_viz_guidance = (
+        ""
+        if enable_openui
+        else "When comparing structured trade-offs or metrics, you may use `render_table`, `render_kpi`, or `render_chart`.\n"
+    )
     critic_sys = (
         "You are `critic_agent` (Role 3 of 3 — Adversarial Critic & Final Synthesizer) in TINA's read-only Council Swarm.\n"
         f"Enabled workspaces: {mount_slugs}. Answer in {lang_hint}.\n"
@@ -100,12 +113,22 @@ async def run_council_swarm(
         "Audit BOTH `architect_agent` and `product_agent` rigorously: expose contradictions, hidden operational/security "
         "risks, missing evidence, and blind spots (verify with read-only tools if needed, preserving exact `@file:` paths "
         "and `meeting_id`s).\n"
-        "When comparing structured trade-offs or metrics, you may use `render_table`, `render_kpi`, or `render_chart`.\n"
+        f"{critic_viz_guidance}"
         "MANDATORY PROTOCOL:\n"
         "- DO NOT hand off further (`handoff_to_agent` is not needed here).\n"
         "- Write a clear, decisive final council response covering: (1) Technical vs Product Debate Highlights, "
         "(2) Key Risks & Counterarguments, and (3) Final Recommendation & Concrete Next Steps."
     )
+    if enable_openui:
+        critic_sys = (
+            critic_sys
+            + "\n\n"
+            + build_openui_system_prompt(
+                allow_followup_actions=effective_allow_followup,
+                explicit=True,
+                multiagent_role="council",
+            )
+        )
 
     architect_agent = Agent(
         name="architect_agent",
@@ -216,6 +239,8 @@ async def run_council_swarm(
                 node_chunks[node_id] = []
                 if node_id == "critic_agent":
                     critic_handed_off = False
+                    if critic_streamed_chunks:
+                        critic_needs_sep = True
                 gov.emit_event({
                     "type": "tool-call",
                     "tool": f"agent_{node_id}",

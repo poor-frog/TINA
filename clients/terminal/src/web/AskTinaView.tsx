@@ -1581,6 +1581,14 @@ export function AskTinaView({
     void toggleMic();
   }, [toggleMic]);
 
+  const refreshWorkspaceDocsAfterSave = useCallback(() => {
+    void listWorkspaceTree()
+      .then((files) => {
+        if (Array.isArray(files)) setWorkspaceDocs(files);
+      })
+      .catch(() => undefined);
+  }, []);
+
   const handleOpenUiFollowUp = useCallback(
     (p: string) => sendMessage(p, undefined, undefined, { literal: true }),
     [sendMessage],
@@ -2692,6 +2700,8 @@ export function AskTinaView({
                               isStreaming={isStreamingThis}
                               interactive={!busy && !uploading && !historyLoading}
                               allowFollowUp={isLatest}
+                              canSave={!busy && !uploading && !historyLoading}
+                              onCanvasSaved={refreshWorkspaceDocsAfterSave}
                               onFollowUp={handleOpenUiFollowUp}
                             >
                               {msg.text}

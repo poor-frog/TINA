@@ -2289,6 +2289,7 @@ export function MeetingSidePanel({
                                   isStreaming={isStreamingThis}
                                   interactive={!busy && !meetingsOnly}
                                   allowFollowUp={idx === messages.length - 1}
+                                  canSave={!busy && !meetingsOnly}
                                   onFollowUp={handleOpenUiFollowUp}
                                 >
                                   {msg.text}

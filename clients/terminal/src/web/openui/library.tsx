@@ -17,7 +17,9 @@ import type { UiVizChartPayload, UiVizChartTone, UiVizKpiPayload } from "../../s
 import { WebIcon } from "../Icons";
 import { ChartCard, KpiGridCard } from "../VizCards";
 import {
+  dataTableToCsv,
   isDestructiveFollowUpPrompt,
+  safeCsvFilename,
   safeText,
   validateOpenUiEntityTarget,
   validateOpenUiMeetingTarget,
@@ -28,8 +30,15 @@ import styles from "./openui.module.css";
 export interface TinaOpenUiRuntimeContextValue {
   interactive: boolean;
   allowFollowUp: boolean;
+  canSave?: boolean;
+  isExpanded?: boolean;
+  copyCanvasState?: "idle" | "copied";
+  saveCanvasState?: "idle" | "saving" | "saved";
   onEntityClick?: (path: string, slug?: string) => void;
-  onMeetingClick?: (meetingId: number, seekMs?: number) => void;
+  onMeetingClick?: (meetingId: number, seekMs?: number, autoPlay?: boolean) => void;
+  onCopyCanvas?: () => void;
+  onSaveCanvas?: () => void;
+  onExpandCanvas?: (triggerEl: HTMLButtonElement | null) => void;
 }
 
 export const TinaOpenUiRuntimeContext = createContext<TinaOpenUiRuntimeContextValue>({
@@ -89,6 +98,21 @@ const ALLOWED_ACTION_NAME_SET = new Set([
 ]);
 
 const FORBIDDEN_COL_KEYS = new Set(["__proto__", "constructor", "prototype", "toString", "valueOf", "hasOwnProperty"]);
+const MAX_CHART_VALUE_ABS = 1e12;
+
+/** Strict numeric parser rejecting empty/blank strings (`""`), NaN, Infinity, and > 1e12 SVG overflow magnitudes. */
+function parseStrictFiniteNum(raw: unknown): number | null {
+  if (typeof raw === "number") {
+    return Number.isFinite(raw) && Math.abs(raw) <= MAX_CHART_VALUE_ABS ? raw : null;
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    const num = Number(trimmed);
+    return Number.isFinite(num) && Math.abs(num) <= MAX_CHART_VALUE_ABS ? num : null;
+  }
+  return null;
+}
 
 type KpiInputTone = "default" | "accent" | "info" | "warn" | "danger" | "positive" | "negative" | "neutral";
 
@@ -389,24 +413,63 @@ function DataTableView({
 
   const emptyMessage = query.trim() ? "No matching rows." : "No rows.";
 
+  const handleExportCsv = () => {
+    if (
+      typeof document === "undefined" ||
+      typeof URL === "undefined" ||
+      typeof URL.createObjectURL !== "function" ||
+      filtered.length === 0
+    ) {
+      return;
+    }
+    const csv = dataTableToCsv(columns, filtered);
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = safeCsvFilename(title);
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    if (typeof window !== "undefined") {
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+    } else {
+      URL.revokeObjectURL(url);
+    }
+  };
+
   return (
     <div className={styles.tableBox} data-testid="openui-data-table">
-      {(title || searchable) && (
+      {(title || searchable || filtered.length > 0) && (
         <div className={styles.tableBar}>
           <span className={styles.tableTitle}>{title || "Table"}</span>
-          {searchable && (
-            <label className={styles.tableSearch}>
-              <WebIcon name="search" size={12} />
-              <input
-                type="search"
-                className={styles.tableSearchInput}
-                value={query}
-                placeholder="Filter rows…"
-                aria-label={`Filter ${title || "table"}`}
-                onChange={(e) => setQuery(e.target.value)}
-              />
-            </label>
-          )}
+          <div className={styles.tableBarActions}>
+            {searchable && (
+              <label className={styles.tableSearch}>
+                <WebIcon name="search" size={12} />
+                <input
+                  type="search"
+                  className={styles.tableSearchInput}
+                  value={query}
+                  placeholder="Filter rows…"
+                  aria-label={`Filter ${title || "table"}`}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+              </label>
+            )}
+            {filtered.length > 0 && (
+              <button
+                type="button"
+                className={styles.toolIconBtn}
+                aria-label={`Export ${title || "table"} as CSV`}
+                title="Export CSV"
+                onClick={handleExportCsv}
+              >
+                <WebIcon name="download" size={11} />
+                <span>CSV</span>
+              </button>
+            )}
+          </div>
         </div>
       )}
       <div className={styles.tableScroll}>
@@ -561,8 +624,8 @@ const ChartBlock = defineComponent({
     for (const node of rawSeries) {
       const p = (node?.props ?? {}) as Record<string, unknown>;
       const label = safeText(p.label, 48).trim();
-      const rawVal = typeof p.value === "number" ? p.value : typeof p.value === "string" ? Number(p.value.trim()) : NaN;
-      if (!label || !Number.isFinite(rawVal)) continue;
+      const rawVal = parseStrictFiniteNum(p.value);
+      if (!label || rawVal === null) continue;
       const tone = typeof p.tone === "string" && VALID_CHART_TONES.has(p.tone as UiVizChartTone)
         ? (p.tone as UiVizChartTone)
         : undefined;
@@ -757,6 +820,344 @@ const ActionBar = defineComponent({
   },
 });
 
+/* ── Stage 2A Domain & Multi-Series Components ────────────────────────────── */
+const CompareOption = defineComponent({
+  name: "CompareOption",
+  description: "Single option card inside CompareCards.",
+  props: z.object({
+    title: z.string(),
+    verdict: z.string().nullable().optional(),
+    pros: z.array(z.string()),
+    cons: z.array(z.string()),
+    recommended: z.boolean().nullable().optional(),
+  }),
+  component: () => null,
+});
+
+const CompareCards = defineComponent({
+  name: "CompareCards",
+  description: "Side-by-side comparison of 2 to 3 options with pros, cons, and optional recommendation.",
+  props: z.object({
+    items: z.array(CompareOption.ref),
+    title: z.string().nullable().optional(),
+  }),
+  component: ({ props }) => {
+    const rawItems = Array.isArray(props.items) ? props.items.slice(0, 3) : [];
+    const items = rawItems
+      .map((node) => {
+        const p = (node?.props ?? {}) as Record<string, unknown>;
+        const title = safeText(p.title, 100).trim();
+        if (!title) return null;
+        const verdict = safeText(p.verdict, 240).trim();
+        const pros = Array.isArray(p.pros)
+          ? p.pros.slice(0, 6).map((x) => safeText(x, 180).trim()).filter(Boolean)
+          : [];
+        const cons = Array.isArray(p.cons)
+          ? p.cons.slice(0, 6).map((x) => safeText(x, 180).trim()).filter(Boolean)
+          : [];
+        return { title, verdict, pros, cons, recommended: p.recommended === true };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+    if (items.length === 0) return null;
+    const sectionTitle = safeText(props.title, 120).trim();
+    return (
+      <div className={styles.sectionWrap} data-testid="openui-compare-cards">
+        {sectionTitle && <span className={styles.sectionLabel}>{sectionTitle}</span>}
+        <div className={styles.compareGrid}>
+          {items.map((opt, idx) => (
+            <article
+              key={`${opt.title}-${idx}`}
+              className={`${styles.compareCard} ${opt.recommended ? styles.compareCardRec : ""}`}
+            >
+              <div className={styles.compareHead}>
+                <span className={styles.compareTitle}>{opt.title}</span>
+                {opt.recommended && <span className={styles.badge}>Recommended</span>}
+              </div>
+              {opt.verdict && <p className={styles.compareVerdict}>{opt.verdict}</p>}
+              {opt.pros.length > 0 && (
+                <ul className={styles.compareList} aria-label="Pros">
+                  {opt.pros.map((pro, pIdx) => (
+                    <li key={`p-${pIdx}`} className={styles.comparePro}>
+                      <span className={styles.compareProMark} aria-hidden="true">+</span>
+                      <span className={styles.srOnly}>Pro: </span>
+                      <span>{pro}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {opt.cons.length > 0 && (
+                <ul className={styles.compareList} aria-label="Cons">
+                  {opt.cons.map((con, cIdx) => (
+                    <li key={`c-${cIdx}`} className={styles.compareCon}>
+                      <span className={styles.compareConMark} aria-hidden="true">−</span>
+                      <span className={styles.srOnly}>Con: </span>
+                      <span>{con}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </article>
+          ))}
+        </div>
+      </div>
+    );
+  },
+});
+
+function formatQuoteTime(seekMs?: number): string {
+  if (typeof seekMs !== "number" || !Number.isFinite(seekMs) || seekMs < 0) return "";
+  const totalSec = Math.floor(seekMs / 1000);
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (hrs > 0) {
+    return `${hrs}:${mins.toString().padStart(2, "0")}:${secs.toString().padStart(2, "0")}`;
+  }
+  return `${mins}:${secs.toString().padStart(2, "0")}`;
+}
+
+const QuoteItem = defineComponent({
+  name: "QuoteItem",
+  description: "Single grounded meeting transcript quote with speaker and optional timestamp seek.",
+  props: z.object({
+    speaker: z.string(),
+    text: z.string(),
+    meetingId: z.number(),
+    seekMs: z.number().nullable().optional(),
+    label: z.string().nullable().optional(),
+  }),
+  component: () => null,
+});
+
+const QuoteEvidence = defineComponent({
+  name: "QuoteEvidence",
+  description: "List of grounded meeting quotes with one-click jump to meeting timestamp.",
+  props: z.object({
+    items: z.array(QuoteItem.ref),
+    title: z.string().nullable().optional(),
+  }),
+  component: ({ props }) => {
+    const rt = useContext(TinaOpenUiRuntimeContext);
+    const rawItems = Array.isArray(props.items) ? props.items.slice(0, 10) : [];
+    const items = rawItems
+      .map((node) => {
+        const p = (node?.props ?? {}) as Record<string, unknown>;
+        const speaker = safeText(p.speaker, 80).trim() || "Speaker";
+        const text = safeText(p.text, 400).trim();
+        if (!text) return null;
+        const label = safeText(p.label, 80).trim();
+        const normalizedSeek =
+          typeof p.seekMs === "number" && Number.isFinite(p.seekMs) ? Math.round(p.seekMs) : p.seekMs;
+        const target = validateOpenUiMeetingTarget(p.meetingId, normalizedSeek);
+        return { speaker, text, label, target };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+    if (items.length === 0) return null;
+    const sectionTitle = safeText(props.title, 120).trim();
+    return (
+      <div className={styles.sectionWrap} data-testid="openui-quote-evidence">
+        {sectionTitle && <span className={styles.sectionLabel}>{sectionTitle}</span>}
+        <div className={styles.quoteList}>
+          {items.map((q, idx) => {
+            const initial = Array.from(q.speaker)[0]?.toUpperCase() || "?";
+            const ts = formatQuoteTime(q.target?.seekMs);
+            return (
+              <div key={`${q.speaker}-${idx}`} className={styles.quoteRow}>
+                <span className={styles.quoteAvatar} aria-hidden="true">{initial}</span>
+                <div className={styles.quoteBody}>
+                  <div className={styles.quoteMeta}>
+                    <span className={styles.quoteSpeaker}>{q.speaker}</span>
+                    {q.label && <span className={styles.quoteLabel}>{q.label}</span>}
+                  </div>
+                  <p className={styles.quoteText}>“{q.text}”</p>
+                </div>
+                {q.target && rt.onMeetingClick && (
+                  <button
+                    type="button"
+                    className={styles.quotePlayBtn}
+                    aria-label={`Jump to meeting #${q.target.meetingId}${ts ? ` at ${ts}` : ""}`}
+                    onClick={() => rt.onMeetingClick?.(q.target!.meetingId, q.target!.seekMs, true)}
+                  >
+                    <WebIcon name="play" size={9} />
+                    <span>{ts || `#${q.target.meetingId}`}</span>
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  },
+});
+
+const ProgressItem = defineComponent({
+  name: "ProgressItem",
+  description: "Single horizontal progress bar entry inside ProgressList.",
+  props: z.object({
+    label: z.string(),
+    value: z.union([z.number(), z.string()]),
+    max: z.union([z.number(), z.string()]).nullable().optional(),
+    detail: z.string().nullable().optional(),
+    tone: z.enum(["default", "accent", "info", "warn", "danger"]).nullable().optional(),
+  }),
+  component: () => null,
+});
+
+const ProgressList = defineComponent({
+  name: "ProgressList",
+  description: "List of 1 to 10 semantic progress bars for sprint, OKR, or task completion tracking.",
+  props: z.object({
+    items: z.array(ProgressItem.ref),
+    title: z.string().nullable().optional(),
+  }),
+  component: ({ props }) => {
+    const rawItems = Array.isArray(props.items) ? props.items.slice(0, 10) : [];
+    const items = rawItems
+      .map((node) => {
+        const p = (node?.props ?? {}) as Record<string, unknown>;
+        const label = safeText(p.label, 100).trim();
+        const val = parseStrictFiniteNum(p.value);
+        if (!label || val === null) return null;
+        let max = 100;
+        if (p.max !== undefined && p.max !== null && !(typeof p.max === "string" && p.max.trim() === "")) {
+          const parsedMax = parseStrictFiniteNum(p.max);
+          if (parsedMax === null || parsedMax <= 0) return null;
+          max = parsedMax;
+        }
+        const rawPct = (val / max) * 100;
+        const barPct = Math.max(0, Math.min(100, rawPct));
+        const ariaVal = Math.round(Math.max(0, Math.min(max, val)) * 100) / 100;
+        const detail = safeText(p.detail, 160).trim();
+        const tone = typeof p.tone === "string" ? p.tone : "accent";
+        return { label, val, max, rawPct, barPct, ariaVal, detail, tone };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+    if (items.length === 0) return null;
+    const sectionTitle = safeText(props.title, 120).trim();
+    return (
+      <div className={styles.sectionWrap} data-testid="openui-progress-list">
+        {sectionTitle && <span className={styles.sectionLabel}>{sectionTitle}</span>}
+        <div className={styles.progressList}>
+          {items.map((it, idx) => {
+            const fillTone =
+              it.tone === "default"
+                ? styles.progressFillDefault
+                : it.tone === "info"
+                  ? styles.progressFillInfo
+                  : it.tone === "warn"
+                    ? styles.progressFillWarn
+                    : it.tone === "danger"
+                      ? styles.progressFillDanger
+                      : "";
+            const stat = it.max === 100 ? `${Math.round(it.rawPct)}%` : `${it.val} / ${it.max}`;
+            return (
+              <div key={`${it.label}-${idx}`} className={styles.progressRow}>
+                <div className={styles.progressHead}>
+                  <span className={styles.progressLabel}>{it.label}</span>
+                  <span className={styles.progressStat}>{stat}</span>
+                </div>
+                <div
+                  className={styles.progressTrack}
+                  role="progressbar"
+                  aria-label={it.label}
+                  aria-valuemin={0}
+                  aria-valuenow={it.ariaVal}
+                  aria-valuemax={it.max}
+                  aria-valuetext={stat}
+                >
+                  <div
+                    className={`${styles.progressFill} ${fillTone}`}
+                    style={{ width: `${it.barPct.toFixed(1)}%` }}
+                  />
+                </div>
+                {it.detail && <span className={styles.progressDetail}>{it.detail}</span>}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  },
+});
+
+const ChartSeries = defineComponent({
+  name: "ChartSeries",
+  description: "Single named numeric series inside MultiChartBlock.",
+  props: z.object({
+    name: z.string(),
+    values: z.array(z.union([z.number(), z.string()])),
+    tone: z.enum(["mint", "sky", "indigo", "amber", "rose", "violet"]).nullable().optional(),
+  }),
+  component: () => null,
+});
+
+const MultiChartBlock = defineComponent({
+  name: "MultiChartBlock",
+  description: "Multi-series grouped bar, horizontal bar, or line chart reusing TINA's SVG ChartCard.",
+  props: z.object({
+    kind: z.enum(["bar", "horizontal_bar", "line"]),
+    categories: z.array(z.string()),
+    series: z.array(ChartSeries.ref),
+    title: z.string().nullable().optional(),
+    unit: z.string().nullable().optional(),
+    unitPosition: z.enum(["prefix", "suffix"]).nullable().optional(),
+  }),
+  component: ({ props }) => {
+    const rawCats = Array.isArray(props.categories) ? props.categories.slice(0, 12) : [];
+    const keptCats: Array<{ origIdx: number; label: string }> = [];
+    for (let i = 0; i < rawCats.length; i += 1) {
+      const label = safeText(rawCats[i], 48).trim();
+      if (label) keptCats.push({ origIdx: i, label });
+    }
+    if (keptCats.length === 0) return null;
+    const categories = keptCats.map((c) => c.label);
+
+    const rawSeries = Array.isArray(props.series) ? props.series.slice(0, 4) : [];
+    const series: UiVizChartPayload["series"] = [];
+    for (const node of rawSeries) {
+      const p = (node?.props ?? {}) as Record<string, unknown>;
+      const name = safeText(p.name, 48).trim();
+      const rawVals = Array.isArray(p.values) ? p.values : [];
+      if (!name || rawVals.length === 0) continue;
+      let validCount = 0;
+      const values = keptCats.map(({ origIdx }) => {
+        const parsed = parseStrictFiniteNum(rawVals[origIdx]);
+        if (parsed !== null) {
+          validCount += 1;
+          return parsed;
+        }
+        return 0;
+      });
+      if (validCount === 0) continue;
+      const tone =
+        typeof p.tone === "string" && VALID_CHART_TONES.has(p.tone as UiVizChartTone)
+          ? (p.tone as UiVizChartTone)
+          : undefined;
+      series.push({ name, values, ...(tone ? { tone } : {}) });
+    }
+    if (series.length === 0) return null;
+
+    const chartType = props.kind === "line" && categories.length === 1 ? "horizontal_bar" : props.kind;
+    const title = safeText(props.title, 120).trim() || "Comparison Chart";
+    const unit = safeText(props.unit, 16).trim() || undefined;
+    const unitPos =
+      props.unitPosition === "prefix" || props.unitPosition === "suffix" ? props.unitPosition : undefined;
+
+    const payload: UiVizChartPayload = {
+      kind: "viz_chart",
+      version: 1,
+      chart_type: chartType,
+      title,
+      categories,
+      series,
+      ...(unit ? { unit } : {}),
+      ...(unitPos ? { unit_position: unitPos } : {}),
+    };
+    return <ChartCard payload={payload} embedded />;
+  },
+});
+
 /* ── Bounded Container Hierarchy (prevents infinite recursion by construction) ── */
 const LeafBlockSchema = z.union([
   TextBlock.ref,
@@ -767,6 +1168,10 @@ const LeafBlockSchema = z.union([
   ChartBlock.ref,
   EntityList.ref,
   ActionBar.ref,
+  CompareCards.ref,
+  QuoteEvidence.ref,
+  ProgressList.ref,
+  MultiChartBlock.ref,
 ]);
 
 const Stack = defineComponent({
@@ -1031,21 +1436,71 @@ const Canvas = defineComponent({
   }),
   component: ({ props, renderNode }) => {
     const isStreaming = useIsStreaming();
+    const rt = useContext(TinaOpenUiRuntimeContext);
     const title = safeText(props.title, 160).trim() || "Interactive View";
     const subtitle = safeText(props.subtitle, 240).trim();
     const badge = safeText(props.badge, 32).trim();
+    const showToolbar =
+      !isStreaming &&
+      (rt.onCopyCanvas || (rt.canSave && rt.onSaveCanvas) || (!rt.isExpanded && rt.onExpandCanvas));
+    const showHeader = !rt.isExpanded || Boolean(subtitle || badge || isStreaming || showToolbar);
+    const copied = rt.copyCanvasState === "copied";
+    const saving = rt.saveCanvasState === "saving";
+    const saved = rt.saveCanvasState === "saved";
     return (
       <section className={styles.canvas} aria-label={title} data-testid="openui-canvas">
-        <header className={styles.canvasHead}>
-          <div className={styles.canvasHeadText}>
-            <span className={styles.canvasTitle}>{title}</span>
-            {subtitle && <span className={styles.canvasSubtitle}>{subtitle}</span>}
-          </div>
-          <div className={styles.canvasMeta}>
-            {badge && <span className={styles.badge}>{badge}</span>}
-            {isStreaming && <span className={`${styles.badge} ${styles.badgeMuted}`}>Updating…</span>}
-          </div>
-        </header>
+        {showHeader && (
+          <header className={styles.canvasHead}>
+            <div className={styles.canvasHeadText}>
+              {!rt.isExpanded && <span className={styles.canvasTitle}>{title}</span>}
+              {subtitle && <span className={styles.canvasSubtitle}>{subtitle}</span>}
+            </div>
+            <div className={styles.canvasMeta}>
+              {badge && <span className={styles.badge}>{badge}</span>}
+              {isStreaming && <span className={`${styles.badge} ${styles.badgeMuted}`}>Updating…</span>}
+              {showToolbar && (
+                <div className={styles.canvasToolbar} role="toolbar" aria-label="Canvas actions">
+                  {rt.onCopyCanvas && (
+                    <button
+                      type="button"
+                      className={`${styles.toolIconBtn} ${copied ? styles.toolIconBtnActive : ""}`}
+                      aria-label="Copy canvas as Markdown"
+                      title={copied ? "Copied!" : "Copy as Markdown"}
+                      onClick={rt.onCopyCanvas}
+                    >
+                      <WebIcon name={copied ? "check" : "copy"} size={11} />
+                      {copied && <span>Copied</span>}
+                    </button>
+                  )}
+                  {rt.canSave && rt.onSaveCanvas && (
+                    <button
+                      type="button"
+                      className={`${styles.toolIconBtn} ${saved ? styles.toolIconBtnActive : ""}`}
+                      aria-label="Save canvas as note"
+                      title={saving ? "Saving…" : saved ? "Saved!" : "Save as Knowledge note"}
+                      disabled={saving}
+                      onClick={rt.onSaveCanvas}
+                    >
+                      <WebIcon name={saved ? "check" : "fileText"} size={11} />
+                      {saving ? <span>Saving…</span> : saved ? <span>Saved</span> : null}
+                    </button>
+                  )}
+                  {!rt.isExpanded && rt.onExpandCanvas && (
+                    <button
+                      type="button"
+                      className={styles.toolIconBtn}
+                      aria-label="Expand interactive view"
+                      title="Expand fullscreen"
+                      onClick={(e) => rt.onExpandCanvas?.(e.currentTarget)}
+                    >
+                      <WebIcon name="maximize" size={11} />
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          </header>
+        )}
         <div className={styles.canvasBody}>{renderNode(props.children)}</div>
       </section>
     );
@@ -1074,6 +1529,14 @@ const ALL_COMPONENTS = [
   EntityItem,
   ActionBar,
   ActionButton,
+  CompareCards,
+  CompareOption,
+  QuoteEvidence,
+  QuoteItem,
+  ProgressList,
+  ProgressItem,
+  MultiChartBlock,
+  ChartSeries,
 ] as const;
 
 const ALL_ACTIONS = [

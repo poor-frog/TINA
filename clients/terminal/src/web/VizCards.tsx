@@ -522,7 +522,7 @@ export function ChartCard({
       const center = formatDonutCenter(focused ? focused.val : total, payload.unit, payload.unit_position);
       return (
         <div className={styles.donutWrap}>
-          <svg className={styles.donutSvg} viewBox="0 0 160 160" role="img" aria-label={payload.title}>
+          <svg className={styles.donutSvg} viewBox="0 0 160 160" role="group" aria-label={payload.title}>
             <circle cx="80" cy="80" r={radius} fill="none" stroke="var(--gc-border-soft)" strokeWidth="18" />
             <g transform="rotate(-90 80 80)">
               {slices
@@ -709,7 +709,7 @@ export function ChartCard({
       const xOf = (idx: number) =>
         padL + lineInset + (idx / Math.max(1, cats.length - 1)) * lineSpanW;
       return (
-        <svg className={styles.chartSvg} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={payload.title}>
+        <svg className={styles.chartSvg} viewBox={`0 0 ${W} ${H}`} role="group" aria-label={payload.title}>
           {ticks.map((t, i) => {
             const y = yOf(t);
             return (
@@ -789,7 +789,7 @@ export function ChartCard({
     const totalGroupBarsW = barW * activeSeries.length + barGap * (activeSeries.length - 1);
 
     return (
-      <svg className={styles.chartSvg} viewBox={`0 0 ${W} ${H}`} role="img" aria-label={payload.title}>
+      <svg className={styles.chartSvg} viewBox={`0 0 ${W} ${H}`} role="group" aria-label={payload.title}>
         {ticks.map((t, i) => {
           const y = yOf(t);
           return (

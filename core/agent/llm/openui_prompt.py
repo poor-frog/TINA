@@ -7,9 +7,10 @@ Matches the exact component names, positional argument order, and allowlisted ac
 from __future__ import annotations
 
 import re
-from typing import Literal
+from typing import Callable, Literal
 
 OpenUiMode = Literal["off", "auto", "explicit"]
+OpenUiMultiAgentRole = Literal["default", "council", "research"]
 
 # Exact component & action registries mirrored 1:1 in clients/terminal/src/web/openui/library.tsx
 OPENUI_COMPONENT_NAMES: tuple[str, ...] = (
@@ -34,6 +35,15 @@ OPENUI_COMPONENT_NAMES: tuple[str, ...] = (
     "EntityItem",
     "ActionBar",
     "ActionButton",
+    # Stage 2A domain & multi-series components
+    "CompareCards",
+    "CompareOption",
+    "QuoteEvidence",
+    "QuoteItem",
+    "ProgressList",
+    "ProgressItem",
+    "MultiChartBlock",
+    "ChartSeries",
 )
 
 OPENUI_ACTION_NAMES: tuple[str, ...] = (
@@ -234,8 +244,9 @@ def build_openui_system_prompt(
     *,
     allow_followup_actions: bool = True,
     explicit: bool = False,
+    multiagent_role: OpenUiMultiAgentRole = "default",
 ) -> str:
-    """Return a compact (~950-1,050 token) OpenUI Lang grammar aligned 1:1 with TINA's frontend catalog."""
+    """Return a compact OpenUI Lang grammar aligned 1:1 with TINA's frontend catalog."""
     action_lines = [
         '- `@OpenEntity(path, slug?)` — open a workspace Markdown page (`kg/`, `wiki/`, `notes/`, `sources/`, `concepts/`, `docs/`, `README.md`); omit `slug` (or pass `null`) for personal/`seed` workspace, pass exact team slug for shared spaces',
         '- `@OpenMeeting(meetingId: int, seekMs?: int)` — open a TINA meeting workspace by positive integer ID',
@@ -251,17 +262,40 @@ def build_openui_system_prompt(
             '- NEVER emit follow-up prompt actions (`@AskFollowUp`) on this turn (external or untrusted context is active).'
         )
 
-    trigger_rule = (
-        "The user explicitly requested an Interactive UI (`/ui`). After gathering real data with your tools, "
-        "respond with a concise 1-sentence Markdown intro followed by ONE fenced ```openui block."
-        if explicit
-        else "When the user's request benefits from a multi-section interactive layout (dashboard, tabs, timeline, "
-        "searchable comparison table, or combined KPI + chart overview), gather real data with tools first, "
-        "then emit ONE fenced ```openui block (optionally preceded/followed by brief Markdown prose). "
-        "For simple answers or single-card lookups, plain Markdown or existing tool cards suffice."
-    )
+    if multiagent_role == "council":
+        trigger_rule = (
+            "Council Swarm Interactive Verdict: Write a concise 1-2 sentence executive takeaway, then emit ONE fenced "
+            "```openui block synthesizing all specialists into interactive `Tabs` (e.g. Recommendation with `CompareCards` "
+            "+ `Callout`, Trade-off Matrix with searchable `DataTable`, Risks & Counterarguments with `Accordion`, and "
+            "Action Plan with `Timeline` + `EntityList`). Do NOT duplicate data with `render_kpi`/`render_table`/`render_chart`."
+        )
+    elif multiagent_role == "research":
+        trigger_rule = (
+            "Research Interactive Executive Brief: Save ONLY pure Markdown inside `create_wiki` (NEVER put ```openui "
+            "inside the saved workspace file). Then in your final chat reply to the user, write a 1-sentence confirmation "
+            "citing the saved `@file:` path followed by ONE fenced ```openui block summarizing findings (`KpiRow`, `Tabs` "
+            "with key findings & verified source `DataTable`, `Callout` limitations, and `ActionBar` with `@OpenEntity` "
+            "linking directly to the saved research note)."
+        )
+    elif explicit:
+        trigger_rule = (
+            "The user explicitly requested an Interactive UI (`/ui`). After gathering real data with your tools, "
+            "respond with a concise 1-sentence Markdown intro followed by ONE fenced ```openui block."
+        )
+    else:
+        trigger_rule = (
+            "When the user's request benefits from a multi-section interactive layout (dashboard, tabs, timeline, "
+            "searchable comparison table, or combined KPI + chart overview), gather real data with tools first, "
+            "then emit ONE fenced ```openui block (optionally preceded/followed by brief Markdown prose). "
+            "For simple answers or single-card lookups, plain Markdown or existing tool cards suffice."
+        )
 
     actions_block = "\n".join(action_lines)
+    rule_7 = (
+        "7. Keep using `ask_user` when blocked on a user decision, and `open_ui` for single quick navigation jumps.\n"
+        if multiagent_role == "default"
+        else ""
+    )
     return (
         "## Interactive Intelligent UI (```openui fenced block)\n"
         f"{trigger_rule}\n\n"
@@ -272,7 +306,7 @@ def build_openui_system_prompt(
         "4. Omit trailing optional args; pass `null` to skip an intermediate optional arg (e.g. `EntityItem(\"Weekly Sync\", \"meeting\", null, null, 96)`).\n"
         "5. Every defined variable (except `root`) MUST be referenced by `root` or a descendant. Container bounds: `Stack`, `Grid`, and `AccordionItem` hold leaf blocks only; `TabItem` cannot nest `Tabs`.\n"
         "6. Ground EVERY number, task, meeting ID, date, and file path in real tool results — never fabricate metrics or paths.\n"
-        "7. Keep using `ask_user` when blocked on a user decision, and `open_ui` for single quick navigation jumps.\n\n"
+        f"{rule_7}\n"
         "### Component Catalog (exact positional arg order; `?` = optional)\n"
         "- `Canvas(title, children, subtitle?, badge?)` — Root shell (`children: Block[]`)\n"
         "- `Stack(children, direction?, gap?)` — leaf blocks only; `direction: \"vertical\"|\"horizontal\"`, `gap: \"sm\"|\"md\"`\n"
@@ -284,7 +318,11 @@ def build_openui_system_prompt(
         "- `Timeline(items, title?)` · `TimelineItem(label, title, detail?, status?)` — `status: \"done\"|\"active\"|\"upcoming\"|\"blocked\"`\n"
         "- `KpiRow(items, title?)` · `KpiItem(label, value: string|number, delta?, tone?)` — 1..6 metrics (`tone: \"default\"|\"accent\"|\"info\"|\"warn\"|\"danger\"`)\n"
         "- `DataTable(columns, rows, title?, searchable?: boolean)` · `TableColumn(key, label, align?: \"left\"|\"right\"|\"center\")` — `rows` is array of flat `{\"key\": value}` objects; columns are always sortable, set `searchable` true to show filter input\n"
-        "- `ChartBlock(kind, series, title?, unit?, unitPosition?)` · `ChartPoint(label, value: number, tone?)` — 1..12 points; `kind: \"bar\"|\"horizontal_bar\"|\"line\"|\"donut\"` (donut requires non-negative values); `tone: \"mint\"|\"sky\"|\"indigo\"|\"amber\"|\"rose\"|\"violet\"`; `unitPosition: \"prefix\"|\"suffix\"`\n"
+        "- `ChartBlock(kind, series, title?, unit?, unitPosition?)` · `ChartPoint(label, value: number, tone?)` — single-series 1..12 points; `kind: \"bar\"|\"horizontal_bar\"|\"line\"|\"donut\"` (donut requires non-negative values); `tone: \"mint\"|\"sky\"|\"indigo\"|\"amber\"|\"rose\"|\"violet\"`; `unitPosition: \"prefix\"|\"suffix\"`\n"
+        "- `MultiChartBlock(kind, categories, series, title?, unit?, unitPosition?)` · `ChartSeries(name, values: number[], tone?)` — 1..4 series across 1..12 `categories` (`values` aligns 1:1 with `categories` indices); `kind: \"bar\"|\"horizontal_bar\"|\"line\"`; `tone: \"mint\"|\"sky\"|\"indigo\"|\"amber\"|\"rose\"|\"violet\"`\n"
+        "- `CompareCards(items, title?)` · `CompareOption(title, verdict: string|null, pros: string[], cons: string[], recommended?: boolean)` — 2..3 side-by-side option trade-off cards (pass `null` for `verdict` if omitted so `pros`/`cons` keep exact positional slots)\n"
+        "- `QuoteEvidence(items, title?)` · `QuoteItem(speaker, text, meetingId: int, seekMs?: int, label?)` — grounded meeting quotes with timestamp jump\n"
+        "- `ProgressList(items, title?)` · `ProgressItem(label, value: number, max?: number, detail?, tone?)` — 1..10 horizontal progress bars (`tone: \"default\"|\"accent\"|\"info\"|\"warn\"|\"danger\"`)\n"
         "- `EntityList(items, title?)` · `EntityItem(label, kind, path?, slug?, meetingId?: int)` — `kind: \"person\"|\"company\"|\"meeting\"|\"task\"|\"topic\"|\"note\"`; pass `null` for unused intermediate args\n"
         "- `ActionBar(actions)` · `ActionButton(label, action, variant?)` — pass ONE bare `@Name(...)` action (never `Action([...])` chaining); `variant: \"primary\"|\"secondary\"`\n\n"
         "### Allowed Actions (never use `@OpenUrl` or `@ToAssistant`)\n"
@@ -300,6 +338,11 @@ def build_openui_system_prompt(
         'actions = ActionBar([ActionButton("Open Tasks", @OpenView("tasks"), "primary")])\n'
         "```"
     )
+
+
+_MD_OPENUI_FENCE_RE = re.compile(
+    r"^(?:[ \t]*>[ \t]?|[ \t]*(?:[-*+]|\d+[.)])[ \t]+)*[ \t]*(`{3,}|~{3,})[ \t]*([^\r\n]*)$"
+)
 
 
 def _match_openui_fence_open(line: str) -> tuple[str, int, str] | None:
@@ -320,16 +363,132 @@ def _is_fence_close(line: str, ch: str, length: int) -> bool:
     return bool(re.fullmatch(r"[ \t]{0,3}" + re.escape(ch) + "{" + str(length) + r",}[ \t]*", stripped))
 
 
+def contains_openui_fence(text: str) -> bool:
+    """Return True if ``text`` opens a fenced ``openui`` or ``openui-lang`` code block,
+    including inside CommonMark blockquotes or list items rendered by Knowledge Hub."""
+    if not text or "openui" not in text.lower():
+        return False
+    for line in text.splitlines():
+        m = _MD_OPENUI_FENCE_RE.match(line.rstrip("\r\n"))
+        if not m:
+            continue
+        marker = m.group(1)
+        info = m.group(2)
+        if marker[0] == "`" and "`" in info:
+            continue
+        lang = (info.strip().split()[:1] or [""])[0].lower()
+        if lang in _OPENUI_FENCE_LANGS:
+            return True
+    return False
+
+
+def _match_ident_call(src: str, idx: int, name: str) -> int | None:
+    """If ``src[idx:]`` starts with ``name`` followed by optional whitespace and ``(``,
+    and ``idx`` is on a left identifier boundary, return the index of ``(``; else ``None``."""
+    if not src.startswith(name, idx):
+        return None
+    if idx > 0 and (src[idx - 1].isalnum() or src[idx - 1] == "_"):
+        return None
+    k = idx + len(name)
+    n = len(src)
+    while k < n and src[k] in " \t\r\n":
+        k += 1
+    if k < n and src[k] == "(":
+        return k
+    return None
+
+
+def _skip_line_comment(src: str, idx: int) -> int:
+    """Return index of the ``\\n`` (or ``len(src)``) terminating a ``//`` or ``#`` line comment."""
+    nl = src.find("\n", idx)
+    return nl if nl != -1 else len(src)
+
+
+def _contains_live_followup_token(src: str) -> bool:
+    """Return True if ``@AskFollowUp`` appears outside string literals and ``//``/``#`` comments."""
+    if "@AskFollowUp" not in src:
+        return False
+    i = 0
+    n = len(src)
+    in_str: str | None = None
+    escaped = False
+    while i < n:
+        c = src[i]
+        if in_str:
+            if escaped:
+                escaped = False
+            elif c == "\\":
+                escaped = True
+            elif c == in_str:
+                in_str = None
+            i += 1
+            continue
+        if c == "#" or (c == "/" and i + 1 < n and src[i + 1] == "/"):
+            i = _skip_line_comment(src, i)
+            continue
+        if c in ('"', "'"):
+            in_str = c
+            i += 1
+            continue
+        if src.startswith("@AskFollowUp", i) and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")):
+            end = i + len("@AskFollowUp")
+            if end >= n or not (src[end].isalnum() or src[end] == "_"):
+                return True
+        i += 1
+    return False
+
+
+def _neutralize_residual_followup_tokens(src: str) -> str:
+    """Fail-closed post-pass: replace any remaining ``@AskFollowUp`` identifier outside strings/comments."""
+    if not _contains_live_followup_token(src):
+        return src
+    out: list[str] = []
+    i = 0
+    n = len(src)
+    in_str: str | None = None
+    escaped = False
+    while i < n:
+        c = src[i]
+        if in_str:
+            out.append(c)
+            if escaped:
+                escaped = False
+            elif c == "\\":
+                escaped = True
+            elif c == in_str:
+                in_str = None
+            i += 1
+            continue
+        if c == "#" or (c == "/" and i + 1 < n and src[i + 1] == "/"):
+            end = _skip_line_comment(src, i)
+            out.append(src[i:end])
+            i = end
+            continue
+        if c in ('"', "'"):
+            in_str = c
+            out.append(c)
+            i += 1
+            continue
+        if src.startswith("@AskFollowUp", i) and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")):
+            end = i + len("@AskFollowUp")
+            if end >= n or not (src[end].isalnum() or src[end] == "_"):
+                out.append("null")
+                i = end
+                continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
 def _strip_followup_buttons_in_openui(code: str) -> str:
     """Remove ActionButton calls containing `@AskFollowUp` (or bare `@AskFollowUp(...)`) from OpenUI code.
 
-    Preserves valid OpenUI Lang syntax so the rest of the Canvas continues to render cleanly.
+    Matches `@openuidev/lang-core` lexical rules (`//` and `#` comments, whitespace before `(`)
+    and preserves valid OpenUI Lang syntax (assignments -> `null`, multi-line array commas trimmed).
     """
     if "@AskFollowUp" not in code:
         return code
 
-    # Walk character-by-character outside string literals to remove balanced `ActionButton(...)` calls
-    # whose argument span contains `@AskFollowUp`, and replace any standalone `@AskFollowUp(...)` token.
     out: list[str] = []
     i = 0
     n = len(code)
@@ -339,7 +498,8 @@ def _strip_followup_buttons_in_openui(code: str) -> str:
         in_str: str | None = None
         escaped = False
         j = open_idx
-        while j < len(src):
+        m = len(src)
+        while j < m:
             c = src[j]
             if in_str:
                 if escaped:
@@ -348,17 +508,41 @@ def _strip_followup_buttons_in_openui(code: str) -> str:
                     escaped = True
                 elif c == in_str:
                     in_str = None
-            else:
-                if c in ('"', "'"):
-                    in_str = c
-                elif c == "(":
-                    depth += 1
-                elif c == ")":
-                    depth -= 1
-                    if depth == 0:
-                        return j
+                j += 1
+                continue
+            if c == "#" or (c == "/" and j + 1 < m and src[j + 1] == "/"):
+                j = _skip_line_comment(src, j)
+                continue
+            if c in ('"', "'"):
+                in_str = c
+            elif c == "(":
+                depth += 1
+            elif c == ")":
+                depth -= 1
+                if depth == 0:
+                    return j
             j += 1
-        return len(src) - 1
+        return m - 1
+
+    def _prev_non_ws_char(buf: list[str]) -> tuple[int, str]:
+        for idx in range(len(buf) - 1, -1, -1):
+            piece = buf[idx]
+            for pos in range(len(piece) - 1, -1, -1):
+                if piece[pos] not in " \t\r\n":
+                    return idx, piece[pos]
+        return -1, ""
+
+    def _remove_prev_comma(buf: list[str]) -> None:
+        # Remove the nearest preceding comma across spaces/tabs/newlines (preserving newlines after it).
+        for idx in range(len(buf) - 1, -1, -1):
+            piece = buf[idx]
+            for pos in range(len(piece) - 1, -1, -1):
+                ch = piece[pos]
+                if ch in " \t\r\n":
+                    continue
+                if ch == ",":
+                    buf[idx] = piece[:pos] + piece[pos + 1 :]
+                return
 
     in_str: str | None = None
     escaped = False
@@ -374,40 +558,177 @@ def _strip_followup_buttons_in_openui(code: str) -> str:
                 in_str = None
             i += 1
             continue
+        if c == "#" or (c == "/" and i + 1 < n and code[i + 1] == "/"):
+            end = _skip_line_comment(code, i)
+            out.append(code[i:end])
+            i = end
+            continue
         if c in ('"', "'"):
             in_str = c
             out.append(c)
             i += 1
             continue
-        if code.startswith("ActionButton(", i) and (i == 0 or not (code[i - 1].isalnum() or code[i - 1] == "_")):
-            end_idx = _find_balanced_paren(code, i + len("ActionButton"))
+        ab_paren = _match_ident_call(code, i, "ActionButton")
+        if ab_paren is not None:
+            end_idx = _find_balanced_paren(code, ab_paren)
             call_text = code[i : end_idx + 1]
-            if "@AskFollowUp" in call_text:
-                # Drop this button and any adjacent separator comma cleanly
-                i = end_idx + 1
-                while i < n and code[i] in " \t":
-                    i += 1
-                if i < n and code[i] == ",":
-                    i += 1
+            if _contains_live_followup_token(call_text):
+                _, prev_ch = _prev_non_ws_char(out)
+                if prev_ch == "=":
+                    out.append("null")
+                    i = end_idx + 1
+                    continue
+                # Drop this array element and any adjacent separator comma cleanly across lines
+                k = end_idx + 1
+                while k < n and code[k] in " \t\r\n":
+                    k += 1
+                if k < n and code[k] == ",":
+                    # Preserve any newline(s) if we skip over lines, otherwise consume trailing comma
+                    i = k + 1
+                    while i < n and code[i] in " \t":
+                        i += 1
                 else:
-                    # Trim trailing comma left behind in `out` (e.g. `[btn1, btn2]` removing `btn2`)
-                    while out and out[-1] in " \t":
-                        out.pop()
-                    if out and out[-1] == ",":
-                        out.pop()
+                    i = end_idx + 1
+                    _remove_prev_comma(out)
                 continue
-        if code.startswith("@AskFollowUp(", i):
-            end_idx = _find_balanced_paren(code, i + len("@AskFollowUp"))
+        fu_paren = _match_ident_call(code, i, "@AskFollowUp")
+        if fu_paren is not None:
+            end_idx = _find_balanced_paren(code, fu_paren)
             out.append("null")
             i = end_idx + 1
             continue
         out.append(c)
         i += 1
 
-    cleaned = "".join(out)
-    # Drop orphan top-level variable assignments like `btn = null`? No — leaving `btn = null` or removing
-    # bare `@AskFollowUp` token ensures no dangling variable reference breaks `ActionBar([btn])` (ActionBar ignores null).
-    return cleaned
+    return _neutralize_residual_followup_tokens("".join(out))
+
+
+class StreamingOpenUiFollowUpSanitizer:
+    """Line-aware stream filter preventing unsanitized `@AskFollowUp` bytes from leaving the worker
+    during tainted turns (while keeping zero latency for ordinary prose and untainted turns).
+
+    When tainted and an ``openui``/``openui-lang`` fence opens:
+    - Emits the opening fence line immediately so the UI renders its progressive loading skeleton.
+    - Buffers the fence body until the closing fence (or ``flush()`` on EOF/cancel/error),
+      then runs ``_strip_followup_buttons_in_openui`` before forwarding bytes to ``message-delta``.
+    """
+
+    def __init__(self, is_tainted: Callable[[], bool]) -> None:
+        self._is_tainted = is_tainted
+        self._line_buf: str = ""
+        self._at_line_start: bool = True
+        self._in_fence: tuple[str, int, bool] | None = None  # (ch, length, sanitizing_body)
+        self._fence_buf: list[str] = []
+
+    @staticmethod
+    def _could_be_fence_line_prefix(buf: str) -> bool:
+        if not buf:
+            return False
+        stripped = buf.lstrip(" \t")
+        indent = len(buf) - len(stripped)
+        if indent > 3:
+            return False
+        if not stripped:
+            return True
+        return stripped[0] in ("`", "~")
+
+    def _process_complete_line(self, line: str, out: list[str]) -> None:
+        self._at_line_start = True
+        if self._in_fence is not None:
+            ch, flen, sanitizing = self._in_fence
+            if _is_fence_close(line, ch, flen):
+                if sanitizing and self._fence_buf:
+                    out.append(_strip_followup_buttons_in_openui("".join(self._fence_buf)))
+                    self._fence_buf.clear()
+                out.append(line)
+                self._in_fence = None
+                return
+            if sanitizing:
+                self._fence_buf.append(line)
+            else:
+                out.append(line)
+            return
+
+        fence = _match_openui_fence_open(line)
+        if fence and fence[2] in _OPENUI_FENCE_LANGS:
+            ch, flen, _ = fence
+            sanitizing = bool(self._is_tainted())
+            self._in_fence = (ch, flen, sanitizing)
+            self._fence_buf.clear()
+            out.append(line)
+            return
+
+        out.append(line)
+
+    def feed(self, chunk: str) -> str:
+        if not chunk:
+            return ""
+        out: list[str] = []
+        data = self._line_buf + chunk
+        self._line_buf = ""
+
+        start = 0
+        while True:
+            nl = data.find("\n", start)
+            if nl == -1:
+                rem = data[start:]
+                if rem:
+                    if self._in_fence is not None:
+                        _, _, sanitizing = self._in_fence
+                        if sanitizing:
+                            self._line_buf = rem
+                        elif self._at_line_start and self._could_be_fence_line_prefix(rem):
+                            self._line_buf = rem
+                        else:
+                            out.append(rem)
+                            self._at_line_start = False
+                    elif self._at_line_start and self._could_be_fence_line_prefix(rem):
+                        self._line_buf = rem
+                    else:
+                        out.append(rem)
+                        self._at_line_start = False
+                break
+            line = data[start : nl + 1]
+            if not self._at_line_start:
+                # Rest of an already-emitted mid-line fragment (never a fence opener/closer)
+                if self._in_fence is not None and self._in_fence[2]:
+                    self._fence_buf.append(line)
+                else:
+                    out.append(line)
+                self._at_line_start = True
+            else:
+                self._process_complete_line(line, out)
+            start = nl + 1
+        return "".join(out)
+
+    def flush(self) -> str:
+        out: list[str] = []
+        if self._in_fence is not None:
+            ch, flen, sanitizing = self._in_fence
+            if self._line_buf:
+                if self._at_line_start and _is_fence_close(self._line_buf, ch, flen):
+                    if sanitizing and self._fence_buf:
+                        out.append(_strip_followup_buttons_in_openui("".join(self._fence_buf)))
+                        self._fence_buf.clear()
+                    out.append(self._line_buf)
+                    self._line_buf = ""
+                    self._in_fence = None
+                    self._at_line_start = True
+                    return "".join(out)
+                if sanitizing:
+                    self._fence_buf.append(self._line_buf)
+                else:
+                    out.append(self._line_buf)
+                self._line_buf = ""
+            if sanitizing and self._fence_buf:
+                out.append(_strip_followup_buttons_in_openui("".join(self._fence_buf)))
+                self._fence_buf.clear()
+            self._in_fence = None
+        elif self._line_buf:
+            out.append(self._line_buf)
+            self._line_buf = ""
+        self._at_line_start = True
+        return "".join(out)
 
 
 def sanitize_openui_followup_actions(text: str) -> str:

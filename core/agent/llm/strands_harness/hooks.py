@@ -15,6 +15,7 @@ from strands.hooks import (
 )
 
 from llm.http_client import redact_secrets
+from llm.openui_prompt import contains_openui_fence
 from llm.strands_harness.context import RETRIEVAL_TOOL_NAME
 from llm.strands_harness.governance import (
     PendingCallInfo,
@@ -75,6 +76,7 @@ class TinaGovernanceHookProvider(HookProvider):
         allow_writes: bool = True,
         allowed_write_paths: Optional[frozenset[str]] = None,
         allowed_write_workspace: Optional[str] = None,
+        forbid_openui_in_writes: bool = False,
         call_id_prefix: str = "",
         record_in_history: bool = True,
         prefers_vi: bool = False,
@@ -83,6 +85,7 @@ class TinaGovernanceHookProvider(HookProvider):
         self._gov = gov
         self._cancel_signal = cancel_signal
         self._allow_writes = allow_writes
+        self._forbid_openui_in_writes = bool(forbid_openui_in_writes)
         self._call_id_prefix = call_id_prefix
         self._record_in_history = record_in_history
         self._prefers_vi = bool(prefers_vi)
@@ -232,6 +235,26 @@ class TinaGovernanceHookProvider(HookProvider):
                     if not target_slug or target_slug != allowed_slug:
                         event.cancel_tool = "Write blocked: workspace does not match the designated private workspace."
                         return
+
+        if self._forbid_openui_in_writes and name in (
+            "create_wiki",
+            "update_wiki",
+            "patch_wiki",
+            "create_task",
+            "update_task",
+        ):
+            written_body = "\n".join(
+                str(args.get(field) or "")
+                for field in ("text", "new_text", "notes", "content", "new_str")
+                if args.get(field)
+            )
+            if contains_openui_fence(written_body):
+                event.cancel_tool = (
+                    f"Write blocked ({name}): saved workspace Markdown notes and tasks must be pure Markdown "
+                    f"and MUST NOT contain ```openui blocks. Save clean Markdown via {name}, then emit "
+                    "```openui only in your final chat reply."
+                )
+                return
 
     def _on_after_tool(self, event: AfterToolCallEvent) -> None:
         tool_use = event.tool_use or {}

@@ -655,7 +655,8 @@ def test_council_swarm_handoffs_read_only_and_shared_token_budget(
     harness.prepare(ws, chat_root=ws)
     events = list(harness.run_turn(ws, "/council Evaluate Strands Fargate rollout", allowed_tools=_FULL_TOOLS))
 
-    # All 3 Swarm specialists are strictly read-only (zero write tools) + deterministic date/math; critic gets GenUI
+    # All 3 Swarm specialists are strictly read-only (zero write tools) + deterministic date/math;
+    # with Stage 2A OpenUI enabled on interactive /council, critic uses ```openui instead of duplicate render_* cards.
     for role in ("architect", "product", "critic"):
         assert "create_wiki" not in seen_tools[role]
         assert "delete_wiki" not in seen_tools[role]
@@ -663,9 +664,9 @@ def test_council_swarm_handoffs_read_only_and_shared_token_budget(
         assert "handoff_to_agent" in seen_tools[role]
         assert "current_datetime" in seen_tools[role]
         assert "calculate" in seen_tools[role]
-    assert "render_table" in seen_tools["critic"]
-    assert "render_kpi" in seen_tools["critic"]
-    assert "render_chart" in seen_tools["critic"]
+    assert "render_table" not in seen_tools["critic"]
+    assert "render_kpi" not in seen_tools["critic"]
+    assert "render_chart" not in seen_tools["critic"]
 
     # Handoff & node events emitted cleanly with matching callIds
     tool_calls = [e for e in events if e["type"] == "tool-call"]

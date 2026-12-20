@@ -275,6 +275,7 @@ export function BriefAssistantRail({
                       isStreaming={isStreamingThis}
                       interactive={!chatBusy && !readOnly && !busyAction}
                       allowFollowUp={Boolean(onFollowUp) && idx === messages.length - 1}
+                      canSave={!chatBusy && !readOnly && !busyAction}
                       onFollowUp={onFollowUp}
                     >
                       {msg.text}

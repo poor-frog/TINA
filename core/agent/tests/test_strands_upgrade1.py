@@ -971,6 +971,7 @@ def test_p0_p1_p2_retry_timeouts_deadlock_hooks_uisteps_and_swarm_streaming(
 
     # ── P1-4, P2-1, P2-2: Swarm progressive critic streaming + done metadata + F5 ui_steps persistence ──
     monkeypatch.setenv("TINA_STRANDS_MULTIAGENT", "swarm")
+    monkeypatch.setenv("TINA_OPENUI_MULTIAGENT", "0")
     monkeypatch.setenv("TINA_UNIT_TRIGGER", "message")
     swarm_step = {"arch": 0, "critic": 0}
 
