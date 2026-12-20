@@ -118,15 +118,14 @@
   flex: none;
 }
 
-.inlineSelect select {
+.sourceSelectField {
+  min-width: 170px;
   max-width: 240px;
+}
+
+.sourceSelectField button.sourceSelectTrigger {
   min-height: 32px;
-  padding: 4px 12px;
-  border: 1px solid var(--tw-line-strong);
-  border-radius: 8px;
-  background: var(--tw-card);
-  color: var(--tw-text);
-  font-size: 12.5px;
+  border-color: var(--tw-line-strong);
 }
 
 .groupSwitch {
@@ -202,6 +201,17 @@
 .noteInput:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
+}
+
+.formSelectField {
+  width: 100%;
+}
+
+.formSelectField button.formSelectTrigger {
+  min-height: 37px;
+  border-color: var(--tw-line-strong);
+  background: var(--tw-bg);
+  font-size: 13px;
 }
 
 .noteInput {
@@ -583,9 +593,13 @@
   font-size: 12px;
 }
 
-.scope :global(.tina-web-field) select {
-  width: 100%;
-  min-height: 38px;
+.scope .workspaceField label {
+  color: var(--tw-text-3);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.scope .workspaceField button.workspaceTrigger {
   border-color: var(--tw-text-4);
 }
 

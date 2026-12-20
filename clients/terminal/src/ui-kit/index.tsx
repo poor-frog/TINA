@@ -92,3 +92,5 @@ export function Checkbox({ checked, onChange, disabled = false, label, title, si
     </span>
   );
 }
+
+export { Select, type SelectOption, type SelectOptionGroup, type SelectProps } from "./Select";

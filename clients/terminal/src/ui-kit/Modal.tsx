@@ -30,7 +30,13 @@ export function Modal({ title, onClose, children, width = 400 }: {
     (firstField ?? focusables()[0] ?? card)?.focus({ preventScroll: true });
 
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") { e.stopPropagation(); onCloseRef.current(); return; }
+      if (e.key === "Escape") {
+        // Yield Escape to an open portaled listbox (e.g. ui-kit/Select) before closing the dialog.
+        if (document.querySelector('[role="listbox"][data-state="open"]')) return;
+        e.stopPropagation();
+        onCloseRef.current();
+        return;
+      }
       if (e.key !== "Tab" || !card) return;
       const list = focusables();
       const first = list[0];

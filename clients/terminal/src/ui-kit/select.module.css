@@ -1,0 +1,369 @@
+/* Adapted from Arc UI Select (https://uiarc.dev/components/select) · MIT License */
+/* Mapped to TINA Graphite Emerald (/terminal) and Obsidian Teal (.tina-web) light/dark tokens. */
+
+.field {
+  --sel-surface: var(--tw-card, var(--panel, #171f1a));
+  --sel-surface-hover: var(--tw-raised, var(--panel2, #232d26));
+  --sel-ink: var(--tw-text, var(--t1, #f6faf7));
+  --sel-muted: var(--tw-text-3, var(--t3, #8fa397));
+  --sel-line: var(--tw-line, var(--line, rgba(246, 250, 247, 0.22)));
+  --sel-line-strong: var(--tw-line-strong, var(--line2, rgba(246, 250, 247, 0.44)));
+  --sel-accent: var(--tw-mint, var(--accent, #43d279));
+  --sel-focus: var(--tw-mint, var(--focus, #43d279));
+  --sel-radius: var(--r, var(--radius-control, 8px));
+  --sel-dur-instant: 100ms;
+  --sel-dur-fast: 150ms;
+  --sel-dur-standard: 200ms;
+  --sel-dur-spring: 260ms;
+  --sel-ease-standard: cubic-bezier(0.22, 1, 0.36, 1);
+  --sel-ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
+  --sel-ease-spring: cubic-bezier(0.3, 1.35, 0.45, 1);
+
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.inline {
+  gap: 0;
+}
+
+.field .label {
+  color: var(--sel-ink);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+/* The trigger anchors the floating menu. Radix opens on pointerdown and measures this box, so it
+ * never scales: press feedback is color only (overrides `.tina-web button:active { scale: 0.985 }`).
+ * Scoped under `.field` so specificity (0,2,0) always beats `.tina-web :where(button)` (0,1,0). */
+.field .trigger {
+  position: relative;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  border: 1px solid var(--sel-line);
+  border-radius: var(--sel-radius);
+  background: var(--sel-surface);
+  color: var(--sel-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color var(--sel-dur-fast) var(--sel-ease-standard),
+    background-color var(--sel-dur-fast) var(--sel-ease-standard),
+    box-shadow var(--sel-dur-fast) var(--sel-ease-standard);
+}
+
+.field .sizeMd {
+  min-height: 38px;
+  padding: 0 12px;
+  font-size: 13.5px;
+}
+
+.field .sizeSm {
+  min-height: 30px;
+  padding: 0 10px;
+  gap: 6px;
+  font-size: 12.5px;
+}
+
+.field .trigger:active,
+:global(.tina-web) .field .trigger:active,
+:global(.tina-login-shell) .field .trigger:active {
+  scale: 1;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .field .trigger:hover:not([data-disabled]) {
+    border-color: var(--sel-line-strong);
+    background: var(--sel-surface-hover);
+  }
+}
+
+.field .trigger:active:not([data-disabled]),
+.field .trigger[data-state="open"] {
+  border-color: var(--sel-line-strong);
+  background: var(--sel-surface-hover);
+}
+
+.field .trigger:focus-visible {
+  border-color: var(--sel-focus);
+  outline: 2px solid var(--sel-focus);
+  outline-offset: 2px;
+}
+
+.field .trigger[data-disabled] {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.valueText {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.valueText > span {
+  grid-area: 1 / 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.valueText > [data-placeholder] {
+  color: var(--sel-muted);
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.chevron {
+  display: inline-flex;
+  flex: 0 0 auto;
+  color: var(--sel-muted);
+  transition:
+    transform var(--sel-dur-spring) var(--sel-ease-spring),
+    color var(--sel-dur-fast) var(--sel-ease-standard);
+}
+
+.trigger[data-state="open"] .chevron {
+  transform: rotate(180deg);
+  color: var(--sel-ink);
+}
+
+.hint {
+  color: var(--sel-muted);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+/* Portaled menu lives in document.body (outside .tina-web), so default variables target :root
+ * terminal tokens and .webContent mirrors .tina-web's dark/light palette explicitly.
+ * z-index: 1100 clears ui-kit/Modal (z-index: 1000). */
+.content {
+  --sel-menu-bg: var(--panel, #232d26);
+  --sel-menu-hover: var(--panel2, #2d3931);
+  --sel-menu-ink: var(--t1, #f6faf7);
+  --sel-menu-muted: var(--t3, #8fa397);
+  --sel-menu-line: var(--line, rgba(246, 250, 247, 0.22));
+  --sel-menu-accent: var(--accent, #43d279);
+  --sel-menu-radius: var(--r, var(--radius-control, 8px));
+  --sel-menu-shadow: 0 14px 36px -10px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.22);
+  --sel-dur-instant: 100ms;
+  --sel-dur-standard: 200ms;
+  --sel-ease-standard: cubic-bezier(0.22, 1, 0.36, 1);
+  --sel-ease-enter: cubic-bezier(0.16, 1, 0.3, 1);
+  --menu-x: 0px;
+  --menu-y: -6px;
+
+  box-sizing: border-box;
+  z-index: 1100;
+  width: var(--radix-select-trigger-width);
+  min-width: max(var(--radix-select-trigger-width), 160px);
+  max-width: min(24rem, calc(100vw - 20px));
+  max-height: min(320px, var(--radix-select-content-available-height));
+  overflow: hidden;
+  border: 1px solid var(--sel-menu-line);
+  border-radius: calc(var(--sel-menu-radius) + 2px);
+  padding: 5px;
+  background: var(--sel-menu-bg);
+  color: var(--sel-menu-ink);
+  font-family: var(--sans, system-ui, sans-serif);
+  box-shadow: var(--sel-menu-shadow);
+  transform-origin: var(--radix-select-content-transform-origin);
+  animation: select-in var(--sel-dur-standard) var(--sel-ease-enter) both;
+}
+
+:global(html[data-theme="light"]) .content {
+  --sel-menu-shadow: 0 12px 30px -10px rgba(17, 24, 21, 0.2), 0 2px 8px rgba(17, 24, 21, 0.08);
+}
+
+.webContent {
+  --sel-menu-bg: oklch(19.2% 0.006 285);
+  --sel-menu-hover: oklch(24% 0.004 285);
+  --sel-menu-ink: oklch(98.5% 0.002 285);
+  --sel-menu-muted: oklch(72% 0.005 285);
+  --sel-menu-line: oklch(29% 0.005 285);
+  --sel-menu-accent: var(--teal-300, #91d7be);
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+:global(html[data-theme="light"]) .webContent {
+  --sel-menu-bg: #ffffff;
+  --sel-menu-hover: #eef2f0;
+  --sel-menu-ink: #111815;
+  --sel-menu-muted: #5b6963;
+  --sel-menu-line: #dde3e0;
+  --sel-menu-accent: #146353;
+}
+
+.content[data-side="top"] {
+  --menu-y: 6px;
+}
+
+.content[data-side="left"] {
+  --menu-x: 6px;
+  --menu-y: 0px;
+}
+
+.content[data-side="right"] {
+  --menu-x: -6px;
+  --menu-y: 0px;
+}
+
+.content[data-state="closed"] {
+  animation: select-out var(--sel-dur-instant) var(--sel-ease-standard) both;
+}
+
+.viewport {
+  padding: 2px 0;
+}
+
+.groupLabel {
+  padding: 6px 10px 4px;
+  color: var(--sel-menu-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.separator {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--sel-menu-line);
+}
+
+.item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: 34px;
+  border-radius: calc(var(--sel-menu-radius) - 2px);
+  padding: 6px 32px 6px 10px;
+  color: var(--sel-menu-ink);
+  font-size: 13px;
+  line-height: 1.3;
+  cursor: pointer;
+  outline: none;
+  user-select: none;
+  transition:
+    background-color var(--sel-dur-instant) var(--sel-ease-standard),
+    color var(--sel-dur-instant) var(--sel-ease-standard);
+}
+
+.item[data-highlighted] {
+  background: var(--sel-menu-hover);
+}
+
+.item[data-disabled] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.itemCopy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.itemDesc {
+  color: var(--sel-menu-muted);
+  font-size: 11.5px;
+  line-height: 1.3;
+}
+
+.indicator {
+  position: absolute;
+  right: 10px;
+  display: inline-flex;
+  align-items: center;
+  color: var(--sel-menu-accent);
+  animation: indicator-in var(--sel-dur-standard) var(--sel-ease-enter) 40ms both;
+}
+
+.scrollButton {
+  display: grid;
+  height: 24px;
+  place-items: center;
+  color: var(--sel-menu-muted);
+  cursor: default;
+}
+
+@keyframes select-in {
+  from {
+    opacity: 0;
+    transform: translate(var(--menu-x), var(--menu-y)) scale(0.97);
+  }
+}
+
+@keyframes select-out {
+  to {
+    opacity: 0;
+    transform: translate(calc(var(--menu-x) / 2), calc(var(--menu-y) / 2)) scale(0.98);
+  }
+}
+
+@keyframes indicator-in {
+  from {
+    opacity: 0;
+    transform: scale(0.7);
+    filter: blur(2px);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .content {
+    background: var(--sel-menu-bg);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .trigger,
+  .chevron,
+  .item {
+    transition: none;
+  }
+
+  .content {
+    animation: select-fade var(--sel-dur-instant) var(--sel-ease-standard) both;
+  }
+
+  .content[data-state="closed"] {
+    animation: select-fade-out var(--sel-dur-instant) var(--sel-ease-standard) both;
+  }
+
+  .indicator {
+    animation: none;
+  }
+}
+
+@keyframes select-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes select-fade-out {
+  to {
+    opacity: 0;
+  }
+}

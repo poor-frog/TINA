@@ -41,6 +41,13 @@ vi.mock("../../surfaces/workspaceApi", () => ({
 
 import { TasksView } from "../TasksView";
 
+function chooseSelectOption(trigger: HTMLElement, optionName: string | RegExp) {
+  fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: "mouse" });
+  fireEvent.click(trigger);
+  const listbox = screen.getByRole("listbox");
+  fireEvent.click(within(listbox).getByRole("option", { name: optionName }));
+}
+
 const TASK_1_PATH = "kg/entities/task/meeting-60-bao-cao-q4-11223344.md";
 const TASK_1_MD = [
   "---",
@@ -363,8 +370,9 @@ describe("TasksView Gói B interactive workspace", () => {
     );
 
     // Wait for shared workspace option to load, then switch to read-only workspace while personal backfill is in-flight
-    await screen.findByRole("option", { name: "ro-team" });
-    fireEvent.change(screen.getByLabelText("Workspace"), { target: { value: "ro-team" } });
+    const wsTrigger = screen.getByRole("combobox", { name: "Workspace" });
+    await waitFor(() => expect(wsTrigger.textContent).toContain("All workspaces (2)"));
+    chooseSelectOption(wsTrigger, "ro-team");
     expect(await screen.findByRole("heading", { name: "Read-only shared task" })).toBeTruthy();
 
     // Now resolve the stale personal backfill with synced=2 -> must NOT overwrite the active shared workspace!
@@ -381,15 +389,15 @@ describe("TasksView Gói B interactive workspace", () => {
       expect(callsAfter).toBeGreaterThan(callsBeforeRefresh);
     });
 
-    // Switch back to personal workspace, filter to meeting 60, delete its only task -> filter auto-resets to "all"
-    fireEvent.change(screen.getByLabelText("Workspace"), { target: { value: "" } });
+    // Switch back to personal workspace (empty-string value), filter to meeting 60, delete its only task -> filter auto-resets to "All sources"
+    chooseSelectOption(screen.getByRole("combobox", { name: "Workspace" }), "My workspace");
     expect(await screen.findByRole("heading", { name: "Gửi báo cáo: Q4 cho khách hàng" })).toBeTruthy();
-    const sourceSelect = screen.getByLabelText("Filter by meeting") as HTMLSelectElement;
-    fireEvent.change(sourceSelect, { target: { value: "meeting:60" } });
-    expect(sourceSelect.value).toBe("meeting:60");
+    const sourceTrigger = screen.getByRole("combobox", { name: "Filter by meeting" });
+    chooseSelectOption(sourceTrigger, "Weekly TINA Review (1)");
+    expect(sourceTrigger.textContent).toContain("Weekly TINA Review (1)");
     fireEvent.click(screen.getByRole("button", { name: "Delete task" }));
     fireEvent.click(screen.getByRole("button", { name: "Confirm delete" }));
-    await waitFor(() => expect(sourceSelect.value).toBe("all"));
+    await waitFor(() => expect(sourceTrigger.textContent).toContain("All sources"));
     expect(await screen.findByRole("heading", { name: "Kiểm tra chi phí API" })).toBeTruthy();
   });
 
@@ -449,9 +457,8 @@ describe("TasksView Gói B interactive workspace", () => {
     expect(within(listSection).getByText("Deploy shared API")).toBeTruthy();
     expect(within(listSection).getByText("Quarterly compliance audit")).toBeTruthy();
 
-    const wsSelect = screen.getByLabelText("Workspace") as HTMLSelectElement;
-    expect(wsSelect.value).toBe("all");
-    expect(screen.getByRole("option", { name: "All workspaces (4)" })).toBeTruthy();
+    const wsSelect = screen.getByRole("combobox", { name: "Workspace" });
+    expect(wsSelect.textContent).toContain("All workspaces (4)");
 
     // Toggling the colliding-path shared task writes ONLY to eng-syncs (not personal)
     const engCheckbox = screen.getByRole("checkbox", { name: 'Mark "Deploy shared API" in Engineering Syncs as done' });
@@ -476,9 +483,10 @@ describe("TasksView Gói B interactive workspace", () => {
     expect(screen.queryByRole("button", { name: "Edit task" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Delete task" })).toBeNull();
 
-    // Inline + New task lets user pick destination workspace when in All workspaces mode
+    // Inline + New task lets user pick destination workspace and priority via ui-kit/Select when in All workspaces mode
     fireEvent.click(screen.getByRole("button", { name: "New task" }));
-    fireEvent.change(screen.getByLabelText("Save new task to workspace"), { target: { value: "eng-syncs" } });
+    chooseSelectOption(screen.getByRole("combobox", { name: "New task priority" }), "Priority: High");
+    chooseSelectOption(screen.getByRole("combobox", { name: "Save new task to workspace" }), "Engineering Syncs");
     fireEvent.change(screen.getByLabelText("New task title"), { target: { value: "Review shared SLOs" } });
     fireEvent.click(screen.getByRole("button", { name: "Save task" }));
     await waitFor(() =>
@@ -486,7 +494,7 @@ describe("TasksView Gói B interactive workspace", () => {
         expect.objectContaining({
           slug: "eng-syncs",
           expected_sha256: null,
-          content: expect.stringContaining("Review shared SLOs"),
+          content: expect.stringMatching(/Review shared SLOs[\s\S]*priority: high|priority: high[\s\S]*Review shared SLOs/),
         }),
       ),
     );
@@ -496,7 +504,7 @@ describe("TasksView Gói B interactive workspace", () => {
     const focusButtons = screen.getAllByRole("button", { name: "Focus workspace" });
     expect(focusButtons.length).toBeGreaterThanOrEqual(4);
     fireEvent.click(focusButtons[1]); // Acme Client (sorted after My workspace)
-    await waitFor(() => expect(wsSelect.value).toBe("client-acme"));
+    await waitFor(() => expect(wsSelect.textContent).toContain("Acme Client"));
     expect(await screen.findByRole("heading", { name: "Ship Acme deck" })).toBeTruthy();
     expect(screen.queryByText("Personal roadmap review")).toBeNull();
   });

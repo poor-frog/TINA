@@ -16,6 +16,7 @@ import {
 import { emitWebToast } from "./lucian/webToast";
 import { patchFrontmatterField } from "./knowledgeFriendly";
 import { Markdown } from "../ui-kit/Markdown";
+import { Select, type SelectOption, type SelectOptionGroup } from "../ui-kit/Select";
 import {
   deleteWorkspaceDocument,
   listSharedMemberships,
@@ -69,6 +70,14 @@ const TASK_STATUS_OPTIONS: readonly PinTaskOption[] = [
   { value: "in_progress", label: "In Progress", tone: "amber" },
   { value: "draft", label: "Draft", tone: "violet" },
   { value: "done", label: "Done", tone: "green" },
+];
+
+const CREATE_PRIORITY_SELECT_OPTIONS: ReadonlyArray<SelectOption> = [
+  { value: "", label: "Priority: None" },
+  { value: "low", label: "Priority: Low" },
+  { value: "medium", label: "Priority: Medium" },
+  { value: "high", label: "Priority: High" },
+  { value: "urgent", label: "Priority: Urgent" },
 ];
 
 const GROUP_STATUS_OPTIONS: readonly PinTaskOption[] = [
@@ -1123,6 +1132,61 @@ export function TasksView({
     { id: "due", label: "By due" },
   ];
 
+  const workspaceSelectOptions = useMemo<SelectOption[]>(
+    () => [
+      {
+        value: "all",
+        label: hasMultipleWorkspaces ? `All workspaces (${workspaceCatalog.length})` : "All workspaces",
+      },
+      ...workspaceCatalog.map((entry) => ({
+        value: entry.value,
+        label: entry.label,
+      })),
+    ],
+    [hasMultipleWorkspaces, workspaceCatalog],
+  );
+
+  const sourceSelectOptions = useMemo<SelectOption[]>(
+    () => [
+      { value: "all", label: "All sources" },
+      ...(meetingOptions.length > 0
+        ? [
+            {
+              value: "from-meetings",
+              label: `From meetings (${meetingOptions.reduce((sum, m) => sum + m.count, 0)})`,
+            },
+          ]
+        : []),
+      { value: "standalone", label: "Standalone tasks" },
+    ],
+    [meetingOptions],
+  );
+
+  const sourceSelectGroups = useMemo<SelectOptionGroup[] | undefined>(
+    () =>
+      meetingOptions.length > 0
+        ? [
+            {
+              label: "Meetings",
+              options: meetingOptions.map((opt) => ({
+                value: `meeting:${opt.id}`,
+                label: `${opt.title} (${opt.count})`,
+              })),
+            },
+          ]
+        : undefined,
+    [meetingOptions],
+  );
+
+  const writableWorkspaceSelectOptions = useMemo<SelectOption[]>(
+    () =>
+      writableWorkspaces.map((entry) => ({
+        value: entry.value,
+        label: entry.label,
+      })),
+    [writableWorkspaces],
+  );
+
   const rowCheckLabel = (task: WorkspaceTaskItem): string => {
     const verb = isTaskDone(task.state) ? "open" : "done";
     if (workspace === "all" && task.workspaceSlug) {
@@ -1176,23 +1240,16 @@ export function TasksView({
 
         <div className={styles.toolbar}>
           <div className={styles.scope}>
-            <label className="tina-web-field">
-              <span>Workspace</span>
-              <select
-                value={workspace}
-                disabled={!!togglingKey || creatingBusy || savingEdit || !!deletingKey}
-                onChange={(event) => changeWorkspace(event.target.value)}
-              >
-                <option value="all">
-                  {hasMultipleWorkspaces ? `All workspaces (${workspaceCatalog.length})` : "All workspaces"}
-                </option>
-                {workspaceCatalog.map((entry) => (
-                  <option key={entry.value || "__personal__"} value={entry.value}>
-                    {entry.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <Select
+              label="Workspace"
+              size="md"
+              fieldClassName={`tina-web-field ${styles.workspaceField}`}
+              className={styles.workspaceTrigger}
+              value={workspace}
+              disabled={!!togglingKey || creatingBusy || savingEdit || !!deletingKey}
+              onValueChange={changeWorkspace}
+              options={workspaceSelectOptions}
+            />
             {scopeReadOnly && <span className={styles.readOnly}><WebIcon name="eye" size={14} />Read only</span>}
           </div>
           <div className={styles.filters}>
@@ -1251,30 +1308,22 @@ export function TasksView({
                 </button>
               )}
 
-              <label className={styles.inlineSelect}>
-                <span className={styles.inlineSelectLabel}>Source</span>
-                <select
-                  aria-label="Filter by meeting"
+              <div className={styles.inlineSelect}>
+                <span className={styles.inlineSelectLabel} aria-hidden="true">Source</span>
+                <Select
+                  ariaLabel="Filter by meeting"
+                  size="sm"
+                  fieldClassName={styles.sourceSelectField}
+                  className={styles.sourceSelectTrigger}
                   value={meetingFilter}
-                  onChange={(e) => {
-                    setMeetingFilter(e.target.value);
+                  onValueChange={(next) => {
+                    setMeetingFilter(next);
                     setShowTaskOnMobile(false);
                   }}
-                >
-                  <option value="all">All sources</option>
-                  {meetingOptions.length > 0 && (
-                    <option value="from-meetings">
-                      From meetings ({meetingOptions.reduce((sum, m) => sum + m.count, 0)})
-                    </option>
-                  )}
-                  <option value="standalone">Standalone tasks</option>
-                  {meetingOptions.map((opt) => (
-                    <option key={opt.id} value={`meeting:${opt.id}`}>
-                      {opt.title} ({opt.count})
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  options={sourceSelectOptions}
+                  groups={sourceSelectGroups}
+                />
+              </div>
             </div>
 
             <div className={styles.groupSwitch} role="group" aria-label="Group tasks">
@@ -1330,34 +1379,29 @@ export function TasksView({
                 value={newDue}
                 onChange={(e) => setNewDue(e.target.value)}
               />
-              <select
-                className={styles.selectInput}
-                aria-label="New task priority"
+              <Select
+                ariaLabel="New task priority"
+                size="md"
+                fieldClassName={styles.formSelectField}
+                className={styles.formSelectTrigger}
                 value={newPriority}
-                onChange={(e) => setNewPriority(e.target.value)}
-              >
-                <option value="">Priority: None</option>
-                <option value="low">Priority: Low</option>
-                <option value="medium">Priority: Medium</option>
-                <option value="high">Priority: High</option>
-                <option value="urgent">Priority: Urgent</option>
-              </select>
+                onValueChange={setNewPriority}
+                options={CREATE_PRIORITY_SELECT_OPTIONS}
+              />
             </div>
             {workspace === "all" && writableWorkspaces.length > 1 && (
-              <label className={styles.inlineSelect}>
-                <span className={styles.inlineSelectLabel}>Save to workspace</span>
-                <select
-                  aria-label="Save new task to workspace"
+              <div className={styles.inlineSelect}>
+                <span className={styles.inlineSelectLabel} aria-hidden="true">Save to workspace</span>
+                <Select
+                  ariaLabel="Save new task to workspace"
+                  size="sm"
+                  fieldClassName={styles.sourceSelectField}
+                  className={styles.sourceSelectTrigger}
                   value={createTargetWs}
-                  onChange={(e) => setCreateTargetWs(e.target.value)}
-                >
-                  {writableWorkspaces.map((entry) => (
-                    <option key={entry.value || "__personal__"} value={entry.value}>
-                      {entry.label}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  onValueChange={setCreateTargetWs}
+                  options={writableWorkspaceSelectOptions}
+                />
+              </div>
             )}
             <textarea
               className={styles.noteInput}
