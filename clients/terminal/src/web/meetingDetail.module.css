@@ -2952,10 +2952,13 @@
 .sidePanelExpanded .starterList,
 .sidePanelExpanded .skillChips,
 .sidePanelExpanded .chatList,
-.sidePanelExpanded .composer {
+.sidePanelExpanded .citeScopeBar,
+.sidePanelExpanded .composer,
+.sidePanelExpanded .sideFoot > * {
   width: 100%;
   max-width: 920px;
   margin-inline: auto;
+  box-sizing: border-box;
 }
 
 .sidePanelExpanded .sideFoot {
@@ -3549,7 +3552,7 @@
 
 .transcriptRowHead {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
 }
@@ -3557,14 +3560,21 @@
 .transcriptSpeakerGroup {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: 7px;
   min-width: 0;
+}
+
+.transcriptSpeakerGroup :global(.tina-web-avatar) {
+  flex-shrink: 0;
 }
 
 .transcriptSpeaker {
   font-size: 13px;
   font-weight: 600;
   color: var(--mt-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .transcriptDraftBadge {
@@ -4573,6 +4583,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
+  box-sizing: border-box;
   margin-bottom: var(--space-2);
   padding: var(--space-2) var(--space-3);
   border: var(--mt-hairline) solid var(--mt-accent-line);

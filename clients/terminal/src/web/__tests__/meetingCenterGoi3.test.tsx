@@ -125,6 +125,8 @@ describe("Meeting Center Pane Gói 3 — Layout, Tokens, Live Assist & A11y", ()
 
     const outlineHoverBlock = css.match(/\.outlineTime:hover\s*\{[^}]*\}/)?.[0] ?? "";
     expect(outlineHoverBlock).not.toContain("border-color");
+    expect(css).toContain(".sidePanelExpanded .citeScopeBar");
+    expect(css).toContain(".sidePanelExpanded .sideFoot > *");
   });
 
   it("fixes #16: allows expanding and collapsing AI Skills output blocks", async () => {
@@ -401,5 +403,59 @@ describe("Meeting Center Pane Gói 3 — Layout, Tokens, Live Assist & A11y", ()
     const otherAvatar = container.querySelector(".tina-web-avatar") as HTMLElement;
     expect(otherAvatar.querySelector("img")).toBeNull();
     expect(otherAvatar.textContent).toBe("LN");
+  });
+
+  it("renders speaker avatar to the left of each transcript speaker name, matching signed-in user photo without leaking to other speakers", () => {
+    const meeting = makeMeeting({
+      transcript: [
+        {
+          id: "seg-1",
+          speaker: "Quang Thanh",
+          t: "00:01",
+          text: "Chào mọi người, mình bắt đầu nhé.",
+        },
+        {
+          id: "seg-2",
+          speaker: "Lan Nguyen",
+          t: "00:12",
+          text: "Ok anh, em đã sẵn sàng.",
+        },
+      ],
+    });
+
+    const { container } = render(
+      <MeetingDetailView
+        meetingId="60"
+        meetings={[meeting]}
+        listLoaded
+        wsConnected={false}
+        user={{
+          name: "Lê Thanh Quang",
+          firstName: "Quang",
+          email: "qt@example.com",
+          image: "https://example.com/quang.jpg",
+        }}
+        meetingsOnly={false}
+        canOpenTerminal={false}
+        onBack={() => undefined}
+      />,
+    );
+
+    const transcriptTab = screen.getByRole("tab", { name: /Transcript/i });
+    fireEvent.click(transcriptTab);
+
+    const rows = Array.from(container.querySelectorAll<HTMLElement>("[data-segment-id]"));
+    expect(rows).toHaveLength(2);
+
+    const firstAvatar = rows[0].querySelector(".tina-web-avatar") as HTMLElement;
+    expect(firstAvatar).toBeTruthy();
+    expect(firstAvatar.nextElementSibling?.textContent).toBe("Quang Thanh");
+    expect(firstAvatar.querySelector("img")?.getAttribute("src")).toBe("https://example.com/quang.jpg");
+
+    const secondAvatar = rows[1].querySelector(".tina-web-avatar") as HTMLElement;
+    expect(secondAvatar).toBeTruthy();
+    expect(secondAvatar.nextElementSibling?.textContent).toBe("Lan Nguyen");
+    expect(secondAvatar.querySelector("img")).toBeNull();
+    expect(secondAvatar.textContent).toBe("LN");
   });
 });

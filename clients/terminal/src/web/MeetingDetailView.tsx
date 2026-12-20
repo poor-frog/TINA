@@ -36,7 +36,7 @@ import { wikiAnswerIdFromSearch } from "../app/meetingRoute";
 import { MEETING_SEEK_EVENT, type OpenMeetingDetail } from "../canvas/actions";
 import { WebIcon } from "./Icons";
 import { describeAgentTool } from "./AgentActivitySteps";
-import { WebAvatar } from "./Avatar";
+import { WebAvatar, resolveUserAvatarImage } from "./Avatar";
 import { MeetingPlatformIcon } from "./MeetingPlatformIcon";
 import { Markdown } from "../ui-kit/Markdown";
 import { computeSpeakerStats, formatTalkDuration } from "./SpeakerTalkTime";
@@ -2207,29 +2207,12 @@ export function MeetingDetailView({
   const hostIsPerson = Boolean(personHostName);
   const platformLabel = m?.platform?.trim() || "";
   const hostName = personHostName || platformLabel || "Host";
-  const hostAvatarImage = (() => {
-    if (!hostIsPerson || !user?.image) return null;
-    if (!candidateParticipant && !candidateSpeaker && candidateUser) return user.image;
-    const normTokens = (raw?: string | null) =>
-      (raw || "")
-        .normalize("NFD")
-        .replace(/[\u0300-\u036f]/g, "")
-        .replace(/[đĐ]/g, "d")
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, " ")
-        .trim()
-        .split(/\s+/)
-        .filter(Boolean);
-    const hostTokens = normTokens(personHostName);
-    const userTokens = normTokens(user.name);
-    if (!hostTokens.length || !userTokens.length) return null;
-    if (hostTokens.join(" ") === userTokens.join(" ")) return user.image;
-    const hostSet = new Set(hostTokens);
-    const userSet = new Set(userTokens);
-    const [smaller, larger] = hostSet.size <= userSet.size ? [hostSet, userSet] : [userSet, hostSet];
-    if (smaller.size >= 2 && [...smaller].every((t) => larger.has(t))) return user.image;
-    return null;
-  })();
+  const hostAvatarImage =
+    !hostIsPerson || !user?.image
+      ? null
+      : !candidateParticipant && !candidateSpeaker && candidateUser
+        ? user.image
+        : resolveUserAvatarImage(personHostName, user);
   const whenText = m ? meetingWhenLabel(m) : "";
   const durationLabel = fallbackDurationSec > 0 ? formatTalkDuration(fallbackDurationSec * 1000) : "";
   const showPlatformChip = hostIsPerson && Boolean(platformLabel);
@@ -4259,6 +4242,7 @@ export function MeetingDetailView({
               meeting={m}
               meetings={meetings}
               firstName={user?.firstName || "there"}
+              currentUser={user}
               meetingsOnly={meetingsOnly}
               sideTab={sideTab}
               onSideTabChange={selectSideTab}

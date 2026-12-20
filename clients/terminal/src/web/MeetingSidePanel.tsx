@@ -9,6 +9,7 @@
  *     bilingual VI/EN/Song ngữ translation, source citations, and audio sync. */
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { wikiAnswerIdFromSearch } from "../app/meetingRoute";
+import { WebAvatar, resolveUserAvatarImage } from "./Avatar";
 import { WebIcon } from "./Icons";
 import { TinaPetAvatar, deriveTinaPetState } from "../ui-kit/TinaPetAvatar";
 import { AgentActivitySteps } from "./AgentActivitySteps";
@@ -309,6 +310,7 @@ type TimelineItem =
 
 const TranscriptSegmentRow = memo(function TranscriptSegmentRow({
   item,
+  speakerAvatarImage,
   isActive,
   isJumped,
   isAudioPlaying,
@@ -321,6 +323,7 @@ const TranscriptSegmentRow = memo(function TranscriptSegmentRow({
   onSeekVirtualSec,
 }: {
   item: SegmentTimelineItem;
+  speakerAvatarImage?: string | null;
   isActive: boolean;
   isJumped: boolean;
   isAudioPlaying: boolean;
@@ -384,6 +387,7 @@ const TranscriptSegmentRow = memo(function TranscriptSegmentRow({
     >
       <div className={styles.transcriptRowHead}>
         <span className={styles.transcriptSpeakerGroup}>
+          <WebAvatar name={item.speaker} image={speakerAvatarImage} size={20} />
           <span className={styles.transcriptSpeaker}>{item.speaker}</span>
           {isActive && isAudioPlaying && (
             <span className={styles.transcriptPlayingEq} aria-hidden="true">
@@ -448,6 +452,7 @@ export function MeetingSidePanel({
   meeting,
   meetings,
   firstName,
+  currentUser,
   meetingsOnly,
   sideTab,
   onSideTabChange,
@@ -484,6 +489,7 @@ export function MeetingSidePanel({
   meeting?: MeetingMock;
   meetings?: MeetingMock[];
   firstName: string;
+  currentUser?: { name?: string | null; image?: string | null } | null;
   meetingsOnly: boolean;
   sideTab: "ask" | "transcript";
   onSideTabChange: (tab: "ask" | "transcript") => void;
@@ -2719,25 +2725,19 @@ export function MeetingSidePanel({
               )}
             </div>
 
-            {!smartFilter && language !== "vi" && (translationError || translationSnapshot) && (
+            {!smartFilter && language !== "vi" && (translationError || translationSnapshot?.status === "paused") && (
               <div className={styles.translationNotice}>
                 <span role="status">
-                  {translationError
-                    ? translationError
-                    : translationSnapshot
-                      ? `VI to EN: ${translationSnapshot.completed}/${translationSnapshot.total}`
-                      : "Loading translation…"}
+                  {translationError || "Translation paused"}
                 </span>
-                {(translationError || translationSnapshot?.status === "paused") && (
-                  <button
-                    type="button"
-                    className={styles.ghostBtn}
-                    style={{ minHeight: 24, padding: "0 8px", fontSize: 11.5 }}
-                    onClick={onRetryTranslation}
-                  >
-                    Retry
-                  </button>
-                )}
+                <button
+                  type="button"
+                  className={styles.ghostBtn}
+                  style={{ minHeight: 24, padding: "0 8px", fontSize: 11.5 }}
+                  onClick={onRetryTranslation}
+                >
+                  Retry
+                </button>
               </div>
             )}
           </div>
@@ -2921,6 +2921,7 @@ export function MeetingSidePanel({
                     <TranscriptSegmentRow
                       key={item.key}
                       item={item}
+                      speakerAvatarImage={resolveUserAvatarImage(item.speaker, currentUser)}
                       isActive={isActive}
                       isJumped={jumpedSegmentKey === item.key}
                       isAudioPlaying={isAudioPlaying}

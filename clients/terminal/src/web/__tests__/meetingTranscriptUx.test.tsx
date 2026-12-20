@@ -278,4 +278,74 @@ describe("Meeting transcript UI/UX regression suite (Meeting 93)", () => {
     );
     expect(scrollToSpy).toHaveBeenCalledTimes(1);
   });
+
+  it("hides routine VI to EN progress counts while preserving Retry notice on translation error", () => {
+    const onRetry = vi.fn();
+    const { rerender } = render(
+      <MeetingSidePanel
+        meetingId="94"
+        firstName="Quang"
+        meetingsOnly={false}
+        sideTab="transcript"
+        onSideTabChange={() => {}}
+        lines={LINES}
+        processedNotes={[]}
+        voiceReplies={[]}
+        isLive={false}
+        language="bilingual"
+        translationSnapshot={{
+          version: "meeting-translation.v2",
+          meeting_id: 94,
+          status: "complete",
+          total: 16,
+          completed: 16,
+          retry_after: 0,
+          groups: [],
+        }}
+        translationError=""
+        onRetryTranslation={onRetry}
+        speakerFilter=""
+        trackerFilter=""
+        onClearSpeaker={() => {}}
+        onClearTracker={() => {}}
+        playableSegmentIds={new Set(["seg-1"])}
+        activeSegmentId={null}
+        pendingPrompt={null}
+        onConsumePendingPrompt={() => {}}
+      />,
+    );
+
+    expect(screen.queryByText(/VI to EN/i)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+
+    rerender(
+      <MeetingSidePanel
+        meetingId="94"
+        firstName="Quang"
+        meetingsOnly={false}
+        sideTab="transcript"
+        onSideTabChange={() => {}}
+        lines={LINES}
+        processedNotes={[]}
+        voiceReplies={[]}
+        isLive={false}
+        language="bilingual"
+        translationSnapshot={null}
+        translationError="Translation unavailable"
+        onRetryTranslation={onRetry}
+        speakerFilter=""
+        trackerFilter=""
+        onClearSpeaker={() => {}}
+        onClearTracker={() => {}}
+        playableSegmentIds={new Set(["seg-1"])}
+        activeSegmentId={null}
+        pendingPrompt={null}
+        onConsumePendingPrompt={() => {}}
+      />,
+    );
+
+    expect(screen.getByRole("status").textContent).toBe("Translation unavailable");
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
 });

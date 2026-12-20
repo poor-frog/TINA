@@ -14,6 +14,37 @@ function hashName(name: string): number {
   return h;
 }
 
+function normalizePersonTokens(raw?: string | null): string[] {
+  return (raw || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[đĐ]/g, "d")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+/** Match a speaker/participant display name against the signed-in user so we show
+ *  their real profile photo (including Vietnamese diacritics / reversed name order)
+ *  without leaking the user's photo onto other meeting participants. */
+export function resolveUserAvatarImage(
+  personName?: string | null,
+  user?: { name?: string | null; image?: string | null } | null,
+): string | null {
+  if (!user?.image) return null;
+  const personTokens = normalizePersonTokens(personName);
+  const userTokens = normalizePersonTokens(user.name);
+  if (!personTokens.length || !userTokens.length) return null;
+  if (personTokens.join(" ") === userTokens.join(" ")) return user.image;
+  const personSet = new Set(personTokens);
+  const userSet = new Set(userTokens);
+  const [smaller, larger] = personSet.size <= userSet.size ? [personSet, userSet] : [userSet, personSet];
+  if (smaller.size >= 2 && [...smaller].every((t) => larger.has(t))) return user.image;
+  return null;
+}
+
 export function WebAvatar({
   name = "User",
   image,
