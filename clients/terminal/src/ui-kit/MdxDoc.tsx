@@ -91,9 +91,24 @@ const Tab = ({ children }: { title?: string; children?: ReactNode }) => <>{child
 
 // ── standard element mapping — matches the legacy Markdown.tsx look ──────────────
 const HEADING_SIZE: Record<number, number> = { 1: 18, 2: 16, 3: 14.5, 4: 13.5 };
-const h = (lvl: number) => ({ children }: { children?: ReactNode }) => (
-  <div style={{ fontSize: HEADING_SIZE[lvl], fontWeight: 600, color: "var(--t1)", lineHeight: 1.3, margin: lvl <= 2 ? "12px 0 6px" : "10px 0 4px" }}>{children}</div>
-);
+const h = (lvl: 1 | 2 | 3 | 4) => {
+  const Tag = `h${lvl}` as "h1" | "h2" | "h3" | "h4";
+  return ({ children }: { children?: ReactNode }) => (
+    <Tag
+      data-md-heading={lvl}
+      style={{
+        fontSize: HEADING_SIZE[lvl],
+        fontWeight: 600,
+        color: "var(--t1)",
+        lineHeight: 1.3,
+        margin: lvl <= 2 ? "12px 0 6px" : "10px 0 4px",
+        scrollMarginTop: 20,
+      }}
+    >
+      {children}
+    </Tag>
+  );
+};
 
 const htmlComponents = {
   h1: h(1), h2: h(2), h3: h(3), h4: h(4),
@@ -142,7 +157,11 @@ const readmeHeading = (level: 1 | 2 | 3 | 4) => {
     : level === 2
       ? { margin: "30px 0 10px", paddingTop: 18, borderTop: "1px solid var(--line)", fontSize: 20, lineHeight: 1.3, fontWeight: 620, letterSpacing: "-.015em" }
       : { margin: "20px 0 8px", fontSize: level === 3 ? 16 : 14, lineHeight: 1.35, fontWeight: 600 };
-  return ({ children }: { children?: ReactNode }) => <Tag style={{ color: "var(--t1)", ...headingStyle }}>{children}</Tag>;
+  return ({ children }: { children?: ReactNode }) => (
+    <Tag data-md-heading={level} style={{ color: "var(--t1)", scrollMarginTop: 20, ...headingStyle }}>
+      {children}
+    </Tag>
+  );
 };
 const README_COMPONENTS = {
   ...MDX_COMPONENTS,

@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent } from "react";
 import { BookCheck, BookPlus, Paperclip } from "lucide-react";
 import { WebIcon } from "./Icons";
+import { TinaPetAvatar, deriveTinaPetState } from "../ui-kit/TinaPetAvatar";
 import { RoutineCreateDialog } from "./RoutineCreateDialog";
 import { AgentActivitySteps } from "./AgentActivitySteps";
 import { ToolStepGenUiCards } from "./TinaCopilotProvider";
@@ -2630,7 +2631,16 @@ export function AskTinaView({
                   <div key={msg.id} className={`tina-web-msg agent ${isLatest ? "latest" : ""}`}>
                     <div className="tina-web-agent-head">
                       <span className="tina-web-agent-avatar" aria-hidden="true">
-                        <WebIcon name="tinaAsk" size={13} />
+                        <TinaPetAvatar
+                          size={28}
+                          state={deriveTinaPetState({
+                            streaming: isStreamingThis,
+                            hasError: Boolean(msg.error),
+                            hasText: Boolean(msg.text),
+                            isCommitted: Boolean(msg.commit),
+                          })}
+                          animated={isLatest}
+                        />
                       </span>
                       <span className="tina-web-agent-name">Tina</span>
                     </div>

@@ -5,6 +5,7 @@
  *  seeded prompts from uploaded files or Connections Map, and auto-refreshes on workspace commits. */
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { WebIcon, type WebIconName } from "./Icons";
+import { TinaPetAvatar, deriveTinaPetState } from "../ui-kit/TinaPetAvatar";
 import { AgentActivitySteps, normalizeAgentToolName } from "./AgentActivitySteps";
 import { ArtifactCard, ArtifactPane, extractMessageArtifact, type AskArtifact } from "./ArtifactPreview";
 import { ExecutionPlanCard } from "./ExecutionPlanCard";
@@ -1335,7 +1336,7 @@ export function KnowledgeCopilotDrawer({
       <header className={styles.copilotHead}>
         <div className={styles.copilotIdentity}>
           <span className={styles.copilotBrandIcon} aria-hidden="true">
-            <WebIcon name="tinaAsk" size={16} />
+            <TinaPetAvatar size={30} state={busy ? "thinking" : "idle"} animated={busy} />
           </span>
           <div className={styles.copilotHeadingMeta}>
             <div className={styles.copilotTitleRow}>
@@ -1459,7 +1460,16 @@ export function KnowledgeCopilotDrawer({
                 <div key={m.id} className={styles.copilotTurnAgent}>
                   <div className={styles.copilotAgentMeta}>
                     <span className={styles.copilotAgentAvatar} aria-hidden="true">
-                      <WebIcon name="sparkleSmall" size={12} />
+                      <TinaPetAvatar
+                        size={24}
+                        state={deriveTinaPetState({
+                          streaming: isStreamingThis,
+                          hasError: Boolean(m.error),
+                          hasText: Boolean(m.text),
+                          isCommitted: Boolean(m.commit),
+                        })}
+                        animated={m.id === lastMessageId}
+                      />
                     </span>
                     <span className={styles.copilotAgentName}>Tina</span>
                     {isStreamingThis && (

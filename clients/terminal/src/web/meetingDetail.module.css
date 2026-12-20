@@ -2859,13 +2859,14 @@
 }
 
 .tinaOrb {
-  display: grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  background: var(--mt-accent);
-  color: var(--mt-on-accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  background: transparent;
+  border: 0;
+  overflow: visible;
   flex: none;
 }
 

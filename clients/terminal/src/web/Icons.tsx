@@ -31,6 +31,7 @@ export type WebIconName =
   | "chevronDown"
   | "chevronRight"
   | "sidebar"
+  | "panelRight"
   | "plus"
   | "close"
   | "mic"
@@ -141,6 +142,12 @@ const ICONS: Record<WebIconName, ReactElement | LucideIcon> = {
     <>
       <rect x="3" y="3" width="18" height="18" rx="2" />
       <path d="M9 3v18" />
+    </>
+  ),
+  panelRight: (
+    <>
+      <rect x="3" y="3" width="18" height="18" rx="2" />
+      <path d="M15 3v18" />
     </>
   ),
   plus: <path d="M12 5v14M5 12h14" />,

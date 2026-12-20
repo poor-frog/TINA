@@ -312,7 +312,13 @@ function extractHeadings(markdown: string): OutlineHeading[] {
     if (inFence) continue;
     const m = raw.match(/^(#{2,3})\s+(.+?)\s*#*\s*$/);
     if (m) {
-      headings.push({ level: m[1].length as 2 | 3, text: m[2].replace(/[*_`[\]]/g, "").trim() });
+      headings.push({
+        level: m[1].length as 2 | 3,
+        text: m[2]
+          .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+          .replace(/[*_`[\]]/g, "")
+          .trim(),
+      });
     }
   }
   return headings;
@@ -1860,8 +1866,8 @@ export function KnowledgeView({
   const scrollToHeading = (headingText: string, headingIndex?: number) => {
     const container = docProseRef.current;
     if (!container) return;
-    const norm = (s: string) => s.replace(/\s+/g, " ").trim().toLowerCase();
-    const candidates = Array.from(container.querySelectorAll<HTMLElement>("h1, h2, h3, h4"));
+    const norm = (s: string) => s.replace(/[\u200B-\u200D\uFEFF]/g, "").replace(/\s+/g, " ").trim().toLowerCase();
+    const candidates = Array.from(container.querySelectorAll<HTMLElement>("h1, h2, h3, h4, [data-md-heading]"));
     let match: HTMLElement | undefined;
     if (typeof headingIndex === "number" && headingIndex >= 0 && headingIndex < outlineHeadings.length) {
       let cursor = 0;
@@ -1882,7 +1888,16 @@ export function KnowledgeView({
       const needle = norm(headingText);
       match = candidates.find((el) => norm(el.textContent || "") === needle);
     }
-    match?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+    if (!match) return;
+    const sc = docScrollRef.current;
+    if (sc && sc.scrollHeight > sc.clientHeight + 2 && typeof sc.scrollTo === "function") {
+      const scRect = sc.getBoundingClientRect();
+      const matchRect = match.getBoundingClientRect();
+      const targetTop = Math.max(0, sc.scrollTop + (matchRect.top - scRect.top) - 20);
+      sc.scrollTo({ top: targetTop, behavior: "smooth" });
+      return;
+    }
+    match.scrollIntoView?.({ behavior: "smooth", block: "start" });
   };
 
   const isSearching = searchQuery.trim().length > 0;
@@ -3120,7 +3135,7 @@ export function KnowledgeView({
                               headings={outlineHeadings}
                               scrollContainerRef={docScrollRef}
                               contentRef={docProseRef}
-                              docKey={selectedPath}
+                              docKey={!docLoading && loadedDocKey === `${activeWs.slug ?? ""}/${selectedPath}` ? loadedDocKey : null}
                               onSelectHeading={scrollToHeading}
                             />
                           </div>
@@ -3164,6 +3179,7 @@ export function KnowledgeView({
             availableSpaces={workspaces.map((w) => ({ id: w.id, slug: w.slug, name: w.name }))}
             isReadOnly={activeWs.readOnly}
             devView={devView}
+            copilotOpen={copilotOpen}
             externalRefreshKey={graphRefreshKey}
             onOpenDocument={(path, wsId) => openPage(path, wsId)}
             onAskTina={(prompt) => {

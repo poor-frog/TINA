@@ -774,6 +774,16 @@
   opacity: 1;
 }
 
+.tina-web-nav-pet {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: visible;
+}
+
 .tina-web-nav-item:hover {
   background: rgba(255, 255, 255, 0.055);
   color: var(--tw-text);
@@ -2646,17 +2656,16 @@
 }
 
 .tina-web-agent-avatar {
-  width: 26px;
-  height: 26px;
-  border-radius: 8px;
+  width: 28px;
+  height: 28px;
   flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: linear-gradient(145deg, rgba(23, 107, 91, 0.48), rgba(23, 107, 91, 0.18));
-  border: 1px solid rgba(145, 215, 190, 0.26);
-  color: var(--tw-mint-bright);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  overflow: visible;
 }
 
 .tina-web-agent-name {
@@ -2675,7 +2684,7 @@
 }
 
 .tina-web-agent-content {
-  padding-left: 35px;
+  padding-left: 37px;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -5361,10 +5370,9 @@ html[data-theme="light"] .tina-web .tina-web-ask-topbar-scope button:hover {
 }
 
 html[data-theme="light"] .tina-web .tina-web-agent-avatar {
-  background: linear-gradient(145deg, rgba(23, 107, 91, 0.16), rgba(23, 107, 91, 0.08));
-  border-color: rgba(23, 107, 91, 0.24);
-  color: #0f4c41;
-  box-shadow: 0 6px 18px rgba(23, 107, 91, 0.1);
+  background: transparent;
+  border: 0;
+  box-shadow: none;
 }
 
 html[data-theme="light"] .tina-web .tina-web-commit-pill,

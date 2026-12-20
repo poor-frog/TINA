@@ -1518,37 +1518,259 @@
 .graphToolbar {
   display: flex;
   align-items: center;
-  gap: 10px;
+  justify-content: space-between;
+  gap: 8px 10px;
   flex-wrap: wrap;
-  padding: 10px 20px;
+  padding: 8px 16px;
+  min-height: 46px;
   border-bottom: 1px solid var(--tw-line-soft);
   background: var(--tw-bg);
 }
 
-.graphHintBar {
-  padding: 6px 20px;
-  border-bottom: 1px solid var(--tw-line-soft);
-  background: var(--tw-chrome);
-  font-size: 12px;
-  color: var(--tw-text-3);
+.graphToolbarLeft {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-wrap: wrap;
 }
 
-.graphStats {
+.graphToolbarRight {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  margin-left: auto;
+}
+
+.graphSearchBox {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 12px;
+  flex: 0 1 200px;
+  min-width: 140px;
+  height: 30px;
+  padding: 0 8px 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--tw-line-soft);
+  background: var(--tw-chrome);
   color: var(--tw-text-3);
+  transition: border-color 120ms ease, background 120ms ease, box-shadow 120ms ease;
 }
 
-.graphZoom {
-  margin-left: auto;
+.graphSearchBox:focus-within {
+  border-color: rgba(145, 215, 190, 0.5);
+  background: var(--tw-card);
+  color: var(--tw-text);
+  box-shadow: 0 0 0 2px rgba(145, 215, 190, 0.12);
+}
+
+.graphSearchBox input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--tw-text);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.graphSearchBox input::placeholder {
+  color: var(--tw-text-4);
+}
+
+.graphSearchBox input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+}
+
+.graphSearchClear {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 0;
+  background: transparent;
+  color: var(--tw-text-4);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 110ms ease, color 110ms ease;
+}
+
+.graphSearchClear:hover {
+  background: var(--tw-raised);
+  color: var(--tw-text);
+}
+
+.graphFilterGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid var(--tw-line-soft);
+  background: var(--tw-chrome);
+}
+
+.graphSegBtn {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--tw-text-3);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 110ms ease, color 110ms ease, box-shadow 110ms ease;
+}
+
+.graphSegBtn:hover:not(:disabled) {
+  color: var(--tw-text);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+:global(html[data-theme="light"]) .graphSegBtn:hover:not(:disabled) {
+  background: rgba(15, 23, 42, 0.05);
+}
+
+.graphSegBtn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.graphSegBtnActive {
+  background: var(--tw-card);
+  color: var(--tw-text);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18), inset 0 0 0 1px var(--tw-line-soft);
+}
+
+:global(html[data-theme="light"]) .graphSegBtnActive {
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08), inset 0 0 0 1px var(--tw-line-soft);
+}
+
+.graphSegCount {
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  opacity: 0.65;
+}
+
+.graphActiveFilterChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(145, 215, 190, 0.38);
+  background: var(--tw-surface-teal);
+  color: var(--tw-mint-bright);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 110ms ease, background 110ms ease;
+}
+
+.graphActiveFilterChip:hover {
+  border-color: rgba(145, 215, 190, 0.65);
+}
+
+.graphToolBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--tw-line-soft);
+  background: var(--tw-chrome);
+  color: var(--tw-text-2);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 110ms ease, background 110ms ease, color 110ms ease;
+}
+
+.graphToolBtn:hover:not(:disabled) {
+  border-color: var(--tw-line-strong);
+  background: var(--tw-card);
+  color: var(--tw-text);
+}
+
+.graphToolBtn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.graphToolBtnActive {
+  border-color: rgba(145, 215, 190, 0.42);
+  background: var(--tw-surface-teal);
+  color: var(--tw-mint-bright);
+}
+
+.graphToolIconBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid var(--tw-line-soft);
+  background: var(--tw-chrome);
+  color: var(--tw-text-3);
+  cursor: pointer;
+  transition: border-color 110ms ease, background 110ms ease, color 110ms ease;
+}
+
+.graphToolIconBtn:hover:not(:disabled) {
+  border-color: var(--tw-line-strong);
+  background: var(--tw-card);
+  color: var(--tw-text);
+}
+
+.graphToolIconBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+@keyframes graphSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.graphToolSpin svg {
+  animation: graphSpin 900ms linear infinite;
+}
+
+.graphToolbarDivider {
+  width: 1px;
+  height: 16px;
+  background: var(--tw-line-soft);
+  margin: 0 2px;
+}
+
+.graphSegBtn:focus-visible,
+.graphToolBtn:focus-visible,
+.graphToolIconBtn:focus-visible,
+.graphActiveFilterChip:focus-visible,
+.graphHudBtn:focus-visible,
+.graphHudFitBtn:focus-visible,
+.graphHintBtn:focus-visible {
+  outline: 2px solid var(--tw-mint);
+  outline-offset: 2px;
 }
 
 .graphWorkarea {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: grid;
@@ -1556,7 +1778,23 @@
   overflow: hidden;
 }
 
+.graphWorkareaCollapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.graphStage {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
 .graphCanvas {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
   overflow: auto;
   cursor: grab;
   background:
@@ -1571,6 +1809,7 @@
 
 .constellationWrap {
   position: relative;
+  flex: 1;
   min-width: 0;
   min-height: 0;
   overflow: hidden;
@@ -1593,35 +1832,54 @@
   cursor: pointer;
 }
 
-.constellationLegend {
+.graphBottomHud {
   position: absolute;
-  left: 14px;
-  bottom: 14px;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
   z-index: 12;
   display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px;
   flex-wrap: wrap;
-  gap: 5px;
-  max-width: calc(100% - 28px);
-  padding: 6px 8px;
+  pointer-events: none;
+}
+
+.constellationLegend {
+  pointer-events: auto;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  padding: 4px 6px;
   border-radius: 10px;
   background: rgba(8, 13, 21, 0.78);
-  border: 1px solid rgba(148, 163, 184, 0.2);
-  backdrop-filter: blur(8px);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
 }
 
 :global(html[data-theme="light"]) .constellationLegend {
-  background: rgba(255, 255, 255, 0.86);
+  background: rgba(255, 255, 255, 0.88);
   border-color: rgba(15, 23, 42, 0.12);
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.08);
 }
 
 .legendItem {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 2px 7px;
-  border-radius: 999px;
-  font-size: 11px;
-  color: rgba(226, 232, 240, 0.85);
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: rgba(226, 232, 240, 0.82);
+  cursor: pointer;
   transition: background 110ms ease, color 110ms ease;
 }
 
@@ -1629,16 +1887,32 @@
   color: #334155;
 }
 
-.legendItem:hover,
-.legendItemActive {
-  background: rgba(103, 232, 249, 0.18);
+.legendItem:hover {
+  background: rgba(148, 163, 184, 0.14);
   color: #f8fafc;
 }
 
-:global(html[data-theme="light"]) .legendItem:hover,
+.legendItemActive {
+  background: rgba(103, 232, 249, 0.18);
+  color: #f8fafc;
+  box-shadow: inset 0 0 0 1px rgba(103, 232, 249, 0.32);
+}
+
+:global(html[data-theme="light"]) .legendItem:hover {
+  background: rgba(15, 23, 42, 0.06);
+  color: #0f172a;
+}
+
 :global(html[data-theme="light"]) .legendItemActive {
   background: rgba(14, 116, 144, 0.12);
   color: #0f172a;
+  box-shadow: inset 0 0 0 1px rgba(14, 116, 144, 0.25);
+}
+
+.legendCount {
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  opacity: 0.6;
 }
 
 .legendDot {
@@ -1647,6 +1921,133 @@
   border-radius: 50%;
   flex: none;
   box-shadow: 0 0 6px currentColor;
+}
+
+.graphZoomHud {
+  pointer-events: auto;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 6px;
+  border-radius: 10px;
+  background: rgba(8, 13, 21, 0.78);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  backdrop-filter: blur(10px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  color: rgba(226, 232, 240, 0.85);
+}
+
+:global(html[data-theme="light"]) .graphZoomHud {
+  background: rgba(255, 255, 255, 0.88);
+  border-color: rgba(15, 23, 42, 0.12);
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.08);
+  color: #334155;
+}
+
+.graphHudStats {
+  padding: 0 6px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: rgba(148, 163, 184, 0.9);
+  white-space: nowrap;
+}
+
+:global(html[data-theme="light"]) .graphHudStats {
+  color: #64748b;
+}
+
+.graphHudDivider {
+  width: 1px;
+  height: 14px;
+  background: rgba(148, 163, 184, 0.2);
+  margin: 0 3px;
+}
+
+:global(html[data-theme="light"]) .graphHudDivider {
+  background: rgba(15, 23, 42, 0.12);
+}
+
+.graphHudBtn,
+.graphHudFitBtn,
+.graphHintBtn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 110ms ease, color 110ms ease;
+}
+
+.graphHudBtn,
+.graphHintBtn {
+  width: 24px;
+}
+
+.graphHudFitBtn {
+  padding: 0 7px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.graphHudBtn:hover,
+.graphHudFitBtn:hover,
+.graphHintBtn:hover {
+  background: rgba(148, 163, 184, 0.16);
+  color: #ffffff;
+}
+
+:global(html[data-theme="light"]) .graphHudBtn:hover,
+:global(html[data-theme="light"]) .graphHudFitBtn:hover,
+:global(html[data-theme="light"]) .graphHintBtn:hover {
+  background: rgba(15, 23, 42, 0.06);
+  color: #0f172a;
+}
+
+.graphHintTooltip {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 10px);
+  width: max-content;
+  max-width: 280px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--tw-line-strong);
+  background: var(--tw-card);
+  color: var(--tw-text-2);
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: 1.4;
+  text-align: left;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(4px);
+  pointer-events: none;
+  transition: opacity 120ms ease, transform 120ms ease, visibility 120ms ease;
+}
+
+.graphHintBtn:hover .graphHintTooltip,
+.graphHintBtn:focus-visible .graphHintTooltip {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .graphToolSpin svg {
+    animation: none;
+  }
+  .graphHintTooltip {
+    transition: none;
+  }
 }
 
 .graphDisplayPopover {
@@ -1774,6 +2175,17 @@
   font-size: 10.5px;
 }
 
+@keyframes graphInspectorIn {
+  from {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
 .graphInspector {
   border-left: 1px solid var(--tw-line-soft);
   background: var(--tw-chrome);
@@ -1782,6 +2194,113 @@
   display: flex;
   flex-direction: column;
   gap: 14px;
+  animation: graphInspectorIn 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.graphInspectorHead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.graphInspectorHeadMain {
+  min-width: 0;
+  flex: 1;
+}
+
+.graphInspectorCloseBtn {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--tw-text-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.graphInspectorCloseBtn:hover {
+  background: var(--tw-raised);
+  border-color: var(--tw-line-soft);
+  color: var(--tw-text);
+}
+
+.graphInspectorCloseBtn:focus-visible {
+  outline: 2px solid var(--tw-mint);
+  outline-offset: 2px;
+}
+
+.graphInspectorReveal {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 14;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: min(260px, calc(100% - 24px));
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(8, 13, 21, 0.82);
+  color: rgba(241, 245, 249, 0.92);
+  font-size: 12px;
+  font-weight: 500;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.32);
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease, color 120ms ease, transform 120ms ease;
+}
+
+.graphInspectorReveal:hover {
+  border-color: rgba(145, 215, 190, 0.55);
+  background: rgba(15, 23, 36, 0.92);
+  color: #ffffff;
+}
+
+.graphInspectorReveal:focus-visible {
+  outline: 2px solid var(--tw-mint);
+  outline-offset: 2px;
+}
+
+:global(html[data-theme="light"]) .graphInspectorReveal {
+  background: rgba(255, 255, 255, 0.9);
+  border-color: rgba(15, 23, 42, 0.14);
+  color: #1e293b;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.1);
+}
+
+:global(html[data-theme="light"]) .graphInspectorReveal:hover {
+  border-color: rgba(15, 118, 110, 0.45);
+  background: #ffffff;
+  color: #0f172a;
+}
+
+.graphInspectorRevealTitle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 140px;
+}
+
+.graphInspectorRevealSep {
+  opacity: 0.45;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .graphInspector {
+    animation: none;
+  }
+  .graphInspectorReveal,
+  .graphInspectorCloseBtn {
+    transition: none;
+  }
 }
 
 .inspectorTitle {
@@ -2316,15 +2835,14 @@
 .copilotBrandIcon {
   width: 32px;
   height: 32px;
-  border-radius: 10px;
   flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: linear-gradient(145deg, rgba(23, 107, 91, 0.56), rgba(23, 107, 91, 0.22));
-  border: 1px solid rgba(145, 215, 190, 0.3);
-  color: var(--tw-mint-bright);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 4px 12px rgba(0, 0, 0, 0.22);
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  overflow: visible;
 }
 
 .copilotHeadingMeta {
@@ -2586,16 +3104,15 @@
 }
 
 .copilotAgentAvatar {
-  width: 22px;
-  height: 22px;
-  border-radius: 7px;
+  width: 24px;
+  height: 24px;
   flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--tw-surface-teal);
-  border: 1px solid rgba(145, 215, 190, 0.24);
-  color: var(--tw-mint-bright);
+  background: transparent;
+  border: 0;
+  overflow: visible;
 }
 
 .copilotAgentName {
@@ -3046,9 +3563,9 @@
 }
 
 :global(html[data-theme="light"]) .copilotBrandIcon {
-  background: linear-gradient(145deg, rgba(23, 107, 91, 0.15), rgba(23, 107, 91, 0.08));
-  border-color: rgba(23, 107, 91, 0.24);
-  box-shadow: 0 6px 18px rgba(23, 107, 91, 0.1);
+  background: transparent;
+  border: 0;
+  box-shadow: none;
 }
 
 :global(html[data-theme="light"]) .copilotCommit,

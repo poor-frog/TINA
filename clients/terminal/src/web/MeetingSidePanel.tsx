@@ -10,6 +10,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { wikiAnswerIdFromSearch } from "../app/meetingRoute";
 import { WebIcon } from "./Icons";
+import { TinaPetAvatar, deriveTinaPetState } from "../ui-kit/TinaPetAvatar";
 import { AgentActivitySteps } from "./AgentActivitySteps";
 import { ToolStepGenUiCards } from "./TinaCopilotProvider";
 import { CopilotFollowUpBar } from "./copilotSuggestions";
@@ -2215,7 +2216,15 @@ export function MeetingSidePanel({
                         <div key={msg.id} className={`${styles.chatBubble} ${styles.chatBubbleAgent}`}>
                           <div className={styles.bubbleHead}>
                             <span className={styles.tinaOrb} aria-hidden="true">
-                              <WebIcon name="tinaAsk" size={10} />
+                              <TinaPetAvatar
+                                size={24}
+                                state={deriveTinaPetState({
+                                  streaming: isStreamingThis,
+                                  hasError: Boolean(msg.error),
+                                  hasText: Boolean(msg.text || msg.citedAnswer),
+                                })}
+                                animated={idx === messages.length - 1}
+                              />
                             </span>
                             <span>{msg.citedAnswer ? "Tina AI (Cited)" : "Tina AI"}</span>
                           </div>

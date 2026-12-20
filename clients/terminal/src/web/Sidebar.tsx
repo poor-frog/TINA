@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, type ButtonHTMLAttribu
 import "./lucian/lucian-417.css";
 import { WebAvatar } from "./Avatar";
 import { WebIcon, type WebIconName } from "./Icons";
+import { TinaPetAvatar } from "../ui-kit/TinaPetAvatar";
 import type { AskActivityStatus } from "./AskTinaView";
 import type { WebUser } from "./useWebIdentity";
 
@@ -152,7 +153,24 @@ export function WebSidebar({
           onCloseMobile();
         }}
       >
-        <WebIcon name={icon} size={16} strokeWidth={1.7} />
+        {opts?.ask ? (
+          <span className="tina-web-nav-pet" aria-hidden="true">
+            <TinaPetAvatar
+              size={20}
+              state={
+                opts.status === "busy"
+                  ? "streaming"
+                  : opts.status === "approval"
+                    ? "thinking"
+                    : "idle"
+              }
+              animated={isActive || opts.status === "busy" || opts.status === "approval"}
+              interactive={false}
+            />
+          </span>
+        ) : (
+          <WebIcon name={icon} size={16} strokeWidth={1.7} />
+        )}
         <span className="u417-lb tina-web-nav-label">{label}</span>
         {showStatus ? (
           <span

@@ -651,7 +651,19 @@ export const Markdown = memo(function Markdown({
     if (h) {
       const lvl = h[1].length;
       blocks.push(
-        <div key={key++} style={{ fontSize: HEADING_SIZE[lvl], fontWeight: 600, color: "var(--t1)", lineHeight: 1.35, letterSpacing: lvl <= 2 ? "-0.015em" : undefined, margin: lvl <= 2 ? "16px 0 8px" : "12px 0 6px" }}>
+        <div
+          key={key++}
+          data-md-heading={lvl}
+          style={{
+            fontSize: HEADING_SIZE[lvl],
+            fontWeight: 600,
+            color: "var(--t1)",
+            lineHeight: 1.35,
+            letterSpacing: lvl <= 2 ? "-0.015em" : undefined,
+            margin: lvl <= 2 ? "16px 0 8px" : "12px 0 6px",
+            scrollMarginTop: 20,
+          }}
+        >
           {inline(h[2], effectiveSources)}
         </div>,
       );

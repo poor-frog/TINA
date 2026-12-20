@@ -132,6 +132,7 @@ export function KnowledgeGraphCanvas({
   availableSpaces,
   isReadOnly,
   devView = false,
+  copilotOpen = false,
   externalRefreshKey = 0,
   onOpenDocument,
   onAskTina,
@@ -143,12 +144,14 @@ export function KnowledgeGraphCanvas({
   availableSpaces?: GraphSpaceOption[];
   isReadOnly: boolean;
   devView?: boolean;
+  copilotOpen?: boolean;
   externalRefreshKey?: number;
   onOpenDocument: (path: string, wsId?: string) => void;
   onAskTina: (prompt: string) => void;
   onCreateEntity?: () => void;
 }) {
   const markerBase = `wkg-${useId().replace(/:/g, "")}`;
+  const inspectorId = `${markerBase}-inspector`;
   const canvasWrapRef = useRef<HTMLDivElement>(null);
   const canvasElRef = useRef<HTMLCanvasElement>(null);
   const columnsWrapRef = useRef<HTMLDivElement>(null);
@@ -156,6 +159,12 @@ export function KnowledgeGraphCanvas({
   // ── Display & layout settings ────────────────────────────────────────
   const [viewMode, setViewMode] = useState<GraphViewMode>("constellation");
   const [displayOpen, setDisplayOpen] = useState(false);
+  const [inspectorOpen, setInspectorOpen] = useState<boolean>(() => !copilotOpen);
+  const inspectorOpenRef = useRef(inspectorOpen);
+  inspectorOpenRef.current = inspectorOpen;
+  const prevCopilotOpenRef = useRef(copilotOpen);
+  const restoreInspectorAfterCopilotRef = useRef(false);
+  const hasMeasuredCanvasRef = useRef(false);
   const [includePages, setIncludePages] = useState(true);
   const [includeTags, setIncludeTags] = useState(true);
   const [allSpaces, setAllSpaces] = useState(false);
@@ -201,6 +210,27 @@ export function KnowledgeGraphCanvas({
     const obs = new MutationObserver(syncTheme);
     obs.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
     return () => obs.disconnect();
+  }, []);
+
+  // Auto-collapse inspector when Ask Tina drawer opens so the map stays spacious,
+  // and restore it when Ask Tina closes unless the user manually toggled it in between.
+  useEffect(() => {
+    const prev = prevCopilotOpenRef.current;
+    prevCopilotOpenRef.current = copilotOpen;
+    if (!prev && copilotOpen) {
+      restoreInspectorAfterCopilotRef.current = inspectorOpenRef.current;
+      if (inspectorOpenRef.current) setInspectorOpen(false);
+    } else if (prev && !copilotOpen) {
+      if (restoreInspectorAfterCopilotRef.current) {
+        setInspectorOpen(true);
+      }
+      restoreInspectorAfterCopilotRef.current = false;
+    }
+  }, [copilotOpen]);
+
+  const handleToggleInspector = useCallback((nextOpen: boolean) => {
+    restoreInspectorAfterCopilotRef.current = false;
+    setInspectorOpen(nextOpen);
   }, []);
 
   // Close Display popover on Escape or outside click
@@ -505,6 +535,19 @@ export function KnowledgeGraphCanvas({
       const w = Math.max(300, wrap.clientWidth || 720);
       const h = Math.max(280, wrap.clientHeight || 480);
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const prev = viewportRef.current;
+      if (hasMeasuredCanvasRef.current && simRef.current.size > 0) {
+        const dw = w - prev.w;
+        const dh = h - prev.h;
+        if (Math.abs(dw) > 1 || Math.abs(dh) > 1) {
+          cameraRef.current = {
+            ...cameraRef.current,
+            tx: cameraRef.current.tx + dw / 2,
+            ty: cameraRef.current.ty + dh / 2,
+          };
+        }
+      }
+      hasMeasuredCanvasRef.current = true;
       viewportRef.current = { w, h };
       if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
         canvas.width = Math.round(w * dpr);
@@ -925,78 +968,101 @@ export function KnowledgeGraphCanvas({
 
   const activePalette = isLightTheme ? STAR_COLORS_LIGHT : STAR_COLORS_DARK;
   const displayZoomLabel = viewMode === "constellation" ? `${zoomPercent}%` : `${Math.round(columnsZoom * 100)}%`;
+  const interactionHint =
+    viewMode === "constellation"
+      ? "Drag any glowing star to explore · Scroll to zoom · Double-click to open page"
+      : "Click any card to highlight links · Double-click to open page · Drag background to pan";
 
   return (
     <section className={styles.graphShell} aria-label="Connections map">
       <div className={styles.graphToolbar}>
-        <div className={styles.searchBox} style={{ width: 200 }}>
-          <WebIcon name="search" size={14} />
-          <input
-            type="search"
-            aria-label="Filter connections map"
-            placeholder="Find a page, person, tag…"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        </div>
+        <div className={styles.graphToolbarLeft}>
+          <div className={styles.graphSearchBox}>
+            <WebIcon name="search" size={13} />
+            <input
+              type="search"
+              aria-label="Filter connections map"
+              placeholder="Find page, person, tag…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            {query && (
+              <button
+                type="button"
+                className={styles.graphSearchClear}
+                aria-label="Clear filter"
+                onClick={() => setQuery("")}
+              >
+                <WebIcon name="close" size={11} />
+              </button>
+            )}
+          </div>
 
-        <div className={styles.chipRow} style={{ marginTop: 0 }}>
-          <button
-            type="button"
-            className={`${styles.chip} ${activeType === "all" && !unlinkedOnly ? styles.chipActive : ""}`}
-            onClick={() => {
-              setActiveType("all");
-              setUnlinkedOnly(false);
-            }}
-          >
-            All ({graph.nodes.length})
-          </button>
-          {allTypes.map(([type, count]) => (
+          <div className={styles.graphFilterGroup} role="group" aria-label="Quick map filters">
             <button
-              key={type}
               type="button"
-              className={`${styles.chip} ${activeType === type ? styles.chipActive : ""}`}
+              className={`${styles.graphSegBtn} ${activeType === "all" && !unlinkedOnly ? styles.graphSegBtnActive : ""}`}
               onClick={() => {
-                setActiveType(type);
+                setActiveType("all");
                 setUnlinkedOnly(false);
               }}
             >
-              {friendlyEntityLaneLabel(type)} ({count})
+              <span>All</span>{" "}
+              <span className={styles.graphSegCount}>({graph.nodes.length})</span>
             </button>
-          ))}
-          <button
-            type="button"
-            className={`${styles.chip} ${unlinkedOnly ? styles.chipActive : ""}`}
-            onClick={() => {
-              setUnlinkedOnly((v) => !v);
-              setFocusSelected(false);
-            }}
-            title="Show pages that aren't linked to anything yet"
-          >
-            Unlinked ({unlinkedCount})
-          </button>
-          <button
-            type="button"
-            className={`${styles.chip} ${focusSelected ? styles.chipActive : ""}`}
-            disabled={!selectedId}
-            onClick={() => {
-              setFocusSelected((v) => !v);
-              setUnlinkedOnly(false);
-            }}
-            title="Focus on the selected item and its direct connections"
-          >
-            Focus selected
-          </button>
+            <button
+              type="button"
+              className={`${styles.graphSegBtn} ${unlinkedOnly ? styles.graphSegBtnActive : ""}`}
+              onClick={() => {
+                setUnlinkedOnly((v) => !v);
+                setFocusSelected(false);
+              }}
+              title="Show pages that aren't linked to anything yet"
+            >
+              <span>Unlinked</span>{" "}
+              <span className={styles.graphSegCount}>({unlinkedCount})</span>
+            </button>
+            <button
+              type="button"
+              className={`${styles.graphSegBtn} ${focusSelected ? styles.graphSegBtnActive : ""}`}
+              disabled={!selectedId}
+              aria-label="Focus selected"
+              onClick={() => {
+                setFocusSelected((v) => !v);
+                setUnlinkedOnly(false);
+              }}
+              title="Focus on the selected item and its direct connections"
+            >
+              <WebIcon name="filter" size={11} />
+              <span>Focus</span>
+            </button>
+          </div>
+
+          {activeType !== "all" && (
+            <button
+              type="button"
+              className={styles.graphActiveFilterChip}
+              aria-label={`Clear ${friendlyEntityLaneLabel(activeType)} filter`}
+              title="Clear category filter"
+              onClick={() => setActiveType("all")}
+            >
+              <span
+                className={styles.legendDot}
+                style={{ background: activePalette[activeType as ConstellationNodeType] ?? activePalette.page }}
+              />
+              <span>{friendlyEntityLaneLabel(activeType)}</span>
+              <WebIcon name="close" size={11} />
+            </button>
+          )}
         </div>
 
-        <div className={styles.graphZoom}>
+        <div className={styles.graphToolbarRight}>
           {/* Constellation / Columns View Switcher */}
-          <div className={styles.tabs} style={{ padding: 2 }} role="group" aria-label="Graph layout">
+          <div className={styles.graphFilterGroup} role="group" aria-label="Graph layout">
             <button
               type="button"
               aria-pressed={viewMode === "constellation"}
-              className={`${styles.tabBtn} ${viewMode === "constellation" ? styles.tabBtnActive : ""}`}
-              style={{ height: 24, padding: "0 9px", fontSize: 11.5 }}
+              className={`${styles.graphSegBtn} ${viewMode === "constellation" ? styles.graphSegBtnActive : ""}`}
               onClick={() => setViewMode("constellation")}
             >
               <WebIcon name="sparkleSmall" size={12} />
@@ -1005,8 +1071,7 @@ export function KnowledgeGraphCanvas({
             <button
               type="button"
               aria-pressed={viewMode === "columns"}
-              className={`${styles.tabBtn} ${viewMode === "columns" ? styles.tabBtnActive : ""}`}
-              style={{ height: 24, padding: "0 9px", fontSize: 11.5 }}
+              className={`${styles.graphSegBtn} ${viewMode === "columns" ? styles.graphSegBtnActive : ""}`}
               onClick={() => setViewMode("columns")}
             >
               <WebIcon name="layers" size={12} />
@@ -1018,7 +1083,7 @@ export function KnowledgeGraphCanvas({
           <div style={{ position: "relative" }} onClick={(e) => e.stopPropagation()}>
             <button
               type="button"
-              className={`${styles.tinyBtn} ${displayOpen ? styles.chipActive : ""}`}
+              className={`${styles.graphToolBtn} ${displayOpen ? styles.graphToolBtnActive : ""}`}
               aria-haspopup="dialog"
               aria-expanded={displayOpen}
               onClick={() => setDisplayOpen((v) => !v)}
@@ -1112,52 +1177,34 @@ export function KnowledgeGraphCanvas({
             )}
           </div>
 
-          <span className={styles.graphStats}>
-            {visibleNodes.length} stars · {visibleEdges.length} links
-          </span>
+          <span className={styles.graphToolbarDivider} aria-hidden="true" />
+
           <button
             type="button"
-            className={styles.tinyBtn}
-            aria-label="Zoom out"
-            onClick={() => stepZoom(0.84)}
-          >
-            −
-          </button>
-          <button
-            type="button"
-            className={styles.tinyBtn}
-            aria-label="Fit to view"
-            onClick={handleFitToView}
-          >
-            {displayZoomLabel} · Fit
-          </button>
-          <button
-            type="button"
-            className={styles.tinyBtn}
-            aria-label="Zoom in"
-            onClick={() => stepZoom(1.18)}
-          >
-            +
-          </button>
-          <button
-            type="button"
-            className={styles.tinyBtn}
+            className={`${styles.graphToolIconBtn} ${loading ? styles.graphToolSpin : ""}`}
+            aria-label={loading ? "Refreshing connections map" : "Refresh connections map"}
+            title="Refresh map"
             onClick={() => setRefreshKey((k) => k + 1)}
             disabled={loading}
           >
-            <WebIcon name="refresh" size={12} />
-            <span>{loading ? "Loading" : "Refresh"}</span>
+            <WebIcon name="refresh" size={13} />
+          </button>
+
+          <button
+            type="button"
+            className={`${styles.graphToolBtn} ${inspectorOpen ? styles.graphToolBtnActive : ""}`}
+            aria-expanded={inspectorOpen}
+            aria-controls={inspectorId}
+            aria-label={inspectorOpen ? "Hide item details" : "Show item details"}
+            title={inspectorOpen ? "Hide item details panel" : "Show item details panel"}
+            disabled={loading || !graph.nodes.length}
+            onClick={() => handleToggleInspector(!inspectorOpen)}
+          >
+            <WebIcon name="panelRight" size={12} />
+            <span>Details</span>
           </button>
         </div>
       </div>
-
-      {!loading && !error && graph.nodes.length > 0 && (
-        <div className={styles.graphHintBar}>
-          {viewMode === "constellation"
-            ? "Drag any glowing star to explore clusters · Scroll to zoom · Double-click a star to open its page."
-            : "Click any card to highlight its connections · Double-click to open the page · Drag the background to pan."}
-        </div>
-      )}
 
       {loading ? (
         <div className={styles.emptyState} role="status">
@@ -1193,76 +1240,54 @@ export function KnowledgeGraphCanvas({
           )}
         </div>
       ) : (
-        <div className={styles.graphWorkarea}>
-          {viewMode === "constellation" ? (
-            <div ref={canvasWrapRef} className={styles.constellationWrap}>
-              <canvas
-                ref={canvasElRef}
-                className={`${styles.constellationCanvas} ${
-                  hoveredId ? styles.constellationPointer : panning ? styles.graphCanvasPanning : ""
-                }`}
-                role="img"
-                aria-label={`${allSpaces ? "All spaces" : workspaceName} constellation graph with ${visibleNodes.length} items`}
-                onPointerDown={handleCanvasPointerDown}
-                onPointerMove={handleCanvasPointerMove}
-                onPointerUp={handleCanvasPointerUp}
-                onPointerCancel={handleCanvasPointerUp}
-                onPointerLeave={() => {
-                  if (!dragNodeRef.current) setHoveredId(null);
-                }}
-                onWheel={handleCanvasWheel}
-              />
+        <div className={`${styles.graphWorkarea} ${!inspectorOpen ? styles.graphWorkareaCollapsed : ""}`}>
+          <div className={styles.graphStage}>
+            {viewMode === "constellation" ? (
+              <div ref={canvasWrapRef} className={styles.constellationWrap}>
+                <canvas
+                  ref={canvasElRef}
+                  className={`${styles.constellationCanvas} ${
+                    hoveredId ? styles.constellationPointer : panning ? styles.graphCanvasPanning : ""
+                  }`}
+                  role="img"
+                  aria-label={`${allSpaces ? "All spaces" : workspaceName} constellation graph with ${visibleNodes.length} items`}
+                  onPointerDown={handleCanvasPointerDown}
+                  onPointerMove={handleCanvasPointerMove}
+                  onPointerUp={handleCanvasPointerUp}
+                  onPointerCancel={handleCanvasPointerUp}
+                  onPointerLeave={() => {
+                    if (!dragNodeRef.current) setHoveredId(null);
+                  }}
+                  onWheel={handleCanvasWheel}
+                />
 
-              {/* Floating Constellation Color Legend */}
-              {allTypes.length > 0 && (
-                <div className={styles.constellationLegend} aria-label="Node categories legend">
-                  {allTypes.map(([type]) => (
+                {/* Keyboard & Screen-Reader Accessible Node Controls */}
+                <div className={styles.srOnly} aria-label="Constellation items">
+                  {visibleNodes.map((node) => (
                     <button
-                      key={type}
+                      key={node.id}
                       type="button"
-                      className={`${styles.legendItem} ${activeType === type ? styles.legendItemActive : ""}`}
-                      onClick={() => {
-                        setActiveType((cur) => (cur === type ? "all" : type));
-                        setUnlinkedOnly(false);
+                      aria-label={`${node.title} (${friendlyEntityType(node.type)})`}
+                      onClick={() => setSelectedId(node.id)}
+                      onDoubleClick={() => {
+                        if (!node.isTag && node.path) onOpenDocument(node.path, node.wsId);
                       }}
                     >
-                      <span
-                        className={styles.legendDot}
-                        style={{ background: activePalette[type] ?? activePalette.page }}
-                      />
-                      <span>{friendlyEntityLaneLabel(type)}</span>
+                      {node.title}
                     </button>
                   ))}
                 </div>
-              )}
-
-              {/* Keyboard & Screen-Reader Accessible Node Controls */}
-              <div className={styles.srOnly} aria-label="Constellation items">
-                {visibleNodes.map((node) => (
-                  <button
-                    key={node.id}
-                    type="button"
-                    aria-label={`${node.title} (${friendlyEntityType(node.type)})`}
-                    onClick={() => setSelectedId(node.id)}
-                    onDoubleClick={() => {
-                      if (!node.isTag && node.path) onOpenDocument(node.path, node.wsId);
-                    }}
-                  >
-                    {node.title}
-                  </button>
-                ))}
               </div>
-            </div>
-          ) : (
-            <div
-              ref={columnsWrapRef}
-              className={`${styles.graphCanvas} ${panning ? styles.graphCanvasPanning : ""}`}
-              onPointerDown={handleColumnsPointerDown}
-              onPointerMove={handleColumnsPointerMove}
-              onPointerUp={handleColumnsPointerUp}
-              onPointerCancel={handleColumnsPointerUp}
-            >
-              <div style={{ width: rawWidth * columnsZoom, height: rawHeight * columnsZoom }}>
+            ) : (
+              <div
+                ref={columnsWrapRef}
+                className={`${styles.graphCanvas} ${panning ? styles.graphCanvasPanning : ""}`}
+                onPointerDown={handleColumnsPointerDown}
+                onPointerMove={handleColumnsPointerMove}
+                onPointerUp={handleColumnsPointerUp}
+                onPointerCancel={handleColumnsPointerUp}
+              >
+                <div style={{ width: rawWidth * columnsZoom, height: rawHeight * columnsZoom + 56 }}>
                 <svg
                   className={styles.graphSvg}
                   width={rawWidth}
@@ -1371,21 +1396,135 @@ export function KnowledgeGraphCanvas({
                 </svg>
               </div>
             </div>
-          )}
+            )}
 
-          {/* Right Inspector Panel */}
-          <aside className={styles.graphInspector} aria-label="Selected item details">
+            {/* Floating reveal pill when inspector is collapsed */}
+            {!inspectorOpen && (
+              <button
+                type="button"
+                className={styles.graphInspectorReveal}
+                aria-expanded={false}
+                aria-controls={inspectorId}
+                aria-label={selected ? `Open details for ${selected.title}` : "Open item details"}
+                onClick={() => handleToggleInspector(true)}
+              >
+                {selected && (
+                  <>
+                    <span
+                      className={styles.legendDot}
+                      style={{ background: activePalette[selected.type] ?? activePalette.page }}
+                    />
+                    <span className={styles.graphInspectorRevealTitle}>{selected.title}</span>
+                    <span className={styles.graphInspectorRevealSep} aria-hidden="true">·</span>
+                  </>
+                )}
+                <WebIcon name="panelRight" size={12} />
+                <span>Details</span>
+              </button>
+            )}
+
+            {/* Bottom Floating Canvas HUD: Category Legend (left) + Zoom & Stats Pill (right) */}
+            <div className={styles.graphBottomHud}>
+              {allTypes.length > 0 ? (
+                <div className={styles.constellationLegend} aria-label="Node categories legend">
+                  {allTypes.map(([type, count]) => (
+                    <button
+                      key={type}
+                      type="button"
+                      aria-pressed={activeType === type}
+                      className={`${styles.legendItem} ${activeType === type ? styles.legendItemActive : ""}`}
+                      onClick={() => {
+                        setActiveType((cur) => (cur === type ? "all" : type));
+                        setUnlinkedOnly(false);
+                      }}
+                    >
+                      <span
+                        className={styles.legendDot}
+                        style={{ background: activePalette[type] ?? activePalette.page }}
+                      />
+                      <span>{friendlyEntityLaneLabel(type)}</span>
+                      <span className={styles.legendCount}>{count}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <span />
+              )}
+
+              <div className={styles.graphZoomHud} role="group" aria-label="Map zoom and stats">
+                <span className={styles.graphHudStats}>
+                  {visibleNodes.length} stars · {visibleEdges.length} links
+                </span>
+                <span className={styles.graphHudDivider} aria-hidden="true" />
+                <button
+                  type="button"
+                  className={styles.graphHudBtn}
+                  aria-label="Zoom out"
+                  title="Zoom out"
+                  onClick={() => stepZoom(0.84)}
+                >
+                  −
+                </button>
+                <button
+                  type="button"
+                  className={styles.graphHudFitBtn}
+                  aria-label="Fit to view"
+                  title="Fit map to view"
+                  onClick={handleFitToView}
+                >
+                  {displayZoomLabel} · Fit
+                </button>
+                <button
+                  type="button"
+                  className={styles.graphHudBtn}
+                  aria-label="Zoom in"
+                  title="Zoom in"
+                  onClick={() => stepZoom(1.18)}
+                >
+                  +
+                </button>
+                <span className={styles.graphHudDivider} aria-hidden="true" />
+                <button
+                  type="button"
+                  className={styles.graphHintBtn}
+                  aria-label="Map interaction tips"
+                  aria-describedby={`${markerBase}-hint`}
+                  title={interactionHint}
+                >
+                  <WebIcon name="info" size={12} />
+                  <span id={`${markerBase}-hint`} className={styles.graphHintTooltip} role="tooltip">
+                    {interactionHint}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Collapsible Right Inspector Panel */}
+          {inspectorOpen && (
+          <aside id={inspectorId} className={styles.graphInspector} aria-label="Selected item details">
             {selected ? (
               <>
-                <div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                    <span className={styles.wsTag}>{friendlyEntityType(selected.type)}</span>
-                    {allSpaces && !selected.isTag && (
-                      <span className={`${styles.wsTag} ${styles.wsTagShared}`}>{selected.wsName}</span>
-                    )}
+                <div className={styles.graphInspectorHead}>
+                  <div className={styles.graphInspectorHeadMain}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                      <span className={styles.wsTag}>{friendlyEntityType(selected.type)}</span>
+                      {allSpaces && !selected.isTag && (
+                        <span className={`${styles.wsTag} ${styles.wsTagShared}`}>{selected.wsName}</span>
+                      )}
+                    </div>
+                    <h3 className={styles.inspectorTitle}>{selected.title}</h3>
+                    {devView && selected.path && <div className={styles.inspectorPath}>{selected.path}</div>}
                   </div>
-                  <h3 className={styles.inspectorTitle}>{selected.title}</h3>
-                  {devView && selected.path && <div className={styles.inspectorPath}>{selected.path}</div>}
+                  <button
+                    type="button"
+                    className={styles.graphInspectorCloseBtn}
+                    aria-label="Close item details"
+                    title="Hide details panel"
+                    onClick={() => handleToggleInspector(false)}
+                  >
+                    <WebIcon name="close" size={13} />
+                  </button>
                 </div>
 
                 <div className={styles.inlineForm}>
@@ -1473,9 +1612,21 @@ export function KnowledgeGraphCanvas({
                 </div>
               </>
             ) : (
-              <p className={styles.cardSub}>Select a star on the map to explore its connections or open the page.</p>
+              <div className={styles.graphInspectorHead}>
+                <p className={styles.cardSub}>Select a star on the map to explore its connections or open the page.</p>
+                <button
+                  type="button"
+                  className={styles.graphInspectorCloseBtn}
+                  aria-label="Close item details"
+                  title="Hide details panel"
+                  onClick={() => handleToggleInspector(false)}
+                >
+                  <WebIcon name="close" size={13} />
+                </button>
+              </div>
             )}
           </aside>
+          )}
         </div>
       )}
     </section>

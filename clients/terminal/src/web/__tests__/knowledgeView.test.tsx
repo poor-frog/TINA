@@ -2060,4 +2060,174 @@ describe("KnowledgeView v3 (Notion-Style Non-Tech Knowledge Hub)", () => {
       expect(within(devTree).getByRole("treeitem", { name: "alice.md" }).getAttribute("aria-selected")).toBe("true");
     });
   });
+
+  it("lets users collapse and reopen the Connections Map inspector and auto-collapses it when Ask Tina opens", async () => {
+    render(<KnowledgeView onAskTina={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "My Space" })).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Connections Map/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("complementary", { name: "Selected item details" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: /Alice Nguyen \(Person\)/i })).toBeTruthy();
+    });
+
+    // Select Alice Nguyen so the floating reveal pill displays her name when collapsed
+    fireEvent.click(screen.getByRole("button", { name: /Alice Nguyen \(Person\)/i }));
+    const inspector = screen.getByRole("complementary", { name: "Selected item details" });
+    expect(within(inspector).getByRole("heading", { name: "Alice Nguyen" })).toBeTruthy();
+
+    // Category filter lives in the bottom floating legend and surfaces a removable active chip in the compact toolbar
+    const legend = screen.getByLabelText("Node categories legend");
+    fireEvent.click(within(legend).getByRole("button", { name: /People/i }));
+    const clearPeopleChip = screen.getByRole("button", { name: "Clear People filter" });
+    expect(clearPeopleChip).toBeTruthy();
+    fireEvent.click(clearPeopleChip);
+    expect(screen.queryByRole("button", { name: "Clear People filter" })).toBeNull();
+
+    // Zoom & stats live in the floating bottom-right HUD
+    const zoomHud = screen.getByRole("group", { name: "Map zoom and stats" });
+    expect(within(zoomHud).getByText(/stars ·/i)).toBeTruthy();
+
+    // Close via header × button -> inspector hides, floating reveal pill shows Alice Nguyen
+    fireEvent.click(within(inspector).getByRole("button", { name: "Close item details" }));
+    expect(screen.queryByRole("complementary", { name: "Selected item details" })).toBeNull();
+    const toolbarToggle = screen.getByRole("button", { name: "Show item details" });
+    expect(toolbarToggle.getAttribute("aria-expanded")).toBe("false");
+    const revealPill = screen.getByRole("button", { name: "Open details for Alice Nguyen" });
+    expect(revealPill).toBeTruthy();
+
+    // Re-open via floating reveal pill
+    fireEvent.click(revealPill);
+    expect(screen.getByRole("complementary", { name: "Selected item details" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Hide item details" }).getAttribute("aria-expanded")).toBe("true");
+
+    // Opening Ask Tina drawer auto-collapses the inspector to keep the canvas uncluttered
+    const headerAskBtn = screen
+      .getAllByRole("button", { name: /^Ask Tina$/i })
+      .find((el) => el.hasAttribute("aria-pressed"));
+    expect(headerAskBtn).toBeTruthy();
+    fireEvent.click(headerAskBtn!);
+    await waitFor(() => {
+      expect(screen.queryByRole("complementary", { name: "Selected item details" })).toBeNull();
+      expect(screen.getByRole("button", { name: "Open details for Alice Nguyen" })).toBeTruthy();
+    });
+
+    // Closing Ask Tina restores the inspector automatically when user did not manually override
+    fireEvent.click(headerAskBtn!);
+    await waitFor(() => {
+      expect(screen.getByRole("complementary", { name: "Selected item details" })).toBeTruthy();
+    });
+
+    // Clicking Ask Tina inside the inspector opens Ask Tina AND auto-collapses the inspector
+    const inspectorNow = screen.getByRole("complementary", { name: "Selected item details" });
+    fireEvent.click(within(inspectorNow).getByRole("button", { name: /^Ask Tina$/i }));
+    await waitFor(() => {
+      expect(headerAskBtn!.getAttribute("aria-pressed")).toBe("true");
+      expect(screen.queryByRole("complementary", { name: "Selected item details" })).toBeNull();
+    });
+
+    // User can still manually reopen the inspector while Ask Tina is open
+    fireEvent.click(screen.getByRole("button", { name: "Show item details" }));
+    expect(screen.getByRole("complementary", { name: "Selected item details" })).toBeTruthy();
+
+    // And manually closing it while Ask Tina is open keeps it closed when Ask Tina closes
+    fireEvent.click(screen.getByRole("button", { name: "Hide item details" }));
+    expect(screen.queryByRole("complementary", { name: "Selected item details" })).toBeNull();
+    fireEvent.click(headerAskBtn!);
+    await waitFor(() => {
+      expect(headerAskBtn!.getAttribute("aria-pressed")).toBe("false");
+    });
+    expect(screen.queryByRole("complementary", { name: "Selected item details" })).toBeNull();
+  });
+
+  it("tracks scroll position in LucianScrollToc for async-mounted headings and [data-md-heading] fallbacks", async () => {
+    const scEl = document.createElement("div");
+    const contentEl = document.createElement("div");
+    contentEl.innerHTML = "<div>rendering…</div>";
+    scEl.appendChild(contentEl);
+    document.body.appendChild(scEl);
+
+    try {
+      let currentScrollTop = 0;
+      Object.defineProperty(scEl, "scrollTop", {
+        get: () => currentScrollTop,
+        set: (v: number) => {
+          currentScrollTop = v;
+        },
+        configurable: true,
+      });
+      Object.defineProperty(scEl, "clientHeight", { value: 600, configurable: true });
+      Object.defineProperty(scEl, "scrollHeight", { value: 2200, configurable: true });
+      scEl.getBoundingClientRect = () =>
+        ({ top: 100, bottom: 700, left: 0, right: 800, width: 800, height: 600, x: 0, y: 100, toJSON: () => ({}) }) as DOMRect;
+
+      const headings = [
+        { text: "Intro", level: 2 },
+        { text: "Discovery loop", level: 2 },
+        { text: "Done", level: 2 },
+      ];
+      const scRef = { current: scEl };
+      const contentRef = { current: contentEl };
+
+      const { unmount } = render(
+        <LucianScrollToc
+          headings={headings}
+          scrollContainerRef={scRef}
+          contentRef={contentRef}
+          docKey="guide.md"
+          onSelectHeading={vi.fn()}
+        />,
+      );
+
+      const tocNav = screen.getByTestId("lucian-scroll-toc");
+      const listItems = tocNav.querySelectorAll("li:not(.u275-mk)");
+      listItems.forEach((li, idx) => {
+        Object.defineProperty(li, "offsetTop", { value: idx * 32, configurable: true });
+        Object.defineProperty(li, "offsetHeight", { value: 28, configurable: true });
+      });
+
+      // Simulate async MdxDoc / Markdown fallback finishing compilation with [data-md-heading] nodes
+      contentEl.innerHTML =
+        '<div data-md-heading="2">Intro</div><div data-md-heading="2">Discovery loop</div><div data-md-heading="2">Done</div>';
+      const headingEls = Array.from(contentEl.querySelectorAll<HTMLElement>("[data-md-heading]"));
+      const sectionTops = [0, 800, 1850];
+      headingEls.forEach((el, idx) => {
+        el.getBoundingClientRect = () =>
+          ({
+            top: 100 + sectionTops[idx] - currentScrollTop,
+            bottom: 130 + sectionTops[idx] - currentScrollTop,
+            left: 0,
+            right: 600,
+            width: 600,
+            height: 30,
+            x: 0,
+            y: 100 + sectionTops[idx] - currentScrollTop,
+            toJSON: () => ({}),
+          }) as DOMRect;
+      });
+
+      // Scroll into middle section -> active button & marker move down to "Discovery loop"
+      currentScrollTop = 820;
+      fireEvent.scroll(scEl);
+      await waitFor(() => {
+        expect(within(tocNav).getByRole("button", { name: "Discovery loop" }).getAttribute("aria-current")).toBe("true");
+      });
+      const marker = tocNav.querySelector<HTMLElement>(".u275-mk")!;
+      expect(marker.style.transform).toBe("translateY(32px)");
+
+      // Scroll to very bottom -> active button & marker move all the way to "Done"
+      currentScrollTop = 1600;
+      fireEvent.scroll(scEl);
+      await waitFor(() => {
+        expect(within(tocNav).getByRole("button", { name: "Done" }).getAttribute("aria-current")).toBe("true");
+      });
+      expect(marker.style.transform).toBe("translateY(64px)");
+
+      unmount();
+    } finally {
+      scEl.remove();
+    }
+  });
 });
