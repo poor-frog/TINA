@@ -899,6 +899,15 @@ export function MeetingSidePanel({
     }
   }, [busy, messages, phase]);
 
+  const refreshWorkspaceDocs = useCallback(() => {
+    if (meetingsOnly) return;
+    void listWorkspaceTree()
+      .then((files) => {
+        if (Array.isArray(files)) setWorkspaceDocs(files);
+      })
+      .catch(() => undefined);
+  }, [meetingsOnly]);
+
   const saveSideReply = useCallback(
     async (replyText: string, msgId?: string) => {
       const lockKey = msgId || "__slash_save__";
@@ -2289,7 +2298,12 @@ export function MeetingSidePanel({
                                   isStreaming={isStreamingThis}
                                   interactive={!busy && !meetingsOnly}
                                   allowFollowUp={idx === messages.length - 1}
+                                  allowEntityNavigation={!meetingsOnly}
                                   canSave={!busy && !meetingsOnly}
+                                  canMutate={!busy && !meetingsOnly}
+                                  tainted
+                                  onCanvasSaved={refreshWorkspaceDocs}
+                                  onWorkspaceMutated={refreshWorkspaceDocs}
                                   onFollowUp={handleOpenUiFollowUp}
                                 >
                                   {msg.text}

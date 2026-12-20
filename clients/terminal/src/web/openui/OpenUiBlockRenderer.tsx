@@ -23,6 +23,7 @@ import { saveReplyToKnowledge } from "../chatComposerUtils";
 import { WebIcon } from "../Icons";
 import { emitWebToast } from "../lucian/webToast";
 import { OpenUiExpandModal } from "./OpenUiExpandModal";
+import { createOpenUiFormStateStore } from "./OpenUiForms";
 import {
   TinaOpenUiRuntimeContext,
   tinaOpenUiLibrary,
@@ -197,9 +198,13 @@ export function OpenUiBlockRenderer({
   isStreaming = false,
   interactive = true,
   allowFollowUp = true,
+  allowEntityNavigation = true,
   canSave = false,
+  canMutate = false,
+  tainted = false,
   saveSlug,
   onCanvasSaved,
+  onWorkspaceMutated,
   onFollowUp,
 }: {
   code: string;
@@ -208,9 +213,13 @@ export function OpenUiBlockRenderer({
   isStreaming?: boolean;
   interactive?: boolean;
   allowFollowUp?: boolean;
+  allowEntityNavigation?: boolean;
   canSave?: boolean;
+  canMutate?: boolean;
+  tainted?: boolean;
   saveSlug?: string;
   onCanvasSaved?: (path: string) => void;
+  onWorkspaceMutated?: () => void;
   onFollowUp?: (prompt: string) => void | boolean | Promise<boolean | void>;
 }) {
   const [parseState, setParseState] = useState<{ hash: string; result: ParseResult } | null>(null);
@@ -236,6 +245,8 @@ export function OpenUiBlockRenderer({
   onFollowUpRef.current = onFollowUp;
   const onCanvasSavedRef = useRef(onCanvasSaved);
   onCanvasSavedRef.current = onCanvasSaved;
+  const onWorkspaceMutatedRef = useRef(onWorkspaceMutated);
+  onWorkspaceMutatedRef.current = onWorkspaceMutated;
 
   const sourceHash = useMemo(() => hashStringFnv1a(code), [code]);
   const activelyStreaming = Boolean(isStreaming && !closed);
@@ -246,6 +257,7 @@ export function OpenUiBlockRenderer({
   );
   const effectiveCode = usingRepaired && repairState ? repairState.repaired : code;
   const effectiveHash = useMemo(() => hashStringFnv1a(effectiveCode), [effectiveCode]);
+  const formStore = useMemo(() => createOpenUiFormStateStore(effectiveHash), [effectiveHash]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -331,7 +343,7 @@ export function OpenUiBlockRenderer({
       const params = (event.params ?? {}) as Record<string, unknown>;
       switch (event.type) {
         case "OpenEntity":
-          if (dispatchValidatedEntity(params.path, params.slug)) setExpanded(false);
+          if (allowEntityNavigation && dispatchValidatedEntity(params.path, params.slug)) setExpanded(false);
           return;
         case "OpenMeeting":
           if (dispatchValidatedMeeting(params.meetingId, params.seekMs)) setExpanded(false);
@@ -358,7 +370,7 @@ export function OpenUiBlockRenderer({
           return;
       }
     },
-    [dispatchFollowUpLiteral],
+    [allowEntityNavigation, dispatchFollowUpLiteral],
   );
 
   const handleRendererErrors = useCallback(
@@ -456,29 +468,47 @@ export function OpenUiBlockRenderer({
       interactive: interactive && typeof onFollowUp === "function",
       allowFollowUp: Boolean(allowFollowUp && typeof onFollowUp === "function"),
       canSave,
+      canMutate: Boolean(canMutate && !activelyStreaming),
+      tainted: Boolean(tainted),
+      defaultWorkspaceSlug: saveSlug,
       isExpanded: false,
+      formStore,
       copyCanvasState,
       saveCanvasState,
-      onEntityClick: (path, slug) => {
-        if (dispatchValidatedEntity(path, slug)) setExpanded(false);
-      },
+      onEntityClick: allowEntityNavigation
+        ? (path, slug) => {
+            if (dispatchValidatedEntity(path, slug)) setExpanded(false);
+          }
+        : undefined,
       onMeetingClick: (meetingId, seekMs, autoPlay) => {
         if (dispatchValidatedMeeting(meetingId, seekMs, autoPlay)) setExpanded(false);
+      },
+      onOpenView: (view) => {
+        if (dispatchValidatedView(view)) setExpanded(false);
+      },
+      onWorkspaceMutated: () => {
+        onWorkspaceMutatedRef.current?.();
       },
       onCopyCanvas: handleCopyCanvas,
       onSaveCanvas: canSave ? handleSaveCanvas : undefined,
       onExpandCanvas: handleExpandCanvas,
     }),
     [
+      activelyStreaming,
+      allowEntityNavigation,
       allowFollowUp,
+      canMutate,
       canSave,
       copyCanvasState,
+      formStore,
       handleCopyCanvas,
       handleExpandCanvas,
       handleSaveCanvas,
       interactive,
       onFollowUp,
       saveCanvasState,
+      saveSlug,
+      tainted,
     ],
   );
 
@@ -563,15 +593,17 @@ export function OpenUiBlockRenderer({
             </div>
           )}
           {!terminalFailure && (
-            <Renderer
-              library={tinaOpenUiLibrary}
-              response={effectiveCode}
-              isStreaming={activelyStreaming}
-              publishObservability={false}
-              onAction={handleAction}
-              onParseResult={handleParseResult}
-              onError={handleRendererErrors}
-            />
+            <div aria-hidden={expanded || undefined}>
+              <Renderer
+                library={tinaOpenUiLibrary}
+                response={effectiveCode}
+                isStreaming={activelyStreaming}
+                publishObservability={false}
+                onAction={handleAction}
+                onParseResult={handleParseResult}
+                onError={handleRendererErrors}
+              />
+            </div>
           )}
           {terminalFailure && (
             <OpenUiFallback

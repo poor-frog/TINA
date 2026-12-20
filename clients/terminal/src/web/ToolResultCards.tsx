@@ -29,12 +29,14 @@ import type {
   UiTranscriptWindowPayload,
 } from "../surfaces/chatMeta";
 import { setRoutineEnabled } from "../surfaces/routinesApi";
+import { syncSelectedMeetingTasks } from "../surfaces/workspaceApi";
+import { friendlyPageTitle } from "./knowledgeFriendly";
 import {
-  readWorkspaceDocument,
-  saveWorkspaceDocument,
-  syncSelectedMeetingTasks,
-} from "../surfaces/workspaceApi";
-import { friendlyPageTitle, patchFrontmatterField } from "./knowledgeFriendly";
+  normTaskWorkspace,
+  resolveTaskWorkspaceTarget,
+  saveTaskDoneToggle,
+  type TasksChangedEventDetail,
+} from "./taskMutations";
 import { WebIcon, type WebIconName } from "./Icons";
 import { emitWebToast } from "./lucian/webToast";
 import { ChartCard, ComparisonTableCard, KpiGridCard } from "./VizCards";
@@ -89,66 +91,22 @@ function formatMoment(ms?: number): string {
 
 function openWorkspaceEntity(path: string, workspace?: string): boolean {
   if (typeof window === "undefined" || !path) return false;
-  const slug = workspace && workspace !== "personal" && workspace !== "*" ? workspace : undefined;
+  const trimmed = (workspace || "").trim();
+  let slug: string | undefined;
+  if (trimmed && trimmed !== "*" && trimmed.toLowerCase() !== "personal") {
+    if (trimmed.toLowerCase() === "_global") {
+      slug = "_global";
+    } else {
+      const target = resolveTaskWorkspaceTarget(trimmed);
+      if (!target.ok) return false;
+      slug = target.slug;
+    }
+  }
   const ev = new CustomEvent(OPEN_ENTITY_EVENT, {
     detail: { path, ...(slug ? { slug } : {}) },
     cancelable: true,
   });
   return window.dispatchEvent(ev);
-}
-
-interface TasksChangedEventDetail {
-  source?: string;
-  path?: string;
-  workspace?: string;
-  done?: boolean;
-  deleted?: boolean;
-  meetingId?: number;
-}
-
-function normTaskWorkspace(ws?: string): string {
-  const s = (ws || "").trim();
-  return !s || s === "*" ? "personal" : s;
-}
-
-async function saveTaskDoneToggle(opts: {
-  path: string;
-  workspace?: string;
-  title: string;
-  nextDone: boolean;
-}): Promise<void> {
-  const nextStatus = opts.nextDone ? "done" : "open";
-  const normWs = normTaskWorkspace(opts.workspace);
-  const slug = normWs !== "personal" ? normWs : undefined;
-  const doc = await readWorkspaceDocument(opts.path, slug ? { slug } : undefined);
-  if (doc.writable === false) {
-    throw new Error("This workspace is read-only.");
-  }
-  const nowIso = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
-  let updated = patchFrontmatterField(doc.content, "status", nextStatus);
-  updated = patchFrontmatterField(updated, "state", nextStatus);
-  updated = patchFrontmatterField(updated, "updated", nowIso);
-  if (updated === doc.content) {
-    throw new Error("Task file is missing valid frontmatter.");
-  }
-  await saveWorkspaceDocument({
-    path: opts.path,
-    content: updated,
-    expected_sha256: doc.sha256 ?? null,
-    ...(slug ? { slug } : {}),
-    commit: true,
-    commit_message: `${opts.nextDone ? "Complete" : "Reopen"} task: ${opts.title.slice(0, 60)}`,
-  });
-  window.dispatchEvent(
-    new CustomEvent<TasksChangedEventDetail>("tina:tasks-changed", {
-      detail: {
-        source: "copilot-card",
-        path: opts.path,
-        workspace: normWs,
-        done: opts.nextDone,
-      },
-    }),
-  );
 }
 
 function parseMeetingDateTile(iso?: string): { month: string; day: string; time: string } | null {
@@ -419,6 +377,7 @@ export function TaskListCard({
       const detail = (e as CustomEvent<TasksChangedEventDetail | undefined>).detail;
       if (!detail?.path) return;
       const evWs = normTaskWorkspace(detail.workspace);
+      if (!evWs) return;
       const matchingKeys = latestPayloadRef.current.items
         .filter((it) => it.path === detail.path && normTaskWorkspace(it.workspace) === evWs)
         .map((it) => `${it.workspace}:${it.path}`);
@@ -471,11 +430,14 @@ export function TaskListCard({
         const status = (err as { status?: number } | null)?.status;
         if (status === 404) {
           setDeletedByKey((prev) => ({ ...prev, [key]: true }));
-          window.dispatchEvent(
-            new CustomEvent<TasksChangedEventDetail>("tina:tasks-changed", {
-              detail: { source: "copilot-card", path: item.path, workspace: normTaskWorkspace(item.workspace), deleted: true },
-            }),
-          );
+          const resolvedWs = normTaskWorkspace(item.workspace);
+          if (resolvedWs) {
+            window.dispatchEvent(
+              new CustomEvent<TasksChangedEventDetail>("tina:tasks-changed", {
+                detail: { source: "copilot-card", path: item.path, workspace: resolvedWs, deleted: true },
+              }),
+            );
+          }
           emitWebToast({ message: "Task no longer exists.", tone: "info" });
         } else {
           emitWebToast({ message: presentError(err).headline || "Could not update task.", tone: "error" });
@@ -538,6 +500,7 @@ export function TaskListCard({
               const isDone = doneByKey[key] ?? item.done;
               const isBusy = Boolean(busyByKey[key]);
               const isDeleted = Boolean(deletedByKey[key]);
+              const isWritableWs = resolveTaskWorkspaceTarget(item.workspace).ok;
               const showOverdue = Boolean(item.overdue && !isDone);
               return (
                 <div key={key} className={`${styles.row} ${isDeleted ? styles.rowMuted : ""}`}>
@@ -545,7 +508,7 @@ export function TaskListCard({
                     type="checkbox"
                     className={styles.checkbox}
                     checked={isDone}
-                    disabled={isBusy || isDeleted}
+                    disabled={isBusy || isDeleted || !isWritableWs}
                     aria-label={`Mark "${item.title}" as ${isDone ? "open" : "done"}`}
                     onChange={() => void toggleTask(item)}
                   />
@@ -1033,7 +996,9 @@ export function TaskMutationCard({
       const detail = (e as CustomEvent<TasksChangedEventDetail | undefined>).detail;
       const cur = latestPayloadRef.current;
       if (!detail?.path || detail.path !== cur.path) return;
-      if (normTaskWorkspace(detail.workspace) !== normTaskWorkspace(cur.workspace)) return;
+      const evWs = normTaskWorkspace(detail.workspace);
+      const curWs = normTaskWorkspace(cur.workspace);
+      if (!evWs || !curWs || evWs !== curWs) return;
       if (typeof detail.done === "boolean") setDone(detail.done);
       if (detail.deleted === true) setDeleted(true);
     };
@@ -1061,11 +1026,14 @@ export function TaskMutationCard({
       const status = (err as { status?: number } | null)?.status;
       if (status === 404) {
         setDeleted(true);
-        window.dispatchEvent(
-          new CustomEvent<TasksChangedEventDetail>("tina:tasks-changed", {
-            detail: { source: "copilot-card", path: payload.path, workspace: normTaskWorkspace(payload.workspace), deleted: true },
-          }),
-        );
+        const resolvedWs = normTaskWorkspace(payload.workspace);
+        if (resolvedWs) {
+          window.dispatchEvent(
+            new CustomEvent<TasksChangedEventDetail>("tina:tasks-changed", {
+              detail: { source: "copilot-card", path: payload.path, workspace: resolvedWs, deleted: true },
+            }),
+          );
+        }
         emitWebToast({ message: "Task no longer exists.", tone: "info" });
       } else {
         emitWebToast({ message: presentError(err).headline || "Could not update task.", tone: "error" });

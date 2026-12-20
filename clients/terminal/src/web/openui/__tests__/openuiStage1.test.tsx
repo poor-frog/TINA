@@ -50,8 +50,8 @@ describe("Intelligent UI Stage 1 — OpenUI catalog, devtools kill-switch & pars
     expect(g[Symbol.for("openui.devtools.autoMount")]).toBe(true);
   });
 
-  it("registers exact 29 components and 5 safe actions (never @OpenUrl / @ToAssistant)", () => {
-    expect(TINA_OPENUI_COMPONENT_NAMES).toHaveLength(29);
+  it("registers exact 33 components and 5 safe actions (never @OpenUrl / @ToAssistant)", () => {
+    expect(TINA_OPENUI_COMPONENT_NAMES).toHaveLength(33);
     expect(TINA_OPENUI_ACTION_NAMES).toEqual([
       "OpenEntity",
       "OpenMeeting",

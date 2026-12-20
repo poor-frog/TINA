@@ -6,6 +6,8 @@
  *  surface catches it and shows the error, so a failure is never hidden as "no routines". */
 import { getJson } from "./apiClient";
 
+export const ROUTINES_CHANGED_EVENT = "tina:routines-changed";
+
 export interface Routine {
   id: string; name: string; cron: string; plan_summary?: string; enabled: boolean;
   timezone?: string; prompt?: string; expected_sha256?: string; editable?: boolean;

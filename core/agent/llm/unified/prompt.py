@@ -355,6 +355,7 @@ def build_turn_prompts(
             build_openui_system_prompt(
                 allow_followup_actions=openui_allow_followup,
                 explicit=(openui_mode == "explicit"),
+                allow_mutations=(not read_only and openui_allow_followup),
             )
         )
 

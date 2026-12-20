@@ -30,17 +30,6 @@
   box-shadow: var(--oui-shadow);
 }
 
-@container (max-width: 380px) {
-  .canvasHead {
-    flex-wrap: wrap;
-    padding: 9px 11px;
-  }
-
-  .canvasBody {
-    padding: 10px 11px;
-  }
-}
-
 .canvasHead {
   display: flex;
   align-items: flex-start;
@@ -106,6 +95,17 @@
   flex-direction: column;
   gap: 12px;
   padding: 13px 14px;
+}
+
+@container (max-width: 380px) {
+  .canvasHead {
+    flex-wrap: wrap;
+    padding: 9px 11px;
+  }
+
+  .canvasBody {
+    padding: 10px 11px;
+  }
 }
 
 /* ── Layout primitives ────────────────────────────────────────────────────── */
@@ -1116,4 +1116,334 @@
   .skeletonBar {
     animation: none;
   }
+}
+
+/* ── Stage 2B: TaskChecklist, TaskDraftForm & RoutineDraftForm ────────────── */
+.checklistHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.checklistCount {
+  font-size: 11px;
+  color: var(--tw-text-3, var(--t3));
+  font-variant-numeric: tabular-nums;
+}
+
+.checklistCard {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--oui-border-soft);
+  border-radius: 10px;
+  background: var(--oui-surface-soft);
+  overflow: hidden;
+}
+
+.checklistRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 8px 11px;
+  border-bottom: 1px solid var(--oui-border-soft);
+}
+
+.checklistRow:last-child {
+  border-bottom: none;
+}
+
+.checklistRowDone .checklistTitleBtn {
+  text-decoration: line-through;
+  color: var(--tw-text-3, var(--t3));
+}
+
+.checklistRowDeleted {
+  opacity: 0.55;
+}
+
+.checklistBox {
+  margin-top: 2px;
+  width: 15px;
+  height: 15px;
+  accent-color: var(--oui-accent);
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+
+.checklistBox:disabled {
+  cursor: default;
+}
+
+.checklistBox:focus-visible,
+.checklistTitleBtn:focus-visible {
+  outline: 2px solid var(--oui-accent);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.checklistMain {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.checklistTitleBtn {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  text-align: left;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--tw-text, var(--t1));
+  line-height: 1.4;
+  cursor: pointer;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.checklistTitleBtn:hover:not(:disabled) {
+  color: var(--oui-accent);
+  text-decoration: underline;
+}
+
+.checklistTitleBtn:disabled {
+  cursor: default;
+}
+
+.checklistMeta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.checklistMetaItem {
+  font-size: 11px;
+  color: var(--tw-text-3, var(--t3));
+}
+
+.checklistStatusTag {
+  font-size: 10.5px;
+  color: var(--tw-text-3, var(--t3));
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--oui-border-soft);
+}
+
+.prioChip {
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--oui-border-soft);
+}
+
+.prioHigh {
+  color: var(--oui-danger);
+  background: var(--oui-danger-soft);
+  border-color: color-mix(in srgb, var(--oui-danger) 30%, transparent);
+}
+
+.prioMed {
+  color: var(--oui-warn);
+  background: var(--oui-warn-soft);
+  border-color: color-mix(in srgb, var(--oui-warn) 30%, transparent);
+}
+
+.prioLow {
+  color: var(--tw-text-2, var(--t2));
+  background: var(--oui-surface);
+}
+
+.formCard {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--oui-border);
+  background: var(--oui-surface-soft);
+}
+
+.formHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.formHeaderTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--tw-text, var(--t1));
+}
+
+.taintBanner {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--oui-warn) 32%, transparent);
+  background: var(--oui-warn-soft);
+  color: var(--oui-warn);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.formGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@container (max-width: 440px) {
+  .formGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.formField {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.formFieldFull {
+  grid-column: 1 / -1;
+}
+
+.formLabel {
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--tw-text-2, var(--t2));
+}
+
+.formInput,
+.formSelect,
+.formTextarea {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 6px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--oui-border);
+  background: var(--oui-bg);
+  color: var(--tw-text, var(--t1));
+  font-size: 12.5px;
+  font-family: inherit;
+  line-height: 1.45;
+}
+
+.formInputMono {
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+}
+
+.formTextarea {
+  resize: vertical;
+  min-height: 54px;
+}
+
+.formInput:focus-visible,
+.formSelect:focus-visible,
+.formTextarea:focus-visible {
+  outline: 2px solid var(--oui-accent);
+  outline-offset: 1px;
+}
+
+.formInput:disabled,
+.formSelect:disabled,
+.formTextarea:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.formHint {
+  font-size: 11px;
+  color: var(--oui-accent);
+}
+
+.formFieldErr {
+  font-size: 11px;
+  color: var(--oui-danger);
+}
+
+.formError {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--oui-danger);
+}
+
+.formFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.formFootNote {
+  font-size: 11px;
+  color: var(--tw-text-3, var(--t3));
+}
+
+.formSubmitBtn {
+  margin-left: auto;
+}
+
+.formSavedRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.formSavedIcon {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  background: var(--oui-accent-soft);
+  color: var(--oui-accent);
+  border: 1px solid var(--oui-accent-border);
+}
+
+.formSavedIconWarn {
+  background: var(--oui-warn-soft);
+  color: var(--oui-warn);
+  border-color: color-mix(in srgb, var(--oui-warn) 36%, transparent);
+}
+
+.formSavedBody {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.formSavedTitle {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--tw-text, var(--t1));
+  overflow-wrap: anywhere;
+}
+
+.formSavedMeta {
+  font-size: 11px;
+  color: var(--tw-text-3, var(--t3));
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  overflow-wrap: anywhere;
 }

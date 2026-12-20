@@ -6,7 +6,7 @@ import type { MeetingMock } from "../surfaces/meetingModel";
 import type { ActiveMount, AttachedWorkspaces, Membership } from "../surfaces/workspaceApi";
 
 export const PERSONAL_WORKSPACE_KEY = "__personal__";
-export const TASK_FILE_RE = /^kg\/entities\/task\/(?!index\.md$|log\.md$)[^/]+\.md$/;
+export const TASK_FILE_RE = /^kg\/entities\/task\/(?!(?:[iI][nN][dD][eE][xX]|[lL][oO][gG])\.[mM][dD]$)[^/]+\.md$/;
 
 export interface WorkspaceCatalogEntry {
   /** Select value: "" for personal primary, or the workspace slug for extra private / shared workspaces. */

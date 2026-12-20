@@ -82,8 +82,9 @@ _PRIORITY_ALIASES: dict[str, str] = {
     "med": "medium",
     "normal": "medium",
     "high": "high",
+    "urgent": "urgent",
 }
-_PRIORITY_RANK = {"high": 0, "medium": 1, "low": 2, "": 3}
+_PRIORITY_RANK = {"urgent": 0, "high": 1, "medium": 2, "low": 3, "": 4}
 
 _CANONICAL_KEY_ORDER = (
     "id",
@@ -135,7 +136,7 @@ TASK_TOOL_SPECS: dict[str, dict[str, Any]] = {
         },
         "param_enums": {
             "status": ["all", "active", "open", "doing", "blocked", "done", "draft"],
-            "priority": ["low", "medium", "high"],
+            "priority": ["low", "medium", "high", "urgent"],
         },
         "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
     },
@@ -149,7 +150,7 @@ TASK_TOOL_SPECS: dict[str, dict[str, Any]] = {
         "optional": ("assignee", "due", "priority", "status", "meeting_id", "meeting_title", "tags", "notes"),
         "param_types": {"meeting_id": "integer", "tags": "string_array"},
         "param_enums": {
-            "priority": ["low", "medium", "high"],
+            "priority": ["low", "medium", "high", "urgent"],
             "status": ["open", "doing", "blocked", "done", "draft"],
         },
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": False},
@@ -200,10 +201,10 @@ def _normalize_priority(raw: object, *, allow_clear: bool = False) -> str:
     if not cleaned:
         if allow_clear:
             return ""
-        raise ValueError("Priority must be one of: low, medium, high.")
+        raise ValueError("Priority must be one of: low, medium, high, urgent.")
     if cleaned in _PRIORITY_ALIASES:
         return _PRIORITY_ALIASES[cleaned]
-    raise ValueError(f"Invalid priority '{cleaned[:32]}'. Use one of: low, medium, high.")
+    raise ValueError(f"Invalid priority '{cleaned[:32]}'. Use one of: low, medium, high, urgent.")
 
 
 def _strip_null_sentinel(raw: object) -> str:

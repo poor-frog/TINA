@@ -655,6 +655,7 @@ class ClaudeCodeHarness:
             build_openui_system_prompt(
                 allow_followup_actions=not cc_initial_taint,
                 explicit=(cc_openui_mode == "explicit"),
+                allow_mutations=not cc_initial_taint,
             )
             if cc_openui_mode != "off"
             else None

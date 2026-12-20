@@ -58,7 +58,7 @@ import {
 import { emitWebToast } from "./lucian/webToast";
 import { friendlyPageTitle } from "./knowledgeFriendly";
 import { ChatMarkdown } from "./openui/ChatMarkdown";
-import { openuiToMarkdown } from "./openui/openuiGuard";
+import { isSessionExternalTainted, openuiToMarkdown } from "./openui/openuiGuard";
 import { stripContextBlocks } from "../surfaces/chat";
 import {
   streamChatTurn,
@@ -1571,9 +1571,12 @@ export function KnowledgeCopilotDrawer({
                           isStreaming={isStreamingThis}
                           interactive={!busy}
                           allowFollowUp={idx === messages.length - 1}
-                          canSave={!busy && !isReadOnly}
+                          canSave={!busy && !isReadOnly && slug !== "_global"}
+                          canMutate={!busy && !isReadOnly && slug !== "_global"}
+                          tainted={isSessionExternalTainted(messages, idx)}
                           saveSlug={slug && slug !== "_global" ? slug : undefined}
                           onCanvasSaved={onWorkspaceMutated}
+                          onWorkspaceMutated={onWorkspaceMutated}
                           onFollowUp={handleOpenUiFollowUp}
                         >
                           {m.text}

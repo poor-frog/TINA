@@ -13,9 +13,22 @@ import {
   type ActionPlan,
 } from "@openuidev/react-lang";
 import { z } from "zod/v4";
-import type { UiVizChartPayload, UiVizChartTone, UiVizKpiPayload } from "../../surfaces/chatMeta";
+import type {
+  UiNavigationView,
+  UiVizChartPayload,
+  UiVizChartTone,
+  UiVizKpiPayload,
+} from "../../surfaces/chatMeta";
 import { WebIcon } from "../Icons";
 import { ChartCard, KpiGridCard } from "../VizCards";
+import { VALID_TASK_PRIORITIES, isSafeTaskPath, isValidIsoDate, resolveTaskWorkspaceTarget } from "../taskMutations";
+import {
+  RoutineDraftFormView,
+  TaskChecklistView,
+  TaskDraftFormView,
+  type OpenUiFormStateStore,
+  type TaskChecklistItemModel,
+} from "./OpenUiForms";
 import {
   dataTableToCsv,
   isDestructiveFollowUpPrompt,
@@ -31,11 +44,17 @@ export interface TinaOpenUiRuntimeContextValue {
   interactive: boolean;
   allowFollowUp: boolean;
   canSave?: boolean;
+  canMutate?: boolean;
+  tainted?: boolean;
+  defaultWorkspaceSlug?: string;
   isExpanded?: boolean;
+  formStore?: OpenUiFormStateStore;
   copyCanvasState?: "idle" | "copied";
   saveCanvasState?: "idle" | "saving" | "saved";
   onEntityClick?: (path: string, slug?: string) => void;
   onMeetingClick?: (meetingId: number, seekMs?: number, autoPlay?: boolean) => void;
+  onOpenView?: (view: UiNavigationView) => void;
+  onWorkspaceMutated?: () => void;
   onCopyCanvas?: () => void;
   onSaveCanvas?: () => void;
   onExpandCanvas?: (triggerEl: HTMLButtonElement | null) => void;
@@ -45,6 +64,8 @@ export const TinaOpenUiRuntimeContext = createContext<TinaOpenUiRuntimeContextVa
   interactive: true,
   allowFollowUp: true,
 });
+
+const OpenUiSlotPrefixContext = createContext<string>("");
 
 /* ── Allowlisted Actions (explicitly excludes arbitrary external @OpenUrl / @ToAssistant) ─── */
 const OpenEntityAction = defineAction({
@@ -1158,6 +1179,154 @@ const MultiChartBlock = defineComponent({
   },
 });
 
+/* ── Stage 2B: Governed Interactive Forms & Task Checklist ────────────────── */
+const TaskCheckItem = defineComponent({
+  name: "TaskCheckItem",
+  description: "Single toggleable task row bound to an existing kg/entities/task/*.md file.",
+  props: z.object({
+    title: z.string(),
+    path: z.string(),
+    done: z.boolean().nullable().optional(),
+    workspace: z.string().nullable().optional(),
+    priority: z.enum(["low", "medium", "high", "urgent"]).nullable().optional(),
+    due: z.string().nullable().optional(),
+  }),
+  component: () => null,
+});
+
+const TaskChecklist = defineComponent({
+  name: "TaskChecklist",
+  description: "Interactive task checklist toggling real workspace tasks with optimistic SHA concurrency.",
+  props: z.object({
+    items: z.array(TaskCheckItem.ref),
+    title: z.string().nullable().optional(),
+  }),
+  component: ({ props }) => {
+    const isStreaming = useIsStreaming();
+    const rt = useContext(TinaOpenUiRuntimeContext);
+    const slotPrefix = useContext(OpenUiSlotPrefixContext);
+    const rawItems = Array.isArray(props.items) ? props.items.slice(0, 15) : [];
+    const items: TaskChecklistItemModel[] = [];
+    const seenKeys = new Set<string>();
+    for (const node of rawItems) {
+      const p = (node?.props ?? {}) as Record<string, unknown>;
+      const itemTitle = safeText(p.title, 200).trim();
+      const safePath = isSafeTaskPath(p.path);
+      if (!itemTitle || !safePath) continue;
+      const wsRes = resolveTaskWorkspaceTarget(typeof p.workspace === "string" ? p.workspace : undefined);
+      if (!wsRes.ok) continue;
+      const dedupeKey = `${wsRes.workspace}:${safePath}`;
+      if (seenKeys.has(dedupeKey)) continue;
+      seenKeys.add(dedupeKey);
+      const rawPrio = typeof p.priority === "string" ? p.priority.trim().toLowerCase() : "";
+      const priority = VALID_TASK_PRIORITIES.has(rawPrio) ? rawPrio : undefined;
+      const rawDue = safeText(p.due, 32).trim();
+      const due = rawDue && isValidIsoDate(rawDue) ? rawDue : undefined;
+      items.push({
+        title: itemTitle,
+        path: safePath,
+        done: p.done === true,
+        workspace: wsRes.workspace,
+        ...(priority ? { priority } : {}),
+        ...(due ? { due } : {}),
+      });
+    }
+    if (items.length === 0) return null;
+    const sectionTitle = safeText(props.title, 120).trim() || undefined;
+    const slotKey = `${slotPrefix}/checklist:${sectionTitle ?? ""}:${items
+      .map((i) => `${i.workspace}:${i.path}`)
+      .join("|")
+      .slice(0, 120)}`;
+    return (
+      <TaskChecklistView
+        items={items}
+        title={sectionTitle}
+        slotKey={slotKey}
+        formStore={rt.formStore}
+        canMutate={Boolean(rt.canMutate && !isStreaming)}
+        onEntityClick={rt.onEntityClick}
+        onMutated={rt.onWorkspaceMutated}
+      />
+    );
+  },
+});
+
+const TaskDraftForm = defineComponent({
+  name: "TaskDraftForm",
+  description: "Pre-filled editable task draft card requiring explicit user confirmation to create.",
+  props: z.object({
+    title: z.string(),
+    due: z.string().nullable().optional(),
+    priority: z.enum(["low", "medium", "high", "urgent"]).nullable().optional(),
+    workspace: z.string().nullable().optional(),
+    notes: z.string().nullable().optional(),
+  }),
+  component: ({ props }) => {
+    const isStreaming = useIsStreaming();
+    const rt = useContext(TinaOpenUiRuntimeContext);
+    const slotPrefix = useContext(OpenUiSlotPrefixContext);
+    const initialTitle = safeText(props.title, 200).trim();
+    if (!initialTitle) return null;
+    const initialDue = safeText(props.due, 32).trim() || undefined;
+    const initialPriority = typeof props.priority === "string" ? props.priority : undefined;
+    const initialWorkspace = safeText(props.workspace, 120).trim() || undefined;
+    const initialNotes = safeText(props.notes, 4_000).trim() || undefined;
+    const slotKey = `${slotPrefix}/task:${initialTitle.slice(0, 60)}:${initialWorkspace ?? ""}:${initialDue ?? ""}`;
+    return (
+      <TaskDraftFormView
+        initialTitle={initialTitle}
+        initialDue={initialDue}
+        initialPriority={initialPriority}
+        initialWorkspace={initialWorkspace}
+        initialNotes={initialNotes}
+        defaultSlug={rt.defaultWorkspaceSlug}
+        slotKey={slotKey}
+        formStore={rt.formStore}
+        canMutate={Boolean(rt.canMutate && !isStreaming)}
+        tainted={Boolean(rt.tainted)}
+        onEntityClick={rt.onEntityClick}
+        onMutated={rt.onWorkspaceMutated}
+      />
+    );
+  },
+});
+
+const RoutineDraftForm = defineComponent({
+  name: "RoutineDraftForm",
+  description: "Pre-filled editable scheduled routine draft requiring explicit user confirmation to create.",
+  props: z.object({
+    name: z.string(),
+    cron: z.string(),
+    prompt: z.string(),
+    timezone: z.string().nullable().optional(),
+  }),
+  component: ({ props }) => {
+    const isStreaming = useIsStreaming();
+    const rt = useContext(TinaOpenUiRuntimeContext);
+    const slotPrefix = useContext(OpenUiSlotPrefixContext);
+    const initialName = safeText(props.name, 120).trim();
+    const initialCron = safeText(props.cron, 100).trim();
+    const initialPrompt = safeText(props.prompt, 2_000).trim();
+    if (!initialName) return null;
+    const initialTimezone = safeText(props.timezone, 64).trim() || undefined;
+    const slotKey = `${slotPrefix}/routine:${initialName.slice(0, 60)}:${initialCron.slice(0, 40)}`;
+    return (
+      <RoutineDraftFormView
+        initialName={initialName}
+        initialCron={initialCron}
+        initialPrompt={initialPrompt}
+        initialTimezone={initialTimezone}
+        slotKey={slotKey}
+        formStore={rt.formStore}
+        canMutate={Boolean(rt.canMutate && !isStreaming)}
+        tainted={Boolean(rt.tainted)}
+        onOpenRoutines={rt.onOpenView ? () => rt.onOpenView?.("routines") : undefined}
+        onMutated={rt.onWorkspaceMutated}
+      />
+    );
+  },
+});
+
 /* ── Bounded Container Hierarchy (prevents infinite recursion by construction) ── */
 const LeafBlockSchema = z.union([
   TextBlock.ref,
@@ -1172,6 +1341,9 @@ const LeafBlockSchema = z.union([
   QuoteEvidence.ref,
   ProgressList.ref,
   MultiChartBlock.ref,
+  TaskChecklist.ref,
+  TaskDraftForm.ref,
+  RoutineDraftForm.ref,
 ]);
 
 const Stack = defineComponent({
@@ -1225,6 +1397,7 @@ function AccordionView({
   renderNode: (value: unknown) => React.ReactNode;
 }) {
   const baseId = useId();
+  const parentPrefix = useContext(OpenUiSlotPrefixContext);
   const sig = useMemo(() => items.map((i) => i.title).join("\x00"), [items]);
   const [openMap, setOpenMap] = useState<Record<number, boolean>>(() => {
     const init: Record<number, boolean> = {};
@@ -1274,7 +1447,9 @@ function AccordionView({
                 aria-labelledby={triggerId}
                 className={styles.accBody}
               >
-                {renderNode(item.children)}
+                <OpenUiSlotPrefixContext.Provider value={`${parentPrefix}/acc:${idx}`}>
+                  {renderNode(item.children)}
+                </OpenUiSlotPrefixContext.Provider>
               </div>
             )}
           </div>
@@ -1332,6 +1507,7 @@ function TabsView({
   renderNode: (value: unknown) => React.ReactNode;
 }) {
   const baseId = useId();
+  const parentPrefix = useContext(OpenUiSlotPrefixContext);
   const sig = useMemo(() => items.map((i) => i.label).join("\x00"), [items]);
   const [activeIdx, setActiveIdx] = useState(0);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -1389,12 +1565,15 @@ function TabsView({
       </div>
       {active && (
         <div
+          key={safeIdx}
           id={`${baseId}-panel-${safeIdx}`}
           role="tabpanel"
           aria-labelledby={`${baseId}-tab-${safeIdx}`}
           className={styles.tabPanel}
         >
-          {renderNode(active.children)}
+          <OpenUiSlotPrefixContext.Provider value={`${parentPrefix}/tab:${safeIdx}`}>
+            {renderNode(active.children)}
+          </OpenUiSlotPrefixContext.Provider>
         </div>
       )}
     </div>
@@ -1537,6 +1716,10 @@ const ALL_COMPONENTS = [
   ProgressItem,
   MultiChartBlock,
   ChartSeries,
+  TaskChecklist,
+  TaskCheckItem,
+  TaskDraftForm,
+  RoutineDraftForm,
 ] as const;
 
 const ALL_ACTIONS = [

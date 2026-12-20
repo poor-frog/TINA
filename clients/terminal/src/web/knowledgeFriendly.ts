@@ -308,8 +308,8 @@ export function formatYamlScalar(value: string): string {
     clean.startsWith("~") ||
     clean.startsWith(" ") ||
     clean.endsWith(" ") ||
-    // YAML 1.1 booleans, nulls, numbers, inf/nan, and ISO dates/timestamps that PyYAML safe_load parses as non-strings
-    /^(~|null|true|false|yes|no|on|off|y|n)$/i.test(clean) ||
+    // YAML 1.1 booleans, nulls, merge/value keys (`=`, `<<`), document markers, numbers, inf/nan, and ISO dates/timestamps
+    /^(=|<<|\.\.\.|---|~|null|true|false|yes|no|on|off|y|n)$/i.test(clean) ||
     /^[+-]?(\d[\d_]*(\.[\d_]*)?|\.\d[\d_]*)([eE][+-]?\d+)?$/.test(clean) ||
     /^[+-]?(0x[0-9a-fA-F_]+|0o[0-7_]+|0b[01_]+)$/i.test(clean) ||
     /^[+-]?(\.inf|\.nan)$/i.test(clean) ||

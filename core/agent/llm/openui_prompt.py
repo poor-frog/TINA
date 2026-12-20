@@ -44,6 +44,11 @@ OPENUI_COMPONENT_NAMES: tuple[str, ...] = (
     "ProgressItem",
     "MultiChartBlock",
     "ChartSeries",
+    # Stage 2B interactive forms & governed task/routine mutations
+    "TaskChecklist",
+    "TaskCheckItem",
+    "TaskDraftForm",
+    "RoutineDraftForm",
 )
 
 OPENUI_ACTION_NAMES: tuple[str, ...] = (
@@ -122,6 +127,15 @@ _AUTO_UI_PATTERNS: tuple[re.Pattern[str], ...] = (
     ),
     re.compile(
         r"\b(?:bảng\s+tổng\s+hợp\s+tương\s+tác|dạng\s+bảng\s+tương\s+tác|bảng\s+có\s+ô\s+tìm\s+kiếm|bảng\s+[^\n.!?]{0,30}(?:tìm\s+kiếm|lọc)\s+và\s+sắp\s+xếp|tổng\s+hợp\s+kèm\s+biểu\s+đồ|kpi\s+kèm\s+biểu\s+đồ|biểu\s+đồ\s+phân\s+bổ)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:interactive\s+(?:checklist|form|task\s+list)"
+        r"|(?:build|create|make|show|generate|render|give\s+me|open|turn\s+into)\b[^.!?\n]{0,30}\btask\s+checklist"
+        r"|draft\s+(?:task|routine)\s+form"
+        r"|checklist\s+tương\s+tác"
+        r"|(?:tạo|lập|hiển\s+thị|mở|dựng|làm|cho\s+(?:tôi|mình))\b[^.!?\n]{0,30}\bchecklist\s+(?:công\s+việc|task)"
+        r"|(?:form|biểu\s+mẫu)\s+(?:tạo|nháp)\s+(?:task|công\s+việc|routine|lịch\s+tự\s+động))\b",
         re.IGNORECASE,
     ),
 )
@@ -245,8 +259,14 @@ def build_openui_system_prompt(
     allow_followup_actions: bool = True,
     explicit: bool = False,
     multiagent_role: OpenUiMultiAgentRole = "default",
+    allow_mutations: bool | None = None,
 ) -> str:
     """Return a compact OpenUI Lang grammar aligned 1:1 with TINA's frontend catalog."""
+    effective_allow_mutations = (
+        bool(allow_followup_actions and multiagent_role == "default")
+        if allow_mutations is None
+        else bool(allow_mutations and multiagent_role == "default")
+    )
     action_lines = [
         '- `@OpenEntity(path, slug?)` — open a workspace Markdown page (`kg/`, `wiki/`, `notes/`, `sources/`, `concepts/`, `docs/`, `README.md`); omit `slug` (or pass `null`) for personal/`seed` workspace, pass exact team slug for shared spaces',
         '- `@OpenMeeting(meetingId: int, seekMs?: int)` — open a TINA meeting workspace by positive integer ID',
@@ -260,6 +280,10 @@ def build_openui_system_prompt(
     else:
         action_lines.append(
             '- NEVER emit follow-up prompt actions (`@AskFollowUp`) on this turn (external or untrusted context is active).'
+        )
+    if not effective_allow_mutations:
+        action_lines.append(
+            '- NEVER emit interactive mutation components (`TaskChecklist`, `TaskDraftForm`, `RoutineDraftForm`) on this turn (read-only, multi-agent, or external/untrusted context).'
         )
 
     if multiagent_role == "council":
@@ -296,6 +320,13 @@ def build_openui_system_prompt(
         if multiagent_role == "default"
         else ""
     )
+    mutation_catalog_lines = (
+        "- `TaskChecklist(items, title?)` · `TaskCheckItem(title, path, done?: boolean, workspace?, priority?, due?)` — 1..15 interactive checkboxes bound to real `kg/entities/task/*.md` paths from `list_tasks` (`priority: \"low\"|\"medium\"|\"high\"|\"urgent\"`; pass `null` for personal `workspace` or unused intermediate args)\n"
+        "- `TaskDraftForm(title, due?, priority?, workspace?, notes?)` — pre-filled editable task draft card (`due: \"YYYY-MM-DD\"`, `priority: \"low\"|\"medium\"|\"high\"|\"urgent\"`; pass `null` for unused intermediate args); user reviews & clicks Save to create\n"
+        "- `RoutineDraftForm(name, cron, prompt, timezone?)` — pre-filled editable scheduled routine draft (`cron`: 5-field cron e.g. `\"0 9 * * 1-5\"`, `prompt`: 10..2000 chars, `timezone`: IANA e.g. `\"Asia/Ho_Chi_Minh\"`); user reviews & clicks Save to create\n"
+        if effective_allow_mutations
+        else ""
+    )
     return (
         "## Interactive Intelligent UI (```openui fenced block)\n"
         f"{trigger_rule}\n\n"
@@ -323,6 +354,7 @@ def build_openui_system_prompt(
         "- `CompareCards(items, title?)` · `CompareOption(title, verdict: string|null, pros: string[], cons: string[], recommended?: boolean)` — 2..3 side-by-side option trade-off cards (pass `null` for `verdict` if omitted so `pros`/`cons` keep exact positional slots)\n"
         "- `QuoteEvidence(items, title?)` · `QuoteItem(speaker, text, meetingId: int, seekMs?: int, label?)` — grounded meeting quotes with timestamp jump\n"
         "- `ProgressList(items, title?)` · `ProgressItem(label, value: number, max?: number, detail?, tone?)` — 1..10 horizontal progress bars (`tone: \"default\"|\"accent\"|\"info\"|\"warn\"|\"danger\"`)\n"
+        f"{mutation_catalog_lines}"
         "- `EntityList(items, title?)` · `EntityItem(label, kind, path?, slug?, meetingId?: int)` — `kind: \"person\"|\"company\"|\"meeting\"|\"task\"|\"topic\"|\"note\"`; pass `null` for unused intermediate args\n"
         "- `ActionBar(actions)` · `ActionButton(label, action, variant?)` — pass ONE bare `@Name(...)` action (never `Action([...])` chaining); `variant: \"primary\"|\"secondary\"`\n\n"
         "### Allowed Actions (never use `@OpenUrl` or `@ToAssistant`)\n"
@@ -404,14 +436,15 @@ def _skip_line_comment(src: str, idx: int) -> int:
     return nl if nl != -1 else len(src)
 
 
-def _contains_live_followup_token(src: str) -> bool:
-    """Return True if ``@AskFollowUp`` appears outside string literals and ``//``/``#`` comments."""
-    if "@AskFollowUp" not in src:
+def _contains_live_token(src: str, token: str) -> bool:
+    """Return True if ``token`` appears outside string literals and ``//``/``#`` comments."""
+    if token not in src:
         return False
     i = 0
     n = len(src)
     in_str: str | None = None
     escaped = False
+    tlen = len(token)
     while i < n:
         c = src[i]
         if in_str:
@@ -430,17 +463,24 @@ def _contains_live_followup_token(src: str) -> bool:
             in_str = c
             i += 1
             continue
-        if src.startswith("@AskFollowUp", i) and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")):
-            end = i + len("@AskFollowUp")
+        if src.startswith(token, i) and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")):
+            end = i + tlen
             if end >= n or not (src[end].isalnum() or src[end] == "_"):
                 return True
         i += 1
     return False
 
 
+def _contains_live_followup_token(src: str) -> bool:
+    """Return True if ``@AskFollowUp`` appears outside string literals and ``//``/``#`` comments."""
+    return _contains_live_token(src, "@AskFollowUp")
+
+
 def _neutralize_residual_followup_tokens(src: str) -> str:
-    """Fail-closed post-pass: replace any remaining ``@AskFollowUp`` identifier outside strings/comments."""
-    if not _contains_live_followup_token(src):
+    """Fail-closed post-pass: replace any remaining ``@AskFollowUp`` or ``RoutineDraftForm`` identifiers outside strings/comments."""
+    has_fu = _contains_live_token(src, "@AskFollowUp")
+    has_rdf = _contains_live_token(src, "RoutineDraftForm")
+    if not has_fu and not has_rdf:
         return src
     out: list[str] = []
     i = 0
@@ -469,24 +509,30 @@ def _neutralize_residual_followup_tokens(src: str) -> str:
             out.append(c)
             i += 1
             continue
-        if src.startswith("@AskFollowUp", i) and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")):
-            end = i + len("@AskFollowUp")
-            if end >= n or not (src[end].isalnum() or src[end] == "_"):
-                out.append("null")
-                i = end
-                continue
+        matched = False
+        for token in ("@AskFollowUp", "RoutineDraftForm"):
+            if src.startswith(token, i) and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")):
+                end = i + len(token)
+                if end >= n or not (src[end].isalnum() or src[end] == "_"):
+                    out.append("null")
+                    i = end
+                    matched = True
+                    break
+        if matched:
+            continue
         out.append(c)
         i += 1
     return "".join(out)
 
 
 def _strip_followup_buttons_in_openui(code: str) -> str:
-    """Remove ActionButton calls containing `@AskFollowUp` (or bare `@AskFollowUp(...)`) from OpenUI code.
+    """Remove ActionButton calls containing `@AskFollowUp`, bare `@AskFollowUp(...)`, and
+    `RoutineDraftForm(...)` calls from OpenUI code on tainted or `/research` turns.
 
     Matches `@openuidev/lang-core` lexical rules (`//` and `#` comments, whitespace before `(`)
     and preserves valid OpenUI Lang syntax (assignments -> `null`, multi-line array commas trimmed).
     """
-    if "@AskFollowUp" not in code:
+    if "@AskFollowUp" not in code and "RoutineDraftForm" not in code:
         return code
 
     out: list[str] = []
@@ -591,6 +637,25 @@ def _strip_followup_buttons_in_openui(code: str) -> str:
                     i = end_idx + 1
                     _remove_prev_comma(out)
                 continue
+        rdf_paren = _match_ident_call(code, i, "RoutineDraftForm")
+        if rdf_paren is not None:
+            end_idx = _find_balanced_paren(code, rdf_paren)
+            _, prev_ch = _prev_non_ws_char(out)
+            if prev_ch == "=":
+                out.append("null")
+                i = end_idx + 1
+                continue
+            k = end_idx + 1
+            while k < n and code[k] in " \t\r\n":
+                k += 1
+            if k < n and code[k] == ",":
+                i = k + 1
+                while i < n and code[i] in " \t":
+                    i += 1
+            else:
+                i = end_idx + 1
+                _remove_prev_comma(out)
+            continue
         fu_paren = _match_ident_call(code, i, "@AskFollowUp")
         if fu_paren is not None:
             end_idx = _find_balanced_paren(code, fu_paren)
@@ -732,8 +797,8 @@ class StreamingOpenUiFollowUpSanitizer:
 
 
 def sanitize_openui_followup_actions(text: str) -> str:
-    """Strip `@AskFollowUp(...)` actions inside fenced ```openui / ~~~openui blocks on tainted turns."""
-    if not text or "@AskFollowUp" not in text:
+    """Strip `@AskFollowUp(...)` actions and `RoutineDraftForm(...)` inside fenced ```openui / ~~~openui blocks on tainted turns."""
+    if not text or ("@AskFollowUp" not in text and "RoutineDraftForm" not in text):
         return text
     lines = text.splitlines(keepends=True)
     out: list[str] = []

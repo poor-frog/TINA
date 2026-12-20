@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { CalendarDays, Clock, Timer, Settings2 } from "lucide-react";
 import { presentError } from "../surfaces/apiClient";
-import { createWorkspaceRoutine } from "../surfaces/routinesApi";
+import { ROUTINES_CHANGED_EVENT, createWorkspaceRoutine } from "../surfaces/routinesApi";
 import { LucianRadioCards } from "./lucian/LucianRadioCards";
 import { emitWebToast } from "./lucian/webToast";
 
@@ -63,6 +63,9 @@ export function RoutineCreateDialog({ request = "", onClose, onSaved }: {
       });
       if (!result.id || !result.path) throw new Error("This server does not support saving workspace routines.");
       if (!mountedRef.current) return;
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event(ROUTINES_CHANGED_EVENT));
+      }
       emitWebToast(result.scheduled
         ? "Routine saved and scheduled."
         : { message: "Routine saved. Check Next run in Routines to confirm scheduling.", tone: "info" });

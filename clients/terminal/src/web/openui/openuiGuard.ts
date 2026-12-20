@@ -3,6 +3,7 @@
  *  `$state` mutation directives) before parsing, and validates entity/meeting/view targets
  *  consistently at both render time and click dispatch time. */
 import { isSafeNavEntityPath, sanitizeToolUiPayload, type UiNavigationView } from "../../surfaces/chatMeta";
+import { isSafeTaskPath, resolveTaskWorkspaceTarget } from "../taskMutations";
 
 export const MAX_OPENUI_BLOCKS_PER_MSG = 2;
 export const MAX_OPENUI_BLOCK_CHARS = 24_000;
@@ -389,6 +390,342 @@ export function safeCsvFilename(title?: string): string {
   if (!slug) slug = "table";
   if (WINDOWS_RESERVED_FILENAME_RE.test(slug)) slug = `table-${slug}`;
   return `${slug}.csv`;
+}
+
+const CRON_MONTH_NAMES: Record<string, number> = {
+  JAN: 1, FEB: 2, MAR: 3, APR: 4, MAY: 5, JUN: 6,
+  JUL: 7, AUG: 8, SEP: 9, OCT: 10, NOV: 11, DEC: 12,
+};
+
+const CRON_DOW_NAMES: Record<string, number> = {
+  SUN: 0, MON: 1, TUE: 2, WED: 3, THU: 4, FRI: 5, SAT: 6,
+};
+
+const DOW_LABELS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] as const;
+
+function parseCronToken(token: string, min: number, max: number, names?: Record<string, number>): number | null {
+  const upper = token.toUpperCase();
+  if (names && Object.hasOwn(names, upper)) return names[upper];
+  if (!/^\d{1,2}$/.test(token)) return null;
+  const num = Number(token);
+  return Number.isInteger(num) && num >= min && num <= max ? num : null;
+}
+
+function validateCronField(field: string, min: number, max: number, names?: Record<string, number>): boolean {
+  if (!field) return false;
+  const parts = field.split(",");
+  if (parts.length > 24) return false;
+  for (const part of parts) {
+    if (!part) return false;
+    const stepSplit = part.split("/");
+    if (stepSplit.length > 2) return false;
+    const [base, stepStr] = stepSplit;
+    if (stepStr !== undefined) {
+      if (!/^\d{1,2}$/.test(stepStr)) return false;
+      const step = Number(stepStr);
+      if (!Number.isInteger(step) || step < 1 || step > max - min + 1) return false;
+    }
+    if (base === "*") continue;
+    if (base.includes("-")) {
+      const rangeParts = base.split("-");
+      if (rangeParts.length !== 2) return false;
+      const lo = parseCronToken(rangeParts[0], min, max, names);
+      const hi = parseCronToken(rangeParts[1], min, max, names);
+      if (lo === null || hi === null || lo > hi) return false;
+      continue;
+    }
+    if (stepStr !== undefined) {
+      // Standard cron `n/step` starts at `n` and increments by `step`
+      const start = parseCronToken(base, min, max, names);
+      if (start === null) return false;
+      continue;
+    }
+    if (parseCronToken(base, min, max, names) === null) return false;
+  }
+  return true;
+}
+
+const MAX_DAYS_IN_MONTH = [0, 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] as const;
+
+function expandCronFieldValues(
+  field: string,
+  min: number,
+  max: number,
+  names?: Record<string, number>,
+): Set<number> {
+  const values = new Set<number>();
+  for (const part of field.split(",")) {
+    const [base, stepStr] = part.split("/");
+    const step = stepStr !== undefined ? Number(stepStr) : 1;
+    if (!Number.isInteger(step) || step < 1) continue;
+    if (base === "*") {
+      for (let v = min; v <= max; v += step) values.add(v);
+      continue;
+    }
+    if (base.includes("-")) {
+      const [loS, hiS] = base.split("-");
+      const lo = parseCronToken(loS, min, max, names);
+      const hi = parseCronToken(hiS, min, max, names);
+      if (lo !== null && hi !== null && lo <= hi) {
+        for (let v = lo; v <= hi; v += step) values.add(v);
+      }
+      continue;
+    }
+    const single = parseCronToken(base, min, max, names);
+    if (single !== null) {
+      if (stepStr !== undefined) {
+        for (let v = single; v <= max; v += step) values.add(v);
+      } else {
+        values.add(single);
+      }
+    }
+  }
+  return values;
+}
+
+/** Validate a standard 5-field cron schedule (`minute hour day-of-month month day-of-week`). */
+export function validateCronExpression(raw: string): { ok: true; normalized: string } | { ok: false; error: string } {
+  if (typeof raw !== "string") return { ok: false, error: "Cron schedule is required." };
+  if (/[\x00-\x1f\x7f]/.test(raw)) return { ok: false, error: "Cron schedule cannot contain control characters." };
+  const normalized = raw.trim().replace(/\s+/g, " ");
+  if (!normalized || normalized.length > 100) {
+    return { ok: false, error: "Enter a standard 5-field cron schedule (e.g. 0 9 * * 1-5)." };
+  }
+  const fields = normalized.split(" ");
+  if (fields.length !== 5) {
+    return { ok: false, error: "Cron schedule must have exactly 5 fields: minute hour day month weekday." };
+  }
+  const [minF, hrF, domF, monF, dowF] = fields;
+  if (!validateCronField(minF, 0, 59)) return { ok: false, error: "Invalid minute field (0–59)." };
+  if (!validateCronField(hrF, 0, 23)) return { ok: false, error: "Invalid hour field (0–23)." };
+  if (!validateCronField(domF, 1, 31)) return { ok: false, error: "Invalid day-of-month field (1–31)." };
+  if (!validateCronField(monF, 1, 12, CRON_MONTH_NAMES)) return { ok: false, error: "Invalid month field (1–12)." };
+  if (!validateCronField(dowF, 0, 7, CRON_DOW_NAMES)) return { ok: false, error: "Invalid weekday field (0–7 or SUN–SAT)." };
+
+  // Reject impossible day/month combinations (e.g. Feb 30/31, Apr 31) that fail silently in croniter
+  if (domF !== "*" && monF !== "*") {
+    const domVals = expandCronFieldValues(domF, 1, 31);
+    const monVals = expandCronFieldValues(monF, 1, 12, CRON_MONTH_NAMES);
+    let reachable = false;
+    for (const mo of monVals) {
+      const maxDay = MAX_DAYS_IN_MONTH[mo] ?? 31;
+      for (const d of domVals) {
+        if (d <= maxDay) {
+          reachable = true;
+          break;
+        }
+      }
+      if (reachable) break;
+    }
+    if (!reachable) {
+      return { ok: false, error: "Impossible calendar date in day/month fields (e.g. Feb 30/31)." };
+    }
+  }
+  return { ok: true, normalized };
+}
+
+/** Human-readable preview for common 5-field cron expressions (used by RoutineDraftForm). */
+export function describeCronSchedule(raw: string): string {
+  const checked = validateCronExpression(raw);
+  if (!checked.ok) return "";
+  const [minF, hrF, domF, monF, dowF] = checked.normalized.split(" ");
+  const pad2 = (n: number) => String(n).padStart(2, "0");
+
+  if (minF === "*" && hrF === "*" && domF === "*" && monF === "*" && dowF === "*") {
+    return "Every minute";
+  }
+  const stepMinM = /^\*\/(\d{1,2})$/.exec(minF);
+  if (stepMinM && hrF === "*" && domF === "*" && monF === "*" && dowF === "*") {
+    const n = Number(stepMinM[1]);
+    return n === 1 ? "Every minute" : `Every ${n} minutes`;
+  }
+  const stepHrM = /^\*\/(\d{1,2})$/.exec(hrF);
+  if (/^\d{1,2}$/.test(minF) && stepHrM && domF === "*" && monF === "*" && dowF === "*") {
+    const n = Number(stepHrM[1]);
+    return n === 1 ? `Every hour at :${pad2(Number(minF))}` : `Every ${n} hours at :${pad2(Number(minF))}`;
+  }
+  if (/^\d{1,2}$/.test(minF) && hrF === "*" && domF === "*" && monF === "*" && dowF === "*") {
+    const m = Number(minF);
+    return m === 0 ? "Every hour on the hour" : `Every hour at :${pad2(m)}`;
+  }
+
+  if (/^\d{1,2}$/.test(minF) && /^\d{1,2}$/.test(hrF) && monF === "*") {
+    const hhmm = `${pad2(Number(hrF))}:${pad2(Number(minF))}`;
+    if (domF === "*" && dowF === "*") return `Daily at ${hhmm}`;
+    const dowUpper = dowF.toUpperCase();
+    if (domF === "*" && (dowUpper === "1-5" || dowUpper === "MON-FRI")) {
+      return `Every weekday (Mon–Fri) at ${hhmm}`;
+    }
+    if (domF === "*" && (dowUpper === "0,6" || dowUpper === "6,0" || dowUpper === "SAT,SUN" || dowUpper === "SUN,SAT")) {
+      return `Every weekend (Sat–Sun) at ${hhmm}`;
+    }
+    if (domF === "*") {
+      const singleDow = parseCronToken(dowF, 0, 7, CRON_DOW_NAMES);
+      if (singleDow !== null) {
+        return `Every ${DOW_LABELS[singleDow % 7]} at ${hhmm}`;
+      }
+    }
+    if (dowF === "*" && /^\d{1,2}$/.test(domF)) {
+      return `Monthly on day ${Number(domF)} at ${hhmm}`;
+    }
+  }
+  return `Custom schedule (${checked.normalized})`;
+}
+
+const NUMERIC_TZ_OFFSET_RE = /^(?:[+-]\d{2}(?::?\d{2})?|(?:UTC|GMT)[+-]\d{1,2}(?::?\d{2})?)$/i;
+const IANA_TZ_SHAPE_RE = /^[A-Za-z][A-Za-z0-9_+.-]*(?:\/[A-Za-z0-9_+.-]+)*$/;
+const CANONICAL_IANA_CASE_RE = /^(?:UTC|GMT|[A-Z][A-Za-z0-9_+.-]*(?:\/[A-Z0-9][A-Za-z0-9_+.-]*)*)$/;
+
+/** Canonicalize an IANA timezone string compatible with Python Linux `ZoneInfo`.
+ *  Rejects numeric offsets (`+07:00`), whitespace/control chars, and unknown zones;
+ *  normalizes legacy aliases (`Asia/Saigon` -> `Asia/Ho_Chi_Minh`) and canonical casing. */
+export function canonicalizeIanaTimezone(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 64 || /[\x00-\x1f\x7f\s]/.test(trimmed)) return null;
+  if (NUMERIC_TZ_OFFSET_RE.test(trimmed)) return null;
+  if (!IANA_TZ_SHAPE_RE.test(trimmed)) return null;
+  const lower = trimmed.toLowerCase();
+  const candidate =
+    lower === "asia/saigon" ? "Asia/Ho_Chi_Minh" : lower === "utc" ? "UTC" : trimmed;
+  try {
+    const resolved = new Intl.DateTimeFormat("en-US", { timeZone: candidate }).resolvedOptions().timeZone;
+    if (!resolved || NUMERIC_TZ_OFFSET_RE.test(resolved) || !IANA_TZ_SHAPE_RE.test(resolved)) {
+      return null;
+    }
+    return resolved === "Asia/Saigon" ? "Asia/Ho_Chi_Minh" : resolved;
+  } catch {
+    return null;
+  }
+}
+
+/** Normalize initial routine timezone (e.g. `Asia/Saigon` -> `Asia/Ho_Chi_Minh`) with browser fallback. */
+export function normalizeRoutineTimezone(raw?: string | null): string {
+  const trimmed = (raw || "").trim();
+  if (trimmed) {
+    const canon = canonicalizeIanaTimezone(trimmed);
+    if (canon) return canon;
+    return trimmed;
+  }
+  const fallback =
+    typeof Intl !== "undefined" ? Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC" : "UTC";
+  return canonicalizeIanaTimezone(fallback) || "UTC";
+}
+
+/** Strict Linux `ZoneInfo`-compatible IANA timezone validator: rejects numeric offsets (`+07:00`),
+ *  lowercase/non-canonical names (`asia/ho_chi_minh`, `utc`), and empty/control strings. */
+export function isValidIanaTimezone(tz: string): boolean {
+  const trimmed = tz.trim();
+  if (!trimmed || !CANONICAL_IANA_CASE_RE.test(trimmed)) return false;
+  const canon = canonicalizeIanaTimezone(trimmed);
+  if (!canon) return false;
+  if (trimmed.toLowerCase() === canon.toLowerCase() && trimmed !== canon) return false;
+  return true;
+}
+
+const EXTERNAL_TAINT_TOOLS = new Set([
+  "reach_web_search",
+  "reach_web_read",
+  "reach_github_search",
+  "reach_github_read",
+  "websearch",
+  "webfetch",
+  "web_search",
+  "web_fetch",
+  "search_transcript",
+  "get_transcript_window",
+  "get_meeting_summary",
+  "list_meetings",
+  "list_upcoming_schedule",
+  "sync_meeting_tasks",
+  "consult_web_researcher",
+  "consult_meeting_analyst",
+  "agent_public_gatherer",
+  "agent_internal_gatherer",
+  "agent_product_agent",
+  "agent_critic_agent",
+]);
+
+const INTERNAL_WORKSPACE_MCP_PREFIX_RE = /^mcp__tina[_-]workspace__/i;
+
+function isTaintedToolName(rawName: string): boolean {
+  const name = rawName.trim().toLowerCase();
+  if (!name) return false;
+  if (INTERNAL_WORKSPACE_MCP_PREFIX_RE.test(name)) {
+    const inner = name.replace(INTERNAL_WORKSPACE_MCP_PREFIX_RE, "");
+    return EXTERNAL_TAINT_TOOLS.has(inner);
+  }
+  if (EXTERNAL_TAINT_TOOLS.has(name)) return true;
+  if (name.startsWith("mcp_") || name.startsWith("mcp:")) return true;
+  return false;
+}
+
+function isTaintedOpEntry(op: unknown): boolean {
+  if (!op) return false;
+  if (typeof op === "string") {
+    if (isTaintedToolName(op)) return true;
+    const tokens = op.match(/[A-Za-z0-9_:-]+/g) ?? [];
+    for (const tok of tokens) {
+      if (isTaintedToolName(tok)) return true;
+    }
+    return false;
+  }
+  if (typeof op === "object") {
+    const rec = op as Record<string, unknown>;
+    for (const key of ["tool", "name", "label", "text"]) {
+      if (typeof rec[key] === "string" && isTaintedOpEntry(rec[key])) return true;
+    }
+  }
+  return false;
+}
+
+/** Return true when a chat reply drew on web sources, GitHub/Reach tools, meeting transcripts,
+ *  multi-agent gatherers, or external MCP tools (exempting safe internal `mcp__tina-workspace__*`). */
+export function isExternalTaintedTurn(
+  sources?: ReadonlyArray<unknown> | null,
+  toolSteps?: ReadonlyArray<{ tool?: string }> | null,
+  extra?: {
+    ops?: ReadonlyArray<unknown> | null;
+    approvals?: ReadonlyArray<unknown> | null;
+  },
+): boolean {
+  if (Array.isArray(sources) && sources.length > 0) return true;
+  if (Array.isArray(extra?.approvals) && extra.approvals.length > 0) return true;
+  if (Array.isArray(toolSteps)) {
+    for (const step of toolSteps) {
+      if (typeof step?.tool === "string" && isTaintedToolName(step.tool)) return true;
+    }
+  }
+  if (Array.isArray(extra?.ops)) {
+    for (const op of extra.ops) {
+      if (isTaintedOpEntry(op)) return true;
+    }
+  }
+  return false;
+}
+
+/** Session-cumulative external taint: once any prior or current turn in a chat session drew on
+ *  external web, transcript, multi-agent, or external MCP data, subsequent turns remain tainted. */
+export function isSessionExternalTainted(
+  messages: ReadonlyArray<{
+    sources?: ReadonlyArray<unknown> | null;
+    toolSteps?: ReadonlyArray<{ tool?: string }> | null;
+    ops?: ReadonlyArray<unknown> | null;
+    approvals?: ReadonlyArray<unknown> | null;
+  }>,
+  upToIndex?: number,
+): boolean {
+  const limit =
+    typeof upToIndex === "number" ? Math.min(messages.length, upToIndex + 1) : messages.length;
+  for (let i = 0; i < limit; i += 1) {
+    const m = messages[i];
+    if (
+      m &&
+      isExternalTaintedTurn(m.sources, m.toolSteps, { ops: m.ops, approvals: m.approvals })
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 const OPENUI_FENCE_LANGS = new Set(["openui", "openui-lang"]);
@@ -897,6 +1234,79 @@ function serializeOpenUiBodyToMarkdown(body: string): string {
         }
         return;
       }
+      case "TaskChecklist": {
+        const escInline = (s: string) => s.replace(/[\r\n]+/g, " ").replace(/`/g, "'").trim();
+        const title = escInline(astStr(resolve(args[1])));
+        const items: string[] = [];
+        for (const item of resolveArray(args[0])) {
+          if (!isAstCall(item) || item.name !== "TaskCheckItem") continue;
+          const itemTitle = escInline(astStr(resolve(item.args[0])));
+          const safePath = isSafeTaskPath(astStr(resolve(item.args[1])));
+          if (!itemTitle || !safePath) continue;
+          const wsRes = resolveTaskWorkspaceTarget(astStr(resolve(item.args[3])) || undefined);
+          if (!wsRes.ok) continue;
+          const done = resolve(item.args[2]) === true;
+          const priority = escInline(astStr(resolve(item.args[4])));
+          const due = escInline(astStr(resolve(item.args[5])));
+          const meta = [priority, due ? `due ${due}` : ""].filter(Boolean).join(" · ");
+          const wsTag = wsRes.slug ? ` [${escInline(wsRes.slug)}]` : "";
+          items.push(
+            `- [${done ? "x" : " "}] **${itemTitle}**${meta ? ` (${meta})` : ""} — \`${safePath}\`${wsTag}`,
+          );
+        }
+        if (items.length > 0) {
+          if (title) out.push(`#### ${title}`);
+          out.push(items.join("\n"));
+        }
+        return;
+      }
+      case "TaskDraftForm": {
+        const escInline = (s: string) => s.replace(/[\r\n]+/g, " ").replace(/`/g, "'").trim();
+        const title = escInline(astStr(resolve(args[0])));
+        const due = escInline(astStr(resolve(args[1])));
+        const priority = escInline(astStr(resolve(args[2])));
+        const workspace = escInline(astStr(resolve(args[3])));
+        const rawNotes = astStr(resolve(args[4]));
+        if (title) {
+          out.push(`#### Draft Task: ${title}`);
+          const metaLines: string[] = [];
+          if (priority) metaLines.push(`- **Priority:** ${priority}`);
+          if (due) metaLines.push(`- **Due:** ${due}`);
+          if (workspace) metaLines.push(`- **Workspace:** ${workspace}`);
+          if (metaLines.length > 0) out.push(metaLines.join("\n"));
+          if (rawNotes) {
+            const safeNotes = openuiToMarkdown(rawNotes).trim();
+            if (safeNotes) out.push(safeNotes);
+          }
+        }
+        return;
+      }
+      case "RoutineDraftForm": {
+        const escInline = (s: string) => s.replace(/[\r\n]+/g, " ").replace(/`/g, "'").trim();
+        const name = escInline(astStr(resolve(args[0])));
+        const cron = escInline(astStr(resolve(args[1])));
+        const rawPrompt = astStr(resolve(args[2]));
+        const timezone = escInline(astStr(resolve(args[3])));
+        if (name) {
+          out.push(`#### Draft Routine: ${name}`);
+          if (cron) {
+            out.push(`- **Schedule:** \`${cron}\`${timezone ? ` (${timezone})` : ""}`);
+          }
+          if (rawPrompt) {
+            const safePrompt = openuiToMarkdown(rawPrompt).trim();
+            if (safePrompt) {
+              out.push(
+                safePrompt
+                  .replace(/\r\n?/g, "\n")
+                  .split("\n")
+                  .map((ln) => `> ${ln}`)
+                  .join("\n"),
+              );
+            }
+          }
+        }
+        return;
+      }
       case "EntityList": {
         const title = astStr(resolve(args[1]));
         const items: string[] = [];
@@ -931,32 +1341,39 @@ function serializeOpenUiBodyToMarkdown(body: string): string {
   return out.join("\n\n").trim();
 }
 
-/** Convert any fenced ```openui / ~~~openui blocks in a reply into clean GFM Markdown
- *  for Copy, Share, Save to Knowledge, note title inference, and Checkpoint excerpts. */
+const MD_OPENUI_FENCE_OPEN_RE =
+  /^((?:[ \t]*>[ \t]?|[ \t]*(?:[-*+]|\d+[.)])[ \t]+)*)[ \t]{0,3}(`{3,}|~{3,})([^\r\n]*)$/;
+const MD_OPENUI_FENCE_CLOSE_RE =
+  /^(?:[ \t]*>[ \t]?|[ \t]*(?:[-*+]|\d+[.)])[ \t]+)*[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/;
+
+/** Convert any fenced ```openui / ~~~openui blocks in a reply (including blockquote/list nested fences)
+ *  into clean GFM Markdown for Copy, Share, Save to Knowledge, note title inference, and Checkpoint excerpts. */
 export function openuiToMarkdown(raw: string): string {
   if (!raw || !/openui/i.test(raw)) return raw;
-  const srcLines = raw.replace(/\r\n/g, "\n").split("\n");
+  const srcLines = raw.replace(/\r\n?/g, "\n").split("\n");
   const out: string[] = [];
   let i = 0;
   let changed = false;
 
   while (i < srcLines.length) {
-    const m = /^[ \t]{0,3}(`{3,}|~{3,})([^\r\n]*)$/.exec(srcLines[i]);
+    const m = MD_OPENUI_FENCE_OPEN_RE.exec(srcLines[i]);
     if (m) {
-      const ch = m[1][0];
-      const len = m[1].length;
-      const info = m[2] ?? "";
+      const containerPrefix = m[1] ?? "";
+      const ch = m[2][0];
+      const len = m[2].length;
+      const info = m[3] ?? "";
       const lang = info.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
       if (!(ch === "`" && info.includes("`")) && OPENUI_FENCE_LANGS.has(lang)) {
+        const hasBlockquote = containerPrefix.includes(">");
         i += 1;
         const bodyLines: string[] = [];
         while (i < srcLines.length) {
-          const cm = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/.exec(srcLines[i]);
+          const cm = MD_OPENUI_FENCE_CLOSE_RE.exec(srcLines[i]);
           if (cm && cm[1][0] === ch && cm[1].length >= len) {
             i += 1;
             break;
           }
-          bodyLines.push(srcLines[i]);
+          bodyLines.push(hasBlockquote ? srcLines[i].replace(/^(?:[ \t]*>[ \t]?)+/, "") : srcLines[i]);
           i += 1;
         }
         const rendered = serializeOpenUiBodyToMarkdown(bodyLines.join("\n"));

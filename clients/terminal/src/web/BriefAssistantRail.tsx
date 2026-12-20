@@ -275,7 +275,10 @@ export function BriefAssistantRail({
                       isStreaming={isStreamingThis}
                       interactive={!chatBusy && !readOnly && !busyAction}
                       allowFollowUp={Boolean(onFollowUp) && idx === messages.length - 1}
-                      canSave={!chatBusy && !readOnly && !busyAction}
+                      canSave={!chatBusy && !readOnly && !busyAction && workspaceId !== "_global"}
+                      canMutate={!chatBusy && !readOnly && !busyAction && workspaceId !== "_global"}
+                      tainted
+                      saveSlug={workspaceId && workspaceId !== "_global" ? workspaceId : undefined}
                       onFollowUp={onFollowUp}
                     >
                       {msg.text}

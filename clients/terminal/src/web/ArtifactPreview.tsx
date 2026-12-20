@@ -487,6 +487,8 @@ export function ArtifactPane({
               hideWebSourcesBlock={Boolean(artifact.sources && artifact.sources.length > 0)}
               interactive={false}
               allowFollowUp={false}
+              canSave={false}
+              canMutate={false}
             >
               {artifact.content}
             </ChatMarkdown>

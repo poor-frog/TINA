@@ -56,9 +56,13 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   isStreaming = false,
   interactive = true,
   allowFollowUp = true,
+  allowEntityNavigation = true,
   canSave = false,
+  canMutate = false,
+  tainted = false,
   saveSlug,
   onCanvasSaved,
+  onWorkspaceMutated,
   onFollowUp,
 }: {
   children: string;
@@ -68,9 +72,13 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   isStreaming?: boolean;
   interactive?: boolean;
   allowFollowUp?: boolean;
+  allowEntityNavigation?: boolean;
   canSave?: boolean;
+  canMutate?: boolean;
+  tainted?: boolean;
   saveSlug?: string;
   onCanvasSaved?: (path: string) => void;
+  onWorkspaceMutated?: () => void;
   onFollowUp?: (prompt: string) => void | boolean | Promise<boolean | void>;
 }) {
   const onFollowUpRef = useRef(onFollowUp);
@@ -81,6 +89,10 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   onCanvasSavedRef.current = onCanvasSaved;
   const hasCanvasSaved = typeof onCanvasSaved === "function";
 
+  const onWorkspaceMutatedRef = useRef(onWorkspaceMutated);
+  onWorkspaceMutatedRef.current = onWorkspaceMutated;
+  const hasWorkspaceMutated = typeof onWorkspaceMutated === "function";
+
   const stableFollowUp = useCallback(
     (prompt: string) => onFollowUpRef.current?.(prompt),
     [],
@@ -88,6 +100,11 @@ export const ChatMarkdown = memo(function ChatMarkdown({
 
   const stableCanvasSaved = useCallback(
     (path: string) => onCanvasSavedRef.current?.(path),
+    [],
+  );
+
+  const stableWorkspaceMutated = useCallback(
+    () => onWorkspaceMutatedRef.current?.(),
     [],
   );
 
@@ -107,24 +124,33 @@ export const ChatMarkdown = memo(function ChatMarkdown({
           isStreaming={isStreaming}
           interactive={interactive}
           allowFollowUp={allowFollowUp}
+          allowEntityNavigation={allowEntityNavigation}
           canSave={canSave}
+          canMutate={canMutate}
+          tainted={tainted}
           saveSlug={saveSlug}
           onCanvasSaved={hasCanvasSaved ? stableCanvasSaved : undefined}
+          onWorkspaceMutated={hasWorkspaceMutated ? stableWorkspaceMutated : undefined}
           onFollowUp={hasFollowUp ? stableFollowUp : undefined}
         />
       );
     },
     [
+      allowEntityNavigation,
       allowFollowUp,
+      canMutate,
       canSave,
       hasCanvasSaved,
       hasFollowUp,
+      hasWorkspaceMutated,
       interactive,
       isStreaming,
       openUiOrdinals,
       saveSlug,
       stableCanvasSaved,
       stableFollowUp,
+      stableWorkspaceMutated,
+      tainted,
     ],
   );
 

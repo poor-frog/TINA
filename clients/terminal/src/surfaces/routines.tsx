@@ -12,7 +12,14 @@ import nativeStyles from "./routines.module.css";
 import webStyles from "./routinesWeb.module.css";
 // Data-access lives in its own SoC module (scoped to the authed user — no client subject, P20),
 // proven in isolation by routinesApi.test.ts.
-import { listRoutines, deleteRoutine, setRoutineEnabled, saveRoutine, type Routine } from "./routinesApi";
+import {
+  ROUTINES_CHANGED_EVENT,
+  listRoutines,
+  deleteRoutine,
+  setRoutineEnabled,
+  saveRoutine,
+  type Routine,
+} from "./routinesApi";
 import { presentError } from "./apiClient";
 
 const BOARD: TabDescriptor = { id: "board:routines", title: "Routines", kind: "routines", params: {}, context: null };
@@ -83,7 +90,13 @@ export function RoutinesBoard({ web }: {
     refresh();
     const timer = window.setInterval(refresh, 15000);
     window.addEventListener('focus', refresh);
-    return () => { alive = false; window.clearInterval(timer); window.removeEventListener('focus', refresh); };
+    window.addEventListener(ROUTINES_CHANGED_EVENT, refresh);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener(ROUTINES_CHANGED_EVENT, refresh);
+    };
   }, [draft, busy, deleteCandidate, refreshVersion, web?.refreshVersion]);
   async function mutate(action: () => Promise<void>, closeDraft = false) {
     if (mutationLock.current) return;
@@ -306,7 +319,21 @@ export function RoutinesBoard({ web }: {
 function RoutinesLeft() {
   const layout = useService(LayoutServiceId);
   const [routines, setRoutines] = useState<Routine[]>([]);
-  useEffect(() => { layout.openTab(BOARD); void listRoutines().then(setRoutines).catch(() => {/* the board view surfaces the error loudly */}); }, [layout]);
+  useEffect(() => {
+    layout.openTab(BOARD);
+    let alive = true;
+    const load = () => {
+      void listRoutines()
+        .then((rows) => { if (alive) setRoutines(rows); })
+        .catch(() => {/* the board view surfaces the error loudly */});
+    };
+    load();
+    window.addEventListener(ROUTINES_CHANGED_EVENT, load);
+    return () => {
+      alive = false;
+      window.removeEventListener(ROUTINES_CHANGED_EVENT, load);
+    };
+  }, [layout]);
   return (
     <div style={{ padding: "8px" }}>
       <RoutinesBoardNav />

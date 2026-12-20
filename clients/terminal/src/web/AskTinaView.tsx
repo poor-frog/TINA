@@ -73,7 +73,7 @@ import {
 } from "./askSessionPersistence";
 import { emitWebToast } from "./lucian/webToast";
 import { ChatMarkdown } from "./openui/ChatMarkdown";
-import { openuiToMarkdown } from "./openui/openuiGuard";
+import { isSessionExternalTainted, openuiToMarkdown } from "./openui/openuiGuard";
 import { startStreamingDictation, type StreamingDictation } from "../ui-kit/micDictation";
 import { deleteSession, listSessions, sessionHistory, type SessionSummary } from "../surfaces/sessionsApi";
 import { listWorkspaceTree, readActiveSet } from "../surfaces/workspaceApi";
@@ -2701,7 +2701,10 @@ export function AskTinaView({
                               interactive={!busy && !uploading && !historyLoading}
                               allowFollowUp={isLatest}
                               canSave={!busy && !uploading && !historyLoading}
+                              canMutate={!busy && !uploading && !historyLoading}
+                              tainted={Boolean(selectedMeeting) || isSessionExternalTainted(messages, msgIndex)}
                               onCanvasSaved={refreshWorkspaceDocsAfterSave}
+                              onWorkspaceMutated={refreshWorkspaceDocsAfterSave}
                               onFollowUp={handleOpenUiFollowUp}
                             >
                               {msg.text}
