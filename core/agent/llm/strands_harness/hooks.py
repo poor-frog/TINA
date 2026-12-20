@@ -25,6 +25,7 @@ from llm.strands_harness.governance import (
 )
 
 _COORDINATION_TOOLS = frozenset({"handoff_to_agent"})
+_MEMORY_SEARCH_TOOL_NAME = "search_memory"
 _VI_REACH_REMINDER = (
     "Lưu ý ngôn ngữ: Nếu đã đủ thông tin từ kết quả web ở trên, hãy trả lời hoàn toàn bằng "
     "tiếng Việt kèm nguồn trích dẫn URL; nếu cần, hãy gọi thêm công cụ trước khi trả lời."
@@ -77,6 +78,7 @@ class TinaGovernanceHookProvider(HookProvider):
         allowed_write_paths: Optional[frozenset[str]] = None,
         allowed_write_workspace: Optional[str] = None,
         forbid_openui_in_writes: bool = False,
+        approval_via_intervention: bool = False,
         call_id_prefix: str = "",
         record_in_history: bool = True,
         prefers_vi: bool = False,
@@ -86,6 +88,7 @@ class TinaGovernanceHookProvider(HookProvider):
         self._cancel_signal = cancel_signal
         self._allow_writes = allow_writes
         self._forbid_openui_in_writes = bool(forbid_openui_in_writes)
+        self._approval_via_intervention = bool(approval_via_intervention)
         self._call_id_prefix = call_id_prefix
         self._record_in_history = record_in_history
         self._prefers_vi = bool(prefers_vi)
@@ -143,6 +146,26 @@ class TinaGovernanceHookProvider(HookProvider):
             return
 
         with self._gov.lock:
+            existing_scoped_id = self._gov.active_call_keys.get((self._call_id_prefix, call_id))
+            existing_pending = (
+                self._gov.pending_calls.get(existing_scoped_id)
+                if existing_scoped_id
+                else None
+            )
+            if existing_pending is not None and existing_pending.emitted_call:
+                # Resuming a paused Strands Interrupt for this exact tool call: keep the original
+                # scoped_id and step budget count without emitting a duplicate `tool-call` event.
+                if self._gov.voice_sandbox:
+                    event.cancel_tool = "Tools are disabled in voice sandbox."
+                    return
+                if self._gov.cancelled or (self._cancel_signal is not None and self._cancel_signal.is_set()):
+                    event.cancel_tool = "Workspace turn cancelled."
+                    return
+                if self._gov.remaining_sec() <= 0.0:
+                    event.cancel_tool = "Workspace turn exceeded wall-clock deadline."
+                    return
+                return
+
             base_scoped_id = f"{self._call_id_prefix}{call_id}"
             scoped_id = base_scoped_id
             if scoped_id in self._gov.seen_call_ids:
@@ -189,6 +212,10 @@ class TinaGovernanceHookProvider(HookProvider):
 
         # External MCP server governance (approval gate + fail-closed taint BEFORE network/stdio call).
         if ext_meta is not None:
+            if self._approval_via_intervention:
+                # Delegated to TinaMcpApprovalIntervention (HookOrder.INTERVENTION_INPUT) which handles
+                # Confirm / Deny / Transform via Strands interrupt/resume and fail-closed tainting.
+                return
             self._gov.record_external_op(name)
             if ext_meta.server in self._gov.gated_servers:
                 decision = self._gov.request_external_approval(ext_meta, args)
@@ -295,6 +322,18 @@ class TinaGovernanceHookProvider(HookProvider):
             serialized = pending.raw_output_override
             ok = bool(pending.ok_override)
             summary = pending.summary_override or ("OK" if ok else f"{name} failed")
+        elif name == _MEMORY_SEARCH_TOOL_NAME:
+            raw_text = _extract_tool_result_text(event.result)
+            is_err = (
+                event.exception is not None
+                or (isinstance(event.result, dict) and event.result.get("status") == "error")
+            )
+            if is_err and not raw_text and event.exception is not None:
+                raw_text = str(event.exception)
+            serialized, ok, summary = self._gov.finalize_memory_result(raw_text, is_error=is_err)
+            if isinstance(event.result, dict):
+                event.result["status"] = "success" if ok else "error"
+                event.result["content"] = [{"text": serialized}]
         elif name == RETRIEVAL_TOOL_NAME:
             raw_text = _extract_tool_result_text(event.result)
             is_err = (

@@ -1,0 +1,621 @@
+"""Long-term User & Workspace Memory built on ``strands.memory`` (``Extractor`` + ``InjectionConfig``).
+
+Automatically distills durable cross-session facts (user preferences, priority projects, team
+conventions, stakeholder context) after chats and meeting summaries into Markdown files stored
+under ``<chat_root>/.claude/tina-unified/memory/workspace-memory/`` (inside ``.claude/`` so they
+participate in ``_system`` EFS/S3 snapshots automatically without polluting user git commits), and
+injects relevant entries at the start of fresh user turns via ``MemoryInjectionConfig(trigger="userTurn")``
+so TINA recalls context immediately without repeated ``search_wiki`` round-trips.
+
+Security & Isolation Invariants:
+- **Zero-disk strict isolation:** ``voice_sandbox=True``, ``structured_output=True``, and
+  ``TINA_STRANDS_MEMORY=0|off`` return ``(None, "off")`` creating zero directories and running zero
+  extraction/injection.
+- **Taint firewall:** Turns tainted by untrusted external web/MCP content (``is_tainted() == True``)
+  SKIP automatic extraction so prompt-injected external pages can never poison long-term memory.
+- **Defense-in-depth redaction:** ``_RedactingMemoryStorage`` scrubs live secrets via
+  ``secrets_provider`` on every ``write``, ``read``, and ``search``, enforces ``0o600`` permissions,
+  symlink fail-closed validation, line deduplication, and a 2 MiB / 64-file cap.
+"""
+from __future__ import annotations
+
+import logging
+import os
+from pathlib import Path
+import re
+from typing import TYPE_CHECKING, Any, Callable, Literal, Optional, Sequence
+import unicodedata
+
+from strands.memory import (
+    ExtractionConfig,
+    ExtractionResult,
+    ExtractorContext,
+    InjectionFormatContext,
+    InjectionQueryContext,
+    IntervalTrigger,
+    InvocationTrigger,
+    MemoryInjectionConfig,
+    MemoryManager,
+    MemoryToolConfig,
+    ModelExtractor,
+)
+from strands.memory.extraction.types import DEFAULT_MEMORY_MESSAGE_FILTER
+from strands.storage import LocalFileStorage
+from strands.storage.storage import _NAMESPACED, StorageSearchResult
+from strands.types.exceptions import StorageError
+from strands.vended_memory_stores import FileMemoryStore
+
+from llm.http_client import redact_secrets
+from llm.workspace_tools import CONTEXT_SENTINEL
+
+if TYPE_CHECKING:
+    from strands.models import Model
+    from strands.types.content import Message
+
+logger = logging.getLogger("tina.strands.memory")
+
+MemoryMode = Literal["off", "inject", "full"]
+
+MEMORY_STORE_NAME = "tina_workspace_memory"
+MEMORY_SEARCH_TOOL_NAME = "search_memory"
+DEFAULT_MAX_SEARCH_RESULTS = 5
+MAX_INJECTED_MEMORY_CHARS = 3_500
+MAX_MEMORY_STORE_BYTES = 2 * 1024 * 1024  # 2 MiB hard cap per workspace memory store
+MAX_MEMORY_FILES = 64
+
+_CORE_MEMORY_STEMS = frozenset({
+    "user-preferences",
+    "team-conventions",
+    "priority-projects",
+})
+_INJECTED_BLOCK_RE = re.compile(
+    r"<tina_long_term_memory>.*?</tina_long_term_memory>|<memory>.*?</memory>",
+    re.DOTALL | re.IGNORECASE,
+)
+_TOKEN_RE = re.compile(r"[a-z0-9]{2,}")
+_STOP_WORDS = frozenset({
+    "the", "and", "for", "with", "that", "this", "from", "have", "what", "when", "where",
+    "which", "will", "your", "about", "into", "please", "help", "can", "you", "are", "was",
+    "cua", "cho", "voi", "nhung", "cac", "nay", "kia", "mot", "nhu", "hay", "giup", "toi",
+    "ban", "khong", "duoc", "trong", "khi", "sau", "truoc", "ve", "la", "va", "co", "da",
+})
+
+TINA_MEMORY_EXTRACTION_FRAMING = (
+    "You extract durable, long-term user and team workspace facts from a TINA chat or meeting turn.\n"
+    "Extract ONLY facts that remain valuable across future sessions:\n"
+    "1. `# User preferences`: preferred language, formatting/conciseness style, timezone, scheduling habits.\n"
+    "2. `# Priority projects`: active projects, product milestones, key repos/workspaces, target deadlines.\n"
+    "3. `# Team conventions`: architecture decisions, engineering standards, workflow/review rules, meeting norms.\n"
+    "4. `# Stakeholder context`: team roles, ownership boundaries, finalized decisions agreed in meetings/chats.\n"
+    "STRICT RULES:\n"
+    "- Group related facts into ONE entry per topic heading. First line MUST be a markdown heading "
+    "(e.g. `# User preferences`, `# Priority projects`, `# Team conventions`, `# Stakeholder context`).\n"
+    "- Put each concise fact as a single `- ` bullet line below the heading.\n"
+    "- NEVER extract raw secrets, API keys, passwords, tokens, one-off transient questions, greetings, "
+    "or unverified speculation.\n"
+    "- If the transcript contains NO durable new facts worth remembering across future sessions, return `[]`."
+)
+
+
+def resolve_memory_mode() -> MemoryMode:
+    """Resolve ``TINA_STRANDS_MEMORY`` rollout mode.
+
+    - ``"0"|"false"|"no"|"off"|"disabled"`` -> ``"off"`` (explicit kill-switch).
+    - ``"1"|"true"|"yes"|"on"|"full"|"auto"`` -> ``"full"`` (automatic ``ModelExtractor`` + ``userTurn`` injection).
+    - ``""`` (default) | ``"inject"`` -> ``"inject"`` (zero-LLM-cost ``userTurn`` injection when memories exist).
+    """
+    raw = (os.environ.get("TINA_STRANDS_MEMORY") or "").strip().lower()
+    if raw in ("0", "false", "no", "off", "disabled"):
+        return "off"
+    if raw in ("1", "true", "yes", "on", "full", "auto"):
+        return "full"
+    return "inject"
+
+
+def resolve_memory_extraction_interval() -> int:
+    """Return turn cadence for automatic memory extraction (default ``1`` = every turn, max ``20``)."""
+    raw = (os.environ.get("TINA_STRANDS_MEMORY_INTERVAL") or "").strip()
+    if not raw:
+        return 1
+    try:
+        parsed = int(raw)
+    except ValueError:
+        return 1
+    return max(1, min(20, parsed))
+
+
+def _fold_text(text: str) -> str:
+    """Normalize Vietnamese & Unicode text to lowercase accent-folded ASCII for keyword matching."""
+    folded = text.replace("đ", "d").replace("Đ", "d")
+    decomposed = unicodedata.normalize("NFKD", folded)
+    stripped = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return stripped.lower()
+
+
+def _tokenize_folded(text: str) -> set[str]:
+    return {tok for tok in _TOKEN_RE.findall(_fold_text(text)) if tok not in _STOP_WORDS}
+
+
+def _dedupe_markdown_lines(text: str) -> str:
+    """Preserve heading & order while dropping duplicate normalized fact bullets."""
+    lines = text.splitlines()
+    if not lines:
+        return ""
+    out: list[str] = []
+    seen: set[str] = set()
+    for idx, line in enumerate(lines):
+        stripped = line.strip()
+        if idx == 0:
+            out.append(line.rstrip())
+            continue
+        if not stripped:
+            if out and out[-1] != "":
+                out.append("")
+            continue
+        norm = re.sub(r"^[-*•]\s*", "", _fold_text(stripped)).strip()
+        if norm and norm in seen:
+            continue
+        if norm:
+            seen.add(norm)
+        out.append(line.rstrip())
+    return "\n".join(out).strip() + "\n"
+
+
+def workspace_memory_dir(chat_root: Optional[Path], *, create: bool = False) -> Optional[Path]:
+    """Return validated ``<chat_root>/.claude/tina-unified/memory/workspace-memory`` fail-closed on symlinks."""
+    if chat_root is None:
+        return None
+    try:
+        base = chat_root.resolve()
+        claude_dir = base / ".claude"
+        if claude_dir.is_symlink():
+            return None
+        if create:
+            claude_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        elif not claude_dir.is_dir():
+            return None
+
+        unified_dir = claude_dir / "tina-unified"
+        if unified_dir.is_symlink():
+            return None
+        if create:
+            unified_dir.mkdir(mode=0o700, exist_ok=True)
+        elif not unified_dir.is_dir():
+            return None
+
+        mem_root = unified_dir / "memory"
+        if mem_root.is_symlink():
+            return None
+        if create:
+            mem_root.mkdir(mode=0o700, exist_ok=True)
+        elif not mem_root.is_dir():
+            return None
+
+        store_dir = mem_root / "workspace-memory"
+        if store_dir.is_symlink():
+            return None
+        if create:
+            store_dir.mkdir(mode=0o700, exist_ok=True)
+        elif not store_dir.is_dir():
+            return None
+
+        resolved = store_dir.resolve()
+        expected = base / ".claude" / "tina-unified" / "memory" / "workspace-memory"
+        if resolved != expected:
+            return None
+        return resolved
+    except OSError:
+        return None
+
+
+class _RedactingMemoryStorage:
+    """Hardened ``LocalFileStorage`` wrapper for long-term Markdown memories.
+
+    Enforces:
+    - Live ``secrets_provider`` scrubbing on every ``write``, ``read``, and ``search``.
+    - Bullet deduplication on write so repeated extraction runs never bloat topic files.
+    - ``0o600`` file permissions (fail-soft for EFS), symlink rejection, and 2 MiB / 64-file cap.
+    - Accent-insensitive Vietnamese + English token-overlap search with baseline core-topic recall.
+    """
+
+    _namespaced = _NAMESPACED
+
+    def __init__(
+        self,
+        *,
+        store_dir: Path,
+        secrets: Sequence[str] = (),
+        secrets_provider: Optional[Callable[[], Sequence[str]]] = None,
+        max_bytes: int = MAX_MEMORY_STORE_BYTES,
+        max_files: int = MAX_MEMORY_FILES,
+    ) -> None:
+        self._store_dir = store_dir
+        self._static_secrets: tuple[str, ...] = tuple(s for s in secrets if isinstance(s, str) and s)
+        self._secrets_provider = secrets_provider
+        self._max_bytes = max(4_096, int(max_bytes))
+        self._max_files = max(1, int(max_files))
+        self._inner = LocalFileStorage(base_dir=store_dir)
+        self._approx_bytes, self._file_count = self._initial_stats()
+
+    def _current_secrets(self) -> tuple[str, ...]:
+        if self._secrets_provider is None:
+            return self._static_secrets
+        try:
+            dyn = self._secrets_provider()
+        except Exception:  # noqa: BLE001
+            return self._static_secrets
+        merged: list[str] = list(self._static_secrets)
+        for s in dyn:
+            if isinstance(s, str) and s and s not in merged:
+                merged.append(s)
+        return tuple(merged)
+
+    def _scrub_bytes(self, data: bytes) -> bytes:
+        secrets = self._current_secrets()
+        if not data or not secrets:
+            return data
+        text = data.decode("utf-8", errors="replace")
+        cleaned = redact_secrets(text, secrets)
+        return cleaned.encode("utf-8")
+
+    def _initial_stats(self) -> tuple[int, int]:
+        total = 0
+        count = 0
+        try:
+            for p in self._store_dir.iterdir():
+                if not p.is_symlink() and p.is_file():
+                    total += p.stat().st_size
+                    count += 1
+        except OSError:
+            pass
+        return total, count
+
+    def _resolve_target(self, key: str) -> Optional[Path]:
+        if not key or ".." in Path(key).parts or key.startswith("/"):
+            return None
+        try:
+            candidate = self._store_dir / key
+            if candidate.is_symlink():
+                return None
+            resolved_dir = self._store_dir.resolve()
+            resolved_cand = candidate.resolve()
+            if not resolved_cand.is_relative_to(resolved_dir):
+                return None
+            return resolved_cand
+        except OSError:
+            return None
+
+    async def write(self, key: str, data: bytes) -> None:
+        target = self._resolve_target(key)
+        if target is None:
+            raise StorageError(f"Rejected unsafe memory storage key: {key!r}")
+        text = self._scrub_bytes(data).decode("utf-8", errors="replace")
+        deduped = _dedupe_markdown_lines(text).encode("utf-8")
+        old_size = 0
+        existed = False
+        try:
+            if target.is_file():
+                old_size = target.stat().st_size
+                existed = True
+        except OSError:
+            pass
+        if not existed and self._file_count >= self._max_files:
+            raise StorageError(f"Workspace memory file limit reached ({self._max_files} files).")
+        projected = max(0, self._approx_bytes - old_size) + len(deduped)
+        if projected > self._max_bytes:
+            raise StorageError(f"Workspace memory byte limit reached ({self._max_bytes} bytes).")
+        await self._inner.write(key, deduped)
+        self._approx_bytes = projected
+        if not existed:
+            self._file_count += 1
+        try:
+            if target.is_file():
+                os.chmod(target, 0o600)
+        except OSError:
+            pass
+
+    async def read(self, key: str) -> Optional[bytes]:
+        target = self._resolve_target(key)
+        if target is None:
+            return None
+        raw = await self._inner.read(key)
+        if raw is None:
+            return None
+        return self._scrub_bytes(raw)
+
+    async def delete(self, key: str) -> None:
+        target = self._resolve_target(key)
+        old_size = 0
+        existed = False
+        if target is not None:
+            try:
+                if target.is_file():
+                    old_size = target.stat().st_size
+                    existed = True
+            except OSError:
+                pass
+        await self._inner.delete(key)
+        if existed:
+            self._approx_bytes = max(0, self._approx_bytes - old_size)
+            self._file_count = max(0, self._file_count - 1)
+
+    async def list(self, prefix: str = "") -> list[str]:
+        keys = await self._inner.list(prefix)
+        return [k for k in keys if self._resolve_target(k) is not None]
+
+    async def search(self, query: str) -> list[StorageSearchResult]:
+        """Accent-insensitive Vietnamese + English keyword search with baseline core-topic recall."""
+        q_tokens = _tokenize_folded(query)
+        all_keys = await self.list("")
+        if not all_keys:
+            return []
+
+        scored: list[StorageSearchResult] = []
+        for key in all_keys:
+            data = await self.read(key)
+            if not data:
+                continue
+            text = data.decode("utf-8", errors="replace").strip()
+            if not text:
+                continue
+            stem = key.rsplit("/", maxsplit=1)[-1].removesuffix(".md").lower()
+            doc_tokens = _tokenize_folded(f"{stem.replace('-', ' ')} {text}")
+            overlap = len(q_tokens & doc_tokens) if q_tokens else 0
+            if overlap > 0:
+                score = 1.0 + float(overlap)
+            elif stem in _CORE_MEMORY_STEMS:
+                # Always recall core user preferences / team conventions / priority projects at baseline rank
+                # so communication style and project context are injected even on prompts with new wording.
+                score = 0.25
+            else:
+                continue
+            scored.append(StorageSearchResult(key=key, score=score, data=data))
+
+        scored.sort(key=lambda r: (-r.score, r.key))
+        return scored
+
+
+class TinaMemoryExtractor:
+    """TINA domain ``Extractor`` wrapping Strands ``ModelExtractor`` with taint firewall & redaction."""
+
+    def __init__(
+        self,
+        *,
+        storage: _RedactingMemoryStorage,
+        model: Optional[Model] = None,
+        is_tainted: Optional[Callable[[], bool]] = None,
+        secrets_provider: Optional[Callable[[], Sequence[str]]] = None,
+    ) -> None:
+        self._storage = storage
+        self._model = model
+        self._is_tainted = is_tainted
+        self._secrets_provider = secrets_provider
+
+    def _clean_messages(self, messages: list[Message]) -> list[Message]:
+        """Strip context-sentinel boilerplate and already-injected ``<memory>`` blocks before extraction."""
+        secrets = tuple(self._secrets_provider()) if self._secrets_provider is not None else ()
+        cleaned: list[Message] = []
+        for msg in messages:
+            if not isinstance(msg, dict):
+                continue
+            role = msg.get("role")
+            if role not in ("user", "assistant"):
+                continue
+            blocks: list[dict[str, Any]] = []
+            for blk in (msg.get("content") or ()):
+                if not isinstance(blk, dict) or not isinstance(blk.get("text"), str):
+                    continue
+                txt = blk["text"]
+                if CONTEXT_SENTINEL in txt:
+                    txt = txt.partition(CONTEXT_SENTINEL)[2]
+                txt = _INJECTED_BLOCK_RE.sub("", txt).strip()
+                if secrets:
+                    txt = redact_secrets(txt, secrets)
+                if txt:
+                    blocks.append({"text": txt[:4_000]})
+            if blocks:
+                cleaned.append({"role": role, "content": blocks})
+        return cleaned
+
+    async def extract(
+        self,
+        messages: list[Message],
+        context: ExtractorContext | None = None,
+    ) -> list[ExtractionResult]:
+        # Fail-closed taint firewall: untrusted external web/MCP turns NEVER write to long-term memory.
+        if self._is_tainted is not None:
+            try:
+                if self._is_tainted():
+                    logger.debug("Skipping automatic memory extraction on tainted turn.")
+                    return []
+            except Exception:  # noqa: BLE001
+                return []
+
+        cleaned_msgs = self._clean_messages(messages)
+        if not cleaned_msgs:
+            return []
+
+        existing_keys = await self._storage.list("")
+        headings = [k.rsplit("/", maxsplit=1)[-1].removesuffix(".md").replace("-", " ") for k in existing_keys]
+        prompt = TINA_MEMORY_EXTRACTION_FRAMING
+        if headings:
+            prompt += (
+                f"\n\nExisting memory topics: {', '.join(headings)}. "
+                "Reuse an existing topic heading when new facts belong to it."
+            )
+
+        extractor = ModelExtractor(model=self._model, system_prompt=prompt)
+        raw_results = await extractor.extract(cleaned_msgs, context)
+
+        secrets = tuple(self._secrets_provider()) if self._secrets_provider is not None else ()
+        safe_results: list[ExtractionResult] = []
+        for entry in raw_results[:8]:
+            content = (entry.content or "").strip()
+            if not content:
+                continue
+            if secrets:
+                content = redact_secrets(content, secrets)
+            safe_results.append(ExtractionResult(content=content, metadata=entry.metadata))
+        return safe_results
+
+
+def _extract_injection_query(ctx: InjectionQueryContext) -> Optional[str]:
+    """Derive clean search query from the latest user turn (stripping TINA context sentinel boilerplate)."""
+    for msg in reversed(ctx.messages):
+        if not isinstance(msg, dict) or msg.get("role") != "user":
+            continue
+        parts = [
+            blk["text"]
+            for blk in (msg.get("content") or ())
+            if isinstance(blk, dict) and isinstance(blk.get("text"), str)
+        ]
+        if not parts:
+            continue
+        joined = "\n".join(parts)
+        if CONTEXT_SENTINEL in joined:
+            joined = joined.partition(CONTEXT_SENTINEL)[2]
+        joined = _INJECTED_BLOCK_RE.sub("", joined).strip()
+        if joined:
+            return joined[:1_000]
+    return None
+
+
+def _format_injected_memories(
+    ctx: InjectionFormatContext,
+    *,
+    secrets_provider: Optional[Callable[[], Sequence[str]]] = None,
+) -> str:
+    """Format recalled long-term memories into a bounded, redacted ``<tina_long_term_memory>`` block."""
+    secrets = tuple(secrets_provider()) if secrets_provider is not None else ()
+    chunks: list[str] = []
+    used = 0
+    for entry in ctx.entries:
+        body = (entry.content or "").strip()
+        if not body:
+            continue
+        if secrets:
+            body = redact_secrets(body, secrets)
+        remaining = MAX_INJECTED_MEMORY_CHARS - used
+        if remaining <= 40:
+            break
+        if len(body) > remaining:
+            body = body[: remaining - 20].rstrip() + "\n... [truncated]"
+        chunks.append(body)
+        used += len(body) + 2
+    if not chunks:
+        return ""
+    joined = "\n\n".join(chunks)
+    return (
+        "<tina_long_term_memory>\n"
+        "Long-term user & workspace memory recalled from prior chats/meetings. "
+        "Use for preferences, active projects, and team conventions; verify live figures or file contents "
+        "with workspace tools when precision is required.\n\n"
+        f"{joined}\n"
+        "</tina_long_term_memory>"
+    )
+
+
+def build_memory_manager(
+    *,
+    chat_root: Optional[Path],
+    aux_model: Optional[Model] = None,
+    mode: Optional[MemoryMode] = None,
+    voice_sandbox: bool = False,
+    structured_output: bool = False,
+    secrets: Sequence[str] = (),
+    secrets_provider: Optional[Callable[[], Sequence[str]]] = None,
+    is_tainted: Optional[Callable[[], bool]] = None,
+    extraction_interval: Optional[int] = None,
+) -> tuple[Optional[MemoryManager], MemoryMode]:
+    """Build TINA's Strands ``MemoryManager`` (``FileMemoryStore`` + ``TinaMemoryExtractor`` + ``InjectionConfig``).
+
+    Returns ``(memory_manager_or_none, effective_mode)``.
+    - Strict isolation: ``voice_sandbox=True``, ``structured_output=True``, ``mode="off"``, or missing/unsafe
+      ``chat_root`` returns ``(None, "off")`` with zero filesystem writes.
+    - ``mode="inject"``: attaches read-only ``FileMemoryStore`` + ``MemoryInjectionConfig(trigger="userTurn")``
+      only when existing memory files are present on disk (zero overhead & zero LLM extraction calls).
+    - ``mode="full"``: attaches writable ``FileMemoryStore`` with ``TinaMemoryExtractor`` (``InvocationTrigger``
+      or ``IntervalTrigger``) + ``MemoryInjectionConfig(trigger="userTurn")`` + ``search_memory`` tool.
+    """
+    if voice_sandbox or structured_output or chat_root is None:
+        return None, "off"
+
+    effective_mode: MemoryMode = mode if mode is not None else resolve_memory_mode()
+    if effective_mode == "off":
+        return None, "off"
+
+    # In "inject" mode, avoid creating empty directories unless memory files already exist.
+    store_dir = workspace_memory_dir(chat_root, create=(effective_mode == "full"))
+    if store_dir is None:
+        return None, "off"
+
+    if effective_mode == "inject":
+        try:
+            has_memories = any(
+                not p.is_symlink() and p.is_file() and p.suffix == ".md"
+                for p in store_dir.iterdir()
+            )
+        except OSError:
+            has_memories = False
+        if not has_memories:
+            return None, "off"
+
+    storage = _RedactingMemoryStorage(
+        store_dir=store_dir,
+        secrets=secrets,
+        secrets_provider=secrets_provider,
+    )
+
+    if effective_mode == "full":
+        cadence = extraction_interval if extraction_interval is not None else resolve_memory_extraction_interval()
+        trigger = InvocationTrigger() if cadence <= 1 else IntervalTrigger(turns=cadence)
+        extractor = TinaMemoryExtractor(
+            storage=storage,
+            model=aux_model,
+            is_tainted=is_tainted,
+            secrets_provider=secrets_provider,
+        )
+        store = FileMemoryStore(
+            name=MEMORY_STORE_NAME,
+            description="Long-term user preferences, priority projects, and team conventions for this TINA workspace.",
+            storage=storage,
+            writable=True,
+            max_search_results=DEFAULT_MAX_SEARCH_RESULTS,
+            extraction=ExtractionConfig(
+                trigger=[trigger],
+                extractor=extractor,
+                filter=DEFAULT_MEMORY_MESSAGE_FILTER,
+            ),
+        )
+        search_tool_cfg: MemoryToolConfig | bool = MemoryToolConfig(
+            name=MEMORY_SEARCH_TOOL_NAME,
+            description=(
+                "Search TINA's long-term user and workspace memory (preferences, priority projects, "
+                "team conventions, past decisions) across sessions."
+            ),
+        )
+    else:
+        store = FileMemoryStore(
+            name=MEMORY_STORE_NAME,
+            description="Long-term user preferences, priority projects, and team conventions for this TINA workspace.",
+            storage=storage,
+            writable=False,
+            max_search_results=DEFAULT_MAX_SEARCH_RESULTS,
+            extraction=False,
+        )
+        search_tool_cfg = False
+
+    injection_cfg = MemoryInjectionConfig(
+        trigger="userTurn",
+        max_search_results=DEFAULT_MAX_SEARCH_RESULTS,
+        query=_extract_injection_query,
+        format=lambda ctx: _format_injected_memories(ctx, secrets_provider=secrets_provider),
+    )
+
+    manager = MemoryManager(
+        stores=[store],
+        search_tool_config=search_tool_cfg,
+        add_tool_config=False,
+        injection=injection_cfg,
+    )
+    return manager, effective_mode

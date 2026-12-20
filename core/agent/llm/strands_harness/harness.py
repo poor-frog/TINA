@@ -61,7 +61,18 @@ from llm.strands_harness.governance import (
     TurnCancelledError,
 )
 from llm.strands_harness.hooks import TinaGovernanceHookProvider
+from llm.strands_harness.interventions import (
+    TinaMcpApprovalIntervention,
+    clear_interrupt_checkpoint,
+    normalize_approval_decision,
+    save_interrupt_checkpoint,
+)
 from llm.strands_harness.mcp_bridge import StrandsMcpBridge
+from llm.strands_harness.memory import (
+    MEMORY_SEARCH_TOOL_NAME,
+    build_memory_manager,
+    resolve_memory_mode,
+)
 from llm.strands_harness.models import build_retry_strategy, build_strands_model
 from llm.strands_harness.multiagent import (
     SPECIALIST_TOOL_NAMES,
@@ -642,6 +653,29 @@ class StrandsWorkspaceHarness:
             )
             archive_tier = archive_storage_tier(ctx_manager)
             offloaded_tool_results: dict[str, str] = {}
+            aux_memory_model = (
+                _make_subagent_model(
+                    [],
+                    disable_caching=True,
+                    track_context_tokens=False,
+                )
+                if (not voice_sandbox and output_schema is None and resolve_memory_mode() == "full")
+                else None
+            )
+            memory_manager, memory_mode = build_memory_manager(
+                chat_root=persist_root,
+                aux_model=aux_memory_model,
+                voice_sandbox=voice_sandbox,
+                structured_output=(output_schema is not None),
+                secrets=all_secrets,
+                secrets_provider=lambda: gov.all_secrets,
+                is_tainted=lambda: bool(effective_initial_taint or gov.external_taint),
+            )
+            mcp_intervention = (
+                TinaMcpApprovalIntervention(gov, cancel_signal=cancel_signal)
+                if not voice_sandbox
+                else None
+            )
             hybrid_executor = TinaHybridToolExecutor(
                 gated_servers=gated_set,
                 external_tools=gov.external_tools,
@@ -657,6 +691,7 @@ class StrandsWorkspaceHarness:
                     gov,
                     cancel_signal=cancel_signal,
                     forbid_openui_in_writes=(openui_mode != "off"),
+                    approval_via_intervention=(mcp_intervention is not None),
                     prefers_vi=prefers_vi,
                     structured_output=(output_schema is not None),
                 )
@@ -684,9 +719,15 @@ class StrandsWorkspaceHarness:
                     "tina.context_compression": compression_enabled,
                     "tina.archive_enabled": compression_enabled,
                     "tina.archive_tier": archive_tier,
+                    "tina.memory_mode": memory_mode,
+                    "tina.hitl_mode": "strands_interventions" if mcp_intervention is not None else "off",
                     "session.id": sid or "ephemeral",
                 },
             }
+            if mcp_intervention is not None:
+                agent_kwargs["interventions"] = [mcp_intervention]
+            if memory_manager is not None:
+                agent_kwargs["memory_manager"] = memory_manager
             agent = Agent(**agent_kwargs)
             agent_ref[0] = agent
 
@@ -829,56 +870,108 @@ class StrandsWorkspaceHarness:
                         },
                     )
                 limits = Limits(turns=max(gov.max_steps, MAX_TOOL_STEPS) + 2)
+                current_input: Any = effective_run_prompt
                 try:
-                    async for ev in active_agent.stream_async(effective_run_prompt, limits=limits, cancel_signal=cancel_signal):
-                        if cancel_signal.is_set():
-                            break
-                        if not isinstance(ev, dict):
-                            continue
-                        if "reasoningText" in ev and isinstance(ev["reasoningText"], str):
-                            safe_t = think_redactor.feed(ev["reasoningText"])
-                            if safe_t:
-                                _push_thinking_delta(safe_t)
-                        elif "data" in ev and isinstance(ev["data"], str):
-                            visible = nova_stripper.feed(ev["data"]) if nova_stripper is not None else ev["data"]
-                            if not visible:
+                    while True:
+                        stream_result: Any = None
+                        async for ev in active_agent.stream_async(current_input, limits=limits, cancel_signal=cancel_signal):
+                            if cancel_signal.is_set():
+                                break
+                            if not isinstance(ev, dict):
                                 continue
-                            local_step_text.append(visible)
-                            step_text_parts.append(visible)
-                            if output_schema is None:
-                                safe_c = text_redactor.feed(visible)
-                                if safe_c:
-                                    _push_text_delta(safe_c)
-                        elif "message" in ev and isinstance(ev["message"], dict):
-                            # End of one assistant/tool message cycle inside the Strands loop.
-                            role = ev["message"].get("role")
-                            if role == "assistant":
-                                _flush_nova()
-                                tail_t = think_redactor.flush()
-                                if tail_t:
-                                    _push_thinking_delta(tail_t, force_flush=True)
-                                else:
-                                    _flush_thinking()
+                            if "result" in ev:
+                                stream_result = ev["result"]
+                            elif "reasoningText" in ev and isinstance(ev["reasoningText"], str):
+                                safe_t = think_redactor.feed(ev["reasoningText"])
+                                if safe_t:
+                                    _push_thinking_delta(safe_t)
+                            elif "data" in ev and isinstance(ev["data"], str):
+                                visible = nova_stripper.feed(ev["data"]) if nova_stripper is not None else ev["data"]
+                                if not visible:
+                                    continue
+                                local_step_text.append(visible)
+                                step_text_parts.append(visible)
                                 if output_schema is None:
-                                    _flush_text_stream()
-                                has_tool_use = any(
-                                    isinstance(b, dict) and "toolUse" in b
-                                    for b in (ev["message"].get("content") or [])
-                                )
-                                if has_tool_use:
-                                    pending_tool_step_text = "".join(local_step_text)
-                                    local_step_text.clear()
-                                    needs_thinking_sep = True
-                                    if "".join(emitted_text_parts).strip():
-                                        needs_paragraph_sep = True
-                            elif role == "user":
-                                has_tool_result = any(
-                                    isinstance(b, dict) and "toolResult" in b
-                                    for b in (ev["message"].get("content") or [])
-                                )
-                                if has_tool_result:
-                                    gov.flush_step(pending_tool_step_text)
-                                    pending_tool_step_text = ""
+                                    safe_c = text_redactor.feed(visible)
+                                    if safe_c:
+                                        _push_text_delta(safe_c)
+                            elif "message" in ev and isinstance(ev["message"], dict):
+                                # End of one assistant/tool message cycle inside the Strands loop.
+                                role = ev["message"].get("role")
+                                if role == "assistant":
+                                    _flush_nova()
+                                    tail_t = think_redactor.flush()
+                                    if tail_t:
+                                        _push_thinking_delta(tail_t, force_flush=True)
+                                    else:
+                                        _flush_thinking()
+                                    if output_schema is None:
+                                        _flush_text_stream()
+                                    has_tool_use = any(
+                                        isinstance(b, dict) and "toolUse" in b
+                                        for b in (ev["message"].get("content") or [])
+                                    )
+                                    if has_tool_use:
+                                        pending_tool_step_text = "".join(local_step_text)
+                                        local_step_text.clear()
+                                        needs_thinking_sep = True
+                                        if "".join(emitted_text_parts).strip():
+                                            needs_paragraph_sep = True
+                                elif role == "user":
+                                    has_tool_result = any(
+                                        isinstance(b, dict) and "toolResult" in b
+                                        for b in (ev["message"].get("content") or [])
+                                    )
+                                    if has_tool_result:
+                                        gov.flush_step(pending_tool_step_text)
+                                        pending_tool_step_text = ""
+
+                        if (
+                            use_tools
+                            and mcp_intervention is not None
+                            and stream_result is not None
+                            and getattr(stream_result, "stop_reason", None) == "interrupt"
+                            and getattr(stream_result, "interrupts", None)
+                            and not cancel_signal.is_set()
+                            and not gov.cancelled
+                        ):
+                            interrupts_list = list(stream_result.interrupts or [])
+                            pending_metas = [
+                                mcp_intervention.pending_interrupt_meta[intr.id]
+                                for intr in interrupts_list
+                                if intr.id in mcp_intervention.pending_interrupt_meta
+                            ]
+                            save_interrupt_checkpoint(
+                                persist_root,
+                                sid,
+                                agent=active_agent,
+                                pending_meta=pending_metas,
+                                secrets=gov.all_secrets,
+                            )
+                            resume_responses: list[dict[str, Any]] = []
+                            try:
+                                for intr in interrupts_list:
+                                    meta = mcp_intervention.pending_interrupt_meta.get(intr.id)
+                                    if meta is None:
+                                        decision = normalize_approval_decision(False)
+                                    else:
+                                        raw_decision = await asyncio.to_thread(
+                                            gov.request_external_approval,
+                                            meta.ext_meta,
+                                            meta.arguments,
+                                        )
+                                        decision = normalize_approval_decision(raw_decision)
+                                    resume_responses.append({
+                                        "interruptResponse": {
+                                            "interruptId": intr.id,
+                                            "response": decision.to_interrupt_response(),
+                                        }
+                                    })
+                            finally:
+                                clear_interrupt_checkpoint(persist_root, sid)
+                            current_input = resume_responses
+                            continue
+                        break
                 except EventLoopException as exc:
                     raise _unwrap_strands_exc(exc) from None
                 finally:
@@ -1055,6 +1148,21 @@ class StrandsWorkspaceHarness:
                         else "Model returned an empty response."
                     )
                 gov.flush_step(final_reply)
+                if (
+                    memory_manager is not None
+                    and memory_mode == "full"
+                    and not gov.cancelled
+                    and not cancel_signal.is_set()
+                    and not (effective_initial_taint or gov.external_taint)
+                    and gov.remaining_sec() > 1.0
+                ):
+                    try:
+                        await asyncio.wait_for(
+                            memory_manager.flush(),
+                            timeout=min(5.0, max(1.0, gov.remaining_sec() - 0.5)),
+                        )
+                    except Exception:  # noqa: BLE001 — automatic memory extraction is strictly best-effort
+                        pass
                 return final_reply
 
             result_holder: dict[str, Any] = {}
@@ -1157,8 +1265,9 @@ class StrandsWorkspaceHarness:
                 usage_out["context_tokens"] = gov.last_step_context_tokens
 
             if not voice_sandbox and chat_root is not None and sid is not None:
+                _ephemeral_replay_tools = frozenset({RETRIEVAL_TOOL_NAME, MEMORY_SEARCH_TOOL_NAME})
                 used_delegation = any(tc.name in SPECIALIST_TOOL_NAMES for tc in gov.turn_tool_calls)
-                used_archive_retrieval = any(tc.name == RETRIEVAL_TOOL_NAME for tc in gov.turn_tool_calls)
+                used_archive_retrieval = any(tc.name in _ephemeral_replay_tools for tc in gov.turn_tool_calls)
                 clean_multiagent_history = topology in ("research_graph", "swarm") or used_delegation
                 if clean_multiagent_history:
                     # Multi-agent turns persist as a clean user -> assistant(final_reply) exchange for LLM
@@ -1170,9 +1279,8 @@ class StrandsWorkspaceHarness:
                     redacted_steps: list[TurnStep] = []
                     persisted_ui_steps: Optional[list[dict[str, Any]]] = list(gov.ui_tool_steps) if gov.ui_tool_steps else None
                 else:
-                    # Ephemeral per-turn InMemoryStorage references from `retrieve_context` do not exist on Turn 2
-                    # and are absent when compression is disabled or rolled back to `unified`. Strip them from LLM
-                    # replay while keeping `ui_steps` when used so UI reloads still display all steps.
+                    # Ephemeral/Strands-only tools (`retrieve_context`, `search_memory`) are absent on
+                    # `unified` rollback. Strip them from LLM replay while keeping `ui_steps` for UI reloads.
                     persisted_ui_steps = list(gov.ui_tool_steps) if (used_archive_retrieval and gov.ui_tool_steps) else None
                     persisted_thinking = [
                         ThinkingPart(
@@ -1192,7 +1300,7 @@ class StrandsWorkspaceHarness:
                             provider_meta=tc.provider_meta,
                         )
                         for tc in gov.turn_tool_calls
-                        if tc.name != RETRIEVAL_TOOL_NAME
+                        if tc.name not in _ephemeral_replay_tools
                     ]
                     persisted_offloaded = offloaded_tool_results if archive_tier == "session_disk" else {}
                     persisted_results = [
@@ -1206,12 +1314,12 @@ class StrandsWorkspaceHarness:
                             is_error=tr.is_error,
                         )
                         for tr in gov.turn_tool_results
-                        if tr.name != RETRIEVAL_TOOL_NAME
+                        if tr.name not in _ephemeral_replay_tools
                     ]
                     filtered_steps: list[TurnStep] = []
                     for st in gov.turn_steps:
-                        excluded_call_ids = {tc.call_id for tc in st.tool_calls if tc.name == RETRIEVAL_TOOL_NAME}
-                        kept_calls = tuple(tc for tc in st.tool_calls if tc.name != RETRIEVAL_TOOL_NAME)
+                        excluded_call_ids = {tc.call_id for tc in st.tool_calls if tc.name in _ephemeral_replay_tools}
+                        kept_calls = tuple(tc for tc in st.tool_calls if tc.name not in _ephemeral_replay_tools)
                         kept_results = tuple(
                             ToolResultPart(
                                 call_id=tr.call_id,
@@ -1224,7 +1332,7 @@ class StrandsWorkspaceHarness:
                                 is_error=tr.is_error,
                             )
                             for tr in st.tool_results
-                            if tr.name != RETRIEVAL_TOOL_NAME and tr.call_id not in excluded_call_ids
+                            if tr.name not in _ephemeral_replay_tools and tr.call_id not in excluded_call_ids
                         )
                         st_text = (
                             sanitize_openui_followup_actions(st.text)

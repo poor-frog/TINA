@@ -86,6 +86,7 @@ metadata for isolated phrase retries and shared auth/quota/service cooldowns.
 | `TINA_STRANDS_PROVIDERS` | opt-in CSV of provider modes (or `all`) routed to `strands` by `control_plane/dispatch.py` | empty (disabled) |
 | `TINA_STRANDS_MULTIAGENT` | opt-in Phase 2 multi-agent mode for `strands` (`1`/`auto` \| `delegation` \| `graph` \| `swarm`) | disabled (`single`) |
 | `TINA_STRANDS_DECIDER` | Step 3 Strands topology decider mode (`heuristic` \| `hybrid` \| `llm` \| `0`/`off`/`rules`) | `heuristic` |
+| `TINA_STRANDS_MEMORY` | Long-term user/workspace memory mode (`inject` \| `on`/`full`/`1` \| `0`/`off`) | `inject` |
 | `TINA_SUBAGENT_MODEL` | optional lighter model ID for Phase 2 sub-agent gatherers/verifiers/specialists | primary model |
 | `TINA_MULTIAGENT_MAX_TOKENS` | shared non-cached/weighted token cap across all agents in one Phase 2 turn (cache reads weighted at 10%) | `200000` |
 | `TINA_CODEX_AUTH_MODE` | OpenAI/Groq auth discriminator: `api-key` \| `chatgpt-plan` \| `groq` | `api-key` |

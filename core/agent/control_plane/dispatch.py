@@ -167,6 +167,7 @@ MODEL_AUTH_ENV_ALLOWLIST = (
     "TINA_STRANDS_CONTEXT_COMPRESSION",    # Optional kill-switch (0) for ContextManager + L1 Archive
     "TINA_STRANDS_COMPRESSION_THRESHOLD",  # Optional proactive context-window compression trigger ratio
     "TINA_STRANDS_CONTEXT_WINDOW",         # Optional model context-window token override for compression
+    "TINA_STRANDS_MEMORY",                 # Long-term user/workspace memory mode (inject|on|full|off)
 )
 
 

@@ -64,7 +64,7 @@ class SharedTurnGovernance:
         deadline: float,
         voice_sandbox: bool,
         gated_servers: Iterable[str] = (),
-        approval_handler: Optional[Callable[[dict[str, Any]], Optional[bool]]] = None,
+        approval_handler: Optional[Callable[[dict[str, Any]], Any]] = None,
         secrets: Iterable[str] = (),
         emit_event: Callable[[dict[str, Any]], None],
         external_tools: Optional[dict[str, ExternalToolMeta]] = None,
@@ -208,7 +208,7 @@ class SharedTurnGovernance:
         self,
         meta: ExternalToolMeta,
         arguments: dict[str, Any],
-    ) -> Optional[bool]:
+    ) -> Any:
         return self.router._request_approval(  # noqa: SLF001 — shared canonical tool-approval.v1 payload
             meta.server,
             meta.raw_name,
@@ -245,6 +245,28 @@ class SharedTurnGovernance:
             summary = redact_secrets(redacted.strip().splitlines()[0] if redacted.strip() else "Archive retrieval failed", secrets)[:160]
             return redacted, False, summary
         summary = f"Retrieved archived context ({len(redacted)} chars)"
+        return redacted, True, summary
+
+    def finalize_memory_result(
+        self,
+        raw_content: Any,
+        *,
+        is_error: bool,
+        max_chars: int = 24_000,
+    ) -> tuple[str, bool, str]:
+        """Redact and bound Strands ``search_memory`` results without double-charging ``tool_result_chars``."""
+        secrets = self.all_secrets
+        text = raw_content if isinstance(raw_content, str) else str(raw_content or "")
+        redacted = redact_secrets(text, secrets)
+        if len(redacted) > max_chars:
+            redacted = redacted[:max_chars] + "\n... [truncated memory slice]"
+        if is_error:
+            summary = redact_secrets(
+                redacted.strip().splitlines()[0] if redacted.strip() else "Memory search failed",
+                secrets,
+            )[:160]
+            return redacted, False, summary
+        summary = f"Retrieved long-term memory ({len(redacted)} chars)"
         return redacted, True, summary
 
     def finalize_external_result(

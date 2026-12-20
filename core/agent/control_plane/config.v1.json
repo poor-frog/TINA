@@ -740,6 +740,15 @@
       ]
     },
     {
+      "key": "TINA_STRANDS_MEMORY",
+      "class": "defaulted",
+      "default": "",
+      "description": "Long-term user/workspace memory mode for Strands (empty/inject = zero-LLM-cost userTurn injection when memories exist; on/full/1 = automatic ModelExtractor + userTurn injection; 0/off = disabled).",
+      "targets": [
+        "compose"
+      ]
+    },
+    {
       "key": "OTEL_EXPORTER_OTLP_ENDPOINT",
       "class": "defaulted",
       "default": "",

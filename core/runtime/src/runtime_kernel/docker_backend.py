@@ -295,6 +295,7 @@ class DockerBackend:
             "TINA_STRANDS_CONTEXT_COMPRESSION",
             "TINA_STRANDS_COMPRESSION_THRESHOLD",
             "TINA_STRANDS_CONTEXT_WINDOW",
+            "TINA_STRANDS_MEMORY",
             # claude-code harness credentials (that adapter's concern only)
             "ANTHROPIC_API_KEY",
             "ANTHROPIC_AUTH_TOKEN",
