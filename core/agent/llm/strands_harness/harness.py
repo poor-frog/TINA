@@ -692,6 +692,7 @@ class StrandsWorkspaceHarness:
                             "tina.dialect": cfg.dialect,
                             "tina.provider": cfg.provider_label,
                             "tina.voice_sandbox": voice_sandbox,
+                            "tina.archive_enabled": False,
                             "session.id": sid or "ephemeral",
                         },
                     )

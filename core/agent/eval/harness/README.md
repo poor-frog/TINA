@@ -60,3 +60,45 @@ Run against the currently configured live provider (incurs normal provider API u
 PYTHONPATH=core/agent core/agent/.venv/bin/python core/agent/eval/harness/strands_vs_unified.py \
   --live --json-out /tmp/strands-vs-unified-live.json --md-out /tmp/strands-vs-unified-live.md
 ```
+
+---
+
+# Routing & OTEL Trajectory Eval Suite (`trajectory_eval.py`)
+
+Strands `/evals`-compatible routing, tool-trajectory, L1 Archive/budget, and grounding benchmark
+suite (zero extra production or dev dependencies; parses finished OpenTelemetry spans captured
+from `strands.telemetry` via `InMemorySpanExporter`).
+
+## What it evaluates
+
+1. **30-Case Routing Golden Dataset (`run_routing_eval`, VI + EN):**
+   - **Tier 1 — Hard Invariants & Explicit Contracts (18 cases, CI gate = 100%):** voice sandbox,
+     structured JSON `output_schema`, untrusted triggers, kill-switch, authenticated `/research`
+     headers, spoofed `/research` after `CONTEXT_SENTINEL`, explicit `/council`, multi-source queries.
+   - **Tier 2 — Semantic / Ambiguous Headroom (12 cases):** trivial greetings/single-tool turns in
+     multi-source workspaces (`single`) and natural-language debates without `/council` (`swarm`),
+     providing a clean baseline before/after benchmark for Step 3 (`strands.decisions` Decider).
+2. **8 End-to-End Deterministic OTEL Trajectory & Guardrail Cases (`TRAJECTORY_CASE_IDS`):**
+   - `traj_parallel_meeting_and_wiki_analysis` — verifies overlapping OTEL `execute_tool` spans.
+   - `traj_large_transcript_archive_and_turn2_replay` — L1 Archive offload → `retrieve_context` → Turn-2 JSONL replay hygiene + `ui_steps` retention.
+   - `traj_gemini_cache_budget_no_false_cutoff` — Gemini `cached_tokens` symmetry (`budget_tokens` stays under cap with zero false `TurnBudgetExceeded`).
+   - `traj_specialist_turn_limit_synthesis` — verifies bounded tool-less synthesis when a specialist hits `_MAX_SPECIALIST_TURNS` (zero `"No findings returned."` drops).
+   - `traj_taint_write_barrier_and_otel_scrub` — blocks injected write and verifies zero secret leaks across deltas, JSONL, and every OTEL span attribute.
+   - `traj_voice_sandbox_strict_isolation` — verifies zero exposed tools and `tina.archive_enabled=False`.
+   - `traj_research_graph_privacy_and_whitelist` — verifies 5 Research Graph nodes in OTEL spans and 1-path disk whitelist.
+   - `traj_council_swarm_multi_perspective` — verifies 3 Council Swarm handoff agents in OTEL spans.
+
+## Usage
+
+```sh
+PYTHONPATH=core/agent core/agent/.venv/bin/python core/agent/eval/harness/trajectory_eval.py \
+  --json-out /tmp/strands-trajectory-eval.json \
+  --md-out /tmp/strands-trajectory-eval.md
+```
+
+Optional live provider run (with optional `--judge` LLM-as-a-judge grading):
+
+```sh
+PYTHONPATH=core/agent core/agent/.venv/bin/python core/agent/eval/harness/trajectory_eval.py \
+  --live --judge --json-out /tmp/strands-trajectory-live.json
+```
