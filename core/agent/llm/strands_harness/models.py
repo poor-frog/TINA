@@ -24,7 +24,7 @@ from botocore.config import Config as BotocoreConfig
 import httpx
 from pydantic import BaseModel
 from strands.models import BedrockModel, Model
-from strands.models.model import CacheConfig
+from strands.models.model import CacheConfig, ModelInfo, ModelLimits
 from strands.models.anthropic import AnthropicModel
 from strands.models.gemini import GeminiModel
 from strands.models.openai import OpenAIModel
@@ -655,6 +655,14 @@ class _ErrorNormalizingModel(Model):
             self._model_id,
             self._dialect,
             inner_limit=getattr(self._inner, "context_window_limit", None),
+        )
+
+    @property
+    def model_info(self) -> ModelInfo:
+        """Preserve provider-specific capabilities from the wrapped Strands model while honoring TINA's window limit."""
+        return ModelInfo.merge(
+            self._inner.model_info,
+            ModelInfo(limits=ModelLimits(context_window=self.context_window_limit)),
         )
 
     def update_config(self, **model_config: Any) -> None:

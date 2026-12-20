@@ -61,6 +61,8 @@ PARALLEL_SAFE_BUILTIN_TOOLS: frozenset[str] = frozenset({
     "consult_wiki_researcher",
     "consult_meeting_analyst",
     "consult_web_researcher",
+    # Strands L1 Archive in-memory read-only context retrieval
+    "retrieve_context",
 })
 
 _REACH_TOOL_NAMES: frozenset[str] = frozenset({

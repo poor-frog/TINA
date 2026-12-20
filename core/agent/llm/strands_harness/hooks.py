@@ -15,6 +15,7 @@ from strands.hooks import (
 )
 
 from llm.http_client import redact_secrets
+from llm.strands_harness.context import RETRIEVAL_TOOL_NAME
 from llm.strands_harness.governance import (
     PendingCallInfo,
     SharedTurnGovernance,
@@ -265,6 +266,18 @@ class TinaGovernanceHookProvider(HookProvider):
             serialized = pending.raw_output_override
             ok = bool(pending.ok_override)
             summary = pending.summary_override or ("OK" if ok else f"{name} failed")
+        elif name == RETRIEVAL_TOOL_NAME:
+            raw_text = _extract_tool_result_text(event.result)
+            is_err = (
+                event.exception is not None
+                or (isinstance(event.result, dict) and event.result.get("status") == "error")
+            )
+            if is_err and not raw_text and event.exception is not None:
+                raw_text = str(event.exception)
+            serialized, ok, summary = self._gov.finalize_archive_result(raw_text, is_error=is_err)
+            if isinstance(event.result, dict):
+                event.result["status"] = "success" if ok else "error"
+                event.result["content"] = [{"text": serialized}]
         else:
             raw_text = _extract_tool_result_text(event.result)
             is_err = (

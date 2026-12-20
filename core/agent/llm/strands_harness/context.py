@@ -1,24 +1,36 @@
-"""Proactive & reactive context compression for ``StrandsWorkspaceHarness``.
+"""Strategy-driven context management & L1 Archive for ``StrandsWorkspaceHarness``.
 
-Uses Strands' ``SummarizingConversationManager`` paired with ``proactive_compression`` and
-``agent.aux_model`` (honoring ``TINA_SUBAGENT_MODEL`` for low-cost summarization) so long
-conversations and large transcript/wiki tool outputs stay comfortably below the provider's
-context window without losing workspace paths, meeting IDs, tasks, routines, or citations.
+Uses Strands' first-class ``ContextManager`` + ``Offload`` pipeline backed by an ephemeral
+in-memory L1 ``Archive`` (``InMemoryStorage`` + automatic ``retrieve_context`` tool):
+1. ``Offload.truncate("tool_results", ...)`` offloads oversized tool outputs (long meeting
+   transcripts, large wiki documents) above ``TINA_STRANDS_TOOL_OFFLOAD_TOKENS`` (default 2,500
+   tokens) into the L1 Archive, leaving a concise preview + ``[ref: <id>]`` in active messages so
+   the agent can retrieve exact quotes on demand via ``retrieve_context``.
+2. ``Offload.summarize("*", {"model": aux_model, "system_prompt": ...})`` performs proactive
+   summarization at ``TINA_STRANDS_COMPRESSION_THRESHOLD`` (default 0.70) and reactive overflow
+   recovery powered by ``aux_model`` (honoring ``TINA_SUBAGENT_MODEL``), archiving removed turns
+   so exact details remain retrievable while preserving ``@file:`` paths, meeting/task/routine IDs,
+   and citations.
+3. Voice sandbox (``allowed_tools=()``), strict JSON ``output_schema`` turns, and explicit kill-switch
+   (``TINA_STRANDS_CONTEXT_COMPRESSION=0``) return ``context_manager=False`` so zero Archive state
+   and zero ``retrieve_context`` tool are ever registered.
 """
 from __future__ import annotations
 
 import os
-from typing import Optional
+from typing import TYPE_CHECKING, Literal, Optional, Union
 
-from strands.agent.conversation_manager import (
-    ConversationManager,
-    NullConversationManager,
-    SummarizingConversationManager,
-)
+from strands.context_manager import ArchiveConfig, ContextManager, Offload
+from strands.storage import InMemoryStorage
+
+if TYPE_CHECKING:
+    from strands.models import Model
 
 DEFAULT_COMPRESSION_THRESHOLD = 0.70
-DEFAULT_SUMMARY_RATIO = 0.35
 DEFAULT_PRESERVE_RECENT_MESSAGES = 8
+DEFAULT_TOOL_OFFLOAD_TOKENS = 2_500
+DEFAULT_TOOL_PREVIEW_TOKENS = 900
+RETRIEVAL_TOOL_NAME = "retrieve_context"
 
 TINA_SUMMARIZATION_SYSTEM_PROMPT = (
     "You are TINA's conversation context compressor.\n"
@@ -57,20 +69,6 @@ def resolve_compression_threshold() -> float:
     return max(0.15, min(0.95, val))
 
 
-def resolve_summary_ratio() -> float:
-    """Return fraction of oldest messages summarized per pass in ``[0.10, 0.80]`` (default ``0.35``)."""
-    raw = (os.environ.get("TINA_STRANDS_SUMMARY_RATIO") or "").strip()
-    if not raw:
-        return DEFAULT_SUMMARY_RATIO
-    try:
-        val = float(raw)
-    except ValueError:
-        return DEFAULT_SUMMARY_RATIO
-    if not (val == val):
-        return DEFAULT_SUMMARY_RATIO
-    return max(0.10, min(0.80, val))
-
-
 def resolve_preserve_recent_messages() -> int:
     """Return minimum number of recent messages always kept intact (default ``8``, range ``2..40``)."""
     raw = (os.environ.get("TINA_STRANDS_PRESERVE_RECENT_MESSAGES") or "").strip()
@@ -83,44 +81,95 @@ def resolve_preserve_recent_messages() -> int:
     return max(2, min(40, val))
 
 
-def build_conversation_manager(
+def resolve_tool_offload_tokens() -> int:
+    """Return token threshold above which large tool results offload to L1 Archive (default ``2500``).
+
+    Setting ``0`` / ``off`` / ``false`` / ``none`` / ``disabled`` returns ``0`` and disables tool-result
+    truncation while keeping summarization and L1 Archive enabled.
+    """
+    raw = (os.environ.get("TINA_STRANDS_TOOL_OFFLOAD_TOKENS") or "").strip().lower()
+    if not raw:
+        return DEFAULT_TOOL_OFFLOAD_TOKENS
+    if raw in ("0", "false", "no", "off", "none", "disabled"):
+        return 0
+    try:
+        val = int(raw)
+    except ValueError:
+        return DEFAULT_TOOL_OFFLOAD_TOKENS
+    if val <= 0:
+        return 0
+    return max(500, min(32_000, val))
+
+
+def build_context_manager(
     *,
+    aux_model: Optional[Model] = None,
     voice_sandbox: bool = False,
     structured_output: bool = False,
     enabled: Optional[bool] = None,
     compression_threshold: Optional[float] = None,
-    summary_ratio: Optional[float] = None,
     preserve_recent_messages: Optional[int] = None,
-) -> tuple[ConversationManager, bool]:
-    """Construct TINA's Strands ``ConversationManager`` and report whether compression is active.
+    tool_offload_tokens: Optional[int] = None,
+    tool_preview_tokens: Optional[int] = None,
+    enable_archive: bool = True,
+) -> tuple[Union[ContextManager, Literal[False]], bool]:
+    """Construct TINA's Strands ``ContextManager`` + in-memory L1 ``Archive``.
 
-    Voice sandbox and strict JSON ``output_schema`` turns always stay on ``NullConversationManager``
-    so neither extra latency nor summary prose interferes with deterministic replies.
+    Voice sandbox, strict JSON ``output_schema`` turns, and explicit opt-out
+    (``TINA_STRANDS_CONTEXT_COMPRESSION=0``) always return ``(False, False)`` so neither
+    extra latency, summary prose, nor ``retrieve_context`` ever leaks into isolated turns.
     """
     active = resolve_context_compression_enabled() if enabled is None else bool(enabled)
     if voice_sandbox or structured_output or not active:
-        return NullConversationManager(), False
+        return False, False
 
     threshold = (
         resolve_compression_threshold()
         if compression_threshold is None
         else max(0.15, min(0.95, float(compression_threshold)))
     )
-    ratio = (
-        resolve_summary_ratio()
-        if summary_ratio is None
-        else max(0.10, min(0.80, float(summary_ratio)))
-    )
     preserve = (
         resolve_preserve_recent_messages()
         if preserve_recent_messages is None
         else max(2, min(40, int(preserve_recent_messages)))
     )
-
-    mgr = SummarizingConversationManager(
-        summary_ratio=ratio,
-        preserve_recent_messages=preserve,
-        summarization_system_prompt=TINA_SUMMARIZATION_SYSTEM_PROMPT,
-        proactive_compression={"compression_threshold": threshold},
+    offload_thresh = (
+        resolve_tool_offload_tokens()
+        if tool_offload_tokens is None
+        else (0 if int(tool_offload_tokens) <= 0 else max(500, min(32_000, int(tool_offload_tokens))))
     )
+
+    summarize_cfg: dict[str, object] = {
+        "system_prompt": TINA_SUMMARIZATION_SYSTEM_PROMPT,
+    }
+    if aux_model is not None:
+        summarize_cfg["model"] = aux_model
+
+    strategies = []
+    if offload_thresh > 0:
+        default_preview = min(DEFAULT_TOOL_PREVIEW_TOKENS, max(200, offload_thresh // 3))
+        preview = (
+            default_preview
+            if tool_preview_tokens is None
+            else max(100, min(offload_thresh - 100, int(tool_preview_tokens)))
+        )
+        strategies.append(
+            Offload.truncate("tool_results", {"preview_tokens": preview}).when(
+                block_threshold=offload_thresh,
+            )
+        )
+    strategies.append(
+        Offload.summarize("*", summarize_cfg).when(
+            context_utilization=threshold,
+            preserve_recent=preserve,
+        )
+    )
+
+    archive_cfg: Union[ArchiveConfig, Literal[False]] = (
+        ArchiveConfig(storage=InMemoryStorage(), retrieval_tool=True)
+        if enable_archive
+        else False
+    )
+
+    mgr = ContextManager(strategies=strategies, archive=archive_cfg)
     return mgr, True

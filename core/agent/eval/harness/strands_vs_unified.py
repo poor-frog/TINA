@@ -10,7 +10,7 @@ wire harness (``TINA_RUNNER=unified``) across:
      voice_sandbox zero-tool isolation.
   3. Upgrade Pack 1 & resilience benchmarks: parallel read-only tool speedup
      (``TinaHybridToolExecutor`` vs sequential), proactive context compression & overflow survival
-     (``SummarizingConversationManager``), transient HTTP 429 retry recovery
+     (``ContextManager`` + L1 ``Archive``), transient HTTP 429 retry recovery
      (``TinaModelRetryStrategy``).
   4. Phase 2 Multi-Agent & OpenTelemetry observability: Agents-as-Tools parallel delegation +
      ``ui_steps`` F5 reload persistence, ``/research`` Graph privacy isolation + 1-path whitelist,

@@ -1,29 +1,34 @@
-"""Tests for Strands Upgrade Pack 1:
+"""Tests for Strands Upgrade Pack 1 & ContextManager + L1 Archive:
 1. TinaHybridToolExecutor — concurrent read-only tool & specialist execution with strict
    sequential barriers for writes, gated approvals, external MCP, and Swarm handoffs +
    thread-safe ToolRouter bookkeeping.
-2. SummarizingConversationManager — accurate model context_window_limit reporting, proactive
-   compression via aux_model (TINA_SUBAGENT_MODEL), reactive ContextWindowOverflowException
-   recovery, and shift-safe thinking replay.
+2. ContextManager + L1 Archive — accurate model context_window_limit reporting, large tool-result
+   offloading + ``retrieve_context`` retrieval with ``redact_secrets`` and ``voice_sandbox``
+   isolation, proactive summarization via ``aux_model`` (``TINA_SUBAGENT_MODEL``), reactive
+   ``ContextWindowOverflowException`` recovery, and shift-safe thinking replay.
 """
 from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 import threading
 import time
 from typing import Any, Iterator, Optional
+import warnings
 
 import pytest
-from strands.agent.conversation_manager import NullConversationManager, SummarizingConversationManager
+from strands.context_manager import ContextManager
 
 from llm.errors import LLMError
 from llm.strands_harness import StrandsWorkspaceHarness
 from llm.strands_harness.context import (
+    RETRIEVAL_TOOL_NAME,
     TINA_SUMMARIZATION_SYSTEM_PROMPT,
-    build_conversation_manager,
+    build_context_manager,
     resolve_compression_threshold,
     resolve_context_compression_enabled,
+    resolve_tool_offload_tokens,
 )
 from llm.strands_harness.executor import (
     TinaHybridToolExecutor,
@@ -53,7 +58,7 @@ def _clean_env(monkeypatch: pytest.MonkeyPatch, ws: Path) -> None:
         "TINA_STRANDS_PARALLEL_TOOLS", "TINA_STRANDS_MAX_TOOL_CONCURRENCY",
         "TINA_STRANDS_CONTEXT_COMPRESSION", "TINA_STRANDS_COMPRESSION_THRESHOLD",
         "TINA_STRANDS_CONTEXT_WINDOW", "TINA_STRANDS_PRESERVE_RECENT_MESSAGES",
-        "TINA_STRANDS_SUMMARY_RATIO",
+        "TINA_STRANDS_SUMMARY_RATIO", "TINA_STRANDS_TOOL_OFFLOAD_TOKENS",
     ):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("TINA_RUNNER", "strands")
@@ -86,6 +91,7 @@ def test_hybrid_executor_classification_and_barrier_partitioning() -> None:
         "consult_wiki_researcher",
         "consult_meeting_analyst",
         "consult_web_researcher",
+        "retrieve_context",
     ):
         assert is_parallel_safe_tool_use(_tu("1", name)) is True, name
 
@@ -266,6 +272,7 @@ def test_context_window_limits_and_conversation_manager_config(monkeypatch: pyte
     monkeypatch.delenv("TINA_STRANDS_CONTEXT_WINDOW", raising=False)
     monkeypatch.delenv("TINA_STRANDS_CONTEXT_COMPRESSION", raising=False)
     monkeypatch.delenv("TINA_STRANDS_COMPRESSION_THRESHOLD", raising=False)
+    monkeypatch.delenv("TINA_STRANDS_TOOL_OFFLOAD_TOKENS", raising=False)
 
     assert resolve_context_window_limit("gemini-2.5-pro", "gemini") == 1_000_000
     assert resolve_context_window_limit("claude-sonnet-4-5", "anthropic") == 200_000
@@ -276,20 +283,226 @@ def test_context_window_limits_and_conversation_manager_config(monkeypatch: pyte
     monkeypatch.setenv("TINA_STRANDS_CONTEXT_WINDOW", "32000")
     assert resolve_context_window_limit("gemini-2.5-pro", "gemini") == 32_000
 
-    mgr, active = build_conversation_manager()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        mgr, active = build_context_manager()
+    assert not [w for w in caught if issubclass(w.category, DeprecationWarning)]
     assert active is True
-    assert isinstance(mgr, SummarizingConversationManager)
+    assert isinstance(mgr, ContextManager)
     assert resolve_context_compression_enabled() is True
     assert resolve_compression_threshold() == pytest.approx(0.70)
+    assert resolve_tool_offload_tokens() == 2_500
 
-    # Disabled cleanly on voice sandbox, structured output, or explicit opt-out
-    mgr_voice, active_voice = build_conversation_manager(voice_sandbox=True)
-    assert active_voice is False and isinstance(mgr_voice, NullConversationManager)
-    mgr_so, active_so = build_conversation_manager(structured_output=True)
-    assert active_so is False and isinstance(mgr_so, NullConversationManager)
+    # P2: TINA_STRANDS_TOOL_OFFLOAD_TOKENS=0 / off disables Offload.truncate while keeping summarization
+    for off_tok in ("0", "off", "false"):
+        monkeypatch.setenv("TINA_STRANDS_TOOL_OFFLOAD_TOKENS", off_tok)
+        assert resolve_tool_offload_tokens() == 0
+        mgr_sum_only, active_sum_only = build_context_manager()
+        assert active_sum_only is True and isinstance(mgr_sum_only, ContextManager)
+        assert not any(type(s).__name__ == "TruncateStrategy" for s in mgr_sum_only._strategies)  # noqa: SLF001
+        assert any(type(s).__name__ == "SummarizeStrategy" for s in mgr_sum_only._strategies)  # noqa: SLF001
+    monkeypatch.delenv("TINA_STRANDS_TOOL_OFFLOAD_TOKENS", raising=False)
+
+    # P1-2: _ErrorNormalizingModel.model_info preserves provider capabilities & honors TINA_STRANDS_CONTEXT_WINDOW
+    from strands.models.anthropic import AnthropicModel
+    from llm.strands_harness.governance import SharedTurnGovernance
+    from llm.strands_harness.models import _ErrorNormalizingModel
+    from llm.unified.tools import ToolRouter
+
+    monkeypatch.setenv("TINA_STRANDS_CONTEXT_WINDOW", "48000")
+    inner_anth = AnthropicModel(model_id="claude-sonnet-4-5", max_tokens=4096, client_args={"api_key": "sk-test"})
+    dummy_router = ToolRouter(work=Path("/tmp"), allowed_tools={"Read"}, write_intent_text="")
+    try:
+        dummy_gov = SharedTurnGovernance(
+            router=dummy_router,
+            voice_sandbox=False,
+            deadline=time.monotonic() + 30.0,
+            emit_event=lambda _e: None,
+        )
+        wrapped_anth = _ErrorNormalizingModel(
+            inner_anth,
+            provider_label="anthropic",
+            dialect="anthropic",
+            model_id="claude-sonnet-4-5",
+            gov=dummy_gov,
+        )
+        assert wrapped_anth.model_info.capabilities.prompt_caching == "cache_points"
+        assert wrapped_anth.model_info.limits.context_window == 48_000
+    finally:
+        dummy_router.close()
+    monkeypatch.delenv("TINA_STRANDS_CONTEXT_WINDOW", raising=False)
+
+    # Disabled cleanly on voice sandbox, structured output, or explicit opt-out (no archive / no retrieve_context)
+    mgr_voice, active_voice = build_context_manager(voice_sandbox=True)
+    assert active_voice is False and mgr_voice is False
+    mgr_so, active_so = build_context_manager(structured_output=True)
+    assert active_so is False and mgr_so is False
     monkeypatch.setenv("TINA_STRANDS_CONTEXT_COMPRESSION", "0")
-    mgr_off, active_off = build_conversation_manager()
-    assert active_off is False and isinstance(mgr_off, NullConversationManager)
+    mgr_off, active_off = build_context_manager()
+    assert active_off is False and mgr_off is False
+
+
+def test_context_manager_archive_offloads_large_tool_output_and_retrieves_redacted(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    ws = tmp_path / "ws"
+    (ws / "notes").mkdir(parents=True)
+    secret_val = "sk-upgrade1-secret-999"
+    # Build a ~16 KB note (~4,000 tokens) with a middle decision + embedded secret
+    head_block = "\n".join(f"Line {i:03d}: Intro architecture context for TINA workspace." for i in range(1, 90))
+    middle_block = (
+        "\nDECISION-9942: Keep Fargate ARM64 p95 latency under 180ms.\n"
+        f"Leak probe token={secret_val} must be redacted before archive and after retrieval.\n"
+    )
+    tail_block = "\n".join(f"Line {i:03d}: Closing operational notes and checklist." for i in range(95, 190))
+    (ws / "notes" / "long-transcript.md").write_text(head_block + middle_block + tail_block, encoding="utf-8")
+
+    _clean_env(monkeypatch, ws)
+    monkeypatch.setenv("TINA_STRANDS_TOOL_OFFLOAD_TOKENS", "1000")
+
+    step_state: dict[str, Any] = {
+        "step": 0,
+        "step2_tool_result_len": 0,
+        "archive_ref": "",
+        "retrieved_content": "",
+        "saw_retrieve_tool": False,
+    }
+
+    class _ArchiveOffloadTransport:
+        def preflight(self, cfg: TransportConfig) -> Optional[str]:
+            del cfg
+            return None
+
+        def stream_step(self, *, cfg, system_blocks, messages, tools, output_schema, deadline):
+            del cfg, system_blocks, output_schema, deadline
+            tool_names = [t.name for t in tools]
+            if RETRIEVAL_TOOL_NAME in tool_names:
+                step_state["saw_retrieve_tool"] = True
+            step_state["step"] += 1
+            if step_state["step"] == 1:
+                yield ToolCallComplete(call=ToolCallPart(
+                    call_id="read_big",
+                    name="read_wiki",
+                    arguments={"workspace": "seed", "path": "notes/long-transcript.md"},
+                ))
+                yield StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=150, output_tokens=25))
+                return
+
+            if step_state["step"] == 2:
+                # Tool output MUST have been truncated into a preview + [ref: <id>] in L1 Archive!
+                tr_texts = [tr.content for m in messages for tr in m.tool_results]
+                joined = "\n".join(tr_texts)
+                step_state["step2_tool_result_len"] = len(joined)
+                assert secret_val not in joined
+                match = re.search(r"\[ref:\s*([^\]]+)\]", joined)
+                assert match is not None, f"Expected offload [ref: <id>] placeholder in: {joined[-300:]}"
+                step_state["archive_ref"] = match.group(1).strip()
+                yield ToolCallComplete(call=ToolCallPart(
+                    call_id="ret_1",
+                    name=RETRIEVAL_TOOL_NAME,
+                    arguments={"reference": step_state["archive_ref"], "pattern": "DECISION-9942"},
+                ))
+                yield StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=400, output_tokens=25))
+                return
+
+            # Step 3: retrieve_context returned exact archived decision with secret redacted
+            for m in messages:
+                for tr in m.tool_results:
+                    if tr.name == RETRIEVAL_TOOL_NAME or tr.call_id == "ret_1":
+                        step_state["retrieved_content"] += tr.content
+            yield TextDelta(text="Retrieved exact archived quote: DECISION-9942 (p95 < 180ms).")
+            yield StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=500, output_tokens=20))
+
+    harness = StrandsWorkspaceHarness(transport_factory=lambda _c: _ArchiveOffloadTransport())
+    harness.prepare(ws, chat_root=ws)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        events = list(harness.run_turn(
+            ws,
+            "<!--tina:user-input-below-->\nRead notes/long-transcript.md and quote DECISION-9942",
+            allowed_tools=("Read", "Grep", "Glob"),
+        ))
+    assert not [w for w in caught if issubclass(w.category, DeprecationWarning)]
+    assert events[-1]["ok"] is True
+    assert step_state["saw_retrieve_tool"] is True
+    assert step_state["archive_ref"] != ""
+    # Preview in Step 2 must be strictly smaller than the original ~11 KB note
+    assert step_state["step2_tool_result_len"] < 6_000
+    assert "DECISION-9942" in step_state["retrieved_content"]
+    # P1-1: Plain readable text preserved (no JSON-escaped \n wrapper) & clean UI summary
+    assert not step_state["retrieved_content"].startswith('{"result":')
+    ret_ev = next(e for e in events if e.get("type") == "tool-result" and e.get("callId") == "ret_1")
+    assert ret_ev["ok"] is True
+    assert ret_ev["summary"].startswith("Retrieved archived context (")
+    assert secret_val not in step_state["retrieved_content"]
+    assert secret_val not in json.dumps(events, ensure_ascii=False)
+
+    # P0: Persisted Turn-1 JSONL MUST strip ephemeral `retrieve_context` from LLM Turn-2 replay
+    #     while retaining `read_wiki` AND persisting `ui_steps` for F5 UI reload!
+    from llm.unified.history import load_session
+    sid_arch = str(events[-1].get("sessionId") or "")
+    assert sid_arch
+    replayed_msgs, _taint = load_session(ws, sid_arch)
+    replayed_tool_names = [tc.name for m in replayed_msgs for tc in m.tool_calls]
+    replayed_result_names = [tr.name for m in replayed_msgs for tr in m.tool_results]
+    assert "read_wiki" in replayed_tool_names
+    assert RETRIEVAL_TOOL_NAME not in replayed_tool_names
+    assert RETRIEVAL_TOOL_NAME not in replayed_result_names
+    raw_lines = [
+        json.loads(line)
+        for line in (ws / ".claude" / "tina-unified" / f"{sid_arch}.jsonl").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert any(bool(rec.get("ui_steps")) for rec in raw_lines)
+
+    # P1-1: finalize_archive_result redacts secrets, caps slice, and NEVER double-charges router.tool_result_chars
+    from llm.strands_harness.governance import SharedTurnGovernance
+    from llm.unified.tools import ToolRouter
+    arch_router = ToolRouter(work=ws, allowed_tools={"Read"}, write_intent_text="", secrets=(secret_val,))
+    try:
+        arch_router.tool_result_chars = 12_345
+        arch_gov = SharedTurnGovernance(
+            router=arch_router,
+            voice_sandbox=False,
+            deadline=time.monotonic() + 30.0,
+            secrets=(secret_val,),
+            emit_event=lambda _e: None,
+        )
+        out_txt, out_ok, out_sum = arch_gov.finalize_archive_result(
+            f"Line 1: clean\nLine 2: secret={secret_val}\n",
+            is_error=False,
+        )
+        assert out_ok is True
+        assert "\n" in out_txt and secret_val not in out_txt
+        assert out_sum.startswith("Retrieved archived context (")
+        assert arch_router.tool_result_chars == 12_345  # zero double-charging!
+    finally:
+        arch_router.close()
+
+    # Voice sandbox MUST NEVER register retrieve_context even when compression env is enabled
+    voice_tools_seen: list[list[str]] = []
+
+    class _VoiceCheckTransport:
+        def preflight(self, cfg: TransportConfig) -> Optional[str]:
+            del cfg
+            return None
+
+        def stream_step(self, *, cfg, system_blocks, messages, tools, output_schema, deadline):
+            del cfg, system_blocks, messages, output_schema, deadline
+            voice_tools_seen.append([t.name for t in tools])
+            yield TextDelta(text="Voice answer.")
+            yield StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=40, output_tokens=5))
+
+    voice_harness = StrandsWorkspaceHarness(transport_factory=lambda _c: _VoiceCheckTransport())
+    voice_harness.prepare(ws, chat_root=ws)
+    voice_events = list(voice_harness.run_turn(
+        ws,
+        "<!--tina:user-input-below-->\nQuick voice reply",
+        allowed_tools=(),
+    ))
+    assert voice_events[-1]["ok"] is True
+    assert voice_tools_seen == [[]]
 
 
 def test_proactive_context_compression_uses_aux_model_before_primary_call(
@@ -348,7 +561,7 @@ def test_proactive_context_compression_uses_aux_model_before_primary_call(
                 "model": cfg.model,
                 "msg_count": len(messages),
                 "is_summary": "conversation context compressor" in sys_joined.lower(),
-                "first_user_text": messages[0].text if messages else "",
+                "all_text": "\n".join(m.text or "" for m in messages),
             })
             if "conversation context compressor" in sys_joined.lower():
                 yield TextDelta(text="Compressed summary: meeting #93 decided to keep @file: notes/q4.md updated.")
@@ -375,9 +588,9 @@ def test_proactive_context_compression_uses_aux_model_before_primary_call(
     primary_call = observed_calls[-1]
     assert primary_call["is_summary"] is False
     assert primary_call["model"] == "gemini-2.5-pro"
-    # Original was 12 prior + 1 new = 13 messages; compressed must be strictly smaller and start with summary
+    # Original was 12 prior + 1 new = 13 messages; compressed must be strictly smaller and retain summary facts
     assert primary_call["msg_count"] < 13
-    assert "meeting #93" in primary_call["first_user_text"]
+    assert "meeting #93" in primary_call["all_text"]
 
 
 def test_reactive_context_overflow_recovers_via_summarization_and_retries(

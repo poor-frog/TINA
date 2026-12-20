@@ -222,6 +222,26 @@ class SharedTurnGovernance:
             "callId": call_id,
         })
 
+    def finalize_archive_result(
+        self,
+        raw_content: Any,
+        *,
+        is_error: bool,
+        max_chars: int = 40_000,
+    ) -> tuple[str, bool, str]:
+        """Redact and bound in-memory L1 Archive ``retrieve_context`` results without double-charging
+        ``router.tool_result_chars`` or escaping line breaks into JSON."""
+        secrets = self.all_secrets
+        text = raw_content if isinstance(raw_content, str) else str(raw_content or "")
+        redacted = redact_secrets(text, secrets)
+        if len(redacted) > max_chars:
+            redacted = redacted[:max_chars] + "\n... [truncated archived slice]"
+        if is_error:
+            summary = redact_secrets(redacted.strip().splitlines()[0] if redacted.strip() else "Archive retrieval failed", secrets)[:160]
+            return redacted, False, summary
+        summary = f"Retrieved archived context ({len(redacted)} chars)"
+        return redacted, True, summary
+
     def finalize_external_result(
         self,
         name: str,

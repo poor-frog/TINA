@@ -163,7 +163,7 @@ MODEL_AUTH_ENV_ALLOWLIST = (
     "TINA_MULTIAGENT_MAX_TOKENS",          # Optional per-turn token cap for Phase 2 Strands multi-agent runs
     "TINA_STRANDS_PARALLEL_TOOLS",         # Optional kill-switch (0) for concurrent read-only tool batches
     "TINA_STRANDS_MAX_TOOL_CONCURRENCY",   # Optional max concurrent read-only tool calls per batch (1..8)
-    "TINA_STRANDS_CONTEXT_COMPRESSION",    # Optional kill-switch (0) for SummarizingConversationManager
+    "TINA_STRANDS_CONTEXT_COMPRESSION",    # Optional kill-switch (0) for ContextManager + L1 Archive
     "TINA_STRANDS_COMPRESSION_THRESHOLD",  # Optional proactive context-window compression trigger ratio
     "TINA_STRANDS_CONTEXT_WINDOW",         # Optional model context-window token override for compression
 )

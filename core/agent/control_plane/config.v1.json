@@ -707,7 +707,7 @@
       "key": "TINA_STRANDS_CONTEXT_COMPRESSION",
       "class": "defaulted",
       "default": "",
-      "description": "Optional kill-switch (0/false) for Strands SummarizingConversationManager proactive/reactive context compression; empty keeps compression enabled.",
+      "description": "Optional kill-switch (0/false) for Strands ContextManager + L1 Archive proactive/reactive context compression and tool-result offloading; empty keeps compression enabled.",
       "targets": [
         "compose"
       ]
@@ -716,7 +716,7 @@
       "key": "TINA_STRANDS_COMPRESSION_THRESHOLD",
       "class": "defaulted",
       "default": "",
-      "description": "Optional proactive context-window compression trigger ratio for Strands SummarizingConversationManager (default 0.70).",
+      "description": "Optional proactive context-window compression trigger ratio for Strands ContextManager (default 0.70).",
       "targets": [
         "compose"
       ]

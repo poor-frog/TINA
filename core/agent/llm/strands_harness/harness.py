@@ -18,7 +18,6 @@ import queue
 import threading
 import time
 from typing import Any, Callable, Iterable, Iterator, Optional
-import warnings
 
 import httpx
 from opentelemetry.sdk.trace.export import SpanExporter
@@ -38,7 +37,12 @@ from llm.citations import render_citations, safe_web_source
 from llm.errors import LLMAuthError, LLMConfigError, LLMError, emit_provider_fallback_marker
 from llm.http_client import StreamingSecretRedactor, redact_secrets, redact_value, runtime_env_secrets
 from llm.ports import harness_turn_timeout_sec
-from llm.strands_harness.context import build_conversation_manager
+from llm.strands_harness.context import (
+    RETRIEVAL_TOOL_NAME,
+    TINA_SUMMARIZATION_SYSTEM_PROMPT,
+    build_context_manager,
+    resolve_context_compression_enabled,
+)
 from llm.strands_harness.executor import TinaHybridToolExecutor
 from llm.strands_harness.governance import (
     MAX_CALLS_PER_STEP,
@@ -494,10 +498,21 @@ class StrandsWorkspaceHarness:
 
             sub_cfg = resolve_subagent_config(cfg)
 
-            conv_manager, compression_enabled = build_conversation_manager(
-                voice_sandbox=voice_sandbox,
-                structured_output=(output_schema is not None),
-            )
+            agent_ref: list[Optional[Agent]] = [None]
+            compressed_flag = {"shifted": False}
+
+            def _is_compressed() -> bool:
+                if compressed_flag["shifted"]:
+                    return True
+                if not prior_strands or agent_ref[0] is None:
+                    return False
+                cur = agent_ref[0].messages
+                if len(cur) < len(prior_strands) or any(
+                    cur[idx] is not prior_strands[idx] for idx in range(len(prior_strands))
+                ):
+                    compressed_flag["shifted"] = True
+                    return True
+                return False
 
             def _make_primary_model(blocks: list[str], *, prior_thinking: Optional[dict] = None) -> Model:
                 return build_strands_model(
@@ -506,7 +521,7 @@ class StrandsWorkspaceHarness:
                     system_blocks=blocks,
                     output_schema=output_schema,
                     prior_thinking_by_idx=prior_thinking,
-                    is_compressed=(lambda: bool(getattr(conv_manager, "removed_message_count", 0) > 0)),
+                    is_compressed=_is_compressed,
                     transport_factory=self._transport_factory,
                     http_transport=self._http_transport,
                     bedrock_client_factory=self._bedrock_client_factory,
@@ -557,10 +572,24 @@ class StrandsWorkspaceHarness:
                 ]
 
             strands_model = _make_primary_model(system_blocks, prior_thinking=prior_thinking_by_idx)
+            compression_wanted = (
+                not voice_sandbox
+                and output_schema is None
+                and resolve_context_compression_enabled()
+            )
             aux_summary_model = (
-                _make_subagent_model([], disable_caching=True, track_context_tokens=False)
-                if compression_enabled
+                _make_subagent_model(
+                    [TINA_SUMMARIZATION_SYSTEM_PROMPT],
+                    disable_caching=True,
+                    track_context_tokens=False,
+                )
+                if compression_wanted
                 else None
+            )
+            ctx_manager, compression_enabled = build_context_manager(
+                aux_model=aux_summary_model,
+                voice_sandbox=voice_sandbox,
+                structured_output=(output_schema is not None),
             )
             hybrid_executor = TinaHybridToolExecutor(
                 gated_servers=gated_set,
@@ -588,7 +617,7 @@ class StrandsWorkspaceHarness:
                 "tools": agent_tools,
                 "system_prompt": system_prompt_text,
                 "callback_handler": None,
-                "context_manager": False,
+                "context_manager": ctx_manager,
                 "hooks": hooks,
                 "tool_executor": hybrid_executor,
                 "retry_strategy": build_retry_strategy(gov),
@@ -600,19 +629,12 @@ class StrandsWorkspaceHarness:
                     "tina.multiagent.mode": topology,
                     "tina.parallel_tools": hybrid_executor._parallel_enabled,  # noqa: SLF001
                     "tina.context_compression": compression_enabled,
+                    "tina.archive_enabled": compression_enabled,
                     "session.id": sid or "ephemeral",
                 },
             }
-            if compression_enabled:
-                agent_kwargs["aux_model"] = aux_summary_model
-                agent_kwargs["conversation_manager"] = conv_manager
-            with warnings.catch_warnings():
-                warnings.filterwarnings(
-                    "ignore",
-                    message=r".*conversation_manager parameter is deprecated.*",
-                    category=DeprecationWarning,
-                )
-                agent = Agent(**agent_kwargs)
+            agent = Agent(**agent_kwargs)
+            agent_ref[0] = agent
 
             emitted_text_parts: list[str] = []
             step_text_parts: list[str] = []
@@ -1053,6 +1075,7 @@ class StrandsWorkspaceHarness:
 
             if not voice_sandbox and chat_root is not None and sid is not None:
                 used_delegation = any(tc.name in SPECIALIST_TOOL_NAMES for tc in gov.turn_tool_calls)
+                used_archive_retrieval = any(tc.name == RETRIEVAL_TOOL_NAME for tc in gov.turn_tool_calls)
                 clean_multiagent_history = topology in ("research_graph", "swarm") or used_delegation
                 if clean_multiagent_history:
                     # Multi-agent turns persist as a clean user -> assistant(final_reply) exchange for LLM
@@ -1064,7 +1087,10 @@ class StrandsWorkspaceHarness:
                     redacted_steps: list[TurnStep] = []
                     persisted_ui_steps: Optional[list[dict[str, Any]]] = list(gov.ui_tool_steps) if gov.ui_tool_steps else None
                 else:
-                    persisted_ui_steps = None
+                    # Ephemeral per-turn InMemoryStorage references from `retrieve_context` do not exist on Turn 2
+                    # and are absent when compression is disabled or rolled back to `unified`. Strip them from LLM
+                    # replay while keeping `ui_steps` when used so UI reloads still display all steps.
+                    persisted_ui_steps = list(gov.ui_tool_steps) if (used_archive_retrieval and gov.ui_tool_steps) else None
                     persisted_thinking = [
                         ThinkingPart(
                             text=redact_secrets(th.text, all_secrets),
@@ -1083,6 +1109,7 @@ class StrandsWorkspaceHarness:
                             provider_meta=tc.provider_meta,
                         )
                         for tc in gov.turn_tool_calls
+                        if tc.name != RETRIEVAL_TOOL_NAME
                     ]
                     persisted_results = [
                         ToolResultPart(
@@ -1092,9 +1119,25 @@ class StrandsWorkspaceHarness:
                             is_error=tr.is_error,
                         )
                         for tr in gov.turn_tool_results
+                        if tr.name != RETRIEVAL_TOOL_NAME
                     ]
+                    filtered_steps: list[TurnStep] = []
+                    for st in gov.turn_steps:
+                        excluded_call_ids = {tc.call_id for tc in st.tool_calls if tc.name == RETRIEVAL_TOOL_NAME}
+                        kept_calls = tuple(tc for tc in st.tool_calls if tc.name != RETRIEVAL_TOOL_NAME)
+                        kept_results = tuple(
+                            tr for tr in st.tool_results
+                            if tr.name != RETRIEVAL_TOOL_NAME and tr.call_id not in excluded_call_ids
+                        )
+                        if st.text or st.thinking or kept_calls or kept_results:
+                            filtered_steps.append(TurnStep(
+                                text=st.text,
+                                thinking=st.thinking,
+                                tool_calls=kept_calls,
+                                tool_results=kept_results,
+                            ))
                     redacted_steps = _redact_steps(
-                        gov.turn_steps,
+                        filtered_steps,
                         all_secrets,
                         sanitize_markdown=(output_schema is None),
                     )

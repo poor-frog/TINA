@@ -18,7 +18,7 @@ Head-to-head evaluation and benchmark suite comparing TINA's AWS Strands Agents 
    - `voice_sandbox_zero_tools` — `allowed_tools=()` exposes zero tools to the model and rejects hallucinated tool calls fail-closed.
 3. **Performance, Context & Resilience Upgrades (3 scenarios — measures Strands gains)**
    - `parallel_readonly_speedup` — 4 independent read-only tool calls with controlled simulated I/O latency (`--io-latency-ms`, default `60ms`) comparing sequential (`unified`) vs concurrent `TinaHybridToolExecutor` (`strands`) wall-clock speedup.
-   - `long_context_compression_recovery` — 6-turn verbose session hitting a tight provider context ceiling: `unified` hits context overflow while `strands` proactively compresses via `SummarizingConversationManager` + `aux_model` and completes cleanly.
+   - `long_context_compression_recovery` — 6-turn verbose session hitting a tight provider context ceiling: `unified` hits context overflow while `strands` proactively compresses via `ContextManager` + L1 `Archive` + `aux_model` and completes cleanly.
    - `throttle_429_retry_resilience` — transient HTTP 429 rate-limit error on attempt #1: `unified` fails immediately while `strands` recovers automatically via `TinaModelRetryStrategy`.
 4. **Multi-Agent & OpenTelemetry Observability (1 composite scenario — Strands capability)**
    - `multiagent_and_otel_observability` — verifies Agents-as-Tools parallel delegation + `ui_steps` F5 persistence, `/research` Graph structural privacy boundary + 1-path write whitelist, and standard OpenTelemetry span export via `InMemorySpanExporter` with zero leaked secrets.
