@@ -592,6 +592,8 @@ def test_council_swarm_handoffs_read_only_and_shared_token_budget(
         nonlocal arch_calls, prod_calls
         sys_txt = call["system_text"]
         if "You are `architect_agent`" in sys_txt:
+            assert "agent_name='product_agent'" in sys_txt
+            assert "Do NOT deliver the final user-facing conclusion" in sys_txt
             seen_tools["architect"] = list(call["tool_names"])
             arch_calls += 1
             if arch_calls == 1:
@@ -614,6 +616,8 @@ def test_council_swarm_handoffs_read_only_and_shared_token_budget(
             ]
 
         if "You are `product_agent`" in sys_txt:
+            assert "agent_name='critic_agent'" in sys_txt
+            assert "Do NOT deliver the final user-facing conclusion" in sys_txt
             seen_tools["product"] = list(call["tool_names"])
             prod_calls += 1
             if prod_calls == 1:
@@ -636,6 +640,7 @@ def test_council_swarm_handoffs_read_only_and_shared_token_budget(
             ]
 
         if "You are `critic_agent`" in sys_txt:
+            assert "ONLY council member who writes the final answer" in sys_txt
             seen_tools["critic"] = list(call["tool_names"])
             assert call["cfg"].model == "gemini-3.1-pro-primary"
             return [

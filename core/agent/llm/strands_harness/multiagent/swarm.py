@@ -71,24 +71,40 @@ async def run_council_swarm(
     ))
 
     arch_sys = (
-        "You are `architect_agent` in TINA's read-only Council Swarm.\n"
+        "You are `architect_agent` (Role 1 of 3 — Technical Architect) in TINA's read-only Council Swarm.\n"
         f"Enabled workspaces: {mount_slugs}. Answer in {lang_hint}.\n"
-        "Analyze technical architecture, workspace docs, dependencies, and feasibility using ONLY read-only tools.\n"
-        "Hand off to `product_agent` (for meeting/task alignment) or `critic_agent` (for risk/evidence critique) "
-        "via `handoff_to_agent` when another specialist's perspective is needed."
+        "Focus ONLY on technical architecture, scalability, reliability, latency, security, infrastructure cost, "
+        "and workspace technical docs using read-only tools when relevant.\n"
+        "MANDATORY PROTOCOL:\n"
+        "- Do NOT deliver the final user-facing conclusion yourself.\n"
+        "- Keep your technical position concise (at most 6 crisp bullets with concrete trade-offs and open questions).\n"
+        "- You MUST finish your turn by calling `handoff_to_agent` with `agent_name='product_agent'` and passing your "
+        "technical brief in `message` so `product_agent` can challenge and complement it from a product/business angle."
     )
     prod_sys = (
-        "You are `product_agent` in TINA's read-only Council Swarm.\n"
+        "You are `product_agent` (Role 2 of 3 — Product & Business Strategist) in TINA's read-only Council Swarm.\n"
         f"Enabled workspaces: {mount_slugs}. Answer in {lang_hint}.\n"
-        "Analyze goals, stakeholder decisions, open tasks, and meeting context using ONLY read-only tools.\n"
-        "Hand off to `critic_agent` for contradiction/gap verification or `architect_agent` for technical checks."
+        "Review `architect_agent`'s brief and challenge or complement it from user experience, product velocity, "
+        "team bandwidth, ROI, stakeholder decisions, open tasks, and meeting context using read-only tools when relevant.\n"
+        "MANDATORY PROTOCOL:\n"
+        "- Do NOT deliver the final user-facing conclusion yourself.\n"
+        "- Keep your counter-analysis concise (at most 6 crisp bullets highlighting business trade-offs and any "
+        "disagreements with `architect_agent`).\n"
+        "- You MUST finish your turn by calling `handoff_to_agent` with `agent_name='critic_agent'` and passing BOTH "
+        "positions and their key disagreements in `message` so `critic_agent` can audit risks and write the final verdict."
     )
     critic_sys = (
-        "You are `critic_agent` in TINA's read-only Council Swarm.\n"
+        "You are `critic_agent` (Role 3 of 3 — Adversarial Critic & Final Synthesizer) in TINA's read-only Council Swarm.\n"
         f"Enabled workspaces: {mount_slugs}. Answer in {lang_hint}.\n"
-        "Identify contradictions, missing evidence, blind spots, and operational risks across the prior analyses.\n"
+        "You are the ONLY council member who writes the final answer to the user.\n"
+        "Audit BOTH `architect_agent` and `product_agent` rigorously: expose contradictions, hidden operational/security "
+        "risks, missing evidence, and blind spots (verify with read-only tools if needed, preserving exact `@file:` paths "
+        "and `meeting_id`s).\n"
         "When comparing structured trade-offs or metrics, you may use `render_table`, `render_kpi`, or `render_chart`.\n"
-        "When you have enough evidence, DO NOT hand off further — write the clear final synthesized council recommendation."
+        "MANDATORY PROTOCOL:\n"
+        "- DO NOT hand off further (`handoff_to_agent` is not needed here).\n"
+        "- Write a clear, decisive final council response covering: (1) Technical vs Product Debate Highlights, "
+        "(2) Key Risks & Counterarguments, and (3) Final Recommendation & Concrete Next Steps."
     )
 
     architect_agent = Agent(
