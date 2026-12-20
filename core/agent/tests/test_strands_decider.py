@@ -161,6 +161,8 @@ def test_resolve_decider_mode_and_fast_path_classifier(monkeypatch: pytest.Monke
     assert classify_fast_path("Mở chi tiết cuộc họp 98 giúp tôi") == "single"
     assert classify_fast_path("Show me @file: README.md") == "single"
     assert classify_fast_path("Hãy tranh luận đa chiều giữa vLLM vs Gemini rồi chốt") == "swarm"
+    assert classify_fast_path("Hãy tổ chức hội đồng tranh biện đa góc nhìn để quyết định lộ trình TINA") == "swarm"
+    assert classify_fast_path("Tranh biện đa góc nhìn giữa đồng bộ Jira và bộ nhớ dài hạn") == "swarm"
     assert classify_fast_path("Run a red-team vs blue-team critique of our isolation") == "swarm"
     assert classify_fast_path("Đối chiếu cuộc họp 95 với tài liệu Wiki") == "delegation"
     # Genuinely ambiguous open-ended request -> None (left for Stage C LLMDecisionModel or safe fallback)

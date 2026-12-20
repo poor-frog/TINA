@@ -15,6 +15,7 @@ import base64
 import json
 from pathlib import Path
 import queue
+import re
 import threading
 import time
 from typing import Any, Callable, Iterable, Iterator, Optional
@@ -102,6 +103,42 @@ from llm.workspace_tools import split_prompt, strip_thinking
 _MAX_STREAMED_THINKING_CHARS = 32_000
 _THINKING_COALESCE_CHARS = 120
 _THINKING_COALESCE_SEC = 0.10
+_OFFLOAD_REF_RE = re.compile(r"\[ref:\s*[^\]]+\]")
+
+
+def _extract_offloaded_tool_results(messages: Iterable[Any]) -> dict[str, str]:
+    """Collect Strands ``Offload.truncate`` previews carrying ``[ref: <id>]`` keyed by ``toolUseId``.
+
+    When backed by persistent L2 Session Archive (``archive_tier == "session_disk"``), persisting
+    these compact previews into canonical JSONL lets Turn 2+ see the exact ``[ref: <id>]`` pointers
+    in replayed history and call ``retrieve_context`` directly without re-running upstream tools.
+    """
+    out: dict[str, str] = {}
+    for msg in messages:
+        if not isinstance(msg, dict) or msg.get("role") != "user":
+            continue
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            tr = block.get("toolResult")
+            if not isinstance(tr, dict):
+                continue
+            call_id = str(tr.get("toolUseId") or "").strip()
+            if not call_id:
+                continue
+            parts: list[str] = []
+            for item in (tr.get("content") or ()):
+                if isinstance(item, dict) and isinstance(item.get("text"), str):
+                    parts.append(item["text"])
+            if not parts:
+                continue
+            joined = "\n".join(parts)
+            if _OFFLOAD_REF_RE.search(joined):
+                out[call_id] = joined
+    return out
 
 
 def _unwrap_strands_exc(exc: BaseException) -> BaseException:
@@ -602,6 +639,7 @@ class StrandsWorkspaceHarness:
                 secrets_provider=lambda: gov.all_secrets,
             )
             archive_tier = archive_storage_tier(ctx_manager)
+            offloaded_tool_results: dict[str, str] = {}
             hybrid_executor = TinaHybridToolExecutor(
                 gated_servers=gated_set,
                 external_tools=gov.external_tools,
@@ -822,6 +860,9 @@ class StrandsWorkspaceHarness:
                                     pending_tool_step_text = ""
                 except EventLoopException as exc:
                     raise _unwrap_strands_exc(exc) from None
+                finally:
+                    if use_tools and archive_tier == "session_disk":
+                        offloaded_tool_results.update(_extract_offloaded_tool_results(agent.messages))
                 _flush_nova()
                 tail_t = think_redactor.flush()
                 if tail_t:
@@ -1129,11 +1170,15 @@ class StrandsWorkspaceHarness:
                         for tc in gov.turn_tool_calls
                         if tc.name != RETRIEVAL_TOOL_NAME
                     ]
+                    persisted_offloaded = offloaded_tool_results if archive_tier == "session_disk" else {}
                     persisted_results = [
                         ToolResultPart(
                             call_id=tr.call_id,
                             name=tr.name,
-                            content=redact_secrets(tr.content, all_secrets),
+                            content=redact_secrets(
+                                persisted_offloaded.get(tr.call_id, tr.content) if not tr.is_error else tr.content,
+                                all_secrets,
+                            ),
                             is_error=tr.is_error,
                         )
                         for tr in gov.turn_tool_results
@@ -1144,7 +1189,17 @@ class StrandsWorkspaceHarness:
                         excluded_call_ids = {tc.call_id for tc in st.tool_calls if tc.name == RETRIEVAL_TOOL_NAME}
                         kept_calls = tuple(tc for tc in st.tool_calls if tc.name != RETRIEVAL_TOOL_NAME)
                         kept_results = tuple(
-                            tr for tr in st.tool_results
+                            ToolResultPart(
+                                call_id=tr.call_id,
+                                name=tr.name,
+                                content=(
+                                    persisted_offloaded.get(tr.call_id, tr.content)
+                                    if not tr.is_error
+                                    else tr.content
+                                ),
+                                is_error=tr.is_error,
+                            )
+                            for tr in st.tool_results
                             if tr.name != RETRIEVAL_TOOL_NAME and tr.call_id not in excluded_call_ids
                         )
                         st_text = (

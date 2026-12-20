@@ -1101,7 +1101,8 @@ def test_l2_session_archive_persists_across_turns_and_scrubs_secrets_on_disk(
             m_ref = re.search(r"\[ref:\s*([^\]]+)\]", all_tr)
             assert m_ref, f"Expected [ref: ...] offload placeholder, got: {all_tr[:300]}"
             turn1_ref["id"] = m_ref.group(1).strip()
-            yield TextDelta(text=f"Indexed big meeting under ref {turn1_ref['id']}.")
+            # Deliberately omit ref ID from visible assistant prose so Turn 2 MUST discover it from replayed tool_results!
+            yield TextDelta(text="Summarized the big meeting notes for you.")
             yield StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=900, output_tokens=40))
 
     exp1 = InMemorySpanExporter()
@@ -1122,6 +1123,12 @@ def test_l2_session_archive_persists_across_turns_and_scrubs_secrets_on_disk(
         assert secret not in raw_disk, f"Raw secret leaked to L2 archive disk file {fp}!"
     assert any("DECISION-L2-PERSIST-88" in fp.read_text(encoding="utf-8", errors="ignore") for fp in arch_files)
 
+    # Verify canonical JSONL persisted the compact `[ref: <id>]` preview (zero raw secret) so Turn 2 sees the ref!
+    jsonl_path = ws / ".claude" / "tina-unified" / f"{sid}.jsonl"
+    jsonl_raw = jsonl_path.read_text(encoding="utf-8")
+    assert f"[ref: {turn1_ref['id']}]" in jsonl_raw or turn1_ref["id"] in jsonl_raw
+    assert secret not in jsonl_raw
+
     tiers_1 = [
         (getattr(sp, "attributes", None) or {}).get("tina.archive_tier")
         for sp in exp1.get_finished_spans()
@@ -1130,7 +1137,8 @@ def test_l2_session_archive_persists_across_turns_and_scrubs_secrets_on_disk(
     assert "session_disk" in tiers_1
 
     # Turn 2: BRAND-NEW StrandsWorkspaceHarness (simulating ephemeral ECS container restart!)
-    # Retrieves Turn 1's ref directly from L2 disk archive without calling `read_wiki` again!
+    # Discovers Turn 1's `[ref: <id>]` EXCLUSIVELY from Turn 2's replayed JSONL `tool_results` and retrieves
+    # full content directly from L2 disk archive without calling `read_wiki` again!
     t2_step = 0
     retrieved_blob: list[str] = []
 
@@ -1144,10 +1152,15 @@ def test_l2_session_archive_persists_across_turns_and_scrubs_secrets_on_disk(
             del cfg, system_blocks, tools, output_schema, deadline
             t2_step += 1
             if t2_step == 1:
+                replayed_tr = "\n".join(tr.content for m in messages for tr in m.tool_results)
+                m_replayed = re.search(r"\[ref:\s*([^\]]+)\]", replayed_tr)
+                assert m_replayed, f"Turn 2 replayed tool_results missing [ref: <id>]: {replayed_tr[:300]}"
+                replayed_ref_id = m_replayed.group(1).strip()
+                assert replayed_ref_id == turn1_ref["id"]
                 yield ToolCallComplete(call=ToolCallPart(
                     call_id="l2_ret_2",
                     name=RETRIEVAL_TOOL_NAME,
-                    arguments={"reference": turn1_ref["id"], "pattern": "DECISION-L2-PERSIST-88"},
+                    arguments={"reference": replayed_ref_id, "pattern": "DECISION-L2-PERSIST-88"},
                 ))
                 yield StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=600, output_tokens=30))
                 return

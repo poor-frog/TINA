@@ -1361,3 +1361,119 @@ def test_specialist_runs_toolless_synthesis_when_turn_limit_exhausted(
     assert sub_step == _MAX_SPECIALIST_TURNS + 1
     assert "Final answer with @file: README.md" in events[-1]["reply"]
 
+
+def test_council_swarm_auto_relays_missing_roles_when_model_skips_handoff(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """When a lightweight model ends architect_agent or product_agent with prose instead of calling
+    `handoff_to_agent`, Council Swarm MUST deterministically relay missing downstream roles through
+    `critic_agent` and stream ONLY `critic_agent`'s final verdict to the user.
+    """
+    ws = _make_workspace(tmp_path)
+    _setup_env(monkeypatch, ws, multiagent="1", with_reach=False)
+
+    # Subcase A: architect hands off to product; product forgets handoff_to_agent (mentions critic in prose)
+    roles_seen_a: list[str] = []
+    arch_calls_a = 0
+
+    def _route_prod_skips(call: dict[str, Any]) -> list[Any]:
+        nonlocal arch_calls_a
+        sys_txt = call["system_text"]
+        if "You are `architect_agent`" in sys_txt:
+            roles_seen_a.append("architect")
+            arch_calls_a += 1
+            if arch_calls_a == 1:
+                return [
+                    ToolCallComplete(call=ToolCallPart(
+                        call_id="a_ho_1",
+                        name="handoff_to_agent",
+                        arguments={"agent_name": "product_agent", "message": "Tech view: Jira sync is low-risk."},
+                    )),
+                    StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=60, output_tokens=15)),
+                ]
+            return [
+                TextDelta(text="Architect brief: Jira sync has deterministic schema and low infra risk."),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=50, output_tokens=12)),
+            ]
+        if "You are `product_agent`" in sys_txt:
+            roles_seen_a.append("product")
+            # Deliberately omit handoff_to_agent (mirrors live gemini-3.1-flash-lite failure on :52!)
+            return [
+                TextDelta(text="Product counter-analysis: Jira sync wins Q1 retention; need critic_agent to audit risks."),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=70, output_tokens=18)),
+            ]
+        if "You are `critic_agent`" in sys_txt:
+            roles_seen_a.append("critic")
+            assert "handoff_to_agent" not in call["tool_names"]
+            joined = " ".join(m.text for m in call["messages"])
+            assert "Jira sync" in joined and "Product counter-analysis" in joined
+            return [
+                TextDelta(text="Final Council Verdict: Ship Jira sync first with a strict 2-week scope guard."),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=90, output_tokens=22)),
+            ]
+        raise AssertionError(f"Unexpected swarm role prompt: {sys_txt[:100]}")
+
+    h_a = StrandsWorkspaceHarness(transport_factory=lambda _cfg: _DispatchTransport(_route_prod_skips))
+    h_a.prepare(ws, chat_root=ws)
+    ev_a = list(h_a.run_turn(ws, "/council Jira sync vs long-term style memory?", allowed_tools=_FULL_TOOLS))
+    assert ev_a[-1]["ok"] is True
+    assert "critic" in roles_seen_a and "product" in roles_seen_a and "architect" in roles_seen_a
+    assert "Final Council Verdict: Ship Jira sync first" in ev_a[-1]["reply"]
+    assert "need critic_agent to audit risks" not in ev_a[-1]["reply"]
+    tc_ids_a = {e["callId"] for e in ev_a if e["type"] == "tool-call"}
+    tr_ids_a = {e["callId"] for e in ev_a if e["type"] == "tool-result"}
+    assert tc_ids_a == tr_ids_a
+    handoffs_a = [e for e in ev_a if e["type"] == "tool-call" and e["tool"] == "swarm_handoff"]
+    assert len(handoffs_a) == 2
+    assert handoffs_a[1]["args"]["from"] == ["product_agent"]
+    assert handoffs_a[1]["args"]["to"] == ["critic_agent"]
+
+    # Subcase B: architect forgets handoff_to_agent -> auto-relay BOTH product_agent AND critic_agent
+    roles_seen_b: list[str] = []
+
+    def _route_arch_skips(call: dict[str, Any]) -> list[Any]:
+        sys_txt = call["system_text"]
+        if "You are `architect_agent`" in sys_txt:
+            roles_seen_b.append("architect")
+            return [
+                TextDelta(text="Architect-only position: Fargate stateless workers keep latency low."),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=60, output_tokens=15)),
+            ]
+        if "You are `product_agent`" in sys_txt:
+            roles_seen_b.append("product")
+            assert "handoff_to_agent" not in call["tool_names"]
+            joined = " ".join(m.text for m in call["messages"])
+            assert "Fargate stateless workers" in joined
+            return [
+                TextDelta(text="Product counter-position: Prioritize visible user onboarding wins first."),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=70, output_tokens=15)),
+            ]
+        if "You are `critic_agent`" in sys_txt:
+            roles_seen_b.append("critic")
+            assert "handoff_to_agent" not in call["tool_names"]
+            joined = " ".join(m.text for m in call["messages"])
+            assert "Fargate stateless workers" in joined
+            assert "visible user onboarding wins" in joined
+            return [
+                TextDelta(text="Final 3-Role Verdict: Balance Fargate stability with quick onboarding milestones."),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=90, output_tokens=20)),
+            ]
+        raise AssertionError(f"Unexpected swarm role prompt: {sys_txt[:100]}")
+
+    h_b = StrandsWorkspaceHarness(transport_factory=lambda _cfg: _DispatchTransport(_route_arch_skips))
+    h_b.prepare(ws, chat_root=ws)
+    ev_b = list(h_b.run_turn(ws, "/council Balance infra vs onboarding?", allowed_tools=_FULL_TOOLS))
+    assert ev_b[-1]["ok"] is True
+    assert roles_seen_b == ["architect", "product", "critic"]
+    assert "Final 3-Role Verdict: Balance Fargate stability" in ev_b[-1]["reply"]
+    assert "Architect-only position" not in ev_b[-1]["reply"]
+    tc_ids_b = {e["callId"] for e in ev_b if e["type"] == "tool-call"}
+    tr_ids_b = {e["callId"] for e in ev_b if e["type"] == "tool-result"}
+    assert tc_ids_b == tr_ids_b
+    handoffs_b = [e for e in ev_b if e["type"] == "tool-call" and e["tool"] == "swarm_handoff"]
+    assert len(handoffs_b) == 2
+    assert handoffs_b[0]["args"]["to"] == ["product_agent"]
+    assert handoffs_b[1]["args"]["to"] == ["critic_agent"]
+
+

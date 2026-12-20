@@ -13,7 +13,7 @@ from strands.types.exceptions import EventLoopException, ModelNetworkException, 
 from llm.errors import LLMAuthError, LLMError
 from llm.http_client import redact_secrets
 from llm.strands_harness.executor import TinaHybridToolExecutor
-from llm.strands_harness.governance import SharedTurnGovernance, TurnCancelledError
+from llm.strands_harness.governance import SharedTurnGovernance, TurnBudgetExceeded, TurnCancelledError
 from llm.strands_harness.hooks import TinaGovernanceHookProvider
 from llm.strands_harness.models import build_retry_strategy
 from llm.strands_harness.multiagent.delegation import (
@@ -301,9 +301,17 @@ async def run_council_swarm(
 
     final_reply = ""
     final_node_id = ""
+    results_map = (getattr(swarm_result, "results", None) or {}) if swarm_result is not None else {}
+    swarm_status = getattr(swarm_result, "status", None) if swarm_result is not None else None
+    node_outputs: dict[str, str] = {}
+    for nid in ("architect_agent", "product_agent", "critic_agent"):
+        raw_node_txt = str(results_map[nid]).strip() if nid in results_map else ""
+        if not raw_node_txt:
+            raw_node_txt = "".join(node_chunks.get(nid, [])).strip()
+        if raw_node_txt:
+            node_outputs[nid] = raw_node_txt
     if swarm_result is not None:
         node_history = getattr(swarm_result, "node_history", None) or []
-        results_map = getattr(swarm_result, "results", None) or {}
         if node_history:
             final_node_id = getattr(node_history[-1], "node_id", "")
             if final_node_id and final_node_id in results_map:
@@ -314,6 +322,191 @@ async def run_council_swarm(
     if not final_reply and last_completed_node:
         final_node_id = last_completed_node
         final_reply = "".join(node_chunks.get(last_completed_node, [])).strip()
+
+    # Deterministic 3-role completion guard: lightweight models (e.g., gemini-3.1-flash-lite) occasionally
+    # end an intermediate council turn with prose mentioning the next role instead of calling `handoff_to_agent`,
+    # causing Strands `Swarm` to mark Status.COMPLETED prematurely at role 1 or 2. Relay any missing downstream
+    # council stages cleanly (without `handoff_to_agent` so they cannot loop) while leaving Status.FAILED
+    # repetitive-handoff loop stops untouched.
+    needs_council_relay = (
+        swarm_status != Status.FAILED
+        and (final_node_id != "critic_agent" or critic_handed_off)
+        and not gov.cancelled
+        and not cancel_signal.is_set()
+        and not gov.budget_exhausted
+        and gov.remaining_sec() > 4.0
+    )
+    if needs_council_relay:
+        async def _run_relay_stage(
+            *,
+            role_name: str,
+            prev_role: str,
+            stage_sys: str,
+            stage_tools: list[str],
+            stage_model: Model,
+            stage_prompt: str,
+            stream_to_user: bool,
+        ) -> str:
+            nonlocal node_seq, handoff_seq, critic_needs_sep
+            handoff_seq += 1
+            hid = f"handoff-{handoff_seq}"
+            summary_msg = f"Auto-relay council brief from {prev_role} to {role_name}."
+            gov.emit_event({
+                "type": "tool-call",
+                "tool": "swarm_handoff",
+                "args": {"from": [prev_role], "to": [role_name], "message": summary_msg},
+                "callId": hid,
+            })
+            gov.emit_event({
+                "type": "tool-result",
+                "callId": hid,
+                "ok": True,
+                "summary": f"Handed off {prev_role} -> {role_name}",
+            })
+
+            node_seq += 1
+            cid = f"node-{role_name}-{node_seq}"
+            gov.emit_event({
+                "type": "tool-call",
+                "tool": f"agent_{role_name}",
+                "args": {"stage": role_name, "relay": True},
+                "callId": cid,
+            })
+            stage_agent = Agent(
+                name=role_name,
+                model=stage_model,
+                tools=build_builtin_strands_tools(gov, only_names=stage_tools, call_id_prefix=f"{role_name}:"),
+                system_prompt=stage_sys,
+                callback_handler=None,
+                context_manager=False,
+                hooks=[
+                    TinaGovernanceHookProvider(
+                        gov,
+                        cancel_signal=cancel_signal,
+                        allow_writes=False,
+                        call_id_prefix=f"{role_name}:",
+                        record_in_history=False,
+                    )
+                ],
+                tool_executor=TinaHybridToolExecutor(
+                    gated_servers=gov.gated_servers,
+                    external_tools=gov.external_tools,
+                ),
+                retry_strategy=build_retry_strategy(gov),
+                trace_attributes={**base_trace, "tina.multiagent.node": role_name, "tina.multiagent.relay": True},
+            )
+            stage_chunks: list[str] = []
+            stage_ok = False
+            if stream_to_user and critic_streamed_chunks:
+                critic_needs_sep = True
+            try:
+                async for ev in stage_agent.stream_async(
+                    stage_prompt,
+                    limits=Limits(turns=6),
+                    cancel_signal=cancel_signal,
+                ):
+                    if cancel_signal.is_set() or gov.cancelled:
+                        raise TurnCancelledError("Council swarm cancelled.")
+                    if not isinstance(ev, dict):
+                        continue
+                    if isinstance(ev.get("reasoningText"), str) and ev["reasoningText"]:
+                        on_thinking_delta(ev["reasoningText"])
+                    if stream_to_user:
+                        msg = ev.get("message")
+                        if isinstance(msg, dict) and msg.get("role") == "assistant":
+                            content = msg.get("content")
+                            if isinstance(content, list) and any(
+                                isinstance(b, dict) and "toolUse" in b for b in content
+                            ):
+                                if critic_streamed_chunks:
+                                    critic_needs_sep = True
+                    if isinstance(ev.get("data"), str) and ev["data"]:
+                        delta = ev["data"]
+                        stage_chunks.append(delta)
+                        if stream_to_user:
+                            if critic_needs_sep:
+                                if not "".join(critic_streamed_chunks).endswith("\n") and not delta.startswith("\n"):
+                                    critic_streamed_chunks.append("\n\n")
+                                    on_final_text_delta("\n\n")
+                                critic_needs_sep = False
+                            critic_streamed_chunks.append(delta)
+                            on_final_text_delta(delta)
+                stage_ok = True
+            except EventLoopException as exc:
+                orig = exc.original_exception
+                if isinstance(orig, BaseException):
+                    raise orig from None
+                raise
+            finally:
+                gov.emit_event({
+                    "type": "tool-result",
+                    "callId": cid,
+                    "ok": stage_ok,
+                    "summary": f"{role_name} completed" if stage_ok else f"{role_name} stopped early",
+                })
+            return "".join(stage_chunks).strip()
+
+        try:
+            if "product_agent" not in node_outputs and gov.remaining_sec() > 4.0 and not gov.budget_exhausted:
+                prod_relay_sys = (
+                    "You are `product_agent` (Role 2 of 3 — Product & Business Strategist) in TINA's read-only Council Swarm.\n"
+                    f"Enabled workspaces: {mount_slugs}. Answer in {lang_hint}.\n"
+                    "Review `architect_agent`'s brief and challenge or complement it from user experience, product velocity, "
+                    "team bandwidth, ROI, stakeholder decisions, open tasks, and meeting context using read-only tools when relevant.\n"
+                    "Keep your counter-analysis concise (at most 6 crisp bullets highlighting business trade-offs and any "
+                    "disagreements with `architect_agent`). Your brief will be passed directly to `critic_agent` for final synthesis."
+                )
+                arch_brief = redact_secrets(node_outputs.get("architect_agent") or final_reply, gov.all_secrets)[:4000]
+                prod_prompt = (
+                    f"Original council question:\n{question}\n\n"
+                    f"=== architect_agent technical brief ===\n{arch_brief}\n\n"
+                    "Provide your Product & Business Strategist counter-analysis now."
+                )
+                prod_reply = await _run_relay_stage(
+                    role_name="product_agent",
+                    prev_role=final_node_id or "architect_agent",
+                    stage_sys=prod_relay_sys,
+                    stage_tools=prod_tools,
+                    stage_model=subagent_model_builder([prod_relay_sys]),
+                    stage_prompt=prod_prompt,
+                    stream_to_user=False,
+                )
+                if prod_reply:
+                    node_outputs["product_agent"] = prod_reply
+                    final_node_id = "product_agent"
+                    final_reply = prod_reply
+
+            if gov.remaining_sec() > 4.0 and not gov.budget_exhausted:
+                arch_brief = redact_secrets(node_outputs.get("architect_agent") or "(not provided)", gov.all_secrets)[:4000]
+                prod_brief = redact_secrets(node_outputs.get("product_agent") or "(not provided)", gov.all_secrets)[:4000]
+                critic_prompt = (
+                    f"Original council question:\n{question}\n\n"
+                    f"=== architect_agent (Technical Architect) ===\n{arch_brief}\n\n"
+                    f"=== product_agent (Product & Business Strategist) ===\n{prod_brief}\n\n"
+                    "Audit BOTH positions rigorously, expose contradictions and hidden risks, and write the final "
+                    "decisive council response directly for the user."
+                )
+                critic_reply = await _run_relay_stage(
+                    role_name="critic_agent",
+                    prev_role="product_agent" if "product_agent" in node_outputs else (final_node_id or "architect_agent"),
+                    stage_sys=critic_sys,
+                    stage_tools=critic_tools,
+                    stage_model=primary_model_builder([critic_sys]),
+                    stage_prompt=critic_prompt,
+                    stream_to_user=True,
+                )
+                if critic_reply:
+                    node_outputs["critic_agent"] = critic_reply
+                    final_reply = critic_reply
+                    final_node_id = "critic_agent"
+                    critic_handed_off = False
+        except (TurnBudgetExceeded, TimeoutError):
+            partial_critic = "".join(critic_streamed_chunks).strip()
+            if partial_critic:
+                final_reply = partial_critic
+                final_node_id = "critic_agent"
+                critic_handed_off = False
+
     if not final_reply:
         raise RuntimeError(
             "Council swarm không tạo được phản hồi cuối cùng."

@@ -87,10 +87,10 @@ _CROSS_SOURCE_CUES_RE = re.compile(
 # Multi-perspective council / debate cues without explicit `/council` prefix -> `swarm`.
 _SWARM_NATURAL_RE = re.compile(
     r"(?:"
-    r"tranh luận\s+(?:đa chiều|2 chiều|hai chiều|giữa)|"
-    r"phản biện\s+(?:lẫn nhau|đa chiều|2 chiều)|"
+    r"tranh (?:luận|biện)\s+(?:đa góc nhìn|đa chiều|2 chiều|hai chiều|giữa)|"
+    r"phản biện\s+(?:lẫn nhau|đa góc nhìn|đa chiều|2 chiều)|"
     r"đóng vai\s+(?:\d+\s+)?chuyên gia|"
-    r"hội đồng\s+chuyên gia|"
+    r"hội đồng\s+(?:chuyên gia|tranh biện|phản biện|đánh giá đa chiều)|"
     r"\bred[- ]?team\b.*\bblue[- ]?team\b|"
     r"\bmulti[- ]?(?:perspective|role|persona)\s+(?:debate|critique|review|council)\b|"
     r"\bdebate\b.*\b(?:consensus|verdict|trade[- ]?offs?)\b|"
