@@ -81,8 +81,8 @@ Parameters:
   StrandsMultiAgentMaxTokens:
     Type: String
     Default: ''
-    AllowedPattern: '(|[0-9]{4,6})'
-    Description: Optional per-turn shared token cap for Phase 2 Strands multi-agent runs (default 40000).
+    AllowedPattern: '(|[0-9]{4,7})'
+    Description: Optional per-turn shared non-cached/weighted token cap for Phase 2 Strands multi-agent runs (default 200000).
   StrandsParallelTools:
     Type: String
     Default: ''

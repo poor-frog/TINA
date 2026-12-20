@@ -14,7 +14,7 @@ from llm.workspace_tools import CONTEXT_SENTINEL
 
 MultiAgentMode = Literal["single", "delegation", "research_graph", "swarm"]
 
-_DEFAULT_MULTIAGENT_MAX_TOKENS = 40_000
+_DEFAULT_MULTIAGENT_MAX_TOKENS = 200_000
 _SUBAGENT_MAX_OUTPUT_TOKENS = 1500
 _RESEARCH_HEADER = "## Explicit Knowledge research and save request"
 _RESEARCH_DEST_RE = re.compile(
@@ -104,7 +104,7 @@ def multiagent_env_setting() -> str:
 
 
 def resolve_multiagent_max_tokens() -> int:
-    """Return the shared input+output token cap for Phase 2 multi-agent turns."""
+    """Return the shared non-cached/weighted token cap for Phase 2 multi-agent turns."""
     raw = (os.environ.get("TINA_MULTIAGENT_MAX_TOKENS") or "").strip()
     if not raw:
         return _DEFAULT_MULTIAGENT_MAX_TOKENS
@@ -114,7 +114,7 @@ def resolve_multiagent_max_tokens() -> int:
         return _DEFAULT_MULTIAGENT_MAX_TOKENS
     if parsed <= 0:
         return 0
-    return max(1_000, min(parsed, 500_000))
+    return max(1_000, min(parsed, 1_000_000))
 
 
 def resolve_subagent_config(primary_cfg: TransportConfig) -> TransportConfig:

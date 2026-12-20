@@ -679,8 +679,8 @@
     {
       "key": "TINA_MULTIAGENT_MAX_TOKENS",
       "class": "defaulted",
-      "default": "40000",
-      "description": "Shared input+output token cap across all agents within a single Phase 2 Strands multi-agent turn.",
+      "default": "200000",
+      "description": "Shared non-cached/weighted token cap across all agents within a single Phase 2 Strands multi-agent turn (cache reads weighted at 10%).",
       "targets": [
         "compose"
       ]

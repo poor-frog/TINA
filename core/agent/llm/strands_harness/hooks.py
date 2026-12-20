@@ -108,12 +108,18 @@ class TinaGovernanceHookProvider(HookProvider):
                 raise TurnCancelledError("Workspace turn cancelled.")
             if self._gov.remaining_sec() <= 0.0:
                 raise TimeoutError("Workspace turn exceeded wall-clock deadline.")
-            if self._gov.max_total_tokens > 0 and self._gov.total_tokens >= self._gov.max_total_tokens:
+            if self._gov.max_total_tokens > 0 and self._gov.budget_tokens >= self._gov.max_total_tokens:
                 self._gov.budget_exhausted = True
-                raise TurnBudgetExceeded("Workspace turn token budget reached.")
+                raise TurnBudgetExceeded(
+                    f"Workspace turn token budget reached "
+                    f"({self._gov.budget_tokens}/{self._gov.max_total_tokens} budget tokens, "
+                    f"{self._gov.total_tokens} raw tokens)."
+                )
             if self._gov.step_count >= self._gov.max_steps:
                 self._gov.budget_exhausted = True
-                raise TurnBudgetExceeded("Tool step budget reached for this turn.")
+                raise TurnBudgetExceeded(
+                    f"Tool step budget reached for this turn ({self._gov.step_count}/{self._gov.max_steps} steps)."
+                )
             self._gov.step_count += 1
             self._step_calls = 0
 

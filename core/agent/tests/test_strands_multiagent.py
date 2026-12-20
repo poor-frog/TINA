@@ -247,9 +247,11 @@ def test_multiagent_router_and_budget_helpers(monkeypatch: pytest.MonkeyPatch, t
         assert sub.max_tokens == 1500
 
         monkeypatch.delenv("TINA_MULTIAGENT_MAX_TOKENS", raising=False)
-        assert resolve_multiagent_max_tokens() == 40_000
+        assert resolve_multiagent_max_tokens() == 200_000
         monkeypatch.setenv("TINA_MULTIAGENT_MAX_TOKENS", "12000")
         assert resolve_multiagent_max_tokens() == 12_000
+        monkeypatch.setenv("TINA_MULTIAGENT_MAX_TOKENS", "2000000")
+        assert resolve_multiagent_max_tokens() == 1_000_000
     finally:
         router.close()
 
@@ -1200,4 +1202,157 @@ def test_multiagent_planner_and_specialists_execute_datetime_and_calculate_witho
         assert [t.tool_name for t in deleg_tools] == ["consult_wiki_researcher"]
     finally:
         router.close()
+
+
+# ---------------------------------------------------------------------------
+# 9. Regression: cached_tokens budget symmetry & specialist turn-limit synthesis
+# ---------------------------------------------------------------------------
+
+def test_budget_tokens_excludes_cached_tokens_symmetrically_across_dialects(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Gemini/OpenAI include cached_tokens inside input_tokens; budget accounting must weight cache
+    reads at 10% symmetrically with Anthropic/Bedrock so prompt-cache hits never trip TurnBudgetExceeded.
+    """
+    import time
+    from llm.strands_harness.governance import SharedTurnGovernance
+
+    ws = _make_workspace(tmp_path)
+    router = ToolRouter(work=ws, allowed_tools=set(_FULL_TOOLS), write_intent_text="")
+    try:
+        gov_gemini = SharedTurnGovernance(
+            router=router, deadline=time.monotonic() + 30.0, voice_sandbox=False, emit_event=lambda _e: None,
+        )
+        gov_anthropic = SharedTurnGovernance(
+            router=router, deadline=time.monotonic() + 30.0, voice_sandbox=False, emit_event=lambda _e: None,
+        )
+        # Same underlying step: 1500 new input + 14500 cached input + 200 output
+        gov_gemini.record_usage(
+            input_tokens=16_000, output_tokens=200, cached_tokens=14_500, dialect="gemini",
+        )
+        gov_anthropic.record_usage(
+            input_tokens=1_500, output_tokens=200, cached_tokens=14_500, dialect="anthropic",
+        )
+        # Both compute exact identical budget_tokens = 1500 + 200 + (14500 // 10) = 3150
+        assert gov_gemini.budget_tokens == 3_150
+        assert gov_anthropic.budget_tokens == 3_150
+        assert gov_gemini.last_step_context_tokens == 16_000
+        assert gov_anthropic.last_step_context_tokens == 16_000
+    finally:
+        router.close()
+
+    # End-to-end multi-step Gemini run where raw input_tokens = 80,000 > cap (40,000) due to prompt cache,
+    # while billable budget_tokens stays ~28,700 < 40,000 -> MUST complete all 5 steps without TurnBudgetExceeded.
+    _setup_env(monkeypatch, ws, multiagent="delegation", max_tokens="40000", with_reach=False)
+    step_n = 0
+
+    def _cached_route(call: dict[str, Any]) -> list[Any]:
+        nonlocal step_n
+        step_n += 1
+        if step_n <= 4:
+            # First step cold (16k); steps 2-4 hit 14.5k prompt cache each!
+            cached = 0 if step_n == 1 else 14_500
+            return [
+                ToolCallComplete(call=ToolCallPart(
+                    call_id=f"c_{step_n}",
+                    name="read_wiki",
+                    arguments={"workspace": "seed", "path": "README.md"},
+                )),
+                StepComplete(
+                    stop_reason="tool_use",
+                    usage=Usage(input_tokens=16_000, output_tokens=200, cached_tokens=cached),
+                ),
+            ]
+        # Must still have tools available (NOT forced into tool-less budget fallback!)
+        assert call["tool_names"], "Expected tools to remain enabled when only cached_tokens pushed raw input over cap"
+        return [
+            TextDelta(text="Completed all 4 reads smoothly with cache-aware budget."),
+            StepComplete(
+                stop_reason="end_turn",
+                usage=Usage(input_tokens=16_000, output_tokens=200, cached_tokens=14_500),
+            ),
+        ]
+
+    h = StrandsWorkspaceHarness(transport_factory=lambda _cfg: _DispatchTransport(_cached_route))
+    h.prepare(ws, chat_root=ws)
+    events = list(h.run_turn(ws, "Read workspace files thoroughly", allowed_tools=_FULL_TOOLS))
+    assert events[-1]["ok"] is True
+    assert "Completed all 4 reads smoothly with cache-aware budget." in events[-1]["reply"]
+    assert step_n == 5
+
+
+def test_specialist_runs_toolless_synthesis_when_turn_limit_exhausted(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """When a specialist spends all _MAX_SPECIALIST_TURNS calling tools without emitting text, it must
+    run one bounded tool-less synthesis pass over flattened messages instead of returning 'No findings returned.'.
+    """
+    from llm.strands_harness.multiagent.delegation import _MAX_SPECIALIST_TURNS
+
+    ws = _make_workspace(tmp_path)
+    _setup_env(monkeypatch, ws, multiagent="delegation", with_reach=False)
+
+    orch_step = 0
+    sub_step = 0
+    synth_seen = False
+
+    def _route(call: dict[str, Any]) -> list[Any]:
+        nonlocal orch_step, sub_step, synth_seen
+        sys_txt = call["system_text"]
+        if "Workspace Wiki & Task Researcher" in sys_txt:
+            sub_step += 1
+            if sub_step <= _MAX_SPECIALIST_TURNS:
+                assert call["tool_names"], "Specialist should still have read tools during gathering turns"
+                return [
+                    ToolCallComplete(call=ToolCallPart(
+                        call_id=f"sub_{sub_step}",
+                        name="list_wiki",
+                        arguments={"workspace": "seed"},
+                    )),
+                    StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=120, output_tokens=30)),
+                ]
+            # Turn-limit synthesis pass MUST be tool-less and carry flattened gathered tool results
+            assert call["tool_names"] == []
+            joined = " ".join(
+                [m.text for m in call["messages"]]
+                + [tr.content for m in call["messages"] for tr in m.tool_results]
+            )
+            assert "README.md" in joined or "Tool result" in joined
+            synth_seen = True
+            return [
+                TextDelta(text="Synthesized findings: @file: README.md and notes/alpha.md verified."),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=140, output_tokens=40)),
+            ]
+
+        orch_step += 1
+        if orch_step == 1:
+            return [
+                ToolCallComplete(call=ToolCallPart(
+                    call_id="orch_1",
+                    name="consult_wiki_researcher",
+                    arguments={"question": "Find all files and summarize"},
+                )),
+                StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=150, output_tokens=35)),
+            ]
+        # Verify the orchestrator received the synthesized findings (NOT "No findings returned.")
+        joined = " ".join(
+            [m.text for m in call["messages"]]
+            + [tr.content for m in call["messages"] for tr in m.tool_results]
+        )
+        assert "Synthesized findings: @file: README.md" in joined
+        assert "No findings returned." not in joined
+        return [
+            TextDelta(text="Final answer with @file: README.md from specialist synthesis."),
+            StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=160, output_tokens=30)),
+        ]
+
+    h = StrandsWorkspaceHarness(transport_factory=lambda _cfg: _DispatchTransport(_route))
+    h.prepare(ws, chat_root=ws)
+    events = list(h.run_turn(ws, "Inspect workspace wiki files", allowed_tools=_FULL_TOOLS))
+    assert events[-1]["ok"] is True
+    assert synth_seen is True
+    assert sub_step == _MAX_SPECIALIST_TURNS + 1
+    assert "Final answer with @file: README.md" in events[-1]["reply"]
 

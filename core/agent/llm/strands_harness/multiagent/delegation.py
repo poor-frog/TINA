@@ -6,12 +6,14 @@ from typing import Any, AsyncGenerator, Callable, Iterable, Optional
 
 from strands import Agent
 from strands.models import Model
+from strands.tools.executors import SequentialToolExecutor
 from strands.types._events import ToolResultEvent
 from strands.types.agent import Limits
 from strands.types.exceptions import EventLoopException
 from strands.types.tools import AgentTool, ToolSpec, ToolUse
 
 from llm.http_client import redact_secrets
+from llm.strands_harness.context import flatten_messages_for_toolless_pass
 from llm.strands_harness.executor import TinaHybridToolExecutor
 from llm.strands_harness.governance import SharedTurnGovernance, TurnBudgetExceeded, TurnCancelledError
 from llm.strands_harness.hooks import TinaGovernanceHookProvider
@@ -54,7 +56,7 @@ SPECIALIST_TOOL_NAMES: frozenset[str] = frozenset({
     "consult_web_researcher",
 })
 
-_MAX_SPECIALIST_TURNS = 4
+_MAX_SPECIALIST_TURNS = 6
 _MAX_SPECIALIST_OUTPUT_CHARS = 12_000
 
 
@@ -201,6 +203,79 @@ class _SpecialistAgentTool(AgentTool):
         except Exception as exc:  # noqa: BLE001
             ok = False
             chunks = [f"{self._name} failed: {exc}"]
+
+        # If the specialist used all tool-calling turns without emitting final text, run one bounded
+        # tool-less synthesis pass over its flattened messages so gathered evidence is never discarded.
+        if (
+            ok
+            and not "".join(chunks).strip()
+            and len(sub_agent.messages) >= 2
+            and not self._gov.budget_exhausted
+            and not self._gov.cancelled
+            and not self._cancel_signal.is_set()
+            and self._gov.remaining_sec() > 2.0
+        ):
+            flat_msgs, synth_prompt = flatten_messages_for_toolless_pass(
+                list(sub_agent.messages),
+                "Stop calling tools and concisely summarize all concrete findings, file paths, "
+                "meeting/task IDs, and gaps gathered above.",
+            )
+            synth_agent = Agent(
+                name=f"{self._trace_role}_synth",
+                model=sub_model,
+                messages=flat_msgs,
+                tools=[],
+                system_prompt=self._specialist_prompt,
+                callback_handler=None,
+                context_manager=False,
+                hooks=[
+                    TinaGovernanceHookProvider(
+                        self._gov,
+                        cancel_signal=self._cancel_signal,
+                        allow_writes=False,
+                        call_id_prefix=sub_scope,
+                        record_in_history=False,
+                    )
+                ],
+                tool_executor=SequentialToolExecutor(),
+                retry_strategy=build_retry_strategy(self._gov),
+                trace_attributes={
+                    "tina.runner": "strands",
+                    "tina.multiagent.mode": "delegation",
+                    "tina.multiagent.node": f"{self._trace_role}_synth",
+                    "session.id": self._session_id or "ephemeral",
+                },
+            )
+            try:
+                async for ev in synth_agent.stream_async(
+                    synth_prompt,
+                    limits=Limits(turns=1),
+                    cancel_signal=self._cancel_signal,
+                ):
+                    if self._cancel_signal.is_set() or self._gov.cancelled:
+                        raise TurnCancelledError("Specialist sub-agent cancelled.")
+                    if isinstance(ev, dict) and isinstance(ev.get("data"), str):
+                        chunks.append(ev["data"])
+            except EventLoopException as exc:
+                unwrapped = _unwrap_exc(exc)
+                if isinstance(unwrapped, (TurnCancelledError, TimeoutError)):
+                    raise unwrapped from None
+                if isinstance(unwrapped, TurnBudgetExceeded):
+                    ok = bool("".join(chunks).strip())
+                    if not ok:
+                        chunks.append("Specialist reached its step/token budget before completing.")
+                else:
+                    ok = False
+                    chunks = [f"{self._name} failed: {unwrapped}"]
+            except (TurnCancelledError, TimeoutError):
+                raise
+            except TurnBudgetExceeded:
+                ok = bool("".join(chunks).strip())
+                if not ok:
+                    chunks.append("Specialist reached its step/token budget before completing.")
+            except Exception as exc:  # noqa: BLE001
+                ok = False
+                chunks = [f"{self._name} failed: {exc}"]
 
         text = "".join(chunks).strip()
         if not text:

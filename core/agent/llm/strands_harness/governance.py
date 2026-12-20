@@ -92,6 +92,7 @@ class SharedTurnGovernance:
         self.step_count = 0
         self.step_calls = 0
         self.total_tokens = 0
+        self.budget_tokens = 0
         self.last_step_context_tokens = 0
         self.cancelled = False
         self.budget_exhausted = False
@@ -189,13 +190,17 @@ class SharedTurnGovernance:
             self.usage_totals["cache_write_tokens"] += cache_w
             self.usage_totals["thinking_tokens"] += think_toks
             self.total_tokens = self.usage_totals["input_tokens"] + self.usage_totals["output_tokens"]
+            # Anthropic & Bedrock report uncached input_tokens separately from cache read/write tokens;
+            # Gemini & OpenAI already include cached tokens inside input_tokens. Count cache reads at 10%
+            # weight symmetrically across all dialects so prompt-cache hits never falsely trip the turn cap.
+            if dialect in ("gemini", "openai-responses", "openai-compat"):
+                uncached_in = max(0, in_toks - cache_r)
+                step_prompt = in_toks
+            else:
+                uncached_in = in_toks
+                step_prompt = in_toks + cache_r + cache_w
+            self.budget_tokens += uncached_in + out_toks + (cache_r // 10)
             if track_context and (in_toks > 0 or cache_r > 0 or cache_w > 0):
-                # Anthropic & Bedrock report uncached input_tokens separately from cache read/write tokens;
-                # Gemini & OpenAI already include cached tokens inside input_tokens.
-                if dialect in ("gemini", "openai-responses", "openai-compat"):
-                    step_prompt = in_toks
-                else:
-                    step_prompt = in_toks + cache_r + cache_w
                 if step_prompt > 0:
                     self.last_step_context_tokens = step_prompt
 

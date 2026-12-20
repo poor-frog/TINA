@@ -17,6 +17,7 @@ in-memory L1 ``Archive`` (``InMemoryStorage`` + automatic ``retrieve_context`` t
 """
 from __future__ import annotations
 
+import json
 import os
 from typing import TYPE_CHECKING, Literal, Optional, Union
 
@@ -25,6 +26,7 @@ from strands.storage import InMemoryStorage
 
 if TYPE_CHECKING:
     from strands.models import Model
+    from strands.types.content import Message
 
 DEFAULT_COMPRESSION_THRESHOLD = 0.70
 DEFAULT_PRESERVE_RECENT_MESSAGES = 8
@@ -173,3 +175,65 @@ def build_context_manager(
 
     mgr = ContextManager(strategies=strategies, archive=archive_cfg)
     return mgr, True
+
+
+def flatten_messages_for_toolless_pass(
+    messages: list[Message],
+    run_prompt: str,
+) -> tuple[list[Message], str]:
+    """Flatten toolUse/toolResult blocks into strictly alternating plain-text messages for ``tools=[]`` passes.
+
+    Bedrock Converse rejects ``toolUse``/``toolResult`` blocks when ``toolConfig`` is absent, and
+    Anthropic/Bedrock reject consecutive ``role='user'`` turns. Flattening guarantees every
+    synthesis/repair/recovery call succeeds across all 5 dialects.
+    """
+    flattened: list[tuple[str, str]] = []
+    for msg in messages:
+        role = "assistant" if msg.get("role") == "assistant" else "user"
+        parts: list[str] = []
+        for block in msg.get("content") or []:
+            if not isinstance(block, dict):
+                continue
+            if isinstance(block.get("text"), str) and block["text"].strip():
+                parts.append(block["text"].strip())
+            elif isinstance(block.get("toolUse"), dict):
+                tu = block["toolUse"]
+                tname = str(tu.get("name") or "tool")
+                inp = tu.get("input")
+                try:
+                    args_str = json.dumps(inp, ensure_ascii=False)[:400]
+                except (TypeError, ValueError):
+                    args_str = str(inp)[:400]
+                parts.append(f"[Called tool {tname}({args_str})]")
+            elif isinstance(block.get("toolResult"), dict):
+                tr = block["toolResult"]
+                status = str(tr.get("status") or "success")
+                tr_texts = [
+                    str(tb.get("text") or "")
+                    for tb in (tr.get("content") or [])
+                    if isinstance(tb, dict) and isinstance(tb.get("text"), str)
+                ]
+                body = "\n".join(t for t in tr_texts if t).strip()[:4000]
+                parts.append(f"[Tool result ({status}): {body}]")
+        combined = "\n".join(parts).strip()
+        if not combined:
+            continue
+        if flattened and flattened[-1][0] == role:
+            prev_role, prev_text = flattened[-1]
+            flattened[-1] = (prev_role, f"{prev_text}\n\n{combined}")
+        else:
+            flattened.append((role, combined))
+
+    while flattened and flattened[0][0] != "user":
+        flattened.pop(0)
+
+    effective_prompt = run_prompt
+    if flattened and flattened[-1][0] == "user":
+        _, trailing_user = flattened.pop()
+        effective_prompt = f"{trailing_user}\n\n{run_prompt}".strip()
+
+    out: list[Message] = [
+        {"role": role, "content": [{"text": text}]}  # type: ignore[typeddict-item]
+        for role, text in flattened
+    ]
+    return out, effective_prompt

@@ -41,6 +41,7 @@ from llm.strands_harness.context import (
     RETRIEVAL_TOOL_NAME,
     TINA_SUMMARIZATION_SYSTEM_PROMPT,
     build_context_manager,
+    flatten_messages_for_toolless_pass,
     resolve_context_compression_enabled,
 )
 from llm.strands_harness.executor import TinaHybridToolExecutor
@@ -177,66 +178,7 @@ def _canonical_to_strands_messages(
     return out, thinking_by_idx, provider_meta_by_call
 
 
-def _flatten_messages_for_toolless_pass(
-    messages: list[Message],
-    run_prompt: str,
-) -> tuple[list[Message], str]:
-    """Flatten toolUse/toolResult blocks into strictly alternating plain-text messages for ``tools=[]`` passes.
-
-    Bedrock Converse rejects ``toolUse``/``toolResult`` blocks when ``toolConfig`` is absent, and
-    Anthropic/Bedrock reject consecutive ``role='user'`` turns. Flattening guarantees every
-    synthesis/repair/recovery call succeeds across all 5 dialects.
-    """
-    flattened: list[tuple[str, str]] = []
-    for msg in messages:
-        role = "assistant" if msg.get("role") == "assistant" else "user"
-        parts: list[str] = []
-        for block in msg.get("content") or []:
-            if not isinstance(block, dict):
-                continue
-            if isinstance(block.get("text"), str) and block["text"].strip():
-                parts.append(block["text"].strip())
-            elif isinstance(block.get("toolUse"), dict):
-                tu = block["toolUse"]
-                tname = str(tu.get("name") or "tool")
-                inp = tu.get("input")
-                try:
-                    args_str = json.dumps(inp, ensure_ascii=False)[:400]
-                except (TypeError, ValueError):
-                    args_str = str(inp)[:400]
-                parts.append(f"[Called tool {tname}({args_str})]")
-            elif isinstance(block.get("toolResult"), dict):
-                tr = block["toolResult"]
-                status = str(tr.get("status") or "success")
-                tr_texts = [
-                    str(tb.get("text") or "")
-                    for tb in (tr.get("content") or [])
-                    if isinstance(tb, dict) and isinstance(tb.get("text"), str)
-                ]
-                body = "\n".join(t for t in tr_texts if t).strip()[:4000]
-                parts.append(f"[Tool result ({status}): {body}]")
-        combined = "\n".join(parts).strip()
-        if not combined:
-            continue
-        if flattened and flattened[-1][0] == role:
-            prev_role, prev_text = flattened[-1]
-            flattened[-1] = (prev_role, f"{prev_text}\n\n{combined}")
-        else:
-            flattened.append((role, combined))
-
-    while flattened and flattened[0][0] != "user":
-        flattened.pop(0)
-
-    effective_prompt = run_prompt
-    if flattened and flattened[-1][0] == "user":
-        _, trailing_user = flattened.pop()
-        effective_prompt = f"{trailing_user}\n\n{run_prompt}".strip()
-
-    out: list[Message] = [
-        {"role": role, "content": [{"text": text}]}  # type: ignore[typeddict-item]
-        for role, text in flattened
-    ]
-    return out, effective_prompt
+_flatten_messages_for_toolless_pass = flatten_messages_for_toolless_pass
 
 
 class StrandsWorkspaceHarness:
@@ -910,9 +852,9 @@ class StrandsWorkspaceHarness:
                     if not voice_sandbox and gov.remaining_sec() > 2.0:
                         with gov.lock:
                             gov.max_steps += 1
-                            if gov.max_total_tokens > 0 and gov.total_tokens >= gov.max_total_tokens:
+                            if gov.max_total_tokens > 0 and gov.budget_tokens >= gov.max_total_tokens:
                                 # Allow one bounded tool-less synthesis call to summarize evidence already gathered.
-                                gov.max_total_tokens = gov.total_tokens + 4096
+                                gov.max_total_tokens = gov.budget_tokens + 8192
                         synth_prompt = (
                             "Đã hết lượt gọi công cụ trong lượt này. Không gọi thêm công cụ; "
                             "hãy tổng hợp câu trả lời cuối cùng bằng tiếng Việt dựa trên dữ liệu đã thu thập."
