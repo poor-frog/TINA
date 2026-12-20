@@ -173,6 +173,7 @@ export function ContextUsageMeter({
 
   const toneClass =
     metrics.tone === "danger" ? styles.toneDanger : metrics.tone === "warn" ? styles.toneWarn : "";
+  const showPercentLabel = metrics.ratio >= 0.1;
   const dashOffset = RING_C * (1 - Math.max(0.03, metrics.ratio));
   const modelDisplay = shortModelLabel(model);
 
@@ -278,12 +279,12 @@ export function ContextUsageMeter({
       <button
         ref={triggerRef}
         type="button"
-        className={`${styles.trigger} ${toneClass}`}
+        className={`${styles.trigger} ${!showPercentLabel ? styles.triggerCompact : ""} ${toneClass}`}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? popId : undefined}
         aria-label={`Context usage ${metrics.percentLabel} (${formatCompactTokens(metrics.usedTokens)} of ${formatCompactTokens(metrics.maxTokens)} tokens)`}
-        title={`Context: ${formatCompactTokens(metrics.usedTokens)} / ${formatCompactTokens(metrics.maxTokens)} tokens`}
+        title={`Context: ${metrics.percentLabel} · ${formatCompactTokens(metrics.usedTokens)} / ${formatCompactTokens(metrics.maxTokens)} tokens`}
         onClick={() => setOpen((v) => !v)}
       >
         <svg className={styles.ring} viewBox="0 0 16 16" aria-hidden="true">
@@ -297,7 +298,7 @@ export function ContextUsageMeter({
             strokeDashoffset={dashOffset.toFixed(2)}
           />
         </svg>
-        <span>{metrics.percentLabel}</span>
+        {showPercentLabel && <span className={styles.triggerPct}>{metrics.percentLabel}</span>}
       </button>
 
       {popoverNode && (typeof document !== "undefined" ? createPortal(popoverNode, document.body) : popoverNode)}

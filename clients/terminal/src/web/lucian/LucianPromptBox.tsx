@@ -2,6 +2,7 @@
 "use client";
 
 import { useEffect, useRef, type ComponentPropsWithoutRef } from "react";
+import { ArrowUp } from "lucide-react";
 import "./lucian-452.css";
 
 export function LucianPromptBox({ busy, className, children, ...props }: ComponentPropsWithoutRef<"form"> & { busy: boolean }) {
@@ -47,7 +48,7 @@ export function LucianPromptAction({ busy, disabled, uploading = false, submitLa
       disabled={!busy && disabled}
       onClick={busy ? onStop : undefined}
     >
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5.5M6 11l6-6 6 6" /></svg>
+      <ArrowUp size={16} strokeWidth={2.2} aria-hidden="true" />
       <i className="u452-sq" aria-hidden="true" />
     </button>
   );

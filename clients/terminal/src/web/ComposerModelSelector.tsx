@@ -63,6 +63,72 @@ const MENU_WIDTH = 286;
 const MENU_EST_HEIGHT = 290;
 const VIEWPORT_PAD = 12;
 
+const MODEL_TOKEN_OVERRIDES: Record<string, string> = {
+  gpt: "GPT",
+  deepseek: "DeepSeek",
+  openai: "OpenAI",
+  gemini: "Gemini",
+  claude: "Claude",
+  llama: "Llama",
+  qwen: "Qwen",
+  mistral: "Mistral",
+  sonnet: "Sonnet",
+  haiku: "Haiku",
+  opus: "Opus",
+  flash: "Flash",
+  pro: "Pro",
+  lite: "Lite",
+  mini: "Mini",
+  nano: "Nano",
+  turbo: "Turbo",
+  chat: "Chat",
+  coder: "Coder",
+  reasoner: "Reasoner",
+  versatile: "Versatile",
+  instant: "Instant",
+  preview: "Preview",
+};
+
+function prettifyModelSlug(slug: string): string {
+  // Preserve already human-formatted names (containing spaces or mixed case like "GPT-4o Mini")
+  if (/\s/.test(slug) || /[A-Z]/.test(slug)) return slug;
+  const parts = slug.split("-").filter(Boolean);
+  if (parts.length === 0) return slug;
+
+  // Keep version-paired brand prefixes like `gpt-5` -> `GPT-5`, `gpt-4o-mini` -> `GPT-4o Mini`
+  if (parts[0] === "gpt" && parts.length >= 2) {
+    const head = `GPT-${parts[1]}`;
+    const rest = parts.slice(2).map((p) => {
+      if (MODEL_TOKEN_OVERRIDES[p]) return MODEL_TOKEN_OVERRIDES[p];
+      if (/^\d+[a-z]$/.test(p)) return p.toUpperCase();
+      return p.charAt(0).toUpperCase() + p.slice(1);
+    });
+    return [head, ...rest].join(" ");
+  }
+
+  // Merge adjacent single-digit Claude version tokens like `claude-3-7-sonnet` -> `Claude 3.7 Sonnet`
+  const merged: string[] = [];
+  for (let i = 0; i < parts.length; i += 1) {
+    const cur = parts[i];
+    const next = parts[i + 1];
+    if (/^\d$/.test(cur) && next && /^\d$/.test(next)) {
+      merged.push(`${cur}.${next}`);
+      i += 1;
+      continue;
+    }
+    if (MODEL_TOKEN_OVERRIDES[cur]) {
+      merged.push(MODEL_TOKEN_OVERRIDES[cur]);
+    } else if (/^r\d+$/i.test(cur) || /^\d+b$/i.test(cur)) {
+      merged.push(cur.toUpperCase());
+    } else if (/^\d/.test(cur)) {
+      merged.push(cur);
+    } else {
+      merged.push(cur.charAt(0).toUpperCase() + cur.slice(1));
+    }
+  }
+  return merged.join(" ");
+}
+
 export function formatShortModelLabel(mode: string, model: string): string {
   const cleanMode = mode.trim();
   const cleanModel = model.trim();
@@ -73,7 +139,7 @@ export function formatShortModelLabel(mode: string, model: string): string {
   }
   if (!cleanModel) {
     const info = apiModelProvider(cleanMode);
-    if (info) return info.model;
+    if (info) return prettifyModelSlug(info.model);
     return PROVIDER_LABELS[cleanMode] || "Default model";
   }
   const tail = cleanModel.includes("/") ? cleanModel.split("/").pop() || cleanModel : cleanModel;
@@ -82,7 +148,8 @@ export function formatShortModelLabel(mode: string, model: string): string {
     .replace(/^anthropic\./, "")
     .replace(/-v\d+:\d+$/, "")
     .replace(/-\d{8}$/, "");
-  return stripped.length > 24 ? `${stripped.slice(0, 22)}…` : stripped;
+  const pretty = prettifyModelSlug(stripped);
+  return pretty.length > 24 ? `${pretty.slice(0, 22)}…` : pretty;
 }
 
 export interface ComposerModelSelectorProps {
@@ -358,6 +425,12 @@ export function ComposerModelSelector({
   const displayModel = prefs ? activeModel : (activeModelHint ?? "");
   const providerBadge = PROVIDER_LABELS[displayMode] ?? (displayMode || "Bedrock");
   const triggerText = formatShortModelLabel(displayMode, displayModel);
+  const fullModelLabel = triggerText.toLowerCase().startsWith(providerBadge.toLowerCase())
+    ? triggerText
+    : `${providerBadge} · ${triggerText}`;
+  const ariaModelLabel = triggerText.toLowerCase().startsWith(providerBadge.toLowerCase())
+    ? triggerText
+    : `${providerBadge} ${triggerText}`;
 
   const menuNode = open ? (
     <div
@@ -535,14 +608,14 @@ export function ComposerModelSelector({
         type="button"
         className={`${styles.trigger} ${open ? styles.triggerOpen : ""}`}
         disabled={disabled || saving}
-        aria-label={`AI model: ${providerBadge} ${triggerText}`}
+        aria-label={`AI model: ${ariaModelLabel}`}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? dialogId : undefined}
         title={
           disabled
             ? "Wait for the current response to finish before switching models"
-            : `Switch AI model (${providerBadge} · ${triggerText})`
+            : `Switch AI model (${fullModelLabel})`
         }
         onClick={() => setOpen((v) => !v)}
         onKeyDown={(e) => {

@@ -13,11 +13,11 @@
   align-items: center;
   gap: 5px;
   height: 30px;
-  max-width: 170px;
-  padding: 0 9px;
+  max-width: 185px;
+  padding: 0 10px;
   border-radius: 999px;
-  border: 1px solid var(--tw-line);
-  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.03);
   color: var(--tw-text-2);
   font-size: 12px;
   font-weight: 500;
@@ -28,8 +28,8 @@
 .trigger:hover:not(:disabled),
 .triggerOpen {
   color: var(--tw-text);
-  background: rgba(255, 255, 255, 0.05);
-  border-color: var(--tw-line-strong);
+  background: rgba(255, 255, 255, 0.07);
+  border-color: rgba(145, 215, 190, 0.28);
 }
 
 .trigger:disabled {
@@ -47,6 +47,18 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+:global(.tina-web-ask-form.is-dictating) .trigger {
+  width: 30px;
+  max-width: 30px;
+  padding: 0;
+  justify-content: center;
+}
+
+:global(.tina-web-ask-form.is-dictating) .triggerLabel,
+:global(.tina-web-ask-form.is-dictating) .trigger > svg:last-child {
+  display: none;
 }
 
 .menu {
@@ -234,9 +246,15 @@
   outline-offset: -2px;
 }
 
+:global(html[data-theme="light"]) .trigger {
+  border-color: rgba(15, 23, 42, 0.1);
+  background: rgba(15, 23, 42, 0.03);
+}
+
 :global(html[data-theme="light"]) .trigger:hover:not(:disabled),
 :global(html[data-theme="light"]) .triggerOpen {
-  background: rgba(15, 23, 42, 0.05);
+  background: rgba(15, 23, 42, 0.06);
+  border-color: rgba(23, 107, 91, 0.28);
 }
 
 :global(html[data-theme="light"]) .trigger:focus-visible {

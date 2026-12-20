@@ -9,8 +9,8 @@
 
 .u457-p {
   position: relative;
-  width: var(--u457-w, 34px);
-  height: var(--u457-h, 34px);
+  width: var(--u457-w, 30px);
+  height: var(--u457-h, 30px);
   max-width: min(214px, calc(100vw - 116px));
   border-radius: 999px;
   background: transparent;
@@ -34,8 +34,8 @@
   position: absolute;
   right: 0;
   top: 0;
-  width: 34px;
-  height: 34px;
+  width: 30px;
+  height: 30px;
   padding: 0;
   border: 0;
   border-radius: 50%;
@@ -84,19 +84,14 @@
 }
 
 .u457-mic {
-  width: 17px;
-  height: 17px;
-  margin: -8.5px;
+  width: 15px;
+  height: 15px;
+  margin: -7.5px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 2;
+  stroke-width: 1.75;
   stroke-linecap: round;
   stroke-linejoin: round;
-}
-
-.u457-mic rect {
-  fill: currentColor;
-  stroke: none;
 }
 
 .u457-sq {

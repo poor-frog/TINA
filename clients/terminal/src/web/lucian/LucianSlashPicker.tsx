@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useRef } from "react";
+import { SquareSlash } from "lucide-react";
 /** LucianSlashPicker — Keyboard-navigable `/` slash command popover & prompt compiler
  *  shared across AskTinaView, KnowledgeCopilotDrawer, and MeetingSidePanel. */
 import "./lucian-451.css";
@@ -445,10 +446,7 @@ export function LucianSlashTriggerButton({
       onMouseDown={(e) => e.preventDefault()}
       onClick={onClick}
     >
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-        <rect x="4" y="4" width="16" height="16" rx="4" />
-        <path d="M14.2 8.2 9.8 15.8" />
-      </svg>
+      <SquareSlash size={15} strokeWidth={1.65} aria-hidden="true" />
     </button>
   );
 }

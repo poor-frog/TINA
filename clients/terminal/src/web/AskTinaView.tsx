@@ -3,7 +3,7 @@
  *  MCP Tool Approval cards (`/api/chat/approval`), confirmed `/routine` creation, Copy/Share
  *  message actions, parsed context pills, and searchable `/api/sessions` history. */
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent } from "react";
-import { BookCheck, BookPlus, Bookmark, BookmarkCheck, Ellipsis, PanelRight, Paperclip } from "lucide-react";
+import { BookCheck, BookPlus, Bookmark, BookmarkCheck, Ellipsis, PanelRight, Paperclip, Upload } from "lucide-react";
 import { WebIcon } from "./Icons";
 import { TinaPetAvatar, deriveTinaPetState } from "../ui-kit/TinaPetAvatar";
 import { RoutineCreateDialog } from "./RoutineCreateDialog";
@@ -2983,7 +2983,7 @@ export function AskTinaView({
           />
           <LucianPromptBox
             busy={busy}
-            className={`tina-web-ask-form ${dragOver ? "is-drag-over" : ""}`}
+            className={`tina-web-ask-form ${dragOver ? "is-drag-over" : ""} ${dictating ? "is-dictating" : ""}`}
             onSubmit={onSubmit}
             onDragOver={(e) => {
               e.preventDefault();
@@ -2994,6 +2994,15 @@ export function AskTinaView({
             }}
             onDrop={onComposerDrop}
           >
+            {dragOver && (
+              <div className="tina-web-ask-drop-overlay" aria-hidden="true" data-testid="composer-drop-overlay">
+                <span className="tina-web-ask-drop-badge">
+                  <Upload size={15} strokeWidth={1.75} aria-hidden="true" />
+                  <span>Drop files to attach</span>
+                </span>
+                <span className="tina-web-ask-drop-hint">PDF, Markdown, Office, or images</span>
+              </div>
+            )}
             <input
               ref={fileInputRef}
               type="file"
@@ -3076,11 +3085,9 @@ export function AskTinaView({
               onBlur={pickers.handleBlur}
               onKeyDown={pickers.handleKeyDown}
               placeholder={
-                homePanel
-                  ? selectedMeeting ? "Ask about this meeting…" : "Ask about your meetings…"
-                  : selectedMeeting
-                  ? "Ask about this meeting, type @ for context or / for commands…"
-                  : "Ask Tina anything — type @ for context, / for commands, or drop/paste files…"
+                selectedMeeting
+                  ? "Ask about this meeting…"
+                  : "Ask Tina anything…"
               }
               aria-label="Message Ask Tina"
             />
@@ -3104,7 +3111,7 @@ export function AskTinaView({
                   disabled={busy || uploading || historyLoading}
                   onClick={() => fileInputRef.current?.click()}
                 >
-                  <Paperclip size={15} strokeWidth={1.6} aria-hidden="true" />
+                  <Paperclip size={15} strokeWidth={1.65} aria-hidden="true" />
                 </button>
                 {includeSchedule && !mentionedTargets.some((m) => m.kind === "schedule") && (
                   <span className="ux u451-m" title="Today's and upcoming schedule is included in this chat">
@@ -3129,6 +3136,11 @@ export function AskTinaView({
                     type="button"
                     className={`tina-web-ask-scope-trigger ${selectedMeeting ? "active" : ""}`}
                     aria-label="Ground on meeting"
+                    title={
+                      selectedMeeting
+                        ? `Meeting: ${selectedMeeting.title_custom || selectedMeeting.title}`
+                        : "All workspace & meetings"
+                    }
                     aria-haspopup="listbox"
                     aria-expanded={scopeMenuOpen}
                     aria-controls={scopeMenuOpen ? scopeMenuId : undefined}
@@ -3143,8 +3155,8 @@ export function AskTinaView({
                     <WebIcon name={selectedMeeting ? "video" : "layers"} size={13} />
                     <span className="tina-web-ask-scope-label">
                       {selectedMeeting
-                        ? `Meeting: ${selectedMeeting.title_custom || selectedMeeting.title}`
-                        : "All workspace & meetings"}
+                        ? selectedMeeting.title_custom || selectedMeeting.title
+                        : "All context"}
                     </span>
                     <WebIcon name="chevronDown" size={12} />
                   </button>

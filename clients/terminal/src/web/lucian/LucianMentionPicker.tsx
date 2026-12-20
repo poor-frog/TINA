@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useRef } from "react";
+import { AtSign } from "lucide-react";
 // Lucian UX/UI Prompt #451 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#451
 import "./lucian-451.css";
 import type { FocusPayload } from "../../surfaces/chatContext";
@@ -359,10 +360,7 @@ export function LucianMentionTriggerButton({
       onMouseDown={(e) => e.preventDefault()}
       onClick={onClick}
     >
-      <svg viewBox="0 0 24 24" aria-hidden="true">
-        <circle cx="12" cy="12" r="3.7" />
-        <path d="M15.7 12v1.3a2.5 2.5 0 0 0 5 0V12a8.7 8.7 0 1 0-3.4 6.9" />
-      </svg>
+      <AtSign size={15} strokeWidth={1.65} aria-hidden="true" />
     </button>
   );
 }

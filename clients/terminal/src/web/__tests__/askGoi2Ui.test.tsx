@@ -151,7 +151,9 @@ describe("Gói 2 — Model Selector, Commit Card, Message Branch & Checkpoint, P
   it("renders ComposerModelSelector, switches models via /api/user/models, dispatches sync event, and respects hidden", async () => {
     expect(formatShortModelLabel("", "amazon.nova-lite-v1:0")).toBe("Nova Lite");
     expect(formatShortModelLabel("", "us.anthropic.claude-sonnet-4-6")).toBe("Sonnet 4.6");
-    expect(formatShortModelLabel("openai-api", "gpt-5")).toBe("gpt-5");
+    expect(formatShortModelLabel("openai-api", "gpt-5")).toBe("GPT-5");
+    expect(formatShortModelLabel("gemini", "gemini-3.1-flash-lite")).toBe("Gemini 3.1 Flash Lite");
+    expect(formatShortModelLabel("deepseek", "deepseek-r1")).toBe("DeepSeek R1");
 
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
@@ -244,7 +246,7 @@ describe("Gói 2 — Model Selector, Commit Card, Message Branch & Checkpoint, P
     });
 
     render(<ComposerModelSelector eagerLoad />);
-    const trigger = await screen.findByRole("button", { name: /AI model: Gemini gemini-2\.5-pro/i });
+    const trigger = await screen.findByRole("button", { name: /AI model: Gemini 2\.5 Pro/i });
     fireEvent.click(trigger);
 
     // Same-provider switch (Gemini Pro -> Gemini Flash) succeeds without clearing key

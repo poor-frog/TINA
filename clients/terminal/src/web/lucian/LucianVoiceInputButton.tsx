@@ -1,13 +1,14 @@
 "use client";
 // Lucian UX/UI Prompt #457 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#457
 import { useEffect, useRef, useState } from "react";
+import { Mic } from "lucide-react";
 import { useShouldReduceMotion } from "@animate-ui/react/utils/motion";
 import "./lucian-457.css";
 
 const BAR_COUNT = 16;
-const IDLE_W = 34;
+const IDLE_W = 30;
 const REC_W = 214;
-const PILL_H = 34;
+const PILL_H = 30;
 
 function formatElapsed(sec: number): string {
   return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
@@ -142,10 +143,7 @@ export function LucianVoiceInputButton({
           title={recording ? "Stop dictation (Esc to cancel)" : "Dictate with microphone"}
           onClick={onToggle}
         >
-          <svg className="u457-mic" viewBox="0 0 24 24" aria-hidden="true">
-            <rect x="9" y="3" width="6" height="11.5" rx="3" />
-            <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" />
-          </svg>
+          <Mic className="u457-mic" size={15} strokeWidth={1.75} aria-hidden="true" />
           <i className="u457-sq" aria-hidden="true" />
         </button>
       </div>

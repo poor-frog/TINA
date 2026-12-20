@@ -663,4 +663,29 @@ describe("Gói 1 — Chain of Thought, Tool I/O, Citations/Sources, Context Mete
     fireEvent.blur(meterDialog2, { relatedTarget: outsideBtn });
     expect(screen.queryByRole("dialog", { name: "Context window usage" })).toBeNull();
   });
+
+  it("renders ContextUsageMeter as a compact ring-only button below 10% and reveals percent text at >= 10%", () => {
+    const { rerender } = render(
+      <ContextUsageMeter
+        usage={{ input_tokens: 3_000, output_tokens: 500, context_tokens: 3_500 }}
+        model="gemini-3.1-flash-lite"
+        provider="gemini"
+      />,
+    );
+
+    const lowBtn = screen.getByRole("button", { name: /Context usage <1%/i });
+    expect(lowBtn.textContent?.trim()).toBe("");
+    fireEvent.click(lowBtn);
+    expect(screen.getByRole("dialog", { name: "Context window usage" }).textContent).toContain("<1%");
+
+    rerender(
+      <ContextUsageMeter
+        usage={{ input_tokens: 25_000, output_tokens: 5_000, context_tokens: 30_000 }}
+        model="claude-sonnet-4"
+        provider="anthropic"
+      />,
+    );
+    const midBtn = screen.getByRole("button", { name: /Context usage 15%/i });
+    expect(midBtn.textContent?.trim()).toBe("15%");
+  });
 });
