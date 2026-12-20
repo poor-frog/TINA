@@ -341,4 +341,65 @@ describe("Meeting Center Pane Gói 3 — Layout, Tokens, Live Assist & A11y", ()
     expect(screen.queryByLabelText("Edit question text")).toBeNull();
     expect(onAction).toHaveBeenCalledTimes(1);
   });
+
+  it("renders signed-in user's avatar photo when host matches (including Vietnamese order/diacritics), avoids leaking to other participants, and falls back to initials on image error", () => {
+    const meetingMatch = makeMeeting({
+      participants: [{ name: "Quang Thanh", role: "Host", initials: "QT" }],
+      platform: "Google Meet",
+    });
+    const { container, rerender } = render(
+      <MeetingDetailView
+        meetingId="60"
+        meetings={[meetingMatch]}
+        listLoaded
+        wsConnected={false}
+        user={{
+          name: "Lê Thanh Quang",
+          firstName: "Quang",
+          email: "qt@example.com",
+          image: "https://example.com/quang.jpg",
+        }}
+        meetingsOnly={false}
+        canOpenTerminal={false}
+        onBack={() => undefined}
+      />,
+    );
+
+    const avatar = container.querySelector(".tina-web-avatar") as HTMLElement;
+    expect(avatar).toBeTruthy();
+    const img = avatar.querySelector("img") as HTMLImageElement;
+    expect(img).toBeTruthy();
+    expect(img.getAttribute("src")).toBe("https://example.com/quang.jpg");
+
+    // Image error falls back cleanly to initials "QT"
+    fireEvent.error(img);
+    expect(avatar.querySelector("img")).toBeNull();
+    expect(avatar.textContent).toBe("QT");
+
+    // Different participant must NOT receive the signed-in user's avatar photo
+    const meetingOther = makeMeeting({
+      participants: [{ name: "Lan Nguyen", role: "Host", initials: "LN" }],
+      platform: "Zoom",
+    });
+    rerender(
+      <MeetingDetailView
+        meetingId="60"
+        meetings={[meetingOther]}
+        listLoaded
+        wsConnected={false}
+        user={{
+          name: "Lê Thanh Quang",
+          firstName: "Quang",
+          email: "qt@example.com",
+          image: "https://example.com/quang.jpg",
+        }}
+        meetingsOnly={false}
+        canOpenTerminal={false}
+        onBack={() => undefined}
+      />,
+    );
+    const otherAvatar = container.querySelector(".tina-web-avatar") as HTMLElement;
+    expect(otherAvatar.querySelector("img")).toBeNull();
+    expect(otherAvatar.textContent).toBe("LN");
+  });
 });

@@ -1641,7 +1641,8 @@ export function TasksView({
                         disabled={togglingKey === selected.key}
                         onClick={() => void handleConfirmDraft(selected)}
                       >
-                        Confirm task
+                        <WebIcon name="check" size={14} />
+                        <span>Confirm task</span>
                       </button>
                       <button
                         type="button"
@@ -1649,7 +1650,8 @@ export function TasksView({
                         disabled={deletingKey === selected.key}
                         onClick={() => void handleDeleteTask(selected)}
                       >
-                        Dismiss
+                        <WebIcon name="close" size={14} />
+                        <span>Dismiss</span>
                       </button>
                     </div>
                   </div>
@@ -1762,7 +1764,8 @@ export function TasksView({
                             aria-label="Edit task"
                             onClick={() => startEditing(selected)}
                           >
-                            Edit
+                            <WebIcon name="edit" size={13} />
+                            <span>Edit</span>
                           </button>
                           {confirmDeleteKey === selected.key ? (
                             <div className={styles.confirmDeleteRow}>
@@ -1790,7 +1793,8 @@ export function TasksView({
                               aria-label="Delete task"
                               onClick={() => setConfirmDeleteKey(selected.key)}
                             >
-                              Delete
+                              <WebIcon name="trash" size={13} />
+                              <span>Delete</span>
                             </button>
                           )}
                         </div>
@@ -1866,7 +1870,8 @@ export function TasksView({
                             className={styles.subtaskAddBtn}
                             disabled={addingSubtask || togglingKey === selected.key || !newSubtaskDraft.trim()}
                           >
-                            {addingSubtask ? "Adding…" : "Add"}
+                            <WebIcon name="plus" size={13} />
+                            <span>{addingSubtask ? "Adding…" : "Add"}</span>
                           </button>
                         </form>
                       ) : undefined

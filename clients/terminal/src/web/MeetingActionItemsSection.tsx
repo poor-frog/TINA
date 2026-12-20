@@ -3,6 +3,7 @@
  *  both the Notes and Action Items tabs of `MeetingDetailView`. Keeping a single mounted
  *  instance across Notes <-> Action Items preserves in-progress drafts in `MeetingReviewCards`. */
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import { Calendar, ListPlus, Plus, Sparkles } from "lucide-react";
 import { WebIcon } from "./Icons";
 import { MeetingFactReviewsCard, MeetingVoiceDraftsCard } from "./MeetingReviewCards";
 import { PinTaskCard, type PinTaskItem, type PinTaskMenuItem, type PinTaskOption, type PinTaskPerson } from "./PinTaskCard";
@@ -359,7 +360,12 @@ export function MeetingActionItemsSection({
               Local only
             </span>
           )}
-          {item.due && <span className={styles.taskDue}>{item.due}</span>}
+          {item.due && (
+            <span className={styles.taskDue}>
+              <Calendar size={11} strokeWidth={1.7} aria-hidden="true" />
+              <span>{item.due}</span>
+            </span>
+          )}
           {item.assignee && <span className={styles.taskAssignee}>@{item.assignee}</span>}
           {canEdit && (
             <button
@@ -473,7 +479,8 @@ export function MeetingActionItemsSection({
                     className={styles.primaryBtn}
                     disabled={addingTask || !newTaskDraft.trim()}
                   >
-                    {addingTask ? "Adding…" : "Add"}
+                    <Plus size={14} strokeWidth={1.85} aria-hidden="true" />
+                    <span>{addingTask ? "Adding…" : "Add"}</span>
                   </button>
                 </div>
                 {(onNewTaskAssigneeChange || onNewTaskDueChange) && (
@@ -591,7 +598,8 @@ export function MeetingActionItemsSection({
                       aria-label={`Ask Tina about question: ${q.text}`}
                       onClick={() => onAskQuestion(q)}
                     >
-                      Ask Tina
+                      <Sparkles size={12} strokeWidth={1.65} aria-hidden="true" />
+                      <span>Ask Tina</span>
                     </button>
                   )}
                   {q.status === "open" && !readOnly && onCreateTaskFromQuestion && (
@@ -602,7 +610,8 @@ export function MeetingActionItemsSection({
                       disabled={addingTask}
                       onClick={() => void onCreateTaskFromQuestion(q)}
                     >
-                      → Task
+                      <ListPlus size={12} strokeWidth={1.65} aria-hidden="true" />
+                      <span>Task</span>
                     </button>
                   )}
                   <span

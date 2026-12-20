@@ -112,6 +112,8 @@ describe("MeetingExecutiveSummary component", () => {
     // Inline code and bold inside body render cleanly
     expect(section.querySelector("code")?.textContent).toBe("Redis");
     expect(section.querySelector("strong")?.textContent).toBe("S3");
+    // Redundant inline Copy button is omitted (Export menu handles full-notes copy)
+    expect(screen.queryByRole("button", { name: /^Copy$/i })).toBeNull();
 
     // 1. Save to Wiki (inside More summary actions overflow menu)
     fireEvent.click(screen.getByRole("button", { name: "More summary actions" }));

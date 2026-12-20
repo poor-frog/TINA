@@ -4,6 +4,7 @@
  *  Ask Tina, Meeting SidePanel, and Knowledge Copilot. Upgraded with Lucian #454 vertical
  *  task progression timeline, animated check marks, connecting progress rail, and live timer. */
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { Brain, GitCommitHorizontal } from "lucide-react";
 import type { ToolStepRecord } from "../surfaces/chatMeta";
 import { WebIcon, type WebIconName } from "./Icons";
 import styles from "./agentActivitySteps.module.css";
@@ -47,7 +48,7 @@ export function describeAgentTool(rawTool: string): ToolDescriptor {
     case "read_wiki":
     case "Read":
       return {
-        icon: "fileText",
+        icon: "bookOpen",
         active: "Reading page…",
         done: "Read page",
         pluralDone: (n) => `Read ${n} pages`,
@@ -168,7 +169,7 @@ export function describeAgentTool(rawTool: string): ToolDescriptor {
       };
     case "create_task":
       return {
-        icon: "plus",
+        icon: "tasks",
         active: "Creating task…",
         done: "Created task",
         pluralDone: (n) => `Created ${n} tasks`,
@@ -208,6 +209,16 @@ export function describeAgentTool(rawTool: string): ToolDescriptor {
         done: "Moved page",
         pluralDone: (n) => `Moved ${n} pages`,
         kind: "write",
+      };
+    case "Bash":
+    case "run_command":
+    case "execute_command":
+      return {
+        icon: "terminal",
+        active: "Running command…",
+        done: "Ran command",
+        pluralDone: (n) => `Ran ${n} commands`,
+        kind: "tool",
       };
     case "calculate":
       return {
@@ -680,7 +691,10 @@ export function AgentActivitySteps({
           {hasThinking && (
             <div className={styles.reasoningBox} data-testid="cot-reasoning">
               <div className={styles.reasoningHead}>
-                <span>{isActivelyWorking && !activeRunningStep ? "Reasoning…" : "Reasoning"}</span>
+                <span className={styles.reasoningTitle}>
+                  <Brain size={12} strokeWidth={1.7} aria-hidden="true" />
+                  <span>{isActivelyWorking && !activeRunningStep ? "Reasoning…" : "Reasoning"}</span>
+                </span>
                 <button
                   type="button"
                   className={styles.reasoningCopy}
@@ -733,6 +747,9 @@ export function AgentActivitySteps({
                           ) : (
                             <WebIcon name="check" size={10} />
                           )}
+                        </span>
+                        <span className={styles.toolKindIcon} data-kind={desc.kind} aria-hidden="true">
+                          <WebIcon name={desc.icon} size={13} />
                         </span>
                         <span
                           className={`${styles.toolTitle} ${
@@ -824,6 +841,9 @@ export function AgentActivitySteps({
                           >
                             {isActiveStep ? <span className={styles.stepSpin} /> : <WebIcon name="check" size={10} />}
                           </span>
+                          <span className={styles.toolKindIcon} data-kind={step.desc.kind} aria-hidden="true">
+                            <WebIcon name={step.desc.icon} size={13} />
+                          </span>
                           <span className={`${styles.toolTitle} ${isActiveStep ? styles.toolTitleRun : ""}`}>
                             {label}
                           </span>
@@ -843,6 +863,9 @@ export function AgentActivitySteps({
                   <div className={styles.toolRow}>
                     <span className={`${styles.stepDot} ${styles.stepDotDone}`} aria-hidden="true">
                       <WebIcon name="check" size={10} />
+                    </span>
+                    <span className={styles.toolKindIcon} data-kind="write" aria-hidden="true">
+                      <GitCommitHorizontal size={13} strokeWidth={1.65} />
                     </span>
                     <span className={styles.toolTitle}>Saved changes to workspace</span>
                     <span className={styles.toolSpacer} />

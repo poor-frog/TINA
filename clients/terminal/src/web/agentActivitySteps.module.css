@@ -252,6 +252,12 @@
   color: var(--tw-text-4, #8b949e);
 }
 
+.reasoningTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
 .reasoningCopy {
   display: inline-flex;
   align-items: center;
@@ -395,6 +401,22 @@
 .stepDotError {
   background: var(--tw-danger-bg, rgba(240, 141, 144, 0.16));
   color: var(--tw-danger, #f08d90);
+}
+
+.toolKindIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  color: var(--tw-text-3, #9ca3af);
+}
+
+.toolKindIcon[data-kind="web"] {
+  color: #7dd3fc;
+}
+
+.toolKindIcon[data-kind="write"] {
+  color: var(--tw-mint, #91d7be);
 }
 
 .toolTitle {
@@ -543,6 +565,18 @@
 
 :global(html[data-theme="light"]) .toolTitle {
   color: #0f172a;
+}
+
+:global(html[data-theme="light"]) .toolKindIcon {
+  color: #64748b;
+}
+
+:global(html[data-theme="light"]) .toolKindIcon[data-kind="web"] {
+  color: #0284c7;
+}
+
+:global(html[data-theme="light"]) .toolKindIcon[data-kind="write"] {
+  color: #0f766e;
 }
 
 :global(html[data-theme="light"]) .toolTitleRun {

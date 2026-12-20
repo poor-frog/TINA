@@ -3,7 +3,7 @@
  *  MCP Tool Approval cards (`/api/chat/approval`), confirmed `/routine` creation, Copy/Share
  *  message actions, parsed context pills, and searchable `/api/sessions` history. */
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent } from "react";
-import { BookCheck, BookPlus, Paperclip } from "lucide-react";
+import { BookCheck, BookPlus, Bookmark, BookmarkCheck, Ellipsis, PanelRight, Paperclip } from "lucide-react";
 import { WebIcon } from "./Icons";
 import { TinaPetAvatar, deriveTinaPetState } from "../ui-kit/TinaPetAvatar";
 import { RoutineCreateDialog } from "./RoutineCreateDialog";
@@ -2292,11 +2292,7 @@ export function AskTinaView({
                 openRowContextMenu(rect.right, rect.bottom + 4, e.detail === 0, e.currentTarget);
               }}
             >
-              <svg viewBox="0 0 16 16" aria-hidden="true">
-                <circle cx="3.5" cy="8" r="1.4" />
-                <circle cx="8" cy="8" r="1.4" />
-                <circle cx="12.5" cy="8" r="1.4" />
-              </svg>
+              <Ellipsis size={15} strokeWidth={1.8} aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -2853,9 +2849,9 @@ export function AskTinaView({
                                 onClick={() => void saveMessageToKnowledge(msg.text, msg.id)}
                               >
                                 {!savingMsgIds[msg.id] && actionFeedback[msg.id] === "Saved" ? (
-                                  <BookCheck size={13} strokeWidth={1.6} aria-hidden="true" />
+                                  <BookCheck size={13} strokeWidth={1.65} aria-hidden="true" />
                                 ) : (
-                                  <BookPlus size={13} strokeWidth={1.6} aria-hidden="true" />
+                                  <BookPlus size={13} strokeWidth={1.65} aria-hidden="true" />
                                 )}
                                 <span>
                                   {savingMsgIds[msg.id]
@@ -2884,7 +2880,7 @@ export function AskTinaView({
                                   title="Open in side preview pane"
                                   onClick={(e) => openArtifactFor(msg.id, e.currentTarget)}
                                 >
-                                  <WebIcon name="fileText" size={13} />
+                                  <PanelRight size={13} strokeWidth={1.65} aria-hidden="true" />
                                   <span>{activeArtifactMsgId === msg.id ? "Viewing" : "Preview"}</span>
                                 </button>
                               )}
@@ -2897,7 +2893,11 @@ export function AskTinaView({
                                   title={msg.checkpoint ? "Remove checkpoint" : "Mark as checkpoint"}
                                   onClick={() => toggleCheckpoint(msg.id)}
                                 >
-                                  <WebIcon name="gitBranch" size={13} />
+                                  {msg.checkpoint ? (
+                                    <BookmarkCheck size={13} strokeWidth={1.65} aria-hidden="true" />
+                                  ) : (
+                                    <Bookmark size={13} strokeWidth={1.65} aria-hidden="true" />
+                                  )}
                                   <span>{msg.checkpoint ? "Checkpointed" : "Checkpoint"}</span>
                                 </button>
                               )}

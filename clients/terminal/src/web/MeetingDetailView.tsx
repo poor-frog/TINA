@@ -13,12 +13,31 @@ import {
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
-import { ChevronsRight } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  ChevronsRight,
+  ClipboardCopy,
+  FileDown,
+  FileText,
+  Hash,
+  Languages,
+  LayoutTemplate,
+  ListChecks,
+  Pencil,
+  Play,
+  Radio,
+  Share,
+  Sparkles,
+  UserRound,
+  Video,
+} from "lucide-react";
 import { wikiAnswerIdFromSearch } from "../app/meetingRoute";
 import { MEETING_SEEK_EVENT, type OpenMeetingDetail } from "../canvas/actions";
 import { WebIcon } from "./Icons";
 import { describeAgentTool } from "./AgentActivitySteps";
 import { WebAvatar } from "./Avatar";
+import { MeetingPlatformIcon } from "./MeetingPlatformIcon";
 import { Markdown } from "../ui-kit/Markdown";
 import { computeSpeakerStats, formatTalkDuration } from "./SpeakerTalkTime";
 import { MeetingSmartSearch, type DiscussionSignalSummary } from "./MeetingSmartSearch";
@@ -2186,14 +2205,36 @@ export function MeetingDetailView({
   const candidateUser = !m?.shared && !isGenericPersonName(user?.name) ? (user?.name || "").trim() : "";
   const personHostName = candidateParticipant || candidateSpeaker || candidateUser;
   const hostIsPerson = Boolean(personHostName);
-  const hostName = personHostName || m?.platform?.trim() || "Host";
+  const platformLabel = m?.platform?.trim() || "";
+  const hostName = personHostName || platformLabel || "Host";
+  const hostAvatarImage = (() => {
+    if (!hostIsPerson || !user?.image) return null;
+    if (!candidateParticipant && !candidateSpeaker && candidateUser) return user.image;
+    const normTokens = (raw?: string | null) =>
+      (raw || "")
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[đĐ]/g, "d")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, " ")
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean);
+    const hostTokens = normTokens(personHostName);
+    const userTokens = normTokens(user.name);
+    if (!hostTokens.length || !userTokens.length) return null;
+    if (hostTokens.join(" ") === userTokens.join(" ")) return user.image;
+    const hostSet = new Set(hostTokens);
+    const userSet = new Set(userTokens);
+    const [smaller, larger] = hostSet.size <= userSet.size ? [hostSet, userSet] : [userSet, hostSet];
+    if (smaller.size >= 2 && [...smaller].every((t) => larger.has(t))) return user.image;
+    return null;
+  })();
   const whenText = m ? meetingWhenLabel(m) : "";
-  const durationLabel =
-    fallbackDurationSec > 0
-      ? formatTalkDuration(fallbackDurationSec * 1000)
-      : hostIsPerson
-        ? m?.platform || ""
-        : "";
+  const durationLabel = fallbackDurationSec > 0 ? formatTalkDuration(fallbackDurationSec * 1000) : "";
+  const showPlatformChip = hostIsPerson && Boolean(platformLabel);
+  const languageLabel =
+    language === "vi" ? "Vietnamese" : language === "en" ? "English" : "Bilingual (VI / EN)";
   const summaryText =
     summaryOverride && summaryOverride.id === resolvedId ? summaryOverride.text : serverSummaryText;
   const personalNotesText =
@@ -3369,13 +3410,33 @@ export function MeetingDetailView({
                 <div className={styles.docTabList} role="tablist" aria-label="Meeting document tabs">
                   {(() => {
                     type DocTabId = "notes" | "skills" | "tasks" | "live-assist";
-                    const tabs: Array<{ id: DocTabId; label: string; badge?: number }> = [
-                      { id: "notes", label: "Notes" },
+                    const tabs: Array<{ id: DocTabId; label: string; icon: React.ReactNode; badge?: number }> = [
+                      { id: "notes", label: "Notes", icon: <FileText size={14} strokeWidth={1.65} aria-hidden="true" /> },
                       ...(!meetingsOnly
-                        ? [{ id: "skills" as const, label: "AI Skills", badge: MEETING_SKILLS.length }]
+                        ? [
+                            {
+                              id: "skills" as const,
+                              label: "AI Skills",
+                              icon: <Sparkles size={14} strokeWidth={1.65} aria-hidden="true" />,
+                              badge: MEETING_SKILLS.length,
+                            },
+                          ]
                         : []),
-                      { id: "tasks", label: "Action Items", badge: openTaskCount },
-                      ...(liveAssistEnabled ? [{ id: "live-assist" as const, label: "Live Assist" }] : []),
+                      {
+                        id: "tasks",
+                        label: "Action Items",
+                        icon: <ListChecks size={14} strokeWidth={1.65} aria-hidden="true" />,
+                        badge: openTaskCount,
+                      },
+                      ...(liveAssistEnabled
+                        ? [
+                            {
+                              id: "live-assist" as const,
+                              label: "Live Assist",
+                              icon: <Radio size={14} strokeWidth={1.65} aria-hidden="true" />,
+                            },
+                          ]
+                        : []),
                     ];
                     const onTabKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>, currentId: DocTabId) => {
                       if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -3410,6 +3471,9 @@ export function MeetingDetailView({
                           onClick={() => setDocTab(tab.id)}
                           onKeyDown={(event) => onTabKeyDown(event, tab.id)}
                         >
+                          <span className={styles.docTabIcon} aria-hidden="true">
+                            {tab.icon}
+                          </span>
                           <span>{tab.label}</span>
                           {tab.badge !== undefined && <span className={styles.tabBadge}>{tab.badge}</span>}
                         </button>
@@ -3556,7 +3620,7 @@ export function MeetingDetailView({
                                 >
                                   <span>{title}</span>
                                   <span className={styles.docTitleEditHint} aria-hidden="true">
-                                    <WebIcon name="edit" size={14} />
+                                    <Pencil size={14} strokeWidth={1.65} aria-hidden="true" />
                                   </span>
                                 </button>
                               ) : (
@@ -3577,7 +3641,11 @@ export function MeetingDetailView({
                               title="Copy or download full meeting notes as Markdown"
                               onClick={() => setExportMenuOpen((v) => !v)}
                             >
-                              <WebIcon name={copiedFullNotes ? "check" : "download"} size={14} />
+                              {copiedFullNotes ? (
+                                <Check size={14} strokeWidth={1.65} aria-hidden="true" />
+                              ) : (
+                                <Share size={14} strokeWidth={1.65} aria-hidden="true" />
+                              )}
                               <span>{copiedFullNotes ? "Copied" : "Export"}</span>
                             </button>
                             {exportMenuOpen && (
@@ -3592,7 +3660,7 @@ export function MeetingDetailView({
                                   className={styles.menuItem}
                                   onClick={() => void copyFullMeetingNotes()}
                                 >
-                                  <WebIcon name="copy" size={14} />
+                                  <ClipboardCopy size={14} strokeWidth={1.65} aria-hidden="true" />
                                   <span>Copy full notes (Markdown)</span>
                                 </button>
                                 <button
@@ -3601,43 +3669,46 @@ export function MeetingDetailView({
                                   className={styles.menuItem}
                                   onClick={downloadMeetingNotesMarkdown}
                                 >
-                                  <WebIcon name="download" size={14} />
+                                  <FileDown size={14} strokeWidth={1.65} aria-hidden="true" />
                                   <span>Download .md file</span>
                                 </button>
                               </div>
                             )}
                           </div>
-                          {audioFragments.length > 0 && (
-                            <button
-                              type="button"
-                              className={`${styles.ghostBtn} ${audioPlaying ? styles.ghostBtnActive : ""}`}
-                              aria-pressed={audioPlaying}
-                              onClick={() => playerRef.current?.togglePlay()}
-                            >
-                              <WebIcon name={audioPlaying ? "pause" : "play"} size={14} />
-                              <span>{audioPlaying ? "Pause audio" : "Play audio"}</span>
-                            </button>
-                          )}
                         </div>
                       </div>
 
-                      <div className={styles.docMeta} style={{ marginTop: 12 }}>
+                      <div className={styles.docMeta}>
                         <div className={styles.docMetaFacts}>
                           <span className={styles.docMetaHost}>
                             {hostIsPerson ? (
-                              <WebAvatar name={hostName} size={20} />
+                              <WebAvatar name={hostName} image={hostAvatarImage} size={20} />
+                            ) : platformLabel ? (
+                              <MeetingPlatformIcon platform={platformLabel} size={20} />
                             ) : (
-                              <WebIcon name="video" size={14} />
+                              <Video size={14} strokeWidth={1.65} aria-hidden="true" />
                             )}
-                            <span>{hostName}</span>
+                            <span className={styles.docMetaHostName}>{hostName}</span>
                           </span>
+                          {showPlatformChip && (
+                            <span className={styles.docMetaPlatform}>
+                              <MeetingPlatformIcon platform={platformLabel} size={18} />
+                              <span>{platformLabel}</span>
+                            </span>
+                          )}
                           {whenText && <span className={styles.docMetaFact}>{whenText}</span>}
-                          {durationLabel && <span className={styles.docMetaFact}>{durationLabel}</span>}
+                          {durationLabel && <span className={styles.docMetaDuration}>{durationLabel}</span>}
                         </div>
                         <div className={styles.docMetaControls}>
                           <label className={styles.langSelectWrap}>
-                            <WebIcon name="globe" size={14} />
+                            <span className={styles.langSelectIcon} aria-hidden="true">
+                              <Languages size={13} strokeWidth={1.65} aria-hidden="true" />
+                            </span>
                             <span className={styles.langSelectLabel}>Transcript:</span>
+                            <span className={styles.langSelectValue} aria-hidden="true">{languageLabel}</span>
+                            <span className={styles.langSelectChevron} aria-hidden="true">
+                              <ChevronDown size={12} strokeWidth={1.65} aria-hidden="true" />
+                            </span>
                             <select
                               aria-label="Transcript language"
                               className={styles.langSelect}
@@ -3650,9 +3721,17 @@ export function MeetingDetailView({
                             </select>
                           </label>
                           {canEditSummary && (
-                            <label className={styles.langSelectWrap}>
-                              <WebIcon name="sparkleSmall" size={14} />
+                            <label
+                              className={`${styles.langSelectWrap} ${savingMeetingType ? styles.langSelectWrapDisabled : ""}`}
+                            >
+                              <span className={`${styles.langSelectIcon} ${styles.langSelectIconAccent}`} aria-hidden="true">
+                                <LayoutTemplate size={13} strokeWidth={1.65} aria-hidden="true" />
+                              </span>
                               <span className={styles.langSelectLabel}>Template:</span>
+                              <span className={styles.langSelectValue} aria-hidden="true">{activeMeetingTypePreset.label}</span>
+                              <span className={styles.langSelectChevron} aria-hidden="true">
+                                <ChevronDown size={12} strokeWidth={1.65} aria-hidden="true" />
+                              </span>
                               <select
                                 aria-label="Meeting type preset"
                                 className={styles.langSelect}
@@ -3686,7 +3765,7 @@ export function MeetingDetailView({
                         !processingBusy && (
                           <div className={styles.templateNudgeBar} role="status">
                             <div className={styles.templateNudgeText}>
-                              <WebIcon name="sparkleSmall" size={14} />
+                              <Sparkles size={14} strokeWidth={1.65} aria-hidden="true" />
                               <span>
                                 Template updated to <strong>{templateChangedPrompt.label}</strong>. Refresh notes with this template?
                               </span>
@@ -3833,7 +3912,7 @@ export function MeetingDetailView({
                                           )
                                         }
                                       >
-                                        <WebIcon name="play" size={10} />
+                                        <Play size={10} strokeWidth={1.75} aria-hidden="true" />
                                         <span>{chapter.time || "Jump"}</span>
                                       </button>
                                     ) : (
@@ -3869,6 +3948,7 @@ export function MeetingDetailView({
                                   key={chip.key}
                                   type="button"
                                   className={styles.keywordChip}
+                                  aria-label={chip.kind === "topic" ? `#${chip.label}` : undefined}
                                   title={
                                     chip.kind === "participant"
                                       ? `Filter transcript by speaker ${chip.label}`
@@ -3902,16 +3982,19 @@ export function MeetingDetailView({
                                 >
                                   {chip.kind === "participant" ? (
                                     <>
-                                      <WebIcon name="users" size={12} />
+                                      <UserRound size={12} strokeWidth={1.65} aria-hidden="true" />
                                       <span>{chip.label}</span>
                                     </>
                                   ) : chip.kind === "doc" ? (
                                     <>
-                                      <WebIcon name="fileText" size={12} />
+                                      <FileText size={12} strokeWidth={1.65} aria-hidden="true" />
                                       <span>{chip.label}</span>
                                     </>
                                   ) : (
-                                    <span>#{chip.label}</span>
+                                    <>
+                                      <Hash size={11} strokeWidth={1.75} aria-hidden="true" />
+                                      <span>{chip.label}</span>
+                                    </>
                                   )}
                                 </button>
                               ))}

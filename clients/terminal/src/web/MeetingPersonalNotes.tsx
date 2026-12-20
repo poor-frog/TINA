@@ -3,7 +3,7 @@
  *  `metadata.tina_personal_notes` via `POST /api/meetings/{id}/annotate`, kept completely
  *  separate from AI Executive Summary so clicking Regenerate never overwrites user notes. */
 import { useEffect, useId, useRef, useState } from "react";
-import { WebIcon } from "./Icons";
+import { Check, ClipboardCopy, NotebookPen, Pencil } from "lucide-react";
 import { Markdown } from "../ui-kit/Markdown";
 import { readApiFailure } from "../surfaces/apiClient";
 import { presentMeetingActionFailure } from "../surfaces/meeting";
@@ -146,7 +146,12 @@ export function MeetingPersonalNotes({
                 className={styles.summaryActBtn}
                 onClick={() => void handleCopy()}
               >
-                {copied ? "Copied" : "Copy"}
+                {copied ? (
+                  <Check size={13} strokeWidth={1.65} aria-hidden="true" />
+                ) : (
+                  <ClipboardCopy size={13} strokeWidth={1.65} aria-hidden="true" />
+                )}
+                <span>{copied ? "Copied" : "Copy"}</span>
               </button>
             )}
             {canEdit && (
@@ -155,7 +160,12 @@ export function MeetingPersonalNotes({
                 className={styles.summaryActBtn}
                 onClick={openEditor}
               >
-                {trimmedExisting ? "Edit" : "Add notes"}
+                {trimmedExisting ? (
+                  <Pencil size={13} strokeWidth={1.65} aria-hidden="true" />
+                ) : (
+                  <NotebookPen size={13} strokeWidth={1.65} aria-hidden="true" />
+                )}
+                <span>{trimmedExisting ? "Edit" : "Add notes"}</span>
               </button>
             )}
           </div>
@@ -232,7 +242,7 @@ export function MeetingPersonalNotes({
           className={styles.personalNotesEmptyBtn}
           onClick={openEditor}
         >
-          <WebIcon name="edit" size={13} />
+          <NotebookPen size={14} strokeWidth={1.65} aria-hidden="true" />
           <span>Add private scratchpad notes (never overwritten by AI Regenerate)…</span>
         </button>
       )}

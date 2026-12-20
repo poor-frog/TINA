@@ -1,4 +1,5 @@
 "use client";
+import { useEffect, useState } from "react";
 
 const PALETTES: ReadonlyArray<[string, string]> = [
   ["#176b5b", "#338d75"],
@@ -22,6 +23,12 @@ export function WebAvatar({
   image?: string | null;
   size?: number;
 }) {
+  const [imgFailed, setImgFailed] = useState(false);
+  useEffect(() => {
+    setImgFailed(false);
+  }, [image]);
+
+  const showImage = Boolean(image && !imgFailed);
   const initials =
     name
       .split(/\s+/)
@@ -38,14 +45,19 @@ export function WebAvatar({
       style={{
         width: size,
         height: size,
-        background: image ? undefined : `linear-gradient(135deg, ${from}, ${to})`,
+        background: showImage ? undefined : `linear-gradient(135deg, ${from}, ${to})`,
         fontSize: Math.max(9, Math.round(size * 0.42)),
       }}
       aria-hidden="true"
     >
-      {image ? (
+      {showImage ? (
         // eslint-disable-next-line @next/next/no-img-element
-        <img src={image} alt="" referrerPolicy="no-referrer" />
+        <img
+          src={image!}
+          alt=""
+          referrerPolicy="no-referrer"
+          onError={() => setImgFailed(true)}
+        />
       ) : (
         initials
       )}

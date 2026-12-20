@@ -194,8 +194,8 @@ describe("Center Pane UX Polish — Items 1, 2, 3", () => {
       />,
     );
 
-    // Primary toolbar keeps Copy, Edit, Regenerate + overflow menu button
-    expect(screen.getByRole("button", { name: /^Copy$/i })).toBeTruthy();
+    // Primary toolbar keeps Edit, Regenerate + overflow menu button (Copy removed in favor of Export)
+    expect(screen.queryByRole("button", { name: /^Copy$/i })).toBeNull();
     expect(screen.getByRole("button", { name: /^Edit$/i })).toBeTruthy();
     expect(screen.getByRole("button", { name: /^Regenerate$/i })).toBeTruthy();
     expect(screen.getByRole("button", { name: "More summary actions" })).toBeTruthy();

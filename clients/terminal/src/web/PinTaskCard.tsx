@@ -14,6 +14,15 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from "react";
+import {
+  Check,
+  ChevronDown,
+  CircleCheck,
+  Ellipsis,
+  Flag,
+  Hourglass,
+  ListTodo,
+} from "lucide-react";
 import { WebAvatar } from "./Avatar";
 import styles from "./PinTaskCard.module.css";
 
@@ -132,31 +141,15 @@ function PinCheckSvg({ done }: { done: boolean }) {
 }
 
 function DefaultCardIcon() {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" aria-hidden="true">
-      <path d="M12 2.6l8.15 4.7v9.4L12 21.4l-8.15-4.7V7.3z" />
-      <circle cx="12" cy="12" r="3.4" />
-    </svg>
-  );
+  return <ListTodo strokeWidth={1.65} aria-hidden="true" />;
 }
 
 function PriorityFlagIcon() {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path className={styles.iconFill} d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z" />
-      <path d="M4 22v-7" />
-    </svg>
-  );
+  return <Flag strokeWidth={1.65} aria-hidden="true" />;
 }
 
 function StatusHourglassIcon() {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M5 22h14M5 2h14" />
-      <path className={styles.iconFill} d="M17 22v-4.17a2 2 0 0 0-.59-1.42L12 12l-4.41 4.41A2 2 0 0 0 7 17.83V22" />
-      <path className={styles.iconFill} d="M7 2v4.17a2 2 0 0 0 .59 1.42L12 12l4.41-4.41A2 2 0 0 0 17 6.17V2" />
-    </svg>
-  );
+  return <Hourglass strokeWidth={1.65} aria-hidden="true" />;
 }
 
 function PinPillSelect({
@@ -244,18 +237,11 @@ function PinPillSelect({
             {current.label}
           </span>
         </span>
-        <svg
-          viewBox="0 0 24 24"
+        <ChevronDown
           className={`${styles.chev} ${open ? styles.chevOpen : ""}`}
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2.4"
-          strokeLinecap="round"
-          strokeLinejoin="round"
+          strokeWidth={2}
           aria-hidden="true"
-        >
-          <path d="m6 9 6 6 6-6" />
-        </svg>
+        />
       </button>
 
       {open && (
@@ -284,19 +270,12 @@ function PinPillSelect({
               >
                 <span className={styles.dot} aria-hidden="true" />
                 <span className={styles.itemName}>{opt.label}</span>
-                <svg
-                  viewBox="0 0 24 24"
+                <Check
                   className={styles.tickmark}
                   data-on={active ? "true" : undefined}
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.4"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
+                  strokeWidth={2.2}
                   aria-hidden="true"
-                >
-                  <path d="m5 12.5 4.5 4.5L19 7.5" />
-                </svg>
+                />
               </button>
             );
           })}
@@ -523,11 +502,7 @@ export function PinTaskCard({
                   aria-label={`More options for ${title}`}
                   onClick={() => setOpenKey((cur) => (cur === "more" ? null : "more"))}
                 >
-                  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                    <circle cx="5" cy="12" r="1.8" />
-                    <circle cx="12" cy="12" r="1.8" />
-                    <circle cx="19" cy="12" r="1.8" />
-                  </svg>
+                  <Ellipsis strokeWidth={1.8} aria-hidden="true" />
                 </button>
                 {openKey === "more" && (
                   <div
@@ -573,20 +548,12 @@ export function PinTaskCard({
             aria-valuenow={pct}
             data-testid={testId ? `${testId}-progress` : undefined}
           >
-            <svg
-              viewBox="0 0 24 24"
+            <CircleCheck
               className={styles.progressIcon}
               data-done={allDone ? "true" : undefined}
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.75"
-              strokeLinecap="round"
-              strokeLinejoin="round"
+              strokeWidth={1.75}
               aria-hidden="true"
-            >
-              <circle cx="12" cy="12" r="9.2" />
-              <path d="m8.4 12.3 2.5 2.5 4.8-5" />
-            </svg>
+            />
             <span className={styles.count}>
               {doneCount} of {totalCount}
             </span>

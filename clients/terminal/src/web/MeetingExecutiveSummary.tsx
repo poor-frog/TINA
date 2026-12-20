@@ -5,7 +5,18 @@
  *  for richer prose/headings/tables, supports collapsible long briefs, inline edit/save via
  *  `POST /api/meetings/{id}/annotate`, Save to Wiki, Copy, and Ask Tina rewrite. */
 import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import { WebIcon } from "./Icons";
+import {
+  BookPlus,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Ellipsis,
+  Pencil,
+  Play,
+  RefreshCw,
+  Sparkles,
+  WandSparkles,
+} from "lucide-react";
 import { Markdown } from "../ui-kit/Markdown";
 import { saveReplyToKnowledge } from "./chatComposerUtils";
 import { emitWebToast } from "./lucian/webToast";
@@ -143,7 +154,6 @@ export function MeetingExecutiveSummary({
   onSummarySaved: (nextSummary: string) => void;
   onSeekSegment?: (segmentId: string) => void;
 }) {
-  const [copied, setCopied] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [editing, setEditing] = useState(false);
   const [editDraft, setEditDraft] = useState("");
@@ -158,7 +168,6 @@ export function MeetingExecutiveSummary({
   const activeMeetingIdRef = useRef(meetingId);
   activeMeetingIdRef.current = meetingId;
   const editAbortRef = useRef<AbortController | null>(null);
-  const copyTimerRef = useRef<number | null>(null);
   const wikiTimerRef = useRef<number | null>(null);
   const summaryMenuRef = useRef<HTMLDivElement | null>(null);
   const summaryMenuBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -171,7 +180,6 @@ export function MeetingExecutiveSummary({
       mountedRef.current = false;
       editAbortRef.current?.abort();
       editAbortRef.current = null;
-      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
       if (wikiTimerRef.current !== null) window.clearTimeout(wikiTimerRef.current);
     };
   }, []);
@@ -186,7 +194,6 @@ export function MeetingExecutiveSummary({
     setSavingWiki(false);
     setExpanded(false);
     setSavedWiki(false);
-    setCopied(false);
     setSummaryMenuOpen(false);
     setConfirmRegenerate(false);
   }, [meetingId]);
@@ -238,22 +245,6 @@ export function MeetingExecutiveSummary({
   const isLongMarkdown = parsed.kind === "markdown" && summaryText.length > COLLAPSED_MARKDOWN_CHARS;
   const hiddenTopicCount =
     parsed.kind === "topics" ? Math.max(0, parsed.items.length - COLLAPSED_TOPIC_LIMIT) : 0;
-
-  const handleCopy = async () => {
-    if (!summaryText) return;
-    try {
-      await navigator.clipboard.writeText(summaryText);
-      if (!mountedRef.current) return;
-      setCopied(true);
-      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = window.setTimeout(() => {
-        copyTimerRef.current = null;
-        if (mountedRef.current) setCopied(false);
-      }, 1800);
-    } catch {
-      emitWebToast({ message: "Could not copy the summary to clipboard.", tone: "error" });
-    }
-  };
 
   const handleSaveWiki = async () => {
     if (!summaryText.trim() || savingWikiRef.current) return;
@@ -435,13 +426,6 @@ export function MeetingExecutiveSummary({
         <div className={styles.summaryActions}>
           {summaryText && !editing && (
             <>
-              <button
-                type="button"
-                className={styles.summaryActBtn}
-                onClick={() => void handleCopy()}
-              >
-                {copied ? "Copied" : "Copy"}
-              </button>
               {canEdit && (
                 <button
                   type="button"
@@ -449,7 +433,8 @@ export function MeetingExecutiveSummary({
                   disabled={processingBusy}
                   onClick={openEditor}
                 >
-                  Edit
+                  <Pencil size={13} strokeWidth={1.65} aria-hidden="true" />
+                  <span>Edit</span>
                 </button>
               )}
               {phase === "post" && canEdit && canRegenerate && !meetingsOnly && (
@@ -460,7 +445,13 @@ export function MeetingExecutiveSummary({
                   title="Regenerate grounded summary, chapters, decisions, and action items from the transcript"
                   onClick={handleRegenerateClick}
                 >
-                  {processingBusy ? "Regenerating…" : "Regenerate"}
+                  <RefreshCw
+                    size={13}
+                    strokeWidth={1.65}
+                    className={processingBusy ? styles.iconSpin : undefined}
+                    aria-hidden="true"
+                  />
+                  <span>{processingBusy ? "Regenerating…" : "Regenerate"}</span>
                 </button>
               )}
               {!meetingsOnly && (
@@ -476,7 +467,7 @@ export function MeetingExecutiveSummary({
                     disabled={processingBusy}
                     onClick={() => setSummaryMenuOpen((v) => !v)}
                   >
-                    <WebIcon name="moreHorizontal" size={14} />
+                    <Ellipsis size={14} strokeWidth={1.65} aria-hidden="true" />
                   </button>
                   {summaryMenuOpen && (
                     <div
@@ -496,7 +487,7 @@ export function MeetingExecutiveSummary({
                           );
                         }}
                       >
-                        <WebIcon name="sparkleSmall" size={14} />
+                        <WandSparkles size={14} strokeWidth={1.65} aria-hidden="true" />
                         <span>Rewrite with Ask Tina</span>
                       </button>
                       <button
@@ -509,7 +500,11 @@ export function MeetingExecutiveSummary({
                           void handleSaveWiki();
                         }}
                       >
-                        <WebIcon name={savedWiki ? "check" : "bookOpen"} size={14} />
+                        {savedWiki ? (
+                          <Check size={14} strokeWidth={1.65} aria-hidden="true" />
+                        ) : (
+                          <BookPlus size={14} strokeWidth={1.65} aria-hidden="true" />
+                        )}
                         <span>{savingWiki ? "Saving…" : savedWiki ? "Saved to Wiki" : "Save to Wiki"}</span>
                       </button>
                     </div>
@@ -525,7 +520,8 @@ export function MeetingExecutiveSummary({
               disabled={processingBusy}
               onClick={onGenerateAiNotes}
             >
-              {processingBusy ? "Generating…" : "Generate AI notes"}
+              <Sparkles size={13} strokeWidth={1.65} aria-hidden="true" />
+              <span>{processingBusy ? "Generating…" : "Generate AI notes"}</span>
             </button>
           )}
         </div>
@@ -645,7 +641,7 @@ export function MeetingExecutiveSummary({
                             aria-label={`Jump to source at ${cite.time || "transcript"}`}
                             onClick={() => onSeekSegment(cite.segmentId!)}
                           >
-                            <WebIcon name="play" size={9} />
+                            <Play size={9} strokeWidth={1.75} aria-hidden="true" />
                             <span>{cite.time || "Jump"}</span>
                           </button>
                         )}
@@ -669,7 +665,7 @@ export function MeetingExecutiveSummary({
                           aria-label={`Jump to source at ${cite.time || "transcript"}`}
                           onClick={() => onSeekSegment(cite.segmentId!)}
                         >
-                          <WebIcon name="play" size={9} />
+                          <Play size={9} strokeWidth={1.75} aria-hidden="true" />
                           <span>{cite.time || "Jump"}</span>
                         </button>
                       )}
@@ -690,7 +686,11 @@ export function MeetingExecutiveSummary({
                     ? "Show less"
                     : `Show ${hiddenTopicCount} more ${hiddenTopicCount === 1 ? "topic" : "topics"}`}
                 </span>
-                <WebIcon name={expanded ? "chevronUp" : "chevronDown"} size={12} />
+                {expanded ? (
+                  <ChevronUp size={12} strokeWidth={1.65} aria-hidden="true" />
+                ) : (
+                  <ChevronDown size={12} strokeWidth={1.65} aria-hidden="true" />
+                )}
               </button>
             )}
           </div>
@@ -714,7 +714,11 @@ export function MeetingExecutiveSummary({
                 onClick={() => setExpanded((v) => !v)}
               >
                 <span>{expanded ? "Show less" : "Show full summary"}</span>
-                <WebIcon name={expanded ? "chevronUp" : "chevronDown"} size={12} />
+                {expanded ? (
+                  <ChevronUp size={12} strokeWidth={1.65} aria-hidden="true" />
+                ) : (
+                  <ChevronDown size={12} strokeWidth={1.65} aria-hidden="true" />
+                )}
               </button>
             )}
             {onSeekSegment && markdownStripCitations.length > 0 && (
@@ -728,7 +732,7 @@ export function MeetingExecutiveSummary({
                     aria-label={`Jump to source${cite.title ? ` (${cite.title})` : ""} at ${cite.time || "transcript"}`}
                     onClick={() => onSeekSegment(cite.segmentId!)}
                   >
-                    <WebIcon name="play" size={9} />
+                    <Play size={9} strokeWidth={1.75} aria-hidden="true" />
                     <span>{cite.title ? `${cite.time || "Jump"} · ${cite.title}` : cite.time || "Jump"}</span>
                   </button>
                 ))}

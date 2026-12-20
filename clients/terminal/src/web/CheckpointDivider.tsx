@@ -56,7 +56,7 @@ export function CheckpointDivider({
                 onBranchFromHere();
               }}
             >
-              <WebIcon name="plus" size={12} />
+              <WebIcon name="gitBranch" size={12} />
               <span>Branch chat from here</span>
             </button>
           )}
@@ -70,7 +70,7 @@ export function CheckpointDivider({
                 onRequestRevert(commit.trim());
               }}
             >
-              <WebIcon name="refresh" size={12} />
+              <WebIcon name="rotateCcw" size={12} />
               <span>Ask Tina to revert {shortSha}</span>
             </button>
           )}

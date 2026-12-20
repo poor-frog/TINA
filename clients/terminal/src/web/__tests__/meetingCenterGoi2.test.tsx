@@ -1,5 +1,5 @@
 /** Regression tests for Meeting Center Pane Gói 2 (UX & Information Architecture):
- *  - #9: Header audio button renders Play audio / Pause audio synced with MeetingBottomPlayer
+ *  - #9: Header keeps title actions uncluttered (no redundant Play audio button; bottom player owns playback)
  *  - #11: Executive Summary keeps source citation jump buttons in Markdown fallback mode & guards empty clear
  *  - #12: Open Questions visible on Action Items tab, drag-selection doesn't toggle task, Local only badge
  *  - #13: Chapters without start_ms/segment_id render static index instead of fake 00:00 button
@@ -159,7 +159,7 @@ describe("Meeting Center Pane Gói 2 UX & IA fixes", () => {
     expect(onToggle).toHaveBeenCalledTimes(1);
   });
 
-  it("fixes #9 & #13: syncs Play audio / Pause audio header button and avoids fake 00:00 buttons for untimestamped chapters", async () => {
+  it("fixes #9 & #13: omits redundant header Play audio button (bottom player handles playback) and avoids fake 00:00 buttons for untimestamped chapters", async () => {
     const untimestamped = buildMeetingOutlineChapters({
       durableNotes: [],
       aiChapters: [{ title: "Architecture Recap", summary: "Reviewed module boundaries without timestamp." }],
@@ -228,27 +228,12 @@ describe("Meeting Center Pane Gói 2 UX & IA fixes", () => {
       />,
     );
 
-    // #9: Header button says "Play audio" (never "Recording") and syncs to "Pause audio" when audio plays
-    const notesRegion = screen.getByRole("region", { name: "Meeting notes workspace" });
-    const playHeaderBtn = await waitFor(() => {
-      const btn = notesRegion.querySelector('button[aria-pressed="false"]');
-      if (!btn || !btn.textContent?.includes("Play audio")) throw new Error("Play audio header button not ready");
-      return btn;
+    // #9: Redundant header Play audio / Recording button is omitted; bottom audio player renders cleanly
+    await waitFor(() => {
+      expect(container.querySelector("audio")).toBeTruthy();
     });
-    expect(playHeaderBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(screen.queryByRole("button", { name: /Play audio|Pause audio/i })).toBeNull();
     expect(screen.queryByRole("button", { name: "Recording" })).toBeNull();
-
-    const audioEl = container.querySelector("audio")!;
-    fireEvent.play(audioEl);
-    await waitFor(() => {
-      const btn = notesRegion.querySelector('button[aria-pressed="true"]');
-      expect(btn?.textContent).toContain("Pause audio");
-    });
-    fireEvent.pause(audioEl);
-    await waitFor(() => {
-      const btn = notesRegion.querySelector('button[aria-pressed="false"]');
-      expect(btn?.textContent).toContain("Play audio");
-    });
 
     // #13: Chapter without timestamp renders static "01" index, NOT a clickable "00:00" button
     expect(screen.getByText("Architecture Recap")).toBeTruthy();

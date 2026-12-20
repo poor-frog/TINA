@@ -17,7 +17,6 @@
   --pt-text: var(--tw-text, #f4f4f5);
   --pt-text-2: var(--tw-text-2, #b4bcc4);
   --pt-text-3: var(--tw-text-3, #7c8794);
-  --pt-icon-fill: rgba(255, 255, 255, 0.08);
   --pt-check-ring: rgba(180, 188, 196, 0.45);
   --pt-check-fill: var(--tw-mint-bright, #34d399);
   --pt-check-tick: #0b1412;
@@ -57,7 +56,6 @@
   --pt-border-soft: rgba(15, 23, 42, 0.06);
   --pt-line: #d4d8de;
   --pt-track: #e6eaee;
-  --pt-icon-fill: #e7ecef;
   --pt-check-ring: #adb5bf;
   --pt-check-fill: #176b5b;
   --pt-check-tick: #ffffff;
@@ -506,10 +504,6 @@
   height: 15px;
   color: var(--pt-text-3);
   flex: none;
-}
-
-.iconFill {
-  fill: var(--pt-icon-fill);
 }
 
 .propValue {

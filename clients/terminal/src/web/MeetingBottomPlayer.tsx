@@ -3,7 +3,21 @@
  *  multi-fragment recording streams (`/api/recordings/{id}/master?type=audio`), with playback speed,
  *  ±10s jump, scrubber, loop region, chapter rail, download, and copy transcript. */
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState, type SyntheticEvent } from "react";
-import { WebIcon } from "./Icons";
+import {
+  Check,
+  Copy,
+  Download,
+  Gauge,
+  ListVideo,
+  Pause,
+  Play,
+  Repeat,
+  RotateCcw,
+  RotateCw,
+  Volume2,
+  VolumeX,
+  X,
+} from "lucide-react";
 import { LucianChapterRail, type ChapterRailItem } from "./lucian/LucianChapterRail";
 import { LucianAudioLoopRegion } from "./lucian/LucianAudioLoopRegion";
 import type { MeetingAudioFragment, MeetingAudioPlayerHandle, MeetingAudioPosition } from "../canvas/MeetingAudioPlayer";
@@ -533,14 +547,21 @@ export const MeetingBottomPlayer = forwardRef<
       {openDrawer && (
         <div className={styles.playerDrawer} role="region" aria-label={openDrawer === "chapters" ? "Meeting chapter rail" : "Audio loop region editor"}>
           <div className={styles.playerDrawerHead}>
-            <span>
-              {openDrawer === "chapters"
-                ? chapters.length > 0 && sentimentMarkers.length > 0
-                  ? `Chapters (${chapters.length}) · Hotspots (${sentimentMarkers.length})`
-                  : chapters.length > 0
-                    ? `Chapters (${chapters.length})`
-                    : `Sentiment Hotspots (${sentimentMarkers.length})`
-                : "Audio loop region"}
+            <span className={styles.playerDrawerTitle}>
+              {openDrawer === "chapters" ? (
+                <ListVideo size={14} strokeWidth={1.65} aria-hidden="true" />
+              ) : (
+                <Repeat size={14} strokeWidth={1.7} aria-hidden="true" />
+              )}
+              <span>
+                {openDrawer === "chapters"
+                  ? chapters.length > 0 && sentimentMarkers.length > 0
+                    ? `Chapters (${chapters.length}) · Hotspots (${sentimentMarkers.length})`
+                    : chapters.length > 0
+                      ? `Chapters (${chapters.length})`
+                      : `Sentiment Hotspots (${sentimentMarkers.length})`
+                  : "Audio loop region"}
+              </span>
             </span>
             <button
               type="button"
@@ -548,7 +569,7 @@ export const MeetingBottomPlayer = forwardRef<
               aria-label="Close audio drawer"
               onClick={() => setOpenDrawer(null)}
             >
-              <WebIcon name="close" size={14} />
+              <X size={14} strokeWidth={1.75} aria-hidden="true" />
             </button>
           </div>
           {openDrawer === "chapters" ? (
@@ -732,7 +753,8 @@ export const MeetingBottomPlayer = forwardRef<
           aria-label={`Playback speed ${speed}x`}
           title="Change playback speed"
         >
-          {speed}×
+          <Gauge size={13} strokeWidth={1.65} aria-hidden="true" />
+          <span>{speed}×</span>
         </button>
 
         <button
@@ -743,7 +765,7 @@ export const MeetingBottomPlayer = forwardRef<
           title="Rewind 10 seconds"
           onClick={() => seekVirtual(virtualTime - 10)}
         >
-          <WebIcon name="rotateCcw" size={17} />
+          <RotateCcw size={16} strokeWidth={1.7} aria-hidden="true" />
         </button>
 
         <button
@@ -755,8 +777,10 @@ export const MeetingBottomPlayer = forwardRef<
         >
           {loading && !playing ? (
             <span className={styles.playSpinner} aria-hidden="true" />
+          ) : playing ? (
+            <Pause size={15} strokeWidth={1.9} fill="currentColor" aria-hidden="true" />
           ) : (
-            <WebIcon name={playing ? "pause" : "play"} size={15} />
+            <Play size={15} strokeWidth={1.9} fill="currentColor" style={{ marginLeft: 1 }} aria-hidden="true" />
           )}
         </button>
 
@@ -768,7 +792,7 @@ export const MeetingBottomPlayer = forwardRef<
           title="Forward 10 seconds"
           onClick={() => seekVirtual(virtualTime + 10)}
         >
-          <WebIcon name="rotateCw" size={17} />
+          <RotateCw size={16} strokeWidth={1.7} aria-hidden="true" />
         </button>
 
         <button
@@ -790,7 +814,11 @@ export const MeetingBottomPlayer = forwardRef<
             }
           }}
         >
-          <WebIcon name={muted ? "volumeX" : "volume"} size={16} />
+          {muted ? (
+            <VolumeX size={16} strokeWidth={1.65} aria-hidden="true" />
+          ) : (
+            <Volume2 size={16} strokeWidth={1.65} aria-hidden="true" />
+          )}
         </button>
 
         {hasAudio ? (
@@ -801,7 +829,7 @@ export const MeetingBottomPlayer = forwardRef<
             aria-label="Download recording audio"
             title="Download recording"
           >
-            <WebIcon name="download" size={16} />
+            <Download size={16} strokeWidth={1.65} aria-hidden="true" />
           </a>
         ) : (
           <button
@@ -810,7 +838,7 @@ export const MeetingBottomPlayer = forwardRef<
             disabled
             aria-label="Download recording unavailable"
           >
-            <WebIcon name="download" size={16} />
+            <Download size={16} strokeWidth={1.65} aria-hidden="true" />
           </button>
         )}
       </div>
@@ -832,7 +860,7 @@ export const MeetingBottomPlayer = forwardRef<
             }
             onClick={() => setOpenDrawer((cur) => (cur === "chapters" ? null : "chapters"))}
           >
-            <WebIcon name="listChecks" size={16} />
+            <ListVideo size={16} strokeWidth={1.65} aria-hidden="true" />
           </button>
         )}
 
@@ -845,7 +873,7 @@ export const MeetingBottomPlayer = forwardRef<
           title={loopActive ? "Audio loop active" : "Loop audio region"}
           onClick={() => setOpenDrawer((cur) => (cur === "loop" ? null : "loop"))}
         >
-          <WebIcon name="refresh" size={15} />
+          <Repeat size={15} strokeWidth={1.7} aria-hidden="true" />
         </button>
 
         <button
@@ -855,7 +883,11 @@ export const MeetingBottomPlayer = forwardRef<
           title={copiedTranscript ? "Transcript copied" : "Copy full transcript"}
           onClick={onCopyTranscript}
         >
-          <WebIcon name={copiedTranscript ? "check" : "copy"} size={16} />
+          {copiedTranscript ? (
+            <Check size={16} strokeWidth={1.8} aria-hidden="true" />
+          ) : (
+            <Copy size={15} strokeWidth={1.65} aria-hidden="true" />
+          )}
         </button>
       </div>
     </footer>
