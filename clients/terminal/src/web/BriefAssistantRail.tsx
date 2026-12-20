@@ -9,7 +9,8 @@ import { SourcesBar } from "./SourcesBar";
 import { LucianThinkingText } from "./lucian/LucianThinkingText";
 import { LucianToolApprovalCard } from "./lucian/LucianToolApprovalCard";
 import { emitWebToast } from "./lucian/webToast";
-import { Markdown } from "../ui-kit/Markdown";
+import { ChatMarkdown } from "./openui/ChatMarkdown";
+import { openuiToMarkdown } from "./openui/openuiGuard";
 import type { ChatPhase, ChatSource, ChatUsage, ToolStepRecord } from "../surfaces/chatStream";
 import type { ToolApprovalDecision, ToolApprovalState } from "../workbench/toolApproval";
 import styles from "./meetingPrepWorkspace.module.css";
@@ -55,6 +56,7 @@ export function BriefAssistantRail({
   onResearchAttendees,
   onSuggestAgenda,
   onSubmitReply,
+  onFollowUp,
   onStop,
   onRetryPrompt,
   onApprovalDecision,
@@ -76,6 +78,7 @@ export function BriefAssistantRail({
   onResearchAttendees: () => void;
   onSuggestAgenda: () => void;
   onSubmitReply: (text: string) => void | boolean | Promise<boolean | void>;
+  onFollowUp?: (prompt: string) => void | boolean | Promise<boolean | void>;
   onStop: () => void;
   onRetryPrompt: (prompt: string, displayText?: string) => void;
   onApprovalDecision: (approvalId: string, decision: ToolApprovalDecision) => void;
@@ -108,7 +111,7 @@ export function BriefAssistantRail({
 
   const copyMessage = async (id: string, text: string) => {
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(openuiToMarkdown(text));
       setCopiedMsgId(id);
       emitWebToast("Copied response to clipboard");
       window.setTimeout(() => setCopiedMsgId((cur) => (cur === id ? null : cur)), 1800);
@@ -266,12 +269,16 @@ export function BriefAssistantRail({
 
                 {msg.text ? (
                   <div className={styles.bubbleProse}>
-                    <Markdown
+                    <ChatMarkdown
                       sources={msg.sources}
                       hideWebSourcesBlock={Boolean(msg.sources && msg.sources.length > 0) || isStreamingThis}
+                      isStreaming={isStreamingThis}
+                      interactive={!chatBusy && !readOnly && !busyAction}
+                      allowFollowUp={Boolean(onFollowUp) && idx === messages.length - 1}
+                      onFollowUp={onFollowUp}
                     >
                       {msg.text}
-                    </Markdown>
+                    </ChatMarkdown>
                     {msg.sources && msg.sources.length > 0 && <SourcesBar sources={msg.sources} compact />}
                   </div>
                 ) : isStreamingThis &&

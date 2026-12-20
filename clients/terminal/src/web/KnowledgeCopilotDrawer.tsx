@@ -57,7 +57,8 @@ import {
 } from "./askSessionPersistence";
 import { emitWebToast } from "./lucian/webToast";
 import { friendlyPageTitle } from "./knowledgeFriendly";
-import { Markdown } from "../ui-kit/Markdown";
+import { ChatMarkdown } from "./openui/ChatMarkdown";
+import { openuiToMarkdown } from "./openui/openuiGuard";
 import { stripContextBlocks } from "../surfaces/chat";
 import {
   streamChatTurn,
@@ -79,6 +80,7 @@ import styles from "./knowledgeView.module.css";
 
 const COPILOT_SLASH_IDS: readonly SlashCommandId[] = [
   "research",
+  "ui",
   "draft",
   "tasks",
   "schedule",
@@ -1097,7 +1099,7 @@ export function KnowledgeCopilotDrawer({
       const contextHeader = docPath
         ? `[Context: Space "${workspaceName}"${slug ? ` (slug: ${slug})` : ""}, open page "${docPath}"${isReadOnly ? " (view-only)" : ""}]`
         : `[Context: Space "${workspaceName}"${slug ? ` (slug: ${slug})` : ""}]`;
-      const groundedPrompt = [contextHeader, mentionCtx.contextBlock, compiled.wirePrompt]
+      const groundedPrompt = [contextHeader, compiled.wirePrompt, mentionCtx.contextBlock]
         .filter(Boolean)
         .join("\n\n");
 
@@ -1245,10 +1247,15 @@ export function KnowledgeCopilotDrawer({
     [],
   );
 
+  const handleOpenUiFollowUp = useCallback(
+    (p: string) => sendPrompt(p, { literal: true }),
+    [sendPrompt],
+  );
+
   const handleCopy = useCallback(async (msgId: string, text: string) => {
     if (!text) return;
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(openuiToMarkdown(text));
       setCopiedId(msgId);
       emitWebToast("Copied response to clipboard");
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
@@ -1558,12 +1565,16 @@ export function KnowledgeCopilotDrawer({
 
                     {m.text ? (
                       <div className={`${styles.docProse} ${styles.copilotProse}`}>
-                        <Markdown
+                        <ChatMarkdown
                           sources={m.sources}
                           hideWebSourcesBlock={Boolean(m.sources && m.sources.length > 0) || isStreamingThis}
+                          isStreaming={isStreamingThis}
+                          interactive={!busy}
+                          allowFollowUp={idx === messages.length - 1}
+                          onFollowUp={handleOpenUiFollowUp}
                         >
                           {m.text}
-                        </Markdown>
+                        </ChatMarkdown>
                         {m.sources && m.sources.length > 0 && <SourcesBar sources={m.sources} compact />}
                       </div>
                     ) : isStreamingThis &&

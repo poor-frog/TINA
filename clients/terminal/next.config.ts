@@ -14,6 +14,9 @@ import path from "path";
  */
 const TINA_API_URL = process.env.TINA_API_URL;
 
+const DEVTOOLS_STUB_REL = "./src/web/openui/devtoolsStub.ts";
+const DEVTOOLS_STUB_ABS = path.resolve(__dirname, "src/web/openui/devtoolsStub.ts");
+
 const nextConfig: NextConfig = {
   ...(process.env.BUILD_STANDALONE === "1" ? { output: "standalone" } : {}),
   serverExternalPackages: [
@@ -23,7 +26,20 @@ const nextConfig: NextConfig = {
     "graphql-yoga",
     "type-graphql",
   ],
-  turbopack: { root: path.resolve(__dirname) },
+  turbopack: {
+    root: path.resolve(__dirname),
+    resolveAlias: {
+      "@openuidev/devtools": DEVTOOLS_STUB_REL,
+    },
+  },
+  webpack(config) {
+    config.resolve = config.resolve ?? {};
+    config.resolve.alias = {
+      ...(config.resolve.alias ?? {}),
+      "@openuidev/devtools": DEVTOOLS_STUB_ABS,
+    };
+    return config;
+  },
   async rewrites() {
     return TINA_API_URL
       ? [

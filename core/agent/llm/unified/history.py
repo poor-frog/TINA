@@ -17,6 +17,7 @@ import time
 from typing import Any, Optional
 from uuid import uuid4
 
+from llm.openui_prompt import compact_openui_for_history
 from llm.unified.types import CanonicalMessage, ThinkingPart, ToolCallPart, ToolResultPart, TurnStep
 
 SESSION_ID_RE = re.compile(r"unified-[a-f0-9]{32}")
@@ -261,7 +262,7 @@ def load_session(chat_root: Path, session_id: str) -> tuple[list[CanonicalMessag
                         _parse_tool_calls_list(st.get("tool_calls")),
                         _parse_tool_results_list(st.get("tool_results")),
                     )
-                    st_text = str(st.get("text") or "")
+                    st_text = compact_openui_for_history(str(st.get("text") or ""))
                     if st_text or st_calls or st_thinking:
                         current_turn.append(CanonicalMessage(
                             role="assistant",
@@ -286,7 +287,7 @@ def load_session(chat_root: Path, session_id: str) -> tuple[list[CanonicalMessag
                     _parse_tool_calls_list(record.get("tool_calls")),
                     _parse_tool_results_list(record.get("tool_results")),
                 )
-                agent_text = str(record.get("text") or "")
+                agent_text = compact_openui_for_history(str(record.get("text") or ""))
                 if t_calls and t_results:
                     current_turn.append(CanonicalMessage(
                         role="assistant",

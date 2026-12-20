@@ -1420,10 +1420,34 @@ export function MeetingPrepWorkspace({
     }
   };
 
+  const handleBriefFollowUp = useCallback(
+    async (prompt: string): Promise<boolean> => {
+      const clean = prompt.trim();
+      if (!clean || chatBusy || readOnly || busyAction) return false;
+      await sendBriefPrompt(clean, { displayText: clean });
+      return true;
+    },
+    [busyAction, chatBusy, readOnly, sendBriefPrompt],
+  );
+
   const submitBriefReply = useCallback(
     async (rawInput: string): Promise<boolean> => {
       const userText = rawInput.trim();
       if (!userText || chatBusy || readOnly || submittingBriefReplyRef.current) return false;
+      if (/^\/ui(?:\s|$)/i.test(userText)) {
+        const rest = userText.replace(/^\/ui\b/i, "").trim();
+        if (!rest) {
+          emitWebToast({ message: "Add a topic after /ui (e.g. /ui meeting brief overview).", tone: "error" });
+          return false;
+        }
+        submittingBriefReplyRef.current = true;
+        try {
+          await sendBriefPrompt(userText, { displayText: userText });
+          return true;
+        } finally {
+          submittingBriefReplyRef.current = false;
+        }
+      }
       submittingBriefReplyRef.current = true;
       try {
         const targetMeetingId = meeting.id;
@@ -2358,7 +2382,8 @@ export function MeetingPrepWorkspace({
               { displayText: "Suggest a focused agenda" },
             )
           }
-          onSubmitReply={(text) => void submitBriefReply(text)}
+          onSubmitReply={submitBriefReply}
+          onFollowUp={handleBriefFollowUp}
           onStop={() => stopBriefStream(prepScope)}
           onRetryPrompt={(prompt, displayText) => void sendBriefPrompt(prompt, { displayText })}
           onApprovalDecision={(id, decision) => void respondToApproval(id, decision)}

@@ -4,6 +4,7 @@
 import type { MeetingMock } from "../surfaces/meetingModel";
 import { presentError, readApiFailure } from "../surfaces/apiClient";
 import { saveWorkspaceDocument } from "../surfaces/workspaceApi";
+import { openuiToMarkdown } from "./openui/openuiGuard";
 import type { MentionTarget } from "./lucian/LucianMentionPicker";
 
 export const COMPOSER_ATTACHMENT_ACCEPT = [
@@ -368,7 +369,7 @@ export async function saveReplyToKnowledge(opts: {
   titleHint?: string;
   slug?: string;
 }): Promise<{ path: string }> {
-  const cleanReply = opts.replyText.trim();
+  const cleanReply = openuiToMarkdown(opts.replyText).trim();
   if (!cleanReply) {
     throw new Error("No Tina response to save yet.");
   }

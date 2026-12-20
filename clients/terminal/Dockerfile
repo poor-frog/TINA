@@ -29,7 +29,8 @@ RUN npm run pack:unpacked
 FROM node:22-slim AS build
 WORKDIR /app/clients/terminal
 ENV SCARF_ANALYTICS=false \
-    COPILOTKIT_TELEMETRY_DISABLED=true
+    COPILOTKIT_TELEMETRY_DISABLED=true \
+    OPENUI_TELEMETRY_DISABLED=1
 COPY clients/terminal/package.json clients/terminal/package-lock.json ./
 RUN npm ci
 COPY clients/terminal/. .
@@ -66,7 +67,8 @@ RUN npm run build
 FROM node:22-slim AS deps-prod
 WORKDIR /app/clients/terminal
 ENV SCARF_ANALYTICS=false \
-    COPILOTKIT_TELEMETRY_DISABLED=true
+    COPILOTKIT_TELEMETRY_DISABLED=true \
+    OPENUI_TELEMETRY_DISABLED=1
 COPY clients/terminal/package.json clients/terminal/package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=build /app/clients/terminal/node_modules/typescript ./node_modules/typescript
@@ -87,6 +89,7 @@ ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     SCARF_ANALYTICS=false \
     COPILOTKIT_TELEMETRY_DISABLED=true \
+    OPENUI_TELEMETRY_DISABLED=1 \
     NEXT_PUBLIC_TERMINAL_MODE=$NEXT_PUBLIC_TERMINAL_MODE \
     NEXT_PUBLIC_HIDE_MODEL_SETTINGS=$NEXT_PUBLIC_HIDE_MODEL_SETTINGS
 WORKDIR /app/clients/terminal

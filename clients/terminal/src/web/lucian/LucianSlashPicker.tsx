@@ -9,6 +9,7 @@ import { normalizeSearchText } from "./LucianMentionPicker";
 export type SlashCommandId =
   | "research"
   | "council"
+  | "ui"
   | "routine"
   | "recap"
   | "prep"
@@ -54,6 +55,15 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     insertTemplate: "/council ",
     keywords: ["hoi dong", "phan bien", "debate", "tradeoff", "architect", "critic", "swarm"],
     badge: "Multi",
+  },
+  {
+    id: "ui",
+    command: "/ui",
+    label: "Interactive UI view",
+    description: "Compose a live interactive dashboard, tabs, timeline, or filterable table from your data",
+    insertTemplate: "/ui ",
+    keywords: ["dashboard", "interactive", "tuong tac", "truc quan", "tabs", "timeline", "bang", "bieu do", "openui"],
+    badge: "UI",
   },
   {
     id: "routine",
@@ -232,6 +242,16 @@ export function compileSlashPrompt(
       return {
         kind: "error",
         message: "Add a decision or topic after /council, e.g. /council Compare ECS Fargate vs Lambda for workers.",
+      };
+    }
+    return { kind: "prompt", wirePrompt: trimmed, displayPrompt: trimmed, research: false };
+  }
+
+  if (cmd === "ui") {
+    if (!rest) {
+      return {
+        kind: "error",
+        message: "Add a topic after /ui, e.g. /ui Weekly workspace dashboard with open tasks and recent meetings.",
       };
     }
     return { kind: "prompt", wirePrompt: trimmed, displayPrompt: trimmed, research: false };
@@ -419,7 +439,7 @@ export function LucianSlashTriggerButton({
       aria-label="Slash commands"
       aria-haspopup="listbox"
       aria-expanded={expanded}
-      title="Slash commands (/research, /routine, /recap, /prep, /tasks, /draft…)"
+      title="Slash commands (/ui, /research, /council, /routine, /recap, /prep, /tasks, /draft…)"
       disabled={disabled}
       onPointerDown={(e) => e.preventDefault()}
       onMouseDown={(e) => e.preventDefault()}

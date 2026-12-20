@@ -132,41 +132,74 @@ function KpiSparkline({ values, tone }: { values: number[]; tone?: UiVizKpiPaylo
 }
 
 /** 1. KPI Metrics Grid Card (`render_kpi`). */
-export function KpiGridCard({ payload }: { payload: UiVizKpiPayload }) {
+export function KpiGridCard({
+  payload,
+  embedded = false,
+  hideHeader = false,
+  itemTones,
+}: {
+  payload: UiVizKpiPayload;
+  embedded?: boolean;
+  hideHeader?: boolean;
+  itemTones?: Array<"default" | "accent" | "info" | "warn" | "danger" | "positive" | "negative" | "neutral" | undefined>;
+}) {
   return (
-    <section className={styles.card} aria-label={payload.title}>
-      <header className={styles.header}>
-        <span className={styles.headerTitle}>
-          <span className={styles.headerIcon} aria-hidden="true">
-            <WebIcon name="chart" size={12} />
+    <section
+      className={styles.card}
+      style={embedded ? { boxShadow: "none", borderRadius: 10 } : undefined}
+      aria-label={payload.title}
+    >
+      {!hideHeader && (
+        <header className={styles.header}>
+          <span className={styles.headerTitle}>
+            <span className={styles.headerIcon} aria-hidden="true">
+              <WebIcon name="chart" size={12} />
+            </span>
+            <span className={styles.vizHeaderStack}>
+              <span className={styles.truncate}>{payload.title}</span>
+              {payload.subtitle && (
+                <span className={styles.vizSubtitle} title={payload.subtitle}>
+                  {payload.subtitle}
+                </span>
+              )}
+            </span>
           </span>
-          <span className={styles.vizHeaderStack}>
-            <span className={styles.truncate}>{payload.title}</span>
-            {payload.subtitle && (
-              <span className={styles.vizSubtitle} title={payload.subtitle}>
-                {payload.subtitle}
-              </span>
-            )}
-          </span>
-        </span>
-        <span className={styles.badge}>{payload.items.length}</span>
-      </header>
+          <span className={styles.badge}>{payload.items.length}</span>
+        </header>
+      )}
       <div className={styles.kpiGrid}>
         {payload.items.map((item, idx) => {
+          const rawTone = itemTones?.[idx] ?? item.tone;
           const badgeTone =
-            item.tone === "positive"
-              ? styles.badge
-              : item.tone === "negative"
-                ? `${styles.badge} ${styles.badgeDanger}`
-                : item.tone === "warn"
-                  ? `${styles.badge} ${styles.badgeWarn}`
-                  : `${styles.badge} ${styles.badgeMuted}`;
+            rawTone === "info"
+              ? `${styles.badge} ${styles.badgeInfo}`
+              : rawTone === "positive" || rawTone === "accent"
+                ? styles.badge
+                : rawTone === "negative" || rawTone === "danger"
+                  ? `${styles.badge} ${styles.badgeDanger}`
+                  : rawTone === "warn"
+                    ? `${styles.badge} ${styles.badgeWarn}`
+                    : `${styles.badge} ${styles.badgeMuted}`;
+          const valueAccent =
+            !item.delta && !item.trend
+              ? rawTone === "info"
+                ? "var(--gc-info, var(--blue))"
+                : rawTone === "positive" || rawTone === "accent"
+                  ? "var(--gc-accent-strong)"
+                  : rawTone === "negative" || rawTone === "danger"
+                    ? "var(--gc-danger)"
+                    : rawTone === "warn"
+                      ? "var(--gc-warn)"
+                      : undefined
+              : undefined;
           const trendGlyph = item.trend === "up" ? "↑" : item.trend === "down" ? "↓" : item.trend === "flat" ? "→" : "";
           return (
             <div key={`${item.label}-${idx}`} className={styles.kpiTile}>
               <span className={styles.kpiLabel}>{item.label}</span>
               <div className={styles.kpiValueRow}>
-                <span className={styles.kpiValue}>{item.value}</span>
+                <span className={styles.kpiValue} style={valueAccent ? { color: valueAccent } : undefined}>
+                  {item.value}
+                </span>
                 {item.sparkline && item.sparkline.length >= 2 && (
                   <KpiSparkline values={item.sparkline} tone={item.tone} />
                 )}
@@ -419,7 +452,15 @@ export function ComparisonTableCard({ payload }: { payload: UiVizTablePayload })
 }
 
 /** 3. Pure SVG Chart Card (`render_chart`: bar, horizontal_bar, line, donut). */
-export function ChartCard({ payload }: { payload: UiVizChartPayload }) {
+export function ChartCard({
+  payload,
+  embedded = false,
+  pointTones,
+}: {
+  payload: UiVizChartPayload;
+  embedded?: boolean;
+  pointTones?: Array<UiVizChartTone | undefined>;
+}) {
   const [viewMode, setViewMode] = useState<"chart" | "data">("chart");
   const [hiddenSeries, setHiddenSeries] = useState<Record<number, boolean>>({});
   const [activeIdx, setActiveIdx] = useState<number | null>(null);
@@ -472,7 +513,7 @@ export function ChartCard({ payload }: { payload: UiVizChartPayload }) {
           pct,
           dash: Math.max(0, dash - (nonZeroCount > 1 && dash > 2 ? 1.8 : 0)),
           offset,
-          color: toneColor(undefined, idx),
+          color: toneColor(pointTones?.[idx], idx),
         };
         offset += dash;
         return slice;
@@ -613,13 +654,17 @@ export function ChartCard({ payload }: { payload: UiVizChartPayload }) {
                       );
                     }
                     const pct = Math.min(100, Math.max(2, (val / maxPos) * 100));
+                    const barColor =
+                      activeSeries.length === 1 && pointTones?.[cIdx]
+                        ? toneColor(pointTones[cIdx], cIdx)
+                        : s.color;
                     return (
                       <div key={s.origIdx} className={styles.hbarTrack}>
                         <div
                           className={styles.hbarFill}
                           style={{
                             transform: `translateX(${(val === 0 ? 0 : pct) - 100}%)`,
-                            background: s.color,
+                            background: barColor,
                           }}
                         />
                       </div>
@@ -769,6 +814,10 @@ export function ChartCard({ payload }: { payload: UiVizChartPayload }) {
                 const top = Math.min(yVal, zeroY);
                 const h = Math.max(v === 0 ? 1 : 2, Math.abs(zeroY - yVal));
                 const x = groupStart + sPos * (barW + barGap);
+                const barFill =
+                  activeSeries.length === 1 && pointTones?.[cIdx]
+                    ? toneColor(pointTones[cIdx], cIdx)
+                    : s.color;
                 return (
                   <rect
                     key={s.origIdx}
@@ -777,7 +826,7 @@ export function ChartCard({ payload }: { payload: UiVizChartPayload }) {
                     width={barW}
                     height={h}
                     rx={3}
-                    fill={s.color}
+                    fill={barFill}
                     fillOpacity={activeIdx === null || activeIdx === cIdx ? 0.92 : 0.45}
                     className={styles.chartInteractive}
                     tabIndex={0}
@@ -805,7 +854,11 @@ export function ChartCard({ payload }: { payload: UiVizChartPayload }) {
   };
 
   return (
-    <section className={styles.card} aria-label={payload.title}>
+    <section
+      className={styles.card}
+      style={embedded ? { boxShadow: "none", borderRadius: 10 } : undefined}
+      aria-label={payload.title}
+    >
       <header className={styles.header}>
         <span className={styles.headerTitle}>
           <span className={styles.headerIcon} aria-hidden="true">

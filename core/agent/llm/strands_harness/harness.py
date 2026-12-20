@@ -36,6 +36,11 @@ from strands.types.exceptions import (
 from llm.citations import render_citations, safe_web_source
 from llm.errors import LLMAuthError, LLMConfigError, LLMError, emit_provider_fallback_marker
 from llm.http_client import StreamingSecretRedactor, redact_secrets, redact_value, runtime_env_secrets
+from llm.openui_prompt import (
+    has_untrusted_context_markers,
+    sanitize_openui_followup_actions,
+    should_enable_openui,
+)
 from llm.ports import harness_turn_timeout_sec
 from llm.strands_harness.context import (
     RETRIEVAL_TOOL_NAME,
@@ -293,11 +298,16 @@ class StrandsWorkspaceHarness:
 
         persist_root = chat_root or resumed_root
         session_persisted = bool(session and not voice_sandbox)
-        write_intent_text = "" if voice_sandbox else split_prompt(prompt)[2]
-        if not voice_sandbox and parse_research_request(prompt) is not None:
+        turn_context_raw, raw_user_text, raw_write_intent = split_prompt(prompt)
+        has_prompt_sentinel = bool(raw_write_intent)
+        write_intent_text = "" if voice_sandbox else raw_write_intent
+        initial_research_spec = None if voice_sandbox else parse_research_request(prompt)
+        if not voice_sandbox and initial_research_spec is not None:
             # Server-injected `/research` block (strictly before CONTEXT_SENTINEL) explicitly authorizes
             # saving one research note; in research_graph mode, note_writer is further locked to that 1 path.
             write_intent_text = f"{write_intent_text}\nSave research note to wiki".strip()
+        persisted_user_text = raw_user_text or prompt.strip()
+        folded_untrusted_context = has_untrusted_context_markers(turn_context_raw)
 
         def _error_session_id() -> Optional[str]:
             return sid if session_persisted else None
@@ -383,20 +393,6 @@ class StrandsWorkspaceHarness:
             )))
             configure_strands_telemetry(custom_exporter=self._span_exporter, secrets=all_secrets)
 
-            all_tool_names = [
-                *router.tool_names,
-                *(t.tool_name for t in (mcp_bridge.tools if mcp_bridge is not None else ())),
-            ]
-            system_blocks, effective_user, _wi, prefers_vi = build_turn_prompts(
-                work,
-                prompt,
-                mounts=router.mounts,
-                tool_names=all_tool_names,
-                has_reach=router.has_reach,
-                read_only=router.read_only,
-                voice_sandbox=voice_sandbox,
-            )
-
             timeout_sec = harness_turn_timeout_sec(300.0)
             deadline = (time.monotonic() + timeout_sec) if timeout_sec > 0 else (time.monotonic() + 3600.0)
             sub_cfg = resolve_subagent_config(cfg)
@@ -423,10 +419,12 @@ class StrandsWorkspaceHarness:
                     track_context_tokens=False,
                 )
 
+            # Resolve topology BEFORE OpenUI routing so `/council`, `/research`, and forced swarm
+            # topologies never receive OpenUI grammar, and stripping `/ui` can never hijack topology.
             with attach_span_exporter(self._span_exporter):
                 routing_decision = select_topology_with_decision(
                     raw_prompt=prompt,
-                    effective_user=effective_user,
+                    effective_user=persisted_user_text,
                     router=router,
                     voice_sandbox=voice_sandbox,
                     output_schema=output_schema,
@@ -441,6 +439,35 @@ class StrandsWorkspaceHarness:
             )
             if topology == "research_graph" and research_spec is None:
                 topology = "single"
+
+            openui_input_text = raw_write_intent if has_prompt_sentinel else raw_user_text
+            openui_mode = (
+                "off"
+                if topology in ("research_graph", "swarm")
+                else should_enable_openui(
+                    openui_input_text,
+                    interactive=router.is_interactive,
+                    voice_sandbox=voice_sandbox,
+                    output_schema=output_schema,
+                    allow_auto=has_prompt_sentinel,
+                )
+            )
+            effective_initial_taint = initial_taint or folded_untrusted_context
+            all_tool_names = [
+                *router.tool_names,
+                *(t.tool_name for t in (mcp_bridge.tools if mcp_bridge is not None else ())),
+            ]
+            system_blocks, effective_user, _wi, prefers_vi = build_turn_prompts(
+                work,
+                prompt,
+                mounts=router.mounts,
+                tool_names=all_tool_names,
+                has_reach=router.has_reach,
+                read_only=router.read_only,
+                voice_sandbox=voice_sandbox,
+                openui_mode=openui_mode,
+                openui_allow_followup=not effective_initial_taint,
+            )
 
             multiagent_steps = max(MAX_TOOL_STEPS, 28) if topology != "single" else MAX_TOOL_STEPS
             multiagent_token_cap = resolve_multiagent_max_tokens() if topology != "single" else 0
@@ -1037,6 +1064,8 @@ class StrandsWorkspaceHarness:
             final_reply = redact_secrets(final_reply, all_secrets)
             if output_schema is None:
                 final_reply = sanitize_assistant_markdown(final_reply)
+                if effective_initial_taint or router.external_taint:
+                    final_reply = sanitize_openui_followup_actions(final_reply)
             if redacted_sources and output_schema is None:
                 rendered = render_citations(final_reply, redacted_sources)
                 if rendered != final_reply:
@@ -1111,9 +1140,14 @@ class StrandsWorkspaceHarness:
                             tr for tr in st.tool_results
                             if tr.name != RETRIEVAL_TOOL_NAME and tr.call_id not in excluded_call_ids
                         )
-                        if st.text or st.thinking or kept_calls or kept_results:
+                        st_text = (
+                            sanitize_openui_followup_actions(st.text)
+                            if (output_schema is None and (effective_initial_taint or router.external_taint))
+                            else st.text
+                        )
+                        if st_text or st.thinking or kept_calls or kept_results:
                             filtered_steps.append(TurnStep(
-                                text=st.text,
+                                text=st_text,
                                 thinking=st.thinking,
                                 tool_calls=kept_calls,
                                 tool_results=kept_results,
@@ -1126,7 +1160,7 @@ class StrandsWorkspaceHarness:
                 append_turn(
                     chat_root,
                     sid,
-                    user_text=redact_secrets(effective_user, all_secrets),
+                    user_text=redact_secrets(persisted_user_text, all_secrets),
                     agent_text=final_reply,
                     provider=cfg.provider_label,
                     dialect=cfg.dialect,

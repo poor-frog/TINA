@@ -33,8 +33,16 @@ from llm.http_client import (
     compact_and_redact_tool_args,
     redact_secrets,
     redact_value,
+    runtime_env_secrets,
+)
+from llm.openui_prompt import (
+    has_untrusted_context_markers,
+    is_research_or_council_prompt,
+    sanitize_openui_followup_actions,
+    should_enable_openui,
 )
 from llm.ports import harness_turn_timeout_sec, schema_system
+from llm.ui_payloads import project_tool_ui_data
 from llm.unified.history import (
     append_turn,
     load_session,
@@ -247,7 +255,11 @@ class UnifiedWorkspaceHarness:
 
         persist_root = chat_root or resumed_root
         session_persisted = bool(session and not voice_sandbox)
-        write_intent_text = "" if voice_sandbox else split_prompt(prompt)[2]
+        turn_context_raw, raw_user_text, raw_write_intent = split_prompt(prompt)
+        has_prompt_sentinel = bool(raw_write_intent)
+        write_intent_text = "" if voice_sandbox else raw_write_intent
+        persisted_user_text = raw_user_text or prompt.strip()
+        folded_untrusted_context = has_untrusted_context_markers(turn_context_raw)
 
         router: Optional[ToolRouter] = None
         all_secrets = cfg.secrets
@@ -274,10 +286,20 @@ class UnifiedWorkspaceHarness:
                 secrets=cfg.secrets,
                 http_transport=self._http_transport,
             )
-            from llm.http_client import runtime_env_secrets
-            from llm.ui_payloads import project_tool_ui_data
-
             all_secrets = tuple(dict.fromkeys((*cfg.secrets, *router.all_secrets, *runtime_env_secrets())))
+            openui_input_text = raw_write_intent if has_prompt_sentinel else raw_user_text
+            openui_mode = (
+                "off"
+                if is_research_or_council_prompt(prompt, openui_input_text)
+                else should_enable_openui(
+                    openui_input_text,
+                    interactive=router.is_interactive,
+                    voice_sandbox=voice_sandbox,
+                    output_schema=output_schema,
+                    allow_auto=has_prompt_sentinel,
+                )
+            )
+            effective_initial_taint = initial_taint or folded_untrusted_context
 
             system_blocks, effective_user, _wi, prefers_vi = build_turn_prompts(
                 work,
@@ -287,6 +309,8 @@ class UnifiedWorkspaceHarness:
                 has_reach=router.has_reach,
                 read_only=router.read_only,
                 voice_sandbox=voice_sandbox,
+                openui_mode=openui_mode,
+                openui_allow_followup=not effective_initial_taint,
             )
             messages: list[CanonicalMessage] = [*prior_messages, CanonicalMessage(role="user", text=effective_user)]
 
@@ -812,6 +836,8 @@ class UnifiedWorkspaceHarness:
             final_reply = redact_secrets(final_reply, all_secrets)
             if output_schema is None:
                 final_reply = sanitize_assistant_markdown(final_reply)
+                if effective_initial_taint or router.external_taint:
+                    final_reply = sanitize_openui_followup_actions(final_reply)
 
             if redacted_sources and output_schema is None:
                 rendered = render_citations(final_reply, redacted_sources)
@@ -832,15 +858,28 @@ class UnifiedWorkspaceHarness:
                 usage_out["context_tokens"] = last_step_context_tokens
 
             if not voice_sandbox and chat_root is not None and sid is not None:
+                steps_for_persist = [
+                    TurnStep(
+                        text=(
+                            sanitize_openui_followup_actions(st.text)
+                            if (output_schema is None and (effective_initial_taint or router.external_taint))
+                            else st.text
+                        ),
+                        thinking=st.thinking,
+                        tool_calls=st.tool_calls,
+                        tool_results=st.tool_results,
+                    )
+                    for st in turn_steps
+                ]
                 redacted_steps = _redact_steps(
-                    turn_steps,
+                    steps_for_persist,
                     all_secrets,
                     sanitize_markdown=(output_schema is None),
                 )
                 append_turn(
                     chat_root,
                     sid,
-                    user_text=redact_secrets(effective_user, all_secrets),
+                    user_text=redact_secrets(persisted_user_text, all_secrets),
                     agent_text=final_reply,
                     provider=cfg.provider_label,
                     dialect=cfg.dialect,

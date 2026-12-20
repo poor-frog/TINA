@@ -520,13 +520,36 @@ function stripInlineHallucinatedHtml(segment: string): string {
   return out.replace(STANDALONE_BR_LINE_RE, "");
 }
 
-/** Defense-in-depth sanitizer: removes LLM-hallucinated raw HTML controls
- *  (`<button onclick="TINA.open_ui(...)">`, `<script>`, standalone `<br>` lines)
+interface FenceOpen {
+  char: "`" | "~";
+  length: number;
+  info: string;
+}
+
+/** CommonMark-compliant opening code fence matcher (3+ backticks or 3+ tildes; rejects inline backticks in info string). */
+function matchOpeningFence(line: string): FenceOpen | null {
+  const m = /^[ \t]{0,3}(`{3,}|~{3,})([^\r\n]*)$/.exec(line);
+  if (!m) return null;
+  const marker = m[1];
+  const info = m[2] ?? "";
+  const char = marker[0] as "`" | "~";
+  if (char === "`" && info.includes("`")) return null;
+  return { char, length: marker.length, info };
+}
+
+/** CommonMark-compliant closing code fence matcher (same char, >= opening length, optional trailing whitespace only). */
+function isClosingFence(line: string, open: FenceOpen): boolean {
+  const m = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+  if (!m) return false;
+  return m[1][0] === open.char && m[1].length >= open.length;
+}
+
+/** Strip raw HTML tags and hallucinated pseudo-code UI calls emitted by weaker LLMs
  *  outside fenced code blocks and inline backtick code spans. */
 export function stripHallucinatedHtmlUi(raw: string): string {
   if (!raw || !raw.includes("<")) return raw;
   const rawLines = raw.replace(/\r\n/g, "\n").split("\n");
-  let inFence = false;
+  let activeFence: FenceOpen | null = null;
   let proseBuf: string[] = [];
   const out: string[] = [];
   const flushProse = () => {
@@ -536,21 +559,20 @@ export function stripHallucinatedHtmlUi(raw: string): string {
     }
   };
   for (const ln of rawLines) {
-    if (/^\s*```/.test(ln)) {
-      if (!inFence) {
+    if (!activeFence) {
+      const opened = matchOpeningFence(ln);
+      if (opened) {
         flushProse();
-        inFence = true;
+        activeFence = opened;
         out.push(ln);
-      } else {
-        out.push(ln);
-        inFence = false;
+        continue;
       }
-      continue;
-    }
-    if (inFence) {
-      out.push(ln);
-    } else {
       proseBuf.push(ln);
+    } else {
+      out.push(ln);
+      if (isClosingFence(ln, activeFence)) {
+        activeFence = null;
+      }
     }
   }
   flushProse();
@@ -562,30 +584,46 @@ export function stripHallucinatedHtmlUi(raw: string): string {
     .trim();
 }
 
+export interface MarkdownCodeBlockInfo {
+  lang: string;
+  code: string;
+  closed: boolean;
+  index: number;
+}
+
 // ── block parser: split lines into headings, lists, code fences, quotes, rules, paras ──
 export const Markdown = memo(function Markdown({
   children,
   style,
   sources,
   hideWebSourcesBlock = false,
+  renderCodeBlock,
 }: {
   children: string;
   style?: React.CSSProperties;
   sources?: InlineCitationSource[];
   hideWebSourcesBlock?: boolean;
+  renderCodeBlock?: (block: MarkdownCodeBlockInfo) => ReactNode | null;
 }): ReactNode {
   const src = stripHallucinatedHtmlUi(children ?? "");
   const lines = src.replace(/\r\n/g, "\n").split("\n");
   let effectiveSources: InlineCitationSource[] | undefined = sources && sources.length > 0 ? sources : undefined;
   if (!effectiveSources) {
     const extracted: InlineCitationSource[] = [];
-    let inFence = false;
+    let activeFence: FenceOpen | null = null;
     for (let scan = 0; scan < lines.length; scan += 1) {
-      if (/^\s*```/.test(lines[scan])) {
-        inFence = !inFence;
+      if (!activeFence) {
+        const opened = matchOpeningFence(lines[scan]);
+        if (opened) {
+          activeFence = opened;
+          continue;
+        }
+      } else {
+        if (isClosingFence(lines[scan], activeFence)) {
+          activeFence = null;
+        }
         continue;
       }
-      if (inFence) continue;
       const wb = matchWebSourcesBlock(lines, scan);
       if (wb) {
         for (const item of wb.items) {
@@ -600,19 +638,30 @@ export const Markdown = memo(function Markdown({
   const blocks: ReactNode[] = [];
   let i = 0;
   let key = 0;
+  let codeBlockIdx = 0;
 
   while (i < lines.length) {
     const line = lines[i];
 
-    // fenced code block ```
-    const fence = line.match(/^\s*```(.*)$/);
+    // fenced code block (``` or ~~~, CommonMark-compliant)
+    const fence = matchOpeningFence(line);
     if (fence) {
-      const lang = fence[1] ?? "";
+      const lang = fence.info;
       const buf: string[] = [];
       i++;
-      while (i < lines.length && !/^\s*```/.test(lines[i])) { buf.push(lines[i]); i++; }
-      i++; // closing fence
-      blocks.push(<CodeBlock key={key++} lang={lang} code={buf.join("\n")} />);
+      while (i < lines.length && !isClosingFence(lines[i], fence)) { buf.push(lines[i]); i++; }
+      const closed = i < lines.length;
+      if (closed) i++; // closing fence
+      const code = buf.join("\n");
+      const blockIdx = codeBlockIdx++;
+      const custom = renderCodeBlock ? renderCodeBlock({ lang, code, closed, index: blockIdx }) : null;
+      blocks.push(
+        custom !== null && custom !== undefined ? (
+          <Fragment key={key++}>{custom}</Fragment>
+        ) : (
+          <CodeBlock key={key++} lang={lang} code={code} />
+        ),
+      );
       continue;
     }
 
@@ -754,7 +803,7 @@ export const Markdown = memo(function Markdown({
 
     // paragraph — gather consecutive plain lines until a blank or a block starter
     const para: string[] = [];
-    while (i < lines.length && !/^\s*$/.test(lines[i]) && !/^\s*```/.test(lines[i]) && !/^(#{1,4})\s+/.test(lines[i]) && !/^\s*>/.test(lines[i]) && !/^\s*[-*]\s+/.test(lines[i]) && !/^\s*\d+[.)]\s+/.test(lines[i]) && !/^\s*([-*_])(\s*\1){2,}\s*$/.test(lines[i]) && !CARD_BLOCK_START.test(lines[i]) && !tableStart(lines, i) && !matchWebSourcesBlock(lines, i)) {
+    while (i < lines.length && !/^\s*$/.test(lines[i]) && !matchOpeningFence(lines[i]) && !/^(#{1,4})\s+/.test(lines[i]) && !/^\s*>/.test(lines[i]) && !/^\s*[-*]\s+/.test(lines[i]) && !/^\s*\d+[.)]\s+/.test(lines[i]) && !/^\s*([-*_])(\s*\1){2,}\s*$/.test(lines[i]) && !CARD_BLOCK_START.test(lines[i]) && !tableStart(lines, i) && !matchWebSourcesBlock(lines, i)) {
       para.push(lines[i]); i++;
     }
     blocks.push(

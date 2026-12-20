@@ -72,7 +72,8 @@ import {
   writeStoredAskSession,
 } from "./askSessionPersistence";
 import { emitWebToast } from "./lucian/webToast";
-import { Markdown } from "../ui-kit/Markdown";
+import { ChatMarkdown } from "./openui/ChatMarkdown";
+import { openuiToMarkdown } from "./openui/openuiGuard";
 import { startStreamingDictation, type StreamingDictation } from "../ui-kit/micDictation";
 import { deleteSession, listSessions, sessionHistory, type SessionSummary } from "../surfaces/sessionsApi";
 import { listWorkspaceTree, readActiveSet } from "../surfaces/workspaceApi";
@@ -1580,9 +1581,14 @@ export function AskTinaView({
     void toggleMic();
   }, [toggleMic]);
 
+  const handleOpenUiFollowUp = useCallback(
+    (p: string) => sendMessage(p, undefined, undefined, { literal: true }),
+    [sendMessage],
+  );
+
   const copyMessage = async (msgId: string, text: string) => {
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(openuiToMarkdown(text));
       setTransientFeedback(msgId, "Copied");
       emitWebToast("Copied response to clipboard");
     } catch {
@@ -1592,13 +1598,14 @@ export function AskTinaView({
   };
 
   const shareMessage = async (msgId: string, text: string) => {
+    const cleanText = openuiToMarkdown(text);
     try {
       if (typeof navigator !== "undefined" && typeof navigator.share === "function") {
-        await navigator.share({ title: "Ask Tina response", text });
+        await navigator.share({ title: "Ask Tina response", text: cleanText });
         setTransientFeedback(msgId, "Shared");
         emitWebToast("Shared response");
       } else {
-        await navigator.clipboard.writeText(text);
+        await navigator.clipboard.writeText(cleanText);
         setTransientFeedback(msgId, "Copied to share");
         emitWebToast("Copied response to share");
       }
@@ -1663,7 +1670,7 @@ export function AskTinaView({
           break;
         }
       }
-      const excerpt = (target?.text ?? "").replace(/\s+/g, " ").trim().slice(0, 260);
+      const excerpt = openuiToMarkdown(target?.text ?? "").replace(/\s+/g, " ").trim().slice(0, 260);
       const shaHint = target?.commit && /^[0-9a-f]{7,40}$/i.test(target.commit)
         ? ` (checkpoint ${target.commit.slice(0, 7)})`
         : "";
@@ -2682,12 +2689,17 @@ export function AskTinaView({
 
                         {msg.text ? (
                           <div className="tina-web-agent-prose">
-                            <Markdown
+                            <ChatMarkdown
+                              key={`${msg.id}:b${activeBranchIdx}`}
                               sources={msg.sources}
                               hideWebSourcesBlock={Boolean(msg.sources && msg.sources.length > 0) || isStreamingThis}
+                              isStreaming={isStreamingThis}
+                              interactive={!busy && !uploading && !historyLoading}
+                              allowFollowUp={isLatest}
+                              onFollowUp={handleOpenUiFollowUp}
                             >
                               {msg.text}
-                            </Markdown>
+                            </ChatMarkdown>
                             {msg.sources && msg.sources.length > 0 && <SourcesBar sources={msg.sources} />}
                           </div>
                         ) : isStreamingThis &&

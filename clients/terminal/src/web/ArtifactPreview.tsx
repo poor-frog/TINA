@@ -4,7 +4,8 @@
  *  Supports Preview/Markdown toggle, Copy, safe .md Download, Save to Knowledge, and multi-artifact nav. */
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { WebIcon, type WebIconName } from "./Icons";
-import { Markdown } from "../ui-kit/Markdown";
+import { ChatMarkdown } from "./openui/ChatMarkdown";
+import { openuiToMarkdown } from "./openui/openuiGuard";
 import type { ChatSource } from "../surfaces/chatMeta";
 import styles from "./ArtifactPreview.module.css";
 
@@ -54,7 +55,7 @@ function stripFencedCode(text: string): string {
 }
 
 function countWords(text: string): number {
-  const cleaned = text.replace(/[`#>*_\-|]/g, " ").trim();
+  const cleaned = openuiToMarkdown(text).replace(/[`#>*_\-|]/g, " ").trim();
   if (!cleaned) return 0;
   return cleaned.split(/\s+/).filter(Boolean).length;
 }
@@ -315,7 +316,7 @@ export function ArtifactPane({
 
   const handleCopy = useCallback(async () => {
     try {
-      await navigator.clipboard.writeText(artifact.content);
+      await navigator.clipboard.writeText(openuiToMarkdown(artifact.content));
       setCopied(true);
       onCopyResult?.(true);
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
@@ -330,7 +331,7 @@ export function ArtifactPane({
 
   const handleDownload = useCallback(() => {
     if (typeof document === "undefined" || typeof URL === "undefined") return;
-    const blob = new Blob([artifact.content], { type: "text/markdown;charset=utf-8" });
+    const blob = new Blob([openuiToMarkdown(artifact.content)], { type: "text/markdown;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -481,16 +482,18 @@ export function ArtifactPane({
           </div>
         ) : viewMode === "preview" ? (
           <div className={`tina-web-agent-prose ${styles.previewProse}`}>
-            <Markdown
+            <ChatMarkdown
               sources={artifact.sources}
               hideWebSourcesBlock={Boolean(artifact.sources && artifact.sources.length > 0)}
+              interactive={false}
+              allowFollowUp={false}
             >
               {artifact.content}
-            </Markdown>
+            </ChatMarkdown>
           </div>
         ) : (
           <pre className={styles.sourcePre} data-testid="artifact-markdown-source">
-            <code>{artifact.content}</code>
+            <code>{openuiToMarkdown(artifact.content)}</code>
           </pre>
         )}
       </div>

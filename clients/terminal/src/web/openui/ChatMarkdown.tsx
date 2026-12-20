@@ -1,0 +1,112 @@
+"use client";
+/** ChatMarkdown — Opt-in wrapper around pure `ui-kit/Markdown` for TINA's 4 chat surfaces.
+ *  Intercepts ONLY fenced ```openui / ~~~openui code blocks for progressive Intelligent UI
+ *  rendering while keeping React.memo intact and all static note/wiki views isolated. */
+import { memo, useCallback, useMemo, useRef, type CSSProperties } from "react";
+import { Markdown, type MarkdownCodeBlockInfo } from "../../ui-kit/Markdown";
+import type { InlineCitationSource } from "../../ui-kit/InlineCitationBadge";
+import { OpenUiBlockRenderer } from "./OpenUiBlockRenderer";
+
+const OPENUI_FENCE_LANGS = new Set(["openui", "openui-lang"]);
+
+/** Precompute deterministic openui block ordinal per Markdown code-block index so
+ *  `renderCodeBlock` stays pure and memo-safe without mutable render-time counters. */
+function mapOpenUiOrdinals(markdown: string): ReadonlyMap<number, number> {
+  const out = new Map<number, number>();
+  if (!markdown || !/openui/i.test(markdown)) return out;
+  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+  let codeBlockIdx = 0;
+  let openUiIdx = 0;
+  let i = 0;
+  while (i < lines.length) {
+    const m = /^[ \t]{0,3}(`{3,}|~{3,})([^\r\n]*)$/.exec(lines[i]);
+    if (m) {
+      const ch = m[1][0];
+      const len = m[1].length;
+      const info = m[2] ?? "";
+      if (!(ch === "`" && info.includes("`"))) {
+        const lang = info.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+        if (OPENUI_FENCE_LANGS.has(lang)) {
+          out.set(codeBlockIdx, openUiIdx);
+          openUiIdx += 1;
+        }
+        codeBlockIdx += 1;
+        i += 1;
+        while (i < lines.length) {
+          const cm = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/.exec(lines[i]);
+          if (cm && cm[1][0] === ch && cm[1].length >= len) {
+            i += 1;
+            break;
+          }
+          i += 1;
+        }
+        continue;
+      }
+    }
+    i += 1;
+  }
+  return out;
+}
+
+export const ChatMarkdown = memo(function ChatMarkdown({
+  children,
+  style,
+  sources,
+  hideWebSourcesBlock = false,
+  isStreaming = false,
+  interactive = true,
+  allowFollowUp = true,
+  onFollowUp,
+}: {
+  children: string;
+  style?: CSSProperties;
+  sources?: InlineCitationSource[];
+  hideWebSourcesBlock?: boolean;
+  isStreaming?: boolean;
+  interactive?: boolean;
+  allowFollowUp?: boolean;
+  onFollowUp?: (prompt: string) => void | boolean | Promise<boolean | void>;
+}) {
+  const onFollowUpRef = useRef(onFollowUp);
+  onFollowUpRef.current = onFollowUp;
+  const hasFollowUp = typeof onFollowUp === "function";
+
+  const stableFollowUp = useCallback(
+    (prompt: string) => onFollowUpRef.current?.(prompt),
+    [],
+  );
+
+  const openUiOrdinals = useMemo(() => mapOpenUiOrdinals(children ?? ""), [children]);
+
+  const renderCodeBlock = useCallback(
+    (block: MarkdownCodeBlockInfo) => {
+      const langToken = block.lang.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+      if (!OPENUI_FENCE_LANGS.has(langToken)) return null;
+      const idx = openUiOrdinals.get(block.index) ?? 0;
+      return (
+        <OpenUiBlockRenderer
+          key={`oui-${idx}`}
+          code={block.code}
+          closed={block.closed}
+          openUiIndex={idx}
+          isStreaming={isStreaming}
+          interactive={interactive}
+          allowFollowUp={allowFollowUp}
+          onFollowUp={hasFollowUp ? stableFollowUp : undefined}
+        />
+      );
+    },
+    [allowFollowUp, hasFollowUp, interactive, isStreaming, openUiOrdinals, stableFollowUp],
+  );
+
+  return (
+    <Markdown
+      style={style}
+      sources={sources}
+      hideWebSourcesBlock={hideWebSourcesBlock}
+      renderCodeBlock={renderCodeBlock}
+    >
+      {children}
+    </Markdown>
+  );
+});

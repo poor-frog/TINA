@@ -48,7 +48,8 @@ import {
   writeScopedSession,
 } from "./askSessionPersistence";
 import { emitWebToast } from "./lucian/webToast";
-import { Markdown } from "../ui-kit/Markdown";
+import { ChatMarkdown } from "./openui/ChatMarkdown";
+import { openuiToMarkdown } from "./openui/openuiGuard";
 import { stripContextBlocks } from "../surfaces/chat";
 import { sessionHistory } from "../surfaces/sessionsApi";
 import { listWorkspaceTree } from "../surfaces/workspaceApi";
@@ -80,6 +81,7 @@ const MEETING_SLASH_IDS: readonly SlashCommandId[] = [
   "recap",
   "prep",
   "tasks",
+  "ui",
   "draft",
   "cite",
   "research",
@@ -157,7 +159,7 @@ const QUICK_CHIPS = [
   { label: "Follow-up Email", prompt: "Draft a concise follow-up email summarizing the key decisions and next steps from this meeting." },
 ];
 
-const CHAT_ONLY_SLASH_RE = /^\/(research|prep|brief|draft|routine)(?:\s|$)/i;
+const CHAT_ONLY_SLASH_RE = /^\/(research|prep|brief|draft|routine|ui|council)(?:\s|$)/i;
 const EMPTY_MENTION_CATALOG: MentionTarget[] = [];
 const TRANSCRIPT_WINDOW_STEP = 200;
 const NOOP_SUBSCRIBE = () => () => undefined;
@@ -1508,9 +1510,14 @@ export function MeetingSidePanel({
     [respondToStreamApproval],
   );
 
+  const handleOpenUiFollowUp = useCallback(
+    (p: string) => sendPrompt(p, { forceChat: true, literal: true }),
+    [sendPrompt],
+  );
+
   const copyReply = async (id: string, text: string) => {
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(openuiToMarkdown(text));
       setCopiedId(id);
       emitWebToast("Copied response to clipboard");
       window.setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 1800);
@@ -2270,12 +2277,16 @@ export function MeetingSidePanel({
                               />
                             ) : msg.text ? (
                               <div className={styles.bubbleProse}>
-                                <Markdown
+                                <ChatMarkdown
                                   sources={msg.sources}
                                   hideWebSourcesBlock={Boolean(msg.sources && msg.sources.length > 0) || isStreamingThis}
+                                  isStreaming={isStreamingThis}
+                                  interactive={!busy && !meetingsOnly}
+                                  allowFollowUp={idx === messages.length - 1}
+                                  onFollowUp={handleOpenUiFollowUp}
                                 >
                                   {msg.text}
-                                </Markdown>
+                                </ChatMarkdown>
                                 {msg.sources && msg.sources.length > 0 && <SourcesBar sources={msg.sources} compact />}
                               </div>
                             ) : isStreamingThis &&

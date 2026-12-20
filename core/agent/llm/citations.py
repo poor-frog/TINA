@@ -129,4 +129,8 @@ def render_citations(text: str, sources: list[dict]) -> str:
     if not unique:
         return rendered
     bibliography = 'Nguồn web đã mở/tra cứu:\n' + '\n'.join('- ' + link(source) for source in unique.values())
-    return rendered if rendered.rstrip().endswith(bibliography) else rendered.rstrip() + '\n\n' + bibliography
+    if rendered.rstrip().endswith(bibliography):
+        return rendered
+    if fence is not None:
+        rendered = rendered.rstrip() + '\n' + (fence[0] * fence[1])
+    return rendered.rstrip() + '\n\n' + bibliography

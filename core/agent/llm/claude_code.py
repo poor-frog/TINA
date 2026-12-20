@@ -33,7 +33,16 @@ from llm.meeting_tools import (
     select_meeting_tools as _select_meeting_tools,
 )
 from llm.model_capabilities import normalized_effort
+from llm.openui_prompt import (
+    build_openui_system_prompt,
+    has_untrusted_context_markers,
+    is_research_or_council_prompt,
+    sanitize_openui_followup_actions,
+    should_enable_openui,
+    strip_openui_prefix,
+)
 from llm.ports import HarnessExec, harness_subprocess_env, harness_turn_timeout_sec
+from llm.workspace_tools import CONTEXT_SENTINEL, split_prompt
 from llm.routine_tools import (
     ROUTINE_READ_TOOLS as _WORKSPACE_ROUTINE_READ_TOOLS,
     select_routine_tools as _select_routine_tools,
@@ -369,6 +378,7 @@ def build_argv(
     mcp_config: Optional[str] = None,
     effort: Optional[str] = None,
     output_schema: Optional[dict] = None,
+    append_system_prompt: Optional[str] = None,
 ) -> list[str]:
     """The headless Claude Code argv — `claude -p <prompt> --output-format stream-json [...]`.
 
@@ -399,6 +409,8 @@ def build_argv(
         argv += ["--model", model]
     if output_schema is not None:
         argv += ["--json-schema", json.dumps(output_schema, ensure_ascii=False)]
+    if append_system_prompt:
+        argv += ["--append-system-prompt", append_system_prompt]
     # The compatibility argument is deliberately ignored: thinking is always automatic.
     return argv
 
@@ -620,6 +632,51 @@ class ClaudeCodeHarness:
         shell_disabled = bool(allowed_list) and not _ws_shell_sandbox_available(mocked_runner=mocked_runner)
         inline_servers = self._collect_inline_mcp_servers(mcp_servers, allowed_set, gated_set, mcp_tools)
 
+        cc_interactive = os.environ.get("TINA_UNIT_TRIGGER", "message") == "message"
+        cc_voice_sandbox = not allowed_list
+        cc_turn_ctx, cc_user_text, cc_write_intent = split_prompt(prompt)
+        cc_has_sentinel = bool(cc_write_intent)
+        cc_openui_input = cc_write_intent if cc_has_sentinel else cc_user_text
+        cc_openui_mode = (
+            "off"
+            if is_research_or_council_prompt(prompt, cc_openui_input)
+            else should_enable_openui(
+                cc_openui_input,
+                interactive=cc_interactive,
+                voice_sandbox=cc_voice_sandbox,
+                output_schema=output_schema,
+                allow_auto=cc_has_sentinel,
+            )
+        )
+        cc_folded_taint = has_untrusted_context_markers(cc_turn_ctx)
+        cc_session_taint_path = _session_taint_file(self._chat_root or work, session) if session else None
+        cc_initial_taint = cc_folded_taint or bool(cc_session_taint_path and cc_session_taint_path.exists())
+        cc_openui_sys: Optional[str] = (
+            build_openui_system_prompt(
+                allow_followup_actions=not cc_initial_taint,
+                explicit=(cc_openui_mode == "explicit"),
+            )
+            if cc_openui_mode != "off"
+            else None
+        )
+        cc_prompt = prompt
+        if cc_openui_mode == "explicit":
+            if CONTEXT_SENTINEL in prompt:
+                pre, sep, post = prompt.partition(CONTEXT_SENTINEL)
+                cc_prompt = f"{pre}{sep}\n{strip_openui_prefix(post)}"
+            else:
+                cc_prompt = strip_openui_prefix(prompt)
+
+        def _sanitize_done(ev: dict, active_taint_file: Optional[Path] = None) -> dict:
+            if (
+                output_schema is None
+                and ev.get("type") == "done"
+                and isinstance(ev.get("reply"), str)
+                and (cc_initial_taint or bool(active_taint_file and active_taint_file.exists()))
+            ):
+                ev = {**ev, "reply": sanitize_openui_followup_actions(ev["reply"])}
+            return ev
+
         if shell_disabled:
             trusted_trigger = os.environ.get("TINA_UNIT_TRIGGER", "message") in {"message", "scheduled"}
             try:
@@ -735,9 +792,10 @@ class ClaudeCodeHarness:
                     effective_prompt = (
                         _workspace_mcp_instructions(ws_mounts, ws_tools, read_only=read_only)
                         + "\n\n"
-                        + prompt
+                        + cc_prompt
                     )
                 else:
+                    effective_prompt = cc_prompt
                     taint_base = None
                     taint_file = None
                 effective_allowed = self._expand_mcp_allowed_tools(
@@ -752,6 +810,7 @@ class ClaudeCodeHarness:
                     effective_prompt, allowed_tools=effective_allowed, disallowed_tools=disallowed,
                     permission_mode=permission_mode, session=session, model=model,
                     effort=effort or None, mcp_config=temp_mcp_config, output_schema=output_schema,
+                    append_system_prompt=cc_openui_sys,
                 )
                 returned_sid: Optional[str] = session
                 fargate_extra_sec = [v for v in (mcp_env or {}).values() if isinstance(v, str) and v]
@@ -765,7 +824,7 @@ class ClaudeCodeHarness:
                     ):
                         if ev.get("type") == "done" and ev.get("sessionId"):
                             returned_sid = str(ev["sessionId"])
-                        yield ev
+                        yield _sanitize_done(ev, taint_file)
                 finally:
                     _persist_session_taint(taint_file, taint_base, returned_sid)
             return
@@ -874,8 +933,9 @@ class ClaudeCodeHarness:
                     config = Path(directory) / "mcp.json"
                     config.write_text(json.dumps({"mcpServers": local_servers}), encoding="utf-8")
                     argv = build_argv(
-                        prompt, allowed_tools=scoped_allowed, session=session, model=model,
+                        cc_prompt, allowed_tools=scoped_allowed, session=session, model=model,
                         effort=effort or None, mcp_config=str(config), output_schema=output_schema,
+                        append_system_prompt=cc_openui_sys,
                     )
                     returned_sid = session
                     local_extra_sec = [v for v in (mcp_env or {}).values() if isinstance(v, str) and v]
@@ -889,7 +949,7 @@ class ClaudeCodeHarness:
                         ):
                             if ev.get("type") == "done" and ev.get("sessionId"):
                                 returned_sid = str(ev["sessionId"])
-                            yield ev
+                            yield _sanitize_done(ev, taint_file)
                     finally:
                         _persist_session_taint(taint_file, taint_base, returned_sid)
                 return
@@ -900,14 +960,18 @@ class ClaudeCodeHarness:
             with tempfile.TemporaryDirectory(prefix="tina-reach-mcp-") as directory:
                 config = Path(directory) / "mcp.json"
                 config.write_text(json.dumps({"mcpServers": inline_servers}), encoding="utf-8")
-                argv = build_argv(prompt, allowed_tools=scoped_allowed, session=session, model=model,
-                                  effort=effort or None, mcp_config=str(config), output_schema=output_schema)
-                yield from parse_stream_json(self._exec(argv, str(work)), structured_output=output_schema is not None)
+                argv = build_argv(cc_prompt, allowed_tools=scoped_allowed, session=session, model=model,
+                                  effort=effort or None, mcp_config=str(config), output_schema=output_schema,
+                                  append_system_prompt=cc_openui_sys)
+                for ev in parse_stream_json(self._exec(argv, str(work)), structured_output=output_schema is not None):
+                    yield _sanitize_done(ev)
             return
-        argv = build_argv(prompt, allowed_tools=allowed_list, session=session, model=model,
+        argv = build_argv(cc_prompt, allowed_tools=allowed_list, session=session, model=model,
                           effort=effort or None,
-                          mcp_config=mcp_config, output_schema=output_schema)
-        yield from parse_stream_json(self._exec(argv, str(work)), structured_output=output_schema is not None)
+                          mcp_config=mcp_config, output_schema=output_schema,
+                          append_system_prompt=cc_openui_sys)
+        for ev in parse_stream_json(self._exec(argv, str(work)), structured_output=output_schema is not None):
+            yield _sanitize_done(ev)
 
     def prepare(self, work: Path, chat_root: Optional[Path] = None) -> None:
         # chats are saved to / resumed from the PRIVATE continuity root (the _system mount when the
