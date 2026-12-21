@@ -7,6 +7,7 @@ import { BookCheck, BookPlus, Bookmark, BookmarkCheck, Ellipsis, PanelRight, Pap
 import { WebIcon } from "./Icons";
 import { TinaPetAvatar, deriveTinaPetState } from "../ui-kit/TinaPetAvatar";
 import { RoutineCreateDialog } from "./RoutineCreateDialog";
+import { SelectionActionsToolbar, formatSelectionQuote } from "./SelectionActionsToolbar";
 import { AgentActivitySteps } from "./AgentActivitySteps";
 import { ToolStepGenUiCards } from "./TinaCopilotProvider";
 import { CopilotFollowUpBar } from "./copilotSuggestions";
@@ -1859,6 +1860,29 @@ export function AskTinaView({
     composerRef.current?.focus();
   }, []);
 
+  const handleAskSelection = useCallback((selectedText: string) => {
+    const quoted = `${formatSelectionQuote(selectedText)}\n\n`;
+    setDraft((prev) => (prev.trim() ? `${prev.trimEnd()}\n\n${quoted}` : quoted));
+    window.requestAnimationFrame(() => {
+      const el = composerRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    });
+  }, []);
+
+  const handleCreateTaskFromSelection = useCallback((selectedText: string) => {
+    const snippet = formatSelectionQuote(selectedText);
+    const prompt = `Create a task from this note (include priority & due date if mentioned):\n${snippet}\n`;
+    setDraft(prompt);
+    window.requestAnimationFrame(() => {
+      const el = composerRef.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    });
+  }, []);
+
   const onComposerPaste = useCallback(
     (e: ClipboardEvent<HTMLTextAreaElement>) => {
       const files = Array.from(e.clipboardData?.items ?? [])
@@ -2915,6 +2939,8 @@ export function AskTinaView({
                                 key={approval.approval_id}
                                 approval={approval}
                                 onDecision={(id, decision) => void respondToApproval(id, decision)}
+                                onRetry={() => retryFromMessage(msgIndex)}
+                                retryDisabled={busy}
                               />
                             ))}
                           </div>
@@ -3119,6 +3145,12 @@ export function AskTinaView({
             )}
             <div ref={endRef} />
           </div>
+          <SelectionActionsToolbar
+            containerRef={scrollRef}
+            disabled={busy || historyLoading}
+            onAskSelection={handleAskSelection}
+            onCreateTaskFromSelection={handleCreateTaskFromSelection}
+          />
         </div>
 
         <div className="tina-web-ask-footer" inert={historyOverlay}>

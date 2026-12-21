@@ -1,0 +1,149 @@
+/* SelectionActionsToolbar — Floating contextual toolbar above highlighted text in Tina replies
+   (adapted from Beautiful UI Selection Actions). Harmonized with TINA Dark & Light themes. */
+
+.toolbar {
+  position: fixed;
+  z-index: 940;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  border-radius: 11px;
+  border: 1px solid color-mix(in srgb, var(--tw-line-strong, rgba(255, 255, 255, 0.14)) 92%, transparent);
+  background: color-mix(in srgb, var(--tw-chrome, #1c1d22) 96%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow:
+    0 14px 34px -10px rgba(0, 0, 0, 0.62),
+    0 2px 8px rgba(0, 0, 0, 0.32),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  transform: translateX(-50%);
+  animation: selToolbarIn 160ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+.toolbarBelow {
+  animation-name: selToolbarInBelow;
+}
+
+@keyframes selToolbarIn {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(5px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0) scale(1);
+  }
+}
+
+@keyframes selToolbarInBelow {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-5px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0) scale(1);
+  }
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--tw-text-2, #e5e7eb);
+  font-family: var(--tw-font-body, inherit);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 110ms ease, color 110ms ease;
+}
+
+.btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--tw-text, #ffffff);
+}
+
+.btnPrimary {
+  color: var(--tw-mint-bright, #b5e8d1);
+}
+
+.btnPrimary:hover:not(:disabled) {
+  background: rgba(23, 107, 91, 0.24);
+  color: var(--tw-mint-bright, #b5e8d1);
+}
+
+.btn:focus-visible {
+  outline: 2px solid var(--tw-mint-bright, #b5e8d1);
+  outline-offset: 1px;
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.divider {
+  width: 1px;
+  height: 16px;
+  margin: 0 2px;
+  background: rgba(255, 255, 255, 0.1);
+  flex: none;
+}
+
+:global(html[data-theme="light"]) .toolbar {
+  border-color: rgba(15, 23, 42, 0.12);
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow:
+    0 12px 30px -8px rgba(15, 23, 42, 0.2),
+    0 2px 6px rgba(15, 23, 42, 0.08);
+}
+
+:global(html[data-theme="light"]) .btn {
+  color: #334155;
+}
+
+:global(html[data-theme="light"]) .btn:hover:not(:disabled) {
+  background: rgba(15, 23, 42, 0.06);
+  color: #0f172a;
+}
+
+:global(html[data-theme="light"]) .btnPrimary {
+  color: #0f4c41;
+}
+
+:global(html[data-theme="light"]) .btnPrimary:hover:not(:disabled) {
+  background: rgba(23, 107, 91, 0.1);
+  color: #0a362e;
+}
+
+:global(html[data-theme="light"]) .divider {
+  background: rgba(15, 23, 42, 0.1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toolbar,
+  .toolbarBelow {
+    animation: none;
+  }
+  .btn {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .toolbar {
+    border: 1px solid CanvasText;
+    background: Canvas;
+  }
+  .btn {
+    color: CanvasText;
+  }
+}

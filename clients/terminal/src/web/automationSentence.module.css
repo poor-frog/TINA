@@ -1,0 +1,171 @@
+/* AutomationSentence — Natural-language inline routine builder inspired by Beautiful UI.
+   Harmonized with TINA Dark & Light themes. */
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 1px solid rgba(145, 215, 190, 0.22);
+  background:
+    radial-gradient(120% 100% at 0% 0%, rgba(23, 107, 91, 0.16), transparent 62%),
+    rgba(255, 255, 255, 0.03);
+}
+
+.eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--tw-mint-bright, #b5e8d1);
+}
+
+.sentence {
+  margin: 0;
+  font-size: 15px;
+  line-height: 2.15;
+  color: var(--tw-text-2, #d1d5db);
+}
+
+.pillWrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  vertical-align: baseline;
+  margin: 0 3px;
+}
+
+.pillSelect,
+.pillTime {
+  appearance: none;
+  -webkit-appearance: none;
+  height: 30px;
+  max-width: 260px;
+  padding: 0 26px 0 11px;
+  border-radius: 9px;
+  border: 1px solid rgba(145, 215, 190, 0.3);
+  background: rgba(23, 107, 91, 0.2);
+  color: var(--tw-mint-bright, #b5e8d1);
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 28px;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.pillTime {
+  padding: 0 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pillSelect:hover:not(:disabled),
+.pillTime:hover:not(:disabled) {
+  background: rgba(23, 107, 91, 0.3);
+  border-color: rgba(145, 215, 190, 0.48);
+}
+
+.pillSelect:focus-visible,
+.pillTime:focus-visible {
+  outline: 2px solid var(--tw-mint-bright, #b5e8d1);
+  outline-offset: 2px;
+}
+
+.pillSelectMuted {
+  border-style: dashed;
+  background: rgba(255, 255, 255, 0.045);
+  border-color: rgba(255, 255, 255, 0.18);
+  color: var(--tw-text, #f5f5f7);
+}
+
+.pillChevron {
+  position: absolute;
+  right: 8px;
+  pointer-events: none;
+  display: inline-flex;
+  color: var(--tw-mint, #91d7be);
+}
+
+.pillSelectMuted + .pillChevron {
+  color: var(--tw-text-3, #9ca3af);
+}
+
+.summaryRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  font-size: 11.5px;
+  color: var(--tw-text-3, #9ca3af);
+}
+
+.cronChip {
+  font-family: var(--mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.055);
+  color: var(--tw-text-2, #e5e7eb);
+}
+
+:global(html[data-theme="light"]) .card {
+  border-color: rgba(23, 107, 91, 0.22);
+  background:
+    radial-gradient(120% 100% at 0% 0%, rgba(23, 107, 91, 0.08), transparent 62%),
+    #f8fbfa;
+}
+
+:global(html[data-theme="light"]) .eyebrow {
+  color: #0f4c41;
+}
+
+:global(html[data-theme="light"]) .sentence {
+  color: #334155;
+}
+
+:global(html[data-theme="light"]) .pillSelect,
+:global(html[data-theme="light"]) .pillTime {
+  background: rgba(23, 107, 91, 0.11);
+  border-color: rgba(23, 107, 91, 0.28);
+  color: #0f4c41;
+}
+
+:global(html[data-theme="light"]) .pillSelect:hover:not(:disabled),
+:global(html[data-theme="light"]) .pillTime:hover:not(:disabled) {
+  background: rgba(23, 107, 91, 0.18);
+  border-color: rgba(23, 107, 91, 0.44);
+}
+
+:global(html[data-theme="light"]) .pillSelectMuted {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.2);
+  color: #0f172a;
+}
+
+:global(html[data-theme="light"]) .pillChevron {
+  color: #176b5b;
+}
+
+:global(html[data-theme="light"]) .summaryRow {
+  border-top-color: rgba(15, 23, 42, 0.08);
+  color: #64748b;
+}
+
+:global(html[data-theme="light"]) .cronChip {
+  background: rgba(15, 23, 42, 0.055);
+  color: #0f172a;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pillSelect,
+  .pillTime {
+    transition: none;
+  }
+}

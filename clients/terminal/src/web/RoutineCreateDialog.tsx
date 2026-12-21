@@ -1,15 +1,76 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { CalendarDays, Clock, Timer, Settings2 } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { CalendarDays, ChevronDown, Clock, Settings2, Sparkles, Timer } from "lucide-react";
 import { presentError } from "../surfaces/apiClient";
 import { ROUTINES_CHANGED_EVENT, createWorkspaceRoutine } from "../surfaces/routinesApi";
 import { LucianRadioCards } from "./lucian/LucianRadioCards";
 import { emitWebToast } from "./lucian/webToast";
+import styles from "./automationSentence.module.css";
 
 function routineTimeZone(value: string): string {
   // Some browsers return this legacy alias, which the staging API rejects.
   return value === "Asia/Saigon" ? "Asia/Ho_Chi_Minh" : value;
+}
+
+interface ActionPreset {
+  id: string;
+  label: string;
+  name: string;
+  prompt: string;
+}
+
+const ACTION_PRESETS: ReadonlyArray<ActionPreset> = [
+  {
+    id: "meetings-tasks",
+    label: "summarize meetings & overdue tasks",
+    name: "Weekly meetings & tasks brief",
+    prompt: "Summarize key decisions from recent meetings and list my overdue or high-priority open tasks with deadlines.",
+  },
+  {
+    id: "morning-brief",
+    label: "prepare a daily morning briefing",
+    name: "Daily morning briefing",
+    prompt: "Prepare a concise morning briefing covering today's upcoming meetings, open tasks due soon, and top follow-ups.",
+  },
+  {
+    id: "action-audit",
+    label: "audit open action items & owners",
+    name: "Open action items check",
+    prompt: "Review all open action items across recent meetings, flag stalled owners, and suggest next follow-up messages.",
+  },
+  {
+    id: "workspace-digest",
+    label: "compile a weekly workspace digest",
+    name: "Weekly workspace digest",
+    prompt: "Compile a weekly digest of updated Knowledge pages, completed tasks, and decisions made across my workspace.",
+  },
+];
+
+const COMMON_TIMEZONES = [
+  "Asia/Ho_Chi_Minh",
+  "Asia/Singapore",
+  "Asia/Tokyo",
+  "UTC",
+  "America/New_York",
+  "America/Los_Angeles",
+  "Europe/London",
+];
+
+function resolvePreviewCron(schedule: string, dailyTime: string, customCron: string): string {
+  if (!schedule) return "";
+  if (schedule === "custom") return customCron.trim();
+  if (schedule === "daily") {
+    const match = /^(\d{1,2}):(\d{2})$/.exec(dailyTime.trim());
+    if (!match) return "";
+    const hour = Number(match[1]);
+    const minute = Number(match[2]);
+    if (!Number.isInteger(hour) || !Number.isInteger(minute) || hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+      return "";
+    }
+    return `${minute} ${hour} * * *`;
+  }
+  return schedule;
 }
 
 export function RoutineCreateDialog({ request = "", onClose, onSaved }: {
@@ -37,6 +98,57 @@ export function RoutineCreateDialog({ request = "", onClose, onSaved }: {
       if (element?.open) element.close();
     };
   }, []);
+
+  const cadenceValue = useMemo(() => {
+    if (!schedule) return "";
+    if (schedule === "custom") {
+      const trimmed = customCron.trim();
+      if (trimmed === "0 9 * * 1" || trimmed === "0 17 * * 5") return trimmed;
+      return "custom";
+    }
+    return schedule;
+  }, [customCron, schedule]);
+
+  const matchedPresetId = useMemo(() => {
+    const clean = prompt.trim();
+    const found = ACTION_PRESETS.find((p) => p.prompt === clean);
+    return found?.id ?? "";
+  }, [prompt]);
+
+  const timezoneOptions = useMemo(() => {
+    const norm = routineTimeZone(timezone.trim() || "UTC");
+    return COMMON_TIMEZONES.includes(norm) ? COMMON_TIMEZONES : [norm, ...COMMON_TIMEZONES];
+  }, [timezone]);
+
+  const previewCron = resolvePreviewCron(schedule, dailyTime, customCron);
+
+  const handleCadenceChange = (next: string) => {
+    setError("");
+    if (!next) {
+      setSchedule("");
+      return;
+    }
+    if (next === "0 9 * * 1" || next === "0 17 * * 5") {
+      setSchedule("custom");
+      setCustomCron(next);
+      return;
+    }
+    if (next === "daily") {
+      setSchedule("daily");
+      if (!dailyTime) setDailyTime("09:00");
+      return;
+    }
+    setSchedule(next);
+  };
+
+  const handleActionPresetChange = (presetId: string) => {
+    const preset = ACTION_PRESETS.find((p) => p.id === presetId);
+    if (!preset) return;
+    setPrompt(preset.prompt);
+    if (!name.trim() || ACTION_PRESETS.some((p) => p.name === name.trim())) {
+      setName(preset.name);
+    }
+  };
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -77,6 +189,12 @@ export function RoutineCreateDialog({ request = "", onClose, onSaved }: {
     }
   }
 
+  const customPromptPreview = prompt.trim()
+    ? prompt.trim().length > 34
+      ? `${prompt.trim().slice(0, 33)}…`
+      : prompt.trim()
+    : "choose a workflow";
+
   return (
     <dialog ref={dialog} className="tina-web-modal tina-web-meeting-workspace-dialog"
       aria-labelledby="create-routine-title"
@@ -84,7 +202,95 @@ export function RoutineCreateDialog({ request = "", onClose, onSaved }: {
       <form onSubmit={(event) => void submit(event)}>
         <div className="tina-web-modal-head"><h2 id="create-routine-title">Create routine</h2></div>
         <div className="tina-web-modal-body">
-          <p>The routine runs in your active private workspace. Review the schedule and task instructions before saving.</p>
+          <section className={styles.card} data-testid="automation-sentence" aria-label="Automation sentence">
+            <span className={styles.eyebrow}>
+              <Sparkles size={12} strokeWidth={1.9} aria-hidden="true" />
+              <span>Automation sentence</span>
+            </span>
+            <p className={styles.sentence}>
+              <span>Every</span>
+              <span className={styles.pillWrap}>
+                <select
+                  aria-label="Automation cadence"
+                  className={`${styles.pillSelect} ${!cadenceValue ? styles.pillSelectMuted : ""}`}
+                  value={cadenceValue}
+                  disabled={saving}
+                  onChange={(e) => handleCadenceChange(e.target.value)}
+                >
+                  <option value="">choose a schedule</option>
+                  <option value="0 9 * * 1">Monday at 09:00</option>
+                  <option value="daily">day</option>
+                  <option value="0 * * * *">hour</option>
+                  <option value="*/5 * * * *">5 minutes</option>
+                  <option value="0 17 * * 5">Friday at 17:00</option>
+                  <option value="custom">custom cron</option>
+                </select>
+                <span className={styles.pillChevron} aria-hidden="true">
+                  <ChevronDown size={13} strokeWidth={2} />
+                </span>
+              </span>
+              {schedule === "daily" && (
+                <>
+                  <span>at</span>
+                  <span className={styles.pillWrap}>
+                    <input
+                      type="time"
+                      aria-label="Automation time"
+                      className={styles.pillTime}
+                      value={dailyTime}
+                      disabled={saving}
+                      onChange={(e) => setDailyTime(e.target.value)}
+                    />
+                  </span>
+                </>
+              )}
+              <span>, Tina will</span>
+              <span className={styles.pillWrap}>
+                <select
+                  aria-label="Automation action"
+                  className={`${styles.pillSelect} ${!prompt.trim() ? styles.pillSelectMuted : ""}`}
+                  value={matchedPresetId}
+                  disabled={saving}
+                  onChange={(e) => handleActionPresetChange(e.target.value)}
+                >
+                  <option value="">{customPromptPreview}</option>
+                  {ACTION_PRESETS.map((preset) => (
+                    <option key={preset.id} value={preset.id}>
+                      {preset.label}
+                    </option>
+                  ))}
+                </select>
+                <span className={styles.pillChevron} aria-hidden="true">
+                  <ChevronDown size={13} strokeWidth={2} />
+                </span>
+              </span>
+              <span>in</span>
+              <span className={styles.pillWrap}>
+                <select
+                  aria-label="Automation timezone"
+                  className={styles.pillSelect}
+                  value={routineTimeZone(timezone.trim() || "UTC")}
+                  disabled={saving}
+                  onChange={(e) => setTimezone(e.target.value)}
+                >
+                  {timezoneOptions.map((tz) => (
+                    <option key={tz} value={tz}>
+                      {tz}
+                    </option>
+                  ))}
+                </select>
+                <span className={styles.pillChevron} aria-hidden="true">
+                  <ChevronDown size={13} strokeWidth={2} />
+                </span>
+              </span>
+              <span>.</span>
+            </p>
+            <div className={styles.summaryRow}>
+              <span>Runs in your active private workspace</span>
+              {previewCron && <code className={styles.cronChip}>{previewCron}</code>}
+            </div>
+          </section>
+
           <label className="tina-web-field">Routine name
             <input required maxLength={120} value={name} disabled={saving} onChange={(event) => setName(event.target.value)} />
           </label>
