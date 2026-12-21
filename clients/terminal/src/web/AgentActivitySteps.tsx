@@ -5,8 +5,9 @@
  *  task progression timeline, animated check marks, connecting progress rail, and live timer. */
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Brain, GitCommitHorizontal } from "lucide-react";
-import type { ToolStepRecord } from "../surfaces/chatMeta";
+import type { ChatSource, ToolStepRecord } from "../surfaces/chatMeta";
 import { WebIcon, type WebIconName } from "./Icons";
+import { WebSearchTrail, extractWebSearchTrail } from "./WebSearchTrail";
 import styles from "./agentActivitySteps.module.css";
 import "./lucian/lucian-454.css";
 
@@ -487,6 +488,7 @@ export function AgentActivitySteps({
   streaming = false,
   hasAnswerText = false,
   commit,
+  sources,
   compact = false,
   showRawToolNames = false,
 }: {
@@ -499,6 +501,7 @@ export function AgentActivitySteps({
   /** True once visible answer prose has begun streaming (allows auto-collapse when no tool is running). */
   hasAnswerText?: boolean;
   commit?: string;
+  sources?: ChatSource[];
   compact?: boolean;
   showRawToolNames?: boolean;
 }) {
@@ -519,6 +522,10 @@ export function AgentActivitySteps({
   const trimmedThinking = (thinking ?? "").trim();
   const hasThinking = trimmedThinking.length > 0;
   const hasRichSteps = Boolean(toolSteps && toolSteps.length > 0);
+  const webTrail = useMemo(
+    () => extractWebSearchTrail(toolSteps, sources, isActivelyWorking),
+    [toolSteps, sources, isActivelyWorking],
+  );
 
   useEffect(() => {
     return () => {
@@ -685,6 +692,8 @@ export function AgentActivitySteps({
           <WebIcon name="chevronDown" size={12} />
         </span>
       </button>
+
+      {webTrail && <WebSearchTrail trail={webTrail} />}
 
       {expanded && useRichCoTLayout && (
         <div id={panelId} className={styles.cotPanel} data-testid="chain-of-thought-panel">

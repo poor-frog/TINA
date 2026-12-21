@@ -75,6 +75,7 @@
 }
 
 .tina-web-ask[data-home-panel] .tina-web-ask-sessions.collapsed { display: none; }
+.tina-web-ask[data-home-panel] .tina-web-ask-scroll-wrap { --scroll-fade-surface: var(--tw-card); }
 .tina-web-ask[data-home-panel] .tina-web-ask-scroll { padding: 16px; }
 .tina-web-ask[data-home-panel] .tina-web-ask-thread { gap: 16px; }
 .tina-web-ask[data-home-panel] .tina-web-agent-content { padding-left: 0; }

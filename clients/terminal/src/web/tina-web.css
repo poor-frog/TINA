@@ -2217,6 +2217,15 @@
   color: #ffffff;
 }
 
+.tina-web-ask-scroll-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  --scroll-fade-surface: var(--tw-bg);
+}
+
 .tina-web-ask-scroll {
   flex: 1;
   min-height: 0;
@@ -2254,12 +2263,17 @@
   -webkit-backdrop-filter: blur(12px);
 }
 
+.tina-web-ask-main[data-empty]:not([data-home-panel]) .tina-web-ask-scroll-wrap {
+  flex: none;
+  margin-top: auto;
+  overflow: visible;
+}
+
 .tina-web-ask-main[data-empty]:not([data-home-panel]) .tina-web-ask-scroll {
   position: relative;
   z-index: 5;
   flex: none;
   overflow: visible;
-  margin-top: auto;
   padding: 24px 28px 20px;
 }
 

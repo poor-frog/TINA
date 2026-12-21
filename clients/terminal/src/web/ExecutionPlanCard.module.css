@@ -1,9 +1,14 @@
 .card {
   margin-bottom: 8px;
-  border-radius: 10px;
+  border-radius: 11px;
   border: 1px solid var(--tw-line);
   background: rgba(255, 255, 255, 0.025);
   overflow: hidden;
+  transition: border-color 180ms ease;
+}
+
+.streaming {
+  border-color: rgba(145, 215, 190, 0.28);
 }
 
 .compact {
@@ -64,9 +69,20 @@
 .headerRight {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   color: var(--tw-text-3);
   flex-shrink: 0;
+}
+
+.elapsed {
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 11px;
+  color: var(--tw-mint-bright);
+  font-variant-numeric: tabular-nums;
+}
+
+.elapsedDone {
+  color: var(--tw-text-3);
 }
 
 .progressText {
@@ -95,6 +111,84 @@
   height: 100%;
   background: var(--tw-mint-bright);
   transition: transform 220ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.barFillLive {
+  background: linear-gradient(90deg, rgba(23, 107, 91, 0.85), var(--tw-mint-bright), rgba(23, 107, 91, 0.85));
+  background-size: 200% 100%;
+  animation: planBarSweep 1.6s linear infinite;
+}
+
+/* Multi-Agent specialist handoff rail */
+.roster {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 5px;
+  padding: 6px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.055);
+  background: rgba(255, 255, 255, 0.015);
+}
+
+.rosterNode {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.rosterPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px 0 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--tw-text-3);
+  font-size: 11px;
+  font-weight: 500;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.rosterPill[data-status="done"] {
+  border-color: rgba(145, 215, 190, 0.22);
+  background: rgba(23, 107, 91, 0.14);
+  color: var(--tw-mint-bright);
+}
+
+.rosterPill[data-status="running"] {
+  border-color: rgba(145, 215, 190, 0.45);
+  background: rgba(23, 107, 91, 0.24);
+  color: #ffffff;
+  box-shadow: 0 0 0 2px rgba(145, 215, 190, 0.12);
+}
+
+.rosterPill[data-status="error"] {
+  border-color: rgba(239, 68, 68, 0.35);
+  background: rgba(239, 68, 68, 0.14);
+  color: #fca5a5;
+}
+
+.rosterIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.rosterSep {
+  font-size: 10.5px;
+  color: var(--tw-text-4);
+  opacity: 0.7;
+}
+
+.spinnerSm {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(145, 215, 190, 0.35);
+  border-top-color: var(--tw-mint-bright);
+  animation: planSpin 750ms linear infinite;
 }
 
 .list {
@@ -175,9 +269,29 @@
   }
 }
 
+@keyframes planBarSweep {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: -200% 0;
+  }
+}
+
 .stepLabel {
+  flex: 1;
   min-width: 0;
   line-height: 1.4;
+}
+
+.stepAgent {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.045);
+  color: var(--tw-text-4);
+  font-size: 10.5px;
+  font-weight: 500;
 }
 
 .srOnly {
@@ -209,6 +323,38 @@
   color: #0f5a4b;
 }
 
+:global(html[data-theme="light"]) .rosterPill[data-status="done"] {
+  background: rgba(23, 107, 91, 0.11);
+  border-color: rgba(23, 107, 91, 0.24);
+  color: #0f5a4b;
+}
+
+:global(html[data-theme="light"]) .rosterPill[data-status="running"] {
+  background: rgba(23, 107, 91, 0.18);
+  border-color: rgba(23, 107, 91, 0.42);
+  color: #093b31;
+}
+
+:global(html[data-theme="light"]) .elapsed {
+  color: #0f5a4b;
+}
+
+:global(html[data-theme="light"]) .roster {
+  border-bottom-color: rgba(15, 23, 42, 0.07);
+  background: rgba(15, 23, 42, 0.015);
+}
+
+:global(html[data-theme="light"]) .rosterPill {
+  border-color: rgba(15, 23, 42, 0.1);
+  background: #ffffff;
+  color: #475569;
+}
+
+:global(html[data-theme="light"]) .stepAgent {
+  background: rgba(15, 23, 42, 0.05);
+  color: #64748b;
+}
+
 :global(html[data-theme="light"]) .barTrack {
   background: rgba(15, 23, 42, 0.08);
 }
@@ -234,10 +380,13 @@
 @media (prefers-reduced-motion: reduce) {
   .header,
   .chevron,
-  .barFill {
+  .barFill,
+  .rosterPill {
     transition: none;
   }
-  .spinner {
+  .spinner,
+  .spinnerSm,
+  .barFillLive {
     animation: none;
   }
 }

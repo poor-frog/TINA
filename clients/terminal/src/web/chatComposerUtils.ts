@@ -32,11 +32,48 @@ export const COMPOSER_ATTACHMENT_ACCEPT = [
 export const MAX_COMPOSER_FILES = 6;
 export const MAX_COMPOSER_FILE_BYTES = 25 * 1024 * 1024;
 
+export type AttachmentUploadStatus = "ready" | "uploading" | "uploaded" | "error";
+
 export interface PendingAttachment {
   id: string;
   file: File;
   isImage: boolean;
   previewUrl?: string;
+  status?: AttachmentUploadStatus;
+  error?: string;
+}
+
+export function formatAttachmentSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function attachmentTypeMeta(file: File): {
+  label: string;
+  tone: "image" | "pdf" | "sheet" | "code" | "archive" | "doc";
+} {
+  const name = (file.name || "").toLowerCase();
+  const dotIdx = name.lastIndexOf(".");
+  const ext = dotIdx > 0 && dotIdx < name.length - 1 ? name.slice(dotIdx + 1) : "";
+  if (file.type.startsWith("image/") || /^(?:png|jpe?g|webp|gif|svg|avif)$/.test(ext)) {
+    return { label: ext ? ext.toUpperCase() : "IMG", tone: "image" };
+  }
+  if (ext === "pdf" || file.type === "application/pdf") {
+    return { label: "PDF", tone: "pdf" };
+  }
+  if (/^(?:csv|tsv|xls|xlsx)$/.test(ext)) {
+    return { label: ext.toUpperCase(), tone: "sheet" };
+  }
+  if (/^(?:json|jsonl|ya?ml|log)$/.test(ext)) {
+    return { label: ext.toUpperCase(), tone: "code" };
+  }
+  if (ext === "zip") {
+    return { label: "ZIP", tone: "archive" };
+  }
+  if (ext === "markdown") return { label: "MD", tone: "doc" };
+  return { label: ext ? ext.slice(0, 4).toUpperCase() : "FILE", tone: "doc" };
 }
 
 export interface UploadedWorkspaceFile {

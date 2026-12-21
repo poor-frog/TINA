@@ -1,0 +1,296 @@
+/* ComposerAttachmentsStrip — BoardUI Composer Attachments + Composer Loader rings.
+   Displays file thumbnails/type badges, human-readable size, SVG upload progress rings,
+   and per-file error feedback inside the Ask Tina composer. */
+
+.strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 7px;
+  padding: 2px 0 4px;
+}
+
+.card {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(236px, 100%);
+  min-width: 0;
+  padding: 5px 6px 5px 6px;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--tw-text, #f5f5f7);
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.card:hover {
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.cardUploading {
+  border-color: rgba(145, 215, 190, 0.34);
+  background: rgba(23, 107, 91, 0.14);
+}
+
+.cardUploaded {
+  border-color: rgba(145, 215, 190, 0.3);
+}
+
+.cardError {
+  border-color: rgba(248, 113, 113, 0.42);
+  background: rgba(239, 68, 68, 0.1);
+}
+
+.thumb {
+  position: relative;
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--tw-text-2, #d1d5db);
+}
+
+.thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.tonePdf {
+  background: rgba(239, 68, 68, 0.15);
+  color: #fca5a5;
+}
+
+.toneSheet {
+  background: rgba(34, 197, 94, 0.15);
+  color: #86efac;
+}
+
+.toneCode {
+  background: rgba(56, 189, 248, 0.15);
+  color: #7dd3fc;
+}
+
+.toneArchive {
+  background: rgba(245, 158, 11, 0.16);
+  color: #fcd34d;
+}
+
+.toneDoc {
+  background: rgba(23, 107, 91, 0.22);
+  color: var(--tw-mint-bright, #b5e8d1);
+}
+
+.typeTag {
+  font-family: var(--mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.loaderOverlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(12, 14, 18, 0.68);
+  backdrop-filter: blur(2px);
+}
+
+.loaderSvg {
+  width: 18px;
+  height: 18px;
+  animation: attRingSpin 850ms linear infinite;
+}
+
+.loaderTrack {
+  stroke: rgba(145, 215, 190, 0.24);
+}
+
+.loaderArc {
+  stroke: var(--tw-mint-bright, #b5e8d1);
+  stroke-linecap: round;
+}
+
+@keyframes attRingSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.statusDot {
+  position: absolute;
+  right: 2px;
+  bottom: 2px;
+  width: 13px;
+  height: 13px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+}
+
+.statusDotOk {
+  background: #176b5b;
+  color: #ffffff;
+}
+
+.statusDotErr {
+  background: #dc2626;
+  color: #ffffff;
+}
+
+.meta {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.name {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.25;
+  color: var(--tw-text, #f5f5f7);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sub {
+  font-size: 10.5px;
+  line-height: 1.2;
+  color: var(--tw-text-3, #9ca3af);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.subUploading {
+  color: var(--tw-mint-bright, #b5e8d1);
+}
+
+.subError {
+  color: #fca5a5;
+}
+
+.remove {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--tw-text-4, #7c8594);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  cursor: pointer;
+  transition: background 110ms ease, color 110ms ease;
+}
+
+.remove:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--tw-text, #ffffff);
+}
+
+.remove:focus-visible {
+  outline: 2px solid var(--tw-mint-bright, #b5e8d1);
+  outline-offset: 1px;
+}
+
+.remove:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+:global(html[data-theme="light"]) .card {
+  border-color: rgba(15, 23, 42, 0.11);
+  background: rgba(15, 23, 42, 0.03);
+  color: #0f172a;
+}
+
+:global(html[data-theme="light"]) .card:hover {
+  border-color: rgba(15, 23, 42, 0.18);
+  background: rgba(15, 23, 42, 0.05);
+}
+
+:global(html[data-theme="light"]) .cardUploading {
+  border-color: rgba(23, 107, 91, 0.34);
+  background: rgba(23, 107, 91, 0.08);
+}
+
+:global(html[data-theme="light"]) .cardError {
+  border-color: rgba(220, 38, 38, 0.36);
+  background: #fef2f2;
+}
+
+:global(html[data-theme="light"]) .tonePdf {
+  background: rgba(220, 38, 38, 0.1);
+  color: #b91c1c;
+}
+
+:global(html[data-theme="light"]) .toneSheet {
+  background: rgba(22, 163, 74, 0.11);
+  color: #15803d;
+}
+
+:global(html[data-theme="light"]) .toneCode {
+  background: rgba(2, 132, 199, 0.11);
+  color: #0369a1;
+}
+
+:global(html[data-theme="light"]) .toneArchive {
+  background: rgba(217, 119, 6, 0.11);
+  color: #b45309;
+}
+
+:global(html[data-theme="light"]) .toneDoc {
+  background: rgba(23, 107, 91, 0.11);
+  color: #0f4c41;
+}
+
+:global(html[data-theme="light"]) .name {
+  color: #0f172a;
+}
+
+:global(html[data-theme="light"]) .sub {
+  color: #64748b;
+}
+
+:global(html[data-theme="light"]) .subUploading {
+  color: #0f4c41;
+}
+
+:global(html[data-theme="light"]) .subError {
+  color: #b91c1c;
+}
+
+:global(html[data-theme="light"]) .remove:hover:not(:disabled) {
+  background: rgba(15, 23, 42, 0.08);
+  color: #0f172a;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .loaderSvg {
+    animation: none;
+  }
+  .card,
+  .remove {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .card {
+    border: 1px solid CanvasText;
+  }
+}

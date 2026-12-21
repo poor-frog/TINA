@@ -1,8 +1,9 @@
 "use client";
-/** ExecutionPlanCard — Structured multi-step plan tracker for /research, /prep, /recap,
- *  /draft, and /tasks turns, deriving live step progress from actual tool/stream events. */
+/** ExecutionPlanCard — Structured multi-step Agent Progress & Multi-Agent specialist tracker
+ *  for /research, /council, /prep, /recap, /draft, /tasks, and automatic multi-agent turns
+ *  (upgraded with BoardUI Agent Progress roster rail & live elapsed timer). */
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { WebIcon } from "./Icons";
+import { WebIcon, type WebIconName } from "./Icons";
 import { normalizeAgentToolName } from "./AgentActivitySteps";
 import type { ToolStepRecord } from "../surfaces/chatMeta";
 import styles from "./ExecutionPlanCard.module.css";
@@ -13,17 +14,40 @@ export interface ExecutionPlanStep {
   id: string;
   label: string;
   status: PlanStepStatus;
+  agent?: string;
+}
+
+export interface MultiAgentSpecialist {
+  id: string;
+  label: string;
+  icon: WebIconName;
+  status: PlanStepStatus;
 }
 
 export interface ExecutionPlanModel {
   title: string;
   command: string;
   steps: ExecutionPlanStep[];
+  specialists?: MultiAgentSpecialist[];
 }
 
 const SEARCH_TOOLS = new Set(["search_wiki", "list_wiki", "list_entities", "get_backlinks", "reach_web_search", "reach_github_search", "WebSearch", "Grep", "Glob", "list_tasks", "list_meetings", "search_transcript", "agent_planner", "agent_internal_gatherer", "agent_public_gatherer", "agent_architect_agent", "consult_wiki_researcher", "consult_meeting_analyst", "consult_web_researcher"]);
 const READ_TOOLS = new Set(["read_wiki", "reach_web_read", "reach_github_read", "WebFetch", "Read", "get_meeting_summary", "get_transcript_window", "agent_citation_verifier", "agent_product_agent", "agent_critic_agent", "swarm_handoff"]);
 const WRITE_TOOLS = new Set(["create_wiki", "update_wiki", "patch_wiki", "move_wiki", "delete_wiki", "create_task", "update_task", "sync_meeting_tasks", "Write", "Edit", "FileChange", "agent_note_writer"]);
+
+const SPECIALIST_META: Record<string, { id: string; label: string; icon: WebIconName }> = {
+  agent_planner: { id: "planner", label: "Planner", icon: "layers" },
+  agent_internal_gatherer: { id: "wiki", label: "Wiki Researcher", icon: "bookOpen" },
+  consult_wiki_researcher: { id: "wiki", label: "Wiki Researcher", icon: "bookOpen" },
+  consult_meeting_analyst: { id: "meetings", label: "Meeting Analyst", icon: "video" },
+  agent_public_gatherer: { id: "web", label: "Web Researcher", icon: "globe" },
+  consult_web_researcher: { id: "web", label: "Web Researcher", icon: "globe" },
+  agent_citation_verifier: { id: "verifier", label: "Citation Verifier", icon: "shield" },
+  agent_note_writer: { id: "writer", label: "Note Writer", icon: "edit" },
+  agent_architect_agent: { id: "architect", label: "Architect", icon: "cpu" },
+  agent_product_agent: { id: "product", label: "Product", icon: "users" },
+  agent_critic_agent: { id: "critic", label: "Critic", icon: "shield" },
+};
 
 export interface DerivePlanInput {
   userPrompt?: string;
@@ -45,12 +69,65 @@ const STEP_STATUS_LABEL: Record<PlanStepStatus, string> = {
   pending: "pending",
 };
 
-/** Detect whether a turn belongs to a structured multi-step workflow and compute live step statuses. */
+function statusRank(status: PlanStepStatus): number {
+  if (status === "running") return 3;
+  if (status === "error") return 2;
+  if (status === "done") return 1;
+  return 0;
+}
+
+/** Extract deduplicated multi-agent specialist statuses from structured toolSteps. */
+export function extractMultiAgentRoster(toolSteps?: ToolStepRecord[]): MultiAgentSpecialist[] {
+  if (!toolSteps || toolSteps.length === 0) return [];
+  const byId = new Map<string, MultiAgentSpecialist>();
+  for (const step of toolSteps) {
+    const norm = normalizeAgentToolName(step.tool);
+    const meta = SPECIALIST_META[norm];
+    if (!meta) continue;
+    const mappedStatus: PlanStepStatus =
+      step.status === "running" ? "running" : step.status === "error" ? "error" : "done";
+    const existing = byId.get(meta.id);
+    if (!existing) {
+      byId.set(meta.id, {
+        id: meta.id,
+        label: meta.label,
+        icon: meta.icon,
+        status: mappedStatus,
+      });
+    } else if (statusRank(mappedStatus) >= statusRank(existing.status)) {
+      existing.status = mappedStatus;
+    }
+  }
+  return Array.from(byId.values());
+}
+
+function findSpecialistStepStatus(
+  toolSteps: ToolStepRecord[] | undefined,
+  toolName: string,
+): PlanStepStatus | null {
+  if (!toolSteps) return null;
+  let best: PlanStepStatus | null = null;
+  for (const step of toolSteps) {
+    if (normalizeAgentToolName(step.tool) !== toolName) continue;
+    const next: PlanStepStatus =
+      step.status === "running" ? "running" : step.status === "error" ? "error" : "done";
+    if (!best || statusRank(next) >= statusRank(best)) best = next;
+  }
+  return best;
+}
+
+function formatElapsed(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+/** Detect whether a turn belongs to a structured multi-step or multi-agent workflow and compute live step statuses. */
 export function deriveExecutionPlan(input: DerivePlanInput): ExecutionPlanModel | null {
   const prompt = (input.userPrompt ?? "").trim();
   const cmdMatch = /^\/(research|council|prep|recap|draft|tasks)\b/i.exec(prompt);
   const cmd = input.research ? "research" : cmdMatch?.[1]?.toLowerCase() ?? null;
-  if (!cmd) return null;
+  const specialists = extractMultiAgentRoster(input.toolSteps);
 
   const toolNames = [
     ...(input.toolSteps?.map((s) => normalizeAgentToolName(s.tool)) ?? []),
@@ -67,6 +144,41 @@ export function deriveExecutionPlan(input: DerivePlanInput): ExecutionPlanModel 
   const completedCleanly = done && !input.hasError && !stopped;
   const hasAnswer = Boolean(input.hasAnswerText);
   const hasCommit = Boolean(input.hasCommit) || (anyWrite && completedCleanly);
+
+  // Non-slash multi-agent turns surface an automatic Agent Progress card directly from specialist handoffs.
+  if (!cmd) {
+    if (specialists.length === 0) return null;
+    const synthStatus: PlanStepStatus =
+      hasAnswer && done
+        ? input.hasError
+          ? "error"
+          : stopped
+            ? "pending"
+            : "done"
+        : hasAnswer && input.streaming
+          ? "running"
+          : completedCleanly
+            ? "done"
+            : "pending";
+    return {
+      title: "Multi-agent progress",
+      command: "Agents",
+      specialists,
+      steps: [
+        ...specialists.map((sp) => ({
+          id: `sp-${sp.id}`,
+          label: `${sp.label} analysis`,
+          status: sp.status,
+          agent: sp.label,
+        })),
+        {
+          id: "sp-synth",
+          label: "Synthesize final answer",
+          status: synthStatus,
+        },
+      ],
+    };
+  }
 
   if (cmd === "research") {
     const s1: PlanStepStatus =
@@ -113,11 +225,56 @@ export function deriveExecutionPlan(input: DerivePlanInput): ExecutionPlanModel 
     return {
       title: "Research plan",
       command: "/research",
+      specialists: specialists.length > 0 ? specialists : undefined,
       steps: [
-        { id: "search", label: "Search Workspace & Web sources", status: s1 },
-        { id: "verify", label: "Read & cross-check evidence", status: s2 },
+        { id: "search", label: "Search Workspace & Web sources", status: s1, agent: "Planner & Gatherers" },
+        { id: "verify", label: "Read & cross-check evidence", status: s2, agent: "Citation Verifier" },
         { id: "synthesize", label: "Synthesize cited findings", status: s3 },
-        { id: "save", label: "Save or update Knowledge note", status: s4 },
+        { id: "save", label: "Save or update Knowledge note", status: s4, agent: "Note Writer" },
+      ],
+    };
+  }
+
+  if (cmd === "council") {
+    const archStatus = findSpecialistStepStatus(input.toolSteps, "agent_architect_agent");
+    const prodStatus = findSpecialistStepStatus(input.toolSteps, "agent_product_agent");
+    const critStatus = findSpecialistStepStatus(input.toolSteps, "agent_critic_agent");
+    const hasCouncilSpecialists = Boolean(archStatus || prodStatus || critStatus);
+
+    const step1: PlanStepStatus =
+      archStatus ??
+      (completedCleanly || hasAnswer ? "done" : input.streaming ? "running" : "pending");
+    const step2: PlanStepStatus =
+      prodStatus ??
+      (completedCleanly || hasAnswer
+        ? "done"
+        : !hasCouncilSpecialists && step1 === "done" && input.streaming
+          ? "running"
+          : "pending");
+    const step3: PlanStepStatus =
+      critStatus ??
+      (completedCleanly && (hasAnswer || hasCommit)
+        ? "done"
+        : done && input.hasError
+          ? "error"
+          : hasAnswer && input.streaming
+            ? "running"
+            : "pending");
+
+    const councilRoster: MultiAgentSpecialist[] = [
+      { id: "architect", label: "Architect", icon: "cpu", status: step1 },
+      { id: "product", label: "Product", icon: "users", status: step2 },
+      { id: "critic", label: "Critic", icon: "shield", status: step3 },
+    ];
+
+    return {
+      title: "Council review plan",
+      command: "/council",
+      specialists: councilRoster,
+      steps: [
+        { id: "s1", label: "Architect evaluates technical trade-offs", status: step1, agent: "Architect" },
+        { id: "s2", label: "Product aligns goals, meetings & tasks", status: step2, agent: "Product" },
+        { id: "s3", label: "Critic audits risks & synthesizes verdict", status: step3, agent: "Critic" },
       ],
     };
   }
@@ -155,14 +312,6 @@ export function deriveExecutionPlan(input: DerivePlanInput): ExecutionPlanModel 
         "Compile actionable task summary",
       ],
     },
-    council: {
-      title: "Council review plan",
-      labels: [
-        "Architect evaluates technical trade-offs",
-        "Product aligns goals, meetings & tasks",
-        "Critic audits risks & synthesizes verdict",
-      ],
-    },
   };
 
   const tpl = templates[cmd];
@@ -197,6 +346,7 @@ export function deriveExecutionPlan(input: DerivePlanInput): ExecutionPlanModel 
   return {
     title: tpl.title,
     command: `/${cmd}`,
+    specialists: specialists.length > 0 ? specialists : undefined,
     steps: [
       { id: "s1", label: tpl.labels[0], status: step1 },
       { id: "s2", label: tpl.labels[1], status: step2 },
@@ -223,6 +373,8 @@ export function ExecutionPlanCard({ compact = false, ...input }: ExecutionPlanCa
     input.stopped,
   ]);
   const [open, setOpen] = useState(Boolean(input.streaming));
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const startedAtRef = useRef<number>(Date.now());
   const userToggledRef = useRef(false);
   const prevStreamingRef = useRef(Boolean(input.streaming));
   const panelId = useId();
@@ -230,9 +382,23 @@ export function ExecutionPlanCard({ compact = false, ...input }: ExecutionPlanCa
   useEffect(() => {
     const wasStreaming = prevStreamingRef.current;
     prevStreamingRef.current = Boolean(input.streaming);
+    if (input.streaming && !wasStreaming) {
+      startedAtRef.current = Date.now();
+      setElapsedSec(0);
+    } else if (!input.streaming && wasStreaming) {
+      setElapsedSec(Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000)));
+    }
     if (userToggledRef.current) return;
     if (input.streaming && !wasStreaming) setOpen(true);
     else if (!input.streaming && wasStreaming) setOpen(false);
+  }, [input.streaming]);
+
+  useEffect(() => {
+    if (!input.streaming) return;
+    const timer = window.setInterval(() => {
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - startedAtRef.current) / 1000)));
+    }, 1000);
+    return () => window.clearInterval(timer);
   }, [input.streaming]);
 
   if (!plan) return null;
@@ -242,7 +408,7 @@ export function ExecutionPlanCard({ compact = false, ...input }: ExecutionPlanCa
 
   return (
     <div
-      className={`${styles.card} ${compact ? styles.compact : ""}`}
+      className={`${styles.card} ${compact ? styles.compact : ""} ${input.streaming ? styles.streaming : ""}`}
       data-testid="execution-plan-card"
     >
       <button
@@ -260,6 +426,14 @@ export function ExecutionPlanCard({ compact = false, ...input }: ExecutionPlanCa
           <span className={styles.title}>{plan.title}</span>
         </span>
         <span className={styles.headerRight}>
+          {elapsedSec > 0 && (
+            <span
+              className={`${styles.elapsed} ${!input.streaming ? styles.elapsedDone : ""}`}
+              aria-live="off"
+            >
+              {formatElapsed(elapsedSec)}
+            </span>
+          )}
           <span className={styles.progressText} aria-live="polite">
             {doneCount}/{plan.steps.length}
           </span>
@@ -270,8 +444,40 @@ export function ExecutionPlanCard({ compact = false, ...input }: ExecutionPlanCa
       </button>
 
       <div className={styles.barTrack} aria-hidden="true">
-        <div className={styles.barFill} style={{ transform: `translateX(${pct - 100}%)` }} />
+        <div
+          className={`${styles.barFill} ${input.streaming ? styles.barFillLive : ""}`}
+          style={{ transform: `translateX(${pct - 100}%)` }}
+        />
       </div>
+
+      {plan.specialists && plan.specialists.length > 0 && (
+        <div
+          className={styles.roster}
+          data-testid="agent-progress-roster"
+          role="list"
+          aria-label="Active specialists"
+        >
+          {plan.specialists.map((sp, idx) => (
+            <div key={sp.id} className={styles.rosterNode} role="listitem">
+              <span className={styles.rosterPill} data-status={sp.status}>
+                <span className={styles.rosterIcon} aria-hidden="true">
+                  {sp.status === "done" ? (
+                    <WebIcon name="check" size={10} />
+                  ) : sp.status === "running" ? (
+                    <span className={styles.spinnerSm} />
+                  ) : (
+                    <WebIcon name={sp.icon} size={10} />
+                  )}
+                </span>
+                <span>{sp.label}</span>
+              </span>
+              {idx < plan.specialists!.length - 1 && (
+                <span className={styles.rosterSep} aria-hidden="true">→</span>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
 
       {open && (
         <ol id={panelId} className={styles.list} aria-label={plan.title}>
@@ -297,6 +503,7 @@ export function ExecutionPlanCard({ compact = false, ...input }: ExecutionPlanCa
                 {step.label}
                 <span className={styles.srOnly}> ({STEP_STATUS_LABEL[step.status]})</span>
               </span>
+              {step.agent && <span className={styles.stepAgent}>{step.agent}</span>}
             </li>
           ))}
         </ol>

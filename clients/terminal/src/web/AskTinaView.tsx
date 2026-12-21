@@ -6,6 +6,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type Clipboar
 import { BookCheck, BookPlus, Bookmark, BookmarkCheck, Ellipsis, PanelRight, Paperclip, Upload } from "lucide-react";
 import { WebIcon } from "./Icons";
 import { TinaPetAvatar, deriveTinaPetState } from "../ui-kit/TinaPetAvatar";
+import { ScrollFade, useScrollFade } from "../ui-kit/ScrollFade";
 import { RoutineCreateDialog } from "./RoutineCreateDialog";
 import { SelectionActionsToolbar, formatSelectionQuote } from "./SelectionActionsToolbar";
 import { AgentActivitySteps } from "./AgentActivitySteps";
@@ -20,6 +21,7 @@ import {
 } from "./ArtifactPreview";
 import { CheckpointDivider } from "./CheckpointDivider";
 import { ComposerModelSelector } from "./ComposerModelSelector";
+import { ComposerAttachmentsStrip } from "./ComposerAttachmentsStrip";
 import { ExecutionPlanCard } from "./ExecutionPlanCard";
 import { MessageBranchNav } from "./MessageBranchNav";
 import { PromptQueueBar, type QueuedAskPrompt } from "./PromptQueueBar";
@@ -670,15 +672,21 @@ export function AskTinaView({
     };
   }, [scopeMenuOpen]);
 
+  const { progress: scrollFadeProgress, syncScrollFade } = useScrollFade(
+    scrollRef,
+    `${activeSession}:${messages.length === 0 ? "empty" : "filled"}`,
+  );
+
   const handleThreadScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
+    syncScrollFade();
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
     const nearBottom = distance < 96;
     isNearBottomRef.current = nearBottom;
     if (nearBottom) setUnreadWhileScrolledUp(false);
     setShowScrollDown(!nearBottom && el.scrollHeight > el.clientHeight + 120);
-  }, []);
+  }, [syncScrollFade]);
 
   const prefersReducedMotion = () =>
     typeof window !== "undefined" &&
@@ -837,6 +845,7 @@ export function AskTinaView({
         file,
         isImage,
         previewUrl,
+        status: "ready",
       });
     }
     if (next.length === 0) return;
@@ -1952,10 +1961,19 @@ export function AskTinaView({
 
     let uploadedFiles: UploadedWorkspaceFile[] = [];
     if (pendingFiles.length > 0) {
+      const submittedIds = new Set(attachments.map((att) => att.id));
       setUploading(true);
       setSessionError(null);
+      setAttachments((prev) =>
+        prev.map((att) => (submittedIds.has(att.id) ? { ...att, status: "uploading", error: undefined } : att)),
+      );
       try {
         uploadedFiles = await uploadComposerFiles(pendingFiles);
+        if (activeSessionRef.current === sessionAtSubmit) {
+          setAttachments((prev) =>
+            prev.map((att) => (submittedIds.has(att.id) ? { ...att, status: "uploaded", error: undefined } : att)),
+          );
+        }
         void listWorkspaceTree()
           .then((files) => {
             if (Array.isArray(files)) setWorkspaceDocs(files);
@@ -1963,8 +1981,13 @@ export function AskTinaView({
           .catch(() => undefined);
       } catch (err) {
         const msg = err instanceof Error ? err.message : "File upload failed.";
-        setSessionError(msg);
-        emitWebToast({ message: msg, tone: "error" });
+        if (activeSessionRef.current === sessionAtSubmit) {
+          setAttachments((prev) =>
+            prev.map((att) => (submittedIds.has(att.id) ? { ...att, status: "error", error: msg } : att)),
+          );
+          setSessionError(msg);
+          emitWebToast({ message: msg, tone: "error" });
+        }
         setUploading(false);
         return;
       }
@@ -2662,7 +2685,9 @@ export function AskTinaView({
           </div>
         </div>
 
-        <div ref={scrollRef} className="tina-web-ask-scroll" inert={historyOverlay} onScroll={handleThreadScroll}>
+        <div className="tina-web-ask-scroll-wrap">
+          {!emptyConversation && <ScrollFade progress={scrollFadeProgress} />}
+          <div ref={scrollRef} className="tina-web-ask-scroll" inert={historyOverlay} onScroll={handleThreadScroll}>
           <div className="tina-web-ask-thread">
             {sidebarCollapsed && historyIssue}
             {sessionError && (
@@ -2814,6 +2839,7 @@ export function AskTinaView({
                             toolSteps={msg.toolSteps}
                             thinking={msg.thinking}
                             thinkingDurationSec={msg.thinkingDurationSec}
+                            sources={msg.sources}
                             streaming={isStreamingThis}
                             hasAnswerText={Boolean(msg.text)}
                           />
@@ -3151,6 +3177,7 @@ export function AskTinaView({
             onAskSelection={handleAskSelection}
             onCreateTaskFromSelection={handleCreateTaskFromSelection}
           />
+          </div>
         </div>
 
         <div className="tina-web-ask-footer" inert={historyOverlay}>
@@ -3248,28 +3275,11 @@ export function AskTinaView({
               onPick={pickers.pickSlashCommand}
             />
             <LucianMentionChips mentions={mentionedTargets} onRemove={pickers.removeMentionChip} />
-            {attachments.length > 0 && (
-              <div className="ux u451-att-strip" aria-label="Pending attachments">
-                {attachments.map((att) => (
-                  <span key={att.id} className="u451-att" title={att.file.name}>
-                    {att.isImage && att.previewUrl ? (
-                      <img src={att.previewUrl} alt="" />
-                    ) : (
-                      <WebIcon name="fileText" size={13} />
-                    )}
-                    <span className="u451-att-name">{att.file.name}</span>
-                    <button
-                      type="button"
-                      className="u451-m-rm"
-                      aria-label={`Remove attachment ${att.file.name}`}
-                      onClick={() => removeAttachment(att.id)}
-                    >
-                      ×
-                    </button>
-                  </span>
-                ))}
-              </div>
-            )}
+            <ComposerAttachmentsStrip
+              attachments={attachments}
+              uploading={uploading}
+              onRemove={removeAttachment}
+            />
             <textarea
               className="u452-ta"
               ref={composerRef}
