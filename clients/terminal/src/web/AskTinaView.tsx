@@ -2,7 +2,7 @@
 /** AskTinaView — Full-page Production AI Assistant backed by TINA's resumable SSE `/api/chat`,
  *  MCP Tool Approval cards (`/api/chat/approval`), confirmed `/routine` creation, Copy/Share
  *  message actions, parsed context pills, and searchable `/api/sessions` history. */
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { BookCheck, BookPlus, Bookmark, BookmarkCheck, Ellipsis, PanelRight, Paperclip, Upload } from "lucide-react";
 import { WebIcon } from "./Icons";
 import { TinaPetAvatar, deriveTinaPetState } from "../ui-kit/TinaPetAvatar";
@@ -316,6 +316,14 @@ export function AskTinaView({
   const [sessionListLoading, setSessionListLoading] = useState(true);
   const [actionFeedback, setActionFeedback] = useState<Record<string, string>>({});
   const [savingMsgIds, setSavingMsgIds] = useState<Record<string, boolean>>({});
+  const [openActionMenu, setOpenActionMenu] = useState<{
+    msgId: string;
+    openDown: boolean;
+    alignRight: boolean;
+  } | null>(null);
+  const actionMenuWrapRef = useRef<HTMLDivElement | null>(null);
+  const actionMenuRef = useRef<HTMLDivElement | null>(null);
+  const openActionMenuId = openActionMenu?.msgId ?? null;
   const [deletingSessions, setDeletingSessions] = useState<Record<string, boolean>>({});
   const [clearingAll, setClearingAll] = useState(false);
   const [pendingUndoDelete, setPendingUndoDelete] = useState<PendingUndoDelete | null>(null);
@@ -448,6 +456,72 @@ export function AskTinaView({
   const submitComposerRef = useRef<() => void>(() => undefined);
   const sendInstantSlashRef = useRef<(cmd: SlashCommandDef) => void>(() => undefined);
 
+  useEffect(() => {
+    if (!openActionMenuId) return;
+    const raf = window.requestAnimationFrame(() => {
+      const firstItem = actionMenuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]');
+      firstItem?.focus({ preventScroll: true });
+    });
+    const onPointerDown = (e: MouseEvent) => {
+      if (actionMenuWrapRef.current?.contains(e.target as Node)) return;
+      setOpenActionMenu(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        const triggerEl = actionMenuWrapRef.current?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]');
+        setOpenActionMenu(null);
+        triggerEl?.focus({ preventScroll: true });
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [openActionMenuId]);
+
+  const toggleActionMenu = useCallback((msgId: string, triggerEl: HTMLButtonElement) => {
+    setOpenActionMenu((cur) => {
+      if (cur?.msgId === msgId) return null;
+      const rect = triggerEl.getBoundingClientRect();
+      const scrollRect = scrollRef.current?.getBoundingClientRect();
+      const spaceAbove = scrollRect ? rect.top - scrollRect.top : rect.top;
+      const rightEdge = scrollRect ? scrollRect.right : window.innerWidth;
+      return {
+        msgId,
+        openDown: spaceAbove < 110,
+        alignRight: rightEdge - rect.left < 192,
+      };
+    });
+  }, []);
+
+  const handleActionMenuKeyDown = useCallback((e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const items = Array.from(
+      actionMenuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? [],
+    );
+    if (items.length === 0) return;
+    const currentIdx = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      items[(currentIdx + 1) % items.length]?.focus();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      items[(currentIdx - 1 + items.length) % items.length]?.focus();
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      items[0]?.focus();
+    } else if (e.key === "End") {
+      e.preventDefault();
+      items[items.length - 1]?.focus();
+    } else if (e.key === "Tab") {
+      setOpenActionMenu(null);
+    }
+  }, []);
+
   const loadSessionList = useCallback(() => {
     const seq = ++sessionListSeqRef.current;
     setSessionListLoading(true);
@@ -528,6 +602,10 @@ export function AskTinaView({
       }
     },
   });
+
+  useEffect(() => {
+    setOpenActionMenu(null);
+  }, [activeSession, busy]);
 
   useEffect(() => {
     loadSessionList();
@@ -1605,6 +1683,17 @@ export function AskTinaView({
     }
   };
 
+  const copyUserPrompt = async (msgId: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setTransientFeedback(msgId, "Copied");
+      emitWebToast("Copied message to clipboard");
+    } catch {
+      setTransientFeedback(msgId, "Copy unavailable");
+      emitWebToast({ message: "Copy unavailable", tone: "error" });
+    }
+  };
+
   const shareMessage = async (msgId: string, text: string) => {
     const cleanText = openuiToMarkdown(text);
     try {
@@ -2610,16 +2699,31 @@ export function AskTinaView({
                         </div>
                       )}
                       <div className="tina-web-msg-user-row">
-                        <button
-                          type="button"
-                          className="tina-web-msg-user-edit"
-                          aria-label="Edit message"
-                          title="Edit and resend"
-                          disabled={busy}
-                          onClick={() => editUserMessage(msg.text)}
+                        <div
+                          className={`tina-web-msg-user-actions ${actionFeedback[msg.id] === "Copied" ? "is-confirmed" : ""}`}
+                          role="group"
+                          aria-label="Message actions"
                         >
-                          <WebIcon name="edit" size={13} />
-                        </button>
+                          <button
+                            type="button"
+                            className={`tina-web-msg-user-btn ${actionFeedback[msg.id] === "Copied" ? "is-confirmed" : ""}`}
+                            aria-label={actionFeedback[msg.id] === "Copied" ? "Copied message" : "Copy message"}
+                            title="Copy message"
+                            onClick={() => void copyUserPrompt(msg.id, parsed.body)}
+                          >
+                            <WebIcon name={actionFeedback[msg.id] === "Copied" ? "check" : "copy"} size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            className="tina-web-msg-user-btn tina-web-msg-user-edit"
+                            aria-label="Edit message"
+                            title="Edit and resend"
+                            disabled={busy}
+                            onClick={() => editUserMessage(msg.text)}
+                          >
+                            <WebIcon name="edit" size={13} />
+                          </button>
+                        </div>
                         <div className="tina-web-msg-bubble">{parsed.body}</div>
                       </div>
                     </div>
@@ -2816,113 +2920,157 @@ export function AskTinaView({
                         )}
                       </div>
 
-                      {(msg.text || branchCount > 1) && !isStreamingThis && (
-                        <div
-                          className={`tina-web-msg-actions ${branchCount > 1 ? "has-branches" : ""}`}
-                          role="group"
-                          aria-label="Response actions"
-                        >
-                          {branchCount > 1 && (
-                            <MessageBranchNav
-                              index={activeBranchIdx}
-                              total={branchCount}
-                              disabled={busy}
-                              onChange={(nextIdx) => switchMessageBranch(msg.id, nextIdx)}
-                            />
-                          )}
-                          {msg.text && (
-                            <>
-                              <button
-                                type="button"
-                                className="tina-web-msg-action-btn"
-                                aria-label={actionFeedback[msg.id] === "Copied" ? "Copied" : "Copy response"}
-                                title="Copy response"
-                                onClick={() => void copyMessage(msg.id, msg.text)}
-                              >
-                                <WebIcon name={actionFeedback[msg.id] === "Copied" ? "check" : "copy"} size={13} />
-                                <span>{actionFeedback[msg.id] === "Copied" ? "Copied" : "Copy"}</span>
-                              </button>
-                              <button
-                                type="button"
-                                className="tina-web-msg-action-btn"
-                                aria-label="Retry response"
-                                title="Regenerate response (keeps previous versions)"
+                      {(msg.text || branchCount > 1) && !isStreamingThis && (() => {
+                        const isCopied = actionFeedback[msg.id] === "Copied";
+                        const isSaving = Boolean(savingMsgIds[msg.id]);
+                        const isSaved = !isSaving && actionFeedback[msg.id] === "Saved";
+                        const canPreview = Boolean(msg.text) && !artifactByMsgId.has(msg.id) && msg.text.trim().length >= 160;
+                        const canCheckpoint = Boolean(msg.text) && !msg.commit;
+                        const hasMoreActions = canPreview || canCheckpoint;
+                        const menuOpen = openActionMenu?.msgId === msg.id;
+                        const menuPlacementClass =
+                          menuOpen && openActionMenu
+                            ? `${openActionMenu.openDown ? "is-down" : ""} ${openActionMenu.alignRight ? "is-right" : ""}`.trim()
+                            : "";
+                        const hasActiveSecondary =
+                          (canPreview && activeArtifactMsgId === msg.id) || (canCheckpoint && Boolean(msg.checkpoint));
+
+                        return (
+                          <div
+                            className={`tina-web-msg-actions ${branchCount > 1 ? "has-branches" : ""} ${menuOpen ? "menu-open" : ""}`}
+                            role="group"
+                            aria-label="Response actions"
+                          >
+                            {branchCount > 1 && (
+                              <MessageBranchNav
+                                index={activeBranchIdx}
+                                total={branchCount}
                                 disabled={busy}
-                                onClick={() => retryFromMessage(msgIndex)}
-                              >
-                                <WebIcon name="refresh" size={13} />
-                                <span>Retry</span>
-                              </button>
-                              <button
-                                type="button"
-                                className="tina-web-msg-action-btn"
-                                aria-label="Save response to Knowledge"
-                                title="Save response to Knowledge (/save)"
-                                disabled={Boolean(savingMsgIds[msg.id])}
-                                onClick={() => void saveMessageToKnowledge(msg.text, msg.id)}
-                              >
-                                {!savingMsgIds[msg.id] && actionFeedback[msg.id] === "Saved" ? (
-                                  <BookCheck size={13} strokeWidth={1.65} aria-hidden="true" />
-                                ) : (
-                                  <BookPlus size={13} strokeWidth={1.65} aria-hidden="true" />
-                                )}
-                                <span>
-                                  {savingMsgIds[msg.id]
-                                    ? "Saving…"
-                                    : actionFeedback[msg.id] === "Saved"
-                                      ? "Saved"
-                                      : "Save"}
-                                </span>
-                              </button>
-                              <button
-                                type="button"
-                                className="tina-web-msg-action-btn"
-                                aria-label="Share response"
-                                title="Share response"
-                                onClick={() => void shareMessage(msg.id, msg.text)}
-                              >
-                                <WebIcon name="share" size={13} />
-                                <span>Share</span>
-                              </button>
-                              {!artifactByMsgId.has(msg.id) && msg.text.trim().length >= 160 && (
+                                onChange={(nextIdx) => switchMessageBranch(msg.id, nextIdx)}
+                              />
+                            )}
+                            {msg.text && (
+                              <>
                                 <button
                                   type="button"
-                                  className="tina-web-msg-action-btn"
-                                  aria-label={activeArtifactMsgId === msg.id ? "Close artifact preview" : "Open response in side preview"}
-                                  aria-pressed={activeArtifactMsgId === msg.id}
-                                  title="Open in side preview pane"
-                                  onClick={(e) => openArtifactFor(msg.id, e.currentTarget)}
+                                  className={`tina-web-msg-action-btn ${isCopied ? "is-confirmed" : "tina-web-msg-action-icon"}`}
+                                  aria-label={isCopied ? "Copied" : "Copy response"}
+                                  title="Copy response"
+                                  onClick={() => void copyMessage(msg.id, msg.text)}
                                 >
-                                  <PanelRight size={13} strokeWidth={1.65} aria-hidden="true" />
-                                  <span>{activeArtifactMsgId === msg.id ? "Viewing" : "Preview"}</span>
+                                  <WebIcon name={isCopied ? "check" : "copy"} size={14} />
+                                  {isCopied && <span>Copied</span>}
                                 </button>
-                              )}
-                              {!msg.commit && (
                                 <button
                                   type="button"
-                                  className="tina-web-msg-action-btn"
-                                  aria-label={msg.checkpoint ? "Remove checkpoint" : "Mark checkpoint"}
-                                  aria-pressed={Boolean(msg.checkpoint)}
-                                  title={msg.checkpoint ? "Remove checkpoint" : "Mark as checkpoint"}
-                                  onClick={() => toggleCheckpoint(msg.id)}
+                                  className="tina-web-msg-action-btn tina-web-msg-action-icon"
+                                  aria-label="Retry response"
+                                  title="Regenerate response (keeps previous versions)"
+                                  disabled={busy}
+                                  onClick={() => retryFromMessage(msgIndex)}
                                 >
-                                  {msg.checkpoint ? (
-                                    <BookmarkCheck size={13} strokeWidth={1.65} aria-hidden="true" />
+                                  <WebIcon name="refresh" size={14} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className={`tina-web-msg-action-btn ${isSaving || isSaved ? "is-confirmed" : "tina-web-msg-action-icon"}`}
+                                  aria-label="Save response to Knowledge"
+                                  title="Save response to Knowledge (/save)"
+                                  disabled={isSaving}
+                                  onClick={() => void saveMessageToKnowledge(msg.text, msg.id)}
+                                >
+                                  {isSaved ? (
+                                    <BookCheck size={14} strokeWidth={1.65} aria-hidden="true" />
                                   ) : (
-                                    <Bookmark size={13} strokeWidth={1.65} aria-hidden="true" />
+                                    <BookPlus size={14} strokeWidth={1.65} aria-hidden="true" />
                                   )}
-                                  <span>{msg.checkpoint ? "Checkpointed" : "Checkpoint"}</span>
+                                  {(isSaving || isSaved) && <span>{isSaving ? "Saving…" : "Saved"}</span>}
                                 </button>
-                              )}
-                            </>
-                          )}
-                          {actionFeedback[msg.id] && actionFeedback[msg.id] !== "Copied" && actionFeedback[msg.id] !== "Saved" && (
-                            <span role="status" className="tina-web-msg-feedback">
-                              {actionFeedback[msg.id]}
-                            </span>
-                          )}
-                        </div>
-                      )}
+                                <button
+                                  type="button"
+                                  className="tina-web-msg-action-btn tina-web-msg-action-icon"
+                                  aria-label="Share response"
+                                  title="Share response"
+                                  onClick={() => void shareMessage(msg.id, msg.text)}
+                                >
+                                  <WebIcon name="share" size={14} />
+                                </button>
+                                {hasMoreActions && (
+                                  <div
+                                    ref={menuOpen ? actionMenuWrapRef : undefined}
+                                    className="tina-web-msg-more-wrap"
+                                  >
+                                    <button
+                                      type="button"
+                                      className={`tina-web-msg-action-btn tina-web-msg-action-icon ${menuOpen ? "is-open" : ""}`}
+                                      aria-label="More response actions"
+                                      aria-haspopup="menu"
+                                      aria-expanded={menuOpen}
+                                      title="More actions"
+                                      onClick={(e) => toggleActionMenu(msg.id, e.currentTarget)}
+                                    >
+                                      <Ellipsis size={14} strokeWidth={1.75} aria-hidden="true" />
+                                      {hasActiveSecondary && <span className="tina-web-msg-more-dot" aria-hidden="true" />}
+                                    </button>
+                                    {menuOpen && (
+                                      <div
+                                        ref={actionMenuRef}
+                                        className={`tina-web-msg-more-menu ${menuPlacementClass}`.trim()}
+                                        role="menu"
+                                        aria-label="More response actions"
+                                        onKeyDown={handleActionMenuKeyDown}
+                                      >
+                                        {canPreview && (
+                                          <button
+                                            type="button"
+                                            role="menuitem"
+                                            className={`tina-web-msg-more-item ${activeArtifactMsgId === msg.id ? "is-active" : ""}`}
+                                            onClick={(e) => {
+                                              const triggerEl =
+                                                actionMenuWrapRef.current?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]') ??
+                                                e.currentTarget;
+                                              setOpenActionMenu(null);
+                                              openArtifactFor(msg.id, triggerEl);
+                                            }}
+                                          >
+                                            <PanelRight size={13} strokeWidth={1.65} aria-hidden="true" />
+                                            <span>{activeArtifactMsgId === msg.id ? "Close side preview" : "Open in side preview"}</span>
+                                          </button>
+                                        )}
+                                        {canCheckpoint && (
+                                          <button
+                                            type="button"
+                                            role="menuitem"
+                                            className={`tina-web-msg-more-item ${msg.checkpoint ? "is-active" : ""}`}
+                                            onClick={() => {
+                                              const triggerEl = actionMenuWrapRef.current?.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]');
+                                              setOpenActionMenu(null);
+                                              toggleCheckpoint(msg.id);
+                                              triggerEl?.focus({ preventScroll: true });
+                                            }}
+                                          >
+                                            {msg.checkpoint ? (
+                                              <BookmarkCheck size={13} strokeWidth={1.65} aria-hidden="true" />
+                                            ) : (
+                                              <Bookmark size={13} strokeWidth={1.65} aria-hidden="true" />
+                                            )}
+                                            <span>{msg.checkpoint ? "Remove checkpoint" : "Mark checkpoint"}</span>
+                                          </button>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
+                              </>
+                            )}
+                            {actionFeedback[msg.id] && actionFeedback[msg.id] !== "Copied" && actionFeedback[msg.id] !== "Saved" && (
+                              <span role="status" className="tina-web-msg-feedback">
+                                {actionFeedback[msg.id]}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
 
                       {!isStreamingThis && (Boolean(msg.commit) || Boolean(msg.checkpoint)) && (
                         <CheckpointDivider
@@ -2934,6 +3082,16 @@ export function AskTinaView({
                               ? (sha) => requestRevertCommit(sha, msg.toolSteps)
                               : undefined
                           }
+                        />
+                      )}
+
+                      {isLatest && !isStreamingThis && (
+                        <CopilotFollowUpBar
+                          messages={messages}
+                          active={Boolean(isActive)}
+                          disabled={busy}
+                          variant="inline"
+                          onSelect={(promptText) => void sendMessage(promptText)}
                         />
                       )}
                     </div>
@@ -2961,13 +3119,6 @@ export function AskTinaView({
               </span>
             </button>
           )}
-          <CopilotFollowUpBar
-            messages={messages}
-            active={Boolean(isActive)}
-            disabled={busy}
-            variant="ask"
-            onSelect={(promptText) => void sendMessage(promptText)}
-          />
           <PromptQueueBar
             items={queuedPrompts}
             busy={busy}

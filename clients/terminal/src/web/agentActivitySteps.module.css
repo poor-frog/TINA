@@ -2,26 +2,27 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  margin-bottom: 10px;
+  margin-bottom: 6px;
 }
 
 .compact {
-  margin-bottom: 8px;
+  margin-bottom: 6px;
 }
 
 .trigger {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   max-width: 100%;
-  min-height: 28px;
-  padding: 4px 10px 4px 8px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: rgba(255, 255, 255, 0.03);
+  min-height: 24px;
+  margin-left: -4px;
+  padding: 3px 7px 3px 4px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--tw-text-3, #9ca3af);
-  font-size: 12px;
-  font-weight: 500;
+  font-size: 12.5px;
+  font-weight: 450;
   text-align: left;
   cursor: pointer;
   align-self: flex-start;
@@ -34,39 +35,59 @@
 }
 
 .compact .trigger {
-  min-height: 26px;
-  padding: 3px 9px 3px 7px;
+  min-height: 22px;
+  padding: 2px 6px 2px 4px;
   font-size: 11.5px;
 }
 
-.trigger:hover {
-  background: rgba(255, 255, 255, 0.06);
-  border-color: rgba(145, 215, 190, 0.28);
-  color: var(--tw-text, #f3f4f6);
+.trigger:hover,
+.trigger[aria-expanded="true"] {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--tw-text-2, #e5e7eb);
 }
 
 .streaming .trigger {
+  min-height: 28px;
+  margin-left: 0;
+  padding: 4px 10px 4px 8px;
+  border-radius: 999px;
   border-color: rgba(145, 215, 190, 0.28);
   background: rgba(23, 107, 91, 0.14);
+  color: var(--tw-mint-bright, #b5e8d1);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.streaming .trigger:hover {
+  background: rgba(23, 107, 91, 0.2);
+  border-color: rgba(145, 215, 190, 0.36);
   color: var(--tw-mint-bright, #b5e8d1);
 }
 
 .leadIcon {
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   border-radius: 999px;
   flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  transition: color 140ms ease, background 140ms ease;
 }
 
 .leadIconDone {
-  background: rgba(23, 107, 91, 0.24);
+  background: transparent;
+  color: var(--tw-text-4, #7c8594);
+}
+
+.trigger:hover .leadIconDone,
+.trigger[aria-expanded="true"] .leadIconDone {
   color: var(--tw-mint, #91d7be);
 }
 
 .leadIconLive {
+  width: 18px;
+  height: 18px;
   background: rgba(23, 107, 91, 0.3);
 }
 
@@ -156,14 +177,15 @@
 }
 
 :global(html[data-theme="light"]) .trigger {
-  border-color: rgba(15, 23, 42, 0.1);
-  background: rgba(15, 23, 42, 0.03);
-  color: #475569;
+  border-color: transparent;
+  background: transparent;
+  color: #64748b;
 }
 
-:global(html[data-theme="light"]) .trigger:hover {
-  background: rgba(15, 23, 42, 0.06);
-  border-color: rgba(23, 107, 91, 0.28);
+:global(html[data-theme="light"]) .trigger:hover,
+:global(html[data-theme="light"]) .trigger[aria-expanded="true"] {
+  background: rgba(15, 23, 42, 0.05);
+  border-color: transparent;
   color: #0f172a;
 }
 
@@ -173,9 +195,20 @@
   color: #0f4c41;
 }
 
-:global(html[data-theme="light"]) .leadIconDone {
-  background: rgba(23, 107, 91, 0.12);
+:global(html[data-theme="light"]) .streaming .trigger:hover {
+  background: rgba(23, 107, 91, 0.14);
+  border-color: rgba(23, 107, 91, 0.34);
   color: #0f4c41;
+}
+
+:global(html[data-theme="light"]) .leadIconDone {
+  background: transparent;
+  color: #64748b;
+}
+
+:global(html[data-theme="light"]) .trigger:hover .leadIconDone,
+:global(html[data-theme="light"]) .trigger[aria-expanded="true"] .leadIconDone {
+  color: #176b5b;
 }
 
 :global(html[data-theme="light"]) .rawCode,

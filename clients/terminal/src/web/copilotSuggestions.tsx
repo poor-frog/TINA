@@ -2,9 +2,9 @@
 /** copilotSuggestions — Context-aware static follow-up suggestions wired to CopilotKit v2's
  *  `useConfigureSuggestions` + `useSuggestions` hooks (zero extra LLM calls, keeps `EmptyAdapter`). */
 import { useEffect, useMemo } from "react";
+import { CornerDownRight } from "lucide-react";
 import { useConfigureSuggestions, useSuggestions } from "@copilotkit/react-core/v2/headless";
 import type { ToolStepRecord, ToolUiPayload } from "../surfaces/chatMeta";
-import { WebIcon } from "./Icons";
 import { hasReadyTinaAgent, useOptionalCopilotKit } from "./TinaCopilotProvider";
 import styles from "./ToolResultCards.module.css";
 
@@ -308,22 +308,62 @@ export function buildFollowUpSuggestions(opts: {
   }
 }
 
-export type FollowUpBarVariant = "default" | "ask" | "dock" | "expanded";
+export type FollowUpBarVariant = "default" | "ask" | "dock" | "expanded" | "inline";
 
 function suggestionBarClassName(variant: FollowUpBarVariant): string {
   if (variant === "ask") return `${styles.suggestionBar} ${styles.suggestionBarAsk}`;
   if (variant === "dock") return `${styles.suggestionBar} ${styles.suggestionBarDock}`;
   if (variant === "expanded") return `${styles.suggestionBar} ${styles.suggestionBarExpanded}`;
+  if (variant === "inline") return `${styles.suggestionBar} ${styles.suggestionBarInline}`;
   return styles.suggestionBar;
+}
+
+function FollowUpRows({
+  items,
+  lang,
+  disabled,
+  variant,
+  onSelect,
+}: {
+  items: TinaFollowUpSuggestion[];
+  lang: FollowUpLang;
+  disabled?: boolean;
+  variant: FollowUpBarVariant;
+  onSelect: (message: string) => void;
+}) {
+  return (
+    <div className={suggestionBarClassName(variant)} role="group" aria-label="Suggested follow-ups">
+      <p className={styles.suggestionHeading}>{lang === "vi" ? "Gợi ý tiếp theo" : "Follow-ups"}</p>
+      <div className={styles.suggestionList}>
+        {items.slice(0, 3).map((item, idx) => (
+          <button
+            key={`${item.title}:${item.message}`}
+            type="button"
+            className={styles.suggestionPill}
+            style={{ animationDelay: `${idx * 85}ms` }}
+            disabled={disabled}
+            onClick={() => onSelect(item.message)}
+          >
+            <span className={styles.suggestionIcon} aria-hidden="true">
+              <CornerDownRight size={12} strokeWidth={1.85} />
+            </span>
+            <span className={styles.truncate}>{item.title}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 function CopilotBackedFollowUpBar({
   suggestions,
+  lang,
   disabled,
   variant,
   onSelect,
 }: {
   suggestions: TinaFollowUpSuggestion[];
+  lang: FollowUpLang;
   disabled?: boolean;
   variant: FollowUpBarVariant;
   onSelect: (message: string) => void;
@@ -369,27 +409,18 @@ function CopilotBackedFollowUpBar({
 
   if (disabled || effective.length === 0) return null;
   return (
-    <div className={suggestionBarClassName(variant)} role="group" aria-label="Suggested follow-ups">
-      {effective.slice(0, 3).map((item) => (
-        <button
-          key={`${item.title}:${item.message}`}
-          type="button"
-          className={styles.suggestionPill}
-          disabled={disabled}
-          onClick={() => onSelect(item.message)}
-        >
-          <span className={styles.suggestionIcon} aria-hidden="true">
-            <WebIcon name="sparkleSmall" size={12} />
-          </span>
-          <span className={styles.truncate}>{item.title}</span>
-        </button>
-      ))}
-    </div>
+    <FollowUpRows
+      items={effective}
+      lang={lang}
+      disabled={disabled}
+      variant={variant}
+      onSelect={onSelect}
+    />
   );
 }
 
-/** Compact contextual follow-up pill bar backed by CopilotKit v2's suggestion engine when enabled,
- *  and falling back cleanly to static local pills when rendered outside `TinaCopilotProvider`.
+/** Compact contextual follow-up list backed by CopilotKit v2's suggestion engine when enabled,
+ *  and falling back cleanly to static local suggestions when rendered outside `TinaCopilotProvider`.
  *  Pass `active={false}` on hidden keepalive/closed surfaces so they never register into the shared
  *  `"tina"` suggestion engine while another surface is visible. */
 export function CopilotFollowUpBar({
@@ -419,6 +450,7 @@ export function CopilotFollowUpBar({
     return (
       <CopilotBackedFollowUpBar
         suggestions={suggestions}
+        lang={lang}
         disabled={disabled}
         variant={variant}
         onSelect={onSelect}
@@ -426,21 +458,12 @@ export function CopilotFollowUpBar({
     );
   }
   return (
-    <div className={suggestionBarClassName(variant)} role="group" aria-label="Suggested follow-ups">
-      {suggestions.slice(0, 3).map((item) => (
-        <button
-          key={`${item.title}:${item.message}`}
-          type="button"
-          className={styles.suggestionPill}
-          disabled={disabled}
-          onClick={() => onSelect(item.message)}
-        >
-          <span className={styles.suggestionIcon} aria-hidden="true">
-            <WebIcon name="sparkleSmall" size={12} />
-          </span>
-          <span className={styles.truncate}>{item.title}</span>
-        </button>
-      ))}
-    </div>
+    <FollowUpRows
+      items={suggestions}
+      lang={lang}
+      disabled={disabled}
+      variant={variant}
+      onSelect={onSelect}
+    />
   );
 }

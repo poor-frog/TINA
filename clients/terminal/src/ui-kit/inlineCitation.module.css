@@ -4,38 +4,68 @@
 .wrap {
   position: relative;
   display: inline-flex;
-  align-items: baseline;
-  vertical-align: baseline;
-  margin: 0 2px;
+  align-items: center;
+  vertical-align: middle;
+  margin: 0 3px 0 1px;
 }
 
 .pill {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  gap: 3px;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
-  border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--tw-mint, var(--accent)) 32%, transparent);
-  background: color-mix(in srgb, var(--tw-teal, var(--accent)) 18%, transparent);
-  color: var(--tw-mint-bright, var(--accent));
-  font-family: var(--tw-font-body, inherit);
+  gap: 4px;
+  height: 19px;
+  max-width: 142px;
+  padding: 0 5px 0 3px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--tw-line-strong, var(--line)) 85%, transparent);
+  background: color-mix(in srgb, var(--tw-chrome, var(--panel2)) 92%, transparent);
+  color: var(--tw-text-2, var(--t2));
+  font-family: var(--mono, ui-monospace, SFMono-Regular, monospace);
   font-size: 10.5px;
-  font-weight: 600;
+  font-weight: 500;
   line-height: 1;
-  font-variant-numeric: tabular-nums;
-  vertical-align: 1px;
+  transform: translateY(-1px);
   cursor: pointer;
-  transition: background 140ms ease, border-color 140ms ease, color 140ms ease, transform 120ms ease;
+  animation: citePopIn 250ms cubic-bezier(0.23, 1, 0.32, 1) both;
+  transition: background 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+
+@keyframes citePopIn {
+  from {
+    opacity: 0;
+    transform: translateY(-1px) scale(0.88);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(-1px) scale(1);
+  }
+}
+
+.pillAvatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  font-family: var(--tw-font-body, system-ui, sans-serif);
+  font-size: 8.5px;
+  font-weight: 700;
+  line-height: 1;
+  flex: none;
+}
+
+.pillDomain {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .pill:hover,
 .pill[aria-expanded="true"] {
-  background: color-mix(in srgb, var(--tw-teal, var(--accent)) 42%, transparent);
-  border-color: color-mix(in srgb, var(--tw-mint, var(--accent)) 60%, transparent);
-  color: var(--tw-on-teal, var(--t1));
+  background: color-mix(in srgb, var(--tw-raised, var(--panel2)) 100%, transparent);
+  border-color: color-mix(in srgb, var(--tw-mint, var(--accent)) 45%, transparent);
+  color: var(--tw-text, var(--t1));
 }
 
 .pill:focus-visible {
@@ -79,17 +109,28 @@
   margin-bottom: 5px;
 }
 
+.cardAvatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  flex: none;
+}
+
 .cardIndex {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 5px;
+  padding: 1px 5px;
   border-radius: 999px;
-  background: color-mix(in srgb, var(--tw-teal, var(--accent)) 28%, transparent);
+  background: color-mix(in srgb, var(--tw-teal, var(--accent)) 22%, transparent);
   color: var(--tw-mint-bright, var(--accent));
-  font-size: 10.5px;
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 10px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   flex: none;
@@ -156,16 +197,16 @@
 
 /* Light theme parity — applies both inside .tina-web and on portal card / /terminal */
 :global(html[data-theme="light"]) .pill {
-  border-color: color-mix(in srgb, var(--tw-teal, var(--accent)) 26%, transparent);
-  background: color-mix(in srgb, var(--tw-teal, var(--accent)) 10%, transparent);
-  color: var(--tw-teal, var(--accent));
+  border-color: rgba(15, 23, 42, 0.11);
+  background: rgba(15, 23, 42, 0.045);
+  color: #334155;
 }
 
 :global(html[data-theme="light"]) .pill:hover,
 :global(html[data-theme="light"]) .pill[aria-expanded="true"] {
-  background: var(--tw-teal, var(--accent));
-  border-color: var(--tw-teal, var(--accent));
-  color: var(--tw-on-teal, var(--bg));
+  background: rgba(23, 107, 91, 0.1);
+  border-color: rgba(23, 107, 91, 0.34);
+  color: #0f172a;
 }
 
 :global(html[data-theme="light"]) .card {

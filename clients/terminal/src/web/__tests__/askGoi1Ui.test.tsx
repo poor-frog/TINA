@@ -9,6 +9,7 @@ import {
   type ToolStepRecord,
 } from "../../surfaces/chatMeta";
 import { Markdown } from "../../ui-kit/Markdown";
+import { SourceFavicon, sourceFaviconUrl } from "../../ui-kit/SourceFavicon";
 import { AgentActivitySteps, extractToolArgPreview } from "../AgentActivitySteps";
 import { SourcesBar } from "../SourcesBar";
 import {
@@ -687,5 +688,69 @@ describe("Gói 1 — Chain of Thought, Tool I/O, Citations/Sources, Context Mete
     );
     const midBtn = screen.getByRole("button", { name: /Context usage 15%/i });
     expect(midBtn.textContent?.trim()).toBe("15%");
+  });
+
+  it("renders StreamingText word reveal, live caret while streaming, and domain-chip inline citations", () => {
+    const sources = sanitizeChatSources([
+      { url: "https://scoopdata.io/q4", title: "Scoop Data", snippet: "Pistachio up 23%." },
+    ]);
+    const { container, rerender } = render(
+      <Markdown sources={sources} streaming={true}>
+        {"Pistachio is your fastest-growing flavor [1]."}
+      </Markdown>,
+    );
+
+    expect(container.querySelector('[data-streaming="true"]')).toBeTruthy();
+    expect(screen.getByTestId("streaming-caret")).toBeTruthy();
+    const chip = screen.getByRole("button", { name: /Source 1: Scoop Data/i });
+    expect(chip.textContent).toContain("scoopdata.io");
+
+    rerender(
+      <Markdown sources={sources} streaming={false}>
+        {"Pistachio is your fastest-growing flavor [1]."}
+      </Markdown>,
+    );
+    expect(container.querySelector('[data-streaming="true"]')).toBeNull();
+    expect(screen.queryByTestId("streaming-caret")).toBeNull();
+  });
+
+  it("renders real website favicons for public citation hosts and safely falls back for private hosts or load errors", () => {
+    expect(sourceFaviconUrl("strandsagents.com")).toBe(
+      "https://www.google.com/s2/favicons?domain=strandsagents.com&sz=32",
+    );
+    expect(sourceFaviconUrl("www.docs.python.org")).toBe(
+      "https://www.google.com/s2/favicons?domain=docs.python.org&sz=32",
+    );
+    expect(sourceFaviconUrl("localhost")).toBeNull();
+    expect(sourceFaviconUrl("127.0.0.1")).toBeNull();
+    expect(sourceFaviconUrl("192.168.1.50")).toBeNull();
+    expect(sourceFaviconUrl("wiki.internal")).toBeNull();
+    expect(sourceFaviconUrl("intranet.local")).toBeNull();
+
+    const { container } = render(
+      <div>
+        <SourceFavicon host="strandsagents.com" size={16} />
+        <SourceFavicon host="127.0.0.1" fallbackChar="L" size={16} />
+      </div>,
+    );
+
+    const imgs = container.querySelectorAll("img");
+    expect(imgs).toHaveLength(1);
+    const img = imgs[0] as HTMLImageElement;
+    expect(img.getAttribute("src")).toBe(
+      "https://www.google.com/s2/favicons?domain=strandsagents.com&sz=32",
+    );
+    expect(img.getAttribute("referrerpolicy")).toBe("no-referrer");
+
+    // Simulate successful favicon load
+    Object.defineProperty(img, "naturalWidth", { value: 32, configurable: true });
+    fireEvent.load(img);
+    expect(container.querySelector('[data-favicon-state="loaded"]')).toBeTruthy();
+
+    // Simulate image error -> removes broken img and restores monogram fallback
+    fireEvent.error(img);
+    expect(container.querySelectorAll("img")).toHaveLength(0);
+    expect(container.querySelector('[data-favicon-state="loaded"]')).toBeNull();
+    expect(container.textContent).toContain("S");
   });
 });

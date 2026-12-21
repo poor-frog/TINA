@@ -852,4 +852,91 @@ describe("chatComposerPickers — component integration", () => {
       vi.useRealTimers();
     }
   });
+
+  it("renders inline follow-ups inside agent thread, copies user prompts cleanly, and handles compact action overflow menu keyboard navigation", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    const longReply =
+      "Dưới đây là danh sách tổng hợp đầy đủ các công việc đang mở của bạn trong workspace kèm mức độ ưu tiên, hạn chót và bước xử lý đề xuất tiếp theo để bạn theo dõi thật nhanh và rõ ràng.";
+    mockStreamChatTurn.mockImplementation(async (_payload: unknown, callbacks: ChatStreamCallbacks) => {
+      callbacks.onToolCall?.({ callId: "tc-tasks-1", tool: "list_tasks", args: { status: "open" } });
+      callbacks.onToolResult?.({
+        callId: "tc-tasks-1",
+        ok: true,
+        summary: "Found 1 open task",
+        data: {
+          kind: "task_list",
+          version: 1,
+          workspace: "product-ops",
+          total: 1,
+          truncated: false,
+          items: [
+            {
+              id: "t-1",
+              path: "kg/entities/task/t-1.md",
+              workspace: "product-ops",
+              title: "Ship streaming chat polish",
+              status: "open",
+              done: false,
+              priority: "high",
+            },
+          ],
+        },
+      });
+      callbacks.onReply?.(longReply);
+    });
+
+    render(
+      <AskTinaView
+        meetings={SAMPLE_MEETINGS}
+        initialPrompt={null}
+        onConsumeInitialPrompt={() => undefined}
+      />,
+    );
+    await waitFor(() => expect(mockListWorkspaceTree).toHaveBeenCalled());
+
+    const textarea = screen.getByLabelText("Message Ask Tina") as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "Liệt kê các công việc đang mở của tôi", selectionStart: 36 } });
+    fireEvent.submit(textarea.closest("form")!);
+
+    expect(await screen.findByText(longReply)).toBeTruthy();
+
+    // 1. Follow-ups render inline inside `.tina-web-agent-content`, NOT inside `.tina-web-ask-footer`
+    const followUps = await screen.findByRole("group", { name: "Suggested follow-ups" });
+    expect(followUps.closest(".tina-web-agent-content")).toBeTruthy();
+    expect(followUps.closest(".tina-web-ask-footer")).toBeNull();
+
+    // 2. User Copy button copies clean prompt body and toggles confirmed visual state
+    const copyUserBtn = screen.getByRole("button", { name: "Copy message" });
+    fireEvent.click(copyUserBtn);
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("Liệt kê các công việc đang mở của tôi"));
+    await waitFor(() => expect(copyUserBtn.className).toContain("is-confirmed"));
+
+    // 3. Compact action bar + `···` overflow menu keyboard a11y (ArrowDown, Escape return-focus, Checkpoint toggle)
+    const moreBtn = screen.getByRole("button", { name: "More response actions" });
+    fireEvent.click(moreBtn);
+    const menu = screen.getByRole("menu", { name: "More response actions" });
+    const previewItem = screen.getByRole("menuitem", { name: "Open in side preview" });
+    const checkpointItem = screen.getByRole("menuitem", { name: "Mark checkpoint" });
+
+    // ArrowDown cycles focus from preview item to checkpoint item
+    previewItem.focus();
+    fireEvent.keyDown(menu, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(checkpointItem);
+
+    // Escape closes menu and returns focus to the `···` trigger button
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("menu", { name: "More response actions" })).toBeNull();
+    expect(document.activeElement).toBe(moreBtn);
+
+    // Selecting Mark checkpoint closes menu and surfaces subtle active dot on `···`
+    fireEvent.click(moreBtn);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Mark checkpoint" }));
+    expect(screen.queryByRole("menu", { name: "More response actions" })).toBeNull();
+    expect(moreBtn.querySelector(".tina-web-msg-more-dot")).toBeTruthy();
+  });
 });

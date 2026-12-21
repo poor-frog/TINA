@@ -1,0 +1,90 @@
+/* SourceFavicon — Real website favicon with smooth load reveal & colored monogram fallback.
+   Uses a crisp light contrast plate when loaded so dark-ink logos (GitHub, Vercel, Next.js…)
+   remain clearly legible on Obsidian Dark as well as Light themes. */
+
+.root {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  overflow: hidden;
+  box-sizing: border-box;
+  font-family: var(--tw-font-body, system-ui, -apple-system, sans-serif);
+  font-weight: 700;
+  line-height: 1;
+  text-transform: uppercase;
+  user-select: none;
+  transition: background-color 160ms ease;
+}
+
+.rounded {
+  border-radius: 4px;
+}
+
+.roundedSm {
+  border-radius: 3px;
+}
+
+.circle {
+  border-radius: 999px;
+}
+
+.loaded {
+  background: rgba(255, 255, 255, 0.92) !important;
+  border: 0.5px solid rgba(15, 23, 42, 0.14);
+}
+
+.fallback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  transition: opacity 140ms ease;
+}
+
+.fallbackHidden {
+  opacity: 0;
+}
+
+.img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  object-fit: contain;
+  display: block;
+  opacity: 0;
+  transition: opacity 160ms ease;
+  pointer-events: none;
+}
+
+.imgPadSm {
+  padding: 1px;
+}
+
+.imgPadMd {
+  padding: 1.5px;
+}
+
+.imgPadCircle {
+  padding: 2px;
+}
+
+.imgVisible {
+  opacity: 1;
+}
+
+:global(html[data-theme="light"]) .loaded {
+  background: #ffffff !important;
+  border-color: rgba(15, 23, 42, 0.12);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .root,
+  .fallback,
+  .img {
+    transition: none;
+  }
+}

@@ -4,7 +4,10 @@
  *  validated HTTP(S) URL (never trusts caller-supplied host) and blocks embedded credentials. */
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { SourceFavicon, sourceDomainAccent, sourceFaviconUrl } from "./SourceFavicon";
 import styles from "./inlineCitation.module.css";
+
+export { sourceDomainAccent, sourceFaviconUrl };
 
 export interface InlineCitationSource {
   url: string;
@@ -172,8 +175,15 @@ export function InlineCitationBadge({
       onBlur={(e) => handleFocusLeave(e.relatedTarget)}
     >
       <span className={styles.cardTop}>
-        <span className={styles.cardIndex}>{index}</span>
+        <SourceFavicon
+          host={safe.host}
+          fallbackChar={String(index)}
+          size={16}
+          shape="rounded"
+          className={styles.cardAvatar}
+        />
         <span className={styles.cardHost}>{safe.host}</span>
+        <span className={styles.cardIndex}>#{index}</span>
       </span>
       <span className={styles.cardTitle}>{safe.title}</span>
       {safe.snippet && <span className={styles.cardSnippet}>{safe.snippet}</span>}
@@ -232,7 +242,14 @@ export function InlineCitationBadge({
           setHoverOpen(true);
         }}
       >
-        {index}
+        <SourceFavicon
+          host={safe.host}
+          fallbackChar={String(index)}
+          size={12}
+          shape="rounded"
+          className={styles.pillAvatar}
+        />
+        <span className={styles.pillDomain}>{safe.host}</span>
       </button>
 
       {cardNode && (typeof document !== "undefined" ? createPortal(cardNode, document.body) : cardNode)}

@@ -2221,7 +2221,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 28px 32px 32px;
+  padding: 28px 32px 48px;
 }
 
 .tina-web-ask-thread {
@@ -2229,7 +2229,7 @@
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 28px;
+  gap: 30px;
 }
 
 .tina-web-ask-loading {
@@ -2576,7 +2576,7 @@
 .tina-web-msg {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 .tina-web-msg.user {
@@ -2588,30 +2588,53 @@
   align-items: flex-end;
   justify-content: flex-end;
   gap: 6px;
-  max-width: 82%;
+  max-width: 76%;
 }
 
+.tina-web-msg-user-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding-bottom: 4px;
+  flex: none;
+  opacity: 0;
+  transition: opacity 130ms ease;
+}
+
+.tina-web-msg.user:hover .tina-web-msg-user-actions,
+.tina-web-msg.user:focus-within .tina-web-msg-user-actions,
+.tina-web-msg-user-actions.is-confirmed {
+  opacity: 1;
+}
+
+.tina-web-msg-user-btn,
 .tina-web-msg-user-edit {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
   flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   color: var(--tw-text-4);
-  opacity: 0;
-  transition: opacity 130ms ease, background 120ms ease, color 120ms ease;
+  transition: background 120ms ease, color 120ms ease;
 }
 
-.tina-web-msg.user:hover .tina-web-msg-user-edit,
-.tina-web-msg.user:focus-within .tina-web-msg-user-edit {
-  opacity: 1;
-}
-
+.tina-web-msg-user-btn:hover,
 .tina-web-msg-user-edit:hover {
   background: rgba(255, 255, 255, 0.07);
   color: var(--tw-text);
+}
+
+.tina-web-msg-user-btn.is-confirmed {
+  color: var(--tw-mint-bright);
+  background: rgba(23, 107, 91, 0.16);
+}
+
+.tina-web-msg-user-btn:focus-visible,
+.tina-web-msg-action-btn:focus-visible {
+  outline: 2px solid var(--tw-mint-bright);
+  outline-offset: 1px;
 }
 
 .tina-web-msg-context-row {
@@ -2640,10 +2663,11 @@
 }
 
 .tina-web-msg.user .tina-web-msg-bubble {
-  padding: 11px 16px;
-  border-radius: 18px 18px 6px 18px;
-  background: linear-gradient(145deg, rgba(23, 107, 91, 0.34), rgba(23, 107, 91, 0.2));
-  border: 1px solid rgba(145, 215, 190, 0.22);
+  padding: 10px 15px;
+  border-radius: 18px 18px 5px 18px;
+  background: rgba(255, 255, 255, 0.068);
+  border: 1px solid rgba(255, 255, 255, 0.095);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
   color: var(--tw-text);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -2652,7 +2676,7 @@
 .tina-web-agent-head {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
 }
 
 .tina-web-agent-avatar {
@@ -2684,7 +2708,7 @@
 }
 
 .tina-web-agent-content {
-  padding-left: 37px;
+  padding-left: 0;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -2908,7 +2932,19 @@
   position: relative;
   flex: none;
   padding: 10px 32px 22px;
-  background: linear-gradient(180deg, transparent 0%, var(--tw-bg) 32%);
+  background: var(--tw-bg);
+}
+
+.tina-web-ask-main:not([data-empty]):not([data-home-panel]) .tina-web-ask-footer::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -36px;
+  height: 36px;
+  background: linear-gradient(180deg, transparent 0%, var(--tw-bg) 100%);
+  pointer-events: none;
+  z-index: 1;
 }
 
 .tina-web-ask-slash-hint {
@@ -5317,32 +5353,54 @@ html[data-theme="light"] .tina-web-row-menu-item:hover:not(:disabled) {
   gap: 4px;
   padding-top: 2px;
   opacity: 0;
-  transition: opacity 130ms ease;
+  transition: opacity 220ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .tina-web-msg.agent.latest .tina-web-msg-actions {
-  opacity: 0.68;
+  opacity: 0.72;
+  animation: tinaActionsReveal 320ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+@keyframes tinaActionsReveal {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 0.72;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tina-web-msg.agent.latest .tina-web-msg-actions {
+    animation: none;
+  }
 }
 
 .tina-web-msg.agent:hover .tina-web-msg-actions,
 .tina-web-msg.agent:focus-within .tina-web-msg-actions,
-.tina-web-msg-actions.has-branches {
+.tina-web-msg-actions.has-branches,
+.tina-web-msg-actions.menu-open {
   opacity: 1;
 }
 
 @media (hover: none) {
   .tina-web-msg-actions,
+  .tina-web-msg-user-actions,
   .tina-web-msg-user-edit {
     opacity: 1;
   }
 }
 
 .tina-web-msg-action-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
-  height: 27px;
-  padding: 0 9px;
+  height: 28px;
+  padding: 0 8px;
   border-radius: 7px;
   border: 1px solid transparent;
   background: transparent;
@@ -5352,10 +5410,93 @@ html[data-theme="light"] .tina-web-row-menu-item:hover:not(:disabled) {
   transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
 }
 
-.tina-web-msg-action-btn:hover {
+.tina-web-msg-action-icon {
+  width: 28px;
+  padding: 0;
+}
+
+.tina-web-msg-action-btn:hover,
+.tina-web-msg-action-btn.is-open {
   border-color: rgba(255, 255, 255, 0.08);
-  background: rgba(255, 255, 255, 0.05);
+  background: rgba(255, 255, 255, 0.06);
   color: var(--tw-text);
+}
+
+.tina-web-msg-action-btn.is-confirmed {
+  color: var(--tw-mint-bright);
+  background: rgba(23, 107, 91, 0.14);
+  border-color: rgba(145, 215, 190, 0.22);
+}
+
+.tina-web-msg-more-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.tina-web-msg-more-dot {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--tw-mint);
+}
+
+.tina-web-msg-more-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  z-index: 40;
+  min-width: 176px;
+  padding: 4px;
+  border-radius: 10px;
+  border: 1px solid var(--tw-line-strong);
+  background: var(--tw-chrome);
+  box-shadow: 0 12px 30px -8px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: tinaActionsReveal 140ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+
+.tina-web-msg-more-menu.is-down {
+  bottom: auto;
+  top: calc(100% + 6px);
+}
+
+.tina-web-msg-more-menu.is-right {
+  left: auto;
+  right: 0;
+}
+
+.tina-web-msg-more-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--tw-text-2);
+  font-size: 12.5px;
+  font-weight: 450;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 110ms ease, color 110ms ease;
+}
+
+.tina-web-msg-more-item:hover,
+.tina-web-msg-more-item:focus-visible {
+  background: rgba(255, 255, 255, 0.065);
+  color: var(--tw-text);
+  outline: none;
+}
+
+.tina-web-msg-more-item.is-active {
+  color: var(--tw-mint-bright);
 }
 
 .tina-web-msg-feedback {
@@ -5414,8 +5555,19 @@ html[data-theme="light"] .tina-web .tina-web-ask-topbar {
 }
 
 html[data-theme="light"] .tina-web .tina-web-ask-topbar-btn:hover,
+html[data-theme="light"] .tina-web .tina-web-msg-user-btn:hover,
 html[data-theme="light"] .tina-web .tina-web-msg-user-edit:hover {
   background: rgba(15, 23, 42, 0.06);
+}
+
+html[data-theme="light"] .tina-web .tina-web-msg-user-btn.is-confirmed {
+  color: #0f4c41;
+  background: rgba(23, 107, 91, 0.1);
+}
+
+html[data-theme="light"] .tina-web .tina-web-msg-user-btn:focus-visible,
+html[data-theme="light"] .tina-web .tina-web-msg-action-btn:focus-visible {
+  outline-color: var(--tw-teal);
 }
 
 html[data-theme="light"] .tina-web .tina-web-ask-topbar-scope {
@@ -5452,8 +5604,10 @@ html[data-theme="light"] .tina-web .tina-web-ask-slash-btn code {
 }
 
 html[data-theme="light"] .tina-web .tina-web-msg.user .tina-web-msg-bubble {
-  background: rgba(23, 107, 91, 0.11);
-  border-color: rgba(23, 107, 91, 0.22);
+  background: #eef1f4;
+  border-color: rgba(15, 23, 42, 0.08);
+  box-shadow: none;
+  color: #111827;
 }
 
 html[data-theme="light"] .tina-web .tina-web-msg-context-pill {
@@ -5476,9 +5630,32 @@ html[data-theme="light"] .tina-web .tina-web-agent-prose {
   --green: var(--tw-teal);
 }
 
-html[data-theme="light"] .tina-web .tina-web-msg-action-btn:hover {
+html[data-theme="light"] .tina-web .tina-web-msg-action-btn:hover,
+html[data-theme="light"] .tina-web .tina-web-msg-action-btn.is-open {
   border-color: rgba(15, 23, 42, 0.1);
   background: rgba(15, 23, 42, 0.05);
+}
+
+html[data-theme="light"] .tina-web .tina-web-msg-action-btn.is-confirmed {
+  color: #0f4c41;
+  background: rgba(23, 107, 91, 0.1);
+  border-color: rgba(23, 107, 91, 0.22);
+}
+
+html[data-theme="light"] .tina-web .tina-web-msg-more-menu {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.12);
+  box-shadow: 0 12px 30px -8px rgba(15, 23, 42, 0.18), 0 2px 6px rgba(15, 23, 42, 0.08);
+}
+
+html[data-theme="light"] .tina-web .tina-web-msg-more-item:hover,
+html[data-theme="light"] .tina-web .tina-web-msg-more-item:focus-visible {
+  background: rgba(15, 23, 42, 0.05);
+  color: #0f172a;
+}
+
+html[data-theme="light"] .tina-web .tina-web-msg-more-item.is-active {
+  color: #0f4c41;
 }
 
 html[data-theme="light"] .tina-web .tina-web-msg-retry-inline {
@@ -5808,8 +5985,13 @@ html[data-theme="light"] .tina-web .tina-web-session-row.active {
   .tina-web-home-inner { padding: 24px 16px; }
   .tina-web-pa-grid { grid-template-columns: 1fr; }
   .tina-web-page-wrap { padding: 18px 16px 48px; }
-  .tina-web-ask-scroll { padding: 20px 16px 16px; }
+  .tina-web-ask-scroll { padding: 20px 16px 40px; }
   .tina-web-ask-footer { padding: 10px 16px 16px; }
+  .tina-web-ask-main:not([data-empty]):not([data-home-panel]) .tina-web-ask-footer::before {
+    top: -28px;
+    height: 28px;
+  }
+  .tina-web-msg-user-row { max-width: 88%; }
   .tina-web-ask-main[data-empty]:not([data-home-panel]) .tina-web-ask-scroll { padding: 16px 14px 14px; }
   .tina-web-ask-main[data-empty]:not([data-home-panel]) .tina-web-ask-footer { padding: 0 14px 20px; }
   .tina-web-ask-scope-popover-wrap { position: static; }
@@ -5837,7 +6019,8 @@ html[data-theme="light"] .tina-web .tina-web-session-row.active {
 @media (prefers-reduced-motion: reduce) {
   .tina-web-home::before,
   .tina-web-agent-phase-dot,
-  .tina-web-typing-dots span { animation: none; }
+  .tina-web-typing-dots span,
+  .tina-web-msg-more-menu { animation: none; }
   .tina-web-collapse-chevron { transition: none; transform: none; }
   .tina-web-sidebar.u417-sb,
   .tina-web-ask-sessions,
@@ -5857,10 +6040,13 @@ html[data-theme="light"] .tina-web .tina-web-session-row.active {
 
 @media (forced-colors: active) {
   .tina-web-ask-scroll-down,
-  .tina-web-ask-queue-btn {
+  .tina-web-ask-queue-btn,
+  .tina-web-msg-more-menu,
+  .tina-web-msg.user .tina-web-msg-bubble {
     border: 1px solid CanvasText;
   }
-  .tina-web-ask-scroll-dot {
+  .tina-web-ask-scroll-dot,
+  .tina-web-msg-more-dot {
     background: Highlight;
     box-shadow: none;
   }

@@ -58,22 +58,32 @@
 }
 
 .hostDot {
-  width: 17px;
-  height: 17px;
+  width: 16px;
+  height: 16px;
   border-radius: 999px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  font-size: 9.5px;
+  font-size: 9px;
   font-weight: 700;
   text-transform: uppercase;
-  background: rgba(23, 107, 91, 0.32);
-  color: var(--tw-mint-bright, #b5e8d1);
-  border: 1.5px solid var(--tw-bg, #121316);
+  box-shadow: 0 0 0 1.5px var(--tw-bg, #121316);
 }
 
 .hostDot + .hostDot {
-  margin-left: -5px;
+  margin-left: -4px;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .label {
@@ -85,7 +95,7 @@
 .chevron {
   display: inline-flex;
   color: var(--tw-text-4, #6b7280);
-  transition: transform 150ms ease, color 140ms ease;
+  transition: transform 200ms cubic-bezier(0.23, 1, 0.32, 1), color 140ms ease;
 }
 
 .chevronOpen {
@@ -93,12 +103,32 @@
   color: var(--tw-mint, #91d7be);
 }
 
+.drawer {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  width: 100%;
+  transition:
+    grid-template-rows 300ms cubic-bezier(0.23, 1, 0.32, 1),
+    opacity 240ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.drawerOpen {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.drawerInner {
+  overflow: hidden;
+  min-height: 0;
+}
+
 .list {
   list-style: none;
-  margin: 0;
+  margin: 2px 0 0;
   padding: 4px;
   width: min(520px, 100%);
-  border-radius: 12px;
+  border-radius: 10px;
   border: 1px solid rgba(255, 255, 255, 0.08);
   background: rgba(255, 255, 255, 0.025);
   display: flex;
@@ -116,14 +146,14 @@
 
 .link {
   display: grid;
-  grid-template-columns: 20px minmax(0, 1fr) auto 14px;
+  grid-template-columns: 18px minmax(0, 1fr) auto 14px;
   align-items: center;
   gap: 8px;
-  padding: 7px 9px;
-  border-radius: 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
   color: var(--tw-text, #f5f5f7);
   text-decoration: none;
-  transition: background 120ms ease;
+  transition: background 140ms ease;
 }
 
 .link:hover {
@@ -135,18 +165,16 @@
   outline-offset: 1px;
 }
 
-.idx {
-  width: 18px;
-  height: 18px;
-  border-radius: 999px;
+.domainAvatar {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: rgba(23, 107, 91, 0.24);
-  color: var(--tw-mint-bright, #b5e8d1);
-  font-size: 10.5px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
+  font-size: 9.5px;
+  font-weight: 700;
+  flex: none;
 }
 
 .body {
@@ -165,6 +193,20 @@
   white-space: nowrap;
 }
 
+.titleText {
+  position: relative;
+  display: inline;
+  background-image: linear-gradient(currentColor, currentColor);
+  background-position: 0 100%;
+  background-repeat: no-repeat;
+  background-size: 0% 1px;
+  transition: background-size 220ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.link:hover .titleText {
+  background-size: 100% 1px;
+}
+
 .snippet {
   font-size: 11.5px;
   color: var(--tw-text-3, #9ca3af);
@@ -174,13 +216,11 @@
 }
 
 .host {
-  font-size: 11px;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 10.5px;
   color: var(--tw-text-3, #9ca3af);
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.04);
   white-space: nowrap;
-  max-width: 140px;
+  max-width: 150px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -208,9 +248,7 @@
 }
 
 :global(html[data-theme="light"] .tina-web) .hostDot {
-  background: rgba(23, 107, 91, 0.14);
-  color: var(--tw-teal, #176b5b);
-  border-color: #ffffff;
+  box-shadow: 0 0 0 1.5px #ffffff;
 }
 
 :global(html[data-theme="light"] .tina-web) .list {
@@ -222,13 +260,7 @@
   background: rgba(15, 23, 42, 0.05);
 }
 
-:global(html[data-theme="light"] .tina-web) .idx {
-  background: rgba(23, 107, 91, 0.12);
-  color: var(--tw-teal, #176b5b);
-}
-
 :global(html[data-theme="light"] .tina-web) .host {
-  background: rgba(15, 23, 42, 0.06);
   color: var(--tw-text-3, #4b5563);
 }
 
@@ -258,6 +290,8 @@
 @media (prefers-reduced-motion: reduce) {
   .trigger,
   .chevron,
+  .drawer,
+  .titleText,
   .link {
     transition: none;
   }

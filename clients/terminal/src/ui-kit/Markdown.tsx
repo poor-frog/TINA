@@ -12,6 +12,58 @@ import { InlineCitationBadge, type InlineCitationSource } from "./InlineCitation
 import { WebSourcesLedger, matchWebSourcesBlock } from "./WebSourcesLedger";
 import { highlightCodeLines, normalizeCodeLang, type HighlightKind } from "./codeHighlight";
 import codeStyles from "./codeBlock.module.css";
+import streamStyles from "./streamingText.module.css";
+
+function StreamingCaret() {
+  return <span className={streamStyles.caret} aria-hidden="true" data-testid="streaming-caret" />;
+}
+
+/** Smoothly reveals each incoming SSE text delta out of soft blur without re-animating
+ *  already-settled prefix text or splitting a single delta across multiple DOM nodes. */
+function StreamingRevealText({ text }: { text: string }) {
+  const stateRef = useRef<{
+    prev: string;
+    settled: string;
+    deltas: Array<{ id: number; text: string }>;
+    nextId: number;
+  }>({ prev: "", settled: "", deltas: [], nextId: 1 });
+
+  const s = stateRef.current;
+  if (text !== s.prev) {
+    if (s.prev.length > 0 && text.startsWith(s.prev)) {
+      const added = text.slice(s.prev.length);
+      if (added) {
+        s.deltas = [...s.deltas, { id: s.nextId++, text: added }];
+        while (s.deltas.length > 24) {
+          const oldest = s.deltas.shift();
+          if (oldest) s.settled += oldest.text;
+        }
+      }
+    } else {
+      s.settled = "";
+      s.deltas = text ? [{ id: s.nextId++, text }] : [];
+    }
+    s.prev = text;
+  }
+
+  if (!s.settled && s.deltas.length === 1) {
+    return (
+      <span key={s.deltas[0].id} className={streamStyles.word}>
+        {s.deltas[0].text}
+      </span>
+    );
+  }
+  return (
+    <>
+      {s.settled}
+      {s.deltas.map((d) => (
+        <span key={d.id} className={streamStyles.word}>
+          {d.text}
+        </span>
+      ))}
+    </>
+  );
+}
 
 // A workspace-doc path in inline code → clickable to open the doc. Matches Knowledge docs by any
 // spelling the agent uses (relative `kg/entities/x.md`, `notes/...md`, `wiki/...md`, or verbatim
@@ -213,12 +265,22 @@ function renderCodeSpan(code: string, key: string): ReactNode {
 interface InlineCtx {
   codeSpans: ReactNode[];
   placeholderRe: RegExp | null;
+  streamWords?: boolean;
+}
+
+function pushStreamableText(slice: string, key: string, ctx: InlineCtx, out: ReactNode[]): void {
+  if (!slice) return;
+  if (!ctx.streamWords) {
+    out.push(<Fragment key={key}>{slice}</Fragment>);
+    return;
+  }
+  out.push(<StreamingRevealText key={key} text={slice} />);
 }
 
 function hydrateChunk(chunk: string, key: string, ctx: InlineCtx, out: ReactNode[]): void {
   if (!chunk) return;
   if (!ctx.placeholderRe) {
-    out.push(<Fragment key={key}>{chunk}</Fragment>);
+    pushStreamableText(chunk, key, ctx, out);
     return;
   }
   const re = new RegExp(ctx.placeholderRe.source, "g");
@@ -226,16 +288,16 @@ function hydrateChunk(chunk: string, key: string, ctx: InlineCtx, out: ReactNode
   let m: RegExpExecArray | null;
   let idx = 0;
   while ((m = re.exec(chunk)) !== null) {
-    if (m.index > last) out.push(<Fragment key={`${key}-s${idx}`}>{chunk.slice(last, m.index)}</Fragment>);
+    if (m.index > last) pushStreamableText(chunk.slice(last, m.index), `${key}-s${idx}`, ctx, out);
     const spanIdx = Number(m[1]);
     out.push(<Fragment key={`${key}-p${idx}`}>{ctx.codeSpans[spanIdx]}</Fragment>);
     last = re.lastIndex;
     idx++;
   }
-  if (last < chunk.length) out.push(<Fragment key={`${key}-s${idx}`}>{chunk.slice(last)}</Fragment>);
+  if (last < chunk.length) pushStreamableText(chunk.slice(last), `${key}-s${idx}`, ctx, out);
 }
 
-function inline(text: string, sources?: InlineCitationSource[]): ReactNode[] {
+function inline(text: string, sources?: InlineCitationSource[], streamWords = false): ReactNode[] {
   const codeSpans: ReactNode[] = [];
   let marker = "\uE000";
   while (text.includes(marker)) marker += "\uE000";
@@ -249,6 +311,7 @@ function inline(text: string, sources?: InlineCitationSource[]): ReactNode[] {
   const ctx: InlineCtx = {
     codeSpans,
     placeholderRe: codeSpans.length > 0 ? new RegExp(`${open}(\\d+)${close}`, "g") : null,
+    streamWords,
   };
   const out: ReactNode[] = [];
   emphasis(protectedText, "r", ctx, out, sources);
@@ -478,6 +541,7 @@ function renderListGroup(
   key: string | number,
   depth = 0,
   sources?: InlineCitationSource[],
+  trailingStream = false,
 ): ReactNode {
   const Tag = group.ordered ? "ol" : "ul";
   const bulletStyle = depth === 0 ? "disc" : depth === 1 ? "circle" : "square";
@@ -491,12 +555,25 @@ function renderListGroup(
         listStylePosition: "outside",
       }}
     >
-      {group.items.map((item, j) => (
-        <li key={j} style={{ lineHeight: 1.66, margin: "4px 0", minWidth: 0 }}>
-          {inline(item.text, sources)}
-          {item.children.map((child, ci) => renderListGroup(child, `${key}-${j}-${ci}`, depth + 1, sources))}
-        </li>
-      ))}
+      {group.items.map((item, j) => {
+        const isLastItem = trailingStream && j === group.items.length - 1;
+        const streamSelf = isLastItem && item.children.length === 0;
+        return (
+          <li key={j} style={{ lineHeight: 1.66, margin: "4px 0", minWidth: 0 }}>
+            {inline(item.text, sources, streamSelf)}
+            {streamSelf && <StreamingCaret />}
+            {item.children.map((child, ci) =>
+              renderListGroup(
+                child,
+                `${key}-${j}-${ci}`,
+                depth + 1,
+                sources,
+                isLastItem && ci === item.children.length - 1,
+              ),
+            )}
+          </li>
+        );
+      })}
     </Tag>
   );
 }
@@ -597,12 +674,14 @@ export const Markdown = memo(function Markdown({
   style,
   sources,
   hideWebSourcesBlock = false,
+  streaming = false,
   renderCodeBlock,
 }: {
   children: string;
   style?: React.CSSProperties;
   sources?: InlineCitationSource[];
   hideWebSourcesBlock?: boolean;
+  streaming?: boolean;
   renderCodeBlock?: (block: MarkdownCodeBlockInfo) => ReactNode | null;
 }): ReactNode {
   const src = stripHallucinatedHtmlUi(children ?? "");
@@ -639,6 +718,8 @@ export const Markdown = memo(function Markdown({
   let i = 0;
   let key = 0;
   let codeBlockIdx = 0;
+  let caretPlaced = false;
+  const isTrailingAt = (nextIdx: number) => streaming && lines.slice(nextIdx).every((ln) => /^\s*$/.test(ln));
 
   while (i < lines.length) {
     const line = lines[i];
@@ -699,6 +780,8 @@ export const Markdown = memo(function Markdown({
     const h = line.match(/^(#{1,4})\s+(.*)$/);
     if (h) {
       const lvl = h[1].length;
+      const trail = isTrailingAt(i + 1);
+      if (trail) caretPlaced = true;
       blocks.push(
         <div
           key={key++}
@@ -713,7 +796,8 @@ export const Markdown = memo(function Markdown({
             scrollMarginTop: 20,
           }}
         >
-          {inline(h[2], effectiveSources)}
+          {inline(h[2], effectiveSources, trail)}
+          {trail && <StreamingCaret />}
         </div>,
       );
       i++; continue;
@@ -723,9 +807,12 @@ export const Markdown = memo(function Markdown({
     if (/^\s*>/.test(line)) {
       const buf: string[] = [];
       while (i < lines.length && /^\s*>/.test(lines[i])) { buf.push(lines[i].replace(/^\s*>\s?/, "")); i++; }
+      const trail = isTrailingAt(i);
+      if (trail) caretPlaced = true;
       blocks.push(
         <blockquote key={key++} style={{ borderLeft: "2.5px solid var(--accent)", background: "var(--panel)", borderRadius: "0 8px 8px 0", padding: "8px 13px", margin: "8px 0 12px", color: "var(--t2)", lineHeight: 1.62 }}>
-          {inline(buf.join("\n"), effectiveSources)}
+          {inline(buf.join("\n"), effectiveSources, trail)}
+          {trail && <StreamingCaret />}
         </blockquote>,
       );
       continue;
@@ -734,7 +821,9 @@ export const Markdown = memo(function Markdown({
     // bullet or numbered list (supports nested sub-lists with native markers)
     const parsedList = parseListBlock(lines, i);
     if (parsedList) {
-      blocks.push(renderListGroup(parsedList.group, key++, 0, effectiveSources));
+      const trail = isTrailingAt(parsedList.nextIndex);
+      if (trail) caretPlaced = true;
+      blocks.push(renderListGroup(parsedList.group, key++, 0, effectiveSources, trail));
       i = parsedList.nextIndex;
       continue;
     }
@@ -806,12 +895,35 @@ export const Markdown = memo(function Markdown({
     while (i < lines.length && !/^\s*$/.test(lines[i]) && !matchOpeningFence(lines[i]) && !/^(#{1,4})\s+/.test(lines[i]) && !/^\s*>/.test(lines[i]) && !/^\s*[-*]\s+/.test(lines[i]) && !/^\s*\d+[.)]\s+/.test(lines[i]) && !/^\s*([-*_])(\s*\1){2,}\s*$/.test(lines[i]) && !CARD_BLOCK_START.test(lines[i]) && !tableStart(lines, i) && !matchWebSourcesBlock(lines, i)) {
       para.push(lines[i]); i++;
     }
+    const trail = isTrailingAt(i);
+    if (trail) caretPlaced = true;
     blocks.push(
       <p key={key++} style={{ margin: "0 0 10px", lineHeight: 1.68 }}>
-        {para.map((pl, j) => <Fragment key={j}>{j > 0 && <br />}{inline(pl, effectiveSources)}</Fragment>)}
+        {para.map((pl, j) => {
+          const isTrailLine = trail && j === para.length - 1;
+          return (
+            <Fragment key={j}>
+              {j > 0 && <br />}
+              {inline(pl, effectiveSources, isTrailLine)}
+              {isTrailLine && <StreamingCaret />}
+            </Fragment>
+          );
+        })}
       </p>,
     );
   }
 
-  return <div style={{ color: "var(--t1)", ...style }}>{blocks}</div>;
+  if (streaming && !caretPlaced && blocks.length > 0) {
+    blocks.push(
+      <div key={key++} className={streamStyles.caretRow}>
+        <StreamingCaret />
+      </div>,
+    );
+  }
+
+  return (
+    <div style={{ color: "var(--t1)", ...style }} data-streaming={streaming ? "true" : undefined}>
+      {blocks}
+    </div>
+  );
 });
