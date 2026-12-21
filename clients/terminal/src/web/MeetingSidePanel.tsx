@@ -2266,18 +2266,6 @@ export function MeetingSidePanel({
                               />
                             )}
 
-                            {msg.approvals && msg.approvals.length > 0 && (
-                              <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: msg.text ? 8 : 0 }}>
-                                {msg.approvals.map((approval) => (
-                                  <LucianToolApprovalCard
-                                    key={approval.approval_id}
-                                    approval={approval}
-                                    onDecision={(id, decision) => void respondToApproval(id, decision)}
-                                  />
-                                ))}
-                              </div>
-                            )}
-
                             {msg.citedAnswer ? (
                               <CitedAnswerBlock
                                 key={`${meetingId}:${msg.citedAnswer.id}`}
@@ -2315,7 +2303,7 @@ export function MeetingSidePanel({
                               !msg.thinking?.trim() &&
                               !(msg.ops && msg.ops.length > 0) &&
                               !(msg.toolSteps && msg.toolSteps.length > 0) &&
-                              !(msg.approvals && msg.approvals.length > 0) ? (
+                              !msg.approvals?.some((a) => a.status === "pending" || a.status === "submitting") ? (
                               <LucianThinkingText
                                 compact
                                 label={
@@ -2354,9 +2342,18 @@ export function MeetingSidePanel({
                                   break;
                                 }
                               }
+                              const hasPendingApproval = Boolean(
+                                msg.approvals?.some((a) => a.status === "pending" || a.status === "submitting"),
+                              );
                               return (
                                 <ToolStepGenUiCards
                                   toolSteps={msg.toolSteps}
+                                  streaming={isStreamingThis}
+                                  hasAnswerText={Boolean(msg.text.trim() || msg.citedAnswer)}
+                                  answerText={msg.text}
+                                  hasActivitySteps
+                                  hasPendingApproval={hasPendingApproval}
+                                  onMutated={refreshWorkspaceDocs}
                                   onHitlAnswer={(answer) => sendPrompt(answer, { forceChat: true, literal: true })}
                                   hitlDisabled={busy || meetingsOnly}
                                   isLatestAgentTurn={idx === messages.length - 1 && nextUserAnswer === undefined}
@@ -2364,6 +2361,18 @@ export function MeetingSidePanel({
                                 />
                               );
                             })()}
+
+                            {msg.approvals && msg.approvals.length > 0 && (
+                              <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 8 }}>
+                                {msg.approvals.map((approval) => (
+                                  <LucianToolApprovalCard
+                                    key={approval.approval_id}
+                                    approval={approval}
+                                    onDecision={(id, decision) => void respondToApproval(id, decision)}
+                                  />
+                                ))}
+                              </div>
+                            )}
 
                             {msg.error && (
                               <div role="alert" className={styles.bubbleError} style={msg.text ? { marginTop: 8 } : undefined}>
@@ -2461,9 +2470,11 @@ export function MeetingSidePanel({
                 {messages.length > 0 && (
                   <CopilotFollowUpBar
                     messages={messages}
+                    active={!hidden && !meetingsOnly && effectiveTab === "ask"}
                     disabled={busy}
+                    isReadOnly={meetingsOnly}
                     variant={expanded ? "expanded" : "default"}
-                    onSelect={(promptText) => void sendPrompt(promptText)}
+                    onSelect={(promptText) => void sendPrompt(promptText, { forceChat: true })}
                   />
                 )}
 

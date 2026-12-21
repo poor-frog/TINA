@@ -2,7 +2,7 @@
 /** VizCards — GenUI Level 2 visual components (KPI grid, comparison/data table, pure SVG charts)
  *  registered via CopilotKit v2 `useComponent` (`followUp: false`) and rendered from strictly
  *  server-validated, secret-redacted `ToolUiPayload` projections. Zero external charting deps. */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useComponent } from "@copilotkit/react-core/v2/headless";
 import { z } from "zod";
 import {
@@ -15,6 +15,7 @@ import {
 } from "../surfaces/chatMeta";
 import { WebIcon } from "./Icons";
 import styles from "./ToolResultCards.module.css";
+import ui from "./genUiCardsCompact.module.css";
 
 function canHoverPointer(): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return true;
@@ -143,17 +144,29 @@ export function KpiGridCard({
   hideHeader?: boolean;
   itemTones?: Array<"default" | "accent" | "info" | "warn" | "danger" | "positive" | "negative" | "neutral" | undefined>;
 }) {
+  const bodyId = useId();
+  const [collapsed, setCollapsed] = useState(false);
+  const payloadKey = useMemo(() => JSON.stringify(payload), [payload]);
+  const prevKeyRef = useRef(payloadKey);
+  useEffect(() => {
+    if (prevKeyRef.current === payloadKey) return;
+    prevKeyRef.current = payloadKey;
+    setCollapsed(false);
+  }, [payloadKey]);
+
+  const isCollapsed = collapsed && !embedded && !hideHeader;
+
   return (
     <section
-      className={styles.card}
+      className={`${styles.card} ${ui.card} ${isCollapsed ? ui.cardCollapsed : ""}`}
       style={embedded ? { boxShadow: "none", borderRadius: 10 } : undefined}
       aria-label={payload.title}
     >
       {!hideHeader && (
-        <header className={styles.header}>
-          <span className={styles.headerTitle}>
-            <span className={styles.headerIcon} aria-hidden="true">
-              <WebIcon name="chart" size={12} />
+        <header className={`${styles.header} ${ui.header} ${isCollapsed ? ui.headerCollapsed : ""}`}>
+          <span className={`${styles.headerTitle} ${ui.headerTitle}`}>
+            <span className={ui.headerIconPlain} aria-hidden="true">
+              <WebIcon name="chart" size={13} />
             </span>
             <span className={styles.vizHeaderStack}>
               <span className={styles.truncate}>{payload.title}</span>
@@ -164,67 +177,88 @@ export function KpiGridCard({
               )}
             </span>
           </span>
-          <span className={styles.badge}>{payload.items.length}</span>
+          <span className={styles.headerRight}>
+            <span className={styles.badge}>{payload.items.length}</span>
+            {!embedded && (
+              <button
+                type="button"
+                className={ui.collapseBtn}
+                aria-expanded={!isCollapsed}
+                aria-controls={isCollapsed ? undefined : bodyId}
+                aria-label={isCollapsed ? `Expand ${payload.title}` : `Collapse ${payload.title}`}
+                onClick={() => setCollapsed((c) => !c)}
+              >
+                <WebIcon name={isCollapsed ? "chevronDown" : "chevronUp"} size={12} />
+              </button>
+            )}
+          </span>
         </header>
       )}
-      <div className={styles.kpiGrid}>
-        {payload.items.map((item, idx) => {
-          const rawTone = itemTones?.[idx] ?? item.tone;
-          const badgeTone =
-            rawTone === "info"
-              ? `${styles.badge} ${styles.badgeInfo}`
-              : rawTone === "positive" || rawTone === "accent"
-                ? styles.badge
-                : rawTone === "negative" || rawTone === "danger"
-                  ? `${styles.badge} ${styles.badgeDanger}`
-                  : rawTone === "warn"
-                    ? `${styles.badge} ${styles.badgeWarn}`
-                    : `${styles.badge} ${styles.badgeMuted}`;
-          const valueAccent =
-            !item.delta && !item.trend
-              ? rawTone === "info"
-                ? "var(--gc-info, var(--blue))"
+      {!isCollapsed && (
+        <div id={bodyId} className={`${styles.kpiGrid} ${ui.kpiGridCompact}`}>
+          {payload.items.map((item, idx) => {
+            const rawTone = itemTones?.[idx] ?? item.tone;
+            const badgeTone =
+              rawTone === "info"
+                ? `${styles.badge} ${styles.badgeInfo}`
                 : rawTone === "positive" || rawTone === "accent"
-                  ? "var(--gc-accent-strong)"
+                  ? styles.badge
                   : rawTone === "negative" || rawTone === "danger"
-                    ? "var(--gc-danger)"
+                    ? `${styles.badge} ${styles.badgeDanger}`
                     : rawTone === "warn"
-                      ? "var(--gc-warn)"
-                      : undefined
-              : undefined;
-          const trendGlyph = item.trend === "up" ? "↑" : item.trend === "down" ? "↓" : item.trend === "flat" ? "→" : "";
-          return (
-            <div key={`${item.label}-${idx}`} className={styles.kpiTile}>
-              <span className={styles.kpiLabel}>{item.label}</span>
-              <div className={styles.kpiValueRow}>
-                <span className={styles.kpiValue} style={valueAccent ? { color: valueAccent } : undefined}>
-                  {item.value}
-                </span>
-                {item.sparkline && item.sparkline.length >= 2 && (
-                  <KpiSparkline values={item.sparkline} tone={item.tone} />
+                      ? `${styles.badge} ${styles.badgeWarn}`
+                      : `${styles.badge} ${styles.badgeMuted}`;
+            const valueAccent =
+              !item.delta && !item.trend
+                ? rawTone === "info"
+                  ? "var(--gc-info, var(--blue))"
+                  : rawTone === "positive" || rawTone === "accent"
+                    ? "var(--gc-accent-strong)"
+                    : rawTone === "negative" || rawTone === "danger"
+                      ? "var(--gc-danger)"
+                      : rawTone === "warn"
+                        ? "var(--gc-warn)"
+                        : undefined
+                : undefined;
+            const trendGlyph = item.trend === "up" ? "↑" : item.trend === "down" ? "↓" : item.trend === "flat" ? "→" : "";
+            return (
+              <div key={`${item.label}-${idx}`} className={`${styles.kpiTile} ${ui.kpiTileCompact}`}>
+                <span className={styles.kpiLabel}>{item.label}</span>
+                <div className={styles.kpiValueRow}>
+                  <span
+                    className={`${styles.kpiValue} ${ui.kpiValueCompact}`}
+                    style={valueAccent ? { color: valueAccent } : undefined}
+                  >
+                    {item.value}
+                  </span>
+                  {item.sparkline && item.sparkline.length >= 2 && (
+                    <KpiSparkline values={item.sparkline} tone={item.tone} />
+                  )}
+                </div>
+                {(item.delta || trendGlyph) && (
+                  <span className={badgeTone}>
+                    {trendGlyph && <span aria-hidden="true">{trendGlyph}</span>}
+                    <span>{item.delta || item.trend}</span>
+                  </span>
                 )}
+                {item.note && <span className={styles.kpiNote}>{item.note}</span>}
               </div>
-              {(item.delta || trendGlyph) && (
-                <span className={badgeTone}>
-                  {trendGlyph && <span aria-hidden="true">{trendGlyph}</span>}
-                  <span>{item.delta || item.trend}</span>
-                </span>
-              )}
-              {item.note && <span className={styles.kpiNote}>{item.note}</span>}
-            </div>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
+      )}
     </section>
   );
 }
 
 /** 2. Interactive Comparison / Data Table Card (`render_table`). */
 export function ComparisonTableCard({ payload }: { payload: UiVizTablePayload }) {
+  const bodyId = useId();
   const [sortCol, setSortCol] = useState<number | null>(null);
   const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
   const [filterText, setFilterText] = useState("");
   const [expanded, setExpanded] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const payloadKey = useMemo(() => JSON.stringify(payload), [payload]);
@@ -250,6 +284,7 @@ export function ComparisonTableCard({ payload }: { payload: UiVizTablePayload })
     setSortDir("asc");
     setFilterText("");
     setExpanded(false);
+    setCollapsed(false);
     setCopied(false);
   }, [payloadKey]);
 
@@ -308,11 +343,14 @@ export function ComparisonTableCard({ payload }: { payload: UiVizTablePayload })
   };
 
   return (
-    <section className={styles.card} aria-label={payload.title}>
-      <header className={styles.header}>
-        <span className={styles.headerTitle}>
-          <span className={styles.headerIcon} aria-hidden="true">
-            <WebIcon name="list" size={12} />
+    <section
+      className={`${styles.card} ${ui.card} ${collapsed ? ui.cardCollapsed : ""}`}
+      aria-label={payload.title}
+    >
+      <header className={`${styles.header} ${ui.header} ${collapsed ? ui.headerCollapsed : ""}`}>
+        <span className={`${styles.headerTitle} ${ui.headerTitle}`}>
+          <span className={ui.headerIconPlain} aria-hidden="true">
+            <WebIcon name="list" size={13} />
           </span>
           <span className={styles.vizHeaderStack}>
             <span className={styles.truncate}>{payload.title}</span>
@@ -337,10 +375,22 @@ export function ComparisonTableCard({ payload }: { payload: UiVizTablePayload })
             <WebIcon name={copied ? "check" : "copy"} size={11} />
             <span>{copied ? "Copied" : "Copy"}</span>
           </button>
+          <button
+            type="button"
+            className={ui.collapseBtn}
+            aria-expanded={!collapsed}
+            aria-controls={collapsed ? undefined : bodyId}
+            aria-label={collapsed ? `Expand ${payload.title}` : `Collapse ${payload.title}`}
+            onClick={() => setCollapsed((c) => !c)}
+          >
+            <WebIcon name={collapsed ? "chevronDown" : "chevronUp"} size={12} />
+          </button>
         </span>
       </header>
 
-      {payload.rows.length > DEFAULT_TABLE_ROWS && (
+      {!collapsed && (
+        <div id={bodyId}>
+          {payload.rows.length > DEFAULT_TABLE_ROWS && (
         <div className={styles.vizFilterBar}>
           <WebIcon name="search" size={12} />
           <input
@@ -412,7 +462,7 @@ export function ComparisonTableCard({ payload }: { payload: UiVizTablePayload })
                       return (
                         <td
                           key={col?.key ?? cIdx}
-                          className={`${alignCls} ${col?.kind === "number" ? styles.vizNumCell : ""}`}
+                          className={`${alignCls} ${ui.tableCellCompact} ${col?.kind === "number" ? styles.vizNumCell : ""}`}
                         >
                           {isBadge && cell.text ? (
                             <span className={cellToneClass(cell.tone, true)}>{cell.text}</span>
@@ -433,7 +483,7 @@ export function ComparisonTableCard({ payload }: { payload: UiVizTablePayload })
       {processedRows.length > DEFAULT_TABLE_ROWS && (
         <button
           type="button"
-          className={styles.expandToggle}
+          className={`${styles.expandToggle} ${ui.expandToggleCompact}`}
           aria-expanded={expanded}
           onClick={() => setExpanded((e) => !e)}
         >
@@ -446,6 +496,8 @@ export function ComparisonTableCard({ payload }: { payload: UiVizTablePayload })
         <footer className={styles.footer}>
           <span>{payload.footnote || `Showing first ${payload.rows.length} rows.`}</span>
         </footer>
+      )}
+        </div>
       )}
     </section>
   );
@@ -461,9 +513,11 @@ export function ChartCard({
   embedded?: boolean;
   pointTones?: Array<UiVizChartTone | undefined>;
 }) {
+  const bodyId = useId();
   const [viewMode, setViewMode] = useState<"chart" | "data">("chart");
   const [hiddenSeries, setHiddenSeries] = useState<Record<number, boolean>>({});
   const [activeIdx, setActiveIdx] = useState<number | null>(null);
+  const [collapsed, setCollapsed] = useState(false);
   const payloadKey = useMemo(() => JSON.stringify(payload), [payload]);
   const prevKeyRef = useRef(payloadKey);
 
@@ -473,7 +527,10 @@ export function ChartCard({
     setViewMode("chart");
     setHiddenSeries({});
     setActiveIdx(null);
+    setCollapsed(false);
   }, [payloadKey]);
+
+  const isCollapsed = collapsed && !embedded;
 
   const activeSeries = useMemo(
     () =>
@@ -855,14 +912,14 @@ export function ChartCard({
 
   return (
     <section
-      className={styles.card}
+      className={`${styles.card} ${ui.card} ${isCollapsed ? ui.cardCollapsed : ""}`}
       style={embedded ? { boxShadow: "none", borderRadius: 10 } : undefined}
       aria-label={payload.title}
     >
-      <header className={styles.header}>
-        <span className={styles.headerTitle}>
-          <span className={styles.headerIcon} aria-hidden="true">
-            <WebIcon name="chart" size={12} />
+      <header className={`${styles.header} ${ui.header} ${isCollapsed ? ui.headerCollapsed : ""}`}>
+        <span className={`${styles.headerTitle} ${ui.headerTitle}`}>
+          <span className={ui.headerIconPlain} aria-hidden="true">
+            <WebIcon name="chart" size={13} />
           </span>
           <span className={styles.vizHeaderStack}>
             <span className={styles.truncate}>{payload.title}</span>
@@ -873,27 +930,45 @@ export function ChartCard({
             )}
           </span>
         </span>
-        <span className={styles.vizModeSwitch} role="group" aria-label="Chart display mode">
-          <button
-            type="button"
-            className={`${styles.vizModeBtn} ${viewMode === "chart" ? styles.vizModeBtnActive : ""}`}
-            aria-pressed={viewMode === "chart"}
-            onClick={() => setViewMode("chart")}
-          >
-            Chart
-          </button>
-          <button
-            type="button"
-            className={`${styles.vizModeBtn} ${viewMode === "data" ? styles.vizModeBtnActive : ""}`}
-            aria-pressed={viewMode === "data"}
-            onClick={() => setViewMode("data")}
-          >
-            Data
-          </button>
+        <span className={styles.headerRight}>
+          {!isCollapsed && (
+            <span className={styles.vizModeSwitch} role="group" aria-label="Chart display mode">
+              <button
+                type="button"
+                className={`${styles.vizModeBtn} ${viewMode === "chart" ? styles.vizModeBtnActive : ""}`}
+                aria-pressed={viewMode === "chart"}
+                onClick={() => setViewMode("chart")}
+              >
+                Chart
+              </button>
+              <button
+                type="button"
+                className={`${styles.vizModeBtn} ${viewMode === "data" ? styles.vizModeBtnActive : ""}`}
+                aria-pressed={viewMode === "data"}
+                onClick={() => setViewMode("data")}
+              >
+                Data
+              </button>
+            </span>
+          )}
+          {!embedded && (
+            <button
+              type="button"
+              className={ui.collapseBtn}
+              aria-expanded={!isCollapsed}
+              aria-controls={isCollapsed ? undefined : bodyId}
+              aria-label={isCollapsed ? `Expand ${payload.title}` : `Collapse ${payload.title}`}
+              onClick={() => setCollapsed((c) => !c)}
+            >
+              <WebIcon name={isCollapsed ? "chevronDown" : "chevronUp"} size={12} />
+            </button>
+          )}
         </span>
       </header>
 
-      {viewMode === "chart" ? (
+      {!isCollapsed && (
+        <div id={bodyId}>
+          {viewMode === "chart" ? (
         <div className={styles.chartBody}>
           {payload.series.length > 1 && (
             <div className={styles.chartLegend}>
@@ -952,9 +1027,9 @@ export function ChartCard({
             <tbody>
               {payload.categories.map((cat, cIdx) => (
                 <tr key={`${cat}-${cIdx}`}>
-                  <td className={styles.vizAlignLeft}>{cat}</td>
+                  <td className={`${styles.vizAlignLeft} ${ui.tableCellCompact}`}>{cat}</td>
                   {payload.series.map((s, sIdx) => (
-                    <td key={sIdx} className={`${styles.vizAlignRight} ${styles.vizNumCell}`}>
+                    <td key={sIdx} className={`${styles.vizAlignRight} ${ui.tableCellCompact} ${styles.vizNumCell}`}>
                       {formatChartValue(s.values[cIdx] ?? 0, payload.unit, payload.unit_position)}
                     </td>
                   ))}
@@ -962,6 +1037,8 @@ export function ChartCard({
               ))}
             </tbody>
           </table>
+        </div>
+      )}
         </div>
       )}
     </section>

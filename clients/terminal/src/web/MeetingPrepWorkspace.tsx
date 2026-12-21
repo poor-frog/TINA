@@ -2384,6 +2384,11 @@ export function MeetingPrepWorkspace({
           }
           onSubmitReply={submitBriefReply}
           onFollowUp={handleBriefFollowUp}
+          onWorkspaceMutated={() => {
+            notifyBriefChanged();
+            scheduleBriefRefresh(true);
+            window.dispatchEvent(new Event("tina:tasks-changed"));
+          }}
           onStop={() => stopBriefStream(prepScope)}
           onRetryPrompt={(prompt, displayText) => void sendBriefPrompt(prompt, { displayText })}
           onApprovalDecision={(id, decision) => void respondToApproval(id, decision)}

@@ -9,6 +9,7 @@ import { sanitizeToolUiPayload, type UiHitlQuestionPayload } from "../surfaces/c
 import { parsePromptContextBlocks } from "./chatComposerUtils";
 import { WebIcon } from "./Icons";
 import styles from "./ToolResultCards.module.css";
+import ui from "./genUiCardsCompact.module.css";
 
 export interface ToolCardHitlContextValue {
   onAnswer?: (answer: string) => void | boolean | Promise<boolean | void>;
@@ -118,15 +119,18 @@ function HitlQuestionCardInner({
 
   return (
     <section
-      className={`${styles.card} ${isResolved ? styles.hitlCardResolved : styles.cardAccentInfo}`}
+      className={`${styles.card} ${ui.card} ${isResolved ? styles.hitlCardResolved : styles.cardAccentInfo}`}
       aria-label={payload.question}
       aria-busy={(!isResolved && Boolean(ctx.disabled)) || undefined}
       data-testid="hitl-question-card"
     >
-      <header className={styles.header}>
-        <span className={styles.headerTitle}>
-          <span className={`${styles.headerIcon} ${isResolved ? styles.headerIconMuted : styles.headerIconInfo}`} aria-hidden="true">
-            <WebIcon name={isResolved ? "check" : "info"} size={12} />
+      <header className={`${styles.header} ${ui.header}`}>
+        <span className={`${styles.headerTitle} ${ui.headerTitle}`}>
+          <span
+            className={`${ui.headerIconPlain} ${isResolved ? ui.headerIconPlainMuted : ui.headerIconPlainInfo}`}
+            aria-hidden="true"
+          >
+            <WebIcon name={isResolved ? "check" : "info"} size={13} />
           </span>
           <span className={styles.vizHeaderStack}>
             <span className={styles.hitlQuestionTitle}>{payload.question}</span>
@@ -154,7 +158,7 @@ function HitlQuestionCardInner({
           <span className={styles.hitlResolvedText}>{resolvedAnswer}</span>
         </div>
       ) : (
-        <div className={styles.hitlBody}>
+        <div className={`${styles.hitlBody} ${ui.hitlBodyCompact}`}>
           <div className={styles.hitlOptions} role={payload.mode === "multi" ? "group" : undefined} aria-label={payload.question}>
             {payload.options.map((opt) => {
               const checked = Boolean(selectedIds[opt.id]);
@@ -164,7 +168,7 @@ function HitlQuestionCardInner({
                   type="button"
                   disabled={!canInteract}
                   aria-pressed={payload.mode === "multi" ? checked : undefined}
-                  className={`${styles.hitlOptionBtn} ${checked ? styles.hitlOptionSelected : ""} ${opt.recommended ? styles.hitlOptionRec : ""}`}
+                  className={`${styles.hitlOptionBtn} ${ui.hitlOptionCompact} ${checked ? styles.hitlOptionSelected : ""} ${opt.recommended ? styles.hitlOptionRec : ""}`}
                   onClick={() => {
                     if (payload.mode === "single") {
                       submitAnswer(opt.label);

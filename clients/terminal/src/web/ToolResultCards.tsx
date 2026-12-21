@@ -6,7 +6,7 @@
  *  4. `EntityGraphCard` — semantic entity pill grid & backlink reference rows.
  *  5. `NavigationActionCard` — 1-row spotlight action banner with verified destination.
  *  6. `ToolCardSkeleton` — in-flight shimmer card for running allowlisted GenUI tools. */
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { OPEN_ENTITY_EVENT, dispatchOpenMeeting, dispatchOpenView } from "../canvas/actions";
 import { presentError } from "../surfaces/apiClient";
 import type {
@@ -42,10 +42,41 @@ import { emitWebToast } from "./lucian/webToast";
 import { ChartCard, ComparisonTableCard, KpiGridCard } from "./VizCards";
 import { HitlQuestionCard } from "./HitlCards";
 import styles from "./ToolResultCards.module.css";
+import ui from "./genUiCardsCompact.module.css";
 
 const EPOCH_MS_THRESHOLD = 1_000_000_000_000;
 const DEFAULT_VISIBLE_ROWS = 5;
+const COMPACT_VISIBLE_ROWS = 3;
 const DEFAULT_VISIBLE_CHIPS = 8;
+const COMPACT_VISIBLE_CHIPS = 6;
+
+/** Adaptive density context set by `ToolStepGenUiCards` when >= 2 cards stack in one turn. */
+export const ToolCardDensityContext = createContext<{ compact: boolean }>({ compact: false });
+
+function CardCollapseButton({
+  collapsed,
+  label,
+  controlsId,
+  onToggle,
+}: {
+  collapsed: boolean;
+  label: string;
+  controlsId?: string;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className={ui.collapseBtn}
+      aria-expanded={!collapsed}
+      aria-controls={collapsed ? undefined : controlsId}
+      aria-label={collapsed ? `Expand ${label}` : `Collapse ${label}`}
+      onClick={onToggle}
+    >
+      <WebIcon name={collapsed ? "chevronDown" : "chevronUp"} size={12} />
+    </button>
+  );
+}
 
 function CardExpandToggle({
   total,
@@ -62,7 +93,7 @@ function CardExpandToggle({
   return (
     <button
       type="button"
-      className={styles.expandToggle}
+      className={`${styles.expandToggle} ${ui.expandToggleCompact}`}
       aria-expanded={expanded}
       onClick={onToggle}
     >
@@ -231,13 +262,18 @@ export function TranscriptExcerptCard({
 }: {
   payload: UiTranscriptWindowPayload | UiTranscriptHitsPayload;
 }) {
+  const bodyId = useId();
+  const { compact } = useContext(ToolCardDensityContext);
+  const rowLimit = compact ? COMPACT_VISIBLE_ROWS : DEFAULT_VISIBLE_ROWS;
   const [expanded, setExpanded] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
   const payloadKey = useMemo(() => JSON.stringify(payload), [payload]);
   const prevKeyRef = useRef(payloadKey);
   useEffect(() => {
     if (prevKeyRef.current === payloadKey) return;
     prevKeyRef.current = payloadKey;
     setExpanded(false);
+    setCollapsed(false);
   }, [payloadKey]);
 
   const isWindow = payload.kind === "transcript_window";
@@ -261,7 +297,7 @@ export function TranscriptExcerptCard({
         startMs: h.start_ms,
         text: h.text,
       }));
-  const visibleRows = expanded ? rows : rows.slice(0, DEFAULT_VISIBLE_ROWS);
+  const visibleRows = expanded ? rows : rows.slice(0, rowLimit);
 
   const headerText = isWindow
     ? payload.title
@@ -270,69 +306,81 @@ export function TranscriptExcerptCard({
       : "Transcript matches";
 
   return (
-    <section className={styles.card} aria-label={headerText}>
-      <header className={styles.header}>
-        <span className={styles.headerTitle}>
-          <span className={styles.headerIcon} aria-hidden="true">
-            <WebIcon name={isWindow ? "video" : "search"} size={12} />
+    <section className={`${styles.card} ${ui.card} ${collapsed ? ui.cardCollapsed : ""}`} aria-label={headerText}>
+      <header className={`${styles.header} ${ui.header} ${collapsed ? ui.headerCollapsed : ""}`}>
+        <span className={`${styles.headerTitle} ${ui.headerTitle}`}>
+          <span className={ui.headerIconPlain} aria-hidden="true">
+            <WebIcon name={isWindow ? "video" : "search"} size={13} />
           </span>
           <span className={styles.truncate}>{headerText}</span>
         </span>
-        <span className={styles.badge}>
-          {rows.length}
-          {payload.truncated ? "+" : ""}
+        <span className={styles.headerRight}>
+          <span className={styles.badge}>
+            {rows.length}
+            {payload.truncated ? "+" : ""}
+          </span>
+          <CardCollapseButton
+            collapsed={collapsed}
+            label={headerText}
+            controlsId={bodyId}
+            onToggle={() => setCollapsed((c) => !c)}
+          />
         </span>
       </header>
-      <div className={styles.list}>
-        {visibleRows.map((row) => {
-          const ts = formatMoment(row.startMs);
-          const avatar = speakerAvatarMeta(row.speaker);
-          return (
-            <div key={row.key} className={styles.row}>
-              {avatar && (
-                <span className={`${styles.speakerAvatar} ${avatar.toneClass}`} aria-hidden="true">
-                  {avatar.initial}
-                </span>
-              )}
-              <div className={styles.rowMain}>
-                <div className={styles.rowMeta}>
-                  {row.speaker && <span className={styles.speaker}>{row.speaker}</span>}
-                  {row.meetingTitle && <span className={styles.truncate}>{row.meetingTitle}</span>}
+      {!collapsed && (
+        <div id={bodyId}>
+          <div className={styles.list}>
+            {visibleRows.map((row) => {
+              const ts = formatMoment(row.startMs);
+              const avatar = speakerAvatarMeta(row.speaker);
+              return (
+                <div key={row.key} className={`${styles.row} ${ui.rowCompact}`}>
+                  {avatar && (
+                    <span className={`${styles.speakerAvatar} ${avatar.toneClass}`} aria-hidden="true">
+                      {avatar.initial}
+                    </span>
+                  )}
+                  <div className={styles.rowMain}>
+                    <div className={styles.rowMeta}>
+                      {row.speaker && <span className={styles.speaker}>{row.speaker}</span>}
+                      {row.meetingTitle && <span className={styles.truncate}>{row.meetingTitle}</span>}
+                    </div>
+                    <p className={styles.quote}>{highlightMatch(row.text, matchQuery)}</p>
+                  </div>
+                  <button
+                    type="button"
+                    className={styles.playBtn}
+                    aria-label={`Play ${row.meetingTitle || `meeting #${row.meetingId}`}${ts ? ` at ${ts}` : ""}`}
+                    onClick={() =>
+                      dispatchOpenMeeting(
+                        {
+                          meetingId: row.meetingId,
+                          segmentId: row.segmentId,
+                          seekMs: isRelativeSeekMs(row.startMs),
+                          autoPlay: true,
+                        },
+                        { userInitiated: true },
+                      )
+                    }
+                  >
+                    <WebIcon name="play" size={9} />
+                    <span>{ts || "Play"}</span>
+                  </button>
                 </div>
-                <p className={styles.quote}>{highlightMatch(row.text, matchQuery)}</p>
-              </div>
-              <button
-                type="button"
-                className={styles.playBtn}
-                aria-label={`Play ${row.meetingTitle || `meeting #${row.meetingId}`}${ts ? ` at ${ts}` : ""}`}
-                onClick={() =>
-                  dispatchOpenMeeting(
-                    {
-                      meetingId: row.meetingId,
-                      segmentId: row.segmentId,
-                      seekMs: isRelativeSeekMs(row.startMs),
-                      autoPlay: true,
-                    },
-                    { userInitiated: true },
-                  )
-                }
-              >
-                <WebIcon name="play" size={9} />
-                <span>{ts || "Play"}</span>
-              </button>
+              );
+            })}
+          </div>
+          <CardExpandToggle
+            total={rows.length}
+            limit={rowLimit}
+            expanded={expanded}
+            onToggle={() => setExpanded((e) => !e)}
+          />
+          {payload.truncated && (
+            <div className={styles.footer}>
+              <span>Showing first {rows.length} excerpts (more available in meeting transcript).</span>
             </div>
-          );
-        })}
-      </div>
-      <CardExpandToggle
-        total={rows.length}
-        limit={DEFAULT_VISIBLE_ROWS}
-        expanded={expanded}
-        onToggle={() => setExpanded((e) => !e)}
-      />
-      {payload.truncated && (
-        <div className={styles.footer}>
-          <span>Showing first {rows.length} excerpts (more available in meeting transcript).</span>
+          )}
         </div>
       )}
     </section>
@@ -352,8 +400,12 @@ export function TaskListCard({
     return init;
   });
   const [busyByKey, setBusyByKey] = useState<Record<string, boolean>>({});
+  const bodyId = useId();
+  const { compact } = useContext(ToolCardDensityContext);
+  const rowLimit = compact ? COMPACT_VISIBLE_ROWS : DEFAULT_VISIBLE_ROWS;
   const [deletedByKey, setDeletedByKey] = useState<Record<string, boolean>>({});
   const [expanded, setExpanded] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
   const busyRef = useRef<Set<string>>(new Set());
   const payloadKey = useMemo(() => JSON.stringify(payload), [payload]);
   const prevPayloadKeyRef = useRef(payloadKey);
@@ -368,6 +420,7 @@ export function TaskListCard({
     setDoneByKey(next);
     setDeletedByKey({});
     setExpanded(false);
+    setCollapsed(false);
   }, [payloadKey]);
 
   // Bidirectional cross-card sync: keep checkboxes aligned when another card or TasksView toggles a task.
@@ -461,12 +514,17 @@ export function TaskListCard({
 
   const pct = payload.items.length > 0 ? Math.round((doneCount / payload.items.length) * 100) : 0;
 
+  const cardLabel =
+    payload.workspace && payload.workspace !== "*" && payload.workspace !== "personal"
+      ? `Tasks (${payload.workspace})`
+      : "Tasks";
+
   return (
-    <section className={styles.card} aria-label="Tasks">
-      <header className={styles.header}>
-        <span className={styles.headerTitle}>
-          <span className={styles.headerIcon} aria-hidden="true">
-            <WebIcon name="listChecks" size={12} />
+    <section className={`${styles.card} ${ui.card} ${collapsed ? ui.cardCollapsed : ""}`} aria-label={cardLabel}>
+      <header className={`${styles.header} ${ui.header} ${collapsed ? ui.headerCollapsed : ""}`}>
+        <span className={`${styles.headerTitle} ${ui.headerTitle}`}>
+          <span className={ui.headerIconPlain} aria-hidden="true">
+            <WebIcon name="listChecks" size={13} />
           </span>
           <span>Tasks</span>
           {payload.workspace && payload.workspace !== "*" && (
@@ -485,81 +543,102 @@ export function TaskListCard({
             {payload.items.length}
             {payload.total > payload.items.length || payload.truncated ? ` / ${payload.total}` : ""}
           </span>
+          <CardCollapseButton
+            collapsed={collapsed}
+            label={cardLabel}
+            controlsId={bodyId}
+            onToggle={() => setCollapsed((c) => !c)}
+          />
         </span>
       </header>
-      {payload.items.length === 0 ? (
-        <div className={styles.empty}>
-          <WebIcon name="listChecks" size={13} />
-          <span>No matching tasks found.</span>
-        </div>
-      ) : (
-        <>
-          <div className={styles.list}>
-            {(expanded ? payload.items : payload.items.slice(0, DEFAULT_VISIBLE_ROWS)).map((item) => {
-              const key = `${item.workspace}:${item.path}`;
-              const isDone = doneByKey[key] ?? item.done;
-              const isBusy = Boolean(busyByKey[key]);
-              const isDeleted = Boolean(deletedByKey[key]);
-              const isWritableWs = resolveTaskWorkspaceTarget(item.workspace).ok;
-              const showOverdue = Boolean(item.overdue && !isDone);
-              return (
-                <div key={key} className={`${styles.row} ${isDeleted ? styles.rowMuted : ""}`}>
-                  <input
-                    type="checkbox"
-                    className={styles.checkbox}
-                    checked={isDone}
-                    disabled={isBusy || isDeleted || !isWritableWs}
-                    aria-label={`Mark "${item.title}" as ${isDone ? "open" : "done"}`}
-                    onChange={() => void toggleTask(item)}
-                  />
-                  <div className={styles.rowMain}>
-                    <button
-                      type="button"
-                      className={`${styles.linkBtn} ${isDone ? styles.doneText : ""}`}
-                      disabled={isDeleted}
-                      onClick={() => openWorkspaceEntity(item.path, item.workspace)}
+      {!collapsed && (
+        <div id={bodyId}>
+          {payload.items.length === 0 ? (
+            <div className={styles.empty}>
+              <WebIcon name="listChecks" size={13} />
+              <span>No matching tasks found.</span>
+            </div>
+          ) : (
+            <>
+              <div className={styles.list}>
+                {(expanded ? payload.items : payload.items.slice(0, rowLimit)).map((item) => {
+                  const key = `${item.workspace}:${item.path}`;
+                  const isDone = doneByKey[key] ?? item.done;
+                  const isBusy = Boolean(busyByKey[key]);
+                  const isDeleted = Boolean(deletedByKey[key]);
+                  const isWritableWs = resolveTaskWorkspaceTarget(item.workspace).ok;
+                  const showOverdue = Boolean(item.overdue && !isDone);
+                  const hasMeta = Boolean(
+                    isDeleted ||
+                      item.priority ||
+                      item.assignee ||
+                      item.due ||
+                      showOverdue ||
+                      (payload.workspace === "*" && item.workspace),
+                  );
+                  return (
+                    <div
+                      key={key}
+                      className={`${styles.row} ${ui.rowCompact} ${ui.rowCenterCompact} ${isDeleted ? styles.rowMuted : ""}`}
                     >
-                      {item.title}
-                    </button>
-                    {(isDeleted || item.priority || item.assignee || item.due || showOverdue || (payload.workspace === "*" && item.workspace)) && (
-                      <div className={styles.rowMeta}>
-                        {isDeleted && <span className={`${styles.badge} ${styles.badgeMuted}`}>Deleted</span>}
-                        {item.priority && (
-                          <span className={priorityBadgeClass(item.priority)}>
-                            <span className={styles.priorityDot} aria-hidden="true" />
-                            <span>{item.priority}</span>
-                          </span>
-                        )}
-                        {item.assignee && (
-                          <span className={styles.metaItem}>
-                            <WebIcon name="user" size={11} />
-                            <span>{item.assignee}</span>
-                          </span>
-                        )}
-                        {item.due && (
-                          <span className={`${styles.metaItem} ${showOverdue ? styles.metaDanger : ""}`}>
-                            <WebIcon name="clock" size={11} />
-                            <span>Due {item.due}</span>
-                          </span>
-                        )}
-                        {showOverdue && <span className={`${styles.badge} ${styles.badgeDanger}`}>Overdue</span>}
-                        {payload.workspace === "*" && item.workspace && (
-                          <span className={`${styles.badge} ${styles.badgeMuted}`}>{item.workspace}</span>
+                      <input
+                        type="checkbox"
+                        className={`${styles.checkbox} ${ui.checkboxCompact}`}
+                        checked={isDone}
+                        disabled={isBusy || isDeleted || !isWritableWs}
+                        aria-label={`Mark "${item.title}" as ${isDone ? "open" : "done"}`}
+                        onChange={() => void toggleTask(item)}
+                      />
+                      <div className={ui.taskRowInner}>
+                        <button
+                          type="button"
+                          className={`${styles.linkBtn} ${ui.taskTitleBtn} ${isDone ? styles.doneText : ""}`}
+                          disabled={isDeleted}
+                          onClick={() => openWorkspaceEntity(item.path, item.workspace)}
+                        >
+                          {item.title}
+                        </button>
+                        {hasMeta && (
+                          <div className={ui.taskInlineMeta}>
+                            {isDeleted && <span className={`${styles.badge} ${styles.badgeMuted}`}>Deleted</span>}
+                            {item.priority && (
+                              <span className={priorityBadgeClass(item.priority)}>
+                                <span className={styles.priorityDot} aria-hidden="true" />
+                                <span>{item.priority}</span>
+                              </span>
+                            )}
+                            {item.assignee && (
+                              <span className={styles.metaItem}>
+                                <WebIcon name="user" size={11} />
+                                <span>{item.assignee}</span>
+                              </span>
+                            )}
+                            {item.due && (
+                              <span className={`${styles.metaItem} ${showOverdue ? styles.metaDanger : ""}`}>
+                                <WebIcon name="clock" size={11} />
+                                <span>Due {item.due}</span>
+                              </span>
+                            )}
+                            {showOverdue && <span className={`${styles.badge} ${styles.badgeDanger}`}>Overdue</span>}
+                            {payload.workspace === "*" && item.workspace && (
+                              <span className={`${styles.badge} ${styles.badgeMuted}`}>{item.workspace}</span>
+                            )}
+                          </div>
                         )}
                       </div>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-          <CardExpandToggle
-            total={payload.items.length}
-            limit={DEFAULT_VISIBLE_ROWS}
-            expanded={expanded}
-            onToggle={() => setExpanded((e) => !e)}
-          />
-        </>
+                    </div>
+                  );
+                })}
+              </div>
+              <CardExpandToggle
+                total={payload.items.length}
+                limit={rowLimit}
+                expanded={expanded}
+                onToggle={() => setExpanded((e) => !e)}
+              />
+            </>
+          )}
+        </div>
       )}
     </section>
   );
@@ -593,11 +672,15 @@ export function MeetingTasksSyncCard({
     }
     return init;
   });
+  const bodyId = useId();
+  const { compact } = useContext(ToolCardDensityContext);
+  const rowLimit = compact ? COMPACT_VISIBLE_ROWS : DEFAULT_VISIBLE_ROWS;
   const [saving, setSaving] = useState(false);
   const [savedPaths, setSavedPaths] = useState<string[] | null>(null);
   const [rowOutcome, setRowOutcome] = useState<Record<string, "saved" | "skipped" | "processed">>({});
   const [syncSummary, setSyncSummary] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
   const payloadKey = useMemo(() => JSON.stringify(payload), [payload]);
   const prevPayloadKeyRef = useRef(payloadKey);
   const latestResetInputRef = useRef({ candidates, isLinkOnlyShared });
@@ -618,6 +701,7 @@ export function MeetingTasksSyncCard({
     setRowOutcome({});
     setSyncSummary(null);
     setExpanded(false);
+    setCollapsed(false);
   }, [payloadKey]);
 
   const selectedIds = useMemo(
@@ -669,54 +753,70 @@ export function MeetingTasksSyncCard({
   }, [isLinkOnlyShared, onMutated, payload.meeting_id, saving, selectedIds, targetWorkspace]);
 
   if (!isChecklist && payload.kind === "meeting_sync_result") {
+    const syncLabel = `Synced tasks from ${payload.title}`;
     return (
-      <section className={`${styles.card} ${styles.cardAccentMint}`} aria-label={`Synced tasks from ${payload.title}`}>
-        <header className={styles.header}>
-          <span className={styles.headerTitle}>
-            <span className={styles.headerIcon} aria-hidden="true">
-              <WebIcon name="check" size={12} />
+      <section
+        className={`${styles.card} ${ui.card} ${styles.cardAccentMint} ${collapsed ? ui.cardCollapsed : ""}`}
+        aria-label={syncLabel}
+      >
+        <header className={`${styles.header} ${ui.header} ${collapsed ? ui.headerCollapsed : ""}`}>
+          <span className={`${styles.headerTitle} ${ui.headerTitle}`}>
+            <span className={ui.headerIconPlain} aria-hidden="true">
+              <WebIcon name="check" size={13} />
             </span>
             <span className={styles.truncate}>{payload.title}</span>
           </span>
-          <span className={styles.badge}>
-            {payload.created_count} created
-            {payload.skipped ? ` · ${payload.skipped} skipped` : ""}
+          <span className={styles.headerRight}>
+            <span className={styles.badge}>
+              {payload.created_count} created
+              {payload.skipped ? ` · ${payload.skipped} skipped` : ""}
+            </span>
+            <CardCollapseButton
+              collapsed={collapsed}
+              label={syncLabel}
+              controlsId={bodyId}
+              onToggle={() => setCollapsed((c) => !c)}
+            />
           </span>
         </header>
-        {payload.created.length > 0 ? (
-          <>
-            <div className={styles.list}>
-              {(expanded ? payload.created : payload.created.slice(0, DEFAULT_VISIBLE_ROWS)).map((c) => (
-                <div key={c.path} className={`${styles.row} ${styles.rowCenter}`}>
-                  <div className={styles.rowMain}>
-                    <button
-                      type="button"
-                      className={styles.linkBtn}
-                      onClick={() => openWorkspaceEntity(c.path, payload.workspace)}
-                    >
-                      {c.title || friendlyPageTitle(c.path)}
-                    </button>
-                  </div>
-                  <WebIcon name="chevronRight" size={12} />
+        {!collapsed && (
+          <div id={bodyId}>
+            {payload.created.length > 0 ? (
+              <>
+                <div className={styles.list}>
+                  {(expanded ? payload.created : payload.created.slice(0, rowLimit)).map((c) => (
+                    <div key={c.path} className={`${styles.row} ${ui.rowCompact} ${styles.rowCenter}`}>
+                      <div className={styles.rowMain}>
+                        <button
+                          type="button"
+                          className={`${styles.linkBtn} ${ui.taskTitleBtn}`}
+                          onClick={() => openWorkspaceEntity(c.path, payload.workspace)}
+                        >
+                          {c.title || friendlyPageTitle(c.path)}
+                        </button>
+                      </div>
+                      <WebIcon name="chevronRight" size={12} />
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
-            <CardExpandToggle
-              total={payload.created.length}
-              limit={DEFAULT_VISIBLE_ROWS}
-              expanded={expanded}
-              onToggle={() => setExpanded((e) => !e)}
-            />
-          </>
-        ) : (
-          <div className={styles.empty}>
-            <WebIcon name="check" size={13} />
-            <span>All action items were already synced or skipped.</span>
-          </div>
-        )}
-        {payload.truncated && (
-          <div className={styles.footer}>
-            <span>Showing first {payload.created.length} created tasks.</span>
+                <CardExpandToggle
+                  total={payload.created.length}
+                  limit={rowLimit}
+                  expanded={expanded}
+                  onToggle={() => setExpanded((e) => !e)}
+                />
+              </>
+            ) : (
+              <div className={styles.empty}>
+                <WebIcon name="check" size={13} />
+                <span>All action items were already synced or skipped.</span>
+              </div>
+            )}
+            {payload.truncated && (
+              <div className={styles.footer}>
+                <span>Showing first {payload.created.length} created tasks.</span>
+              </div>
+            )}
           </div>
         )}
       </section>
@@ -724,142 +824,159 @@ export function MeetingTasksSyncCard({
   }
 
   const showFooter = candidates.length > 0 || (savedPaths && savedPaths.length > 0);
+  const actionLabel = `Action items from ${payload.title}`;
 
   return (
-    <section className={styles.card} aria-label={`Action items from ${payload.title}`}>
-      <header className={styles.header}>
-        <span className={styles.headerTitle}>
-          <span className={styles.headerIcon} aria-hidden="true">
-            <WebIcon name="listChecks" size={12} />
+    <section className={`${styles.card} ${ui.card} ${collapsed ? ui.cardCollapsed : ""}`} aria-label={actionLabel}>
+      <header className={`${styles.header} ${ui.header} ${collapsed ? ui.headerCollapsed : ""}`}>
+        <span className={`${styles.headerTitle} ${ui.headerTitle}`}>
+          <span className={ui.headerIconPlain} aria-hidden="true">
+            <WebIcon name="listChecks" size={13} />
           </span>
           <span className={styles.truncate}>{payload.title} · Action items</span>
         </span>
-        <span className={`${styles.badge} ${candidates.length === 0 ? styles.badgeMuted : ""}`}>
-          {candidates.length}
-          {payload.truncated ? "+" : ""}
+        <span className={styles.headerRight}>
+          <span className={`${styles.badge} ${candidates.length === 0 ? styles.badgeMuted : ""}`}>
+            {candidates.length}
+            {payload.truncated ? "+" : ""}
+          </span>
+          <CardCollapseButton
+            collapsed={collapsed}
+            label={actionLabel}
+            controlsId={bodyId}
+            onToggle={() => setCollapsed((c) => !c)}
+          />
         </span>
       </header>
-      {candidates.length === 0 ? (
-        <div className={styles.empty}>
-          <WebIcon name="info" size={13} />
-          <span>No action items available to sync.</span>
-        </div>
-      ) : (
-        <>
-          <div className={styles.list}>
-            {(expanded ? candidates : candidates.slice(0, DEFAULT_VISIBLE_ROWS)).map((c) => {
-              const outcome = rowOutcome[c.id];
-              const isSettled = Boolean(outcome);
-              const disabled = isLinkOnlyShared || c.state !== "new" || isSettled || saving;
-              const ts = formatMoment(c.start_ms);
-              return (
-                <div key={c.id} className={`${styles.row} ${c.state !== "new" || isSettled || isLinkOnlyShared ? styles.rowMuted : ""}`}>
-                  <input
-                    type="checkbox"
-                    className={styles.checkbox}
-                    checked={outcome === "saved" || (!isLinkOnlyShared && !isSettled && c.state === "new" && Boolean(selected[c.id]))}
-                    disabled={disabled}
-                    aria-label={`Select action item "${c.title}"`}
-                    onChange={(e) => setSelected((prev) => ({ ...prev, [c.id]: e.target.checked }))}
-                  />
-                  <div className={styles.rowMain}>
-                    <span className={styles.quote}>{c.title}</span>
-                    {(outcome || c.state !== "new" || c.owner || c.due) && (
-                      <div className={styles.rowMeta}>
-                        {outcome === "saved" && <span className={styles.badge}>Saved</span>}
-                        {outcome === "skipped" && (
-                          <span className={`${styles.badge} ${styles.badgeMuted}`}>Skipped</span>
-                        )}
-                        {outcome === "processed" && (
-                          <span className={`${styles.badge} ${styles.badgeMuted}`}>Processed</span>
-                        )}
-                        {!outcome && c.state === "exists" && (
-                          <span className={`${styles.badge} ${styles.badgeMuted}`}>Already synced</span>
-                        )}
-                        {!outcome && c.state === "dismissed" && (
-                          <span className={`${styles.badge} ${styles.badgeMuted}`}>Dismissed</span>
-                        )}
-                        {c.owner && (
-                          <span className={styles.metaItem}>
-                            <WebIcon name="user" size={11} />
-                            <span>{c.owner}</span>
-                          </span>
-                        )}
-                        {c.due && (
-                          <span className={styles.metaItem}>
-                            <WebIcon name="clock" size={11} />
-                            <span>Due {c.due}</span>
-                          </span>
+      {!collapsed && (
+        <div id={bodyId}>
+          {candidates.length === 0 ? (
+            <div className={styles.empty}>
+              <WebIcon name="info" size={13} />
+              <span>No action items available to sync.</span>
+            </div>
+          ) : (
+            <>
+              <div className={styles.list}>
+                {(expanded ? candidates : candidates.slice(0, rowLimit)).map((c) => {
+                  const outcome = rowOutcome[c.id];
+                  const isSettled = Boolean(outcome);
+                  const disabled = isLinkOnlyShared || c.state !== "new" || isSettled || saving;
+                  const ts = formatMoment(c.start_ms);
+                  return (
+                    <div key={c.id} className={`${styles.row} ${ui.rowCompact} ${c.state !== "new" || isSettled || isLinkOnlyShared ? styles.rowMuted : ""}`}>
+                      <input
+                        type="checkbox"
+                        className={`${styles.checkbox} ${ui.checkboxCompact}`}
+                        checked={outcome === "saved" || (!isLinkOnlyShared && !isSettled && c.state === "new" && Boolean(selected[c.id]))}
+                        disabled={disabled}
+                        aria-label={`Select action item "${c.title}"`}
+                        onChange={(e) => setSelected((prev) => ({ ...prev, [c.id]: e.target.checked }))}
+                      />
+                      <div className={styles.rowMain}>
+                        <span className={styles.quote}>{c.title}</span>
+                        {(outcome || c.state !== "new" || c.owner || c.due) && (
+                          <div className={styles.rowMeta}>
+                            {outcome === "saved" && <span className={styles.badge}>Saved</span>}
+                            {outcome === "skipped" && (
+                              <span className={`${styles.badge} ${styles.badgeMuted}`}>Skipped</span>
+                            )}
+                            {outcome === "processed" && (
+                              <span className={`${styles.badge} ${styles.badgeMuted}`}>Processed</span>
+                            )}
+                            {!outcome && c.state === "exists" && (
+                              <span className={`${styles.badge} ${styles.badgeMuted}`}>Already synced</span>
+                            )}
+                            {!outcome && c.state === "dismissed" && (
+                              <span className={`${styles.badge} ${styles.badgeMuted}`}>Dismissed</span>
+                            )}
+                            {c.owner && (
+                              <span className={styles.metaItem}>
+                                <WebIcon name="user" size={11} />
+                                <span>{c.owner}</span>
+                              </span>
+                            )}
+                            {c.due && (
+                              <span className={styles.metaItem}>
+                                <WebIcon name="clock" size={11} />
+                                <span>Due {c.due}</span>
+                              </span>
+                            )}
+                          </div>
                         )}
                       </div>
-                    )}
-                  </div>
-                  {(c.segment_id || isRelativeSeekMs(c.start_ms) !== undefined) && (
+                      {(c.segment_id || isRelativeSeekMs(c.start_ms) !== undefined) && (
+                        <button
+                          type="button"
+                          className={styles.playBtn}
+                          aria-label={`Jump to ${ts || "transcript"} for "${c.title}"`}
+                          onClick={() =>
+                            dispatchOpenMeeting(
+                              {
+                                meetingId: payload.meeting_id,
+                                segmentId: c.segment_id,
+                                seekMs: isRelativeSeekMs(c.start_ms),
+                                autoPlay: true,
+                              },
+                              { userInitiated: true },
+                            )
+                          }
+                        >
+                          <WebIcon name="play" size={9} />
+                          <span>{ts || "Open"}</span>
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+              <CardExpandToggle
+                total={candidates.length}
+                limit={rowLimit}
+                expanded={expanded}
+                onToggle={() => setExpanded((e) => !e)}
+              />
+            </>
+          )}
+          {savedPaths && savedPaths.length > 0 && (
+            <div className={styles.list}>
+              {savedPaths.map((p) => (
+                <div key={p} className={`${styles.row} ${ui.rowCompact} ${ui.rowCenterCompact}`}>
+                  <div className={styles.rowMain}>
                     <button
                       type="button"
-                      className={styles.playBtn}
-                      aria-label={`Jump to ${ts || "transcript"} for "${c.title}"`}
-                      onClick={() =>
-                        dispatchOpenMeeting(
-                          {
-                            meetingId: payload.meeting_id,
-                            segmentId: c.segment_id,
-                            seekMs: isRelativeSeekMs(c.start_ms),
-                            autoPlay: true,
-                          },
-                          { userInitiated: true },
-                        )
-                      }
+                      className={`${styles.linkBtn} ${ui.taskTitleBtn}`}
+                      onClick={() => openWorkspaceEntity(p, targetWorkspace)}
                     >
-                      <WebIcon name="play" size={9} />
-                      <span>{ts || "Open"}</span>
+                      Open {friendlyPageTitle(p)}
                     </button>
-                  )}
+                  </div>
+                  <WebIcon name="externalLink" size={11} />
                 </div>
-              );
-            })}
-          </div>
-          <CardExpandToggle
-            total={candidates.length}
-            limit={DEFAULT_VISIBLE_ROWS}
-            expanded={expanded}
-            onToggle={() => setExpanded((e) => !e)}
-          />
-        </>
-      )}
-      {savedPaths && savedPaths.length > 0 && (
-        <div className={styles.list}>
-          {savedPaths.map((p) => (
-            <div key={p} className={`${styles.row} ${styles.rowCenter}`}>
-              <div className={styles.rowMain}>
-                <button type="button" className={styles.linkBtn} onClick={() => openWorkspaceEntity(p, targetWorkspace)}>
-                  Open {friendlyPageTitle(p)}
-                </button>
-              </div>
-              <WebIcon name="externalLink" size={11} />
+              ))}
             </div>
-          ))}
+          )}
+          {showFooter && (
+            <footer className={styles.footer}>
+              <span>
+                {isLinkOnlyShared
+                  ? "Shared link-only meetings cannot save tasks to a workspace."
+                  : syncSummary ||
+                    (targetWorkspace
+                      ? `Target: ${targetWorkspace}${payload.kind === "meeting_action_items" ? " · duplicates skipped" : ""}`
+                      : "Select tasks to save")}
+              </span>
+              <button
+                type="button"
+                className={styles.primaryBtn}
+                disabled={isLinkOnlyShared || saving || selectedIds.length === 0}
+                onClick={() => void handleSave()}
+              >
+                {saving ? "Saving…" : `Save ${selectedIds.length} selected`}
+              </button>
+            </footer>
+          )}
         </div>
-      )}
-      {showFooter && (
-        <footer className={styles.footer}>
-          <span>
-            {isLinkOnlyShared
-              ? "Shared link-only meetings cannot save tasks to a workspace."
-              : syncSummary ||
-                (targetWorkspace
-                  ? `Target: ${targetWorkspace}${payload.kind === "meeting_action_items" ? " · duplicates skipped" : ""}`
-                  : "Select tasks to save")}
-          </span>
-          <button
-            type="button"
-            className={styles.primaryBtn}
-            disabled={isLinkOnlyShared || saving || selectedIds.length === 0}
-            onClick={() => void handleSave()}
-          >
-            {saving ? "Saving…" : `Save ${selectedIds.length} selected`}
-          </button>
-        </footer>
       )}
     </section>
   );
@@ -941,7 +1058,7 @@ export function NavigationActionCard({ payload }: { payload: UiNavigationPayload
   }, [payload]);
 
   return (
-    <section className={`${styles.card} ${styles.cardSpotlight}`} aria-label={payload.label}>
+    <section className={`${styles.card} ${ui.card} ${styles.cardSpotlight}`} aria-label={payload.label}>
       <div className={styles.spotlightRow}>
         <span className={styles.spotlightIcon} aria-hidden="true">
           <WebIcon name={icon} size={15} />
@@ -1006,8 +1123,10 @@ export function TaskMutationCard({
     return () => window.removeEventListener("tina:tasks-changed", onTasksChanged);
   }, []);
 
+  const isWritableWs = resolveTaskWorkspaceTarget(payload.workspace).ok;
+
   const handleToggle = useCallback(async () => {
-    if (busyRef.current || deleted) return;
+    if (busyRef.current || deleted || !isWritableWs) return;
     busyRef.current = true;
     const prevDone = done;
     const nextDone = !prevDone;
@@ -1042,81 +1161,73 @@ export function TaskMutationCard({
       busyRef.current = false;
       setBusy(false);
     }
-  }, [deleted, done, onMutated, payload.path, payload.title, payload.workspace]);
+  }, [deleted, done, isWritableWs, onMutated, payload.path, payload.title, payload.workspace]);
 
   const isCreated = payload.action === "created";
 
   return (
     <section
-      className={`${styles.card} ${isCreated ? styles.cardAccentMint : styles.cardAccentInfo}`}
+      className={`${styles.card} ${ui.card} ${isCreated ? styles.cardAccentMint : styles.cardAccentInfo}`}
       aria-label={`${isCreated ? "Created" : "Updated"} task ${payload.title}`}
     >
-      <header className={styles.header}>
-        <span className={styles.headerTitle}>
-          <span className={`${styles.headerIcon} ${isCreated ? "" : styles.headerIconInfo}`} aria-hidden="true">
-            <WebIcon name={isCreated ? "check" : "edit"} size={12} />
-          </span>
-          <span>{isCreated ? "Created task" : "Updated task"}</span>
-          {payload.workspace && payload.workspace !== "personal" && (
-            <span className={`${styles.badge} ${styles.badgeMuted}`}>{payload.workspace}</span>
-          )}
-        </span>
-        {payload.changed_fields && payload.changed_fields.length > 0 ? (
-          <span className={`${styles.badge} ${styles.badgeInfo}`}>
-            {payload.changed_fields.join(", ")}
-          </span>
-        ) : (
-          <span className={isCreated ? styles.badge : `${styles.badge} ${styles.badgeInfo}`}>
-            {done ? "done" : payload.status}
-          </span>
-        )}
-      </header>
-      <div className={`${styles.row} ${styles.rowCenter} ${deleted ? styles.rowMuted : ""}`}>
+      <div className={`${ui.receiptRow} ${ui.hoverRevealRow} ${deleted ? styles.rowMuted : ""}`}>
         <input
           type="checkbox"
-          className={styles.checkbox}
+          className={`${styles.checkbox} ${ui.checkboxCompact}`}
           checked={done}
-          disabled={busy || deleted}
+          disabled={busy || deleted || !isWritableWs}
           aria-label={`Mark "${payload.title}" as ${done ? "open" : "done"}`}
           onChange={() => void handleToggle()}
         />
-        <div className={styles.rowMain}>
+        <div className={ui.receiptMain}>
+          <span className={`${ui.receiptLead} ${isCreated ? "" : ui.receiptLeadInfo}`}>
+            <WebIcon name={isCreated ? "check" : "edit"} size={11} />
+            <span>{isCreated ? "Created task" : "Updated task"}</span>
+          </span>
           <button
             type="button"
-            className={`${styles.linkBtn} ${done ? styles.doneText : ""}`}
+            className={`${styles.linkBtn} ${ui.receiptTitle} ${done ? styles.doneText : ""}`}
             disabled={deleted}
             onClick={() => openWorkspaceEntity(payload.path, payload.workspace)}
           >
             {payload.title}
           </button>
-          {(deleted || payload.priority || payload.assignee || payload.due) && (
-            <div className={styles.rowMeta}>
-              {deleted && <span className={`${styles.badge} ${styles.badgeMuted}`}>Deleted</span>}
-              {payload.priority && (
-                <span className={priorityBadgeClass(payload.priority)}>
-                  <span className={styles.priorityDot} aria-hidden="true" />
-                  <span>{payload.priority}</span>
-                </span>
-              )}
-              {payload.assignee && (
-                <span className={styles.metaItem}>
-                  <WebIcon name="user" size={11} />
-                  <span>{payload.assignee}</span>
-                </span>
-              )}
-              {payload.due && (
-                <span className={styles.metaItem}>
-                  <WebIcon name="clock" size={11} />
-                  <span>Due {payload.due}</span>
-                </span>
-              )}
-            </div>
-          )}
+          <span className={ui.receiptMeta}>
+            {deleted && <span className={`${styles.badge} ${styles.badgeMuted}`}>Deleted</span>}
+            {payload.changed_fields && payload.changed_fields.length > 0 ? (
+              <span className={`${styles.badge} ${styles.badgeInfo}`}>{payload.changed_fields.join(", ")}</span>
+            ) : (
+              <span className={isCreated ? styles.badge : `${styles.badge} ${styles.badgeInfo}`}>
+                {done ? "done" : payload.status}
+              </span>
+            )}
+            {payload.priority && (
+              <span className={priorityBadgeClass(payload.priority)}>
+                <span className={styles.priorityDot} aria-hidden="true" />
+                <span>{payload.priority}</span>
+              </span>
+            )}
+            {payload.assignee && (
+              <span className={styles.metaItem}>
+                <WebIcon name="user" size={11} />
+                <span>{payload.assignee}</span>
+              </span>
+            )}
+            {payload.due && (
+              <span className={styles.metaItem}>
+                <WebIcon name="clock" size={11} />
+                <span>Due {payload.due}</span>
+              </span>
+            )}
+            {payload.workspace && payload.workspace !== "personal" && (
+              <span className={`${styles.badge} ${styles.badgeMuted}`}>{payload.workspace}</span>
+            )}
+          </span>
         </div>
         {!deleted && (
           <button
             type="button"
-            className={styles.ghostBtn}
+            className={`${styles.ghostBtn} ${ui.hoverRevealBtn}`}
             aria-label={`Open task ${payload.title}`}
             onClick={() => openWorkspaceEntity(payload.path, payload.workspace)}
           >
@@ -1130,145 +1241,204 @@ export function TaskMutationCard({
 }
 
 export function MeetingListCard({ payload }: { payload: UiMeetingListPayload }) {
+  const bodyId = useId();
+  const { compact } = useContext(ToolCardDensityContext);
+  const rowLimit = compact ? COMPACT_VISIBLE_ROWS : DEFAULT_VISIBLE_ROWS;
   const [expanded, setExpanded] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
   const payloadKey = useMemo(() => JSON.stringify(payload), [payload]);
   const prevKeyRef = useRef(payloadKey);
   useEffect(() => {
     if (prevKeyRef.current === payloadKey) return;
     prevKeyRef.current = payloadKey;
     setExpanded(false);
+    setCollapsed(false);
   }, [payloadKey]);
 
-  const visibleItems = expanded ? payload.items : payload.items.slice(0, DEFAULT_VISIBLE_ROWS);
+  const visibleItems = expanded ? payload.items : payload.items.slice(0, rowLimit);
   const isSchedule = typeof payload.days_ahead === "number" && payload.days_ahead > 0;
   const headerLabel = isSchedule ? `Upcoming schedule (${payload.days_ahead}d)` : "Meetings";
 
   return (
-    <section className={styles.card} aria-label={headerLabel}>
-      <header className={styles.header}>
-        <span className={styles.headerTitle}>
-          <span className={styles.headerIcon} aria-hidden="true">
-            <WebIcon name="calendar" size={12} />
+    <section className={`${styles.card} ${ui.card} ${collapsed ? ui.cardCollapsed : ""}`} aria-label={headerLabel}>
+      <header className={`${styles.header} ${ui.header} ${collapsed ? ui.headerCollapsed : ""}`}>
+        <span className={`${styles.headerTitle} ${ui.headerTitle}`}>
+          <span className={ui.headerIconPlain} aria-hidden="true">
+            <WebIcon name="calendar" size={13} />
           </span>
           <span>{headerLabel}</span>
         </span>
-        <span className={styles.badge}>
-          {payload.items.length}
-          {payload.total > payload.items.length || payload.truncated ? ` / ${payload.total}` : ""}
+        <span className={styles.headerRight}>
+          <span className={styles.badge}>
+            {payload.items.length}
+            {payload.total > payload.items.length || payload.truncated ? ` / ${payload.total}` : ""}
+          </span>
+          <CardCollapseButton
+            collapsed={collapsed}
+            label={headerLabel}
+            controlsId={bodyId}
+            onToggle={() => setCollapsed((c) => !c)}
+          />
         </span>
       </header>
-      {payload.items.length === 0 ? (
-        <div className={styles.empty}>
-          <WebIcon name="calendar" size={13} />
-          <span>{isSchedule ? `No meetings scheduled in the next ${payload.days_ahead} day(s).` : "No matching meetings found."}</span>
-        </div>
-      ) : (
-        <>
-          <div className={styles.list}>
-            {visibleItems.map((m) => {
-              const tile = parseMeetingDateTile(m.scheduled_at || m.start_time);
-              const platformLabel = formatPlatformLabel(m.platform);
-              const isLive =
-                m.bucket === "live" || m.status === "active" || m.status === "live" || m.status === "in_progress";
-              const isUpcoming =
-                m.bucket === "today" ||
-                m.bucket === "upcoming" ||
-                m.status === "scheduled" ||
-                m.status === "upcoming" ||
-                m.status === "idle";
-              const displayTime = m.local_time || tile?.time;
-              return (
-                <div key={m.meeting_id} className={styles.row}>
-                  <div className={styles.dateTile} aria-hidden="true">
-                    {tile ? (
-                      <>
-                        <span className={styles.dateTileMonth}>{tile.month}</span>
-                        <span className={styles.dateTileDay}>{tile.day}</span>
-                      </>
-                    ) : (
-                      <span className={styles.dateTileIcon}>
-                        <WebIcon name="video" size={14} />
-                      </span>
-                    )}
-                  </div>
-                  <div className={styles.rowMain}>
-                    <button
-                      type="button"
-                      className={styles.linkBtn}
-                      onClick={() => dispatchOpenMeeting({ meetingId: m.meeting_id }, { userInitiated: true })}
-                    >
-                      {m.title}
-                    </button>
-                    <div className={styles.rowMeta}>
-                      <span
-                        className={`${styles.badge} ${
-                          isLive ? "" : isUpcoming ? styles.badgeWarn : styles.badgeMuted
-                        }`}
+      {!collapsed && (
+        <div id={bodyId}>
+          {payload.items.length === 0 ? (
+            <div className={styles.empty}>
+              <WebIcon name="calendar" size={13} />
+              <span>{isSchedule ? `No meetings scheduled in the next ${payload.days_ahead} day(s).` : "No matching meetings found."}</span>
+            </div>
+          ) : (
+            <>
+              <div className={styles.list}>
+                {visibleItems.map((m) => {
+                  const tile = parseMeetingDateTile(m.scheduled_at || m.start_time);
+                  const platformLabel = formatPlatformLabel(m.platform);
+                  const isFailed = m.status === "failed" || m.status === "error";
+                  const isProcessing =
+                    m.status === "processing" || m.status === "transcribing" || m.status === "summarizing";
+                  const isNeedsHelp = m.status === "needs_help";
+                  const isLive =
+                    m.bucket === "live" || m.status === "active" || m.status === "live" || m.status === "in_progress";
+                  const isUpcoming =
+                    !isFailed &&
+                    !isProcessing &&
+                    !isLive &&
+                    (m.bucket === "today" ||
+                      m.bucket === "upcoming" ||
+                      m.status === "scheduled" ||
+                      m.status === "upcoming" ||
+                      m.status === "idle");
+                  const displayTime = m.local_time || tile?.time;
+                  const showStatusBadge =
+                    isFailed ||
+                    isLive ||
+                    isProcessing ||
+                    isNeedsHelp ||
+                    isUpcoming ||
+                    m.bucket === "ended_today" ||
+                    Boolean(m.status && m.status !== "completed" && m.status !== "unknown");
+                  const statusTone = isFailed
+                    ? styles.badgeDanger
+                    : isLive
+                      ? ""
+                      : isProcessing
+                        ? styles.badgeInfo
+                        : isUpcoming || isNeedsHelp
+                          ? styles.badgeWarn
+                          : styles.badgeMuted;
+                  const statusText =
+                    isFailed || isLive || isProcessing || isNeedsHelp
+                      ? m.status.replace(/_/g, " ")
+                      : m.bucket === "today"
+                        ? "Today"
+                        : m.bucket === "ended_today"
+                          ? "Ended today"
+                          : m.status.replace(/_/g, " ");
+                  const hasMeta = Boolean(
+                    showStatusBadge ||
+                      displayTime ||
+                      m.auto_join === true ||
+                      platformLabel ||
+                      m.workspace_id ||
+                      m.shared ||
+                      m.action_item_count > 0 ||
+                      m.decision_count > 0,
+                  );
+                  return (
+                    <div key={m.meeting_id} className={`${styles.row} ${ui.rowCompact} ${ui.hoverRevealRow}`}>
+                      <div className={`${styles.dateTile} ${ui.dateTileCompact}`} aria-hidden="true">
+                        {tile ? (
+                          <>
+                            <span className={`${styles.dateTileMonth} ${ui.dateTileMonthCompact}`}>{tile.month}</span>
+                            <span className={`${styles.dateTileDay} ${ui.dateTileDayCompact}`}>{tile.day}</span>
+                          </>
+                        ) : (
+                          <span className={styles.dateTileIcon}>
+                            <WebIcon name="video" size={13} />
+                          </span>
+                        )}
+                      </div>
+                      <div className={styles.rowMain}>
+                        <div className={ui.meetingTopLine}>
+                          <button
+                            type="button"
+                            className={`${styles.linkBtn} ${ui.taskTitleBtn}`}
+                            onClick={() => dispatchOpenMeeting({ meetingId: m.meeting_id }, { userInitiated: true })}
+                          >
+                            {m.title}
+                          </button>
+                        </div>
+                        {hasMeta && (
+                          <div className={styles.rowMeta}>
+                            {showStatusBadge && (
+                              <span className={`${styles.badge} ${statusTone}`}>
+                                {isLive && <span className={styles.liveDot} aria-hidden="true" />}
+                                <span>{statusText}</span>
+                              </span>
+                            )}
+                            {displayTime && (
+                              <span className={styles.metaItem}>
+                                <WebIcon name="clock" size={11} />
+                                <span>{displayTime}</span>
+                              </span>
+                            )}
+                            {m.auto_join === true && (
+                              <span className={`${styles.badge} ${styles.badgeInfo}`}>Auto-join</span>
+                            )}
+                            {platformLabel && (
+                              <span className={styles.metaItem}>
+                                <WebIcon name="video" size={11} />
+                                <span>{platformLabel}</span>
+                              </span>
+                            )}
+                            {m.workspace_id ? (
+                              <span className={`${styles.badge} ${styles.badgeMuted}`}>{m.workspace_id}</span>
+                            ) : m.shared ? (
+                              <span className={`${styles.badge} ${styles.badgeMuted}`}>Shared</span>
+                            ) : null}
+                            {m.action_item_count > 0 && (
+                              <span className={styles.metaItem}>
+                                <WebIcon name="listChecks" size={11} />
+                                <span>{m.action_item_count} action{m.action_item_count === 1 ? "" : "s"}</span>
+                              </span>
+                            )}
+                            {m.decision_count > 0 && (
+                              <span className={styles.metaItem}>
+                                <WebIcon name="check" size={11} />
+                                <span>{m.decision_count} decision{m.decision_count === 1 ? "" : "s"}</span>
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        {m.summary_preview && (
+                          <p className={ui.meetingSummaryClamp} title={m.summary_preview}>
+                            {m.summary_preview}
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        className={`${styles.ghostBtn} ${ui.hoverRevealBtn}`}
+                        aria-label={`Open meeting ${m.title}`}
+                        onClick={() => dispatchOpenMeeting({ meetingId: m.meeting_id }, { userInitiated: true })}
                       >
-                        {isLive && <span className={styles.liveDot} aria-hidden="true" />}
-                        <span>
-                          {m.bucket === "today"
-                            ? "Today"
-                            : m.bucket === "ended_today"
-                              ? "Ended today"
-                              : m.status.replace(/_/g, " ")}
-                        </span>
-                      </span>
-                      {displayTime && (
-                        <span className={styles.metaItem}>
-                          <WebIcon name="clock" size={11} />
-                          <span>{displayTime}</span>
-                        </span>
-                      )}
-                      {m.auto_join === true && (
-                        <span className={`${styles.badge} ${styles.badgeInfo}`}>Auto-join</span>
-                      )}
-                      {platformLabel && (
-                        <span className={styles.metaItem}>
-                          <WebIcon name="video" size={11} />
-                          <span>{platformLabel}</span>
-                        </span>
-                      )}
-                      {m.workspace_id ? (
-                        <span className={`${styles.badge} ${styles.badgeMuted}`}>{m.workspace_id}</span>
-                      ) : m.shared ? (
-                        <span className={`${styles.badge} ${styles.badgeMuted}`}>Shared</span>
-                      ) : null}
-                      {m.action_item_count > 0 && (
-                        <span className={styles.metaItem}>
-                          <WebIcon name="listChecks" size={11} />
-                          <span>{m.action_item_count} action{m.action_item_count === 1 ? "" : "s"}</span>
-                        </span>
-                      )}
-                      {m.decision_count > 0 && (
-                        <span className={styles.metaItem}>
-                          <WebIcon name="check" size={11} />
-                          <span>{m.decision_count} decision{m.decision_count === 1 ? "" : "s"}</span>
-                        </span>
-                      )}
+                        <span>Open</span>
+                        <WebIcon name="externalLink" size={10} />
+                      </button>
                     </div>
-                    {m.summary_preview && <p className={styles.quoteIndented}>{m.summary_preview}</p>}
-                  </div>
-                  <button
-                    type="button"
-                    className={styles.ghostBtn}
-                    aria-label={`Open meeting ${m.title}`}
-                    onClick={() => dispatchOpenMeeting({ meetingId: m.meeting_id }, { userInitiated: true })}
-                  >
-                    <span>Open</span>
-                    <WebIcon name="externalLink" size={10} />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-          <CardExpandToggle
-            total={payload.items.length}
-            limit={DEFAULT_VISIBLE_ROWS}
-            expanded={expanded}
-            onToggle={() => setExpanded((e) => !e)}
-          />
-        </>
+                  );
+                })}
+              </div>
+              <CardExpandToggle
+                total={payload.items.length}
+                limit={rowLimit}
+                expanded={expanded}
+                onToggle={() => setExpanded((e) => !e)}
+              />
+            </>
+          )}
+        </div>
       )}
     </section>
   );
@@ -1279,152 +1449,196 @@ export function EntityGraphCard({
 }: {
   payload: UiEntityListPayload | UiBacklinkListPayload;
 }) {
+  const bodyId = useId();
+  const { compact } = useContext(ToolCardDensityContext);
+  const rowLimit = compact ? COMPACT_VISIBLE_ROWS : DEFAULT_VISIBLE_ROWS;
+  const chipLimit = compact ? COMPACT_VISIBLE_CHIPS : DEFAULT_VISIBLE_CHIPS;
   const [expanded, setExpanded] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
   const payloadKey = useMemo(() => JSON.stringify(payload), [payload]);
   const prevKeyRef = useRef(payloadKey);
   useEffect(() => {
     if (prevKeyRef.current === payloadKey) return;
     prevKeyRef.current = payloadKey;
     setExpanded(false);
+    setCollapsed(false);
   }, [payloadKey]);
 
   if (payload.kind === "backlink_list") {
-    const visibleBacklinks = expanded ? payload.items : payload.items.slice(0, DEFAULT_VISIBLE_ROWS);
+    const visibleBacklinks = expanded ? payload.items : payload.items.slice(0, rowLimit);
+    const label = `Backlinks to ${payload.target}`;
     return (
-      <section className={styles.card} aria-label={`Backlinks to ${payload.target}`}>
-        <header className={styles.header}>
-          <span className={styles.headerTitle}>
-            <span className={styles.headerIcon} aria-hidden="true">
-              <WebIcon name="link" size={12} />
+      <section className={`${styles.card} ${ui.card} ${collapsed ? ui.cardCollapsed : ""}`} aria-label={label}>
+        <header className={`${styles.header} ${ui.header} ${collapsed ? ui.headerCollapsed : ""}`}>
+          <span className={`${styles.headerTitle} ${ui.headerTitle}`}>
+            <span className={ui.headerIconPlain} aria-hidden="true">
+              <WebIcon name="link" size={13} />
             </span>
             <span className={styles.truncate}>Backlinks · {payload.target}</span>
             {payload.workspace && payload.workspace !== "*" && (
               <span className={`${styles.badge} ${styles.badgeMuted}`}>{payload.workspace}</span>
             )}
           </span>
-          <span className={styles.badge}>
-            {payload.items.length}
-            {payload.total > payload.items.length || payload.truncated ? ` / ${payload.total}` : ""}
+          <span className={styles.headerRight}>
+            <span className={styles.badge}>
+              {payload.items.length}
+              {payload.total > payload.items.length || payload.truncated ? ` / ${payload.total}` : ""}
+            </span>
+            <CardCollapseButton
+              collapsed={collapsed}
+              label={label}
+              controlsId={bodyId}
+              onToggle={() => setCollapsed((c) => !c)}
+            />
           </span>
         </header>
-        {payload.items.length === 0 ? (
-          <div className={styles.empty}>
-            <WebIcon name="link" size={13} />
-            <span>No backlinks found.</span>
-          </div>
-        ) : (
-          <>
-            <div className={styles.list}>
-              {visibleBacklinks.map((item) => (
-                <div key={`${item.workspace}:${item.path}`} className={styles.row}>
-                  <span className={`${styles.headerIcon} ${styles.headerIconMuted}`} aria-hidden="true">
-                    <WebIcon name="fileText" size={11} />
-                  </span>
-                  <div className={styles.rowMain}>
-                    <button
-                      type="button"
-                      className={styles.linkBtn}
-                      onClick={() => openWorkspaceEntity(item.path, item.workspace)}
-                    >
-                      {item.title}
-                    </button>
-                    <div className={styles.rowMeta}>
-                      <span className={`${styles.monoMeta} ${styles.truncate}`}>{item.path}</span>
-                      {payload.workspace === "*" && item.workspace && (
-                        <span className={`${styles.badge} ${styles.badgeMuted}`}>{item.workspace}</span>
-                      )}
-                      {item.links.slice(0, 3).map((lk) => (
-                        <span key={lk} className={styles.badge}>
-                          {lk}
-                        </span>
-                      ))}
+        {!collapsed && (
+          <div id={bodyId}>
+            {payload.items.length === 0 ? (
+              <div className={styles.empty}>
+                <WebIcon name="link" size={13} />
+                <span>No backlinks found.</span>
+              </div>
+            ) : (
+              <>
+                <div className={styles.list}>
+                  {visibleBacklinks.map((item) => (
+                    <div key={`${item.workspace}:${item.path}`} className={`${styles.row} ${ui.rowCompact}`}>
+                      <span className={ui.headerIconPlainMuted} aria-hidden="true">
+                        <WebIcon name="fileText" size={13} />
+                      </span>
+                      <div className={styles.rowMain}>
+                        <button
+                          type="button"
+                          className={`${styles.linkBtn} ${ui.taskTitleBtn}`}
+                          onClick={() => openWorkspaceEntity(item.path, item.workspace)}
+                        >
+                          {item.title}
+                        </button>
+                        <div className={styles.rowMeta}>
+                          <span className={`${styles.monoMeta} ${styles.truncate}`}>{item.path}</span>
+                          {payload.workspace === "*" && item.workspace && (
+                            <span className={`${styles.badge} ${styles.badgeMuted}`}>{item.workspace}</span>
+                          )}
+                          {item.links.slice(0, 3).map((lk) => (
+                            <span key={lk} className={styles.badge}>
+                              {lk}
+                            </span>
+                          ))}
+                        </div>
+                        {item.snippet && (
+                          <p className={ui.meetingSummaryClamp} title={item.snippet}>
+                            {item.snippet}
+                          </p>
+                        )}
+                      </div>
                     </div>
-                    {item.snippet && <p className={styles.quoteIndented}>{item.snippet}</p>}
-                  </div>
+                  ))}
                 </div>
-              ))}
-            </div>
-            <CardExpandToggle
-              total={payload.items.length}
-              limit={DEFAULT_VISIBLE_ROWS}
-              expanded={expanded}
-              onToggle={() => setExpanded((e) => !e)}
-            />
-          </>
+                <CardExpandToggle
+                  total={payload.items.length}
+                  limit={rowLimit}
+                  expanded={expanded}
+                  onToggle={() => setExpanded((e) => !e)}
+                />
+              </>
+            )}
+          </div>
         )}
       </section>
     );
   }
 
   const countEntries = Object.entries(payload.counts_by_type).slice(0, 8);
-  const visibleEntities = expanded ? payload.items : payload.items.slice(0, DEFAULT_VISIBLE_CHIPS);
+  const visibleEntities = expanded ? payload.items : payload.items.slice(0, chipLimit);
+  const entitiesHeading = payload.entity_type ? `Entities · ${payload.entity_type}` : "Entities";
+  const entitiesAriaLabel = payload.entity_type
+    ? `Knowledge entities (${payload.entity_type})`
+    : payload.workspace && payload.workspace !== "*" && payload.workspace !== "personal"
+      ? `Knowledge entities (${payload.workspace})`
+      : "Knowledge entities";
   return (
-    <section className={styles.card} aria-label="Knowledge entities">
-      <header className={styles.header}>
-        <span className={styles.headerTitle}>
-          <span className={styles.headerIcon} aria-hidden="true">
-            <WebIcon name="layers" size={12} />
+    <section
+      className={`${styles.card} ${ui.card} ${collapsed ? ui.cardCollapsed : ""}`}
+      aria-label={entitiesAriaLabel}
+    >
+      <header className={`${styles.header} ${ui.header} ${collapsed ? ui.headerCollapsed : ""}`}>
+        <span className={`${styles.headerTitle} ${ui.headerTitle}`}>
+          <span className={ui.headerIconPlain} aria-hidden="true">
+            <WebIcon name="layers" size={13} />
           </span>
-          <span>{payload.entity_type ? `Entities · ${payload.entity_type}` : "Entities"}</span>
+          <span>{entitiesHeading}</span>
           {payload.workspace && payload.workspace !== "*" && (
             <span className={`${styles.badge} ${styles.badgeMuted}`}>{payload.workspace}</span>
           )}
         </span>
-        <span className={styles.badge}>
-          {payload.items.length}
-          {payload.total > payload.items.length || payload.truncated ? ` / ${payload.total}` : ""}
+        <span className={styles.headerRight}>
+          <span className={styles.badge}>
+            {payload.items.length}
+            {payload.total > payload.items.length || payload.truncated ? ` / ${payload.total}` : ""}
+          </span>
+          <CardCollapseButton
+            collapsed={collapsed}
+            label={entitiesHeading}
+            controlsId={bodyId}
+            onToggle={() => setCollapsed((c) => !c)}
+          />
         </span>
       </header>
-      {countEntries.length > 0 && (
-        <div className={styles.chipRow}>
-          {countEntries.map(([t, c]) => {
-            const vis = entityVisual(t);
-            return (
-              <span key={t} className={`${styles.badge} ${vis.toneClass}`}>
-                <WebIcon name={vis.icon} size={10} />
-                <span>{t} · {c}</span>
-              </span>
-            );
-          })}
-        </div>
-      )}
-      {payload.items.length === 0 ? (
-        <div className={styles.empty}>
-          <WebIcon name="layers" size={13} />
-          <span>No matching entities found.</span>
-        </div>
-      ) : (
-        <>
-          <div className={styles.entityGrid}>
-            {visibleEntities.map((item) => {
-              const vis = entityVisual(item.type);
-              return (
-                <div key={`${item.workspace}:${item.path}`} className={styles.entityChip}>
-                  <span className={`${styles.entityIconDot} ${vis.toneClass}`} aria-hidden="true">
-                    <WebIcon name={vis.icon} size={11} />
+      {!collapsed && (
+        <div id={bodyId}>
+          {countEntries.length > 0 && (
+            <div className={styles.chipRow}>
+              {countEntries.map(([t, c]) => {
+                const vis = entityVisual(t);
+                return (
+                  <span key={t} className={`${styles.badge} ${vis.toneClass}`}>
+                    <WebIcon name={vis.icon} size={10} />
+                    <span>{t} · {c}</span>
                   </span>
-                  <button
-                    type="button"
-                    className={styles.entityBtn}
-                    title={`${item.title} (${item.type}${item.workspace ? ` · ${item.workspace}` : ""})`}
-                    onClick={() => openWorkspaceEntity(item.path, item.workspace)}
-                  >
-                    {item.title}
-                  </button>
-                  {payload.workspace === "*" && item.workspace && (
-                    <span className={styles.entitySub}>{item.workspace}</span>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-          <CardExpandToggle
-            total={payload.items.length}
-            limit={DEFAULT_VISIBLE_CHIPS}
-            expanded={expanded}
-            onToggle={() => setExpanded((e) => !e)}
-          />
-        </>
+                );
+              })}
+            </div>
+          )}
+          {payload.items.length === 0 ? (
+            <div className={styles.empty}>
+              <WebIcon name="layers" size={13} />
+              <span>No matching entities found.</span>
+            </div>
+          ) : (
+            <>
+              <div className={styles.entityGrid}>
+                {visibleEntities.map((item) => {
+                  const vis = entityVisual(item.type);
+                  return (
+                    <div key={`${item.workspace}:${item.path}`} className={styles.entityChip}>
+                      <span className={`${styles.entityIconDot} ${vis.toneClass}`} aria-hidden="true">
+                        <WebIcon name={vis.icon} size={11} />
+                      </span>
+                      <button
+                        type="button"
+                        className={styles.entityBtn}
+                        title={`${item.title} (${item.type}${item.workspace ? ` · ${item.workspace}` : ""})`}
+                        onClick={() => openWorkspaceEntity(item.path, item.workspace)}
+                      >
+                        {item.title}
+                      </button>
+                      {payload.workspace === "*" && item.workspace && (
+                        <span className={styles.entitySub}>{item.workspace}</span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+              <CardExpandToggle
+                total={payload.items.length}
+                limit={chipLimit}
+                expanded={expanded}
+                onToggle={() => setExpanded((e) => !e)}
+              />
+            </>
+          )}
+        </div>
       )}
     </section>
   );
@@ -1456,7 +1670,11 @@ export function RoutineListCard({
   payload: UiRoutineListPayload;
   onMutated?: () => void;
 }) {
+  const bodyId = useId();
+  const { compact } = useContext(ToolCardDensityContext);
+  const rowLimit = compact ? COMPACT_VISIBLE_ROWS : DEFAULT_VISIBLE_ROWS;
   const [expanded, setExpanded] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
   const [enabledById, setEnabledById] = useState<Record<string, boolean>>({});
   const [busyById, setBusyById] = useState<Record<string, boolean>>({});
   const payloadKey = useMemo(() => JSON.stringify(payload), [payload]);
@@ -1465,6 +1683,7 @@ export function RoutineListCard({
     if (prevKeyRef.current === payloadKey) return;
     prevKeyRef.current = payloadKey;
     setExpanded(false);
+    setCollapsed(false);
     setEnabledById({});
   }, [payloadKey]);
 
@@ -1489,13 +1708,13 @@ export function RoutineListCard({
     [busyById, enabledById, onMutated],
   );
 
-  const visible = expanded ? payload.items : payload.items.slice(0, DEFAULT_VISIBLE_ROWS);
+  const visible = expanded ? payload.items : payload.items.slice(0, rowLimit);
   return (
-    <section className={styles.card} aria-label="Routines">
-      <header className={styles.header}>
-        <span className={styles.headerTitle}>
-          <span className={styles.headerIcon} aria-hidden="true">
-            <WebIcon name="clock" size={12} />
+    <section className={`${styles.card} ${ui.card} ${collapsed ? ui.cardCollapsed : ""}`} aria-label="Routines">
+      <header className={`${styles.header} ${ui.header} ${collapsed ? ui.headerCollapsed : ""}`}>
+        <span className={`${styles.headerTitle} ${ui.headerTitle}`}>
+          <span className={ui.headerIconPlain} aria-hidden="true">
+            <WebIcon name="clock" size={13} />
           </span>
           <span>Routines</span>
         </span>
@@ -1504,76 +1723,92 @@ export function RoutineListCard({
             {payload.items.length}
             {payload.total > payload.items.length || payload.truncated ? ` / ${payload.total}` : ""}
           </span>
+          <CardCollapseButton
+            collapsed={collapsed}
+            label="Routines"
+            controlsId={bodyId}
+            onToggle={() => setCollapsed((c) => !c)}
+          />
         </span>
       </header>
-      {payload.items.length === 0 ? (
-        <div className={styles.empty}>
-          <WebIcon name="clock" size={13} />
-          <span>No scheduled routines found.</span>
-        </div>
-      ) : (
-        <>
-          <div className={styles.list}>
-            {visible.map((item) => {
-              const isEnabled = enabledById[item.id] ?? item.enabled;
-              const isEditable = item.editable !== false;
-              const isBusy = Boolean(busyById[item.id]);
-              const nextRunLabel = isEnabled ? formatRoutineNextRun(item.next_run, item.timezone) : null;
-              return (
-                <div key={item.id} className={styles.row}>
-                  {isEditable ? (
-                    <input
-                      type="checkbox"
-                      className={styles.checkbox}
-                      checked={isEnabled}
-                      disabled={isBusy}
-                      aria-label={`${isEnabled ? "Pause" : "Enable"} routine "${item.name}"`}
-                      onChange={() => void toggleRoutine(item)}
-                    />
-                  ) : (
-                    <span
-                      className={styles.rowReadOnlyIcon}
-                      title="Managed by scheduler — cannot toggle from chat"
-                      aria-hidden="true"
-                    >
-                      <WebIcon name="clock" size={12} />
-                    </span>
-                  )}
-                  <div className={styles.rowMain}>
-                    <div className={styles.rowTitle}>{item.name}</div>
-                    <div className={styles.rowMeta}>
-                      <span className={`${styles.badge} ${isEnabled ? styles.badgeSuccess : styles.badgeMuted}`}>
-                        {isEnabled ? "Active" : "Paused"}
-                      </span>
-                      {item.cron && (
-                        <span className={styles.metaItem}>
-                          <WebIcon name="clock" size={11} />
-                          <span>
-                            {item.cron} · {item.timezone}
+      {!collapsed && (
+        <div id={bodyId}>
+          {payload.items.length === 0 ? (
+            <div className={styles.empty}>
+              <WebIcon name="clock" size={13} />
+              <span>No scheduled routines found.</span>
+            </div>
+          ) : (
+            <>
+              <div className={styles.list}>
+                {visible.map((item) => {
+                  const isEnabled = enabledById[item.id] ?? item.enabled;
+                  const isEditable = item.editable !== false;
+                  const isBusy = Boolean(busyById[item.id]);
+                  const nextRunLabel = isEnabled ? formatRoutineNextRun(item.next_run, item.timezone) : null;
+                  return (
+                    <div key={item.id} className={`${styles.row} ${ui.rowCompact} ${ui.rowCenterCompact}`}>
+                      {isEditable ? (
+                        <input
+                          type="checkbox"
+                          className={`${styles.checkbox} ${ui.checkboxCompact}`}
+                          checked={isEnabled}
+                          disabled={isBusy}
+                          aria-label={`${isEnabled ? "Pause" : "Enable"} routine "${item.name}"`}
+                          onChange={() => void toggleRoutine(item)}
+                        />
+                      ) : (
+                        <span
+                          className={styles.rowReadOnlyIcon}
+                          title="Managed by scheduler — cannot toggle from chat"
+                          aria-hidden="true"
+                        >
+                          <WebIcon name="clock" size={12} />
+                        </span>
+                      )}
+                      <div className={ui.taskRowInner}>
+                        <div className={ui.routineMain}>
+                          <div className={`${styles.rowTitle} ${ui.taskTitleBtn}`}>{item.name}</div>
+                          {item.prompt && (
+                            <p className={ui.meetingSummaryClamp} title={item.prompt}>
+                              {item.prompt}
+                            </p>
+                          )}
+                        </div>
+                        <div className={ui.taskInlineMeta}>
+                          <span className={`${styles.badge} ${isEnabled ? styles.badgeSuccess : styles.badgeMuted}`}>
+                            {isEnabled ? "Active" : "Paused"}
                           </span>
-                        </span>
-                      )}
-                      {nextRunLabel && (
-                        <span className={styles.metaItem}>
-                          <WebIcon name="calendar" size={11} />
-                          <span>Next {nextRunLabel}</span>
-                        </span>
-                      )}
-                      {item.workspace && <span className={`${styles.badge} ${styles.badgeMuted}`}>{item.workspace}</span>}
+                          {item.cron && (
+                            <span className={styles.metaItem}>
+                              <WebIcon name="clock" size={11} />
+                              <span>
+                                {item.cron} · {item.timezone}
+                              </span>
+                            </span>
+                          )}
+                          {nextRunLabel && (
+                            <span className={styles.metaItem}>
+                              <WebIcon name="calendar" size={11} />
+                              <span>Next {nextRunLabel}</span>
+                            </span>
+                          )}
+                          {item.workspace && <span className={`${styles.badge} ${styles.badgeMuted}`}>{item.workspace}</span>}
+                        </div>
+                      </div>
                     </div>
-                    {item.prompt && <div className={styles.rowSub}>{item.prompt}</div>}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-          <CardExpandToggle
-            total={payload.items.length}
-            limit={DEFAULT_VISIBLE_ROWS}
-            expanded={expanded}
-            onToggle={() => setExpanded((e) => !e)}
-          />
-        </>
+                  );
+                })}
+              </div>
+              <CardExpandToggle
+                total={payload.items.length}
+                limit={rowLimit}
+                expanded={expanded}
+                onToggle={() => setExpanded((e) => !e)}
+              />
+            </>
+          )}
+        </div>
       )}
     </section>
   );
@@ -1594,40 +1829,43 @@ export function RoutineMutationCard({ payload }: { payload: UiRoutineMutationPay
       : payload.enabled
         ? styles.badgeSuccess
         : styles.badgeMuted;
+  const leadClass =
+    payload.action === "deleted"
+      ? `${ui.receiptLead} ${ui.receiptLeadDanger}`
+      : payload.enabled
+        ? ui.receiptLead
+        : `${ui.receiptLead} ${ui.receiptLeadMuted}`;
   return (
-    <section className={styles.card} aria-label={actionLabel}>
-      <header className={styles.header}>
-        <span className={styles.headerTitle}>
-          <span className={styles.headerIcon} aria-hidden="true">
-            <WebIcon name={payload.action === "deleted" ? "trash" : "clock"} size={12} />
+    <section
+      className={`${styles.card} ${ui.card} ${payload.action === "deleted" ? "" : payload.enabled ? styles.cardAccentMint : styles.cardAccentInfo}`}
+      aria-label={actionLabel}
+    >
+      <div className={ui.receiptRow}>
+        <div className={ui.receiptMain}>
+          <span className={leadClass}>
+            <WebIcon name={payload.action === "deleted" ? "trash" : "clock"} size={11} />
+            <span>{actionLabel}</span>
           </span>
-          <span>{actionLabel}</span>
-        </span>
-        <span className={styles.headerRight}>
-          <span className={`${styles.badge} ${badgeClass}`}>
-            {payload.action === "deleted" ? "Removed" : payload.enabled ? "Active" : "Paused"}
-          </span>
-        </span>
-      </header>
-      <div className={styles.list}>
-        <div className={styles.row}>
-          <div className={styles.rowMain}>
-            <div className={styles.rowTitle}>{payload.name}</div>
-            {(payload.cron || payload.timezone) && (
-              <div className={styles.rowMeta}>
-                {payload.cron && (
-                  <span className={styles.metaItem}>
-                    <WebIcon name="clock" size={11} />
-                    <span>
-                      {payload.cron}
-                      {payload.timezone ? ` · ${payload.timezone}` : ""}
-                    </span>
-                  </span>
-                )}
-              </div>
+          <span className={`${styles.rowTitle} ${ui.receiptTitle}`}>{payload.name}</span>
+          <span className={ui.receiptMeta}>
+            <span className={`${styles.badge} ${badgeClass}`}>
+              {payload.action === "deleted" ? "Removed" : payload.enabled ? "Active" : "Paused"}
+            </span>
+            {payload.cron && (
+              <span className={styles.metaItem}>
+                <WebIcon name="clock" size={11} />
+                <span>
+                  {payload.cron}
+                  {payload.timezone ? ` · ${payload.timezone}` : ""}
+                </span>
+              </span>
             )}
-            {payload.prompt && <div className={styles.rowSub}>{payload.prompt}</div>}
-          </div>
+          </span>
+          {payload.prompt && (
+            <p className={`${ui.meetingSummaryClamp} ${ui.receiptPrompt}`} title={payload.prompt}>
+              {payload.prompt}
+            </p>
+          )}
         </div>
       </div>
     </section>
@@ -1662,11 +1900,11 @@ export function ToolCardSkeleton({ tool }: { tool: string }) {
   const meta = SKELETON_TOOL_META[tool];
   if (!meta) return null;
   return (
-    <section className={styles.card} role="status" aria-label={meta.label}>
-      <header className={styles.header}>
-        <span className={styles.headerTitle}>
-          <span className={styles.headerIcon} aria-hidden="true">
-            <WebIcon name={meta.icon} size={12} />
+    <section className={`${styles.card} ${ui.card}`} role="status" aria-label={meta.label}>
+      <header className={`${styles.header} ${ui.header}`}>
+        <span className={`${styles.headerTitle} ${ui.headerTitle}`}>
+          <span className={ui.headerIconPlain} aria-hidden="true">
+            <WebIcon name={meta.icon} size={13} />
           </span>
           <span>{meta.label}</span>
         </span>

@@ -57,6 +57,7 @@ export function BriefAssistantRail({
   onSuggestAgenda,
   onSubmitReply,
   onFollowUp,
+  onWorkspaceMutated,
   onStop,
   onRetryPrompt,
   onApprovalDecision,
@@ -79,6 +80,7 @@ export function BriefAssistantRail({
   onSuggestAgenda: () => void;
   onSubmitReply: (text: string) => void | boolean | Promise<boolean | void>;
   onFollowUp?: (prompt: string) => void | boolean | Promise<boolean | void>;
+  onWorkspaceMutated?: () => void;
   onStop: () => void;
   onRetryPrompt: (prompt: string, displayText?: string) => void;
   onApprovalDecision: (approvalId: string, decision: ToolApprovalDecision) => void;
@@ -255,18 +257,6 @@ export function BriefAssistantRail({
                   />
                 )}
 
-                {msg.approvals && msg.approvals.length > 0 && (
-                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                    {msg.approvals.map((approval) => (
-                      <LucianToolApprovalCard
-                        key={approval.approval_id}
-                        approval={approval}
-                        onDecision={onApprovalDecision}
-                      />
-                    ))}
-                  </div>
-                )}
-
                 {msg.text ? (
                   <div className={styles.bubbleProse}>
                     <ChatMarkdown
@@ -279,6 +269,8 @@ export function BriefAssistantRail({
                       canMutate={!chatBusy && !readOnly && !busyAction && workspaceId !== "_global"}
                       tainted
                       saveSlug={workspaceId && workspaceId !== "_global" ? workspaceId : undefined}
+                      onCanvasSaved={onWorkspaceMutated}
+                      onWorkspaceMutated={onWorkspaceMutated}
                       onFollowUp={onFollowUp}
                     >
                       {msg.text}
@@ -290,7 +282,7 @@ export function BriefAssistantRail({
                   !msg.thinking?.trim() &&
                   !(msg.ops && msg.ops.length > 0) &&
                   !(msg.toolSteps && msg.toolSteps.length > 0) &&
-                  !(msg.approvals && msg.approvals.length > 0) ? (
+                  !msg.approvals?.some((a) => a.status === "pending" || a.status === "submitting") ? (
                   <LucianThinkingText
                     compact
                     label={
@@ -326,9 +318,18 @@ export function BriefAssistantRail({
                       break;
                     }
                   }
+                  const hasPendingApproval = Boolean(
+                    msg.approvals?.some((a) => a.status === "pending" || a.status === "submitting"),
+                  );
                   return (
                     <ToolStepGenUiCards
                       toolSteps={msg.toolSteps}
+                      streaming={isStreamingThis}
+                      hasAnswerText={Boolean(msg.text.trim())}
+                      answerText={msg.text}
+                      hasActivitySteps
+                      hasPendingApproval={hasPendingApproval}
+                      onMutated={onWorkspaceMutated}
                       onHitlAnswer={(answer) => onSubmitReply(answer)}
                       hitlDisabled={chatBusy || readOnly || busyAction}
                       isLatestAgentTurn={idx === messages.length - 1 && nextUserAnswer === undefined}
@@ -336,6 +337,18 @@ export function BriefAssistantRail({
                     />
                   );
                 })()}
+
+                {msg.approvals && msg.approvals.length > 0 && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 8 }}>
+                    {msg.approvals.map((approval) => (
+                      <LucianToolApprovalCard
+                        key={approval.approval_id}
+                        approval={approval}
+                        onDecision={onApprovalDecision}
+                      />
+                    ))}
+                  </div>
+                )}
 
                 {msg.error && (
                   <div

@@ -1588,7 +1588,7 @@ export function KnowledgeCopilotDrawer({
                       !m.thinking?.trim() &&
                       !(m.ops && m.ops.length > 0) &&
                       !(m.toolSteps && m.toolSteps.length > 0) &&
-                      !(m.approvals && m.approvals.length > 0) ? (
+                      !m.approvals?.some((a) => a.status === "pending" || a.status === "submitting") ? (
                       <LucianThinkingText
                         compact
                         label={phaseLabel(phase, false, activeTool)}
@@ -1623,18 +1623,6 @@ export function KnowledgeCopilotDrawer({
                       />
                     )}
 
-                    {m.approvals && m.approvals.length > 0 && (
-                      <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 8 }}>
-                        {m.approvals.map((approval) => (
-                          <LucianToolApprovalCard
-                            key={approval.approval_id}
-                            approval={approval}
-                            onDecision={(id, decision) => void respondToApproval(id, decision)}
-                          />
-                        ))}
-                      </div>
-                    )}
-
                     {m.toolSteps && m.toolSteps.length > 0 && (() => {
                       let nextUserAnswer: string | undefined;
                       for (let k = idx + 1; k < messages.length; k += 1) {
@@ -1643,9 +1631,17 @@ export function KnowledgeCopilotDrawer({
                           break;
                         }
                       }
+                      const hasPendingApproval = Boolean(
+                        m.approvals?.some((a) => a.status === "pending" || a.status === "submitting"),
+                      );
                       return (
                         <ToolStepGenUiCards
                           toolSteps={m.toolSteps}
+                          streaming={isStreamingThis}
+                          hasAnswerText={Boolean(m.text.trim())}
+                          answerText={m.text}
+                          hasActivitySteps
+                          hasPendingApproval={hasPendingApproval}
                           onMutated={onWorkspaceMutated}
                           onHitlAnswer={(answer) => sendPrompt(answer, { literal: true })}
                           hitlDisabled={busy}
@@ -1655,7 +1651,15 @@ export function KnowledgeCopilotDrawer({
                       );
                     })()}
 
-                    {m.commit && !isCommitCoveredByGenUiCards(m.toolSteps) && (
+                    {m.commit &&
+                      !isCommitCoveredByGenUiCards(m.toolSteps, {
+                        streaming: isStreamingThis,
+                        hasAnswerText: Boolean(m.text.trim()),
+                        answerText: m.text,
+                        hasPendingApproval: Boolean(
+                          m.approvals?.some((a) => a.status === "pending" || a.status === "submitting"),
+                        ),
+                      }) && (
                       <WorkspaceCommitCard
                         key={m.commit}
                         commit={m.commit}
@@ -1668,6 +1672,18 @@ export function KnowledgeCopilotDrawer({
                             : "Updated space · refreshed"
                         }
                       />
+                    )}
+
+                    {m.approvals && m.approvals.length > 0 && (
+                      <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 8 }}>
+                        {m.approvals.map((approval) => (
+                          <LucianToolApprovalCard
+                            key={approval.approval_id}
+                            approval={approval}
+                            onDecision={(id, decision) => void respondToApproval(id, decision)}
+                          />
+                        ))}
+                      </div>
                     )}
 
                     {m.error && (

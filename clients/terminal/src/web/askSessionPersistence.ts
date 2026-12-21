@@ -3,6 +3,7 @@
 import type { ChatContext } from "../surfaces/chatContext";
 import {
   compactToolArgs,
+  isAllowedToolUiPayload,
   sanitizeChatSources,
   sanitizeChatUsage,
   sanitizeToolUiPayload,
@@ -72,8 +73,9 @@ export function sanitizeToolSteps(
         : rec.ok === false
           ? "error"
           : "done";
-    const data =
+    const cleanData =
       opts.includeData === false || status === "error" ? undefined : sanitizeToolUiPayload(rec.data);
+    const data = cleanData && isAllowedToolUiPayload(tool, cleanData) ? cleanData : undefined;
     out.push({
       ...(callId ? { callId } : {}),
       tool,

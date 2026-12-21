@@ -56,10 +56,18 @@ import type {
   MeetingGrounding,
 } from "../surfaces/chatStream";
 import { parseToolApprovalRequest, parseToolApprovalResolved } from "../workbench/toolApproval";
-import { ToolCardSkeleton, renderToolUiPayload } from "./ToolResultCards";
+import { WebIcon } from "./Icons";
+import { ToolCardDensityContext, ToolCardSkeleton, renderToolUiPayload } from "./ToolResultCards";
 import { TinaVisualComponentsRegistry } from "./VizCards";
 import { TinaHitlComponentsRegistry, ToolCardHitlContext, type ToolCardHitlContextValue } from "./HitlCards";
+import {
+  buildGenUiCardPlan,
+  type RenderableGenUiEntry,
+  type RunningGenUiSkeleton,
+} from "./genUiCardPlan";
 import cardStyles from "./ToolResultCards.module.css";
+import compactStyles from "./genUiCardsCompact.module.css";
+import orchStyles from "./genUiCardOrchestrator.module.css";
 
 const TINA_AGENT_ID = "tina";
 const COPILOT_RUNTIME_URL = "/api/copilotkit";
@@ -282,46 +290,13 @@ export function useOptionalCopilotKit(): CopilotKitContextValue | null {
   return ctx;
 }
 
-function selectRenderableSteps(
-  steps?: ToolStepRecord[],
-): Array<{ key: string; normTool: string; step: ToolStepRecord; data: ToolUiPayload }> {
-  if (!steps || steps.length === 0) return [];
-  const byKey = new Map<string, { key: string; normTool: string; step: ToolStepRecord; data: ToolUiPayload }>();
-  steps.forEach((step, idx) => {
-    if (step.status === "error" || !isAllowedToolUiPayload(step.tool, step.data)) return;
-    const normTool = normalizeUiToolName(step.tool);
-    const key = step.callId || `${normTool}-${idx}`;
-    byKey.set(key, { key, normTool, step, data: step.data });
-  });
-  const all = Array.from(byKey.values());
-  return all.length > 4 ? all.slice(-4) : all;
-}
-
-function selectRunningGenUiSteps(
-  steps?: ToolStepRecord[],
-  completedKeys?: Set<string>,
-): Array<{ key: string; normTool: string }> {
-  if (!steps || steps.length === 0) return [];
-  const byKey = new Map<string, { key: string; normTool: string }>();
-  steps.forEach((step, idx) => {
-    if (step.status !== "running") return;
-    const normTool = normalizeUiToolName(step.tool);
-    if (!GENUI_ALLOWED_TOOLS.has(normTool)) return;
-    const key = step.callId || `run-${normTool}-${idx}`;
-    if (completedKeys?.has(key)) return;
-    byKey.set(key, { key, normTool });
-  });
-  const all = Array.from(byKey.values());
-  return all.length > 2 ? all.slice(-2) : all;
-}
-
 function CopilotRenderedCards({
   entries,
   running,
   onMutated,
 }: {
-  entries: Array<{ key: string; normTool: string; step: ToolStepRecord; data: ToolUiPayload }>;
-  running: Array<{ key: string; normTool: string }>;
+  entries: RenderableGenUiEntry[];
+  running: RunningGenUiSkeleton[];
   onMutated?: () => void;
 }) {
   const renderToolCall = useRenderToolCall();
@@ -354,24 +329,43 @@ function CopilotRenderedCards({
       },
     });
     if (rendered) {
-      nodes.push(<div key={key}>{rendered}</div>);
+      nodes.push(
+        <div key={key} className={orchStyles.revealItem}>
+          {rendered}
+        </div>,
+      );
     } else {
       const fallback = renderToolUiPayload(data, key, { onMutated });
-      if (fallback) nodes.push(fallback);
+      if (fallback) {
+        nodes.push(
+          <div key={key} className={orchStyles.revealItem}>
+            {fallback}
+          </div>,
+        );
+      }
     }
   }
   for (const { key, normTool } of running) {
-    nodes.push(<ToolCardSkeleton key={`sk-${key}`} tool={normTool} />);
+    nodes.push(
+      <div key={`sk-${key}`} className={orchStyles.revealItem}>
+        <ToolCardSkeleton tool={normTool} />
+      </div>,
+    );
   }
   if (nodes.length === 0) return null;
-  return <div className={cardStyles.stack}>{nodes}</div>;
+  return <div className={`${cardStyles.stack} ${compactStyles.stackShell}`}>{nodes}</div>;
 }
 
-/** Render up to 4 interactive GenUI cards for a message's allowlisted tool steps (via CopilotKit's
- *  `useRenderToolCall` registry when inside `TinaCopilotProvider`, or directly in isolation),
- *  plus compact shimmer skeletons while allowlisted GenUI tools are in-flight. */
+/** Render interactive GenUI cards for a message's allowlisted tool steps in semantic 4-tier order
+ *  (Overview -> Mutations -> Drill-down -> User Decisions), with progressive reveal timing,
+ *  duplicate/empty suppression, OpenUI Canvas overlap filtering, and priority-aware capping. */
 export function ToolStepGenUiCards({
   toolSteps,
+  streaming,
+  hasAnswerText,
+  answerText,
+  hasActivitySteps = false,
+  hasPendingApproval = false,
   onMutated,
   onHitlAnswer,
   hitlDisabled,
@@ -379,6 +373,11 @@ export function ToolStepGenUiCards({
   nextUserAnswer,
 }: {
   toolSteps?: ToolStepRecord[];
+  streaming?: boolean;
+  hasAnswerText?: boolean;
+  answerText?: string;
+  hasActivitySteps?: boolean;
+  hasPendingApproval?: boolean;
   onMutated?: () => void;
   onHitlAnswer?: (answer: string) => void | boolean | Promise<boolean | void>;
   hitlDisabled?: boolean;
@@ -386,12 +385,48 @@ export function ToolStepGenUiCards({
   nextUserAnswer?: string;
 }) {
   const ctx = useOptionalCopilotKit();
-  const entries = useMemo(() => selectRenderableSteps(toolSteps), [toolSteps]);
-  const running = useMemo(() => {
-    const doneKeys = new Set(entries.map((e) => e.key));
-    const maxExtra = Math.max(0, 4 - entries.length);
-    return selectRunningGenUiSteps(toolSteps, doneKeys).slice(0, maxExtra);
-  }, [entries, toolSteps]);
+  const [showOverflow, setShowOverflow] = useState(false);
+  const [showOpenUiSources, setShowOpenUiSources] = useState(false);
+  const isStreaming = streaming === true;
+
+  const plan = useMemo(
+    () =>
+      buildGenUiCardPlan(toolSteps, {
+        streaming,
+        hasAnswerText,
+        answerText,
+        hasActivitySteps,
+        hasPendingApproval,
+      }),
+    [answerText, hasActivitySteps, hasAnswerText, hasPendingApproval, streaming, toolSteps],
+  );
+
+  const cardSetSig = useMemo(
+    () =>
+      [
+        plan.visible.map((e) => e.key).join(","),
+        plan.overflow.map((e) => e.key).join(","),
+        plan.openUiSuppressed.map((e) => e.key).join(","),
+      ].join("|"),
+    [plan.openUiSuppressed, plan.overflow, plan.visible],
+  );
+
+  useEffect(() => {
+    setShowOverflow(false);
+    setShowOpenUiSources(false);
+  }, [cardSetSig, isStreaming]);
+
+  const renderedEntries = useMemo(() => {
+    const combined: RenderableGenUiEntry[] = [...plan.visible];
+    if (!isStreaming && showOverflow && plan.overflow.length > 0) {
+      combined.push(...plan.overflow);
+    }
+    if (!isStreaming && showOpenUiSources && plan.openUiSuppressed.length > 0) {
+      combined.push(...plan.openUiSuppressed);
+    }
+    return combined;
+  }, [isStreaming, plan.openUiSuppressed, plan.overflow, plan.visible, showOpenUiSources, showOverflow]);
+
   const hitlValue = useMemo<ToolCardHitlContextValue>(
     () => ({
       onAnswer: onHitlAnswer,
@@ -401,22 +436,73 @@ export function ToolStepGenUiCards({
     }),
     [hitlDisabled, isLatestAgentTurn, nextUserAnswer, onHitlAnswer],
   );
-  if (entries.length === 0 && running.length === 0) return null;
+
+  const densityValue = useMemo(() => ({ compact: renderedEntries.length >= 2 }), [renderedEntries.length]);
+
+  const hasDisclosures = !isStreaming && (plan.overflow.length > 0 || plan.openUiSuppressed.length > 0);
+  if (renderedEntries.length === 0 && plan.running.length === 0 && !hasDisclosures) {
+    return null;
+  }
+
   return (
-    <ToolCardMutationContext.Provider value={onMutated}>
-      <ToolCardHitlContext.Provider value={hitlValue}>
-        {ctx ? (
-          <CopilotRenderedCards entries={entries} running={running} onMutated={onMutated} />
-        ) : (
-          <div className={cardStyles.stack}>
-            {entries.map(({ key, data }) => renderToolUiPayload(data, key, { onMutated }))}
-            {running.map(({ key, normTool }) => (
-              <ToolCardSkeleton key={`sk-${key}`} tool={normTool} />
-            ))}
-          </div>
-        )}
-      </ToolCardHitlContext.Provider>
-    </ToolCardMutationContext.Provider>
+    <ToolCardDensityContext.Provider value={densityValue}>
+      <ToolCardMutationContext.Provider value={onMutated}>
+        <ToolCardHitlContext.Provider value={hitlValue}>
+          {ctx ? (
+            <CopilotRenderedCards entries={renderedEntries} running={plan.running} onMutated={onMutated} />
+          ) : (
+            (renderedEntries.length > 0 || plan.running.length > 0) && (
+              <div className={`${cardStyles.stack} ${compactStyles.stackShell}`}>
+                {renderedEntries.map(({ key, data }) => (
+                  <div key={key} className={orchStyles.revealItem}>
+                    {renderToolUiPayload(data, key, { onMutated })}
+                  </div>
+                ))}
+                {plan.running.map(({ key, normTool }) => (
+                  <div key={`sk-${key}`} className={orchStyles.revealItem}>
+                    <ToolCardSkeleton tool={normTool} />
+                  </div>
+                ))}
+              </div>
+            )
+          )}
+          {hasDisclosures && (
+            <div className={orchStyles.disclosureRow}>
+              {plan.overflow.length > 0 && (
+                <button
+                  type="button"
+                  className={orchStyles.disclosureBtn}
+                  aria-expanded={showOverflow}
+                  onClick={() => setShowOverflow((v) => !v)}
+                >
+                  <WebIcon name={showOverflow ? "chevronUp" : "chevronDown"} size={11} />
+                  <span>
+                    {showOverflow
+                      ? "Hide extra cards"
+                      : `Show ${plan.overflow.length} more card${plan.overflow.length > 1 ? "s" : ""}`}
+                  </span>
+                </button>
+              )}
+              {plan.openUiSuppressed.length > 0 && (
+                <button
+                  type="button"
+                  className={orchStyles.disclosureBtn}
+                  aria-expanded={showOpenUiSources}
+                  onClick={() => setShowOpenUiSources((v) => !v)}
+                >
+                  <WebIcon name={showOpenUiSources ? "chevronUp" : "layers"} size={11} />
+                  <span>
+                    {showOpenUiSources
+                      ? "Hide source cards"
+                      : `Show ${plan.openUiSuppressed.length} source card${plan.openUiSuppressed.length > 1 ? "s" : ""}`}
+                  </span>
+                </button>
+              )}
+            </div>
+          )}
+        </ToolCardHitlContext.Provider>
+      </ToolCardMutationContext.Provider>
+    </ToolCardDensityContext.Provider>
   );
 }
 

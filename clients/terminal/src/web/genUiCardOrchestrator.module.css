@@ -1,0 +1,61 @@
+/* Subtle reveal transitions & progressive-disclosure pill for orchestrated GenUI cards. */
+
+@keyframes genUiCardReveal {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.revealItem {
+  animation: genUiCardReveal 180ms ease-out both;
+}
+
+.revealItem > section {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .revealItem {
+    animation: none;
+  }
+}
+
+.disclosureRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.disclosureBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--tw-line, var(--line, currentColor));
+  background: color-mix(in srgb, var(--tw-chrome, var(--panel2, transparent)) 68%, transparent);
+  color: var(--tw-text-2, var(--t2, currentColor));
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  cursor: pointer;
+  transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+}
+
+.disclosureBtn:hover {
+  color: var(--tw-text, var(--t1, currentColor));
+  border-color: color-mix(in srgb, var(--tw-mint-bright, var(--accent, currentColor)) 40%, transparent);
+  background: color-mix(in srgb, var(--tw-mint-bright, var(--accent, currentColor)) 10%, transparent);
+}
+
+.disclosureBtn:focus-visible {
+  outline: 2px solid var(--tw-mint-bright, var(--accent, currentColor));
+  outline-offset: 2px;
+}

@@ -4,7 +4,7 @@
 import { useEffect, useMemo } from "react";
 import { CornerDownRight } from "lucide-react";
 import { useConfigureSuggestions, useSuggestions } from "@copilotkit/react-core/v2/headless";
-import type { ToolStepRecord, ToolUiPayload } from "../surfaces/chatMeta";
+import { isAllowedToolUiPayload, type ToolStepRecord, type ToolUiPayload } from "../surfaces/chatMeta";
 import { hasReadyTinaAgent, useOptionalCopilotKit } from "./TinaCopilotProvider";
 import styles from "./ToolResultCards.module.css";
 
@@ -70,13 +70,18 @@ export function extractLastToolUiPayload(
       // follow-up pills stay suppressed even on multi-tool turns like `[ask_user, list_tasks]`.
       for (let j = msg.toolSteps.length - 1; j >= 0; j -= 1) {
         const step = msg.toolSteps[j];
-        if (step && step.status !== "error" && step.data?.kind === "hitl_question") {
+        if (
+          step &&
+          step.status !== "error" &&
+          step.data?.kind === "hitl_question" &&
+          isAllowedToolUiPayload(step.tool, step.data)
+        ) {
           return step.data;
         }
       }
       for (let j = msg.toolSteps.length - 1; j >= 0; j -= 1) {
         const step = msg.toolSteps[j];
-        if (step && step.status !== "error" && step.data) {
+        if (step && step.status !== "error" && step.data && isAllowedToolUiPayload(step.tool, step.data)) {
           return step.data;
         }
       }
@@ -92,7 +97,12 @@ export function hasActiveHitlQuestion(
 ): boolean {
   const last = messages[messages.length - 1];
   if (!last || last.role === "user" || !last.toolSteps?.length) return false;
-  return last.toolSteps.some((step) => step.status !== "error" && step.data?.kind === "hitl_question");
+  return last.toolSteps.some(
+    (step) =>
+      step.status !== "error" &&
+      step.data?.kind === "hitl_question" &&
+      isAllowedToolUiPayload(step.tool, step.data),
+  );
 }
 
 /** Deterministic follow-up pills derived from the latest GenUI card (zero LLM calls). */

@@ -2816,7 +2816,7 @@ export function AskTinaView({
                             {msg.sources && msg.sources.length > 0 && <SourcesBar sources={msg.sources} />}
                           </div>
                         ) : isStreamingThis &&
-                          !msg.approvals?.length &&
+                          !msg.approvals?.some((a) => a.status === "pending" || a.status === "submitting") &&
                           !msg.error &&
                           !msg.thinking?.trim() &&
                           !(msg.ops && msg.ops.length > 0) &&
@@ -2862,6 +2862,52 @@ export function AskTinaView({
                           />
                         )}
 
+                        {msg.toolSteps && msg.toolSteps.length > 0 && (() => {
+                          let nextUserAnswer: string | undefined;
+                          for (let k = msgIndex + 1; k < messages.length; k += 1) {
+                            if (messages[k]?.role === "user") {
+                              nextUserAnswer = messages[k].text;
+                              break;
+                            }
+                          }
+                          const hasPendingApproval = Boolean(
+                            msg.approvals?.some((a) => a.status === "pending" || a.status === "submitting"),
+                          );
+                          return (
+                            <ToolStepGenUiCards
+                              key={`${msg.id}:b${activeBranchIdx}`}
+                              toolSteps={msg.toolSteps}
+                              streaming={isStreamingThis}
+                              hasAnswerText={Boolean(msg.text.trim())}
+                              answerText={msg.text}
+                              hasActivitySteps
+                              hasPendingApproval={hasPendingApproval}
+                              onMutated={refreshWorkspaceDocsAfterSave}
+                              onHitlAnswer={(answer) => sendMessage(answer, undefined, undefined, { literal: true })}
+                              hitlDisabled={busy || uploading || historyLoading}
+                              isLatestAgentTurn={isLatest && nextUserAnswer === undefined}
+                              nextUserAnswer={nextUserAnswer}
+                            />
+                          );
+                        })()}
+
+                        {msg.commit &&
+                          !isCommitCoveredByGenUiCards(msg.toolSteps, {
+                            streaming: isStreamingThis,
+                            hasAnswerText: Boolean(msg.text.trim()),
+                            answerText: msg.text,
+                            hasPendingApproval: Boolean(
+                              msg.approvals?.some((a) => a.status === "pending" || a.status === "submitting"),
+                            ),
+                          }) && (
+                          <WorkspaceCommitCard
+                            key={msg.commit}
+                            commit={msg.commit}
+                            toolSteps={msg.toolSteps}
+                            onOpenDoc={onOpenKnowledgeDoc}
+                          />
+                        )}
+
                         {msg.approvals && msg.approvals.length > 0 && (
                           <div className="tina-web-approval-stack">
                             {msg.approvals.map((approval) => (
@@ -2872,34 +2918,6 @@ export function AskTinaView({
                               />
                             ))}
                           </div>
-                        )}
-
-                        {msg.toolSteps && msg.toolSteps.length > 0 && (() => {
-                          let nextUserAnswer: string | undefined;
-                          for (let k = msgIndex + 1; k < messages.length; k += 1) {
-                            if (messages[k]?.role === "user") {
-                              nextUserAnswer = messages[k].text;
-                              break;
-                            }
-                          }
-                          return (
-                            <ToolStepGenUiCards
-                              toolSteps={msg.toolSteps}
-                              onHitlAnswer={(answer) => sendMessage(answer, undefined, undefined, { literal: true })}
-                              hitlDisabled={busy || uploading || historyLoading}
-                              isLatestAgentTurn={isLatest && nextUserAnswer === undefined}
-                              nextUserAnswer={nextUserAnswer}
-                            />
-                          );
-                        })()}
-
-                        {msg.commit && !isCommitCoveredByGenUiCards(msg.toolSteps) && (
-                          <WorkspaceCommitCard
-                            key={msg.commit}
-                            commit={msg.commit}
-                            toolSteps={msg.toolSteps}
-                            onOpenDoc={onOpenKnowledgeDoc}
-                          />
                         )}
 
                         {msg.error && (

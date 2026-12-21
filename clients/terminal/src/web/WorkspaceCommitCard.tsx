@@ -7,6 +7,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { WebIcon } from "./Icons";
 import { normalizeAgentToolName } from "./AgentActivitySteps";
 import { friendlyPageTitle } from "./knowledgeFriendly";
+import { buildGenUiCardPlan, type GenUiCardPlanOptions } from "./genUiCardPlan";
 import { isAllowedToolUiPayload, type ToolStepRecord } from "../surfaces/chatMeta";
 import { readWorkspaceGit, readWorkspaceGitDiff } from "../surfaces/workspaceApi";
 import { OPEN_ENTITY_EVENT } from "../canvas/actions";
@@ -121,33 +122,39 @@ const OTHER_WRITE_TOOLS = new Set([
   "FileChange",
 ]);
 
-/** Return true when every workspace write in `toolSteps` is already rendered by a verified
- *  GenUI mutation card (`task_mutation` or non-dry-run `meeting_sync_result`) within the 4-card
- *  display budget, avoiding duplicate WorkspaceCommitCard stacks below the GenUI card. */
-export function isCommitCoveredByGenUiCards(toolSteps?: ToolStepRecord[]): boolean {
+/** Return true when every workspace write in `toolSteps` is already rendered as a visible
+ *  GenUI mutation card (`task_mutation` or non-dry-run `meeting_sync_result`) in `buildGenUiCardPlan`,
+ *  preventing both double-suppression and duplicate WorkspaceCommitCard stacks. */
+export function isCommitCoveredByGenUiCards(
+  toolSteps?: ToolStepRecord[],
+  planOpts?: GenUiCardPlanOptions,
+): boolean {
   if (!toolSteps?.length) return false;
-  let coveredMutations = 0;
-  let totalGenUiCards = 0;
+  const mutationKeys: string[] = [];
 
-  for (const step of toolSteps) {
+  for (let idx = 0; idx < toolSteps.length; idx += 1) {
+    const step = toolSteps[idx];
     if (step.status === "error") continue;
     const norm = normalizeAgentToolName(step.tool);
     if (OTHER_WRITE_TOOLS.has(norm)) return false;
 
     const validGenUi = isAllowedToolUiPayload(step.tool, step.data);
-    if (validGenUi) totalGenUiCards += 1;
+    const key = step.callId || `${norm}-${idx}`;
 
     if (norm === "create_task" || norm === "update_task") {
       if (!validGenUi || step.data?.kind !== "task_mutation") return false;
-      coveredMutations += 1;
+      mutationKeys.push(key);
     } else if (norm === "sync_meeting_tasks") {
       if (!validGenUi || step.data?.kind !== "meeting_sync_result") return false;
       if (step.data.dry_run) continue;
-      coveredMutations += 1;
+      mutationKeys.push(key);
     }
   }
 
-  return coveredMutations > 0 && totalGenUiCards <= 4;
+  if (mutationKeys.length === 0) return false;
+  const plan = buildGenUiCardPlan(toolSteps, planOpts);
+  const visibleKeys = new Set(plan.visible.map((e) => e.key));
+  return mutationKeys.every((k) => visibleKeys.has(k));
 }
 
 const KIND_META: Record<CommittedFileKind, { badge: string; sr: string; cls: string }> = {
