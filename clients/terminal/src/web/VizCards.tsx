@@ -14,8 +14,10 @@ import {
   type UiVizTablePayload,
 } from "../surfaces/chatMeta";
 import { WebIcon } from "./Icons";
+import { safeCsvFilename } from "./openui/openuiGuard";
 import styles from "./ToolResultCards.module.css";
 import ui from "./genUiCardsCompact.module.css";
+import board from "./vizCardsBoard.module.css";
 
 function canHoverPointer(): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return true;
@@ -40,15 +42,36 @@ function toneColor(tone: UiVizChartTone | undefined, fallbackIdx: number): strin
 }
 
 function formatChartValue(v: number, unit?: string, pos?: "prefix" | "suffix"): string {
+  const sign = v < 0 ? "-" : "";
   const abs = Math.abs(v);
-  let numStr: string;
-  if (abs >= 1_000_000_000) numStr = `${(v / 1_000_000_000).toFixed(1).replace(/\.0$/, "")}B`;
-  else if (abs >= 1_000_000) numStr = `${(v / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
-  else if (Number.isInteger(v)) numStr = v.toLocaleString("en-US");
-  else numStr = Number(v.toFixed(2)).toLocaleString("en-US");
-  if (!unit) return numStr;
-  if (pos === "prefix") return `${unit}${numStr}`;
-  return unit === "%" ? `${numStr}%` : `${numStr} ${unit}`;
+  let absStr: string;
+  if (abs >= 1_000_000_000) absStr = `${(abs / 1_000_000_000).toFixed(1).replace(/\.0$/, "")}B`;
+  else if (abs >= 1_000_000) absStr = `${(abs / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+  else if (Number.isInteger(abs)) absStr = abs.toLocaleString("en-US");
+  else absStr = Number(abs.toFixed(2)).toLocaleString("en-US");
+  if (!unit) return `${sign}${absStr}`;
+  if (pos === "prefix") return `${sign}${unit}${absStr}`;
+  return unit === "%" ? `${sign}${absStr}%` : `${sign}${absStr} ${unit}`;
+}
+
+function formatSeriesDelta(
+  prev: number,
+  cur: number,
+  unit?: string,
+  unitPos?: "prefix" | "suffix",
+): { text: string; tone: "up" | "down" | "flat" } {
+  const diff = cur - prev;
+  if (diff === 0) return { text: "0%", tone: "flat" };
+  if (prev !== 0) {
+    const absPct = (Math.abs(diff) / Math.abs(prev)) * 100;
+    const rounded = absPct.toFixed(1).replace(/\.0$/, "");
+    if (rounded === "0") {
+      return { text: diff > 0 ? "+<0.1%" : "-<0.1%", tone: diff > 0 ? "up" : "down" };
+    }
+    return { text: `${diff > 0 ? "+" : "-"}${rounded}%`, tone: diff > 0 ? "up" : "down" };
+  }
+  const formatted = formatChartValue(Math.abs(diff), unit, unitPos);
+  return { text: `${diff > 0 ? "+" : "-"}${formatted}`, tone: diff > 0 ? "up" : "down" };
 }
 
 function formatAxisTick(v: number): string {
@@ -68,10 +91,29 @@ function formatDonutCenter(v: number, unit?: string, pos?: "prefix" | "suffix"):
   return { main, sub, small: main.length > 6 };
 }
 
-function parseSortableNumber(raw: string): number | null {
-  const cleaned = raw.replace(/[,\s$€£¥₫%]/g, "").trim();
-  if (!cleaned || !/^[+-]?\d+(?:\.\d+)?$/.test(cleaned)) return null;
-  const n = Number(cleaned);
+const STRUCTURED_NUM_RE =
+  /^([+-])?\s*([$€£¥₫])?\s*([+-])?\s*(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d{1,3}(?:\.\d{3}){2,}(?:,\d+)?|\d{1,3}(?:\.\d{3})+,\d+|\d+(?:\.\d+)?)\s*(%|[₫$€£¥])?$/;
+
+export function parseSortableNumber(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const m = STRUCTURED_NUM_RE.exec(trimmed);
+  if (!m) return null;
+  const [, leadSign, prefixCur, innerSign, body, suffix] = m;
+  if (leadSign && innerSign) return null;
+  const sign = leadSign || innerSign || "";
+  let normalized = body;
+  if (/^\d{1,3}(?:\.\d{3}){2,}(?:,\d+)?$/.test(body) || /^\d{1,3}(?:\.\d{3})+,\d+$/.test(body)) {
+    normalized = body.replace(/\./g, "").replace(",", ".");
+  } else if (
+    (prefixCur === "₫" || suffix === "₫") &&
+    /^\d{1,3}(?:\.\d{3})+$/.test(body)
+  ) {
+    normalized = body.replace(/\./g, "");
+  } else {
+    normalized = body.replace(/,/g, "");
+  }
+  const n = Number(`${sign}${normalized}`);
   return Number.isFinite(n) ? n : null;
 }
 
@@ -104,30 +146,173 @@ function tableToMarkdown(payload: UiVizTablePayload): string {
   return [header, sep, ...body].join("\n");
 }
 
-function KpiSparkline({ values, tone }: { values: number[]; tone?: UiVizKpiPayload["items"][number]["tone"] }) {
+const CSV_FORMULA_PREFIX_RE = /^[\s\x00-\x1f\x7f\u200b-\u200d\u2060\ufeff]*[=+\-@\t\r]/;
+const PLAIN_FINITE_NUM_RE = /^[+-]?\d+(?:\.\d+)?$/;
+
+/** Neutralize spreadsheet formula injection (OWASP CSV injection defense, blocking zero-width,
+ *  NUL/C0 control chars, and tab-prefixed values) while keeping exact plain numbers numeric and
+ *  RFC-4180 quoting special/whitespace-padded cells. */
+export function sanitizeCsvCell(raw: string): string {
+  const normalized = raw.replace(/\x00/g, "").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  let safe = normalized;
+  if (CSV_FORMULA_PREFIX_RE.test(normalized) && !PLAIN_FINITE_NUM_RE.test(normalized)) {
+    safe = `'${normalized}`;
+  }
+  if (/[,"\r\n\t]/.test(safe) || normalized !== normalized.trim()) {
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+  return safe;
+}
+
+/** Serialize a `viz_table` payload into an RFC-4180 CSV string with UTF-8 BOM (Vietnamese Excel
+ *  compatibility) and OWASP formula-injection protection. */
+export function tableToCsv(payload: UiVizTablePayload): string {
+  const header = payload.columns.map((c) => sanitizeCsvCell(c.label)).join(",");
+  const rows = payload.rows.map((row) =>
+    payload.columns.map((_c, idx) => sanitizeCsvCell(row[idx]?.text ?? "")).join(","),
+  );
+  return `\uFEFF${[header, ...rows].join("\r\n")}\r\n`;
+}
+
+export function tableCsvFilename(title: string): string {
+  return safeCsvFilename(title);
+}
+
+/** Build a smooth Fritsch-Carlson monotone cubic Bezier SVG path that never overshoots peaks or
+ *  dips below zero baselines. Safely degrades to straight segments for <=2 points or zero dx. */
+export function buildMonotoneCubicPath(points: ReadonlyArray<{ x: number; y: number }>): string {
+  const n = points.length;
+  if (n === 0) return "";
+  if (n === 1) return `M ${points[0].x.toFixed(1)},${points[0].y.toFixed(1)}`;
+  if (n === 2) {
+    return `M ${points[0].x.toFixed(1)},${points[0].y.toFixed(1)} L ${points[1].x.toFixed(1)},${points[1].y.toFixed(1)}`;
+  }
+
+  const dx: number[] = [];
+  const slopes: number[] = [];
+  for (let i = 0; i < n - 1; i += 1) {
+    const dxi = points[i + 1].x - points[i].x;
+    dx.push(dxi);
+    slopes.push(Math.abs(dxi) > 1e-6 ? (points[i + 1].y - points[i].y) / dxi : 0);
+  }
+
+  const tangents: number[] = new Array(n).fill(0);
+  tangents[0] = slopes[0];
+  tangents[n - 1] = slopes[n - 2];
+  for (let i = 1; i < n - 1; i += 1) {
+    if (slopes[i - 1] * slopes[i] <= 0) {
+      tangents[i] = 0;
+    } else {
+      tangents[i] = (slopes[i - 1] + slopes[i]) / 2;
+    }
+  }
+
+  for (let i = 0; i < n - 1; i += 1) {
+    const s = slopes[i];
+    if (Math.abs(s) <= 1e-9) {
+      tangents[i] = 0;
+      tangents[i + 1] = 0;
+      continue;
+    }
+    const alpha = tangents[i] / s;
+    const beta = tangents[i + 1] / s;
+    const mag = alpha * alpha + beta * beta;
+    if (mag > 9) {
+      const tau = 3 / Math.sqrt(mag);
+      tangents[i] = tau * alpha * s;
+      tangents[i + 1] = tau * beta * s;
+    }
+  }
+
+  const segs: string[] = [`M ${points[0].x.toFixed(1)},${points[0].y.toFixed(1)}`];
+  for (let i = 0; i < n - 1; i += 1) {
+    const p0 = points[i];
+    const p1 = points[i + 1];
+    const step = dx[i];
+    if (Math.abs(step) <= 1e-6) {
+      segs.push(`L ${p1.x.toFixed(1)},${p1.y.toFixed(1)}`);
+      continue;
+    }
+    const c1x = p0.x + step / 3;
+    const c1y = p0.y + (tangents[i] * step) / 3;
+    const c2x = p1.x - step / 3;
+    const c2y = p1.y - (tangents[i + 1] * step) / 3;
+    segs.push(
+      `C ${c1x.toFixed(1)},${c1y.toFixed(1)} ${c2x.toFixed(1)},${c2y.toFixed(1)} ${p1.x.toFixed(1)},${p1.y.toFixed(1)}`,
+    );
+  }
+  return segs.join(" ");
+}
+
+function safeSvgId(rawId: string): string {
+  return rawId.replace(/[^a-zA-Z0-9_-]/g, "");
+}
+
+type KpiResolvedTone =
+  | "default"
+  | "accent"
+  | "info"
+  | "warn"
+  | "danger"
+  | "positive"
+  | "negative"
+  | "neutral"
+  | undefined;
+
+function KpiSparkline({ values, tone }: { values: number[]; tone?: KpiResolvedTone }) {
+  const rawGradId = useId();
+  const gradId = `kpi-sp-${safeSvgId(rawGradId)}`;
   const min = Math.min(...values);
   const max = Math.max(...values);
   const isFlat = max === min;
   const span = max - min || 1;
   const w = 88;
   const h = 24;
-  const pad = 2;
-  const pts = values.map((v, i) => {
+  // Preserve pad=2 on flat sparklines for exact horizontal geometry; give curved endpoints 3.5px clearance so dot never clips
+  const pad = isFlat ? 2 : 3.5;
+  const coords = values.map((v, i) => {
     const x = pad + (i / Math.max(1, values.length - 1)) * (w - pad * 2);
     const y = isFlat ? h / 2 : h - pad - ((v - min) / span) * (h - pad * 2);
-    return `${x.toFixed(1)},${y.toFixed(1)}`;
+    return { x, y };
   });
+  const pts = coords.map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`);
+  const last = coords[coords.length - 1];
+  const linePath = isFlat ? "" : buildMonotoneCubicPath(coords);
+  const areaPath = isFlat
+    ? `${coords[0].x.toFixed(1)},${(h - pad).toFixed(1)} ${pts.join(" ")} ${last.x.toFixed(1)},${(h - pad).toFixed(1)}`
+    : `${linePath} L ${last.x.toFixed(1)},${(h - pad).toFixed(1)} L ${coords[0].x.toFixed(1)},${(h - pad).toFixed(1)} Z`;
   const stroke =
-    tone === "negative"
-      ? "var(--gc-danger)"
-      : tone === "warn"
-        ? "var(--gc-warn)"
-        : tone === "neutral"
-          ? "var(--tw-text-3)"
-          : "var(--gc-accent-strong)";
+    tone === "info"
+      ? "var(--gc-info, var(--blue))"
+      : tone === "negative" || tone === "danger"
+        ? "var(--gc-danger)"
+        : tone === "warn"
+          ? "var(--gc-warn)"
+          : tone === "neutral" || tone === "default"
+            ? "var(--tw-text-3)"
+            : "var(--gc-accent-strong)";
   return (
     <svg className={styles.kpiSparkline} viewBox={`0 0 ${w} ${h}`} aria-hidden="true">
-      <polyline fill="none" stroke={stroke} strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" points={pts.join(" ")} />
+      <defs>
+        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" style={{ stopColor: stroke }} stopOpacity="0.28" />
+          <stop offset="100%" style={{ stopColor: stroke }} stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      {isFlat ? (
+        <>
+          <polygon points={areaPath} fill={`url(#${gradId})`} />
+          <polyline fill="none" stroke={stroke} strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" points={pts.join(" ")} />
+        </>
+      ) : (
+        <>
+          <path d={areaPath} fill={`url(#${gradId})`} />
+          <path fill="none" stroke={stroke} strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round" d={linePath} />
+        </>
+      )}
+      {last && (
+        <circle cx={last.x} cy={last.y} r="2.2" fill={stroke} stroke="var(--gc-bg)" strokeWidth="1" />
+      )}
     </svg>
   );
 }
@@ -158,7 +343,7 @@ export function KpiGridCard({
 
   return (
     <section
-      className={`${styles.card} ${ui.card} ${isCollapsed ? ui.cardCollapsed : ""}`}
+      className={`${styles.card} ${ui.card} ${board.card} ${isCollapsed ? ui.cardCollapsed : ""}`}
       style={embedded ? { boxShadow: "none", borderRadius: 10 } : undefined}
       aria-label={payload.title}
     >
@@ -221,8 +406,31 @@ export function KpiGridCard({
                         : undefined
                 : undefined;
             const trendGlyph = item.trend === "up" ? "↑" : item.trend === "down" ? "↓" : item.trend === "flat" ? "→" : "";
+            const topBarTone =
+              rawTone === "info"
+                ? board.kpiAccentInfo
+                : rawTone === "positive" || rawTone === "accent"
+                  ? board.kpiAccentPositive
+                  : rawTone === "negative" || rawTone === "danger"
+                    ? board.kpiAccentDanger
+                    : rawTone === "warn"
+                      ? board.kpiAccentWarn
+                      : "";
+            const srToneLabel =
+              !item.delta && !trendGlyph
+                ? rawTone === "negative" || rawTone === "danger"
+                  ? "Critical"
+                  : rawTone === "warn"
+                    ? "Warning"
+                    : rawTone === "positive" || rawTone === "accent"
+                      ? "Positive"
+                      : rawTone === "info"
+                        ? "Info"
+                        : ""
+                : "";
             return (
-              <div key={`${item.label}-${idx}`} className={`${styles.kpiTile} ${ui.kpiTileCompact}`}>
+              <div key={`${item.label}-${idx}`} className={`${styles.kpiTile} ${ui.kpiTileCompact} ${board.kpiTileBoard}`}>
+                {topBarTone && <span className={`${board.kpiTileAccentBar} ${topBarTone}`} aria-hidden="true" />}
                 <span className={styles.kpiLabel}>{item.label}</span>
                 <div className={styles.kpiValueRow}>
                   <span
@@ -230,9 +438,10 @@ export function KpiGridCard({
                     style={valueAccent ? { color: valueAccent } : undefined}
                   >
                     {item.value}
+                    {srToneLabel && <span className={board.srOnly}> ({srToneLabel})</span>}
                   </span>
                   {item.sparkline && item.sparkline.length >= 2 && (
-                    <KpiSparkline values={item.sparkline} tone={item.tone} />
+                    <KpiSparkline values={item.sparkline} tone={rawTone} />
                   )}
                 </div>
                 {(item.delta || trendGlyph) && (
@@ -241,7 +450,7 @@ export function KpiGridCard({
                     <span>{item.delta || item.trend}</span>
                   </span>
                 )}
-                {item.note && <span className={styles.kpiNote}>{item.note}</span>}
+                {item.note && <span className={`${styles.kpiNote} ${board.kpiFooterBand}`}>{item.note}</span>}
               </div>
             );
           })}
@@ -257,6 +466,7 @@ export function ComparisonTableCard({ payload }: { payload: UiVizTablePayload })
   const [sortCol, setSortCol] = useState<number | null>(null);
   const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
   const [filterText, setFilterText] = useState("");
+  const [activeFacet, setActiveFacet] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -283,10 +493,85 @@ export function ComparisonTableCard({ payload }: { payload: UiVizTablePayload })
     setSortCol(null);
     setSortDir("asc");
     setFilterText("");
+    setActiveFacet(null);
     setExpanded(false);
     setCollapsed(false);
     setCopied(false);
   }, [payloadKey]);
+
+  // BoardUI Data Table: scan all badge columns and pick the first with 2..8 case-insensitive groups
+  const facetInfo = useMemo(() => {
+    if (payload.rows.length < 2) return null;
+    for (let colIdx = 0; colIdx < payload.columns.length; colIdx += 1) {
+      if (payload.columns[colIdx]?.kind !== "badge") continue;
+      const counts = new Map<string, { key: string; label: string; count: number; tone?: UiVizCellTone }>();
+      let emptyCount = 0;
+      for (const row of payload.rows) {
+        const cell = row[colIdx];
+        const rawVal = cell?.text.trim() ?? "";
+        if (!rawVal) {
+          emptyCount += 1;
+          continue;
+        }
+        const normKey = rawVal.toLowerCase();
+        const existing = counts.get(normKey);
+        if (existing) {
+          existing.count += 1;
+          if ((!existing.tone || existing.tone === "default") && cell?.tone && cell.tone !== "default") {
+            existing.tone = cell.tone;
+          }
+        } else {
+          counts.set(normKey, { key: normKey, label: rawVal, count: 1, tone: cell?.tone });
+        }
+      }
+      const totalGroups = counts.size + (emptyCount > 0 ? 1 : 0);
+      if (counts.size >= 2 && totalGroups <= 8) {
+        const options = Array.from(counts.values());
+        if (emptyCount > 0) {
+          options.push({ key: "__empty__", label: "(Empty)", count: emptyCount, tone: "muted" });
+        }
+        return {
+          colIdx,
+          label: payload.columns[colIdx].label,
+          options,
+        };
+      }
+    }
+    return null;
+  }, [payload.columns, payload.rows]);
+
+  // BoardUI Data Table: compute per-column positive scale for inline Bar-in-Cell backgrounds
+  const numericColMax = useMemo(() => {
+    const scaleByCol = new Map<number, number>();
+    payload.columns.forEach((col, colIdx) => {
+      if (col.kind !== "number" || col.align === "center") return;
+      let maxVal = 0;
+      let minVal = Number.POSITIVE_INFINITY;
+      let positiveCount = 0;
+      let hasNegative = false;
+      let numericCount = 0;
+      let percentCount = 0;
+      for (const row of payload.rows) {
+        const rawText = (row[colIdx]?.text ?? "").trim();
+        const n = parseSortableNumber(rawText);
+        if (n === null) continue;
+        numericCount += 1;
+        if (rawText.endsWith("%")) percentCount += 1;
+        if (n < 0) {
+          hasNegative = true;
+          break;
+        }
+        if (n < minVal) minVal = n;
+        if (n > maxVal) maxVal = n;
+        if (n > 0) positiveCount += 1;
+      }
+      const isPercentScale = numericCount > 0 && percentCount === numericCount && maxVal <= 100;
+      if (!hasNegative && positiveCount >= 2 && maxVal > 0 && (minVal < maxVal || isPercentScale)) {
+        scaleByCol.set(colIdx, isPercentScale ? 100 : maxVal);
+      }
+    });
+    return scaleByCol;
+  }, [payload.columns, payload.rows]);
 
   const indexedRows = useMemo(
     () => payload.rows.map((cells, origIdx) => ({ cells, origIdx })),
@@ -295,9 +580,16 @@ export function ComparisonTableCard({ payload }: { payload: UiVizTablePayload })
 
   const processedRows = useMemo(() => {
     const q = filterText.trim().toLowerCase();
-    const filtered = q
-      ? indexedRows.filter((r) => r.cells.some((c) => c.text.toLowerCase().includes(q)))
-      : indexedRows;
+    let filtered = indexedRows;
+    if (facetInfo && activeFacet !== null) {
+      filtered = filtered.filter((r) => {
+        const cellText = (r.cells[facetInfo.colIdx]?.text.trim() ?? "").toLowerCase();
+        return activeFacet === "__empty__" ? cellText === "" : cellText === activeFacet;
+      });
+    }
+    if (q) {
+      filtered = filtered.filter((r) => r.cells.some((c) => c.text.toLowerCase().includes(q)));
+    }
     if (sortCol === null) return filtered;
     const colIdx = sortCol;
     const dir = sortDir === "asc" ? 1 : -1;
@@ -312,9 +604,18 @@ export function ComparisonTableCard({ payload }: { payload: UiVizTablePayload })
       if (bNum !== null) return 1;
       return aText.localeCompare(bText, undefined, { numeric: true, sensitivity: "base" }) * dir;
     });
-  }, [filterText, indexedRows, sortCol, sortDir]);
+  }, [activeFacet, facetInfo, filterText, indexedRows, sortCol, sortDir]);
+
+  const filteredPayload = useMemo<UiVizTablePayload>(
+    () => ({
+      ...payload,
+      rows: processedRows.map((r) => r.cells),
+    }),
+    [payload, processedRows],
+  );
 
   const visibleRows = expanded ? processedRows : processedRows.slice(0, DEFAULT_TABLE_ROWS);
+  const useStickyHead = expanded && visibleRows.length > 8;
 
   const toggleSort = (colIdx: number) => {
     if (sortCol !== colIdx) {
@@ -328,9 +629,9 @@ export function ComparisonTableCard({ payload }: { payload: UiVizTablePayload })
   };
 
   const handleCopyMarkdown = async () => {
-    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) return;
+    if (processedRows.length === 0 || typeof navigator === "undefined" || !navigator.clipboard?.writeText) return;
     try {
-      await navigator.clipboard.writeText(tableToMarkdown(payload));
+      await navigator.clipboard.writeText(tableToMarkdown(filteredPayload));
       setCopied(true);
       if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
       copyTimerRef.current = setTimeout(() => {
@@ -342,12 +643,55 @@ export function ComparisonTableCard({ payload }: { payload: UiVizTablePayload })
     }
   };
 
+  const handleExportCsv = () => {
+    if (
+      processedRows.length === 0 ||
+      typeof window === "undefined" ||
+      typeof document === "undefined" ||
+      typeof URL === "undefined" ||
+      typeof URL.createObjectURL !== "function"
+    ) {
+      return;
+    }
+    const csv = tableToCsv(filteredPayload);
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    let link: HTMLAnchorElement | null = null;
+    try {
+      link = document.createElement("a");
+      link.href = url;
+      link.download = tableCsvFilename(payload.title);
+      link.rel = "noopener";
+      document.body.appendChild(link);
+      link.click();
+    } catch {
+      /* ignore browser download refusal */
+    } finally {
+      link?.remove();
+      window.setTimeout(() => {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          /* ignore */
+        }
+      }, 1500);
+    }
+  };
+
+  const facetDotClass = (tone?: UiVizCellTone): string => {
+    if (tone === "accent") return board.facetDotAccent;
+    if (tone === "info") return board.facetDotInfo;
+    if (tone === "warn") return board.facetDotWarn;
+    if (tone === "danger") return board.facetDotDanger;
+    return board.facetDotMuted;
+  };
+
   return (
     <section
-      className={`${styles.card} ${ui.card} ${collapsed ? ui.cardCollapsed : ""}`}
+      className={`${styles.card} ${ui.card} ${board.card} ${collapsed ? ui.cardCollapsed : ""}`}
       aria-label={payload.title}
     >
-      <header className={`${styles.header} ${ui.header} ${collapsed ? ui.headerCollapsed : ""}`}>
+      <header className={`${styles.header} ${ui.header} ${board.tableHeader} ${collapsed ? ui.headerCollapsed : ""}`}>
         <span className={`${styles.headerTitle} ${ui.headerTitle}`}>
           <span className={ui.headerIconPlain} aria-hidden="true">
             <WebIcon name="list" size={13} />
@@ -361,19 +705,33 @@ export function ComparisonTableCard({ payload }: { payload: UiVizTablePayload })
             )}
           </span>
         </span>
-        <span className={styles.headerRight}>
+        <span className={`${styles.headerRight} ${board.tableHeaderActions}`}>
           <span className={styles.badge}>
-            {payload.rows.length}
-            {payload.truncated ? "+" : ""}
+            {activeFacet !== null || filterText.trim()
+              ? `${processedRows.length}/${payload.rows.length}${payload.truncated ? "+" : ""}`
+              : `${payload.rows.length}${payload.truncated ? "+" : ""}`}
           </span>
           <button
             type="button"
-            className={styles.ghostBtn}
+            className={`${styles.ghostBtn} ${board.actionBtnCompact}`}
+            aria-label={`Export ${payload.title} as CSV`}
+            title="Export CSV"
+            disabled={processedRows.length === 0}
+            onClick={handleExportCsv}
+          >
+            <WebIcon name="download" size={11} />
+            <span className={board.tableActionLabel}>CSV</span>
+          </button>
+          <button
+            type="button"
+            className={`${styles.ghostBtn} ${board.actionBtnCompact}`}
             aria-label={`Copy ${payload.title} as Markdown`}
+            title="Copy Markdown"
+            disabled={processedRows.length === 0}
             onClick={() => void handleCopyMarkdown()}
           >
             <WebIcon name={copied ? "check" : "copy"} size={11} />
-            <span>{copied ? "Copied" : "Copy"}</span>
+            <span className={board.tableActionLabel}>{copied ? "Copied" : "Copy"}</span>
           </button>
           <button
             type="button"
@@ -390,6 +748,37 @@ export function ComparisonTableCard({ payload }: { payload: UiVizTablePayload })
 
       {!collapsed && (
         <div id={bodyId}>
+          {facetInfo && (
+            <div className={board.facetBar} role="group" aria-label={`Filter ${payload.title} by ${facetInfo.label}`}>
+              <span className={board.facetLabel}>{facetInfo.label}:</span>
+              <button
+                type="button"
+                className={`${board.facetPill} ${activeFacet === null ? board.facetPillActive : ""}`}
+                aria-pressed={activeFacet === null}
+                onClick={() => setActiveFacet(null)}
+              >
+                <span>All</span>
+                <span className={board.facetCount}>{payload.rows.length}</span>
+              </button>
+              {facetInfo.options.map((opt) => {
+                const selected = activeFacet === opt.key;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    className={`${board.facetPill} ${selected ? board.facetPillActive : ""}`}
+                    aria-pressed={selected}
+                    onClick={() => setActiveFacet((cur) => (cur === opt.key ? null : opt.key))}
+                  >
+                    <span className={`${board.facetDot} ${facetDotClass(opt.tone)}`} aria-hidden="true" />
+                    <span>{opt.label}</span>
+                    <span className={board.facetCount}>{opt.count}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           {payload.rows.length > DEFAULT_TABLE_ROWS && (
         <div className={styles.vizFilterBar}>
           <WebIcon name="search" size={12} />
@@ -404,7 +793,7 @@ export function ComparisonTableCard({ payload }: { payload: UiVizTablePayload })
         </div>
       )}
 
-      <div className={styles.vizTableWrap}>
+      <div className={`${styles.vizTableWrap} ${useStickyHead ? board.tableScrollSticky : ""}`}>
         <table className={styles.vizTable}>
           <thead>
             <tr>
@@ -459,12 +848,30 @@ export function ComparisonTableCard({ payload }: { payload: UiVizTablePayload })
                             ? styles.vizAlignCenter
                             : styles.vizAlignLeft;
                       const isBadge = col?.kind === "badge";
+                      const colScale = numericColMax.get(cIdx);
+                      const numVal = colScale ? parseSortableNumber(cell.text) : null;
+                      const barPct =
+                        colScale && numVal !== null && numVal > 0
+                          ? Math.min(100, Math.max(4, (numVal / colScale) * 100))
+                          : 0;
                       return (
                         <td
                           key={col?.key ?? cIdx}
                           className={`${alignCls} ${ui.tableCellCompact} ${col?.kind === "number" ? styles.vizNumCell : ""}`}
                         >
-                          {isBadge && cell.text ? (
+                          {barPct > 0 ? (
+                            <div className={`${board.numBarWrap} ${col?.align === "right" ? board.numBarWrapRight : ""}`}>
+                              <span className={board.numBarTrack} aria-hidden="true">
+                                <span
+                                  className={`${board.numBarFill} ${col?.align !== "right" ? board.numBarFillLeft : ""}`}
+                                  style={{ width: `${barPct.toFixed(1)}%` }}
+                                />
+                              </span>
+                              <span className={`${cellToneClass(cell.tone, false)} ${board.numBarValue}`}>
+                                {cell.text || "—"}
+                              </span>
+                            </div>
+                          ) : isBadge && cell.text ? (
                             <span className={cellToneClass(cell.tone, true)}>{cell.text}</span>
                           ) : (
                             <span className={cellToneClass(cell.tone, false)}>{cell.text || "—"}</span>
@@ -514,6 +921,8 @@ export function ChartCard({
   pointTones?: Array<UiVizChartTone | undefined>;
 }) {
   const bodyId = useId();
+  const rawSvgId = useId();
+  const svgId = `vc-${safeSvgId(rawSvgId)}`;
   const [viewMode, setViewMode] = useState<"chart" | "data">("chart");
   const [hiddenSeries, setHiddenSeries] = useState<Record<number, boolean>>({});
   const [activeIdx, setActiveIdx] = useState<number | null>(null);
@@ -532,13 +941,136 @@ export function ChartCard({
 
   const isCollapsed = collapsed && !embedded;
 
-  const activeSeries = useMemo(
-    () =>
-      payload.series
-        .map((s, idx) => ({ ...s, origIdx: idx, color: toneColor(s.tone, idx) }))
-        .filter((s) => !hiddenSeries[s.origIdx]),
-    [hiddenSeries, payload.series],
-  );
+  const activeSeries = useMemo(() => {
+    const mapped = payload.series.map((s, idx) => ({ ...s, origIdx: idx, color: toneColor(s.tone, idx) }));
+    const visible = mapped.filter((s) => !hiddenSeries[s.origIdx]);
+    return visible.length > 0 ? visible : mapped;
+  }, [hiddenSeries, payload.series]);
+
+  // Render-safe active index (prevents 1-frame stale crosshair/readout when payload shrinks)
+  const safeActiveIdx =
+    activeIdx !== null && activeIdx >= 0 && activeIdx < payload.categories.length ? activeIdx : null;
+
+  // BoardUI Chart Metric Hero: headline stat + delta/peak/avg above the chart canvas
+  const heroSummary = useMemo(() => {
+    const cats = payload.categories;
+    if (activeSeries.length === 0 || cats.length === 0) return null;
+
+    if (payload.chart_type === "line") {
+      const primary = activeSeries[0];
+      const vals = primary.values;
+      const pointCount = Math.min(vals.length, cats.length);
+      if (pointCount === 0) return null;
+      const lastIdx = pointCount - 1;
+      const latest = vals[lastIdx] ?? 0;
+      const prev = pointCount >= 2 ? vals[lastIdx - 1] : undefined;
+      const delta =
+        prev !== undefined ? formatSeriesDelta(prev, latest, payload.unit, payload.unit_position) : undefined;
+      let sum = 0;
+      let peakIdx = 0;
+      for (let i = 0; i < pointCount; i += 1) {
+        const v = vals[i] ?? 0;
+        sum += v;
+        if (v > (vals[peakIdx] ?? 0)) peakIdx = i;
+      }
+      const avg = sum / pointCount;
+      const showSeriesSuffix = activeSeries.length > 1 && primary.name !== "Value";
+      return {
+        label: showSeriesSuffix
+          ? `${primary.name} · ${cats[lastIdx]}`
+          : `Latest · ${cats[lastIdx]}`,
+        value: formatChartValue(latest, payload.unit, payload.unit_position),
+        deltaText: delta?.text,
+        deltaTone: delta?.tone ?? ("flat" as const),
+        stats: [
+          {
+            label: showSeriesSuffix ? `Peak (${primary.name})` : "Peak",
+            value: `${formatChartValue(vals[peakIdx] ?? 0, payload.unit, payload.unit_position)} (${cats[peakIdx]})`,
+          },
+          { label: "Avg", value: formatChartValue(avg, payload.unit, payload.unit_position) },
+        ],
+      };
+    }
+
+    if (payload.chart_type === "donut") {
+      const primary = activeSeries[0];
+      const vals = cats.map((_c, idx) => Math.max(0, primary.values[idx] ?? 0));
+      const total = vals.reduce((a, b) => a + b, 0);
+      const nonZeroCount = vals.filter((v) => v > 0).length;
+      let topIdx = 0;
+      for (let i = 1; i < vals.length; i += 1) {
+        if (vals[i] > vals[topIdx]) topIdx = i;
+      }
+      const topVal = vals[topIdx] ?? 0;
+      const topShare = total > 0 ? `${Math.round((topVal / total) * 100)}%` : undefined;
+      const avg = total / cats.length;
+      return {
+        label: `Top slice · ${cats[topIdx]}`,
+        value: formatChartValue(topVal, payload.unit, payload.unit_position),
+        deltaText: topShare,
+        deltaTone: "flat" as const,
+        stats: [
+          { label: "Slices", value: `${nonZeroCount}/${cats.length}` },
+          { label: "Avg", value: formatChartValue(avg, payload.unit, payload.unit_position) },
+        ],
+      };
+    }
+
+    // Percentage bars/hbars must never sum percentages ("Total: 350%") — surface Avg + Top/Low instead
+    if (payload.unit === "%") {
+      const allSeriesVals = cats.map((_c, idx) => {
+        const sSum = activeSeries.reduce((acc, s) => acc + (s.values[idx] ?? 0), 0);
+        return sSum / activeSeries.length;
+      });
+      const avg = allSeriesVals.reduce((a, b) => a + b, 0) / cats.length;
+      let topIdx = 0;
+      let lowIdx = 0;
+      for (let i = 1; i < allSeriesVals.length; i += 1) {
+        if (allSeriesVals[i] > allSeriesVals[topIdx]) topIdx = i;
+        if (allSeriesVals[i] < allSeriesVals[lowIdx]) lowIdx = i;
+      }
+      const seriesLabel =
+        activeSeries.length === 1 && activeSeries[0].name !== "Value"
+          ? `Average · ${activeSeries[0].name}`
+          : "Average";
+      return {
+        label: seriesLabel,
+        value: formatChartValue(avg, payload.unit, payload.unit_position),
+        deltaText: undefined,
+        deltaTone: "flat" as const,
+        stats: [
+          { label: "Top", value: `${cats[topIdx]} (${formatChartValue(allSeriesVals[topIdx], payload.unit, payload.unit_position)})` },
+          { label: "Low", value: `${cats[lowIdx]} (${formatChartValue(allSeriesVals[lowIdx], payload.unit, payload.unit_position)})` },
+        ],
+      };
+    }
+
+    const catTotals = cats.map((_c, idx) =>
+      activeSeries.reduce((acc, s) => acc + (s.values[idx] ?? 0), 0),
+    );
+    const total = catTotals.reduce((a, b) => a + b, 0);
+    const avg = total / cats.length;
+    let topIdx = 0;
+    for (let i = 1; i < catTotals.length; i += 1) {
+      if (catTotals[i] > catTotals[topIdx]) topIdx = i;
+    }
+    const label =
+      activeSeries.length === 1
+        ? activeSeries[0].name === "Value"
+          ? "Total"
+          : `Total · ${activeSeries[0].name}`
+        : `Total · ${activeSeries.length} series`;
+    return {
+      label,
+      value: formatChartValue(total, payload.unit, payload.unit_position),
+      deltaText: undefined,
+      deltaTone: "flat" as const,
+      stats: [
+        { label: "Top", value: `${cats[topIdx]} (${formatChartValue(catTotals[topIdx], payload.unit, payload.unit_position)})` },
+        { label: "Avg", value: formatChartValue(avg, payload.unit, payload.unit_position) },
+      ],
+    };
+  }, [activeSeries, payload.categories, payload.chart_type, payload.unit, payload.unit_position]);
 
   const toggleSeries = (idx: number) => {
     setHiddenSeries((prev) => {
@@ -575,11 +1107,17 @@ export function ChartCard({
         offset += dash;
         return slice;
       });
-      const focused = activeIdx !== null ? slices[activeIdx] : null;
+      const focused = safeActiveIdx !== null ? slices[safeActiveIdx] : null;
       const center = formatDonutCenter(focused ? focused.val : total, payload.unit, payload.unit_position);
       return (
         <div className={styles.donutWrap}>
-          <svg className={styles.donutSvg} viewBox="0 0 160 160" role="group" aria-label={payload.title}>
+          <svg
+            className={styles.donutSvg}
+            viewBox="0 0 160 160"
+            role="group"
+            aria-label={payload.title}
+            onMouseLeave={() => setActiveIdx(null)}
+          >
             <circle cx="80" cy="80" r={radius} fill="none" stroke="var(--gc-border-soft)" strokeWidth="18" />
             <g transform="rotate(-90 80 80)">
               {slices
@@ -592,14 +1130,14 @@ export function ChartCard({
                     r={radius}
                     fill="none"
                     stroke={sl.color}
-                    strokeWidth={activeIdx === sl.idx ? 22 : 18}
+                    strokeWidth={safeActiveIdx === sl.idx ? 22 : 18}
                     strokeDasharray={`${sl.dash.toFixed(2)} ${Math.max(0, circ - sl.dash).toFixed(2)}`}
                     strokeDashoffset={(-sl.offset).toFixed(2)}
-                    className={styles.chartInteractive}
+                    className={board.chartInteractiveBoard}
                     tabIndex={0}
                     aria-label={`${sl.cat}: ${formatChartValue(sl.val, payload.unit, payload.unit_position)} (${sl.pct.toFixed(1)}%)`}
                     onMouseEnter={() => { if (canHoverPointer()) setActiveIdx(sl.idx); }}
-                    onMouseLeave={() => setActiveIdx(null)}
+                    onClick={() => setActiveIdx((cur) => (cur === sl.idx ? null : sl.idx))}
                     onFocus={() => setActiveIdx(sl.idx)}
                     onBlur={() => setActiveIdx(null)}
                   />
@@ -622,9 +1160,10 @@ export function ChartCard({
               <button
                 key={sl.idx}
                 type="button"
-                className={`${styles.donutLegendItem} ${activeIdx === sl.idx ? styles.donutLegendActive : ""}`}
+                className={`${styles.donutLegendItem} ${safeActiveIdx === sl.idx ? styles.donutLegendActive : ""}`}
                 onMouseEnter={() => { if (canHoverPointer()) setActiveIdx(sl.idx); }}
                 onMouseLeave={() => setActiveIdx(null)}
+                onClick={() => setActiveIdx((cur) => (cur === sl.idx ? null : sl.idx))}
                 onFocus={() => setActiveIdx(sl.idx)}
                 onBlur={() => setActiveIdx(null)}
               >
@@ -648,8 +1187,12 @@ export function ChartCard({
       const range = maxRaw - minRaw || 1;
       const zeroPct = hasNegative ? (-minRaw / range) * 100 : 0;
       const maxPos = Math.max(0, ...allVals) || 1;
+      const singlePositiveTotal =
+        activeSeries.length === 1 && !hasNegative && payload.unit !== "%"
+          ? activeSeries[0].values.reduce((acc, v) => acc + Math.max(0, v), 0)
+          : 0;
       return (
-        <div className={styles.hbarList} role="img" aria-label={payload.title}>
+        <div className={styles.hbarList} role="list" aria-label={payload.title}>
           {cats.map((cat, cIdx) => {
             const rowAria = `${cat}: ${activeSeries
               .map((s) => `${s.name} ${formatChartValue(s.values[cIdx] ?? 0, payload.unit, payload.unit_position)}`)
@@ -657,7 +1200,8 @@ export function ChartCard({
             return (
               <div
                 key={`${cat}-${cIdx}`}
-                className={`${styles.hbarRow} ${activeIdx === cIdx ? styles.hbarRowActive : ""}`}
+                role="listitem"
+                className={`${styles.hbarRow} ${board.hbarRowBoard} ${safeActiveIdx === cIdx ? styles.hbarRowActive : ""}`}
                 tabIndex={0}
                 aria-label={rowAria}
                 onMouseEnter={() => { if (canHoverPointer()) setActiveIdx(cIdx); }}
@@ -670,6 +1214,8 @@ export function ChartCard({
                   <span className={styles.hbarVals}>
                     {activeSeries.map((s) => {
                       const val = s.values[cIdx] ?? 0;
+                      const sharePct =
+                        singlePositiveTotal > 0 ? Math.round((Math.max(0, val) / singlePositiveTotal) * 100) : null;
                       return (
                         <span
                           key={s.origIdx}
@@ -679,6 +1225,7 @@ export function ChartCard({
                             <span className={styles.legendDot} style={{ background: s.color }} aria-hidden="true" />
                           )}
                           <span>{formatChartValue(val, payload.unit, payload.unit_position)}</span>
+                          {sharePct !== null && <span className={board.hbarSharePct}>{sharePct}%</span>}
                         </span>
                       );
                     })}
@@ -735,7 +1282,7 @@ export function ChartCard({
       );
     }
 
-    // Vertical grouped bar OR line chart
+    // Vertical grouped bar OR smooth cubic-Bezier gradient area line chart
     const W = 520;
     const H = 200;
     const allVals = activeSeries.flatMap((s) => s.values);
@@ -760,13 +1307,238 @@ export function ChartCard({
     const formatXLabel = (cat: string) =>
       cat.length > maxLabelChars ? `${cat.slice(0, Math.max(1, maxLabelChars - 1))}…` : cat;
 
+    // Shared BoardUI Floating Smart Tooltip: flips at 50% and clamps within [2%, 50%] so values never clip
+    const renderFloatingTooltip = (anchorX: number) => {
+      if (safeActiveIdx === null) return null;
+      const anchorPct = (anchorX / W) * 100;
+      const placeLeft = anchorPct > 50;
+      const posStyle = placeLeft
+        ? { right: `${Math.min(50, Math.max(2, 100 - anchorPct + 2.5)).toFixed(1)}%` }
+        : { left: `${Math.min(50, Math.max(2, anchorPct + 2.5)).toFixed(1)}%` };
+
+      let subText = "";
+      let subToneCls = "";
+      if (payload.chart_type === "line" && activeSeries.length === 1 && safeActiveIdx > 0) {
+        const cur = activeSeries[0].values[safeActiveIdx] ?? 0;
+        const prev = activeSeries[0].values[safeActiveIdx - 1] ?? 0;
+        const delta = formatSeriesDelta(prev, cur, payload.unit, payload.unit_position);
+        subText = delta.text;
+        subToneCls =
+          delta.tone === "up"
+            ? board.tooltipSubUp
+            : delta.tone === "down"
+              ? board.tooltipSubDown
+              : "";
+      } else if (
+        payload.chart_type === "bar" &&
+        activeSeries.length === 1 &&
+        payload.unit !== "%" &&
+        !allVals.some((v) => v < 0)
+      ) {
+        const sum = activeSeries[0].values.reduce((a, b) => a + Math.max(0, b), 0);
+        if (sum > 0) {
+          const pct = ((activeSeries[0].values[safeActiveIdx] ?? 0) / sum) * 100;
+          subText = `${pct.toFixed(0)}%`;
+        }
+      }
+
+      return (
+        <div className={board.floatingTooltip} style={posStyle} aria-hidden="true" data-testid="viz-floating-tooltip">
+          <div className={board.tooltipHead}>
+            <span className={board.tooltipTitle}>{cats[safeActiveIdx]}</span>
+            {subText && <span className={`${board.tooltipSub} ${subToneCls}`}>{subText}</span>}
+          </div>
+          <div className={board.tooltipRows}>
+            {activeSeries.map((s) => {
+              const dotColor =
+                activeSeries.length === 1 && pointTones?.[safeActiveIdx]
+                  ? toneColor(pointTones[safeActiveIdx], safeActiveIdx)
+                  : s.color;
+              return (
+                <div key={s.origIdx} className={board.tooltipRow}>
+                  <span className={board.tooltipSeries}>
+                    <span className={styles.legendDot} style={{ background: dotColor }} />
+                    <span>{s.name}</span>
+                  </span>
+                  <span className={board.tooltipVal}>
+                    {formatChartValue(s.values[safeActiveIdx] ?? 0, payload.unit, payload.unit_position)}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      );
+    };
+
     if (payload.chart_type === "line") {
       const lineInset = Math.min(20, plotW * 0.08);
       const lineSpanW = Math.max(1, plotW - lineInset * 2);
       const xOf = (idx: number) =>
-        padL + lineInset + (idx / Math.max(1, cats.length - 1)) * lineSpanW;
+        cats.length <= 1 ? padL + plotW / 2 : padL + lineInset + (idx / (cats.length - 1)) * lineSpanW;
+      const hitHalf = cats.length <= 1 ? plotW / 2 : lineSpanW / (cats.length - 1) / 2;
+      const zeroOffsetPct = Math.min(100, Math.max(0, ((zeroY - padT) / Math.max(1, plotH)) * 100));
+      const peakOpacity = activeSeries.length === 1 ? "0.28" : "0.14";
       return (
-        <svg className={styles.chartSvg} viewBox={`0 0 ${W} ${H}`} role="group" aria-label={payload.title}>
+        <div className={board.chartStage}>
+          <svg
+            className={styles.chartSvg}
+            viewBox={`0 0 ${W} ${H}`}
+            role="group"
+            aria-label={payload.title}
+            onMouseLeave={() => setActiveIdx(null)}
+          >
+            <defs>
+              {activeSeries.map((s) => (
+                <linearGradient
+                  key={s.origIdx}
+                  id={`${svgId}-lg-${s.origIdx}`}
+                  gradientUnits="userSpaceOnUse"
+                  x1="0"
+                  y1={padT}
+                  x2="0"
+                  y2={padT + plotH}
+                >
+                  {yMax <= 0 ? (
+                    <>
+                      <stop offset="0%" style={{ stopColor: s.color }} stopOpacity="0.01" />
+                      <stop offset="100%" style={{ stopColor: s.color }} stopOpacity={peakOpacity} />
+                    </>
+                  ) : showZeroBaseline ? (
+                    <>
+                      <stop offset="0%" style={{ stopColor: s.color }} stopOpacity={peakOpacity} />
+                      <stop offset={`${zeroOffsetPct.toFixed(1)}%`} style={{ stopColor: s.color }} stopOpacity="0.01" />
+                      <stop offset="100%" style={{ stopColor: s.color }} stopOpacity={peakOpacity} />
+                    </>
+                  ) : (
+                    <>
+                      <stop offset="0%" style={{ stopColor: s.color }} stopOpacity={peakOpacity} />
+                      <stop offset="100%" style={{ stopColor: s.color }} stopOpacity="0.01" />
+                    </>
+                  )}
+                </linearGradient>
+              ))}
+            </defs>
+            {ticks.map((t, i) => {
+              const y = yOf(t);
+              return (
+                <g key={i}>
+                  <line x1={padL} x2={W - padR} y1={y} y2={y} className={styles.chartGridLine} />
+                  <text x={padL - 8} y={y + 3.5} textAnchor="end" className={styles.chartAxisText}>
+                    {formatAxisTick(t)}
+                  </text>
+                </g>
+              );
+            })}
+            {showZeroBaseline && (
+              <line x1={padL} x2={W - padR} y1={zeroY} y2={zeroY} className={styles.chartZeroLine} />
+            )}
+            {safeActiveIdx !== null && (
+              <line
+                x1={xOf(safeActiveIdx)}
+                x2={xOf(safeActiveIdx)}
+                y1={padT}
+                y2={padT + plotH}
+                className={styles.chartCrosshair}
+              />
+            )}
+            {/* Full-column hover/tap hit zones painted BEFORE points so <circle> stays interactive on top */}
+            {cats.map((_cat, i) => {
+              const cx = xOf(i);
+              const hx = Math.max(padL, cx - hitHalf);
+              const hw = Math.min(W - padR, cx + hitHalf) - hx;
+              return (
+                <rect
+                  key={`hit-${i}`}
+                  x={hx}
+                  y={padT}
+                  width={Math.max(4, hw)}
+                  height={plotH}
+                  className={board.chartHitColumn}
+                  onMouseEnter={() => { if (canHoverPointer()) setActiveIdx(i); }}
+                  onClick={() => setActiveIdx((cur) => (cur === i ? null : i))}
+                />
+              );
+            })}
+            {activeSeries.map((s) => {
+              const coords = s.values.map((v, i) => ({ x: xOf(i), y: yOf(v) }));
+              const lineD = buildMonotoneCubicPath(coords);
+              const areaD =
+                coords.length >= 2
+                  ? `${lineD} L ${coords[coords.length - 1].x.toFixed(1)},${zeroY.toFixed(1)} L ${coords[0].x.toFixed(1)},${zeroY.toFixed(1)} Z`
+                  : "";
+              return (
+                <g key={s.origIdx} className={board.lineAnimated}>
+                  {areaD && <path d={areaD} fill={`url(#${svgId}-lg-${s.origIdx})`} className={board.linePathNoPointer} />}
+                  <path
+                    fill="none"
+                    stroke={s.color}
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    d={lineD}
+                    className={board.linePathNoPointer}
+                  />
+                  {s.values.map((v, i) => (
+                    <g key={i}>
+                      {safeActiveIdx === i && (
+                        <circle
+                          cx={xOf(i)}
+                          cy={yOf(v)}
+                          r={8.5}
+                          fill={s.color}
+                          fillOpacity="0.18"
+                          className={board.lineDotHalo}
+                        />
+                      )}
+                      <circle
+                        cx={xOf(i)}
+                        cy={yOf(v)}
+                        r={safeActiveIdx === i ? 4.8 : 3.2}
+                        fill={s.color}
+                        stroke="var(--gc-bg)"
+                        strokeWidth="1.6"
+                        className={board.chartInteractiveBoard}
+                        tabIndex={0}
+                        aria-label={`${s.name} · ${cats[i]}: ${formatChartValue(v, payload.unit, payload.unit_position)}`}
+                        onMouseEnter={() => { if (canHoverPointer()) setActiveIdx(i); }}
+                        onClick={() => setActiveIdx((cur) => (cur === i ? null : i))}
+                        onFocus={() => setActiveIdx(i)}
+                        onBlur={() => setActiveIdx(null)}
+                      />
+                    </g>
+                  ))}
+                </g>
+              );
+            })}
+            {cats.map((cat, i) => (
+              <text key={i} x={xOf(i)} y={H - 10} textAnchor="middle" className={styles.chartAxisText}>
+                {formatXLabel(cat)}
+              </text>
+            ))}
+          </svg>
+          {safeActiveIdx !== null && renderFloatingTooltip(xOf(safeActiveIdx))}
+        </div>
+      );
+    }
+
+    // Grouped vertical bar chart with BoardUI column hover band + directional rise + floating tooltip
+    const groupW = plotW / Math.max(1, cats.length);
+    const innerPad = Math.min(14, groupW * 0.18);
+    const availW = Math.max(8, groupW - innerPad * 2);
+    const barGap = activeSeries.length > 1 ? 3 : 0;
+    const barW = Math.max(4, Math.min(34, (availW - barGap * (activeSeries.length - 1)) / activeSeries.length));
+    const totalGroupBarsW = barW * activeSeries.length + barGap * (activeSeries.length - 1);
+
+    return (
+      <div className={board.chartStage}>
+        <svg
+          className={styles.chartSvg}
+          viewBox={`0 0 ${W} ${H}`}
+          role="group"
+          aria-label={payload.title}
+          onMouseLeave={() => setActiveIdx(null)}
+        >
           {ticks.map((t, i) => {
             const y = yOf(t);
             return (
@@ -781,138 +1553,81 @@ export function ChartCard({
           {showZeroBaseline && (
             <line x1={padL} x2={W - padR} y1={zeroY} y2={zeroY} className={styles.chartZeroLine} />
           )}
-          {activeIdx !== null && (
-            <line
-              x1={xOf(activeIdx)}
-              x2={xOf(activeIdx)}
-              y1={padT}
-              y2={padT + plotH}
-              className={styles.chartCrosshair}
-            />
-          )}
-          {activeSeries.map((s) => {
-            const pts = s.values.map((v, i) => `${xOf(i).toFixed(1)},${yOf(v).toFixed(1)}`).join(" ");
-            const areaPts =
-              activeSeries.length === 1
-                ? `${xOf(0).toFixed(1)},${zeroY.toFixed(1)} ${pts} ${xOf(cats.length - 1).toFixed(1)},${zeroY.toFixed(1)}`
-                : "";
+          {cats.map((cat, cIdx) => {
+            const colLeft = padL + cIdx * groupW;
+            const groupStart = colLeft + (groupW - totalGroupBarsW) / 2;
+            const isHovered = safeActiveIdx === cIdx;
             return (
-              <g key={s.origIdx}>
-                {areaPts && <polygon points={areaPts} fill={s.color} fillOpacity="0.11" />}
-                <polyline
-                  fill="none"
-                  stroke={s.color}
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  points={pts}
-                />
-                {s.values.map((v, i) => (
-                  <circle
-                    key={i}
-                    cx={xOf(i)}
-                    cy={yOf(v)}
-                    r={activeIdx === i ? 5 : 3.4}
-                    fill={s.color}
-                    stroke="var(--gc-bg)"
-                    strokeWidth="1.5"
-                    className={styles.chartInteractive}
-                    tabIndex={0}
-                    aria-label={`${s.name} · ${cats[i]}: ${formatChartValue(v, payload.unit, payload.unit_position)}`}
-                    onMouseEnter={() => { if (canHoverPointer()) setActiveIdx(i); }}
-                    onMouseLeave={() => setActiveIdx(null)}
-                    onFocus={() => setActiveIdx(i)}
-                    onBlur={() => setActiveIdx(null)}
+              <g key={cIdx}>
+                {isHovered && (
+                  <rect
+                    x={colLeft + 2}
+                    y={padT}
+                    width={Math.max(4, groupW - 4)}
+                    height={plotH}
+                    rx={6}
+                    className={board.chartHoverBand}
                   />
-                ))}
+                )}
+                <rect
+                  x={colLeft}
+                  y={padT}
+                  width={groupW}
+                  height={plotH}
+                  className={board.chartHitColumn}
+                  onMouseEnter={() => { if (canHoverPointer()) setActiveIdx(cIdx); }}
+                  onClick={() => setActiveIdx((cur) => (cur === cIdx ? null : cIdx))}
+                />
+                {activeSeries.map((s, sPos) => {
+                  const v = s.values[cIdx] ?? 0;
+                  const yVal = yOf(v);
+                  const top = Math.min(yVal, zeroY);
+                  const h = Math.max(v === 0 ? 1 : 2, Math.abs(zeroY - yVal));
+                  const x = groupStart + sPos * (barW + barGap);
+                  const barFill =
+                    activeSeries.length === 1 && pointTones?.[cIdx]
+                      ? toneColor(pointTones[cIdx], cIdx)
+                      : s.color;
+                  return (
+                    <rect
+                      key={s.origIdx}
+                      x={x}
+                      y={top}
+                      width={barW}
+                      height={h}
+                      rx={3.5}
+                      fill={barFill}
+                      fillOpacity={safeActiveIdx === null || isHovered ? 0.94 : 0.42}
+                      className={`${board.chartInteractiveBoard} ${board.barAnimated} ${v < 0 ? board.barAnimatedNeg : ""}`}
+                      tabIndex={0}
+                      aria-label={`${s.name} · ${cat}: ${formatChartValue(v, payload.unit, payload.unit_position)}`}
+                      onMouseEnter={() => { if (canHoverPointer()) setActiveIdx(cIdx); }}
+                      onClick={() => setActiveIdx((cur) => (cur === cIdx ? null : cIdx))}
+                      onFocus={() => setActiveIdx(cIdx)}
+                      onBlur={() => setActiveIdx(null)}
+                    />
+                  );
+                })}
+                <text
+                  x={colLeft + groupW / 2}
+                  y={H - 10}
+                  textAnchor="middle"
+                  className={styles.chartAxisText}
+                >
+                  {formatXLabel(cat)}
+                </text>
               </g>
             );
           })}
-          {cats.map((cat, i) => (
-            <text key={i} x={xOf(i)} y={H - 10} textAnchor="middle" className={styles.chartAxisText}>
-              {formatXLabel(cat)}
-            </text>
-          ))}
         </svg>
-      );
-    }
-
-    // Grouped vertical bar chart
-    const groupW = plotW / cats.length;
-    const innerPad = Math.min(14, groupW * 0.18);
-    const availW = Math.max(8, groupW - innerPad * 2);
-    const barGap = activeSeries.length > 1 ? 3 : 0;
-    const barW = Math.max(4, Math.min(34, (availW - barGap * (activeSeries.length - 1)) / activeSeries.length));
-    const totalGroupBarsW = barW * activeSeries.length + barGap * (activeSeries.length - 1);
-
-    return (
-      <svg className={styles.chartSvg} viewBox={`0 0 ${W} ${H}`} role="group" aria-label={payload.title}>
-        {ticks.map((t, i) => {
-          const y = yOf(t);
-          return (
-            <g key={i}>
-              <line x1={padL} x2={W - padR} y1={y} y2={y} className={styles.chartGridLine} />
-              <text x={padL - 8} y={y + 3.5} textAnchor="end" className={styles.chartAxisText}>
-                {formatAxisTick(t)}
-              </text>
-            </g>
-          );
-        })}
-        {showZeroBaseline && (
-          <line x1={padL} x2={W - padR} y1={zeroY} y2={zeroY} className={styles.chartZeroLine} />
-        )}
-        {cats.map((cat, cIdx) => {
-          const groupStart = padL + cIdx * groupW + (groupW - totalGroupBarsW) / 2;
-          return (
-            <g key={cIdx}>
-              {activeSeries.map((s, sPos) => {
-                const v = s.values[cIdx] ?? 0;
-                const yVal = yOf(v);
-                const top = Math.min(yVal, zeroY);
-                const h = Math.max(v === 0 ? 1 : 2, Math.abs(zeroY - yVal));
-                const x = groupStart + sPos * (barW + barGap);
-                const barFill =
-                  activeSeries.length === 1 && pointTones?.[cIdx]
-                    ? toneColor(pointTones[cIdx], cIdx)
-                    : s.color;
-                return (
-                  <rect
-                    key={s.origIdx}
-                    x={x}
-                    y={top}
-                    width={barW}
-                    height={h}
-                    rx={3}
-                    fill={barFill}
-                    fillOpacity={activeIdx === null || activeIdx === cIdx ? 0.92 : 0.45}
-                    className={styles.chartInteractive}
-                    tabIndex={0}
-                    aria-label={`${s.name} · ${cat}: ${formatChartValue(v, payload.unit, payload.unit_position)}`}
-                    onMouseEnter={() => { if (canHoverPointer()) setActiveIdx(cIdx); }}
-                    onMouseLeave={() => setActiveIdx(null)}
-                    onFocus={() => setActiveIdx(cIdx)}
-                    onBlur={() => setActiveIdx(null)}
-                  />
-                );
-              })}
-              <text
-                x={padL + cIdx * groupW + groupW / 2}
-                y={H - 10}
-                textAnchor="middle"
-                className={styles.chartAxisText}
-              >
-                {formatXLabel(cat)}
-              </text>
-            </g>
-          );
-        })}
-      </svg>
+        {safeActiveIdx !== null && renderFloatingTooltip(padL + safeActiveIdx * groupW + groupW / 2)}
+      </div>
     );
   };
 
   return (
     <section
-      className={`${styles.card} ${ui.card} ${isCollapsed ? ui.cardCollapsed : ""}`}
+      className={`${styles.card} ${ui.card} ${board.card} ${isCollapsed ? ui.cardCollapsed : ""}`}
       style={embedded ? { boxShadow: "none", borderRadius: 10 } : undefined}
       aria-label={payload.title}
     >
@@ -935,7 +1650,7 @@ export function ChartCard({
             <span className={styles.vizModeSwitch} role="group" aria-label="Chart display mode">
               <button
                 type="button"
-                className={`${styles.vizModeBtn} ${viewMode === "chart" ? styles.vizModeBtnActive : ""}`}
+                className={`${styles.vizModeBtn} ${board.vizModeBtnBoard} ${viewMode === "chart" ? styles.vizModeBtnActive : ""}`}
                 aria-pressed={viewMode === "chart"}
                 onClick={() => setViewMode("chart")}
               >
@@ -943,7 +1658,7 @@ export function ChartCard({
               </button>
               <button
                 type="button"
-                className={`${styles.vizModeBtn} ${viewMode === "data" ? styles.vizModeBtnActive : ""}`}
+                className={`${styles.vizModeBtn} ${board.vizModeBtnBoard} ${viewMode === "data" ? styles.vizModeBtnActive : ""}`}
                 aria-pressed={viewMode === "data"}
                 onClick={() => setViewMode("data")}
               >
@@ -969,48 +1684,88 @@ export function ChartCard({
       {!isCollapsed && (
         <div id={bodyId}>
           {viewMode === "chart" ? (
-        <div className={styles.chartBody}>
-          {payload.series.length > 1 && (
-            <div className={styles.chartLegend}>
-              {payload.series.map((s, idx) => {
-                const hidden = Boolean(hiddenSeries[idx]);
-                return (
-                  <button
-                    key={`${s.name}-${idx}`}
-                    type="button"
-                    className={`${styles.chartLegendBtn} ${hidden ? styles.chartLegendHidden : ""}`}
-                    aria-pressed={!hidden}
-                    onClick={() => toggleSeries(idx)}
-                  >
-                    <span className={styles.legendDot} style={{ background: toneColor(s.tone, idx) }} aria-hidden="true" />
-                    <span>{s.name}</span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {renderSvg()}
-
-          {payload.chart_type !== "donut" && payload.chart_type !== "horizontal_bar" && (
-            <div className={styles.chartReadout} role="status">
-              {activeIdx !== null ? (
-                <>
-                  <span className={styles.chartReadoutCat}>{payload.categories[activeIdx]}</span>
-                  {activeSeries.map((s) => (
-                    <span key={s.origIdx} className={styles.chartReadoutItem}>
-                      <span className={styles.legendDot} style={{ background: s.color }} aria-hidden="true" />
-                      <span>{s.name}:</span>
-                      <strong>{formatChartValue(s.values[activeIdx] ?? 0, payload.unit, payload.unit_position)}</strong>
+        <>
+          {heroSummary && (
+            <div className={board.metricHero} data-testid="viz-chart-hero">
+              <div className={board.metricHeroPrimary}>
+                <span className={board.metricHeroLabel}>{heroSummary.label}</span>
+                <span className={board.metricHeroValueRow}>
+                  <span className={board.metricHeroValue}>{heroSummary.value}</span>
+                  {heroSummary.deltaText && (
+                    <span
+                      className={`${styles.badge} ${
+                        heroSummary.deltaTone === "down"
+                          ? styles.badgeDanger
+                          : heroSummary.deltaTone === "flat"
+                            ? styles.badgeMuted
+                            : ""
+                      }`}
+                    >
+                      {heroSummary.deltaText}
                     </span>
-                  ))}
-                </>
-              ) : (
-                <span className={styles.chartReadoutHint}>Hover or focus a point to inspect values</span>
-              )}
+                  )}
+                </span>
+              </div>
+              <div className={board.metricHeroStats}>
+                {heroSummary.stats.map((st) => (
+                  <span key={st.label} className={board.metricHeroStatItem}>
+                    <span>{st.label}</span>
+                    <strong>{st.value}</strong>
+                  </span>
+                ))}
+              </div>
             </div>
           )}
-        </div>
+
+          <div className={styles.chartBody}>
+            {payload.series.length > 1 && (
+              <div className={styles.chartLegend}>
+                {payload.series.map((s, idx) => {
+                  const hidden = Boolean(hiddenSeries[idx]);
+                  return (
+                    <button
+                      key={`${s.name}-${idx}`}
+                      type="button"
+                      className={`${styles.chartLegendBtn} ${hidden ? styles.chartLegendHidden : ""}`}
+                      aria-pressed={!hidden}
+                      onClick={() => toggleSeries(idx)}
+                    >
+                      <span className={styles.legendDot} style={{ background: toneColor(s.tone, idx) }} aria-hidden="true" />
+                      <span>{s.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {renderSvg()}
+
+            {payload.chart_type !== "donut" && payload.chart_type !== "horizontal_bar" && (
+              <div className={styles.chartReadout} role="status">
+                {safeActiveIdx !== null ? (
+                  <>
+                    <span className={styles.chartReadoutCat}>{payload.categories[safeActiveIdx]}</span>
+                    {activeSeries.map((s) => {
+                      const dotColor =
+                        activeSeries.length === 1 && pointTones?.[safeActiveIdx]
+                          ? toneColor(pointTones[safeActiveIdx], safeActiveIdx)
+                          : s.color;
+                      return (
+                        <span key={s.origIdx} className={styles.chartReadoutItem}>
+                          <span className={styles.legendDot} style={{ background: dotColor }} aria-hidden="true" />
+                          <span>{s.name}:</span>
+                          <strong>{formatChartValue(s.values[safeActiveIdx] ?? 0, payload.unit, payload.unit_position)}</strong>
+                        </span>
+                      );
+                    })}
+                  </>
+                ) : (
+                  <span className={styles.chartReadoutHint}>Hover or focus a point to inspect values</span>
+                )}
+              </div>
+            )}
+          </div>
+        </>
       ) : (
         <div className={styles.vizTableWrap}>
           <table className={styles.vizTable}>

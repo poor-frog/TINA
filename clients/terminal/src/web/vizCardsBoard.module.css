@@ -1,0 +1,544 @@
+/* vizCardsBoard — BoardUI-inspired pure-SVG & Data Table presentation layer for VizCards.
+ * Strictly 100% semantic CSS tokens (zero #hex/rgb/hsl), deterministic (0,2,0) specificity
+ * (no bang-important overrides), full Light+Dark fidelity, WCAG 2.2 AA touch targets & contrast,
+ * and @container responsive rules for < 420px side drawers. */
+
+@keyframes vizFadeSlide {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes vizBarRise {
+  from {
+    opacity: 0.25;
+    transform: scaleY(0.12);
+  }
+  to {
+    opacity: 1;
+    transform: scaleY(1);
+  }
+}
+
+/* ── Gói A: BoardUI Chart Metric Hero Strip ───────────────────────────────── */
+.card .metricHero {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  padding: 9px 12px 8px;
+  border-bottom: 1px solid var(--gc-border-soft, var(--tw-line-soft, transparent));
+  background: color-mix(in srgb, var(--gc-header-bg, var(--tw-chrome, transparent)) 42%, var(--gc-bg, transparent));
+}
+
+.card .metricHeroPrimary {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.card .metricHeroLabel {
+  font-size: 10.5px;
+  font-weight: 550;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--tw-text-3, var(--t3, currentColor));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card .metricHeroValueRow {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.card .metricHeroValue {
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.025em;
+  color: var(--tw-text, var(--t1, currentColor));
+  font-variant-numeric: tabular-nums;
+}
+
+.card .metricHeroStats {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 11px;
+  color: var(--tw-text-3, var(--t3, currentColor));
+  font-variant-numeric: tabular-nums;
+}
+
+.card .metricHeroStatItem {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.card .metricHeroStatItem strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+  color: var(--tw-text-2, var(--t2, currentColor));
+}
+
+/* ── Gói A: Interactive Chart Stage, SVG Focus, Hover Band & Floating Tooltip ─ */
+.card .chartStage {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+}
+
+.card .chartInteractiveBoard {
+  cursor: pointer;
+  transition: fill-opacity 120ms ease, stroke-width 120ms ease;
+}
+
+.card .chartInteractiveBoard:focus-visible {
+  outline: 2px solid var(--tw-text, var(--t1, currentColor));
+  outline-offset: 2px;
+}
+
+.card .chartHoverBand {
+  fill: color-mix(in srgb, var(--tw-text, currentColor) 5%, transparent);
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+.card .chartHitColumn {
+  fill: transparent;
+  cursor: pointer;
+}
+
+.card .linePathNoPointer {
+  pointer-events: none;
+}
+
+.card .barAnimated {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: vizBarRise 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  transition: fill-opacity 130ms ease, filter 130ms ease;
+}
+
+.card .barAnimatedNeg {
+  transform-origin: center top;
+}
+
+.card .lineAnimated {
+  animation: vizFadeSlide 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.card .lineDotHalo {
+  pointer-events: none;
+}
+
+.card .floatingTooltip {
+  position: absolute;
+  top: 6px;
+  z-index: 4;
+  min-width: 0;
+  max-width: min(228px, calc(100% - 16px));
+  padding: 7px 9px;
+  border-radius: 9px;
+  border: 1px solid var(--gc-border, var(--tw-line, currentColor));
+  background: var(--gc-bg, var(--tw-card, transparent));
+  box-shadow: var(--gc-shadow, 0 6px 18px color-mix(in srgb, var(--tw-text, currentColor) 14%, transparent));
+  pointer-events: none;
+  animation: vizFadeSlide 110ms ease-out both;
+}
+
+:global(html[data-theme="light"]) .card .floatingTooltip {
+  box-shadow: 0 6px 18px color-mix(in srgb, var(--tw-text, currentColor) 12%, transparent);
+}
+
+.card .tooltipHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--gc-border-soft, var(--tw-line-soft, transparent));
+  font-size: 11px;
+  font-weight: 620;
+  color: var(--tw-text, var(--t1, currentColor));
+}
+
+.card .tooltipTitle {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card .tooltipSub {
+  flex: 0 0 auto;
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--tw-text-3, var(--t3, currentColor));
+}
+
+.card .tooltipSubUp {
+  color: var(--gc-accent-strong, var(--gc-accent, currentColor));
+}
+
+.card .tooltipSubDown {
+  color: var(--gc-danger, var(--danger, currentColor));
+}
+
+.card .tooltipRows {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.card .tooltipRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--tw-text-2, var(--t2, currentColor));
+}
+
+.card .tooltipSeries {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card .tooltipVal {
+  flex: 0 0 auto;
+  font-weight: 650;
+  color: var(--tw-text, var(--t1, currentColor));
+  font-variant-numeric: tabular-nums;
+}
+
+.card .vizModeBtnBoard {
+  min-height: 24px;
+}
+
+/* ── Gói A: Horizontal Bar Share Pill & Interactive Row Polish ────────────── */
+.card .hbarRowBoard {
+  padding: 5px 7px;
+  margin: 0 -7px;
+  border-radius: 7px;
+  transition: background 120ms ease;
+}
+
+.card .hbarRowBoard:focus-visible {
+  outline: 2px solid var(--tw-text, var(--t1, currentColor));
+  outline-offset: 1px;
+}
+
+.card .hbarSharePct {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--tw-text-3, var(--t3, currentColor));
+  font-variant-numeric: tabular-nums;
+  margin-left: 4px;
+}
+
+/* ── Gói B: BoardUI Data Table Header, Facet Pills, Bar-in-Cell & Sticky Head ─ */
+.card .tableHeader {
+  min-width: 0;
+}
+
+.card .tableHeaderActions {
+  gap: 5px;
+}
+
+.card .facetBar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--gc-border-soft, var(--tw-line-soft, transparent));
+  background: color-mix(in srgb, var(--gc-footer-bg, var(--tw-chrome, transparent)) 65%, transparent);
+}
+
+.card .facetLabel {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--tw-text-3, var(--t3, currentColor));
+  margin-right: 2px;
+}
+
+.card .facetPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 24px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--gc-border, var(--tw-line, transparent));
+  background: var(--gc-bg, transparent);
+  color: var(--tw-text-2, var(--t2, currentColor));
+  font-size: 11px;
+  font-weight: 520;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.card .facetPill:hover {
+  border-color: var(--gc-accent-border, var(--tw-line, currentColor));
+  color: var(--tw-text, var(--t1, currentColor));
+}
+
+.card .facetPill:focus-visible {
+  outline: 2px solid var(--gc-accent, var(--tw-mint-bright, currentColor));
+  outline-offset: 1px;
+}
+
+.card .facetPillActive {
+  border-color: var(--gc-accent-border, var(--gc-accent, currentColor));
+  background: var(--gc-accent-soft, color-mix(in srgb, var(--tw-mint-bright, currentColor) 14%, transparent));
+  color: var(--gc-accent, var(--tw-text, currentColor));
+  font-weight: 600;
+}
+
+.card .facetCount {
+  font-size: 10px;
+  opacity: 0.78;
+  font-variant-numeric: tabular-nums;
+}
+
+.card .facetPillActive .facetCount {
+  opacity: 1;
+}
+
+.card .facetDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex: 0 0 auto;
+}
+
+.card .facetDotAccent {
+  background: var(--gc-accent-strong, var(--gc-accent, currentColor));
+}
+
+.card .facetDotInfo {
+  background: var(--gc-info, var(--blue, currentColor));
+}
+
+.card .facetDotWarn {
+  background: var(--gc-warn, currentColor);
+}
+
+.card .facetDotDanger {
+  background: var(--gc-danger, var(--danger, currentColor));
+}
+
+.card .facetDotMuted {
+  background: var(--tw-text-3, var(--t3, currentColor));
+}
+
+.card .tableScrollSticky {
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.card .tableScrollSticky table {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.card .tableScrollSticky thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background-color: var(--gc-bg, var(--tw-card, transparent));
+  background-image: linear-gradient(var(--gc-header-bg, transparent), var(--gc-header-bg, transparent));
+  border-bottom: 0;
+  box-shadow: inset 0 -1px 0 var(--gc-border, var(--tw-line, transparent));
+}
+
+.card .numBarWrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+
+.card .numBarWrapRight {
+  justify-content: flex-end;
+}
+
+.card .numBarTrack {
+  position: absolute;
+  inset: -2px -4px;
+  pointer-events: none;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.card .numBarFill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--gc-accent-strong, var(--gc-accent, currentColor)) 9%, transparent);
+  transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.card .numBarFillLeft {
+  right: auto;
+  left: 0;
+}
+
+.card .numBarValue {
+  position: relative;
+  z-index: 1;
+}
+
+.card .actionBtnCompact {
+  min-height: 24px;
+  padding: 2px 7px;
+  font-size: 11px;
+}
+
+/* ── Gói C: BoardUI KPI Stat Tile Polish, Micro Footer Band & SR Helper ───── */
+.card .kpiTileBoard {
+  position: relative;
+  transition: background 120ms ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .card .kpiTileBoard:hover {
+    background: var(--gc-row-hover, color-mix(in srgb, var(--tw-text, currentColor) 4%, var(--gc-bg, transparent)));
+  }
+}
+
+.card .kpiTileAccentBar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  opacity: 0.72;
+}
+
+.card .kpiAccentPositive {
+  background: var(--gc-accent-strong, var(--gc-accent, currentColor));
+}
+
+.card .kpiAccentInfo {
+  background: var(--gc-info, var(--blue, currentColor));
+}
+
+.card .kpiAccentWarn {
+  background: var(--gc-warn, currentColor);
+}
+
+.card .kpiAccentDanger {
+  background: var(--gc-danger, var(--danger, currentColor));
+}
+
+.card .kpiFooterBand {
+  width: 100%;
+  margin-top: 2px;
+  padding-top: 5px;
+  border-top: 1px dashed var(--gc-border-soft, var(--tw-line-soft, transparent));
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--tw-text-3, var(--t3, currentColor));
+}
+
+.card .srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ── Coarse Pointer Touch Targets (WCAG 2.2 AA) ───────────────────────────── */
+@media (pointer: coarse) {
+  .card .facetPill,
+  .card .actionBtnCompact,
+  .card .vizModeBtnBoard {
+    min-height: 28px;
+  }
+}
+
+/* ── Narrow Side-Drawer Responsive (@container < 420px & < 360px) ─────────── */
+@container (max-width: 420px) {
+  .card .metricHero {
+    padding: 8px 10px 7px;
+    gap: 6px 10px;
+  }
+
+  .card .metricHeroValue {
+    font-size: 17.5px;
+  }
+
+  .card .facetBar {
+    padding: 6px 10px;
+  }
+
+  .card .tableHeader {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+
+  /* On < 420px drawers (SVG ~110px tall), rely on the zero-CLS readout below to avoid chart obstruction */
+  .card .floatingTooltip {
+    display: none;
+  }
+}
+
+@container (max-width: 360px) {
+  .card .tableActionLabel {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card .barAnimated,
+  .card .lineAnimated,
+  .card .floatingTooltip,
+  .card .numBarFill,
+  .card .facetPill,
+  .card .kpiTileBoard,
+  .card .chartHoverBand,
+  .card .hbarRowBoard,
+  .card .chartInteractiveBoard {
+    animation: none;
+    transition: none;
+  }
+}
