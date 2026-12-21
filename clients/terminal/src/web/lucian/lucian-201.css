@@ -47,7 +47,7 @@
   align-items: center;
   gap: 5px;
   margin-top: 2px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   color: var(--ux-ink-3);
 }
@@ -268,7 +268,7 @@
   font-weight: 700;
   white-space: nowrap;
   opacity: 0;
-  transition: opacity .3s, transform .4s cubic-bezier(.3, 1.5, .5, 1);
+  transition: opacity .24s ease, transform .28s cubic-bezier(0.16, 1, 0.3, 1);
   z-index: 2;
 }
 

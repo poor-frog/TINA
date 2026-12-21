@@ -3,12 +3,12 @@
 .u228 {
   position: relative;
   width: 100%;
-  border-radius: 26px;
+  border-radius: 24px;
   overflow: hidden;
   background: #0d0f0d;
   box-shadow: 0 0 0 1.5px #0c0d0a, 5px 5px 0 #0c0d0a;
   color: #edf2ef;
-  padding: 16px;
+  padding: 0;
   --x: -500px;
   --y: -500px;
   --o: 0;
@@ -17,30 +17,34 @@
 .u228-gd {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  gap: 1px;
+  background: rgba(255, 255, 255, 0.1);
 }
 
 .u228-c {
   position: relative;
-  border-radius: 18px;
-  padding: 1.5px;
-  background:
-    radial-gradient(200px circle at var(--cx, -500px) var(--cy, -500px), rgba(110, 231, 183, calc(var(--o, 0) * 1)), rgba(45, 212, 191, calc(var(--o, 0) * .5)) 42%, transparent 72%),
-    rgba(255, 255, 255, .1);
+  border-radius: 0;
+  padding: 0;
+  background: #121512;
 }
 
 .u228-in {
   position: relative;
   height: 100%;
-  border-radius: 16.5px;
-  background:
-    radial-gradient(260px circle at var(--cx, -500px) var(--cy, -500px), rgba(110, 231, 183, calc(var(--o, 0) * .13)), transparent 62%),
-    #141714;
-  padding: 20px;
+  border-radius: 0;
+  background: #121512;
+  padding: 24px;
   display: flex;
   flex-direction: column;
   gap: 10px;
   overflow: hidden;
+  transition: background-color 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .u228-c:hover .u228-in {
+    background: #171b17;
+  }
 }
 
 .u228-top {

@@ -1,10 +1,5 @@
-/* Lucian UX/UI Prompt #211 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#211 */
-
-@property --u211-a {
-  syntax: '<angle>';
-  inherits: false;
-  initial-value: 0deg;
-}
+/* Lucian UX/UI Prompt #211 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#211
+   Unslopped for TINA editorial warm-paper neo-brutalist landing: solid stamp CTA, no neon glow or decorative grid. */
 
 .u211 {
   position: relative;
@@ -14,39 +9,23 @@
   align-items: center;
   justify-content: center;
   padding: 56px 28px 48px;
-  border-radius: 30px;
+  border-radius: 28px;
   overflow: hidden;
   isolation: isolate;
-  background: radial-gradient(80% 60% at 50% 100%, color-mix(in srgb, var(--ux-accent) 20%, transparent), transparent 72%), var(--ux-surface);
-  box-shadow: 0 0 0 1.5px var(--ux-line-2), 0 30px 64px -32px var(--ux-shadow-strong);
-  color: var(--ux-ink);
+  background: var(--lp-dark, #0e0f0d);
+  box-shadow: 0 0 0 2px var(--lp-ink, #0c0d0a), 5px 5px 0 var(--lp-ink, #0c0d0a);
+  color: var(--lp-bg, #f3f0e8);
   text-align: center;
 }
 
-.u211::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -2;
-  background-image: linear-gradient(var(--ux-line) 1px, transparent 1px), linear-gradient(90deg, var(--ux-line) 1px, transparent 1px);
-  background-size: 28px 28px;
-  background-position: center;
-  -webkit-mask: radial-gradient(64% 55% at 50% 65%, #000, transparent 78%);
-  mask: radial-gradient(64% 55% at 50% 65%, #000, transparent 78%);
-  opacity: .75;
-}
-
 .u211 .u211-h {
-  margin: 18px 0 0;
+  margin: 0;
   font-size: clamp(28px, 4.4vw, 48px);
   line-height: 1.08;
   font-weight: 700;
-  letter-spacing: -.035em;
-  color: var(--ux-ink);
-}
-
-@keyframes u211-g {
-  to { background-position: -200% 0; }
+  letter-spacing: -0.035em;
+  color: var(--lp-bg, #f3f0e8);
+  text-wrap: balance;
 }
 
 .u211-p {
@@ -54,7 +33,8 @@
   max-width: 560px;
   font-size: 15px;
   line-height: 1.6;
-  color: var(--ux-ink-2);
+  color: color-mix(in srgb, var(--lp-bg, #f3f0e8) 76%, transparent);
+  text-wrap: pretty;
 }
 
 .u211-row {
@@ -64,63 +44,46 @@
   align-items: center;
   gap: 12px;
   margin-top: 28px;
-  isolation: isolate;
 }
 
 .u211-bt {
   position: relative;
   height: 48px;
   padding: 0;
-  border: 0;
+  border: 1.5px solid var(--lp-ink, #0c0d0a);
   border-radius: 999px;
-  background: conic-gradient(from var(--u211-a), #6ee7b7, #2dd4bf, #fbbf24, #34d399, #6ee7b7);
+  background: var(--lp-lime, #6ee7b7);
+  color: var(--lp-ink-on-lime, #0a0b07);
   font: inherit;
   cursor: pointer;
-  animation: u211-r 4s linear infinite;
-  transition: transform .3s cubic-bezier(.3, 1.6, .5, 1), box-shadow .3s;
-  box-shadow: 0 12px 28px -12px rgba(110, 231, 183, .55);
-}
-
-.u211-bt::before {
-  content: "";
-  position: absolute;
-  inset: -6px;
-  border-radius: inherit;
-  background: inherit;
-  filter: blur(14px);
-  opacity: .35;
-  z-index: -1;
-  transition: opacity .3s;
+  transition:
+    background-color 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 @media (hover: hover) and (pointer: fine) {
   .u211-bt:hover {
-    transform: translateY(-2px);
-    animation-duration: 1.4s;
+    background: var(--lp-lime-hover, #8aeec6);
+    transform: translateY(-1px);
   }
+}
 
-  .u211-bt:hover::before {
-    opacity: .75;
-  }
+.u211-bt:active {
+  transform: translateY(0);
 }
 
 .u211-bt:focus-visible {
-  outline: 2px solid var(--ux-accent);
-  outline-offset: 4px;
-}
-
-@keyframes u211-r {
-  to { --u211-a: 360deg; }
+  outline: 2px solid var(--lp-lime, #6ee7b7);
+  outline-offset: 3px;
 }
 
 .u211-in {
   position: relative;
-  margin: 2px;
-  height: calc(100% - 4px);
+  height: 100%;
   padding: 0 22px;
   border-radius: inherit;
-  background: #0d1613;
-  color: #f5fbf8;
+  background: transparent;
+  color: inherit;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -133,12 +96,12 @@
 .u211-ar {
   width: 15px;
   height: 15px;
-  transition: transform .3s cubic-bezier(.3, 1.6, .5, 1);
+  transition: transform 180ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 @media (hover: hover) and (pointer: fine) {
   .u211-bt:hover .u211-ar {
-    transform: translateX(4px);
+    transform: translateX(3px);
   }
 }
 
@@ -146,23 +109,34 @@
   height: 48px;
   padding: 0 20px;
   border-radius: 999px;
-  background: var(--ux-surface-2);
-  box-shadow: inset 0 0 0 1px var(--ux-line-2);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px rgba(243, 240, 232, 0.24);
   display: inline-flex;
   align-items: center;
   font-size: 14px;
   font-weight: 600;
-  color: var(--ux-ink);
-  transition: background-color .2s var(--ux-ease);
+  color: var(--lp-bg, #f3f0e8);
+  transition: background-color 160ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .u211-gh:hover {
-  background: var(--ux-surface-3);
+  background: rgba(243, 240, 232, 0.08);
+}
+
+.u211-gh:focus-visible {
+  outline: 2px solid var(--lp-lime, #6ee7b7);
+  outline-offset: 3px;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .u211-bt,
-  .u211-ar {
+  .u211-ar,
+  .u211-gh {
     transition: none;
+  }
+
+  .u211-bt:hover,
+  .u211-bt:hover .u211-ar {
+    transform: none;
   }
 }

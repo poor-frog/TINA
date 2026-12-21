@@ -88,7 +88,7 @@
   border-radius: 999px;
   background: var(--lp-card);
   color: var(--lp-ink);
-  font: 700 10.5px/1.1 var(--lp-mono);
+  font: 700 11px/1.1 var(--lp-mono);
   letter-spacing: 0.03em;
 }
 
@@ -144,7 +144,7 @@
   border-radius: 999px;
   background: var(--lp-dark-2);
   color: var(--lp-lime);
-  font: 600 10px/1.1 var(--lp-mono);
+  font: 600 11px/1.1 var(--lp-mono);
   letter-spacing: 0.03em;
 }
 
@@ -256,8 +256,8 @@
 }
 
 .tileRole {
-  font: 500 9.5px/1.2 var(--lp-mono);
-  color: var(--lp-muted-2);
+  font: 500 11px/1.2 var(--lp-mono);
+  color: #bfbcb0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -387,7 +387,7 @@
   box-shadow: 2px 2px 0 var(--lp-ink);
   pointer-events: none;
   transform: translate3d(calc(var(--ext-tab-idx, 0) * (100% + 4px)), 0, 0);
-  transition: transform 0.28s cubic-bezier(0.22, 1.04, 0.36, 1);
+  transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .tabBtn {
@@ -525,7 +525,7 @@
 }
 
 .rowBadge {
-  font: 600 10px/1.2 var(--lp-mono);
+  font: 600 11px/1.2 var(--lp-mono);
   color: var(--lp-muted);
   white-space: nowrap;
 }
@@ -753,7 +753,7 @@
 
 .panelMode {
   font-family: var(--lp-mono);
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--lp-muted);
 }
 

@@ -473,11 +473,11 @@ export function LucianBentoGrid({ lang = "en" }: { lang?: "vi" | "en" }) {
               </div>
               <small>{copy.eSub}</small>
             </div>
-            <div className="u214-lg" aria-hidden="true">
+            <div className="u214-lg" aria-label="Supported meeting platforms">
               <div className="u214-lt">
-                {PLATFORMS.concat(PLATFORMS).map((platform, idx) => (
+                {PLATFORMS.map((platform) => (
                   <span
-                    key={`${platform.id}-${idx}`}
+                    key={platform.id}
                     className="u214-plat"
                     data-platform={platform.id}
                     title={platform.name}

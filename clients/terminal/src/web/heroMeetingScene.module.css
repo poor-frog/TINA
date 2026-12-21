@@ -215,7 +215,7 @@
   width: 100%;
   height: 100%;
   transform-origin: 84.1% 70%;
-  transition: transform 0.9s cubic-bezier(0.22, 1.08, 0.36, 1);
+  transition: transform 0.9s cubic-bezier(0.16, 1, 0.3, 1);
   pointer-events: none;
   will-change: transform;
 }
@@ -328,7 +328,7 @@
   background: transparent;
   cursor: pointer;
   z-index: 6;
-  transition: transform 0.9s cubic-bezier(0.22, 1.08, 0.36, 1);
+  transition: transform 0.9s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .hotspot:focus-visible {
@@ -489,7 +489,7 @@
 
 .speechBadge {
   font-family: var(--lp-mono);
-  font-size: 10px;
+  font-size: 11px;
   letter-spacing: 0.02em;
 }
 

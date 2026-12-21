@@ -9,7 +9,7 @@
   --paper: var(--lp-bg, #f3f0e8);
   --panel: #f1f2ef;
   --ink: #0d2800;
-  --ink-60: rgba(13, 40, 0, 0.6);
+  --ink-60: rgba(13, 40, 0, 0.72);
   --green: #176b5b;
   --font: var(--lp-sans, "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif);
   /* 1 design px; the footer frame is 1440 × 772, capped on very wide screens */
@@ -279,7 +279,7 @@
   opacity: 0;
   transform: scale(0.42);
   transition:
-    transform 0.9s cubic-bezier(0.22, 1.25, 0.36, 1) 0.52s,
+    transform 0.9s cubic-bezier(0.16, 1, 0.3, 1) 0.52s,
     opacity 0.65s ease 0.52s;
 }
 
