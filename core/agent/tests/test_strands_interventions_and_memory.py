@@ -1165,3 +1165,87 @@ def test_memory_anti_paraphrase_snapshot_greeting_skip_and_near_duplicate_merge(
     assert "<existing_memory_snapshot>" in seen_extractor_prompts[0]
     assert "STRANDS-FARGATE-Q4" in seen_extractor_prompts[0]
     assert secret not in seen_extractor_prompts[0]
+
+
+def test_memory_recall_only_query_skip_and_cross_file_candidate_dedupe(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify recall-only questions skip ModelExtractor (0 LLM calls, 0 bloat), update queries still run,
+    and cross-file / intra-batch paraphrased bullets are dropped before writing to disk."""
+    from strands.memory import ExtractionResult
+    from llm.strands_harness.memory import TinaFileMemoryStore
+
+    ws = tmp_path / "ws_recall"
+    ws.mkdir()
+    _clean_env(monkeypatch, ws, secret="sk-recall-test-1234")
+    monkeypatch.setenv("TINA_STRANDS_MEMORY", "full")
+
+    mem_dir = workspace_memory_dir(ws, create=True)
+    assert mem_dir is not None
+    storage = _RedactingMemoryStorage(store_dir=mem_dir)
+    store = TinaFileMemoryStore(name="tina_workspace_memory", storage=storage, writable=True)
+
+    async def _run() -> None:
+        await store.add("# Priority projects\n- Dự án trọng tâm Q1 là Project Lotus do Lan Pham phụ trách.")
+        await store.add("# Team conventions\n- Mọi PR bắt buộc vượt đủ 14 static gates trước khi merge.")
+
+        # 1. Pure recall question about stored memory -> skipped with 0 LLM calls (model=None proves zero invocation!)
+        recall_ext = TinaMemoryExtractor(storage=storage, model=None)
+        recall_res = await recall_ext.extract([
+            {"role": "user", "content": [{"text": "quy uoc merge PR va du an trong tam Q1 cua team la gi? tra loi ngan gon."}]},
+            {
+                "role": "assistant",
+                "content": [{
+                    "text": (
+                        "- Quy ước merge PR: Tất cả các PR bắt buộc phải vượt qua đủ 14 static gates trước khi được merge.\n"
+                        "- Dự án trọng tâm Q1: Project Lotus (do Lan Pham phụ trách)."
+                    )
+                }],
+            },
+        ])
+        assert recall_res == []
+
+        # 2. Question carrying an update cue or a NEW number is NOT treated as recall-only!
+        snapshot = (
+            "# Priority projects\n- Dự án trọng tâm Q1 là Project Lotus do Lan Pham phụ trách.\n\n"
+            "# Team conventions\n- Mọi PR bắt buộc vượt đủ 14 static gates trước khi merge."
+        )
+        assert TinaMemoryExtractor._is_recall_only_query_batch(
+            [{"role": "user", "content": [{"text": "quy uoc merge PR doi sang 16 static gates nhe?"}]}],
+            snapshot,
+        ) is False
+        assert TinaMemoryExtractor._is_recall_only_query_batch(
+            [{"role": "user", "content": [{"text": "ghi nho giup toi: tu gio doi sang 16 static gates."}]}],
+            snapshot,
+        ) is False
+
+        # 3. Cross-file & intra-batch candidate filter drops paraphrased echoes across files, keeps genuinely new facts!
+        by_slug = {
+            "priority-projects": "# Priority projects\n- Dự án trọng tâm Q1 là Project Lotus do Lan Pham phụ trách.",
+            "team-conventions": "# Team conventions\n- Mọi PR bắt buộc vượt đủ 14 static gates trước khi merge.",
+        }
+        candidates = [
+            ExtractionResult(
+                content=(
+                    "# Team conventions\n"
+                    "- **Quy ước merge PR:** Tất cả các PR bắt buộc phải vượt qua đủ 14 static gates trước khi được merge.\n"
+                    "- Quy ước release: Mọi PR backend cần vượt đủ 16 static gates trước khi merge."
+                ),
+            ),
+            ExtractionResult(
+                content=(
+                    "# Stakeholder context\n"
+                    "- Lan Pham phụ trách dự án trọng tâm Q1 là Project Lotus.\n"
+                    "- Minh Nguyen phụ trách kiến trúc hạ tầng AWS Fargate."
+                ),
+            ),
+        ]
+        kept = TinaMemoryExtractor._filter_redundant_candidates(candidates, by_slug)
+        assert len(kept) == 2
+        assert "14 static gates" not in kept[0].content
+        assert "16 static gates" in kept[0].content
+        assert "Project Lotus" not in kept[1].content
+        assert "Minh Nguyen" in kept[1].content
+
+    asyncio.run(_run())

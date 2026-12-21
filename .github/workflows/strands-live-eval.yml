@@ -1,0 +1,123 @@
+name: strands-live-eval
+# Nightly & manual pre-release Live LLM-as-a-Judge quality gate for TINA's Strands harness.
+# Evaluates real models (gemini-3.1-flash-lite, AWS Bedrock Sonnet) over isolated synthetic
+# workspaces across 4 dimensions: Vietnamese quality, citation faithfulness, long-term memory
+# cleanliness, and OpenUI Lang validity. Never touches user workspaces or production databases.
+
+on:
+  schedule:
+    # 02:00 UTC == 09:00 Asia/Ho_Chi_Minh daily
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+    inputs:
+      models:
+        description: Comma-separated model profiles (gemini-3.1-flash-lite,bedrock-sonnet, or dialect:model)
+        required: false
+        default: 'gemini-3.1-flash-lite,bedrock-sonnet'
+        type: string
+      cases:
+        description: Optional comma-separated case IDs (blank runs all 4 dimensions)
+        required: false
+        default: ''
+        type: string
+      judge_dialect:
+        description: Optional override judge dialect (blank uses same provider as evaluated model)
+        required: false
+        default: ''
+        type: string
+      judge_model:
+        description: Optional override judge model ID
+        required: false
+        default: ''
+        type: string
+      min_score:
+        description: Minimum blended score required per case (0.0..1.0)
+        required: false
+        default: '0.75'
+        type: string
+      fail_on_missing_creds:
+        description: Fail job if any selected model lacks API credentials (enable for strict pre-release gates)
+        required: false
+        default: false
+        type: boolean
+
+permissions: {}
+
+concurrency:
+  group: strands-live-eval-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  live-eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: '3.12'
+
+      - name: Configure AWS credentials for Bedrock (optional OIDC role)
+        if: vars.TINA_EVAL_BEDROCK_ROLE_ARN != ''
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.TINA_EVAL_BEDROCK_ROLE_ARN }}
+          aws-region: ${{ vars.TINA_BEDROCK_REGION || 'us-east-1' }}
+
+      - name: Sync core/agent dependencies
+        working-directory: core/agent
+        run: uv sync --frozen --no-dev
+
+      - name: Run Strands Live LLM-as-a-Judge Eval (4 dimensions)
+        id: eval
+        working-directory: core/agent
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          AWS_BEARER_TOKEN_BEDROCK: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK }}
+          TINA_BEDROCK_REGION: ${{ vars.TINA_BEDROCK_REGION || 'us-east-1' }}
+          TINA_EVAL_JUDGE_DIALECT: ${{ inputs.judge_dialect || vars.TINA_EVAL_JUDGE_DIALECT || '' }}
+          TINA_EVAL_JUDGE_MODEL: ${{ inputs.judge_model || vars.TINA_EVAL_JUDGE_MODEL || '' }}
+          TINA_EVAL_JUDGE_API_KEY: ${{ secrets.TINA_EVAL_JUDGE_API_KEY }}
+          EVAL_MODELS: ${{ inputs.models || 'gemini-3.1-flash-lite,bedrock-sonnet' }}
+          EVAL_CASES: ${{ inputs.cases || '' }}
+          EVAL_MIN_SCORE: ${{ inputs.min_score || '0.75' }}
+          EVAL_FAIL_MISSING: ${{ inputs.fail_on_missing_creds && '1' || '0' }}
+        run: |
+          mkdir -p /tmp/strands-live-eval
+          ARGS=(
+            --models "$EVAL_MODELS"
+            --min-score "$EVAL_MIN_SCORE"
+            --json-out /tmp/strands-live-eval/scorecard.json
+            --md-out /tmp/strands-live-eval/scorecard.md
+          )
+          if [ -n "$EVAL_CASES" ]; then
+            ARGS+=(--cases "$EVAL_CASES")
+          fi
+          if [ "$EVAL_FAIL_MISSING" = "1" ]; then
+            ARGS+=(--fail-on-missing-creds)
+          fi
+          set +e
+          PYTHONPATH=. uv run --no-sync python eval/harness/live_judge_eval.py "${ARGS[@]}"
+          RC=$?
+          set -e
+          if [ -f /tmp/strands-live-eval/scorecard.md ]; then
+            cat /tmp/strands-live-eval/scorecard.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$RC"
+
+      - name: Upload Live Eval Scorecards
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: strands-live-eval-scorecard
+          path: /tmp/strands-live-eval/
+          retention-days: 30
+          if-no-files-found: ignore

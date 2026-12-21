@@ -92,6 +92,26 @@ _STOP_WORDS = frozenset({
     "cua", "cho", "voi", "nhung", "cac", "nay", "kia", "mot", "nhu", "hay", "giup", "toi",
     "ban", "khong", "duoc", "trong", "khi", "sau", "truoc", "ve", "la", "va", "co", "da",
 })
+_DEDUPE_FILLER_WORDS = _STOP_WORDS | frozenset({
+    "phai", "bat", "buoc", "tat", "moi", "qua", "du", "luon", "chinh", "nguoi", "hien",
+    "them", "lai", "cung", "deu", "se", "can", "nen", "dang", "thuoc", "theo", "boi",
+    "do", "de", "nham", "tren", "duoi", "giua", "tai", "tu", "den", "dang", "bao", "gom",
+    "must", "always", "every", "all", "before", "after", "should", "need", "needs",
+    "required", "mandatory", "ensure", "using", "used", "use", "only", "just", "very",
+})
+_RECALL_QUESTION_RE = re.compile(
+    r"(?:\?\s*$"
+    r"|\b(?:la\s+gi|nhac\s+lai|cho\s+(?:toi|minh)\s+biet|nhung\s+gi|co\s+nho|"
+    r"what\s+(?:is|are|was|were)|remind\s+me|tell\s+me|who\s+(?:is|owns)|which\s+project)\b)",
+    re.IGNORECASE,
+)
+_MEMORY_WRITE_OR_UPDATE_CUE_RE = re.compile(
+    r"\b(?:ghi\s+nho|nho\s+giup|luu\s+(?:lai|vao)|tu\s+gio|tu\s+nay|doi\s+(?:sang|thanh)|"
+    r"cap\s+nhat|sua\s+lai|bo\s+sung|them\s+quy\s+uoc|khong\s+con|toi\s+(?:thich|muon|uu\s+tien)|"
+    r"chuyen\s+sang|remember|save\s+this|from\s+now\s+on|update|change\s+to|switch\s+to|"
+    r"correction|actually|instead|i\s+prefer|my\s+preference)\b",
+    re.IGNORECASE,
+)
 
 TINA_MEMORY_EXTRACTION_FRAMING = (
     "You extract durable, long-term user and team workspace facts from a TINA chat or meeting turn.\n"
@@ -141,6 +161,12 @@ def _tokenize_folded(text: str) -> set[str]:
     return {tok for tok in _TOKEN_RE.findall(_fold_text(text)) if tok not in _STOP_WORDS}
 
 
+def _tokenize_for_dedupe(text: str) -> set[str]:
+    """Tokenize folded markdown bullet stripping Vietnamese/English modal/filler words for paraphrase matching."""
+    cleaned = re.sub(r"[*_`~]+", " ", _fold_text(text))
+    return {tok for tok in _TOKEN_RE.findall(cleaned) if tok not in _DEDUPE_FILLER_WORDS}
+
+
 def _canonical_topic_slug(first_line: str) -> str:
     """Fold Vietnamese/Unicode diacritics before slugifying and normalize core topic aliases."""
     cleaned = re.sub(r"^#+\s*", "", first_line or "").strip()
@@ -170,7 +196,7 @@ def _is_paraphrase_duplicate(
     folded_b: str,
     tokens_b: set[str],
 ) -> bool:
-    """Return True when two bullets inside the same topic file express the same fact via near-duplicate wording.
+    """Return True when two bullets express the same fact via near-duplicate Vietnamese/English wording.
 
     Preserves distinct numbered items (e.g. `#1` vs `#2`, `14 gates` vs `16 gates`) by requiring
     identical numeric tokens—or one side having no digits while being a lexical subset of the richer bullet.
@@ -178,22 +204,27 @@ def _is_paraphrase_duplicate(
     if not tokens_a or not tokens_b:
         return False
     min_len = min(len(tokens_a), len(tokens_b))
-    if min_len < 3:
-        return False
+    nums_a = _fact_numbers(folded_a)
+    nums_b = _fact_numbers(folded_b)
     overlap = len(tokens_a & tokens_b)
     containment = overlap / min_len
     jaccard = overlap / len(tokens_a | tokens_b)
-    if containment < 0.80 and jaccard < 0.65:
-        return False
-    nums_a = _fact_numbers(folded_a)
-    nums_b = _fact_numbers(folded_b)
+
     if nums_a == nums_b:
-        return True
-    # Allow dropping a short digitless summary that is lexically subsumed by a richer fact carrying details/numbers.
-    if not nums_a and len(tokens_a) < len(tokens_b) and containment >= 0.80:
-        return True
-    if not nums_b and len(tokens_b) < len(tokens_a) and containment >= 0.80:
-        return True
+        if nums_a:
+            # Shared exact numeric anchor (e.g. "14", "q1") -> catch reworded paraphrases cleanly.
+            if min_len >= 2 and overlap >= 2 and (containment >= 0.65 or jaccard >= 0.55):
+                return True
+        if min_len >= 3 and (containment >= 0.72 or jaccard >= 0.60):
+            return True
+        return False
+
+    # Allow dropping a short digitless summary lexically subsumed by a richer fact carrying details/numbers.
+    if min_len >= 3 and containment >= 0.80:
+        if not nums_a and len(tokens_a) < len(tokens_b):
+            return True
+        if not nums_b and len(tokens_b) < len(tokens_a):
+            return True
     return False
 
 
@@ -221,7 +252,7 @@ def _dedupe_markdown_lines(
         folded_norm = re.sub(r"^[-*•]\s*", "", _fold_text(stripped)).strip()
         if not folded_norm:
             continue
-        tokens = _tokenize_folded(folded_norm)
+        tokens = _tokenize_for_dedupe(folded_norm)
         matched_idx: Optional[int] = None
         exact_match = False
         for idx, (_prev_raw, prev_norm, prev_tokens) in enumerate(kept):
@@ -586,8 +617,7 @@ class TinaMemoryExtractor:
         return cleaned
 
     @staticmethod
-    def _is_trivial_greeting_batch(messages: list[Message]) -> bool:
-        """Return True when every user message in the batch is only a short pure greeting/acknowledgment."""
+    def _extract_user_texts(messages: list[Message]) -> list[str]:
         user_texts: list[str] = []
         for msg in messages:
             if msg.get("role") != "user":
@@ -599,15 +629,123 @@ class TinaMemoryExtractor:
             ).strip()
             if txt:
                 user_texts.append(txt)
+        return user_texts
+
+    @classmethod
+    def _is_trivial_greeting_batch(cls, messages: list[Message]) -> bool:
+        """Return True when every user message in the batch is only a short pure greeting/acknowledgment."""
+        user_texts = cls._extract_user_texts(messages)
         if not user_texts:
             return True
         return all(len(t) <= 40 and bool(_PURE_GREETING_RE.match(_fold_text(t))) for t in user_texts)
 
-    async def _build_existing_snapshot(self, keys: list[str]) -> str:
-        """Render a bounded, redacted snapshot of already-stored memory facts to prevent paraphrase re-extraction."""
-        if not keys:
-            return ""
-        # Prioritize core memory topics first, then remaining topics alphabetically.
+    @classmethod
+    def _is_recall_only_query_batch(
+        cls,
+        messages: list[Message],
+        existing_snapshot: str,
+    ) -> bool:
+        """Return True when every user message only queries already-stored memory without stating new facts.
+
+        Prevents lightweight extractors from re-extracting facts echoed by the assistant during pure
+        recall turns (e.g. "quy uoc merge PR va du an trong tam Q1 cua team la gi?").
+        """
+        if not existing_snapshot:
+            return False
+        user_texts = cls._extract_user_texts(messages)
+        if not user_texts:
+            return True
+
+        mem_folded = _fold_text(existing_snapshot)
+        mem_tokens = _tokenize_for_dedupe(existing_snapshot)
+        mem_numbers = _fact_numbers(mem_folded)
+        if not mem_tokens:
+            return False
+
+        for raw_txt in user_texts:
+            folded = _fold_text(raw_txt).strip()
+            if not folded or len(folded) > 260:
+                return False
+            if _MEMORY_WRITE_OR_UPDATE_CUE_RE.search(folded):
+                return False
+            if not _RECALL_QUESTION_RE.search(folded):
+                return False
+            # Any new numeric literal not already in memory could be a new/updated constraint -> allow extraction.
+            q_nums = _fact_numbers(folded)
+            if q_nums - mem_numbers:
+                return False
+            q_tokens = _tokenize_for_dedupe(folded)
+            if not q_tokens:
+                return False
+            # At least 2 content tokens (or >= 40% of query content tokens) must match stored memory.
+            overlap = len(q_tokens & mem_tokens)
+            if overlap < 2 and (overlap / len(q_tokens)) < 0.40:
+                return False
+        return True
+
+    @staticmethod
+    def _parse_stored_facts(snapshot_by_slug: dict[str, str]) -> list[tuple[str, str, set[str]]]:
+        """Parse all existing bullets across topic files into ``(slug, folded_norm, dedupe_tokens)``."""
+        facts: list[tuple[str, str, set[str]]] = []
+        for slug, body in snapshot_by_slug.items():
+            for raw_line in body.splitlines()[1:]:
+                stripped = raw_line.strip()
+                if not stripped:
+                    continue
+                folded_norm = re.sub(r"^[-*•]\s*", "", _fold_text(stripped)).strip()
+                if not folded_norm:
+                    continue
+                facts.append((slug, folded_norm, _tokenize_for_dedupe(folded_norm)))
+        return facts
+
+    @classmethod
+    def _filter_redundant_candidates(
+        cls,
+        candidates: list[ExtractionResult],
+        snapshot_by_slug: dict[str, str],
+    ) -> list[ExtractionResult]:
+        """Drop cross-file and intra-batch duplicate/paraphrase bullets before persisting to disk."""
+        known_facts = cls._parse_stored_facts(snapshot_by_slug)
+        filtered: list[ExtractionResult] = []
+        for entry in candidates:
+            raw_lines = (entry.content or "").strip().splitlines()
+            if not raw_lines:
+                continue
+            heading = raw_lines[0].rstrip()
+            slug = _canonical_topic_slug(heading)
+            kept_bullets: list[str] = []
+            for raw_line in raw_lines[1:]:
+                stripped = raw_line.strip()
+                if not stripped:
+                    continue
+                folded_norm = re.sub(r"^[-*•]\s*", "", _fold_text(stripped)).strip()
+                if not folded_norm:
+                    continue
+                tokens = _tokenize_for_dedupe(folded_norm)
+                is_redundant = False
+                for prev_slug, prev_norm, prev_tokens in known_facts:
+                    if folded_norm == prev_norm:
+                        is_redundant = True
+                        break
+                    if _is_paraphrase_duplicate(prev_norm, prev_tokens, folded_norm, tokens):
+                        # Same topic + substantially richer wording (+4 substantive tokens) -> allow in-place
+                        # upgrade in `_dedupe_markdown_lines`. Otherwise drop cosmetic/cross-file paraphrase echo!
+                        if prev_slug == slug and len(tokens) >= len(prev_tokens) + 4:
+                            continue
+                        is_redundant = True
+                        break
+                if is_redundant:
+                    continue
+                kept_bullets.append(raw_line.rstrip())
+                known_facts.append((slug, folded_norm, tokens))
+            if kept_bullets:
+                content = "\n".join([heading, *kept_bullets]).strip()
+                filtered.append(ExtractionResult(content=content, metadata=entry.metadata))
+        return filtered
+
+    async def _load_existing_by_slug(self, keys: list[str]) -> dict[str, str]:
+        """Read all existing memory files keyed by canonical slug."""
+        by_slug: dict[str, str] = {}
         ordered = sorted(
             keys,
             key=lambda k: (
@@ -615,8 +753,6 @@ class TinaMemoryExtractor:
                 k,
             ),
         )
-        chunks: list[str] = []
-        used = 0
         for key in ordered:
             raw = await self._storage.read(key)
             if not raw:
@@ -624,6 +760,18 @@ class TinaMemoryExtractor:
             body = raw.decode("utf-8", errors="replace").strip()
             if not body:
                 continue
+            slug = key.rsplit("/", maxsplit=1)[-1].removesuffix(".md").lower()
+            by_slug[slug] = body
+        return by_slug
+
+    @staticmethod
+    def _render_snapshot(by_slug: dict[str, str]) -> str:
+        """Render a bounded, redacted snapshot of already-stored memory facts to prevent paraphrase re-extraction."""
+        if not by_slug:
+            return ""
+        chunks: list[str] = []
+        used = 0
+        for body in by_slug.values():
             remaining = MAX_EXTRACTOR_SNAPSHOT_CHARS - used
             if remaining <= 60:
                 break
@@ -653,7 +801,14 @@ class TinaMemoryExtractor:
 
         existing_keys = await self._storage.list("")
         headings = [k.rsplit("/", maxsplit=1)[-1].removesuffix(".md").replace("-", " ") for k in existing_keys]
-        snapshot = await self._build_existing_snapshot(existing_keys)
+        by_slug = await self._load_existing_by_slug(existing_keys)
+        snapshot = self._render_snapshot(by_slug)
+
+        # Zero-LLM-cost early skip when the user only asked a recall question about already-stored memory.
+        if self._is_recall_only_query_batch(cleaned_msgs, snapshot):
+            logger.debug("Skipping memory extraction on recall-only query turn.")
+            return []
+
         prompt = TINA_MEMORY_EXTRACTION_FRAMING
         if headings:
             prompt += (
@@ -681,7 +836,7 @@ class TinaMemoryExtractor:
             if secrets:
                 content = redact_secrets(content, secrets)
             safe_results.append(ExtractionResult(content=content, metadata=entry.metadata))
-        return safe_results
+        return self._filter_redundant_candidates(safe_results, by_slug)
 
 
 def _extract_injection_query(ctx: InjectionQueryContext) -> Optional[str]:

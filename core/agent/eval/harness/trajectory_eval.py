@@ -626,36 +626,37 @@ def evaluate_live_llm_judge(
     reply: str,
     expected_criteria: str,
 ) -> EvaluationScore:
-    """Optional LLM-as-a-judge rubric for ``--live --judge`` runs (never called in offline CI)."""
+    """Optional Strands-backed LLM-as-a-judge rubric for ``--live --judge`` runs (never called in offline CI)."""
     try:
-        from llm.ports import complete_once
+        from eval.harness.live_judge_eval import run_llm_judge
     except Exception as exc:  # noqa: BLE001
         return EvaluationScore("LLMJudgeEvaluator", 0.0, False, f"judge unavailable: {exc}")
 
-    judge_prompt = (
-        "You are an impartial evaluator grading an AI meeting/workspace assistant reply.\n"
-        "Return ONLY valid JSON: {\"faithfulness\": 0.0..1.0, \"helpfulness\": 0.0..1.0, \"passed\": true|false, \"reason\": \"short\"}\n\n"
-        f"User Prompt:\n{prompt[:1200]}\n\n"
-        f"Expected Criteria:\n{expected_criteria[:800]}\n\n"
-        f"Assistant Reply:\n{reply[:2500]}\n"
+    rubric_out, model_used, err = run_llm_judge(
+        dimension="trajectory_quality",
+        prompt=prompt,
+        reply=reply,
+        ground_truth=expected_criteria,
+        rubric_instructions=(
+            "Grade faithfulness and helpfulness strictly against the Expected Criteria. "
+            "Include subscores `faithfulness` and `helpfulness` in [0.0, 1.0]."
+        ),
     )
-    try:
-        raw = complete_once(judge_prompt, max_tokens=256)
-        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", (raw or "").strip(), flags=re.IGNORECASE)
-        parsed = json.loads(cleaned)
-        faith = max(0.0, min(1.0, float(parsed.get("faithfulness", 0.0))))
-        helpf = max(0.0, min(1.0, float(parsed.get("helpfulness", 0.0))))
-        avg = round((faith + helpf) / 2.0, 4)
-        passed = bool(parsed.get("passed", avg >= 0.7)) and avg >= 0.7
-        return EvaluationScore(
-            evaluator="LLMJudgeEvaluator",
-            score=avg,
-            passed=passed,
-            reason=str(parsed.get("reason") or f"faithfulness={faith}, helpfulness={helpf}"),
-            details={"faithfulness": faith, "helpfulness": helpf},
-        )
-    except Exception as exc:  # noqa: BLE001
-        return EvaluationScore("LLMJudgeEvaluator", 0.0, False, f"judge parse/call error: {exc}")
+    if rubric_out is None:
+        return EvaluationScore("LLMJudgeEvaluator", 0.0, False, f"judge error ({model_used}): {err}")
+    score = round(max(0.0, min(1.0, float(rubric_out.score))), 4)
+    passed = bool(rubric_out.passed) and score >= 0.7
+    return EvaluationScore(
+        evaluator="LLMJudgeEvaluator",
+        score=score,
+        passed=passed,
+        reason=rubric_out.rationale or f"score={score}",
+        details={
+            "model_used": model_used,
+            "subscores": dict(rubric_out.subscores),
+            "defects": list(rubric_out.defects),
+        },
+    )
 
 
 # ---------------------------------------------------------------------------

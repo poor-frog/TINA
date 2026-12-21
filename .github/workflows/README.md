@@ -32,3 +32,10 @@ after that job succeeds.
 
 The build uses a tracked source export that excludes dotenv files. The dashboard
 uses the Compose gateway address `http://gateway:8000` as its build argument.
+
+`strands-live-eval.yml` runs the nightly (`02:00 UTC` / `09:00 Asia/Ho_Chi_Minh`)
+and manual pre-release (`workflow_dispatch`) Strands Live LLM-as-a-Judge quality
+benchmark against real production models (`gemini-3.1-flash-lite` and AWS Bedrock
+Sonnet) over isolated ephemeral workspaces, publishing JSON/Markdown scorecards to
+the step summary and workflow artifacts across 4 dimensions: Vietnamese quality,
+citation faithfulness, long-term memory cleanliness, and OpenUI Lang validity.

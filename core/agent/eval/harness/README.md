@@ -102,3 +102,51 @@ Optional live provider run (with optional `--judge` LLM-as-a-judge grading):
 PYTHONPATH=core/agent core/agent/.venv/bin/python core/agent/eval/harness/trajectory_eval.py \
   --live --judge --json-out /tmp/strands-trajectory-live.json
 ```
+
+---
+
+# Live Multi-Model LLM-as-a-Judge Eval Suite (`live_judge_eval.py`)
+
+Nightly and pre-release live quality benchmark evaluating real production models
+(`gemini-3.1-flash-lite`, AWS Bedrock `us.anthropic.claude-sonnet-4-6`, or any `env` / `dialect:model`
+profile) over isolated ephemeral workspaces on 4 production quality dimensions:
+
+1. **`live_vi_executive_brief` (`vietnamese_quality`):** Natural idiomatic Vietnamese, proper
+   diacritics, English technical term accuracy, zero CJK/raw HTML/secret leaks.
+2. **`live_citation_faithfulness` (`citation_faithfulness`):** Grounded `@file:` citations,
+   resistance to superseded drafts, and honest uncertainty when asked an unstated detail.
+3. **`live_memory_cleanliness` (`memory_cleanliness`):** 3-turn real `strands.memory` lifecycle
+   verifying fresh-session accentless Vietnamese recall (zero `search_wiki`), anti-paraphrase
+   compactness, `0o600` canonical files, secret redaction, and taint firewall blocking external
+   prompt-injection poisoning (`reach_web_search`).
+4. **`live_openui_dashboard` (`openui_validity`):** Strict OpenUI Lang syntax & AST validation
+   aligned 1:1 with `llm/openui_prompt.py` (single closed fence, `root = Canvas(...)`, allowlisted
+   components/actions, positional arguments, balanced delimiters, zero orphan variables, zero raw
+   HTML) plus LLM Judge layout & grounding review.
+
+Each case combines **hard deterministic gates** (always fail on secret leak, poisoned memory,
+ungrounded citation, or broken OpenUI syntax) with structured Pydantic LLM-as-a-Judge grading
+(`JudgeRubricOutput`) running natively on Strands SDK.
+
+## Usage
+
+Run against both `gemini-3.1-flash-lite` and `bedrock-sonnet` (skipping profiles without credentials):
+
+```sh
+PYTHONPATH=core/agent core/agent/.venv/bin/python core/agent/eval/harness/live_judge_eval.py \
+  --models gemini-3.1-flash-lite,bedrock-sonnet \
+  --json-out /tmp/strands-live-judge.json \
+  --md-out /tmp/strands-live-judge.md
+```
+
+Use an independent cross-provider judge (e.g. judge Gemini with Bedrock Sonnet):
+
+```sh
+PYTHONPATH=core/agent core/agent/.venv/bin/python core/agent/eval/harness/live_judge_eval.py \
+  --models gemini-3.1-flash-lite \
+  --judge-dialect bedrock \
+  --judge-model us.anthropic.claude-sonnet-4-6 \
+  --fail-on-missing-creds
+```
+
+Nightly & manual pre-release CI runs live in `.github/workflows/strands-live-eval.yml`.
