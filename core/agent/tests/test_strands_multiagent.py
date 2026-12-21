@@ -1478,3 +1478,129 @@ def test_council_swarm_auto_relays_missing_roles_when_model_skips_handoff(
     assert handoffs_b[1]["args"]["to"] == ["critic_agent"]
 
 
+def test_council_swarm_recovers_via_relay_when_specialist_hits_max_tokens(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """When architect_agent or product_agent hits MaxTokensReachedException (e.g. gemini-2.5-flash
+    thinking budget), /council MUST auto-relay remaining roles instead of failing with an empty reply."""
+    ws = _make_workspace(tmp_path)
+    _setup_env(monkeypatch, ws, multiagent="auto", with_reach=False)
+
+    # Subcase A: architect_agent hits max_tokens with zero text -> auto-relay product_agent -> critic_agent
+    roles_a: list[str] = []
+
+    def _route_arch_max_tokens(call: dict[str, Any]) -> list[Any]:
+        sys_txt = call["system_text"]
+        if "You are `architect_agent`" in sys_txt:
+            roles_a.append("architect")
+            return [
+                StepComplete(stop_reason="max_tokens", usage=Usage(input_tokens=80, output_tokens=1500)),
+            ]
+        if "You are `product_agent`" in sys_txt:
+            roles_a.append("product")
+            assert "handoff_to_agent" not in call["tool_names"]
+            joined = " ".join(m.text for m in call["messages"])
+            assert "MaxTokensReachedException" not in joined
+            return [
+                TextDelta(text="Product brief: prioritize modular monolith for 10 engineers."),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=90, output_tokens=20)),
+            ]
+        if "You are `critic_agent`" in sys_txt:
+            roles_a.append("critic")
+            assert "handoff_to_agent" not in call["tool_names"]
+            joined = " ".join(m.text for m in call["messages"])
+            assert "modular monolith" in joined
+            return [
+                TextDelta(text="Final Verdict: Choose a modular monolith now and split only proven bottlenecks."),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=110, output_tokens=25)),
+            ]
+        raise AssertionError(f"Unexpected council role prompt: {sys_txt[:100]}")
+
+    h_a = StrandsWorkspaceHarness(transport_factory=lambda _cfg: _DispatchTransport(_route_arch_max_tokens))
+    h_a.prepare(ws, chat_root=ws)
+    ev_a = list(h_a.run_turn(ws, "/council Monolith vs Microservices for 10 engineers?", allowed_tools=_FULL_TOOLS))
+    assert ev_a[-1]["type"] == "done" and ev_a[-1]["ok"] is True
+    assert roles_a == ["architect", "product", "critic"]
+    assert "Choose a modular monolith now" in ev_a[-1]["reply"]
+    assert "handoff limit" not in ev_a[-1]["reply"].lower()
+    assert "stopped early" not in ev_a[-1]["reply"].lower()
+    tc_ids_a = {e["callId"] for e in ev_a if e["type"] == "tool-call"}
+    tr_ids_a = {e["callId"] for e in ev_a if e["type"] == "tool-result"}
+    assert tc_ids_a == tr_ids_a
+
+    # Subcase B: product_agent streams partial text then hits max_tokens -> preserves brief and relays to critic_agent
+    roles_b: list[str] = []
+    arch_step = {"n": 0}
+
+    def _route_prod_max_tokens(call: dict[str, Any]) -> list[Any]:
+        sys_txt = call["system_text"]
+        if "You are `architect_agent`" in sys_txt:
+            arch_step["n"] += 1
+            if arch_step["n"] == 1:
+                roles_b.append("architect")
+                return [
+                    ToolCallComplete(call=ToolCallPart(
+                        call_id="mt_handoff_p",
+                        name="handoff_to_agent",
+                        arguments={"agent_name": "product_agent", "message": "Arch brief: single Postgres cluster."},
+                    )),
+                    StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=50, output_tokens=15)),
+                ]
+            return [
+                TextDelta(text="Arch brief: single Postgres cluster."),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=50, output_tokens=10)),
+            ]
+        if "You are `product_agent`" in sys_txt:
+            roles_b.append("product")
+            return [
+                TextDelta(text="Product partial: faster shipping beats premature sharding"),
+                StepComplete(stop_reason="max_tokens", usage=Usage(input_tokens=70, output_tokens=1500)),
+            ]
+        if "You are `critic_agent`" in sys_txt:
+            roles_b.append("critic")
+            joined = " ".join(m.text for m in call["messages"])
+            assert "faster shipping beats premature sharding" in joined
+            return [
+                TextDelta(text="Final Verdict: Keep a single Postgres cluster until read replicas saturate."),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=95, output_tokens=20)),
+            ]
+        raise AssertionError(f"Unexpected council role prompt: {sys_txt[:100]}")
+
+    h_b = StrandsWorkspaceHarness(transport_factory=lambda _cfg: _DispatchTransport(_route_prod_max_tokens))
+    h_b.prepare(ws, chat_root=ws)
+    ev_b = list(h_b.run_turn(ws, "/council Single Postgres vs sharding?", allowed_tools=_FULL_TOOLS))
+    assert ev_b[-1]["type"] == "done" and ev_b[-1]["ok"] is True
+    assert roles_b == ["architect", "product", "critic"]
+    assert "Keep a single Postgres cluster" in ev_b[-1]["reply"]
+    assert "handoff limit" not in ev_b[-1]["reply"].lower()
+
+    # Subcase C: critic_agent streams partial verdict then hits max_tokens -> preserves partial reply with truncation note
+    def _route_critic_max_tokens(call: dict[str, Any]) -> list[Any]:
+        sys_txt = call["system_text"]
+        if "You are `architect_agent`" in sys_txt:
+            return [
+                TextDelta(text="Arch brief: keep deployment lean."),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=40, output_tokens=10)),
+            ]
+        if "You are `product_agent`" in sys_txt:
+            return [
+                TextDelta(text="Product brief: optimize time-to-market."),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=50, output_tokens=10)),
+            ]
+        if "You are `critic_agent`" in sys_txt:
+            return [
+                TextDelta(text="Partial Critic Verdict: Ship lean v1 first"),
+                StepComplete(stop_reason="max_tokens", usage=Usage(input_tokens=80, output_tokens=8192)),
+            ]
+        raise AssertionError(f"Unexpected council role prompt: {sys_txt[:100]}")
+
+    h_c = StrandsWorkspaceHarness(transport_factory=lambda _cfg: _DispatchTransport(_route_critic_max_tokens))
+    h_c.prepare(ws, chat_root=ws)
+    ev_c = list(h_c.run_turn(ws, "/council Lean v1 vs full platform?", allowed_tools=_FULL_TOOLS))
+    assert ev_c[-1]["type"] == "done" and ev_c[-1]["ok"] is True
+    assert "Partial Critic Verdict: Ship lean v1 first" in ev_c[-1]["reply"]
+    assert "max output token limit" in ev_c[-1]["reply"].lower()
+
+
+

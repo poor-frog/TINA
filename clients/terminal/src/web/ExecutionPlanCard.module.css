@@ -1,133 +1,249 @@
-.card {
-  margin-bottom: 8px;
-  border-radius: 11px;
-  border: 1px solid var(--tw-line);
-  background: rgba(255, 255, 255, 0.025);
-  overflow: hidden;
-  transition: border-color 180ms ease;
-}
+/* ExecutionPlanCard — Claude-quiet collapsible progress container crafted with Beautiful UI
+ * primitives (3×3 Pixel-Grid live indicator, vertical hairline trace rail, subtle role tones). */
 
-.streaming {
-  border-color: rgba(145, 215, 190, 0.28);
+.root {
+  display: flex;
+  flex-direction: column;
+  margin-bottom: 6px;
+  max-width: 100%;
 }
 
 .compact {
-  margin-bottom: 6px;
+  margin-bottom: 4px;
 }
 
-.header {
-  display: flex;
+/* ── Claude-style borderless quiet trigger ─────────────────────────────────── */
+.trigger {
+  display: inline-flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  padding: 7px 10px;
-  border: none;
+  gap: 10px;
+  align-self: flex-start;
+  max-width: 100%;
+  min-height: 28px;
+  margin-left: -6px;
+  padding: 3px 8px 3px 6px;
+  border: 1px solid transparent;
+  border-radius: 8px;
   background: transparent;
-  color: var(--tw-text);
+  color: var(--tw-text-2);
   font-size: 12.5px;
-  cursor: pointer;
+  line-height: 1.35;
   text-align: left;
-  transition: background 120ms ease;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 
-.header:hover {
-  background: rgba(255, 255, 255, 0.03);
+.trigger:hover {
+  background: rgba(255, 255, 255, 0.045);
+  color: var(--tw-text);
 }
 
-.header:focus-visible {
+.trigger:focus-visible {
   outline: 2px solid var(--tw-mint-bright);
-  outline-offset: -2px;
+  outline-offset: 1px;
 }
 
-.headerLeft {
+.streaming .trigger {
+  margin-left: 0;
+  padding: 4px 10px 4px 8px;
+  border-color: rgba(145, 215, 190, 0.24);
+  background: rgba(23, 107, 91, 0.11);
+  color: var(--tw-text);
+}
+
+.isOpen:not(.streaming) .trigger {
+  background: rgba(255, 255, 255, 0.035);
+  color: var(--tw-text);
+}
+
+.triggerLeft {
   display: inline-flex;
   align-items: center;
   gap: 7px;
   min-width: 0;
 }
 
-.cmdBadge {
-  padding: 1px 6px;
-  border-radius: 5px;
+.leadMark {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.leadMarkLive {
+  color: var(--tw-mint-bright);
+}
+
+.leadMarkDone {
   background: rgba(23, 107, 91, 0.24);
   color: var(--tw-mint-bright);
-  font-family: var(--mono, ui-monospace, monospace);
-  font-size: 11px;
-  font-weight: 600;
+}
+
+.leadMarkErr {
+  background: rgba(240, 141, 144, 0.16);
+  color: var(--tw-danger);
+}
+
+.leadMarkMuted {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--tw-text-4);
+}
+
+.leadDot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+/* Beautiful UI 3×3 Pixel-Grid live indicator */
+.pixelGrid {
+  display: block;
+  width: 12px;
+  height: 12px;
+  fill: currentColor;
+}
+
+.pixelCell {
+  opacity: 0.24;
+  animation: planPixelWave 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@keyframes planPixelWave {
+  0%,
+  100% {
+    opacity: 0.2;
+  }
+  42% {
+    opacity: 1;
+  }
+  75% {
+    opacity: 0.32;
+  }
+}
+
+.cmdBadge {
   flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  color: var(--tw-text-3);
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 10.5px;
+  font-weight: 550;
+  letter-spacing: -0.01em;
+}
+
+.streaming .cmdBadge {
+  background: rgba(23, 107, 91, 0.24);
+  border-color: rgba(145, 215, 190, 0.22);
+  color: var(--tw-mint-bright);
 }
 
 .title {
   font-weight: 500;
-  color: var(--tw-text);
+  color: var(--tw-text-2);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.headerRight {
+.trigger:hover .title,
+.isOpen .title {
+  color: var(--tw-text);
+}
+
+.titleShimmer {
+  background: linear-gradient(100deg, var(--tw-text-3) 0 36%, var(--tw-text) 50%, var(--tw-text-3) 64% 100%);
+  background-size: 260% 100%;
+  background-position: 100% 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: planShimmer 1.9s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+
+@keyframes planShimmer {
+  to {
+    background-position: 0 0;
+  }
+}
+
+.triggerMeta {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  color: var(--tw-text-3);
+  gap: 5px;
   flex-shrink: 0;
+  color: var(--tw-text-4);
 }
 
-.elapsed {
+.metaNum {
   font-family: var(--mono, ui-monospace, monospace);
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.streaming .metaNum {
   color: var(--tw-mint-bright);
-  font-variant-numeric: tabular-nums;
 }
 
-.elapsedDone {
-  color: var(--tw-text-3);
-}
-
-.progressText {
-  font-family: var(--mono, ui-monospace, monospace);
+.metaSep {
+  opacity: 0.45;
   font-size: 11px;
-  font-variant-numeric: tabular-nums;
 }
 
 .chevron {
   display: inline-flex;
-  transition: transform 140ms ease;
+  margin-left: 1px;
+  color: var(--tw-text-4);
+  transition: transform 160ms cubic-bezier(0.23, 1, 0.32, 1), color 140ms ease;
 }
 
 .chevronOpen {
   transform: rotate(180deg);
+  color: var(--tw-text-2);
 }
 
-.barTrack {
-  height: 2px;
-  overflow: hidden;
-  background: rgba(255, 255, 255, 0.06);
+/* ── Expanded Vertical Trace Rail (Claude vertical line + Beautiful UI Task Rows) ── */
+.drawer {
+  margin: 4px 0 2px 7px;
+  padding: 2px 0 2px 15px;
+  border-left: 1.5px solid rgba(255, 255, 255, 0.09);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  animation: planDrawerIn 180ms cubic-bezier(0.23, 1, 0.32, 1) both;
 }
 
-.barFill {
-  width: 100%;
-  height: 100%;
-  background: var(--tw-mint-bright);
-  transition: transform 220ms cubic-bezier(0.23, 1, 0.32, 1);
+.streaming .drawer {
+  margin-left: 15px;
+  border-left-color: rgba(145, 215, 190, 0.28);
 }
 
-.barFillLive {
-  background: linear-gradient(90deg, rgba(23, 107, 91, 0.85), var(--tw-mint-bright), rgba(23, 107, 91, 0.85));
-  background-size: 200% 100%;
-  animation: planBarSweep 1.6s linear infinite;
+@keyframes planDrawerIn {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
-/* Multi-Agent specialist handoff rail */
 .roster {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 5px;
-  padding: 6px 10px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.055);
-  background: rgba(255, 255, 255, 0.015);
+  gap: 4px 6px;
+  padding: 2px 0 4px;
 }
 
 .rosterNode {
@@ -136,38 +252,30 @@
   gap: 5px;
 }
 
-.rosterPill {
+.rosterChip {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 22px;
-  padding: 0 8px 0 6px;
-  border-radius: 999px;
+  gap: 4px;
+  height: 21px;
+  padding: 0 7px 0 6px;
+  border-radius: 6px;
   border: 1px solid rgba(255, 255, 255, 0.08);
-  background: rgba(255, 255, 255, 0.03);
+  background: rgba(255, 255, 255, 0.028);
   color: var(--tw-text-3);
   font-size: 11px;
   font-weight: 500;
-  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 
-.rosterPill[data-status="done"] {
-  border-color: rgba(145, 215, 190, 0.22);
-  background: rgba(23, 107, 91, 0.14);
+.rosterChip[data-status="done"] {
+  border-color: rgba(145, 215, 190, 0.2);
+  background: rgba(23, 107, 91, 0.12);
   color: var(--tw-mint-bright);
 }
 
-.rosterPill[data-status="running"] {
-  border-color: rgba(145, 215, 190, 0.45);
-  background: rgba(23, 107, 91, 0.24);
+.rosterChip[data-status="running"] {
+  border-color: rgba(145, 215, 190, 0.42);
+  background: rgba(23, 107, 91, 0.22);
   color: #ffffff;
-  box-shadow: 0 0 0 2px rgba(145, 215, 190, 0.12);
-}
-
-.rosterPill[data-status="error"] {
-  border-color: rgba(239, 68, 68, 0.35);
-  background: rgba(239, 68, 68, 0.14);
-  color: #fca5a5;
 }
 
 .rosterIcon {
@@ -177,88 +285,79 @@
 }
 
 .rosterSep {
-  font-size: 10.5px;
+  font-size: 10px;
   color: var(--tw-text-4);
-  opacity: 0.7;
+  opacity: 0.6;
 }
 
+.rail {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 3px 6px 3px 2px;
+  border-radius: 7px;
+  transition: background 120ms ease;
+}
+
+.row:hover {
+  background: rgba(255, 255, 255, 0.028);
+}
+
+.nodeCol {
+  flex: none;
+  padding-top: 2px;
+}
+
+.nodeDot {
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--tw-text-4);
+}
+
+.row[data-status="done"] .nodeDot {
+  background: rgba(23, 107, 91, 0.22);
+  color: var(--tw-mint-bright);
+}
+
+.row[data-status="running"] .nodeDot {
+  background: rgba(145, 215, 190, 0.14);
+}
+
+.row[data-status="error"] .nodeDot {
+  background: rgba(239, 68, 68, 0.18);
+  color: #fca5a5;
+}
+
+.pendingDot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.65;
+}
+
+.spinner,
 .spinnerSm {
   width: 9px;
   height: 9px;
   border-radius: 999px;
   border: 1.5px solid rgba(145, 215, 190, 0.35);
-  border-top-color: var(--tw-mint-bright);
-  animation: planSpin 750ms linear infinite;
-}
-
-.list {
-  list-style: none;
-  margin: 0;
-  padding: 7px 10px 9px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.item {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--tw-text-2);
-}
-
-.item[data-status="done"] {
-  color: var(--tw-text);
-}
-
-.item[data-status="pending"] {
-  color: var(--tw-text-3);
-}
-
-.item[data-status="error"] {
-  color: #fca5a5;
-}
-
-.marker {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-  border-radius: 999px;
-  font-size: 10px;
-  font-weight: 700;
-  flex-shrink: 0;
-}
-
-.item[data-status="done"] .marker {
-  background: rgba(23, 107, 91, 0.28);
-  color: var(--tw-mint-bright);
-}
-
-.item[data-status="running"] .marker {
-  background: rgba(145, 215, 190, 0.14);
-}
-
-.item[data-status="error"] .marker {
-  background: rgba(239, 68, 68, 0.2);
-  color: #fca5a5;
-}
-
-.dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--tw-text-3);
-  opacity: 0.55;
-}
-
-.spinner {
-  width: 10px;
-  height: 10px;
-  border-radius: 999px;
-  border: 1.5px solid rgba(145, 215, 190, 0.3);
   border-top-color: var(--tw-mint-bright);
   animation: planSpin 750ms linear infinite;
 }
@@ -269,29 +368,144 @@
   }
 }
 
-@keyframes planBarSweep {
-  from {
-    background-position: 200% 0;
-  }
-  to {
-    background-position: -200% 0;
-  }
+.rowBody {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rowBtn {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.rowBtn:focus-visible {
+  outline: 2px solid var(--tw-mint-bright);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.rowStatic {
+  display: block;
+}
+
+.rowHead {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-height: 20px;
+}
+
+/* Subtle role-coded pill (Beautiful UI Task Row tag — appears ONCE per row, zero repetition) */
+.roleTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1.4;
+  flex-shrink: 0;
+  background: rgba(255, 255, 255, 0.055);
+  color: var(--tw-text-2);
+}
+
+.roleTag[data-tone="architect"] {
+  background: rgba(56, 189, 248, 0.12);
+  color: #7dd3fc;
+}
+
+.roleTag[data-tone="product"] {
+  background: rgba(52, 211, 153, 0.12);
+  color: var(--tw-mint-bright);
+}
+
+.roleTag[data-tone="critic"] {
+  background: rgba(251, 191, 36, 0.12);
+  color: #fcd34d;
+}
+
+.roleTag[data-tone="research"] {
+  background: rgba(167, 139, 250, 0.13);
+  color: #c4b5fd;
 }
 
 .stepLabel {
-  flex: 1;
+  flex: 1 1 auto;
   min-width: 0;
-  line-height: 1.4;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--tw-text-2);
 }
 
-.stepAgent {
-  flex: none;
-  padding: 1px 6px;
-  border-radius: 5px;
-  background: rgba(255, 255, 255, 0.045);
-  color: var(--tw-text-4);
-  font-size: 10.5px;
+.row[data-status="done"] .stepLabel {
+  color: var(--tw-text-2);
+}
+
+.row[data-status="running"] .stepLabel {
+  color: var(--tw-text);
   font-weight: 500;
+}
+
+.row[data-status="pending"] .stepLabel {
+  color: var(--tw-text-4);
+}
+
+.row[data-status="error"] .stepLabel {
+  color: #fca5a5;
+}
+
+.rowChevron {
+  display: inline-flex;
+  color: var(--tw-text-4);
+  margin-left: auto;
+  transition: transform 150ms ease, color 120ms ease;
+}
+
+.rowChevronOpen {
+  transform: rotate(90deg);
+  color: var(--tw-text-2);
+}
+
+.stepDetail {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--tw-text-3);
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.stepDetailFull {
+  display: block;
+  -webkit-line-clamp: unset;
+  padding: 5px 8px;
+  margin-top: 3px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  color: var(--tw-text-2);
+}
+
+.nestedActivity {
+  margin-top: 2px;
+  padding-top: 6px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.075);
+}
+
+.collapsedWebTrail {
+  margin-top: 4px;
+  padding-left: 2px;
 }
 
 .srOnly {
@@ -306,95 +520,150 @@
   border: 0;
 }
 
-:global(html[data-theme="light"]) .card {
-  background: rgba(15, 23, 42, 0.02);
+/* ── Light theme parity ───────────────────────────────────────────────────── */
+:global(html[data-theme="light"]) .trigger {
+  color: #475569;
 }
 
-:global(html[data-theme="light"]) .header:hover {
-  background: rgba(15, 23, 42, 0.035);
+:global(html[data-theme="light"]) .trigger:hover,
+:global(html[data-theme="light"]) .isOpen:not(.streaming) .trigger {
+  background: rgba(15, 23, 42, 0.045);
+  color: #0f172a;
 }
 
-:global(html[data-theme="light"]) .header:focus-visible {
-  outline-color: #0f4c40;
+:global(html[data-theme="light"]) .streaming .trigger {
+  border-color: rgba(23, 107, 91, 0.25);
+  background: rgba(23, 107, 91, 0.08);
+  color: #0f4c41;
 }
 
-:global(html[data-theme="light"]) .cmdBadge {
-  background: rgba(23, 107, 91, 0.12);
+:global(html[data-theme="light"]) .leadMarkLive {
+  color: #176b5b;
+}
+
+:global(html[data-theme="light"]) .leadMarkDone,
+:global(html[data-theme="light"]) .row[data-status="done"] .nodeDot {
+  background: rgba(23, 107, 91, 0.13);
   color: #0f5a4b;
 }
 
-:global(html[data-theme="light"]) .rosterPill[data-status="done"] {
-  background: rgba(23, 107, 91, 0.11);
+:global(html[data-theme="light"]) .leadMarkErr,
+:global(html[data-theme="light"]) .row[data-status="error"] .nodeDot {
+  background: rgba(220, 38, 38, 0.12);
+  color: #b91c1c;
+}
+
+:global(html[data-theme="light"]) .cmdBadge {
+  background: rgba(15, 23, 42, 0.05);
+  border-color: rgba(15, 23, 42, 0.08);
+  color: #475569;
+}
+
+:global(html[data-theme="light"]) .streaming .cmdBadge {
+  background: rgba(23, 107, 91, 0.12);
   border-color: rgba(23, 107, 91, 0.24);
   color: #0f5a4b;
 }
 
-:global(html[data-theme="light"]) .rosterPill[data-status="running"] {
-  background: rgba(23, 107, 91, 0.18);
-  border-color: rgba(23, 107, 91, 0.42);
-  color: #093b31;
+:global(html[data-theme="light"]) .drawer {
+  border-left-color: rgba(15, 23, 42, 0.11);
 }
 
-:global(html[data-theme="light"]) .elapsed {
+:global(html[data-theme="light"]) .streaming .drawer {
+  border-left-color: rgba(23, 107, 91, 0.34);
+}
+
+:global(html[data-theme="light"]) .row:hover {
+  background: rgba(15, 23, 42, 0.035);
+}
+
+:global(html[data-theme="light"]) .roleTag {
+  background: rgba(15, 23, 42, 0.055);
+  color: #334155;
+}
+
+:global(html[data-theme="light"]) .roleTag[data-tone="architect"] {
+  background: rgba(2, 132, 199, 0.1);
+  color: #0369a1;
+}
+
+:global(html[data-theme="light"]) .roleTag[data-tone="product"] {
+  background: rgba(23, 107, 91, 0.11);
   color: #0f5a4b;
 }
 
-:global(html[data-theme="light"]) .roster {
-  border-bottom-color: rgba(15, 23, 42, 0.07);
-  background: rgba(15, 23, 42, 0.015);
+:global(html[data-theme="light"]) .roleTag[data-tone="critic"] {
+  background: rgba(217, 119, 6, 0.11);
+  color: #9a5b04;
 }
 
-:global(html[data-theme="light"]) .rosterPill {
+:global(html[data-theme="light"]) .roleTag[data-tone="research"] {
+  background: rgba(124, 58, 237, 0.1);
+  color: #6d28d9;
+}
+
+:global(html[data-theme="light"]) .stepDetailFull {
+  background: rgba(15, 23, 42, 0.03);
+  border-color: rgba(15, 23, 42, 0.08);
+  color: #334155;
+}
+
+:global(html[data-theme="light"]) .nestedActivity {
+  border-top-color: rgba(15, 23, 42, 0.09);
+}
+
+:global(html[data-theme="light"]) .rosterChip {
   border-color: rgba(15, 23, 42, 0.1);
   background: #ffffff;
   color: #475569;
 }
 
-:global(html[data-theme="light"]) .stepAgent {
-  background: rgba(15, 23, 42, 0.05);
-  color: #64748b;
-}
-
-:global(html[data-theme="light"]) .barTrack {
-  background: rgba(15, 23, 42, 0.08);
-}
-
-:global(html[data-theme="light"]) .barFill {
-  background: #176b5b;
-}
-
-:global(html[data-theme="light"]) .item[data-status="done"] .marker {
-  background: rgba(23, 107, 91, 0.14);
+:global(html[data-theme="light"]) .rosterChip[data-status="done"] {
+  border-color: rgba(23, 107, 91, 0.24);
+  background: rgba(23, 107, 91, 0.09);
   color: #0f5a4b;
 }
 
-:global(html[data-theme="light"]) .item[data-status="error"] {
-  color: #b91c1c;
+:global(html[data-theme="light"]) .rosterChip[data-status="running"] {
+  border-color: rgba(23, 107, 91, 0.42);
+  background: rgba(23, 107, 91, 0.16);
+  color: #093b31;
 }
 
-:global(html[data-theme="light"]) .item[data-status="error"] .marker {
-  background: rgba(220, 38, 38, 0.14);
-  color: #b91c1c;
+:global(html[data-theme="light"]) .trigger:focus-visible,
+:global(html[data-theme="light"]) .rowBtn:focus-visible {
+  outline-color: #0f4c40;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .header,
+  .trigger,
   .chevron,
-  .barFill,
-  .rosterPill {
+  .row,
+  .rowChevron {
     transition: none;
   }
+  .drawer,
+  .pixelCell,
+  .titleShimmer,
   .spinner,
-  .spinnerSm,
-  .barFillLive {
+  .spinnerSm {
     animation: none;
+  }
+  .pixelCell {
+    opacity: 0.72;
+  }
+  .titleShimmer {
+    background: none;
+    -webkit-text-fill-color: currentColor;
+    color: var(--tw-text);
   }
 }
 
 @media (forced-colors: active) {
-  .card,
+  .trigger,
   .cmdBadge,
-  .marker {
+  .roleTag,
+  .nodeDot {
     border: 1px solid CanvasText;
   }
 }

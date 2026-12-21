@@ -8,7 +8,12 @@ from strands import Agent
 from strands.models import Model
 from strands.multiagent import Status, Swarm
 from strands.types.agent import Limits
-from strands.types.exceptions import EventLoopException, ModelNetworkException, ModelThrottledException
+from strands.types.exceptions import (
+    EventLoopException,
+    MaxTokensReachedException,
+    ModelNetworkException,
+    ModelThrottledException,
+)
 
 from llm.errors import LLMAuthError, LLMError
 from llm.http_client import redact_secrets
@@ -23,6 +28,16 @@ from llm.strands_harness.multiagent.delegation import (
 )
 from llm.strands_harness.multiagent.router import strip_council_prefix
 from llm.strands_harness.tools import build_builtin_strands_tools
+
+
+def _unwrap_node_exception(nres: Any) -> Optional[BaseException]:
+    """Return the underlying exception if a Strands ``NodeResult`` failed with one."""
+    inner = getattr(nres, "result", None)
+    if isinstance(inner, EventLoopException) and isinstance(inner.original_exception, BaseException):
+        return inner.original_exception
+    if isinstance(inner, BaseException):
+        return inner
+    return None
 
 
 async def run_council_swarm(
@@ -223,144 +238,200 @@ async def run_council_swarm(
     critic_streamed_chunks: list[str] = []
     critic_needs_sep = False
     critic_handed_off = False
+    direct_max_tokens_exc: Optional[MaxTokensReachedException] = None
+    direct_max_tokens_nodes: set[str] = set()
 
-    async for ev in swarm.stream_async(question, limits=Limits(turns=18)):
-        if cancel_signal.is_set() or gov.cancelled:
-            raise TurnCancelledError("Council swarm cancelled.")
-        if not isinstance(ev, dict):
-            continue
-        ev_type = ev.get("type")
-        if ev_type == "multiagent_node_start":
-            node_id = str(ev.get("node_id") or "")
-            if node_id:
-                node_seq += 1
-                cid = f"node-{node_id}-{node_seq}"
-                active_node_call_ids[node_id] = cid
-                node_chunks[node_id] = []
-                if node_id == "critic_agent":
-                    critic_handed_off = False
-                    if critic_streamed_chunks:
-                        critic_needs_sep = True
+    try:
+        async for ev in swarm.stream_async(question, limits=Limits(turns=18)):
+            if cancel_signal.is_set() or gov.cancelled:
+                raise TurnCancelledError("Council swarm cancelled.")
+            if not isinstance(ev, dict):
+                continue
+            ev_type = ev.get("type")
+            if ev_type == "multiagent_node_start":
+                node_id = str(ev.get("node_id") or "")
+                if node_id:
+                    node_seq += 1
+                    cid = f"node-{node_id}-{node_seq}"
+                    active_node_call_ids[node_id] = cid
+                    node_chunks[node_id] = []
+                    if node_id == "critic_agent":
+                        critic_handed_off = False
+                        if critic_streamed_chunks:
+                            critic_needs_sep = True
+                    gov.emit_event({
+                        "type": "tool-call",
+                        "tool": f"agent_{node_id}",
+                        "args": {"stage": node_id},
+                        "callId": cid,
+                    })
+            elif ev_type == "multiagent_handoff":
+                handoff_seq += 1
+                from_ids = ev.get("from_node_ids") or []
+                to_ids = ev.get("to_node_ids") or []
+                if "critic_agent" in from_ids:
+                    critic_handed_off = True
+                msg = redact_secrets(str(ev.get("message") or ""), gov.all_secrets)[:200]
+                hid = f"handoff-{handoff_seq}"
                 gov.emit_event({
                     "type": "tool-call",
-                    "tool": f"agent_{node_id}",
-                    "args": {"stage": node_id},
-                    "callId": cid,
+                    "tool": "swarm_handoff",
+                    "args": {"from": list(from_ids), "to": list(to_ids), "message": msg},
+                    "callId": hid,
                 })
-        elif ev_type == "multiagent_handoff":
-            handoff_seq += 1
-            from_ids = ev.get("from_node_ids") or []
-            to_ids = ev.get("to_node_ids") or []
-            if "critic_agent" in from_ids:
-                critic_handed_off = True
-            msg = redact_secrets(str(ev.get("message") or ""), gov.all_secrets)[:200]
-            hid = f"handoff-{handoff_seq}"
-            gov.emit_event({
-                "type": "tool-call",
-                "tool": "swarm_handoff",
-                "args": {"from": list(from_ids), "to": list(to_ids), "message": msg},
-                "callId": hid,
-            })
-            gov.emit_event({
-                "type": "tool-result",
-                "callId": hid,
-                "ok": True,
-                "summary": f"Handed off {','.join(from_ids)} -> {','.join(to_ids)}",
-            })
-        elif ev_type == "multiagent_node_stop":
-            node_id = str(ev.get("node_id") or "")
-            nres = ev.get("node_result")
-            status = getattr(nres, "status", None)
-            ok = status == Status.COMPLETED
-            if ok and node_id:
-                last_completed_node = node_id
-            if node_id:
-                cid = active_node_call_ids.pop(node_id, f"node-{node_id}-{node_seq}")
                 gov.emit_event({
                     "type": "tool-result",
-                    "callId": cid,
-                    "ok": ok,
-                    "summary": f"{node_id} completed" if ok else f"{node_id} ended ({status})",
+                    "callId": hid,
+                    "ok": True,
+                    "summary": f"Handed off {','.join(from_ids)} -> {','.join(to_ids)}",
                 })
-        elif ev_type == "multiagent_node_stream":
-            node_id = str(ev.get("node_id") or "")
-            inner = ev.get("event")
-            if isinstance(inner, dict):
-                if isinstance(inner.get("reasoningText"), str) and inner["reasoningText"]:
-                    on_thinking_delta(inner["reasoningText"])
-                if node_id == "critic_agent" and not critic_handed_off:
-                    msg = inner.get("message")
-                    if isinstance(msg, dict) and msg.get("role") == "assistant":
-                        content = msg.get("content")
-                        if isinstance(content, list) and any(
-                            isinstance(b, dict) and "toolUse" in b for b in content
-                        ):
-                            if critic_streamed_chunks:
-                                critic_needs_sep = True
-                if node_id and isinstance(inner.get("data"), str) and inner["data"]:
-                    delta = inner["data"]
-                    node_chunks.setdefault(node_id, []).append(delta)
+            elif ev_type == "multiagent_node_stop":
+                node_id = str(ev.get("node_id") or "")
+                nres = ev.get("node_result")
+                status = getattr(nres, "status", None)
+                inner_exc = _unwrap_node_exception(nres)
+                ok = status == Status.COMPLETED
+                if ok and node_id:
+                    last_completed_node = node_id
+                if node_id:
+                    cid = active_node_call_ids.pop(node_id, f"node-{node_id}-{node_seq}")
+                    if ok:
+                        stop_summary = f"{node_id} completed"
+                    elif isinstance(inner_exc, MaxTokensReachedException):
+                        stop_summary = f"{node_id} reached output token limit — relaying"
+                    else:
+                        stop_summary = f"{node_id} ended ({status})"
+                    gov.emit_event({
+                        "type": "tool-result",
+                        "callId": cid,
+                        "ok": ok,
+                        "summary": stop_summary,
+                    })
+            elif ev_type == "multiagent_node_stream":
+                node_id = str(ev.get("node_id") or "")
+                inner = ev.get("event")
+                if isinstance(inner, dict):
+                    if isinstance(inner.get("reasoningText"), str) and inner["reasoningText"]:
+                        on_thinking_delta(inner["reasoningText"])
                     if node_id == "critic_agent" and not critic_handed_off:
-                        if critic_needs_sep:
-                            if not "".join(critic_streamed_chunks).endswith("\n") and not delta.startswith("\n"):
-                                critic_streamed_chunks.append("\n\n")
-                                on_final_text_delta("\n\n")
-                            critic_needs_sep = False
-                        critic_streamed_chunks.append(delta)
-                        on_final_text_delta(delta)
-        elif ev_type == "multiagent_result":
-            swarm_result = ev.get("result")
+                        msg = inner.get("message")
+                        if isinstance(msg, dict) and msg.get("role") == "assistant":
+                            content = msg.get("content")
+                            if isinstance(content, list) and any(
+                                isinstance(b, dict) and "toolUse" in b for b in content
+                            ):
+                                if critic_streamed_chunks:
+                                    critic_needs_sep = True
+                    if node_id and isinstance(inner.get("data"), str) and inner["data"]:
+                        delta = inner["data"]
+                        node_chunks.setdefault(node_id, []).append(delta)
+                        if node_id == "critic_agent" and not critic_handed_off:
+                            if critic_needs_sep:
+                                if not "".join(critic_streamed_chunks).endswith("\n") and not delta.startswith("\n"):
+                                    critic_streamed_chunks.append("\n\n")
+                                    on_final_text_delta("\n\n")
+                                critic_needs_sep = False
+                            critic_streamed_chunks.append(delta)
+                            on_final_text_delta(delta)
+            elif ev_type == "multiagent_result":
+                swarm_result = ev.get("result")
+    except (MaxTokensReachedException, EventLoopException) as exc:
+        orig = exc.original_exception if isinstance(exc, EventLoopException) else exc
+        if isinstance(orig, MaxTokensReachedException):
+            direct_max_tokens_exc = orig
+            for open_nid, open_cid in list(active_node_call_ids.items()):
+                direct_max_tokens_nodes.add(open_nid)
+                active_node_call_ids.pop(open_nid, None)
+                gov.emit_event({
+                    "type": "tool-result",
+                    "callId": open_cid,
+                    "ok": False,
+                    "summary": f"{open_nid} reached output token limit — relaying",
+                })
+        elif isinstance(orig, BaseException):
+            raise orig from None
+        else:
+            raise
 
     if gov.cancelled:
         raise TurnCancelledError("Council swarm cancelled.")
     if cancel_signal.is_set() and gov.remaining_sec() <= 0.0:
         raise TimeoutError("Council swarm exceeded wall-clock deadline.")
 
+    results_map = (getattr(swarm_result, "results", None) or {}) if swarm_result is not None else {}
+    swarm_status = getattr(swarm_result, "status", None) if swarm_result is not None else None
+    max_tokens_nodes: set[str] = set(direct_max_tokens_nodes)
+    other_failed_nodes: set[str] = set()
+    max_tokens_exc: Optional[MaxTokensReachedException] = direct_max_tokens_exc
+
     if swarm_result is not None:
-        for nres in (getattr(swarm_result, "results", None) or {}).values():
-            inner_res = getattr(nres, "result", None)
-            if isinstance(inner_res, EventLoopException) and isinstance(inner_res.original_exception, BaseException):
-                inner_res = inner_res.original_exception
+        for nid, nres in results_map.items():
+            inner_res = _unwrap_node_exception(nres)
             if isinstance(inner_res, (TurnCancelledError, TimeoutError, LLMAuthError, LLMError, ModelThrottledException, ModelNetworkException)):
                 raise inner_res
+            if isinstance(inner_res, MaxTokensReachedException):
+                max_tokens_nodes.add(nid)
+                max_tokens_exc = inner_res
+            elif inner_res is not None or getattr(nres, "status", None) == Status.FAILED:
+                other_failed_nodes.add(nid)
+
+    def _safe_node_text(nid: str) -> str:
+        nres = results_map.get(nid)
+        if nres is not None and getattr(nres, "status", None) != Status.FAILED and _unwrap_node_exception(nres) is None:
+            txt = str(nres).strip()
+            if txt:
+                return txt
+        return "".join(node_chunks.get(nid, [])).strip()
 
     final_reply = ""
     final_node_id = ""
-    results_map = (getattr(swarm_result, "results", None) or {}) if swarm_result is not None else {}
-    swarm_status = getattr(swarm_result, "status", None) if swarm_result is not None else None
     node_outputs: dict[str, str] = {}
     for nid in ("architect_agent", "product_agent", "critic_agent"):
-        raw_node_txt = str(results_map[nid]).strip() if nid in results_map else ""
-        if not raw_node_txt:
-            raw_node_txt = "".join(node_chunks.get(nid, [])).strip()
+        raw_node_txt = _safe_node_text(nid)
         if raw_node_txt:
             node_outputs[nid] = raw_node_txt
     if swarm_result is not None:
         node_history = getattr(swarm_result, "node_history", None) or []
         if node_history:
             final_node_id = getattr(node_history[-1], "node_id", "")
-            if final_node_id and final_node_id in results_map:
-                final_reply = str(results_map[final_node_id]).strip()
-        if not final_reply and last_completed_node and last_completed_node in results_map:
+            if final_node_id:
+                final_reply = _safe_node_text(final_node_id)
+        if not final_reply and last_completed_node:
             final_node_id = last_completed_node
-            final_reply = str(results_map[last_completed_node]).strip()
+            final_reply = _safe_node_text(last_completed_node)
     if not final_reply and last_completed_node:
         final_node_id = last_completed_node
         final_reply = "".join(node_chunks.get(last_completed_node, [])).strip()
+    if not final_node_id and direct_max_tokens_nodes:
+        final_node_id = next(iter(direct_max_tokens_nodes))
+        final_reply = "".join(node_chunks.get(final_node_id, [])).strip()
 
-    # Deterministic 3-role completion guard: lightweight models (e.g., gemini-3.1-flash-lite) occasionally
-    # end an intermediate council turn with prose mentioning the next role instead of calling `handoff_to_agent`,
-    # causing Strands `Swarm` to mark Status.COMPLETED prematurely at role 1 or 2. Relay any missing downstream
-    # council stages cleanly (without `handoff_to_agent` so they cannot loop) while leaving Status.FAILED
-    # repetitive-handoff loop stops untouched.
+    # Deterministic 3-role completion guard:
+    # 1. Lightweight models occasionally end an intermediate council turn with prose instead of calling
+    #    `handoff_to_agent`, causing Strands `Swarm` to mark Status.COMPLETED prematurely at role 1 or 2.
+    # 2. Thinking models (e.g. gemini-2.5-flash) can hit `MaxTokensReachedException` on an intermediate
+    #    node (`architect_agent` / `product_agent`), causing Strands `Swarm` to mark Status.FAILED.
+    # In both cases, auto-relay the missing downstream council stages cleanly (without `handoff_to_agent`
+    # so they cannot loop) while leaving Status.FAILED repetitive-handoff loop stops untouched.
+    failed_due_to_max_tokens = (
+        (swarm_status == Status.FAILED or direct_max_tokens_exc is not None)
+        and bool(max_tokens_nodes)
+        and not other_failed_nodes
+    )
     needs_council_relay = (
-        swarm_status != Status.FAILED
-        and (final_node_id != "critic_agent" or critic_handed_off)
+        (swarm_status != Status.FAILED or failed_due_to_max_tokens)
+        and (
+            final_node_id != "critic_agent"
+            or critic_handed_off
+            or ("critic_agent" in max_tokens_nodes and not final_reply)
+        )
         and not gov.cancelled
         and not cancel_signal.is_set()
         and not gov.budget_exhausted
         and gov.remaining_sec() > 4.0
     )
+    recovered_via_relay = False
+    relay_max_tokens_nodes: set[str] = set()
     if needs_council_relay:
         async def _run_relay_stage(
             *,
@@ -372,7 +443,7 @@ async def run_council_swarm(
             stage_prompt: str,
             stream_to_user: bool,
         ) -> str:
-            nonlocal node_seq, handoff_seq, critic_needs_sep
+            nonlocal node_seq, handoff_seq, critic_needs_sep, max_tokens_exc
             handoff_seq += 1
             hid = f"handoff-{handoff_seq}"
             summary_msg = f"Auto-relay council brief from {prev_role} to {role_name}."
@@ -422,6 +493,7 @@ async def run_council_swarm(
             )
             stage_chunks: list[str] = []
             stage_ok = False
+            stage_hit_max_tokens = False
             if stream_to_user and critic_streamed_chunks:
                 critic_needs_sep = True
             try:
@@ -457,17 +529,36 @@ async def run_council_swarm(
                             critic_streamed_chunks.append(delta)
                             on_final_text_delta(delta)
                 stage_ok = True
+            except MaxTokensReachedException as exc:
+                stage_hit_max_tokens = True
+                max_tokens_exc = exc
+                relay_max_tokens_nodes.add(role_name)
+                stage_ok = bool("".join(stage_chunks).strip())
             except EventLoopException as exc:
                 orig = exc.original_exception
-                if isinstance(orig, BaseException):
+                if isinstance(orig, MaxTokensReachedException):
+                    stage_hit_max_tokens = True
+                    max_tokens_exc = orig
+                    relay_max_tokens_nodes.add(role_name)
+                    stage_ok = bool("".join(stage_chunks).strip())
+                elif isinstance(orig, BaseException):
                     raise orig from None
-                raise
+                else:
+                    raise
             finally:
+                if stage_hit_max_tokens:
+                    stage_summary = (
+                        f"{role_name} reached output token limit (partial brief preserved)"
+                        if stage_ok
+                        else f"{role_name} reached output token limit"
+                    )
+                else:
+                    stage_summary = f"{role_name} completed" if stage_ok else f"{role_name} stopped early"
                 gov.emit_event({
                     "type": "tool-result",
                     "callId": cid,
                     "ok": stage_ok,
-                    "summary": f"{role_name} completed" if stage_ok else f"{role_name} stopped early",
+                    "summary": stage_summary,
                 })
             return "".join(stage_chunks).strip()
 
@@ -481,7 +572,15 @@ async def run_council_swarm(
                     "Keep your counter-analysis concise (at most 6 crisp bullets highlighting business trade-offs and any "
                     "disagreements with `architect_agent`). Your brief will be passed directly to `critic_agent` for final synthesis."
                 )
-                arch_brief = redact_secrets(node_outputs.get("architect_agent") or final_reply, gov.all_secrets)[:4000]
+                arch_raw = node_outputs.get("architect_agent") or (
+                    final_reply if final_node_id == "architect_agent" else ""
+                )
+                if not arch_raw and "architect_agent" in max_tokens_nodes:
+                    arch_raw = (
+                        "(architect_agent reached its output token limit before completing its brief; "
+                        "please cover the key technical and product/business trade-offs concisely.)"
+                    )
+                arch_brief = redact_secrets(arch_raw or "(not provided)", gov.all_secrets)[:4000]
                 prod_prompt = (
                     f"Original council question:\n{question}\n\n"
                     f"=== architect_agent technical brief ===\n{arch_brief}\n\n"
@@ -502,8 +601,18 @@ async def run_council_swarm(
                     final_reply = prod_reply
 
             if gov.remaining_sec() > 4.0 and not gov.budget_exhausted:
-                arch_brief = redact_secrets(node_outputs.get("architect_agent") or "(not provided)", gov.all_secrets)[:4000]
-                prod_brief = redact_secrets(node_outputs.get("product_agent") or "(not provided)", gov.all_secrets)[:4000]
+                arch_raw = node_outputs.get("architect_agent") or (
+                    "(architect_agent reached its output token limit before completing its brief)"
+                    if "architect_agent" in max_tokens_nodes
+                    else "(not provided)"
+                )
+                prod_raw = node_outputs.get("product_agent") or (
+                    "(product_agent reached its output token limit before completing its brief)"
+                    if ("product_agent" in max_tokens_nodes or "product_agent" in relay_max_tokens_nodes)
+                    else "(not provided)"
+                )
+                arch_brief = redact_secrets(arch_raw, gov.all_secrets)[:4000]
+                prod_brief = redact_secrets(prod_raw, gov.all_secrets)[:4000]
                 critic_prompt = (
                     f"Original council question:\n{question}\n\n"
                     f"=== architect_agent (Technical Architect) ===\n{arch_brief}\n\n"
@@ -525,14 +634,24 @@ async def run_council_swarm(
                     final_reply = critic_reply
                     final_node_id = "critic_agent"
                     critic_handed_off = False
+                    recovered_via_relay = True
         except (TurnBudgetExceeded, TimeoutError):
             partial_critic = "".join(critic_streamed_chunks).strip()
             if partial_critic:
                 final_reply = partial_critic
                 final_node_id = "critic_agent"
                 critic_handed_off = False
+                recovered_via_relay = True
 
     if not final_reply:
+        if max_tokens_exc is not None:
+            raise LLMError(
+                "Model đã chạm giới hạn token đầu ra (max_output_tokens) trước khi hoàn tất phân tích /council. "
+                "Hãy thử rút gọn câu hỏi hoặc chuyển sang model có trần output cao hơn."
+                if prefers_vi
+                else "Model reached its max output token limit before completing the /council analysis. "
+                "Try shortening your prompt or switching to a model with a higher output limit."
+            )
         raise RuntimeError(
             "Council swarm không tạo được phản hồi cuối cùng."
             if prefers_vi
@@ -543,7 +662,25 @@ async def run_council_swarm(
         if critic_streamed_chunks:
             on_final_text_delta("\n\n")
         on_final_text_delta(final_reply)
-    if swarm_result is not None and getattr(swarm_result, "status", None) == Status.FAILED:
+
+    critic_truncated_by_max_tokens = (
+        ("critic_agent" in relay_max_tokens_nodes)
+        or ("critic_agent" in max_tokens_nodes and not recovered_via_relay)
+    )
+    if critic_truncated_by_max_tokens:
+        trunc_note = (
+            "\n\n*(Lưu ý: Kết luận cuối bị cắt ngắn do model chạm trần token đầu ra — bạn có thể gửi tiếp để hoàn thiện.)*"
+            if prefers_vi
+            else "\n\n*(Note: The final verdict was truncated because the model hit its max output token limit.)*"
+        )
+        on_final_text_delta(trunc_note)
+        final_reply = final_reply + trunc_note
+    elif (
+        swarm_result is not None
+        and swarm_status == Status.FAILED
+        and not recovered_via_relay
+        and not max_tokens_nodes
+    ):
         early_stop_note = (
             "\n\n*(Lưu ý: Hội đồng phân tích đã dừng sớm do đạt giới hạn luân chuyển chuyên gia.)*"
             if prefers_vi

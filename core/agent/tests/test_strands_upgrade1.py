@@ -898,14 +898,35 @@ def test_p0_p1_p2_retry_timeouts_deadlock_hooks_uisteps_and_swarm_streaming(
         assert dec.retry is False
 
         # P1-1: Native provider builders configure explicit HTTP timeouts (ms for Gemini, sec for Anthropic/OpenAI)
+        # + Gemini thinking models (2.5 / 3) enforce >= 8192 max_output_tokens even under subagent 1500 cap.
         captured_init: dict[str, dict] = {}
         with patch("llm.strands_harness.models.GeminiModel", side_effect=lambda **kw: captured_init.setdefault("gemini", kw) or _FlakyInnerModel()):
             build_strands_model(
-                TransportConfig(dialect="gemini", provider_label="gemini", model="gemini-2.5-flash", api_key="k"),
+                TransportConfig(dialect="gemini", provider_label="gemini", model="gemini-2.5-flash", api_key="k", max_tokens=1500),
                 gov=gov,
                 system_blocks=[],
             )
         assert captured_init["gemini"]["client_args"]["http_options"]["timeout"] == 120_000
+        assert captured_init["gemini"]["params"]["max_output_tokens"] == 8192
+
+        captured_gemini_cases: dict[str, int] = {}
+        for case_name, model_id, req_max in (
+            ("gemini_3_sub", "gemini-3.1-flash-lite", 1500),
+            ("gemini_25_high", "gemini-2.5-pro", 16384),
+            ("gemini_20_non_thinking", "gemini-2.0-flash", 1500),
+        ):
+            with patch(
+                "llm.strands_harness.models.GeminiModel",
+                side_effect=lambda _cn=case_name, **kw: captured_gemini_cases.__setitem__(_cn, kw["params"]["max_output_tokens"]) or _FlakyInnerModel(),
+            ):
+                build_strands_model(
+                    TransportConfig(dialect="gemini", provider_label="gemini", model=model_id, api_key="k", max_tokens=req_max),
+                    gov=gov,
+                    system_blocks=[],
+                )
+        assert captured_gemini_cases["gemini_3_sub"] == 8192
+        assert captured_gemini_cases["gemini_25_high"] == 16384
+        assert captured_gemini_cases["gemini_20_non_thinking"] == 1500
 
         with patch("llm.strands_harness.models.AnthropicModel", side_effect=lambda **kw: captured_init.setdefault("anthropic", kw) or _FlakyInnerModel()):
             build_strands_model(

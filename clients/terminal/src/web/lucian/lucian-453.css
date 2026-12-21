@@ -50,26 +50,61 @@
 
 .u453-ic {
   flex: none;
-  width: 17px;
-  height: 17px;
+  width: 15px;
+  height: 15px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   color: var(--ux-accent);
   transition: color .5s var(--ux-ease);
 }
 
 .u453.is-compact .u453-ic {
-  width: 15px;
-  height: 15px;
+  width: 13px;
+  height: 13px;
 }
 
-.u453-ic svg {
+.u453-grid {
   display: block;
   width: 100%;
   height: 100%;
   fill: currentColor;
 }
 
+.u453-px {
+  opacity: 0.24;
+  animation: u453-px-wave 1.15s cubic-bezier(.4, 0, .2, 1) infinite;
+}
+
+@keyframes u453-px-wave {
+  0%, 100% {
+    opacity: 0.2;
+  }
+  42% {
+    opacity: 1;
+  }
+  75% {
+    opacity: 0.32;
+  }
+}
+
 .u453.is-done .u453-ic {
   color: var(--ux-ink-3);
+}
+
+.u453.is-done .u453-px {
+  animation: none;
+  opacity: 0.65;
+}
+
+.u453-tm {
+  flex: none;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ux-ink-3);
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
 }
 
 .u453-tx {
@@ -220,6 +255,18 @@
   .u453-cv,
   .u453-pn {
     transition: none;
+  }
+  .u453-px,
+  .u453-a {
+    animation: none;
+  }
+  .u453-px {
+    opacity: 0.72;
+  }
+  .u453-a {
+    background: none;
+    -webkit-text-fill-color: currentColor;
+    color: var(--ux-ink-2);
   }
   .u453-ls,
   .u453-ln {

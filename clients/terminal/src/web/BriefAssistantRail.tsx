@@ -5,7 +5,8 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { WebIcon } from "./Icons";
 import { AgentActivitySteps } from "./AgentActivitySteps";
 import { ToolStepGenUiCards } from "./TinaCopilotProvider";
-import { SourcesBar } from "./SourcesBar";
+import { hasValidSources, SourcesBarDrawer, SourcesBarTrigger } from "./SourcesBar";
+import { ResponseStoppedBanner } from "./ResponseStoppedBanner";
 import { LucianThinkingText } from "./lucian/LucianThinkingText";
 import { LucianToolApprovalCard } from "./lucian/LucianToolApprovalCard";
 import { emitWebToast } from "./lucian/webToast";
@@ -86,6 +87,10 @@ export function BriefAssistantRail({
   onApprovalDecision: (approvalId: string, decision: ToolApprovalDecision) => void;
 }) {
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [openSourcesIds, setOpenSourcesIds] = useState<Record<string, boolean>>({});
+  const toggleSourcesFor = (msgId: string) => {
+    setOpenSourcesIds((prev) => ({ ...prev, [msgId]: !prev[msgId] }));
+  };
   const chatBodyRef = useRef<HTMLDivElement>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
   const chatFollowingRef = useRef(true);
@@ -95,6 +100,7 @@ export function BriefAssistantRail({
   useEffect(() => {
     chatFollowingRef.current = true;
     prevMsgCountRef.current = 0;
+    setOpenSourcesIds({});
   }, [meetingId]);
 
   useEffect(() => {
@@ -228,6 +234,10 @@ export function BriefAssistantRail({
               );
             }
 
+            const hasSources = hasValidSources(msg.sources);
+            const sourcesOpen = Boolean(openSourcesIds[msg.id]);
+            const sourcesListId = `brief-sources-${msg.id}`;
+
             return (
               <div key={msg.id} className={`${styles.chatBubble} ${styles.chatBubbleAgent}`}>
                 <div className={styles.bubbleHead}>
@@ -251,6 +261,7 @@ export function BriefAssistantRail({
                     toolSteps={msg.toolSteps}
                     thinking={msg.thinking}
                     thinkingDurationSec={msg.thinkingDurationSec}
+                    sources={msg.sources}
                     streaming={isStreamingThis}
                     hasAnswerText={Boolean(msg.text)}
                     compact
@@ -275,7 +286,6 @@ export function BriefAssistantRail({
                     >
                       {msg.text}
                     </ChatMarkdown>
-                    {msg.sources && msg.sources.length > 0 && <SourcesBar sources={msg.sources} compact />}
                   </div>
                 ) : isStreamingThis &&
                   !msg.error &&
@@ -299,16 +309,22 @@ export function BriefAssistantRail({
                       "Checking past meetings, people & workspace notes",
                     ]}
                   />
-                ) : msg.stopped && !msg.error ? (
-                  <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: "var(--tw-text-3)" }}>
-                    <span>Response stopped.</span>
-                    {!chatBusy && (
-                      <button type="button" className={styles.btnGhost} onClick={retryPrev}>
-                        Retry
-                      </button>
-                    )}
-                  </div>
                 ) : null}
+
+                {!isStreamingThis && msg.stopped && !msg.error && (
+                  <ResponseStoppedBanner
+                    compact
+                    disabled={chatBusy}
+                    canContinue={
+                      !readOnly &&
+                      !busyAction &&
+                      idx === messages.length - 1 &&
+                      Boolean(msg.text.trim())
+                    }
+                    onContinue={() => void onSubmitReply("Continue from where you left off.")}
+                    onRetry={retryPrev}
+                  />
+                )}
 
                 {msg.toolSteps && msg.toolSteps.length > 0 && (() => {
                   let nextUserAnswer: string | undefined;
@@ -366,25 +382,54 @@ export function BriefAssistantRail({
                   </div>
                 )}
 
-                {msg.text && !isStreamingThis && (
-                  <div className={styles.bubbleFooter}>
-                    <button
-                      type="button"
-                      className={styles.bubbleActionBtn}
-                      onClick={() => void copyMessage(msg.id, msg.text)}
-                    >
-                      <WebIcon name={copiedMsgId === msg.id ? "check" : "copy"} size={12} />
-                      <span>{copiedMsgId === msg.id ? "Copied" : "Copy"}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className={styles.bubbleActionBtn}
-                      disabled={chatBusy}
-                      onClick={retryPrev}
-                    >
-                      <WebIcon name="refresh" size={12} />
-                      <span>Retry</span>
-                    </button>
+                {(msg.text || hasSources) && !isStreamingThis && (
+                  <div className={styles.bubbleFooterWrap}>
+                    <div className={styles.bubbleFooter} role="group" aria-label="Response actions">
+                      {msg.text && (
+                        <>
+                          <button
+                            type="button"
+                            className={styles.bubbleActionBtn}
+                            aria-label="Copy response"
+                            onClick={() => void copyMessage(msg.id, msg.text)}
+                          >
+                            <WebIcon name={copiedMsgId === msg.id ? "check" : "copy"} size={12} />
+                            <span>{copiedMsgId === msg.id ? "Copied" : "Copy"}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className={styles.bubbleActionBtn}
+                            aria-label="Retry response"
+                            disabled={chatBusy}
+                            onClick={retryPrev}
+                          >
+                            <WebIcon name="refresh" size={12} />
+                            <span>Retry</span>
+                          </button>
+                        </>
+                      )}
+                      {hasSources && (
+                        <>
+                          {msg.text && <span className={styles.bubbleActionSep} aria-hidden="true" />}
+                          <SourcesBarTrigger
+                            sources={msg.sources}
+                            open={sourcesOpen}
+                            listId={sourcesListId}
+                            inline
+                            compact
+                            onToggle={() => toggleSourcesFor(msg.id)}
+                          />
+                        </>
+                      )}
+                    </div>
+                    {hasSources && (
+                      <SourcesBarDrawer
+                        sources={msg.sources}
+                        open={sourcesOpen}
+                        listId={sourcesListId}
+                        compact
+                      />
+                    )}
                   </div>
                 )}
               </div>

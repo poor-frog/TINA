@@ -9,6 +9,149 @@
   margin-bottom: 6px;
 }
 
+.subtle {
+  gap: 4px;
+  margin-top: -3px;
+  margin-bottom: 4px;
+}
+
+.subtle .trigger {
+  min-height: 20px;
+  padding: 1px 6px 1px 3px;
+  font-size: 11.5px;
+  color: var(--tw-text-4, #7c8594);
+  opacity: 0.86;
+}
+
+.subtle .trigger:hover,
+.subtle .trigger[aria-expanded="true"] {
+  opacity: 1;
+}
+
+/* ── Inline Tool Chips (Beautiful UI compact tool-call pills) ─────────────── */
+.chipRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  padding-left: 2px;
+}
+
+.toolChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 240px;
+  height: 23px;
+  padding: 0 8px 0 6px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--tw-text-3, #9ca3af);
+  font-size: 11.5px;
+  font-weight: 450;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.toolChip:hover {
+  background: rgba(255, 255, 255, 0.065);
+  border-color: rgba(145, 215, 190, 0.3);
+  color: var(--tw-text, #f5f5f7);
+}
+
+.toolChip:focus-visible {
+  outline: 2px solid var(--tw-mint, #91d7be);
+  outline-offset: 1px;
+}
+
+.toolChipRun {
+  border-color: rgba(145, 215, 190, 0.3);
+  background: rgba(23, 107, 91, 0.14);
+  color: var(--tw-mint-bright, #b5e8d1);
+}
+
+.toolChipErr {
+  border-color: rgba(240, 141, 144, 0.32);
+  background: rgba(240, 141, 144, 0.08);
+  color: var(--tw-danger, #f08d90);
+}
+
+.toolChipMore {
+  padding: 0 8px;
+  color: var(--tw-text-4, #7c8594);
+  font-variant-numeric: tabular-nums;
+}
+
+.toolChipIcon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--tw-text-4, #7c8594);
+}
+
+.toolChip:hover .toolChipIcon,
+.toolChipRun .toolChipIcon {
+  color: var(--tw-mint, #91d7be);
+}
+
+.toolChipErr .toolChipIcon {
+  color: var(--tw-danger, #f08d90);
+}
+
+.toolChipSpin {
+  display: block;
+  animation: activityChipSpin 0.85s linear infinite;
+}
+
+.toolChipLabel {
+  flex: none;
+  white-space: nowrap;
+}
+
+.toolChipTarget {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 10.5px;
+  color: var(--tw-text-4, #7c8594);
+}
+
+.toolChip:hover .toolChipTarget {
+  color: var(--tw-text-2, #d1d5db);
+}
+
+:global(html[data-theme="light"]) .toolChip {
+  border-color: rgba(15, 23, 42, 0.1);
+  background: rgba(15, 23, 42, 0.028);
+  color: #475569;
+}
+
+:global(html[data-theme="light"]) .toolChip:hover {
+  background: rgba(23, 107, 91, 0.08);
+  border-color: rgba(23, 107, 91, 0.3);
+  color: #0f172a;
+}
+
+:global(html[data-theme="light"]) .toolChipRun {
+  border-color: rgba(23, 107, 91, 0.28);
+  background: rgba(23, 107, 91, 0.09);
+  color: #0f4c41;
+}
+
+:global(html[data-theme="light"]) .toolChipErr {
+  border-color: rgba(220, 38, 38, 0.28);
+  background: rgba(220, 38, 38, 0.07);
+  color: #b91c1c;
+}
+
+:global(html[data-theme="light"]) .toolChipTarget {
+  color: #64748b;
+}
+
 .trigger {
   display: inline-flex;
   align-items: center;
@@ -86,17 +229,24 @@
 }
 
 .leadIconLive {
-  width: 18px;
-  height: 18px;
-  background: rgba(23, 107, 91, 0.3);
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--tw-mint-bright, #b5e8d1);
 }
 
-.liveDot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--tw-mint-bright, #b5e8d1);
-  animation: activityPulse 1.2s ease-in-out infinite;
+/* Beautiful UI 3×3 Pixel-Grid live indicator (matches ExecutionPlanCard & LucianThinkingText) */
+.pixelGrid {
+  display: block;
+  width: 12px;
+  height: 12px;
+  fill: currentColor;
+}
+
+.pixelCell {
+  opacity: 0.24;
+  animation: activityPixelWave 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
 .summary {
@@ -165,14 +315,22 @@
   border: 0;
 }
 
-@keyframes activityPulse {
-  0%, 100% {
-    opacity: 0.45;
-    transform: scale(0.86);
+@keyframes activityPixelWave {
+  0%,
+  100% {
+    opacity: 0.2;
   }
-  50% {
+  42% {
     opacity: 1;
-    transform: scale(1.1);
+  }
+  75% {
+    opacity: 0.32;
+  }
+}
+
+@keyframes activityChipSpin {
+  to {
+    transform: rotate(360deg);
   }
 }
 
@@ -206,6 +364,11 @@
   color: #64748b;
 }
 
+:global(html[data-theme="light"]) .leadIconLive {
+  background: transparent;
+  color: #176b5b;
+}
+
 :global(html[data-theme="light"]) .trigger:hover .leadIconDone,
 :global(html[data-theme="light"]) .trigger[aria-expanded="true"] .leadIconDone {
   color: #176b5b;
@@ -218,7 +381,12 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .liveDot,
+  .pixelCell {
+    animation: none;
+    opacity: 0.72;
+  }
+
+  .toolChipSpin,
   .stepSpin {
     animation: none;
   }

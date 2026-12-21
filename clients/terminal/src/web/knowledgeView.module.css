@@ -3180,6 +3180,55 @@
   gap: 3px;
 }
 
+.copilotActionsWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 2px;
+}
+
+.copilotActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.copilotActBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--tw-text-3);
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.copilotActBtn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--tw-text);
+}
+
+.copilotActBtn:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+
+:global(html[data-theme="light"]) .copilotActBtn:hover:not(:disabled) {
+  background: rgba(15, 23, 42, 0.06);
+}
+
+.copilotActionSep {
+  width: 1px;
+  height: 14px;
+  margin: 0 3px;
+  background: var(--tw-line-soft);
+  flex: none;
+}
+
 .copilotRetryInline {
   margin-left: auto;
   flex: none;

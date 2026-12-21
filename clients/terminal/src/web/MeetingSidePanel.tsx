@@ -15,7 +15,8 @@ import { TinaPetAvatar, deriveTinaPetState } from "../ui-kit/TinaPetAvatar";
 import { AgentActivitySteps } from "./AgentActivitySteps";
 import { ToolStepGenUiCards } from "./TinaCopilotProvider";
 import { CopilotFollowUpBar } from "./copilotSuggestions";
-import { SourcesBar } from "./SourcesBar";
+import { hasValidSources, SourcesBarDrawer, SourcesBarTrigger } from "./SourcesBar";
+import { ResponseStoppedBanner } from "./ResponseStoppedBanner";
 import { LucianThinkingText } from "./lucian/LucianThinkingText";
 import { LucianToolApprovalCard } from "./lucian/LucianToolApprovalCard";
 import { LucianSelectionTooltip } from "./lucian/LucianSelectionTooltip";
@@ -548,6 +549,10 @@ export function MeetingSidePanel({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [savedId, setSavedId] = useState<string | null>(null);
   const [savingIds, setSavingIds] = useState<Record<string, boolean>>({});
+  const [openSourcesIds, setOpenSourcesIds] = useState<Record<string, boolean>>({});
+  const toggleSourcesFor = useCallback((msgId: string) => {
+    setOpenSourcesIds((prev) => ({ ...prev, [msgId]: !prev[msgId] }));
+  }, []);
   const [workspaceDocs, setWorkspaceDocs] = useState<string[]>([]);
   const [mentionedItems, setMentionedItems] = useState<MentionTarget[]>([]);
   const [includeSchedule, setIncludeSchedule] = useState(false);
@@ -741,6 +746,7 @@ export function MeetingSidePanel({
     sessionRef.current = activeSessionId;
     persistedTurnCountRef.current = 0;
     setMessages([]);
+    setOpenSourcesIds({});
     setDraft("");
     setMentionedItems([]);
     closePickersRef.current();
@@ -1334,6 +1340,7 @@ export function MeetingSidePanel({
     persistedTurnCountRef.current = 0;
     writeScopedSession(scope, nextId);
     setMessages([]);
+    setOpenSourcesIds({});
     setDraft("");
     setMentionedItems([]);
     setIncludeSchedule(false);
@@ -2234,6 +2241,10 @@ export function MeetingSidePanel({
                         );
                       }
 
+                      const hasSources = hasValidSources(msg.sources);
+                      const sourcesOpen = Boolean(openSourcesIds[msg.id]);
+                      const sourcesListId = `meeting-sources-${msg.id}`;
+
                       return (
                         <div key={msg.id} className={`${styles.chatBubble} ${styles.chatBubbleAgent}`}>
                           <div className={styles.bubbleHead}>
@@ -2260,6 +2271,7 @@ export function MeetingSidePanel({
                                 toolSteps={msg.toolSteps}
                                 thinking={msg.thinking}
                                 thinkingDurationSec={msg.thinkingDurationSec}
+                                sources={msg.sources}
                                 streaming={isStreamingThis}
                                 hasAnswerText={Boolean(msg.text || msg.citedAnswer)}
                                 compact
@@ -2296,7 +2308,6 @@ export function MeetingSidePanel({
                                 >
                                   {msg.text}
                                 </ChatMarkdown>
-                                {msg.sources && msg.sources.length > 0 && <SourcesBar sources={msg.sources} compact />}
                               </div>
                             ) : isStreamingThis &&
                               !msg.error &&
@@ -2322,17 +2333,28 @@ export function MeetingSidePanel({
                                   "Checking decisions, speakers & linked notes",
                                 ]}
                               />
-                            ) : msg.stopped && !msg.error ? (
-                              <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: "var(--tw-text-3)" }}>
-                                <span>Response stopped.</span>
-                                {!busy && (
-                                  <button type="button" className={styles.bubbleRetryBtn} onClick={retryPrevious}>
-                                    <WebIcon name="refresh" size={11} />
-                                    <span>Retry</span>
-                                  </button>
-                                )}
-                              </div>
                             ) : null}
+
+                            {!isStreamingThis && msg.stopped && !msg.error && (
+                              <ResponseStoppedBanner
+                                compact
+                                disabled={busy}
+                                canContinue={
+                                  !meetingsOnly &&
+                                  !msg.citedAnswer &&
+                                  !msg.citedRequest &&
+                                  idx === messages.length - 1 &&
+                                  Boolean(msg.text.trim())
+                                }
+                                onContinue={() =>
+                                  void sendPrompt("Continue from where you left off.", {
+                                    forceChat: true,
+                                    literal: true,
+                                  })
+                                }
+                                onRetry={retryPrevious}
+                              />
+                            )}
 
                             {msg.toolSteps && msg.toolSteps.length > 0 && (() => {
                               let nextUserAnswer: string | undefined;
@@ -2387,39 +2409,67 @@ export function MeetingSidePanel({
                               </div>
                             )}
 
-                            {!msg.citedAnswer && msg.text && !isStreamingThis && (
-                              <div className={styles.bubbleActions}>
-                                <button
-                                  type="button"
-                                  className={styles.bubbleActBtn}
-                                  onClick={() => void copyReply(msg.id, msg.text)}
-                                >
-                                  <WebIcon name={copiedId === msg.id ? "check" : "copy"} size={12} />
-                                  <span>{copiedId === msg.id ? "Copied" : "Copy"}</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  className={styles.bubbleActBtn}
-                                  aria-label="Save response to Knowledge"
-                                  title="Save response as a Knowledge page"
-                                  disabled={Boolean(savingIds[msg.id])}
-                                  onClick={() => void saveSideReply(msg.text, msg.id)}
-                                >
-                                  <WebIcon name={savedId === msg.id ? "check" : "fileText"} size={12} />
-                                  <span>
-                                    {savingIds[msg.id] ? "Saving…" : savedId === msg.id ? "Saved" : "Save"}
-                                  </span>
-                                </button>
-                                <button
-                                  type="button"
-                                  className={styles.bubbleActBtn}
-                                  aria-label="Retry response"
-                                  disabled={busy}
-                                  onClick={retryPrevious}
-                                >
-                                  <WebIcon name="refresh" size={12} />
-                                  <span>Retry</span>
-                                </button>
+                            {!msg.citedAnswer && (msg.text || hasSources) && !isStreamingThis && (
+                              <div className={styles.bubbleActionsWrap}>
+                                <div className={styles.bubbleActions} role="group" aria-label="Response actions">
+                                  {msg.text && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        className={styles.bubbleActBtn}
+                                        aria-label="Copy response"
+                                        onClick={() => void copyReply(msg.id, msg.text)}
+                                      >
+                                        <WebIcon name={copiedId === msg.id ? "check" : "copy"} size={12} />
+                                        <span>{copiedId === msg.id ? "Copied" : "Copy"}</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className={styles.bubbleActBtn}
+                                        aria-label="Save response to Knowledge"
+                                        title="Save response as a Knowledge page"
+                                        disabled={Boolean(savingIds[msg.id])}
+                                        onClick={() => void saveSideReply(msg.text, msg.id)}
+                                      >
+                                        <WebIcon name={savedId === msg.id ? "check" : "fileText"} size={12} />
+                                        <span>
+                                          {savingIds[msg.id] ? "Saving…" : savedId === msg.id ? "Saved" : "Save"}
+                                        </span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className={styles.bubbleActBtn}
+                                        aria-label="Retry response"
+                                        disabled={busy}
+                                        onClick={retryPrevious}
+                                      >
+                                        <WebIcon name="refresh" size={12} />
+                                        <span>Retry</span>
+                                      </button>
+                                    </>
+                                  )}
+                                  {hasSources && (
+                                    <>
+                                      {msg.text && <span className={styles.bubbleActionSep} aria-hidden="true" />}
+                                      <SourcesBarTrigger
+                                        sources={msg.sources}
+                                        open={sourcesOpen}
+                                        listId={sourcesListId}
+                                        inline
+                                        compact
+                                        onToggle={() => toggleSourcesFor(msg.id)}
+                                      />
+                                    </>
+                                  )}
+                                </div>
+                                {hasSources && (
+                                  <SourcesBarDrawer
+                                    sources={msg.sources}
+                                    open={sourcesOpen}
+                                    listId={sourcesListId}
+                                    compact
+                                  />
+                                )}
                               </div>
                             )}
                           </div>

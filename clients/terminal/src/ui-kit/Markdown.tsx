@@ -7,11 +7,13 @@
  *  not spec-complete. */
 "use client";
 import { Fragment, memo, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Check, Copy, Table2 } from "lucide-react";
 import { Card, CardGroup, EntityPathChip, InternalLink, Wikilink, isInternalHref } from "./docLinks";
 import { InlineCitationBadge, type InlineCitationSource } from "./InlineCitationBadge";
 import { WebSourcesLedger, matchWebSourcesBlock } from "./WebSourcesLedger";
 import { highlightCodeLines, normalizeCodeLang, type HighlightKind } from "./codeHighlight";
 import codeStyles from "./codeBlock.module.css";
+import richStyles from "./markdownRich.module.css";
 import streamStyles from "./streamingText.module.css";
 
 function StreamingCaret() {
@@ -94,7 +96,7 @@ const TOKEN_CLASS: Record<HighlightKind, string | undefined> = {
   diffHunk: codeStyles.tokDiffHunk,
 };
 
-function CodeBlock({ lang, code }: { lang: string; code: string }) {
+function CodeBlock({ lang, code, isStreaming = false }: { lang: string; code: string; isStreaming?: boolean }) {
   const [copied, setCopied] = useState(false);
   const [wrapped, setWrapped] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -113,7 +115,7 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
 
   const tokenizedLines = useMemo(() => highlightCodeLines(code, lang), [code, lang]);
   const totalLines = tokenizedLines.length;
-  const collapsible = totalLines > CODE_COLLAPSE_THRESHOLD;
+  const collapsible = !isStreaming && totalLines > CODE_COLLAPSE_THRESHOLD;
   const visibleLines = collapsible && !expanded
     ? tokenizedLines.slice(0, CODE_COLLAPSED_PREVIEW)
     : tokenizedLines;
@@ -139,6 +141,7 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
       className={codeStyles.block}
       data-testid="markdown-code-block"
       data-lang={normalizedLang || "plain"}
+      data-streaming={isStreaming ? "true" : undefined}
       style={{ "--code-digits": gutterDigits } as CSSProperties}
     >
       <div className={codeStyles.header}>
@@ -146,6 +149,12 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
           <span className={codeStyles.lang}>{label}</span>
           {totalLines > 1 && (
             <span className={codeStyles.lineCount}>{totalLines} lines</span>
+          )}
+          {isStreaming && (
+            <span className={codeStyles.streamingBadge} data-testid="code-streaming-badge">
+              <span className={codeStyles.streamingDot} aria-hidden="true" />
+              <span>Writing…</span>
+            </span>
           )}
         </span>
         <span className={codeStyles.actions}>
@@ -167,14 +176,9 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
             onClick={copy}
           >
             {copied ? (
-              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <path d="M3.5 8.5 6.5 11.5 12.5 4.5" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
+              <Check size={12} strokeWidth={1.85} aria-hidden="true" />
             ) : (
-              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <rect x="5" y="5" width="8" height="8" rx="1.5" stroke="currentColor" strokeWidth="1.4" />
-                <path d="M3 10.5V4a1 1 0 0 1 1-1h6.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-              </svg>
+              <Copy size={12} strokeWidth={1.65} aria-hidden="true" />
             )}
             <span>{copied ? "Copied" : "Copy"}</span>
           </button>
@@ -318,7 +322,7 @@ function inline(text: string, sources?: InlineCitationSource[], streamWords = fa
   return out;
 }
 
-// bold / italic / links / wikilinks / inline citations within a code-protected segment
+// bold / strikethrough / italic / links / wikilinks / inline citations within a code-protected segment
 function emphasis(
   text: string,
   key: string,
@@ -327,7 +331,7 @@ function emphasis(
   sources?: InlineCitationSource[],
 ): void {
   const re =
-    /(\[\[[^\]]+\]\])|(\[(?:\\.|[^\]\\])*\]\((?:(?:\([^()\s]*\)|\\.|[^)\\])+)\))|(\*\*(?:[^*]|\*(?!\*))+\*\*|__(?:[^_]|_(?!_))+__)|(\*[^*]+\*|(?<!\w)_[^_]+_(?!\w))|((?<![\w$])\[([1-9]\d?)\](?!\(|\[(?![1-9]\d?\])))/g;
+    /(\[\[[^\]]+\]\])|(\[(?:\\.|[^\]\\])*\]\((?:(?:\([^()\s]*\)|\\.|[^)\\])+)\))|(\*\*(?:[^*]|\*(?!\*))+\*\*|__(?:[^_]|_(?!_))+__)|(~~(?!\s)(?:[^~]|~(?!~))+?(?<!\s)~~)|(\*[^*]+\*|(?<!\w)_[^_]+_(?!\w))|((?<![\w$])\[([1-9]\d?)\](?!\(|\[(?![1-9]\d?\])))/g;
   let last = 0;
   let m: RegExpExecArray | null;
   let i = 0;
@@ -386,12 +390,17 @@ function emphasis(
       emphasis(tok.slice(2, -2), `${key}-b${i}`, ctx, inner, sources);
       out.push(<strong key={`${key}-b${i}`} style={{ fontWeight: 600, color: "var(--t1)" }}>{inner}</strong>);
     } else if (m[4]) {
+      // ~~strikethrough~~ — recurse for nested formatting inside deleted text
+      const innerD: ReactNode[] = [];
+      emphasis(tok.slice(2, -2), `${key}-d${i}`, ctx, innerD, sources);
+      out.push(<del key={`${key}-d${i}`} className={richStyles.del}>{innerD}</del>);
+    } else if (m[5]) {
       // *italic* / _italic_ — recurse for the same reason
       const innerI: ReactNode[] = [];
       emphasis(tok.slice(1, -1), `${key}-i${i}`, ctx, innerI, sources);
       out.push(<em key={`${key}-i${i}`} style={{ fontStyle: "italic" }}>{innerI}</em>);
-    } else if (m[5] && m[6]) {
-      const idxNum = Number(m[6]);
+    } else if (m[6] && m[7]) {
+      const idxNum = Number(m[7]);
       const matched = sources && idxNum >= 1 && idxNum <= sources.length ? sources[idxNum - 1] : undefined;
       if (matched) {
         out.push(<InlineCitationBadge key={`${key}-c${i}`} index={idxNum} source={matched} />);
@@ -488,8 +497,140 @@ function tableStart(lines: string[], index: number): { header: string[]; align: 
   };
 }
 
+function escapeCsvCell(value: string): string {
+  const clean = value.replace(/\r?\n/g, " ");
+  if (/[",]/.test(clean)) return `"${clean.replace(/"/g, '""')}"`;
+  return clean;
+}
+
+function formatTableAsCsv(header: string[], rows: string[][]): string {
+  return [header, ...rows].map((row) => row.map(escapeCsvCell).join(",")).join("\n");
+}
+
+function formatTableAsMarkdown(header: string[], align: TableAlign[], rows: string[][]): string {
+  const esc = (cell: string) => cell.replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+  const headLine = `| ${header.map(esc).join(" | ")} |`;
+  const sepLine = `| ${align
+    .map((a) => (a === "center" ? ":---:" : a === "right" ? "---:" : "---"))
+    .join(" | ")} |`;
+  const bodyLines = rows.map((row) => `| ${row.map(esc).join(" | ")} |`);
+  return [headLine, sepLine, ...bodyLines].join("\n");
+}
+
+function MarkdownTable({
+  header,
+  align,
+  rows,
+  sources,
+}: {
+  header: string[];
+  align: TableAlign[];
+  rows: string[][];
+  sources?: InlineCitationSource[];
+}) {
+  const [copiedMode, setCopiedMode] = useState<"md" | "csv" | null>(null);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null && typeof window !== "undefined") {
+        window.clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
+
+  const copyTable = (mode: "md" | "csv") => {
+    const cb = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
+    if (!cb?.writeText) return;
+    const payload = mode === "csv" ? formatTableAsCsv(header, rows) : formatTableAsMarkdown(header, align, rows);
+    void cb.writeText(payload).then(() => {
+      setCopiedMode(mode);
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+      timerRef.current = window.setTimeout(() => {
+        timerRef.current = null;
+        setCopiedMode(null);
+      }, 1800);
+    }).catch(() => undefined);
+  };
+
+  const rowLabel = `${rows.length} ${rows.length === 1 ? "row" : "rows"} · ${header.length} cols`;
+
+  return (
+    <div className={richStyles.tableBlock} data-testid="markdown-table">
+      <div className={richStyles.tableToolbar}>
+        <span className={richStyles.tableMeta}>
+          <Table2 size={12} strokeWidth={1.65} aria-hidden="true" />
+          <span>{rowLabel}</span>
+        </span>
+        <span className={richStyles.tableActions}>
+          <button
+            type="button"
+            className={`${richStyles.tableActionBtn} ${copiedMode === "csv" ? richStyles.tableActionBtnActive : ""}`}
+            aria-label={copiedMode === "csv" ? "Copied table as CSV" : "Copy table as CSV"}
+            onClick={() => copyTable("csv")}
+          >
+            {copiedMode === "csv" ? (
+              <Check size={11} strokeWidth={1.9} aria-hidden="true" />
+            ) : (
+              <Copy size={11} strokeWidth={1.65} aria-hidden="true" />
+            )}
+            <span>{copiedMode === "csv" ? "Copied CSV" : "CSV"}</span>
+          </button>
+          <button
+            type="button"
+            className={`${richStyles.tableActionBtn} ${copiedMode === "md" ? richStyles.tableActionBtnActive : ""}`}
+            aria-label={copiedMode === "md" ? "Copied table as Markdown" : "Copy table as Markdown"}
+            onClick={() => copyTable("md")}
+          >
+            {copiedMode === "md" ? (
+              <Check size={11} strokeWidth={1.9} aria-hidden="true" />
+            ) : (
+              <Copy size={11} strokeWidth={1.65} aria-hidden="true" />
+            )}
+            <span>{copiedMode === "md" ? "Copied" : "Copy"}</span>
+          </button>
+        </span>
+      </div>
+      <div className={richStyles.tableScroll}>
+        <table className={richStyles.table}>
+          <thead>
+            <tr>
+              {header.map((cell, col) => (
+                <th
+                  key={col}
+                  scope="col"
+                  className={`${richStyles.th} ${col < header.length - 1 ? richStyles.cellBorderRight : ""}`}
+                  style={{ textAlign: align[col] }}
+                >
+                  {inline(cell, sources)}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row, rowIndex) => (
+              <tr key={rowIndex} className={richStyles.tr}>
+                {row.map((cell, col) => (
+                  <td
+                    key={col}
+                    className={`${richStyles.td} ${rowIndex < rows.length - 1 ? richStyles.cellBorderBottom : ""} ${col < header.length - 1 ? richStyles.cellBorderRight : ""}`}
+                    style={{ textAlign: align[col] }}
+                  >
+                    {inline(cell, sources)}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
 interface ListNodeItem {
   text: string;
+  checked?: boolean;
   children: ListNodeGroup[];
 }
 interface ListNodeGroup {
@@ -499,6 +640,21 @@ interface ListNodeGroup {
 }
 
 const LIST_LINE_RE = /^([ \t]*)(?:([-*])|(\d+)[.)])\s+(.*)$/;
+const TASK_ITEM_RE = /^\[( |x|X)\]\s+(.*)$/;
+
+function buildListNodeItem(ordered: boolean, rawText: string): ListNodeItem {
+  if (!ordered) {
+    const taskMatch = TASK_ITEM_RE.exec(rawText);
+    if (taskMatch) {
+      return {
+        text: taskMatch[2],
+        checked: taskMatch[1].toLowerCase() === "x",
+        children: [],
+      };
+    }
+  }
+  return { text: rawText, children: [] };
+}
 
 function parseListBlock(lines: string[], startIndex: number): { group: ListNodeGroup; nextIndex: number } | null {
   const first = LIST_LINE_RE.exec(lines[startIndex]);
@@ -516,20 +672,20 @@ function parseListBlock(lines: string[], startIndex: number): { group: ListNodeG
     if (!match) break;
     const indent = match[1].replace(/\t/g, "  ").length;
     const ordered = Boolean(match[3]);
-    const text = match[4];
+    const item = buildListNodeItem(ordered, match[4]);
 
     while (stack.length > 1 && indent < stack[stack.length - 1].indent) {
       stack.pop();
     }
     const top = stack[stack.length - 1];
     if (indent > top.indent && top.items.length > 0) {
-      const nested: ListNodeGroup = { ordered, indent, items: [{ text, children: [] }] };
+      const nested: ListNodeGroup = { ordered, indent, items: [item] };
       top.items[top.items.length - 1].children.push(nested);
       stack.push(nested);
     } else if (stack.length === 1 && ordered !== top.ordered) {
       break;
     } else {
-      top.items.push({ text, children: [] });
+      top.items.push(item);
     }
     idx++;
   }
@@ -544,20 +700,58 @@ function renderListGroup(
   trailingStream = false,
 ): ReactNode {
   const Tag = group.ordered ? "ol" : "ul";
+  const isPureTaskList = !group.ordered && group.items.length > 0 && group.items.every((it) => it.checked !== undefined);
   const bulletStyle = depth === 0 ? "disc" : depth === 1 ? "circle" : "square";
   return (
     <Tag
       key={key}
-      style={{
-        margin: depth === 0 ? "6px 0 11px" : "4px 0 2px",
-        paddingLeft: 21,
-        listStyleType: group.ordered ? "decimal" : bulletStyle,
-        listStylePosition: "outside",
-      }}
+      className={isPureTaskList ? (depth === 0 ? richStyles.taskList : richStyles.taskListNested) : undefined}
+      style={
+        isPureTaskList
+          ? undefined
+          : {
+              margin: depth === 0 ? "6px 0 11px" : "4px 0 2px",
+              paddingLeft: 21,
+              listStyleType: group.ordered ? "decimal" : bulletStyle,
+              listStylePosition: "outside",
+            }
+      }
     >
       {group.items.map((item, j) => {
         const isLastItem = trailingStream && j === group.items.length - 1;
         const streamSelf = isLastItem && item.children.length === 0;
+        if (item.checked !== undefined) {
+          return (
+            <li
+              key={j}
+              className={richStyles.taskItem}
+              data-task-checked={item.checked ? "true" : "false"}
+            >
+              <span
+                className={`${richStyles.taskBox} ${item.checked ? richStyles.taskBoxChecked : ""}`}
+                role="img"
+                aria-label={item.checked ? "Completed task" : "Open task"}
+              >
+                {item.checked && <Check size={10} strokeWidth={2.5} aria-hidden="true" />}
+              </span>
+              <span className={richStyles.taskContent}>
+                <span className={item.checked ? richStyles.taskContentChecked : undefined}>
+                  {inline(item.text, sources, streamSelf)}
+                </span>
+                {streamSelf && <StreamingCaret />}
+                {item.children.map((child, ci) =>
+                  renderListGroup(
+                    child,
+                    `${key}-${j}-${ci}`,
+                    depth + 1,
+                    sources,
+                    isLastItem && ci === item.children.length - 1,
+                  ),
+                )}
+              </span>
+            </li>
+          );
+        }
         return (
           <li key={j} style={{ lineHeight: 1.66, margin: "4px 0", minWidth: 0 }}>
             {inline(item.text, sources, streamSelf)}
@@ -735,12 +929,14 @@ export const Markdown = memo(function Markdown({
       if (closed) i++; // closing fence
       const code = buf.join("\n");
       const blockIdx = codeBlockIdx++;
+      const isStreamingCode = streaming && !closed;
+      if (isStreamingCode && isTrailingAt(i)) caretPlaced = true;
       const custom = renderCodeBlock ? renderCodeBlock({ lang, code, closed, index: blockIdx }) : null;
       blocks.push(
         custom !== null && custom !== undefined ? (
           <Fragment key={key++}>{custom}</Fragment>
         ) : (
-          <CodeBlock key={key++} lang={lang} code={code} />
+          <CodeBlock key={key++} lang={lang} code={code} isStreaming={isStreamingCode} />
         ),
       );
       continue;
@@ -776,14 +972,15 @@ export const Markdown = memo(function Markdown({
       continue;
     }
 
-    // heading
+    // heading (semantic h1..h4 + data-md-heading for LucianScrollToc compatibility)
     const h = line.match(/^(#{1,4})\s+(.*)$/);
     if (h) {
-      const lvl = h[1].length;
+      const lvl = h[1].length as 1 | 2 | 3 | 4;
+      const HeadingTag = (`h${lvl}`) as "h1" | "h2" | "h3" | "h4";
       const trail = isTrailingAt(i + 1);
       if (trail) caretPlaced = true;
       blocks.push(
-        <div
+        <HeadingTag
           key={key++}
           data-md-heading={lvl}
           style={{
@@ -798,7 +995,7 @@ export const Markdown = memo(function Markdown({
         >
           {inline(h[2], effectiveSources, trail)}
           {trail && <StreamingCaret />}
-        </div>,
+        </HeadingTag>,
       );
       i++; continue;
     }
@@ -862,30 +1059,13 @@ export const Markdown = memo(function Markdown({
         i++;
       }
       blocks.push(
-        <div key={key++} style={{ overflowX: "auto", margin: "10px 0 14px", borderRadius: 10, border: "1px solid var(--line)" }}>
-          <table style={{ width: "100%", borderCollapse: "collapse", color: "var(--t1)", fontSize: "0.94em", lineHeight: 1.5 }}>
-            <thead>
-              <tr>
-                {table.header.map((cell, col) => (
-                  <th key={col} style={{ background: "var(--panel2)", borderBottom: "1px solid var(--line)", borderRight: col < table.header.length - 1 ? "1px solid var(--line)" : undefined, padding: "8px 11px", textAlign: table.align[col], color: "var(--t1)", fontWeight: 600 }}>
-                    {inline(cell, effectiveSources)}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row, rowIndex) => (
-                <tr key={rowIndex}>
-                  {row.map((cell, col) => (
-                    <td key={col} style={{ borderBottom: rowIndex < rows.length - 1 ? "1px solid var(--line)" : undefined, borderRight: col < table.header.length - 1 ? "1px solid var(--line)" : undefined, padding: "8px 11px", textAlign: table.align[col], color: "var(--t2)", verticalAlign: "top" }}>
-                      {inline(cell, effectiveSources)}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>,
+        <MarkdownTable
+          key={key++}
+          header={table.header}
+          align={table.align}
+          rows={rows}
+          sources={effectiveSources}
+        />,
       );
       continue;
     }

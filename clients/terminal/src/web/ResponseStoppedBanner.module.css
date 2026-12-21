@@ -1,0 +1,111 @@
+.banner {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--tw-text-3, #9ca3af);
+  font-size: 12.5px;
+  line-height: 1.4;
+  align-self: flex-start;
+  max-width: 100%;
+}
+
+.compact {
+  gap: 8px;
+  margin-top: 6px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+.label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--tw-text-2, #d4d4d8);
+  font-weight: 500;
+}
+
+.actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: rgba(255, 255, 255, 0.045);
+  color: var(--tw-text-2, #d4d4d8);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.btn:hover {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.18);
+  color: var(--tw-text, #fafafa);
+}
+
+.btn:focus-visible {
+  outline: 2px solid var(--tw-mint-bright, #b5e8d1);
+  outline-offset: 1px;
+}
+
+.btnContinue {
+  border-color: rgba(145, 215, 190, 0.28);
+  background: rgba(23, 107, 91, 0.16);
+  color: var(--tw-mint-bright, #b5e8d1);
+}
+
+.btnContinue:hover {
+  background: rgba(23, 107, 91, 0.26);
+  border-color: rgba(145, 215, 190, 0.44);
+  color: var(--tw-text, #fafafa);
+}
+
+:global(html[data-theme="light"]) .banner {
+  border-color: rgba(15, 23, 42, 0.1);
+  background: rgba(15, 23, 42, 0.028);
+  color: #475569;
+}
+
+:global(html[data-theme="light"]) .label {
+  color: #334155;
+}
+
+:global(html[data-theme="light"]) .btn {
+  border-color: rgba(15, 23, 42, 0.12);
+  background: #ffffff;
+  color: #334155;
+}
+
+:global(html[data-theme="light"]) .btn:hover {
+  border-color: rgba(15, 23, 42, 0.2);
+  background: #f8fafc;
+  color: #0f172a;
+}
+
+:global(html[data-theme="light"]) .btnContinue {
+  border-color: rgba(23, 107, 91, 0.28);
+  background: rgba(23, 107, 91, 0.09);
+  color: #0f4c41;
+}
+
+:global(html[data-theme="light"]) .btnContinue:hover {
+  border-color: rgba(23, 107, 91, 0.42);
+  background: rgba(23, 107, 91, 0.16);
+  color: #0a362e;
+}

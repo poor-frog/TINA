@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+from dataclasses import replace
 import json
 import os
 import queue
@@ -944,6 +945,31 @@ class _ErrorNormalizingModel(Model):
             raise LLMError(f"{self._provider_label} request failed: {msg}", status_code=status) from exc
 
 
+_GEMINI_THINKING_MIN_MAX_TOKENS = 8192
+
+
+def _is_gemini_thinking_model(model_id: str) -> bool:
+    """Return True for Gemini models whose internal thinking shares ``max_output_tokens``."""
+    low = (model_id or "").strip().lower()
+    if low.startswith("models/"):
+        low = low[len("models/"):]
+    return low.startswith("gemini-2.5") or low.startswith("gemini-3") or "thinking" in low
+
+
+def _effective_gemini_max_tokens(model_id: str, requested: int) -> int:
+    """Ensure Gemini thinking models have enough output headroom for thinking + tool calls.
+
+    Gemini 2.5 / 3 models count internal reasoning tokens against ``max_output_tokens``.
+    Sub-agent configs (1500) and the default 4096 cap routinely trigger
+    ``MaxTokensReachedException`` mid-turn (especially on ``/council`` handoffs), so raise
+    the floor to at least 8192 while preserving any higher explicit cap.
+    """
+    base = max(256, int(requested or 4096))
+    if _is_gemini_thinking_model(model_id):
+        return max(base, _GEMINI_THINKING_MIN_MAX_TOKENS)
+    return base
+
+
 def build_strands_model(
     cfg: TransportConfig,
     *,
@@ -972,17 +998,22 @@ def build_strands_model(
         or (os.environ.get("TINA_STRANDS_USE_UNIFIED_TRANSPORTS") or "").strip().lower() in ("1", "true", "yes")
     )
     if force_bridge:
+        bridge_cfg = cfg
+        if cfg.dialect == "gemini" and transport_factory is None:
+            eff_gemini_max = _effective_gemini_max_tokens(cfg.model, cfg.max_tokens)
+            if eff_gemini_max != cfg.max_tokens:
+                bridge_cfg = replace(cfg, max_tokens=eff_gemini_max)
         transport = (
-            transport_factory(cfg)
+            transport_factory(bridge_cfg)
             if transport_factory is not None
             else transport_for_dialect(
-                cfg.dialect,
+                bridge_cfg.dialect,
                 http_transport=http_transport,
                 bedrock_client_factory=bedrock_client_factory,
             )
         )
         return TransportBridgeModel(
-            cfg=cfg,
+            cfg=bridge_cfg,
             transport=transport,
             gov=gov,
             system_blocks=system_blocks,
@@ -1049,6 +1080,7 @@ def build_strands_model(
         )
 
     if cfg.dialect == "gemini":
+        effective_max_tokens = _effective_gemini_max_tokens(cfg.model, cfg.max_tokens)
         return _ErrorNormalizingModel(
             GeminiModel(
                 model_id=cfg.model,
@@ -1056,7 +1088,7 @@ def build_strands_model(
                     "api_key": cfg.api_key,
                     "http_options": {"timeout": int(_DEFAULT_PROVIDER_HTTP_TIMEOUT_SEC * 1000)},
                 },
-                params={"max_output_tokens": cfg.max_tokens},
+                params={"max_output_tokens": effective_max_tokens},
             ),
             provider_label=cfg.provider_label,
             dialect=cfg.dialect,

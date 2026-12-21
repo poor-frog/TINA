@@ -169,7 +169,16 @@ describe("BoardUI Chat Agent upgrades (#1 ScrollFade & #2 Web Search Trail)", ()
     ]);
     expect(roster.map((r) => `${r.label}:${r.status}`)).toEqual(["Architect:done", "Product:running"]);
 
-    // Auto multi-agent plan even without a slash command
+    // Single-specialist non-slash turn skips ExecutionPlanCard (already covered by AgentActivitySteps + WebSearchTrail)
+    const singleAgentPlan = deriveExecutionPlan({
+      userPrompt: "Green SM India strategy",
+      streaming: false,
+      hasAnswerText: true,
+      toolSteps: [{ callId: "s1", tool: "consult_web_researcher", status: "done" }],
+    });
+    expect(singleAgentPlan).toBeNull();
+
+    // Auto multi-agent plan triggers when 2+ specialists collaborate without a slash command
     const autoPlan = deriveExecutionPlan({
       userPrompt: "Analyze Q4 roadmap risks across docs and web",
       streaming: true,
@@ -179,6 +188,7 @@ describe("BoardUI Chat Agent upgrades (#1 ScrollFade & #2 Web Search Trail)", ()
       ],
     });
     expect(autoPlan?.command).toBe("Agents");
+    expect(autoPlan?.title).toBe("Wiki Researcher → Web Researcher");
     expect(autoPlan?.specialists?.map((s) => s.label)).toEqual(["Wiki Researcher", "Web Researcher"]);
 
     render(
@@ -215,6 +225,56 @@ describe("BoardUI Chat Agent upgrades (#1 ScrollFade & #2 Web Search Trail)", ()
     const researchHeaderBtn = screen.getByRole("button", { name: /Research plan/i });
     expect(researchHeaderBtn.textContent).not.toContain("Wiki Researcher");
     expect(researchHeaderBtn.textContent).not.toContain("Search Workspace");
+
+    // Completed collapsed card shrinks to 1-row borderless Claude summary (steps hidden until user expands),
+    // and each council specialist renders ONCE (zero triple-name repetition) with clickable real summaries
+    cleanup();
+    render(
+      <ExecutionPlanCard
+        userPrompt="/council Evaluate Fargate vs Lambda"
+        streaming={false}
+        hasAnswerText={true}
+        toolSteps={[
+          { callId: "1", tool: "agent_architect_agent", status: "done", summary: "Fargate simplifies long-running workers" },
+          { callId: "2", tool: "agent_product_agent", status: "done", summary: "Aligned with Q4 cost cap" },
+          { callId: "3", tool: "agent_critic_agent", status: "done", summary: "Recommend Fargate with spot fallback" },
+        ]}
+      />,
+    );
+    const compactCard = screen.getByTestId("execution-plan-card");
+    expect(compactCard.getAttribute("data-compact-done")).toBe("true");
+    expect(screen.queryByTestId("agent-progress-roster")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Council review plan/i }));
+    expect(compactCard.getAttribute("data-compact-done")).toBeNull();
+    const expandedRail = screen.getByTestId("agent-progress-roster");
+    const rowTexts = Array.from(expandedRail.querySelectorAll("li")).map((li) => li.textContent ?? "");
+    expect(rowTexts).toHaveLength(3);
+    expect(rowTexts[0]).toContain("Fargate simplifies long-running workers");
+    expect((rowTexts.join(" ").match(/\bArchitect\b/g) ?? []).length).toBe(1);
+    expect((rowTexts.join(" ").match(/\bProduct\b/g) ?? []).length).toBe(1);
+    expect((rowTexts.join(" ").match(/\bCritic\b/g) ?? []).length).toBe(1);
+
+    // Boilerplate "architect_agent completed" / swarm_handoff noise is stripped cleanly (no redundant nested trace)
+    cleanup();
+    render(
+      <ExecutionPlanCard
+        userPrompt="/council Monolith vs microservices"
+        streaming={false}
+        hasAnswerText={true}
+        toolSteps={[
+          { callId: "c1", tool: "agent_architect_agent", status: "done", summary: "architect_agent completed" },
+          { callId: "h1", tool: "swarm_handoff", status: "done", summary: "Handed off architect_agent -> product_agent" },
+          { callId: "c2", tool: "agent_product_agent", status: "done", summary: "product_agent completed" },
+          { callId: "c3", tool: "agent_critic_agent", status: "done", summary: "critic_agent completed" },
+        ]}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Council review plan/i }));
+    const cleanRail = screen.getByTestId("agent-progress-roster");
+    expect(cleanRail.textContent).not.toContain("architect_agent completed");
+    expect(cleanRail.textContent).not.toContain("product_agent completed");
+    expect(cleanRail.textContent).not.toContain("critic_agent completed");
+    expect(screen.queryByTestId("plan-nested-activity")).toBeNull();
   });
 
   it("renders ComposerAttachmentsStrip with file badges, sizes, SVG upload loader ring, and error states", () => {

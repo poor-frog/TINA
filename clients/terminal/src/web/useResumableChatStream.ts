@@ -672,7 +672,7 @@ export function useResumableChatStream<TMessage extends ResumableChatMessage>(
                         : s,
                     )
                   : m.toolSteps;
-                const markStopped = !m.text && !m.error;
+                const markStopped = !m.error;
                 if (
                   !markStopped &&
                   nextApprovals === m.approvals &&

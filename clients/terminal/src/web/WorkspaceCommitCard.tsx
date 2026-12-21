@@ -25,6 +25,140 @@ export interface CommittedFileEntry {
 
 const COMMIT_SHA_RE = /^[0-9a-f]{7,40}$/i;
 const DIFF_PREVIEW_LINES = 80;
+const DIFF_TABLE_PREVIEW_ROWS = 40;
+
+export interface VisualDiffRow {
+  kind: "change" | "context";
+  oldLine?: number;
+  newLine?: number;
+  before?: string;
+  after?: string;
+}
+
+export interface ParsedDiffFile {
+  path: string;
+  added: number;
+  removed: number;
+  rows: VisualDiffRow[];
+}
+
+export interface ParsedUnifiedDiff {
+  files: ParsedDiffFile[];
+  totalAdded: number;
+  totalRemoved: number;
+}
+
+const HUNK_HEADER_RE = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
+
+/** Parse unified git diff text into structured Before/After rows per file for Visual Diff Table rendering. */
+export function parseUnifiedDiff(raw: string): ParsedUnifiedDiff {
+  if (!raw.trim()) return { files: [], totalAdded: 0, totalRemoved: 0 };
+  const lines = raw.replace(/\r\n/g, "\n").split("\n");
+  const files: ParsedDiffFile[] = [];
+  let current: ParsedDiffFile | null = null;
+  let oldNum = 1;
+  let newNum = 1;
+  let totalAdded = 0;
+  let totalRemoved = 0;
+
+  const ensureFile = (path = "Changes"): ParsedDiffFile => {
+    if (!current) {
+      current = { path, added: 0, removed: 0, rows: [] };
+      files.push(current);
+    }
+    return current;
+  };
+
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (line.startsWith("diff --git ")) {
+      const m = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
+      current = { path: m?.[2] || m?.[1] || "Changes", added: 0, removed: 0, rows: [] };
+      files.push(current);
+      i += 1;
+      continue;
+    }
+    if (line.startsWith("+++ ")) {
+      const clean = line.slice(4).trim().replace(/^b\//, "");
+      if (clean && clean !== "/dev/null") {
+        if (!current) {
+          current = { path: clean, added: 0, removed: 0, rows: [] };
+          files.push(current);
+        } else if (current.path === "Changes") {
+          current.path = clean;
+        }
+      }
+      i += 1;
+      continue;
+    }
+    if (
+      line.startsWith("--- ") ||
+      line.startsWith("index ") ||
+      line.startsWith("new file ") ||
+      line.startsWith("deleted file ") ||
+      line.startsWith("similarity ") ||
+      line.startsWith("rename ") ||
+      line.startsWith("\\ No newline")
+    ) {
+      i += 1;
+      continue;
+    }
+    const hunk = HUNK_HEADER_RE.exec(line);
+    if (hunk) {
+      ensureFile();
+      oldNum = Number(hunk[1]) || 1;
+      newNum = Number(hunk[2]) || 1;
+      i += 1;
+      continue;
+    }
+    if (line.startsWith("-") || line.startsWith("+")) {
+      const target = ensureFile();
+      const dels: Array<{ line: number; text: string }> = [];
+      const adds: Array<{ line: number; text: string }> = [];
+      while (i < lines.length && lines[i].startsWith("-") && !lines[i].startsWith("--- ")) {
+        dels.push({ line: oldNum++, text: lines[i].slice(1) });
+        target.removed += 1;
+        totalRemoved += 1;
+        i += 1;
+      }
+      while (i < lines.length && lines[i].startsWith("+") && !lines[i].startsWith("+++ ")) {
+        adds.push({ line: newNum++, text: lines[i].slice(1) });
+        target.added += 1;
+        totalAdded += 1;
+        i += 1;
+      }
+      const pairCount = Math.max(dels.length, adds.length);
+      for (let p = 0; p < pairCount; p += 1) {
+        const d = dels[p];
+        const a = adds[p];
+        target.rows.push({
+          kind: "change",
+          ...(d ? { oldLine: d.line, before: d.text } : {}),
+          ...(a ? { newLine: a.line, after: a.text } : {}),
+        });
+      }
+      continue;
+    }
+    if (line.startsWith(" ")) {
+      const target = ensureFile();
+      target.rows.push({
+        kind: "context",
+        oldLine: oldNum++,
+        newLine: newNum++,
+        before: line.slice(1),
+        after: line.slice(1),
+      });
+    }
+    i += 1;
+  }
+
+  return {
+    files: files.filter((f) => f.rows.length > 0),
+    totalAdded,
+    totalRemoved,
+  };
+}
 
 function readStringArg(args: Record<string, unknown> | undefined, keys: readonly string[]): string {
   if (!args) return "";
@@ -185,6 +319,7 @@ export function WorkspaceCommitCard({
   const [expanded, setExpanded] = useState(!compact);
   const [copiedSha, setCopiedSha] = useState(false);
   const [diffOpen, setDiffOpen] = useState(false);
+  const [diffMode, setDiffMode] = useState<"visual" | "raw">("visual");
   const [diffLoading, setDiffLoading] = useState(false);
   const [diffError, setDiffError] = useState<string | null>(null);
   const [diffText, setDiffText] = useState<string | null>(null);
@@ -334,6 +469,13 @@ export function WorkspaceCommitCard({
 
   const diffLines = useMemo(() => (diffText ? diffText.replace(/\r\n/g, "\n").split("\n") : []), [diffText]);
   const visibleDiffLines = diffExpanded ? diffLines : diffLines.slice(0, DIFF_PREVIEW_LINES);
+  const parsedDiff = useMemo(() => parseUnifiedDiff(diffText ?? ""), [diffText]);
+  const totalVisualRows = useMemo(
+    () => parsedDiff.files.reduce((sum, f) => sum + f.rows.length, 0),
+    [parsedDiff],
+  );
+  const canRenderVisual = parsedDiff.files.length > 0;
+  const activeDiffMode = diffMode === "visual" && canRenderVisual ? "visual" : "raw";
 
   const summaryText =
     summaryLabel ||
@@ -448,27 +590,134 @@ export function WorkspaceCommitCard({
                 <div className={styles.diffNotice}>No text diff available.</div>
               ) : (
                 <>
-                  <pre className={styles.diffPre}>
-                    <code>
-                      {visibleDiffLines.map((line, idx) => {
-                        const cls = line.startsWith("@@")
-                          ? styles.diffHunk
-                          : line.startsWith("+++") || line.startsWith("---")
-                            ? styles.diffMeta
-                            : line.startsWith("+")
-                              ? styles.diffAdd
-                              : line.startsWith("-")
-                                ? styles.diffDel
-                                : styles.diffCtx;
-                        return (
-                          <span key={idx} className={cls}>
-                            {line}
-                          </span>
-                        );
-                      })}
-                    </code>
-                  </pre>
-                  {diffLines.length > DIFF_PREVIEW_LINES && (
+                  <div className={styles.diffToolbar}>
+                    <span className={styles.diffStats}>
+                      {parsedDiff.totalAdded > 0 && (
+                        <span className={styles.diffStatAdd}>+{parsedDiff.totalAdded}</span>
+                      )}
+                      {parsedDiff.totalRemoved > 0 && (
+                        <span className={styles.diffStatDel}>−{parsedDiff.totalRemoved}</span>
+                      )}
+                      {parsedDiff.files.length > 0 && (
+                        <span className={styles.diffStatFiles}>
+                          {parsedDiff.files.length} {parsedDiff.files.length === 1 ? "file" : "files"}
+                        </span>
+                      )}
+                    </span>
+                    {canRenderVisual && (
+                      <span className={styles.diffModeGroup} role="group" aria-label="Diff view mode">
+                        <button
+                          type="button"
+                          className={`${styles.diffModeBtn} ${activeDiffMode === "visual" ? styles.diffModeBtnActive : ""}`}
+                          aria-pressed={activeDiffMode === "visual"}
+                          onClick={() => setDiffMode("visual")}
+                        >
+                          Visual
+                        </button>
+                        <button
+                          type="button"
+                          className={`${styles.diffModeBtn} ${activeDiffMode === "raw" ? styles.diffModeBtnActive : ""}`}
+                          aria-pressed={activeDiffMode === "raw"}
+                          onClick={() => setDiffMode("raw")}
+                        >
+                          Raw
+                        </button>
+                      </span>
+                    )}
+                  </div>
+
+                  {activeDiffMode === "visual" ? (
+                    <div className={styles.diffTableWrap} data-testid="commit-diff-table">
+                      {(() => {
+                        let remaining = diffExpanded ? Number.POSITIVE_INFINITY : DIFF_TABLE_PREVIEW_ROWS;
+                        return parsedDiff.files.map((file, fileIdx) => {
+                          if (remaining <= 0) return null;
+                          const slice = file.rows.slice(0, remaining);
+                          remaining -= slice.length;
+                          return (
+                            <div key={`${file.path}-${fileIdx}`} className={styles.diffFileSection}>
+                              {parsedDiff.files.length > 1 && (
+                                <div className={styles.diffFileHead}>
+                                  <span className={styles.diffFileName}>{file.path}</span>
+                                  <span className={styles.diffStats}>
+                                    {file.added > 0 && <span className={styles.diffStatAdd}>+{file.added}</span>}
+                                    {file.removed > 0 && <span className={styles.diffStatDel}>−{file.removed}</span>}
+                                  </span>
+                                </div>
+                              )}
+                              <table className={styles.diffTable}>
+                                <thead>
+                                  <tr>
+                                    <th scope="col" className={styles.diffThNum} aria-label="Before line">#</th>
+                                    <th scope="col" className={styles.diffTh}>Before</th>
+                                    <th scope="col" className={styles.diffThNum} aria-label="After line">#</th>
+                                    <th scope="col" className={styles.diffTh}>After</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {slice.map((row, rowIdx) => {
+                                    const hasDel = row.kind === "change" && row.before !== undefined;
+                                    const hasAdd = row.kind === "change" && row.after !== undefined;
+                                    return (
+                                      <tr key={rowIdx} className={styles.diffTr}>
+                                        <td className={`${styles.diffTdNum} ${hasDel ? styles.diffCellDel : ""}`}>
+                                          {row.oldLine ?? ""}
+                                        </td>
+                                        <td className={`${styles.diffTd} ${hasDel ? styles.diffCellDel : row.kind === "change" ? styles.diffCellEmpty : ""}`}>
+                                          {row.before !== undefined && (
+                                            <>
+                                              {hasDel && <span className={styles.diffSign}>-</span>}
+                                              <span>{row.before}</span>
+                                            </>
+                                          )}
+                                        </td>
+                                        <td className={`${styles.diffTdNum} ${hasAdd ? styles.diffCellAdd : ""}`}>
+                                          {row.newLine ?? ""}
+                                        </td>
+                                        <td className={`${styles.diffTd} ${hasAdd ? styles.diffCellAdd : row.kind === "change" ? styles.diffCellEmpty : ""}`}>
+                                          {row.after !== undefined && (
+                                            <>
+                                              {hasAdd && <span className={styles.diffSign}>+</span>}
+                                              <span>{row.after}</span>
+                                            </>
+                                          )}
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                          );
+                        });
+                      })()}
+                    </div>
+                  ) : (
+                    <pre className={styles.diffPre}>
+                      <code>
+                        {visibleDiffLines.map((line, idx) => {
+                          const cls = line.startsWith("@@")
+                            ? styles.diffHunk
+                            : line.startsWith("+++") || line.startsWith("---")
+                              ? styles.diffMeta
+                              : line.startsWith("+")
+                                ? styles.diffAdd
+                                : line.startsWith("-")
+                                  ? styles.diffDel
+                                  : styles.diffCtx;
+                          return (
+                            <span key={idx} className={cls}>
+                              {line}
+                            </span>
+                          );
+                        })}
+                      </code>
+                    </pre>
+                  )}
+
+                  {(activeDiffMode === "visual"
+                    ? totalVisualRows > DIFF_TABLE_PREVIEW_ROWS
+                    : diffLines.length > DIFF_PREVIEW_LINES) && (
                     <button
                       type="button"
                       className={styles.diffExpandBtn}
@@ -477,7 +726,9 @@ export function WorkspaceCommitCard({
                     >
                       {diffExpanded
                         ? "Collapse diff"
-                        : `Show full diff (${diffLines.length} lines)`}
+                        : activeDiffMode === "visual"
+                          ? `Show full diff (${totalVisualRows} rows)`
+                          : `Show full diff (${diffLines.length} lines)`}
                     </button>
                   )}
                 </>

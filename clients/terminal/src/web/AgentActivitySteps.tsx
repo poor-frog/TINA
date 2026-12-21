@@ -4,7 +4,7 @@
  *  Ask Tina, Meeting SidePanel, and Knowledge Copilot. Upgraded with Lucian #454 vertical
  *  task progression timeline, animated check marks, connecting progress rail, and live timer. */
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { Brain, GitCommitHorizontal } from "lucide-react";
+import { Brain, GitCommitHorizontal, Loader2 } from "lucide-react";
 import type { ChatSource, ToolStepRecord } from "../surfaces/chatMeta";
 import { WebIcon, type WebIconName } from "./Icons";
 import { WebSearchTrail, extractWebSearchTrail } from "./WebSearchTrail";
@@ -425,6 +425,18 @@ interface GroupedStep {
 
 const STEP_ROW_H = 38;
 
+const ACTIVITY_PIXEL_CELLS: ReadonlyArray<{ x: number; y: number; delayMs: number }> = [
+  { x: 0, y: 0, delayMs: 0 },
+  { x: 4, y: 0, delayMs: 110 },
+  { x: 8, y: 0, delayMs: 220 },
+  { x: 0, y: 4, delayMs: 110 },
+  { x: 4, y: 4, delayMs: 220 },
+  { x: 8, y: 4, delayMs: 330 },
+  { x: 0, y: 8, delayMs: 220 },
+  { x: 4, y: 8, delayMs: 330 },
+  { x: 8, y: 8, delayMs: 440 },
+];
+
 const PREVIEW_ARG_KEYS = [
   "path",
   "file_path",
@@ -480,6 +492,31 @@ function formatToolArgs(args: Record<string, unknown>): string {
   }
 }
 
+const WEB_TRAIL_TOOLS = new Set([
+  "reach_web_search",
+  "reach_web_read",
+  "reach_github_search",
+  "reach_github_read",
+  "web_search",
+  "web_fetch",
+  "websearch",
+  "webfetch",
+  "consult_web_researcher",
+  "agent_public_gatherer",
+]);
+
+interface InlineToolChip {
+  stepKey: string;
+  label: string;
+  target?: string;
+  tooltip: string;
+  icon: WebIconName;
+  status: "running" | "done" | "error";
+  inspectable: boolean;
+}
+
+const MAX_INLINE_TOOL_CHIPS = 4;
+
 export function AgentActivitySteps({
   ops,
   toolSteps,
@@ -490,6 +527,7 @@ export function AgentActivitySteps({
   commit,
   sources,
   compact = false,
+  subtleWhenDone = false,
   showRawToolNames = false,
 }: {
   ops?: string[];
@@ -503,6 +541,8 @@ export function AgentActivitySteps({
   commit?: string;
   sources?: ChatSource[];
   compact?: boolean;
+  /** Render a quieter single-line hairline row after streaming completes when an ExecutionPlanCard sits right above. */
+  subtleWhenDone?: boolean;
   showRawToolNames?: boolean;
 }) {
   const hasRunningTool = Boolean(streaming && toolSteps?.some((s) => s.status === "running"));
@@ -652,10 +692,58 @@ export function AgentActivitySteps({
     setExpandedSteps((prev) => ({ ...prev, [stepKey]: !prev[stepKey] }));
   };
 
+  const isSubtle = subtleWhenDone && !isActivelyWorking;
+
+  const inlineChips = useMemo<{ visible: InlineToolChip[]; overflow: number }>(() => {
+    if (!hasRichSteps || !toolSteps?.length || expanded || isSubtle) {
+      return { visible: [], overflow: 0 };
+    }
+    const seen = new Set<string>();
+    const all: InlineToolChip[] = [];
+    toolSteps.forEach((step, idx) => {
+      const norm = normalizeAgentToolName(step.tool);
+      if (webTrail && WEB_TRAIL_TOOLS.has(norm)) return;
+      const desc = describeAgentTool(step.tool);
+      const rawArg = extractRawToolArgValue(step.args);
+      const shortArg = rawArg.length > 26 ? `${rawArg.slice(0, 25)}…` : rawArg;
+      const dedupeKey = `${norm}::${shortArg.toLowerCase()}`;
+      if (seen.has(dedupeKey)) return;
+      seen.add(dedupeKey);
+      const isRun = step.status === "running" && streaming;
+      const status: InlineToolChip["status"] = isRun ? "running" : step.status === "error" ? "error" : "done";
+      const label = isRun ? desc.active : desc.done;
+      const summary = step.summary?.trim();
+      const tooltipParts = [rawArg ? `${label}: ${rawArg}` : label, summary].filter(Boolean);
+      const inspectable = Boolean((step.args && Object.keys(step.args).length > 0) || summary);
+      all.push({
+        stepKey: `${step.callId ?? step.tool}-${idx}`,
+        label,
+        ...(shortArg ? { target: shortArg } : {}),
+        tooltip: tooltipParts.join(" — "),
+        icon: desc.icon,
+        status,
+        inspectable,
+      });
+    });
+    return {
+      visible: all.slice(0, MAX_INLINE_TOOL_CHIPS),
+      overflow: Math.max(0, all.length - MAX_INLINE_TOOL_CHIPS),
+    };
+  }, [expanded, hasRichSteps, isSubtle, streaming, toolSteps, webTrail]);
+
+  const openChipStep = (chip: InlineToolChip) => {
+    setUserToggled(true);
+    setExpanded(true);
+    if (chip.inspectable) {
+      setExpandedSteps((prev) => ({ ...prev, [chip.stepKey]: true }));
+    }
+  };
+
   return (
     <div
-      className={`${styles.root} ${compact ? styles.compact : ""} ${isActivelyWorking ? styles.streaming : ""}`}
+      className={`${styles.root} ${compact ? styles.compact : ""} ${isSubtle ? styles.subtle : ""} ${isActivelyWorking ? styles.streaming : ""}`.trim()}
       data-testid="agent-activity-steps"
+      data-subtle={isSubtle ? "true" : undefined}
     >
       <button
         type="button"
@@ -672,7 +760,26 @@ export function AgentActivitySteps({
           aria-hidden="true"
         >
           {isActivelyWorking ? (
-            <span className={styles.liveDot} />
+            <svg
+              className={styles.pixelGrid}
+              viewBox="0 0 11 11"
+              shapeRendering="crispEdges"
+              data-testid="activity-pixel-grid"
+              aria-hidden="true"
+            >
+              {ACTIVITY_PIXEL_CELLS.map((cell, idx) => (
+                <rect
+                  key={idx}
+                  x={cell.x}
+                  y={cell.y}
+                  width="2.5"
+                  height="2.5"
+                  rx="0.5"
+                  className={styles.pixelCell}
+                  style={{ animationDelay: `${cell.delayMs}ms` }}
+                />
+              ))}
+            </svg>
           ) : (
             <WebIcon
               name={commit ? "check" : lastStep ? lastStep.desc.icon : "sparkleSmall"}
@@ -694,6 +801,48 @@ export function AgentActivitySteps({
       </button>
 
       {webTrail && <WebSearchTrail trail={webTrail} />}
+
+      {inlineChips.visible.length > 0 && (
+        <div className={styles.chipRow} data-testid="agent-tool-chips" role="group" aria-label="Tools used">
+          {inlineChips.visible.map((chip) => (
+            <button
+              key={chip.stepKey}
+              type="button"
+              className={`${styles.toolChip} ${
+                chip.status === "running"
+                  ? styles.toolChipRun
+                  : chip.status === "error"
+                    ? styles.toolChipErr
+                    : ""
+              }`.trim()}
+              title={chip.tooltip}
+              onClick={() => openChipStep(chip)}
+            >
+              <span className={styles.toolChipIcon} aria-hidden="true">
+                {chip.status === "running" ? (
+                  <Loader2 size={11} strokeWidth={1.9} className={styles.toolChipSpin} aria-hidden="true" />
+                ) : (
+                  <WebIcon name={chip.icon} size={11} />
+                )}
+              </span>
+              <span className={styles.toolChipLabel}>{chip.label}</span>
+              {chip.target && <span className={styles.toolChipTarget}>{chip.target}</span>}
+            </button>
+          ))}
+          {inlineChips.overflow > 0 && (
+            <button
+              type="button"
+              className={`${styles.toolChip} ${styles.toolChipMore}`}
+              onClick={() => {
+                setUserToggled(true);
+                setExpanded(true);
+              }}
+            >
+              +{inlineChips.overflow} more
+            </button>
+          )}
+        </div>
+      )}
 
       {expanded && useRichCoTLayout && (
         <div id={panelId} className={styles.cotPanel} data-testid="chain-of-thought-panel">

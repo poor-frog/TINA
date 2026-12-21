@@ -1,14 +1,27 @@
 "use client";
 // Lucian UX/UI Prompt #453 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#453
+// Upgraded with Beautiful UI 3×3 Pixel-Grid Loader + shimmer + live elapsed timer matching Tina Pixel Pet.
 import { useEffect, useId, useRef, useState } from "react";
 import "./lucian-453.css";
 
-const SPIN_MS = 2400;
+const PULSE_MS = 1800;
 
 function prefersReducedMotion(): boolean {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
   return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
+
+const PIXEL_CELLS: ReadonlyArray<{ x: number; y: number; delayMs: number }> = [
+  { x: 0, y: 0, delayMs: 0 },
+  { x: 4, y: 0, delayMs: 110 },
+  { x: 8, y: 0, delayMs: 220 },
+  { x: 0, y: 4, delayMs: 110 },
+  { x: 4, y: 4, delayMs: 220 },
+  { x: 8, y: 4, delayMs: 330 },
+  { x: 0, y: 8, delayMs: 220 },
+  { x: 4, y: 8, delayMs: 330 },
+  { x: 8, y: 8, delayMs: 440 },
+];
 
 export interface LucianThinkingTextProps {
   label: string;
@@ -29,66 +42,62 @@ export function LucianThinkingText({
 }: LucianThinkingTextProps) {
   const panelId = useId();
   const [expanded, setExpanded] = useState(defaultExpanded);
-  const [elapsedSec, setElapsedSec] = useState(1);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const startedAtRef = useRef<number>(Date.now());
-  const starSvgRef = useRef<SVGSVGElement>(null);
-  const spinAnimRef = useRef<Animation | null>(null);
+  const gridSvgRef = useRef<SVGSVGElement>(null);
+  const pulseAnimRef = useRef<Animation | null>(null);
   const settleAnimRef = useRef<Animation | null>(null);
   const prevDoneRef = useRef<boolean>(done);
 
   useEffect(() => {
     if (done) return;
     startedAtRef.current = Date.now();
+    setElapsedSec(0);
     const timer = window.setInterval(() => {
-      setElapsedSec(Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000)));
+      setElapsedSec(Math.max(1, Math.floor((Date.now() - startedAtRef.current) / 1000)));
     }, 1000);
     return () => window.clearInterval(timer);
   }, [done]);
 
   useEffect(() => {
     return () => {
-      spinAnimRef.current?.cancel();
-      spinAnimRef.current = null;
+      pulseAnimRef.current?.cancel();
+      pulseAnimRef.current = null;
       settleAnimRef.current?.cancel();
       settleAnimRef.current = null;
     };
   }, []);
 
   useEffect(() => {
-    const svg = starSvgRef.current;
+    const svg = gridSvgRef.current;
     if (!svg || typeof svg.animate !== "function" || prefersReducedMotion()) return;
 
     if (!done) {
       settleAnimRef.current?.cancel();
       settleAnimRef.current = null;
-      spinAnimRef.current?.cancel();
-      spinAnimRef.current = svg.animate(
+      pulseAnimRef.current?.cancel();
+      pulseAnimRef.current = svg.animate(
         [
-          { transform: "rotate(0deg) scale(1)" },
-          { transform: "rotate(180deg) scale(.78)" },
-          { transform: "rotate(360deg) scale(1)" },
+          { transform: "scale(1)" },
+          { transform: "scale(0.92)" },
+          { transform: "scale(1)" },
         ],
-        { duration: SPIN_MS, iterations: Infinity },
+        { duration: PULSE_MS, iterations: Infinity, easing: "ease-in-out" },
       );
       return;
     }
 
-    // Settle gracefully onto the nearest 90° quarter turn when thinking completes
-    const activeSpin = spinAnimRef.current;
-    if (activeSpin) {
-      const t = typeof activeSpin.currentTime === "number" ? activeSpin.currentTime : 0;
-      const p = (t % SPIN_MS) / SPIN_MS;
-      const deg = p * 360;
-      const s = p < 0.5 ? 1 - 0.44 * p : 0.78 + 0.44 * (p - 0.5);
-      activeSpin.cancel();
-      spinAnimRef.current = null;
+    const activePulse = pulseAnimRef.current;
+    if (activePulse) {
+      activePulse.cancel();
+      pulseAnimRef.current = null;
       settleAnimRef.current?.cancel();
       settleAnimRef.current = svg.animate(
         [
-          { transform: `rotate(${deg.toFixed(1)}deg) scale(${s.toFixed(3)})` },
-          { transform: `rotate(${Math.ceil((deg + 25) / 90) * 90}deg) scale(1)` },
+          { transform: "scale(0.92)" },
+          { transform: "scale(1)" },
         ],
-        { duration: 750, easing: "cubic-bezier(.3,1.45,.5,1)", fill: "forwards" },
+        { duration: 360, easing: "cubic-bezier(.23,1,.32,1)", fill: "forwards" },
       );
     }
   }, [done]);
@@ -102,7 +111,7 @@ export function LucianThinkingText({
   }, [done]);
 
   const hasDetails = lines.length > 0;
-  const resolvedDoneLabel = doneLabel ?? `Thought for ${elapsedSec}s`;
+  const resolvedDoneLabel = doneLabel ?? `Thought for ${Math.max(1, elapsedSec)}s`;
 
   return (
     <div
@@ -128,8 +137,25 @@ export function LucianThinkingText({
           }}
         >
           <span className="u453-ic" aria-hidden="true">
-            <svg ref={starSvgRef} viewBox="0 0 24 24">
-              <path d="M12 1.6c.8 5.3 5.1 9.6 10.4 10.4-5.3.8-9.6 5.1-10.4 10.4C11.2 17.1 6.9 12.8 1.6 12 6.9 11.2 11.2 6.9 12 1.6Z" />
+            <svg
+              ref={gridSvgRef}
+              className="u453-grid"
+              viewBox="0 0 11 11"
+              shapeRendering="crispEdges"
+              data-testid="pixel-grid-loader"
+            >
+              {PIXEL_CELLS.map((cell, idx) => (
+                <rect
+                  key={idx}
+                  x={cell.x}
+                  y={cell.y}
+                  width="3"
+                  height="3"
+                  rx="0.6"
+                  className="u453-px"
+                  style={done ? undefined : { animationDelay: `${cell.delayMs}ms` }}
+                />
+              ))}
             </svg>
           </span>
           <span className="u453-tx">
@@ -140,6 +166,11 @@ export function LucianThinkingText({
               {resolvedDoneLabel}
             </span>
           </span>
+          {!done && elapsedSec > 0 && (
+            <span className="u453-tm" aria-hidden="true">
+              {elapsedSec}s
+            </span>
+          )}
           {hasDetails && (
             <svg className="u453-cv" viewBox="0 0 24 24" aria-hidden="true">
               <path d="m9.5 6 6 6-6 6" />

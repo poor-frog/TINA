@@ -3216,12 +3216,27 @@
   color: var(--mt-ink);
 }
 
+.bubbleActionsWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: var(--space-1);
+}
+
 .bubbleActions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-start;
   gap: var(--space-1);
-  padding-top: var(--space-1);
+}
+
+.bubbleActionSep {
+  width: 1px;
+  height: 14px;
+  margin: 0 3px;
+  background: var(--mt-line);
+  flex: none;
 }
 
 .bubbleActBtn {
