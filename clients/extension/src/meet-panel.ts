@@ -34,7 +34,11 @@ const validMeetId = /^[a-z]{3}-[a-z]{4}-[a-z]{3}$/i.test(meetId);
 const parentOrigin = new URLSearchParams(location.search).get('parentOrigin') || '';
 const feed = createTranscriptFeed($('feed'), $('transcriptTurns'), $('latestBtn') as HTMLButtonElement);
 const voiceActivityView = createVoiceActivity($('voiceActivity'));
-const askPanel = createMeetAsk();
+const askPanel = createMeetAsk({
+  onJumpToSegment: (segmentId, button, onError) => jumpToNote(segmentId, button, message => {
+    if (activePanelView === 'ask' && button.isConnected) onError(message);
+  }),
+});
 const factsPanel = createMeetFacts($('notesFacts'));
 const panelViews = ['transcript', 'notes', 'ask'] as const;
 type PanelView = typeof panelViews[number];
@@ -719,6 +723,8 @@ function watch(meeting: BotMeeting, token: number): void {
     if (activePanelView === 'notes') {
       if (previousStatus !== nextStatus) startNotesPolling();
       else if (hadConfirmed !== hasConfirmedTranscript()) renderNotes();
+    } else if (activePanelView === 'ask' && hasConfirmedTranscript()) {
+      askPanel.onConfirmedTranscript();
     }
   }, (message, denied) => {
     if (disposed || token !== scope || selected?.id !== meeting.id) return;
@@ -873,11 +879,15 @@ function renderPins(): void {
   }
 }
 
-async function jumpToNote(segmentId: string, button: HTMLButtonElement): Promise<void> {
+async function jumpToNote(
+  segmentId: string,
+  button: HTMLButtonElement,
+  onFeedback: (message: string) => void = noteFeedback,
+): Promise<void> {
   const meeting = selected;
   if (!meeting) return;
   const token = notesScope;
-  noteFeedback('');
+  onFeedback('');
   if (!segments.some(segment => segment.segment_id === segmentId)) {
     button.disabled = true;
     try {
@@ -890,14 +900,14 @@ async function jumpToNote(segmentId: string, button: HTMLButtonElement): Promise
       }
       render();
     } catch {
-      if (token === notesScope) noteFeedback('Không tải được transcript nguồn. Hãy thử lại.');
+      if (token === notesScope) onFeedback('Không tải được transcript nguồn. Hãy thử lại.');
       return;
     } finally {
       button.disabled = false;
     }
   }
   if (!segments.some(segment => segment.segment_id === segmentId)) {
-    noteFeedback('Đoạn transcript nguồn chưa khả dụng.');
+    onFeedback('Đoạn transcript nguồn chưa khả dụng.');
     return;
   }
   selectPanelView('transcript');
