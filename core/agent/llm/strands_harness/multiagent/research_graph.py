@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import threading
 import time
@@ -50,10 +51,16 @@ from llm.strands_harness.multiagent.delegation import (
 )
 from llm.strands_harness.multiagent.router import ResearchRequestSpec
 from llm.strands_harness.tools import build_builtin_strands_tools
+from llm.utility_tools import execute_utility_tool
+
+logger = logging.getLogger("tina.strands.research_graph")
 
 _JSON_OBJECT_RE = re.compile(r"\{[\s\S]*\}")
 _MAX_PUBLIC_QUERIES = 5
 _MAX_INTERNAL_QUERIES = 6
+_DEFAULT_RESEARCH_GRAPH_TIMEOUT_SEC = 270.0
+_FALLBACK_WRITER_MIN_REMAINING_SEC = 18.0
+_FALLBACK_EVIDENCE_MAX_CHARS = 8_000
 
 
 def _extract_input_text(task: Any) -> str:
@@ -348,6 +355,69 @@ def _emit_node_stop(gov: SharedTurnGovernance, node_id: str, ok: bool, summary: 
     })
 
 
+def _current_time_context_line() -> str:
+    """Return a concise pre-computed current datetime line so planner never wastes a tool round-trip."""
+    try:
+        res = execute_utility_tool("current_datetime", {})
+        local_iso = str(res.get("iso") or "").strip()
+        tz = str(res.get("timezone") or "Asia/Ho_Chi_Minh").strip()
+        weekday = str(res.get("weekday") or "").strip()
+        utc_iso = str(res.get("utc_iso") or "").strip()
+        if local_iso:
+            return f"Current time: {local_iso} ({tz}, {weekday}; UTC: {utc_iso})."
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
+def _resolve_research_graph_timeout(remaining_sec: float) -> float:
+    """Resolve graph execution timeout leaving headroom for fallback writing before the hard turn deadline."""
+    # Keep a small buffer below the hard turn deadline so a fallback note_writer still has room if needed.
+    safe_remaining = remaining_sec - 25.0 if remaining_sec > 60.0 else remaining_sec
+    return min(max(10.0, safe_remaining), _DEFAULT_RESEARCH_GRAPH_TIMEOUT_SEC)
+
+
+def _node_result_text(node_result: Any) -> str:
+    """Extract clean text from a completed Graph NodeResult (ignoring failed/exception nodes)."""
+    if node_result is None or getattr(node_result, "status", None) != Status.COMPLETED:
+        return ""
+    inner = getattr(node_result, "result", None)
+    if isinstance(inner, BaseException):
+        return ""
+    if hasattr(node_result, "get_agent_results"):
+        parts = [str(r).strip() for r in node_result.get_agent_results() if str(r).strip()]
+        if parts:
+            return "\n\n".join(parts)
+    return str(node_result).strip()
+
+
+def _build_fallback_writer_prompt(
+    *,
+    effective_user: str,
+    results_map: dict[str, Any],
+) -> Optional[str]:
+    """Assemble gathered evidence when the Graph stopped early before running ``note_writer``."""
+    sections: list[str] = []
+    for node_id, label in (
+        ("citation_verifier", "Verified Evidence (citation_verifier)"),
+        ("internal_gatherer", "Internal Workspace & Meeting Evidence (internal_gatherer)"),
+        ("public_gatherer", "Public Web Evidence (public_gatherer)"),
+    ):
+        txt = _node_result_text(results_map.get(node_id))
+        if txt and not txt.startswith("No public web queries were executed."):
+            sections.append(f"## {label}\n{txt[:_FALLBACK_EVIDENCE_MAX_CHARS]}")
+    if not sections:
+        return None
+    joined = "\n\n".join(sections)
+    return (
+        f"Original Research Request:\n{effective_user}\n\n"
+        "The upstream research graph stopped before invoking `note_writer` (timeout or provider throttling), "
+        "so synthesize ONLY the verified evidence gathered below, save the research note to the exact "
+        "authorized path via `create_wiki`, verify with `read_wiki`, and respond concisely citing `@file:`.\n\n"
+        f"{joined}"
+    )
+
+
 async def run_research_graph(
     *,
     research_spec: ResearchRequestSpec,
@@ -380,25 +450,27 @@ async def run_research_graph(
     if routing_source:
         base_trace["tina.routing.source"] = routing_source
 
-    # 1. Planner Node (pure deterministic date/math utilities only; zero workspace/web I/O)
-    planner_tool_names = [n for n in UTILITY_READ_TOOLS if n in available]
+    # 1. Planner Node — pure single-turn JSON planner (ZERO tools) with current datetime pre-injected.
+    # Eliminates extra LLM round-trips and prevents lightweight models (e.g. gemini-3.1-flash-lite)
+    # from hallucinating non-existent tools like `public_queries` or wasting rate-limit quota on math.
+    time_line = _current_time_context_line()
     planner_sys = (
         "You are TINA's Research Planner.\n"
+        f"{time_line}\n"
         f"Enabled workspaces: {', '.join(mount_slugs) or '(none)'}.\n"
         f"Public web search available: {'yes' if gov.router.has_reach else 'no'}.\n"
-        "Call `current_datetime` first whenever the request mentions relative dates (today, this week, this quarter, latest) "
-        "and `calculate` if date/numeric bounds are needed, then output STRICT JSON ONLY (no prose outside JSON):\n"
+        "Do NOT call any tools. Immediately output STRICT JSON ONLY (no prose, no markdown outside JSON):\n"
         '{"internal_queries": ["..."], "public_queries": ["..."], "language": "vi" | "en"}\n'
         "CRITICAL PRIVACY RULE:\n"
-        "- internal_queries: questions to check inside private workspaces & meetings.\n"
-        "- public_queries: strictly anonymized public technical/market search queries containing ZERO "
+        "- internal_queries: 1-4 concise questions to check inside private workspaces & meetings.\n"
+        "- public_queries: 0-4 strictly anonymized public technical/market search queries containing ZERO "
         "private names, workspace slugs, file paths, or meeting details. Return [] if public web search "
         "is unnecessary or unavailable."
     )
     planner_agent = Agent(
         name="planner",
         model=subagent_model_builder([planner_sys]),
-        tools=build_builtin_strands_tools(gov, only_names=planner_tool_names, call_id_prefix="planner:"),
+        tools=[],
         system_prompt=planner_sys,
         callback_handler=None,
         context_manager=False,
@@ -411,10 +483,7 @@ async def run_research_graph(
                 record_in_history=False,
             )
         ],
-        tool_executor=TinaHybridToolExecutor(
-            gated_servers=gov.gated_servers,
-            external_tools=gov.external_tools,
-        ),
+        tool_executor=SequentialToolExecutor(),
         retry_strategy=build_retry_strategy(gov),
         trace_attributes={**base_trace, "tina.multiagent.node": "planner"},
     )
@@ -614,13 +683,15 @@ async def run_research_graph(
     builder.set_entry_point("planner")
     builder.set_graph_id("tina_research_graph")
     builder.set_max_node_executions(8)
-    builder.set_execution_timeout(min(max(10.0, gov.remaining_sec()), 180.0))
+    graph_timeout_sec = _resolve_research_graph_timeout(gov.remaining_sec())
+    builder.set_execution_timeout(graph_timeout_sec)
     graph = builder.build()
 
     final_writer_chunks: list[str] = []
     writer_has_text = False
     writer_needs_sep = False
     graph_result: Any = None
+    graph_t0 = time.monotonic()
 
     async for ev in graph.stream_async(effective_user, limits=Limits(turns=24)):
         if cancel_signal.is_set() or gov.cancelled:
@@ -669,31 +740,133 @@ async def run_research_graph(
         elif ev_type == "multiagent_result":
             graph_result = ev.get("result")
 
+    graph_elapsed_sec = time.monotonic() - graph_t0
+
     if gov.cancelled:
         raise TurnCancelledError("Research graph cancelled.")
     if cancel_signal.is_set() and gov.remaining_sec() <= 0.0:
         raise TimeoutError("Research graph exceeded wall-clock deadline.")
 
-    if graph_result is not None:
-        for nres in (getattr(graph_result, "results", None) or {}).values():
-            inner_res = getattr(nres, "result", None)
-            if isinstance(inner_res, EventLoopException) and isinstance(inner_res.original_exception, BaseException):
-                inner_res = inner_res.original_exception
-            if isinstance(inner_res, (TurnCancelledError, TimeoutError, LLMAuthError, LLMError, ModelThrottledException, ModelNetworkException)):
-                raise inner_res
+    results_map: dict[str, Any] = dict(getattr(graph_result, "results", None) or {}) if graph_result is not None else {}
+    failed_node_errors: list[str] = []
+    for nid, nres in results_map.items():
+        inner_res = getattr(nres, "result", None)
+        if isinstance(inner_res, EventLoopException) and isinstance(inner_res.original_exception, BaseException):
+            inner_res = inner_res.original_exception
+        if isinstance(inner_res, (TurnCancelledError, TimeoutError, LLMAuthError, LLMError, ModelThrottledException, ModelNetworkException)):
+            raise inner_res
+        if getattr(nres, "status", None) == Status.FAILED or isinstance(inner_res, BaseException):
+            err_msg = redact_secrets(str(inner_res or getattr(nres, "status", "failed")), gov.all_secrets)[:180]
+            failed_node_errors.append(f"{nid}: {err_msg}")
 
     reply = "".join(final_writer_chunks).strip()
-    if not reply and graph_result is not None:
-        results_map = getattr(graph_result, "results", None) or {}
+    if not reply and results_map:
         writer_res = results_map.get("note_writer")
-        if writer_res is not None:
-            reply = str(writer_res).strip()
+        if writer_res is not None and getattr(writer_res, "status", None) == Status.COMPLETED:
+            reply = _node_result_text(writer_res)
             if reply:
                 on_final_text_delta(reply)
+
+    # Graceful fallback: if the graph stopped early (e.g. execution_timeout hit right after gatherers
+    # finished) while we still have enough turn budget and verified evidence, run `note_writer` directly
+    # so the user gets their saved research note instead of losing all gathered work.
+    if not reply and "note_writer" not in results_map and not cancel_signal.is_set() and not gov.cancelled:
+        fallback_prompt = _build_fallback_writer_prompt(
+            effective_user=effective_user,
+            results_map=results_map,
+        )
+        if fallback_prompt and gov.remaining_sec() >= _FALLBACK_WRITER_MIN_REMAINING_SEC:
+            logger.warning(
+                "Research graph stopped before note_writer (status=%s, elapsed=%.1fs, nodes=%s); "
+                "running bounded fallback note_writer with %.1fs remaining.",
+                getattr(graph_result, "status", None),
+                graph_elapsed_sec,
+                sorted(results_map.keys()),
+                gov.remaining_sec(),
+            )
+            _emit_node_start(gov, "note_writer")
+            fb_chunks: list[str] = []
+            fb_has_text = False
+            fb_needs_sep = False
+            fb_ok = False
+            try:
+                async for inner in writer_agent.stream_async(
+                    fallback_prompt,
+                    limits=Limits(turns=6),
+                    cancel_signal=cancel_signal,
+                ):
+                    if cancel_signal.is_set() or gov.cancelled:
+                        raise TurnCancelledError("Research graph cancelled.")
+                    if not isinstance(inner, dict):
+                        continue
+                    if isinstance(inner.get("reasoningText"), str) and inner["reasoningText"]:
+                        on_thinking_delta(inner["reasoningText"])
+                    msg = inner.get("message")
+                    if isinstance(msg, dict) and msg.get("role") == "assistant":
+                        content = msg.get("content")
+                        if isinstance(content, list) and any(
+                            isinstance(b, dict) and "toolUse" in b for b in content
+                        ):
+                            if fb_has_text:
+                                fb_needs_sep = True
+                    if isinstance(inner.get("data"), str) and inner["data"]:
+                        delta = inner["data"]
+                        if fb_needs_sep:
+                            if not "".join(fb_chunks).endswith("\n") and not delta.startswith("\n"):
+                                fb_chunks.append("\n\n")
+                                on_final_text_delta("\n\n")
+                            fb_needs_sep = False
+                        fb_has_text = True
+                        fb_chunks.append(delta)
+                        on_final_text_delta(delta)
+                reply = "".join(fb_chunks).strip()
+                fb_ok = bool(reply)
+            except EventLoopException as exc:
+                orig = exc.original_exception
+                if isinstance(orig, (TurnCancelledError, TimeoutError, LLMAuthError, LLMError, ModelThrottledException, ModelNetworkException)):
+                    raise orig from exc
+                failed_node_errors.append(f"note_writer_fallback: {redact_secrets(str(orig or exc), gov.all_secrets)[:160]}")
+            except (TurnCancelledError, TimeoutError, LLMAuthError, LLMError, ModelThrottledException, ModelNetworkException):
+                raise
+            except Exception as exc:  # noqa: BLE001
+                failed_node_errors.append(f"note_writer_fallback: {redact_secrets(str(exc), gov.all_secrets)[:160]}")
+            finally:
+                _emit_node_stop(
+                    gov,
+                    "note_writer",
+                    fb_ok,
+                    "note_writer completed (fallback)" if fb_ok else "note_writer fallback failed",
+                )
+
     if not reply:
+        graph_status = getattr(graph_result, "status", None)
+        completed_nodes = [nid for nid, r in results_map.items() if getattr(r, "status", None) == Status.COMPLETED]
+        timed_out = (
+            graph_status == Status.FAILED
+            and not failed_node_errors
+            and (graph_elapsed_sec >= max(0.0, graph_timeout_sec - 1.0) or gov.remaining_sec() <= _FALLBACK_WRITER_MIN_REMAINING_SEC)
+        )
+        if timed_out:
+            if prefers_vi:
+                raise TimeoutError(
+                    f"Research graph hết thời gian chờ ({int(round(graph_elapsed_sec))}s / giới hạn {int(round(graph_timeout_sec))}s) "
+                    f"sau khi hoàn tất {', '.join(completed_nodes) or 'các bước đầu'} "
+                    "do nhà cung cấp LLM phản hồi chậm hoặc bị giới hạn tần suất (rate-limit). Vui lòng thử lại."
+                )
+            raise TimeoutError(
+                f"Research graph timed out ({int(round(graph_elapsed_sec))}s / limit {int(round(graph_timeout_sec))}s) "
+                f"after completing {', '.join(completed_nodes) or 'initial stages'} due to slow or rate-limited LLM responses."
+            )
+        if failed_node_errors:
+            detail = "; ".join(failed_node_errors[:2])
+            raise RuntimeError(
+                f"Research graph dừng lỗi ở bước nội bộ ({detail})."
+                if prefers_vi
+                else f"Research graph failed at an internal stage ({detail})."
+            )
         raise RuntimeError(
-            "Research graph không tạo được nội dung phản hồi cuối cùng."
+            f"Research graph không tạo được nội dung phản hồi cuối cùng (status={graph_status}, nodes={','.join(completed_nodes) or 'none'})."
             if prefers_vi
-            else "Research graph completed without producing a final reply."
+            else f"Research graph completed without producing a final reply (status={graph_status}, nodes={','.join(completed_nodes) or 'none'})."
         )
     return reply

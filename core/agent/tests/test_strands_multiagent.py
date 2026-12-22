@@ -411,7 +411,8 @@ def test_research_graph_structural_privacy_whitelist_and_otel(
     def _route(call: dict[str, Any]) -> list[Any]:
         sys_txt = call["system_text"]
         if "Research Planner" in sys_txt:
-            assert set(call["tool_names"]) == {"calculate", "current_datetime"}
+            assert call["tool_names"] == []
+            assert "Current time:" in sys_txt
             plan = {
                 "internal_queries": ["Check Project OMEGA latency targets in seed workspace"],
                 "public_queries": [
@@ -1119,7 +1120,8 @@ def test_multiagent_planner_and_specialists_execute_datetime_and_calculate_witho
     ws = _make_workspace(tmp_path)
     _setup_env(monkeypatch, ws, multiagent="1", with_reach=False)
 
-    # 1. Research Graph planner executes current_datetime + calculate before emitting JSON plan
+    # 1. Research Graph planner has pre-injected current datetime (zero tool round-trips) while
+    #    internal_gatherer and citation_verifier still execute current_datetime + calculate accurately.
     dest = ws / "notes" / "research" / "2026-12-19-a1b2c3d4e5f6.md"
     raw_prompt = (
         "## Explicit Knowledge research and save request\n"
@@ -1127,18 +1129,25 @@ def test_multiagent_planner_and_specialists_execute_datetime_and_calculate_witho
         "Write using frontmatter type: research and created_at: 2026-12-19T12:00:00+00:00.\n"
         "<!--tina:user-input-below-->\nCheck Q4 budget delta for this week."
     )
-    planner_step = 0
+    gatherer_step = 0
     writer_step = 0
 
     def _route_graph(call: dict[str, Any]) -> list[Any]:
-        nonlocal planner_step, writer_step
+        nonlocal gatherer_step, writer_step
         sys_txt = call["system_text"]
         if "Research Planner" in sys_txt:
-            planner_step += 1
-            if planner_step == 1:
+            assert call["tool_names"] == []  # zero tools prevents hallucinated tool calls & extra 429 hops
+            assert "Current time:" in sys_txt and "UTC:" in sys_txt
+            return [
+                TextDelta(text='{"internal_queries": ["Check Q4 delta 25%"], "public_queries": [], "language": "en"}'),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=50, output_tokens=15)),
+            ]
+        if "Internal Evidence Gatherer" in sys_txt:
+            gatherer_step += 1
+            if gatherer_step == 1:
                 return [
-                    ToolCallComplete(call=ToolCallPart(call_id="p_dt", name="current_datetime", arguments={"timezone": "Asia/Ho_Chi_Minh"})),
-                    ToolCallComplete(call=ToolCallPart(call_id="p_calc", name="calculate", arguments={"expression": "(150 - 120) / 120 * 100"})),
+                    ToolCallComplete(call=ToolCallPart(call_id="ig_dt", name="current_datetime", arguments={"timezone": "Asia/Ho_Chi_Minh"})),
+                    ToolCallComplete(call=ToolCallPart(call_id="ig_calc", name="calculate", arguments={"expression": "(150 - 120) / 120 * 100"})),
                     StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=30, output_tokens=15)),
                 ]
             tool_outputs = "\n".join(
@@ -1146,11 +1155,6 @@ def test_multiagent_planner_and_specialists_execute_datetime_and_calculate_witho
             )
             assert "25" in tool_outputs  # exact 25% computed by calculate
             assert "Asia/Ho_Chi_Minh" in tool_outputs
-            return [
-                TextDelta(text='{"internal_queries": ["Check Q4 delta 25%"], "public_queries": [], "language": "en"}'),
-                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=50, output_tokens=15)),
-            ]
-        if "Internal Evidence Gatherer" in sys_txt:
             return [
                 TextDelta(text="Internal docs confirm 25% delta."),
                 StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=30, output_tokens=10)),
@@ -1187,8 +1191,8 @@ def test_multiagent_planner_and_specialists_execute_datetime_and_calculate_witho
     assert events[-1]["ok"] is True
     assert dest.exists()
     tc_ids = [e["callId"] for e in events if e["type"] == "tool-call"]
-    assert "planner:p_dt" in tc_ids
-    assert "planner:p_calc" in tc_ids
+    assert "internal_gatherer:ig_dt" in tc_ids
+    assert "internal_gatherer:ig_calc" in tc_ids
 
     # 2. Fail-closed: adding UTILITY_READ_TOOLS never spawns consult_meeting_analyst or consult_web_researcher
     #    when meeting bridge and reach are disabled!
@@ -1601,6 +1605,127 @@ def test_council_swarm_recovers_via_relay_when_specialist_hits_max_tokens(
     assert ev_c[-1]["type"] == "done" and ev_c[-1]["ok"] is True
     assert "Partial Critic Verdict: Ship lean v1 first" in ev_c[-1]["reply"]
     assert "max output token limit" in ev_c[-1]["reply"].lower()
+
+
+def test_research_graph_timeout_fallback_writer_and_clear_timeout_error(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Regression for live Research Graph timeout right after gatherers complete:
+    1. When graph execution_timeout expires after internal_gatherer finishes but the overall turn still has
+       budget (>= 18s), bounded fallback `note_writer` synthesizes gathered evidence, saves the authorized
+       research note, and succeeds without throwing a vague empty-reply error.
+    2. When the turn itself has insufficient remaining budget for fallback writing, raise a clear
+       TimeoutError naming completed stages instead of 'Research graph không tạo được nội dung phản hồi cuối cùng.'
+    """
+    import time
+    import llm.strands_harness.multiagent.research_graph as rg_mod
+
+    ws = _make_workspace(tmp_path)
+    _setup_env(monkeypatch, ws, multiagent="1", with_reach=False)
+
+    # Subcase A: Graph times out right after gatherers (0.05s), turn has plenty of budget -> fallback note_writer saves file!
+    dest_a = ws / "notes" / "research" / "2026-12-22-fallback0001.md"
+    raw_prompt_a = (
+        "## Explicit Knowledge research and save request\n"
+        f'Create a NEW note at EXACTLY {json.dumps(str(dest_a))} in PRIVATE workspace "seed".\n'
+        "Write using frontmatter type: research and created_at: 2026-12-22T09:00:00+07:00.\n"
+        "<!--tina:user-input-below-->\nSo sánh AWS Strands Agents và LangGraph trong workspace."
+    )
+    monkeypatch.setattr(rg_mod, "_resolve_research_graph_timeout", lambda _rem: 0.05)
+
+    writer_step = 0
+    verifier_called = False
+
+    def _route_timeout_with_fallback(call: dict[str, Any]) -> list[Any]:
+        nonlocal writer_step, verifier_called
+        sys_txt = call["system_text"]
+        if "Research Planner" in sys_txt:
+            assert call["tool_names"] == []
+            return [
+                TextDelta(text='{"internal_queries": ["So sánh Strands và LangGraph"], "public_queries": [], "language": "vi"}'),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=40, output_tokens=20)),
+            ]
+        if "Internal Evidence Gatherer" in sys_txt:
+            time.sleep(0.08)  # exceeds 0.05s graph execution_timeout so Graph stops before citation_verifier
+            return [
+                TextDelta(text="Bằng chứng nội bộ: TINA đang chạy Strands Agents với 5 node Research Graph."),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=50, output_tokens=25)),
+            ]
+        if "Research Citation Verifier" in sys_txt:
+            verifier_called = True
+            return [
+                TextDelta(text="Should not run after graph timeout"),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=20, output_tokens=10)),
+            ]
+        if "Research Note Writer" in sys_txt:
+            writer_step += 1
+            joined_user = " ".join(m.text for m in call["messages"] if m.role == "user")
+            assert "Bằng chứng nội bộ: TINA đang chạy Strands Agents" in joined_user
+            if writer_step == 1:
+                return [
+                    ToolCallComplete(call=ToolCallPart(
+                        call_id="fb_save",
+                        name="create_wiki",
+                        arguments={
+                            "workspace": "seed",
+                            "path": "notes/research/2026-12-22-fallback0001.md",
+                            "text": "---\ntype: research\n---\n# So sánh Strands vs LangGraph\n\nĐã tổng hợp từ nguồn nội bộ.\n",
+                        },
+                    )),
+                    StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=60, output_tokens=30)),
+                ]
+            return [
+                TextDelta(text="Đã lưu báo cáo tại `@file: notes/research/2026-12-22-fallback0001.md`."),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=60, output_tokens=20)),
+            ]
+        raise AssertionError(f"Unexpected node: {sys_txt[:80]}")
+
+    h_a = StrandsWorkspaceHarness(transport_factory=lambda _cfg: _DispatchTransport(_route_timeout_with_fallback))
+    h_a.prepare(ws, chat_root=ws)
+    ev_a = list(h_a.run_turn(ws, raw_prompt_a, allowed_tools=_FULL_TOOLS))
+    assert ev_a[-1]["type"] == "done" and ev_a[-1]["ok"] is True
+    assert verifier_called is False  # confirms Graph actually timed out before citation_verifier
+    assert dest_a.exists()
+    assert "@file: notes/research/2026-12-22-fallback0001.md" in ev_a[-1]["reply"]
+    tc_ids_a = {e["callId"] for e in ev_a if e["type"] == "tool-call"}
+    tr_ids_a = {e["callId"] for e in ev_a if e["type"] == "tool-result"}
+    assert tc_ids_a == tr_ids_a
+    assert "node-note_writer" in tc_ids_a
+
+    # Subcase B: No remaining turn budget for fallback -> surfaces explicit Vietnamese timeout error (not vague empty-reply error)
+    dest_b = ws / "notes" / "research" / "2026-12-22-timeout0002.md"
+    raw_prompt_b = (
+        "## Explicit Knowledge research and save request\n"
+        f'Create a NEW note at EXACTLY {json.dumps(str(dest_b))} in PRIVATE workspace "seed".\n'
+        "Write using frontmatter type: research and created_at: 2026-12-22T09:05:00+07:00.\n"
+        "<!--tina:user-input-below-->\nNghiên cứu chi tiết lỗi timeout."
+    )
+    monkeypatch.setattr(rg_mod, "_FALLBACK_WRITER_MIN_REMAINING_SEC", 999999.0)
+
+    def _route_timeout_no_budget(call: dict[str, Any]) -> list[Any]:
+        sys_txt = call["system_text"]
+        if "Research Planner" in sys_txt:
+            return [
+                TextDelta(text='{"internal_queries": ["timeout check"], "public_queries": [], "language": "vi"}'),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=30, output_tokens=15)),
+            ]
+        if "Internal Evidence Gatherer" in sys_txt:
+            time.sleep(0.08)
+            return [
+                TextDelta(text="Evidence gathered before timeout."),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=30, output_tokens=15)),
+            ]
+        raise AssertionError(f"Unexpected node after timeout: {sys_txt[:80]}")
+
+    h_b = StrandsWorkspaceHarness(transport_factory=lambda _cfg: _DispatchTransport(_route_timeout_no_budget))
+    h_b.prepare(ws, chat_root=ws)
+    ev_b = list(h_b.run_turn(ws, raw_prompt_b, allowed_tools=_FULL_TOOLS))
+    assert ev_b[-1]["type"] == "done" and ev_b[-1]["ok"] is False
+    err_reply = ev_b[-1]["reply"]
+    assert "hết thời gian chờ" in err_reply.lower() or "timed out" in err_reply.lower()
+    assert "không tạo được nội dung phản hồi cuối cùng" not in err_reply
+
 
 
 
