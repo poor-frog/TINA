@@ -6,8 +6,11 @@ import { memo, useCallback, useMemo, useRef, type CSSProperties } from "react";
 import { Markdown, type MarkdownCodeBlockInfo } from "../../ui-kit/Markdown";
 import type { InlineCitationSource } from "../../ui-kit/InlineCitationBadge";
 import { OpenUiBlockRenderer } from "./OpenUiBlockRenderer";
+import { OpenUiWidgetRenderer } from "./OpenUiWidgetRenderer";
+import { OPENUI_WIDGET_FENCE_LANG } from "./openuiGuard";
 
 const OPENUI_FENCE_LANGS = new Set(["openui", "openui-lang"]);
+const ALL_OPENUI_FENCE_LANGS = new Set(["openui", "openui-lang", OPENUI_WIDGET_FENCE_LANG]);
 
 /** Precompute deterministic openui block ordinal per Markdown code-block index so
  *  `renderCodeBlock` stays pure and memo-safe without mutable render-time counters. */
@@ -26,7 +29,7 @@ function mapOpenUiOrdinals(markdown: string): ReadonlyMap<number, number> {
       const info = m[2] ?? "";
       if (!(ch === "`" && info.includes("`"))) {
         const lang = info.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
-        if (OPENUI_FENCE_LANGS.has(lang)) {
+        if (ALL_OPENUI_FENCE_LANGS.has(lang)) {
           out.set(codeBlockIdx, openUiIdx);
           openUiIdx += 1;
         }
@@ -113,8 +116,19 @@ export const ChatMarkdown = memo(function ChatMarkdown({
   const renderCodeBlock = useCallback(
     (block: MarkdownCodeBlockInfo) => {
       const langToken = block.lang.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
-      if (!OPENUI_FENCE_LANGS.has(langToken)) return null;
+      if (!ALL_OPENUI_FENCE_LANGS.has(langToken)) return null;
       const idx = openUiOrdinals.get(block.index) ?? 0;
+      if (langToken === OPENUI_WIDGET_FENCE_LANG) {
+        return (
+          <OpenUiWidgetRenderer
+            key={`oui-w-${idx}`}
+            code={block.code}
+            closed={block.closed}
+            openUiIndex={idx}
+            isStreaming={isStreaming}
+          />
+        );
+      }
       return (
         <OpenUiBlockRenderer
           key={`oui-${idx}`}

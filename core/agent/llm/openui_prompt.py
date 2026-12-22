@@ -9,7 +9,7 @@ from __future__ import annotations
 import re
 from typing import Callable, Literal
 
-OpenUiMode = Literal["off", "auto", "explicit"]
+OpenUiMode = Literal["off", "auto", "explicit", "widget"]
 OpenUiMultiAgentRole = Literal["default", "council", "research"]
 
 # Exact component & action registries mirrored 1:1 in clients/terminal/src/web/openui/library.tsx
@@ -71,6 +71,7 @@ _TRAILING_AMBIENT_SECTION_RE = re.compile(
     re.IGNORECASE,
 )
 _EXPLICIT_UI_RE = re.compile(r"^\s*/ui(?:\s|$)", re.IGNORECASE)
+_EXPLICIT_WIDGET_RE = re.compile(r"^\s*/widget(?:\s|$)", re.IGNORECASE)
 _RESEARCH_HEADER = "## Explicit Knowledge research and save request"
 _SPECIAL_SLASH_RE = re.compile(r"^\s*/(?:research|council)(?:\s|$)", re.IGNORECASE)
 
@@ -147,7 +148,7 @@ _UNTRUSTED_CONTEXT_MARKERS: tuple[re.Pattern[str], ...] = (
     re.compile(r"<meeting-transcript\b", re.IGNORECASE),
 )
 
-_OPENUI_FENCE_LANGS = frozenset({"openui", "openui-lang"})
+_OPENUI_FENCE_LANGS = frozenset({"openui", "openui-lang", "openui-widget"})
 _FENCE_OPEN_RE = re.compile(r"^([ \t]{0,3})(`{3,}|~{3,})([^\r\n]*)$")
 
 
@@ -207,6 +208,29 @@ def is_explicit_openui_prompt(user_text: str) -> bool:
     return bool(_EXPLICIT_UI_RE.match(body))
 
 
+def is_explicit_widget_prompt(user_text: str) -> bool:
+    """Return True when the user explicitly invoked the ``/widget`` command."""
+    if not user_text:
+        return False
+    _, body = _split_leading_wrappers(user_text)
+    return bool(_EXPLICIT_WIDGET_RE.match(body))
+
+
+def strip_widget_prefix(user_text: str) -> str:
+    """Strip a leading ``/widget`` directive while preserving leading context/mention headers."""
+    if not user_text:
+        return ""
+    prefix, body = _split_leading_wrappers(user_text)
+    if not _EXPLICIT_WIDGET_RE.match(body):
+        return user_text.strip()
+    cleaned = _EXPLICIT_WIDGET_RE.sub("", body, count=1).strip()
+    if not cleaned:
+        return user_text.strip()
+    if cleaned.startswith("/"):
+        cleaned = cleaned.lstrip("/").strip() or cleaned
+    return f"{prefix}{cleaned}".strip()
+
+
 def strip_openui_prefix(user_text: str) -> str:
     """Strip a leading ``/ui`` directive while preserving leading context/mention headers."""
     if not user_text:
@@ -241,6 +265,8 @@ def should_enable_openui(
     text = (user_text or "").strip()
     if not text:
         return "off"
+    if is_explicit_widget_prompt(text):
+        return "widget"
     if is_explicit_openui_prompt(text):
         return "explicit"
     if not allow_auto:
@@ -296,10 +322,14 @@ def build_openui_system_prompt(
     elif multiagent_role == "research":
         trigger_rule = (
             "Research Interactive Executive Brief: Save ONLY pure Markdown inside `create_wiki` (NEVER put ```openui "
-            "inside the saved workspace file). Then in your final chat reply to the user, write a 1-sentence confirmation "
-            "citing the saved `@file:` path followed by ONE fenced ```openui block summarizing findings (`KpiRow`, `Tabs` "
-            "with key findings & verified source `DataTable`, `Callout` limitations, and `ActionBar` with `@OpenEntity` "
-            "linking directly to the saved research note)."
+            "inside the saved workspace file). In your final chat reply, write 1-2 sentences citing `@file:` followed "
+            "by ONE fenced ```openui Canvas: grounded `KpiRow` metrics (source counts/versions/figures, never vague "
+            "1-word adjectives), `Tabs` with (1) Key Findings or `CompareCards` (pros/cons/verdict for 2+ options), "
+            "(2) searchable comparison `DataTable` (positional `TableColumn(key, label, null, \"badge\")` for status "
+            "or `TableColumn(key, label, \"right\", \"number\")` for numbers only), and (3) Verified Sources `DataTable` "
+            "for public web/GitHub URLs (use `EntityList` ONLY for internal workspace notes/meetings); add a `Callout` "
+            "(`warning` tone whenever web retrieval was rate-limited/partial or internal evidence was absent) and "
+            "`ActionBar` with `@OpenEntity` opening the saved note."
         )
     elif explicit:
         trigger_rule = (
@@ -409,6 +439,41 @@ def _strip_md_container_prefix(line: str) -> str:
     return line[pos:]
 
 
+def build_openui_widget_system_prompt() -> str:
+    """Return a compact OpenUI Widget grammar aligned 1:1 with TINA's safe `@openuidev/intelligent-ui-library` subset."""
+    return (
+        "## Interactive Local Widget (```openui-widget fenced block)\n"
+        "The user invoked `/widget` for a self-contained interactive mini-app rendered via "
+        "`@openuidev/intelligent-ui-library` inside a single ```openui-widget ... ``` block.\n"
+        "Respond with at most 1 brief sentence followed by ONE fenced ```openui-widget block.\n\n"
+        "### Strict Rules\n"
+        "1. Emit ONLY inside a single ```openui-widget ... ``` fence with `root = Col([...])` on line 1.\n"
+        "2. Use positional arguments only. Reactive client state via `$variables` is allowed (MAX 16 distinct `$var`s, MAX 4 `@Each` loops).\n"
+        "3. Pure client-side `@Set($var, value)` and `@Reset` are allowed. Avoid self-referential assignments or `a + a` doubling.\n"
+        "4. NEVER emit `Query`, `Mutation`, `HtmlView`, `YouTube`, `Image`, `Link`, `Form`, `Svg`/`Circle`/`Rect`/`Path`, `Celebration`, `@OpenUrl`, `@ToAssistant`, or `@Run`.\n"
+        "5. Never fabricate workspace/meeting data — if referencing user data, call read-only tools first.\n\n"
+        "### Safe Component Catalog (exact positional args)\n"
+        "- Layout: `Col(children, gap?, align?)`, `Row(children, gap?, align?, justify?, wrap?)`, `Box(children?, direction?, gap?, padding?, background?, radius?, border?)`, `Grid(children, columns?, minChildWidth?, gap?)`, `Card(children, variant?, gap?, padding?)`, `Carousel(children, itemWidth?, gap?)`, `Popover(trigger, content)`, `Divider()`, `Spacer()`\n"
+        "- Text: `Title(text, size?, color?)`, `Text(text, size?, color?, weight?, italic?, lineThrough?, tabularNums?, maxLines?)`, `Caption(text)`, `Label(text)`, `Badge(text, color?, icon?)`, `List(items, marker?, timeline?)`, `ListItem(title, description?, marker?, children?)`, `Markdown(text)`, `Quote(text, cite?)`, `Code(code, language?)`, `Math(tex, inline?)`\n"
+        "- Controls: `Button(label, action?, variant?, color?, size?, icon?, disabled?, block?)`, `IconButton(icon, action?, label?, variant?)`, `Pressable(children, action?, selected?, padding?, background?, radius?)`, `Input($val, label?, type?, placeholder?)`, `TextArea($val, label?, placeholder?, rows?)`, `Select($val, options, label?, placeholder?)`, `SegmentedControl($val, options, block?, onChange?, label?)`, `Slider($val, min, max, step?, label?, unit?)`, `Checkbox($checked, label?, lineThrough?)`, `RadioGroup($val, options, label?, variant?)`, `DatePicker($val, label?, min?, max?)`, `Timer($seconds, label?)`\n"
+        "- Data & Play: `Icon(name, size?)`, `Table(columns: string[], rows: any[][])`, `Chart(type: \"bar\"|\"line\"|\"area\"|\"pie\"|\"donut\"|\"scatter\", data: object[], x?, series?, format?, stacked?, height?)`, `Flashcard(front, back, hint?)`\n"
+        "- Pure `@functions`: `@Round`, `@Clamp`, `@Default`, `@Plural`, `@Format`, `@Percent`, `@Payment`, `@Convert`, `@Sum`, `@Avg`, `@Count`, `@Append`, `@Remove`, `@Toggle`, `@Includes`, `@Each`, `@AddDays`, `@DaysBetween`, `@Now`, `@Today`\n\n"
+        "### Example 1 (Reactive Slider Calculator)\n"
+        "```openui-widget\n"
+        'root = Col([title, card], 3)\n'
+        '$people = 4\n'
+        '$bill = 1200000\n'
+        'title = Title("Split Bill Calculator", "lg")\n'
+        'card = Card([Slider($bill, 100000, 10000000, 50000, "Total (VND)"), Slider($people, 1, 20, 1, "People"), Divider(), Row([Text("Per person", "sm", "muted"), Badge(@Round($bill / @Clamp(@Default($people, 1), 1, 20)) + " VND", "info")], 2, "center", "between")])\n'
+        "```\n\n"
+        "### Example 2 (Timer + Focus Deck)\n"
+        "```openui-widget\n"
+        'root = Col([Title("Standup Timer", "lg"), Card([SegmentedControl($mins, ["15", "25", "45"]), Timer($mins == "15" ? 900 : $mins == "45" ? 2700 : 1500, "Focus session")])], 3)\n'
+        '$mins = "25"\n'
+        "```"
+    )
+
+
 def _match_openui_fence_open(line: str) -> tuple[str, int, str] | None:
     m = _FENCE_OPEN_RE.match(line.rstrip("\r\n"))
     if not m:
@@ -509,11 +574,18 @@ def _contains_live_followup_token(src: str) -> bool:
     return _contains_live_token(src, "@AskFollowUp")
 
 
+_TAINT_BLOCKED_MUTATION_COMPONENTS: tuple[str, ...] = (
+    "RoutineDraftForm",
+    "TaskChecklist",
+    "TaskCheckItem",
+    "TaskDraftForm",
+)
+_TAINT_BLOCKED_TOKENS: tuple[str, ...] = ("@AskFollowUp", *_TAINT_BLOCKED_MUTATION_COMPONENTS)
+
+
 def _neutralize_residual_followup_tokens(src: str) -> str:
-    """Fail-closed post-pass: replace any remaining ``@AskFollowUp`` or ``RoutineDraftForm`` identifiers outside strings/comments."""
-    has_fu = _contains_live_token(src, "@AskFollowUp")
-    has_rdf = _contains_live_token(src, "RoutineDraftForm")
-    if not has_fu and not has_rdf:
+    """Fail-closed pass neutralizing any bare/malformed `@AskFollowUp` or mutation component outside strings/comments."""
+    if not any(tok in src for tok in _TAINT_BLOCKED_TOKENS):
         return src
     out: list[str] = []
     i = 0
@@ -543,7 +615,7 @@ def _neutralize_residual_followup_tokens(src: str) -> str:
             i += 1
             continue
         matched = False
-        for token in ("@AskFollowUp", "RoutineDraftForm"):
+        for token in _TAINT_BLOCKED_TOKENS:
             if src.startswith(token, i) and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == "_")):
                 end = i + len(token)
                 if end >= n or not (src[end].isalnum() or src[end] == "_"):
@@ -559,13 +631,14 @@ def _neutralize_residual_followup_tokens(src: str) -> str:
 
 
 def _strip_followup_buttons_in_openui(code: str) -> str:
-    """Remove ActionButton calls containing `@AskFollowUp`, bare `@AskFollowUp(...)`, and
-    `RoutineDraftForm(...)` calls from OpenUI code on tainted or `/research` turns.
+    """Remove ActionButton calls containing `@AskFollowUp`, bare `@AskFollowUp(...)`, and interactive
+    mutation component calls (`RoutineDraftForm`, `TaskChecklist`, `TaskCheckItem`, `TaskDraftForm`)
+    from OpenUI code on tainted or `/research` turns.
 
     Matches `@openuidev/lang-core` lexical rules (`//` and `#` comments, whitespace before `(`)
     and preserves valid OpenUI Lang syntax (assignments -> `null`, multi-line array commas trimmed).
     """
-    if "@AskFollowUp" not in code and "RoutineDraftForm" not in code:
+    if not any(tok in code for tok in _TAINT_BLOCKED_TOKENS):
         return code
 
     out: list[str] = []
@@ -670,9 +743,13 @@ def _strip_followup_buttons_in_openui(code: str) -> str:
                     i = end_idx + 1
                     _remove_prev_comma(out)
                 continue
-        rdf_paren = _match_ident_call(code, i, "RoutineDraftForm")
-        if rdf_paren is not None:
-            end_idx = _find_balanced_paren(code, rdf_paren)
+        blocked_mut_paren: int | None = None
+        for comp_name in _TAINT_BLOCKED_MUTATION_COMPONENTS:
+            blocked_mut_paren = _match_ident_call(code, i, comp_name)
+            if blocked_mut_paren is not None:
+                break
+        if blocked_mut_paren is not None:
+            end_idx = _find_balanced_paren(code, blocked_mut_paren)
             _, prev_ch = _prev_non_ws_char(out)
             if prev_ch == "=":
                 out.append("null")
@@ -830,8 +907,8 @@ class StreamingOpenUiFollowUpSanitizer:
 
 
 def sanitize_openui_followup_actions(text: str) -> str:
-    """Strip `@AskFollowUp(...)` actions and `RoutineDraftForm(...)` inside fenced ```openui / ~~~openui blocks on tainted turns."""
-    if not text or ("@AskFollowUp" not in text and "RoutineDraftForm" not in text):
+    """Strip `@AskFollowUp(...)` actions and interactive mutation components inside fenced ```openui / ~~~openui blocks on tainted turns."""
+    if not text or not any(tok in text for tok in _TAINT_BLOCKED_TOKENS):
         return text
     lines = text.splitlines(keepends=True)
     out: list[str] = []
@@ -870,7 +947,7 @@ def compact_openui_for_history(text: str) -> str:
     while i < len(lines):
         fence = _match_openui_fence_open(lines[i])
         if fence and fence[2] in _OPENUI_FENCE_LANGS:
-            ch, flen, _ = fence
+            ch, flen, lang = fence
             i += 1
             body_lines: list[str] = []
             while i < len(lines) and not _is_fence_close(lines[i], ch, flen):
@@ -879,11 +956,16 @@ def compact_openui_for_history(text: str) -> str:
             if i < len(lines):
                 i += 1
             body = "".join(body_lines)
-            title_m = re.search(r'Canvas\(\s*"([^"\r\n]{1,100})"', body)
-            title = title_m.group(1) if title_m else "Interactive View"
-            comps = [c for c in OPENUI_COMPONENT_NAMES if c != "Canvas" and f"{c}(" in body]
-            comp_str = f" ({', '.join(comps[:8])})" if comps else ""
-            out.append(f'[Rendered Interactive UI Canvas: "{title}"{comp_str}]\n')
+            if lang == "openui-widget":
+                title_m = re.search(r'Title\(\s*"([^"\r\n]{1,100})"', body)
+                title = title_m.group(1) if title_m else "Interactive Widget"
+                out.append(f'[Rendered Interactive Widget: "{title}"]\n')
+            else:
+                title_m = re.search(r'Canvas\(\s*"([^"\r\n]{1,100})"', body)
+                title = title_m.group(1) if title_m else "Interactive View"
+                comps = [c for c in OPENUI_COMPONENT_NAMES if c != "Canvas" and f"{c}(" in body]
+                comp_str = f" ({', '.join(comps[:8])})" if comps else ""
+                out.append(f'[Rendered Interactive UI Canvas: "{title}"{comp_str}]\n')
             changed = True
             continue
         out.append(lines[i])

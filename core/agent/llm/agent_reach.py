@@ -51,8 +51,16 @@ def query(channel, action, text, *, timeout=26, transport=None):
         for value in body['items']:
             source = safe_web_source(value)
             if source and isinstance(value.get('text'), str) and value['text'].strip():
-                items.append({k: source[k] for k in ('title','url')} | {'text': value['text'][:5000]})
-        return {'ok': True, 'items': items, 'error': None}
+                entry = {k: source[k] for k in ('title','url')} | {'text': value['text'][:5000]}
+                pub = value.get('published_at')
+                if isinstance(pub, str) and pub.strip():
+                    entry['published_at'] = pub.strip()[:100]
+                items.append(entry)
+        res = {'ok': True, 'items': items, 'error': None}
+        backend = body.get('backend')
+        if isinstance(backend, str) and backend.strip():
+            res['backend'] = backend.strip()[:32]
+        return res
     except (httpx.HTTPError, ValueError, TypeError, AttributeError) as exc:
         raise LLMError('Public retrieval returned no usable response') from exc
 

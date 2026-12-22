@@ -69,6 +69,15 @@ _DEFAULT_RETRY_MAX_ATTEMPTS = 3
 _DEFAULT_RETRY_BASE_DELAY_SEC = 1.5
 _DEFAULT_RETRY_MAX_DELAY_SEC = 8.0
 _THROTTLE_STATUS_CODES = frozenset({429, 503, 529})
+_TRANSIENT_HTTP_STATUS_CODES = frozenset({408, 502, 504})
+_TRANSIENT_ERROR_MARKERS = (
+    "deadline_exceeded",
+    "deadline expired",
+    "gateway timeout",
+    "bad gateway",
+    "connection reset",
+    "timed out",
+)
 _THROTTLE_MARKERS = (
     "throttl",
     "rate limit",
@@ -162,19 +171,33 @@ def _is_throttle_error(exc: BaseException, status: Optional[int]) -> bool:
     return any(marker in msg for marker in _THROTTLE_MARKERS)
 
 
-def _is_transient_network_error(exc: BaseException) -> bool:
+def _is_transient_network_error(exc: BaseException, status: Optional[int] = None) -> bool:
     if isinstance(exc, ModelNetworkException):
         return True
-    return isinstance(
+    if status in _TRANSIENT_HTTP_STATUS_CODES:
+        return True
+    if isinstance(
         exc,
         (
+            httpx.TimeoutException,
             httpx.ConnectError,
             httpx.RemoteProtocolError,
             httpx.ReadError,
             ConnectionError,
             BrokenPipeError,
+            TimeoutError,
         ),
-    )
+    ):
+        return True
+    msg = str(exc or "").lower()
+    return any(marker in msg for marker in _TRANSIENT_ERROR_MARKERS)
+
+
+def _make_network_exception(message: str, status: Optional[int] = None) -> ModelNetworkException:
+    err = ModelNetworkException(message)
+    if isinstance(status, int) and not isinstance(status, bool):
+        setattr(err, "status_code", status)
+    return err
 
 
 class TinaModelRetryStrategy(ModelRetryStrategy):
@@ -484,8 +507,8 @@ class TransportBridgeModel(Model):
                     err = ModelThrottledException(str(exc))
                     setattr(err, "status_code", status or 429)
                     raise err from exc
-                if _is_transient_network_error(exc):
-                    raise ModelNetworkException(str(exc)) from exc
+                if _is_transient_network_error(exc, status):
+                    raise _make_network_exception(str(exc), status) from exc
             raise
         finally:
             cancel_event.set()
@@ -638,8 +661,8 @@ class TransportBridgeModel(Model):
                             err = ModelThrottledException(str(payload))
                             setattr(err, "status_code", status or 429)
                             raise err from payload
-                        if _is_transient_network_error(payload):
-                            raise ModelNetworkException(str(payload)) from payload
+                        if _is_transient_network_error(payload, status):
+                            raise _make_network_exception(str(payload), status) from payload
                     raise payload
                 ev = payload
 
@@ -812,8 +835,8 @@ class _ErrorNormalizingModel(Model):
                     err = ModelThrottledException(str(exc))
                     setattr(err, "status_code", status or 429)
                     raise err from exc
-                if _is_transient_network_error(exc):
-                    raise ModelNetworkException(str(exc)) from exc
+                if _is_transient_network_error(exc, status):
+                    raise _make_network_exception(str(exc), status) from exc
             raise
 
     async def stream(self, messages: list[Message], tool_specs: Optional[list[ToolSpec]] = None, system_prompt: Optional[str] = None, **kwargs: Any) -> AsyncIterable[StreamEvent]:
@@ -926,22 +949,26 @@ class _ErrorNormalizingModel(Model):
             LLMAuthError,
             LLMConfigError,
             LLMError,
-            TimeoutError,
         ):
             raise
+        except TimeoutError as exc:
+            if self._gov.cancelled or self._gov.remaining_sec() <= 2.0:
+                raise
+            detail = str(exc).strip() or type(exc).__name__
+            raise ModelNetworkException(f"{self._provider_label} network timeout: {detail}") from exc
         except Exception as exc:  # noqa: BLE001
             if _is_context_overflow_error(exc):
                 raise ContextWindowOverflowException(str(exc)) from exc
             status = _extract_http_status(exc)
-            msg = str(exc)
+            msg = str(exc).strip() or type(exc).__name__
             if status in (401, 403) or any(tok in msg.lower() for tok in ("unauthorized", "authentication", "invalid api key", "accessdenied", "expiredtoken")):
                 raise LLMAuthError(f"{self._provider_label} authentication failed: {msg}", status_code=status or 401) from exc
             if _is_throttle_error(exc, status):
                 err = ModelThrottledException(f"{self._provider_label} throttled ({status or 429}): {msg}")
                 err.status_code = status or 429  # type: ignore[attr-defined]
                 raise err from exc
-            if _is_transient_network_error(exc):
-                raise ModelNetworkException(f"{self._provider_label} network error: {msg}") from exc
+            if _is_transient_network_error(exc, status):
+                raise _make_network_exception(f"{self._provider_label} network error: {msg}", status) from exc
             raise LLMError(f"{self._provider_label} request failed: {msg}", status_code=status) from exc
 
 
@@ -980,6 +1007,7 @@ def build_strands_model(
     is_compressed: Optional[Callable[[], bool]] = None,
     disable_caching: bool = False,
     track_context_tokens: bool = True,
+    http_timeout_sec: Optional[float] = None,
     transport_factory: Optional[Callable[[TransportConfig], StreamingToolTransport]] = None,
     http_transport: Optional[httpx.BaseTransport] = None,
     bedrock_client_factory: Optional[Callable[[float], Any]] = None,
@@ -1024,13 +1052,18 @@ def build_strands_model(
         )
 
     # Native Strands SDK Model providers (zero litellm):
+    eff_http_timeout = (
+        max(10.0, min(_DEFAULT_PROVIDER_HTTP_TIMEOUT_SEC, float(http_timeout_sec)))
+        if http_timeout_sec is not None
+        else _DEFAULT_PROVIDER_HTTP_TIMEOUT_SEC
+    )
     if cfg.dialect == "bedrock":
         is_nova = "nova" in (cfg.model or "").lower()
         bedrock_kwargs: dict[str, Any] = {
             "model_id": cfg.model,
             "region_name": cfg.region or os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "us-east-1",
             "max_tokens": cfg.max_tokens,
-            "boto_client_config": BotocoreConfig(read_timeout=120, connect_timeout=15, retries={"max_attempts": 2}),
+            "boto_client_config": BotocoreConfig(read_timeout=eff_http_timeout, connect_timeout=15, retries={"max_attempts": 2}),
         }
         if not disable_caching:
             # Amazon Nova does not support tool-level cache points; avoid UserWarning & invalid toolConfig blocks.
@@ -1051,7 +1084,7 @@ def build_strands_model(
         )
 
     if cfg.dialect == "anthropic":
-        client_args: dict[str, Any] = {"timeout": _DEFAULT_PROVIDER_HTTP_TIMEOUT_SEC}
+        client_args: dict[str, Any] = {"timeout": eff_http_timeout}
         if cfg.use_bearer_auth and cfg.api_key:
             client_args["auth_token"] = cfg.api_key
         elif cfg.api_key:
@@ -1086,7 +1119,7 @@ def build_strands_model(
                 model_id=cfg.model,
                 client_args={
                     "api_key": cfg.api_key,
-                    "http_options": {"timeout": int(_DEFAULT_PROVIDER_HTTP_TIMEOUT_SEC * 1000)},
+                    "http_options": {"timeout": int(eff_http_timeout * 1000)},
                 },
                 params={"max_output_tokens": effective_max_tokens},
             ),
@@ -1102,7 +1135,7 @@ def build_strands_model(
         oa_resp_client_args: dict[str, Any] = {
             "api_key": cfg.api_key or "not-required",
             "default_headers": {"User-Agent": USER_AGENT},
-            "timeout": _DEFAULT_PROVIDER_HTTP_TIMEOUT_SEC,
+            "timeout": eff_http_timeout,
         }
         if cfg.base_url:
             oa_resp_client_args["base_url"] = cfg.base_url
@@ -1123,7 +1156,7 @@ def build_strands_model(
         oa_client_args: dict[str, Any] = {
             "api_key": cfg.api_key or "not-required",
             "default_headers": {"User-Agent": USER_AGENT},
-            "timeout": _DEFAULT_PROVIDER_HTTP_TIMEOUT_SEC,
+            "timeout": eff_http_timeout,
         }
         if cfg.base_url:
             oa_client_args["base_url"] = cfg.base_url

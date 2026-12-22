@@ -12,6 +12,8 @@ services:
   agent-reach:
     image: tina/agent-reach:${IMAGE_TAG:-dev}
     build: {context: ../agent-reach}
+    environment:
+      TAVILY_API_KEY: ${TAVILY_API_KEY:-}
     networks: [tina]
     read_only: true
     tmpfs: [/tmp]

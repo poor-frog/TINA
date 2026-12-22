@@ -4,18 +4,22 @@ import {
   ArtifactCard,
   ArtifactPane,
   artifactFilename,
+  clearResearchNoteCache,
   extractMessageArtifact,
+  extractResearchNoteRef,
 } from "../ArtifactPreview";
 import { VoicePersonaCard } from "../VoicePersonaCard";
 import { VoiceSelector } from "../VoiceSelector";
 import { VoiceSettings } from "../../surfaces/voiceSettings";
 import { MeetingBottomPlayer } from "../MeetingBottomPlayer";
 import { MeetingSidePanel } from "../MeetingSidePanel";
+import { OPEN_ENTITY_EVENT } from "../../canvas/actions";
 import { AskTinaView } from "../AskTinaView";
 import type { ChatStreamCallbacks } from "../../surfaces/chatStream";
 
 const mockStreamChatTurn = vi.fn();
 const mockSaveWorkspaceDocument = vi.fn();
+const mockReadWorkspaceDocument = vi.fn();
 
 vi.mock("../../surfaces/chatStream", () => ({
   streamChatTurn: (...args: unknown[]) => mockStreamChatTurn(...args),
@@ -30,6 +34,7 @@ vi.mock("../../surfaces/sessionsApi", () => ({
 vi.mock("../../surfaces/workspaceApi", () => ({
   listWorkspaceTree: vi.fn(async () => []),
   readActiveSet: vi.fn(async () => ({ subject: "u1", active: [] })),
+  readWorkspaceDocument: (...args: unknown[]) => mockReadWorkspaceDocument(...args),
   readWorkspaceGit: vi.fn(async () => ({ commits: [] })),
   readWorkspaceGitDiff: vi.fn(async () => ({ sha: "", diff: "" })),
   saveWorkspaceDocument: (...args: unknown[]) => mockSaveWorkspaceDocument(...args),
@@ -42,6 +47,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
   mockStreamChatTurn.mockReset();
   mockSaveWorkspaceDocument.mockReset();
+  mockReadWorkspaceDocument.mockReset();
+  clearResearchNoteCache();
   window.sessionStorage.clear();
   window.localStorage.clear();
 });
@@ -205,6 +212,23 @@ describe("Gói 3 — Artifact, Voice Selector + Persona, Transcription Sync + Au
     fireEvent.click(within(card).getByRole("button", { name: /Open meeting brief: Weekly Sync Brief/i }));
     const pane = await screen.findByTestId("artifact-pane");
     expect(pane.getAttribute("data-variant")).toBe("docked");
+
+    // Left Chat sessions sidebar auto-collapses when opening the note/artifact, and can still re-open normally.
+    const sessionsAside = screen.getByLabelText("Chat sessions");
+    expect(sessionsAside.classList.contains("collapsed")).toBe(true);
+    const toggleBtn = screen.getByRole("button", { name: "Toggle chat history" });
+    expect(toggleBtn.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(toggleBtn);
+    expect(sessionsAside.classList.contains("collapsed")).toBe(false);
+    expect(toggleBtn.getAttribute("aria-pressed")).toBe("true");
+
+    // Dispatching OPEN_ENTITY_EVENT (e.g. OpenUI "Open note" @OpenEntity) also auto-collapses the sidebar.
+    window.dispatchEvent(
+      new CustomEvent(OPEN_ENTITY_EVENT, { detail: { path: "notes/research/2026-12-22-a7462ed28e0e.md" } }),
+    );
+    await waitFor(() => expect(sessionsAside.classList.contains("collapsed")).toBe(true));
+    fireEvent.click(toggleBtn);
+    expect(sessionsAside.classList.contains("collapsed")).toBe(false);
 
     fireEvent.click(within(pane).getByRole("button", { name: "Save artifact to Knowledge" }));
     await waitFor(() => expect(mockSaveWorkspaceDocument).toHaveBeenCalledTimes(1));
@@ -504,5 +528,130 @@ describe("Gói 3 — Artifact, Voice Selector + Persona, Transcription Sync + Au
     expect(onCopy).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: /Open meeting recap: Sync Recap/i }));
     expect(onOpen).toHaveBeenCalledTimes(1);
+  });
+
+  it("auto-expands latest saved /research note inline, caches reads, handles retry, and reuses content in ArtifactPane (Option B)", async () => {
+    const sampleNote = [
+      "---",
+      "type: research",
+      "created_at: 2026-12-22T11:02:55+00:00",
+      "---",
+      "",
+      "# Observability Comparison 2026",
+      "",
+      "## Executive Summary",
+      "OpenTelemetry provides the vendor-neutral protocol while Langfuse and Arize Phoenix serve as specialized backends.",
+      "",
+      "## Comparison Matrix",
+      "| Tool | Role | License |",
+      "| --- | --- | --- |",
+      "| OTel | Protocol | Apache 2.0 |",
+      "| Langfuse | LLM Ops | MIT |",
+    ].join("\n");
+
+    // Security & extraction checks
+    expect(
+      extractResearchNoteRef("@file: notes/research/2026-12-22-a7462ed28e0e.md."),
+    ).toEqual({ path: "notes/research/2026-12-22-a7462ed28e0e.md" });
+    expect(
+      extractResearchNoteRef("done", [
+        {
+          tool: "create_wiki",
+          status: "done",
+          args: { workspace: "team-alpha", path: "notes/research/2026-12-22-team.md" },
+        },
+      ]),
+    ).toEqual({ path: "notes/research/2026-12-22-team.md", slug: "team-alpha" });
+    expect(
+      extractResearchNoteRef("done", [
+        {
+          tool: "create_wiki",
+          status: "done",
+          args: { workspace: "seed", path: "notes/research/../../etc/passwd.md" },
+        },
+      ]),
+    ).toBeNull();
+    expect(
+      extractResearchNoteRef("done", [
+        {
+          tool: "create_wiki",
+          status: "error",
+          args: { workspace: "seed", path: "notes/research/2026-12-22-fail.md" },
+        },
+      ]),
+    ).toBeNull();
+
+    // Even a 1-line @file: citation under 160 chars qualifies as a research artifact when completed.
+    const art = extractMessageArtifact({
+      messageId: "m-res-1",
+      userPrompt: "/research Compare OTel vs Langfuse",
+      text: "@file: notes/research/2026-12-22-a7462ed28e0e.md.",
+    });
+    expect(art).toMatchObject({
+      kind: "research",
+      sourcePath: "notes/research/2026-12-22-a7462ed28e0e.md",
+    });
+
+    // 1. Collapsed by default does NOT fetch until user clicks Read
+    mockReadWorkspaceDocument.mockResolvedValue({
+      content: sampleNote,
+      sha256: "abc",
+      writable: true,
+    });
+    const onOpen = vi.fn();
+    const onCopy = vi.fn();
+    const { unmount } = render(
+      <ArtifactCard artifact={art!} defaultExpanded={false} onOpen={onOpen} onCopy={onCopy} />,
+    );
+    expect(screen.queryByTestId("artifact-inline-reader")).toBeNull();
+    expect(mockReadWorkspaceDocument).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: /Read .* inline/i }));
+    const reader = await screen.findByTestId("artifact-inline-reader");
+    expect(mockReadWorkspaceDocument).toHaveBeenCalledTimes(1);
+    expect(mockReadWorkspaceDocument).toHaveBeenCalledWith("notes/research/2026-12-22-a7462ed28e0e.md", undefined);
+    await waitFor(() => expect(reader.textContent).toContain("OpenTelemetry provides the vendor-neutral protocol"));
+    expect(reader.textContent).toContain("Apache 2.0");
+    expect(reader.textContent).not.toContain("type: research");
+    expect(within(reader).getByTestId("scroll-fade-overlay")).toBeTruthy();
+
+    // Copy passes full loaded Markdown note, not just the 1-line @file: message
+    fireEvent.click(screen.getByRole("button", { name: /Copy Observability Comparison 2026/i }));
+    expect(onCopy).toHaveBeenCalledWith(sampleNote);
+
+    // Inline reader footer buttons carry Lucide icons cleanly
+    expect(within(reader).getByRole("button", { name: "Collapse" }).querySelector("svg.lucide-chevron-up")).toBeTruthy();
+    expect(within(reader).getByRole("button", { name: "Open in panel" }).querySelector("svg.lucide-panel-right")).toBeTruthy();
+
+    // Collapsing and re-expanding hits cache (no duplicate fetch)
+    fireEvent.click(within(reader).getByRole("button", { name: "Collapse" }));
+    expect(screen.queryByTestId("artifact-inline-reader")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Read Observability Comparison 2026 inline/i }));
+    await waitFor(() => expect(screen.getByTestId("artifact-inline-reader").textContent).toContain("Langfuse"));
+    expect(mockReadWorkspaceDocument).toHaveBeenCalledTimes(1);
+    unmount();
+
+    // 2. ArtifactPane reuses cached note and hides redundant Save button for already-saved research notes
+    const onSave = vi.fn();
+    const { unmount: unmountPane } = render(
+      <ArtifactPane artifact={art!} onSaveToKnowledge={onSave} onClose={vi.fn()} />,
+    );
+    const pane = await screen.findByTestId("artifact-pane");
+    await waitFor(() => expect(pane.textContent).toContain("Observability Comparison 2026"));
+    expect(pane.textContent).toContain("OpenTelemetry provides the vendor-neutral protocol");
+    expect(within(pane).queryByRole("button", { name: "Save artifact to Knowledge" })).toBeNull();
+    expect(mockReadWorkspaceDocument).toHaveBeenCalledTimes(1);
+    unmountPane();
+
+    // 3. Auto-expanded error state surfaces Retry and recovers cleanly
+    clearResearchNoteCache();
+    mockReadWorkspaceDocument.mockRejectedValueOnce(new Error("Temporary network error"));
+    mockReadWorkspaceDocument.mockResolvedValueOnce({ content: sampleNote, sha256: "abc", writable: true });
+    render(<ArtifactCard artifact={art!} defaultExpanded onOpen={onOpen} />);
+    const retryBtn = await screen.findByRole("button", { name: "Retry" });
+    fireEvent.click(retryBtn);
+    await waitFor(() =>
+      expect(screen.getByTestId("artifact-inline-reader").textContent).toContain("Apache 2.0"),
+    );
   });
 });

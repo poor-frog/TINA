@@ -7,8 +7,10 @@ import os
 from pathlib import Path
 import signal
 import sys
+import tempfile
 import time
 from typing import Literal
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -16,7 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from agent_reach.channels.github import _parse_target
 from agent_reach.runtime.result import ReachError
 from agent_reach.utils.url import normalize_public_http_url
-from runner import REVISION, extract_tavily_key
+from runner import REVISION, _is_strictly_public_ip, extract_tavily_key
 
 MAX_CONCURRENCY = 4
 SEARCH_CACHE_TTL = 300.0
@@ -53,7 +55,7 @@ def _log_query(*, channel: str, action: str, http_status: int, elapsed_ms: int,
     if isinstance(error_code, str) and error_code:
         record['error_code'] = error_code[:32]
     if isinstance(fallback_from, str) and fallback_from:
-        record['fallback_from'] = fallback_from[:48]
+        record['fallback_from'] = fallback_from[:128]
     log.info('%s', json.dumps(record, ensure_ascii=False))
 
 
@@ -119,6 +121,10 @@ def create_app():
                     _parse_target(body.query)
                 else:
                     cache_query = normalize_public_http_url(body.query)
+                    parsed_host = (urlsplit(cache_query).hostname or '').strip()
+                    if parsed_host and (':' in parsed_host or parsed_host.replace('.', '').isdigit()):
+                        if not _is_strictly_public_ip(parsed_host):
+                            raise ValueError('Non-public literal IP')
         except (ValueError, ReachError):
             raise HTTPException(422, 'Expected a public web or GitHub search/read request') from None
 
@@ -149,8 +155,9 @@ def create_app():
         slot = object()
         running.add(slot)
         process = task = None
+        ephemeral_home = tempfile.TemporaryDirectory(prefix='tina-reach-', dir='/tmp')
         try:
-            child_env = {'PATH': os.defpath, 'HOME': '/tmp/tina-reach', 'PYTHONUNBUFFERED': '1'}
+            child_env = {'PATH': os.defpath, 'HOME': ephemeral_home.name, 'PYTHONUNBUFFERED': '1'}
             tavily_key = extract_tavily_key(os.environ.get('TAVILY_API_KEY'))
             if tavily_key and body.channel == 'web' and body.action == 'search':
                 child_env['TAVILY_API_KEY'] = tavily_key
@@ -223,6 +230,7 @@ def create_app():
                 if not task.done():
                     task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
+            ephemeral_home.cleanup()
             running.discard(slot)
 
     return app

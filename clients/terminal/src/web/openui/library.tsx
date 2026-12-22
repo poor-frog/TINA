@@ -1569,6 +1569,7 @@ const TaskChecklist = defineComponent({
         slotKey={slotKey}
         formStore={rt.formStore}
         canMutate={Boolean(rt.canMutate && !isStreaming)}
+        tainted={Boolean(rt.tainted)}
         onEntityClick={rt.onEntityClick}
         onMutated={rt.onWorkspaceMutated}
       />

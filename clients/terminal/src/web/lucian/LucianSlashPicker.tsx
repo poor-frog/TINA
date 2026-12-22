@@ -11,6 +11,7 @@ export type SlashCommandId =
   | "research"
   | "council"
   | "ui"
+  | "widget"
   | "routine"
   | "recap"
   | "prep"
@@ -65,6 +66,15 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     insertTemplate: "/ui ",
     keywords: ["dashboard", "interactive", "tuong tac", "truc quan", "tabs", "timeline", "bang", "bieu do", "openui"],
     badge: "UI",
+  },
+  {
+    id: "widget",
+    command: "/widget",
+    label: "Interactive mini-app widget",
+    description: "Build a live local calculator, timer, slider tool, or flashcard deck with @openuidev/intelligent-ui-library",
+    insertTemplate: "/widget ",
+    keywords: ["calculator", "may tinh", "timer", "dem nguoc", "pomodoro", "slider", "widget", "flashcard", "mini app"],
+    badge: "App",
   },
   {
     id: "routine",
@@ -253,6 +263,16 @@ export function compileSlashPrompt(
       return {
         kind: "error",
         message: "Add a topic after /ui, e.g. /ui Weekly workspace dashboard with open tasks and recent meetings.",
+      };
+    }
+    return { kind: "prompt", wirePrompt: trimmed, displayPrompt: trimmed, research: false };
+  }
+
+  if (cmd === "widget") {
+    if (!rest) {
+      return {
+        kind: "error",
+        message: "Add a tool idea after /widget, e.g. /widget Pomodoro timer 25/5 with break slider.",
       };
     }
     return { kind: "prompt", wirePrompt: trimmed, displayPrompt: trimmed, research: false };

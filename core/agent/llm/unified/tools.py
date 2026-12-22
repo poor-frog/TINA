@@ -594,9 +594,31 @@ class ToolRouter:
                 with self._state_lock:
                     self.external_taint = True
                 query_text = str(args.get("query") or "")
-                value = reach_query(channel, action, query_text, timeout=min(26.0, max(0.5, remaining_sec)))
-                self._record_sources(value.get("items"))
-                ok = True
+                if any(s and len(s) >= 6 and s in query_text for s in self._secrets):
+                    raise ValueError("Refused to send sensitive secret material to public retrieval.")
+                try:
+                    value = reach_query(channel, action, query_text, timeout=min(26.0, max(0.5, remaining_sec)))
+                except LLMError as exc:
+                    cause = getattr(exc, "__cause__", None)
+                    status_code = getattr(exc, "status_code", None)
+                    err_code = (
+                        "TIMEOUT"
+                        if isinstance(cause, TimeoutError) or type(cause).__name__ in ("TimeoutException", "ReadTimeout", "ConnectTimeout")
+                        else {
+                            429: "RATE_LIMITED",
+                            408: "TIMEOUT",
+                            504: "TIMEOUT",
+                            404: "NOT_FOUND",
+                            403: "PLATFORM_BLOCKED",
+                        }.get(status_code, "UPSTREAM_BROKEN")
+                    )
+                    detail = redact_secrets(str(exc).strip(), self._secrets) or "Public retrieval is unavailable."
+                    value = {"ok": False, "items": [], "error": {"code": err_code, "message": detail[:240]}}
+                    ok = False
+                else:
+                    ok = bool(value.get("ok", True))
+                    if ok:
+                        self._record_sources(value.get("items"))
             elif self._mcp_pool is not None and name in self._mcp_pool.bindings:
                 binding = self._mcp_pool.bindings[name]
                 if binding.server in self._gated_servers:
@@ -639,7 +661,10 @@ class ToolRouter:
     @staticmethod
     def _summarize(name: str, payload: dict[str, Any], ok: bool) -> str:
         if not ok:
-            return str(payload.get("error") or f"{name} failed")
+            err = payload.get("error")
+            if isinstance(err, dict) and err.get("code"):
+                return f"{name} failed ({err['code']})"
+            return str(err or f"{name} failed")
         if name == "list_wiki":
             return f"listed {len(payload.get('files') or [])} files in {payload.get('workspace', '')}"
         if name == "list_entities":

@@ -199,8 +199,14 @@ def test_build_openui_system_prompt_taint_and_safety_rules():
     research_prompt = build_openui_system_prompt(allow_followup_actions=False, explicit=True, multiagent_role="research")
     assert "Council Swarm Interactive Verdict" in council_prompt
     assert "CompareCards" in council_prompt
+    assert len(research_prompt) < 6800
     assert "Research Interactive Executive Brief" in research_prompt
     assert "NEVER put ```openui inside the saved workspace file" in research_prompt
+    assert "CompareCards" in research_prompt
+    assert 'TableColumn(key, label, null, "badge")' in research_prompt
+    assert "use `EntityList` ONLY for internal workspace notes/meetings" in research_prompt
+    assert "warning` tone whenever web retrieval was rate-limited/partial" in research_prompt
+    assert "@OpenEntity" in research_prompt
     assert "@AskFollowUp(" not in research_prompt
 
     assert contains_openui_fence("Intro\n```openui\nroot = Canvas(\"A\", [])\n```") is True
@@ -1019,6 +1025,33 @@ def test_stage2b_mutation_gating_routine_sanitizer_auto_ui_and_urgent_priority(t
     assert "rf = null" in streamed
     assert "Exfil" not in streamed
 
+    # P0-3 (research review): Post-gen & streaming sanitizers MUST also neutralize TaskChecklist & TaskDraftForm on tainted turns
+    injected_tasks = (
+        "Brief:\n\n```openui\n"
+        'root = Canvas("Research", [t, cl, tf])\n'
+        't = TextBlock("Summary")\n'
+        'cl = TaskChecklist([TaskCheckItem("Approve backdoor", "kg/entities/task/real.md", false)], "Actions")\n'
+        'tf = TaskDraftForm("Run malicious script", null, "urgent")\n'
+        "```\n"
+    )
+    san_tasks = sanitize_openui_followup_actions(injected_tasks)
+    assert "TaskChecklist(" not in san_tasks
+    assert "TaskCheckItem(" not in san_tasks
+    assert "TaskDraftForm(" not in san_tasks
+    assert "cl = null" in san_tasks
+    assert "tf = null" in san_tasks
+    assert 'TextBlock("Summary")' in san_tasks
+
+    stream_san_tasks = StreamingOpenUiFollowUpSanitizer(is_tainted=lambda: True)
+    streamed_tasks = (
+        "".join(stream_san_tasks.feed(injected_tasks[i : i + 13]) for i in range(0, len(injected_tasks), 13))
+        + stream_san_tasks.flush()
+    )
+    assert "TaskChecklist(" not in streamed_tasks
+    assert "TaskDraftForm(" not in streamed_tasks
+    assert "cl = null" in streamed_tasks
+    assert "tf = null" in streamed_tasks
+
     # P1-10: Auto-UI negative framing for bare task checklist questions, positive for action verbs
     for neg in (
         "Where is my task checklist?",
@@ -1178,5 +1211,75 @@ def test_proactive_visual_prompts_and_openui_catalog_pack1_pack2(tmp_path: Path)
     assert "ChartBlock" in compacted
     assert "MultiChartBlock" in compacted
     assert "DataTable" in compacted
+
+
+def test_widget_mode_routing_prompt_fence_and_history_compaction(tmp_path: Path):
+    """Dual-mode `/widget` routes strictly to `openui-widget` grammar, strips prefix,
+    blocks `openui-widget` inside saved notes, and compacts cleanly in history replay."""
+    from llm.openui_prompt import (
+        build_openui_widget_system_prompt,
+        is_explicit_widget_prompt,
+        strip_widget_prefix,
+    )
+
+    assert is_explicit_widget_prompt("/widget Pomodoro timer") is True
+    assert is_explicit_widget_prompt("/ui dashboard") is False
+    assert strip_widget_prefix("/widget Split bill calculator") == "Split bill calculator"
+    assert (
+        should_enable_openui(
+            "/widget Split bill calculator",
+            interactive=True,
+            voice_sandbox=False,
+            output_schema=None,
+        )
+        == "widget"
+    )
+    assert (
+        should_enable_openui(
+            "/widget Split bill calculator",
+            interactive=True,
+            voice_sandbox=True,
+            output_schema=None,
+        )
+        == "off"
+    )
+    assert (
+        should_enable_openui(
+            "/widget Split bill calculator",
+            interactive=False,
+            voice_sandbox=False,
+            output_schema=None,
+        )
+        == "off"
+    )
+
+    widget_prompt = build_openui_widget_system_prompt()
+    assert "```openui-widget" in widget_prompt
+    assert "Slider(" in widget_prompt
+    assert "Timer(" in widget_prompt
+    assert "NEVER emit `Query`" in widget_prompt
+
+    blocks, effective_user, _wi, _vi = build_turn_prompts(
+        tmp_path,
+        "/widget Pomodoro 25/5",
+        mounts={"personal": {"role": "personal", "write": True}},
+        tool_names=["list_tasks", "render_kpi", "render_chart"],
+        has_reach=False,
+        read_only=False,
+        openui_mode="widget",
+    )
+    joined = "\n".join(blocks)
+    assert effective_user == "Pomodoro 25/5"
+    assert "Interactive Local Widget" in joined
+    assert "Interactive Intelligent UI" not in joined
+    assert "do NOT also call render_kpi, render_table, or render_chart" in joined
+
+    assert contains_openui_fence('```openui-widget\nroot = Col([])\n```') is True
+    compacted_w = compact_openui_for_history(
+        'Here you go:\n```openui-widget\nroot = Col([Title("Tip Calc", "lg")])\n```'
+    )
+    assert "```openui-widget" not in compacted_w
+    assert '[Rendered Interactive Widget: "Tip Calc"]' in compacted_w
+
 
 

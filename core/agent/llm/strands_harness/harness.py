@@ -630,14 +630,26 @@ class StrandsWorkspaceHarness:
                     return True
                 return False
 
-            def _make_primary_model(blocks: list[str], *, prior_thinking: Optional[dict] = None) -> Model:
+            def _make_primary_model(
+                blocks: list[str],
+                *,
+                prior_thinking: Optional[dict] = None,
+                min_max_tokens: Optional[int] = None,
+                http_timeout_sec: Optional[float] = None,
+            ) -> Model:
+                eff_cfg = (
+                    replace(cfg, max_tokens=max(cfg.max_tokens, min_max_tokens))
+                    if min_max_tokens is not None and cfg.max_tokens < min_max_tokens
+                    else cfg
+                )
                 return build_strands_model(
-                    cfg,
+                    eff_cfg,
                     gov=gov,
                     system_blocks=blocks,
                     output_schema=output_schema,
                     prior_thinking_by_idx=prior_thinking,
                     is_compressed=_is_compressed,
+                    http_timeout_sec=http_timeout_sec,
                     transport_factory=self._transport_factory,
                     http_transport=self._http_transport,
                     bedrock_client_factory=self._bedrock_client_factory,
@@ -649,15 +661,23 @@ class StrandsWorkspaceHarness:
                 *,
                 disable_caching: bool = False,
                 track_context_tokens: bool = True,
+                min_max_tokens: Optional[int] = None,
+                http_timeout_sec: Optional[float] = None,
             ) -> Model:
+                eff_sub_cfg = (
+                    replace(sub_cfg, max_tokens=max(sub_cfg.max_tokens, min_max_tokens))
+                    if min_max_tokens is not None and sub_cfg.max_tokens < min_max_tokens
+                    else sub_cfg
+                )
                 return build_strands_model(
-                    sub_cfg,
+                    eff_sub_cfg,
                     gov=gov,
                     system_blocks=blocks,
                     output_schema=None,
                     prior_thinking_by_idx=None,
                     disable_caching=disable_caching,
                     track_context_tokens=track_context_tokens,
+                    http_timeout_sec=http_timeout_sec,
                     transport_factory=self._transport_factory,
                     http_transport=self._http_transport,
                     bedrock_client_factory=self._bedrock_client_factory,
@@ -1153,8 +1173,16 @@ class StrandsWorkspaceHarness:
                         effective_user=effective_user,
                         prefers_vi=prefers_vi,
                         gov=gov,
-                        primary_model_builder=lambda blocks: _make_primary_model(blocks),
-                        subagent_model_builder=_make_subagent_model,
+                        primary_model_builder=lambda blocks: _make_primary_model(
+                            blocks,
+                            min_max_tokens=8192,
+                            http_timeout_sec=50.0,
+                        ),
+                        subagent_model_builder=lambda blocks: _make_subagent_model(
+                            blocks,
+                            min_max_tokens=4096,
+                            http_timeout_sec=50.0,
+                        ),
                         cancel_signal=cancel_signal,
                         on_final_text_delta=_on_multiagent_text,
                         on_thinking_delta=_on_multiagent_thinking,

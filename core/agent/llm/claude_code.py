@@ -35,11 +35,13 @@ from llm.meeting_tools import (
 from llm.model_capabilities import normalized_effort
 from llm.openui_prompt import (
     build_openui_system_prompt,
+    build_openui_widget_system_prompt,
     has_untrusted_context_markers,
     is_research_or_council_prompt,
     sanitize_openui_followup_actions,
     should_enable_openui,
     strip_openui_prefix,
+    strip_widget_prefix,
 )
 from llm.ports import HarnessExec, harness_subprocess_env, harness_turn_timeout_sec
 from llm.workspace_tools import CONTEXT_SENTINEL, split_prompt
@@ -652,7 +654,9 @@ class ClaudeCodeHarness:
         cc_session_taint_path = _session_taint_file(self._chat_root or work, session) if session else None
         cc_initial_taint = cc_folded_taint or bool(cc_session_taint_path and cc_session_taint_path.exists())
         cc_openui_sys: Optional[str] = (
-            build_openui_system_prompt(
+            build_openui_widget_system_prompt()
+            if cc_openui_mode == "widget"
+            else build_openui_system_prompt(
                 allow_followup_actions=not cc_initial_taint,
                 explicit=(cc_openui_mode == "explicit"),
                 allow_mutations=not cc_initial_taint,
@@ -667,6 +671,12 @@ class ClaudeCodeHarness:
                 cc_prompt = f"{pre}{sep}\n{strip_openui_prefix(post)}"
             else:
                 cc_prompt = strip_openui_prefix(prompt)
+        elif cc_openui_mode == "widget":
+            if CONTEXT_SENTINEL in prompt:
+                pre, sep, post = prompt.partition(CONTEXT_SENTINEL)
+                cc_prompt = f"{pre}{sep}\n{strip_widget_prefix(post)}"
+            else:
+                cc_prompt = strip_widget_prefix(prompt)
 
         def _sanitize_done(ev: dict, active_taint_file: Optional[Path] = None) -> dict:
             if (

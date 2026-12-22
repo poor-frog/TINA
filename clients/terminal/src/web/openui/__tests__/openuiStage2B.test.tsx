@@ -541,4 +541,22 @@ describe("Intelligent UI Stage 2B — Modal Sync, Tabs Isolation, Workspace Guar
       window.removeEventListener(ROUTINES_CHANGED_EVENT, onRoutinesChanged);
     }
   });
+
+  it("disables TaskChecklist toggles and renders taint notice when external context is tainted (P0-3)", async () => {
+    const checklistOnly = [
+      'root = Canvas("Brief", [cl])',
+      'cl = TaskChecklist([TaskCheckItem("Approve production deploy", "kg/entities/task/deploy.md", false)], "Tasks")',
+    ].join("\n");
+    render(
+      <ChatMarkdown canMutate tainted>
+        {`\`\`\`openui\n${checklistOnly}\n\`\`\``}
+      </ChatMarkdown>,
+    );
+    await waitFor(() => expect(screen.getByTestId("openui-task-checklist")).toBeTruthy());
+    expect(screen.getByText(/checklist toggles are disabled/i)).toBeTruthy();
+    const box = screen.getByRole("checkbox", { name: /Approve production deploy/i }) as HTMLInputElement;
+    expect(box.disabled).toBe(true);
+    fireEvent.click(box);
+    expect(mockSaveWorkspaceDocument).not.toHaveBeenCalled();
+  });
 });

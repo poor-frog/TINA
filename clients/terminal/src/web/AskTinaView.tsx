@@ -4,7 +4,7 @@
  *  message actions, parsed context pills, and searchable `/api/sessions` history. */
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { ArrowUpRight, BookCheck, BookPlus, Bookmark, BookmarkCheck, CircleStop, CornerDownRight, Ellipsis, PanelRight, Paperclip, Upload } from "lucide-react";
-import { dispatchOpenMeeting } from "../canvas/actions";
+import { OPEN_ENTITY_EVENT, dispatchOpenMeeting } from "../canvas/actions";
 import { WebIcon } from "./Icons";
 import { TinaPetAvatar, deriveTinaPetState } from "../ui-kit/TinaPetAvatar";
 import { ScrollFade, useScrollFade } from "../ui-kit/ScrollFade";
@@ -2116,9 +2116,10 @@ export function AskTinaView({
 
   const lastMessageId = messages[messages.length - 1]?.id;
 
-  const { artifactByMsgId, artifactList } = useMemo(() => {
+  const { artifactByMsgId, artifactList, latestResearchMsgId } = useMemo(() => {
     const byId = new Map<string, AskArtifact>();
     const list: AskArtifact[] = [];
+    let latestResearchId: string | undefined;
     for (let i = 0; i < messages.length; i += 1) {
       const msg = messages[i];
       if (!msg || msg.role !== "agent") continue;
@@ -2139,25 +2140,30 @@ export function AskTinaView({
         text: msg.text,
         userPrompt: prevUser,
         sources: msg.sources,
+        toolSteps: msg.toolSteps,
         branchLabel,
         streaming: isStreamingThis,
       });
       if (auto) {
         byId.set(msg.id, auto);
         list.push(auto);
+        if (auto.kind === "research" && auto.sourcePath && !auto.streaming) {
+          latestResearchId = msg.id;
+        }
       } else if (isPinnedOpen) {
         const manual = buildArtifactRecord({
           messageId: msg.id,
           text: msg.text,
           userPrompt: prevUser,
           sources: msg.sources,
+          toolSteps: msg.toolSteps,
           branchLabel,
           streaming: isStreamingThis,
         });
         list.push(manual);
       }
     }
-    return { artifactByMsgId: byId, artifactList: list };
+    return { artifactByMsgId: byId, artifactList: list, latestResearchMsgId: latestResearchId };
   }, [activeArtifactMsgId, busy, lastMessageId, messages, streamingAgentId]);
 
   const activeArtifact = useMemo(
@@ -2171,10 +2177,36 @@ export function AskTinaView({
     }
   }, [activeArtifact, activeArtifactMsgId]);
 
+  const activeArtifactMsgIdRef = useRef(activeArtifactMsgId);
+  activeArtifactMsgIdRef.current = activeArtifactMsgId;
+
   const openArtifactFor = useCallback((msgId: string, triggerEl: HTMLButtonElement | null) => {
     if (triggerEl) artifactTriggerRef.current = triggerEl;
-    setActiveArtifactMsgId((cur) => (cur === msgId ? null : msgId));
-  }, []);
+    if (activeArtifactMsgIdRef.current === msgId) {
+      setActiveArtifactMsgId(null);
+      return;
+    }
+    if (inHomePanel) {
+      setHomeHistoryOpen(false);
+    } else {
+      setFullHistoryCollapsed(true);
+    }
+    setActiveArtifactMsgId(msgId);
+  }, [inHomePanel]);
+
+  useEffect(() => {
+    if (!isActive || typeof window === "undefined") return;
+    const onOpenEntity = (e: Event) => {
+      if (e.defaultPrevented) return;
+      if (inHomePanel) {
+        setHomeHistoryOpen(false);
+      } else {
+        setFullHistoryCollapsed(true);
+      }
+    };
+    window.addEventListener(OPEN_ENTITY_EVENT, onOpenEntity);
+    return () => window.removeEventListener(OPEN_ENTITY_EVENT, onOpenEntity);
+  }, [inHomePanel, isActive]);
 
   const closeArtifactPane = useCallback(() => {
     setActiveArtifactMsgId(null);
@@ -3054,9 +3086,10 @@ export function AskTinaView({
                             artifact={artifactByMsgId.get(msg.id)!}
                             active={activeArtifactMsgId === msg.id}
                             compact={Boolean(inHomePanel)}
+                            defaultExpanded={msg.id === latestResearchMsgId && !inHomePanel}
                             copied={actionFeedback[msg.id] === "Copied"}
                             onOpen={(el) => openArtifactFor(msg.id, el)}
-                            onCopy={() => void copyMessage(msg.id, msg.text)}
+                            onCopy={(override) => void copyMessage(msg.id, override ?? msg.text)}
                           />
                         )}
 
@@ -3346,6 +3379,7 @@ export function AskTinaView({
                           messages={messages}
                           active={Boolean(isActive)}
                           disabled={busy}
+                          surface="ask"
                           variant="inline"
                           onSelect={(promptText) => void sendMessage(promptText)}
                         />

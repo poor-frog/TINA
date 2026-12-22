@@ -3,12 +3,13 @@
 Shared public retrieval worker pinned to Agent Reach 1.6.1 commit
 `c70ae6da5d39bc90e09ad2ae0575ccc89f31e284` (MIT).
 `make all` builds it from the upstream GitHub source and starts it on the private Compose network.
-It has no published host port, credentials, browser sessions or workspace mounts.
+It has no published host port, user credentials, browser sessions or workspace mounts.
 
 Four operations are available: web search (Tavily Search API primary when deployment-owned
-`TAVILY_API_KEY` is configured, with automatic Exa fallback; Exa-only when unset), public page
-reading (Jina with Exa fallback), public GitHub repository search and repository README/issue/PR
-reading (anonymous GitHub API).
+`TAVILY_API_KEY` is configured, then Exa, with automatic zero-key DuckDuckGo HTML and Wikipedia
+Search API fallbacks on upstream rate limits/outages), public page reading (Jina with Exa fallback
+and an SSRF-hardened, DNS-pinned direct HTTP(S) reader fallback), public GitHub repository search
+and repository README/issue/PR reading (anonymous GitHub API).
 External hosted backends still require internet access and impose their own limits. Public GitHub
 API access is limited without authentication; no host GitHub token is imported.
 Results include URLs and bounded text. Search results are snippets/descriptions, not proof of full
@@ -32,8 +33,9 @@ conversation history, model credentials or owner API keys are sent to it. When c
 deployment, `TAVILY_API_KEY` is forwarded only to `web/search` subprocesses and is never exposed to
 `web/read` or `github/*` subprocesses. Retrieved text goes to the
 selected LLM, then TINA's existing citation/numeric/claim verifier. An outage or source-less response
-returns an explicit unavailable/no-sources result (after web-search fallback from Tavily to Exa when
-Tavily is configured).
+returns an explicit unavailable/no-sources result (after web-search fallback from Tavily to Exa,
+DuckDuckGo HTML, and Wikipedia Search API, or page-read fallback from Jina/Exa to DNS-pinned direct
+HTTP(S)).
 Stop fences late results using TINA's current turn checks. An already running synchronous model job
 may finish; it cannot authorize playback. The retrieval server kills its exact subprocess on HTTP
 disconnect or timeout.

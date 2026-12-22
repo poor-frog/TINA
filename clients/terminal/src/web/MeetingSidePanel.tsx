@@ -2531,6 +2531,7 @@ export function MeetingSidePanel({
                     active={!hidden && !meetingsOnly && effectiveTab === "ask"}
                     disabled={busy}
                     isReadOnly={meetingsOnly}
+                    surface="meeting"
                     variant={expanded ? "expanded" : "default"}
                     onSelect={(promptText) => void sendPrompt(promptText, { forceChat: true })}
                   />

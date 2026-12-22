@@ -21,8 +21,7 @@ import {
 } from "./TinaCopilotProvider";
 import {
   CopilotFollowUpBar,
-  buildFollowUpSuggestions,
-  extractLastToolUiPayload,
+  buildFollowUpSuggestionsForMessages,
   hasActiveHitlQuestion,
 } from "./copilotSuggestions";
 import { mergeResumedToolSteps } from "./useResumableChatStream";
@@ -1306,11 +1305,13 @@ export function KnowledgeCopilotDrawer({
 
   const hasContextualFollowUps = useMemo(
     () =>
-      buildFollowUpSuggestions({
-        lastPayload: extractLastToolUiPayload(messages),
+      buildFollowUpSuggestionsForMessages({
+        messages,
         isReadOnly,
+        surface: "knowledge",
+        docPath: docPath ?? undefined,
       }).length > 0,
-    [isReadOnly, messages],
+    [docPath, isReadOnly, messages],
   );
 
   const lastMessageId = messages[messages.length - 1]?.id;
@@ -1332,6 +1333,7 @@ export function KnowledgeCopilotDrawer({
         text: msg.text,
         userPrompt: prevUser,
         sources: msg.sources,
+        toolSteps: msg.toolSteps,
         streaming: busy && msg.id === lastMessageId,
       });
       if (art) {
@@ -1799,6 +1801,8 @@ export function KnowledgeCopilotDrawer({
             active={open}
             disabled={busy}
             isReadOnly={isReadOnly}
+            surface="knowledge"
+            docPath={docPath ?? undefined}
             variant="dock"
             onSelect={(promptText) => void sendPrompt(promptText)}
           />

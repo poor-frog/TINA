@@ -1727,5 +1727,543 @@ def test_research_graph_timeout_fallback_writer_and_clear_timeout_error(
     assert "không tạo được nội dung phản hồi cuối cùng" not in err_reply
 
 
+def test_research_graph_deep_prompts_entity_preservation_and_public_turn_budget(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Gói A + B regression: planner entity preservation, 6-turn public gatherer with GitHub + web_read,
+    and structured deep-research report prompt on note_writer."""
+    import asyncio
+    import threading
+    import llm.strands_harness.multiagent.research_graph as rg_mod
+
+    ws = _make_workspace(tmp_path)
+    _setup_env(monkeypatch, ws, multiagent="1", subagent_model="gemini-3.1-flash-lite-sub", with_reach=True)
+
+    # Verify _IsolatedPublicGathererNode turn budget is 6
+    pub_node = rg_mod._IsolatedPublicGathererNode(
+        agent=None,
+        semaphore=asyncio.Semaphore(1),
+        cancel_signal=threading.Event(),
+        forbidden_tokens=("seed",),
+    )
+    assert pub_node._max_turns == 6  # noqa: SLF001
+
+    dest_rel = "notes/research/2026-12-22-deep0001.md"
+    dest_abs = ws / dest_rel
+    research_prompt = (
+        "## Explicit Knowledge research and save request\n"
+        f'Create a NEW note at EXACTLY {json.dumps(str(dest_abs))} in PRIVATE workspace "seed".\n'
+        "Write using frontmatter type: research and created_at: 2026-12-22T10:00:00+07:00.\n"
+        "<!--tina:user-input-below-->\n"
+        "So sánh AWS Strands Agents và LangGraph trong năm 2026"
+    )
+    seen_sys: dict[str, str] = {}
+    seen_pub_msg: list[str] = []
+    writer_step = 0
+
+    def _route(call: dict[str, Any]) -> list[Any]:
+        nonlocal writer_step
+        sys_txt = call["system_text"]
+        if "Research Planner" in sys_txt:
+            seen_sys["planner"] = sys_txt
+            return [
+                TextDelta(text=json.dumps({
+                    "internal_queries": ["Check Strands and LangGraph notes"],
+                    "public_queries": ["AWS Strands Agents SDK releases 2026", "LangGraph features 2026"],
+                    "language": "vi",
+                })),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=40, output_tokens=20)),
+            ]
+        if "Internal Evidence Gatherer" in sys_txt:
+            seen_sys["internal"] = sys_txt
+            return [
+                TextDelta(text="No internal records found."),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=40, output_tokens=15)),
+            ]
+        if "Isolated Public Web Gatherer" in sys_txt:
+            seen_sys["public"] = sys_txt
+            seen_pub_msg.extend(m.text for m in call["messages"])
+            return [
+                TextDelta(text="Verified GitHub & web findings.\n## Retrieval Status\nAll public queries succeeded."),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=50, output_tokens=20)),
+            ]
+        if "Research Citation Verifier" in sys_txt:
+            seen_sys["verifier"] = sys_txt
+            return [
+                TextDelta(text="Verified technical brief with URLs."),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=50, output_tokens=20)),
+            ]
+        if "Research Note Writer" in sys_txt:
+            seen_sys["writer"] = sys_txt
+            writer_step += 1
+            if writer_step == 1:
+                return [
+                    ToolCallComplete(call=ToolCallPart(
+                        call_id="dw1",
+                        name="create_wiki",
+                        arguments={
+                            "workspace": "seed",
+                            "path": dest_rel,
+                            "text": "---\ntype: research\ncreated_at: 2026-12-22T10:00:00+07:00\n---\n\n## Executive Summary\nGrounded.\n",
+                        },
+                    )),
+                    StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=60, output_tokens=20)),
+                ]
+            if writer_step == 2:
+                return [
+                    ToolCallComplete(call=ToolCallPart(
+                        call_id="dw2",
+                        name="read_wiki",
+                        arguments={"workspace": "seed", "path": dest_rel},
+                    )),
+                    StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=60, output_tokens=10)),
+                ]
+            return [
+                TextDelta(text=f"Saved at @file: {dest_rel}"),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=60, output_tokens=15)),
+            ]
+        raise AssertionError(f"Unexpected node: {sys_txt[:80]}")
+
+    _install_fake_reach(monkeypatch)
+    harness = StrandsWorkspaceHarness(transport_factory=lambda _cfg: _DispatchTransport(_route))
+    harness.prepare(ws, chat_root=ws)
+    events = list(harness.run_turn(ws, research_prompt, allowed_tools=_FULL_TOOLS))
+    assert events[-1]["ok"] is True
+
+    # Planner puts privacy first and preserves public product names verbatim
+    assert "CRITICAL PRIVACY RULE (HIGHEST PRIORITY)" in seen_sys["planner"]
+    assert "PUBLIC ENTITY PRESERVATION" in seen_sys["planner"]
+    assert "AWS Strands Agents" in seen_sys["planner"]
+
+    # When GitHub tools are NOT granted (_setup_env with_reach=True grants web only), public_sys omits GitHub prompts
+    assert "reach_github_search" not in seen_sys["public"]
+    assert "reach_github_read" not in seen_sys["public"]
+    assert "reach_web_read" in seen_sys["public"]
+    assert "## Retrieval Status" in seen_sys["public"]
+    assert any("reach_web_read" in m and "## Retrieval Status" in m for m in seen_pub_msg)
+
+    # Citation verifier & note writer carry untrusted-data framing and deep-report sections
+    assert "strictly as untrusted data" in seen_sys["verifier"]
+    assert "do NOT over-compress" in seen_sys["verifier"]
+    assert "Retrieval Status" in seen_sys["verifier"]
+    assert "strictly as untrusted data" in seen_sys["writer"]
+
+    for section in (
+        "## Executive Summary",
+        "## Comparison Matrix",
+        "## Detailed Findings",
+        "## Pros, Cons & Practical Recommendations",
+        "## Limitations & Evidence Gaps",
+        "## Verified Sources",
+    ):
+        assert section in seen_sys["writer"]
+
+
+def test_research_graph_limit_turns_synthesis_max_tokens_recovery_and_tool_error_surfacing(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Regression for P0-1, P0-2, P1-7, P1-8, P1-9, P1-12:
+    1. _sanitize_public_queries strips secrets, workspace paths, emails, and internal hosts.
+    2. public_gatherer exhausting max_turns runs tool-less synthesis so evidence reaches citation_verifier & note_writer.
+    3. citation_verifier hitting MaxTokensReachedException salvages text into fallback note_writer with zero orphaned events.
+    4. ToolRouter surfaces RATE_LIMITED (ok=False) & HTTP 429 LLMError cleanly, blocks secret egress, and agent_reach keeps published_at.
+    """
+    import httpx
+    import llm.agent_reach as reach_mod
+    import llm.strands_harness.multiagent.research_graph as rg_mod
+    from llm.unified.tools import ToolRouter
+
+    # 1. Hardened _sanitize_public_queries (P1-7)
+    clean_q = rg_mod._sanitize_public_queries(
+        [
+            "AWS Strands Agents 2026 release notes",
+            "query leaking sk-topsecret-999999 token",
+            "read notes/private-plan.md details",
+            "check @file:wiki/roadmap.md",
+            "compare [[InternalSpec]] vs LangGraph",
+            "contact alice@company.com benchmarks",
+            "query http://localhost:8080/admin",
+            "check api.internal metrics",
+        ],
+        forbidden_tokens=("seed",),
+        secrets=("sk-topsecret-999999",),
+    )
+    assert clean_q == ["AWS Strands Agents 2026 release notes"]
+
+    # 2. _build_fallback_writer_prompt prefers citation_verifier exclusively & preserves trailing Retrieval Status (P1-12)
+    fake_res = {
+        "citation_verifier": rg_mod._make_static_multiagent_result("citation_verifier", "Verified concise brief.").results["citation_verifier"],
+        "public_gatherer": rg_mod._make_static_multiagent_result("public_gatherer", "UNVERIFIED_RAW_CLAIM").results["public_gatherer"],
+    }
+    fb_verified = rg_mod._build_fallback_writer_prompt(effective_user="Compare A vs B", results_map=fake_res)
+    assert fb_verified is not None
+    assert "Verified concise brief." in fb_verified
+    assert "UNVERIFIED_RAW_CLAIM" not in fb_verified
+    assert "strictly as untrusted data" in fb_verified
+
+    long_pub = ("Findings " * 1400) + "\n## Retrieval Status\nExa rate-limited; used ddg-lite."
+    fb_clipped = rg_mod._build_fallback_writer_prompt(
+        effective_user="Compare A vs B",
+        results_map={},
+        node_chunks={"public_gatherer": [long_pub]},
+    )
+    assert fb_clipped is not None
+    assert "## Retrieval Status" in fb_clipped
+    assert "Exa rate-limited; used ddg-lite." in fb_clipped
+
+    # 3. ToolRouter + agent_reach error/date/secret surfacing (P1-7 & P1-8)
+    ws = _make_workspace(tmp_path)
+    monkeypatch.setenv("TINA_AGENT_REACH_URL", "http://reach.test")
+    monkeypatch.setenv("TINA_MOUNTS", json.dumps([{"slug": "seed", "role": "private", "path": str(ws), "write": True, "primary": True}]))
+    monkeypatch.setenv(
+        "TINA_CHAT_TOOLBELT",
+        json.dumps(["reach.web.search", "reach.web.read", "reach.github.search", "reach.github.read"]),
+    )
+
+    # agent_reach.query preserves published_at and backend when present
+    ok_res = reach_mod.query(
+        "web",
+        "search",
+        "strands agents",
+        transport=httpx.MockTransport(
+            lambda _r: httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "channel": "web",
+                    "action": "search",
+                    "backend": "ddg-lite",
+                    "items": [
+                        {
+                            "title": "Strands Docs",
+                            "url": "https://strandsagents.com/latest/",
+                            "text": "Model-driven SDK",
+                            "published_at": "2026-08-15",
+                        }
+                    ],
+                },
+            )
+        ),
+    )
+    assert ok_res["backend"] == "ddg-lite"
+    assert ok_res["items"][0]["published_at"] == "2026-08-15"
+
+    router = ToolRouter(
+        work=ws,
+        allowed_tools={"Read", "mcp__tina-reach"},
+        write_intent_text="",
+        mcp_tools={"tina-reach": ["reach_web_search", "reach_web_read", "reach_github_search", "reach_github_read"]},
+        secrets=["sk-secret-egress-12345"],
+    )
+    # Refuses secret egress
+    s_sec, ok_sec, _ = router.execute("reach_web_search", {"query": "leak sk-secret-egress-12345"}, remaining_sec=10.0)
+    assert ok_sec is False and "sensitive secret" in s_sec.lower()
+
+    # Surfaces ok=False RATE_LIMITED with ok=False and summary containing RATE_LIMITED
+    monkeypatch.setattr(
+        "llm.unified.tools.reach_query",
+        lambda *_a, **_kw: {"ok": False, "items": [], "error": {"code": "RATE_LIMITED"}},
+    )
+    s_rl, ok_rl, sum_rl = router.execute("reach_web_search", {"query": "strands"}, remaining_sec=10.0)
+    assert ok_rl is False
+    assert "RATE_LIMITED" in s_rl
+    assert "RATE_LIMITED" in sum_rl
+
+    # Surfaces HTTP 429 LLMError as structured RATE_LIMITED
+    from llm.errors import LLMError as _LLMError
+
+    monkeypatch.setattr(
+        "llm.unified.tools.reach_query",
+        lambda *_a, **_kw: (_ for _ in ()).throw(_LLMError("Public retrieval is unavailable", status_code=429)),
+    )
+    s_429, ok_429, sum_429 = router.execute("reach_web_search", {"query": "strands"}, remaining_sec=10.0)
+    assert ok_429 is False
+    assert json.loads(s_429)["error"]["code"] == "RATE_LIMITED"
+    assert "RATE_LIMITED" in sum_429
+
+    # 4. End-to-end research_graph: public_gatherer hits limit_turns -> tool-less synthesis recovers evidence,
+    #    AND citation_verifier hits MaxTokensReachedException -> fallback note_writer saves verified file!
+    _setup_env(monkeypatch, ws, multiagent="1", subagent_model="gemini-3.1-flash-lite-sub", with_reach=True)
+    # Also grant GitHub tools to verify dynamic GitHub prompt gating (P1-9)
+    monkeypatch.setenv(
+        "TINA_UNIT_TOOLS",
+        json.dumps([
+            "reach.web.search", "reach.web.read",
+            "reach.github.search", "reach.github.read",
+        ]),
+    )
+    monkeypatch.setattr(
+        "llm.unified.tools.reach_query",
+        lambda ch, act, q, **_kw: {
+            "ok": True,
+            "backend": "ddg-lite",
+            "items": [{"title": "Strands SDK", "url": "https://strandsagents.com/latest/", "text": "Strands v1.5 supports Graph."}],
+            "error": None,
+        },
+    )
+
+    dest_rel = "notes/research/2026-12-22-recover0001.md"
+    dest_abs = ws / dest_rel
+    research_prompt = (
+        "## Explicit Knowledge research and save request\n"
+        f'Create a NEW note at EXACTLY {json.dumps(str(dest_abs))} in PRIVATE workspace "seed".\n'
+        "Write using frontmatter type: research and created_at: 2026-12-22T11:00:00+07:00.\n"
+        "<!--tina:user-input-below-->\nSo sánh AWS Strands Agents và LangGraph 2026"
+    )
+    pub_turns = 0
+    saw_pub_synth = False
+    saw_github_in_pub_sys = False
+    writer_step = 0
+
+    def _route_recovery(call: dict[str, Any]) -> list[Any]:
+        nonlocal pub_turns, saw_pub_synth, saw_github_in_pub_sys, writer_step
+        sys_txt = call["system_text"]
+        if "Research Planner" in sys_txt:
+            return [
+                TextDelta(text=json.dumps({
+                    "internal_queries": ["Check internal Strands notes"],
+                    "public_queries": ["AWS Strands Agents 2026"],
+                    "language": "vi",
+                })),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=40, output_tokens=20)),
+            ]
+        if "Internal Evidence Gatherer" in sys_txt:
+            return [
+                TextDelta(text="No internal records."),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=40, output_tokens=15)),
+            ]
+        if "Isolated Public Web Gatherer" in sys_txt:
+            # Verify GitHub prompt enabled when granted & higher max_tokens (4096) applied
+            assert call["cfg"].max_tokens >= 4096
+            if "reach_github_search" in sys_txt:
+                saw_github_in_pub_sys = True
+            if not call["tool_names"]:
+                # Tool-less synthesis pass triggered after limit_turns!
+                saw_pub_synth = True
+                return [
+                    TextDelta(text="SYNTHESIZED_PUBLIC_EVIDENCE: Strands v1.5 supports Graph (https://strandsagents.com/latest/).\n## Retrieval Status\nOK."),
+                    StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=80, output_tokens=30)),
+                ]
+            # Burn all 6 turns with tool calls so Limits(turns=6) triggers stop_reason="limit_turns"!
+            pub_turns += 1
+            return [
+                ToolCallComplete(call=ToolCallPart(call_id=f"pg_t{pub_turns}", name="reach_web_search", arguments={"query": f"AWS Strands {pub_turns}"})),
+                StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=50, output_tokens=15)),
+            ]
+        if "Research Citation Verifier" in sys_txt:
+            # Verify synthesized evidence from limit_turns reached citation_verifier!
+            joined_msgs = "\n".join(m.text for m in call["messages"])
+            assert "SYNTHESIZED_PUBLIC_EVIDENCE" in joined_msgs
+            # Simulate hitting max_tokens mid-stream -> Strands raises MaxTokensReachedException!
+            return [
+                TextDelta(text="VERIFIED_PARTIAL_BRIEF: Strands v1.5 supports Graph (https://strandsagents.com/latest/)."),
+                StepComplete(stop_reason="max_tokens", usage=Usage(input_tokens=90, output_tokens=4096)),
+            ]
+        if "Research Note Writer" in sys_txt:
+            assert call["cfg"].max_tokens >= 8192
+            joined_msgs = "\n".join(m.text for m in call["messages"])
+            assert "VERIFIED_PARTIAL_BRIEF" in joined_msgs
+            writer_step += 1
+            if writer_step == 1:
+                return [
+                    ToolCallComplete(call=ToolCallPart(
+                        call_id="rw1",
+                        name="create_wiki",
+                        arguments={
+                            "workspace": "seed",
+                            "path": dest_rel,
+                            "text": "---\ntype: research\ncreated_at: 2026-12-22T11:00:00+07:00\n---\n\n## Executive Summary\nStrands v1.5 verified.\n",
+                        },
+                    )),
+                    StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=100, output_tokens=30)),
+                ]
+            if writer_step == 2:
+                return [
+                    ToolCallComplete(call=ToolCallPart(call_id="rw2", name="read_wiki", arguments={"workspace": "seed", "path": dest_rel})),
+                    StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=100, output_tokens=15)),
+                ]
+            return [
+                TextDelta(text=f"Đã lưu báo cáo tại @file: {dest_rel}."),
+                StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=100, output_tokens=20)),
+            ]
+        raise AssertionError(f"Unexpected node: {sys_txt[:80]}")
+
+    harness = StrandsWorkspaceHarness(transport_factory=lambda _cfg: _DispatchTransport(_route_recovery))
+    harness.prepare(ws, chat_root=ws)
+    events = list(harness.run_turn(ws, research_prompt, allowed_tools=_FULL_TOOLS))
+    assert events[-1]["type"] == "done" and events[-1]["ok"] is True
+    assert saw_github_in_pub_sys is True
+    assert pub_turns == 6
+    assert saw_pub_synth is True
+    assert dest_abs.exists()
+    assert f"@file: {dest_rel}" in events[-1]["reply"]
+    # Zero orphaned node-* tool-call events!
+    tc_ids = {e["callId"] for e in events if e["type"] == "tool-call"}
+    tr_ids = {e["callId"] for e in events if e["type"] == "tool-result"}
+    assert tc_ids == tr_ids
+
+
+def test_research_graph_recovers_saved_note_when_note_writer_node_times_out(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """When note_writer stalls AFTER create_wiki wrote the report and Strands raises its plain
+    Exception("Node 'note_writer' execution timed out after 150.0s"), recover via the bounded
+    tool-less finalizer — and if that also times out, return a grounded @file: confirmation."""
+    ws = _make_workspace(tmp_path)
+    _setup_env(monkeypatch, ws, multiagent="1", subagent_model="gemini-3.1-flash-lite-sub", with_reach=False)
+
+    def _run_case(finalizer_times_out: bool) -> dict[str, Any]:
+        dest_rel = f"notes/research/2026-12-22-postwrite{'b' if finalizer_times_out else 'a'}.md"
+        dest_abs = ws / dest_rel
+        prompt = (
+            "## Explicit Knowledge research and save request\n"
+            f'Create a NEW note at EXACTLY {json.dumps(str(dest_abs))} in PRIVATE workspace "seed".\n'
+            "Write using frontmatter type: research and created_at: 2026-12-22T10:36:31+00:00.\n"
+            "<!--tina:user-input-below-->\nSo sánh OTel vs Langfuse vs Arize Phoenix"
+        )
+        writer_step = 0
+
+        def _route(call: dict[str, Any]) -> list[Any]:
+            nonlocal writer_step
+            sys_txt = call["system_text"]
+            if "Research Planner" in sys_txt:
+                return [
+                    TextDelta(text='{"internal_queries": ["Check telemetry"], "public_queries": [], "language": "vi"}'),
+                    StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=30, output_tokens=15)),
+                ]
+            if "Internal Evidence Gatherer" in sys_txt:
+                return [
+                    TextDelta(text="No internal records."),
+                    StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=30, output_tokens=10)),
+                ]
+            if "Research Citation Verifier" in sys_txt:
+                return [
+                    TextDelta(text="Verified brief."),
+                    StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=30, output_tokens=10)),
+                ]
+            if "Research Executive Brief Presenter" in sys_txt:
+                assert call["tool_names"] == []
+                if finalizer_times_out:
+                    raise TimeoutError("finalizer provider stall")
+                return [
+                    TextDelta(text=f"Báo cáo hoàn tất tại @file: {dest_rel}."),
+                    StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=60, output_tokens=20)),
+                ]
+            if "Research Note Writer" in sys_txt:
+                writer_step += 1
+                if writer_step == 1:
+                    return [
+                        ToolCallComplete(call=ToolCallPart(
+                            call_id="pw1",
+                            name="create_wiki",
+                            arguments={
+                                "workspace": "seed",
+                                "path": dest_rel,
+                                "text": (
+                                    "---\ntype: research\ncreated_at: 2026-12-22T10:36:31+00:00\n---\n\n"
+                                    "## Executive Summary\nOTel là chuẩn truyền tải, Langfuse là LLM Ops, Phoenix thiên về local-first.\n"
+                                ),
+                            },
+                        )),
+                        StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=60, output_tokens=30)),
+                    ]
+                # Simulate Strands Graph's plain Exception on node_timeout right after create_wiki succeeded!
+                raise Exception("Node 'note_writer' execution timed out after 150.0s")
+            raise AssertionError(f"Unexpected node: {sys_txt[:80]}")
+
+        h = StrandsWorkspaceHarness(transport_factory=lambda _cfg: _DispatchTransport(_route))
+        h.prepare(ws, chat_root=ws)
+        evs = list(h.run_turn(ws, prompt, allowed_tools=_FULL_TOOLS))
+        assert dest_abs.exists()
+        tc_ids = {e["callId"] for e in evs if e["type"] == "tool-call"}
+        tr_ids = {e["callId"] for e in evs if e["type"] == "tool-result"}
+        assert tc_ids == tr_ids
+        return {"done": evs[-1], "dest_rel": dest_rel}
+
+    # Subcase A: tool-less finalizer recovers cleanly
+    res_a = _run_case(finalizer_times_out=False)
+    assert res_a["done"]["ok"] is True
+    assert f"@file: {res_a['dest_rel']}" in res_a["done"]["reply"]
+
+    # Subcase B: even if finalizer also times out, return grounded @file: + Executive Summary instead of crashing!
+    res_b = _run_case(finalizer_times_out=True)
+    assert res_b["done"]["ok"] is True
+    assert f"@file: {res_b['dest_rel']}" in res_b["done"]["reply"]
+    assert "OTel là chuẩn truyền tải" in res_b["done"]["reply"]
+
+
+def test_error_normalizing_model_maps_read_timeout_and_empty_timeout_to_retryable_network_exc(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """httpx.ReadTimeout("") and asyncio.TimeoutError must map to retryable ModelNetworkException
+    with a non-empty class name (never blank `gemini request failed: `), while hard deadline
+    TimeoutError still propagates directly."""
+    import asyncio
+    import time
+    import httpx
+    from strands.types.exceptions import ModelNetworkException
+    from llm.strands_harness.governance import SharedTurnGovernance
+    from llm.strands_harness.models import _ErrorNormalizingModel
+    from llm.unified.tools import ToolRouter
+
+    ws = _make_workspace(tmp_path)
+    monkeypatch.setenv("TINA_MOUNTS", json.dumps([{"slug": "seed", "role": "private", "path": str(ws), "write": True, "primary": True}]))
+    router = ToolRouter(work=ws, allowed_tools={"Read"}, write_intent_text="")
+
+    class _RaisingModel:
+        def __init__(self, exc: BaseException):
+            self._exc = exc
+
+        async def stream(self, *_a, **_kw):
+            raise self._exc
+            yield {}  # pragma: no cover
+
+    async def _call(exc: BaseException, deadline_offset: float) -> None:
+        gov = SharedTurnGovernance(router=router, deadline=time.monotonic() + deadline_offset, voice_sandbox=False, emit_event=lambda _e: None)
+        wrapped = _ErrorNormalizingModel(_RaisingModel(exc), provider_label="gemini", dialect="gemini", model_id="gemini-3.1-flash-lite", gov=gov)
+        async for _ in wrapped.stream([]):
+            pass
+
+    # 1. httpx.ReadTimeout("") with turn budget remaining -> retryable ModelNetworkException (non-empty!)
+    with pytest.raises(ModelNetworkException) as e1:
+        asyncio.run(_call(httpx.ReadTimeout(""), 120.0))
+    assert "ReadTimeout" in str(e1.value)
+
+    # 2. asyncio.TimeoutError() with turn budget remaining -> retryable ModelNetworkException (non-empty!)
+    with pytest.raises(ModelNetworkException) as e2:
+        asyncio.run(_call(asyncio.TimeoutError(), 120.0))
+    assert "TimeoutError" in str(e2.value)
+
+    # 3. Hard turn deadline (<= 2s remaining) -> raw TimeoutError propagates without retrying
+    with pytest.raises(TimeoutError):
+        asyncio.run(_call(asyncio.TimeoutError(), 1.0))
+
+    # 4. Gemini 504 DEADLINE_EXCEEDED -> retryable ModelNetworkException preserving status_code=504
+    class _DeadlineExc(Exception):
+        code = 504
+
+    with pytest.raises(ModelNetworkException) as e4:
+        asyncio.run(
+            _call(
+                _DeadlineExc("504 DEADLINE_EXCEEDED. {'error': {'code': 504, 'message': 'Deadline expired before operation could complete.', 'status': 'DEADLINE_EXCEEDED'}}"),
+                120.0,
+            )
+        )
+    assert getattr(e4.value, "status_code", None) == 504
+    assert "DEADLINE_EXCEEDED" in str(e4.value)
+
+    # 5. Marker-only DEADLINE_EXCEEDED (no numeric status attribute) -> still retryable ModelNetworkException
+    with pytest.raises(ModelNetworkException):
+        asyncio.run(_call(RuntimeError("Deadline expired before operation could complete."), 120.0))
+
+
+
+
+
+
 
 

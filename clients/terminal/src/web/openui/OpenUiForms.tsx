@@ -325,6 +325,7 @@ export function TaskChecklistView({
   slotKey = "checklist:default",
   formStore,
   canMutate,
+  tainted = false,
   onEntityClick,
   onMutated,
 }: {
@@ -333,9 +334,11 @@ export function TaskChecklistView({
   slotKey?: string;
   formStore?: OpenUiFormStateStore;
   canMutate: boolean;
+  tainted?: boolean;
   onEntityClick?: (path: string, slug?: string) => void;
   onMutated?: () => void;
 }) {
+  const effectiveCanMutate = Boolean(canMutate && !tainted);
   const storeTick = useStoreTick(formStore);
   const itemsSig = useMemo(() => items.map((it) => `${it.workspace}:${it.path}`).join("\x00"), [items]);
 
@@ -357,8 +360,8 @@ export function TaskChecklistView({
   const mountedRef = useRef(true);
   const itemsRef = useRef(items);
   itemsRef.current = items;
-  const canMutateRef = useRef(canMutate);
-  canMutateRef.current = canMutate;
+  const canMutateRef = useRef(effectiveCanMutate);
+  canMutateRef.current = effectiveCanMutate;
   const syncingAllRef = useRef(false);
   const prevItemsSigRef = useRef(itemsSig);
 
@@ -502,7 +505,7 @@ export function TaskChecklistView({
 
   const handleToggle = useCallback(
     async (item: TaskChecklistItemModel) => {
-      if (!canMutate) return;
+      if (!effectiveCanMutate) return;
       const key = `${item.workspace}:${item.path}`;
       if (busyRef.current.has(key) || deletedByKeyRef.current[key]) return;
       busyRef.current.add(key);
@@ -565,7 +568,7 @@ export function TaskChecklistView({
         }
       }
     },
-    [canMutate, commitChecklistState, onMutated],
+    [effectiveCanMutate, commitChecklistState, onMutated],
   );
 
   const doneCount = useMemo(() => {
@@ -585,6 +588,12 @@ export function TaskChecklistView({
           {doneCount} / {items.length} done
         </span>
       </div>
+      {tainted && (
+        <div className={styles.taintBanner} role="note">
+          <WebIcon name="alertTriangle" size={12} />
+          <span>External context active — checklist toggles are disabled. Open a task to edit directly.</span>
+        </div>
+      )}
       <div className={styles.checklistCard}>
         {items.map((item) => {
           const key = `${item.workspace}:${item.path}`;
@@ -607,7 +616,7 @@ export function TaskChecklistView({
                 type="checkbox"
                 className={styles.checklistBox}
                 checked={checked}
-                disabled={!canMutate || isBusy || isDeleted}
+                disabled={!effectiveCanMutate || isBusy || isDeleted}
                 aria-label={`Mark "${item.title}" as ${checked ? "open" : "done"}`}
                 onChange={() => void handleToggle(item)}
               />

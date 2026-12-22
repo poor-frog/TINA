@@ -1677,3 +1677,106 @@
   font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   overflow-wrap: anywhere;
 }
+
+/* ── Dual-Mode Interactive Widget (`openui-widget`, @openuidev/intelligent-ui-library) ── */
+
+.widgetHost {
+  --oui-bg: var(--tw-card, var(--panel, oklch(16.5% 0.005 285)));
+  --oui-surface: color-mix(in srgb, var(--tw-chrome, var(--panel2, oklch(19.5% 0.006 285))) 72%, transparent);
+  --oui-border: var(--tw-line, var(--line, oklch(24% 0.004 285)));
+  --oui-border-soft: var(--tw-line-soft, var(--line, oklch(21% 0.004 285)));
+  --oui-accent: var(--tw-mint-bright, var(--accent, currentColor));
+  --oui-accent-soft: color-mix(in srgb, var(--tw-mint-bright, var(--accent, currentColor)) 14%, transparent);
+  --oui-accent-border: color-mix(in srgb, var(--tw-mint-bright, var(--accent, currentColor)) 32%, transparent);
+
+  container-type: inline-size;
+  margin: 10px 0 12px;
+  min-width: 0;
+  border: 1px solid var(--oui-border);
+  border-radius: 13px;
+  background: var(--oui-bg);
+  overflow: hidden;
+}
+
+.widgetHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--oui-border-soft);
+  background: var(--oui-surface);
+}
+
+.widgetHeadLeft {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.widgetBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--oui-accent);
+  background: var(--oui-accent-soft);
+  border: 1px solid var(--oui-accent-border);
+  flex: 0 0 auto;
+}
+
+.widgetTitle {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--tw-text, var(--t1));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.widgetHeadActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.widgetIconBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--tw-text-3, var(--t3));
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.widgetIconBtn:hover {
+  background: color-mix(in srgb, var(--tw-text, var(--t1)) 8%, transparent);
+  border-color: var(--oui-border);
+  color: var(--tw-text, var(--t1));
+}
+
+.widgetIconBtn:focus-visible {
+  outline: 2px solid var(--oui-accent);
+  outline-offset: -1px;
+}
+
+.widgetBody {
+  padding: 14px;
+  min-width: 0;
+}
+
+.widgetLoading {
+  padding: 12px 2px;
+  font-size: 12.5px;
+  color: var(--tw-text-3, var(--t3));
+}

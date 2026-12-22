@@ -121,6 +121,163 @@ export function screenOpenUiCode(code: string): OpenUiScreenResult {
   return { ok: true };
 }
 
+export const OPENUI_WIDGET_FENCE_LANG = "openui-widget";
+export const MAX_WIDGET_VARS = 16;
+export const MAX_WIDGET_EACH = 4;
+
+const WIDGET_DISALLOWED_DIRECTIVES = new Set(["OpenUrl", "ToAssistant", "Run"]);
+const WIDGET_DISALLOWED_CALL_NAMES = new Set([
+  "Query",
+  "Mutation",
+  "HtmlView",
+  "YouTube",
+  "Image",
+  "Link",
+  "Form",
+  "Svg",
+  "Circle",
+  "Ellipse",
+  "Rect",
+  "Line",
+  "Path",
+  "Polyline",
+  "Polygon",
+  "SvgText",
+  "G",
+  "Celebration",
+  "Script",
+]);
+
+/** Lexical security pre-screen strictly for fenced ```openui-widget blocks backed by the
+ *  `@openuidev/intelligent-ui-library` safe subset. Permits bounded reactive `$var` state,
+ *  `@Set`/`@Reset`, `@Each` (<= 4), and binary `+`, while blocking `Query`/`Mutation`,
+ *  external embeds/egress, `@OpenUrl`/`@ToAssistant`/`@Run`, and `+` DAG doubling. */
+export function screenWidgetOpenUiCode(code: string): OpenUiScreenResult {
+  if (code.length > MAX_OPENUI_BLOCK_CHARS) {
+    return { ok: false, reason: "Interactive widget exceeded the 24 KB safety limit." };
+  }
+  const nonEmptyLines = code.split(/\r?\n/).filter((ln) => ln.trim().length > 0);
+  if (nonEmptyLines.length > MAX_OPENUI_STATEMENTS) {
+    return { ok: false, reason: `Interactive widget exceeded the ${MAX_OPENUI_STATEMENTS}-statement limit.` };
+  }
+
+  let depth = 0;
+  let inStr: '"' | "'" | null = null;
+  let escaped = false;
+  let eachCount = 0;
+  const widgetVars = new Set<string>();
+  const n = code.length;
+
+  for (let i = 0; i < n; i += 1) {
+    const c = code[i];
+    if (inStr) {
+      if (escaped) {
+        escaped = false;
+      } else if (c === "\\") {
+        escaped = true;
+      } else if (c === inStr) {
+        inStr = null;
+      }
+      continue;
+    }
+
+    if (c === '"' || c === "'") {
+      inStr = c;
+      continue;
+    }
+
+    if (c === "#" || (c === "/" && i + 1 < n && code[i + 1] === "/")) {
+      while (i < n && code[i] !== "\n") i += 1;
+      continue;
+    }
+
+    if (c === "(" || c === "[" || c === "{") {
+      depth += 1;
+      if (depth > MAX_OPENUI_NESTING_DEPTH) {
+        return { ok: false, reason: "Interactive widget exceeded maximum nesting depth." };
+      }
+      continue;
+    }
+    if (c === ")" || c === "]" || c === "}") {
+      depth = Math.max(0, depth - 1);
+      continue;
+    }
+
+    if (c === "$" && i + 1 < n && /[A-Za-z_]/.test(code[i + 1])) {
+      let j = i + 1;
+      while (j < n && /[A-Za-z0-9_]/.test(code[j])) j += 1;
+      widgetVars.add(code.slice(i + 1, j));
+      if (widgetVars.size > MAX_WIDGET_VARS) {
+        return { ok: false, reason: `Interactive widget exceeded the ${MAX_WIDGET_VARS}-variable limit.` };
+      }
+      i = j - 1;
+      continue;
+    }
+
+    if (c === "@") {
+      let j = i + 1;
+      while (j < n && /[A-Za-z0-9_]/.test(code[j])) j += 1;
+      const name = code.slice(i + 1, j);
+      if (WIDGET_DISALLOWED_DIRECTIVES.has(name)) {
+        return { ok: false, reason: `Directive @${name} is not permitted in widgets.` };
+      }
+      if (name === "Each") {
+        eachCount += 1;
+        if (eachCount > MAX_WIDGET_EACH) {
+          return { ok: false, reason: `Interactive widget exceeded the ${MAX_WIDGET_EACH}-loop (@Each) limit.` };
+        }
+      }
+      i = j - 1;
+      continue;
+    }
+
+    if (/[A-Za-z_]/.test(c)) {
+      let j = i + 1;
+      while (j < n && /[A-Za-z0-9_]/.test(code[j])) j += 1;
+      const ident = code.slice(i, j);
+      if (WIDGET_DISALLOWED_CALL_NAMES.has(ident)) {
+        let k = j;
+        while (k < n && (code[k] === " " || code[k] === "\t")) k += 1;
+        if (k < n && code[k] === "(") {
+          return { ok: false, reason: `Component or directive ${ident}(...) is not permitted in widgets.` };
+        }
+      }
+      i = j - 1;
+    }
+  }
+
+  // Block exponential string/DAG doubling (`b = a + a; c = b + b`) and direct self-reference.
+  for (const rawLine of nonEmptyLines) {
+    const trimmed = rawLine.trim();
+    if (trimmed.startsWith("#") || trimmed.startsWith("//") || trimmed.startsWith("$")) continue;
+    const assign = /^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([\s\S]+)$/.exec(trimmed);
+    if (!assign) continue;
+    const lhs = assign[1];
+    const rhsNoStrings = assign[2]
+      .replace(/"(?:\\.|[^"\\])*"/g, '""')
+      .replace(/'(?:\\.|[^'\\])*'/g, "''");
+    if (lhs !== "root" && new RegExp(`(?<![A-Za-z0-9_$@])${lhs}(?![A-Za-z0-9_])`).test(rhsNoStrings)) {
+      return { ok: false, reason: "Self-referential variable assignment is not permitted in widgets." };
+    }
+    if (rhsNoStrings.includes("+")) {
+      const counts = new Map<string, number>();
+      const terms = rhsNoStrings.split("+");
+      for (const term of terms) {
+        const bare = term.trim();
+        if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(bare)) {
+          const next = (counts.get(bare) ?? 0) + 1;
+          if (next >= 2) {
+            return { ok: false, reason: "Repeated variable doubling with '+' is not permitted in widgets." };
+          }
+          counts.set(bare, next);
+        }
+      }
+    }
+  }
+
+  return { ok: true };
+}
+
 /** Fast deterministic FNV-1a hash so `OpenUiErrorBoundary` resets on any content change (not just length). */
 export function hashStringFnv1a(input: string): string {
   let hash = 0x811c9dc5;
