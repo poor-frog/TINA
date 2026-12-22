@@ -654,7 +654,7 @@ class ClaudeCodeHarness:
         cc_session_taint_path = _session_taint_file(self._chat_root or work, session) if session else None
         cc_initial_taint = cc_folded_taint or bool(cc_session_taint_path and cc_session_taint_path.exists())
         cc_openui_sys: Optional[str] = (
-            build_openui_widget_system_prompt()
+            build_openui_widget_system_prompt(tainted=cc_initial_taint)
             if cc_openui_mode == "widget"
             else build_openui_system_prompt(
                 allow_followup_actions=not cc_initial_taint,

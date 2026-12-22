@@ -390,7 +390,7 @@ def build_turn_prompts(
             "by the user; never export private transcripts, files, or conversation history into web search queries."
         )
     if openui_mode == "widget":
-        core_rules.append(build_openui_widget_system_prompt())
+        core_rules.append(build_openui_widget_system_prompt(tainted=(not openui_allow_followup)))
     elif openui_mode != "off":
         core_rules.append(
             build_openui_system_prompt(

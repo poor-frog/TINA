@@ -1323,6 +1323,11 @@
   cursor: default;
 }
 
+.fallbackBtn:focus-visible {
+  outline: 2px solid var(--oui-accent);
+  outline-offset: 1px;
+}
+
 .fallbackPre {
   margin: 0;
   padding: 8px 10px;
@@ -1683,6 +1688,7 @@
 .widgetHost {
   --oui-bg: var(--tw-card, var(--panel, oklch(16.5% 0.005 285)));
   --oui-surface: color-mix(in srgb, var(--tw-chrome, var(--panel2, oklch(19.5% 0.006 285))) 72%, transparent);
+  --oui-surface-soft: color-mix(in srgb, var(--tw-text, var(--t1, currentColor)) 4%, transparent);
   --oui-border: var(--tw-line, var(--line, oklch(24% 0.004 285)));
   --oui-border-soft: var(--tw-line-soft, var(--line, oklch(21% 0.004 285)));
   --oui-accent: var(--tw-mint-bright, var(--accent, currentColor));
@@ -1779,4 +1785,56 @@
   padding: 12px 2px;
   font-size: 12.5px;
   color: var(--tw-text-3, var(--t3));
+}
+
+.widgetExpandedBody {
+  padding: 6px 2px;
+  min-width: 0;
+}
+
+.widgetShimmer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 0;
+}
+
+.widgetShimmerLine,
+.widgetShimmerLineShort,
+.widgetShimmerBlock {
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--tw-text, var(--t1, currentColor)) 8%, transparent);
+  animation: widgetPulse 1.3s ease-in-out infinite;
+}
+
+.widgetShimmerLine {
+  height: 14px;
+  width: 62%;
+}
+
+.widgetShimmerLineShort {
+  height: 11px;
+  width: 40%;
+}
+
+.widgetShimmerBlock {
+  height: 68px;
+  width: 100%;
+}
+
+@keyframes widgetPulse {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 0.9; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .widgetIconBtn {
+    transition: none;
+  }
+  .widgetShimmerLine,
+  .widgetShimmerLineShort,
+  .widgetShimmerBlock {
+    animation: none;
+    opacity: 0.65;
+  }
 }

@@ -181,6 +181,46 @@ describe("Smart follow-up suggestions (Gói 1 + 2 + 3)", () => {
       ],
     });
     expect(researchRo.some((s) => /checklist|routine|track/i.test(s.title))).toBe(false);
+    expect(researchRo.some((s) => s.title === "Study flashcards" && s.message.startsWith("/widget "))).toBe(true);
+
+    // Widget turns get tailored next-step pills
+    const widgetVi = buildFollowUpSuggestionsForMessages({
+      messages: [
+        { role: "user", text: "/widget Máy tính chia tiền" },
+        { role: "agent", text: "```openui-widget\nroot = Col([Title(\"Split\", \"lg\")])\n```" },
+      ],
+    });
+    expect(widgetVi.map((s) => s.title)).toEqual([
+      "Thêm điều khiển",
+      "Tạo Flashcard ôn tập",
+      "Tóm tắt Markdown thuần",
+    ]);
+
+    // Bare `/widget` with no valid fence, nested fence, or blocked fence must NOT trigger widget follow-ups
+    expect(
+      buildFollowUpSuggestionsForMessages({
+        messages: [
+          { role: "user", text: "/widget test" },
+          { role: "agent", text: "Sorry, could not generate." },
+        ],
+      }),
+    ).toEqual([]);
+    expect(
+      buildFollowUpSuggestionsForMessages({
+        messages: [
+          { role: "user", text: "How to write a widget?" },
+          { role: "agent", text: "```markdown\n```openui-widget\nroot = Col([])\n```\n```" },
+        ],
+      }),
+    ).toEqual([]);
+    expect(
+      buildFollowUpSuggestionsForMessages({
+        messages: [
+          { role: "user", text: "bad widget" },
+          { role: "agent", text: '```openui-widget\nroot = Col([Query("x")])\n```' },
+        ],
+      }),
+    ).toEqual([]);
 
     const councilEn = buildFollowUpSuggestionsForMessages({
       messages: [

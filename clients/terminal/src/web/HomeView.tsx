@@ -36,7 +36,7 @@ import { buildWorkspaceCatalog, isTaskDone, parseWorkspaceTaskFile, TASK_FILE_RE
 import { useOwnBriefIndex } from "./useOwnBriefIndex";
 import "./home-composer.css";
 
-const HOME_SLASH_COMMANDS: readonly SlashCommandId[] = ["recap", "prep", "tasks", "research", "draft"];
+const HOME_SLASH_COMMANDS: readonly SlashCommandId[] = ["recap", "prep", "tasks", "research", "draft", "widget"];
 const MAX_TASK_READ_CONCURRENCY = 6;
 
 function truncateLabel(raw: string, max = 34): string {

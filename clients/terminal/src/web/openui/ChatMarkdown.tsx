@@ -126,6 +126,9 @@ export const ChatMarkdown = memo(function ChatMarkdown({
             closed={block.closed}
             openUiIndex={idx}
             isStreaming={isStreaming}
+            interactive={interactive}
+            allowFollowUp={allowFollowUp}
+            onFollowUp={hasFollowUp ? stableFollowUp : undefined}
           />
         );
       }

@@ -1281,5 +1281,73 @@ def test_widget_mode_routing_prompt_fence_and_history_compaction(tmp_path: Path)
     assert "```openui-widget" not in compacted_w
     assert '[Rendered Interactive Widget: "Tip Calc"]' in compacted_w
 
+    # Narrow auto-widget intent triggers without requiring explicit `/widget`
+    assert should_enable_openui("Tạo đồng hồ pomodoro 25/5 cho tôi", interactive=True, voice_sandbox=False, output_schema=None) == "widget"
+    assert should_enable_openui("Build a split bill calculator", interactive=True, voice_sandbox=False, output_schema=None) == "widget"
+    assert should_enable_openui("Tạo 5 flashcard ôn tập AWS Strands", interactive=True, voice_sandbox=False, output_schema=None) == "widget"
+    assert should_enable_openui("Tạo timer 25 phút cho tôi", interactive=True, voice_sandbox=False, output_schema=None) == "widget"
+    assert should_enable_openui("Tính chia tiền cho 4 người", interactive=True, voice_sandbox=False, output_schema=None) == "widget"
+    assert should_enable_openui("Make a compound-interest calculator", interactive=True, voice_sandbox=False, output_schema=None) == "widget"
+
+    # Dashboard Canvas auto-mode takes precedence over local widget
+    assert should_enable_openui("Create a dashboard with flashcards", interactive=True, voice_sandbox=False, output_schema=None) == "auto"
+
+    # Negative framing, task/code/lookup queries, and allow_auto=False stay off
+    for non_widget in (
+        "Pomodoro là gì?",
+        "Explain loan calculator",
+        "Add flashcards to my task",
+        "Tạo task làm đồng hồ pomodoro",
+        "How to implement a pomodoro timer in React?",
+        "Fix the pomodoro timer bug in Timer.tsx",
+        "Where is the flashcards component?",
+        "Read notes/flashcards.md",
+        "Tóm tắt cuộc họp về máy tính chia tiền",
+    ):
+        assert should_enable_openui(non_widget, interactive=True, voice_sandbox=False, output_schema=None) == "off", non_widget
+    assert should_enable_openui("Build a split bill calculator", interactive=True, voice_sandbox=False, output_schema=None, allow_auto=False) == "off"
+
+    # strip_widget_prefix never strips to bare slash and never reveals a second slash command
+    assert strip_widget_prefix("/widget /") == "/widget /"
+    assert strip_widget_prefix("/widget /council A vs B") == "council A vs B"
+
+    # Taint warning included when tainted=True
+    tainted_prompt = build_openui_widget_system_prompt(tainted=True)
+    assert "External or untrusted context is active" in tainted_prompt
+
+    # Explicit /widget stays on single topology even when prompt contains swarm/debate cues or setting=="swarm"
+    import asyncio
+    from types import SimpleNamespace
+    from llm.strands_harness.multiagent.decider import decide_topology_async
+
+    fake_router = SimpleNamespace(trusted_trigger=True, mounts={})
+    dec = asyncio.run(
+        decide_topology_async(
+            raw_prompt="/widget Red-team vs blue-team debate scorecard",
+            effective_user="/widget Red-team vs blue-team debate scorecard",
+            router=fake_router,  # type: ignore[arg-type]
+            voice_sandbox=False,
+            output_schema=None,
+            parse_research_fn=lambda _p, _m: None,
+            is_council_fn=lambda _u: False,
+            multiagent_setting_fn=lambda: "swarm",
+            count_sources_fn=lambda _r: 3,
+        )
+    )
+    assert dec.topology == "single"
+
+    # Parity check: all 36 SAFE_WIDGET_COMPONENT_NAMES appear in build_openui_widget_system_prompt()
+    repo_root = AGENT_ROOT.parents[1]
+    wlib = repo_root / "clients" / "terminal" / "src" / "web" / "openui" / "widgetLibrary.tsx"
+    if wlib.is_file():
+        import re as _re
+        src = wlib.read_text(encoding="utf-8")
+        m = _re.search(r"SAFE_WIDGET_COMPONENT_NAMES[\s\S]*?new Set\(\[([\s\S]*?)\]\)", src)
+        assert m is not None
+        names = _re.findall(r'"([A-Za-z][A-Za-z0-9]*)"', m.group(1))
+        assert len(names) == 36
+        for comp in names:
+            assert f"`{comp}(" in widget_prompt, f"Missing widget component in prompt: {comp}"
+
 
 

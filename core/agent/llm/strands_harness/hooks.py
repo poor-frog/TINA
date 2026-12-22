@@ -283,8 +283,8 @@ class TinaGovernanceHookProvider(HookProvider):
             if contains_openui_fence(written_body):
                 event.cancel_tool = (
                     f"Write blocked ({name}): saved workspace Markdown notes and tasks must be pure Markdown "
-                    f"and MUST NOT contain ```openui blocks. Save clean Markdown via {name}, then emit "
-                    "```openui only in your final chat reply."
+                    f"and MUST NOT contain ```openui or ```openui-widget blocks. Save clean Markdown via {name}, then emit "
+                    "```openui / ```openui-widget only in your final chat reply."
                 )
                 return
 

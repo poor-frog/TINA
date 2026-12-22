@@ -8,6 +8,7 @@ import { CornerDownRight } from "lucide-react";
 import { useConfigureSuggestions, useSuggestions } from "@copilotkit/react-core/v2/headless";
 import { isAllowedToolUiPayload, type ToolStepRecord, type ToolUiPayload } from "../surfaces/chatMeta";
 import { buildGenUiCardPlan, isEmptyGenUiPayload, textHasOpenUiCanvas } from "./genUiCardPlan";
+import { textHasValidOpenUiWidget } from "./openui/openuiGuard";
 import { hasReadyTinaAgent, useOptionalCopilotKit } from "./TinaCopilotProvider";
 import styles from "./ToolResultCards.module.css";
 
@@ -31,7 +32,7 @@ export interface FollowUpMessageLike {
 const FOLLOWUP_STRIP_RE = /[\x00-\x1f\x7f\u0085\u2028\u2029"`'\\]+/g;
 const VI_UNIQUE_WORD_RE = /\b[\p{L}]*[ăằắặẳẵầấậẩẫềếệểễồốộổỗơờớợởỡưừứựửữđạảẹẻẽịỉĩọỏụủũỵỷỹ][\p{L}]*\b/giu;
 const VI_FUNCTION_WORDS_RE =
-  /(?:^|[^\p{L}\p{N}_])(?:tôi|bạn|của|không|được|này|những|các|với|là|và|có|đã|đang|sẽ|hãy|giúp|tìm|tóm\s+tắt|cuộc\s+họp|liệt\s+kê|công\s+việc|tài\s+liệu|so\s+sánh|phân\s+tích|tổng\s+hợp|báo\s+cáo|đánh\s+giá|nghiên\s+cứu|chi\s+tiết|giải\s+thích|kiểm\s+tra|ưu\s+tiên|kế\s+hoạch)(?=$|[^\p{L}\p{N}_])/iu;
+  /(?:^|[^\p{L}\p{N}_])(?:tôi|bạn|của|không|được|này|những|các|với|là|và|có|đã|đang|sẽ|hãy|giúp|tìm|tóm\s+tắt|cuộc\s+họp|liệt\s+kê|công\s+việc|tài\s+liệu|so\s+sánh|phân\s+tích|tổng\s+hợp|báo\s+cáo|đánh\s+giá|nghiên\s+cứu|chi\s+tiết|giải\s+thích|kiểm\s+tra|ưu\s+tiên|kế\s+hoạch|tạo|thêm|máy\s+tính|đồng\s+hồ|đếm\s+ngược|ôn\s+tập|chia\s+tiền)(?=$|[^\p{L}\p{N}_])/iu;
 const EXPLICIT_ENGLISH_REQ_RE =
   /bằng tiếng anh|trả lời tiếng anh|dịch sang tiếng anh|\bin english\b|reply in english|answer in english/i;
 const RESEARCH_REF_RE = /@file:\s*notes\/research\/[A-Za-z0-9._/\-]+\.md/i;
@@ -99,6 +100,10 @@ function isCouncilAssistantTurn(
   return Boolean(
     lastToolSteps?.some((s) => s.status !== "error" && s.tool === "agent_critic_agent"),
   );
+}
+
+function isWidgetAssistantTurn(lastAssistantText: string): boolean {
+  return textHasValidOpenUiWidget(lastAssistantText);
 }
 
 /** Detect whether the active conversation should use Vietnamese follow-up pills & prompts
@@ -242,6 +247,20 @@ function buildWorkflowOrCanvasSuggestions(opts: {
   const { lastUserPrompt, lastAssistantText, lastToolSteps, isReadOnly, vi, surface } = opts;
   if (!lastAssistantText.trim()) return [];
 
+  if (isWidgetAssistantTurn(lastAssistantText)) {
+    return vi
+      ? [
+          { title: "Thêm điều khiển", message: "/widget Nâng cấp widget trên với thêm bộ lọc, nút reset và bố cục gọn hơn." },
+          { title: "Tạo Flashcard ôn tập", message: "/widget Tạo bộ 5 Flashcard ôn tập các khái niệm chính liên quan tới widget trên." },
+          { title: "Tóm tắt Markdown thuần", message: "Giải thích công thức và logic của widget trên dưới dạng Markdown ngắn gọn." },
+        ]
+      : [
+          { title: "Add more controls", message: "/widget Enhance the widget above with extra controls, a reset button, and a cleaner layout." },
+          { title: "Make flashcards", message: "/widget Create a 5-card Flashcard deck covering the key concepts from the widget above." },
+          { title: "Plain Markdown summary", message: "Explain the formula and logic of the widget above in concise Markdown." },
+        ];
+  }
+
   if (isResearchAssistantTurn(lastUserPrompt, lastAssistantText, lastToolSteps)) {
     const topic = extractCommandTopic(lastUserPrompt, "research", 36);
     const topicSuffix = topic ? `: ${topic}` : "";
@@ -250,12 +269,12 @@ function buildWorkflowOrCanvasSuggestions(opts: {
         ? [
             { title: "Phản biện bằng /council", message: `/council Phản biện các đánh đổi và rủi ro chính của nghiên cứu trên${topicSuffix}` },
             { title: "Rủi ro & bảo mật", message: `Đào sâu các rủi ro kỹ thuật và bảo mật từ báo cáo nghiên cứu trên${topicSuffix}.` },
-            { title: "Bảng so sánh rút gọn", message: "Tóm tắt lại kết quả nghiên cứu thành bảng so sánh 1 trang dễ đọc." },
+            { title: "Flashcard ôn tập", message: `/widget Tạo 5 Flashcard ôn tập các ý chính từ báo cáo nghiên cứu trên${topicSuffix}` },
           ]
         : [
             { title: "Stress-test with /council", message: `/council Stress-test the trade-offs and risks in this research${topicSuffix}` },
             { title: "Risks & security", message: `Deep-dive technical and security risks from the research report above${topicSuffix}.` },
-            { title: "Compact table", message: "Condense the research findings into a concise comparison table." },
+            { title: "Study flashcards", message: `/widget Create 5 study flashcards covering the key takeaways from this research${topicSuffix}` },
           ];
     }
     return vi
@@ -308,6 +327,11 @@ function buildWorkflowOrCanvasSuggestions(opts: {
       vi
         ? { title: "Phản biện bằng /council", message: "/council Phản biện các giả định và phương án trong bảng tổng hợp trên." }
         : { title: "Stress-test with /council", message: "/council Stress-test the assumptions and options in the canvas above." },
+    );
+    candidates.push(
+      vi
+        ? { title: "Làm công cụ /widget", message: "/widget Chuyển các chỉ số chính ở trên thành công cụ tính toán tương tác có thanh trượt." }
+        : { title: "Build /widget tool", message: "/widget Turn the key numbers above into an interactive slider calculator widget." },
     );
     candidates.push(
       vi

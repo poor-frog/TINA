@@ -45,6 +45,15 @@ export function OpenUiExpandModal({
     closeBtnRef.current?.focus();
 
     const onKeyDown = (e: KeyboardEvent) => {
+      // Allow portaled OpenUI overlays (Popover, Select) to handle Escape and Tab themselves.
+      const targetEl = e.target instanceof Element ? e.target : null;
+      const activeEl = document.activeElement instanceof Element ? document.activeElement : null;
+      if (
+        targetEl?.closest("[data-openui-overlay-root]") ||
+        activeEl?.closest("[data-openui-overlay-root]")
+      ) {
+        return;
+      }
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();

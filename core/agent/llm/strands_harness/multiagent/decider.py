@@ -348,6 +348,10 @@ async def decide_topology_async(
     research_spec = parse_research_fn(raw_prompt, router.mounts)
     if setting == "graph":
         return _done("research_graph" if research_spec is not None else "single", "invariant")
+    from llm.openui_prompt import is_explicit_widget_prompt
+
+    if research_spec is None and is_explicit_widget_prompt(effective_user):
+        return _done("single", "invariant")
     if setting == "swarm":
         return _done("swarm", "invariant")
     if setting == "delegation":

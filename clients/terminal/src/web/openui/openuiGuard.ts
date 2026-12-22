@@ -246,24 +246,81 @@ export function screenWidgetOpenUiCode(code: string): OpenUiScreenResult {
     }
   }
 
-  // Block exponential string/DAG doubling (`b = a + a; c = b + b`) and direct self-reference.
+function stripCommentsAndStringsForLineCheck(line: string): string {
+  const out: string[] = [];
+  let inStr: '"' | "'" | null = null;
+  let escaped = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const c = line[i];
+    if (inStr) {
+      if (escaped) {
+        escaped = false;
+      } else if (c === "\\") {
+        escaped = true;
+      } else if (c === inStr) {
+        inStr = null;
+        out.push(c);
+      }
+      continue;
+    }
+    if (c === "#" || (c === "/" && i + 1 < line.length && line[i + 1] === "/")) {
+      break;
+    }
+    if (c === '"' || c === "'") {
+      inStr = c;
+      out.push(c, c);
+      continue;
+    }
+    out.push(c);
+  }
+  return out.join("");
+}
+
+function unwrapOuterParens(raw: string): string {
+  let s = raw.trim();
+  while (s.startsWith("(") && s.endsWith(")")) {
+    let depth = 0;
+    let wrapsWhole = true;
+    for (let i = 0; i < s.length; i += 1) {
+      if (s[i] === "(") depth += 1;
+      else if (s[i] === ")") depth -= 1;
+      if (depth === 0 && i < s.length - 1) {
+        wrapsWhole = false;
+        break;
+      }
+    }
+    if (!wrapsWhole || depth !== 0) break;
+    s = s.slice(1, -1).trim();
+  }
+  return s;
+}
+
+  // Block exponential string/DAG doubling (`b = a + a`, `b = (a) + (a)`) and direct/indirect cycles.
+  const assignDeps = new Map<string, Set<string>>();
   for (const rawLine of nonEmptyLines) {
     const trimmed = rawLine.trim();
     if (trimmed.startsWith("#") || trimmed.startsWith("//") || trimmed.startsWith("$")) continue;
     const assign = /^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*([\s\S]+)$/.exec(trimmed);
     if (!assign) continue;
     const lhs = assign[1];
-    const rhsNoStrings = assign[2]
-      .replace(/"(?:\\.|[^"\\])*"/g, '""')
-      .replace(/'(?:\\.|[^'\\])*'/g, "''");
-    if (lhs !== "root" && new RegExp(`(?<![A-Za-z0-9_$@])${lhs}(?![A-Za-z0-9_])`).test(rhsNoStrings)) {
+    const rhsClean = stripCommentsAndStringsForLineCheck(assign[2]);
+    if (lhs !== "root" && new RegExp(`(?<![A-Za-z0-9_$@.])${lhs}(?![A-Za-z0-9_])(?!\\s*:)`).test(rhsClean)) {
       return { ok: false, reason: "Self-referential variable assignment is not permitted in widgets." };
     }
-    if (rhsNoStrings.includes("+")) {
+    if (lhs !== "root") {
+      const deps = new Set<string>();
+      const identRe = /(?<![A-Za-z0-9_$@.])([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_])(?!\s*[:(])/g;
+      let m: RegExpExecArray | null;
+      while ((m = identRe.exec(rhsClean)) !== null) {
+        if (m[1] !== "true" && m[1] !== "false" && m[1] !== "null") deps.add(m[1]);
+      }
+      assignDeps.set(lhs, deps);
+    }
+    if (rhsClean.includes("+")) {
       const counts = new Map<string, number>();
-      const terms = rhsNoStrings.split("+");
+      const terms = rhsClean.split("+");
       for (const term of terms) {
-        const bare = term.trim();
+        const bare = unwrapOuterParens(term);
         if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(bare)) {
           const next = (counts.get(bare) ?? 0) + 1;
           if (next >= 2) {
@@ -274,8 +331,67 @@ export function screenWidgetOpenUiCode(code: string): OpenUiScreenResult {
       }
     }
   }
+  const visiting = new Set<string>();
+  const visited = new Set<string>();
+  const hasCycle = (node: string): boolean => {
+    if (visiting.has(node)) return true;
+    if (visited.has(node)) return false;
+    visiting.add(node);
+    const nexts = assignDeps.get(node);
+    if (nexts) {
+      for (const dep of nexts) {
+        if (assignDeps.has(dep) && hasCycle(dep)) return true;
+      }
+    }
+    visiting.delete(node);
+    visited.add(node);
+    return false;
+  };
+  for (const key of assignDeps.keys()) {
+    if (hasCycle(key)) {
+      return { ok: false, reason: "Circular variable assignment is not permitted in widgets." };
+    }
+  }
 
   return { ok: true };
+}
+
+/** True when `text` contains at least one top-level, non-empty, guard-passing ```openui-widget fence. */
+export function textHasValidOpenUiWidget(text?: string | null): boolean {
+  if (!text || !/openui-widget/i.test(text)) return false;
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  let i = 0;
+  while (i < lines.length) {
+    const open = /^[ \t]{0,3}(`{3,}|~{3,})([^\r\n]*)$/.exec(lines[i]);
+    if (!open) {
+      i += 1;
+      continue;
+    }
+    const ch = open[1][0];
+    const len = open[1].length;
+    const info = open[2] ?? "";
+    if (ch === "`" && info.includes("`")) {
+      i += 1;
+      continue;
+    }
+    const lang = info.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+    const bodyLines: string[] = [];
+    i += 1;
+    while (i < lines.length) {
+      const close = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/.exec(lines[i]);
+      if (close && close[1][0] === ch && close[1].length >= len) {
+        i += 1;
+        break;
+      }
+      bodyLines.push(lines[i]);
+      i += 1;
+    }
+    if (lang === OPENUI_WIDGET_FENCE_LANG) {
+      const body = bodyLines.join("\n").trim();
+      if (body && screenWidgetOpenUiCode(body).ok) return true;
+    }
+  }
+  return false;
 }
 
 /** Fast deterministic FNV-1a hash so `OpenUiErrorBoundary` resets on any content change (not just length). */
@@ -378,8 +494,12 @@ export function isDestructiveFollowUpPrompt(prompt: string): boolean {
 }
 
 /** Pure, deterministic gentle syntax repair for minor LLM OpenUI Lang typos (invoked ONLY after
- *  stream completion when initial parsing fails). Always re-screens via `screenOpenUiCode`. */
-export function repairOpenUiSyntax(rawCode: string): string | null {
+ *  stream completion when initial parsing fails). Re-screens with the mode-appropriate guard. */
+export function repairOpenUiSyntax(
+  rawCode: string,
+  options?: { mode?: "standard" | "widget" },
+): string | null {
+  const mode = options?.mode ?? "standard";
   if (!rawCode || rawCode.length > MAX_OPENUI_BLOCK_CHARS) return null;
   const normalizedInput = rawCode.replace(/\r\n/g, "\n").trim();
   if (!normalizedInput) return null;
@@ -387,7 +507,7 @@ export function repairOpenUiSyntax(rawCode: string): string | null {
 
   // 1. Strip accidental outer markdown fence wrappers inside the block
   const lines = s.split("\n");
-  if (lines.length >= 2 && /^[ \t]{0,3}(?:`{3,}|~{3,})[ \t]*(?:openui(?:-lang)?)?[ \t]*$/i.test(lines[0])) {
+  if (lines.length >= 2 && /^[ \t]{0,3}(?:`{3,}|~{3,})[ \t]*(?:openui(?:-lang|-widget)?)?[ \t]*$/i.test(lines[0])) {
     lines.shift();
     if (lines.length > 0 && /^[ \t]{0,3}(?:`{3,}|~{3,})[ \t]*$/.test(lines[lines.length - 1])) {
       lines.pop();
@@ -400,7 +520,7 @@ export function repairOpenUiSyntax(rawCode: string): string | null {
   //    - Normalize Python `True`/`False`/`None` -> `true`/`false`/`null`
   //    - Remove trailing commas before `]`, `)`, `}` (or before trailing comment / next assignment / EOF)
   //    - Close up to 2 unclosed `(` / `[` at statement end (before any trailing comment) when next
-  //      non-blank line starts a new `id = ` assignment or at EOF
+  //      non-blank line starts a new `id = ` or `$var = ` assignment or at EOF
   const rawLines = s.split("\n");
   const repairedLines: string[] = [];
   let inStr: '"' | "'" | null = null;
@@ -413,7 +533,7 @@ export function repairOpenUiSyntax(rawCode: string): string | null {
       nextNonEmptyIdx += 1;
     }
     const nextNonEmptyLine = nextNonEmptyIdx < rawLines.length ? rawLines[nextNonEmptyIdx] : "";
-    const nextStartsAssign = /^[ \t]*[A-Za-z_][A-Za-z0-9_]*[ \t]*=/.test(nextNonEmptyLine);
+    const nextStartsAssign = /^[ \t]*\$?[A-Za-z_][A-Za-z0-9_]*[ \t]*=/.test(nextNonEmptyLine);
     const isLastNonEmptyLine = nextNonEmptyIdx >= rawLines.length;
 
     const out: string[] = [];
@@ -469,9 +589,13 @@ export function repairOpenUiSyntax(rawCode: string): string | null {
         let j = i + 1;
         while (j < n && /[A-Za-z0-9_]/.test(line[j])) j += 1;
         const ident = line.slice(i, j);
-        if (ident === "True") out.push("true");
-        else if (ident === "False") out.push("false");
-        else if (ident === "None") out.push("null");
+        const prevCh = i > 0 ? line[i - 1] : "";
+        let k = j;
+        while (k < n && (line[k] === " " || line[k] === "\t")) k += 1;
+        const isProtectedIdent = prevCh === "$" || prevCh === "." || (k < n && line[k] === ":");
+        if (!isProtectedIdent && ident === "True") out.push("true");
+        else if (!isProtectedIdent && ident === "False") out.push("false");
+        else if (!isProtectedIdent && ident === "None") out.push("null");
         else out.push(ident);
         i = j - 1;
         continue;
@@ -505,7 +629,9 @@ export function repairOpenUiSyntax(rawCode: string): string | null {
 
   const repaired = repairedLines.join("\n").trim();
   if (!repaired || repaired === normalizedInput) return null;
-  if (!screenOpenUiCode(repaired).ok) return null;
+  const screenResult =
+    mode === "widget" ? screenWidgetOpenUiCode(repaired) : screenOpenUiCode(repaired);
+  if (!screenResult.ok) return null;
   return repaired;
 }
 
