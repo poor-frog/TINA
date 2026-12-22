@@ -749,6 +749,15 @@
       ]
     },
     {
+      "key": "TINA_STRANDS_BACKGROUND_TASKS",
+      "class": "defaulted",
+      "default": "",
+      "description": "Non-blocking Strands background tool execution mode for slow read-only tools (empty/in_turn = wait_for_completion=True; cross_turn = non-blocking across chat turns; 0/off = disabled).",
+      "targets": [
+        "compose"
+      ]
+    },
+    {
       "key": "OTEL_EXPORTER_OTLP_ENDPOINT",
       "class": "defaulted",
       "default": "",

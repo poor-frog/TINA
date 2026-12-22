@@ -1262,7 +1262,10 @@ def _emit_chat_event(stream: _Stream, out_topic: str, payload: dict, *, refresh_
 
 
 def serve(stream: _Stream, *, out_topic: str, in_topic: str, turn: TurnFn, start: dict, idle_ms: int,
-          sync_client=None) -> None:
+          sync_client=None,
+          has_background_tasks: Callable[[], bool] | None = None,
+          cancel_background_tasks: Callable[[], object] | None = None,
+          max_background_hold_sec: float = 135.0) -> None:
     """Run the entrypoint turn (if any), then serve interactive messages on ``in_topic`` until idle.
 
     Each turn's UnitEvents are XADD'd to ``out_topic`` (tagged with a turn id), followed by a
@@ -1348,21 +1351,38 @@ def serve(stream: _Stream, *, out_topic: str, in_topic: str, turn: TurnFn, start
             return
 
     n = 0
-    while True:
-        if cursor.stop_requested or drain_requested:
-            return
-        msg = cursor.read_next(block=idle_ms)
-        if msg is None:
-            return  # idle → exit 0 → container reaped
-        if msg.get("type") == "stop":
-            return
-        if msg.get("type", "message") != "message":
-            continue
-        fresh_token = msg.get("identity_token")
-        if isinstance(fresh_token, str) and fresh_token.strip():
-            os.environ["TINA_AGENT_IDENTITY_TOKEN"] = fresh_token.strip()
-        n += 1
-        run_message(msg.get("prompt", ""), f"t{n}", nonce=msg.get("nonce"))
+    bg_hold_started: float | None = None
+    try:
+        while True:
+            if cursor.stop_requested or drain_requested:
+                return
+            bg_active = bool(has_background_tasks and has_background_tasks())
+            read_block_ms = min(idle_ms, 2000) if bg_active else idle_ms
+            msg = cursor.read_next(block=read_block_ms)
+            if msg is None:
+                if has_background_tasks and has_background_tasks():
+                    if bg_hold_started is None:
+                        bg_hold_started = time.monotonic()
+                    if (time.monotonic() - bg_hold_started) < max(5.0, float(max_background_hold_sec)):
+                        continue
+                    log.warning("background tasks exceeded idle hold budget (%.0fs); shutting down worker", max_background_hold_sec)
+                return  # idle → exit 0 → container reaped
+            bg_hold_started = None
+            if msg.get("type") == "stop":
+                return
+            if msg.get("type", "message") != "message":
+                continue
+            fresh_token = msg.get("identity_token")
+            if isinstance(fresh_token, str) and fresh_token.strip():
+                os.environ["TINA_AGENT_IDENTITY_TOKEN"] = fresh_token.strip()
+            n += 1
+            run_message(msg.get("prompt", ""), f"t{n}", nonce=msg.get("nonce"))
+    finally:
+        if cancel_background_tasks is not None:
+            try:
+                cancel_background_tasks()
+            except Exception:  # noqa: BLE001
+                log.warning("background task shutdown cleanup failed", exc_info=True)
 
 
 def main() -> None:  # pragma: no cover — the container entrypoint (wired in tests via serve())
@@ -1550,6 +1570,9 @@ def main() -> None:  # pragma: no cover — the container entrypoint (wired in t
                           or "Read,Write,Edit,Glob,Grep,Bash,WebSearch,WebFetch").split(",")
             turn_policy = {}
         session = os.environ.get("TINA_CHAT_SESSION") or DEFAULT_CHAT_SESSION
+        from llm.strands_harness.background_tasks import get_background_registry
+
+        bg_registry = get_background_registry()
         serve(
             client, out_topic=out_topic, in_topic=os.environ["TINA_UNIT_IN_TOPIC"],
             turn=lambda prompt, approval_port=None: run_turn_over_workspace(
@@ -1557,4 +1580,6 @@ def main() -> None:  # pragma: no cover — the container entrypoint (wired in t
                 approval_port=approval_port, **turn_policy,
             ),
             start=start, idle_ms=idle_ms, sync_client=sync_client,
+            has_background_tasks=bg_registry.has_active_tasks,
+            cancel_background_tasks=bg_registry.cancel_all,
         )

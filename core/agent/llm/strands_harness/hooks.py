@@ -16,6 +16,7 @@ from strands.hooks import (
 
 from llm.http_client import redact_secrets
 from llm.openui_prompt import contains_openui_fence
+from llm.strands_harness.background_tasks import BACKGROUND_MANAGE_TOOL_NAME
 from llm.strands_harness.context import RETRIEVAL_TOOL_NAME
 from llm.strands_harness.governance import (
     PendingCallInfo,
@@ -134,7 +135,11 @@ class TinaGovernanceHookProvider(HookProvider):
         call_id = str(tool_use.get("toolUseId") or f"call_{self._gov.step_count}_{self._step_calls}")
         name = str(tool_use.get("name") or "")
         raw_input = tool_use.get("input")
-        args = raw_input if isinstance(raw_input, dict) else {}
+        args = (
+            {k: v for k, v in raw_input.items() if k != "_background_execution"}
+            if isinstance(raw_input, dict)
+            else {}
+        )
 
         # Internal Strands Swarm coordination tool: enforce cancellation/deadline only, no duplicate UnitEvent.
         if name in _COORDINATION_TOOLS:
@@ -331,6 +336,18 @@ class TinaGovernanceHookProvider(HookProvider):
             if is_err and not raw_text and event.exception is not None:
                 raw_text = str(event.exception)
             serialized, ok, summary = self._gov.finalize_memory_result(raw_text, is_error=is_err)
+            if isinstance(event.result, dict):
+                event.result["status"] = "success" if ok else "error"
+                event.result["content"] = [{"text": serialized}]
+        elif name == BACKGROUND_MANAGE_TOOL_NAME:
+            raw_text = _extract_tool_result_text(event.result)
+            is_err = (
+                event.exception is not None
+                or (isinstance(event.result, dict) and event.result.get("status") == "error")
+            )
+            if is_err and not raw_text and event.exception is not None:
+                raw_text = str(event.exception)
+            serialized, ok, summary = self._gov.finalize_background_manage_result(raw_text, is_error=is_err)
             if isinstance(event.result, dict):
                 event.result["status"] = "success" if ok else "error"
                 event.result["content"] = [{"text": serialized}]

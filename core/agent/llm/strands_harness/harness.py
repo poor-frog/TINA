@@ -45,6 +45,17 @@ from llm.openui_prompt import (
     should_enable_openui,
 )
 from llm.ports import harness_turn_timeout_sec
+from llm.strands_harness.background_tasks import (
+    BACKGROUND_MANAGE_TOOL_NAME,
+    BACKGROUND_TASKS_CROSS_TURN_SYSTEM_HINT,
+    BACKGROUND_TASKS_SYSTEM_HINT,
+    DrainedBackgroundState,
+    SessionBackgroundRegistry,
+    active_task_summaries,
+    build_background_tasks_config,
+    get_background_registry,
+    has_pending_or_undelivered_tasks,
+)
 from llm.strands_harness.context import (
     RETRIEVAL_TOOL_NAME,
     TINA_SUMMARIZATION_SYSTEM_PROMPT,
@@ -255,6 +266,7 @@ class StrandsWorkspaceHarness:
         bedrock_client_factory: Optional[Callable[[float], Any]] = None,
         model_factory: Optional[Callable[[TransportConfig], Model]] = None,
         span_exporter: Optional[SpanExporter] = None,
+        background_registry: Optional[SessionBackgroundRegistry] = None,
     ) -> None:
         self._chat_root: Optional[Path] = None
         self._transport_factory = transport_factory
@@ -262,6 +274,19 @@ class StrandsWorkspaceHarness:
         self._bedrock_client_factory = bedrock_client_factory
         self._model_factory = model_factory
         self._span_exporter = span_exporter
+        self._bg_registry = background_registry or get_background_registry()
+
+    def has_active_background_tasks(self, session: Optional[str] = None) -> bool:
+        if session is None:
+            return self._bg_registry.has_active_tasks()
+        key = SessionBackgroundRegistry.make_session_key(self._chat_root, session)
+        return self._bg_registry.has_active_tasks(key)
+
+    def cancel_background_tasks(self, session: Optional[str] = None) -> int:
+        if session is None:
+            return self._bg_registry.cancel_all()
+        key = SessionBackgroundRegistry.make_session_key(self._chat_root, session)
+        return self._bg_registry.cancel_all(key)
 
     def prepare(self, work: Path, chat_root: Optional[Path] = None) -> None:
         self._chat_root = (chat_root or work).resolve()
@@ -368,10 +393,14 @@ class StrandsWorkspaceHarness:
             return sid if session_persisted else None
 
         router: Optional[ToolRouter] = None
+        router_transferred = False
+        active_bg_plugin: list[Any] = [None]
+        active_bg_tasks_out: list[dict[str, str]] = []
         mcp_bridge: Optional[StrandsMcpBridge] = None
         gov: Optional[SharedTurnGovernance] = None
         all_secrets = cfg.secrets
         effective_user = prompt.strip()
+        bg_session_key = SessionBackgroundRegistry.make_session_key(persist_root or work, sid)
 
         try:
             out_queue: queue.Queue[Any] = queue.Queue(maxsize=256)
@@ -496,6 +525,28 @@ class StrandsWorkspaceHarness:
             if topology == "research_graph" and research_spec is None:
                 topology = "single"
 
+            # Peek settled cross-turn background results ONLY for real persistent sessions and NEVER
+            # feed untrusted web output into `research_graph`'s query planner. Delivery is committed
+            # via `ack_for_session` strictly AFTER this turn succeeds (two-phase delivery).
+            bg_drained = (
+                self._bg_registry.peek_for_session(bg_session_key, secrets=all_secrets)
+                if (
+                    not voice_sandbox
+                    and output_schema is None
+                    and sid is not None
+                    and topology != "research_graph"
+                )
+                else DrainedBackgroundState()
+            )
+            bg_tainted = bool(bg_drained.tainted)
+            if bg_tainted:
+                router.external_taint = True
+            for src in bg_drained.sources:
+                url = src.get("url", "")
+                if url and url not in router._source_urls:  # noqa: SLF001
+                    router._source_urls.add(url)  # noqa: SLF001
+                    router.sources.append({"url": url, "title": src.get("title") or url})
+
             openui_input_text = raw_write_intent if has_prompt_sentinel else raw_user_text
             openui_mode = (
                 "off"
@@ -508,7 +559,7 @@ class StrandsWorkspaceHarness:
                     allow_auto=has_prompt_sentinel,
                 )
             )
-            effective_initial_taint = initial_taint or folded_untrusted_context
+            effective_initial_taint = initial_taint or folded_untrusted_context or bg_tainted
             all_tool_names = [
                 *router.tool_names,
                 *(t.tool_name for t in (mcp_bridge.tools if mcp_bridge is not None else ())),
@@ -526,6 +577,8 @@ class StrandsWorkspaceHarness:
                 openui_mode=openui_mode,
                 openui_allow_followup=not effective_initial_taint,
             )
+            if bg_drained.prompt_block and not voice_sandbox and output_schema is None:
+                effective_user = f"{bg_drained.prompt_block}\n\n{effective_user}"
 
             multiagent_steps = max(MAX_TOOL_STEPS, 28) if topology != "single" else MAX_TOOL_STEPS
             multiagent_token_cap = resolve_multiagent_max_tokens() if topology != "single" else 0
@@ -634,6 +687,31 @@ class StrandsWorkspaceHarness:
                     ),
                 ]
 
+            agent_tools = [] if voice_sandbox else [
+                *build_builtin_strands_tools(gov),
+                *(mcp_bridge.tools if mcp_bridge is not None else ()),
+                *delegation_tools,
+            ]
+            # Compute background_tasks policy + append system hint BEFORE building `strands_model`
+            # so `TransportBridgeModel` (which snapshots `system_blocks` at init) matches `agent.system_prompt`.
+            bg_config, bg_mode = build_background_tasks_config(
+                tools=agent_tools,
+                gated_servers=gated_set,
+                voice_sandbox=voice_sandbox,
+                structured_output=(output_schema is not None),
+                timeout_sec=min(120.0, max(15.0, gov.remaining_sec() - 5.0)),
+                has_session_continuity=(sid is not None),
+            )
+            if bg_config is not None:
+                system_blocks = [
+                    *system_blocks,
+                    (
+                        BACKGROUND_TASKS_CROSS_TURN_SYSTEM_HINT
+                        if bg_mode == "cross_turn"
+                        else BACKGROUND_TASKS_SYSTEM_HINT
+                    ),
+                ]
+
             strands_model = _make_primary_model(system_blocks, prior_thinking=prior_thinking_by_idx)
             compression_wanted = (
                 not voice_sandbox
@@ -697,11 +775,6 @@ class StrandsWorkspaceHarness:
                 external_tools=gov.external_tools,
             )
 
-            agent_tools = [] if voice_sandbox else [
-                *build_builtin_strands_tools(gov),
-                *(mcp_bridge.tools if mcp_bridge is not None else ()),
-                *delegation_tools,
-            ]
             hooks = [
                 TinaGovernanceHookProvider(
                     gov,
@@ -736,6 +809,7 @@ class StrandsWorkspaceHarness:
                     "tina.archive_enabled": compression_enabled,
                     "tina.archive_tier": archive_tier,
                     "tina.memory_mode": memory_mode,
+                    "tina.background_tasks": bg_mode,
                     "tina.hitl_mode": "strands_interventions" if mcp_intervention is not None else "off",
                     "session.id": sid or "ephemeral",
                 },
@@ -744,7 +818,10 @@ class StrandsWorkspaceHarness:
                 agent_kwargs["interventions"] = [mcp_intervention]
             if memory_manager is not None:
                 agent_kwargs["memory_manager"] = memory_manager
+            if bg_config is not None:
+                agent_kwargs["background_tasks"] = bg_config
             agent = Agent(**agent_kwargs)
+            active_bg_plugin[0] = getattr(agent, "_background_tasks", None)
 
             # Check for a durable interrupt checkpoint left by a restarted worker on this session.
             resume_prompt_spec = (
@@ -1226,6 +1303,19 @@ class StrandsWorkspaceHarness:
                     await _run_agent_stream(rec_prompt, use_tools=False)
                     raw_final = "".join(emitted_text_parts).strip()
                     final_reply = strip_thinking(raw_final) if "<thinking>" in raw_final else raw_final
+                if not final_reply and bg_mode == "cross_turn":
+                    live_bg = active_task_summaries(active_bg_plugin[0])
+                    if live_bg:
+                        names_str = ", ".join(t["tool_name"] for t in live_bg if t.get("tool_name"))
+                        fallback_bg = (
+                            f"Đã đẩy tác vụ nền ({names_str}). Bạn có thể tiếp tục trò chuyện; "
+                            "kết quả sẽ được tự động tổng hợp khi hoàn tất."
+                            if prefers_vi
+                            else f"Dispatched background task(s) ({names_str}). "
+                            "You can keep chatting; results will be delivered automatically when ready."
+                        )
+                        _put_out(("ev", {"type": "message-delta", "text": fallback_bg}))
+                        final_reply = fallback_bg
                 if not final_reply:
                     raise RuntimeError(
                         "Model không trả về nội dung phản hồi."
@@ -1253,9 +1343,33 @@ class StrandsWorkspaceHarness:
             result_holder: dict[str, Any] = {}
 
             def _worker_thread() -> None:
+                async def _run_drive() -> str:
+                    if bg_config is None or bg_mode != "cross_turn":
+                        return await _drive_turn()
+                    # Run cross-turn background tools on Strands' persistent background loop
+                    # (origin_loop=None) so closing this turn's temporary asyncio.run() loop
+                    # never blocks on or cancels in-flight background tasks.
+                    from strands._async import _RUN_ASYNC_BRIDGE, wait_for_tasks  # noqa: PLC2701
+
+                    bridge_tasks: set[asyncio.Task[Any]] = set()
+                    token = _RUN_ASYNC_BRIDGE.set(bridge_tasks)
+                    try:
+                        return await _drive_turn()
+                    finally:
+                        try:
+                            if bridge_tasks:
+                                await asyncio.wait_for(
+                                    wait_for_tasks(bridge_tasks),
+                                    timeout=min(3.0, max(0.5, gov.remaining_sec())),
+                                )
+                        except Exception:  # noqa: BLE001 — bounded cleanup for tracked bridge tasks
+                            pass
+                        finally:
+                            _RUN_ASYNC_BRIDGE.reset(token)
+
                 try:
                     with attach_span_exporter(self._span_exporter):
-                        result_holder["reply"] = asyncio.run(_drive_turn())
+                        result_holder["reply"] = asyncio.run(_run_drive())
                 except BaseException as exc:  # noqa: BLE001
                     result_holder["error"] = exc
                 finally:
@@ -1305,10 +1419,37 @@ class StrandsWorkspaceHarness:
 
             final_reply = str(result_holder.get("reply") or "")
 
+            bg_plugin_done = active_bg_plugin[0]
+            bg_should_handoff = bool(
+                bg_plugin_done is not None
+                and bg_mode == "cross_turn"
+                and sid is not None
+                and has_pending_or_undelivered_tasks(bg_plugin_done)
+                and not cancel_signal.is_set()
+                and not gov.cancelled
+            )
+            if bg_should_handoff:
+                # Silence Turn 1 live stream emission BEFORE snapshotting history/citations so a
+                # finishing background task can never leak a late `tool-result` after `message-delta`.
+                active_bg_tasks_out = active_task_summaries(bg_plugin_done)
+                gov.detach_output()
+
+            (
+                snap_turn_calls,
+                snap_turn_results,
+                snap_turn_steps,
+                snap_ui_steps,
+                snap_provider_sources,
+                snap_usage_totals,
+                snap_context_tokens,
+            ) = gov.snapshot_turn_records()
+
             # Merge ToolRouter reach citations + provider native citations
             combined_sources: list[dict[str, str]] = []
             seen_urls: set[str] = set()
-            for src in (*router.sources, *gov.provider_sources):
+            with router._state_lock:  # noqa: SLF001 — safe if cross-turn background task runs concurrently
+                router_sources_snapshot = list(router.sources)
+            for src in (*router_sources_snapshot, *snap_provider_sources):
                 url = src.get("url")
                 if isinstance(url, str) and url not in seen_urls:
                     seen_urls.add(url)
@@ -1345,14 +1486,18 @@ class StrandsWorkspaceHarness:
                             yield {"type": "message-delta", "text": rendered[idx:]}
                     final_reply = rendered
 
-            usage_out = {k: v for k, v in gov.usage_totals.items() if v}
-            if gov.last_step_context_tokens > 0:
-                usage_out["context_tokens"] = gov.last_step_context_tokens
+            usage_out = {k: v for k, v in snap_usage_totals.items() if v}
+            if snap_context_tokens > 0:
+                usage_out["context_tokens"] = snap_context_tokens
 
             if not voice_sandbox and chat_root is not None and sid is not None:
-                _ephemeral_replay_tools = frozenset({RETRIEVAL_TOOL_NAME, MEMORY_SEARCH_TOOL_NAME})
-                used_delegation = any(tc.name in SPECIALIST_TOOL_NAMES for tc in gov.turn_tool_calls)
-                used_archive_retrieval = any(tc.name in _ephemeral_replay_tools for tc in gov.turn_tool_calls)
+                _ephemeral_replay_tools = frozenset({
+                    RETRIEVAL_TOOL_NAME,
+                    MEMORY_SEARCH_TOOL_NAME,
+                    BACKGROUND_MANAGE_TOOL_NAME,
+                })
+                used_delegation = any(tc.name in SPECIALIST_TOOL_NAMES for tc in snap_turn_calls)
+                used_archive_retrieval = any(tc.name in _ephemeral_replay_tools for tc in snap_turn_calls)
                 clean_multiagent_history = topology in ("research_graph", "swarm") or used_delegation
                 if clean_multiagent_history:
                     # Multi-agent turns persist as a clean user -> assistant(final_reply) exchange for LLM
@@ -1362,11 +1507,11 @@ class StrandsWorkspaceHarness:
                     persisted_calls: list[ToolCallPart] = []
                     persisted_results: list[ToolResultPart] = []
                     redacted_steps: list[TurnStep] = []
-                    persisted_ui_steps: Optional[list[dict[str, Any]]] = list(gov.ui_tool_steps) if gov.ui_tool_steps else None
+                    persisted_ui_steps: Optional[list[dict[str, Any]]] = list(snap_ui_steps) if snap_ui_steps else None
                 else:
                     # Ephemeral/Strands-only tools (`retrieve_context`, `search_memory`) are absent on
                     # `unified` rollback. Strip them from LLM replay while keeping `ui_steps` for UI reloads.
-                    persisted_ui_steps = list(gov.ui_tool_steps) if (used_archive_retrieval and gov.ui_tool_steps) else None
+                    persisted_ui_steps = list(snap_ui_steps) if (used_archive_retrieval and snap_ui_steps) else None
                     persisted_thinking = [
                         ThinkingPart(
                             text=redact_secrets(th.text, all_secrets),
@@ -1384,7 +1529,7 @@ class StrandsWorkspaceHarness:
                             arguments=redact_value(tc.arguments, all_secrets),
                             provider_meta=tc.provider_meta,
                         )
-                        for tc in gov.turn_tool_calls
+                        for tc in snap_turn_calls
                         if tc.name not in _ephemeral_replay_tools
                     ]
                     persisted_offloaded = offloaded_tool_results if archive_tier == "session_disk" else {}
@@ -1398,11 +1543,11 @@ class StrandsWorkspaceHarness:
                             ),
                             is_error=tr.is_error,
                         )
-                        for tr in gov.turn_tool_results
+                        for tr in snap_turn_results
                         if tr.name not in _ephemeral_replay_tools
                     ]
                     filtered_steps: list[TurnStep] = []
-                    for st in gov.turn_steps:
+                    for st in snap_turn_steps:
                         excluded_call_ids = {tc.call_id for tc in st.tool_calls if tc.name in _ephemeral_replay_tools}
                         kept_calls = tuple(tc for tc in st.tool_calls if tc.name not in _ephemeral_replay_tools)
                         kept_results = tuple(
@@ -1477,6 +1622,33 @@ class StrandsWorkspaceHarness:
                     usage=usage_out or None,
                 )
 
+            # Two-phase background delivery ack: commit only after turn succeeded (and history saved).
+            if bg_drained.ack_refs:
+                self._bg_registry.ack_for_session(bg_session_key, bg_drained.ack_refs)
+
+            if bg_plugin_done is not None:
+                if bg_should_handoff:
+                    emitted_urls_now = {
+                        str(s.get("url") or "").strip()
+                        for s in redacted_sources
+                        if isinstance(s, dict) and s.get("url")
+                    }
+                    emitted_urls_now.update(seen_urls)
+                    self._bg_registry.register_active_batch(
+                        bg_session_key,
+                        plugin=bg_plugin_done,
+                        router=router,
+                        secrets=all_secrets,
+                        emitted_urls=emitted_urls_now,
+                        max_ttl_sec=float(bg_config.get("timeout", 120.0)) if bg_config else 120.0,
+                    )
+                    router_transferred = True
+                else:
+                    try:
+                        bg_plugin_done.cancel_all()
+                    except Exception:  # noqa: BLE001
+                        pass
+
             done_ev: dict[str, Any] = {
                 "type": "done",
                 "reply": final_reply,
@@ -1485,6 +1657,8 @@ class StrandsWorkspaceHarness:
                 "runner": "strands",
                 "topology": topology,
             }
+            if active_bg_tasks_out:
+                done_ev["background_tasks"] = active_bg_tasks_out
             if usage_out:
                 done_ev["usage"] = usage_out
             if cfg.model:
@@ -1635,9 +1809,14 @@ class StrandsWorkspaceHarness:
                 "staleSession": False,
             }
         finally:
+            if not router_transferred and active_bg_plugin[0] is not None:
+                try:
+                    active_bg_plugin[0].cancel_all()
+                except Exception:  # noqa: BLE001
+                    pass
             if mcp_bridge is not None:
                 mcp_bridge.close()
-            if router is not None:
+            if router is not None and not router_transferred:
                 router.close()
             force_flush_strands_telemetry(timeout_millis=1500)
 

@@ -106,6 +106,7 @@ class SharedTurnGovernance:
         self.active_call_keys: dict[tuple[str, str], str] = {}
         self.seen_call_ids: set[str] = set()
         self._call_collision_seq = 0
+        self._output_detached = False
         self.step_tool_calls: list[ToolCallPart] = []
         self.step_tool_results: list[ToolResultPart] = []
         self.step_thinking: list[ThinkingPart] = []
@@ -122,6 +123,35 @@ class SharedTurnGovernance:
             "cache_write_tokens": 0,
             "thinking_tokens": 0,
         }
+
+    def detach_output(self) -> None:
+        """Silence UnitEvent emission after a turn returns while cross-turn background tasks settle."""
+        with self.lock:
+            self._output_detached = True
+            self.emit_event = lambda _ev: None
+
+    def snapshot_turn_records(
+        self,
+    ) -> tuple[
+        list[ToolCallPart],
+        list[ToolResultPart],
+        list[TurnStep],
+        list[dict[str, Any]],
+        list[dict[str, str]],
+        dict[str, int],
+        int,
+    ]:
+        """Return lock-consistent copies of per-turn history, UI steps, citations, and usage."""
+        with self.lock:
+            return (
+                list(self.turn_tool_calls),
+                list(self.turn_tool_results),
+                list(self.turn_steps),
+                list(self.ui_tool_steps),
+                list(self.provider_sources),
+                dict(self.usage_totals),
+                int(self.last_step_context_tokens),
+            )
 
     @property
     def all_secrets(self) -> tuple[str, ...]:
@@ -299,6 +329,28 @@ class SharedTurnGovernance:
             )[:160]
             return redacted, False, summary
         summary = f"Retrieved long-term memory ({len(redacted)} chars)"
+        return redacted, True, summary
+
+    def finalize_background_manage_result(
+        self,
+        raw_content: Any,
+        *,
+        is_error: bool,
+        max_chars: int = 24_000,
+    ) -> tuple[str, bool, str]:
+        """Redact and bound Strands ``strands_manage_background_task`` results without charging MCP budget."""
+        secrets = self.all_secrets
+        text = raw_content if isinstance(raw_content, str) else str(raw_content or "")
+        redacted = redact_secrets(text, secrets)
+        if len(redacted) > max_chars:
+            redacted = redacted[:max_chars] + "\n... [truncated background task output]"
+        if is_error:
+            summary = redact_secrets(
+                redacted.strip().splitlines()[0] if redacted.strip() else "Background task management failed",
+                secrets,
+            )[:160]
+            return redacted, False, summary
+        summary = f"Managed background task ({len(redacted)} chars)"
         return redacted, True, summary
 
     def finalize_external_result(

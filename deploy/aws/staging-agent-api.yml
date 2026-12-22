@@ -118,6 +118,11 @@ Parameters:
     Default: ''
     AllowedValues: ['', '0', '1', 'off', 'inject', 'on', 'full']
     Description: Long-term user/workspace memory mode for Strands (empty/inject = zero-LLM-cost injection; on/full/1 = ModelExtractor + injection; 0/off = disabled).
+  StrandsBackgroundTasks:
+    Type: String
+    Default: ''
+    AllowedValues: ['', '0', '1', 'off', 'in_turn', 'cross_turn', 'on']
+    Description: Non-blocking Strands background tool execution mode for slow read-only tools (empty/in_turn | cross_turn | 0/off).
   OtelExporterOtlpEndpoint:
     Type: String
     Default: ''
@@ -184,6 +189,7 @@ Conditions:
   WithStrandsCompressionThreshold: !Not [!Equals [!Ref StrandsCompressionThreshold, '']]
   WithStrandsContextWindow: !Not [!Equals [!Ref StrandsContextWindow, '']]
   WithStrandsMemory: !Not [!Equals [!Ref StrandsMemory, '']]
+  WithStrandsBackgroundTasks: !Not [!Equals [!Ref StrandsBackgroundTasks, '']]
   WithOtelEndpoint: !Not [!Equals [!Ref OtelExporterOtlpEndpoint, '']]
   WithOtelTracesEndpoint: !Not [!Equals [!Ref OtelExporterOtlpTracesEndpoint, '']]
   WithOtelHeadersSecret: !Not [!Equals [!Ref OtelExporterOtlpHeadersSecretArn, '']]
@@ -605,6 +611,7 @@ Resources:
             - !If [WithStrandsCompressionThreshold, {Name: TINA_STRANDS_COMPRESSION_THRESHOLD, Value: !Ref StrandsCompressionThreshold}, !Ref 'AWS::NoValue']
             - !If [WithStrandsContextWindow, {Name: TINA_STRANDS_CONTEXT_WINDOW, Value: !Ref StrandsContextWindow}, !Ref 'AWS::NoValue']
             - !If [WithStrandsMemory, {Name: TINA_STRANDS_MEMORY, Value: !Ref StrandsMemory}, !Ref 'AWS::NoValue']
+            - !If [WithStrandsBackgroundTasks, {Name: TINA_STRANDS_BACKGROUND_TASKS, Value: !Ref StrandsBackgroundTasks}, !Ref 'AWS::NoValue']
             - !If [WithOtelEndpoint, {Name: OTEL_EXPORTER_OTLP_ENDPOINT, Value: !Ref OtelExporterOtlpEndpoint}, !Ref 'AWS::NoValue']
             - !If [WithOtelTracesEndpoint, {Name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, Value: !Ref OtelExporterOtlpTracesEndpoint}, !Ref 'AWS::NoValue']
             - !If [WithOtelServiceName, {Name: OTEL_SERVICE_NAME, Value: !Ref OtelServiceName}, !Ref 'AWS::NoValue']
