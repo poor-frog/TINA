@@ -122,6 +122,7 @@ export type WebIconName =
   | "shield"
   | "copy"
   | "globe"
+  | "globeSearch"
   | "fileText"
   | "list"
   | "moreHorizontal"
@@ -202,6 +203,15 @@ const ICONS: Record<WebIconName, ReactElement | LucideIcon> = {
   shield: Shield,
   copy: Copy,
   globe: Globe,
+  globeSearch: (
+    <>
+      <path d="M21.5 12a9.5 9.5 0 1 0-9.5 9.5" />
+      <path d="M19.6 6.2c-1 .2-2.1.7-2.8 1.8-1.1 1.6-2.4 1.9-3.6 1.2-1.2-.8-.3-2.4-1.7-3.3-1-.6-1.7-1.9-.9-3.2" />
+      <path d="M2.6 11.2c.9.7 2 1.1 3.2 1.1 2.2 0 2.7.5 2.7 2.2 0 1.5.2 2.2.6 3.4.3.9.1 1.8-.5 2.6" />
+      <circle cx="16.8" cy="16.8" r="3.7" />
+      <path d="m19.5 19.5 2.3 2.3" />
+    </>
+  ),
   fileText: FileText,
   list: List,
   moreHorizontal: Ellipsis,

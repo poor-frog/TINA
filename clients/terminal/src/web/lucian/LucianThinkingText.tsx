@@ -13,14 +13,14 @@ function prefersReducedMotion(): boolean {
 
 const PIXEL_CELLS: ReadonlyArray<{ x: number; y: number; delayMs: number }> = [
   { x: 0, y: 0, delayMs: 0 },
-  { x: 4, y: 0, delayMs: 110 },
-  { x: 8, y: 0, delayMs: 220 },
-  { x: 0, y: 4, delayMs: 110 },
-  { x: 4, y: 4, delayMs: 220 },
-  { x: 8, y: 4, delayMs: 330 },
-  { x: 0, y: 8, delayMs: 220 },
-  { x: 4, y: 8, delayMs: 330 },
-  { x: 8, y: 8, delayMs: 440 },
+  { x: 4, y: 0, delayMs: 120 },
+  { x: 8, y: 0, delayMs: 240 },
+  { x: 0, y: 4, delayMs: 120 },
+  { x: 4, y: 4, delayMs: 240 },
+  { x: 8, y: 4, delayMs: 360 },
+  { x: 0, y: 8, delayMs: 240 },
+  { x: 4, y: 8, delayMs: 360 },
+  { x: 8, y: 8, delayMs: 480 },
 ];
 
 export interface LucianThinkingTextProps {
@@ -111,7 +111,7 @@ export function LucianThinkingText({
   }, [done]);
 
   const hasDetails = lines.length > 0;
-  const resolvedDoneLabel = doneLabel ?? `Thought for ${Math.max(1, elapsedSec)}s`;
+  const resolvedDoneLabel = doneLabel ?? `Worked for ${Math.max(1, elapsedSec)}s`;
 
   return (
     <div
@@ -149,9 +149,9 @@ export function LucianThinkingText({
                   key={idx}
                   x={cell.x}
                   y={cell.y}
-                  width="3"
-                  height="3"
-                  rx="0.6"
+                  width="2.5"
+                  height="2.5"
+                  rx="0.5"
                   className="u453-px"
                   style={done ? undefined : { animationDelay: `${cell.delayMs}ms` }}
                 />

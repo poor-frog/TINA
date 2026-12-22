@@ -1,10 +1,12 @@
 "use client";
-/** WebSearchTrail — Visual search-query chips + live domain favicon trail rendered under
- *  AgentActivitySteps whenever a turn runs web search / web read tools (BoardUI Web Search pattern). */
-import { useId } from "react";
-import { Search } from "lucide-react";
+/** WebSearchTrail — Visual search-query chips + staggered source chips with favicons,
+ *  hover domain tooltips, and expandable "+N more" pill. Works standalone under collapsed
+ *  summaries or embedded directly inside a Thinking State timeline step. */
+import { useId, useState } from "react";
+import { Loader2 } from "lucide-react";
 import { sanitizeChatSources, type ChatSource, type ToolStepRecord } from "../surfaces/chatMeta";
 import { SourceFavicon } from "../ui-kit/SourceFavicon";
+import { WebIcon } from "./Icons";
 import styles from "./webSearchTrail.module.css";
 
 const WEB_SEARCH_TOOLS = new Set([
@@ -23,7 +25,7 @@ const WEB_READ_TOOLS = new Set([
 
 const HTTP_URL_RE = /https?:\/\/[^\s<>"')\]}]+/gi;
 const MAX_QUERIES = 5;
-const MAX_VISIBLE_SITES = 7;
+const INITIAL_VISIBLE_SITES = 5;
 
 export interface WebSearchTrailQuery {
   query: string;
@@ -79,6 +81,25 @@ function extractStringValues(args: Record<string, unknown> | undefined, keys: re
     }
   }
   return out;
+}
+
+function formatSiteTooltip(site: WebSearchTrailSite): string {
+  try {
+    const parsed = new URL(site.url);
+    const path = parsed.pathname && parsed.pathname !== "/" ? parsed.pathname.replace(/\/$/, "") : "";
+    const compact = `${site.host}${path}`;
+    return compact.length > 44 ? `${compact.slice(0, 43)}…` : compact;
+  } catch {
+    return site.host;
+  }
+}
+
+function formatSiteLabel(site: WebSearchTrailSite): string {
+  const cleanTitle = (site.title || "").trim().replace(/\s+/g, " ");
+  if (cleanTitle && cleanTitle.toLowerCase() !== site.host.toLowerCase()) {
+    return cleanTitle.length > 34 ? `${cleanTitle.slice(0, 33)}…` : cleanTitle;
+  }
+  return site.host;
 }
 
 export function extractWebSearchTrail(
@@ -175,16 +196,19 @@ export function extractWebSearchTrail(
 
 export function WebSearchTrail({
   trail,
+  embedded = false,
 }: {
   trail: WebSearchTrailData;
+  embedded?: boolean;
 }) {
   const sitesLabelId = useId();
-  const visibleSites = trail.sites.slice(0, MAX_VISIBLE_SITES);
+  const [showAllSites, setShowAllSites] = useState(false);
+  const visibleSites = showAllSites ? trail.sites : trail.sites.slice(0, INITIAL_VISIBLE_SITES);
   const extraSites = Math.max(0, trail.sites.length - visibleSites.length);
 
   return (
     <div
-      className={styles.trail}
+      className={`${styles.trail} ${embedded ? styles.embedded : ""}`.trim()}
       data-testid="web-search-trail"
       aria-label="Web search trail"
     >
@@ -198,10 +222,13 @@ export function WebSearchTrail({
               title={item.query}
             >
               <span className={styles.queryIcon} aria-hidden="true">
-                <Search size={11} strokeWidth={1.9} />
+                {item.running ? (
+                  <Loader2 size={11} strokeWidth={1.9} className={styles.spinIcon} />
+                ) : (
+                  <WebIcon name="globeSearch" size={12} strokeWidth={1.7} />
+                )}
               </span>
               <span className={styles.queryText}>{item.query}</span>
-              {item.running && <span className={styles.liveDot} aria-hidden="true" />}
             </span>
           ))}
         </div>
@@ -213,25 +240,41 @@ export function WebSearchTrail({
             {trail.isSearching ? "Reading" : "Reviewed"}
           </span>
           <div className={styles.sitesRow} role="list" aria-labelledby={sitesLabelId}>
-            {visibleSites.map((site, idx) => (
-              <a
-                key={site.host}
-                role="listitem"
-                href={site.url}
-                target="_blank"
-                rel="noreferrer noopener"
-                className={`${styles.siteChip} ${site.running ? styles.siteChipLive : ""}`}
-                style={{ animationDelay: `${idx * 45}ms` }}
-                title={site.title ? `${site.title} (${site.host})` : site.host}
-              >
-                <SourceFavicon host={site.host} size={14} shape="rounded" />
-                <span className={styles.siteHost}>{site.host}</span>
-                {site.running && <span className={styles.liveDot} aria-hidden="true" />}
-              </a>
-            ))}
+            {visibleSites.map((site, idx) => {
+              const label = formatSiteLabel(site);
+              const tip = formatSiteTooltip(site);
+              return (
+                <a
+                  key={site.host}
+                  role="listitem"
+                  href={site.url}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  className={`${styles.siteChip} ${site.running ? styles.siteChipLive : ""}`}
+                  style={{ animationDelay: `${Math.min(idx, 6) * 65}ms` }}
+                  title={site.title ? `${site.title} (${site.host})` : site.host}
+                >
+                  <SourceFavicon host={site.host} size={14} shape="rounded" />
+                  <span className={styles.siteLabel}>{label}</span>
+                  {site.running && (
+                    <Loader2 size={10} strokeWidth={2} className={styles.spinIcon} aria-hidden="true" />
+                  )}
+                  <span className={styles.siteTip} aria-hidden="true">
+                    {tip}
+                  </span>
+                </a>
+              );
+            })}
             {extraSites > 0 && (
-              <span role="listitem" className={styles.moreChip} aria-label={`${extraSites} more websites`}>
-                +{extraSites}
+              <span role="listitem" className={styles.moreItem}>
+                <button
+                  type="button"
+                  className={styles.moreChip}
+                  aria-label={`Show ${extraSites} more websites`}
+                  onClick={() => setShowAllSites(true)}
+                >
+                  +{extraSites} more
+                </button>
               </span>
             )}
           </div>

@@ -3,6 +3,7 @@
  *  Beautiful UI primitives (3×3 Pixel-Grid live pulse, smooth CSS-grid vertical trace rail,
  *  specialist role accents, and expandable Task Rows with real tool summaries). */
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { Loader2 } from "lucide-react";
 import { WebIcon, type WebIconName } from "./Icons";
 import { AgentActivitySteps, normalizeAgentToolName } from "./AgentActivitySteps";
 import { WebSearchTrail, extractWebSearchTrail } from "./WebSearchTrail";
@@ -47,8 +48,8 @@ const SPECIALIST_META: Record<string, { id: string; label: string; icon: WebIcon
   agent_internal_gatherer: { id: "wiki", label: "Wiki Researcher", icon: "bookOpen", tone: "research" },
   consult_wiki_researcher: { id: "wiki", label: "Wiki Researcher", icon: "bookOpen", tone: "research" },
   consult_meeting_analyst: { id: "meetings", label: "Meeting Analyst", icon: "video", tone: "product" },
-  agent_public_gatherer: { id: "web", label: "Web Researcher", icon: "globe", tone: "architect" },
-  consult_web_researcher: { id: "web", label: "Web Researcher", icon: "globe", tone: "architect" },
+  agent_public_gatherer: { id: "web", label: "Web Researcher", icon: "globeSearch", tone: "architect" },
+  consult_web_researcher: { id: "web", label: "Web Researcher", icon: "globeSearch", tone: "architect" },
   agent_citation_verifier: { id: "verifier", label: "Citation Verifier", icon: "shield", tone: "critic" },
   agent_note_writer: { id: "writer", label: "Note Writer", icon: "edit", tone: "product" },
   agent_architect_agent: { id: "architect", label: "Architect", icon: "cpu", tone: "architect" },
@@ -58,14 +59,14 @@ const SPECIALIST_META: Record<string, { id: string; label: string; icon: WebIcon
 
 const PIXEL_CELLS: ReadonlyArray<{ x: number; y: number; delayMs: number }> = [
   { x: 0, y: 0, delayMs: 0 },
-  { x: 4, y: 0, delayMs: 110 },
-  { x: 8, y: 0, delayMs: 220 },
-  { x: 0, y: 4, delayMs: 110 },
-  { x: 4, y: 4, delayMs: 220 },
-  { x: 8, y: 4, delayMs: 330 },
-  { x: 0, y: 8, delayMs: 220 },
-  { x: 4, y: 8, delayMs: 330 },
-  { x: 8, y: 8, delayMs: 440 },
+  { x: 4, y: 0, delayMs: 120 },
+  { x: 8, y: 0, delayMs: 240 },
+  { x: 0, y: 4, delayMs: 120 },
+  { x: 4, y: 4, delayMs: 240 },
+  { x: 8, y: 4, delayMs: 360 },
+  { x: 0, y: 8, delayMs: 240 },
+  { x: 4, y: 8, delayMs: 360 },
+  { x: 8, y: 8, delayMs: 480 },
 ];
 
 export interface DerivePlanInput {
@@ -501,7 +502,6 @@ export function ExecutionPlanCard({
 
   const doneCount = plan.steps.filter((s) => s.status === "done").length;
   const hasFailedStep = Boolean(input.hasError) || plan.steps.some((s) => s.status === "error");
-  const allStepsDone = doneCount === plan.steps.length && !hasFailedStep;
   const isCollapsedDone = !input.streaming && !open;
   const hasSpecialists = Boolean(plan.specialists && plan.specialists.length > 0);
   const isSpecialistDrivenSteps =
@@ -563,33 +563,27 @@ export function ExecutionPlanCard({
                 ? styles.leadMarkLive
                 : hasFailedStep
                   ? styles.leadMarkErr
-                  : allStepsDone
-                    ? styles.leadMarkDone
-                    : styles.leadMarkMuted
+                  : styles.leadMarkDone
             }`}
             aria-hidden="true"
           >
-            {isLive ? (
+            {hasFailedStep && !isLive ? (
+              "!"
+            ) : (
               <svg className={styles.pixelGrid} viewBox="0 0 11 11" shapeRendering="crispEdges">
                 {PIXEL_CELLS.map((cell, idx) => (
                   <rect
                     key={idx}
                     x={cell.x}
                     y={cell.y}
-                    width="3"
-                    height="3"
-                    rx="0.6"
-                    className={styles.pixelCell}
-                    style={{ animationDelay: `${cell.delayMs}ms` }}
+                    width="2.5"
+                    height="2.5"
+                    rx="0.5"
+                    className={isLive ? styles.pixelCell : styles.pixelCellSettled}
+                    style={isLive ? { animationDelay: `${cell.delayMs}ms` } : undefined}
                   />
                 ))}
               </svg>
-            ) : allStepsDone ? (
-              <WebIcon name="check" size={11} />
-            ) : hasFailedStep ? (
-              "!"
-            ) : (
-              <span className={styles.leadDot} />
             )}
           </span>
           <span className={styles.cmdBadge}>{plan.command}</span>
@@ -629,7 +623,7 @@ export function ExecutionPlanCard({
                   >
                     <span className={styles.rosterIcon} aria-hidden="true">
                       {sp.status === "running" ? (
-                        <span className={styles.spinnerSm} />
+                        <Loader2 size={11} strokeWidth={1.9} className={styles.spinIcon} />
                       ) : (
                         <WebIcon name={sp.icon} size={11} />
                       )}
@@ -663,9 +657,9 @@ export function ExecutionPlanCard({
                   <span className={styles.nodeCol} aria-hidden="true">
                     <span className={styles.nodeDot}>
                       {step.status === "done" ? (
-                        <WebIcon name="check" size={10} />
+                        <WebIcon name="check" size={11} />
                       ) : step.status === "running" ? (
-                        <span className={styles.spinner} />
+                        <Loader2 size={12} strokeWidth={1.9} className={styles.spinIcon} />
                       ) : step.status === "error" ? (
                         "!"
                       ) : (
@@ -751,7 +745,7 @@ export function ExecutionPlanCard({
 
       {!open && webTrail && (
         <div className={styles.collapsedWebTrail}>
-          <WebSearchTrail trail={webTrail} />
+          <WebSearchTrail trail={webTrail} embedded />
         </div>
       )}
     </div>

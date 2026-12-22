@@ -1,26 +1,30 @@
+/* AgentActivitySteps — Calm, frameless Thinking State timeline crafted for TINA.
+ * Flat 1-line 3×3 Pixel-Grid header + connected hairline vertical rail + typed semantic
+ * step nodes + inline source chips with hover tooltips + expandable tool I/O. */
+
 .root {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
   margin-bottom: 6px;
 }
 
 .compact {
-  margin-bottom: 6px;
+  margin-bottom: 5px;
 }
 
 .subtle {
-  gap: 4px;
-  margin-top: -3px;
-  margin-bottom: 4px;
+  gap: 3px;
+  margin-top: -2px;
+  margin-bottom: 3px;
 }
 
 .subtle .trigger {
-  min-height: 20px;
-  padding: 1px 6px 1px 3px;
+  min-height: 22px;
+  padding: 2px 6px 2px 3px;
   font-size: 11.5px;
   color: var(--tw-text-4, #7c8594);
-  opacity: 0.86;
+  opacity: 0.88;
 }
 
 .subtle .trigger:hover,
@@ -28,13 +32,172 @@
   opacity: 1;
 }
 
-/* ── Inline Tool Chips (Beautiful UI compact tool-call pills) ─────────────── */
+/* ── Flat borderless Thinking State header ────────────────────────────────── */
+.trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 26px;
+  margin-left: -5px;
+  padding: 3px 8px 3px 5px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--tw-text-2, #d4d4d8);
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  text-align: left;
+  cursor: pointer;
+  align-self: flex-start;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.trigger:focus-visible {
+  outline: 2px solid var(--tw-mint, #91d7be);
+  outline-offset: 1px;
+}
+
+.compact .trigger {
+  min-height: 24px;
+  gap: 7px;
+  padding: 2px 6px 2px 4px;
+  font-size: 12px;
+}
+
+.trigger:hover,
+.trigger[aria-expanded="true"] {
+  background: rgba(255, 255, 255, 0.045);
+  color: var(--tw-text, #f5f5f7);
+}
+
+/* Streaming stays calm & frameless (zero green pill box) */
+.streaming .trigger {
+  color: var(--tw-text, #f5f5f7);
+}
+
+.leadIcon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: color 180ms ease;
+}
+
+.leadIconLive {
+  color: var(--tw-mint-bright, #b5e8d1);
+}
+
+.leadIconDone {
+  color: var(--tw-text-4, #7c8594);
+}
+
+.leadIconError {
+  color: var(--tw-danger, #f08d90);
+}
+
+.trigger:hover .leadIconDone,
+.trigger[aria-expanded="true"] .leadIconDone {
+  color: var(--tw-text-2, #d4d4d8);
+}
+
+/* 3×3 Pixel-Grid Mark (diagonal wave while active, calm settled grid when done) */
+.pixelGrid {
+  display: block;
+  width: 12px;
+  height: 12px;
+  fill: currentColor;
+}
+
+.pixelCell {
+  opacity: 0.22;
+  animation: activityPixelWave 1.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.pixelCellSettled {
+  opacity: 0.58;
+  transition: opacity 160ms ease;
+}
+
+.trigger:hover .pixelCellSettled,
+.trigger[aria-expanded="true"] .pixelCellSettled {
+  opacity: 0.9;
+}
+
+.summary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.summaryHeadline {
+  color: inherit;
+}
+
+.summaryMeta {
+  color: var(--tw-text-4, #7c8594);
+  font-weight: 450;
+}
+
+.summaryShimmer .summaryHeadline {
+  background: linear-gradient(
+    100deg,
+    var(--tw-text-3, #9ca3af) 0 36%,
+    var(--tw-text, #fafafa) 50%,
+    var(--tw-text-3, #9ca3af) 64% 100%
+  );
+  background-size: 260% 100%;
+  background-position: 100% 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: activityTitleShimmer 1.9s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+
+.durationHint {
+  flex: none;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, monospace);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--tw-text-4, #7c8594);
+  font-variant-numeric: tabular-nums;
+}
+
+.errorPill {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--tw-danger, #f08d90);
+}
+
+.chevron {
+  flex: none;
+  display: inline-flex;
+  color: var(--tw-text-4, #6b7280);
+  transition: transform 180ms cubic-bezier(0.23, 1, 0.32, 1), color 140ms ease;
+}
+
+.chevronOpen {
+  transform: rotate(180deg);
+  color: var(--tw-text-2, #d4d4d8);
+}
+
+.collapsedWebTrail {
+  padding-left: 22px;
+}
+
+/* ── Quiet Inline Tool Chips (shown only when collapsed & non-web tools ran) ── */
 .chipRow {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 5px;
-  padding-left: 2px;
+  padding-left: 22px;
 }
 
 .toolChip {
@@ -45,8 +208,8 @@
   height: 23px;
   padding: 0 8px 0 6px;
   border-radius: 7px;
-  border: 1px solid rgba(255, 255, 255, 0.085);
-  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.026);
   color: var(--tw-text-3, #9ca3af);
   font-size: 11.5px;
   font-weight: 450;
@@ -55,8 +218,8 @@
 }
 
 .toolChip:hover {
-  background: rgba(255, 255, 255, 0.065);
-  border-color: rgba(145, 215, 190, 0.3);
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.16);
   color: var(--tw-text, #f5f5f7);
 }
 
@@ -66,13 +229,13 @@
 }
 
 .toolChipRun {
-  border-color: rgba(145, 215, 190, 0.3);
-  background: rgba(23, 107, 91, 0.14);
+  border-color: rgba(145, 215, 190, 0.28);
+  background: rgba(23, 107, 91, 0.12);
   color: var(--tw-mint-bright, #b5e8d1);
 }
 
 .toolChipErr {
-  border-color: rgba(240, 141, 144, 0.32);
+  border-color: rgba(240, 141, 144, 0.3);
   background: rgba(240, 141, 144, 0.08);
   color: var(--tw-danger, #f08d90);
 }
@@ -100,7 +263,8 @@
   color: var(--tw-danger, #f08d90);
 }
 
-.toolChipSpin {
+.toolChipSpin,
+.nodeSpin {
   display: block;
   animation: activityChipSpin 0.85s linear infinite;
 }
@@ -124,163 +288,223 @@
   color: var(--tw-text-2, #d1d5db);
 }
 
-:global(html[data-theme="light"]) .toolChip {
-  border-color: rgba(15, 23, 42, 0.1);
-  background: rgba(15, 23, 42, 0.028);
-  color: #475569;
+/* ── Frameless Vertical Thinking State Timeline ───────────────────────────── */
+.cotPanel {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  padding: 4px 0 4px 1px;
+  animation: thinkPanelReveal 200ms cubic-bezier(0.23, 1, 0.32, 1) both;
 }
 
-:global(html[data-theme="light"]) .toolChip:hover {
-  background: rgba(23, 107, 91, 0.08);
-  border-color: rgba(23, 107, 91, 0.3);
-  color: #0f172a;
+.toolList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
-:global(html[data-theme="light"]) .toolChipRun {
-  border-color: rgba(23, 107, 91, 0.28);
-  background: rgba(23, 107, 91, 0.09);
-  color: #0f4c41;
+.toolItem {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
-:global(html[data-theme="light"]) .toolChipErr {
-  border-color: rgba(220, 38, 38, 0.28);
-  background: rgba(220, 38, 38, 0.07);
-  color: #b91c1c;
+/* Continuous hairline vertical rail connecting step nodes */
+.toolItem:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  left: 7.5px;
+  top: 22px;
+  bottom: -4px;
+  width: 1px;
+  background: rgba(255, 255, 255, 0.095);
 }
 
-:global(html[data-theme="light"]) .toolChipTarget {
-  color: #64748b;
+/* Reasoning narrative seated directly on the vertical rail */
+.thinkNodeRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 2px 4px 6px 0;
 }
 
-.trigger {
-  display: inline-flex;
+.thinkContent {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.reasoningHead {
+  display: flex;
   align-items: center;
-  gap: 6px;
-  max-width: 100%;
-  min-height: 24px;
-  margin-left: -4px;
-  padding: 3px 7px 3px 4px;
-  border-radius: 7px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--tw-text-3, #9ca3af);
-  font-size: 12.5px;
-  font-weight: 450;
-  text-align: left;
-  cursor: pointer;
-  align-self: flex-start;
-  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 18px;
 }
 
-.trigger:focus-visible {
-  outline: 2px solid var(--tw-mint, #91d7be);
-  outline-offset: 2px;
-}
-
-.compact .trigger {
-  min-height: 22px;
-  padding: 2px 6px 2px 4px;
-  font-size: 11.5px;
-}
-
-.trigger:hover,
-.trigger[aria-expanded="true"] {
-  background: rgba(255, 255, 255, 0.05);
-  color: var(--tw-text-2, #e5e7eb);
-}
-
-.streaming .trigger {
-  min-height: 28px;
-  margin-left: 0;
-  padding: 4px 10px 4px 8px;
-  border-radius: 999px;
-  border-color: rgba(145, 215, 190, 0.28);
-  background: rgba(23, 107, 91, 0.14);
-  color: var(--tw-mint-bright, #b5e8d1);
+.reasoningTitle {
   font-size: 12px;
   font-weight: 500;
+  color: var(--tw-text-3, #9ca3af);
 }
 
-.streaming .trigger:hover {
-  background: rgba(23, 107, 91, 0.2);
-  border-color: rgba(145, 215, 190, 0.36);
-  color: var(--tw-mint-bright, #b5e8d1);
+.reasoningCopy {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border: 0;
+  background: transparent;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--tw-text-4, #7c8594);
+  opacity: 0.72;
+  cursor: pointer;
+  transition: opacity 120ms ease, background 120ms ease, color 120ms ease;
 }
 
-.leadIcon {
+.thinkNodeRow:hover .reasoningCopy,
+.reasoningCopy:focus-visible {
+  opacity: 1;
+}
+
+.reasoningCopy:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--tw-text, #f5f5f7);
+}
+
+.reasoningCopy:focus-visible {
+  outline: 2px solid var(--tw-mint, #91d7be);
+  outline-offset: 1px;
+}
+
+.reasoningBody {
+  max-height: 200px;
+  overflow-y: auto;
+  padding-right: 4px;
+  color: var(--tw-text-3, #9ca3af);
+  font-size: 12.5px;
+  line-height: 1.56;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Single semantic node icon sitting cleanly on the rail (zero double-icon clutter) */
+.stepNode {
+  position: relative;
+  z-index: 1;
   width: 16px;
-  height: 16px;
-  border-radius: 999px;
+  height: 18px;
   flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: color 140ms ease, background 140ms ease;
-}
-
-.leadIconDone {
-  background: transparent;
   color: var(--tw-text-4, #7c8594);
 }
 
-.trigger:hover .leadIconDone,
-.trigger[aria-expanded="true"] .leadIconDone {
+.stepNode[data-kind="web"] {
+  color: #7dd3fc;
+}
+
+.stepNode[data-kind="write"] {
   color: var(--tw-mint, #91d7be);
 }
 
-.leadIconLive {
-  width: 16px;
-  height: 16px;
-  border-radius: 4px;
-  background: transparent;
+.stepNodeThink {
+  margin-top: 1px;
+  color: var(--tw-text-4, #7c8594);
+}
+
+.stepNodeRun {
   color: var(--tw-mint-bright, #b5e8d1);
 }
 
-/* Beautiful UI 3×3 Pixel-Grid live indicator (matches ExecutionPlanCard & LucianThinkingText) */
-.pixelGrid {
-  display: block;
-  width: 12px;
-  height: 12px;
-  fill: currentColor;
+.stepNodeErr {
+  color: var(--tw-danger, #f08d90);
 }
 
-.pixelCell {
-  opacity: 0.24;
-  animation: activityPixelWave 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+.toolRow,
+.toolRowBtn {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 26px;
+  padding: 2px 6px 2px 0;
+  border-radius: 7px;
+  text-align: left;
+  font-size: 12.5px;
+  color: var(--tw-text-2, #d1d5db);
 }
 
-.summary {
+.toolRowBtn {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.toolRowBtn:hover {
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--tw-text, #f5f5f7);
+}
+
+.toolRowBtn:focus-visible {
+  outline: 2px solid var(--tw-mint, #91d7be);
+  outline-offset: 1px;
+}
+
+.toolTitle {
+  font-weight: 450;
+  color: var(--tw-text-2, #d4d4d8);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.toolTitleRun {
+  font-weight: 500;
+  background: linear-gradient(
+    100deg,
+    var(--tw-text-3, #9ca3af) 0 36%,
+    var(--tw-mint-bright, #b5e8d1) 50%,
+    var(--tw-text-3, #9ca3af) 64% 100%
+  );
+  background-size: 260% 100%;
+  background-position: 100% 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: activityTitleShimmer 1.8s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+
+.toolTitleError {
+  color: var(--tw-danger, #f08d90);
+}
+
+.toolPreview {
+  flex: 1;
   min-width: 0;
+  font-size: 11.5px;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, monospace);
+  color: var(--tw-text-4, #7c8594);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.stepBadge {
-  flex: none;
-  min-width: 18px;
-  height: 17px;
-  padding: 0 5px;
-  border-radius: 999px;
-  background: rgba(145, 215, 190, 0.16);
-  color: var(--tw-mint-bright, #b5e8d1);
-  font-size: 10.5px;
-  font-weight: 600;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+.toolRowBtn:hover .toolPreview {
+  color: var(--tw-text-3, #9ca3af);
 }
 
-.chevron {
-  flex: none;
-  display: inline-flex;
-  color: var(--tw-text-4, #6b7280);
-  transition: transform 150ms ease, color 140ms ease;
-}
-
-.chevronOpen {
-  transform: rotate(180deg);
-  color: var(--tw-mint, #91d7be);
+.toolSpacer {
+  flex: 1;
 }
 
 .rawCode {
@@ -297,357 +521,10 @@
   flex: none;
   padding: 0 6px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.055);
   color: var(--tw-text-3, #9ca3af);
   font-size: 10.5px;
   font-weight: 600;
-}
-
-.srOnly {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
-}
-
-@keyframes activityPixelWave {
-  0%,
-  100% {
-    opacity: 0.2;
-  }
-  42% {
-    opacity: 1;
-  }
-  75% {
-    opacity: 0.32;
-  }
-}
-
-@keyframes activityChipSpin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-:global(html[data-theme="light"]) .trigger {
-  border-color: transparent;
-  background: transparent;
-  color: #64748b;
-}
-
-:global(html[data-theme="light"]) .trigger:hover,
-:global(html[data-theme="light"]) .trigger[aria-expanded="true"] {
-  background: rgba(15, 23, 42, 0.05);
-  border-color: transparent;
-  color: #0f172a;
-}
-
-:global(html[data-theme="light"]) .streaming .trigger {
-  border-color: rgba(23, 107, 91, 0.26);
-  background: rgba(23, 107, 91, 0.09);
-  color: #0f4c41;
-}
-
-:global(html[data-theme="light"]) .streaming .trigger:hover {
-  background: rgba(23, 107, 91, 0.14);
-  border-color: rgba(23, 107, 91, 0.34);
-  color: #0f4c41;
-}
-
-:global(html[data-theme="light"]) .leadIconDone {
-  background: transparent;
-  color: #64748b;
-}
-
-:global(html[data-theme="light"]) .leadIconLive {
-  background: transparent;
-  color: #176b5b;
-}
-
-:global(html[data-theme="light"]) .trigger:hover .leadIconDone,
-:global(html[data-theme="light"]) .trigger[aria-expanded="true"] .leadIconDone {
-  color: #176b5b;
-}
-
-:global(html[data-theme="light"]) .rawCode,
-:global(html[data-theme="light"]) .countPill {
-  background: rgba(15, 23, 42, 0.06);
-  color: #64748b;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .pixelCell {
-    animation: none;
-    opacity: 0.72;
-  }
-
-  .toolChipSpin,
-  .stepSpin {
-    animation: none;
-  }
-
-  .trigger,
-  .chevron,
-  .toolChevron,
-  .toolRowBtn,
-  .reasoningCopy {
-    transition: none;
-  }
-}
-
-/* ── Chain of Thought Reasoning + Expandable Tool Input/Output (Gói 1) ── */
-
-.cotPanel {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  width: min(540px, 100%);
-  max-width: 100%;
-  padding: 10px 12px;
-  border-radius: 14px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: rgba(255, 255, 255, 0.025);
-}
-
-.compact .cotPanel {
-  width: 100%;
-  padding: 8px 10px;
-  border-radius: 12px;
-}
-
-.errorPill {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--tw-danger, #f08d90);
-}
-
-.durationHint {
-  flex: none;
-  font-size: 11px;
-  color: var(--tw-text-4, #6b7280);
-  font-variant-numeric: tabular-nums;
-}
-
-.reasoningBox {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.reasoningHead {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  text-transform: uppercase;
-  color: var(--tw-text-4, #8b949e);
-}
-
-.reasoningTitle {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.reasoningCopy {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 6px;
-  border: 0;
-  background: transparent;
-  border-radius: 6px;
-  font-size: 11px;
-  font-weight: 500;
-  text-transform: none;
-  letter-spacing: 0;
-  color: var(--tw-text-3, #9ca3af);
-  cursor: pointer;
-  transition: background 120ms ease, color 120ms ease;
-}
-
-.reasoningCopy:hover {
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--tw-text, #f5f5f7);
-}
-
-.reasoningCopy:focus-visible {
-  outline: 2px solid var(--tw-mint, #91d7be);
-  outline-offset: 1px;
-}
-
-.reasoningBody {
-  max-height: 220px;
-  overflow-y: auto;
-  padding: 2px 6px 2px 11px;
-  border-left: 2px solid rgba(145, 215, 190, 0.35);
-  color: var(--tw-text-3, #a1a8b3);
-  font-size: 12.5px;
-  line-height: 1.58;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.cotDivider {
-  height: 1px;
-  background: rgba(255, 255, 255, 0.07);
-  margin: 2px 0;
-}
-
-.toolList {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.toolItem {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-/* Connected vertical rail between sibling steps */
-.toolItem:not(:last-child)::before {
-  content: "";
-  position: absolute;
-  left: 9px;
-  top: 23px;
-  bottom: -6px;
-  width: 1.5px;
-  background: rgba(255, 255, 255, 0.1);
-}
-
-.toolRow,
-.toolRowBtn {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-height: 28px;
-  padding: 3px 6px 3px 0;
-  border-radius: 8px;
-  text-align: left;
-  font-size: 12.5px;
-  color: var(--tw-text-2, #d1d5db);
-}
-
-.toolRowBtn {
-  border: 0;
-  background: transparent;
-  cursor: pointer;
-  transition: background 120ms ease, color 120ms ease;
-}
-
-.toolRowBtn:hover {
-  background: rgba(255, 255, 255, 0.045);
-  color: var(--tw-text, #f5f5f7);
-}
-
-.toolRowBtn:focus-visible {
-  outline: 2px solid var(--tw-mint, #91d7be);
-  outline-offset: 1px;
-}
-
-.stepDot {
-  position: relative;
-  z-index: 1;
-  width: 19px;
-  height: 19px;
-  border-radius: 999px;
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--tw-chrome, #1e2024);
-}
-
-.stepDotRun {
-  border: 1px solid rgba(145, 215, 190, 0.3);
-}
-
-.stepSpin {
-  width: 11px;
-  height: 11px;
-  border-radius: 50%;
-  border: 1.8px solid rgba(145, 215, 190, 0.25);
-  border-top-color: var(--tw-mint, #91d7be);
-  animation: cotSpin 0.72s linear infinite;
-}
-
-@keyframes cotSpin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-.stepDotDone {
-  background: rgba(23, 107, 91, 0.28);
-  color: var(--tw-mint-bright, #b5e8d1);
-}
-
-.stepDotError {
-  background: var(--tw-danger-bg, rgba(240, 141, 144, 0.16));
-  color: var(--tw-danger, #f08d90);
-}
-
-.toolKindIcon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  color: var(--tw-text-3, #9ca3af);
-}
-
-.toolKindIcon[data-kind="web"] {
-  color: #7dd3fc;
-}
-
-.toolKindIcon[data-kind="write"] {
-  color: var(--tw-mint, #91d7be);
-}
-
-.toolTitle {
-  font-weight: 500;
-  color: var(--tw-text, #f5f5f7);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.toolTitleRun {
-  color: var(--tw-mint-bright, #b5e8d1);
-}
-
-.toolTitleError {
-  color: var(--tw-danger, #f08d90);
-}
-
-.toolPreview {
-  flex: 1;
-  min-width: 0;
-  font-size: 11.5px;
-  font-family: var(--mono, ui-monospace, SFMono-Regular, monospace);
-  color: var(--tw-text-3, #9ca3af);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.toolSpacer {
-  flex: 1;
 }
 
 .toolChevron {
@@ -662,16 +539,22 @@
   color: var(--tw-mint, #91d7be);
 }
 
+.stepEmbeddedTrail {
+  margin-left: 25px;
+  padding-bottom: 4px;
+}
+
 .ioDrawer {
-  margin-left: 27px;
+  margin-left: 25px;
   margin-bottom: 4px;
   padding: 8px 10px;
-  border-radius: 9px;
+  border-radius: 8px;
   border: 1px solid rgba(255, 255, 255, 0.08);
   background: rgba(0, 0, 0, 0.22);
   display: flex;
   flex-direction: column;
   gap: 8px;
+  animation: thinkPanelReveal 160ms cubic-bezier(0.23, 1, 0.32, 1) both;
 }
 
 .ioSection {
@@ -702,13 +585,13 @@
 .ioPre {
   margin: 0;
   padding: 6px 8px;
-  border-radius: 7px;
+  border-radius: 6px;
   background: rgba(255, 255, 255, 0.03);
-  border: 1px solid rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.06);
   color: var(--tw-text-2, #d1d5db);
   font-family: var(--mono, ui-monospace, SFMono-Regular, monospace);
-  font-size: 11.5px;
-  line-height: 1.48;
+  font-size: 11px;
+  line-height: 1.5;
   max-height: 150px;
   overflow: auto;
   white-space: pre-wrap;
@@ -721,14 +604,130 @@
   color: var(--tw-danger, #f08d90);
 }
 
-/* Light theme parity for Chain of Thought + Tool I/O */
-:global(html[data-theme="light"]) .cotPanel {
-  border-color: rgba(15, 23, 42, 0.1);
-  background: rgba(15, 23, 42, 0.02);
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
+/* ── Animations ───────────────────────────────────────────────────────────── */
+@keyframes activityPixelWave {
+  0%,
+  100% {
+    opacity: 0.2;
+  }
+  42% {
+    opacity: 1;
+  }
+  75% {
+    opacity: 0.32;
+  }
+}
+
+@keyframes activityTitleShimmer {
+  to {
+    background-position: 0 0;
+  }
+}
+
+@keyframes activityChipSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes thinkPanelReveal {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* ── Light theme parity ───────────────────────────────────────────────────── */
+:global(html[data-theme="light"]) .trigger {
+  color: #334155;
+}
+
+:global(html[data-theme="light"]) .trigger:hover,
+:global(html[data-theme="light"]) .trigger[aria-expanded="true"] {
+  background: rgba(15, 23, 42, 0.048);
+  color: #0f172a;
+}
+
+:global(html[data-theme="light"]) .streaming .trigger {
+  color: #0f172a;
+}
+
+:global(html[data-theme="light"]) .leadIconLive {
+  color: #176b5b;
+}
+
+:global(html[data-theme="light"]) .leadIconDone {
+  color: #64748b;
+}
+
+:global(html[data-theme="light"]) .leadIconError {
+  color: #dc2626;
+}
+
+:global(html[data-theme="light"]) .summaryMeta,
+:global(html[data-theme="light"]) .durationHint {
+  color: #64748b;
+}
+
+:global(html[data-theme="light"]) .summaryShimmer .summaryHeadline {
+  background: linear-gradient(100deg, #64748b 0 36%, #0f172a 50%, #64748b 64% 100%);
+  background-size: 260% 100%;
+  background-position: 100% 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+:global(html[data-theme="light"]) .toolChip {
+  border-color: rgba(15, 23, 42, 0.1);
+  background: rgba(15, 23, 42, 0.025);
+  color: #475569;
+}
+
+:global(html[data-theme="light"]) .toolChip:hover {
+  background: rgba(15, 23, 42, 0.06);
+  border-color: rgba(15, 23, 42, 0.18);
+  color: #0f172a;
+}
+
+:global(html[data-theme="light"]) .toolChipRun {
+  border-color: rgba(23, 107, 91, 0.28);
+  background: rgba(23, 107, 91, 0.08);
+  color: #0f4c41;
+}
+
+:global(html[data-theme="light"]) .toolChipErr {
+  border-color: rgba(220, 38, 38, 0.28);
+  background: rgba(220, 38, 38, 0.07);
+  color: #b91c1c;
+}
+
+:global(html[data-theme="light"]) .toolChipTarget {
+  color: #64748b;
+}
+
+:global(html[data-theme="light"]) .toolItem:not(:last-child)::before {
+  background: rgba(15, 23, 42, 0.11);
+}
+
+:global(html[data-theme="light"]) .reasoningTitle,
 :global(html[data-theme="light"]) .reasoningBody {
-  border-left-color: rgba(23, 107, 91, 0.38);
   color: #475569;
 }
 
@@ -737,51 +736,39 @@
   color: #0f172a;
 }
 
-:global(html[data-theme="light"]) .cotDivider {
-  background: rgba(15, 23, 42, 0.08);
-}
-
-:global(html[data-theme="light"]) .toolItem:not(:last-child)::before {
-  background: rgba(15, 23, 42, 0.12);
-}
-
 :global(html[data-theme="light"]) .toolRowBtn:hover {
-  background: rgba(15, 23, 42, 0.05);
+  background: rgba(15, 23, 42, 0.045);
   color: #0f172a;
 }
 
-:global(html[data-theme="light"]) .stepDot {
-  background: #ffffff;
+:global(html[data-theme="light"]) .stepNode {
+  color: #64748b;
 }
 
-:global(html[data-theme="light"]) .stepDotDone {
-  background: rgba(23, 107, 91, 0.14);
-  color: #0f4c41;
+:global(html[data-theme="light"]) .stepNode[data-kind="web"] {
+  color: #0284c7;
 }
 
-:global(html[data-theme="light"]) .stepDotError {
-  background: rgba(220, 38, 38, 0.12);
+:global(html[data-theme="light"]) .stepNode[data-kind="write"],
+:global(html[data-theme="light"]) .stepNodeRun {
+  color: #0f766e;
+}
+
+:global(html[data-theme="light"]) .stepNodeErr {
   color: #dc2626;
 }
 
 :global(html[data-theme="light"]) .toolTitle {
-  color: #0f172a;
-}
-
-:global(html[data-theme="light"]) .toolKindIcon {
-  color: #64748b;
-}
-
-:global(html[data-theme="light"]) .toolKindIcon[data-kind="web"] {
-  color: #0284c7;
-}
-
-:global(html[data-theme="light"]) .toolKindIcon[data-kind="write"] {
-  color: #0f766e;
+  color: #1e293b;
 }
 
 :global(html[data-theme="light"]) .toolTitleRun {
-  color: #176b5b;
+  background: linear-gradient(100deg, #64748b 0 36%, #0f4c41 50%, #64748b 64% 100%);
+  background-size: 260% 100%;
+  background-position: 100% 0;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
 }
 
 :global(html[data-theme="light"]) .toolTitleError,
@@ -794,9 +781,15 @@
   color: #176b5b;
 }
 
+:global(html[data-theme="light"]) .rawCode,
+:global(html[data-theme="light"]) .countPill {
+  background: rgba(15, 23, 42, 0.06);
+  color: #64748b;
+}
+
 :global(html[data-theme="light"]) .ioDrawer {
   border-color: rgba(15, 23, 42, 0.1);
-  background: rgba(255, 255, 255, 0.86);
+  background: rgba(255, 255, 255, 0.88);
 }
 
 :global(html[data-theme="light"]) .ioPre {
@@ -811,8 +804,36 @@
   color: #b91c1c;
 }
 
-@media (forced-colors: active) {
+@media (prefers-reduced-motion: reduce) {
+  .pixelCell {
+    animation: none;
+    opacity: 0.72;
+  }
+
+  .summaryShimmer .summaryHeadline,
+  .toolTitleRun {
+    animation: none;
+    -webkit-text-fill-color: currentColor;
+    background: none;
+  }
+
+  .toolChipSpin,
+  .nodeSpin,
   .cotPanel,
+  .ioDrawer {
+    animation: none;
+  }
+
+  .trigger,
+  .chevron,
+  .toolChevron,
+  .toolRowBtn,
+  .reasoningCopy {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
   .ioDrawer {
     border: 1px solid CanvasText;
   }

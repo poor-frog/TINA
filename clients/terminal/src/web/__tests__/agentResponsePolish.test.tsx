@@ -647,4 +647,60 @@ describe("Agent response UI/UX polish — Package 1 + Package 2", () => {
     await waitFor(() => expect(sideCalls).toBe(2));
     expect(await screen.findByText(/Remaining meeting action items\./)).toBeTruthy();
   });
+
+  it("Thinking State Option B: renders Worked for Xs header, embedded WebSearchTrail inside search step with hover domain tooltips & expandable +N more", async () => {
+    const sixSources = [
+      { url: "https://slack.com/messages", title: "Slack – #team-offsite", host: "slack.com" },
+      { url: "https://x.com/lisbonguide", title: "X – @lisbonguide", host: "x.com" },
+      { url: "https://www.notion.so/offsite", title: "Notion – Offsite plan", host: "notion.so" },
+      { url: "https://en.wikipedia.org/wiki/Lisbon", title: "Wikipedia – Lisbon", host: "en.wikipedia.org" },
+      { url: "https://docs.python.org/3/", title: "Python Docs", host: "docs.python.org" },
+      { url: "https://strandsagents.com/latest/", title: "Strands Agents", host: "strandsagents.com" },
+    ];
+
+    const { rerender } = render(
+      <AgentActivitySteps
+        streaming
+        hasAnswerText={false}
+        toolSteps={[
+          { callId: "s1", tool: "reach_web_search", args: { query: "team offsite lisbon" }, status: "running" },
+        ]}
+        sources={sixSources}
+      />,
+    );
+
+    // While live: expanded timeline embeds WebSearchTrail inside the search step (single unified timeline, not stacked)
+    const livePanel = screen.getByTestId("chain-of-thought-panel");
+    const liveTrail = screen.getByTestId("web-search-trail");
+    expect(livePanel.contains(liveTrail)).toBe(true);
+    expect(liveTrail.textContent).toContain("Slack – #team-offsite");
+    // Hover tooltip carries compact domain/path
+    expect(liveTrail.textContent).toContain("en.wikipedia.org/wiki/Lisbon");
+    // Initially caps at 5 visible chips with interactive "+1 more" button
+    const moreBtn = screen.getByRole("button", { name: /Show 1 more websites/i });
+    expect(moreBtn.textContent).toBe("+1 more");
+    expect(liveTrail.textContent).not.toContain("Strands Agents");
+    fireEvent.click(moreBtn);
+    expect(liveTrail.textContent).toContain("Strands Agents");
+    expect(screen.queryByRole("button", { name: /Show 1 more websites/i })).toBeNull();
+
+    // When done with duration: collapses to calm "Worked for 7s" header with settled 3x3 pixel grid
+    rerender(
+      <AgentActivitySteps
+        streaming={false}
+        hasAnswerText
+        thinkingDurationSec={7}
+        toolSteps={[
+          { callId: "s1", tool: "reach_web_search", args: { query: "team offsite lisbon" }, status: "done", summary: "Found 6 pages" },
+        ]}
+        sources={sixSources}
+      />,
+    );
+    const doneTrigger = screen.getByRole("button", { name: /Worked for 7s/i });
+    expect(doneTrigger.getAttribute("aria-expanded")).toBe("false");
+    expect(doneTrigger.querySelectorAll("rect")).toHaveLength(9);
+    expect(screen.queryByTestId("chain-of-thought-panel")).toBeNull();
+    // Collapsed state still surfaces compact trail cleanly below header
+    expect(screen.getByTestId("web-search-trail")).toBeTruthy();
+  });
 });

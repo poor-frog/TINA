@@ -9,7 +9,6 @@ import type { ChatSource, ToolStepRecord } from "../surfaces/chatMeta";
 import { WebIcon, type WebIconName } from "./Icons";
 import { WebSearchTrail, extractWebSearchTrail } from "./WebSearchTrail";
 import styles from "./agentActivitySteps.module.css";
-import "./lucian/lucian-454.css";
 
 export interface ToolDescriptor {
   icon: WebIconName;
@@ -280,7 +279,7 @@ export function describeAgentTool(rawTool: string): ToolDescriptor {
     case "reach_web_search":
     case "WebSearch":
       return {
-        icon: "globe",
+        icon: "globeSearch",
         active: "Searching the web…",
         done: "Searched the web",
         pluralDone: (n) => `Web searches (${n})`,
@@ -323,7 +322,7 @@ export function describeAgentTool(rawTool: string): ToolDescriptor {
       };
     case "consult_web_researcher":
       return {
-        icon: "globe",
+        icon: "globeSearch",
         active: "Consulting Web Researcher…",
         done: "Consulted Web Researcher",
         pluralDone: (n) => `Consulted Web Researcher (${n})`,
@@ -347,7 +346,7 @@ export function describeAgentTool(rawTool: string): ToolDescriptor {
       };
     case "agent_public_gatherer":
       return {
-        icon: "globe",
+        icon: "globeSearch",
         active: "Gathering public web sources…",
         done: "Gathered public web sources",
         pluralDone: (n) => `Gathered public sources (${n})`,
@@ -423,18 +422,16 @@ interface GroupedStep {
   desc: ToolDescriptor;
 }
 
-const STEP_ROW_H = 38;
-
 const ACTIVITY_PIXEL_CELLS: ReadonlyArray<{ x: number; y: number; delayMs: number }> = [
   { x: 0, y: 0, delayMs: 0 },
-  { x: 4, y: 0, delayMs: 110 },
-  { x: 8, y: 0, delayMs: 220 },
-  { x: 0, y: 4, delayMs: 110 },
-  { x: 4, y: 4, delayMs: 220 },
-  { x: 8, y: 4, delayMs: 330 },
-  { x: 0, y: 8, delayMs: 220 },
-  { x: 4, y: 8, delayMs: 330 },
-  { x: 8, y: 8, delayMs: 440 },
+  { x: 4, y: 0, delayMs: 120 },
+  { x: 8, y: 0, delayMs: 240 },
+  { x: 0, y: 4, delayMs: 120 },
+  { x: 4, y: 4, delayMs: 240 },
+  { x: 8, y: 4, delayMs: 360 },
+  { x: 0, y: 8, delayMs: 240 },
+  { x: 4, y: 8, delayMs: 360 },
+  { x: 8, y: 8, delayMs: 480 },
 ];
 
 const PREVIEW_ARG_KEYS = [
@@ -645,31 +642,37 @@ export function AgentActivitySteps({
   const summaryParts = grouped.slice(0, 3).map((g) => (g.count > 1 ? g.desc.pluralDone(g.count) : g.desc.done));
   if (grouped.length > 3) summaryParts.push(`+${grouped.length - 3} more`);
 
-  let summaryText: string;
+  let summaryHeadline: string;
+  let summaryMeta = "";
   if (isActivelyWorking) {
     if (activeRunningStep) {
-      summaryText = describeAgentTool(activeRunningStep.tool).active;
+      summaryHeadline = describeAgentTool(activeRunningStep.tool).active;
     } else if (hasThinking && totalSteps === 0) {
-      summaryText = "Thinking…";
+      summaryHeadline = "Thinking…";
     } else if (lastStep) {
-      summaryText = lastStep.desc.active;
+      summaryHeadline = lastStep.desc.active;
     } else {
-      summaryText = "Thinking…";
+      summaryHeadline = "Thinking…";
     }
   } else if (hasThinking && totalSteps === 0) {
-    summaryText = displayDuration ? `Thought for ${displayDuration}s` : "Thought process";
+    summaryHeadline = displayDuration ? `Thought for ${displayDuration}s` : "Thought process";
   } else if (hasThinking && totalSteps > 0) {
-    const thoughtPrefix = displayDuration ? `Thought for ${displayDuration}s` : "Thought";
-    summaryText = `${thoughtPrefix} · ${totalSteps === 1 ? "1 step" : `${totalSteps} steps`}`;
+    summaryHeadline = displayDuration ? `Thought for ${displayDuration}s` : "Thought";
+    summaryMeta = `· ${totalSteps === 1 ? "1 step" : `${totalSteps} steps`}`;
+  } else if (hasRichSteps && displayDuration) {
+    summaryHeadline = `Worked for ${displayDuration}s`;
+    summaryMeta = `· ${totalSteps === 1 ? "1 step" : `${totalSteps} steps`}`;
   } else {
-    summaryText = `${totalSteps === 1 ? "1 step" : `${totalSteps} steps`} · ${summaryParts.join(", ")}`;
+    summaryHeadline = `${totalSteps === 1 ? "1 step" : `${totalSteps} steps`} · ${summaryParts.join(", ")}`;
   }
 
-  const totalRows = grouped.length + (commit ? 1 : 0);
-  const completedRows = isActivelyWorking ? Math.max(0, totalRows - 1) : totalRows;
-  const fillRatio =
-    totalRows <= 1 ? 1 : Math.min(1, Math.max(0, (completedRows - (isActivelyWorking ? 0 : 1)) / (totalRows - 1)));
-  const trackHeight = Math.max(0, (totalRows - 1) * STEP_ROW_H);
+  const lastWebStepIdx = useMemo(() => {
+    if (!toolSteps || toolSteps.length === 0) return -1;
+    for (let i = toolSteps.length - 1; i >= 0; i -= 1) {
+      if (WEB_TRAIL_TOOLS.has(normalizeAgentToolName(toolSteps[i].tool))) return i;
+    }
+    return -1;
+  }, [toolSteps]);
 
   const useRichCoTLayout = hasThinking || hasRichSteps;
 
@@ -741,8 +744,9 @@ export function AgentActivitySteps({
 
   return (
     <div
-      className={`${styles.root} ${compact ? styles.compact : ""} ${isSubtle ? styles.subtle : ""} ${isActivelyWorking ? styles.streaming : ""}`.trim()}
+      className={`${styles.root} ${compact ? styles.compact : ""} ${isSubtle ? styles.subtle : ""} ${isActivelyWorking ? styles.streaming : styles.done}`.trim()}
       data-testid="agent-activity-steps"
+      data-done={!isActivelyWorking ? "true" : undefined}
       data-subtle={isSubtle ? "true" : undefined}
     >
       <button
@@ -756,39 +760,45 @@ export function AgentActivitySteps({
         }}
       >
         <span
-          className={`${styles.leadIcon} ${isActivelyWorking ? styles.leadIconLive : styles.leadIconDone}`}
+          className={`${styles.leadIcon} ${
+            isActivelyWorking
+              ? styles.leadIconLive
+              : hasErrorStep
+                ? styles.leadIconError
+                : styles.leadIconDone
+          }`}
           aria-hidden="true"
         >
-          {isActivelyWorking ? (
-            <svg
-              className={styles.pixelGrid}
-              viewBox="0 0 11 11"
-              shapeRendering="crispEdges"
-              data-testid="activity-pixel-grid"
-              aria-hidden="true"
-            >
-              {ACTIVITY_PIXEL_CELLS.map((cell, idx) => (
-                <rect
-                  key={idx}
-                  x={cell.x}
-                  y={cell.y}
-                  width="2.5"
-                  height="2.5"
-                  rx="0.5"
-                  className={styles.pixelCell}
-                  style={{ animationDelay: `${cell.delayMs}ms` }}
-                />
-              ))}
-            </svg>
-          ) : (
-            <WebIcon
-              name={commit ? "check" : lastStep ? lastStep.desc.icon : "sparkleSmall"}
-              size={11}
-            />
+          <svg
+            className={`${styles.pixelGrid} ${isActivelyWorking ? styles.pixelGridLive : styles.pixelGridDone}`}
+            viewBox="0 0 11 11"
+            shapeRendering="crispEdges"
+            data-testid={isActivelyWorking ? "activity-pixel-grid" : undefined}
+            aria-hidden="true"
+          >
+            {ACTIVITY_PIXEL_CELLS.map((cell, idx) => (
+              <rect
+                key={idx}
+                x={cell.x}
+                y={cell.y}
+                width="2.5"
+                height="2.5"
+                rx="0.5"
+                className={isActivelyWorking ? styles.pixelCell : styles.pixelCellSettled}
+                style={isActivelyWorking ? { animationDelay: `${cell.delayMs}ms` } : undefined}
+              />
+            ))}
+          </svg>
+        </span>
+        <span className={`${styles.summary} ${isActivelyWorking ? styles.summaryShimmer : ""}`}>
+          <span className={styles.summaryHeadline}>{summaryHeadline}</span>
+          {summaryMeta && (
+            <>
+              {" "}
+              <span className={styles.summaryMeta}>{summaryMeta}</span>
+            </>
           )}
         </span>
-        <span className={styles.summary}>{summaryText}</span>
-        {isActivelyWorking && totalSteps > 1 && <span className={styles.stepBadge}>{totalSteps}</span>}
         {isActivelyWorking && elapsedSec > 0 && <span className={styles.durationHint}>{elapsedSec}s</span>}
         {hasErrorStep && (
           <span className={styles.errorPill} title="One or more tool calls reported an error">
@@ -800,7 +810,11 @@ export function AgentActivitySteps({
         </span>
       </button>
 
-      {webTrail && <WebSearchTrail trail={webTrail} />}
+      {!expanded && webTrail && (
+        <div className={styles.collapsedWebTrail}>
+          <WebSearchTrail trail={webTrail} embedded />
+        </div>
+      )}
 
       {inlineChips.visible.length > 0 && (
         <div className={styles.chipRow} data-testid="agent-tool-chips" role="group" aria-label="Tools used">
@@ -846,282 +860,268 @@ export function AgentActivitySteps({
 
       {expanded && useRichCoTLayout && (
         <div id={panelId} className={styles.cotPanel} data-testid="chain-of-thought-panel">
-          {hasThinking && (
-            <div className={styles.reasoningBox} data-testid="cot-reasoning">
-              <div className={styles.reasoningHead}>
-                <span className={styles.reasoningTitle}>
-                  <Brain size={12} strokeWidth={1.7} aria-hidden="true" />
-                  <span>{isActivelyWorking && !activeRunningStep ? "Reasoning…" : "Reasoning"}</span>
-                </span>
-                <button
-                  type="button"
-                  className={styles.reasoningCopy}
-                  aria-label={copiedThinking ? "Copied reasoning" : "Copy reasoning"}
-                  onClick={() => void copyThinking()}
-                >
-                  <WebIcon name={copiedThinking ? "check" : "copy"} size={11} />
-                  <span>{copiedThinking ? "Copied" : "Copy"}</span>
-                </button>
-              </div>
-              <div ref={reasoningBodyRef} className={styles.reasoningBody}>
-                {trimmedThinking}
-              </div>
-            </div>
-          )}
+          <ol className={styles.toolList} aria-label="Agent tool activity" aria-live={isActivelyWorking ? "polite" : "off"}>
+            {hasThinking && (
+              <li className={styles.toolItem} data-kind="think" data-testid="cot-reasoning">
+                <div className={styles.thinkNodeRow}>
+                  <span className={`${styles.stepNode} ${styles.stepNodeThink}`} aria-hidden="true">
+                    <Brain size={12} strokeWidth={1.7} />
+                  </span>
+                  <div className={styles.thinkContent}>
+                    <div className={styles.reasoningHead}>
+                      <span className={styles.reasoningTitle}>
+                        {isActivelyWorking && !activeRunningStep ? "Reasoning…" : "Reasoning"}
+                      </span>
+                      <button
+                        type="button"
+                        className={styles.reasoningCopy}
+                        aria-label={copiedThinking ? "Copied reasoning" : "Copy reasoning"}
+                        onClick={() => void copyThinking()}
+                      >
+                        <WebIcon name={copiedThinking ? "check" : "copy"} size={11} />
+                        <span>{copiedThinking ? "Copied" : "Copy"}</span>
+                      </button>
+                    </div>
+                    <div ref={reasoningBodyRef} className={styles.reasoningBody}>
+                      {trimmedThinking}
+                    </div>
+                  </div>
+                </div>
+              </li>
+            )}
 
-          {hasThinking && (hasRichSteps || grouped.length > 0 || Boolean(commit)) && (
-            <div className={styles.cotDivider} aria-hidden="true" />
-          )}
+            {hasRichSteps
+              ? (toolSteps ?? []).map((step, idx) => {
+                  const desc = describeAgentTool(step.tool);
+                  const stepKey = `${step.callId ?? step.tool}-${idx}`;
+                  const drawerId = `${panelId}-io-${idx}`;
+                  const isRun = step.status === "running" && streaming;
+                  const isErr = step.status === "error";
+                  const hasArgs = Boolean(step.args && Object.keys(step.args).length > 0);
+                  const hasSummary = Boolean(step.summary && step.summary.trim());
+                  const inspectable = hasArgs || hasSummary;
+                  const ioOpen = Boolean(expandedSteps[stepKey]);
+                  const rawArgFull = extractRawToolArgValue(step.args);
+                  const argPreview = rawArgFull.length > 56 ? `${rawArgFull.slice(0, 55)}…` : rawArgFull;
+                  const title = isRun ? desc.active : desc.done;
+                  const attachWebTrailHere = Boolean(webTrail && idx === lastWebStepIdx);
 
-          {(hasRichSteps || grouped.length > 0 || Boolean(commit)) && (
-            <ol className={styles.toolList} aria-label="Agent tool activity">
-              {hasRichSteps
-                ? (toolSteps ?? []).map((step, idx) => {
-                    const desc = describeAgentTool(step.tool);
-                    const stepKey = `${step.callId ?? step.tool}-${idx}`;
-                    const drawerId = `${panelId}-io-${idx}`;
-                    const isRun = step.status === "running" && streaming;
-                    const isErr = step.status === "error";
-                    const hasArgs = Boolean(step.args && Object.keys(step.args).length > 0);
-                    const hasSummary = Boolean(step.summary && step.summary.trim());
-                    const inspectable = hasArgs || hasSummary;
-                    const ioOpen = Boolean(expandedSteps[stepKey]);
-                    const rawArgFull = extractRawToolArgValue(step.args);
-                    const argPreview = rawArgFull.length > 56 ? `${rawArgFull.slice(0, 55)}…` : rawArgFull;
-                    const title = isRun ? desc.active : desc.done;
-
-                    const inner = (
-                      <>
+                  const inner = (
+                    <>
+                      <span
+                        className={`${styles.stepNode} ${
+                          isRun ? styles.stepNodeRun : isErr ? styles.stepNodeErr : ""
+                        }`.trim()}
+                        data-kind={desc.kind}
+                        aria-hidden="true"
+                      >
+                        {isRun ? (
+                          <Loader2 size={12} strokeWidth={1.9} className={styles.nodeSpin} />
+                        ) : isErr ? (
+                          <WebIcon name="close" size={11} />
+                        ) : (
+                          <WebIcon name={desc.icon} size={12} />
+                        )}
+                      </span>
+                      <span
+                        className={`${styles.toolTitle} ${
+                          isRun ? styles.toolTitleRun : isErr ? styles.toolTitleError : ""
+                        }`}
+                      >
+                        {title}
+                      </span>
+                      {argPreview ? (
+                        <>
+                          {" "}
+                          <span className={styles.toolPreview} title={rawArgFull}>
+                            {argPreview}
+                          </span>
+                        </>
+                      ) : (
+                        <span className={styles.toolSpacer} />
+                      )}
+                      {showRawToolNames && <code className={styles.rawCode}>{step.tool}</code>}
+                      {inspectable && (
                         <span
-                          className={`${styles.stepDot} ${
-                            isRun ? styles.stepDotRun : isErr ? styles.stepDotError : styles.stepDotDone
-                          }`}
+                          className={`${styles.toolChevron} ${ioOpen ? styles.toolChevronOpen : ""}`}
                           aria-hidden="true"
                         >
-                          {isRun ? (
-                            <span className={styles.stepSpin} />
-                          ) : isErr ? (
-                            <WebIcon name="close" size={10} />
-                          ) : (
-                            <WebIcon name="check" size={10} />
-                          )}
+                          <WebIcon name="chevronDown" size={11} />
                         </span>
-                        <span className={styles.toolKindIcon} data-kind={desc.kind} aria-hidden="true">
-                          <WebIcon name={desc.icon} size={13} />
-                        </span>
-                        <span
-                          className={`${styles.toolTitle} ${
-                            isRun ? styles.toolTitleRun : isErr ? styles.toolTitleError : ""
-                          }`}
+                      )}
+                    </>
+                  );
+
+                  return (
+                    <li
+                      key={stepKey}
+                      className={styles.toolItem}
+                      data-kind={desc.kind}
+                      data-status={isRun ? "running" : step.status}
+                    >
+                      {inspectable ? (
+                        <button
+                          type="button"
+                          className={styles.toolRowBtn}
+                          aria-expanded={ioOpen}
+                          aria-controls={ioOpen ? drawerId : undefined}
+                          onClick={() => toggleStepIo(stepKey)}
                         >
-                          {title}
-                        </span>
-                        {argPreview ? (
-                          <>
-                            {" "}
-                            <span className={styles.toolPreview} title={rawArgFull}>
-                              {argPreview}
-                            </span>
-                          </>
-                        ) : (
-                          <span className={styles.toolSpacer} />
-                        )}
-                        {showRawToolNames && <code className={styles.rawCode}>{step.tool}</code>}
-                        {inspectable && (
-                          <span
-                            className={`${styles.toolChevron} ${ioOpen ? styles.toolChevronOpen : ""}`}
-                            aria-hidden="true"
-                          >
-                            <WebIcon name="chevronDown" size={11} />
-                          </span>
-                        )}
-                      </>
-                    );
+                          {inner}
+                        </button>
+                      ) : (
+                        <div className={styles.toolRow}>{inner}</div>
+                      )}
 
-                    return (
-                      <li key={stepKey} className={styles.toolItem} data-status={isRun ? "running" : step.status}>
-                        {inspectable ? (
-                          <button
-                            type="button"
-                            className={styles.toolRowBtn}
-                            aria-expanded={ioOpen}
-                            aria-controls={ioOpen ? drawerId : undefined}
-                            onClick={() => toggleStepIo(stepKey)}
-                          >
-                            {inner}
-                          </button>
-                        ) : (
-                          <div className={styles.toolRow}>{inner}</div>
-                        )}
+                      {attachWebTrailHere && webTrail && (
+                        <div className={styles.stepEmbeddedTrail}>
+                          <WebSearchTrail trail={webTrail} embedded />
+                        </div>
+                      )}
 
-                        {inspectable && ioOpen && (
-                          <div id={drawerId} className={styles.ioDrawer} data-testid="tool-io-drawer">
-                            {hasArgs && step.args && (
-                              <div className={styles.ioSection}>
-                                <div className={styles.ioLabel}>
-                                  <span>Input</span>
-                                  <code>{step.tool}</code>
-                                </div>
-                                <pre className={styles.ioPre}>{formatToolArgs(step.args)}</pre>
+                      {inspectable && ioOpen && (
+                        <div id={drawerId} className={styles.ioDrawer} data-testid="tool-io-drawer">
+                          {hasArgs && step.args && (
+                            <div className={styles.ioSection}>
+                              <div className={styles.ioLabel}>
+                                <span>Input</span>
+                                <code>{step.tool}</code>
                               </div>
-                            )}
-                            {hasSummary && step.summary && (
-                              <div className={styles.ioSection}>
-                                <div className={styles.ioLabel}>
-                                  <span>Output</span>
-                                  <span className={isErr ? styles.ioStatusErr : styles.ioStatusOk}>
-                                    {isErr ? "Error" : "Completed"}
-                                  </span>
-                                </div>
-                                <pre className={`${styles.ioPre} ${isErr ? styles.ioOutputErr : ""}`}>
-                                  {step.summary}
-                                </pre>
+                              <pre className={styles.ioPre}>{formatToolArgs(step.args)}</pre>
+                            </div>
+                          )}
+                          {hasSummary && step.summary && (
+                            <div className={styles.ioSection}>
+                              <div className={styles.ioLabel}>
+                                <span>Output</span>
+                                <span className={isErr ? styles.ioStatusErr : styles.ioStatusOk}>
+                                  {isErr ? "Error" : "Completed"}
+                                </span>
                               </div>
-                            )}
-                          </div>
-                        )}
-                      </li>
-                    );
-                  })
-                : grouped.map((step, idx) => {
-                    const isActiveStep = isActivelyWorking && idx === grouped.length - 1;
-                    const label = isActiveStep
-                      ? step.desc.active
-                      : step.count > 1
-                        ? step.desc.pluralDone(step.count)
-                        : step.desc.done;
-                    return (
-                      <li key={`${step.tool}-${idx}`} className={styles.toolItem}>
-                        <div className={styles.toolRow}>
-                          <span
-                            className={`${styles.stepDot} ${isActiveStep ? styles.stepDotRun : styles.stepDotDone}`}
-                            aria-hidden="true"
-                          >
-                            {isActiveStep ? <span className={styles.stepSpin} /> : <WebIcon name="check" size={10} />}
-                          </span>
-                          <span className={styles.toolKindIcon} data-kind={step.desc.kind} aria-hidden="true">
-                            <WebIcon name={step.desc.icon} size={13} />
-                          </span>
-                          <span className={`${styles.toolTitle} ${isActiveStep ? styles.toolTitleRun : ""}`}>
-                            {label}
-                          </span>
-                          <span className={styles.toolSpacer} />
-                          {(showRawToolNames || step.count > 1) && (
-                            <span className={styles.countPill}>
-                              {showRawToolNames ? step.tool : `×${step.count}`}
-                            </span>
+                              <pre className={`${styles.ioPre} ${isErr ? styles.ioOutputErr : ""}`}>
+                                {step.summary}
+                              </pre>
+                            </div>
                           )}
                         </div>
-                      </li>
-                    );
-                  })}
+                      )}
+                    </li>
+                  );
+                })
+              : grouped.map((step, idx) => {
+                  const isActiveStep = isActivelyWorking && idx === grouped.length - 1;
+                  const label = isActiveStep
+                    ? step.desc.active
+                    : step.count > 1
+                      ? step.desc.pluralDone(step.count)
+                      : step.desc.done;
+                  return (
+                    <li key={`${step.tool}-${idx}`} className={styles.toolItem} data-kind={step.desc.kind}>
+                      <div className={styles.toolRow}>
+                        <span
+                          className={`${styles.stepNode} ${isActiveStep ? styles.stepNodeRun : ""}`.trim()}
+                          data-kind={step.desc.kind}
+                          aria-hidden="true"
+                        >
+                          {isActiveStep ? (
+                            <Loader2 size={12} strokeWidth={1.9} className={styles.nodeSpin} />
+                          ) : (
+                            <WebIcon name={step.desc.icon} size={12} />
+                          )}
+                        </span>
+                        <span className={`${styles.toolTitle} ${isActiveStep ? styles.toolTitleRun : ""}`}>
+                          {label}
+                        </span>
+                        <span className={styles.toolSpacer} />
+                        {(showRawToolNames || step.count > 1) && (
+                          <span className={styles.countPill}>
+                            {showRawToolNames ? step.tool : `×${step.count}`}
+                          </span>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
 
-              {commit && (
-                <li className={styles.toolItem}>
-                  <div className={styles.toolRow}>
-                    <span className={`${styles.stepDot} ${styles.stepDotDone}`} aria-hidden="true">
-                      <WebIcon name="check" size={10} />
-                    </span>
-                    <span className={styles.toolKindIcon} data-kind="write" aria-hidden="true">
-                      <GitCommitHorizontal size={13} strokeWidth={1.65} />
-                    </span>
-                    <span className={styles.toolTitle}>Saved changes to workspace</span>
-                    <span className={styles.toolSpacer} />
-                    {showRawToolNames && <code className={styles.rawCode}>{commit.slice(0, 7)}</code>}
-                  </div>
-                </li>
-              )}
-            </ol>
-          )}
+            {webTrail && lastWebStepIdx < 0 && (
+              <li className={styles.toolItem} data-kind="web">
+                <div className={styles.stepEmbeddedTrail}>
+                  <WebSearchTrail trail={webTrail} embedded />
+                </div>
+              </li>
+            )}
+
+            {commit && (
+              <li className={styles.toolItem} data-kind="write">
+                <div className={styles.toolRow}>
+                  <span className={styles.stepNode} data-kind="write" aria-hidden="true">
+                    <GitCommitHorizontal size={12} strokeWidth={1.7} />
+                  </span>
+                  <span className={styles.toolTitle}>Saved changes to workspace</span>
+                  <span className={styles.toolSpacer} />
+                  {showRawToolNames && <code className={styles.rawCode}>{commit.slice(0, 7)}</code>}
+                </div>
+              </li>
+            )}
+          </ol>
         </div>
       )}
 
       {expanded && !useRichCoTLayout && (
-        <div id={panelId} className={`ux u454 ${!isActivelyWorking ? "is-done" : ""} ${compact ? "is-compact" : ""}`}>
-          <div className="u454-c">
-            {totalRows > 1 && (
-              <i className="u454-tr" aria-hidden="true" style={{ height: `${trackHeight}px` }}>
-                <i style={{ "--u454-p": fillRatio.toFixed(3) } as React.CSSProperties} />
-              </i>
-            )}
-            <ol className="u454-l" aria-label="Agent tool activity">
-              {grouped.map((step, idx) => {
-                const isActiveStep = isActivelyWorking && idx === grouped.length - 1;
-                const state = isActiveStep ? "run" : "done";
-                const label = isActiveStep
-                  ? step.desc.active
-                  : step.count > 1
-                    ? step.desc.pluralDone(step.count)
-                    : step.desc.done;
-                return (
-                  <li
-                    key={`${step.tool}-${idx}`}
-                    className="u454-s"
-                    data-s={state}
-                    aria-current={isActiveStep ? "step" : undefined}
-                  >
-                    <span className="u454-ic" aria-hidden="true">
-                      <i className="u454-d" />
-                      <i className="u454-sp" />
-                      <span className="u454-ck">
-                        <svg viewBox="0 0 24 24">
-                          <path d="m6 12.5 4 4 8-9" />
-                        </svg>
-                      </span>
+        <div id={panelId} className={styles.cotPanel}>
+          <ol className={styles.toolList} aria-label="Agent tool activity" aria-live={isActivelyWorking ? "polite" : "off"}>
+            {grouped.map((step, idx) => {
+              const isActiveStep = isActivelyWorking && idx === grouped.length - 1;
+              const label = isActiveStep
+                ? step.desc.active
+                : step.count > 1
+                  ? step.desc.pluralDone(step.count)
+                  : step.desc.done;
+              return (
+                <li
+                  key={`${step.tool}-${idx}`}
+                  className={styles.toolItem}
+                  data-kind={step.desc.kind}
+                  aria-current={isActiveStep ? "step" : undefined}
+                >
+                  <div className={styles.toolRow}>
+                    <span
+                      className={`${styles.stepNode} ${isActiveStep ? styles.stepNodeRun : ""}`.trim()}
+                      data-kind={step.desc.kind}
+                      aria-hidden="true"
+                    >
+                      {isActiveStep ? (
+                        <Loader2 size={12} strokeWidth={1.9} className={styles.nodeSpin} />
+                      ) : (
+                        <WebIcon name={step.desc.icon} size={12} />
+                      )}
                     </span>
-                    <span className="u454-t">{label}</span>
+                    <span className={`${styles.toolTitle} ${isActiveStep ? styles.toolTitleRun : ""}`}>
+                      {label}
+                    </span>
+                    <span className={styles.toolSpacer} />
                     {(showRawToolNames || step.count > 1) && (
-                      <span className="u454-m">
-                        {showRawToolNames ? <code>{step.tool}</code> : `×${step.count}`}
+                      <span className={styles.countPill}>
+                        {showRawToolNames ? step.tool : `×${step.count}`}
                       </span>
                     )}
-                  </li>
-                );
-              })}
-              {commit && (
-                <li className="u454-s" data-s="done">
-                  <span className="u454-ic" aria-hidden="true">
-                    <i className="u454-d" />
-                    <i className="u454-sp" />
-                    <span className="u454-ck">
-                      <svg viewBox="0 0 24 24">
-                        <path d="m6 12.5 4 4 8-9" />
-                      </svg>
-                    </span>
-                  </span>
-                  <span className="u454-t">Saved changes to workspace</span>
-                  {showRawToolNames && (
-                    <span className="u454-m">
-                      <code>{commit.slice(0, 7)}</code>
-                    </span>
-                  )}
+                  </div>
                 </li>
-              )}
-            </ol>
-
-            <div className="u454-f">
-              <span className="u454-fi" aria-hidden="true">
-                <i className="u454-pu" />
-                <svg className="u454-ok" viewBox="0 0 24 24">
-                  <circle cx="12" cy="12" r="9.2" />
-                  <path d="m8 12.3 2.8 2.8L16.2 9.6" />
-                </svg>
-              </span>
-              <span className="u454-fx">
-                <span className="u454-fw" aria-hidden={!isActivelyWorking || undefined}>
-                  <b>Working</b>
-                  <small>{elapsedSec}s</small>
-                </span>
-                <span className="u454-fd" aria-hidden={isActivelyWorking || undefined}>
-                  <b>Done</b>
-                  <small>
-                    · {totalSteps === 1 ? "1 step" : `${totalSteps} steps`}
-                    {elapsedSec > 0 ? ` · ${elapsedSec}s` : ""}
-                  </small>
-                </span>
-              </span>
-            </div>
-          </div>
+              );
+            })}
+            {commit && (
+              <li className={styles.toolItem} data-kind="write">
+                <div className={styles.toolRow}>
+                  <span className={styles.stepNode} data-kind="write" aria-hidden="true">
+                    <GitCommitHorizontal size={12} strokeWidth={1.7} />
+                  </span>
+                  <span className={styles.toolTitle}>Saved changes to workspace</span>
+                  <span className={styles.toolSpacer} />
+                  {showRawToolNames && <code className={styles.rawCode}>{commit.slice(0, 7)}</code>}
+                </div>
+              </li>
+            )}
+          </ol>
         </div>
       )}
     </div>
