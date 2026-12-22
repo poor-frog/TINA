@@ -133,6 +133,7 @@ class ToolRouter:
         mcp_tools: Optional[dict[str, list[str]]] = None,
         approval_handler: Optional[Callable[[dict[str, Any]], Optional[bool]]] = None,
         require_destructive_approval: bool = False,
+        structured_output: bool = False,
         secrets: Iterable[str] = (),
         http_transport: Optional[httpx.BaseTransport] = None,
     ) -> None:
@@ -141,6 +142,7 @@ class ToolRouter:
         self._gated_servers = set(gated_mcp_servers)
         self._approval_handler = approval_handler
         self._require_destructive_approval = bool(require_destructive_approval)
+        self.structured_output = bool(structured_output)
         self._denied_destructive: set[tuple[str, str, str, str]] = set()
         self._secrets: list[str] = [s for s in secrets if isinstance(s, str) and s]
         self._http_transport = http_transport
@@ -226,12 +228,11 @@ class ToolRouter:
                     parameters=routine_tool_input_schema(name),
                 ))
 
-        # 1b. Pure deterministic read-only utility & UI component tools (zero I/O, zero taint, no Bash)
+        # 1b. Pure deterministic read-only utility & interactive UI component tools (zero I/O, zero taint, no Bash)
         if {"Read", "Glob", "Grep", "Bash"}.intersection(self._allowed_raw):
             util_names = list(UTILITY_TOOLS)
-            if self.trusted_trigger:
+            if self.is_interactive and not self.structured_output:
                 util_names.extend(UI_TRUSTED_TOOLS)
-            if self.is_interactive:
                 util_names.extend(HITL_TOOLS)
             for name in util_names:
                 spec = UTILITY_TOOL_SPECS[name]

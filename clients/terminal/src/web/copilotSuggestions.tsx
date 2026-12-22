@@ -5,8 +5,11 @@ import { useEffect, useMemo } from "react";
 import { CornerDownRight } from "lucide-react";
 import { useConfigureSuggestions, useSuggestions } from "@copilotkit/react-core/v2/headless";
 import { isAllowedToolUiPayload, type ToolStepRecord, type ToolUiPayload } from "../surfaces/chatMeta";
+import { buildGenUiCardPlan, isEmptyGenUiPayload, textHasOpenUiCanvas } from "./genUiCardPlan";
 import { hasReadyTinaAgent, useOptionalCopilotKit } from "./TinaCopilotProvider";
 import styles from "./ToolResultCards.module.css";
+
+export { textHasOpenUiCanvas };
 
 export interface TinaFollowUpSuggestion {
   title: string;
@@ -79,12 +82,21 @@ export function extractLastToolUiPayload(
           return step.data;
         }
       }
+      // Priority 2: prefer the latest non-navigation data/viz card so trailing `open_ui` shortcuts
+      // on multi-card turns (`[render_kpi, render_chart, open_ui]`) do not suppress follow-ups/bridge.
+      let trailingNav: ToolUiPayload | null = null;
       for (let j = msg.toolSteps.length - 1; j >= 0; j -= 1) {
         const step = msg.toolSteps[j];
-        if (step && step.status !== "error" && step.data && isAllowedToolUiPayload(step.tool, step.data)) {
-          return step.data;
+        if (!step || step.status === "error" || !step.data || !isAllowedToolUiPayload(step.tool, step.data)) {
+          continue;
         }
+        if (step.data.kind === "ui_navigation") {
+          if (!trailingNav) trailingNav = step.data;
+          continue;
+        }
+        return step.data;
       }
+      if (trailingNav) return trailingNav;
     }
     return null;
   }
@@ -105,16 +117,60 @@ export function hasActiveHitlQuestion(
   );
 }
 
+/** True when the latest message in the thread is a settled assistant turn rendering >= 2 distinct,
+ *  non-empty GenUI data/viz cards, has no active HITL clarification question, and does not already
+ *  render an OpenUI Canvas — making it eligible for a 1-click `/ui` Interactive Dashboard bridge. */
+export function canOfferDashboardBridge(
+  messages: ReadonlyArray<{ role: string; text?: string; toolSteps?: ToolStepRecord[] }>,
+): boolean {
+  const last = messages[messages.length - 1];
+  if (!last || last.role === "user") return false;
+  if (textHasOpenUiCanvas(last.text, { streaming: false })) return false;
+  if (!last.toolSteps || last.toolSteps.length === 0) return false;
+  const plan = buildGenUiCardPlan(last.toolSteps, { answerText: last.text, streaming: false });
+  if (plan.openUiSuppressed.length > 0) return false;
+  const allPlanned = [...plan.visible, ...plan.overflow];
+  if (allPlanned.some((entry) => entry.data.kind === "hitl_question")) return false;
+  let visibleDataCards = 0;
+  for (const entry of plan.visible) {
+    if (entry.data.kind === "ui_navigation" || entry.data.kind === "hitl_question") continue;
+    if (isEmptyGenUiPayload(entry.data)) continue;
+    visibleDataCards += 1;
+  }
+  return visibleDataCards >= 2;
+}
+
 /** Deterministic follow-up pills derived from the latest GenUI card (zero LLM calls). */
 export function buildFollowUpSuggestions(opts: {
   lastPayload: ToolUiPayload | null;
   isReadOnly?: boolean;
   lang?: FollowUpLang;
+  canCombineDashboard?: boolean;
 }): TinaFollowUpSuggestion[] {
-  const { lastPayload, isReadOnly = false, lang = "en" } = opts;
+  const { lastPayload, isReadOnly = false, lang = "en", canCombineDashboard = false } = opts;
   if (!lastPayload) return [];
   const vi = lang === "vi";
 
+  const attachDashboardBridge = (items: TinaFollowUpSuggestion[]): TinaFollowUpSuggestion[] => {
+    if (!canCombineDashboard || items.length === 0) return items.slice(0, 3);
+    const bridge: TinaFollowUpSuggestion = vi
+      ? {
+          title: "Gộp thành Dashboard tương tác",
+          message: isReadOnly
+            ? "/ui Tổng hợp các dữ liệu ở lượt trên thành một dashboard tương tác gồm KPI, biểu đồ và bảng chi tiết."
+            : "/ui Tổng hợp các dữ liệu ở lượt trên thành một dashboard tương tác gồm KPI, biểu đồ và bảng hoặc checklist.",
+        }
+      : {
+          title: "Combine into Interactive Dashboard",
+          message: isReadOnly
+            ? "/ui Combine the data from the previous turn into an interactive dashboard with KPIs, charts, and a filterable table."
+            : "/ui Combine the data from the previous turn into an interactive dashboard with KPIs, charts, and a filterable table or checklist.",
+        };
+    if (items.length < 3) return [...items, bridge];
+    return [items[0], items[1], bridge];
+  };
+
+  let base: TinaFollowUpSuggestion[] = [];
   switch (lastPayload.kind) {
     case "meeting_list": {
       const out: TinaFollowUpSuggestion[] = [];
@@ -142,7 +198,8 @@ export function buildFollowUpSuggestions(opts: {
           ? { title: "Mở Cuộc họp", message: "Mở màn hình Meetings." }
           : { title: "Open Meetings", message: "Open the Meetings view." },
       );
-      return out.slice(0, 3);
+      base = out.slice(0, 3);
+      break;
     }
     case "meeting_action_items": {
       const out: TinaFollowUpSuggestion[] = [];
@@ -169,10 +226,11 @@ export function buildFollowUpSuggestions(opts: {
           ? { title: "Mở Tasks", message: "Mở màn hình Tasks." }
           : { title: "Open Tasks", message: "Open the Tasks view." },
       );
-      return out.slice(0, 3);
+      base = out.slice(0, 3);
+      break;
     }
     case "meeting_sync_result":
-      return vi
+      base = vi
         ? [
             { title: "Xem task đang mở", message: "Liệt kê các công việc đang mở của tôi." },
             { title: "Mở Tasks", message: "Mở màn hình Tasks." },
@@ -181,9 +239,10 @@ export function buildFollowUpSuggestions(opts: {
             { title: "Show open tasks", message: "List my open tasks." },
             { title: "Open Tasks", message: "Open the Tasks view." },
           ];
+      break;
     case "task_list":
     case "task_mutation":
-      return vi
+      base = vi
         ? [
             { title: "Task quá hạn", message: "Liệt kê các công việc quá hạn của tôi." },
             { title: "Mở Tasks", message: "Mở màn hình Tasks." },
@@ -192,9 +251,10 @@ export function buildFollowUpSuggestions(opts: {
             { title: "Show overdue tasks", message: "List my overdue tasks." },
             { title: "Open Tasks", message: "Open the Tasks view." },
           ];
+      break;
     case "routine_list":
     case "routine_mutation":
-      return vi
+      base = vi
         ? [
             { title: "Mở Routines", message: "Mở màn hình Routines." },
             { title: "Xem lịch họp sắp tới", message: "Lịch họp sắp tới trong 7 ngày của tôi có gì?" },
@@ -205,6 +265,7 @@ export function buildFollowUpSuggestions(opts: {
             { title: "Upcoming schedule", message: "What meetings do I have coming up in the next 7 days?" },
             { title: "Show open tasks", message: "List my open tasks." },
           ];
+      break;
     case "entity_list": {
       const out: TinaFollowUpSuggestion[] = [];
       const first = lastPayload.items[0];
@@ -228,11 +289,12 @@ export function buildFollowUpSuggestions(opts: {
           ? { title: "Mở Tri thức", message: "Mở Knowledge Hub." }
           : { title: "Open Knowledge Hub", message: "Open Knowledge Hub." },
       );
-      return out.slice(0, 3);
+      base = out.slice(0, 3);
+      break;
     }
     case "backlink_list": {
       const safeTarget = cleanFollowUpText(lastPayload.target, 80);
-      return [
+      base = [
         ...(safeTarget
           ? [
               vi
@@ -250,9 +312,10 @@ export function buildFollowUpSuggestions(opts: {
           ? { title: "Mở Tri thức", message: "Mở Knowledge Hub." }
           : { title: "Open Knowledge Hub", message: "Open Knowledge Hub." },
       ];
+      break;
     }
     case "transcript_window":
-      return vi
+      base = vi
         ? [
             {
               title: `Tóm tắt #${lastPayload.meeting_id}`,
@@ -267,6 +330,7 @@ export function buildFollowUpSuggestions(opts: {
             },
             { title: "Show open tasks", message: "List my open tasks." },
           ];
+      break;
     case "transcript_hits": {
       const out: TinaFollowUpSuggestion[] = [];
       const firstMid = lastPayload.hits[0]?.meeting_id;
@@ -288,11 +352,12 @@ export function buildFollowUpSuggestions(opts: {
           ? { title: "Xem task đang mở", message: "Liệt kê các công việc đang mở của tôi." }
           : { title: "Show open tasks", message: "List my open tasks." },
       );
-      return out.slice(0, 3);
+      base = out.slice(0, 3);
+      break;
     }
     case "viz_kpi":
     case "viz_chart":
-      return vi
+      base = vi
         ? [
             { title: "So sánh bằng bảng", message: "Trình bày lại dữ liệu này dưới dạng bảng so sánh chi tiết." },
             { title: "Điểm cần ưu tiên", message: "Từ các số liệu trên, đâu là 3 việc cần ưu tiên ngay?" },
@@ -301,8 +366,9 @@ export function buildFollowUpSuggestions(opts: {
             { title: "View as comparison table", message: "Present this data as a detailed comparison table." },
             { title: "Top priorities", message: "Based on these metrics, what are the top 3 priorities right now?" },
           ];
+      break;
     case "viz_table":
-      return vi
+      base = vi
         ? [
             { title: "Vẽ biểu đồ trực quan", message: "Vẽ biểu đồ trực quan từ các số liệu trong bảng trên." },
             { title: "Tóm tắt điểm nổi bật", message: "Tóm tắt 3 nhận xét quan trọng nhất từ bảng so sánh trên." },
@@ -311,11 +377,13 @@ export function buildFollowUpSuggestions(opts: {
             { title: "Visualize as chart", message: "Plot the key numbers from this table as a chart." },
             { title: "Key takeaways", message: "Summarize the top 3 takeaways from this comparison table." },
           ];
+      break;
     case "ui_navigation":
     case "hitl_question":
     default:
       return [];
   }
+  return attachDashboardBridge(base);
 }
 
 export type FollowUpBarVariant = "default" | "ask" | "dock" | "expanded" | "inline";
@@ -351,6 +419,7 @@ function FollowUpRows({
             type="button"
             className={styles.suggestionPill}
             style={{ animationDelay: `${idx * 85}ms` }}
+            title={item.title}
             disabled={disabled}
             onClick={() => onSelect(item.message)}
           >
@@ -451,9 +520,10 @@ export function CopilotFollowUpBar({
   const ctx = useOptionalCopilotKit();
   const lastPayload = useMemo(() => extractLastToolUiPayload(messages), [messages]);
   const lang = useMemo(() => detectFollowUpLang(messages), [messages]);
+  const canCombineDashboard = useMemo(() => canOfferDashboardBridge(messages), [messages]);
   const suggestions = useMemo(
-    () => buildFollowUpSuggestions({ lastPayload, isReadOnly, lang }),
-    [lastPayload, isReadOnly, lang],
+    () => buildFollowUpSuggestions({ lastPayload, isReadOnly, lang, canCombineDashboard }),
+    [lastPayload, isReadOnly, lang, canCombineDashboard],
   );
   if (!active || disabled || suggestions.length === 0) return null;
   if (ctx) {

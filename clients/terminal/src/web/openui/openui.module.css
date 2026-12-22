@@ -461,10 +461,118 @@
   background: var(--oui-surface);
 }
 
+.tableTitleGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
 .tableTitle {
   font-size: 12.5px;
   font-weight: 600;
   color: var(--tw-text, var(--t1));
+}
+
+.tableCountBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--oui-border-soft);
+  background: var(--oui-bg);
+  color: var(--tw-text-3, var(--t3));
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.tableFacetBar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 7px 11px;
+  border-bottom: 1px solid var(--oui-border-soft);
+  background: var(--oui-surface-soft);
+}
+
+.tableFacetLabel {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--tw-text-3, var(--t3));
+  margin-right: 2px;
+}
+
+.tableFacetPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 24px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--oui-border);
+  background: var(--oui-bg);
+  color: var(--tw-text-2, var(--t2));
+  font-size: 11px;
+  font-weight: 520;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.tableFacetPill:hover {
+  border-color: var(--oui-accent-border);
+  color: var(--tw-text, var(--t1));
+}
+
+.tableFacetPill:focus-visible {
+  outline: 2px solid var(--oui-accent);
+  outline-offset: 1px;
+}
+
+.tableFacetPillActive {
+  border-color: var(--oui-accent-border);
+  background: var(--oui-accent-soft);
+  color: var(--oui-accent);
+  font-weight: 600;
+}
+
+.tableFacetCount {
+  font-size: 10px;
+  opacity: 0.78;
+  font-variant-numeric: tabular-nums;
+}
+
+.tableFacetPillActive .tableFacetCount {
+  opacity: 1;
+}
+
+.tableFacetDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex: 0 0 auto;
+}
+
+.tableFacetDotAccent {
+  background: var(--oui-accent);
+}
+
+.tableFacetDotInfo {
+  background: var(--oui-info);
+}
+
+.tableFacetDotWarn {
+  background: var(--oui-warn);
+}
+
+.tableFacetDotDanger {
+  background: var(--oui-danger);
+}
+
+.tableFacetDotMuted {
+  background: var(--tw-text-3, var(--t3));
 }
 
 .tableSearch {
@@ -490,6 +598,127 @@
 
 .tableScroll {
   overflow-x: auto;
+}
+
+.tableScrollSticky {
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.tableScrollSticky .table {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.tableScrollSticky thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background-color: var(--oui-bg);
+  background-image: linear-gradient(var(--oui-surface-soft), var(--oui-surface-soft));
+  border-bottom: 0;
+  box-shadow: inset 0 -1px 0 var(--oui-border);
+}
+
+.tableNumCell {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tableNumBarWrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+
+.tableNumBarWrapRight {
+  justify-content: flex-end;
+}
+
+.tableNumBarTrack {
+  position: absolute;
+  inset: -2px -4px;
+  pointer-events: none;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.tableNumBarFill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--oui-accent) 11%, transparent);
+  transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tableNumBarFillLeft {
+  right: auto;
+  left: 0;
+}
+
+.tableNumBarVal {
+  position: relative;
+  z-index: 1;
+}
+
+.tableBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--oui-border-soft);
+  font-size: 11px;
+  font-weight: 560;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.tableBadgeAccent {
+  background: var(--oui-accent-soft);
+  border-color: var(--oui-accent-border);
+  color: var(--oui-accent);
+}
+
+.tableBadgeInfo {
+  background: var(--oui-info-soft);
+  border-color: color-mix(in srgb, var(--oui-info) 32%, transparent);
+  color: var(--oui-info);
+}
+
+.tableBadgeWarn {
+  background: var(--oui-warn-soft);
+  border-color: color-mix(in srgb, var(--oui-warn) 34%, transparent);
+  color: var(--oui-warn);
+}
+
+.tableBadgeDanger {
+  background: var(--oui-danger-soft);
+  border-color: color-mix(in srgb, var(--oui-danger) 34%, transparent);
+  color: var(--oui-danger);
+}
+
+.tableBadgeMuted {
+  background: var(--oui-surface-soft);
+  border-color: var(--oui-border-soft);
+  color: var(--tw-text-2, var(--t2));
+}
+
+@media (pointer: coarse) {
+  .toolIconBtn,
+  .tableFacetPill {
+    min-height: 28px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tableFacetPill,
+  .tableNumBarFill {
+    transition: none;
+  }
 }
 
 .table {
@@ -671,6 +900,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  min-height: 24px;
   padding: 3px 7px;
   border-radius: 6px;
   border: 1px solid var(--oui-border-soft);

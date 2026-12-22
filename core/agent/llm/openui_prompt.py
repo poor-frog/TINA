@@ -348,9 +348,9 @@ def build_openui_system_prompt(
         "- `Callout(title, body, tone?)` — `tone: \"info\"|\"success\"|\"warning\"|\"danger\"`\n"
         "- `Timeline(items, title?)` · `TimelineItem(label, title, detail?, status?)` — `status: \"done\"|\"active\"|\"upcoming\"|\"blocked\"`\n"
         "- `KpiRow(items, title?)` · `KpiItem(label, value: string|number, delta?, tone?)` — 1..6 metrics (`tone: \"default\"|\"accent\"|\"info\"|\"warn\"|\"danger\"`)\n"
-        "- `DataTable(columns, rows, title?, searchable?: boolean)` · `TableColumn(key, label, align?: \"left\"|\"right\"|\"center\")` — `rows` is array of flat `{\"key\": value}` objects; columns are always sortable, set `searchable` true to show filter input\n"
-        "- `ChartBlock(kind, series, title?, unit?, unitPosition?)` · `ChartPoint(label, value: number, tone?)` — single-series 1..12 points; `kind: \"bar\"|\"horizontal_bar\"|\"line\"|\"donut\"` (donut requires non-negative values); `tone: \"mint\"|\"sky\"|\"indigo\"|\"amber\"|\"rose\"|\"violet\"`; `unitPosition: \"prefix\"|\"suffix\"`\n"
-        "- `MultiChartBlock(kind, categories, series, title?, unit?, unitPosition?)` · `ChartSeries(name, values: number[], tone?)` — 1..4 series across 1..12 `categories` (`values` aligns 1:1 with `categories` indices); `kind: \"bar\"|\"horizontal_bar\"|\"line\"`; `tone: \"mint\"|\"sky\"|\"indigo\"|\"amber\"|\"rose\"|\"violet\"`\n"
+        "- `DataTable(columns, rows, title?, searchable?: boolean)` · `TableColumn(key, label, align?: \"left\"|\"right\"|\"center\", kind?: \"text\"|\"number\"|\"badge\")` — `rows` is array of flat `{\"key\": value}` objects; columns are always sortable, `kind: \"badge\"` adds quick-filter pills, `kind: \"number\"` renders inline proportional bars (pass `null` for `align` when setting `kind` without alignment), and `searchable: true` shows filter input\n"
+        "- `ChartBlock(kind, series, title?, unit?, unitPosition?)` · `ChartPoint(label, value: number, tone?)` — single-series 1..12 points (`progress_ring` renders 1..5 concentric percentage rings on a `0..100+` scale with `unit: \"%\"`; use `ProgressList` for raw `value/max` counts); `kind: \"bar\"|\"horizontal_bar\"|\"line\"|\"donut\"|\"progress_ring\"` (donut and progress_ring require non-negative values); `tone: \"mint\"|\"sky\"|\"indigo\"|\"amber\"|\"rose\"|\"violet\"`; `unitPosition: \"prefix\"|\"suffix\"`\n"
+        "- `MultiChartBlock(kind, categories, series, title?, unit?, unitPosition?)` · `ChartSeries(name, values: number[], tone?)` — 1..4 series across 1..12 `categories` (`values` aligns 1:1 with `categories` indices); `kind: \"bar\"|\"horizontal_bar\"|\"stacked_bar\"|\"line\"` (stacked_bar requires non-negative values); `tone: \"mint\"|\"sky\"|\"indigo\"|\"amber\"|\"rose\"|\"violet\"`\n"
         "- `CompareCards(items, title?)` · `CompareOption(title, verdict: string|null, pros: string[], cons: string[], recommended?: boolean)` — 2..3 side-by-side option trade-off cards (pass `null` for `verdict` if omitted so `pros`/`cons` keep exact positional slots)\n"
         "- `QuoteEvidence(items, title?)` · `QuoteItem(speaker, text, meetingId: int, seekMs?: int, label?)` — grounded meeting quotes with timestamp jump\n"
         "- `ProgressList(items, title?)` · `ProgressItem(label, value: number, max?: number, detail?, tone?)` — 1..10 horizontal progress bars (`tone: \"default\"|\"accent\"|\"info\"|\"warn\"|\"danger\"`)\n"
@@ -364,7 +364,7 @@ def build_openui_system_prompt(
         'root = Canvas("Weekly Workspace Overview", [kpis, tabs, ents, actions], "Grounded on your live tasks & meetings", "Live")\n'
         'kpis = KpiRow([KpiItem("Open Tasks", "4", "1 overdue", "warn"), KpiItem("Meetings", "5", "This week", "accent")])\n'
         'tabs = Tabs([TabItem("Tasks", [tbl], "4"), TabItem("Roadmap", [tl])])\n'
-        'tbl = DataTable([TableColumn("task", "Task"), TableColumn("status", "Status")], [{"task": "Review spec", "status": "Open"}], "Priority Tasks", true)\n'
+        'tbl = DataTable([TableColumn("task", "Task"), TableColumn("status", "Status", null, "badge")], [{"task": "Review spec", "status": "Open"}], "Priority Tasks", true)\n'
         'tl = Timeline([TimelineItem("Mon", "Kickoff", "Align scope", "done"), TimelineItem("Wed", "Demo", "Review UI", "active")])\n'
         'ents = EntityList([EntityItem("Weekly Sync", "meeting", null, null, 96)], "Linked Meetings")\n'
         'actions = ActionBar([ActionButton("Open Tasks", @OpenView("tasks"), "primary")])\n'
@@ -372,9 +372,41 @@ def build_openui_system_prompt(
     )
 
 
-_MD_OPENUI_FENCE_RE = re.compile(
-    r"^(?:[ \t]*>[ \t]?|[ \t]*(?:[-*+]|\d+[.)])[ \t]+)*[ \t]*(`{3,}|~{3,})[ \t]*([^\r\n]*)$"
-)
+_SIMPLE_FENCE_OPEN_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})[ \t]*([^\r\n]*)$")
+
+
+def _strip_md_container_prefix(line: str) -> str:
+    """Linear-time O(n) CommonMark blockquote/list prefix stripper (zero catastrophic backtracking)."""
+    n = len(line)
+    pos = 0
+    while pos < n:
+        ws = pos
+        while ws < n and line[ws] in " \t":
+            ws += 1
+        if ws >= n:
+            break
+        ch = line[ws]
+        if ch == ">":
+            pos = ws + 1
+            if pos < n and line[pos] in " \t":
+                pos += 1
+            continue
+        if ch in "-*+" and ws + 1 < n and line[ws + 1] in " \t":
+            pos = ws + 2
+            while pos < n and line[pos] in " \t":
+                pos += 1
+            continue
+        if ch.isdigit():
+            d = ws + 1
+            while d < n and line[d].isdigit():
+                d += 1
+            if d < n and line[d] in ".)" and d + 1 < n and line[d + 1] in " \t":
+                pos = d + 2
+                while pos < n and line[pos] in " \t":
+                    pos += 1
+                continue
+        break
+    return line[pos:]
 
 
 def _match_openui_fence_open(line: str) -> tuple[str, int, str] | None:
@@ -401,7 +433,8 @@ def contains_openui_fence(text: str) -> bool:
     if not text or "openui" not in text.lower():
         return False
     for line in text.splitlines():
-        m = _MD_OPENUI_FENCE_RE.match(line.rstrip("\r\n"))
+        rest = _strip_md_container_prefix(line.rstrip("\r\n"))
+        m = _SIMPLE_FENCE_OPEN_RE.match(rest)
         if not m:
             continue
         marker = m.group(1)

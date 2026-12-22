@@ -913,7 +913,7 @@ def test_openui_catalog_parity_with_frontend_library():
         "KpiRow": ["items", "title"],
         "KpiItem": ["label", "value", "delta", "tone"],
         "DataTable": ["columns", "rows", "title", "searchable"],
-        "TableColumn": ["key", "label", "align"],
+        "TableColumn": ["key", "label", "align", "kind"],
         "ChartBlock": ["kind", "series", "title", "unit", "unitPosition"],
         "ChartPoint": ["label", "value", "tone"],
         "EntityList": ["items", "title"],
@@ -935,7 +935,7 @@ def test_openui_catalog_parity_with_frontend_library():
     }
     assert set(expected_props.keys()) == set(OPENUI_COMPONENT_NAMES)
     prompt_txt = build_openui_system_prompt(allow_followup_actions=True, explicit=True)
-    assert "(donut requires non-negative values)" in prompt_txt
+    assert "(donut and progress_ring require non-negative values)" in prompt_txt
     assert "pass `null` for `verdict`" in prompt_txt
     assert "Keep using `ask_user`" in prompt_txt
     assert "Keep using `ask_user`" not in build_openui_system_prompt(multiagent_role="council")
@@ -1080,3 +1080,103 @@ def test_stage2b_mutation_gating_routine_sanitizer_auto_ui_and_urgent_priority(t
     items_all = listed_all.get("items") or listed_all.get("tasks") or []
     titles = [it.get("title") for it in items_all]
     assert titles.index("Urgent task") < titles.index("High task")
+
+
+def test_proactive_visual_prompts_and_openui_catalog_pack1_pack2(tmp_path: Path):
+    """Gói 1 + 2: proactive visual rules in prompt.py (both modes) and updated OpenUI catalog."""
+    blocks_off, _, _, _ = build_turn_prompts(
+        tmp_path,
+        "Báo cáo tiến độ công việc tuần này",
+        mounts={"personal": {"role": "personal", "write": True}},
+        tool_names=["list_tasks", "render_kpi", "render_table", "render_chart"],
+        has_reach=False,
+        read_only=False,
+        openui_mode="off",
+    )
+    joined_off = "\n".join(blocks_off)
+    assert "without waiting for the user to name any tool" in joined_off
+    assert "stacked_bar" in joined_off
+    assert "progress_ring" in joined_off
+    assert "kind='badge'" in joined_off
+    assert "kind='number'" in joined_off
+
+    blocks_explicit, _, _, _ = build_turn_prompts(
+        tmp_path,
+        "/ui báo cáo tổng quan tuần này",
+        mounts={"personal": {"role": "personal", "write": True}},
+        tool_names=["list_tasks", "render_kpi", "render_table", "render_chart"],
+        has_reach=False,
+        read_only=False,
+        openui_mode="explicit",
+    )
+    joined_explicit = "\n".join(blocks_explicit)
+    assert "do NOT also call render_kpi, render_table, or render_chart" in joined_explicit
+    assert 'kind?: "text"|"number"|"badge"' in joined_explicit
+    assert '"progress_ring"' in joined_explicit
+    assert '"stacked_bar"' in joined_explicit
+    # P1-4: explicit /ui mode does NOT inject escape-hatch proactive render_* rules
+    assert "When replying WITHOUT a ```openui block" not in joined_explicit
+    assert "without waiting for the user to name any tool" not in joined_explicit
+    # P2-1: null-skip example for TableColumn kind
+    assert 'TableColumn("status", "Status", null, "badge")' in joined_explicit
+    # P1-3: progress_ring 0..100+ percentage scale documented
+    assert '0..100+` scale with `unit: "%"' in joined_explicit
+
+    # P1-4: auto mode prefers ONE Canvas and scopes viz_tools to actually present tools
+    blocks_auto, _, _, _ = build_turn_prompts(
+        tmp_path,
+        "Tạo dashboard tiến độ",
+        mounts={"personal": {"role": "personal", "write": True}},
+        tool_names=["list_tasks", "render_chart"],
+        has_reach=False,
+        read_only=False,
+        openui_mode="auto",
+    )
+    joined_auto = "\n".join(blocks_auto)
+    assert "Prefer ONE ```openui Canvas" in joined_auto
+    assert "ask_user clarification turns" in joined_auto
+    assert "render_kpi for 1-6 metric snapshots" not in joined_auto
+    assert "render_chart (" in joined_auto
+
+    # P1-1: non-interactive (scheduled) and structured_output suppress visual & 1-2 sentence compression rules
+    for kwargs in ({"interactive": False}, {"structured_output": True}):
+        blocks_ni, _, _, _ = build_turn_prompts(
+            tmp_path,
+            "Weekly summary report",
+            mounts={"personal": {"role": "personal", "write": True}},
+            tool_names=["list_tasks", "render_kpi", "render_chart"],
+            has_reach=False,
+            read_only=False,
+            openui_mode="off",
+            **kwargs,
+        )
+        joined_ni = "\n".join(blocks_ni)
+        assert "Visual component rules" not in joined_ni
+        assert "Interactive UI cards:" not in joined_ni
+
+    # P0-1: linear-time contains_openui_fence never hangs on adversarial "> " prefix chains
+    adversarial = "> " * 200 + "x\nopenui"
+    assert contains_openui_fence(adversarial) is False
+    assert contains_openui_fence('> > ```openui\n> > root = Canvas("Q", [])\n> > ```') is True
+
+    # P2-4: enum parity between openui_prompt and frontend library.tsx + history compaction
+    repo_root = AGENT_ROOT.parents[1]
+    ts_lib = repo_root / "clients" / "terminal" / "src" / "web" / "openui" / "library.tsx"
+    if ts_lib.is_file():
+        lib_src = ts_lib.read_text(encoding="utf-8")
+        assert 'z.enum(["text", "number", "badge"])' in lib_src
+        assert 'z.enum(["bar", "horizontal_bar", "line", "donut", "progress_ring"])' in lib_src
+        assert 'z.enum(["bar", "horizontal_bar", "stacked_bar", "line"])' in lib_src
+
+    compacted = compact_openui_for_history(
+        '```openui\nroot = Canvas("Q4", [r, m, t])\n'
+        'r = ChartBlock("progress_ring", [ChartPoint("API", 90)], "Goals", "%")\n'
+        'm = MultiChartBlock("stacked_bar", ["W1", "W2"], [ChartSeries("Done", [4, 6])], "Split")\n'
+        't = DataTable([TableColumn("s", "Status", null, "badge")], [{"s": "Done"}])\n```'
+    )
+    assert "```openui" not in compacted
+    assert "ChartBlock" in compacted
+    assert "MultiChartBlock" in compacted
+    assert "DataTable" in compacted
+
+

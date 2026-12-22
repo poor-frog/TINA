@@ -87,7 +87,7 @@ _VIZ_KPI_TONES = frozenset({"positive", "negative", "neutral", "warn"})
 _VIZ_TABLE_ALIGNS = frozenset({"left", "right", "center"})
 _VIZ_TABLE_KINDS = frozenset({"text", "number", "badge"})
 _VIZ_CELL_TONES = frozenset({"default", "accent", "info", "warn", "danger", "muted"})
-_VIZ_CHART_TYPES = frozenset({"bar", "horizontal_bar", "line", "donut"})
+_VIZ_CHART_TYPES = frozenset({"bar", "horizontal_bar", "stacked_bar", "line", "donut", "progress_ring"})
 _VIZ_CHART_TONES = frozenset({"mint", "sky", "indigo", "amber", "rose", "violet"})
 _VIZ_UNIT_POSITIONS = frozenset({"prefix", "suffix"})
 _VIZ_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
@@ -1001,7 +1001,8 @@ def _clean_viz_num(raw: Any) -> Optional[float]:
         return 0.0
     if val.is_integer():
         return float(int(val))
-    return round(val, 6)
+    rounded = round(val, 6)
+    return 0.0 if rounded == 0 else rounded
 
 
 def _unique_viz_col_key(
@@ -1179,16 +1180,18 @@ def _project_viz_chart(parsed: dict[str, Any], secrets: tuple[str, ...]) -> Opti
     chart_type = _clean_str(parsed.get("chart_type"), secrets, max_len=24).lower()
     raw_cats = parsed.get("categories")
     raw_series = parsed.get("series")
+    min_cats = 1 if chart_type == "progress_ring" else 2
+    max_cats = 5 if chart_type == "progress_ring" else 12
     if (
         not title
         or chart_type not in _VIZ_CHART_TYPES
         or not isinstance(raw_cats, list)
-        or not (2 <= len(raw_cats) <= 12)
+        or not (min_cats <= len(raw_cats) <= max_cats)
         or not isinstance(raw_series, list)
         or not (1 <= len(raw_series) <= 3)
     ):
         return None
-    if chart_type == "donut" and len(raw_series) != 1:
+    if chart_type in ("donut", "progress_ring") and len(raw_series) != 1:
         return None
 
     categories: list[str] = []
@@ -1217,6 +1220,8 @@ def _project_viz_chart(parsed: dict[str, Any], secrets: tuple[str, ...]) -> Opti
                 return None
             vals.append(cv)
         if chart_type == "donut" and (any(v < 0 for v in vals) or sum(vals) <= 0):
+            return None
+        if chart_type in ("stacked_bar", "progress_ring") and any(v < 0 for v in vals):
             return None
         s_out: dict[str, Any] = {"name": s_name, "values": vals}
         tn = _clean_str(s.get("tone"), secrets, max_len=16).lower()

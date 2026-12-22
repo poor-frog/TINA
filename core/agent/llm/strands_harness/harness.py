@@ -425,6 +425,7 @@ class StrandsWorkspaceHarness:
                 mcp_env=mcp_env,
                 mcp_tools=mcp_tools,
                 approval_handler=effective_approval_handler,
+                structured_output=(output_schema is not None),
                 secrets=cfg.secrets,
                 http_transport=self._http_transport,
             )
@@ -520,6 +521,8 @@ class StrandsWorkspaceHarness:
                 has_reach=router.has_reach,
                 read_only=router.read_only,
                 voice_sandbox=voice_sandbox,
+                interactive=router.is_interactive,
+                structured_output=(output_schema is not None),
                 openui_mode=openui_mode,
                 openui_allow_followup=not effective_initial_taint,
             )

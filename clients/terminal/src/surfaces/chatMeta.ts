@@ -257,7 +257,7 @@ export interface UiVizTablePayload {
   truncated?: boolean;
 }
 
-export type UiVizChartType = "bar" | "horizontal_bar" | "line" | "donut";
+export type UiVizChartType = "bar" | "horizontal_bar" | "stacked_bar" | "line" | "donut" | "progress_ring";
 export type UiVizChartTone = "mint" | "sky" | "indigo" | "amber" | "rose" | "violet";
 export type UiVizUnitPosition = "prefix" | "suffix";
 
@@ -1169,7 +1169,10 @@ export function sanitizeToolUiPayload(raw: unknown): ToolUiPayload | undefined {
   const VIZ_MAX_ABS = 1e12;
   const cleanVizNum = (val: unknown): number | undefined => {
     if (typeof val !== "number" || !Number.isFinite(val) || Math.abs(val) > VIZ_MAX_ABS) return undefined;
-    return val === 0 ? 0 : Math.round(val * 1e6) / 1e6;
+    if (val === 0) return 0;
+    if (Number.isInteger(val)) return val;
+    const rounded = Number(val.toFixed(6));
+    return rounded === 0 ? 0 : rounded;
   };
 
   if (r.kind === "viz_kpi") {
@@ -1289,21 +1292,30 @@ export function sanitizeToolUiPayload(raw: unknown): ToolUiPayload | undefined {
   if (r.kind === "viz_chart") {
     const title = cleanUiStr(r.title, 120);
     const chartType = cleanUiStr(r.chart_type, 24).toLowerCase() as UiVizChartType;
-    const validChartTypes = new Set<UiVizChartType>(["bar", "horizontal_bar", "line", "donut"]);
+    const validChartTypes = new Set<UiVizChartType>([
+      "bar",
+      "horizontal_bar",
+      "stacked_bar",
+      "line",
+      "donut",
+      "progress_ring",
+    ]);
     const validChartTones = new Set<UiVizChartTone>(["mint", "sky", "indigo", "amber", "rose", "violet"]);
+    const minCats = chartType === "progress_ring" ? 1 : 2;
+    const maxCats = chartType === "progress_ring" ? 5 : 12;
     if (
       !title ||
       !validChartTypes.has(chartType) ||
       !Array.isArray(r.categories) ||
-      r.categories.length < 2 ||
-      r.categories.length > 12 ||
+      r.categories.length < minCats ||
+      r.categories.length > maxCats ||
       !Array.isArray(r.series) ||
       r.series.length < 1 ||
       r.series.length > 3
     ) {
       return undefined;
     }
-    if (chartType === "donut" && r.series.length !== 1) return undefined;
+    if ((chartType === "donut" || chartType === "progress_ring") && r.series.length !== 1) return undefined;
     const categories: string[] = [];
     for (const c of r.categories) {
       const label = cleanUiStr(c, 32);
@@ -1329,6 +1341,8 @@ export function sanitizeToolUiPayload(raw: unknown): ToolUiPayload | undefined {
           sum += v;
         }
         if (sum <= 0) return undefined;
+      } else if (chartType === "stacked_bar" || chartType === "progress_ring") {
+        if (values.some((v) => v < 0)) return undefined;
       }
       const tone = cleanUiStr(se.tone, 16).toLowerCase() as UiVizChartTone;
       series.push({

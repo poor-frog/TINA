@@ -20,7 +20,7 @@ import type {
   UiVizKpiPayload,
 } from "../../surfaces/chatMeta";
 import { WebIcon } from "../Icons";
-import { ChartCard, KpiGridCard } from "../VizCards";
+import { ChartCard, KpiGridCard, parseSortableNumber } from "../VizCards";
 import { VALID_TASK_PRIORITIES, isSafeTaskPath, isValidIsoDate, resolveTaskWorkspaceTarget } from "../taskMutations";
 import {
   RoutineDraftFormView,
@@ -30,6 +30,7 @@ import {
   type TaskChecklistItemModel,
 } from "./OpenUiForms";
 import {
+  copyTextWithFallback,
   dataTableToCsv,
   isDestructiveFollowUpPrompt,
   safeCsvFilename,
@@ -351,15 +352,64 @@ const TableColumn = defineComponent({
     key: z.string(),
     label: z.string(),
     align: z.enum(["left", "right", "center"]).nullable().optional(),
+    kind: z.enum(["text", "number", "badge"]).nullable().optional(),
   }),
   component: () => null,
 });
 
-function parseSortableNum(raw: string): number | null {
-  const cleaned = raw.replace(/[,\s$€£¥₫%]/g, "").trim();
-  if (!cleaned || !/^[+-]?\d+(?:\.\d+)?$/.test(cleaned)) return null;
-  const n = Number(cleaned);
-  return Number.isFinite(n) ? n : null;
+type OpenUiTableColKind = "text" | "number" | "badge";
+type OpenUiBadgeTone = "accent" | "info" | "warn" | "danger" | "muted";
+
+const AUTO_FACET_COL_RE =
+  /^(?:status|state|priority|stage|category|type|severity|risk|trạng\s*thái|ưu\s*tiên|mức\s*độ|nhóm|loại)$/i;
+
+const BADGE_NEGATED_DANGER_RE =
+  /(?:^|[\s/_-])(?:unhealthy|không\s+đạt|thất\s+bại)(?=$|[\s/_-])/i;
+const BADGE_NEGATED_WARN_RE =
+  /(?:^|[\s/_-])(?:incomplete|not\s+done|not\s+completed?|unresolved|chưa\s+hoàn\s+thành|chưa\s+xong)(?=$|[\s/_-])/i;
+const BADGE_NEGATED_MUTED_RE = /(?:^|[\s/_-])(?:inactive|disabled|archived)(?=$|[\s/_-])/i;
+const BADGE_RELIEF_ACCENT_RE = /(?:^|[\s/_-])(?:unblocked|no\s+errors?)(?=$|[\s/_-])/i;
+const BADGE_RELIEF_INFO_RE = /(?:^|[\s/_-])(?:nâng\s+cao)(?=$|[\s/_-])/i;
+const BADGE_DANGER_RE =
+  /(?:^|[\s/_-])(?:urgent|critical|overdue|blocked|failed|fail|errors?|high|danger|quá\s+hạn|khẩn(?:\s+cấp)?|ưu\s+tiên\s+cao|cao|lỗi|bị\s+chặn|chặn)(?=$|[\s/_-])/i;
+const BADGE_WARN_RE =
+  /(?:^|[\s/_-])(?:warn(?:ing)?|medium|pending|in\s+review|review|at\s+risk|delayed|waiting|trung\s+bình|đang\s+chờ|chờ|cảnh\s+báo|rủi\s+ro)(?=$|[\s/_-])/i;
+const BADGE_ACCENT_RE =
+  /(?:^|[\s/_-])(?:done|completed?|passed|resolved|active|healthy|on\s+track|shipped|hoàn\s+thành|đã\s+xong|xong|đạt)(?=$|[\s/_-])/i;
+const BADGE_INFO_RE =
+  /(?:^|[\s/_-])(?:open|in\s+progress|to\s*do|planned|upcoming|info|scheduled|đang\s+mở|đang\s+làm|kế\s+hoạch)(?=$|[\s/_-])/i;
+
+function inferOpenUiBadgeTone(raw: string): OpenUiBadgeTone {
+  const s = raw.trim().toLowerCase();
+  if (!s) return "muted";
+  if (BADGE_NEGATED_DANGER_RE.test(s)) return "danger";
+  if (BADGE_NEGATED_WARN_RE.test(s)) return "warn";
+  if (BADGE_NEGATED_MUTED_RE.test(s)) return "muted";
+  if (BADGE_RELIEF_ACCENT_RE.test(s)) return "accent";
+  if (BADGE_RELIEF_INFO_RE.test(s)) return "info";
+  if (BADGE_DANGER_RE.test(s)) return "danger";
+  if (BADGE_WARN_RE.test(s)) return "warn";
+  if (BADGE_ACCENT_RE.test(s)) return "accent";
+  if (BADGE_INFO_RE.test(s)) return "info";
+  return "muted";
+}
+
+function escapeOpenUiMdCell(text: string): string {
+  return text.replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+}
+
+function dataTableToMarkdown(
+  columns: ReadonlyArray<{ key: string; label: string; align?: "left" | "right" | "center" }>,
+  rows: ReadonlyArray<Record<string, string>>,
+): string {
+  const header = `| ${columns.map((c) => escapeOpenUiMdCell(c.label)).join(" | ")} |`;
+  const sep = `| ${columns
+    .map((c) => (c.align === "right" ? "---:" : c.align === "center" ? ":---:" : "---"))
+    .join(" | ")} |`;
+  const body = rows.map(
+    (row) => `| ${columns.map((c) => escapeOpenUiMdCell(Object.hasOwn(row, c.key) ? row[c.key] : "")).join(" | ")} |`,
+  );
+  return [header, sep, ...body].join("\n");
 }
 
 function DataTableView({
@@ -370,36 +420,160 @@ function DataTableView({
   truncatedNote,
 }: {
   title?: string;
-  columns: Array<{ key: string; label: string; align?: "left" | "right" | "center" }>;
+  columns: Array<{ key: string; label: string; align?: "left" | "right" | "center"; kind?: OpenUiTableColKind }>;
   rows: Array<Record<string, string>>;
   searchable: boolean;
   truncatedNote?: string;
 }) {
   const [query, setQuery] = useState("");
+  const [activeFacet, setActiveFacet] = useState<string | null>(null);
   const [sortCol, setSortCol] = useState<string | null>(null);
   const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // Reset sort/filter state cleanly when columns change (e.g. branch switch or regenerated table)
-  const colSig = useMemo(() => columns.map((c) => c.key).join("\x00"), [columns]);
+  const colSig = useMemo(() => columns.map((c) => `${c.key}:${c.kind ?? ""}`).join("\x00"), [columns]);
   const prevColSigRef = useRef(colSig);
   useEffect(() => {
     if (prevColSigRef.current === colSig) return;
     prevColSigRef.current = colSig;
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
     setQuery("");
+    setActiveFacet(null);
     setSortCol(null);
     setSortDir("asc");
+    setCopied(false);
   }, [colSig]);
+
+  // BoardUI Data Table: scan explicit `kind="badge"` columns first, then fall back to non-first status/priority columns
+  const facetInfo = useMemo(() => {
+    if (rows.length < 2) return null;
+    const scanCandidates = [
+      ...columns.map((col, idx) => ({ col, idx, explicit: true })).filter((c) => c.col.kind === "badge"),
+      ...columns
+        .map((col, idx) => ({ col, idx, explicit: false }))
+        .filter(
+          (c) =>
+            c.idx > 0 &&
+            !c.col.kind &&
+            (AUTO_FACET_COL_RE.test(c.col.label.trim()) || AUTO_FACET_COL_RE.test(c.col.key.trim())),
+        ),
+    ];
+    for (const cand of scanCandidates) {
+      const counts = new Map<string, { key: string; label: string; count: number; tone: OpenUiBadgeTone }>();
+      let emptyCount = 0;
+      let tooLong = false;
+      for (const row of rows) {
+        const rawVal = (Object.hasOwn(row, cand.col.key) ? row[cand.col.key] : "").trim();
+        if (!rawVal) {
+          emptyCount += 1;
+          continue;
+        }
+        if (!cand.explicit && rawVal.length > 24) {
+          tooLong = true;
+          break;
+        }
+        const normKey = rawVal.toLowerCase();
+        const existing = counts.get(normKey);
+        if (existing) {
+          existing.count += 1;
+        } else {
+          counts.set(normKey, { key: normKey, label: rawVal, count: 1, tone: inferOpenUiBadgeTone(rawVal) });
+        }
+      }
+      if (tooLong) continue;
+      const totalGroups = counts.size + (emptyCount > 0 ? 1 : 0);
+      const maxGroups = cand.explicit ? 8 : 6;
+      if (counts.size >= 2 && totalGroups <= maxGroups) {
+        const options = Array.from(counts.values());
+        if (emptyCount > 0) {
+          options.push({ key: "__empty__", label: "(Empty)", count: emptyCount, tone: "muted" });
+        }
+        return {
+          colKey: cand.col.key,
+          label: cand.col.label,
+          options,
+        };
+      }
+    }
+    return null;
+  }, [columns, rows]);
+
+  // BoardUI Data Table: per-column positive scale for inline Bar-in-Cell backgrounds on `kind="number"` columns
+  const numericColMax = useMemo(() => {
+    const scaleByKey = new Map<string, number>();
+    for (const col of columns) {
+      if (col.kind !== "number" || col.align === "center") continue;
+      let maxVal = 0;
+      let minVal = Number.POSITIVE_INFINITY;
+      let positiveCount = 0;
+      let hasNegative = false;
+      let numericCount = 0;
+      let percentCount = 0;
+      for (const row of rows) {
+        const rawText = (Object.hasOwn(row, col.key) ? row[col.key] : "").trim();
+        const n = parseSortableNumber(rawText);
+        if (n === null) continue;
+        numericCount += 1;
+        if (rawText.endsWith("%")) percentCount += 1;
+        if (n < 0) {
+          hasNegative = true;
+          break;
+        }
+        if (n < minVal) minVal = n;
+        if (n > maxVal) maxVal = n;
+        if (n > 0) positiveCount += 1;
+      }
+      const isPercentScale = numericCount > 0 && percentCount === numericCount && maxVal <= 100;
+      if (!hasNegative && positiveCount >= 2 && maxVal > 0 && (minVal < maxVal || isPercentScale)) {
+        scaleByKey.set(col.key, isPercentScale ? 100 : maxVal);
+      }
+    }
+    return scaleByKey;
+  }, [columns, rows]);
+
+  // Render-safe facet selection: auto-clear if streaming/data updates drop the selected option
+  const effectiveFacet = useMemo(() => {
+    if (!facetInfo || activeFacet === null) return null;
+    return facetInfo.options.some((opt) => opt.key === activeFacet) ? activeFacet : null;
+  }, [activeFacet, facetInfo]);
+
+  useEffect(() => {
+    if (activeFacet !== effectiveFacet) {
+      setActiveFacet(effectiveFacet);
+    }
+  }, [activeFacet, effectiveFacet]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const base = q
-      ? rows.filter((row) =>
-          columns.some((c) => {
-            const cell = Object.hasOwn(row, c.key) ? row[c.key] : "";
-            return cell.toLowerCase().includes(q);
-          }),
-        )
-      : rows;
+    let base = rows;
+    if (facetInfo && effectiveFacet !== null) {
+      base = base.filter((row) => {
+        const cell = (Object.hasOwn(row, facetInfo.colKey) ? row[facetInfo.colKey] : "").trim().toLowerCase();
+        return effectiveFacet === "__empty__" ? cell === "" : cell === effectiveFacet;
+      });
+    }
+    if (q) {
+      base = base.filter((row) =>
+        columns.some((c) => {
+          const cell = Object.hasOwn(row, c.key) ? row[c.key] : "";
+          return cell.toLowerCase().includes(q);
+        }),
+      );
+    }
     if (!sortCol) return base;
     const colKey = sortCol;
     const dir = sortDir === "asc" ? 1 : -1;
@@ -411,14 +585,14 @@ function DataTableView({
       if (!va && !vb) return 0;
       if (!va) return 1;
       if (!vb) return -1;
-      const na = parseSortableNum(va);
-      const nb = parseSortableNum(vb);
+      const na = parseSortableNumber(va);
+      const nb = parseSortableNumber(vb);
       if (na !== null && nb !== null) return (na - nb) * dir;
       if (na !== null) return -1;
       if (nb !== null) return 1;
       return va.localeCompare(vb, undefined, { numeric: true, sensitivity: "base" }) * dir;
     });
-  }, [columns, query, rows, sortCol, sortDir]);
+  }, [columns, effectiveFacet, facetInfo, query, rows, sortCol, sortDir]);
 
   const toggleSort = (key: string) => {
     if (sortCol !== key) {
@@ -432,7 +606,20 @@ function DataTableView({
     }
   };
 
-  const emptyMessage = query.trim() ? "No matching rows." : "No rows.";
+  const emptyMessage = query.trim() || effectiveFacet !== null ? "No matching rows." : "No rows.";
+  const useStickyHead = filtered.length > 8;
+
+  const handleCopyMarkdown = async () => {
+    if (filtered.length === 0) return;
+    const ok = await copyTextWithFallback(dataTableToMarkdown(columns, filtered));
+    if (!ok) return;
+    setCopied(true);
+    if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => {
+      copyTimerRef.current = null;
+      setCopied(false);
+    }, 1800);
+  };
 
   const handleExportCsv = () => {
     if (
@@ -446,24 +633,70 @@ function DataTableView({
     const csv = dataTableToCsv(columns, filtered);
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = safeCsvFilename(title);
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    if (typeof window !== "undefined") {
-      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
-    } else {
-      URL.revokeObjectURL(url);
+    let a: HTMLAnchorElement | null = null;
+    try {
+      a = document.createElement("a");
+      a.href = url;
+      a.download = safeCsvFilename(title);
+      a.rel = "noopener";
+      document.body.appendChild(a);
+      a.click();
+    } catch {
+      /* ignore browser download refusal */
+    } finally {
+      a?.remove();
+      if (typeof window !== "undefined") {
+        window.setTimeout(() => {
+          try {
+            URL.revokeObjectURL(url);
+          } catch {
+            /* ignore */
+          }
+        }, 1500);
+      } else {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          /* ignore */
+        }
+      }
     }
   };
 
+  const facetDotCls = (tone: OpenUiBadgeTone) =>
+    tone === "accent"
+      ? styles.tableFacetDotAccent
+      : tone === "info"
+        ? styles.tableFacetDotInfo
+        : tone === "warn"
+          ? styles.tableFacetDotWarn
+          : tone === "danger"
+            ? styles.tableFacetDotDanger
+            : styles.tableFacetDotMuted;
+
+  const badgeToneCls = (tone: OpenUiBadgeTone) =>
+    tone === "accent"
+      ? styles.tableBadgeAccent
+      : tone === "info"
+        ? styles.tableBadgeInfo
+        : tone === "warn"
+          ? styles.tableBadgeWarn
+          : tone === "danger"
+            ? styles.tableBadgeDanger
+            : styles.tableBadgeMuted;
+
   return (
     <div className={styles.tableBox} data-testid="openui-data-table">
-      {(title || searchable || filtered.length > 0) && (
+      {(title || searchable || rows.length > 0) && (
         <div className={styles.tableBar}>
-          <span className={styles.tableTitle}>{title || "Table"}</span>
+          <span className={styles.tableTitleGroup}>
+            <span className={styles.tableTitle}>{title || "Table"}</span>
+            {rows.length > 0 && (
+              <span className={styles.tableCountBadge}>
+                {effectiveFacet !== null || query.trim() ? `${filtered.length}/${rows.length}` : String(rows.length)}
+              </span>
+            )}
+          </span>
           <div className={styles.tableBarActions}>
             {searchable && (
               <label className={styles.tableSearch}>
@@ -478,22 +711,70 @@ function DataTableView({
                 />
               </label>
             )}
-            {filtered.length > 0 && (
-              <button
-                type="button"
-                className={styles.toolIconBtn}
-                aria-label={`Export ${title || "table"} as CSV`}
-                title="Export CSV"
-                onClick={handleExportCsv}
-              >
-                <WebIcon name="download" size={11} />
-                <span>CSV</span>
-              </button>
+            {rows.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  className={styles.toolIconBtn}
+                  aria-label={`Export ${title || "table"} as CSV`}
+                  title="Export CSV"
+                  disabled={filtered.length === 0}
+                  onClick={handleExportCsv}
+                >
+                  <WebIcon name="download" size={11} />
+                  <span>CSV</span>
+                </button>
+                <button
+                  type="button"
+                  className={styles.toolIconBtn}
+                  aria-label={`Copy ${title || "table"} as Markdown`}
+                  title="Copy Markdown"
+                  disabled={filtered.length === 0}
+                  onClick={() => void handleCopyMarkdown()}
+                >
+                  <WebIcon name={copied ? "check" : "copy"} size={11} />
+                  <span>{copied ? "Copied" : "Copy"}</span>
+                </button>
+              </>
             )}
           </div>
         </div>
       )}
-      <div className={styles.tableScroll}>
+      {facetInfo && (
+        <div
+          className={styles.tableFacetBar}
+          role="group"
+          aria-label={`Filter ${title || "table"} by ${facetInfo.label}`}
+        >
+          <span className={styles.tableFacetLabel}>{facetInfo.label}:</span>
+          <button
+            type="button"
+            className={`${styles.tableFacetPill} ${effectiveFacet === null ? styles.tableFacetPillActive : ""}`}
+            aria-pressed={effectiveFacet === null}
+            onClick={() => setActiveFacet(null)}
+          >
+            <span>All</span>
+            <span className={styles.tableFacetCount}>{rows.length}</span>
+          </button>
+          {facetInfo.options.map((opt) => {
+            const selected = effectiveFacet === opt.key;
+            return (
+              <button
+                key={opt.key}
+                type="button"
+                className={`${styles.tableFacetPill} ${selected ? styles.tableFacetPillActive : ""}`}
+                aria-pressed={selected}
+                onClick={() => setActiveFacet((cur) => (cur === opt.key ? null : opt.key))}
+              >
+                <span className={`${styles.tableFacetDot} ${facetDotCls(opt.tone)}`} aria-hidden="true" />
+                <span>{opt.label}</span>
+                <span className={styles.tableFacetCount}>{opt.count}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+      <div className={`${styles.tableScroll} ${useStickyHead ? styles.tableScrollSticky : ""}`}>
         <table className={styles.table}>
           <thead>
             <tr>
@@ -534,11 +815,43 @@ function DataTableView({
             ) : (
               filtered.map((row, rIdx) => (
                 <tr key={rIdx}>
-                  {columns.map((col) => (
-                    <td key={col.key} style={{ textAlign: col.align ?? "left" }}>
-                      {Object.hasOwn(row, col.key) ? row[col.key] : ""}
-                    </td>
-                  ))}
+                  {columns.map((col) => {
+                    const cellText = Object.hasOwn(row, col.key) ? row[col.key] : "";
+                    const colScale = numericColMax.get(col.key);
+                    const numVal = colScale ? parseSortableNumber(cellText) : null;
+                    const barPct =
+                      colScale && numVal !== null && numVal > 0
+                        ? Math.min(100, Math.max(4, (numVal / colScale) * 100))
+                        : 0;
+                    const isBadge = col.kind === "badge" || facetInfo?.colKey === col.key;
+                    return (
+                      <td
+                        key={col.key}
+                        className={col.kind === "number" ? styles.tableNumCell : undefined}
+                        style={{ textAlign: col.align ?? "left" }}
+                      >
+                        {barPct > 0 ? (
+                          <div
+                            className={`${styles.tableNumBarWrap} ${col.align === "right" ? styles.tableNumBarWrapRight : ""}`}
+                          >
+                            <span className={styles.tableNumBarTrack} aria-hidden="true">
+                              <span
+                                className={`${styles.tableNumBarFill} ${col.align !== "right" ? styles.tableNumBarFillLeft : ""}`}
+                                style={{ width: `${barPct.toFixed(1)}%` }}
+                              />
+                            </span>
+                            <span className={styles.tableNumBarVal}>{cellText}</span>
+                          </div>
+                        ) : isBadge && cellText.trim() ? (
+                          <span className={`${styles.tableBadge} ${badgeToneCls(inferOpenUiBadgeTone(cellText))}`}>
+                            {cellText}
+                          </span>
+                        ) : (
+                          cellText
+                        )}
+                      </td>
+                    );
+                  })}
                 </tr>
               ))
             )}
@@ -566,7 +879,7 @@ const DataTable = defineComponent({
     const allCols = Array.isArray(props.columns) ? props.columns : [];
     const colsTruncated = allCols.length > MAX_TABLE_COLS;
     const rawCols = allCols.slice(0, MAX_TABLE_COLS);
-    const columns: Array<{ key: string; label: string; align?: "left" | "right" | "center" }> = [];
+    const columns: Array<{ key: string; label: string; align?: "left" | "right" | "center"; kind?: OpenUiTableColKind }> = [];
     const seen = new Set<string>();
     for (let i = 0; i < rawCols.length; i += 1) {
       const p = (rawCols[i]?.props ?? {}) as Record<string, unknown>;
@@ -577,7 +890,9 @@ const DataTable = defineComponent({
       const label = safeText(p.label, 48).trim() || rawKey;
       const align =
         p.align === "left" || p.align === "right" || p.align === "center" ? p.align : undefined;
-      columns.push({ key: rawKey, label, align });
+      const kind =
+        p.kind === "text" || p.kind === "number" || p.kind === "badge" ? p.kind : undefined;
+      columns.push({ key: rawKey, label, align, kind });
     }
     if (columns.length === 0) return null;
 
@@ -627,9 +942,9 @@ const VALID_CHART_TONES = new Set<UiVizChartTone>(["mint", "sky", "indigo", "amb
 
 const ChartBlock = defineComponent({
   name: "ChartBlock",
-  description: "Bar, horizontal bar, line, or donut chart reusing TINA's SVG ChartCard.",
+  description: "Bar, horizontal bar, line, donut, or progress ring chart reusing TINA's SVG ChartCard.",
   props: z.object({
-    kind: z.enum(["bar", "horizontal_bar", "line", "donut"]),
+    kind: z.enum(["bar", "horizontal_bar", "line", "donut", "progress_ring"]),
     series: z.array(ChartPoint.ref),
     title: z.string().nullable().optional(),
     unit: z.string().nullable().optional(),
@@ -657,16 +972,22 @@ const ChartBlock = defineComponent({
     }
     if (categories.length === 0) return null;
 
-    // Donut requires all values >= 0 and positive sum; degrade gracefully to horizontal_bar otherwise.
-    let chartType = props.kind;
+    // Donut & progress_ring require non-negative values; degrade gracefully to horizontal_bar otherwise.
+    let chartType: UiVizChartPayload["chart_type"] = props.kind;
     if (chartType === "donut") {
       const validDonut = values.every((v) => v >= 0) && values.some((v) => v > 0);
       if (!validDonut) chartType = "horizontal_bar";
+    } else if (chartType === "progress_ring") {
+      if (!values.every((v) => v >= 0)) chartType = "horizontal_bar";
     }
     // Single-point line has no segment; render as horizontal_bar for clean readability.
     if (chartType === "line" && categories.length === 1) {
       chartType = "horizontal_bar";
     }
+
+    const finalCategories = chartType === "progress_ring" ? categories.slice(0, 5) : categories;
+    const finalValues = chartType === "progress_ring" ? values.slice(0, 5) : values;
+    const finalTones = chartType === "progress_ring" ? pointTones.slice(0, 5) : pointTones;
 
     const title = safeText(props.title, 120).trim() || "Chart";
     const unit = safeText(props.unit, 16).trim() || undefined;
@@ -677,12 +998,12 @@ const ChartBlock = defineComponent({
       version: 1,
       chart_type: chartType,
       title,
-      categories,
-      series: [{ name: "Value", values, ...(primaryTone ? { tone: primaryTone } : {}) }],
+      categories: finalCategories,
+      series: [{ name: "Value", values: finalValues, ...(primaryTone ? { tone: primaryTone } : {}) }],
       ...(unit ? { unit } : {}),
       ...(unitPos ? { unit_position: unitPos } : {}),
     };
-    return <ChartCard payload={payload} embedded pointTones={pointTones} />;
+    return <ChartCard payload={payload} embedded pointTones={finalTones} />;
   },
 });
 
@@ -1115,9 +1436,9 @@ const ChartSeries = defineComponent({
 
 const MultiChartBlock = defineComponent({
   name: "MultiChartBlock",
-  description: "Multi-series grouped bar, horizontal bar, or line chart reusing TINA's SVG ChartCard.",
+  description: "Multi-series grouped bar, horizontal bar, stacked bar, or line chart reusing TINA's SVG ChartCard.",
   props: z.object({
-    kind: z.enum(["bar", "horizontal_bar", "line"]),
+    kind: z.enum(["bar", "horizontal_bar", "stacked_bar", "line"]),
     categories: z.array(z.string()),
     series: z.array(ChartSeries.ref),
     title: z.string().nullable().optional(),
@@ -1159,7 +1480,11 @@ const MultiChartBlock = defineComponent({
     }
     if (series.length === 0) return null;
 
-    const chartType = props.kind === "line" && categories.length === 1 ? "horizontal_bar" : props.kind;
+    let chartType: UiVizChartPayload["chart_type"] =
+      props.kind === "line" && categories.length === 1 ? "horizontal_bar" : props.kind;
+    if (chartType === "stacked_bar" && series.some((s) => s.values.some((v) => v < 0))) {
+      chartType = "bar";
+    }
     const title = safeText(props.title, 120).trim() || "Comparison Chart";
     const unit = safeText(props.unit, 16).trim() || undefined;
     const unitPos =

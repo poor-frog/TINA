@@ -181,6 +181,8 @@ def build_turn_prompts(
     has_reach: bool,
     read_only: bool,
     voice_sandbox: bool = False,
+    interactive: bool = True,
+    structured_output: bool = False,
     openui_mode: OpenUiMode = "off",
     openui_allow_followup: bool = True,
 ) -> tuple[list[str], str, str, bool]:
@@ -291,20 +293,45 @@ def build_turn_prompts(
                 "Never write raw HTML <button>, <br>, or fake TINA.open_ui(...) calls in prose — TINA renders interactive cards and Open buttons automatically."
             )
         viz_tools = sorted({"render_kpi", "render_table", "render_chart"} & tool_set)
-        if viz_tools:
-            if openui_mode != "off":
+        if viz_tools and interactive and not structured_output:
+            viz_parts: list[str] = []
+            if "render_kpi" in viz_tools:
+                viz_parts.append("render_kpi for 1-6 metric snapshots")
+            if "render_table" in viz_tools:
+                viz_parts.append(
+                    "render_table for structured side-by-side comparisons "
+                    "(mark status/priority columns with kind='badge' and numeric columns with kind='number')"
+                )
+            if "render_chart" in viz_tools:
+                viz_parts.append(
+                    "render_chart (bar/horizontal_bar for comparisons, stacked_bar for non-negative multi-status breakdowns "
+                    "like Done/Open/Overdue, line for trends over time, donut for share proportions, and progress_ring for "
+                    "1-5 percentage completion/goal rings on a 0..100+ scale with unit='%'; use horizontal_bar/bar for raw value/max counts)"
+                )
+            viz_usage = "; ".join(viz_parts)
+            viz_guard = (
+                "Always ground every figure in real tool/workspace data (never invent figures), and skip visual cards "
+                "on simple conversational replies, ask_user clarification turns, qualitative-only recaps/comparisons, "
+                "or when real data has fewer than 2 numeric data points (except progress_ring)."
+            )
+            if openui_mode == "explicit":
                 core_rules.append(
-                    f"Visual component rules ({', '.join(viz_tools)}): When emitting a ```openui block on this turn, "
+                    f"Visual component rules ({', '.join(viz_tools)}): Because the user requested a ```openui Canvas on this turn, "
                     "do NOT also call render_kpi, render_table, or render_chart for the same data — compose KpiRow, "
-                    "DataTable, and ChartBlock directly inside the single Canvas to avoid duplicate cards. "
-                    "Call render_* tools only when replying WITHOUT a ```openui block, and always ground every figure in real tool/workspace data."
+                    "DataTable, ChartBlock, and MultiChartBlock directly inside the single Canvas to avoid duplicate cards."
+                )
+            elif openui_mode == "auto":
+                core_rules.append(
+                    f"Visual component rules ({', '.join(viz_tools)}): Prefer ONE ```openui Canvas for multi-section "
+                    "dashboards/checklists/forms and do NOT also call render_kpi, render_table, or render_chart for the same data. "
+                    f"Only when replying WITHOUT a ```openui block for a compact single-widget answer, use {viz_usage}. {viz_guard}"
                 )
             else:
                 core_rules.append(
-                    f"Visual component rules ({', '.join(viz_tools)}): Use render_kpi for 1-6 metric snapshots/dashboards, "
-                    "render_table for structured side-by-side comparisons, and render_chart (bar/horizontal_bar/line/donut) "
-                    "for counts, distributions, or trends. Always ground numbers in real tool/workspace data (never invent figures), "
-                    "and skip visual cards for simple conversational replies."
+                    f"Visual component rules ({', '.join(viz_tools)}): Proactively render visual cards whenever the user asks "
+                    "for a quantitative summary, report, overview, comparison, workload breakdown, progress check, or trend "
+                    "(e.g. báo cáo, tổng hợp, so sánh, phân bổ, tiến độ, thống kê) — without waiting for the user to name any tool: "
+                    f"use {viz_usage}. {viz_guard}"
                 )
         if "ask_user" in tool_set:
             core_rules.append(
@@ -338,7 +365,7 @@ def build_turn_prompts(
             }
             & tool_set
         )
-        if genui_tools:
+        if genui_tools and interactive and not structured_output:
             core_rules.append(
                 "Interactive UI cards: TINA automatically renders clickable UI cards below your reply for "
                 f"{', '.join(genui_tools)}. After calling these tools, reply with a concise 1-2 sentence takeaway "

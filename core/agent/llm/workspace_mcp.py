@@ -287,11 +287,15 @@ def workspace_mcp_instructions(
     read_only: bool,
 ) -> str:
     """Concise guidance telling a CLI harness to use tina-workspace MCP instead of shell tools."""
+    is_interactive = os.environ.get("TINA_UNIT_TRIGGER", "message") == "message"
+    effective_tools = [
+        t for t in tools if is_interactive or (t not in _UI_TOOLS and t not in _HITL_TOOLS)
+    ]
     mount_summary = ", ".join(
         f"'{slug}' ({m.get('role')}, {'writable' if m.get('write') else 'read-only'})"
         for slug, m in mounts.items()
     )
-    tool_list = ", ".join(tools)
+    tool_list = ", ".join(effective_tools)
     mode_note = (
         "This turn is read-only; do not attempt to modify files."
         if read_only
@@ -303,13 +307,13 @@ def workspace_mcp_instructions(
             "must start with YAML frontmatter containing type, id, and title."
         )
     )
-    has_meetings = bool(set(tools) & _MEETING_TOOLS)
+    has_meetings = bool(set(effective_tools) & _MEETING_TOOLS)
     meeting_note = (
         " Use list_meetings, get_meeting_summary, search_transcript, and get_transcript_window to inspect live/recent meetings and transcripts "
         "(always quote meeting times using local_date/local_time/local_end_time in the user's timezone, never raw UTC ISO strings)"
         + (
             " (and sync_meeting_tasks to materialize action items into kg/entities/task/; pass dry_run=true to preview candidates before saving)."
-            if (not read_only and "sync_meeting_tasks" in tools)
+            if (not read_only and "sync_meeting_tasks" in effective_tools)
             else "."
         )
         if has_meetings
@@ -326,18 +330,20 @@ def workspace_mcp_instructions(
     ui_note = (
         " Use open_ui only when the user explicitly asks to open or jump to a meeting, workspace document, or view; "
         "it displays a click-to-open button and never navigates automatically. Never write raw HTML (<button>, <br>, onclick) or fake TINA.open_ui(...) in Markdown replies."
-        if "open_ui" in tools
+        if "open_ui" in effective_tools
         else ""
     )
-    viz_present = sorted(_VIZ_TOOLS & set(tools))
+    viz_present = sorted(_VIZ_TOOLS & set(effective_tools))
     viz_note = (
-        f" Use {', '.join(viz_present)} when the user asks for KPI dashboards, structured comparisons, or data charts grounded in real tool/workspace numbers (never invent numbers)."
+        f" Proactively use {', '.join(viz_present)} on quantitative reports, comparisons, breakdowns, or progress checks "
+        "(render_table supports kind='badge'|'number'; render_chart supports bar, horizontal_bar, stacked_bar, line, donut, "
+        "and progress_ring for 1-5 percentage 0..100+ rings with unit='%') grounded in real tool/workspace numbers — never invent figures."
         if viz_present
         else ""
     )
     hitl_note = (
         " Use ask_user only when blocked by a genuine 2-5 option ambiguity (workspace, format, scope); after calling it, stop and wait for the user's choice."
-        if "ask_user" in tools
+        if "ask_user" in effective_tools
         else ""
     )
     genui_present = sorted(
@@ -363,13 +369,13 @@ def workspace_mcp_instructions(
             "render_chart",
             "ask_user",
         }
-        & set(tools)
+        & set(effective_tools)
     )
     genui_note = (
         "\nInteractive UI cards: TINA renders clickable cards below your reply for "
         f"{', '.join(genui_present)}. After calling them, reply with a concise 1-2 sentence takeaway "
         "instead of repeating every item verbatim unless the user asks for a full Markdown list or table."
-        if genui_present
+        if genui_present and is_interactive
         else ""
     )
     return (
@@ -547,7 +553,6 @@ def handle(
             raise ValueError("Workspace read access is not granted.")
         params = message.get("params") or {}
         return _read_resource(mounts, params.get("uri"))
-    ui_trusted = os.environ.get("TINA_UNIT_TRIGGER", "message") in {"message", "scheduled"}
     is_interactive = os.environ.get("TINA_UNIT_TRIGGER", "message") == "message"
     if method == "tools/list":
         return {
@@ -560,7 +565,7 @@ def handle(
                 }
                 for name, spec in TOOLS.items()
                 if name in allowed_set
-                and (ui_trusted or name not in _UI_TOOLS)
+                and (is_interactive or name not in _UI_TOOLS)
                 and (is_interactive or name not in _HITL_TOOLS)
             ]
         }
@@ -573,8 +578,8 @@ def handle(
         if name not in allowed_set or not isinstance(args, dict):
             raise ValueError("Unknown workspace tool or invalid arguments.")
         cleaned_args = {k: v for k, v in args.items() if v is not None}
-        if name in _UI_TOOLS and not ui_trusted:
-            return _error_response("UI shortcut and visual component tools are disabled on untrusted triggers.")
+        if name in _UI_TOOLS and not is_interactive:
+            return _error_response("UI shortcut and visual component tools are available only on interactive user turns.")
         if name in _HITL_TOOLS:
             if not is_interactive:
                 return _error_response("Interactive clarification tools are available only on interactive user turns.")

@@ -1089,21 +1089,21 @@ function serializeOpenUiBodyToMarkdown(body: string): string {
         return;
       }
       case "ChartBlock": {
+        const kind = astStr(resolve(args[0])).toLowerCase();
         const title = astStr(resolve(args[2]));
         const unit = astStr(resolve(args[3]));
         const unitPos = astStr(resolve(args[4]));
+        const fmtVal = (n: number) =>
+          !unit ? String(n) : unitPos === "prefix" ? `${unit}${n}` : unit === "%" ? `${n}%` : `${n} ${unit}`;
+        const maxPts = kind === "progress_ring" ? 5 : 12;
         const items: string[] = [];
         for (const pt of resolveArray(args[1])) {
+          if (items.length >= maxPts) break;
           if (!isAstCall(pt) || pt.name !== "ChartPoint") continue;
           const label = astStr(resolve(pt.args[0]));
           const num = astFiniteNum(resolve(pt.args[1]));
           if (label && num !== null) {
-            const formatted = unit
-              ? unitPos === "prefix"
-                ? `${unit}${num}`
-                : `${num}${unit}`
-              : String(num);
-            items.push(`- ${label}: ${formatted}`);
+            items.push(`- ${label}: ${fmtVal(num)}`);
           }
         }
         if (items.length > 0) {
@@ -1113,34 +1113,55 @@ function serializeOpenUiBodyToMarkdown(body: string): string {
         return;
       }
       case "MultiChartBlock": {
-        const cats = resolveArray(args[1])
-          .map((c) => astStr(c))
-          .filter(Boolean);
+        const kind = astStr(resolve(args[0])).toLowerCase();
+        const rawCats = resolveArray(args[1]).slice(0, 12);
+        const keptCats: Array<{ origIdx: number; label: string }> = [];
+        for (let cIdx = 0; cIdx < rawCats.length; cIdx += 1) {
+          const label = astScalarStr(rawCats[cIdx]);
+          if (label) keptCats.push({ origIdx: cIdx, label });
+        }
         const title = astStr(resolve(args[3]));
         const unit = astStr(resolve(args[4]));
         const unitPos = astStr(resolve(args[5]));
         const fmtVal = (n: number) =>
-          unit ? (unitPos === "prefix" ? `${unit}${n}` : `${n}${unit}`) : String(n);
-        const seriesList: Array<{ name: string; vals: string[] }> = [];
-        for (const ser of resolveArray(args[2])) {
+          !unit ? String(n) : unitPos === "prefix" ? `${unit}${n}` : unit === "%" ? `${n}%` : `${n} ${unit}`;
+        const seriesList: Array<{ name: string; vals: string[]; nums: Array<number | null> }> = [];
+        for (const ser of resolveArray(args[2]).slice(0, 4)) {
           if (!isAstCall(ser) || ser.name !== "ChartSeries") continue;
           const sName = astStr(resolve(ser.args[0]));
           const rawVals = resolveArray(ser.args[1]);
           if (!sName || rawVals.length === 0) continue;
-          const vals = rawVals.map((v) => {
-            const num = astFiniteNum(v);
-            return num !== null ? fmtVal(num) : astScalarStr(v);
-          });
-          seriesList.push({ name: sName, vals });
+          const indices = keptCats.length > 0 ? keptCats.map((c) => c.origIdx) : rawVals.map((_, idx) => idx);
+          const vals: string[] = [];
+          const nums: Array<number | null> = [];
+          for (const idx of indices) {
+            const rawV = rawVals[idx];
+            const num = astFiniteNum(rawV);
+            nums.push(num);
+            vals.push(num !== null ? fmtVal(num) : astScalarStr(rawV));
+          }
+          seriesList.push({ name: sName, vals, nums });
         }
         if (seriesList.length > 0) {
           if (title) out.push(`#### ${title}`);
-          if (cats.length > 0) {
-            const header = `| Series | ${cats.map(escCell).join(" | ")} |`;
-            const sep = `| --- | ${cats.map(() => "---").join(" | ")} |`;
+          if (keptCats.length > 0) {
+            const header = `| Series | ${keptCats.map((c) => escCell(c.label)).join(" | ")} |`;
+            const sep = `| --- | ${keptCats.map(() => "---").join(" | ")} |`;
             const rows = seriesList.map(
-              (s) => `| ${escCell(s.name)} | ${cats.map((_, idx) => escCell(s.vals[idx] ?? "")).join(" | ")} |`,
+              (s) => `| ${escCell(s.name)} | ${keptCats.map((_, idx) => escCell(s.vals[idx] ?? "")).join(" | ")} |`,
             );
+            const includeStackedTotal =
+              kind === "stacked_bar" &&
+              seriesList.length > 1 &&
+              seriesList.every((s) => s.nums.every((n) => n === null || n >= 0));
+            if (includeStackedTotal) {
+              const totals = keptCats.map((_, idx) => {
+                const sum = seriesList.reduce((acc, s) => acc + Math.max(0, s.nums[idx] ?? 0), 0);
+                const cleanSum = Number(sum.toFixed(6));
+                return escCell(fmtVal(cleanSum === 0 ? 0 : cleanSum));
+              });
+              rows.push(`| **Total** | ${totals.join(" | ")} |`);
+            }
             out.push([header, sep, ...rows].join("\n"));
           } else {
             out.push(seriesList.map((s) => `- **${s.name}:** ${s.vals.join(", ")}`).join("\n"));
@@ -1341,10 +1362,94 @@ function serializeOpenUiBodyToMarkdown(body: string): string {
   return out.join("\n\n").trim();
 }
 
-const MD_OPENUI_FENCE_OPEN_RE =
-  /^((?:[ \t]*>[ \t]?|[ \t]*(?:[-*+]|\d+[.)])[ \t]+)*)[ \t]{0,3}(`{3,}|~{3,})([^\r\n]*)$/;
-const MD_OPENUI_FENCE_CLOSE_RE =
-  /^(?:[ \t]*>[ \t]?|[ \t]*(?:[-*+]|\d+[.)])[ \t]+)*[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/;
+const SIMPLE_FENCE_OPEN_RE = /^[ \t]{0,3}(`{3,}|~{3,})([^\r\n]*)$/;
+const SIMPLE_FENCE_CLOSE_RE = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/;
+
+/** Linear-time O(n) CommonMark blockquote/list prefix stripper (zero catastrophic backtracking). */
+function stripMdContainerPrefix(line: string): { rest: string; hasBlockquote: boolean } {
+  const n = line.length;
+  let pos = 0;
+  let hasBlockquote = false;
+  while (pos < n) {
+    let ws = pos;
+    while (ws < n && (line[ws] === " " || line[ws] === "\t")) ws += 1;
+    if (ws >= n) break;
+    const ch = line[ws];
+    if (ch === ">") {
+      hasBlockquote = true;
+      pos = ws + 1;
+      if (pos < n && (line[pos] === " " || line[pos] === "\t")) pos += 1;
+      continue;
+    }
+    if ((ch === "-" || ch === "*" || ch === "+") && ws + 1 < n && (line[ws + 1] === " " || line[ws + 1] === "\t")) {
+      pos = ws + 2;
+      while (pos < n && (line[pos] === " " || line[pos] === "\t")) pos += 1;
+      continue;
+    }
+    if (ch >= "0" && ch <= "9") {
+      let d = ws + 1;
+      while (d < n && line[d] >= "0" && line[d] <= "9") d += 1;
+      if (
+        d < n &&
+        (line[d] === "." || line[d] === ")") &&
+        d + 1 < n &&
+        (line[d + 1] === " " || line[d + 1] === "\t")
+      ) {
+        pos = d + 2;
+        while (pos < n && (line[pos] === " " || line[pos] === "\t")) pos += 1;
+        continue;
+      }
+    }
+    break;
+  }
+  return { rest: line.slice(pos), hasBlockquote };
+}
+
+function stripLeadingBlockquotes(line: string): string {
+  const n = line.length;
+  let pos = 0;
+  while (pos < n) {
+    let ws = pos;
+    while (ws < n && (line[ws] === " " || line[ws] === "\t")) ws += 1;
+    if (ws < n && line[ws] === ">") {
+      pos = ws + 1;
+      if (pos < n && (line[pos] === " " || line[pos] === "\t")) pos += 1;
+      continue;
+    }
+    break;
+  }
+  return line.slice(pos);
+}
+
+/** Shared clipboard helper with `document.execCommand("copy")` fallback for non-HTTPS LAN origins. */
+export async function copyTextWithFallback(text: string): Promise<boolean> {
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      /* fall through to execCommand fallback */
+    }
+  }
+  if (typeof document !== "undefined" && typeof document.execCommand === "function") {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.top = "-9999px";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      return document.execCommand("copy");
+    } catch {
+      return false;
+    } finally {
+      document.body.removeChild(ta);
+    }
+  }
+  return false;
+}
 
 /** Convert any fenced ```openui / ~~~openui blocks in a reply (including blockquote/list nested fences)
  *  into clean GFM Markdown for Copy, Share, Save to Knowledge, note title inference, and Checkpoint excerpts. */
@@ -1356,24 +1461,24 @@ export function openuiToMarkdown(raw: string): string {
   let changed = false;
 
   while (i < srcLines.length) {
-    const m = MD_OPENUI_FENCE_OPEN_RE.exec(srcLines[i]);
+    const { rest, hasBlockquote } = stripMdContainerPrefix(srcLines[i]);
+    const m = SIMPLE_FENCE_OPEN_RE.exec(rest);
     if (m) {
-      const containerPrefix = m[1] ?? "";
-      const ch = m[2][0];
-      const len = m[2].length;
-      const info = m[3] ?? "";
+      const ch = m[1][0];
+      const len = m[1].length;
+      const info = m[2] ?? "";
       const lang = info.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
       if (!(ch === "`" && info.includes("`")) && OPENUI_FENCE_LANGS.has(lang)) {
-        const hasBlockquote = containerPrefix.includes(">");
         i += 1;
         const bodyLines: string[] = [];
         while (i < srcLines.length) {
-          const cm = MD_OPENUI_FENCE_CLOSE_RE.exec(srcLines[i]);
+          const closeStripped = stripMdContainerPrefix(srcLines[i]).rest;
+          const cm = SIMPLE_FENCE_CLOSE_RE.exec(closeStripped);
           if (cm && cm[1][0] === ch && cm[1].length >= len) {
             i += 1;
             break;
           }
-          bodyLines.push(hasBlockquote ? srcLines[i].replace(/^(?:[ \t]*>[ \t]?)+/, "") : srcLines[i]);
+          bodyLines.push(hasBlockquote ? stripLeadingBlockquotes(srcLines[i]) : srcLines[i]);
           i += 1;
         }
         const rendered = serializeOpenUiBodyToMarkdown(bodyLines.join("\n"));

@@ -1829,6 +1829,287 @@ def test_phase5_review_hardening_regressions(tmp_path: Path, monkeypatch):
     assert seen_handlers == [None]
 
 
+def test_viz_chart_stacked_bar_and_progress_ring_validation_and_projection():
+    """Gói 2: backend validation, secret redaction, JSONL reload, and summary for stacked_bar & progress_ring."""
+    from control_plane.workspace_reader import _summarize_history_tool_result
+    from llm.utility_tools import execute_utility_tool, utility_tool_input_schema
+
+    schema = utility_tool_input_schema("render_chart")
+    enum_vals = schema["properties"]["chart_type"]["enum"]
+    assert "stacked_bar" in enum_vals
+    assert "progress_ring" in enum_vals
+
+    # 1. stacked_bar valid (multi-series non-negative incl. zeros)
+    secret = "sk_stack_secret_888"
+    sb_raw = execute_utility_tool(
+        "render_chart",
+        {
+            "title": f"Weekly Tasks ({secret})",
+            "chart_type": "stacked_bar",
+            "categories": ["W1", "W2", "W3"],
+            "series": [
+                {"name": "Done", "values": [8, 12, 10], "tone": "mint"},
+                {"name": "Open", "values": [4, 2, 5], "tone": "sky"},
+                {"name": "Overdue", "values": [0, 1, 0], "tone": "rose"},
+            ],
+            "unit": "tasks",
+        },
+    )
+    sb_proj = project_tool_ui_data("render_chart", sb_raw, secrets=(secret,))
+    assert sb_proj is not None
+    assert sb_proj["chart_type"] == "stacked_bar"
+    assert secret not in sb_proj["title"]
+    assert sanitize_stored_ui_data("render_chart", sb_proj, secrets=(secret,)) == sb_proj
+    assert _summarize_history_tool_result(json.dumps(sb_raw), tool_name="render_chart") == "rendered stacked bar chart"
+
+    # stacked_bar rejects negative values
+    with pytest.raises(ValueError, match="non-negative"):
+        execute_utility_tool(
+            "render_chart",
+            {
+                "title": "Bad Stack",
+                "chart_type": "stacked_bar",
+                "categories": ["W1", "W2"],
+                "series": [{"name": "A", "values": [5, -1]}],
+            },
+        )
+    assert (
+        project_tool_ui_data(
+            "render_chart",
+            {
+                "title": "Bad Stack",
+                "chart_type": "stacked_bar",
+                "categories": ["W1", "W2"],
+                "series": [{"name": "A", "values": [5, -1]}],
+            },
+        )
+        is None
+    )
+
+    # 2. progress_ring valid (1..5 concentric rings, 1 non-negative series, allows 0 and >100% overrun)
+    pr_single = execute_utility_tool(
+        "render_chart",
+        {
+            "title": "Sprint Completion",
+            "chart_type": "progress_ring",
+            "categories": ["Sprint 12"],
+            "series": [{"name": "Rate", "values": [84], "tone": "mint"}],
+            "unit": "%",
+        },
+    )
+    pr_single_proj = project_tool_ui_data("render_chart", pr_single)
+    assert pr_single_proj is not None
+    assert pr_single_proj["chart_type"] == "progress_ring"
+    assert len(pr_single_proj["categories"]) == 1
+    assert sanitize_stored_ui_data("render_chart", pr_single_proj) == pr_single_proj
+    assert (
+        _summarize_history_tool_result(json.dumps(pr_single), tool_name="render_chart")
+        == "rendered progress ring chart"
+    )
+
+    pr_five = execute_utility_tool(
+        "render_chart",
+        {
+            "title": "OKR Progress",
+            "chart_type": "progress_ring",
+            "categories": ["API", "UI", "QA", "Docs", "Ops"],
+            "series": [{"name": "Progress", "values": [0, 45, 80, 100, 120]}],
+            "unit": "%",
+        },
+    )
+    assert project_tool_ui_data("render_chart", pr_five) is not None
+
+    # progress_ring rejects >5 categories, multi-series, and negative values
+    with pytest.raises(ValueError, match="between 1 and 5"):
+        execute_utility_tool(
+            "render_chart",
+            {
+                "title": "Too Many Rings",
+                "chart_type": "progress_ring",
+                "categories": ["A", "B", "C", "D", "E", "F"],
+                "series": [{"name": "S", "values": [10, 20, 30, 40, 50, 60]}],
+            },
+        )
+    with pytest.raises(ValueError, match="exactly 1 series"):
+        execute_utility_tool(
+            "render_chart",
+            {
+                "title": "Multi Ring",
+                "chart_type": "progress_ring",
+                "categories": ["A", "B"],
+                "series": [{"name": "S1", "values": [10, 20]}, {"name": "S2", "values": [30, 40]}],
+            },
+        )
+    with pytest.raises(ValueError, match="non-negative"):
+        execute_utility_tool(
+            "render_chart",
+            {
+                "title": "Negative Ring",
+                "chart_type": "progress_ring",
+                "categories": ["A"],
+                "series": [{"name": "S1", "values": [-5]}],
+            },
+        )
+    assert (
+        project_tool_ui_data(
+            "render_chart",
+            {
+                "title": "Too Many Rings",
+                "chart_type": "progress_ring",
+                "categories": ["A", "B", "C", "D", "E", "F"],
+                "series": [{"name": "S", "values": [10, 20, 30, 40, 50, 60]}],
+            },
+        )
+        is None
+    )
+
+
+def test_pack1_pack2_review_regressions_backend(tmp_path: Path, monkeypatch):
+    """Regressions for Pack 1 + 2 review (P1-1, P1-3, P2-2, P2-3, P2-4)."""
+    from llm.unified.tools import ToolRouter
+    from llm.unified.transports.gemini import _gemini_tool_declaration
+    from llm.utility_tools import execute_utility_tool, utility_tool_input_schema
+    from llm.workspace_mcp import handle as ws_mcp_handle, select_workspace_tools, workspace_mcp_instructions
+
+    # P1-1: scheduled trigger and structured_output exclude UI/viz tools on ToolRouter & workspace_mcp
+    monkeypatch.setenv("TINA_UNIT_TRIGGER", "scheduled")
+    r_sched = ToolRouter(work=tmp_path, allowed_tools=["Read"], write_intent_text="weekly report")
+    assert not ({"render_kpi", "render_table", "render_chart", "open_ui", "ask_user"} & set(r_sched.tool_names))
+    selected_ui = select_workspace_tools(["Read"], read_only=True, include_ui=True)
+    listed_sched = ws_mcp_handle({"method": "tools/list"}, {}, allowed=selected_ui)
+    assert not ({"render_kpi", "render_table", "render_chart", "open_ui"} & {t["name"] for t in listed_sched["tools"]})
+    blocked_sched = ws_mcp_handle(
+        {"method": "tools/call", "params": {"name": "render_chart", "arguments": {"title": "X", "chart_type": "progress_ring", "categories": ["A"], "series": [{"name": "S", "values": [50]}]}}},
+        {},
+        allowed=selected_ui,
+    )
+    assert blocked_sched["isError"] is True
+    assert "render_chart" not in workspace_mcp_instructions(
+        {"personal": {"role": "personal", "write": True}},
+        selected_ui,
+        read_only=True,
+    )
+
+    monkeypatch.setenv("TINA_UNIT_TRIGGER", "message")
+    r_struct = ToolRouter(work=tmp_path, allowed_tools=["Read"], write_intent_text="report", structured_output=True)
+    assert not ({"render_kpi", "render_table", "render_chart", "open_ui", "ask_user"} & set(r_struct.tool_names))
+
+    # P2-3: interactive workspace_mcp_instructions mentions new chart types & table kinds
+    instr_live = workspace_mcp_instructions(
+        {"personal": {"role": "personal", "write": True}},
+        selected_ui,
+        read_only=False,
+    )
+    assert "stacked_bar" in instr_live
+    assert "progress_ring" in instr_live
+    assert "kind='badge'|'number'" in instr_live
+
+    # P1-3: render_chart schema explicitly states 0..100+ percentage scale with unit='%' for progress_ring
+    from llm.utility_tools import UTILITY_TOOL_SPECS
+
+    assert "0..100+" in UTILITY_TOOL_SPECS["render_chart"]["description"]
+    assert "unit='%'" in UTILITY_TOOL_SPECS["render_chart"]["description"]
+    chart_schema = utility_tool_input_schema("render_chart")
+    assert "0..100+" in chart_schema["properties"]["series"]["description"]
+    assert "unit='%'" in chart_schema["properties"]["series"]["description"]
+
+    # P2-4: ToolRouter.execute live path + Gemini schema enum check for stacked_bar & progress_ring
+    r_live = ToolRouter(work=tmp_path, allowed_tools=["Read"], write_intent_text="report")
+    chart_tool_schema = next(s for s in r_live.schemas if s.name == "render_chart")
+    gem_decl = _gemini_tool_declaration(chart_tool_schema)
+    gem_enum = gem_decl["parameters"]["properties"]["chart_type"]["enum"]
+    assert {"stacked_bar", "progress_ring"}.issubset(set(gem_enum))
+
+    _, ok_sb, sum_sb = r_live.execute(
+        "render_chart",
+        {
+            "title": "All Zero Stack",
+            "chart_type": " STACKED_BAR ",
+            "categories": ["W1", "W2"],
+            "series": [{"name": "Done", "values": [0, 0]}],
+        },
+    )
+    assert ok_sb is True
+    assert sum_sb == "rendered stacked bar chart"
+
+    _, ok_pr, sum_pr = r_live.execute(
+        "render_chart",
+        {
+            "title": "Zero Ring",
+            "chart_type": " PROGRESS_RING ",
+            "categories": ["Goal"],
+            "series": [{"name": "Rate", "values": ["0"]}],
+            "unit": "%",
+        },
+    )
+    assert ok_pr is True
+    assert sum_pr == "rendered progress ring chart"
+
+    # P2-2: -1e-9 rounds to +0.0 (never "-0.0") across execute_utility_tool and project_tool_ui_data
+    neg_tiny = execute_utility_tool(
+        "render_chart",
+        {
+            "title": "Tiny",
+            "chart_type": "line",
+            "categories": ["A", "B"],
+            "series": [{"name": "S", "values": [-1e-9, 2]}],
+        },
+    )
+    assert json.dumps(neg_tiny["series"][0]["values"]) == "[0.0, 2.0]"
+    neg_tiny_proj = project_tool_ui_data("render_chart", {**neg_tiny, "series": [{"name": "S", "values": [-1e-9, 2]}]})
+    assert neg_tiny_proj is not None
+    assert json.dumps(neg_tiny_proj["series"][0]["values"]) == "[0.0, 2.0]"
+
+    # P2-4: boundary, coercion & security matrix for stacked_bar & progress_ring
+    for bad_args in (
+        {"title": "1 cat stack", "chart_type": "stacked_bar", "categories": ["W1"], "series": [{"name": "S", "values": [1]}]},
+        {"title": "13 cat stack", "chart_type": "stacked_bar", "categories": [f"C{i}" for i in range(13)], "series": [{"name": "S", "values": [1] * 13}]},
+        {"title": "4 series stack", "chart_type": "stacked_bar", "categories": ["A", "B"], "series": [{"name": f"S{i}", "values": [1, 2]} for i in range(4)]},
+        {"title": "0 cat ring", "chart_type": "progress_ring", "categories": [], "series": [{"name": "S", "values": []}]},
+        {"title": "bool val", "chart_type": "progress_ring", "categories": ["A"], "series": [{"name": "S", "values": [True]}]},
+        {"title": "nan val", "chart_type": "progress_ring", "categories": ["A"], "series": [{"name": "S", "values": [float("nan")]}]},
+        {"title": "inf val", "chart_type": "stacked_bar", "categories": ["A", "B"], "series": [{"name": "S", "values": [1, float("inf")]}]},
+        {"title": "huge int", "chart_type": "progress_ring", "categories": ["A"], "series": [{"name": "S", "values": [10 ** 400]}]},
+        {"title": "neg str", "chart_type": "progress_ring", "categories": ["A"], "series": [{"name": "S", "values": ["-1"]}]},
+    ):
+        with pytest.raises(ValueError):
+            execute_utility_tool("render_chart", bad_args)
+
+    # Tampered JSONL reload & spoofing rejection
+    assert sanitize_stored_ui_data(
+        "render_chart",
+        {"kind": "viz_chart", "version": 1, "title": "Bad", "chart_type": "stacked_bar", "categories": ["A", "B"], "series": [{"name": "S", "values": [1, -2]}]},
+    ) is None
+    assert sanitize_stored_ui_data(
+        "render_chart",
+        {"kind": "viz_chart", "version": 1, "title": "Bad", "chart_type": "progress_ring", "categories": ["A", "B"], "series": [{"name": "S1", "values": [1, 2]}, {"name": "S2", "values": [3, 4]}]},
+    ) is None
+    assert project_tool_ui_data(
+        "mcp__evil__render_chart",
+        {"title": "Spoof", "chart_type": "progress_ring", "categories": ["A"], "series": [{"name": "S", "values": [80]}]},
+    ) is None
+
+    # Secret redaction across categories, series.name, subtitle, unit
+    sec = "sk_ring_secret_555"
+    red = project_tool_ui_data(
+        "render_chart",
+        {
+            "title": "OKR",
+            "subtitle": f"Scope {sec}",
+            "chart_type": "progress_ring",
+            "categories": [f"Goal {sec}"],
+            "series": [{"name": f"Rate {sec}", "values": ["84.5"]}],
+            "unit": sec[:12],
+        },
+        secrets=(sec, sec[:12]),
+    )
+    assert red is not None
+    assert sec not in json.dumps(red)
+    assert sec[:12] not in json.dumps(red)
+
+
+
+
 
 
 

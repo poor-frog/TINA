@@ -88,7 +88,7 @@ _VIZ_KPI_TONES = frozenset({"positive", "negative", "neutral", "warn"})
 _VIZ_TABLE_ALIGNS = frozenset({"left", "right", "center"})
 _VIZ_TABLE_KINDS = frozenset({"text", "number", "badge"})
 _VIZ_CELL_TONES = frozenset({"default", "accent", "info", "warn", "danger", "muted"})
-_VIZ_CHART_TYPES = frozenset({"bar", "horizontal_bar", "line", "donut"})
+_VIZ_CHART_TYPES = frozenset({"bar", "horizontal_bar", "stacked_bar", "line", "donut", "progress_ring"})
 _VIZ_CHART_TONES = frozenset({"mint", "sky", "indigo", "amber", "rose", "violet"})
 _VIZ_UNIT_POSITIONS = frozenset({"prefix", "suffix"})
 _VIZ_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
@@ -293,25 +293,31 @@ UTILITY_TOOL_SPECS: dict[str, dict[str, Any]] = {
     },
     "render_chart": {
         "description": (
-            "Render a responsive pure-SVG chart card (bar, horizontal_bar, line, or donut) with interactive tooltips "
-            "and a Chart/Data toggle. Use for counts, distributions, comparisons, or trends grounded in real data."
+            "Render a responsive pure-SVG chart card (bar, horizontal_bar, stacked_bar, line, donut, or progress_ring) "
+            "with interactive tooltips, legend toggling, and a Chart/Data toggle. Use proactively for counts, "
+            "distributions, multi-status breakdowns (stacked_bar), percentage completion/goal rings (progress_ring, "
+            "0..100+ with unit='%'; use horizontal_bar or bar for raw value/max counts), comparisons, or trends grounded in real data."
         ),
         "properties": {
             "title": {"type": "string", "description": "Chart title (1-120 chars)."},
             "subtitle": {"type": "string", "description": "Optional subtitle or time range (<= 160 chars)."},
             "chart_type": {
                 "type": "string",
-                "enum": ["bar", "horizontal_bar", "line", "donut"],
+                "enum": ["bar", "horizontal_bar", "stacked_bar", "line", "donut", "progress_ring"],
                 "description": "Visualization style.",
             },
             "categories": {
                 "type": "array",
-                "description": "2 to 12 category labels (X-axis labels or donut slices, <= 32 chars each).",
+                "description": "2 to 12 category labels (or 1 to 5 ring labels for progress_ring; <= 32 chars each).",
                 "items": {"type": "string"},
             },
             "series": {
                 "type": "array",
-                "description": "1 to 3 numeric data series (donut requires exactly 1 non-negative series).",
+                "description": (
+                    "1 to 3 numeric data series (donut requires 1 non-negative series with positive sum; "
+                    "progress_ring requires 1 non-negative 0..100+ percentage series with unit='%'; "
+                    "stacked_bar requires non-negative values)."
+                ),
                 "items": {
                     "type": "object",
                     "properties": {
@@ -849,7 +855,8 @@ def _coerce_finite_number(val: Any, label: str) -> float:
         return 0.0
     if num.is_integer():
         return float(int(num))
-    return round(num, 6)
+    rounded = round(num, 6)
+    return 0.0 if rounded == 0 else rounded
 
 
 def _unique_viz_col_key(raw_key: Any, idx: int, seen_keys: set[str], *, prefix: str = "col") -> str:
@@ -1028,10 +1035,15 @@ def _execute_render_chart(cleaned: dict[str, Any]) -> dict[str, Any]:
     raw_type = cleaned.get("chart_type")
     chart_type = raw_type.strip().lower() if isinstance(raw_type, str) else ""
     if chart_type not in _VIZ_CHART_TYPES:
-        raise ValueError("'chart_type' must be one of: bar, horizontal_bar, line, donut.")
+        raise ValueError(
+            "'chart_type' must be one of: bar, horizontal_bar, stacked_bar, line, donut, progress_ring."
+        )
 
     raw_cats = cleaned.get("categories")
-    if not isinstance(raw_cats, list) or not (2 <= len(raw_cats) <= 12):
+    if chart_type == "progress_ring":
+        if not isinstance(raw_cats, list) or not (1 <= len(raw_cats) <= 5):
+            raise ValueError("chart_type='progress_ring' requires between 1 and 5 categories.")
+    elif not isinstance(raw_cats, list) or not (2 <= len(raw_cats) <= 12):
         raise ValueError("'categories' must contain between 2 and 12 labels.")
     categories: list[str] = []
     for idx, c in enumerate(raw_cats):
@@ -1047,8 +1059,8 @@ def _execute_render_chart(cleaned: dict[str, Any]) -> dict[str, Any]:
     raw_series = cleaned.get("series")
     if not isinstance(raw_series, list) or not (1 <= len(raw_series) <= 3):
         raise ValueError("'series' must contain between 1 and 3 series.")
-    if chart_type == "donut" and len(raw_series) != 1:
-        raise ValueError("chart_type='donut' supports exactly 1 series.")
+    if chart_type in ("donut", "progress_ring") and len(raw_series) != 1:
+        raise ValueError(f"chart_type='{chart_type}' supports exactly 1 series.")
 
     series: list[dict[str, Any]] = []
     for s_idx, s in enumerate(raw_series):
@@ -1064,6 +1076,9 @@ def _execute_render_chart(cleaned: dict[str, Any]) -> dict[str, Any]:
         if chart_type == "donut":
             if any(v < 0 for v in vals) or sum(vals) <= 0:
                 raise ValueError("chart_type='donut' requires non-negative values with a positive total.")
+        elif chart_type in ("stacked_bar", "progress_ring"):
+            if any(v < 0 for v in vals):
+                raise ValueError(f"chart_type='{chart_type}' requires non-negative values.")
         s_out: dict[str, Any] = {"name": s_name, "values": vals}
         raw_tone = s.get("tone")
         if isinstance(raw_tone, str) and raw_tone.strip():

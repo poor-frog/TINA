@@ -244,6 +244,22 @@ export function buildMonotoneCubicPath(points: ReadonlyArray<{ x: number; y: num
   return segs.join(" ");
 }
 
+function roundedTopRectPath(x: number, y: number, w: number, h: number, radius: number): string {
+  const r = Math.max(0, Math.min(radius, w / 2, h));
+  if (r <= 0.1) {
+    return `M ${x.toFixed(1)},${y.toFixed(1)} H ${(x + w).toFixed(1)} V ${(y + h).toFixed(1)} H ${x.toFixed(1)} Z`;
+  }
+  return [
+    `M ${x.toFixed(1)},${(y + h).toFixed(1)}`,
+    `V ${(y + r).toFixed(1)}`,
+    `Q ${x.toFixed(1)},${y.toFixed(1)} ${(x + r).toFixed(1)},${y.toFixed(1)}`,
+    `H ${(x + w - r).toFixed(1)}`,
+    `Q ${(x + w).toFixed(1)},${y.toFixed(1)} ${(x + w).toFixed(1)},${(y + r).toFixed(1)}`,
+    `V ${(y + h).toFixed(1)}`,
+    "Z",
+  ].join(" ");
+}
+
 function safeSvgId(rawId: string): string {
   return rawId.replace(/[^a-zA-Z0-9_-]/g, "");
 }
@@ -910,7 +926,7 @@ export function ComparisonTableCard({ payload }: { payload: UiVizTablePayload })
   );
 }
 
-/** 3. Pure SVG Chart Card (`render_chart`: bar, horizontal_bar, line, donut). */
+/** 3. Pure SVG Chart Card (`render_chart`: bar, horizontal_bar, stacked_bar, line, donut, progress_ring). */
 export function ChartCard({
   payload,
   embedded = false,
@@ -927,8 +943,24 @@ export function ChartCard({
   const [hiddenSeries, setHiddenSeries] = useState<Record<number, boolean>>({});
   const [activeIdx, setActiveIdx] = useState<number | null>(null);
   const [collapsed, setCollapsed] = useState(false);
+  const pointerFocusRef = useRef(false);
   const payloadKey = useMemo(() => JSON.stringify(payload), [payload]);
   const prevKeyRef = useRef(payloadKey);
+
+  const handlePointerDownFocusGuard = () => {
+    pointerFocusRef.current = true;
+  };
+  const handleKeyboardFocus = (idx: number) => {
+    if (pointerFocusRef.current) {
+      pointerFocusRef.current = false;
+      return;
+    }
+    setActiveIdx(idx);
+  };
+  const handleToggleClick = (idx: number) => {
+    pointerFocusRef.current = false;
+    setActiveIdx((cur) => (cur === idx ? null : idx));
+  };
 
   useEffect(() => {
     if (prevKeyRef.current === payloadKey) return;
@@ -1016,6 +1048,94 @@ export function ChartCard({
       };
     }
 
+    if (payload.chart_type === "progress_ring") {
+      const primary = activeSeries[0];
+      const ringCount = Math.min(5, cats.length);
+      const vals = cats.slice(0, ringCount).map((_c, idx) => Math.max(0, primary.values[idx] ?? 0));
+      const maxVal = Math.max(0, ...vals);
+      const isPctScale = payload.unit === "%" || (!payload.unit && maxVal <= 100);
+      if (ringCount === 1) {
+        const v0 = vals[0] ?? 0;
+        const rem = 100 - v0;
+        const deltaText = isPctScale
+          ? v0 >= 100
+            ? "Goal met"
+            : rem < 1
+              ? "<1% left"
+              : `${Math.round(rem)}% left`
+          : undefined;
+        return {
+          label: cats[0],
+          value: formatChartValue(v0, payload.unit, payload.unit_position),
+          deltaText,
+          deltaTone: (v0 >= 100 ? "up" : "flat") as "up" | "down" | "flat",
+          stats: [{ label: "Rings", value: "1" }],
+        };
+      }
+      const avg = vals.reduce((a, b) => a + b, 0) / ringCount;
+      let topIdx = 0;
+      let lowIdx = 0;
+      for (let i = 1; i < vals.length; i += 1) {
+        if (vals[i] > vals[topIdx]) topIdx = i;
+        if (vals[i] < vals[lowIdx]) lowIdx = i;
+      }
+      return {
+        label: primary.name !== "Value" ? `Average · ${primary.name}` : "Average",
+        value: formatChartValue(avg, payload.unit, payload.unit_position),
+        deltaText: undefined,
+        deltaTone: "flat" as const,
+        stats: [
+          { label: "Top", value: `${cats[topIdx]} (${formatChartValue(vals[topIdx], payload.unit, payload.unit_position)})` },
+          { label: "Low", value: `${cats[lowIdx]} (${formatChartValue(vals[lowIdx], payload.unit, payload.unit_position)})` },
+        ],
+      };
+    }
+
+    if (payload.chart_type === "stacked_bar") {
+      const catTotals = cats.map((_c, idx) =>
+        activeSeries.reduce((acc, s) => acc + Math.max(0, s.values[idx] ?? 0), 0),
+      );
+      const total = catTotals.reduce((a, b) => a + b, 0);
+      const avg = total / cats.length;
+      let topIdx = 0;
+      for (let i = 1; i < catTotals.length; i += 1) {
+        if (catTotals[i] > catTotals[topIdx]) topIdx = i;
+      }
+      if (payload.unit === "%") {
+        const pctLabel =
+          activeSeries.length === 1
+            ? activeSeries[0].name === "Value"
+              ? "Average"
+              : `Average · ${activeSeries[0].name}`
+            : `Avg Stack · ${activeSeries.length} series`;
+        return {
+          label: pctLabel,
+          value: formatChartValue(avg, payload.unit, payload.unit_position),
+          deltaText: undefined,
+          deltaTone: "flat" as const,
+          stats: [
+            { label: "Top", value: `${cats[topIdx]} (${formatChartValue(catTotals[topIdx], payload.unit, payload.unit_position)})` },
+            { label: "Categories", value: String(cats.length) },
+          ],
+        };
+      }
+      return {
+        label:
+          activeSeries.length === 1
+            ? activeSeries[0].name === "Value"
+              ? "Total"
+              : `Total · ${activeSeries[0].name}`
+            : `Total · ${activeSeries.length} series`,
+        value: formatChartValue(total, payload.unit, payload.unit_position),
+        deltaText: undefined,
+        deltaTone: "flat" as const,
+        stats: [
+          { label: "Top", value: `${cats[topIdx]} (${formatChartValue(catTotals[topIdx], payload.unit, payload.unit_position)})` },
+          { label: "Avg", value: formatChartValue(avg, payload.unit, payload.unit_position) },
+        ],
+      };
+    }
+
     // Percentage bars/hbars must never sum percentages ("Total: 350%") — surface Avg + Top/Low instead
     if (payload.unit === "%") {
       const allSeriesVals = cats.map((_c, idx) => {
@@ -1083,6 +1203,167 @@ export function ChartCard({
 
   const renderSvg = () => {
     const cats = payload.categories;
+
+    if (payload.chart_type === "progress_ring") {
+      const s = payload.series[0];
+      const ringCats = cats.slice(0, 5);
+      const rawVals = ringCats.map((_c, idx) => Math.max(0, s.values[idx] ?? 0));
+      const maxVal = Math.max(0, ...rawVals);
+      const isPctScale = payload.unit === "%" || (!payload.unit && maxVal <= 100);
+      const scaleMax = isPctScale ? 100 : maxVal > 0 ? maxVal : 1;
+      const ringCount = ringCats.length;
+      const baseToneIdx = s.tone ? Math.max(0, CHART_TONE_ORDER.indexOf(s.tone)) : 0;
+      const ringConfig =
+        ringCount <= 1
+          ? { outerR: 78, strokeW: 15, step: 20 }
+          : ringCount === 2
+            ? { outerR: 82, strokeW: 13, step: 17 }
+            : ringCount === 3
+              ? { outerR: 84, strokeW: 11, step: 14.5 }
+              : ringCount === 4
+                ? { outerR: 86, strokeW: 9, step: 12.5 }
+                : { outerR: 88, strokeW: 7.5, step: 10.8 };
+
+      const rings = ringCats.map((cat, idx) => {
+        const val = rawVals[idx] ?? 0;
+        const rawPct = scaleMax > 0 ? (val / scaleMax) * 100 : 0;
+        const fillPct = Math.min(100, Math.max(0, rawPct));
+        const r = ringConfig.outerR - idx * ringConfig.step;
+        const circ = 2 * Math.PI * r;
+        const dash = (fillPct / 100) * circ;
+        return {
+          idx,
+          cat,
+          val,
+          rawPct,
+          fillPct,
+          r,
+          circ,
+          dash,
+          color: toneColor(pointTones?.[idx], baseToneIdx + idx),
+        };
+      });
+
+      const avg = rawVals.reduce((a, b) => a + b, 0) / Math.max(1, ringCount);
+      const focused = safeActiveIdx !== null && safeActiveIdx < rings.length ? rings[safeActiveIdx] : null;
+      const center = formatDonutCenter(focused ? focused.val : avg, payload.unit, payload.unit_position);
+      const maxSubChars = ringCount >= 4 ? 8 : 10;
+      const trimSub = (raw: string) =>
+        raw.length > maxSubChars ? `${raw.slice(0, Math.max(1, maxSubChars - 1))}…` : raw;
+      const idleSub =
+        ringCount === 1
+          ? trimSub(!isPctScale && payload.unit && payload.unit !== "%" ? payload.unit : ringCats[0])
+          : !isPctScale && payload.unit && payload.unit !== "%"
+            ? trimSub(`Avg ${payload.unit}`)
+            : "Avg";
+      const centerSub = focused ? trimSub(focused.cat) : idleSub;
+
+      return (
+        <div className={`${styles.donutWrap} ${board.ringWrap}`}>
+          <svg
+            className={`${styles.donutSvg} ${board.ringSvg}`}
+            viewBox="0 0 200 200"
+            role="group"
+            aria-label={payload.title}
+            onMouseLeave={() => setActiveIdx(null)}
+          >
+            {rings.map((ring) => (
+              <circle
+                key={`track-${ring.idx}`}
+                cx="100"
+                cy="100"
+                r={ring.r}
+                fill="none"
+                stroke="var(--gc-border-soft)"
+                strokeWidth={ringConfig.strokeW}
+              />
+            ))}
+            <g transform="rotate(-90 100 100)">
+              {rings.map((ring) => {
+                const isActive = safeActiveIdx === ring.idx;
+                const dimmed = safeActiveIdx !== null && !isActive;
+                const hasArc = ring.fillPct > 0;
+                const scaleHint =
+                  !isPctScale && ringCount > 1
+                    ? ` (${Math.round(ring.fillPct)}% of max ${formatChartValue(scaleMax, payload.unit, payload.unit_position)})`
+                    : "";
+                return (
+                  <circle
+                    key={`arc-${ring.idx}`}
+                    cx="100"
+                    cy="100"
+                    r={ring.r}
+                    fill="none"
+                    stroke={ring.color}
+                    strokeWidth={isActive ? ringConfig.strokeW + 1.5 : ringConfig.strokeW}
+                    strokeLinecap="round"
+                    strokeDasharray={
+                      hasArc
+                        ? `${ring.dash.toFixed(2)} ${Math.max(0, ring.circ - ring.dash).toFixed(2)}`
+                        : `0.5 ${ring.circ.toFixed(2)}`
+                    }
+                    strokeOpacity={hasArc ? (dimmed ? 0.28 : 0.96) : dimmed ? 0.15 : 0.35}
+                    className={`${board.chartInteractiveBoard} ${board.ringArc}`}
+                    tabIndex={0}
+                    aria-label={`${ring.cat}: ${formatChartValue(ring.val, payload.unit, payload.unit_position)}${scaleHint}`}
+                    onPointerDown={handlePointerDownFocusGuard}
+                    onMouseEnter={() => { if (canHoverPointer()) setActiveIdx(ring.idx); }}
+                    onClick={() => handleToggleClick(ring.idx)}
+                    onFocus={() => handleKeyboardFocus(ring.idx)}
+                    onBlur={() => setActiveIdx(null)}
+                  />
+                );
+              })}
+            </g>
+            <text
+              x="100"
+              y={ringCount >= 4 ? "97" : "96"}
+              textAnchor="middle"
+              className={`${styles.donutCenterVal} ${center.small ? styles.donutCenterValSm : ""} ${ringCount >= 4 ? board.ringCenterValCompact : ""}`}
+            >
+              {center.main}
+            </text>
+            <text
+              x="100"
+              y={ringCount >= 4 ? "112" : "113"}
+              textAnchor="middle"
+              className={`${styles.donutCenterLbl} ${ringCount >= 4 ? board.ringCenterLblCompact : ""}`}
+            >
+              {centerSub}
+            </text>
+          </svg>
+          <div className={styles.donutLegend}>
+            {rings.map((ring) => (
+              <button
+                key={ring.idx}
+                type="button"
+                className={`${styles.donutLegendItem} ${board.ringLegendItem} ${safeActiveIdx === ring.idx ? styles.donutLegendActive : ""}`}
+                onPointerDown={handlePointerDownFocusGuard}
+                onMouseEnter={() => { if (canHoverPointer()) setActiveIdx(ring.idx); }}
+                onMouseLeave={() => setActiveIdx(null)}
+                onClick={() => handleToggleClick(ring.idx)}
+                onFocus={() => handleKeyboardFocus(ring.idx)}
+                onBlur={() => setActiveIdx(null)}
+              >
+                <span className={styles.legendDot} style={{ background: ring.color }} aria-hidden="true" />
+                <span className={styles.truncate}>{ring.cat}</span>
+                <span className={board.ringLegendRight}>
+                  <span className={board.ringLegendBar} aria-hidden="true">
+                    <span
+                      className={board.ringLegendFill}
+                      style={{ width: `${ring.fillPct.toFixed(1)}%`, background: ring.color }}
+                    />
+                  </span>
+                  <span className={styles.donutLegendVal}>
+                    {formatChartValue(ring.val, payload.unit, payload.unit_position)}
+                  </span>
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      );
+    }
 
     if (payload.chart_type === "donut") {
       const s = payload.series[0];
@@ -1282,12 +1563,16 @@ export function ChartCard({
       );
     }
 
-    // Vertical grouped bar OR smooth cubic-Bezier gradient area line chart
+    // Vertical grouped bar, stacked bar, OR smooth cubic-Bezier gradient area line chart
     const W = 520;
     const H = 200;
+    const isStacked = payload.chart_type === "stacked_bar";
+    const stackedCatTotals = isStacked
+      ? cats.map((_c, cIdx) => activeSeries.reduce((acc, s) => acc + Math.max(0, s.values[cIdx] ?? 0), 0))
+      : [];
     const allVals = activeSeries.flatMap((s) => s.values);
-    const minRaw = Math.min(0, ...allVals);
-    const maxRaw = Math.max(0, ...allVals);
+    const minRaw = isStacked ? 0 : Math.min(0, ...allVals);
+    const maxRaw = isStacked ? Math.max(0, ...stackedCatTotals) : Math.max(0, ...allVals);
     const yMin = minRaw;
     const yMax = maxRaw === minRaw ? minRaw + 1 : maxRaw;
     const ticks = [yMin, yMin + (yMax - yMin) * 0.5, yMax];
@@ -1301,7 +1586,7 @@ export function ChartCard({
     const ySpan = yMax - yMin || 1;
     const yOf = (v: number) => padT + plotH - ((v - yMin) / ySpan) * plotH;
     const zeroY = yOf(0);
-    const showZeroBaseline = yMin < 0 && yMax > 0;
+    const showZeroBaseline = !isStacked && yMin < 0 && yMax > 0;
     const slotW = plotW / Math.max(1, cats.length);
     const maxLabelChars = Math.max(4, Math.min(10, Math.floor(slotW / 6.2)));
     const formatXLabel = (cat: string) =>
@@ -1316,6 +1601,7 @@ export function ChartCard({
         ? { right: `${Math.min(50, Math.max(2, 100 - anchorPct + 2.5)).toFixed(1)}%` }
         : { left: `${Math.min(50, Math.max(2, anchorPct + 2.5)).toFixed(1)}%` };
 
+      const stackTotal = isStacked ? stackedCatTotals[safeActiveIdx] ?? 0 : 0;
       let subText = "";
       let subToneCls = "";
       if (payload.chart_type === "line" && activeSeries.length === 1 && safeActiveIdx > 0) {
@@ -1350,6 +1636,18 @@ export function ChartCard({
           </div>
           <div className={board.tooltipRows}>
             {activeSeries.map((s) => {
+              const rawVal = s.values[safeActiveIdx] ?? 0;
+              const val = isStacked ? Math.max(0, rawVal) : rawVal;
+              const rawSharePct =
+                isStacked && stackTotal > 0 && activeSeries.length > 1 && payload.unit !== "%"
+                  ? (val / stackTotal) * 100
+                  : null;
+              const shareText =
+                rawSharePct !== null
+                  ? val > 0 && rawSharePct < 0.5
+                    ? " (<1%)"
+                    : ` (${Math.round(rawSharePct)}%)`
+                  : "";
               const dotColor =
                 activeSeries.length === 1 && pointTones?.[safeActiveIdx]
                   ? toneColor(pointTones[safeActiveIdx], safeActiveIdx)
@@ -1361,11 +1659,20 @@ export function ChartCard({
                     <span>{s.name}</span>
                   </span>
                   <span className={board.tooltipVal}>
-                    {formatChartValue(s.values[safeActiveIdx] ?? 0, payload.unit, payload.unit_position)}
+                    {formatChartValue(val, payload.unit, payload.unit_position)}
+                    {shareText && <span className={board.tooltipShare}>{shareText}</span>}
                   </span>
                 </div>
               );
             })}
+            {isStacked && activeSeries.length > 1 && (
+              <div className={`${board.tooltipRow} ${board.tooltipTotalRow}`}>
+                <span className={board.tooltipSeries}>Total</span>
+                <span className={board.tooltipVal}>
+                  {formatChartValue(stackTotal, payload.unit, payload.unit_position)}
+                </span>
+              </div>
+            )}
           </div>
         </div>
       );
@@ -1518,6 +1825,164 @@ export function ChartCard({
             ))}
           </svg>
           {safeActiveIdx !== null && renderFloatingTooltip(xOf(safeActiveIdx))}
+        </div>
+      );
+    }
+
+    if (isStacked) {
+      const groupW = plotW / Math.max(1, cats.length);
+      const barW = Math.max(12, Math.min(44, groupW * 0.54));
+
+      return (
+        <div className={board.chartStage}>
+          <svg
+            className={styles.chartSvg}
+            viewBox={`0 0 ${W} ${H}`}
+            role="group"
+            aria-label={payload.title}
+            onMouseLeave={() => setActiveIdx(null)}
+          >
+            {ticks.map((t, i) => {
+              const y = yOf(t);
+              return (
+                <g key={i}>
+                  <line x1={padL} x2={W - padR} y1={y} y2={y} className={styles.chartGridLine} />
+                  <text x={padL - 8} y={y + 3.5} textAnchor="end" className={styles.chartAxisText}>
+                    {formatAxisTick(t)}
+                  </text>
+                </g>
+              );
+            })}
+            {cats.map((cat, cIdx) => {
+              const colLeft = padL + cIdx * groupW;
+              const barX = colLeft + (groupW - barW) / 2;
+              const isHovered = safeActiveIdx === cIdx;
+              const catTotal = stackedCatTotals[cIdx] ?? 0;
+
+              const nonZeroSeries = activeSeries
+                .map((s) => ({ s, val: Math.max(0, s.values[cIdx] ?? 0) }))
+                .filter((entry) => entry.val > 0);
+              const minSegH = nonZeroSeries.length > 0 ? Math.min(2, plotH / nonZeroSeries.length) : 2;
+              let cum = 0;
+              let cursorY = zeroY;
+              const segments: Array<{
+                origIdx: number;
+                name: string;
+                val: number;
+                color: string;
+                yTop: number;
+                yBottom: number;
+                h: number;
+              }> = [];
+              nonZeroSeries.forEach(({ s, val }, idx) => {
+                cum += val;
+                const remainingUpper = nonZeroSeries.length - 1 - idx;
+                const reservedTop = padT + remainingUpper * minSegH;
+                const idealTop = yOf(cum);
+                const maxTop = Math.max(reservedTop, cursorY - minSegH);
+                const yTop = Math.max(reservedTop, Math.min(idealTop, maxTop));
+                const h = Math.max(0.5, cursorY - yTop);
+                segments.push({
+                  origIdx: s.origIdx,
+                  name: s.name,
+                  val,
+                  color: s.color,
+                  yTop,
+                  yBottom: cursorY,
+                  h,
+                });
+                cursorY = yTop;
+              });
+
+              return (
+                <g key={cIdx}>
+                  {isHovered && (
+                    <rect
+                      x={colLeft + 2}
+                      y={padT}
+                      width={Math.max(4, groupW - 4)}
+                      height={plotH}
+                      rx={6}
+                      className={board.chartHoverBand}
+                    />
+                  )}
+                  <rect
+                    x={colLeft}
+                    y={padT}
+                    width={groupW}
+                    height={plotH}
+                    className={board.chartHitColumn}
+                    onMouseEnter={() => { if (canHoverPointer()) setActiveIdx(cIdx); }}
+                    onClick={() => handleToggleClick(cIdx)}
+                  />
+                  {segments.length === 0 ? (
+                    <rect
+                      x={barX}
+                      y={zeroY - 1.5}
+                      width={barW}
+                      height={1.5}
+                      rx={0.75}
+                      fill="var(--gc-border)"
+                      className={board.chartInteractiveBoard}
+                      tabIndex={0}
+                      aria-label={`${cat}: ${formatChartValue(0, payload.unit, payload.unit_position)}`}
+                      onPointerDown={handlePointerDownFocusGuard}
+                      onMouseEnter={() => { if (canHoverPointer()) setActiveIdx(cIdx); }}
+                      onClick={() => handleToggleClick(cIdx)}
+                      onFocus={() => handleKeyboardFocus(cIdx)}
+                      onBlur={() => setActiveIdx(null)}
+                    />
+                  ) : (
+                    <g className={board.barAnimated}>
+                      {segments.map((seg, segIdx) => {
+                        const isTop = segIdx === segments.length - 1;
+                        const prevSeg = segIdx > 0 ? segments[segIdx - 1] : null;
+                        const rawShare = catTotal > 0 ? (seg.val / catTotal) * 100 : 0;
+                        const shareLabel = seg.val > 0 && rawShare < 0.5 ? "<1%" : `${Math.round(rawShare)}%`;
+                        return (
+                          <g key={seg.origIdx}>
+                            <path
+                              d={roundedTopRectPath(barX, seg.yTop, barW, seg.h, isTop ? 3.5 : 0)}
+                              fill={seg.color}
+                              fillOpacity={safeActiveIdx === null || isHovered ? 0.94 : 0.42}
+                              className={board.chartInteractiveBoard}
+                              tabIndex={0}
+                              aria-label={`${seg.name} · ${cat}: ${formatChartValue(seg.val, payload.unit, payload.unit_position)} (${shareLabel} of ${formatChartValue(catTotal, payload.unit, payload.unit_position)})`}
+                              onPointerDown={handlePointerDownFocusGuard}
+                              onMouseEnter={() => { if (canHoverPointer()) setActiveIdx(cIdx); }}
+                              onClick={() => handleToggleClick(cIdx)}
+                              onFocus={() => handleKeyboardFocus(cIdx)}
+                              onBlur={() => setActiveIdx(null)}
+                            />
+                            {prevSeg && seg.h >= 3 && prevSeg.h >= 3 && (
+                              <line
+                                x1={barX}
+                                x2={barX + barW}
+                                y1={seg.yBottom}
+                                y2={seg.yBottom}
+                                stroke="var(--gc-bg)"
+                                strokeWidth="1"
+                                className={board.linePathNoPointer}
+                              />
+                            )}
+                          </g>
+                        );
+                      })}
+                    </g>
+                  )}
+                  <text
+                    x={colLeft + groupW / 2}
+                    y={H - 10}
+                    textAnchor="middle"
+                    className={styles.chartAxisText}
+                  >
+                    {formatXLabel(cat)}
+                  </text>
+                </g>
+              );
+            })}
+          </svg>
+          {safeActiveIdx !== null && renderFloatingTooltip(padL + safeActiveIdx * groupW + groupW / 2)}
         </div>
       );
     }
@@ -1740,7 +2205,9 @@ export function ChartCard({
 
             {renderSvg()}
 
-            {payload.chart_type !== "donut" && payload.chart_type !== "horizontal_bar" && (
+            {payload.chart_type !== "donut" &&
+              payload.chart_type !== "horizontal_bar" &&
+              payload.chart_type !== "progress_ring" && (
               <div className={styles.chartReadout} role="status">
                 {safeActiveIdx !== null ? (
                   <>
@@ -1758,6 +2225,18 @@ export function ChartCard({
                         </span>
                       );
                     })}
+                    {payload.chart_type === "stacked_bar" && activeSeries.length > 1 && (
+                      <span className={styles.chartReadoutItem}>
+                        <span>Total:</span>
+                        <strong>
+                          {formatChartValue(
+                            activeSeries.reduce((acc, s) => acc + Math.max(0, s.values[safeActiveIdx] ?? 0), 0),
+                            payload.unit,
+                            payload.unit_position,
+                          )}
+                        </strong>
+                      </span>
+                    )}
                   </>
                 ) : (
                   <span className={styles.chartReadoutHint}>Hover or focus a point to inspect values</span>
@@ -1777,6 +2256,9 @@ export function ChartCard({
                     {s.name}
                   </th>
                 ))}
+                {payload.chart_type === "stacked_bar" && payload.series.length > 1 && (
+                  <th scope="col" className={styles.vizAlignRight}>Total</th>
+                )}
               </tr>
             </thead>
             <tbody>
@@ -1788,6 +2270,17 @@ export function ChartCard({
                       {formatChartValue(s.values[cIdx] ?? 0, payload.unit, payload.unit_position)}
                     </td>
                   ))}
+                  {payload.chart_type === "stacked_bar" && payload.series.length > 1 && (
+                    <td className={`${styles.vizAlignRight} ${ui.tableCellCompact} ${styles.vizNumCell}`}>
+                      <strong>
+                        {formatChartValue(
+                          payload.series.reduce((acc, s) => acc + Math.max(0, s.values[cIdx] ?? 0), 0),
+                          payload.unit,
+                          payload.unit_position,
+                        )}
+                      </strong>
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>
@@ -1850,7 +2343,7 @@ const VIZ_CHART_SCHEMA = z.object({
   version: z.literal(1),
   title: z.string(),
   subtitle: z.string().optional(),
-  chart_type: z.enum(["bar", "horizontal_bar", "line", "donut"]),
+  chart_type: z.enum(["bar", "horizontal_bar", "stacked_bar", "line", "donut", "progress_ring"]),
   categories: z.array(z.string()),
   series: z.array(
     z.object({
@@ -1909,7 +2402,7 @@ export function TinaVisualComponentsRegistry() {
   useComponent(
     {
       name: "render_chart",
-      description: "Display a responsive pure-SVG chart (bar, horizontal_bar, line, or donut).",
+      description: "Display a responsive pure-SVG chart (bar, horizontal_bar, stacked_bar, line, donut, or progress_ring).",
       parameters: VIZ_CHART_SCHEMA,
       render: SafeChartComponent,
       agentId: "tina",

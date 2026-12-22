@@ -11,7 +11,16 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, it, expect, afterEach, vi } from "vitest";
-import { render, screen, fireEvent, cleanup } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react";
+import { sanitizeToolUiPayload } from "../../surfaces/chatMeta";
+import {
+  buildFollowUpSuggestions,
+  canOfferDashboardBridge,
+  CopilotFollowUpBar,
+  textHasOpenUiCanvas,
+} from "../copilotSuggestions";
+import { ChatMarkdown } from "../openui/ChatMarkdown";
+import { openuiToMarkdown } from "../openui/openuiGuard";
 import {
   buildMonotoneCubicPath,
   ChartCard,
@@ -420,5 +429,627 @@ describe("VizCards BoardUI Upgrade (Phương án 1 + 25-Finding Remediation)", (
     expect(cssNoComments).toMatch(/prefers-reduced-motion:\s*reduce[\s\S]*\.chartHoverBand/);
     expect(cssNoComments).toMatch(/prefers-reduced-motion:\s*reduce[\s\S]*\.hbarRowBoard/);
     expect(cssNoComments).toMatch(/prefers-reduced-motion:\s*reduce[\s\S]*\.chartInteractiveBoard/);
+    expect(cssNoComments).toMatch(/prefers-reduced-motion:\s*reduce[\s\S]*\.ringArc/);
+    expect(cssNoComments).toMatch(/prefers-reduced-motion:\s*reduce[\s\S]*\.ringLegendFill/);
+  });
+});
+
+describe("Gói 1 + 2: Stacked Bar, Progress Ring, OpenUI DataTable BoardUI Parity & /ui Dashboard Bridge", () => {
+  it("validates stacked_bar and progress_ring payloads strictly in sanitizeToolUiPayload", () => {
+    const validStack = sanitizeToolUiPayload({
+      kind: "viz_chart",
+      version: 1,
+      title: "Task Breakdown",
+      chart_type: "stacked_bar",
+      categories: ["W1", "W2"],
+      series: [
+        { name: "Done", values: [6, 8], tone: "mint" },
+        { name: "Open", values: [2, 0], tone: "sky" },
+      ],
+      unit: "tasks",
+    });
+    expect(validStack?.kind).toBe("viz_chart");
+
+    expect(
+      sanitizeToolUiPayload({
+        kind: "viz_chart",
+        version: 1,
+        title: "Neg Stack",
+        chart_type: "stacked_bar",
+        categories: ["W1", "W2"],
+        series: [{ name: "Done", values: [6, -1] }],
+      }),
+    ).toBeUndefined();
+
+    const validSingleRing = sanitizeToolUiPayload({
+      kind: "viz_chart",
+      version: 1,
+      title: "Sprint Goal",
+      chart_type: "progress_ring",
+      categories: ["Sprint 12"],
+      series: [{ name: "Completion", values: [84], tone: "mint" }],
+      unit: "%",
+    });
+    expect(validSingleRing?.kind).toBe("viz_chart");
+
+    // Rejects >5 rings, multi-series ring, and negative ring values
+    expect(
+      sanitizeToolUiPayload({
+        kind: "viz_chart",
+        version: 1,
+        title: "6 Rings",
+        chart_type: "progress_ring",
+        categories: ["A", "B", "C", "D", "E", "F"],
+        series: [{ name: "Rate", values: [10, 20, 30, 40, 50, 60] }],
+      }),
+    ).toBeUndefined();
+    expect(
+      sanitizeToolUiPayload({
+        kind: "viz_chart",
+        version: 1,
+        title: "Multi Ring",
+        chart_type: "progress_ring",
+        categories: ["A", "B"],
+        series: [
+          { name: "S1", values: [50, 60] },
+          { name: "S2", values: [70, 80] },
+        ],
+      }),
+    ).toBeUndefined();
+    expect(
+      sanitizeToolUiPayload({
+        kind: "viz_chart",
+        version: 1,
+        title: "Neg Ring",
+        chart_type: "progress_ring",
+        categories: ["A"],
+        series: [{ name: "S1", values: [-5] }],
+      }),
+    ).toBeUndefined();
+  });
+
+  it("renders stacked_bar with stacked segments, share+Total tooltip, legend toggle, and Total Data column", () => {
+    const { container } = render(
+      <ChartCard
+        payload={{
+          kind: "viz_chart",
+          version: 1,
+          title: "Weekly Workload",
+          chart_type: "stacked_bar",
+          categories: ["W1", "W2", "W3"],
+          series: [
+            { name: "Done", values: [6, 10, 0], tone: "mint" },
+            { name: "Open", values: [4, 2, 0], tone: "sky" },
+          ],
+          unit: "tasks",
+        }}
+      />,
+    );
+
+    const hero = screen.getByTestId("viz-chart-hero");
+    expect(hero.textContent).toContain("Total · 2 series");
+    expect(hero.textContent).toContain("22 tasks");
+
+    // Hover/focus W1 Done segment -> floating tooltip shows % shares + Total row
+    const w1Done = screen.getByLabelText("Done · W1: 6 tasks (60% of 10 tasks)");
+    fireEvent.focus(w1Done);
+    const tip = screen.getByTestId("viz-floating-tooltip");
+    expect(tip.textContent).toContain("W1");
+    expect(tip.textContent).toContain("6 tasks");
+    expect(tip.textContent).toContain("(60%)");
+    expect(tip.textContent).toContain("Total");
+    expect(tip.textContent).toContain("10 tasks");
+
+    // Zero-only category W3 still provides a keyboard-focusable baseline stub
+    expect(screen.getByLabelText("W3: 0 tasks")).toBeTruthy();
+
+    // Toggling off "Open" legend recalculates hero Total to 16 tasks
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    expect(screen.getByTestId("viz-chart-hero").textContent).toContain("16 tasks");
+
+    // Data view includes Total column
+    fireEvent.click(screen.getByRole("button", { name: "Data" }));
+    expect(screen.getByRole("columnheader", { name: "Total" })).toBeTruthy();
+    expect(container.querySelector("tbody")?.textContent).toContain("12 tasks");
+  });
+
+  it("renders progress_ring with 1..5 concentric rings, clamped 120% overrun arc, and interactive center readout", () => {
+    const { container, rerender } = render(
+      <ChartCard
+        payload={{
+          kind: "viz_chart",
+          version: 1,
+          title: "OKR Completion",
+          chart_type: "progress_ring",
+          categories: ["API", "UI", "Docs"],
+          series: [{ name: "Completion", values: [80, 120, 0], tone: "mint" }],
+          unit: "%",
+        }}
+      />,
+    );
+
+    const hero = screen.getByTestId("viz-chart-hero");
+    expect(hero.textContent).toContain("Average · Completion");
+    expect(hero.textContent).toContain("66.67%");
+    expect(hero.textContent).toContain("Top");
+    expect(hero.textContent).toContain("UI (120%)");
+
+    // Overrun ring (120%) clamps visual arc to 100% while displaying real 120% value
+    const uiArc = screen.getByLabelText("UI: 120%");
+    const uiDash = uiArc.getAttribute("stroke-dasharray") ?? "";
+    const [dashLen, gapLen] = uiDash.split(" ").map(Number);
+    expect(dashLen).toBeGreaterThan(0);
+    expect(gapLen).toBe(0);
+
+    // Focus UI ring updates SVG center text to 120% / UI
+    fireEvent.focus(uiArc);
+    const ringSvg = screen.getByRole("group", { name: "OKR Completion" });
+    expect(ringSvg.textContent).toContain("120%");
+    expect(ringSvg.textContent).toContain("UI");
+
+    // Single-ring mode shows goal-left status cleanly
+    rerender(
+      <ChartCard
+        payload={{
+          kind: "viz_chart",
+          version: 1,
+          title: "Sprint 12",
+          chart_type: "progress_ring",
+          categories: ["Done"],
+          series: [{ name: "Rate", values: [75] }],
+          unit: "%",
+        }}
+      />,
+    );
+    expect(screen.getByTestId("viz-chart-hero").textContent).toContain("25% left");
+  });
+
+  it("upgrades OpenUI DataTable with badge facet pills, number Bar-in-Cell, filtered Copy Markdown, and sticky header + supports new OpenUI chart kinds", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+
+    const openUiProgram = [
+      'root = Canvas("Sprint Report", [ring, stack, tbl])',
+      'ring = ChartBlock("progress_ring", [ChartPoint("API", 90, "mint"), ChartPoint("Web", 70, "sky")], "Goal Rings", "%")',
+      'stack = MultiChartBlock("stacked_bar", ["W1", "W2"], [ChartSeries("Done", [5, 7], "mint"), ChartSeries("Open", [3, 1], "amber")], "Weekly Split", "tasks")',
+      'tbl = DataTable([TableColumn("task", "Task"), TableColumn("status", "Status", "left", "badge"), TableColumn("pct", "Progress", "right", "number")], [' +
+        '{"task": "Auth", "status": "Done", "pct": "100%"}, ' +
+        '{"task": "UI", "status": "Open", "pct": "60%"}, ' +
+        '{"task": "Docs", "status": "Done", "pct": "80%"}, ' +
+        '{"task": "QA1", "status": "Open", "pct": "40%"}, ' +
+        '{"task": "QA2", "status": "Open", "pct": "50%"}, ' +
+        '{"task": "QA3", "status": "Done", "pct": "90%"}, ' +
+        '{"task": "QA4", "status": "Open", "pct": "30%"}, ' +
+        '{"task": "QA5", "status": "Done", "pct": "95%"}, ' +
+        '{"task": "QA6", "status": "Open", "pct": "20%"}' +
+        '], "Deliverables", true)',
+    ].join("\n");
+
+    const { container } = render(<ChatMarkdown>{`\`\`\`openui\n${openUiProgram}\n\`\`\``}</ChatMarkdown>);
+    await waitFor(() => expect(screen.getByTestId("openui-data-table")).toBeTruthy());
+
+    // Both new chart types render inside OpenUI Canvas
+    expect(screen.getByLabelText("API: 90%")).toBeTruthy();
+    expect(screen.getByLabelText("Done · W1: 5 tasks (63% of 8 tasks)")).toBeTruthy();
+
+    // Sticky scroll class active for >8 rows
+    expect(container.querySelector('[class*="tableScrollSticky"]')).toBeTruthy();
+
+    // Inline Bar-in-Cell rendered on kind="number" column
+    expect(container.querySelectorAll('[class*="tableNumBarFill"]').length).toBeGreaterThanOrEqual(9);
+
+    // Quick faceted filter pills rendered on kind="badge" column
+    const facetBar = screen.getByRole("group", { name: "Filter Deliverables by Status" });
+    expect(facetBar.textContent).toContain("Done");
+    expect(facetBar.textContent).toContain("Open");
+
+    // Click "Done" facet pill -> filters to 4/9 rows & Copy Markdown copies ONLY filtered rows
+    fireEvent.click(screen.getByRole("button", { name: /^Done\s*4$/ }));
+    expect(screen.getByTestId("openui-data-table").textContent).toContain("4/9");
+    expect(screen.queryByText("QA6")).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy Deliverables as Markdown" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    const copiedMd = String(writeText.mock.calls[0]?.[0] ?? "");
+    expect(copiedMd).toContain("| Task | Status | Progress |");
+    expect(copiedMd).toContain("| Auth | Done | 100% |");
+    expect(copiedMd).not.toContain("QA6");
+
+    // openuiToMarkdown serializes both new chart kinds (with spaced units + stacked Total row) and 4-arg TableColumn cleanly
+    const fullMd = openuiToMarkdown(`\`\`\`openui\n${openUiProgram}\n\`\`\``);
+    expect(fullMd).toContain("#### Goal Rings");
+    expect(fullMd).toContain("- API: 90%");
+    expect(fullMd).toContain("#### Weekly Split");
+    expect(fullMd).toContain("| Done | 5 tasks | 7 tasks |");
+    expect(fullMd).toContain("| **Total** | 8 tasks | 8 tasks |");
+    expect(fullMd).toContain("#### Deliverables");
+  });
+
+  it("gracefully degrades negative values in OpenUI progress_ring and stacked_bar", async () => {
+    const negProg = [
+      'root = Canvas("Fallback", [r, s])',
+      'r = ChartBlock("progress_ring", [ChartPoint("A", -5), ChartPoint("B", 20)], "Neg Ring")',
+      's = MultiChartBlock("stacked_bar", ["X", "Y"], [ChartSeries("Diff", [-10, 20])], "Neg Stack")',
+    ].join("\n");
+    render(<ChatMarkdown>{`\`\`\`openui\n${negProg}\n\`\`\``}</ChatMarkdown>);
+    await waitFor(() => expect(screen.getByText("Neg Ring")).toBeTruthy());
+    expect(screen.getByText("Neg Stack")).toBeTruthy();
+  });
+
+  it("offers 1-click /ui Interactive Dashboard follow-up bridge when >= 2 GenUI data/viz cards exist and suppresses on single card, OpenUI Canvas, or HITL", () => {
+    const kpiData = {
+      kind: "viz_kpi" as const,
+      version: 1 as const,
+      title: "KPIs",
+      items: [{ label: "Open", value: "4" }],
+    };
+    const chartData = {
+      kind: "viz_chart" as const,
+      version: 1 as const,
+      title: "Chart",
+      chart_type: "bar" as const,
+      categories: ["A", "B"],
+      series: [{ name: "S", values: [1, 2] }],
+    };
+    const navData = {
+      kind: "ui_navigation" as const,
+      version: 1 as const,
+      target: "view" as const,
+      view: "tasks" as const,
+      label: "Open Tasks",
+    };
+
+    expect(textHasOpenUiCanvas("Hello\n```openui\nroot = Canvas(\"A\", [])\n```")).toBe(true);
+    expect(textHasOpenUiCanvas("Just text")).toBe(false);
+
+    // >= 2 data/viz cards -> eligible
+    const twoCardsMsgs = [
+      { role: "user", text: "Báo cáo tuần này của tôi" },
+      {
+        role: "agent",
+        text: "Đây là báo cáo.",
+        toolSteps: [
+          { tool: "render_kpi", status: "done" as const, data: kpiData },
+          { tool: "render_chart", status: "done" as const, data: chartData },
+        ],
+      },
+    ];
+    expect(canOfferDashboardBridge(twoCardsMsgs)).toBe(true);
+
+    // Only 1 data card + 1 ui_navigation -> NOT eligible
+    expect(
+      canOfferDashboardBridge([
+        { role: "user", text: "Show KPI" },
+        {
+          role: "agent",
+          text: "Done.",
+          toolSteps: [
+            { tool: "render_kpi", status: "done" as const, data: kpiData },
+            { tool: "open_ui", status: "done" as const, data: navData },
+          ],
+        },
+      ]),
+    ).toBe(false);
+
+    // Already has OpenUI Canvas -> NOT eligible
+    expect(
+      canOfferDashboardBridge([
+        { role: "user", text: "/ui dashboard" },
+        {
+          role: "agent",
+          text: '```openui\nroot = Canvas("Dash", [])\n```',
+          toolSteps: [
+            { tool: "render_kpi", status: "done" as const, data: kpiData },
+            { tool: "render_chart", status: "done" as const, data: chartData },
+          ],
+        },
+      ]),
+    ).toBe(false);
+
+    // Active HITL question -> NOT eligible
+    expect(
+      canOfferDashboardBridge([
+        { role: "user", text: "Report" },
+        {
+          role: "agent",
+          text: "Pick one.",
+          toolSteps: [
+            { tool: "render_kpi", status: "done" as const, data: kpiData },
+            { tool: "render_chart", status: "done" as const, data: chartData },
+            {
+              tool: "ask_user",
+              status: "done" as const,
+              data: {
+                kind: "hitl_question" as const,
+                version: 1 as const,
+                question: "Which space?",
+                mode: "single" as const,
+                options: [
+                  { id: "a", label: "Personal" },
+                  { id: "b", label: "Team" },
+                ],
+                allow_custom: false,
+              },
+            },
+          ],
+        },
+      ]),
+    ).toBe(false);
+
+    // Direct buildFollowUpSuggestions preserves default behavior when canCombineDashboard omitted
+    const defaultEn = buildFollowUpSuggestions({ lastPayload: chartData, lang: "en" });
+    expect(defaultEn.map((s) => s.title)).toEqual(["View as comparison table", "Top priorities"]);
+
+    // CopilotFollowUpBar renders VI & EN bridge pill and sends /ui prompt on click
+    const onSelect = vi.fn();
+    const { rerender } = render(<CopilotFollowUpBar messages={twoCardsMsgs} onSelect={onSelect} />);
+    const viBridge = screen.getByRole("button", { name: "Gộp thành Dashboard tương tác" });
+    fireEvent.click(viBridge);
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect.mock.calls[0]?.[0]).toMatch(/^\/ui /);
+
+    rerender(
+      <CopilotFollowUpBar
+        messages={[
+          { role: "user", text: "Weekly status summary" },
+          twoCardsMsgs[1],
+        ]}
+        onSelect={onSelect}
+      />,
+    );
+    const enBridge = screen.getByRole("button", { name: "Combine into Interactive Dashboard" });
+    expect(enBridge.getAttribute("title")).toBe("Combine into Interactive Dashboard");
+    fireEvent.click(enBridge);
+    expect(onSelect.mock.calls[1]?.[0]).toMatch(/^\/ui /);
+  });
+
+  it("enforces Pack 1 + 2 review fixes (P0-1 ReDoS, P1-2..P1-13, P2-2..P2-8)", async () => {
+    // P0-1: linear-time textHasOpenUiCanvas & openuiToMarkdown handle adversarial "> " chains instantly
+    const evilReDos = "> ".repeat(80) + "x\nopenui";
+    const t0 = performance.now();
+    expect(textHasOpenUiCanvas(evilReDos)).toBe(false);
+    expect(openuiToMarkdown(evilReDos)).toBe(evilReDos);
+    expect(performance.now() - t0).toBeLessThan(100);
+    // Rejects inline spans & empty blocks (matches ChatMarkdown/genUiCardPlan)
+    expect(textHasOpenUiCanvas("Inline ```openui foo``` text")).toBe(false);
+    expect(textHasOpenUiCanvas("```openui\n   \n```")).toBe(false);
+
+    // P2-2: cleanVizNum preserves exact integers > 9e9 (no 1e6 multiplication overflow)
+    const bigIntChart = sanitizeToolUiPayload({
+      kind: "viz_chart",
+      version: 1,
+      title: "Big Ints",
+      chart_type: "bar",
+      categories: ["A", "B"],
+      series: [{ name: "Revenue", values: [999_999_999_999, 1_000_000_000_000] }],
+    });
+    expect(bigIntChart?.kind === "viz_chart" && bigIntChart.series[0].values).toEqual([
+      999_999_999_999,
+      1_000_000_000_000,
+    ]);
+
+    // P1-2: openuiToMarkdown caps progress_ring at 5 points and preserves numeric MultiChartBlock categories
+    const mdCap = openuiToMarkdown(
+      [
+        "```openui",
+        'root = Canvas("Caps", [r, m])',
+        'r = ChartBlock("progress_ring", [ChartPoint("P1", 10), ChartPoint("P2", 20), ChartPoint("P3", 30), ChartPoint("P4", 40), ChartPoint("P5", 50), ChartPoint("P6", 60)], "Five Max", "%")',
+        'm = MultiChartBlock("stacked_bar", [2024, "", 2026], [ChartSeries("A", [1, 99, 3]), ChartSeries("B", [2, 88, 4])], "Years", "h")',
+        "```",
+      ].join("\n"),
+    );
+    expect(mdCap).toContain("- P5: 50%");
+    expect(mdCap).not.toContain("P6");
+    expect(mdCap).toContain("| Series | 2024 | 2026 |");
+    expect(mdCap).toContain("| A | 1 h | 3 h |");
+    expect(mdCap).toContain("| **Total** | 3 h | 7 h |");
+
+    // P1-5, P1-6, P2-5: stacked_bar stacks upward without overlapping below zeroY, wraps animation in <g>,
+    // formats tiny positive share as (<1%), and avoids duplicate "%" in % tooltip
+    const { container: stackContainer, rerender: rerenderStack } = render(
+      <ChartCard
+        payload={{
+          kind: "viz_chart",
+          version: 1,
+          title: "Tiny Stack",
+          chart_type: "stacked_bar",
+          categories: ["C1", "C2"],
+          series: [
+            { name: "Tiny", values: [1, 1], tone: "amber" },
+            { name: "Huge", values: [999, 999], tone: "mint" },
+          ],
+          unit: "tasks",
+        }}
+      />,
+    );
+    const tinySeg = screen.getByLabelText("Tiny · C1: 1 tasks (<1% of 1,000 tasks)");
+    expect(tinySeg.getAttribute("stroke")).toBeNull();
+    // Pointer tap does NOT cancel itself via onFocus+onClick race (P1-9)
+    fireEvent.pointerDown(tinySeg);
+    fireEvent.focus(tinySeg);
+    fireEvent.click(tinySeg);
+    const tinyTip = screen.getByTestId("viz-floating-tooltip");
+    expect(tinyTip.textContent).toContain("(<1%)");
+    // Path does not carry barAnimated individually; parent <g> does (P1-6)
+    expect(tinySeg.getAttribute("class") ?? "").not.toContain("barAnimated");
+    expect(stackContainer.querySelector('g[class*="barAnimated"]')).toBeTruthy();
+
+    // % stacked_bar omits redundant "(60%)" beside "60%" and shows series name when 1 series active (P2-5)
+    rerenderStack(
+      <ChartCard
+        payload={{
+          kind: "viz_chart",
+          version: 1,
+          title: "Pct Stack",
+          chart_type: "stacked_bar",
+          categories: ["Q1", "Q2"],
+          series: [
+            { name: "Done", values: [60, 70], tone: "mint" },
+            { name: "Open", values: [40, 30], tone: "sky" },
+          ],
+          unit: "%",
+        }}
+      />,
+    );
+    fireEvent.focus(screen.getByLabelText("Done · Q1: 60% (60% of 100%)"));
+    const pctTip = screen.getByTestId("viz-floating-tooltip");
+    expect(pctTip.textContent).not.toContain("60% (60%)");
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    expect(screen.getByTestId("viz-chart-hero").textContent).toContain("Average · Done");
+    cleanup();
+
+    // P1-7, P1-8, P1-9, P2-6: progress_ring honors series[0].tone, uses 200x200 viewBox for 5 rings,
+    // shows "<1% left" for 99.6%, and supports 1st pointer tap without focus/click race
+    const { container: ringContainer, rerender: rerenderRing } = render(
+      <ChartCard
+        payload={{
+          kind: "viz_chart",
+          version: 1,
+          title: "Sky Ring",
+          chart_type: "progress_ring",
+          categories: ["Sprint"],
+          series: [{ name: "Completion", values: [99.6], tone: "sky" }],
+          unit: "%",
+        }}
+      />,
+    );
+    expect(screen.getByTestId("viz-chart-hero").textContent).toContain("<1% left");
+    const skyArc = screen.getByLabelText("Sprint: 99.6%");
+    expect(skyArc.getAttribute("stroke")).toBe("var(--gc-chart-sky)");
+    expect(screen.getByRole("group", { name: "Sky Ring" }).getAttribute("viewBox")).toBe("0 0 200 200");
+    // 1st pointer tap activates ring instead of canceling
+    fireEvent.pointerDown(skyArc);
+    fireEvent.focus(skyArc);
+    fireEvent.click(skyArc);
+    expect(screen.getByRole("button", { name: /Sprint/ }).className).toContain("donutLegendActive");
+
+    // 5 rings render compact center classes and non-% scale context
+    rerenderRing(
+      <ChartCard
+        payload={{
+          kind: "viz_chart",
+          version: 1,
+          title: "Five NonPct",
+          chart_type: "progress_ring",
+          categories: ["Engineering", "Design", "QA", "Docs", "Ops"],
+          series: [{ name: "Tasks", values: [12, 8, 6, 4, 2] }],
+          unit: "tasks",
+        }}
+      />,
+    );
+    expect(screen.getByLabelText("Design: 8 tasks (67% of max 12 tasks)")).toBeTruthy();
+    expect(ringContainer.querySelector('[class*="ringCenterValCompact"]')).toBeTruthy();
+    cleanup();
+
+    // P1-10, P1-11, P2-7: OpenUI DataTable badge negation tones, stale activeFacet auto-clear,
+    // disabled CSV/Copy on 0 filtered rows, and execCommand clipboard fallback
+    const negBadgeProg = (rowsJson: string) =>
+      "```openui\n" +
+      'root = Canvas("Tones", [tbl])\n' +
+      `tbl = DataTable([TableColumn("name", "Name"), TableColumn("status", "Status", null, "badge")], ${rowsJson}, "Items", true)\n` +
+      "```";
+    const { rerender: rerenderTbl } = render(
+      <ChatMarkdown>
+        {negBadgeProg(
+          '[{"name": "A", "status": "Incomplete"}, {"name": "B", "status": "Chưa xong"}, {"name": "C", "status": "Unblocked"}, {"name": "D", "status": "Không đạt"}, {"name": "E", "status": "Preview"}]',
+        )}
+      </ChatMarkdown>,
+    );
+    await waitFor(() => expect(screen.getByTestId("openui-data-table")).toBeTruthy());
+    const tblEl = screen.getByTestId("openui-data-table");
+    const badgeByText = (txt: string) =>
+      Array.from(tblEl.querySelectorAll("tbody span")).find((el) => el.textContent === txt);
+    expect(badgeByText("Incomplete")?.className).toContain("tableBadgeWarn");
+    expect(badgeByText("Chưa xong")?.className).toContain("tableBadgeWarn");
+    expect(badgeByText("Unblocked")?.className).toContain("tableBadgeAccent");
+    expect(badgeByText("Không đạt")?.className).toContain("tableBadgeDanger");
+    expect(badgeByText("Preview")?.className).toContain("tableBadgeMuted");
+
+    // Select "Incomplete" facet, then update rows without "Incomplete" -> stale facet auto-clears (no empty trap!)
+    fireEvent.click(screen.getByRole("button", { name: /^Incomplete\s*1$/ }));
+    expect(tblEl.querySelector("tbody")?.textContent).not.toContain("Unblocked");
+    rerenderTbl(
+      <ChatMarkdown>
+        {negBadgeProg('[{"name": "C", "status": "Unblocked"}, {"name": "D", "status": "Không đạt"}]')}
+      </ChatMarkdown>,
+    );
+    await waitFor(() => expect(tblEl.querySelector("tbody")?.textContent).toContain("Unblocked"));
+
+    // Zero filtered matches keep CSV & Copy buttons mounted in disabled state (no layout shift, P2-7)
+    fireEvent.change(screen.getByLabelText("Filter Items"), { target: { value: "zzzzzz" } });
+    expect((screen.getByRole("button", { name: "Export Items as CSV" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Copy Items as Markdown" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Filter Items"), { target: { value: "" } });
+
+    // execCommand fallback works when navigator.clipboard is unavailable (P2-7)
+    Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+    const execSpy = vi.fn().mockReturnValue(true);
+    Object.defineProperty(document, "execCommand", { value: execSpy, configurable: true });
+    fireEvent.click(screen.getByRole("button", { name: "Copy Items as Markdown" }));
+    await waitFor(() => expect(execSpy).toHaveBeenCalledWith("copy"));
+    cleanup();
+
+    // P1-12, P1-13, P2-8: trailing open_ui doesn't break bridge, empty/pre-mutation/trailing-user don't false-trigger,
+    // and isReadOnly omits "checklist" from /ui bridge prompt
+    const kpiData = { kind: "viz_kpi" as const, version: 1 as const, title: "KPI", items: [{ label: "A", value: "1" }] };
+    const chartData = { kind: "viz_chart" as const, version: 1 as const, title: "Chart", chart_type: "bar" as const, categories: ["X", "Y"], series: [{ name: "S", values: [1, 2] }] };
+    const navData = { kind: "ui_navigation" as const, version: 1 as const, target: "view" as const, view: "tasks" as const, label: "Open Tasks" };
+
+    const onSelect = vi.fn();
+    render(
+      <CopilotFollowUpBar
+        isReadOnly
+        messages={[
+          { role: "user", text: "Show report and open tasks" },
+          {
+            role: "agent",
+            text: "Summary ready.",
+            toolSteps: [
+              { tool: "render_kpi", status: "done", data: kpiData },
+              { tool: "render_chart", status: "done", data: chartData },
+              { tool: "open_ui", status: "done", data: navData },
+            ],
+          },
+        ]}
+        onSelect={onSelect}
+      />,
+    );
+    const roBridge = screen.getByRole("button", { name: "Combine into Interactive Dashboard" });
+    fireEvent.click(roBridge);
+    expect(onSelect).toHaveBeenCalledTimes(1);
+    expect(onSelect.mock.calls[0]?.[0]).toMatch(/^\/ui /);
+    expect(onSelect.mock.calls[0]?.[0]).not.toMatch(/checklist/i);
+
+    // Trailing user turn, empty cards, and pre-mutation lookup + mutation all return false (P1-13)
+    expect(
+      canOfferDashboardBridge([
+        { role: "agent", text: "Done", toolSteps: [{ tool: "render_kpi", status: "done", data: kpiData }, { tool: "render_chart", status: "done", data: chartData }] },
+        { role: "user", text: "Follow up failed" },
+      ]),
+    ).toBe(false);
+    expect(
+      canOfferDashboardBridge([
+        {
+          role: "agent",
+          text: "Nothing found.",
+          toolSteps: [
+            { tool: "list_tasks", status: "done", data: { kind: "task_list", version: 1, workspace: "personal", total: 0, truncated: false, items: [] } },
+            { tool: "list_meetings", status: "done", data: { kind: "meeting_list", version: 1, total: 0, truncated: false, items: [] } },
+          ],
+        },
+      ]),
+    ).toBe(false);
+    expect(
+      canOfferDashboardBridge([
+        {
+          role: "agent",
+          text: "Marked task done.",
+          toolSteps: [
+            { tool: "list_tasks", status: "done", data: { kind: "task_list", version: 1, workspace: "personal", total: 1, truncated: false, items: [{ id: "task/a", path: "kg/entities/task/a.md", workspace: "personal", title: "A", status: "open", done: false }] } },
+            { tool: "update_task", status: "done", data: { kind: "task_mutation", version: 1, action: "updated", id: "task/a", path: "kg/entities/task/a.md", workspace: "personal", title: "A", status: "done", done: true } },
+          ],
+        },
+      ]),
+    ).toBe(false);
   });
 });
