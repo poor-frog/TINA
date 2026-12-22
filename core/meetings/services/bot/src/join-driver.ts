@@ -174,8 +174,14 @@ export function createBrowserJoinDriver(
         throw e;
       }
       if (r.admitted) {
-        await tracer?.finish('discard', { outcome: 'admitted' });
-        await report('active');
+        // Report `active` immediately on admission so clients flip Waiting Permission → Joined
+        // without blocking on Playwright's tracing.stop(). Keep awaiting discard before returning
+        // so pipeline.start() never overlaps with active tracing.
+        const activeReport = report('active');
+        await Promise.all([
+          activeReport,
+          tracer?.finish('discard', { outcome: 'admitted' }),
+        ]);
         return { outcome: 'admitted' };
       }
       const outcome: JoinOutcome = (r.state === 'blocked' || r.state === 'needs_human_help') ? 'blocked' : 'rejected';

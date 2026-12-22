@@ -304,8 +304,8 @@ export function watchBotTranscript(config: BotConnection, meeting: BotMeeting,
   const liveDelay = (status: string) => {
     const normalized = status.toLowerCase();
     // Before the bot enters the room (or while stopping), no transcript segments wake SSE,
-    // so keep polling responsive instead of falling back to the 4s SSE heartbeat.
-    if (fastLifecycleStatuses.has(normalized)) return 900;
+    // so poll briskly to switch Waiting Permission → Joined without multi-second lag.
+    if (fastLifecycleStatuses.has(normalized)) return 350;
     return pushActive ? 4000 : 450;
   };
   const schedule = (delay: number) => {

@@ -389,6 +389,27 @@ async function outcomeOf(run: Promise<unknown>, watchdogMs = 10_000): Promise<st
     true,
   );
 
+  // 12. Hot-path speedup: structural presence selectors avoid mouse.move IPC, and
+  //     skipWaitingRoomCheck avoids redundant waiting-room locator passes.
+  {
+    let mouseMoves = 0;
+    let waitingChecks = 0;
+    const fastPage = mockPage([], false, ['John Doe']);
+    fastPage.mouse = { move: async () => { mouseMoves++; } };
+    const origLocator = fastPage.locator.bind(fastPage);
+    fastPage.locator = (sel: string) => {
+      if (sel.includes('Asking to be let in')) waitingChecks++;
+      return origLocator(sel);
+    };
+    const ok = await checkForGoogleAdmissionIndicators(fastPage, { skipWaitingRoomCheck: true });
+    await check(
+      'real participant tile admits without mouse.move IPC or duplicate waiting-room check',
+      ok && mouseMoves === 0 && waitingChecks === 0,
+      true,
+      `ok=${ok} mouseMoves=${mouseMoves} waitingChecks=${waitingChecks}`,
+    );
+  }
+
   console.log(`\n=== summary: ${passed} passed, ${failed} failed ===`);
   process.exit(failed > 0 ? 1 : 0);
 })();

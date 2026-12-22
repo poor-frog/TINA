@@ -93,23 +93,43 @@ export type GoogleRejectionVerdict = {
  *  4. Ambiguous error affordance, no live challenge → a Google block/error (`blocked`),
  *     never a host denial.
  */
+async function findFirstVisibleSelector(page: Page, selectors: string[]): Promise<string | null> {
+  if (selectors.length === 0) return null;
+  const checks = await Promise.all(
+    selectors.map(async (selector) => {
+      try {
+        return await page.locator(selector).first().isVisible();
+      } catch {
+        return false;
+      }
+    }),
+  );
+  const idx = checks.indexOf(true);
+  return idx >= 0 ? selectors[idx] : null;
+}
+
 export async function classifyGoogleRejection(
   page: Page,
   now: number = Date.now(),
 ): Promise<GoogleRejectionVerdict> {
-  const isVisible = async (selector: string): Promise<boolean> => {
-    try {
-      return await (await page.locator(selector).first()).isVisible();
-    } catch {
-      return false;
-    }
-  };
   try {
+    // Check all rejection selectors in one parallel batch to avoid dozens of sequential
+    // Playwright round-trips per poll while preserving Pass-1 explicit-denial priority.
+    const visible = await Promise.all(
+      googleRejectionIndicators.map(async (selector) => {
+        try {
+          return await page.locator(selector).first().isVisible();
+        } catch {
+          return false;
+        }
+      }),
+    );
+
     // PASS 1 — explicit host denials, scanned BEFORE anything ambiguous so the verdict
     // does not depend on the order of googleRejectionIndicators.
-    for (const selector of googleRejectionIndicators) {
-      if (!isExplicitDenialIndicator(selector)) continue;
-      if (!(await isVisible(selector))) continue;
+    for (let i = 0; i < googleRejectionIndicators.length; i++) {
+      const selector = googleRejectionIndicators[i];
+      if (!isExplicitDenialIndicator(selector) || !visible[i]) continue;
       captchaSuppressionSince.delete(page as unknown as object);
       log(`🚨 Google Meet admission rejection detected: explicit host denial "${selector}" (wins over any reCAPTCHA element on the page)`);
       return { rejected: true, reason: "host_denial", selector };
@@ -117,11 +137,10 @@ export async function classifyGoogleRejection(
 
     // PASS 2 — ambiguous error affordances; these, and only these, may be re-read as
     // bot-detection while a live challenge is on screen.
-    for (const selector of googleRejectionIndicators) {
-      if (isExplicitDenialIndicator(selector)) continue;
+    for (let i = 0; i < googleRejectionIndicators.length; i++) {
+      const selector = googleRejectionIndicators[i];
+      if (isExplicitDenialIndicator(selector) || !visible[i]) continue;
       try {
-        if (!(await isVisible(selector))) continue;
-
         if (await hasRecaptchaChallenge(page)) {
           const since = captchaSuppressionSince.get(page as unknown as object) ?? now;
           captchaSuppressionSince.set(page as unknown as object, since);
@@ -204,71 +223,54 @@ export async function dumpAdmissionState(page: Page, tag: string): Promise<void>
   }
 }
 
-export async function checkForGoogleAdmissionIndicators(page: Page): Promise<boolean> {
+export async function checkForGoogleAdmissionIndicators(
+  page: Page,
+  opts: { skipWaitingRoomCheck?: boolean } = {},
+): Promise<boolean> {
   await dumpAdmissionState(page, "check");
-  // 1. NEGATIVE GUARD: If any waiting room indicator is visible,
-  // the bot is NOT admitted — lobby toolbar buttons are false positives.
-  const inWaitingRoom = await checkForWaitingRoomIndicators(page);
+  // 1. NEGATIVE GUARDS (run in parallel when waiting room has not just been checked):
+  //    - If any waiting room indicator is visible, lobby toolbar buttons are false positives.
+  //    - If a Gemini "take notes" consent prompt is visible, the bot is not truly participating
+  //      until a human accepts/declines (source issue #429).
+  const [inWaitingRoom, consentPending] = await Promise.all([
+    opts.skipWaitingRoomCheck ? Promise.resolve(false) : checkForWaitingRoomIndicators(page),
+    hasConsentPrompt(page),
+  ]);
   if (inWaitingRoom) {
     log(`⚠️ Waiting room indicator visible — suppressing admission (lobby buttons are false positives)`);
     return false;
   }
-
-  // 1b. NEGATIVE GUARD: a Gemini "take notes" consent prompt is a pre-admission
-  // consent gate. Meeting controls can be visible behind it, but the bot is not
-  // truly participating until a human accepts/declines — reporting admitted here
-  // yields "status active, 0 transcriptions" (source issue #429). Suppress admission.
-  const consentPending = await hasConsentPrompt(page);
   if (consentPending) {
     log(`⚠️ Gemini consent prompt visible — suppressing admission (consent pending; bot not truly in the call)`);
     return false;
   }
 
-  // Wake the UI before probing. Google Meet auto-hides the in-call toolbar
-  // (mic/camera/present/leave) after a few seconds of no pointer activity — and the
-  // bot never moves a real mouse. Once admitted (especially when a participant is
-  // *presenting*, which restyles the chrome), every toolbar selector reads
-  // isVisible:false, so the bot wrongly concludes "not admitted", keeps polling, and
-  // false-escalates to unknown_blocking_state / needs_human_help while actually sitting
-  // in the call (observed live: meeting in-progress, "X (Presenting)" visible, 0
-  // transcripts). A synthetic pointer move re-reveals the toolbar so isVisible() is
-  // meaningful again. Best-effort; ignore failures.
+  // 2. Structural auto-hide-proof selectors FIRST — they do NOT require moving the mouse
+  //    to wake the auto-hiding toolbar, so we avoid synthetic pointer IPC on the hot path
+  //    when Meet has already mounted participant tiles or [data-self-name].
+  const [realTiles, selfCount] = await Promise.all([
+    countRealParticipantTiles(page),
+    page.locator('[data-self-name]').count().catch(() => 0),
+  ]);
+  if (realTiles > 0) {
+    log(`✅ Admitted: ${realTiles} real participant tile(s) present (effects phantom excluded)`);
+    return true;
+  }
+  if (selfCount > 0) {
+    log(`✅ Found Google Meet admission indicator (DOM presence, auto-hide-proof): [data-self-name]`);
+    return true;
+  }
+
+  // Wake the UI only before probing auto-hiding toolbar buttons (Share screen / Present now).
   try {
     await page.mouse.move(640, 360);
     await page.mouse.move(960, 540);
-  } catch { /* headless/no-input edge — fall through to presence checks */ }
+  } catch { /* headless/no-input edge — fall through to toolbar checks */ }
 
-  // 2. DOM SELECTORS: participant tiles, self-name, share/present buttons.
-  // NOTE: MediaStream-based detection was tested but Google Meet's lobby has
-  // active media elements (self-preview audio tracks), causing false positives.
-  // Filtering self vs. remote streams is needed — tracked as follow-up.
-  //
-  // Structural selectors ([data-participant-id], [data-self-name]) do NOT exist in the
-  // lobby (see selectors.ts) and do NOT auto-hide — so DOM PRESENCE (count>0), not
-  // visibility, is the reliable admitted signal. The waiting-room negative guard above
-  // already rules out the lobby, so presence here means we're in the call. Toolbar
-  // buttons remain visibility-gated (they legitimately exist disabled in some states).
   const presenceSelectors = new Set(['[data-participant-id]', '[data-self-name]']);
-  for (const selector of googleInitialAdmissionIndicators) {
+  const toolbarSelectors = googleInitialAdmissionIndicators.filter(sel => !presenceSelectors.has(sel));
+  for (const selector of toolbarSelectors) {
     try {
-      if (presenceSelectors.has(selector)) {
-        // Real participant present (effects-panel phantom excluded) = positive admitted
-        // signal, not just "a tile exists". See countRealParticipantTiles.
-        if (selector === '[data-participant-id]') {
-          const real = await countRealParticipantTiles(page);
-          if (real > 0) {
-            log(`✅ Admitted: ${real} real participant tile(s) present (effects phantom excluded)`);
-            return true;
-          }
-          continue;
-        }
-        const count = await page.locator(selector).count();
-        if (count > 0) {
-          log(`✅ Found Google Meet admission indicator (DOM presence, auto-hide-proof): ${selector}`);
-          return true;
-        }
-        continue;
-      }
       const element = page.locator(selector).first();
       const isVisible = await element.isVisible();
       if (isVisible) {
@@ -293,17 +295,9 @@ export async function checkForGoogleAdmissionSilent(page: Page): Promise<boolean
 
 // Helper function to check for waiting room indicators
 export async function checkForWaitingRoomIndicators(page: Page): Promise<boolean> {
-  for (const waitingIndicator of googleWaitingRoomIndicators) {
-    try {
-      const element = await page.locator(waitingIndicator).first();
-      if (await element.isVisible()) {
-        return !(await checkForGoogleJoinRefused(page));
-      }
-    } catch {
-      continue;
-    }
-  }
-  return false;
+  const hit = await findFirstVisibleSelector(page, googleWaitingRoomIndicators);
+  if (!hit) return false;
+  return !(await checkForGoogleJoinRefused(page));
 }
 
 // Detect Google's Gemini "take notes for me" in-call consent prompt — a consent
@@ -312,17 +306,7 @@ export async function checkForWaitingRoomIndicators(page: Page): Promise<boolean
 // state that suppresses the "admitted" signal. Consent must be a human decision,
 // so callers escalate to needs_human_help rather than auto-clicking it.
 export async function hasConsentPrompt(page: Page): Promise<boolean> {
-  for (const selector of googleConsentPromptIndicators) {
-    try {
-      const element = await page.locator(selector).first();
-      if (await element.isVisible()) {
-        return true;
-      }
-    } catch {
-      continue;
-    }
-  }
-  return false;
+  return (await findFirstVisibleSelector(page, googleConsentPromptIndicators)) !== null;
 }
 
 // Terminal admission verdicts carry an honest reason: a host denial says so, and an
@@ -436,7 +420,7 @@ export async function waitForGoogleMeetingAdmission(
     if (stillInWaitingRoom) {
       log(`Bot is in Google Meet waiting room. Waiting for ${timeout}ms for admission...`);
 
-      const checkInterval = 500; // Check every 500ms for snappy admission detection
+      const checkInterval = 200; // Snappy admission detection once host admits in waiting room
       const startTime = Date.now();
       let lastLogAt = startTime;
       let unknownStateDuration = 0;
@@ -454,8 +438,8 @@ export async function waitForGoogleMeetingAdmission(
           log("Google Meet waiting room indicator disappeared - checking if bot was admitted or rejected...");
           unknownStateDuration += checkInterval;
 
-          // Check for admission indicators since waiting room disappeared and no rejection found
-          const admissionFound = await checkForGoogleAdmissionIndicators(page);
+          // Waiting room was just confirmed absent — skip the duplicate check.
+          const admissionFound = await checkForGoogleAdmissionIndicators(page, { skipWaitingRoomCheck: true });
 
           if (admissionFound) {
             log(`✅ Bot was admitted to the Google Meet meeting: meeting controls confirmed`);
@@ -566,14 +550,14 @@ export async function waitForGoogleMeetingAdmission(
 
       if (stillInWaitingRoom) {
         // Re-run the waiting room loop with the remaining time
-        const checkInterval = 500;
+        const checkInterval = 200;
         const startTime2 = Date.now();
         while (Date.now() - startTime2 < timeout) {
           await throwIfGoogleAdmissionRejected(page, "late waiting-room polling");
 
           const stillWaiting = await checkForWaitingRoomIndicators(page);
           if (!stillWaiting) {
-            const admissionFound2 = await checkForGoogleAdmissionIndicators(page);
+            const admissionFound2 = await checkForGoogleAdmissionIndicators(page, { skipWaitingRoomCheck: true });
             if (admissionFound2) return true;
           }
           await page.waitForTimeout(checkInterval);
