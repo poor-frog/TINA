@@ -883,3 +883,257 @@ def test_p1_3_and_p2_1_and_p2_3_validates_wiki_refs_escapes_backticks_short_circ
     assert "Decision (Q4 Review, 2026-12-22): Adopt Strands Graph — owner: Alex (effective: 2027-01-01)" in combined
     assert "Action (Q4 Review, 2026-12-22) [Sam]: Ship rollout PR (due: 2026-12-28)" in combined
     assert "Quyết định" not in combined and "phụ trách" not in combined and "nhận việc" not in combined
+
+
+# ---------------------------------------------------------------------------
+# 4. Recap -> Local Completion Subprocess -> Post-Meeting Strands Graph Wiring
+# ---------------------------------------------------------------------------
+
+
+def test_worker_local_completion_post_meeting_memory_task_ingests_into_system_mount(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify `worker.local_completion.run_job('post_meeting_memory', ...)` resolves `_system` from
+    `TINA_MOUNTS`, runs `run_post_meeting_graph`, and fails closed when `TINA_OWNER` is missing."""
+    from worker import local_completion as worker_lc
+    from llm.strands_harness.multiagent import post_meeting_graph as pmg
+
+    ws = tmp_path / "ws_lc"
+    sys_root = tmp_path / "_system_lc"
+    sys_root.mkdir()
+    _init_git_workspace(ws)
+    _setup_strands_env(monkeypatch, ws)
+    monkeypatch.setenv("TINA_WORKSPACE_PATH", str(ws))
+    monkeypatch.setenv("TINA_MOUNTS", json.dumps([
+        {"slug": "ws_lc", "role": "private", "path": str(ws), "write": False, "primary": True},
+        {"slug": "_system", "role": "system", "path": str(sys_root), "write": True, "primary": False},
+    ]))
+
+    # Missing TINA_OWNER fails closed
+    monkeypatch.delenv("TINA_OWNER", raising=False)
+    with pytest.raises(ValueError, match="TINA_OWNER"):
+        worker_lc.run_job("post_meeting_memory", json.dumps({"meeting_id": "102"}))
+
+    # With TINA_OWNER set, delegates to run_post_meeting_graph anchored on `_system`
+    monkeypatch.setenv("TINA_OWNER", "2")
+    captured: dict[str, Any] = {}
+
+    def _fake_graph(**kwargs: Any) -> PostMeetingGraphResult:
+        captured.update(kwargs)
+        return PostMeetingGraphResult(
+            ok=True,
+            summary="Recap memory verified.",
+            memories_written=2,
+            memory_keys=["priority-projects.md", "team-conventions.md"],
+            nodes_completed=["meeting_extractor", "wiki_cross_checker", "memory_ingestor"],
+        )
+
+    monkeypatch.setattr(pmg, "run_post_meeting_graph", _fake_graph)
+    out = worker_lc.run_job(
+        "post_meeting_memory",
+        json.dumps({
+            "meeting_id": "102",
+            "meeting_title": "Phoenix Sync",
+            "meeting_date": "2026-12-22",
+            "platform": "google_meet",
+            "cards": [{"kind": "decision", "title": "Phoenix budget $55,000", "body": "owner: Minh"}],
+            "transcript_notes": [{"id": "s1", "speaker": "Minh", "text": "Chốt ngân sách Phoenix $55,000."}],
+        }),
+    )
+    assert out["ok"] is True
+    assert out["memories_written"] == 2
+    assert captured["work"] == ws
+    assert captured["chat_root"] == sys_root
+    assert captured["meeting_id"] == "102"
+
+
+def test_control_plane_dispatch_background_post_meeting_memory_respects_mode_isolation_and_s3_hooks(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify `control_plane.local_completion.dispatch_background_post_meeting_memory_job`:
+    1. Returns None immediately (0 threads/subprocesses) when `TINA_STRANDS_MEMORY=inject` or `off`.
+    2. When `TINA_STRANDS_MEMORY=full`, launches isolated subprocess with `TINA_UNIT_TRIGGER=transcription`,
+       strips ambient `GEMINI_API_KEY` if `model_env` overrides provider, and runs `s3_pre_sync` + `s3_post_push`.
+    """
+    import subprocess as _sp
+    import threading as _th
+    from control_plane import local_completion as cp_lc
+
+    ws = tmp_path / "ws_bg"
+    sys_root = tmp_path / "_sys_bg"
+    ws.mkdir()
+    sys_root.mkdir()
+    mounts = [
+        {"slug": "2", "role": "private", "path": str(ws), "write": False, "primary": True},
+        {"slug": "_system", "role": "system", "path": str(sys_root), "write": True, "primary": False},
+    ]
+
+    # 1. Read-only `inject` and `off` -> zero dispatch
+    for mode in ("inject", "off"):
+        monkeypatch.setenv("TINA_STRANDS_MEMORY", mode)
+        assert cp_lc.dispatch_background_post_meeting_memory_job(
+            owner="2",
+            meeting_id=102,
+            meeting_title="Phoenix",
+            meeting_date="2026-12-22",
+            platform="google_meet",
+            cards=[{"kind": "decision", "title": "Budget $55k", "body": ""}],
+            transcript_notes=[],
+            workspace_path=ws,
+            mounts=mounts,
+        ) is None
+
+    # 2. `full` -> spawns isolated subprocess, scrubs ambient GEMINI_API_KEY when model_env overrides, calls S3 hooks
+    monkeypatch.setenv("TINA_STRANDS_MEMORY", "full")
+    monkeypatch.setenv("GEMINI_API_KEY", "sk-ambient-must-be-scrubbed")
+    done_ev = _th.Event()
+    events_log: list[str] = []
+    seen_env: dict[str, str] = {}
+
+    def _fake_run(cmd: list[str], **kwargs: Any) -> Any:
+        events_log.append("subprocess")
+        seen_env.update(kwargs.get("env") or {})
+        return _sp.CompletedProcess(
+            cmd,
+            0,
+            stdout=json.dumps({"ok": True, "memories_written": 1, "memory_keys": ["priority-projects.md"]}),
+            stderr="",
+        )
+
+    monkeypatch.setattr(cp_lc.subprocess, "run", _fake_run)
+    job_id = cp_lc.dispatch_background_post_meeting_memory_job(
+        owner="2",
+        meeting_id=102,
+        meeting_title="Phoenix",
+        meeting_date="2026-12-22",
+        platform="google_meet",
+        cards=[{"kind": "decision", "title": "Budget $55k", "body": ""}],
+        transcript_notes=[{"id": "s1", "speaker": "Minh", "text": "Confirmed $55k."}],
+        workspace_path=ws,
+        mounts=mounts,
+        model_env={"TINA_LLM_PROVIDER": "openai-compat", "TINA_LLM_BASE_URL": "https://api.example/v1", "TINA_LLM_API_KEY": "sk-user"},
+        s3_pre_sync=lambda: events_log.append("pre_sync"),
+        s3_post_push=lambda: (events_log.append("post_push"), done_ev.set()),
+    )
+    assert job_id is not None and job_id.startswith("pm-mem-102-")
+    assert done_ev.wait(timeout=5.0)
+    assert events_log == ["pre_sync", "subprocess", "post_push"]
+    assert seen_env.get("TINA_RUNNER") == "strands"
+    assert seen_env.get("TINA_UNIT_TRIGGER") == "transcription"
+    assert seen_env.get("TINA_STRANDS_MEMORY") == "full"
+    assert "GEMINI_API_KEY" not in seen_env
+    assert seen_env.get("TINA_LLM_API_KEY") == "sk-user"
+
+
+def test_recap_endpoints_dispatch_post_meeting_memory_with_system_mount(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify both `POST /api/workspace/meeting-knowledge/{id}/recap` and
+    `POST /internal/post-meeting/report/{id}` wire into `dispatch_background_post_meeting_memory_job`
+    with read-only workspace + writable `_system` mounts when `TINA_STRANDS_MEMORY=full`."""
+    from fastapi.testclient import TestClient
+    from control_plane import api as cp_api
+    from control_plane import local_completion as cp_lc
+    from control_plane import meeting_knowledge as mk
+    from control_plane.dispatch import Dispatcher
+    from control_plane.workspace_reader import WorkspaceReader
+    from shared.config import load_settings
+
+    ws_root = tmp_path / "workspaces"
+    (ws_root / "2").mkdir(parents=True)
+    _init_git_workspace(ws_root / "2")
+
+    dispatched_jobs: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        cp_lc,
+        "dispatch_background_post_meeting_memory_job",
+        lambda **kwargs: (dispatched_jobs.append(kwargs), "pm-mem-102-test")[1],
+    )
+    monkeypatch.setattr(cp_lc, "complete", lambda **_kw: json.dumps({
+        "claims": [{"topic": "Ngân sách Phoenix", "text": "Chốt ngân sách staging Phoenix $55,000 do Minh phụ trách.", "source_ids": ["s0"]}],
+        "topics": ["Phoenix"],
+        "decisions": [{"text": "Chốt ngân sách staging Phoenix $55,000", "owner": "Minh", "source_ids": ["s0"]}],
+        "action_items": [{"text": "Cập nhật roadmap Phoenix", "owner": "Minh", "due": "2027-01-10", "source_ids": ["s0"]}],
+        "chapters": [],
+        "questions": [],
+    }, ensure_ascii=False))
+
+    def _fake_meeting_get(_base: str, _subject: str, _mid: int, path: str, json_body: Any = None) -> Any:
+        if path == "/meetings/102":
+            return {
+                "id": 102, "user_id": 2, "status": "completed", "platform": "google_meet",
+                "native_meeting_id": "abc-defg-hij", "end_time": "2026-12-22T10:32:07Z",
+                "data": {"title": "Phoenix Planning"},
+            }
+        if path == "/transcripts/by-id/102/canonical":
+            return {
+                "meeting_id": 102,
+                "canonical_revision": 1,
+                "segments": [
+                    {"segment_id": "seg-1", "revision": 1, "speaker_name": "Minh", "start_ms": 1000, "end_ms": 4000,
+                     "text": "Chốt ngân sách staging dự án Phoenix 55,000 USD, Minh phụ trách."},
+                ],
+            }
+        if path == "/meetings/102/annotate":
+            return {"ok": True, "received": json_body}
+        raise AssertionError(f"Unexpected meeting_get path: {path}")
+
+    monkeypatch.setattr(mk, "meeting_get", _fake_meeting_get)
+    monkeypatch.setenv("TINA_LOCAL_COMPLETION_POOL", "1")
+    monkeypatch.setenv("TINA_STRANDS_MEMORY", "full")
+    monkeypatch.setenv("TINA_INTERNAL_API_SECRET", "test-internal-secret")
+    monkeypatch.setenv("TINA_WORKSPACES_DIR", str(ws_root))
+    monkeypatch.delenv("TINA_REQUIRE_GATEWAY_IDENTITY", raising=False)
+
+    class _FakeRuntime:
+        def spawn(self, workload_id: str, profile: Any, env: dict[str, str]) -> str:
+            return workload_id
+
+        def await_done(self, workload_id: str, timeout_sec: float = 0.0) -> str:
+            return "completed"
+
+    class _FakeIdentity:
+        def mint(self, subject: str, launcher: str, workspaces: Any, tools: Any) -> str:
+            return "tok"
+
+    class _FakeStreamReader:
+        def read(self, unit_id: str, resume: str = "0-0") -> Iterator[Any]:
+            return iter(())
+
+    settings = load_settings()
+    app = cp_api.create_app(
+        Dispatcher(settings, _FakeRuntime(), _FakeIdentity()),
+        stream_reader=_FakeStreamReader(),
+        reader=WorkspaceReader(str(ws_root)),
+    )
+    client = TestClient(app)
+
+    # 1. Manual UI Recap endpoint
+    r1 = client.post("/api/workspace/meeting-knowledge/102/recap", headers={"X-User-Id": "2"})
+    assert r1.status_code == 200, r1.text
+    assert len(dispatched_jobs) == 1
+    job1 = dispatched_jobs[0]
+    assert job1["owner"] == "2" and job1["meeting_id"] == 102
+    assert job1["meeting_title"] == "Phoenix Planning"
+    assert job1["meeting_date"] == "2026-12-22"
+    assert any(c["kind"] == "decision" and "$55,000" in c["title"] for c in job1["cards"])
+    assert any("55,000 USD" in n["text"] for n in job1["transcript_notes"])
+    roles = {m["role"]: m["write"] for m in job1["mounts"]}
+    assert roles == {"private": False, "system": True}
+
+    # 2. Internal automatic flows post-meeting report endpoint
+    r2 = client.post(
+        "/internal/post-meeting/report/102",
+        headers={"X-User-Id": "2", "X-Internal-Secret": "test-internal-secret"},
+    )
+    assert r2.status_code == 200, r2.text
+    assert len(dispatched_jobs) == 2
+
+    # 3. `TINA_STRANDS_MEMORY=inject` -> Recap still succeeds, 0 memory dispatches
+    monkeypatch.setenv("TINA_STRANDS_MEMORY", "inject")
+    r3 = client.post("/api/workspace/meeting-knowledge/102/recap", headers={"X-User-Id": "2"})
+    assert r3.status_code == 200
+    assert len(dispatched_jobs) == 2

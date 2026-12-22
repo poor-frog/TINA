@@ -2581,6 +2581,7 @@ def create_app(
         allowed_statuses: tuple[str, ...],
         meeting_type_override: Optional[str] = None,
         reject_empty_claims: bool = False,
+        capture_memory_inputs: Optional[dict[str, Any]] = None,
     ) -> tuple[str, dict, str, str, Optional[str]]:
         """Generate grounded executive summary + chapters/decisions/actions/questions from canonical transcript."""
         from control_plane.meeting_knowledge import meeting_get
@@ -2622,6 +2623,10 @@ def create_app(
             )
             ws_id = str(data_obj.get("workspace_id") or "").strip()
             meeting_meta_box["workspace_id"] = ws_id or None
+            if capture_memory_inputs is not None:
+                capture_memory_inputs["platform"] = platform_raw or "google_meet"
+                raw_ts = str(row.get("end_time") or row.get("start_time") or row.get("created_at") or "").strip()
+                capture_memory_inputs["meeting_date"] = raw_ts[:10] if len(raw_ts) >= 10 else ""
             if meeting_type_override is not None:
                 meeting_type_box[0] = normalize_meeting_type(meeting_type_override)
             else:
@@ -2634,6 +2639,16 @@ def create_app(
         original = read_sources()
         if not original:
             raise HTTPException(422, "Meeting has no transcript")
+        if capture_memory_inputs is not None:
+            capture_memory_inputs["transcript_notes"] = [
+                {
+                    "id": str(s.get("segment_id") or f"s{idx}"),
+                    "speaker": str(s.get("speaker_name") or "Speaker").strip() or "Speaker",
+                    "text": str(s.get("quote") or "").strip(),
+                }
+                for idx, s in enumerate(original)
+                if isinstance(s, dict) and str(s.get("quote") or "").strip()
+            ]
         # Pack consecutive transcript segments into bounded chronological excerpts with
         # server-side start_ms/segment_id metadata for deterministic chapter grounding.
         excerpts, excerpt_meta = pack_recap_excerpts(original)
@@ -2750,6 +2765,138 @@ def create_app(
             logger.warning("Best-effort auto-sync of meeting %s action items failed", meeting_id, exc_info=True)
             return 0
 
+    def _ingest_recap_memory_best_effort(
+        *,
+        subject: str,
+        meeting_id: int,
+        meeting_title: str,
+        workspace_id: Optional[str],
+        insights: dict,
+        memory_inputs: Optional[dict[str, Any]] = None,
+    ) -> Optional[str]:
+        """Fire-and-forget hardened Post-Meeting Strands Graph ingestion into ``_system/<subject>`` memory."""
+        if not subject or meeting_id <= 0 or wsr is None:
+            return None
+        try:
+            from llm.strands_harness.memory import resolve_memory_mode
+
+            if resolve_memory_mode() != "full":
+                return None
+
+            from control_plane.local_completion import dispatch_background_post_meeting_memory_job
+            from control_plane.meeting_task_sync import resolve_meeting_task_workspace
+            from control_plane.meeting_voice_completion import resolve_voice_model_env
+
+            cards: list[dict[str, Any]] = []
+            for dec in (insights.get("decisions") or [])[:15]:
+                if isinstance(dec, dict) and str(dec.get("text") or "").strip():
+                    owner_str = str(dec.get("owner") or "").strip()
+                    cards.append({
+                        "kind": "decision",
+                        "title": str(dec.get("text") or "").strip()[:200],
+                        "body": f"owner: {owner_str}" if owner_str else "",
+                    })
+            for act in (insights.get("action_item_records") or [])[:15]:
+                if isinstance(act, dict) and str(act.get("text") or "").strip():
+                    parts = []
+                    assignee_str = str(act.get("assignee") or act.get("owner") or "").strip()
+                    if assignee_str:
+                        parts.append(f"assignee: {assignee_str}")
+                    if str(act.get("due") or "").strip():
+                        parts.append(f"due: {act['due']}")
+                    cards.append({
+                        "kind": "action",
+                        "title": str(act.get("text") or "").strip()[:200],
+                        "body": "; ".join(parts),
+                    })
+            for ov in (insights.get("overview") or [])[:8]:
+                if isinstance(ov, dict) and str(ov.get("text") or "").strip():
+                    cards.append({
+                        "kind": "topic",
+                        "title": str(ov.get("title") or "Overview").strip()[:200],
+                        "body": str(ov.get("text") or "").strip()[:400],
+                    })
+
+            transcript_notes = list((memory_inputs or {}).get("transcript_notes") or [])
+            if not cards and not transcript_notes:
+                return None
+
+            work_base, shared_slug = resolve_meeting_task_workspace(
+                wsr, subject, workspace_id, s3_store=None,
+            )
+            if work_base is None:
+                return None
+            sys_dir = Path(system_mounts.ensure_system_workspace(str(wsr.root), subject))
+            mounts: list[dict[str, Any]] = [
+                {
+                    "slug": shared_slug or subject,
+                    "name": shared_slug or "personal",
+                    "path": str(work_base),
+                    "role": ("shared" if shared_slug else "private"),
+                    "write": False,
+                    "primary": True,
+                },
+                {
+                    "slug": "_system",
+                    "name": "_system",
+                    "path": str(sys_dir),
+                    "role": "system",
+                    "write": True,
+                    "primary": False,
+                },
+            ]
+            model_env = None
+            if dispatcher is not None:
+                try:
+                    model_env = resolve_voice_model_env(
+                        dispatcher.resolve_model_config(subject),
+                        allowlist=dispatcher._settings.model_allowlist,
+                        subject=subject,
+                    ) or None
+                except Exception:  # noqa: BLE001
+                    model_env = None
+
+            s3_pre_sync = None
+            s3_post_push = None
+            if s3_store is not None:
+                def _pre(store=s3_store, wb=work_base, sd=sys_dir) -> None:
+                    try:
+                        store.ensure_synced(wb, force=False)
+                    except Exception:  # noqa: BLE001
+                        pass
+                    store.ensure_synced(sd, force=True)
+
+                def _post(store=s3_store, sd=sys_dir, subj=subject) -> None:
+                    with store.distributed_lock(f"subject:{subj}"):
+                        store.push_if_changed(sd, actor=subj, protect_policy=False)
+
+                s3_pre_sync = _pre
+                s3_post_push = _post
+
+            meeting_date = str((memory_inputs or {}).get("meeting_date") or "").strip()
+            if not meeting_date:
+                from datetime import datetime, timezone
+                meeting_date = datetime.now(timezone.utc).date().isoformat()
+            platform = str((memory_inputs or {}).get("platform") or "google_meet").strip() or "google_meet"
+
+            return dispatch_background_post_meeting_memory_job(
+                owner=subject,
+                meeting_id=meeting_id,
+                meeting_title=meeting_title,
+                meeting_date=meeting_date,
+                platform=platform,
+                cards=cards,
+                transcript_notes=transcript_notes,
+                workspace_path=work_base,
+                mounts=mounts,
+                model_env=model_env,
+                s3_pre_sync=s3_pre_sync,
+                s3_post_push=s3_post_push,
+            )
+        except Exception:  # noqa: BLE001
+            logger.warning("Best-effort post-meeting memory ingestion dispatch failed for meeting %s", meeting_id, exc_info=True)
+            return None
+
     @app.post("/internal/post-meeting/report/{meeting_id}", include_in_schema=False)
     def post_meeting_report(meeting_id: int, request: Request):
         """Generate a report only from the completed meeting's canonical transcript."""
@@ -2767,12 +2914,14 @@ def create_app(
         request.scope["headers"] = headers + [(b"x-gateway-verified", b"post-meeting-internal")]
         request = Request(request.scope)
         subject = subject_of(request)
+        memory_inputs: dict[str, Any] = {}
         report, insights, _, meeting_title, workspace_id = _run_post_meeting_recap(
             meeting_id,
             request,
             subject,
             allowed_statuses=("completed",),
             reject_empty_claims=False,
+            capture_memory_inputs=memory_inputs,
         )
         _sync_recap_tasks_best_effort(
             subject=subject,
@@ -2780,6 +2929,14 @@ def create_app(
             meeting_title=meeting_title,
             workspace_id=workspace_id,
             insights=insights,
+        )
+        _ingest_recap_memory_best_effort(
+            subject=subject,
+            meeting_id=meeting_id,
+            meeting_title=meeting_title,
+            workspace_id=workspace_id,
+            insights=insights,
+            memory_inputs=memory_inputs,
         )
         return {"report": report, "insights": insights}
 
@@ -2803,6 +2960,7 @@ def create_app(
                 raise HTTPException(422, f"Unsupported meeting type: {body.meeting_type}")
             explicit_type = raw_type
 
+        memory_inputs: dict[str, Any] = {}
         report, insights, meeting_type, meeting_title, workspace_id = _run_post_meeting_recap(
             meeting_id,
             request,
@@ -2810,6 +2968,7 @@ def create_app(
             allowed_statuses=("completed", "stopped"),
             meeting_type_override=explicit_type,
             reject_empty_claims=True,
+            capture_memory_inputs=memory_inputs,
         )
         annotate_body = _build_recap_annotate_body(
             report,
@@ -2883,6 +3042,14 @@ def create_app(
             meeting_title=meeting_title,
             workspace_id=workspace_id,
             insights=insights,
+        )
+        _ingest_recap_memory_best_effort(
+            subject=subject,
+            meeting_id=meeting_id,
+            meeting_title=meeting_title,
+            workspace_id=workspace_id,
+            insights=insights,
+            memory_inputs=memory_inputs,
         )
         return {
             "meeting_id": meeting_id,

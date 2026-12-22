@@ -33,6 +33,44 @@ def run_job(task: str, inline: str) -> dict:
     from pathlib import Path
     from worker import engine
 
+    if task == "post_meeting_memory":
+        from llm.strands_harness.multiagent.post_meeting_graph import run_post_meeting_graph
+
+        owner = (os.environ.get("TINA_OWNER") or "").strip()
+        raw_work = (os.environ.get("TINA_WORKSPACE_PATH") or "").strip()
+        if not owner or not raw_work:
+            raise ValueError("post_meeting_memory requires TINA_OWNER and TINA_WORKSPACE_PATH")
+        payload = json.loads(inline)
+        if not isinstance(payload, dict):
+            raise ValueError("post_meeting_memory payload must be a JSON object")
+        work = Path(raw_work)
+        chat_root = engine._meeting_memory_root(work)
+        res = run_post_meeting_graph(
+            work=work,
+            chat_root=chat_root,
+            cards=list(payload.get("cards") or ()),
+            transcript_notes=list(payload.get("transcript_notes") or ()),
+            meeting_id=str(payload.get("meeting_id") or ""),
+            meeting_title=str(payload.get("meeting_title") or ""),
+            meeting_date=str(payload.get("meeting_date") or ""),
+            platform=str(payload.get("platform") or "google_meet"),
+            timeout_sec=float(payload.get("timeout_sec") or 60.0),
+        )
+        sys.stderr.write(
+            f"post_meeting_memory meeting_id={payload.get('meeting_id')} ok={res.ok} "
+            f"memories_written={res.memories_written} keys={res.memory_keys} "
+            f"nodes={res.nodes_completed} wall_ms={res.wall_ms}\n"
+        )
+        return {
+            "ok": res.ok,
+            "memories_written": res.memories_written,
+            "memory_keys": res.memory_keys,
+            "nodes_completed": res.nodes_completed,
+            "auth_error": res.auth_error,
+            "error": res.error,
+            "complete": True,
+        }
+
     if task in ("canonical_notes", "meeting_state"):
         import redis
         client = redis.from_url(os.environ["REDIS_URL"], decode_responses=True)
