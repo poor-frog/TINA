@@ -10,6 +10,7 @@ import { Fragment, memo, useEffect, useId, useMemo, useRef, useState, type CSSPr
 import { Check, Copy, Table2 } from "lucide-react";
 import { Card, CardGroup, EntityPathChip, InternalLink, Wikilink, isInternalHref } from "./docLinks";
 import { InlineCitationBadge, type InlineCitationSource } from "./InlineCitationBadge";
+import { MathExpr } from "./MathExpr";
 import { WebSourcesLedger, matchWebSourcesBlock } from "./WebSourcesLedger";
 import { highlightCodeLines, normalizeCodeLang, type HighlightKind } from "./codeHighlight";
 import codeStyles from "./codeBlock.module.css";
@@ -301,17 +302,38 @@ function hydrateChunk(chunk: string, key: string, ctx: InlineCtx, out: ReactNode
   if (last < chunk.length) pushStreamableText(chunk.slice(last), `${key}-s${idx}`, ctx, out);
 }
 
-function inline(text: string, sources?: InlineCitationSource[], streamWords = false): ReactNode[] {
+const INLINE_MATH_RE =
+  /\\\(((?:\\.|[^\\\n])+?)\\\)|(?<!\\)\$\$([^\n]+?)\$\$|(?<!\\|\$)\$(?!\s)((?:\\.|[^$\n])+?)(?<!\s|\\)\$(?![\d$])/g;
+
+function inline(
+  text: string,
+  sources?: InlineCitationSource[],
+  streamWords = false,
+  enableMath = false,
+): ReactNode[] {
   const codeSpans: ReactNode[] = [];
   let marker = "\uE000";
   while (text.includes(marker)) marker += "\uE000";
   const open = `${marker}C`;
   const close = `\uE001`;
-  const protectedText = text.replace(/(?<!\\)`((?:\\.|[^`])+?)(?<!\\)`/g, (_match, raw: string) => {
+  let protectedText = text.replace(/(?<!\\)`((?:\\.|[^`])+?)(?<!\\)`/g, (_match, raw: string) => {
     const idx = codeSpans.length;
     codeSpans.push(renderCodeSpan(raw, `c${idx}`));
     return `${open}${idx}${close}`;
   });
+  if (enableMath && (protectedText.includes("$") || protectedText.includes("\\("))) {
+    INLINE_MATH_RE.lastIndex = 0;
+    protectedText = protectedText.replace(
+      INLINE_MATH_RE,
+      (full, parenTex?: string, doubleTex?: string, dollarTex?: string) => {
+        const tex = (parenTex ?? doubleTex ?? dollarTex ?? "").trim();
+        if (!tex) return full;
+        const idx = codeSpans.length;
+        codeSpans.push(<MathExpr key={`m${idx}`} tex={tex} display={false} />);
+        return `${open}${idx}${close}`;
+      },
+    );
+  }
   const ctx: InlineCtx = {
     codeSpans,
     placeholderRe: codeSpans.length > 0 ? new RegExp(`${open}(\\d+)${close}`, "g") : null,
@@ -522,11 +544,13 @@ function MarkdownTable({
   align,
   rows,
   sources,
+  enableMath = false,
 }: {
   header: string[];
   align: TableAlign[];
   rows: string[][];
   sources?: InlineCitationSource[];
+  enableMath?: boolean;
 }) {
   const [copiedMode, setCopiedMode] = useState<"md" | "csv" | null>(null);
   const timerRef = useRef<number | null>(null);
@@ -602,7 +626,7 @@ function MarkdownTable({
                   className={`${richStyles.th} ${col < header.length - 1 ? richStyles.cellBorderRight : ""}`}
                   style={{ textAlign: align[col] }}
                 >
-                  {inline(cell, sources)}
+                  {inline(cell, sources, false, enableMath)}
                 </th>
               ))}
             </tr>
@@ -616,7 +640,7 @@ function MarkdownTable({
                     className={`${richStyles.td} ${rowIndex < rows.length - 1 ? richStyles.cellBorderBottom : ""} ${col < header.length - 1 ? richStyles.cellBorderRight : ""}`}
                     style={{ textAlign: align[col] }}
                   >
-                    {inline(cell, sources)}
+                    {inline(cell, sources, false, enableMath)}
                   </td>
                 ))}
               </tr>
@@ -698,6 +722,7 @@ function renderListGroup(
   depth = 0,
   sources?: InlineCitationSource[],
   trailingStream = false,
+  enableMath = false,
 ): ReactNode {
   const Tag = group.ordered ? "ol" : "ul";
   const isPureTaskList = !group.ordered && group.items.length > 0 && group.items.every((it) => it.checked !== undefined);
@@ -736,7 +761,7 @@ function renderListGroup(
               </span>
               <span className={richStyles.taskContent}>
                 <span className={item.checked ? richStyles.taskContentChecked : undefined}>
-                  {inline(item.text, sources, streamSelf)}
+                  {inline(item.text, sources, streamSelf, enableMath)}
                 </span>
                 {streamSelf && <StreamingCaret />}
                 {item.children.map((child, ci) =>
@@ -746,6 +771,7 @@ function renderListGroup(
                     depth + 1,
                     sources,
                     isLastItem && ci === item.children.length - 1,
+                    enableMath,
                   ),
                 )}
               </span>
@@ -754,7 +780,7 @@ function renderListGroup(
         }
         return (
           <li key={j} style={{ lineHeight: 1.66, margin: "4px 0", minWidth: 0 }}>
-            {inline(item.text, sources, streamSelf)}
+            {inline(item.text, sources, streamSelf, enableMath)}
             {streamSelf && <StreamingCaret />}
             {item.children.map((child, ci) =>
               renderListGroup(
@@ -763,6 +789,7 @@ function renderListGroup(
                 depth + 1,
                 sources,
                 isLastItem && ci === item.children.length - 1,
+                enableMath,
               ),
             )}
           </li>
@@ -862,6 +889,37 @@ export interface MarkdownCodeBlockInfo {
   index: number;
 }
 
+/** Match complete single- or multi-line display math blocks (`$$...$$` or `\[...\]`).
+ *  Returns null while still unclosed during streaming so partial formulas never flash raw errors. */
+function matchBlockMath(lines: string[], startIndex: number): { tex: string; nextIndex: number } | null {
+  const first = lines[startIndex];
+  const singleDollar = /^[ \t]*\$\$[ \t]*([\s\S]+?)[ \t]*\$\$[ \t]*$/.exec(first);
+  if (singleDollar && singleDollar[1].trim()) {
+    return { tex: singleDollar[1].trim(), nextIndex: startIndex + 1 };
+  }
+  const singleBracket = /^[ \t]*\\\[[ \t]*([\s\S]+?)[ \t]*\\\][ \t]*$/.exec(first);
+  if (singleBracket && singleBracket[1].trim()) {
+    return { tex: singleBracket[1].trim(), nextIndex: startIndex + 1 };
+  }
+  const openDollar = /^[ \t]*\$\$(.*)$/.exec(first);
+  const openBracket = !openDollar ? /^[ \t]*\\\[(.*)$/.exec(first) : null;
+  if (!openDollar && !openBracket) return null;
+  const closeRe = openDollar ? /^(.*)\$\$[ \t]*$/ : /^(.*)\\\][ \t]*$/;
+  const head = (openDollar?.[1] ?? openBracket?.[1] ?? "").trim();
+  const buf: string[] = head ? [head] : [];
+  for (let idx = startIndex + 1; idx < lines.length; idx += 1) {
+    const cm = closeRe.exec(lines[idx]);
+    if (cm) {
+      const tail = cm[1].trim();
+      if (tail) buf.push(tail);
+      const tex = buf.join("\n").trim();
+      return tex ? { tex, nextIndex: idx + 1 } : null;
+    }
+    buf.push(lines[idx]);
+  }
+  return null;
+}
+
 // ── block parser: split lines into headings, lists, code fences, quotes, rules, paras ──
 export const Markdown = memo(function Markdown({
   children,
@@ -869,6 +927,7 @@ export const Markdown = memo(function Markdown({
   sources,
   hideWebSourcesBlock = false,
   streaming = false,
+  enableMath = false,
   renderCodeBlock,
 }: {
   children: string;
@@ -876,6 +935,7 @@ export const Markdown = memo(function Markdown({
   sources?: InlineCitationSource[];
   hideWebSourcesBlock?: boolean;
   streaming?: boolean;
+  enableMath?: boolean;
   renderCodeBlock?: (block: MarkdownCodeBlockInfo) => ReactNode | null;
 }): ReactNode {
   const src = stripHallucinatedHtmlUi(children ?? "");
@@ -945,6 +1005,16 @@ export const Markdown = memo(function Markdown({
     // blank line
     if (/^\s*$/.test(line)) { i++; continue; }
 
+    // display math block ($$...$$ or \[...\], opt-in via enableMath)
+    if (enableMath) {
+      const mathBlock = matchBlockMath(lines, i);
+      if (mathBlock) {
+        blocks.push(<MathExpr key={key++} tex={mathBlock.tex} display />);
+        i = mathBlock.nextIndex;
+        continue;
+      }
+    }
+
     // horizontal rule
     if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) {
       blocks.push(<hr key={key++} style={{ border: "none", borderTop: "1px solid var(--line)", margin: "16px 0" }} />);
@@ -993,7 +1063,7 @@ export const Markdown = memo(function Markdown({
             scrollMarginTop: 20,
           }}
         >
-          {inline(h[2], effectiveSources, trail)}
+          {inline(h[2], effectiveSources, trail, enableMath)}
           {trail && <StreamingCaret />}
         </HeadingTag>,
       );
@@ -1008,7 +1078,7 @@ export const Markdown = memo(function Markdown({
       if (trail) caretPlaced = true;
       blocks.push(
         <blockquote key={key++} style={{ borderLeft: "2.5px solid var(--accent)", background: "var(--panel)", borderRadius: "0 8px 8px 0", padding: "8px 13px", margin: "8px 0 12px", color: "var(--t2)", lineHeight: 1.62 }}>
-          {inline(buf.join("\n"), effectiveSources, trail)}
+          {inline(buf.join("\n"), effectiveSources, trail, enableMath)}
           {trail && <StreamingCaret />}
         </blockquote>,
       );
@@ -1020,7 +1090,7 @@ export const Markdown = memo(function Markdown({
     if (parsedList) {
       const trail = isTrailingAt(parsedList.nextIndex);
       if (trail) caretPlaced = true;
-      blocks.push(renderListGroup(parsedList.group, key++, 0, effectiveSources, trail));
+      blocks.push(renderListGroup(parsedList.group, key++, 0, effectiveSources, trail, enableMath));
       i = parsedList.nextIndex;
       continue;
     }
@@ -1035,11 +1105,11 @@ export const Markdown = memo(function Markdown({
       const parsed = parseCardBlock(buf.join("\n"));
       if (parsed.cards.length === 0) {
         // not actually card markup (e.g. a lone unclosed tag) — show it as literal text
-        blocks.push(<p key={key++} style={{ margin: "0 0 10px", lineHeight: 1.68 }}>{inline(buf.join(" "), effectiveSources)}</p>);
+        blocks.push(<p key={key++} style={{ margin: "0 0 10px", lineHeight: 1.68 }}>{inline(buf.join(" "), effectiveSources, false, enableMath)}</p>);
         continue;
       }
       const rendered = parsed.cards.map((c, j) => (
-        <Card key={j} title={c.title} icon={c.icon} href={c.href}>{c.body ? inline(c.body.replace(/\s*\n\s*/g, " "), effectiveSources) : undefined}</Card>
+        <Card key={j} title={c.title} icon={c.icon} href={c.href}>{c.body ? inline(c.body.replace(/\s*\n\s*/g, " "), effectiveSources, false, enableMath) : undefined}</Card>
       ));
       blocks.push(parsed.grouped
         ? <CardGroup key={key++} cols={parsed.cols}>{rendered}</CardGroup>
@@ -1065,6 +1135,7 @@ export const Markdown = memo(function Markdown({
           align={table.align}
           rows={rows}
           sources={effectiveSources}
+          enableMath={enableMath}
         />,
       );
       continue;
@@ -1072,7 +1143,7 @@ export const Markdown = memo(function Markdown({
 
     // paragraph — gather consecutive plain lines until a blank or a block starter
     const para: string[] = [];
-    while (i < lines.length && !/^\s*$/.test(lines[i]) && !matchOpeningFence(lines[i]) && !/^(#{1,4})\s+/.test(lines[i]) && !/^\s*>/.test(lines[i]) && !/^\s*[-*]\s+/.test(lines[i]) && !/^\s*\d+[.)]\s+/.test(lines[i]) && !/^\s*([-*_])(\s*\1){2,}\s*$/.test(lines[i]) && !CARD_BLOCK_START.test(lines[i]) && !tableStart(lines, i) && !matchWebSourcesBlock(lines, i)) {
+    while (i < lines.length && !/^\s*$/.test(lines[i]) && !matchOpeningFence(lines[i]) && !(enableMath && matchBlockMath(lines, i)) && !/^(#{1,4})\s+/.test(lines[i]) && !/^\s*>/.test(lines[i]) && !/^\s*[-*]\s+/.test(lines[i]) && !/^\s*\d+[.)]\s+/.test(lines[i]) && !/^\s*([-*_])(\s*\1){2,}\s*$/.test(lines[i]) && !CARD_BLOCK_START.test(lines[i]) && !tableStart(lines, i) && !matchWebSourcesBlock(lines, i)) {
       para.push(lines[i]); i++;
     }
     const trail = isTrailingAt(i);
@@ -1084,7 +1155,7 @@ export const Markdown = memo(function Markdown({
           return (
             <Fragment key={j}>
               {j > 0 && <br />}
-              {inline(pl, effectiveSources, isTrailLine)}
+              {inline(pl, effectiveSources, isTrailLine, enableMath)}
               {isTrailLine && <StreamingCaret />}
             </Fragment>
           );

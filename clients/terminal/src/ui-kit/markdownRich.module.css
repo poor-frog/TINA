@@ -6,6 +6,30 @@
   color: var(--t3);
 }
 
+/* ── KaTeX Math (opt-in via ChatMarkdown) ────────────────────────────────── */
+.mathBlock {
+  margin: 10px 0 14px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-width: 100%;
+  text-align: center;
+  color: var(--t1);
+}
+
+.mathInline {
+  color: var(--t1);
+  overflow-wrap: normal;
+}
+
+.mathFallback {
+  font-family: var(--mono);
+  font-size: 0.9em;
+  color: var(--t2);
+  white-space: pre-wrap;
+}
+
 /* ── GFM Task Checklists ─────────────────────────────────────────────────── */
 .taskList {
   list-style: none;

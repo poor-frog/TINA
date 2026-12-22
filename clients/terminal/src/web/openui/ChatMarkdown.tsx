@@ -174,6 +174,7 @@ export const ChatMarkdown = memo(function ChatMarkdown({
       sources={sources}
       hideWebSourcesBlock={hideWebSourcesBlock}
       streaming={isStreaming}
+      enableMath
       renderCodeBlock={renderCodeBlock}
     >
       {children}
