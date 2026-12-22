@@ -1,27 +1,25 @@
 "use client";
 // Lucian UX/UI Prompt #453 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#453
-// Upgraded with Beautiful UI 3×3 Pixel-Grid Loader + shimmer + live elapsed timer matching Tina Pixel Pet.
+// Upgraded with Libraries.dev ThinkingOrb (monochrome 2D canvas) + shimmer + live elapsed timer.
 import { useEffect, useId, useRef, useState } from "react";
+import { ThinkingOrb, type OrbState } from "thinking-orbs";
 import "./lucian-453.css";
 
-const PULSE_MS = 1800;
-
-function prefersReducedMotion(): boolean {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
-  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+function readIsLightTheme(): boolean {
+  if (typeof document === "undefined") return false;
+  return document.documentElement.getAttribute("data-theme") === "light";
 }
 
-const PIXEL_CELLS: ReadonlyArray<{ x: number; y: number; delayMs: number }> = [
-  { x: 0, y: 0, delayMs: 0 },
-  { x: 4, y: 0, delayMs: 120 },
-  { x: 8, y: 0, delayMs: 240 },
-  { x: 0, y: 4, delayMs: 120 },
-  { x: 4, y: 4, delayMs: 240 },
-  { x: 8, y: 4, delayMs: 360 },
-  { x: 0, y: 8, delayMs: 240 },
-  { x: 4, y: 8, delayMs: 360 },
-  { x: 8, y: 8, delayMs: 480 },
-];
+export function deriveThinkingOrbState(label: string): OrbState {
+  const lower = label.toLowerCase();
+  if (/listen|hear|mic|voice|nghe/.test(lower)) return "listening";
+  if (/search|read|check|lookup|scan|find|fetch|browse|đọc|tìm|kiểm tra/.test(lower)) return "searching";
+  if (/plan|think|analyz|reason|solv|council|review|suy nghĩ|phân tích|lập kế hoạch/.test(lower)) return "solving";
+  if (/writ|draft|compos|summar|recap|reply|viết|soạn|tóm tắt/.test(lower)) return "composing";
+  if (/connect|sync|mcp|tool|kết nối|đồng bộ/.test(lower)) return "connecting";
+  if (/weav|synthes|merge|multi|agent|relay|tổng hợp/.test(lower)) return "weaving";
+  return "working";
+}
 
 export interface LucianThinkingTextProps {
   label: string;
@@ -30,6 +28,8 @@ export interface LucianThinkingTextProps {
   lines?: string[];
   compact?: boolean;
   defaultExpanded?: boolean;
+  /** Optional explicit ThinkingOrb animation state; otherwise derived from `label`. */
+  orbState?: OrbState;
 }
 
 export function LucianThinkingText({
@@ -39,15 +39,23 @@ export function LucianThinkingText({
   lines = [],
   compact = false,
   defaultExpanded = false,
+  orbState,
 }: LucianThinkingTextProps) {
   const panelId = useId();
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [isLight, setIsLight] = useState<boolean>(readIsLightTheme);
   const startedAtRef = useRef<number>(Date.now());
-  const gridSvgRef = useRef<SVGSVGElement>(null);
-  const pulseAnimRef = useRef<Animation | null>(null);
-  const settleAnimRef = useRef<Animation | null>(null);
   const prevDoneRef = useRef<boolean>(done);
+
+  // Sync explicitly with html[data-theme="light"] because TINA defaults to dark without data-theme="dark".
+  useEffect(() => {
+    setIsLight(readIsLightTheme());
+    if (typeof MutationObserver === "undefined") return;
+    const obs = new MutationObserver(() => setIsLight(readIsLightTheme()));
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    return () => obs.disconnect();
+  }, []);
 
   useEffect(() => {
     if (done) return;
@@ -60,49 +68,6 @@ export function LucianThinkingText({
   }, [done]);
 
   useEffect(() => {
-    return () => {
-      pulseAnimRef.current?.cancel();
-      pulseAnimRef.current = null;
-      settleAnimRef.current?.cancel();
-      settleAnimRef.current = null;
-    };
-  }, []);
-
-  useEffect(() => {
-    const svg = gridSvgRef.current;
-    if (!svg || typeof svg.animate !== "function" || prefersReducedMotion()) return;
-
-    if (!done) {
-      settleAnimRef.current?.cancel();
-      settleAnimRef.current = null;
-      pulseAnimRef.current?.cancel();
-      pulseAnimRef.current = svg.animate(
-        [
-          { transform: "scale(1)" },
-          { transform: "scale(0.92)" },
-          { transform: "scale(1)" },
-        ],
-        { duration: PULSE_MS, iterations: Infinity, easing: "ease-in-out" },
-      );
-      return;
-    }
-
-    const activePulse = pulseAnimRef.current;
-    if (activePulse) {
-      activePulse.cancel();
-      pulseAnimRef.current = null;
-      settleAnimRef.current?.cancel();
-      settleAnimRef.current = svg.animate(
-        [
-          { transform: "scale(0.92)" },
-          { transform: "scale(1)" },
-        ],
-        { duration: 360, easing: "cubic-bezier(.23,1,.32,1)", fill: "forwards" },
-      );
-    }
-  }, [done]);
-
-  useEffect(() => {
     if (!prevDoneRef.current && done) {
       setElapsedSec(Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000)));
       setExpanded(false);
@@ -112,6 +77,8 @@ export function LucianThinkingText({
 
   const hasDetails = lines.length > 0;
   const resolvedDoneLabel = doneLabel ?? `Worked for ${Math.max(1, elapsedSec)}s`;
+  const activeOrbState: OrbState = done ? "breathing" : (orbState ?? deriveThinkingOrbState(label));
+  const orbTheme = isLight ? "light" : "dark";
 
   return (
     <div
@@ -137,26 +104,18 @@ export function LucianThinkingText({
           }}
         >
           <span className="u453-ic" aria-hidden="true">
-            <svg
-              ref={gridSvgRef}
-              className="u453-grid"
-              viewBox="0 0 11 11"
-              shapeRendering="crispEdges"
-              data-testid="pixel-grid-loader"
-            >
-              {PIXEL_CELLS.map((cell, idx) => (
-                <rect
-                  key={idx}
-                  x={cell.x}
-                  y={cell.y}
-                  width="2.5"
-                  height="2.5"
-                  rx="0.5"
-                  className="u453-px"
-                  style={done ? undefined : { animationDelay: `${cell.delayMs}ms` }}
-                />
-              ))}
-            </svg>
+            <ThinkingOrb
+              className="u453-orb"
+              state={activeOrbState}
+              size={20}
+              theme={orbTheme}
+              paused={done}
+              aria-hidden="true"
+              data-testid="thinking-orb"
+              data-orb-state={activeOrbState}
+              data-orb-theme={orbTheme}
+              data-paused={done ? "true" : "false"}
+            />
           </span>
           <span className="u453-tx">
             <span className="u453-a" aria-hidden={done || undefined}>

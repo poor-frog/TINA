@@ -302,13 +302,21 @@ describe("Agent response UI/UX polish — Package 1 + Package 2", () => {
     }
   });
 
-  it("Batch 3: renders 3x3 Pixel-Grid loader, clickable Inline Tool Chips, and Visual/Raw Diff Table", async () => {
-    // 1. Pixel-Grid 3x3 loader
-    const { unmount: unmountThinking } = render(
+  it("Batch 3: renders monochrome ThinkingOrb loader, clickable Inline Tool Chips, and Visual/Raw Diff Table", async () => {
+    // 1. ThinkingOrb loader (auto-maps state from label, defaults to dark theme on TINA)
+    const { rerender: rerenderThinking, unmount: unmountThinking } = render(
       <LucianThinkingText label="Thinking…" lines={["Checking workspace"]} />,
     );
-    const grid = screen.getByTestId("pixel-grid-loader");
-    expect(grid.querySelectorAll("rect")).toHaveLength(9);
+    const orb = screen.getByTestId("thinking-orb");
+    expect(orb.tagName).toBe("CANVAS");
+    expect(orb.getAttribute("data-orb-state")).toBe("solving");
+    expect(orb.getAttribute("data-orb-theme")).toBe("dark");
+    expect(orb.getAttribute("data-paused")).toBe("false");
+    rerenderThinking(<LucianThinkingText label="Searching workspace…" lines={["Checking workspace"]} />);
+    expect(orb.getAttribute("data-orb-state")).toBe("searching");
+    rerenderThinking(<LucianThinkingText label="Searching workspace…" done lines={["Checking workspace"]} />);
+    expect(orb.getAttribute("data-orb-state")).toBe("breathing");
+    expect(orb.getAttribute("data-paused")).toBe("true");
     unmountThinking();
 
     // 2. Inline Tool Chips + 3x3 Pixel-Grid live indicator (no pulsing dot)

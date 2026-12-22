@@ -837,21 +837,16 @@ describe("chatComposerPickers — component integration", () => {
     expect(friendlyMentionFileLabel("notes/kế-hoạch-dự-án.md")).toBe("Kế Hoạch Dự Án");
     expect(friendlyMentionFileLabel("notes/architecture.md")).toBe("Architecture");
 
-    // LucianThinkingText: spin animation is preserved long enough for done=true to run the 750ms settle animation
-    const cancelSpy = vi.fn();
-    const animateSpy = vi.fn(() => ({ currentTime: 600, cancel: cancelSpy } as unknown as Animation));
-    const origAnimate = SVGElement.prototype.animate;
-    SVGElement.prototype.animate = animateSpy;
-    try {
-      const { rerender, unmount } = render(<LucianThinkingText label="Thinking…" done={false} />);
-      expect(animateSpy).toHaveBeenCalledTimes(1);
-      rerender(<LucianThinkingText label="Thinking…" done />);
-      expect(animateSpy).toHaveBeenCalledTimes(2);
-      expect(cancelSpy).toHaveBeenCalled();
-      unmount();
-    } finally {
-      SVGElement.prototype.animate = origAnimate;
-    }
+    // LucianThinkingText: monochrome ThinkingOrb follows theme & pauses in breathing state when done
+    const { rerender, unmount } = render(<LucianThinkingText label="Thinking…" done={false} />);
+    const orb = document.querySelector<HTMLCanvasElement>('[data-testid="thinking-orb"]');
+    expect(orb?.getAttribute("data-orb-state")).toBe("solving");
+    expect(orb?.getAttribute("data-paused")).toBe("false");
+    expect(orb?.getAttribute("data-orb-theme")).toBe("dark");
+    rerender(<LucianThinkingText label="Thinking…" done />);
+    expect(orb?.getAttribute("data-orb-state")).toBe("breathing");
+    expect(orb?.getAttribute("data-paused")).toBe("true");
+    unmount();
 
     // LucianUndoDeletePill: fallback timer re-arms on pointerLeave after firing while paused on hover
     vi.useFakeTimers();

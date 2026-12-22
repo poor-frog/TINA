@@ -46,6 +46,7 @@
     "sonner": "^2.0.7",
     "sucrase": "^3.35.1",
     "tailwind-merge": "^3.4.0",
+    "thinking-orbs": "^0.3.2",
     "tinykeys": "^4.0.0",
     "ws": "^8.21.0",
     "zod": "^4.4.3"
