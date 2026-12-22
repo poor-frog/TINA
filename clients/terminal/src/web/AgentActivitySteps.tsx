@@ -5,9 +5,11 @@
  *  task progression timeline, animated check marks, connecting progress rail, and live timer. */
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Brain, GitCommitHorizontal, Loader2 } from "lucide-react";
+import { ThinkingOrb, type OrbState } from "thinking-orbs";
 import type { ChatSource, ToolStepRecord } from "../surfaces/chatMeta";
 import { WebIcon, type WebIconName } from "./Icons";
 import { WebSearchTrail, extractWebSearchTrail } from "./WebSearchTrail";
+import { deriveThinkingOrbState } from "./lucian/LucianThinkingText";
 import styles from "./agentActivitySteps.module.css";
 
 export interface ToolDescriptor {
@@ -422,18 +424,6 @@ interface GroupedStep {
   desc: ToolDescriptor;
 }
 
-const ACTIVITY_PIXEL_CELLS: ReadonlyArray<{ x: number; y: number; delayMs: number }> = [
-  { x: 0, y: 0, delayMs: 0 },
-  { x: 4, y: 0, delayMs: 120 },
-  { x: 8, y: 0, delayMs: 240 },
-  { x: 0, y: 4, delayMs: 120 },
-  { x: 4, y: 4, delayMs: 240 },
-  { x: 8, y: 4, delayMs: 360 },
-  { x: 0, y: 8, delayMs: 240 },
-  { x: 4, y: 8, delayMs: 360 },
-  { x: 8, y: 8, delayMs: 480 },
-];
-
 const PREVIEW_ARG_KEYS = [
   "path",
   "file_path",
@@ -550,6 +540,9 @@ export function AgentActivitySteps({
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({});
   const [copiedThinking, setCopiedThinking] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [isLight, setIsLight] = useState<boolean>(
+    () => typeof document !== "undefined" && document.documentElement.getAttribute("data-theme") === "light",
+  );
   const startedAtRef = useRef<number>(Date.now());
   const prevActiveRef = useRef<boolean>(isActivelyWorking);
   const copyTimerRef = useRef<number | null>(null);
@@ -563,6 +556,16 @@ export function AgentActivitySteps({
     () => extractWebSearchTrail(toolSteps, sources, isActivelyWorking),
     [toolSteps, sources, isActivelyWorking],
   );
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const syncTheme = () => setIsLight(document.documentElement.getAttribute("data-theme") === "light");
+    syncTheme();
+    if (typeof MutationObserver === "undefined") return;
+    const obs = new MutationObserver(syncTheme);
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    return () => obs.disconnect();
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -769,26 +772,26 @@ export function AgentActivitySteps({
           }`}
           aria-hidden="true"
         >
-          <svg
-            className={`${styles.pixelGrid} ${isActivelyWorking ? styles.pixelGridLive : styles.pixelGridDone}`}
-            viewBox="0 0 11 11"
-            shapeRendering="crispEdges"
-            data-testid={isActivelyWorking ? "activity-pixel-grid" : undefined}
-            aria-hidden="true"
-          >
-            {ACTIVITY_PIXEL_CELLS.map((cell, idx) => (
-              <rect
-                key={idx}
-                x={cell.x}
-                y={cell.y}
-                width="2.5"
-                height="2.5"
-                rx="0.5"
-                className={isActivelyWorking ? styles.pixelCell : styles.pixelCellSettled}
-                style={isActivelyWorking ? { animationDelay: `${cell.delayMs}ms` } : undefined}
+          {(() => {
+            const activeOrbState: OrbState = isActivelyWorking
+              ? deriveThinkingOrbState(summaryHeadline)
+              : "breathing";
+            const orbTheme = isLight ? "light" : "dark";
+            return (
+              <ThinkingOrb
+                className={styles.leadOrb}
+                state={activeOrbState}
+                size={20}
+                theme={orbTheme}
+                paused={!isActivelyWorking}
+                aria-hidden="true"
+                data-testid="activity-thinking-orb"
+                data-orb-state={activeOrbState}
+                data-orb-theme={orbTheme}
+                data-paused={!isActivelyWorking ? "true" : "false"}
               />
-            ))}
-          </svg>
+            );
+          })()}
         </span>
         <span className={`${styles.summary} ${isActivelyWorking ? styles.summaryShimmer : ""}`}>
           <span className={styles.summaryHeadline}>{summaryHeadline}</span>

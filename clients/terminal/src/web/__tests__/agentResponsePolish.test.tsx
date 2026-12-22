@@ -201,6 +201,10 @@ describe("Agent response UI/UX polish — Package 1 + Package 2", () => {
 
     expect(await screen.findByText(/Summary of Q4 pricing research\./)).toBeTruthy();
     const planCard = screen.getByTestId("execution-plan-card");
+    const planOrb = screen.getByTestId("plan-thinking-orb");
+    expect(planOrb.tagName).toBe("CANVAS");
+    expect(planOrb.getAttribute("data-orb-state")).toBe("breathing");
+    expect(planOrb.getAttribute("data-paused")).toBe("true");
     // Once the turn finishes, the single plan auto-collapses with NO second AgentActivitySteps block below it
     await waitFor(() => expect(planCard.getAttribute("data-compact-done")).toBe("true"));
     expect(screen.queryByTestId("agent-activity-steps")).toBeNull();
@@ -319,8 +323,8 @@ describe("Agent response UI/UX polish — Package 1 + Package 2", () => {
     expect(orb.getAttribute("data-paused")).toBe("true");
     unmountThinking();
 
-    // 2. Inline Tool Chips + 3x3 Pixel-Grid live indicator (no pulsing dot)
-    const { unmount: unmountLiveSteps } = render(
+    // 2. Inline Tool Chips + monochrome ThinkingOrb live indicator (synced with LucianThinkingText)
+    const { rerender: rerenderLiveSteps, unmount: unmountLiveSteps } = render(
       <AgentActivitySteps
         streaming
         hasAnswerText={false}
@@ -334,7 +338,27 @@ describe("Agent response UI/UX polish — Package 1 + Package 2", () => {
         ]}
       />,
     );
-    expect(screen.getByTestId("activity-pixel-grid").querySelectorAll("rect")).toHaveLength(9);
+    const activityOrb = screen.getByTestId("activity-thinking-orb");
+    expect(activityOrb.tagName).toBe("CANVAS");
+    expect(activityOrb.getAttribute("data-orb-state")).toBe("searching");
+    expect(activityOrb.getAttribute("data-orb-theme")).toBe("dark");
+    expect(activityOrb.getAttribute("data-paused")).toBe("false");
+    rerenderLiveSteps(
+      <AgentActivitySteps
+        streaming={false}
+        hasAnswerText
+        toolSteps={[
+          {
+            callId: "t-live",
+            tool: "read_wiki",
+            args: { path: "kg/roadmap.md" },
+            status: "done",
+          },
+        ]}
+      />,
+    );
+    expect(activityOrb.getAttribute("data-orb-state")).toBe("breathing");
+    expect(activityOrb.getAttribute("data-paused")).toBe("true");
     unmountLiveSteps();
 
     const { unmount: unmountSteps } = render(
@@ -706,7 +730,9 @@ describe("Agent response UI/UX polish — Package 1 + Package 2", () => {
     );
     const doneTrigger = screen.getByRole("button", { name: /Worked for 7s/i });
     expect(doneTrigger.getAttribute("aria-expanded")).toBe("false");
-    expect(doneTrigger.querySelectorAll("rect")).toHaveLength(9);
+    const doneOrb = doneTrigger.querySelector<HTMLCanvasElement>('[data-testid="activity-thinking-orb"]');
+    expect(doneOrb?.getAttribute("data-orb-state")).toBe("breathing");
+    expect(doneOrb?.getAttribute("data-paused")).toBe("true");
     expect(screen.queryByTestId("chain-of-thought-panel")).toBeNull();
     // Collapsed state still surfaces compact trail cleanly below header
     expect(screen.getByTestId("web-search-trail")).toBeTruthy();

@@ -70,69 +70,49 @@
 
 .leadMark {
   flex: none;
-  width: 16px;
-  height: 16px;
+  width: 20px;
+  height: 20px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   font-size: 10px;
   font-weight: 700;
-  transition: color 160ms ease;
+  transition: opacity 160ms ease;
+}
+
+.leadOrb {
+  display: block;
+  width: 20px;
+  height: 20px;
+  flex: none;
+}
+
+.compact .leadMark {
+  width: 18px;
+  height: 18px;
+}
+
+.compact .leadOrb {
+  transform: scale(0.85);
 }
 
 .leadMarkLive {
-  color: var(--tw-mint-bright);
+  opacity: 1;
 }
 
 .leadMarkDone {
-  color: var(--tw-text-4);
+  opacity: 0.65;
 }
 
 .trigger:hover .leadMarkDone,
 .isOpen .leadMarkDone {
-  color: var(--tw-text-2);
+  opacity: 0.95;
 }
 
 .leadMarkErr {
   border-radius: 999px;
   background: rgba(240, 141, 144, 0.16);
   color: var(--tw-danger);
-}
-
-/* 3×3 Pixel-Grid Mark (unified with AgentActivitySteps & LucianThinkingText) */
-.pixelGrid {
-  display: block;
-  width: 12px;
-  height: 12px;
-  fill: currentColor;
-}
-
-.pixelCell {
-  opacity: 0.22;
-  animation: planPixelWave 1.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-}
-
-.pixelCellSettled {
-  opacity: 0.58;
-  transition: opacity 160ms ease;
-}
-
-.trigger:hover .pixelCellSettled,
-.isOpen .pixelCellSettled {
-  opacity: 0.9;
-}
-
-@keyframes planPixelWave {
-  0%,
-  100% {
-    opacity: 0.2;
-  }
-  42% {
-    opacity: 1;
-  }
-  75% {
-    opacity: 0.32;
-  }
 }
 
 .cmdBadge {
@@ -646,13 +626,9 @@
     transition: none;
   }
   .drawer,
-  .pixelCell,
   .titleShimmer,
   .spinIcon {
     animation: none;
-  }
-  .pixelCell {
-    opacity: 0.72;
   }
   .titleShimmer {
     background: none;

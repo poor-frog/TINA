@@ -78,53 +78,48 @@
 }
 
 .leadIcon {
-  width: 16px;
-  height: 16px;
+  width: 20px;
+  height: 20px;
   flex: none;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: color 180ms ease;
+  transition: opacity 180ms ease;
+}
+
+.leadOrb {
+  display: block;
+  width: 20px;
+  height: 20px;
+  flex: none;
+}
+
+.compact .leadIcon,
+.subtle .leadIcon {
+  width: 18px;
+  height: 18px;
+}
+
+.compact .leadOrb,
+.subtle .leadOrb {
+  transform: scale(0.85);
 }
 
 .leadIconLive {
-  color: var(--tw-mint-bright, #b5e8d1);
+  opacity: 1;
 }
 
 .leadIconDone {
-  color: var(--tw-text-4, #7c8594);
+  opacity: 0.65;
 }
 
 .leadIconError {
-  color: var(--tw-danger, #f08d90);
+  opacity: 0.9;
 }
 
 .trigger:hover .leadIconDone,
 .trigger[aria-expanded="true"] .leadIconDone {
-  color: var(--tw-text-2, #d4d4d8);
-}
-
-/* 3×3 Pixel-Grid Mark (diagonal wave while active, calm settled grid when done) */
-.pixelGrid {
-  display: block;
-  width: 12px;
-  height: 12px;
-  fill: currentColor;
-}
-
-.pixelCell {
-  opacity: 0.22;
-  animation: activityPixelWave 1.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-}
-
-.pixelCellSettled {
-  opacity: 0.58;
-  transition: opacity 160ms ease;
-}
-
-.trigger:hover .pixelCellSettled,
-.trigger[aria-expanded="true"] .pixelCellSettled {
-  opacity: 0.9;
+  opacity: 0.95;
 }
 
 .summary {
@@ -617,18 +612,6 @@
 }
 
 /* ── Animations ───────────────────────────────────────────────────────────── */
-@keyframes activityPixelWave {
-  0%,
-  100% {
-    opacity: 0.2;
-  }
-  42% {
-    opacity: 1;
-  }
-  75% {
-    opacity: 0.32;
-  }
-}
 
 @keyframes activityTitleShimmer {
   to {
@@ -805,11 +788,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .pixelCell {
-    animation: none;
-    opacity: 0.72;
-  }
-
   .summaryShimmer .summaryHeadline,
   .toolTitleRun {
     animation: none;

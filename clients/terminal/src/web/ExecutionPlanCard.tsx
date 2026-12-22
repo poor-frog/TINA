@@ -4,9 +4,11 @@
  *  specialist role accents, and expandable Task Rows with real tool summaries). */
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
+import { ThinkingOrb, type OrbState } from "thinking-orbs";
 import { WebIcon, type WebIconName } from "./Icons";
 import { AgentActivitySteps, normalizeAgentToolName } from "./AgentActivitySteps";
 import { WebSearchTrail, extractWebSearchTrail } from "./WebSearchTrail";
+import { deriveThinkingOrbState } from "./lucian/LucianThinkingText";
 import type { ChatSource, ToolStepRecord } from "../surfaces/chatMeta";
 import styles from "./ExecutionPlanCard.module.css";
 
@@ -56,18 +58,6 @@ const SPECIALIST_META: Record<string, { id: string; label: string; icon: WebIcon
   agent_product_agent: { id: "product", label: "Product", icon: "users", tone: "product" },
   agent_critic_agent: { id: "critic", label: "Critic", icon: "shield", tone: "critic" },
 };
-
-const PIXEL_CELLS: ReadonlyArray<{ x: number; y: number; delayMs: number }> = [
-  { x: 0, y: 0, delayMs: 0 },
-  { x: 4, y: 0, delayMs: 120 },
-  { x: 8, y: 0, delayMs: 240 },
-  { x: 0, y: 4, delayMs: 120 },
-  { x: 4, y: 4, delayMs: 240 },
-  { x: 8, y: 4, delayMs: 360 },
-  { x: 0, y: 8, delayMs: 240 },
-  { x: 4, y: 8, delayMs: 360 },
-  { x: 8, y: 8, delayMs: 480 },
-];
 
 export interface DerivePlanInput {
   userPrompt?: string;
@@ -471,10 +461,23 @@ export function ExecutionPlanCard({
   const [open, setOpen] = useState(Boolean(input.streaming));
   const [expandedDetailId, setExpandedDetailId] = useState<string | null>(null);
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [isLight, setIsLight] = useState<boolean>(
+    () => typeof document !== "undefined" && document.documentElement.getAttribute("data-theme") === "light",
+  );
   const startedAtRef = useRef<number>(Date.now());
   const userToggledRef = useRef(false);
   const prevStreamingRef = useRef(Boolean(input.streaming));
   const panelId = useId();
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const syncTheme = () => setIsLight(document.documentElement.getAttribute("data-theme") === "light");
+    syncTheme();
+    if (typeof MutationObserver === "undefined") return;
+    const obs = new MutationObserver(syncTheme);
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    return () => obs.disconnect();
+  }, []);
 
   useEffect(() => {
     const wasStreaming = prevStreamingRef.current;
@@ -570,20 +573,30 @@ export function ExecutionPlanCard({
             {hasFailedStep && !isLive ? (
               "!"
             ) : (
-              <svg className={styles.pixelGrid} viewBox="0 0 11 11" shapeRendering="crispEdges">
-                {PIXEL_CELLS.map((cell, idx) => (
-                  <rect
-                    key={idx}
-                    x={cell.x}
-                    y={cell.y}
-                    width="2.5"
-                    height="2.5"
-                    rx="0.5"
-                    className={isLive ? styles.pixelCell : styles.pixelCellSettled}
-                    style={isLive ? { animationDelay: `${cell.delayMs}ms` } : undefined}
+              (() => {
+                const activeOrbState: OrbState = !isLive
+                  ? "breathing"
+                  : plan.command === "/research"
+                    ? "searching"
+                    : plan.command === "/council" || plan.command === "Agents"
+                      ? "weaving"
+                      : deriveThinkingOrbState(plan.title);
+                const orbTheme = isLight ? "light" : "dark";
+                return (
+                  <ThinkingOrb
+                    className={styles.leadOrb}
+                    state={activeOrbState}
+                    size={20}
+                    theme={orbTheme}
+                    paused={!isLive}
+                    aria-hidden="true"
+                    data-testid="plan-thinking-orb"
+                    data-orb-state={activeOrbState}
+                    data-orb-theme={orbTheme}
+                    data-paused={!isLive ? "true" : "false"}
                   />
-                ))}
-              </svg>
+                );
+              })()
             )}
           </span>
           <span className={styles.cmdBadge}>{plan.command}</span>
