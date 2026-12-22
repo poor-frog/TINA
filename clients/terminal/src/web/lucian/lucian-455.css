@@ -18,19 +18,24 @@
   transition: width .58s cubic-bezier(.3, 1.22, .5, 1), border-radius .5s var(--ux-ease);
 }
 
-.u455-c:not([data-s="ask"]):not([data-s="expired"]) {
+.u455-c:not([data-s="ask"]):not([data-s="expired"]):not(:has(.u455-expired)) {
   width: fit-content;
   max-width: 100%;
   min-height: 44px;
   border-radius: 22px;
 }
 
-.u455-c[data-s="expired"] {
+.u455-c[data-s="expired"],
+.u455-c[data-s="no"]:has(.u455-expired) {
   width: min(440px, 100%);
   border-radius: 15px;
   border: 1px dashed color-mix(in srgb, #f59e0b 40%, var(--ux-line-2));
   background: color-mix(in srgb, #f59e0b 6%, var(--ux-surface-2));
   box-shadow: none;
+}
+
+.u455-c[data-editing="true"] {
+  width: min(500px, 100%);
 }
 
 .u455 .u455-c:focus {
@@ -455,7 +460,7 @@ html[data-theme="light"] .u455-c[data-s="expired"] {
   transition: opacity .25s var(--ux-ease), transform .4s var(--ux-ease);
 }
 
-.u455-c:not([data-s="ask"]):not([data-s="expired"]) .u455-line {
+.u455-c:not([data-s="ask"]):not([data-s="expired"]):not(:has(.u455-expired)) .u455-line {
   display: inline-flex;
   opacity: 1;
   transform: none;
@@ -581,4 +586,168 @@ html[data-theme="light"] .u455-c[data-s="expired"] {
     filter: none;
     transition: opacity 200ms cubic-bezier(0.23, 1, 0.32, 1);
   }
+}
+
+/* Beautiful UI #22 Fine-tune Card inline inspector + v2 Protected / Resumable / Resume states */
+.u455-meta-left {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.u455-resumable-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ux-mint) 14%, transparent);
+  color: var(--ux-mint);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.u455-timer-urgent {
+  color: #f59e0b;
+  font-weight: 600;
+}
+
+.u455-lock-pill {
+  display: inline-flex;
+  align-items: center;
+  margin-inline-start: 5px;
+  color: var(--ux-ink-3);
+  vertical-align: middle;
+}
+
+.u455-param-redacted {
+  color: var(--ux-ink-3) !important;
+  font-style: italic;
+}
+
+.u455-edit {
+  margin-inline-end: auto;
+  background: color-mix(in srgb, var(--ux-ink) 5%, transparent);
+  color: var(--ux-ink-2);
+  box-shadow: inset 0 0 0 1px var(--ux-line-2);
+}
+
+.u455-edit:hover {
+  background: color-mix(in srgb, var(--ux-ink) 9%, transparent);
+  color: var(--ux-ink);
+}
+
+.u455-inspector {
+  margin-top: 10px;
+  padding: 10px;
+  border-radius: 12px;
+  border: 1px solid var(--ux-line-2);
+  background: color-mix(in srgb, var(--ux-ink) 3.5%, transparent);
+}
+
+.u455-inspector-hd {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  color: var(--ux-ink-2);
+}
+
+.u455-inspector-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.u455-field-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.u455-field-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ux-ink-3);
+}
+
+.u455-protected-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 17px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ux-ink) 7%, transparent);
+  color: var(--ux-ink-3);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.u455-field-input {
+  width: 100%;
+  min-height: 31px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--ux-line-2);
+  background: var(--ux-surface);
+  color: var(--ux-ink);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  line-height: 1.4;
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.u455-field-input:focus {
+  outline: none;
+  border-color: var(--ux-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ux-accent) 20%, transparent);
+}
+
+.u455-field-input-locked {
+  opacity: 0.65;
+  cursor: not-allowed;
+  font-style: italic;
+}
+
+.u455-field-textarea {
+  resize: vertical;
+  min-height: 58px;
+}
+
+.u455-expired-actions {
+  display: flex;
+  flex: none;
+  align-self: center;
+  align-items: center;
+  gap: 6px;
+}
+
+.u455-resume-btn {
+  background: var(--ux-accent);
+  border-color: transparent;
+  color: var(--ux-accent-ink);
+}
+
+.u455-resume-btn:hover:not(:disabled) {
+  background: var(--ux-accent);
+  filter: brightness(1.06);
+}
+
+html[data-theme="light"] .u455-c[data-s="no"]:has(.u455-expired) {
+  background: #fffbeb;
+  border-color: rgba(217, 119, 6, 0.35);
+}
+
+html[data-theme="light"] .u455-inspector {
+  background: rgba(15, 23, 42, 0.025);
 }

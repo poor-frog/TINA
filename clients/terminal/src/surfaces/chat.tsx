@@ -9,6 +9,7 @@ import { THREAD_TAB_KIND } from "../workbench/shell";
 import { registerCommand, type TabProps } from "../contributions";
 import { meetingsOnly } from "../app/mode";
 import { AgentWindow, Conversation, opIcon, type Turn, type Op } from "../workbench/agent-window";
+import { buildApprovalResponseBody, type ToolApprovalDecision } from "../workbench/toolApproval";
 import { Icon } from "../ui-kit";
 import { startStreamingDictation, type StreamingDictation } from "../ui-kit/micDictation";
 import { sessionTitle, type SessionSummary } from "./sessions";
@@ -369,7 +370,7 @@ function ChatConversation({ turns, busy, empty, onApprovalDecision }: {
   turns: Turn[];
   busy?: boolean;
   empty?: ReactNode;
-  onApprovalDecision?: (approvalId: string, decision: "approve" | "deny") => void;
+  onApprovalDecision?: (approvalId: string, decision: ToolApprovalDecision) => void;
 }) {
   if (turns.length === 0 && empty) return <>{empty}</>;
   return (
@@ -946,14 +947,24 @@ export function Chat({ params = {}, variant = "rail" }: ChatProps) {
     }
   };
 
-  const respondToApproval = async (approvalId: string, decision: "approve" | "deny") => {
+  const respondToApproval = async (approvalId: string, decision: ToolApprovalDecision) => {
     const key = chatKey;
     const sessionForApproval = session;
     const pendingTurn = getChatState(key).turns.find((turn) =>
       turn.role === "agent" && turn.approvals?.some((approval) => approval.approval_id === approvalId));
     if (!pendingTurn || pendingTurn.role !== "agent") return;
     const approval = pendingTurn.approvals?.find((candidate) => candidate.approval_id === approvalId);
-    if (!approval || approval.status !== "pending") return;
+    if (!approval) return;
+    const isResume = typeof decision === "object" && decision.decision === "resume";
+    const canResume = Boolean(
+      isResume &&
+        approval.resumable &&
+        approval.interrupt_id &&
+        (approval.status === "pending" || approval.status === "expired" || approval.status === "cancelled"),
+    );
+    if (!isResume && approval.status !== "pending") return;
+    if (isResume && !canResume) return;
+    const prevStatus = approval.status;
     const agentId = pendingTurn.id;
     patchAgentTurn(key, agentId, (turn) => ({
       ...turn,
@@ -965,20 +976,23 @@ export function Chat({ params = {}, variant = "rail" }: ChatProps) {
       const response = await fetch("/api/chat/approval", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          session: sessionForApproval,
-          approval_id: approvalId,
-          turn_id: approval.turn_id,
-          decision,
-        }),
+        body: JSON.stringify(buildApprovalResponseBody(sessionForApproval, approval, decision)),
       });
+      if (response.status === 409) {
+        throw new Error("Worker restarted — start a new resume turn to reopen this approval card.");
+      }
       if (!response.ok) throw new Error(`Approval response failed (${response.status})`);
-    } catch {
+      // Keep `submitting` until SSE delivers refreshed `tool-approval-request` or `tool-approval-resolved`.
+    } catch (err) {
+      const errorMsg =
+        err instanceof Error && err.message.startsWith("Worker restarted")
+          ? err.message
+          : "Could not send your decision. Try again.";
       patchAgentTurn(key, agentId, (turn) => ({
         ...turn,
         approvals: turn.approvals?.map((candidate) => candidate.approval_id === approvalId
           && candidate.status === "submitting"
-          ? { ...candidate, status: "pending", error: "Could not send your decision. Try again." }
+          ? { ...candidate, status: prevStatus, error: errorMsg }
           : candidate),
       }));
     }

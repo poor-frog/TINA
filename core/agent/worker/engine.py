@@ -45,6 +45,7 @@ from llm import (
     looks_like_auth_failure,
     preflight_provider_guard,
     provider_host,
+    redact_secrets,
     run_harness_turn,
 )
 from llm.errors import LLMError, _AUTH_SIGNATURE_RE  # noqa: F401 — re-exported for the worker.worker shim
@@ -384,7 +385,20 @@ def _contains_unredacted_sensitive_value(value: object) -> bool:
     return False
 
 
-def _protect_transform_value(orig: object, edited: object) -> tuple[object, str]:
+def _contains_any_sensitive_key(value: object) -> bool:
+    if isinstance(value, dict):
+        if _dict_label_is_sensitive(value):
+            return True
+        return any(
+            _is_sensitive_approval_key(key) or _contains_any_sensitive_key(item)
+            for key, item in value.items()
+        )
+    if isinstance(value, list):
+        return any(_contains_any_sensitive_key(item) for item in value)
+    return False
+
+
+def _protect_transform_value(orig: object, edited: object, *, merge_dicts: bool = False) -> tuple[object, str]:
     if isinstance(orig, dict) and isinstance(edited, dict):
         if _dict_label_is_sensitive(orig):
             if _dict_label_is_sensitive(edited) and edited.get("value", "[redacted]") == "[redacted]":
@@ -398,10 +412,12 @@ def _protect_transform_value(orig: object, edited: object) -> tuple[object, str]
                     continue
                 return None, f"Credential-like parameter '{key}' cannot be modified."
             if key in edited:
-                safe_item, err = _protect_transform_value(orig_item, edited[key])
+                safe_item, err = _protect_transform_value(orig_item, edited[key], merge_dicts=merge_dicts)
                 if err:
                     return None, err
                 out[key] = safe_item
+            elif merge_dicts:
+                out[key] = orig_item
         for key, edit_item in edited.items():
             if key in orig:
                 continue
@@ -419,11 +435,14 @@ def _protect_transform_value(orig: object, edited: object) -> tuple[object, str]
                 return None, "List containing credential-like entries cannot be resized."
             merged_list: list = []
             for o_item, e_item in zip(orig, edited):
-                safe_item, err = _protect_transform_value(o_item, e_item)
+                safe_item, err = _protect_transform_value(o_item, e_item, merge_dicts=merge_dicts)
                 if err:
                     return None, err
                 merged_list.append(safe_item)
             return merged_list, ""
+    # Fail closed on type confusion: never let a scalar/null/mismatched container wipe nested credentials.
+    if _contains_any_sensitive_key(orig):
+        return None, "Credential-like parameters cannot be removed or replaced."
     if _contains_unredacted_sensitive_value(edited):
         return None, "Credential-like parameters cannot be added or modified."
     return edited, ""
@@ -443,7 +462,7 @@ def _merge_and_protect_transform_args(
             if _contains_unredacted_sensitive_value(valid_full):
                 return None, "Credential-like parameters cannot be modified."
             return valid_full, ""
-        merged, err = _protect_transform_value(original_args, valid_full)
+        merged, err = _protect_transform_value(original_args, valid_full, merge_dicts=False)
         if err or not isinstance(merged, dict):
             return None, err or "Transformed arguments rejected."
         return merged, ""
@@ -460,7 +479,7 @@ def _merge_and_protect_transform_args(
             if _is_sensitive_approval_key(key):
                 return None, f"Credential-like parameter '{key}' cannot be modified."
             if key in original_args:
-                safe_val, err = _protect_transform_value(original_args[key], edit_val)
+                safe_val, err = _protect_transform_value(original_args[key], edit_val, merge_dicts=True)
                 if err:
                     return None, err
                 combined[key] = safe_val
@@ -579,6 +598,12 @@ class McpApprovalBroker:
         resumable = bool(request.get("resumable"))
         allow_transform = bool(request.get("allow_transform"))
         raw_arguments = request.get("raw_arguments") if isinstance(request.get("raw_arguments"), dict) else None
+        pre_redacted_editable = (
+            request.get("editable_arguments") if isinstance(request.get("editable_arguments"), dict) else None
+        )
+        secret_values = tuple(
+            s for s in (request.get("secret_values") or ()) if isinstance(s, str) and s
+        )
         use_v2 = bool(interrupt_id or resumable or allow_transform)
 
         event: dict = {
@@ -601,8 +626,9 @@ class McpApprovalBroker:
             event["resumable"] = resumable
             if interrupt_id:
                 event["interrupt_id"] = interrupt_id
-            if allow_transform and raw_arguments is not None:
-                editable = _build_editable_arguments(raw_arguments)
+            editable_source = pre_redacted_editable if pre_redacted_editable is not None else raw_arguments
+            if allow_transform and editable_source is not None:
+                editable = _build_editable_arguments(editable_source)
                 if editable is not None:
                     event["editable_arguments"] = editable
             contracts.validate_tool_approval_v2_event(event)
@@ -710,7 +736,7 @@ class McpApprovalBroker:
             if interrupt_id:
                 resolved["interrupt_id"] = interrupt_id
             if resolved_reason:
-                resolved["reason"] = resolved_reason[:240]
+                resolved["reason"] = redact_secrets(resolved_reason, secret_values)[:240]
             contracts.validate_tool_approval_v2_event(resolved)
         else:
             contracts.validate_tool_approval_event(resolved)
@@ -1587,6 +1613,7 @@ def serve(stream: _Stream, *, out_topic: str, in_topic: str, turn: TurnFn, start
 
     n = 0
     bg_hold_started: float | None = None
+    resume_counts: dict[tuple[str, str], int] = {}
     try:
         while True:
             if cursor.stop_requested or drain_requested:
@@ -1610,6 +1637,11 @@ def serve(stream: _Stream, *, out_topic: str, in_topic: str, turn: TurnFn, start
                     contracts.validate_tool_approval_v2_event(msg)
                 except ValidationError:
                     continue
+                dedupe_key = (str(msg.get("approval_id") or ""), str(msg.get("interrupt_id") or ""))
+                seen_resumes = resume_counts.get(dedupe_key, 0)
+                if seen_resumes >= _MAX_RESUME_REFRESHES:
+                    continue
+                resume_counts[dedupe_key] = seen_resumes + 1
                 n += 1
                 resume_prompt = (
                     f"{_INTERRUPT_RESUME_SENTINEL}\n"

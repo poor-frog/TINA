@@ -75,10 +75,12 @@ function ToolApprovalCard({ approval, onDecision }: {
   const isPending = approval.status === "pending";
   const isSubmitting = approval.status === "submitting";
   const resolvedLabel = approval.status === "approved" ? "Approved for this call"
-    : approval.status === "denied" ? "Denied"
-      : approval.status === "expired" ? "Approval expired; the tool was not called"
-        : approval.status === "cancelled" ? "Approval cancelled"
-          : "";
+    : approval.status === "transformed" ? "Approved with edits"
+      : approval.status === "resumed" ? "Resumed"
+        : approval.status === "denied" ? "Denied"
+          : approval.status === "expired" ? "Approval expired; the tool was not called"
+            : approval.status === "cancelled" ? "Approval cancelled"
+              : "";
   const buttonStyle: CSSProperties = {
     border: "1px solid var(--line2)", borderRadius: 6, padding: "5px 9px",
     background: "var(--panel)", color: "var(--t1)", fontSize: 12, cursor: "pointer",

@@ -640,3 +640,180 @@ def test_harness_resume_decision_resurfaces_approval_card_and_handles_missing_ch
     assert ev3[-1]["ok"] is True
     assert "no pending" in ev3[-1]["reply"].lower() or "không còn" in ev3[-1]["reply"].lower()
     assert empty_transport.calls == []
+
+
+def test_phase2_review_regressions_backend(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Cover all 2 P0 + 4 P1 + 3 P2 review findings on backend/contract."""
+    # P1 #5: schema rejects sending both arguments and argument_patch (oneOf).
+    with pytest.raises(ValidationError):
+        contracts.validate_tool_approval_v2_event({
+            "type": "tool-approval-response",
+            "version": 2,
+            "approval_id": _UUID_1,
+            "turn_id": "t1",
+            "decision": "transform",
+            "arguments": {"env": "staging"},
+            "argument_patch": {"env": "prod"},
+        })
+
+    # P1 #5 & P0 #1: API rejects version=1 with v2 fields (422) and cold worker on resume (409).
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-model-credential")
+
+    class _ExitedRuntime:
+        def spawn(self, inv, *args, **kwargs):
+            return inv["unit_id"] if isinstance(inv, dict) and "unit_id" in inv else "agent-u_jane-chat-cold"
+
+        def await_done(self, *args, **kwargs):
+            return "exited"
+
+    disp = Dispatcher(load_settings(), _ExitedRuntime(), _FakeIdentity())
+    delivered: list[dict[str, Any]] = []
+    monkeypatch.setattr(disp, "respond_mcp_approval", lambda _u, r: delivered.append(r) or True, raising=False)
+    client = TestClient(create_app(disp, stream_reader=_FakeReader()))
+    headers = {"X-User-Id": "u_jane"}
+    assert client.post("/api/chat", headers=headers, json={"prompt": "hi", "session": "cold"}).status_code == 200
+    assert client.post("/api/chat/approval", headers=headers, json={
+        "session": "cold",
+        "approval_id": _UUID_1,
+        "turn_id": "t1",
+        "version": 1,
+        "decision": "approve",
+        "reason": "should reject",
+    }).status_code == 422
+    assert client.post("/api/chat/approval", headers=headers, json={
+        "session": "cold",
+        "approval_id": _UUID_1,
+        "turn_id": "t1",
+        "decision": "resume",
+        "interrupt_id": "intr-cold",
+    }).status_code == 409
+    assert delivered == []
+
+    # P0 #2: type confusion on nested credential object/list must fail closed to denied.
+    for confused_patch in (
+        {"headers": "not-a-dict"},
+        {"headers": None},
+    ):
+        s_conf = _Stream([
+            lambda req, cp=confused_patch: {
+                "type": "tool-approval-response",
+                "version": 2,
+                "approval_id": req["approval_id"],
+                "turn_id": req["turn_id"],
+                "decision": "transform",
+                "argument_patch": cp,
+            }
+        ])
+        b_conf = McpApprovalBroker(s_conf, "out", ApprovalInputCursor(s_conf, "in", "0-0"), turn_id="t1", timeout_seconds=30)
+        assert b_conf.request(_v2_request()) is False
+        assert s_conf.events[-1]["event"]["outcome"] == "denied"
+
+    # P2 #7: nested argument_patch deep-merges non-sensitive sibling keys while preserving credentials.
+    rich_req = _v2_request()
+    rich_req["raw_arguments"]["headers"] = {"Authorization": "Bearer nested-secret", "X-Env": "prod", "X-Trace": "1"}
+    s_merge = _Stream([
+        lambda req: {
+            "type": "tool-approval-response",
+            "version": 2,
+            "approval_id": req["approval_id"],
+            "turn_id": req["turn_id"],
+            "decision": "transform",
+            "argument_patch": {"headers": {"X-Trace": "2"}},
+        }
+    ])
+    b_merge = McpApprovalBroker(s_merge, "out", ApprovalInputCursor(s_merge, "in", "0-0"), turn_id="t1", timeout_seconds=30)
+    merged = b_merge.request(rich_req)
+    assert isinstance(merged, dict)
+    assert merged["arguments"]["headers"] == {
+        "Authorization": "Bearer nested-secret",
+        "X-Env": "prod",
+        "X-Trace": "2",
+    }
+
+    # P1 #3: pre-redacted editable_arguments from governance prevents secret-value leaks in non-sensitive keys.
+    s_sec = _Stream([
+        lambda req: {
+            "type": "tool-approval-response",
+            "approval_id": req["approval_id"],
+            "turn_id": req["turn_id"],
+            "decision": "approve",
+        }
+    ])
+    sec_req = _v2_request()
+    sec_req["raw_arguments"]["payload"] = "sk-raw-env-secret-999"
+    sec_req["editable_arguments"] = {
+        "env": "prod",
+        "api_token": "[redacted]",
+        "headers": {"Authorization": "[redacted]", "X-Trace": "1"},
+        "payload": "[REDACTED]",
+    }
+    sec_req["secret_values"] = ("sk-raw-env-secret-999",)
+    b_sec = McpApprovalBroker(s_sec, "out", ApprovalInputCursor(s_sec, "in", "0-0"), turn_id="t1", timeout_seconds=30)
+    assert b_sec.request(sec_req) is True
+    assert "sk-raw-env-secret-999" not in json.dumps(s_sec.events[0]["event"])
+
+    # P1 #6: serve() caps repeated resume messages per (approval_id, interrupt_id) to 3.
+    resume_msg = {
+        "type": "tool-approval-response",
+        "version": 2,
+        "approval_id": _UUID_1,
+        "turn_id": "t0",
+        "decision": "resume",
+        "interrupt_id": "intr-spam",
+    }
+    s_spam = _Stream([resume_msg] * 6)
+    spam_runs: list[str] = []
+    serve(
+        s_spam, out_topic="unit:u1:out", in_topic="unit:u1:in",
+        turn=lambda p, _a: (spam_runs.append(p) or iter([{"type": "message-delta", "text": "ok"}])),
+        start={}, idle_ms=1,
+    )
+    assert len(spam_runs) == 3
+
+    # P0 #1: timeout (None -> cancel) preserves checkpoint so Resume can still reopen it.
+    ws = tmp_path / "ws_timeout"
+    ws.mkdir()
+    _clean_env(monkeypatch, ws)
+
+    @tool(name="mcp__demo__deploy")
+    def fake_deploy_to(env: str) -> str:
+        """Deploy."""
+        return env
+
+    class _FakeBridgeTo:
+        def __init__(self, **kwargs: Any) -> None:
+            del kwargs
+            self.tools = [fake_deploy_to]
+            self.secrets: tuple[str, ...] = ()
+            self.metadata = {
+                "mcp__demo__deploy": ExternalToolMeta("mcp__demo__deploy", "demo", "deploy", "Deploy")
+            }
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr("llm.strands_harness.harness.StrandsMcpBridge", _FakeBridgeTo)
+    h_seed = StrandsWorkspaceHarness(transport_factory=lambda _c: _ScriptedTransport(
+        lambda _c: [TextDelta(text="hi"), StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=10, output_tokens=2))]
+    ))
+    h_seed.prepare(ws)
+    sid_to = list(h_seed.run_turn(ws, "hi", allowed_tools=(*_FULL_TOOLS, "mcp__demo")))[-1]["sessionId"]
+
+    h_to = StrandsWorkspaceHarness(transport_factory=lambda _c: _ScriptedTransport(
+        lambda _c: [
+            ToolCallComplete(call=ToolCallPart(call_id="ct1", name="mcp__demo__deploy", arguments={"env": "prod"})),
+            StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=20, output_tokens=5)),
+        ]
+    ))
+    h_to.prepare(ws)
+    ev_to = list(h_to.run_turn(
+        ws, "deploy",
+        session=sid_to,
+        allowed_tools=(*_FULL_TOOLS, "mcp__demo"),
+        gated_mcp_servers=("demo",),
+        mcp_servers={"demo": {"command": "true"}},
+        approval_handler=lambda _req: None,  # timeout / cancel
+    ))
+    assert ev_to[-1]["ok"] is False
+    assert load_interrupt_checkpoint(ws, sid_to) is not None
+

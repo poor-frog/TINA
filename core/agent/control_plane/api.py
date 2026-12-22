@@ -3662,14 +3662,16 @@ def create_app(
         session = body.session
         if not any(row.get("session") == session for row in sess.list(subject)):
             raise HTTPException(status_code=404, detail="chat session not found")
-        use_v2 = (
-            body.version == 2
-            or body.decision in ("transform", "resume")
+        has_v2_fields = (
+            body.decision in ("transform", "resume")
             or any(
                 val is not None
                 for val in (body.arguments, body.argument_patch, body.reason, body.interrupt_id)
             )
         )
+        if body.version == 1 and has_v2_fields:
+            raise HTTPException(status_code=422, detail="v2 fields require version=2")
+        use_v2 = body.version == 2 or has_v2_fields
         if use_v2:
             for field_name, field_val in (("arguments", body.arguments), ("argument_patch", body.argument_patch)):
                 if field_val is None:
@@ -3713,6 +3715,23 @@ def create_app(
             except ValidationError as exc:
                 raise HTTPException(status_code=422, detail="invalid tool approval response") from exc
         unit_id = units.chat_unit_id(subject, session)
+        if body.decision == "resume":
+            _rt = getattr(dispatcher, "_runtime", None)
+            if callable(getattr(dispatcher, "_workload_gone", None)) and dispatcher._workload_gone(unit_id):
+                raise HTTPException(
+                    status_code=409,
+                    detail="worker restarted; start a resume turn to reopen this approval card",
+                )
+            if callable(getattr(_rt, "await_done", None)):
+                try:
+                    state = _rt.await_done(unit_id, timeout_sec=0.0)
+                except Exception:  # noqa: BLE001 — fall through to channel check on transient errors
+                    state = None
+                if state not in (None, "starting", "running"):
+                    raise HTTPException(
+                        status_code=409,
+                        detail="worker restarted; start a resume turn to reopen this approval card",
+                    )
         if not dispatcher.respond_mcp_approval(unit_id, response):
             raise HTTPException(status_code=503, detail="approval channel unavailable")
         return {"accepted": True}

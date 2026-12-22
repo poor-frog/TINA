@@ -142,7 +142,7 @@ describe("Beautiful UI Chat Agent components (#1 Selection Actions, #4 Approval 
   });
 
   it("renders risk badges & keyboard shortcuts on Approval Card and dedicated Expired Approval card with Re-run", () => {
-    const decisions: Array<[string, string]> = [];
+    const decisions: Array<[string, unknown]> = [];
     const baseApproval = {
       type: "tool-approval-request" as const,
       approval_id: "appr-1",

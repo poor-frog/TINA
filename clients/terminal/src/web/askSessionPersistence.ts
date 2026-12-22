@@ -94,6 +94,8 @@ const VALID_APPROVAL_STATUSES = new Set<ToolApprovalState["status"]>([
   "submitting",
   "approved",
   "denied",
+  "transformed",
+  "resumed",
   "expired",
   "cancelled",
 ]);
@@ -122,9 +124,37 @@ export function sanitizeInflightApprovals(raw: unknown): ToolApprovalState[] {
         const display_name = typeof pr.display_name === "string" ? pr.display_name.slice(0, 128) : name;
         const value = typeof pr.value === "string" ? pr.value.slice(0, 1000) : "";
         if (!name) continue;
-        parameters.push({ name, display_name, value });
+        parameters.push({
+          name,
+          display_name,
+          value,
+          ...(typeof pr.editable === "boolean" ? { editable: pr.editable } : {}),
+          ...(typeof pr.redacted === "boolean" ? { redacted: pr.redacted } : {}),
+        });
       }
     }
+    let editable_arguments: Record<string, unknown> | undefined;
+    if (
+      rec.editable_arguments &&
+      typeof rec.editable_arguments === "object" &&
+      !Array.isArray(rec.editable_arguments) &&
+      Object.keys(rec.editable_arguments as Record<string, unknown>).length <= 64
+    ) {
+      try {
+        const encoded = JSON.stringify(rec.editable_arguments);
+        if (encoded && encoded.length <= 16 * 1024) {
+          editable_arguments = JSON.parse(encoded) as Record<string, unknown>;
+        }
+      } catch {
+        editable_arguments = undefined;
+      }
+    }
+    const interrupt_id =
+      typeof rec.interrupt_id === "string" && rec.interrupt_id.trim()
+        ? rec.interrupt_id.trim().slice(0, 256)
+        : undefined;
+    const resumable = typeof rec.resumable === "boolean" ? rec.resumable : undefined;
+    const reason = typeof rec.reason === "string" && rec.reason.trim() ? rec.reason.trim().slice(0, 240) : undefined;
     // If reload interrupted an in-flight POST, revert "submitting" to "pending" so the user can retry.
     const status: ToolApprovalState["status"] = rawStatus === "submitting" ? "pending" : rawStatus;
     const expires_at =
@@ -133,6 +163,7 @@ export function sanitizeInflightApprovals(raw: unknown): ToolApprovalState[] {
         : Date.now() + 120_000;
     out.push({
       type: "tool-approval-request",
+      ...(rec.version === 2 ? { version: 2 as const } : {}),
       approval_id,
       turn_id,
       server,
@@ -141,6 +172,10 @@ export function sanitizeInflightApprovals(raw: unknown): ToolApprovalState[] {
       description,
       message,
       parameters,
+      ...(editable_arguments ? { editable_arguments } : {}),
+      ...(interrupt_id ? { interrupt_id } : {}),
+      ...(resumable !== undefined ? { resumable } : {}),
+      ...(reason ? { reason } : {}),
       expires_at,
       status,
     });

@@ -78,7 +78,7 @@
         {
           "if": { "properties": { "decision": { "const": "transform" } } },
           "then": {
-            "anyOf": [
+            "oneOf": [
               { "required": ["arguments"] },
               { "required": ["argument_patch"] }
             ]

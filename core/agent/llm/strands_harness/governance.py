@@ -261,9 +261,11 @@ class SharedTurnGovernance:
                     secrets,
                 )[:500],
                 "parameters": _approval_parameters(arguments, secrets),
+                "editable_arguments": redact_value(arguments, secrets),
                 "resumable": bool(resumable),
                 "allow_transform": True,
                 "raw_arguments": dict(arguments),
+                "secret_values": tuple(secrets),
             }
             if interrupt_id:
                 req["interrupt_id"] = str(interrupt_id)[:256]

@@ -28,7 +28,11 @@ import { mergeResumedToolSteps } from "./useResumableChatStream";
 import { WorkspaceCommitCard, isCommitCoveredByGenUiCards } from "./WorkspaceCommitCard";
 import { LucianThinkingText } from "./lucian/LucianThinkingText";
 import { LucianToolApprovalCard } from "./lucian/LucianToolApprovalCard";
-import type { ToolApprovalDecision, ToolApprovalState } from "../workbench/toolApproval";
+import {
+  buildApprovalResponseBody,
+  type ToolApprovalDecision,
+  type ToolApprovalState,
+} from "../workbench/toolApproval";
 import {
   LucianMentionChips,
   LucianMentionPopover,
@@ -1202,8 +1206,18 @@ export function KnowledgeCopilotDrawer({
         (m) => m.role === "agent" && m.approvals?.some((a) => a.approval_id === approvalId),
       );
       const approval = turn?.approvals?.find((a) => a.approval_id === approvalId);
-      if (!turn || !approval || approval.status !== "pending") return;
+      if (!turn || !approval) return;
+      const isResume = typeof decision === "object" && decision.decision === "resume";
+      const canResume = Boolean(
+        isResume &&
+          approval.resumable &&
+          approval.interrupt_id &&
+          (approval.status === "pending" || approval.status === "expired" || approval.status === "cancelled"),
+      );
+      if (!isResume && approval.status !== "pending") return;
+      if (isResume && !canResume) return;
 
+      const prevStatus = approval.status;
       const targetSession = sessionRef.current;
       submittingApprovalsRef.current.add(approvalId);
       setMessages((prev) =>
@@ -1223,16 +1237,19 @@ export function KnowledgeCopilotDrawer({
         const res = await fetch("/api/chat/approval", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            session: targetSession,
-            approval_id: approvalId,
-            turn_id: approval.turn_id,
-            decision,
-          }),
+          body: JSON.stringify(buildApprovalResponseBody(targetSession, approval, decision)),
         });
+        if (res.status === 409) {
+          throw new Error("Worker restarted — start a new resume turn to reopen this approval card.");
+        }
         if (!res.ok) throw new Error(`Approval failed (${res.status})`);
-      } catch {
+        // Keep `submitting` until SSE delivers refreshed `tool-approval-request` or `tool-approval-resolved`.
+      } catch (err) {
         if (!mountedRef.current || sessionRef.current !== targetSession) return;
+        const errorMsg =
+          err instanceof Error && err.message.startsWith("Worker restarted")
+            ? err.message
+            : "Could not send your decision. Try again.";
         setMessages((prev) =>
           prev.map((m) =>
             m.id === turn.id
@@ -1240,7 +1257,7 @@ export function KnowledgeCopilotDrawer({
                   ...m,
                   approvals: m.approvals?.map((a) =>
                     a.approval_id === approvalId && a.status === "submitting"
-                      ? { ...a, status: "pending", error: "Could not send your decision. Try again." }
+                      ? { ...a, status: prevStatus, error: errorMsg }
                       : a,
                   ),
                 }

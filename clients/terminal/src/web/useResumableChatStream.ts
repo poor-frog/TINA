@@ -15,11 +15,12 @@ import {
 import { compactToolArgs, isAllowedToolUiPayload, normalizeUiToolName } from "../surfaces/chatMeta";
 import { presentError } from "../surfaces/apiClient";
 import { sessionHistory } from "../surfaces/sessionsApi";
-import type {
-  ToolApprovalDecision,
-  ToolApprovalRequest,
-  ToolApprovalResolved,
-  ToolApprovalState,
+import {
+  buildApprovalResponseBody,
+  type ToolApprovalDecision,
+  type ToolApprovalRequest,
+  type ToolApprovalResolved,
+  type ToolApprovalState,
 } from "../workbench/toolApproval";
 import {
   extractSessionTurns,
@@ -518,21 +519,27 @@ export function useResumableChatStream<TMessage extends ResumableChatMessage>(
           onApprovalRequest: (request) => {
             if (controller.signal.aborted) return;
             const dur = pauseThinkingSegment();
+            const upsertApproval = (list: ToolApprovalState[] | undefined): ToolApprovalState[] => {
+              const cur = list ?? [];
+              const idx = cur.findIndex((a) => a.approval_id === request.approval_id);
+              if (idx >= 0) {
+                const next = cur.slice();
+                next[idx] = { ...cur[idx], ...request, status: "pending", error: undefined };
+                return next;
+              }
+              return [...cur, { ...request, status: "pending" }];
+            };
             optionsRef.current.setMessages((prev) =>
               prev.map((m) => {
                 if (m.id !== agentId) return m;
-                if (m.approvals?.some((a) => a.approval_id === request.approval_id)) return m;
                 return {
                   ...m,
                   ...(dur !== undefined ? { thinkingDurationSec: dur } : {}),
-                  approvals: [...(m.approvals ?? []), { ...request, status: "pending" }],
+                  approvals: upsertApproval(m.approvals),
                 };
               }),
             );
-            const curApprovals = inflightRef.current?.approvals ?? [];
-            if (!curApprovals.some((a) => a.approval_id === request.approval_id)) {
-              persistInflight({ approvals: [...curApprovals, { ...request, status: "pending" }] }, true);
-            }
+            persistInflight({ approvals: upsertApproval(inflightRef.current?.approvals) }, true);
             optionsRef.current.onApprovalRequest?.(request);
           },
           onApprovalResolved: (resolved) => {
@@ -544,7 +551,12 @@ export function useResumableChatStream<TMessage extends ResumableChatMessage>(
                       ...m,
                       approvals: m.approvals?.map((a) =>
                         a.approval_id === resolved.approval_id
-                          ? { ...a, status: resolved.outcome, error: undefined }
+                          ? {
+                              ...a,
+                              status: resolved.outcome,
+                              error: undefined,
+                              ...(resolved.reason ? { reason: resolved.reason } : {}),
+                            }
                           : a,
                       ),
                     }
@@ -556,7 +568,12 @@ export function useResumableChatStream<TMessage extends ResumableChatMessage>(
                 {
                   approvals: inflightRef.current.approvals.map((a) =>
                     a.approval_id === resolved.approval_id
-                      ? { ...a, status: resolved.outcome, error: undefined }
+                      ? {
+                          ...a,
+                          status: resolved.outcome,
+                          error: undefined,
+                          ...(resolved.reason ? { reason: resolved.reason } : {}),
+                        }
                       : a,
                   ),
                 },
@@ -789,8 +806,18 @@ export function useResumableChatStream<TMessage extends ResumableChatMessage>(
         (m) => m.role === "agent" && m.approvals?.some((a) => a.approval_id === approvalId),
       );
       const approval = turn?.approvals?.find((a) => a.approval_id === approvalId);
-      if (!turn || !approval || approval.status !== "pending") return;
+      if (!turn || !approval) return;
+      const isResume = typeof decision === "object" && decision.decision === "resume";
+      const canResume = Boolean(
+        isResume &&
+          approval.resumable &&
+          approval.interrupt_id &&
+          (approval.status === "pending" || approval.status === "expired" || approval.status === "cancelled"),
+      );
+      if (!isResume && approval.status !== "pending") return;
+      if (isResume && !canResume) return;
 
+      const prevStatus = approval.status;
       submittingApprovalsRef.current.add(approvalId);
       optionsRef.current.setMessages((prev) =>
         prev.map((m) =>
@@ -809,19 +836,23 @@ export function useResumableChatStream<TMessage extends ResumableChatMessage>(
         const response = await fetch("/api/chat/approval", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            session,
-            approval_id: approvalId,
-            turn_id: approval.turn_id,
-            decision,
-          }),
+          body: JSON.stringify(buildApprovalResponseBody(session, approval, decision)),
         });
+        if (response.status === 409) {
+          throw new Error("Worker restarted — start a new resume turn to reopen this approval card.");
+        }
         if (!response.ok) throw new Error(`Approval failed (${response.status})`);
-      } catch {
+        // Never optimistically mark `resume` as resolved/green: keep `submitting` until the live
+        // worker emits a refreshed `tool-approval-request` (or `tool-approval-resolved`) over SSE.
+      } catch (err) {
         if (!mountedRef.current) return;
         if (optionsRef.current.isScopeStillActive && !optionsRef.current.isScopeStillActive(expectedScopeKey)) {
           return;
         }
+        const errorMsg =
+          err instanceof Error && err.message.startsWith("Worker restarted")
+            ? err.message
+            : "Could not send your decision. Try again.";
         optionsRef.current.setMessages((prev) =>
           prev.map((m) =>
             m.id === turn.id
@@ -829,7 +860,7 @@ export function useResumableChatStream<TMessage extends ResumableChatMessage>(
                   ...m,
                   approvals: m.approvals?.map((a) =>
                     a.approval_id === approvalId && a.status === "submitting"
-                      ? { ...a, status: "pending", error: "Could not send your decision. Try again." }
+                      ? { ...a, status: prevStatus, error: errorMsg }
                       : a,
                   ),
                 }

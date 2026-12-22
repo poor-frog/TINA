@@ -1082,6 +1082,7 @@ class StrandsWorkspaceHarness:
                                 secrets=gov.all_secrets,
                             )
                             resume_responses: list[dict[str, Any]] = []
+                            all_explicitly_decided = True
                             for intr in interrupts_list:
                                 meta = mcp_intervention.pending_interrupt_meta.get(intr.id)
                                 if meta is None:
@@ -1095,15 +1096,18 @@ class StrandsWorkspaceHarness:
                                         resumable=True,
                                     )
                                     decision = normalize_approval_decision(raw_decision)
+                                if decision.action == "cancel":
+                                    all_explicitly_decided = False
                                 resume_responses.append({
                                     "interruptResponse": {
                                         "interruptId": intr.id,
                                         "response": decision.to_interrupt_response(),
                                     }
                                 })
-                            # Only clear durable checkpoint AFTER human decisions have been collected cleanly
-                            # so an unexpected worker crash/SIGTERM mid-wait preserves the checkpoint on disk.
-                            clear_interrupt_checkpoint(persist_root, sid)
+                            # Only clear durable checkpoint AFTER explicit human decisions (approve/deny/transform);
+                            # timeouts/cancellations/crashes preserve the checkpoint so Resume can reopen it.
+                            if all_explicitly_decided:
+                                clear_interrupt_checkpoint(persist_root, sid)
                             if cancel_signal.is_set():
                                 gov.flush_orphaned_pending_calls("Workspace turn cancelled or timed out during approval.")
                                 break
@@ -1250,6 +1254,7 @@ class StrandsWorkspaceHarness:
                         k in resume_prompt_spec
                         for k in ("arguments", "transformed_arguments", "input", "argument_patch", "patch")
                     )
+                    all_restored_decided = True
                     for intr_id in list(agent._interrupt_state.interrupts.keys()):  # noqa: SLF001
                         if intr_id in per_id_map:
                             decision = normalize_approval_decision(per_id_map[intr_id])
@@ -1275,13 +1280,16 @@ class StrandsWorkspaceHarness:
                                     resumable=True,
                                 )
                                 decision = normalize_approval_decision(raw_dec)
+                        if decision.action == "cancel":
+                            all_restored_decided = False
                         restored_responses.append({
                             "interruptResponse": {
                                 "interruptId": intr_id,
                                 "response": decision.to_interrupt_response(),
                             }
                         })
-                    clear_interrupt_checkpoint(persist_root, sid)
+                    if all_restored_decided:
+                        clear_interrupt_checkpoint(persist_root, sid)
                     initial_stream_input = restored_responses
                 elif resume_prompt_spec is not None:
                     missing_msg = (

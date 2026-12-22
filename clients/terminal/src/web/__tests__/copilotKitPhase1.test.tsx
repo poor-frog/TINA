@@ -2508,7 +2508,7 @@ describe("CopilotKit Phase 1 — GenUI & AG-UI integration", () => {
       expect(buildFollowUpSuggestions({ lastPayload: hitlStep.data! })).toEqual([]);
 
       // Part B UI: LucianToolApprovalCard marks delete_wiki as destructive and emits approve/deny
-      const decisions: Array<[string, string]> = [];
+      const decisions: Array<[string, unknown]> = [];
       const { container: apprDom } = render(
         <LucianToolApprovalCard
           approval={{
