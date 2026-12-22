@@ -8,6 +8,7 @@ import { dispatchOpenMeeting } from "../canvas/actions";
 import { WebIcon } from "./Icons";
 import { TinaPetAvatar, deriveTinaPetState } from "../ui-kit/TinaPetAvatar";
 import { ScrollFade, useScrollFade } from "../ui-kit/ScrollFade";
+import { AskGrainBackdrop } from "./AskGrainBackdrop";
 import { RoutineCreateDialog } from "./RoutineCreateDialog";
 import { SelectionActionsToolbar, formatSelectionQuote } from "./SelectionActionsToolbar";
 import { AgentActivitySteps } from "./AgentActivitySteps";
@@ -2667,6 +2668,12 @@ export function AskTinaView({
         data-empty={emptyConversation || undefined}
         data-home-panel={inHomePanel || undefined}
       >
+        {!inHomePanel && emptyConversation && (
+          <AskGrainBackdrop
+            mode="idle"
+            active={busy || dictating}
+          />
+        )}
         <div className="tina-web-ask-topbar" role="toolbar" aria-label="Ask Tina conversation controls">
           <div className="tina-web-ask-topbar-left">
             {homePanel ? (

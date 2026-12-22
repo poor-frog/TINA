@@ -1,0 +1,62 @@
+/* AskGrainBackdrop — Paper Shaders GrainGradient (corners) wrapper for full-screen AskTinaView.
+ * Renders only on the empty view and unmounts cleanly once a conversation starts. */
+
+.root {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0.39;
+  transition: opacity 520ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.idle {
+  opacity: 0.39;
+}
+
+.idle.active {
+  opacity: 0.45;
+}
+
+.shader {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.fallback {
+  position: absolute;
+  inset: 0;
+  background-color: #0d0d10;
+  background-image:
+    radial-gradient(circle at 0% 0%, rgba(23, 107, 91, 0.34) 0%, transparent 48%),
+    radial-gradient(circle at 100% 0%, rgba(30, 58, 95, 0.32) 0%, transparent 46%),
+    radial-gradient(circle at 0% 100%, rgba(23, 51, 48, 0.42) 0%, transparent 50%),
+    radial-gradient(circle at 100% 100%, rgba(23, 107, 91, 0.24) 0%, transparent 48%);
+}
+
+:global(html[data-theme="light"]) .idle {
+  opacity: 0.46;
+}
+
+:global(html[data-theme="light"]) .idle.active {
+  opacity: 0.5;
+}
+
+:global(html[data-theme="light"]) .fallback {
+  background-color: #f6f8f7;
+  background-image:
+    radial-gradient(circle at 0% 0%, rgba(185, 223, 212, 0.65) 0%, transparent 48%),
+    radial-gradient(circle at 100% 0%, rgba(219, 231, 248, 0.68) 0%, transparent 48%),
+    radial-gradient(circle at 0% 100%, rgba(205, 234, 225, 0.56) 0%, transparent 50%),
+    radial-gradient(circle at 100% 100%, rgba(219, 231, 248, 0.52) 0%, transparent 48%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .root {
+    transition: none;
+  }
+}
