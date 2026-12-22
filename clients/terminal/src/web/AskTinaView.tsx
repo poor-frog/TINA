@@ -1694,6 +1694,10 @@ export function AskTinaView({
     void toggleMic();
   }, [toggleMic]);
 
+  const getMicLevels = useCallback((barCount: number) => {
+    return dictRef.current?.getLevels?.(barCount) ?? null;
+  }, []);
+
   // Esc stops an active streaming turn when no dialog, menu, or popover is open
   useEffect(() => {
     if (!isActive || !busy) return;
@@ -3702,6 +3706,7 @@ export function AskTinaView({
                 <LucianVoiceInputButton
                   recording={dictating}
                   disabled={historyLoading}
+                  getLevels={getMicLevels}
                   onToggle={handleToggleMic}
                   onCancel={cancelMic}
                 />

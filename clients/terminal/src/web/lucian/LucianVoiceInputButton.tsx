@@ -17,6 +17,8 @@ function formatElapsed(sec: number): string {
 export interface LucianVoiceInputButtonProps {
   recording: boolean;
   disabled?: boolean;
+  /** Optional real-time normalized [0..1] mic levels getter (read inside rAF with zero rerenders). */
+  getLevels?: (barCount: number) => ArrayLike<number> | null;
   onToggle: () => void;
   onCancel?: () => void;
 }
@@ -24,12 +26,15 @@ export interface LucianVoiceInputButtonProps {
 export function LucianVoiceInputButton({
   recording,
   disabled = false,
+  getLevels,
   onToggle,
   onCancel,
 }: LucianVoiceInputButtonProps) {
   const [elapsedSec, setElapsedSec] = useState(0);
   const reduced = useShouldReduceMotion();
   const waveRef = useRef<HTMLSpanElement>(null);
+  const getLevelsRef = useRef(getLevels);
+  getLevelsRef.current = getLevels;
   const onToggleRef = useRef(onToggle);
   onToggleRef.current = onToggle;
   const onCancelRef = useRef(onCancel);
@@ -76,14 +81,27 @@ export function LucianVoiceInputButton({
     const tick = (now: number) => {
       raf = 0;
       if (document.visibilityState === "hidden") return;
-      const t = (now - t0) / 1000;
-      const env = 0.18 + 0.82 * Math.pow(Math.abs(Math.sin(t * 2.4) * Math.sin(t * 3.9 + 1.2)), 0.55);
-      for (let i = 0; i < bars.length; i++) {
-        const mid = 1 - (Math.abs(i - (bars.length - 1) / 2) / (bars.length / 2)) * 0.5;
-        const n = 0.5 + 0.5 * Math.sin(t * (6.5 + (i % 5) * 1.7) + i * 2.3);
-        const target = 0.12 + 0.88 * env * mid * (0.3 + 0.7 * n);
-        levels[i] += (target - levels[i]) * 0.3;
-        bars[i].style.transform = `scaleY(${levels[i].toFixed(3)})`;
+      const realLevels = getLevelsRef.current?.(bars.length);
+      if (realLevels && realLevels.length > 0) {
+        // Real live microphone response: fast attack, gentle decay, flat resting baseline on silence.
+        for (let i = 0; i < bars.length; i++) {
+          const raw = Number(realLevels[i] ?? 0);
+          const clamped = Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : 0;
+          const target = 0.12 + 0.88 * clamped;
+          const coeff = target > levels[i] ? 0.44 : 0.22;
+          levels[i] += (target - levels[i]) * coeff;
+          bars[i].style.transform = `scaleY(${levels[i].toFixed(3)})`;
+        }
+      } else {
+        // Calm subtle idle pulse only before the real mic analyser attaches (never fake speech spikes).
+        const t = (now - t0) / 1000;
+        const breathe = 0.04 * (0.5 + 0.5 * Math.sin(t * 2.2));
+        for (let i = 0; i < bars.length; i++) {
+          const mid = 1 - Math.abs(i - (bars.length - 1) / 2) / (bars.length / 2) * 0.45;
+          const target = 0.12 + breathe * mid;
+          levels[i] += (target - levels[i]) * 0.2;
+          bars[i].style.transform = `scaleY(${levels[i].toFixed(3)})`;
+        }
       }
       raf = window.requestAnimationFrame(tick);
     };

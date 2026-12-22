@@ -178,4 +178,64 @@ describe("streaming dictation audio ownership", () => {
     expect(samples).toHaveLength(1);
     expect(samples[0].frame_ms).not.toBeNull();
   });
+
+  it("reports real PCM RMS levels when AnalyserNode is absent and returns null after cancel", async () => {
+    dictation = await startStreamingDictation();
+    // Silence stays at zero
+    feed(1);
+    const silentLevels = dictation.getLevels!(16)!;
+    expect(silentLevels).toHaveLength(16);
+    expect(Array.from(silentLevels).every((v) => v === 0)).toBe(true);
+
+    // Speech amplitude drives symmetric non-zero bar levels
+    const loud = new Float32Array(16000);
+    for (let i = 0; i < loud.length; i++) loud[i] = Math.sin(i * 0.2) * 0.25;
+    processor.onaudioprocess!({ inputBuffer: { getChannelData: () => loud } });
+    const activeLevels = dictation.getLevels!(16)!;
+    expect(activeLevels[7]).toBeGreaterThan(0.5);
+    expect(activeLevels[0]).toBeLessThan(activeLevels[7]);
+    expect(activeLevels[0]).toBeCloseTo(activeLevels[15], 4);
+
+    dictation.cancel();
+    expect(dictation.getLevels!(16)).toBeNull();
+  });
+
+  it("reads real AnalyserNode frequency bands symmetrically and disconnects cleanly on cancel", async () => {
+    let analyserDisconnected = false;
+    let bins = new Uint8Array(128);
+    vi.stubGlobal("AudioContext", class {
+      sampleRate = 16000;
+      destination = {};
+      createMediaStreamSource() { return { connect() {} }; }
+      createScriptProcessor() { return Object.assign(processor, { connect() {}, disconnect() {} }); }
+      createAnalyser() {
+        return {
+          fftSize: 256,
+          smoothingTimeConstant: 0.7,
+          frequencyBinCount: 128,
+          getByteFrequencyData(out: Uint8Array) { out.set(bins); },
+          disconnect() { analyserDisconnected = true; },
+        };
+      }
+      async resume() {}
+      async close() {}
+    });
+
+    dictation = await startStreamingDictation();
+    // Background noise below floor stays flat at 0
+    bins.fill(5);
+    expect(Array.from(dictation.getLevels!(16)!).every((v) => v === 0)).toBe(true);
+
+    // Energy concentrated in mid speech bins (~500–1200 Hz)
+    bins.fill(0);
+    for (let k = 8; k <= 18; k++) bins[k] = 220;
+    const speechLevels = dictation.getLevels!(16)!;
+    expect(Math.max(...Array.from(speechLevels))).toBeGreaterThan(0.7);
+    expect(speechLevels[7]).toBeCloseTo(speechLevels[8], 4);
+    expect(speechLevels[0]).toBeCloseTo(speechLevels[15], 4);
+
+    dictation.cancel();
+    expect(analyserDisconnected).toBe(true);
+    expect(dictation.getLevels!(16)).toBeNull();
+  });
 });

@@ -748,6 +748,38 @@ describe("chatComposerPickers — component integration", () => {
     }
   });
 
+  it("drives LucianVoiceInputButton waveform bars strictly from real getLevels values (flat on silence, tall on speech)", () => {
+    const rafQueue: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => undefined);
+
+    let level = 0;
+    const getLevels = vi.fn((barCount: number) => Array.from({ length: barCount }, () => level));
+    const { container } = render(
+      <LucianVoiceInputButton recording getLevels={getLevels} onToggle={() => undefined} />,
+    );
+    const bars = Array.from(container.querySelectorAll<HTMLElement>(".u457-wv > i"));
+    expect(bars).toHaveLength(16);
+
+    // Silence keeps bars flat at baseline scaleY(0.120)
+    act(() => {
+      rafQueue.shift()?.(16);
+    });
+    expect(getLevels).toHaveBeenCalledWith(16);
+    expect(bars[7]?.style.transform).toBe("scaleY(0.120)");
+
+    // Loud speech raises bars immediately above baseline
+    level = 1;
+    act(() => {
+      rafQueue.shift()?.(32);
+    });
+    const activeScale = Number(/scaleY\(([^)]+)\)/.exec(bars[7]?.style.transform ?? "")?.[1] ?? "0");
+    expect(activeScale).toBeGreaterThan(0.45);
+  });
+
   it("formats FastAPI array upload errors cleanly, rejects empty upload responses, and surfaces save commit_error", async () => {
     vi.spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(

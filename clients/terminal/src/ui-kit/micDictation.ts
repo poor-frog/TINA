@@ -30,6 +30,8 @@ export interface StreamingDictation {
   stop(): Promise<string>;
   /** Abort immediately: release the mic, discard everything. */
   cancel(): void;
+  /** Sample normalized [0..1] microphone levels mapped across `barCount` speech bands (null after release). */
+  getLevels?(barCount?: number): Float32Array | null;
 }
 
 export interface StreamingDictationOptions {
@@ -76,11 +78,34 @@ export async function startStreamingDictation(opts: StreamingDictationOptions = 
   const chunks: Float32Array[] = [];
   let totalSamples = 0;
   let capturedAtMs = 0;
+  let lastPcmRms = 0;
+  let analyser: AnalyserNode | null = null;
+  let freqData: Uint8Array<ArrayBuffer> | null = null;
+  let levelOut: Float32Array | null = null;
+  if (typeof ctx.createAnalyser === "function") {
+    try {
+      const node = ctx.createAnalyser();
+      node.fftSize = 256;
+      node.smoothingTimeConstant = 0.72;
+      source.connect(node);
+      analyser = node;
+      freqData = new Uint8Array(new ArrayBuffer(node.frequencyBinCount));
+    } catch {
+      analyser = null;
+      freqData = null;
+    }
+  }
   proc.onaudioprocess = (e: AudioProcessingEvent) => {
     const copy = new Float32Array(e.inputBuffer.getChannelData(0));  // copy — the buffer is reused
     chunks.push(copy);
     totalSamples += copy.length;
     capturedAtMs = Date.now();
+    if (!analyser && copy.length > 0) {
+      let sumSq = 0;
+      for (let i = 0; i < copy.length; i++) sumSq += copy[i] * copy[i];
+      const rms = Math.sqrt(sumSq / copy.length);
+      lastPcmRms = rms < 0.01 ? 0 : Math.min(1, (rms - 0.01) * 4.2);
+    }
   };
   source.connect(proc);
   proc.connect(ctx.destination);  // pull the processor (outputs silence)
@@ -194,8 +219,62 @@ export async function startStreamingDictation(opts: StreamingDictationOptions = 
     stopped = true;
     clearInterval(timer);
     try { proc.disconnect(); proc.onaudioprocess = null; } catch { /* */ }
+    try { analyser?.disconnect(); } catch { /* */ }
+    analyser = null;
+    freqData = null;
+    lastPcmRms = 0;
     stream.getTracks().forEach((t) => t.stop());
     void ctx.close().catch(() => { /* */ });
+  };
+
+  const getLevels = (barCount = 16): Float32Array | null => {
+    if (stopped) return null;
+    const count = Math.max(1, Math.min(64, Math.floor(barCount)));
+    if (!levelOut || levelOut.length !== count) levelOut = new Float32Array(count);
+
+    if (analyser && freqData) {
+      analyser.getByteFrequencyData(freqData);
+      const sr = ctx.sampleRate || SAMPLE_RATE;
+      const fftSize = analyser.fftSize || 256;
+      const binHz = sr / fftSize;
+      const maxBin = Math.max(1, Math.min(freqData.length - 1, Math.floor(Math.min(4000, sr * 0.5) / binHz)));
+      const minBin = Math.max(1, Math.min(maxBin, Math.floor(100 / binHz)));
+      const half = Math.ceil(count / 2);
+      const ratio = maxBin > minBin ? maxBin / minBin : 1;
+
+      for (let b = 0; b < half; b++) {
+        const startF = minBin * Math.pow(ratio, b / half);
+        const endF = minBin * Math.pow(ratio, (b + 1) / half);
+        const lo = Math.max(minBin, Math.floor(startF));
+        const hi = Math.min(maxBin, Math.max(lo, Math.ceil(endF) - 1));
+        let sum = 0;
+        let peak = 0;
+        let n = 0;
+        for (let k = lo; k <= hi; k++) {
+          const v = freqData[k] / 255;
+          sum += v;
+          if (v > peak) peak = v;
+          n++;
+        }
+        const raw = n > 0 ? (sum / n) * 0.45 + peak * 0.55 : 0;
+        const denoised = raw <= 0.06 ? 0 : Math.min(1, (raw - 0.06) / 0.72);
+        const shaped = Math.pow(denoised, 0.78);
+        // Mirror symmetrically from the center outward so voice energy blooms naturally
+        const leftIdx = half - 1 - b;
+        const rightIdx = count - 1 - leftIdx;
+        if (leftIdx >= 0 && leftIdx < count) levelOut[leftIdx] = shaped;
+        if (rightIdx >= 0 && rightIdx < count) levelOut[rightIdx] = shaped;
+      }
+      return levelOut;
+    }
+
+    const center = (count - 1) / 2;
+    const maxDist = Math.max(1, center);
+    for (let i = 0; i < count; i++) {
+      const weight = 1 - Math.abs(i - center) / maxDist * 0.42;
+      levelOut[i] = Math.min(1, Math.max(0, lastPcmRms * weight));
+    }
+    return levelOut;
   };
 
   const waitIdle = async () => { while (inFlight) await new Promise((r) => setTimeout(r, 60)); };
@@ -222,6 +301,7 @@ export async function startStreamingDictation(opts: StreamingDictationOptions = 
       return [confirmedText, pendingText].filter(Boolean).join(" ");
     },
     cancel(): void { controller.abort(); release(); },
+    getLevels,
   };
 }
 

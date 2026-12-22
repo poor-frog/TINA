@@ -469,6 +469,10 @@ export function HomeView({
     void toggleMic();
   }, [cancelTyping, closePickers, toggleMic]);
 
+  const getMicLevels = useCallback((barCount: number) => {
+    return dictRef.current?.recorder?.getLevels?.(barCount) ?? null;
+  }, []);
+
   return (
     <div className="tina-web-home">
       <div className="tina-web-home-scroll">
@@ -883,6 +887,7 @@ export function HomeView({
                   <LucianVoiceInputButton
                     recording={micPhase === "recording"}
                     disabled={waitingForMic}
+                    getLevels={getMicLevels}
                     onToggle={handleMic}
                     onCancel={cancelMic}
                   />
