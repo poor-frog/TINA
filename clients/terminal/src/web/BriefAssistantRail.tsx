@@ -3,6 +3,7 @@
  *  scroll-following ref, copy feedback, IME-safe composer, and MCP tool approval cards. */
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { WebIcon } from "./Icons";
+import { ChatAmbientGlow } from "./ChatAmbientGlow";
 import { AgentActivitySteps } from "./AgentActivitySteps";
 import { ToolStepGenUiCards } from "./TinaCopilotProvider";
 import { hasValidSources, SourcesBarDrawer, SourcesBarTrigger } from "./SourcesBar";
@@ -135,6 +136,11 @@ export function BriefAssistantRail({
 
   return (
     <aside className={styles.chatRail} aria-label="Brief Assistant chat">
+      <ChatAmbientGlow
+        variant="drawer"
+        mode={messages.length === 0 ? "idle" : "quiet"}
+        active={chatBusy}
+      />
       <div className={styles.chatHead}>
         <div className={styles.chatHeadTitle}>
           <span className={styles.tinaOrb} aria-hidden="true">

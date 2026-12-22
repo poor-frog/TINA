@@ -2923,6 +2923,8 @@
 /* ---------- Zone 3: Right Side Panel (Ask Tina + Transcript) ---------- */
 
 .sidePanel {
+  position: relative;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   flex: 0 0 412px;
@@ -2986,6 +2988,8 @@
 }
 
 .sideTabs {
+  position: relative;
+  z-index: 2;
   display: flex;
   align-items: stretch;
   gap: var(--space-6);
@@ -3039,6 +3043,8 @@
 }
 
 .sideBody {
+  position: relative;
+  z-index: 1;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -3258,6 +3264,8 @@
 }
 
 .sideFoot {
+  position: relative;
+  z-index: 3;
   flex: none;
   padding: var(--space-2) var(--space-4) var(--space-4);
 }

@@ -5,6 +5,7 @@
  *  seeded prompts from uploaded files or Connections Map, and auto-refreshes on workspace commits. */
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { WebIcon, type WebIconName } from "./Icons";
+import { ChatAmbientGlow } from "./ChatAmbientGlow";
 import { TinaPetAvatar, deriveTinaPetState } from "../ui-kit/TinaPetAvatar";
 import { AgentActivitySteps, normalizeAgentToolName } from "./AgentActivitySteps";
 import { ArtifactCard, ArtifactPane, extractMessageArtifact, type AskArtifact } from "./ArtifactPreview";
@@ -1347,6 +1348,11 @@ export function KnowledgeCopilotDrawer({
 
   return (
     <aside className={styles.copilotDrawer} aria-label="Ask Tina assistant">
+      <ChatAmbientGlow
+        variant="drawer"
+        mode={messages.length === 0 ? "idle" : "quiet"}
+        active={busy}
+      />
       <header className={styles.copilotHead}>
         <div className={styles.copilotIdentity}>
           <span className={styles.copilotBrandIcon} aria-hidden="true">

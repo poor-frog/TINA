@@ -1065,6 +1065,8 @@
 /* ── Right Column: Live Brief Assistant Chat ─────────────────────────────── */
 
 .chatRail {
+  position: relative;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -1074,6 +1076,8 @@
 }
 
 .chatHead {
+  position: relative;
+  z-index: 2;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1123,6 +1127,8 @@
 }
 
 .chatBody {
+  position: relative;
+  z-index: 1;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -1347,8 +1353,13 @@
 }
 
 .chatFoot {
+  position: relative;
+  z-index: 3;
   padding: 12px 16px;
   border-top: 1px solid var(--mp-line-soft);
+  background: color-mix(in srgb, var(--mp-chrome) 78%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   flex: none;
 }
 

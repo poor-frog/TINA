@@ -13,6 +13,7 @@ import { WebAvatar, resolveUserAvatarImage } from "./Avatar";
 import { WebIcon } from "./Icons";
 import { TinaPetAvatar, deriveTinaPetState } from "../ui-kit/TinaPetAvatar";
 import { AgentActivitySteps } from "./AgentActivitySteps";
+import { ChatAmbientGlow } from "./ChatAmbientGlow";
 import { ToolStepGenUiCards } from "./TinaCopilotProvider";
 import { CopilotFollowUpBar } from "./copilotSuggestions";
 import { hasValidSources, SourcesBarDrawer, SourcesBarTrigger } from "./SourcesBar";
@@ -2028,6 +2029,13 @@ export function MeetingSidePanel({
       data-expanded={expanded ? "true" : "false"}
       aria-label="Ask Tina and Transcript"
     >
+      {effectiveTab === "ask" && (
+        <ChatAmbientGlow
+          variant={expanded ? "hero" : "drawer"}
+          mode={messages.length === 0 ? "idle" : "quiet"}
+          active={busy}
+        />
+      )}
       <div className={styles.sideTabs} style={{ padding: "8px 12px", gap: 8, alignItems: "center" }}>
         <LucianSlidingTabs
           ariaLabel="Meeting side panel"

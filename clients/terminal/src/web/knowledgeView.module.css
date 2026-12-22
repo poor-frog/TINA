@@ -2802,19 +2802,20 @@
 
 .copilotDrawer {
   position: relative;
+  isolation: isolate;
   width: 380px;
   flex: 0 0 380px;
   display: flex;
   flex-direction: column;
   min-height: 0;
   border-left: 1px solid var(--tw-line-soft);
-  background:
-    radial-gradient(ellipse 92% 32% at 50% 0%, rgba(23, 107, 91, 0.16), transparent 72%),
-    var(--tw-chrome);
+  background: var(--tw-chrome);
   animation: copilotSlideIn 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .copilotHead {
+  position: relative;
+  z-index: 2;
   flex: none;
   display: flex;
   align-items: center;
@@ -2943,6 +2944,8 @@
 }
 
 .copilotFeed {
+  position: relative;
+  z-index: 1;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -3327,13 +3330,17 @@
 
 /* Bottom Dock & Unified Elevated Composer */
 .copilotDock {
+  position: relative;
+  z-index: 3;
   flex: none;
   padding: 8px 12px 12px;
   display: flex;
   flex-direction: column;
   gap: 8px;
   border-top: 1px solid var(--tw-line-soft);
-  background: var(--tw-chrome);
+  background: color-mix(in srgb, var(--tw-chrome) 78%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
 }
 
 .copilotQuickStrip {
@@ -3606,9 +3613,7 @@
 }
 
 :global(html[data-theme="light"]) .copilotDrawer {
-  background:
-    radial-gradient(ellipse 92% 32% at 50% 0%, rgba(23, 107, 91, 0.08), transparent 72%),
-    var(--tw-chrome);
+  background: var(--tw-chrome);
 }
 
 :global(html[data-theme="light"]) .copilotBrandIcon {

@@ -2663,9 +2663,6 @@ export function AskTinaView({
         data-empty={emptyConversation || undefined}
         data-home-panel={inHomePanel || undefined}
       >
-        {emptyConversation && !homePanel && (
-          <div className="tina-web-ask-blur-bg" aria-hidden="true" />
-        )}
         <div className="tina-web-ask-topbar" role="toolbar" aria-label="Ask Tina conversation controls">
           <div className="tina-web-ask-topbar-left">
             {homePanel ? (

@@ -703,4 +703,115 @@ describe("Agent response UI/UX polish — Package 1 + Package 2", () => {
     // Collapsed state still surfaces compact trail cleanly below header
     expect(screen.getByTestId("web-search-trail")).toBeTruthy();
   });
+
+  it("renders ChatAmbientGlow on KnowledgeCopilotDrawer, BriefAssistantRail, and MeetingSidePanel Ask tab (omitted from AskTinaView and Transcript tab)", async () => {
+    // 1. AskTinaView keeps a clean background (no ambient glow)
+    const { unmount: unmountAsk } = render(
+      <AskTinaView meetings={[]} initialPrompt={null} onConsumeInitialPrompt={() => undefined} isActive />,
+    );
+    expect(screen.queryByTestId("chat-ambient-glow")).toBeNull();
+    unmountAsk();
+
+    // 2. KnowledgeCopilotDrawer keeps empty drawer glow
+    const { unmount: unmountCopilot } = render(
+      <KnowledgeCopilotDrawer
+        open
+        slug="seed"
+        workspaceName="Engineering"
+        docPath={null}
+        isReadOnly={false}
+        onClose={() => undefined}
+        onWorkspaceMutated={() => undefined}
+      />,
+    );
+    const copilotGlow = screen.getByTestId("chat-ambient-glow");
+    expect(copilotGlow.getAttribute("data-variant")).toBe("drawer");
+    expect(copilotGlow.getAttribute("data-mode")).toBe("idle");
+    unmountCopilot();
+
+    // 3. BriefAssistantRail keeps quiet glow when messages exist + active while chatBusy
+    const { unmount: unmountBrief } = render(
+      <BriefAssistantRail
+        meetingId="m-glow-1"
+        workspaceId="seed"
+        firstName="Quang"
+        headline="Sync"
+        hasOwnBrief
+        hasSharedBrief={false}
+        readOnly={false}
+        busyAction={false}
+        chatBusy
+        chatPhase={null}
+        messages={[{ id: "u1", role: "user", text: "Prep brief" }]}
+        draft=""
+        onDraftChange={() => undefined}
+        onStartPrimaryBrief={() => undefined}
+        onResearchAttendees={() => undefined}
+        onSuggestAgenda={() => undefined}
+        onSubmitReply={() => undefined}
+        onStop={() => undefined}
+        onRetryPrompt={() => undefined}
+        onApprovalDecision={() => undefined}
+      />,
+    );
+    const briefGlow = screen.getByTestId("chat-ambient-glow");
+    expect(briefGlow.getAttribute("data-variant")).toBe("drawer");
+    expect(briefGlow.getAttribute("data-mode")).toBe("quiet");
+    expect(briefGlow.getAttribute("data-active")).toBe("true");
+    unmountBrief();
+
+    // 4. MeetingSidePanel shows glow on Ask Tina tab and hides on Transcript tab
+    const { rerender } = render(
+      <MeetingSidePanel
+        meetingId="98"
+        firstName="Quang"
+        meetingsOnly={false}
+        sideTab="ask"
+        onSideTabChange={() => undefined}
+        lines={[]}
+        processedNotes={[]}
+        voiceReplies={[]}
+        isLive={false}
+        language="bilingual"
+        translationSnapshot={null}
+        translationError=""
+        onRetryTranslation={() => undefined}
+        speakerFilter=""
+        trackerFilter=""
+        onClearSpeaker={() => undefined}
+        onClearTracker={() => undefined}
+        playableSegmentIds={new Set()}
+        activeSegmentId={null}
+        pendingPrompt={null}
+        onConsumePendingPrompt={() => undefined}
+      />,
+    );
+    expect(screen.getByTestId("chat-ambient-glow").getAttribute("data-variant")).toBe("drawer");
+    rerender(
+      <MeetingSidePanel
+        meetingId="98"
+        firstName="Quang"
+        meetingsOnly={false}
+        sideTab="transcript"
+        onSideTabChange={() => undefined}
+        lines={[]}
+        processedNotes={[]}
+        voiceReplies={[]}
+        isLive={false}
+        language="bilingual"
+        translationSnapshot={null}
+        translationError=""
+        onRetryTranslation={() => undefined}
+        speakerFilter=""
+        trackerFilter=""
+        onClearSpeaker={() => undefined}
+        onClearTracker={() => undefined}
+        playableSegmentIds={new Set()}
+        activeSegmentId={null}
+        pendingPrompt={null}
+        onConsumePendingPrompt={() => undefined}
+      />,
+    );
+    expect(screen.queryByTestId("chat-ambient-glow")).toBeNull();
+  });
 });

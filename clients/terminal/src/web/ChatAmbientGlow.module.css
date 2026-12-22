@@ -1,0 +1,271 @@
+/* ChatAmbientGlow — Mint × Indigo × Blue drifting 3-blob ambient backdrop.
+ * Clipped internally so outer chat containers never clip popovers or menus. */
+
+.glow {
+  --cag-mint: #2dd4bf;
+  --cag-indigo: #6366f1;
+  --cag-blue: #3b82f6;
+  --cag-opacity: 0.92;
+  --cag-stop-mint: 34%;
+  --cag-stop-indigo: 28%;
+  --cag-stop-blue: 22%;
+  --cag-stop-mid: 11%;
+
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: var(--cag-opacity);
+  transition: opacity 520ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.idle {
+  --cag-opacity: 1;
+}
+
+.quiet {
+  --cag-opacity: 0.36;
+}
+
+.active.quiet {
+  --cag-opacity: 0.56;
+}
+
+.active.idle {
+  --cag-opacity: 1;
+}
+
+.blob {
+  position: absolute;
+  border-radius: 999px;
+  pointer-events: none;
+  will-change: transform, opacity;
+  filter: blur(74px);
+}
+
+/* ── Full-screen Ask Tina hero ────────────────────────────────────────────── */
+.hero .mint {
+  width: min(760px, 78vw);
+  height: 440px;
+  left: 50%;
+  top: -150px;
+  margin-left: calc(min(760px, 78vw) * -0.56);
+  background: radial-gradient(
+    ellipse 62% 58% at 50% 50%,
+    color-mix(in srgb, var(--cag-mint) var(--cag-stop-mint), transparent) 0%,
+    color-mix(in srgb, var(--cag-mint) var(--cag-stop-mid), transparent) 48%,
+    transparent 76%
+  );
+  animation: cagDriftMint 22s ease-in-out infinite;
+}
+
+.hero .indigo {
+  width: min(680px, 70vw);
+  height: 400px;
+  left: 50%;
+  top: -80px;
+  margin-left: calc(min(680px, 70vw) * -0.18);
+  background: radial-gradient(
+    ellipse 60% 58% at 50% 50%,
+    color-mix(in srgb, var(--cag-indigo) var(--cag-stop-indigo), transparent) 0%,
+    color-mix(in srgb, var(--cag-indigo) var(--cag-stop-mid), transparent) 46%,
+    transparent 76%
+  );
+  animation: cagDriftIndigo 26s ease-in-out infinite;
+}
+
+.hero .blue {
+  width: min(700px, 72vw);
+  height: 360px;
+  left: 50%;
+  bottom: -140px;
+  margin-left: calc(min(700px, 72vw) * -0.45);
+  background: radial-gradient(
+    ellipse 60% 56% at 50% 50%,
+    color-mix(in srgb, var(--cag-blue) var(--cag-stop-blue), transparent) 0%,
+    color-mix(in srgb, var(--cag-blue) calc(var(--cag-stop-mid) * 0.8), transparent) 48%,
+    transparent 76%
+  );
+  animation: cagDriftBlue 20s ease-in-out infinite;
+}
+
+/* ── Compact floating / docked Home Ask panel ─────────────────────────────── */
+.panel .blob {
+  filter: blur(56px);
+}
+
+.panel .mint {
+  width: 340px;
+  height: 240px;
+  left: -60px;
+  top: -70px;
+  background: radial-gradient(
+    ellipse at center,
+    color-mix(in srgb, var(--cag-mint) var(--cag-stop-mint), transparent) 0%,
+    transparent 72%
+  );
+  animation: cagDriftMint 21s ease-in-out infinite;
+}
+
+.panel .indigo {
+  width: 320px;
+  height: 220px;
+  right: -70px;
+  top: -30px;
+  background: radial-gradient(
+    ellipse at center,
+    color-mix(in srgb, var(--cag-indigo) var(--cag-stop-indigo), transparent) 0%,
+    transparent 72%
+  );
+  animation: cagDriftIndigo 25s ease-in-out infinite;
+}
+
+.panel .blue {
+  width: 340px;
+  height: 220px;
+  left: 22%;
+  bottom: -90px;
+  background: radial-gradient(
+    ellipse at center,
+    color-mix(in srgb, var(--cag-blue) var(--cag-stop-blue), transparent) 0%,
+    transparent 74%
+  );
+  animation: cagDriftBlue 19s ease-in-out infinite;
+}
+
+/* ── Right-rail drawers (Meeting, Knowledge Copilot, Brief Assistant) ──────── */
+.drawer .blob {
+  filter: blur(58px);
+}
+
+.drawer .mint {
+  width: 300px;
+  height: 240px;
+  left: -70px;
+  top: -56px;
+  background: radial-gradient(
+    ellipse at center,
+    color-mix(in srgb, var(--cag-mint) var(--cag-stop-mint), transparent) 0%,
+    transparent 72%
+  );
+  animation: cagDriftMint 22s ease-in-out infinite;
+}
+
+.drawer .indigo {
+  width: 280px;
+  height: 240px;
+  right: -84px;
+  top: 32%;
+  background: radial-gradient(
+    ellipse at center,
+    color-mix(in srgb, var(--cag-indigo) var(--cag-stop-indigo), transparent) 0%,
+    transparent 72%
+  );
+  animation: cagDriftIndigo 26s ease-in-out infinite;
+}
+
+.drawer .blue {
+  width: 320px;
+  height: 220px;
+  left: 8%;
+  bottom: -82px;
+  background: radial-gradient(
+    ellipse at center,
+    color-mix(in srgb, var(--cag-blue) var(--cag-stop-blue), transparent) 0%,
+    transparent 74%
+  );
+  animation: cagDriftBlue 20s ease-in-out infinite;
+}
+
+/* Subtle breathing acceleration while Tina is generating or mic is listening */
+.active .mint {
+  animation-duration: 13s;
+}
+
+.active .indigo {
+  animation-duration: 15s;
+}
+
+.active .blue {
+  animation-duration: 11s;
+}
+
+@keyframes cagDriftMint {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.92;
+  }
+  50% {
+    transform: translate3d(38px, 24px, 0) scale(1.08);
+    opacity: 1;
+  }
+}
+
+@keyframes cagDriftIndigo {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.85;
+  }
+  50% {
+    transform: translate3d(-34px, -22px, 0) scale(1.1);
+    opacity: 1;
+  }
+}
+
+@keyframes cagDriftBlue {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.88;
+  }
+  50% {
+    transform: translate3d(26px, -24px, 0) scale(1.07);
+    opacity: 1;
+  }
+}
+
+/* ── Light theme parity (crisp pastel aurora clearly visible on white canvas) ─ */
+:global(html[data-theme="light"]) .glow {
+  --cag-mint: #0d9488;
+  --cag-indigo: #4f46e5;
+  --cag-blue: #2563eb;
+  --cag-stop-mint: 32%;
+  --cag-stop-indigo: 26%;
+  --cag-stop-blue: 24%;
+  --cag-stop-mid: 14%;
+}
+
+:global(html[data-theme="light"]) .hero .blob {
+  filter: blur(62px);
+}
+
+:global(html[data-theme="light"]) .panel .blob,
+:global(html[data-theme="light"]) .drawer .blob {
+  filter: blur(48px);
+}
+
+:global(html[data-theme="light"]) .idle {
+  --cag-opacity: 0.9;
+}
+
+:global(html[data-theme="light"]) .quiet {
+  --cag-opacity: 0.5;
+}
+
+:global(html[data-theme="light"]) .active.quiet {
+  --cag-opacity: 0.7;
+}
+
+:global(html[data-theme="light"]) .active.idle {
+  --cag-opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .glow {
+    transition: none;
+  }
+  .blob {
+    animation: none !important;
+    transform: none !important;
+  }
+}
