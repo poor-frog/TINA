@@ -20,10 +20,12 @@ Security & Isolation Invariants:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 from pathlib import Path
 import re
+import threading
 import time
 from typing import TYPE_CHECKING, Any, Callable, Literal, Optional, Sequence
 import unicodedata
@@ -508,6 +510,41 @@ class _RedactingMemoryStorage:
         return scored
 
 
+_MEMORY_LOCK_STATE = threading.local()
+
+
+@contextlib.contextmanager
+def memory_store_write_lock(store_dir: Path):
+    """Cross-process + thread-reentrant write lock around ``<chat_root>/.claude/tina-unified/memory/``.
+
+    Places ``.tina-writer.lock`` in ``store_dir.parent`` (adjacent to ``workspace-memory/``) so it
+    never appears inside ``storage.list("")`` while mutually excluding concurrent chat and meeting
+    workers sharing the same ``_system`` mount.
+    """
+    from shared.adapters import workspace_write_lock
+
+    lock_dir = Path(store_dir).resolve().parent
+    key = str(lock_dir)
+    held: Optional[dict[str, int]] = getattr(_MEMORY_LOCK_STATE, "held", None)
+    if held is None:
+        held = {}
+        _MEMORY_LOCK_STATE.held = held
+    depth = held.get(key, 0)
+    if depth > 0:
+        held[key] = depth + 1
+        try:
+            yield
+        finally:
+            held[key] = depth
+        return
+    with workspace_write_lock(lock_dir):
+        held[key] = 1
+        try:
+            yield
+        finally:
+            held.pop(key, None)
+
+
 class TinaFileMemoryStore(FileMemoryStore):
     """``FileMemoryStore`` subclass folding Vietnamese diacritics and canonicalizing core topic slugs."""
 
@@ -517,15 +554,18 @@ class TinaFileMemoryStore(FileMemoryStore):
         slug = _canonical_topic_slug(lines[0] if lines else "")
         key = _normalize_key(f"{slug}.md").lower()
 
+        store_dir = getattr(self._storage, "_store_dir", None)
+        lock_ctx = memory_store_write_lock(store_dir) if isinstance(store_dir, Path) else contextlib.nullcontext()
         async with self._write_lock:
-            existing = await self._storage.read(key)
-            if existing:
-                existing_content = existing.decode("utf-8", errors="replace")
-                new_facts = "\n".join(lines[1:]).strip()
-                merged = f"{existing_content.rstrip()}\n{new_facts}" if new_facts else existing_content
-            else:
-                merged = content
-            await self._storage.write(key, merged.encode("utf-8"))
+            with lock_ctx:
+                existing = await self._storage.read(key)
+                if existing:
+                    existing_content = existing.decode("utf-8", errors="replace")
+                    new_facts = "\n".join(lines[1:]).strip()
+                    merged = f"{existing_content.rstrip()}\n{new_facts}" if new_facts else existing_content
+                else:
+                    merged = content
+                await self._storage.write(key, merged.encode("utf-8"))
         return key
 
 

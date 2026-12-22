@@ -25,6 +25,10 @@ from llm.ports import (
     run_harness_turn,
     harness_subprocess_env,
 )
+from llm.strands_harness.multiagent.post_meeting_graph import (
+    PostMeetingGraphResult,
+    run_post_meeting_graph,
+)
 from llm.registry import (
     COMPLETION_PROVIDERS,
     HARNESS_RUNNERS,
@@ -53,7 +57,9 @@ __all__ = [
     "CompletionResult",
     "HarnessExec",
     "HarnessPort",
+    "PostMeetingGraphResult",
     "run_harness_turn",
+    "run_post_meeting_graph",
     "harness_subprocess_env",
     "COMPLETION_PROVIDERS",
     "HARNESS_RUNNERS",

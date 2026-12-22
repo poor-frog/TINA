@@ -136,6 +136,7 @@ class ToolRouter:
         structured_output: bool = False,
         secrets: Iterable[str] = (),
         http_transport: Optional[httpx.BaseTransport] = None,
+        mounts_override: Optional[Iterable[dict[str, Any]]] = None,
     ) -> None:
         self._allowed_raw = set(allowed_tools)
         self._write_intent_text = write_intent_text
@@ -166,10 +167,13 @@ class ToolRouter:
 
         self.trusted_trigger = os.environ.get("TINA_UNIT_TRIGGER", "message") in {"message", "scheduled"}
         self.is_interactive = os.environ.get("TINA_UNIT_TRIGGER", "message") == "message"
-        try:
-            raw_mounts = json.loads(os.environ.get("TINA_MOUNTS", "[]"))
-        except (TypeError, ValueError):
-            raw_mounts = []
+        if mounts_override is not None:
+            raw_mounts = list(mounts_override)
+        else:
+            try:
+                raw_mounts = json.loads(os.environ.get("TINA_MOUNTS", "[]"))
+            except (TypeError, ValueError):
+                raw_mounts = []
         writable_grant = self.trusted_trigger and bool({"Write", "Edit"}.intersection(self._allowed_raw))
         self.mounts = load_mounts(raw_mounts, read_only=not writable_grant) if self._allowed_raw else {}
         self.read_only = not any(m.get("write") is True for m in self.mounts.values())

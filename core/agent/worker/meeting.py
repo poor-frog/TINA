@@ -28,6 +28,7 @@ from llm import (
     completion_from_env,
     looks_like_auth_failure,
     model_error_event,
+    run_post_meeting_graph,
 )
 from llm.ports import CompletionPort, commit_workspace_paths
 from shared.agent_config import (
@@ -407,16 +408,32 @@ def validate_envelope(envelope: dict, seed_dir: Path) -> list[str]:
 def upsert_meeting_transcript_file(path: Path, meta: dict, note: dict, *, workspace: Path) -> None:
     """Idempotently UPSERT one cleaned ``note`` (keyed by ``note['id']``) into the per-meeting transcript
     file at ``path``. Reads the current id-keyed lines, replaces the matching id (or appends a new one),
-    preserves order, and rewrites the whole file. Re-running with the same note id never duplicates a
-    line; a refining note for an existing id overwrites its text."""
+    preserves order, and rewrites the whole file atomically while maintaining ``.meeting-generated/<id>.sha256``
+    so post-meeting ``meeting_doc_turn`` recognizes system-generated live transcript files (and refuses to
+    overwrite pre-existing user-edited meeting documents)."""
     nid = str(note.get("id") or "").strip()
     if not nid:
         return
-    path = _workspace_meeting_target(workspace, path)
-    notes: list[dict] = []
-    if path.exists():
-        try:
-            for line in path.read_text().splitlines():
+    workspace_root = Path(workspace)
+    path = _workspace_meeting_target(workspace_root, path)
+    meeting_dir = _workspace_meeting_target(workspace_root, workspace_root / "kg" / "entities" / "meeting")
+    stamp: Path | None = None
+    if path.suffix == ".md" and path.parent == meeting_dir:
+        stamp = _workspace_meeting_target(workspace_root, workspace_root / ".meeting-generated" / f"{path.stem}.sha256")
+
+    with workspace_write_lock(workspace_root):
+        notes: list[dict] = []
+        if path.exists():
+            try:
+                existing_bytes = path.read_bytes()
+            except OSError:
+                existing_bytes = b""
+            if stamp is not None and (
+                not stamp.is_file() or stamp.read_text() != hashlib.sha256(existing_bytes).hexdigest()
+            ):
+                # User manually created or edited this meeting document — never clobber or forge stamp.
+                return
+            for line in existing_bytes.decode("utf-8", errors="replace").splitlines():
                 m = _PROC_LINE_RE.match(line)
                 if not m:
                     continue
@@ -428,19 +445,27 @@ def upsert_meeting_transcript_file(path: Path, meta: dict, note: dict, *, worksp
                     sp = rest[2:rest.index(":**")].strip() or "Speaker"
                     body = rest[rest.index(":**") + 3:].strip()
                 notes.append({"id": m.group("id"), "speaker": sp, "text": body})
-        except OSError:
-            notes = []
-    replaced = False
-    for existing in notes:
-        if existing.get("id") == nid:
-            existing["speaker"] = note.get("speaker") or existing.get("speaker")
-            existing["text"] = note.get("text") or existing.get("text")
-            replaced = True
-            break
-    if not replaced:
-        notes.append({"id": nid, "speaker": note.get("speaker") or "Speaker", "text": note.get("text") or ""})
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(render_meeting_transcript(meta, notes))
+        replaced = False
+        for existing in notes:
+            if existing.get("id") == nid:
+                existing["speaker"] = note.get("speaker") or existing.get("speaker")
+                existing["text"] = note.get("text") or existing.get("text")
+                replaced = True
+                break
+        if not replaced:
+            notes.append({"id": nid, "speaker": note.get("speaker") or "Speaker", "text": note.get("text") or ""})
+        rendered_bytes = render_meeting_transcript(meta, notes).encode("utf-8")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
+            temporary = Path(out.name)
+            out.write(rendered_bytes)
+        try:
+            os.replace(temporary, path)
+        finally:
+            temporary.unlink(missing_ok=True)
+        if stamp is not None:
+            stamp.parent.mkdir(parents=True, exist_ok=True)
+            stamp.write_text(hashlib.sha256(rendered_bytes).hexdigest())
 
 
 def _set_cursor(stream: _Stream, cursor_key: str | None, raw_id: str) -> None:
@@ -678,12 +703,123 @@ MEETING_SUMMARY_PROMPT = (
 )
 
 
+def _load_envelope_notes(workspace: Path, document_id: str) -> list[dict]:
+    """Best-effort read of cleaned transcript notes persisted in the meeting's durable envelope."""
+    try:
+        env_path = _workspace_meeting_target(
+            workspace, workspace / "kg" / "entities" / "meeting" / f"{document_id}.envelope.json",
+        )
+        if env_path.is_file():
+            raw = json.loads(env_path.read_text(encoding="utf-8", errors="replace"))
+            notes = raw.get("notes") if isinstance(raw, dict) else None
+            if isinstance(notes, list):
+                return [n for n in notes if isinstance(n, dict)]
+    except Exception:  # noqa: BLE001
+        pass
+    return []
+
+
+def _should_use_strands_post_meeting_graph(
+    *,
+    completion: CompletionPort | None,
+    use_strands_graph: bool | None,
+) -> bool:
+    """Use Strands Post-Meeting Graph when ``TINA_RUNNER=strands`` (and no explicit CompletionPort override)."""
+    if use_strands_graph is not None:
+        return bool(use_strands_graph)
+    if completion is not None:
+        return False
+    return (os.environ.get("TINA_RUNNER") or "").strip().lower() == "strands"
+
+
+def _escape_md_line(text: str) -> str:
+    escaped = html.escape(" ".join(str(text or "").split()), quote=False)
+    return escaped.replace("[", "&#91;").replace("]", "&#93;").replace("`", "&#96;")
+
+
+def _validated_meeting_wiki_refs(workspace: Path, raw_refs: list[str] | tuple[str, ...]) -> list[str]:
+    """Keep ONLY real, non-symlink files inside ``workspace`` or authorized mounts (rejecting hallucinated or traversal paths)."""
+    from llm.workspace_tools import load_mounts
+
+    mounts: dict[str, dict] = {}
+    raw_mounts_env = os.environ.get("TINA_MOUNTS")
+    if raw_mounts_env:
+        try:
+            mounts = load_mounts(json.loads(raw_mounts_env), read_only=True)
+        except (TypeError, ValueError):
+            mounts = {}
+
+    validated: list[str] = []
+    for raw in raw_refs:
+        ref = str(raw or "").strip().replace("\\", "/")
+        while ref.startswith("./"):
+            ref = ref[2:]
+        if (
+            not ref
+            or ref.startswith("/")
+            or ref.startswith("~")
+            or "`" in ref
+            or "\n" in ref
+            or "\r" in ref
+            or "\x00" in ref
+        ):
+            continue
+        parts = [p for p in ref.split("/") if p]
+        if not parts or any(p in (".", "..") for p in parts):
+            continue
+        normalized = "/".join(parts)
+        exists = False
+        try:
+            if _workspace_meeting_target(workspace, workspace / normalized).is_file():
+                exists = True
+        except ValueError:
+            pass
+        if not exists and mounts:
+            mount = mounts.get(parts[0])
+            if mount and len(parts) > 1 and mount.get("path"):
+                m_root = Path(mount["path"])
+                try:
+                    if _workspace_meeting_target(m_root, m_root / "/".join(parts[1:])).is_file():
+                        exists = True
+                except ValueError:
+                    pass
+            if not exists:
+                for mount in mounts.values():
+                    if not mount.get("path"):
+                        continue
+                    m_root = Path(mount["path"])
+                    try:
+                        if _workspace_meeting_target(m_root, m_root / normalized).is_file():
+                            exists = True
+                            break
+                    except ValueError:
+                        pass
+        if exists and normalized not in validated:
+            validated.append(normalized)
+        if len(validated) >= 12:
+            break
+    return validated
+
+
 def meeting_doc_turn(
     work: Path, cards: list[dict], *, native: str, meeting_id: str, session_uid: str,
     platform: str, date: str, title: str, model: str | None = None,
     completion: CompletionPort | None = None,
+    chat_root: Path | None = None,
+    transcript_notes: list[dict] | None = None,
+    use_strands_graph: bool | None = None,
+    graph_runner: Callable[..., Any] | None = None,
 ) -> Iterator[dict]:
-    """Write one schema-validated meeting entity; the model supplies summary text, never file edits."""
+    """Write one schema-validated meeting entity; the model supplies summary text, never file edits.
+
+    When running on ``TINA_RUNNER=strands`` (and no explicit ``completion`` fake is injected), runs
+    the 3-node Post-Meeting Strands Graph (Structured Output distillation → read-only workspace wiki
+    cross-check → governed ``strands.memory`` ingestion) before writing the single validated meeting
+    entity, falling back cleanly to ``CompletionPort`` if the graph cannot run.
+    """
+    graph_result = None
+    summary_raw = ""
+    doc_has_user_edits = False
     try:
         document_id = safe_meeting_document_id(native)
         workspace = Path(work).resolve()
@@ -692,14 +828,93 @@ def meeting_doc_turn(
         with workspace_write_lock(workspace):
             expected = target.read_bytes() if target.exists() else None
             if expected is not None and (not stamp.is_file() or stamp.read_text() != hashlib.sha256(expected).hexdigest()):
-                raise FileExistsError('Meeting document contains user edits. Existing content was kept.')
-        if completion is None:
-            import worker.worker as _w
-            completion = getattr(_w, "completion_factory", completion_from_env)()
-        summary_result = completion.complete(
-            MEETING_SUMMARY_PROMPT.format(cards=json.dumps(cards, ensure_ascii=False)),
-            model=model,
+                doc_has_user_edits = True
+
+        use_graph = _should_use_strands_post_meeting_graph(
+            completion=completion, use_strands_graph=use_strands_graph,
         )
+        notes_payload = (
+            transcript_notes
+            if transcript_notes is not None
+            else (_load_envelope_notes(workspace, document_id) if use_graph else [])
+        )
+
+        if doc_has_user_edits:
+            # Preserve user-edited markdown untouched, while still allowing Strands Post-Meeting Graph
+            # to distill non-empty meetings into Long-term Memory without losing workspace decisions.
+            if use_graph and (cards or notes_payload):
+                runner = graph_runner or run_post_meeting_graph
+                try:
+                    runner(
+                        work=workspace,
+                        chat_root=(Path(chat_root).resolve() if chat_root is not None else None),
+                        cards=cards,
+                        transcript_notes=notes_payload,
+                        meeting_id=meeting_id,
+                        meeting_title=title,
+                        meeting_date=date,
+                        platform=platform,
+                        model=model,
+                    )
+                except Exception as exc:  # noqa: BLE001 — never hide user-edit preservation notice
+                    log.warning("post-meeting memory ingestion skipped on user-edited doc (%s)", type(exc).__name__)
+            raise FileExistsError('Meeting document contains user edits. Existing content was kept.')
+
+        if use_graph:
+            if not cards and not notes_payload:
+                summary_raw = "No meeting notes or surfaced items were recorded."
+            else:
+                runner = graph_runner or run_post_meeting_graph
+                effective_chat_root = Path(chat_root).resolve() if chat_root is not None else None
+
+                def _doc_unchanged() -> bool:
+                    with workspace_write_lock(workspace):
+                        return (target.read_bytes() if target.exists() else None) == expected
+
+                graph_kwargs: dict[str, object] = dict(
+                    work=workspace,
+                    chat_root=effective_chat_root,
+                    cards=cards,
+                    transcript_notes=notes_payload,
+                    meeting_id=meeting_id,
+                    meeting_title=title,
+                    meeting_date=date,
+                    platform=platform,
+                    model=model,
+                )
+                if graph_runner is None:
+                    graph_kwargs["pre_memory_write_check"] = _doc_unchanged
+                try:
+                    candidate = runner(**graph_kwargs)
+                except LLMAuthError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 — never lose meeting doc on graph failure
+                    if looks_like_auth_failure(exc):
+                        raise LLMAuthError(str(exc)) from exc
+                    log.warning("post-meeting Strands graph raised %s; falling back to CompletionPort", type(exc).__name__)
+                    candidate = None
+
+                if candidate is not None:
+                    if getattr(candidate, "auth_error", False):
+                        raise LLMAuthError(str(getattr(candidate, "error", "") or "LLM authentication failed"))
+                    if getattr(candidate, "ok", False) and str(getattr(candidate, "summary", "") or "").strip():
+                        graph_result = candidate
+                        summary_raw = str(candidate.summary)
+                    else:
+                        log.warning(
+                            "post-meeting Strands graph fell back to CompletionPort for %s (error=%s)",
+                            document_id,
+                            getattr(candidate, "error", "empty summary"),
+                        )
+        if not summary_raw:
+            if completion is None:
+                import worker.worker as _w
+                completion = getattr(_w, "completion_factory", completion_from_env)()
+            summary_result = completion.complete(
+                MEETING_SUMMARY_PROMPT.format(cards=json.dumps(cards, ensure_ascii=False)),
+                model=model,
+            )
+            summary_raw = str(summary_result.text or "")
     except FileExistsError as exc:
         yield {'type': 'done', 'ok': False, 'reply': str(exc)}
         return
@@ -713,8 +928,7 @@ def meeting_doc_turn(
         yield model_error_event(exc, model=model, stage="meeting-doc")
         return
 
-    summary = html.escape(" ".join(str(summary_result.text or "").split()), quote=False)
-    summary = summary.replace("[", "&#91;").replace("]", "&#93;")
+    summary = _escape_md_line(summary_raw)
     groups: dict[str, list[str]] = {heading: [] for heading in dict.fromkeys(_CARD_GROUP.values())}
     for card in cards:
         if not isinstance(card, dict):
@@ -726,10 +940,40 @@ def meeting_doc_turn(
             if link_title not in groups[heading]:
                 groups[heading].append(link_title)
 
+    # Enrich Decisions / Actions sections with structured Graph items when not already listed from cards.
+    distillation = getattr(graph_result, "distillation", None) if graph_result is not None else None
+    if distillation is not None:
+        for dec in getattr(distillation, "decisions", ()) or ():
+            title_text = " ".join(str(getattr(dec, "title", "") or "").replace("[", "").replace("]", "").split())
+            if title_text:
+                link_title = html.escape(title_text, quote=False)
+                if link_title not in groups["Decisions"]:
+                    groups["Decisions"].append(link_title)
+        for act in getattr(distillation, "action_items", ()) or ():
+            task_text = " ".join(str(getattr(act, "task", "") or "").replace("[", "").replace("]", "").split())
+            if task_text:
+                link_title = html.escape(task_text, quote=False)
+                if link_title not in groups["Actions"]:
+                    groups["Actions"].append(link_title)
+
     sections = [f"## Summary\n\n{summary}"] if summary else []
     for heading, entries in groups.items():
         if entries:
             sections.append(f"## {heading}\n\n" + "\n".join(f"- [[{entry}]]" for entry in entries))
+    if graph_result is not None:
+        raw_wiki_refs = [str(p).strip() for p in (getattr(graph_result, "wiki_references", ()) or ()) if str(p).strip()]
+        wiki_refs = _validated_meeting_wiki_refs(workspace, raw_wiki_refs)
+        conflicts = [str(c).strip() for c in (getattr(graph_result, "conflicts_or_updates", ()) or ()) if str(c).strip()]
+        if wiki_refs:
+            sections.append(
+                "## Wiki Cross-References\n\n"
+                + "\n".join(f"- `{_escape_md_line(ref)}`" for ref in wiki_refs[:12])
+            )
+        if conflicts:
+            sections.append(
+                "## Workspace Updates & Conflicts\n\n"
+                + "\n".join(f"- {_escape_md_line(item)}" for item in conflicts[:10])
+            )
     body = "\n\n".join(sections)
     frontmatter = {
         "type": "meeting",

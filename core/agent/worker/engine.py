@@ -133,6 +133,39 @@ def _continuity_root(work: Path) -> Path:
     return work
 
 
+def _meeting_memory_root(work: Path) -> Path | None:
+    """Resolve a writable ``system`` or ``private`` mount root for post-meeting Long-term Memory.
+
+    Never returns a ``shared``, ``global``, or read-only mount so private/workspace memories from a
+    meeting can never leak onto a shared workspace repository.
+    """
+    raw = os.environ.get("TINA_MOUNTS")
+    if raw:
+        try:
+            data = json.loads(raw)
+            mounts = [m for m in data if isinstance(m, dict) and m.get("path")] if isinstance(data, list) else []
+        except (ValueError, TypeError):
+            mounts = []
+        if mounts:
+            for m in mounts:
+                if m.get("role") == "system" and m.get("write", True) is not False:
+                    return Path(m["path"])
+            try:
+                work_resolved = Path(work).resolve()
+            except OSError:
+                work_resolved = Path(work)
+            for m in mounts:
+                if m.get("role") == "private" and m.get("write", True) is not False:
+                    try:
+                        m_resolved = Path(m["path"]).resolve()
+                    except OSError:
+                        continue
+                    if work_resolved == m_resolved or work_resolved.is_relative_to(m_resolved):
+                        return Path(m["path"])
+            return None
+    return work
+
+
 def _adopt_legacy_continuity(chat_root: Path, work: Path, session: str) -> None:
     """Migrate legacy continuity only from this subject's private workspace mounts.
 
@@ -1459,11 +1492,13 @@ def main() -> None:  # pragma: no cover — the container entrypoint (wired in t
                 except Exception:  # noqa: BLE001 — beat mirror commit is best-effort
                     log.warning("agent-api worker: meeting beat S3 sync commit failed", exc_info=True)
         # write_meeting_doc=false ⇒ no doc_turn (independent of `enabled`, which gates the live beats).
+        meeting_chat_root = _meeting_memory_root(work)
         doc_turn = None
         if cfg.write_meeting_doc and document_id is not None:
             doc_turn = lambda cards: meeting_doc_turn(  # noqa: E731
                 work, cards, native=document_id, meeting_id=native, session_uid=session_uid,
                 platform=platform, date=date, title=title, model=cfg.model,
+                chat_root=meeting_chat_root,
             )
         try:
             serve_meeting(
