@@ -1,0 +1,129 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:tina:schemas/tool-approval.v2",
+  "title": "tool-approval.v2",
+  "description": "Owner-scoped HITL approval contract extending tool-approval.v1 with parameter Transform and restart-safe Resume metadata.",
+  "$defs": {
+    "ApprovalParameter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "display_name", "value"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "display_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "value": { "type": "string", "maxLength": 1000 },
+        "editable": { "type": "boolean" },
+        "redacted": { "type": "boolean" }
+      }
+    },
+    "ToolApprovalRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type", "approval_id", "turn_id", "server", "tool", "title",
+        "description", "message", "parameters", "expires_at"
+      ],
+      "properties": {
+        "type": { "const": "tool-approval-request" },
+        "version": { "const": 2 },
+        "approval_id": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        },
+        "turn_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "server": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+        "tool": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 500 },
+        "message": { "type": "string", "maxLength": 500 },
+        "parameters": {
+          "type": "array",
+          "maxItems": 20,
+          "items": { "$ref": "#/$defs/ApprovalParameter" }
+        },
+        "editable_arguments": {
+          "type": "object",
+          "maxProperties": 64
+        },
+        "interrupt_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "resumable": { "type": "boolean" },
+        "expires_at": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "ToolApprovalResponse": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "approval_id", "turn_id", "decision"],
+      "properties": {
+        "type": { "const": "tool-approval-response" },
+        "version": { "const": 2 },
+        "approval_id": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        },
+        "turn_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "decision": { "enum": ["approve", "deny", "transform", "resume"] },
+        "arguments": {
+          "type": "object",
+          "maxProperties": 64
+        },
+        "argument_patch": {
+          "type": "object",
+          "maxProperties": 64
+        },
+        "reason": { "type": "string", "maxLength": 240 },
+        "interrupt_id": { "type": "string", "minLength": 1, "maxLength": 256 }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "decision": { "const": "transform" } } },
+          "then": {
+            "anyOf": [
+              { "required": ["arguments"] },
+              { "required": ["argument_patch"] }
+            ]
+          }
+        },
+        {
+          "if": { "properties": { "decision": { "const": "resume" } } },
+          "then": { "required": ["interrupt_id"] }
+        },
+        {
+          "if": { "properties": { "decision": { "enum": ["approve", "deny"] } } },
+          "then": {
+            "not": {
+              "anyOf": [
+                { "required": ["arguments"] },
+                { "required": ["argument_patch"] }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "ToolApprovalResolved": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "approval_id", "turn_id", "outcome"],
+      "properties": {
+        "type": { "const": "tool-approval-resolved" },
+        "version": { "const": 2 },
+        "approval_id": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        },
+        "turn_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "outcome": { "enum": ["approved", "denied", "transformed", "resumed", "expired", "cancelled"] },
+        "interrupt_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "reason": { "type": "string", "maxLength": 240 }
+      }
+    },
+    "ToolApprovalEvent": {
+      "oneOf": [
+        { "$ref": "#/$defs/ToolApprovalRequest" },
+        { "$ref": "#/$defs/ToolApprovalResponse" },
+        { "$ref": "#/$defs/ToolApprovalResolved" }
+      ]
+    }
+  }
+}

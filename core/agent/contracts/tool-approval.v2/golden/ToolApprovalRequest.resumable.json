@@ -1,0 +1,22 @@
+{
+  "type": "tool-approval-request",
+  "version": 2,
+  "approval_id": "00000000-0000-4000-8000-000000000002",
+  "turn_id": "t1",
+  "server": "demo",
+  "tool": "deploy",
+  "title": "Deploy service",
+  "description": "Deploy a build tag to the target environment",
+  "message": "Allow demo tool 'deploy'?",
+  "parameters": [
+    { "name": "env", "display_name": "env", "value": "prod", "editable": true, "redacted": false },
+    { "name": "api_token", "display_name": "api_token", "value": "[redacted]", "editable": false, "redacted": true }
+  ],
+  "editable_arguments": {
+    "env": "prod",
+    "api_token": "[redacted]"
+  },
+  "interrupt_id": "strands:tina_mcp_approval:call_1",
+  "resumable": true,
+  "expires_at": 1798252800000
+}

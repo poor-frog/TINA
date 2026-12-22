@@ -33,7 +33,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Callable, Iterator, Literal, Optional
+from typing import Any, Callable, Iterator, Literal, Optional
 
 from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -365,14 +365,19 @@ class ChatBody(BaseModel):
 
 
 class ChatApprovalBody(BaseModel):
-    """One-shot decision for an active, owner-scoped gated MCP call."""
+    """One-shot decision for an active, owner-scoped gated MCP call (tool-approval.v1 / v2)."""
     model_config = {"extra": "forbid"}
     session: str = Field(min_length=1, max_length=128)
     approval_id: str = Field(
         pattern=r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
     )
     turn_id: str = Field(min_length=1, max_length=128)
-    decision: Literal["approve", "deny"]
+    version: Optional[Literal[1, 2]] = None
+    decision: Literal["approve", "deny", "transform", "resume"]
+    arguments: Optional[dict[str, Any]] = None
+    argument_patch: Optional[dict[str, Any]] = None
+    reason: Optional[str] = Field(default=None, max_length=240)
+    interrupt_id: Optional[str] = Field(default=None, min_length=1, max_length=256)
 
 
 class DictationPolishBody(BaseModel):
@@ -3657,16 +3662,56 @@ def create_app(
         session = body.session
         if not any(row.get("session") == session for row in sess.list(subject)):
             raise HTTPException(status_code=404, detail="chat session not found")
-        response = {
-            "type": "tool-approval-response",
-            "approval_id": body.approval_id,
-            "turn_id": body.turn_id,
-            "decision": body.decision,
-        }
-        try:
-            contracts.validate_tool_approval_event(response)
-        except ValidationError as exc:
-            raise HTTPException(status_code=422, detail="invalid tool approval response") from exc
+        use_v2 = (
+            body.version == 2
+            or body.decision in ("transform", "resume")
+            or any(
+                val is not None
+                for val in (body.arguments, body.argument_patch, body.reason, body.interrupt_id)
+            )
+        )
+        if use_v2:
+            for field_name, field_val in (("arguments", body.arguments), ("argument_patch", body.argument_patch)):
+                if field_val is None:
+                    continue
+                try:
+                    encoded_bytes = json.dumps(
+                        field_val, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+                    ).encode("utf-8")
+                except (TypeError, ValueError) as exc:
+                    raise HTTPException(status_code=422, detail=f"invalid {field_name} payload") from exc
+                if len(encoded_bytes) > 64 * 1024:
+                    raise HTTPException(status_code=422, detail=f"{field_name} exceeds 64 KiB limit")
+            response = {
+                "type": "tool-approval-response",
+                "version": 2,
+                "approval_id": body.approval_id,
+                "turn_id": body.turn_id,
+                "decision": body.decision,
+            }
+            if body.arguments is not None:
+                response["arguments"] = body.arguments
+            if body.argument_patch is not None:
+                response["argument_patch"] = body.argument_patch
+            if body.reason is not None:
+                response["reason"] = body.reason
+            if body.interrupt_id is not None:
+                response["interrupt_id"] = body.interrupt_id
+            try:
+                contracts.validate_tool_approval_v2_event(response)
+            except ValidationError as exc:
+                raise HTTPException(status_code=422, detail="invalid tool approval response") from exc
+        else:
+            response = {
+                "type": "tool-approval-response",
+                "approval_id": body.approval_id,
+                "turn_id": body.turn_id,
+                "decision": body.decision,
+            }
+            try:
+                contracts.validate_tool_approval_event(response)
+            except ValidationError as exc:
+                raise HTTPException(status_code=422, detail="invalid tool approval response") from exc
         unit_id = units.chat_unit_id(subject, session)
         if not dispatcher.respond_mcp_approval(unit_id, response):
             raise HTTPException(status_code=503, detail="approval channel unavailable")

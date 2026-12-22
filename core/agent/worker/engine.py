@@ -339,6 +339,144 @@ _SENSITIVE_APPROVAL_PARAMETER = re.compile(
     r"(?:password|passphrase|secret|token|api[_-]?key|private[_-]?key|auth(?:orization|entication)?|bearer|cookie|credential)",
     re.IGNORECASE,
 )
+_MAX_TRANSFORM_BYTES = 64 * 1024
+_MAX_RESUME_REFRESHES = 3
+_INTERRUPT_RESUME_SENTINEL = "<!--tina:interrupt-resume-->"
+
+
+def _is_sensitive_approval_key(key: object) -> bool:
+    return bool(_SENSITIVE_APPROVAL_PARAMETER.search(str(key)))
+
+
+def _dict_label_is_sensitive(value: dict) -> bool:
+    label = value.get("name") or value.get("display_name") or value.get("key") or value.get("header")
+    return isinstance(label, str) and _is_sensitive_approval_key(label)
+
+
+def _validate_transform_dict(value: object) -> dict | None:
+    if not isinstance(value, dict):
+        return None
+    try:
+        encoded = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    except (TypeError, ValueError):
+        return None
+    if len(encoded) > _MAX_TRANSFORM_BYTES:
+        return None
+    return dict(value)
+
+
+def _contains_unredacted_sensitive_value(value: object) -> bool:
+    if isinstance(value, dict):
+        if _dict_label_is_sensitive(value):
+            if "value" in value and value.get("value") != "[redacted]":
+                return True
+            return False
+        for key, item in value.items():
+            if _is_sensitive_approval_key(key):
+                if item != "[redacted]":
+                    return True
+                continue
+            if _contains_unredacted_sensitive_value(item):
+                return True
+        return False
+    if isinstance(value, list):
+        return any(_contains_unredacted_sensitive_value(item) for item in value)
+    return False
+
+
+def _protect_transform_value(orig: object, edited: object) -> tuple[object, str]:
+    if isinstance(orig, dict) and isinstance(edited, dict):
+        if _dict_label_is_sensitive(orig):
+            if _dict_label_is_sensitive(edited) and edited.get("value", "[redacted]") == "[redacted]":
+                return dict(orig), ""
+            return None, "Credential-like parameters cannot be modified."
+        out: dict = {}
+        for key, orig_item in orig.items():
+            if _is_sensitive_approval_key(key):
+                if key not in edited or edited[key] == "[redacted]":
+                    out[key] = orig_item
+                    continue
+                return None, f"Credential-like parameter '{key}' cannot be modified."
+            if key in edited:
+                safe_item, err = _protect_transform_value(orig_item, edited[key])
+                if err:
+                    return None, err
+                out[key] = safe_item
+        for key, edit_item in edited.items():
+            if key in orig:
+                continue
+            if _is_sensitive_approval_key(key):
+                if edit_item != "[redacted]":
+                    return None, f"Credential-like parameter '{key}' cannot be added or modified."
+                continue
+            if _contains_unredacted_sensitive_value(edit_item):
+                return None, f"Credential-like value inside '{key}' cannot be added or modified."
+            out[key] = edit_item
+        return out, ""
+    if isinstance(orig, list) and isinstance(edited, list):
+        if any(isinstance(item, dict) and _dict_label_is_sensitive(item) for item in orig):
+            if len(orig) != len(edited):
+                return None, "List containing credential-like entries cannot be resized."
+            merged_list: list = []
+            for o_item, e_item in zip(orig, edited):
+                safe_item, err = _protect_transform_value(o_item, e_item)
+                if err:
+                    return None, err
+                merged_list.append(safe_item)
+            return merged_list, ""
+    if _contains_unredacted_sensitive_value(edited):
+        return None, "Credential-like parameters cannot be added or modified."
+    return edited, ""
+
+
+def _merge_and_protect_transform_args(
+    original_args: dict | None,
+    *,
+    arguments: object = None,
+    argument_patch: object = None,
+) -> tuple[dict | None, str]:
+    if arguments is not None:
+        valid_full = _validate_transform_dict(arguments)
+        if valid_full is None:
+            return None, "Transformed arguments must be a valid JSON object <= 64 KiB."
+        if original_args is None:
+            if _contains_unredacted_sensitive_value(valid_full):
+                return None, "Credential-like parameters cannot be modified."
+            return valid_full, ""
+        merged, err = _protect_transform_value(original_args, valid_full)
+        if err or not isinstance(merged, dict):
+            return None, err or "Transformed arguments rejected."
+        return merged, ""
+    if argument_patch is not None:
+        valid_patch = _validate_transform_dict(argument_patch)
+        if valid_patch is None:
+            return None, "Argument patch must be a valid JSON object <= 64 KiB."
+        if original_args is None:
+            if _contains_unredacted_sensitive_value(valid_patch):
+                return None, "Credential-like parameters cannot be modified."
+            return valid_patch, ""
+        combined: dict = dict(original_args)
+        for key, edit_val in valid_patch.items():
+            if _is_sensitive_approval_key(key):
+                return None, f"Credential-like parameter '{key}' cannot be modified."
+            if key in original_args:
+                safe_val, err = _protect_transform_value(original_args[key], edit_val)
+                if err:
+                    return None, err
+                combined[key] = safe_val
+            else:
+                if _contains_unredacted_sensitive_value(edit_val):
+                    return None, f"Credential-like value inside '{key}' cannot be added or modified."
+                combined[key] = edit_val
+        return _validate_transform_dict(combined), ""
+    return None, "Transform decision requires arguments or argument_patch."
+
+
+def _build_editable_arguments(raw_args: dict | None) -> dict | None:
+    if not isinstance(raw_args, dict):
+        return None
+    redacted = _redact_approval_value(raw_args)
+    return _validate_transform_dict(redacted)
 
 
 def _redact_approval_value(value: object) -> object:
@@ -378,7 +516,7 @@ class McpApprovalBroker:
         self._timeout_seconds = max(0, timeout_seconds)
 
     @staticmethod
-    def _display_parameters(values: object) -> list[dict]:
+    def _display_parameters(values: object, *, annotate_editable: bool = False) -> list[dict]:
         if not isinstance(values, list):
             return []
         result: list[dict] = []
@@ -390,7 +528,11 @@ class McpApprovalBroker:
             if not isinstance(name, str) or not name or not isinstance(display_name, str) or not display_name:
                 continue
             raw_value = item.get("value")
-            if _SENSITIVE_APPROVAL_PARAMETER.search(name) or _SENSITIVE_APPROVAL_PARAMETER.search(display_name):
+            is_sensitive = bool(
+                _SENSITIVE_APPROVAL_PARAMETER.search(name)
+                or _SENSITIVE_APPROVAL_PARAMETER.search(display_name)
+            )
+            if is_sensitive:
                 value = "[redacted]"
             elif isinstance(raw_value, str):
                 try:
@@ -415,16 +557,31 @@ class McpApprovalBroker:
                     sort_keys=True,
                     default=str,
                 )
-            result.append({
+            entry: dict = {
                 "name": name[:128],
                 "display_name": display_name[:128],
                 "value": value[:1000],
-            })
+            }
+            if annotate_editable:
+                entry["redacted"] = is_sensitive
+                entry["editable"] = not is_sensitive
+            result.append(entry)
         return result
 
-    def request(self, request: dict) -> bool | None:
+    def request(self, request: dict) -> bool | dict | None:
         approval_id = str(uuid.uuid4())
-        event = {
+        raw_interrupt_id = request.get("interrupt_id")
+        interrupt_id = (
+            raw_interrupt_id.strip()[:256]
+            if isinstance(raw_interrupt_id, str) and raw_interrupt_id.strip()
+            else None
+        )
+        resumable = bool(request.get("resumable"))
+        allow_transform = bool(request.get("allow_transform"))
+        raw_arguments = request.get("raw_arguments") if isinstance(request.get("raw_arguments"), dict) else None
+        use_v2 = bool(interrupt_id or resumable or allow_transform)
+
+        event: dict = {
             "type": "tool-approval-request",
             "approval_id": approval_id,
             "turn_id": self._turn_id,
@@ -433,15 +590,31 @@ class McpApprovalBroker:
             "title": str(request.get("title") or request.get("tool") or "MCP tool")[:160],
             "description": str(request.get("description") or "")[:500],
             "message": str(request.get("message") or "")[:500],
-            "parameters": self._display_parameters(request.get("parameters")),
+            "parameters": self._display_parameters(
+                request.get("parameters"),
+                annotate_editable=use_v2,
+            ),
             "expires_at": int((time.time() + self._timeout_seconds) * 1000),
         }
-        contracts.validate_tool_approval_event(event)
+        if use_v2:
+            event["version"] = 2
+            event["resumable"] = resumable
+            if interrupt_id:
+                event["interrupt_id"] = interrupt_id
+            if allow_transform and raw_arguments is not None:
+                editable = _build_editable_arguments(raw_arguments)
+                if editable is not None:
+                    event["editable_arguments"] = editable
+            contracts.validate_tool_approval_v2_event(event)
+        else:
+            contracts.validate_tool_approval_event(event)
         self._stream.xadd(self._out_topic, {"event": json.dumps(event)})
 
         deadline = time.monotonic() + self._timeout_seconds
         outcome = "expired"
-        decision: bool | None = None
+        resolved_reason = ""
+        decision: bool | dict | None = None
+        resume_refreshes = 0
         deferred_messages: list[dict] = []
         while True:
             remaining = deadline - time.monotonic()
@@ -460,25 +633,87 @@ class McpApprovalBroker:
                 break
             if message_type != "tool-approval-response":
                 continue
+            msg_is_v2 = (
+                message.get("version") == 2
+                or message.get("decision") in ("transform", "resume")
+                or any(k in message for k in ("arguments", "argument_patch", "reason", "interrupt_id"))
+            )
             try:
-                contracts.validate_tool_approval_event(message)
+                if msg_is_v2:
+                    contracts.validate_tool_approval_v2_event(message)
+                else:
+                    contracts.validate_tool_approval_event(message)
             except ValidationError:
                 continue
             if message.get("approval_id") != approval_id or message.get("turn_id") != self._turn_id:
                 continue
-            decision = message["decision"] == "approve"
-            outcome = "approved" if decision else "denied"
-            break
+            msg_decision = message["decision"]
+            if msg_decision == "resume":
+                # Never treat `resume` as approval: re-surface the pending prompt with a refreshed expiry.
+                if (
+                    use_v2
+                    and interrupt_id
+                    and message.get("interrupt_id") == interrupt_id
+                    and resume_refreshes < _MAX_RESUME_REFRESHES
+                ):
+                    resume_refreshes += 1
+                    deadline = time.monotonic() + self._timeout_seconds
+                    refreshed = {**event, "expires_at": int((time.time() + self._timeout_seconds) * 1000)}
+                    contracts.validate_tool_approval_v2_event(refreshed)
+                    self._stream.xadd(self._out_topic, {"event": json.dumps(refreshed)})
+                continue
+            if msg_decision == "approve":
+                decision = True
+                outcome = "approved"
+                resolved_reason = str(message.get("reason") or "").strip()[:240]
+                break
+            if msg_decision == "deny":
+                decision = False
+                outcome = "denied"
+                resolved_reason = str(message.get("reason") or "").strip()[:240]
+                break
+            if msg_decision == "transform":
+                if not allow_transform:
+                    decision = False
+                    outcome = "denied"
+                    resolved_reason = "Parameter transform is not enabled for this tool call."
+                    break
+                merged_args, err = _merge_and_protect_transform_args(
+                    raw_arguments,
+                    arguments=message.get("arguments"),
+                    argument_patch=message.get("argument_patch"),
+                )
+                if err or merged_args is None:
+                    decision = False
+                    outcome = "denied"
+                    resolved_reason = (err or "Transformed arguments rejected.")[:240]
+                    break
+                resolved_reason = str(message.get("reason") or "").strip()[:240]
+                decision = {
+                    "decision": "transform",
+                    "arguments": merged_args,
+                    "reason": resolved_reason or "Approved with user-modified parameters.",
+                }
+                outcome = "transformed"
+                break
 
         for message in deferred_messages:
             self._cursor.defer(message)
-        resolved = {
+        resolved: dict = {
             "type": "tool-approval-resolved",
             "approval_id": approval_id,
             "turn_id": self._turn_id,
             "outcome": outcome,
         }
-        contracts.validate_tool_approval_event(resolved)
+        if use_v2 and (outcome in ("transformed", "resumed") or interrupt_id or resolved_reason):
+            resolved["version"] = 2
+            if interrupt_id:
+                resolved["interrupt_id"] = interrupt_id
+            if resolved_reason:
+                resolved["reason"] = resolved_reason[:240]
+            contracts.validate_tool_approval_v2_event(resolved)
+        else:
+            contracts.validate_tool_approval_event(resolved)
         self._stream.xadd(self._out_topic, {"event": json.dumps(resolved)})
         return decision
 
@@ -1370,6 +1605,18 @@ def serve(stream: _Stream, *, out_topic: str, in_topic: str, turn: TurnFn, start
             bg_hold_started = None
             if msg.get("type") == "stop":
                 return
+            if msg.get("type") == "tool-approval-response" and msg.get("decision") == "resume":
+                try:
+                    contracts.validate_tool_approval_v2_event(msg)
+                except ValidationError:
+                    continue
+                n += 1
+                resume_prompt = (
+                    f"{_INTERRUPT_RESUME_SENTINEL}\n"
+                    f"{json.dumps({'decision': 'resume', 'interrupt_id': msg['interrupt_id']})}"
+                )
+                run_message(resume_prompt, f"t{n}")
+                continue
             if msg.get("type", "message") != "message":
                 continue
             fresh_token = msg.get("identity_token")

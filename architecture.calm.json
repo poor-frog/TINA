@@ -626,6 +626,18 @@
    ]
   },
   {
+   "unique-id": "tool-approval.v2",
+   "node-type": "contract",
+   "name": "tool-approval.v2",
+   "description": "tool-approval.v2 \u2014 unsealed HITL MCP approval contract extending v1 with parameter transform and restart-safe resume (agent)",
+   "metadata": [
+    {
+     "path": "core/agent/contracts/tool-approval.v2",
+     "domain": "agent"
+    }
+   ]
+  },
+  {
    "unique-id": "unit.v1",
    "node-type": "contract",
    "name": "unit.v1",
@@ -2207,6 +2219,7 @@
       "task.v1",
       "tool.v1",
       "tool-approval.v1",
+      "tool-approval.v2",
       "unit.v1",
       "workspace.v1",
       "agent-worker",

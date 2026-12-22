@@ -1,0 +1,9 @@
+{
+  "type": "tool-approval-resolved",
+  "version": 2,
+  "approval_id": "00000000-0000-4000-8000-000000000002",
+  "turn_id": "t1",
+  "outcome": "transformed",
+  "interrupt_id": "strands:tina_mcp_approval:call_1",
+  "reason": "Scoped deploy to staging before production rollout."
+}

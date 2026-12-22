@@ -1,0 +1,12 @@
+{
+  "type": "tool-approval-response",
+  "version": 2,
+  "approval_id": "00000000-0000-4000-8000-000000000002",
+  "turn_id": "t1",
+  "decision": "transform",
+  "arguments": {
+    "env": "staging",
+    "api_token": "[redacted]"
+  },
+  "reason": "Scoped deploy to staging before production rollout."
+}

@@ -1071,6 +1071,8 @@ class StrandsWorkspaceHarness:
                                         gov.request_external_approval,
                                         meta.ext_meta,
                                         meta.arguments,
+                                        interrupt_id=intr.id,
+                                        resumable=True,
                                     )
                                     decision = normalize_approval_decision(raw_decision)
                                 resume_responses.append({
@@ -1212,10 +1214,22 @@ class StrandsWorkspaceHarness:
                         else {}
                     )
                     restored_responses: list[dict[str, Any]] = []
+                    spec_verb = str(
+                        resume_prompt_spec.get("action") or resume_prompt_spec.get("decision") or ""
+                    ).strip().lower()
+                    spec_target_id = str(resume_prompt_spec.get("interrupt_id") or "").strip()
+                    spec_has_args = any(
+                        k in resume_prompt_spec
+                        for k in ("arguments", "transformed_arguments", "input", "argument_patch", "patch")
+                    )
                     for intr_id in list(agent._interrupt_state.interrupts.keys()):  # noqa: SLF001
                         if intr_id in per_id_map:
                             decision = normalize_approval_decision(per_id_map[intr_id])
-                        elif "action" in resume_prompt_spec or "decision" in resume_prompt_spec:
+                        elif (
+                            spec_verb
+                            and spec_verb != "resume"
+                            and (not spec_target_id or spec_target_id == intr_id)
+                        ) or (spec_verb == "resume" and spec_has_args and (not spec_target_id or spec_target_id == intr_id)):
                             decision = normalize_approval_decision(resume_prompt_spec)
                         else:
                             meta_dict = pending_by_id.get(intr_id) or {}
@@ -1229,6 +1243,8 @@ class StrandsWorkspaceHarness:
                                     gov.request_external_approval,
                                     ext_meta,
                                     saved_args,
+                                    interrupt_id=intr_id,
+                                    resumable=True,
                                 )
                                 decision = normalize_approval_decision(raw_dec)
                         restored_responses.append({
@@ -1239,6 +1255,16 @@ class StrandsWorkspaceHarness:
                         })
                     clear_interrupt_checkpoint(persist_root, sid)
                     initial_stream_input = restored_responses
+                elif resume_prompt_spec is not None:
+                    missing_msg = (
+                        "Không còn yêu cầu phê duyệt công cụ nào đang chờ tiếp tục trên phiên này."
+                        if prefers_vi
+                        else "There is no pending tool approval checkpoint left to resume on this session."
+                    )
+                    _put_out(("ev", {"type": "message-delta", "text": missing_msg}))
+                    emitted_text_parts.append(missing_msg)
+                    gov.flush_step(missing_msg)
+                    return missing_msg
 
                 try:
                     last_text = await _run_agent_stream(initial_stream_input, use_tools=not voice_sandbox)

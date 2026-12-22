@@ -66,6 +66,7 @@ COPY core/agent/contracts/routine.v1/routine.schema.json           ./agent/contr
 COPY core/agent/contracts/event.v1/event.schema.json               ./agent/contracts/event.v1/event.schema.json
 COPY core/agent/contracts/tool.v1/tool.schema.json                 ./agent/contracts/tool.v1/tool.schema.json
 COPY core/agent/contracts/tool-approval.v1/tool-approval.schema.json ./agent/contracts/tool-approval.v1/tool-approval.schema.json
+COPY core/agent/contracts/tool-approval.v2/tool-approval.schema.json ./agent/contracts/tool-approval.v2/tool-approval.schema.json
 
 EXPOSE 8100
 # uvicorn resolves the lazy PEP-562 `app` (control_plane.api:app), which wires the real RuntimeHttpClient

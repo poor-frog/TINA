@@ -27,6 +27,7 @@ _ROUTINE_SCHEMA = Path("agent/contracts/routine.v1/routine.schema.json")
 _EVENT_SCHEMA = Path("agent/contracts/event.v1/event.schema.json")
 _TOOL_SCHEMA = Path("agent/contracts/tool.v1/tool.schema.json")
 _TOOL_APPROVAL_SCHEMA = Path("agent/contracts/tool-approval.v1/tool-approval.schema.json")
+_TOOL_APPROVAL_V2_SCHEMA = Path("agent/contracts/tool-approval.v2/tool-approval.schema.json")
 _MEETING_STATE_SCHEMA = Path('meetings/contracts/meeting-state.v1/meeting-state.schema.json')
 
 
@@ -138,3 +139,8 @@ def validate_tool(payload: dict) -> None:
 def validate_tool_approval_event(payload: dict) -> None:
     """Validate a request, response, or resolution event from ``tool-approval.v1``."""
     _validator(_TOOL_APPROVAL_SCHEMA, "ToolApprovalEvent").validate(payload)
+
+
+def validate_tool_approval_v2_event(payload: dict) -> None:
+    """Validate a request, response, or resolution event from ``tool-approval.v2``."""
+    _validator(_TOOL_APPROVAL_V2_SCHEMA, "ToolApprovalEvent").validate(payload)

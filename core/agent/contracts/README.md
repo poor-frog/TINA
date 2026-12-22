@@ -15,6 +15,7 @@ proactive cards, and tool calls.
 | **`routine.v1`** | a trigger → plan routine; compiles to `runtime/contracts/schedule.v1` (the cron loop). | yes |
 | **`task.v1`** | a task's state + its representation as a workspace entity. | yes |
 | **`tool.v1`** | a tool/integration grant — `{ scope, grant, cred_ref, transport, barriers }`; resolved to the selected runner's allowed tools + MCP policy. | yes |
+| **`tool-approval.v2`** | owner-scoped per-call MCP approval extending v1 with parameter `transform` and restart-safe `resume`. | no |
 | **`tool-approval.v1`** | an owner-scoped, per-call approval request/decision for gated MCP tools. | yes |
 | **`event.v1`** | an external event (e.g. email, meeting) mapped into a `unit.v1` Invocation — generic event ingress. | yes |
 | **`proactive-card.v1`** | a proactive output card with actions (agent-initiated surface). | yes |

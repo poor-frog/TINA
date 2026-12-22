@@ -57,6 +57,7 @@ COPY core/agent/contracts/routine.v1/routine.schema.json           ./agent/contr
 COPY core/agent/contracts/event.v1/event.schema.json               ./agent/contracts/event.v1/event.schema.json
 COPY core/agent/contracts/tool.v1/tool.schema.json                 ./agent/contracts/tool.v1/tool.schema.json
 COPY core/agent/contracts/tool-approval.v1/tool-approval.schema.json ./agent/contracts/tool-approval.v1/tool-approval.schema.json
+COPY core/agent/contracts/tool-approval.v2/tool-approval.schema.json ./agent/contracts/tool-approval.v2/tool-approval.schema.json
 
 # The runtime kernel spawns this image with this command (profiles.py "agent" profile).
 CMD ["python", "-m", "worker"]

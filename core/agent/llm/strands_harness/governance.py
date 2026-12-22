@@ -9,7 +9,7 @@ from typing import Any, Callable, Iterable, Optional
 
 from llm.http_client import compact_and_redact_tool_args, redact_secrets, redact_value
 from llm.ui_payloads import project_tool_ui_data
-from llm.unified.tools import ToolRouter, _classify_op_label
+from llm.unified.tools import ToolRouter, _approval_parameters, _classify_op_label
 from llm.unified.types import ThinkingPart, ToolCallPart, ToolResultPart, TurnStep
 from llm.workspace_tools import MAX_TOOL_RESULT_TOTAL_CHARS, fit_tool_result
 
@@ -239,7 +239,39 @@ class SharedTurnGovernance:
         self,
         meta: ExternalToolMeta,
         arguments: dict[str, Any],
+        *,
+        interrupt_id: Optional[str] = None,
+        resumable: bool = False,
     ) -> Any:
+        if interrupt_id or resumable:
+            handler = self.router._approval_handler  # noqa: SLF001 — shared handler seam
+            if handler is None:
+                return False
+            secrets = self.router._secrets  # noqa: SLF001
+            req: dict[str, Any] = {
+                "server": meta.server[:64],
+                "tool": meta.raw_name[:128],
+                "title": redact_secrets(meta.raw_name or "MCP tool", secrets)[:160],
+                "description": redact_secrets(
+                    meta.description or f"Execute {meta.raw_name} on {meta.server}",
+                    secrets,
+                )[:500],
+                "message": redact_secrets(
+                    f"Allow {meta.server} tool '{meta.raw_name}'?",
+                    secrets,
+                )[:500],
+                "parameters": _approval_parameters(arguments, secrets),
+                "resumable": bool(resumable),
+                "allow_transform": True,
+                "raw_arguments": dict(arguments),
+            }
+            if interrupt_id:
+                req["interrupt_id"] = str(interrupt_id)[:256]
+            self.pause_timer()
+            try:
+                return handler(req)
+            finally:
+                self.resume_timer()
         return self.router._request_approval(  # noqa: SLF001 — shared canonical tool-approval.v1 payload
             meta.server,
             meta.raw_name,

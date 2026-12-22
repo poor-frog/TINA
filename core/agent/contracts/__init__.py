@@ -14,6 +14,7 @@ from contracts.loader import (
     validate_session_end,
     validate_tool,
     validate_tool_approval_event,
+    validate_tool_approval_v2_event,
     validate_transcription,
     validate_unit_invocation,
 )
@@ -28,6 +29,7 @@ __all__ = [
     "validate_session_end",
     "validate_tool",
     "validate_tool_approval_event",
+    "validate_tool_approval_v2_event",
     "validate_transcription",
     "validate_unit_invocation",
 ]

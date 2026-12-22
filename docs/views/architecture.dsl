@@ -71,6 +71,7 @@ system agent  # the execution domain: a trigger becomes one governed agent turn 
   contract task.v1
   contract tool.v1
   contract tool-approval.v1
+  contract tool-approval.v2
   contract unit.v1
   contract workspace.v1
   service agent-worker
