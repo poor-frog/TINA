@@ -220,13 +220,22 @@ describe("Gói 3 — Artifact, Voice Selector + Persona, Transcription Sync + Au
       <VoicePersonaCard voiceName="Trúc Ly" statusText="Ready" ready />,
     );
     const card = screen.getByTestId("voice-persona-card");
+    const orb = within(card).getByTestId("lucian-voice-orb");
+    expect(orb.getAttribute("data-layout")).toBe("centered");
+    expect(orb.querySelector("canvas")).toBeTruthy();
     expect(card.getAttribute("data-persona-state")).toBe("idle");
     fireEvent.click(within(card).getByRole("button", { name: "Listening" }));
     expect(card.getAttribute("data-persona-state")).toBe("listen");
+    expect(orb.getAttribute("data-state")).toBe("listen");
+    // Clicking the orb cycles through states (listen -> think -> speak)
+    fireEvent.click(within(orb).getByRole("button", { name: "Preview voice orb state" }));
+    expect(card.getAttribute("data-persona-state")).toBe("think");
     rerender(<VoicePersonaCard voiceName="Trúc Ly" statusText="Ready" ready previewBusy />);
     expect(card.getAttribute("data-persona-state")).toBe("think");
     rerender(<VoicePersonaCard voiceName="Trúc Ly" statusText="Ready" ready previewPlaying />);
     expect(card.getAttribute("data-persona-state")).toBe("speak");
+    rerender(<VoicePersonaCard voiceName="Trúc Ly" statusText="Ready" ready compact />);
+    expect(within(card).getByTestId("lucian-voice-orb").getAttribute("data-layout")).toBe("inline");
     unmount();
 
     const onPreview = vi.fn();

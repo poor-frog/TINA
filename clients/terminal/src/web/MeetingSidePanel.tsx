@@ -2674,7 +2674,7 @@ export function MeetingSidePanel({
               <div className={styles.voiceOrbStrip}>
                 <LucianVoiceOrb
                   state={voiceOrbState}
-                  size={34}
+                  size={46}
                   label={
                     voiceOrbState === "speak"
                       ? "TINA is speaking…"

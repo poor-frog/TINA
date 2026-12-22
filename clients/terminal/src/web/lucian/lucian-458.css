@@ -1,4 +1,5 @@
 /* Lucian UX/UI Prompt #458 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#458 */
+/* v2 High-density monochrome Mint 3D dot-sphere Canvas Voice Orb — dark & light parity. */
 
 .u458 {
   position: relative;
@@ -9,6 +10,16 @@
   --u458-size: 40px;
 }
 
+.u458.is-centered {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  width: 100%;
+  text-align: center;
+}
+
 .u458-b {
   position: relative;
   flex: none;
@@ -17,138 +28,69 @@
   padding: 0;
   border: 0;
   border-radius: 50%;
-  background: none;
+  background: transparent;
   cursor: pointer;
-  transition: transform 140ms cubic-bezier(0.23, 1, 0.32, 1);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 180ms cubic-bezier(0.23, 1, 0.32, 1);
 }
 
-.u458 .u458-b:focus-visible {
-  outline: 2px solid var(--ux-accent, var(--accent));
-  outline-offset: 6px;
+.u458-b:hover {
+  transform: scale(1.02);
 }
 
 .u458-b:active {
-  transform: scale(.97);
+  transform: scale(0.96);
 }
 
-.u458-b > span {
-  position: absolute;
-  border-radius: 50%;
+.u458 .u458-b:focus-visible {
+  outline: 2px solid var(--ux-accent, var(--accent, var(--tw-mint-bright)));
+  outline-offset: 6px;
+}
+
+.u458-canvas {
+  display: block;
+  width: var(--u458-size);
+  height: var(--u458-size);
   pointer-events: none;
 }
 
-.u458-gw {
-  inset: -12px;
-  background: radial-gradient(closest-side, rgba(23, 107, 91, .45), rgba(72, 201, 168, .18) 58%, transparent);
-  background: radial-gradient(
-    closest-side,
-    light-dark(rgba(23, 107, 91, .34), rgba(126, 232, 192, .56)),
-    light-dark(rgba(40, 150, 255, .12), rgba(60, 190, 255, .24)) 58%,
-    transparent
-  );
-  filter: blur(6px);
-}
-
-.u458-rp {
-  inset: 0;
-  opacity: 0;
-  transition: opacity .6s var(--ux-ease, ease);
-}
-
-.u458-rp i {
+/* Graceful CSS dot-halftone fallback shown only when Canvas 2D is unavailable */
+.u458-fallback {
+  display: none;
   position: absolute;
-  inset: 0;
+  inset: 14%;
   border-radius: 50%;
-  box-shadow: 0 0 0 1.5px rgba(126, 232, 192, .55);
-  box-shadow: 0 0 0 1.5px light-dark(rgba(23, 107, 91, .45), rgba(145, 215, 190, .55));
-  opacity: 0;
-  animation: u458-rip 2.4s cubic-bezier(.2, .6, .35, 1) infinite;
+  pointer-events: none;
+  background-image: radial-gradient(circle, currentColor 1px, transparent 1.2px);
+  background-size: 5px 5px;
+  color: var(--tw-mint, #91d7be);
+  mask-image: radial-gradient(circle at 42% 38%, #000 32%, rgba(0, 0, 0, 0.35) 62%, transparent 72%);
+  -webkit-mask-image: radial-gradient(circle at 42% 38%, #000 32%, rgba(0, 0, 0, 0.35) 62%, transparent 72%);
 }
 
-.u458-rp i:nth-child(2) {
-  animation-delay: .8s;
+.u458[data-canvas="fallback"] .u458-canvas {
+  display: none;
 }
 
-.u458-rp i:nth-child(3) {
-  animation-delay: 1.6s;
+.u458[data-canvas="fallback"] .u458-fallback {
+  display: block;
 }
 
-@keyframes u458-rip {
-  0% {
-    transform: scale(1);
-    opacity: .9;
+.u458[data-canvas="fallback"][data-s="think"] .u458-fallback {
+  inset: 28% 12%;
+  border: 1.5px dotted currentColor;
+  background-image: none;
+  mask-image: none;
+  -webkit-mask-image: none;
+  animation: u458-fallback-spin 1.4s linear infinite;
+}
+
+@keyframes u458-fallback-spin {
+  to {
+    transform: rotate(360deg);
   }
-  100% {
-    transform: scale(1.62);
-    opacity: 0;
-  }
-}
-
-.u458[data-s="listen"] .u458-rp {
-  opacity: 1;
-}
-
-.u458-o {
-  inset: 0;
-  overflow: hidden;
-  isolation: isolate;
-  background: radial-gradient(circle at 50% 38%, #63d7b3, #176b5b 56%, #0b2d27);
-  box-shadow:
-    inset 0 -6px 12px rgba(6, 28, 24, .52),
-    inset 0 4px 8px rgba(255, 255, 255, .28),
-    0 10px 22px -10px rgba(23, 107, 91, .75);
-}
-
-.u458-o i {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 64%;
-  height: 64%;
-  margin: -32%;
-  border-radius: 50%;
-  filter: blur(7px);
-  opacity: .84;
-}
-
-.u458-o i:nth-child(1) {
-  background: #22b6ff;
-}
-
-.u458-o i:nth-child(2) {
-  background: #91d7be;
-}
-
-.u458-o i:nth-child(3) {
-  background: #45e3b8;
-  width: 54%;
-  height: 54%;
-  margin: -27%;
-}
-
-.u458-o i:nth-child(4) {
-  background: #134e4a;
-  opacity: .9;
-}
-
-.u458-o b {
-  position: absolute;
-  left: 17%;
-  top: 7%;
-  width: 54%;
-  height: 34%;
-  border-radius: 50%;
-  background: radial-gradient(closest-side, rgba(255, 255, 255, .72), rgba(255, 255, 255, 0));
-  pointer-events: none;
-}
-
-.u458-o::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: 50%;
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .2);
-  pointer-events: none;
 }
 
 .u458-copy {
@@ -158,36 +100,51 @@
   gap: 1px;
 }
 
+.u458.is-centered .u458-copy {
+  align-items: center;
+  margin-top: -6px;
+  gap: 2px;
+}
+
 .u458-st {
   margin: 0;
   font-size: 12.5px;
   font-weight: 600;
-  color: var(--ux-ink, var(--t1));
+  color: var(--ux-ink, var(--t1, var(--tw-text)));
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
+.u458.is-centered .u458-st {
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: -0.005em;
+  color: var(--ux-ink-2, var(--t2, var(--tw-text-2)));
+}
+
 .u458-sub {
   font-size: 11px;
-  color: var(--ux-ink-3, var(--t3));
+  color: var(--ux-ink-3, var(--t3, var(--tw-text-3)));
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.u458.is-centered .u458-sub {
+  font-size: 11.5px;
+  white-space: normal;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .u458-b {
     transition: none;
   }
-  .u458-rp {
-    transition: opacity 200ms cubic-bezier(0.23, 1, 0.32, 1);
-  }
-  .u458-rp i {
+  .u458[data-canvas="fallback"][data-s="think"] .u458-fallback {
     animation: none;
   }
-  .u458[data-s="listen"] .u458-rp i:first-child {
-    opacity: .55;
-    transform: scale(1.18);
-  }
+}
+
+:global(html[data-theme="light"]) .u458-fallback {
+  color: #176b5b;
 }

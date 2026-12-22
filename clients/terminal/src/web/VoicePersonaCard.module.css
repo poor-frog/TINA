@@ -1,19 +1,60 @@
-/* VoicePersonaCard — Token-aligned persona preview card for both Web Settings and Terminal SettingsDialog. */
+/* VoicePersonaCard — Sculptural dot-sphere Voice Orb stage & compact inline strip
+ * for Web Settings and Terminal SettingsDialog (full dark & light theme parity). */
 
 .card {
   display: flex;
   flex-direction: column;
   gap: 12px;
   padding: 16px 18px;
-  border-radius: 14px;
+  border-radius: 16px;
   background: var(--sidebar, var(--tw-chrome));
   border: 1px solid var(--line, var(--tw-line));
 }
 
 .compact {
   padding: 12px 14px;
-  border-radius: 11px;
+  border-radius: 12px;
   margin-bottom: 16px;
+}
+
+.heroCard {
+  position: relative;
+  overflow: hidden;
+  padding: 16px 20px 24px;
+  gap: 4px;
+  background: var(--sidebar, var(--tw-chrome));
+}
+
+.heroHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+
+.heroIdentity {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  min-width: 0;
+}
+
+.heroVoiceName {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--t1, var(--tw-text));
+  letter-spacing: -0.01em;
+}
+
+.heroStage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 0 0 2px;
 }
 
 .top {
@@ -38,36 +79,6 @@
   flex: 0 1 auto;
 }
 
-.statusPill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 9px;
-  border-radius: 999px;
-  font-size: 11.5px;
-  font-weight: 500;
-  flex-shrink: 0;
-}
-
-.statusReady {
-  color: var(--accent, var(--tw-mint-bright));
-  background: color-mix(in srgb, var(--accent, var(--tw-teal)) 14%, transparent);
-  border: 1px solid color-mix(in srgb, var(--accent, var(--tw-teal)) 30%, transparent);
-}
-
-.statusMuted {
-  color: var(--t3, var(--tw-text-3));
-  background: var(--panel2, var(--tw-raised));
-  border: 1px solid var(--line, var(--tw-line));
-}
-
-.statusDot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentColor;
-}
-
 .action {
   display: inline-flex;
   align-items: center;
@@ -89,58 +100,97 @@
   color: var(--t3, var(--tw-text-3));
 }
 
-.statePills {
-  display: inline-flex;
+/* Sliding 4-state segmented control (Idle / Listening / Thinking / Speaking) */
+.segmented {
+  --seg-index: 0;
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(76px, 1fr));
   align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.stateBtn {
-  height: 24px;
-  padding: 0 9px;
+  padding: 3px;
   border-radius: 999px;
   border: 1px solid var(--line, var(--tw-line));
-  background: transparent;
-  color: var(--t2, var(--tw-text-2));
-  font-size: 11.5px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+  background: color-mix(in srgb, var(--panel2, var(--tw-raised)) 82%, transparent);
+  max-width: 100%;
 }
 
-.stateBtn:hover:not(:disabled) {
-  background: var(--panel2, var(--tw-raised));
+.segmentedThumb {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc((100% - 6px) / 4);
+  border-radius: 999px;
+  background: var(--sidebar, var(--tw-chrome));
+  border: 1px solid color-mix(in srgb, var(--t1, var(--tw-text)) 12%, transparent);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
+  transform: translateX(calc(var(--seg-index) * 100%));
+  transition: transform 240ms cubic-bezier(0.23, 1, 0.32, 1);
+  pointer-events: none;
+}
+
+.segBtn {
+  position: relative;
+  z-index: 1;
+  height: 26px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--t3, var(--tw-text-3));
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 160ms ease;
+}
+
+.segBtn:hover:not(:disabled) {
   color: var(--t1, var(--tw-text));
 }
 
-.stateBtnActive {
-  border-color: color-mix(in srgb, var(--accent, var(--tw-teal)) 44%, transparent);
-  background: color-mix(in srgb, var(--accent, var(--tw-teal)) 18%, transparent);
-  color: var(--accent, var(--tw-mint-bright));
+.segBtnActive {
+  color: var(--t1, var(--tw-text));
   font-weight: 600;
 }
 
-.stateBtn:disabled {
+.segBtn:disabled {
   opacity: 0.6;
   cursor: default;
 }
 
-.stateBtn:focus-visible {
+.segBtn:focus-visible {
   outline: 2px solid var(--accent, var(--tw-mint-bright));
   outline-offset: 2px;
 }
 
+:global(html[data-theme="light"]) .segmentedThumb {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.1);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.08);
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .stateBtn {
+  .segmentedThumb,
+  .segBtn {
     transition: none;
+  }
+}
+
+@media (max-width: 460px) {
+  .segmented {
+    grid-template-columns: repeat(4, minmax(64px, 1fr));
+  }
+  .segBtn {
+    padding: 0 8px;
+    font-size: 11px;
   }
 }
 
 @media (forced-colors: active) {
   .card,
-  .statusPill,
-  .stateBtn {
+  .segmented,
+  .segmentedThumb {
     border: 1px solid CanvasText;
   }
 }

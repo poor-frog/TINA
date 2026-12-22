@@ -1,19 +1,128 @@
 "use client";
 // Lucian UX/UI Prompt #458 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#458
-import { useEffect, useId, useRef } from "react";
+// v2 — High-density monochrome Mint 3D Fibonacci dot-sphere Canvas Voice Orb:
+// - ~1,020 uniform micro-dots at hero scale (adaptive count for compact 34–48px strips)
+// - Lambertian upper-left lighting + exponential back-hemisphere depth occlusion
+// - Smooth spring morphs: idle breathing sphere, radial sound-spike listening waves (no radar stroke),
+//   single razor-tight tilted spinning orbital ring with comet arc (thinking), and pole-to-pole
+//   traveling speech waves (speaking). Supports dark/light themes, live `audioLevel`, reduced motion.
+import { useEffect, useId, useRef, type CSSProperties } from "react";
 import { useShouldReduceMotion } from "@animate-ui/react/utils/motion";
 import "./lucian-458.css";
 
 export type VoiceOrbState = "idle" | "listen" | "think" | "speak";
+export type VoiceOrbLayout = "inline" | "centered";
 
-const ORB_PARAMS: Record<
-  VoiceOrbState,
-  { sp: number; br: number; pu: number; base: number; gl: number; rr: number }
-> = {
-  idle: { sp: 0.35, br: 0.03, pu: 0, base: 1, gl: 0.62, rr: 9 },
-  listen: { sp: 0.8, br: 0.012, pu: 0.03, base: 1.05, gl: 0.9, rr: 10 },
-  think: { sp: 3.4, br: 0.008, pu: 0, base: 0.9, gl: 0.5, rr: 12 },
-  speak: { sp: 1.1, br: 0, pu: 0.11, base: 1, gl: 0.95, rr: 10 },
+interface OrbDot {
+  /** Unit Fibonacci sphere normal */
+  sx: number;
+  sy: number;
+  sz: number;
+  lat: number;
+  lon: number;
+  /** Single crisp orbital ring coordinates for the thinking morph */
+  ringAngle: number;
+  ringRadOffset: number;
+  ringZOffset: number;
+  /** Subtle deterministic variation */
+  phase: number;
+  microSeed: number;
+  /** Pre-computed acoustic lobe cluster angle */
+  lobePhase: number;
+}
+
+interface ProjectedDot {
+  x: number;
+  y: number;
+  z: number;
+  r: number;
+  a: number;
+  /** 0 = shadow base tone, 1 = crisp mint-white highlight crest */
+  lum: number;
+}
+
+interface OrbStateTarget {
+  spinY: number;
+  spinX: number;
+  breathAmp: number;
+  listenAmp: number;
+  speakAmp: number;
+  ringMix: number;
+  radiusScale: number;
+  dotScale: number;
+  brightness: number;
+  auraAlpha: number;
+}
+
+const ORB_TARGETS: Record<VoiceOrbState, OrbStateTarget> = {
+  idle: {
+    spinY: 0.22,
+    spinX: 0.06,
+    breathAmp: 0.024,
+    listenAmp: 0,
+    speakAmp: 0,
+    ringMix: 0,
+    radiusScale: 0.94,
+    dotScale: 1.0,
+    brightness: 0.9,
+    auraAlpha: 0.075,
+  },
+  listen: {
+    spinY: 0.42,
+    spinX: 0.09,
+    breathAmp: 0.01,
+    listenAmp: 0.23,
+    speakAmp: 0,
+    ringMix: 0,
+    radiusScale: 0.96,
+    dotScale: 1.04,
+    brightness: 1.04,
+    auraAlpha: 0.11,
+  },
+  think: {
+    spinY: 2.85,
+    spinX: 0.04,
+    breathAmp: 0.006,
+    listenAmp: 0,
+    speakAmp: 0,
+    ringMix: 1,
+    radiusScale: 0.98,
+    dotScale: 1.06,
+    brightness: 1.08,
+    auraAlpha: 0.09,
+  },
+  speak: {
+    spinY: 0.56,
+    spinX: 0.1,
+    breathAmp: 0.006,
+    listenAmp: 0,
+    speakAmp: 0.16,
+    ringMix: 0,
+    radiusScale: 0.97,
+    dotScale: 1.05,
+    brightness: 1.12,
+    auraAlpha: 0.125,
+  },
+};
+
+type RgbTuple = readonly [number, number, number];
+interface OrbPalette {
+  shadow: RgbTuple;
+  base: RgbTuple;
+  crest: RgbTuple;
+}
+
+// Cohesive single-hue Mint palette matching TINA across all 4 states (no rainbow jumping)
+const DARK_PALETTE: OrbPalette = {
+  shadow: [42, 128, 106],
+  base: [145, 215, 190],
+  crest: [222, 249, 237],
+};
+
+const LIGHT_PALETTE: OrbPalette = {
+  shadow: [108, 176, 158],
+  base: [23, 107, 91],
+  crest: [12, 74, 62],
 };
 
 const STATE_LABELS: Record<VoiceOrbState, string> = {
@@ -23,74 +132,394 @@ const STATE_LABELS: Record<VoiceOrbState, string> = {
   speak: "Speaking in meeting…",
 };
 
+const CENTERED_DEFAULT_LABELS: Record<VoiceOrbState, string> = {
+  idle: "Tap to speak",
+  listen: "Listening",
+  think: "Thinking",
+  speak: "Speaking",
+};
+
+// Upper-left-front directional light for clean 3D halftone sphere shading
+const LIGHT_X = -0.39;
+const LIGHT_Y = -0.52;
+const LIGHT_Z = 0.76;
+
+const RING_TILT = 0.42; // ~24° crisp orbital angle
+const COS_TILT = Math.cos(RING_TILT);
+const SIN_TILT = Math.sin(RING_TILT);
+const PERSP = 3.4;
+
+function dotCountForSize(size: number): number {
+  if (size <= 32) return 104;
+  if (size <= 52) return 220;
+  if (size <= 90) return 460;
+  if (size <= 140) return 720;
+  return 1020;
+}
+
+function baseDotRadiusForSize(size: number): number {
+  // Crisp Retina-snapped micro-dot sizing per orb diameter (avoids sub-pixel haze)
+  if (size <= 32) return 0.72;
+  if (size <= 52) return 0.76;
+  if (size <= 90) return 0.84;
+  if (size <= 140) return 0.98;
+  return 1.24;
+}
+
+function effectiveDprForSize(size: number): number {
+  const hostDpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
+  // Match native integer DPR on Retina displays so circles never blur from 3x->2x downsampling
+  if (size <= 64) return Math.max(2, Math.min(3, Math.round(hostDpr)));
+  return Math.min(2, Math.max(1, hostDpr));
+}
+
+function pseudoHash(seed: number): number {
+  const raw = Math.sin(seed * 127.1 + 311.7) * 43758.5453123;
+  return raw - Math.floor(raw);
+}
+
+function createLatticeDots(count: number): OrbDot[] {
+  const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+  const dots: OrbDot[] = new Array(count);
+  for (let i = 0; i < count; i += 1) {
+    // Slightly inset poles so dots never pile up awkwardly at y = ±1
+    const y = 1 - ((i + 0.5) / count) * 2;
+    const radial = Math.sqrt(Math.max(0, 1 - y * y));
+    const lon = goldenAngle * i;
+    const sx = Math.cos(lon) * radial;
+    const sz = Math.sin(lon) * radial;
+    const lat = Math.asin(Math.max(-1, Math.min(1, y)));
+
+    // Single razor-tight tilted ring profile (soft Gaussian radial spread ±0.028)
+    const u1 = Math.max(1e-4, pseudoHash(i * 1.13 + 0.7));
+    const u2 = pseudoHash(i * 2.71 + 1.9);
+    const gauss = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+    const gauss2 = Math.sqrt(-2 * Math.log(u1)) * Math.sin(2 * Math.PI * u2);
+
+    const ringAngle = (i / count) * Math.PI * 2;
+    const p = pseudoHash(i * 3.17 + 4.3);
+
+    dots[i] = {
+      sx,
+      sy: y,
+      sz,
+      lat,
+      lon,
+      ringAngle,
+      ringRadOffset: gauss * 0.026,
+      ringZOffset: gauss2 * 0.02,
+      phase: p * Math.PI * 2,
+      microSeed: 0.94 + p * 0.12, // uniform micro-dot aesthetic (no confetti variance)
+      lobePhase: Math.sin(lon * 3 + y * 4) * Math.PI,
+    };
+  }
+  return dots;
+}
+
+function isLightDocument(): boolean {
+  if (typeof document === "undefined") return false;
+  return document.documentElement.getAttribute("data-theme") === "light";
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function mixPaletteColor(
+  lum: number,
+  pal: OrbPalette,
+): [number, number, number] {
+  if (lum <= 0.58) {
+    const t = clamp(lum / 0.58, 0, 1);
+    return [
+      Math.round(lerp(pal.shadow[0], pal.base[0], t)),
+      Math.round(lerp(pal.shadow[1], pal.base[1], t)),
+      Math.round(lerp(pal.shadow[2], pal.base[2], t)),
+    ];
+  }
+  const t = clamp((lum - 0.58) / 0.42, 0, 1);
+  return [
+    Math.round(lerp(pal.base[0], pal.crest[0], t)),
+    Math.round(lerp(pal.base[1], pal.crest[1], t)),
+    Math.round(lerp(pal.base[2], pal.crest[2], t)),
+  ];
+}
+
+function renderOrbCanvasFrame(params: {
+  ctx: CanvasRenderingContext2D;
+  size: number;
+  dpr: number;
+  dots: OrbDot[];
+  projected: ProjectedDot[];
+  cur: OrbStateTarget;
+  rotY: number;
+  rotX: number;
+  ringSpin: number;
+  t: number;
+  light: boolean;
+  reduced: boolean;
+  audioLevel?: number;
+}) {
+  const { ctx, size, dpr, dots, projected, cur, rotY, rotX, ringSpin, t, light, reduced, audioLevel } = params;
+  const pal = light ? LIGHT_PALETTE : DARK_PALETTE;
+  const isCompactOrb = size <= 64;
+  const baseRadius = size * (isCompactOrb ? 0.37 : 0.36);
+  const baseDotRadius = baseDotRadiusForSize(size);
+
+  const hasExt = typeof audioLevel === "number" && Number.isFinite(audioLevel);
+  const extLevel = hasExt ? clamp(audioLevel, 0, 1) : 0;
+
+  // Organic energy envelopes when no live microphone stream amplitude is supplied
+  const listenEnergy = reduced
+    ? 0.5
+    : hasExt
+      ? 0.28 + extLevel * 1.05
+      : 0.52 + 0.28 * Math.sin(t * 2.9) + 0.2 * Math.sin(t * 6.3 + 1.4);
+  const speakEnergy = reduced
+    ? 0.62
+    : hasExt
+      ? 0.28 + extLevel * 1.1
+      : 0.62 + 0.24 * Math.sin(t * 5.8) + 0.14 * Math.sin(t * 10.7 + 0.9);
+  const breath = reduced ? 0 : Math.sin(t * 1.55) * cur.breathAmp;
+
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, size, size);
+
+  const cx = size * 0.5;
+  const cy = size * 0.5;
+
+  // Whisper-soft inner volumetric glow (never a foggy outer halo)
+  const auraR = baseRadius * (1.18 + breath * 1.4 + cur.speakAmp * 0.22 * speakEnergy);
+  const aura = ctx.createRadialGradient(cx, cy, baseRadius * 0.04, cx, cy, auraR);
+  const auraA = cur.auraAlpha * (light ? 0.65 : 1);
+  aura.addColorStop(0, `rgba(${pal.base[0]}, ${pal.base[1]}, ${pal.base[2]}, ${auraA.toFixed(3)})`);
+  aura.addColorStop(0.58, `rgba(${pal.base[0]}, ${pal.base[1]}, ${pal.base[2]}, ${(auraA * 0.22).toFixed(3)})`);
+  aura.addColorStop(1, "rgba(0, 0, 0, 0)");
+  ctx.fillStyle = aura;
+  ctx.beginPath();
+  ctx.arc(cx, cy, auraR, 0, Math.PI * 2);
+  ctx.fill();
+
+  const cosY = Math.cos(rotY);
+  const sinY = Math.sin(rotY);
+  const cosX = Math.cos(rotX);
+  const sinX = Math.sin(rotX);
+  const ringMix = cur.ringMix;
+  const sphereR = baseRadius * (cur.radiusScale + breath);
+
+  for (let i = 0; i < dots.length; i += 1) {
+    const d = dots[i];
+
+    // 1. Surface displacement strictly along the dot's normal (sphere silhouette stays razor sharp)
+    let disp = 1;
+    let crestLift = 0;
+
+    // Listening: localized acoustic peaks jumping outward on the sphere (NO fake stroke circle!)
+    if (cur.listenAmp > 0.002) {
+      const lobeA = Math.sin(d.lon * 3 - t * 4.4) * Math.cos(d.lat * 2.2 + t * 2.1);
+      const lobeB = Math.sin(d.lon * 5 + t * 3.1 + d.lobePhase) * Math.cos(d.lat * 3.8 - t * 3.3);
+      const rawPeak = reduced
+        ? Math.max(0, Math.sin(d.lon * 3) * Math.cos(d.lat * 2.2))
+        : Math.max(0, lobeA * 0.6 + lobeB * 0.4 + 0.14);
+      const spike = Math.pow(clamp(rawPeak, 0, 1.15), 1.45);
+      disp += cur.listenAmp * listenEnergy * spike;
+      crestLift += spike * clamp(cur.listenAmp / 0.23, 0, 1);
+    }
+
+    // Speaking: clean harmonic wave ridges traveling continuously from south pole to north pole
+    if (cur.speakAmp > 0.002) {
+      const travel = reduced ? d.lat * 4.2 : d.lat * 4.8 - t * 8.2;
+      const primaryBand = 0.5 + 0.5 * Math.sin(travel);
+      const secondaryBand = 0.5 + 0.5 * Math.sin(d.lat * 2.4 + t * 4.6 + d.lon * 0.45);
+      const ridge = Math.pow(primaryBand, 2.0) * 0.72 + secondaryBand * 0.28;
+      // Softly accentuate equatorial speech belt while keeping poles composed
+      const latMask = 0.48 + 0.52 * Math.cos(d.lat * 0.95);
+      const waveVal = ridge * latMask;
+      disp += cur.speakAmp * speakEnergy * (waveVal - 0.16);
+      crestLift += Math.pow(primaryBand, 2.6) * clamp(cur.speakAmp / 0.16, 0, 1) * 0.85;
+    }
+
+    const spx = d.sx * disp;
+    const spy = d.sy * disp;
+    const spz = d.sz * disp;
+
+    // Rotate sphere around Y then X
+    const ryX = spx * cosY - spz * sinY;
+    const ryZ = spx * sinY + spz * cosY;
+    const sX = ryX;
+    const sY = spy * cosX - ryZ * sinX;
+    const sZ = spy * sinX + ryZ * cosX;
+
+    // 2. Single crisp tilted orbital ring with luminous sweeping comet arc (Thinking morph)
+    const ra = d.ringAngle + ringSpin;
+    const ringR = 1.02 + d.ringRadOffset;
+    const rx0 = Math.cos(ra) * ringR;
+    const rz0 = Math.sin(ra) * ringR;
+    const ry0 = d.ringZOffset + (reduced ? 0 : Math.sin(ra * 2 - t * 2.8) * 0.018);
+    const rX = rx0;
+    const rY = ry0 * COS_TILT - rz0 * SIN_TILT;
+    const rZ = ry0 * SIN_TILT + rz0 * COS_TILT;
+
+    // 3. Smooth morph between sphere and tight spinning ring
+    const x = lerp(sX, rX, ringMix);
+    const y = lerp(sY, rY, ringMix);
+    const z = lerp(sZ, rZ, ringMix);
+
+    const scale = PERSP / (PERSP - z * 0.82);
+
+    // Volumetric 3D depth occlusion: back hemisphere recedes sharply into soft pin-dots
+    const depth = clamp((z + 1.05) / 2.1, 0, 1);
+    const depthCurve = depth * depth * (0.76 + 0.24 * depth);
+
+    // Lambertian directional shading from upper-left-front light
+    const ndotl = clamp(sX * LIGHT_X + sY * LIGHT_Y + sZ * LIGHT_Z, 0, 1);
+    const sphereShade = 0.22 + depthCurve * 0.56 + ndotl * 0.28 * (0.35 + 0.65 * depth);
+
+    // Comet brightness head traveling around the thinking orbital ring
+    const cometAngle = d.ringAngle - (reduced ? 0.6 : t * 2.6);
+    const comet = Math.pow(0.5 + 0.5 * Math.cos(cometAngle), 2.8);
+    const ringShade = 0.22 + depthCurve * 0.42 + comet * 0.58;
+
+    const shade = lerp(sphereShade, ringShade, ringMix);
+    const compactBoost = isCompactOrb ? 1.1 : 1.0;
+    const lum = clamp(shade * cur.brightness * 0.78 * compactBoost + crestLift * 0.46, 0, 1);
+
+    const radiusFactor = lerp(
+      (isCompactOrb ? 0.42 : 0.46) + depthCurve * (isCompactOrb ? 0.78 : 0.72),
+      0.56 + depthCurve * 0.46 + comet * 0.34,
+      ringMix,
+    );
+    const dotR = baseDotRadius * d.microSeed * cur.dotScale * scale * radiusFactor * (1 + crestLift * 0.26);
+
+    const baseAlpha = light
+      ? lerp((isCompactOrb ? 0.22 : 0.1) + depthCurve * (isCompactOrb ? 0.76 : 0.84), 0.34 + depthCurve * 0.56 + comet * 0.26, ringMix)
+      : lerp((isCompactOrb ? 0.16 : 0.065) + depthCurve * (isCompactOrb ? 0.82 : 0.88), 0.24 + depthCurve * 0.56 + comet * 0.34, ringMix);
+    const alpha = clamp(baseAlpha * (0.85 + 0.15 * cur.brightness) + crestLift * 0.22, isCompactOrb ? 0.14 : 0.05, 0.99);
+
+    projected[i].x = cx + x * sphereR * scale;
+    projected[i].y = cy + y * sphereR * scale;
+    projected[i].z = z;
+    projected[i].r = Math.max(isCompactOrb ? 0.38 : 0.48, dotR);
+    projected[i].a = alpha;
+    projected[i].lum = lum;
+  }
+
+  // Sort back-to-front in place (zero per-frame heap allocation)
+  projected.sort((p1, p2) => p1.z - p2.z);
+
+  for (let i = 0; i < projected.length; i += 1) {
+    const p = projected[i];
+    const [cr, cg, cb] = mixPaletteColor(p.lum, pal);
+    ctx.fillStyle = `rgba(${cr}, ${cg}, ${cb}, ${p.a.toFixed(3)})`;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
 export function LucianVoiceOrb({
   state,
   label,
   sublabel,
   size = 36,
+  layout = "inline",
+  audioLevel,
+  ariaLabel,
   onClick,
 }: {
   state: VoiceOrbState;
   label?: string;
   sublabel?: string;
   size?: number;
+  layout?: VoiceOrbLayout;
+  /** Optional normalized live audio energy (0..1) modulating listening/speaking waves */
+  audioLevel?: number;
+  ariaLabel?: string;
   onClick?: () => void;
 }) {
   const statusId = useId();
   const reduced = useShouldReduceMotion();
   const stateRef = useRef<VoiceOrbState>(state);
   stateRef.current = state;
+  const audioRef = useRef<number | undefined>(audioLevel);
+  audioRef.current = audioLevel;
+  const lightRef = useRef<boolean>(isLightDocument());
 
   const rootRef = useRef<HTMLDivElement>(null);
-  const orbRef = useRef<HTMLSpanElement>(null);
-  const glowRef = useRef<HTMLSpanElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {
     const root = rootRef.current;
-    const orb = orbRef.current;
-    const gw = glowRef.current;
-    if (!root || !orb || !gw) return;
+    const canvas = canvasRef.current;
+    if (!root || !canvas) return;
 
-    const blobs = Array.from(orb.querySelectorAll("i"));
-    const cur = { ...ORB_PARAMS[stateRef.current] };
-    let ang = 0;
+    const ctx =
+      typeof canvas.getContext === "function"
+        ? (() => {
+            try {
+              return canvas.getContext("2d");
+            } catch {
+              return null;
+            }
+          })()
+        : null;
+
+    if (!ctx) {
+      root.dataset.canvas = "fallback";
+      return;
+    }
+    delete root.dataset.canvas;
+
+    const dpr = effectiveDprForSize(size);
+    const px = Math.round(size * dpr);
+    canvas.width = px;
+    canvas.height = px;
+
+    const dots = createLatticeDots(dotCountForSize(size));
+    const projected: ProjectedDot[] = dots.map(() => ({ x: 0, y: 0, z: 0, r: 1, a: 1, lum: 0.5 }));
+    const cur: OrbStateTarget = { ...ORB_TARGETS[stateRef.current] };
+
+    let rotY = 0;
+    let rotX = 0.22;
+    let ringSpin = 0;
     let last = 0;
     let raf = 0;
     let inView = true;
 
-    const draw = (t: number, dt: number) => {
-      const st = stateRef.current;
-      const tg = ORB_PARAMS[st];
-      const f = reduced ? 1 : 1 - Math.exp(-dt * 3);
-      cur.sp += (tg.sp - cur.sp) * f;
-      cur.br += (tg.br - cur.br) * f;
-      cur.pu += (tg.pu - cur.pu) * f;
-      cur.base += (tg.base - cur.base) * f;
-      cur.gl += (tg.gl - cur.gl) * f;
-      cur.rr += (tg.rr - cur.rr) * f;
-
-      ang += cur.sp * dt;
-      const breathe = reduced ? 0 : Math.sin(t * 1.7) * cur.br;
-      const env = Math.max(0, Math.sin(t * 9.4)) * (0.55 + 0.45 * Math.sin(t * 2.3 + 0.7));
-      const hum = Math.max(0, Math.sin(t * 6.1) * Math.sin(t * 1.9));
-      const pulse = reduced ? 0 : cur.pu * (st === "listen" ? hum : env);
-      const s = cur.base + breathe + pulse;
-
-      orb.style.transform = `scale(${s.toFixed(4)})`;
-      gw.style.opacity = Math.min(1, cur.gl + pulse * 2.4).toFixed(3);
-      gw.style.transform = `scale(${(s + pulse * 1.6 + breathe).toFixed(4)})`;
-
-      blobs.forEach((el, i) => {
-        const a = ang * (1 + i * 0.22) + (i * Math.PI) / 2;
-        const r = cur.rr + (reduced ? 0 : Math.sin(t * 0.9 + i * 1.4) * 2.2);
-        const sc = reduced ? 1 : 1 + 0.16 * Math.sin(t * 1.3 + i * 1.7);
-        el.style.transform = `translate(${(Math.cos(a) * r).toFixed(2)}px,${(Math.sin(a) * r).toFixed(2)}px) scale(${sc.toFixed(3)})`;
+    const paintStatic = () => {
+      const staticCur: OrbStateTarget = { ...ORB_TARGETS[stateRef.current] };
+      renderOrbCanvasFrame({
+        ctx,
+        size,
+        dpr,
+        dots,
+        projected,
+        cur: staticCur,
+        rotY: 0.35,
+        rotX: 0.22,
+        ringSpin: 0.5,
+        t: 0.9,
+        light: lightRef.current,
+        reduced: true,
+        audioLevel: audioRef.current,
       });
     };
 
     if (reduced || typeof window.requestAnimationFrame !== "function") {
-      draw(0, 1);
-      return;
+      paintStatic();
+      const themeObs =
+        typeof MutationObserver === "function"
+          ? new MutationObserver(() => {
+              lightRef.current = isLightDocument();
+              paintStatic();
+            })
+          : null;
+      themeObs?.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+      return () => themeObs?.disconnect();
     }
 
     const stopLoop = () => {
@@ -106,7 +535,41 @@ export function LucianVoiceOrb({
       if (!inView || document.visibilityState === "hidden") return;
       const dt = last ? Math.min(0.05, (now - last) / 1000) : 0.016;
       last = now;
-      draw(now / 1000, dt);
+      const t = now / 1000;
+
+      const tg = ORB_TARGETS[stateRef.current];
+      const f = 1 - Math.exp(-dt * 4.8);
+      cur.spinY = lerp(cur.spinY, tg.spinY, f);
+      cur.spinX = lerp(cur.spinX, tg.spinX, f);
+      cur.breathAmp = lerp(cur.breathAmp, tg.breathAmp, f);
+      cur.listenAmp = lerp(cur.listenAmp, tg.listenAmp, f);
+      cur.speakAmp = lerp(cur.speakAmp, tg.speakAmp, f);
+      cur.ringMix = lerp(cur.ringMix, tg.ringMix, f);
+      cur.radiusScale = lerp(cur.radiusScale, tg.radiusScale, f);
+      cur.dotScale = lerp(cur.dotScale, tg.dotScale, f);
+      cur.brightness = lerp(cur.brightness, tg.brightness, f);
+      cur.auraAlpha = lerp(cur.auraAlpha, tg.auraAlpha, f);
+
+      rotY += cur.spinY * dt;
+      rotX = 0.22 + Math.sin(t * 0.42) * cur.spinX;
+      ringSpin += cur.spinY * dt * 0.92;
+
+      renderOrbCanvasFrame({
+        ctx,
+        size,
+        dpr,
+        dots,
+        projected,
+        cur,
+        rotY,
+        rotX,
+        ringSpin,
+        t,
+        light: lightRef.current,
+        reduced: false,
+        audioLevel: audioRef.current,
+      });
+
       raf = window.requestAnimationFrame(frame);
     };
 
@@ -120,6 +583,14 @@ export function LucianVoiceOrb({
 
     const onVisibilityChange = () => syncLoop();
     document.addEventListener("visibilitychange", onVisibilityChange);
+
+    const themeObs =
+      typeof MutationObserver === "function"
+        ? new MutationObserver(() => {
+            lightRef.current = isLightDocument();
+          })
+        : null;
+    themeObs?.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 
     let io: IntersectionObserver | null = null;
     if (typeof IntersectionObserver === "function") {
@@ -136,52 +607,74 @@ export function LucianVoiceOrb({
     return () => {
       stopLoop();
       document.removeEventListener("visibilitychange", onVisibilityChange);
+      themeObs?.disconnect();
       io?.disconnect();
     };
-  }, [reduced]);
+  }, [reduced, size]);
 
+  // Repaint crisp static frame under reduced-motion when `state` changes
   useEffect(() => {
-    const orb = orbRef.current;
-    if (!orb || reduced || typeof orb.animate !== "function") return;
-    orb.animate([{ filter: "brightness(1.22)" }, { filter: "brightness(1)" }], {
-      duration: 240,
-      easing: "ease-out",
+    if (!reduced) return;
+    const canvas = canvasRef.current;
+    if (!canvas || typeof canvas.getContext !== "function") return;
+    let ctx: CanvasRenderingContext2D | null = null;
+    try {
+      ctx = canvas.getContext("2d");
+    } catch {
+      ctx = null;
+    }
+    if (!ctx) return;
+    const dpr = effectiveDprForSize(size);
+    const dots = createLatticeDots(dotCountForSize(size));
+    const projected: ProjectedDot[] = dots.map(() => ({ x: 0, y: 0, z: 0, r: 1, a: 1, lum: 0.5 }));
+    renderOrbCanvasFrame({
+      ctx,
+      size,
+      dpr,
+      dots,
+      projected,
+      cur: { ...ORB_TARGETS[state] },
+      rotY: 0.35,
+      rotX: 0.22,
+      ringSpin: 0.5,
+      t: 0.9,
+      light: isLightDocument(),
+      reduced: true,
+      audioLevel: audioRef.current,
     });
-  }, [reduced, state]);
+  }, [reduced, size, state]);
 
-  const statusText = label ?? STATE_LABELS[state];
+  const statusText =
+    label ?? (layout === "centered" ? CENTERED_DEFAULT_LABELS[state] : STATE_LABELS[state]);
 
   return (
     <div
       ref={rootRef}
-      className="ux u458"
+      className={`ux u458 ${layout === "centered" ? "is-centered" : ""}`}
       data-s={state}
+      data-state={state}
+      data-layout={layout}
       data-testid="lucian-voice-orb"
-      style={{ "--u458-size": `${size}px` } as React.CSSProperties}
+      style={{ "--u458-size": `${size}px` } as CSSProperties}
     >
       <button
         type="button"
         className="u458-b"
-        aria-label="Voice assistant status"
+        aria-label={ariaLabel ?? "Voice assistant status"}
         aria-describedby={statusId}
         onClick={onClick}
       >
-        <span ref={glowRef} className="u458-gw" aria-hidden="true" />
-        <span className="u458-rp" aria-hidden="true">
-          <i />
-          <i />
-          <i />
-        </span>
-        <span ref={orbRef} className="u458-o" aria-hidden="true">
-          <i />
-          <i />
-          <i />
-          <i />
-          <b />
-        </span>
+        <canvas
+          ref={canvasRef}
+          className="u458-canvas"
+          width={size * 2}
+          height={size * 2}
+          aria-hidden="true"
+        />
+        <span className="u458-fallback" aria-hidden="true" />
       </button>
       <div className="u458-copy">
-        <p id={statusId} className="u458-st" role="status">
+        <p id={statusId} className="u458-st" role="status" aria-live="polite">
           {statusText}
         </p>
         {sublabel && <span className="u458-sub">{sublabel}</span>}
