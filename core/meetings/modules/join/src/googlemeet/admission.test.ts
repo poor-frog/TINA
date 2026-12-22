@@ -38,6 +38,7 @@
 
 // Namespace import on purpose: this file must also RUN against the pre-#840
 // module (which has no CAPTCHA_SOLVE_GRACE_MS) to demonstrate red→green.
+import { JSDOM } from 'jsdom';
 import * as admission from './admission';
 import { AdmissionError } from '../shared/admission';
 import { resetEscalation } from '../shared/escalation';
@@ -47,6 +48,8 @@ const {
   checkForGoogleAdmissionIndicators,
   hasConsentPrompt,
   waitForGoogleMeetingAdmission,
+  probeGoogleAdmissionDom,
+  getAdmissionProbeSpec,
 } = admission;
 const GRACE_MS: number = (admission as any).CAPTCHA_SOLVE_GRACE_MS ?? 120_000;
 
@@ -407,6 +410,153 @@ async function outcomeOf(run: Promise<unknown>, watchdogMs = 10_000): Promise<st
       ok && mouseMoves === 0 && waitingChecks === 0,
       true,
       `ok=${ok} mouseMoves=${mouseMoves} waitingChecks=${waitingChecks}`,
+    );
+  }
+
+  console.log('\n=== Single page.evaluate() DOM probe (jsdom parity + IPC count) ===');
+  {
+    const runInJsdom = (html: string, rectFor?: (el: Element) => { width: number; height: number } | null) => {
+      const dom = new JSDOM(`<!doctype html><html><body>${html}</body></html>`);
+      const prevDoc = (globalThis as any).document;
+      const prevNF = (globalThis as any).NodeFilter;
+      // Stub layout boxes in jsdom (hidden/display:none nodes still get filtered by style/[hidden]).
+      dom.window.Element.prototype.getClientRects = function () {
+        const box = rectFor ? rectFor(this) : { width: 100, height: 24 };
+        if (!box || (box.width === 0 && box.height === 0)) return [] as any;
+        return [box] as any;
+      };
+      dom.window.Element.prototype.getBoundingClientRect = function () {
+        const box = rectFor ? rectFor(this) : { width: 100, height: 24 };
+        return (box ?? { width: 0, height: 0 }) as DOMRect;
+      };
+      (globalThis as any).document = dom.window.document;
+      (globalThis as any).NodeFilter = dom.window.NodeFilter;
+      try {
+        return probeGoogleAdmissionDom(getAdmissionProbeSpec());
+      } finally {
+        (globalThis as any).document = prevDoc;
+        (globalThis as any).NodeFilter = prevNF;
+        dom.window.close();
+      }
+    };
+
+    const lobbySnap = runInJsdom(
+      `<div data-participant-id="self" aria-label="Backgrounds and effects"></div>
+       <p>Asking to be let in</p>
+       <button>Return to home screen</button>
+       <script>{"msg":"denied your request"}</script>`,
+    );
+    await check(
+      'jsdom probe: lobby sees waitingRoom, excludes effects phantom, and ignores <script> denial copy',
+      lobbySnap.waitingRoom === true
+        && lobbySnap.realParticipantTiles === 0
+        && lobbySnap.explicitDenialSelector === null
+        && lobbySnap.ambiguousRejectionSelector === null,
+      true,
+      JSON.stringify(lobbySnap),
+    );
+
+    const hiddenLobbySnap = runInJsdom(
+      `<p style="display:none">Asking to be let in</p>
+       <div data-participant-id="p1" aria-label="Quang Thanh"></div>`,
+    );
+    await check(
+      'jsdom probe: display:none lobby text does not suppress real participant admission',
+      hiddenLobbySnap.waitingRoom === false && hiddenLobbySnap.realParticipantTiles === 1,
+      true,
+      JSON.stringify(hiddenLobbySnap),
+    );
+
+    const consentSnap = runInJsdom(
+      `<div role="dialog">Gemini wants to take notes for me</div>
+       <div data-participant-id="p1" aria-label="Quang Thanh"></div>`,
+    );
+    await check(
+      'jsdom probe: Gemini consent dialog is detected alongside real participant tiles',
+      consentSnap.consentPrompt === true && consentSnap.realParticipantTiles === 1,
+      true,
+      JSON.stringify(consentSnap),
+    );
+
+    const denialSnap = runInJsdom(
+      `<p>Asking to be let in</p>
+       <p>Someone in the call denied your request to join</p>
+       <button>Try again</button>`,
+    );
+    await check(
+      'jsdom probe: explicit denial wins over ambiguous "Try again" and waiting-room copy',
+      denialSnap.explicitDenialSelector !== null && denialSnap.ambiguousRejectionSelector === null,
+      true,
+      JSON.stringify(denialSnap),
+    );
+
+    const captchaSnap = runInJsdom(
+      `<button>Try again</button>
+       <iframe src="https://www.google.com/recaptcha/enterprise/bframe"></iframe>`,
+      el => el.tagName === 'IFRAME' ? { width: 400, height: 580 } : { width: 80, height: 32 },
+    );
+    await check(
+      'jsdom probe: live challenge-sized reCAPTCHA iframe is flagged with ambiguous rejection',
+      captchaSnap.ambiguousRejectionSelector !== null && captchaSnap.hasVisibleRecaptcha === true,
+      true,
+      JSON.stringify(captchaSnap),
+    );
+
+    // Waiting-room → admitted transition executes in 1 evaluate() call on the transition tick
+    // with zero locator() calls and zero mouse.move() calls.
+    resetEscalation();
+    let evalCalls = 0;
+    let pollLocatorCalls = 0;
+    let pollMouseMoves = 0;
+    let inPolling = false;
+    const states = [
+      {
+        joinRefused: false, explicitDenialSelector: null, ambiguousRejectionSelector: null,
+        waitingRoom: true, consentPrompt: false, hasVisibleRecaptcha: false,
+        realParticipantTiles: 0, selfNameCount: 0, askToJoinVisible: false,
+      },
+      {
+        joinRefused: false, explicitDenialSelector: null, ambiguousRejectionSelector: null,
+        waitingRoom: false, consentPrompt: false, hasVisibleRecaptcha: false,
+        realParticipantTiles: 1, selfNameCount: 0, askToJoinVisible: false,
+      },
+    ];
+    const evalPage = mockPage(['text=Asking to be let in']);
+    evalPage.evaluate = async () => {
+      inPolling = true;
+      return states[Math.min(evalCalls++, states.length - 1)];
+    };
+    const origEvalLocator = evalPage.locator.bind(evalPage);
+    evalPage.locator = (sel: string) => {
+      if (inPolling) pollLocatorCalls++;
+      return origEvalLocator(sel);
+    };
+    evalPage.mouse = { move: async () => { if (inPolling) pollMouseMoves++; } };
+    const evalAdmitted = await waitForGoogleMeetingAdmission(evalPage, 20_000, {} as any);
+    await check(
+      'waiting-room poll admits via single evaluate() per tick (0 locator / 0 mouse.move during poll)',
+      evalAdmitted && evalCalls === 2 && pollLocatorCalls === 0 && pollMouseMoves === 0,
+      true,
+      `admitted=${evalAdmitted} evalCalls=${evalCalls} locators=${pollLocatorCalls} mouseMoves=${pollMouseMoves}`,
+    );
+
+    // Mid-navigation evaluate() error gracefully falls back to locator path instead of aborting.
+    resetEscalation();
+    const fallbackPage = mockPage(['text=Asking to be let in']);
+    let threwOnce = false;
+    fallbackPage.evaluate = async () => {
+      threwOnce = true;
+      throw new Error('Execution context was destroyed');
+    };
+    fallbackPage.waitForTimeout = async () => {
+      fallbackPage.locator = mockPage([], false, ['John Doe']).locator;
+    };
+    const fallbackAdmitted = await waitForGoogleMeetingAdmission(fallbackPage, 20_000, {} as any);
+    await check(
+      'evaluate() context destruction falls back cleanly to locator path',
+      fallbackAdmitted && threwOnce,
+      true,
+      `admitted=${fallbackAdmitted} threwOnce=${threwOnce}`,
     );
   }
 

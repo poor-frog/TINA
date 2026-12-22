@@ -6,14 +6,20 @@ import {
   googleInitialAdmissionIndicators,
   googleWaitingRoomIndicators,
   googleRejectionIndicators,
-  googleConsentPromptIndicators
+  googleConsentPromptIndicators,
+  googleJoinRefusedIndicators
 } from "./selectors";
 
 // AdmissionError + AdmissionOutcome moved to ../shared/admission so every platform (jitsi/zoom/
 // teams) throws the SAME typed error the JoinDriver maps, without one platform depending on another.
 import { AdmissionError } from "../shared/admission";
 import { isGoogleMeetProductRedirect } from "./join";
-import { checkForGoogleJoinRefused, throwIfGoogleJoinRefused } from "./refusal";
+import {
+  checkForGoogleJoinRefused,
+  getRecordedGoogleJoinRefusal,
+  GoogleJoinRefusedError,
+  throwIfGoogleJoinRefused,
+} from "./refusal";
 
 // A LIVE reCAPTCHA challenge is a VISIBLE, challenge-sized `iframe[src*="recaptcha"]` —
 // the "I'm not a robot" anchor or the opened bframe. Frame-URL presence is NOT a
@@ -26,6 +32,318 @@ const CAPTCHA_MIN_WIDTH = 120;
 const CAPTCHA_MIN_HEIGHT = 40;
 const JOIN_CTA_CONFIRMATION_MS = 10_000;
 const ASK_TO_JOIN = 'button:enabled:has-text("Ask to join")';
+
+/** Compiled selector descriptor evaluated inside browser context via a single page.evaluate(). */
+export interface SelectorProbe {
+  selector: string;
+  kind: "exact" | "sub" | "has_text" | "css";
+  css?: string;
+  text?: string;
+  lower?: string;
+}
+
+export interface AdmissionProbeSpec {
+  joinRefused: SelectorProbe[];
+  explicitDenials: SelectorProbe[];
+  ambiguousRejections: SelectorProbe[];
+  waitingRoom: SelectorProbe[];
+  consentPrompt: SelectorProbe[];
+  askToJoin: SelectorProbe;
+  captchaMinWidth: number;
+  captchaMinHeight: number;
+}
+
+export interface AdmissionDomSnapshot {
+  joinRefused: boolean;
+  explicitDenialSelector: string | null;
+  ambiguousRejectionSelector: string | null;
+  waitingRoom: boolean;
+  consentPrompt: boolean;
+  hasVisibleRecaptcha: boolean;
+  realParticipantTiles: number;
+  selfNameCount: number;
+  askToJoinVisible: boolean;
+}
+
+function compileSelectorProbe(selector: string): SelectorProbe {
+  if (selector.startsWith('text="') && selector.endsWith('"')) {
+    const text = selector.slice(6, -1).replace(/\s+/g, " ").trim();
+    return { selector, kind: "exact", text, lower: text.toLowerCase() };
+  }
+  if (selector.startsWith("text=")) {
+    const text = selector.slice(5).replace(/\s+/g, " ").trim();
+    return { selector, kind: "sub", text, lower: text.toLowerCase() };
+  }
+  const hasText = /^(.*):has-text\("((?:\\.|[^"\\])*)"\)$/.exec(selector);
+  if (hasText) {
+    const css = hasText[1].trim() || "*";
+    const text = hasText[2].replace(/\\"/g, '"').replace(/\s+/g, " ").trim();
+    return { selector, kind: "has_text", css, text, lower: text.toLowerCase() };
+  }
+  return { selector, kind: "css", css: selector };
+}
+
+/**
+ * Self-contained browser-context probe executed in ONE page.evaluate() round-trip per poll tick
+ * (replaces ~48–60 sequential/parallel Playwright locator IPC calls during lobby polling and
+ * waiting-room → admitted transitions). Closures over module scope are forbidden because Playwright
+ * serializes this function's source into Chromium (and unit tests execute it directly in jsdom).
+ */
+export function probeGoogleAdmissionDom(spec: AdmissionProbeSpec): AdmissionDomSnapshot {
+  const root = document.body;
+  const norm = (value: string | null | undefined): string =>
+    (value || "").replace(/\s+/g, " ").trim();
+
+  const isElVisible = (el: Element | null): boolean => {
+    if (!el || !el.isConnected) return false;
+    if (el.closest("[hidden]")) return false;
+    const anyEl = el as HTMLElement & { checkVisibility?: (opts?: Record<string, boolean>) => boolean };
+    if (typeof anyEl.checkVisibility === "function") {
+      try {
+        if (!anyEl.checkVisibility({ checkVisibilityCSS: true })) return false;
+      } catch { /* fall through to computed style + rect check */ }
+    }
+    const view = el.ownerDocument?.defaultView;
+    const style = view?.getComputedStyle?.(el);
+    if (style && (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse")) {
+      return false;
+    }
+    if (typeof el.getClientRects === "function" && el.getClientRects().length === 0) {
+      if (typeof el.getBoundingClientRect === "function") {
+        const rect = el.getBoundingClientRect();
+        if (rect.width === 0 && rect.height === 0) return false;
+      } else {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  // Use innerText when available (skips <script>/<style>/display:none without walking them).
+  // Fall back to textContent for minimal DOM engines (e.g. jsdom where innerText may be undefined).
+  let bodyText = "";
+  if (root) {
+    const rawInner = (root as HTMLElement).innerText;
+    bodyText = norm(typeof rawInner === "string" ? rawInner : root.textContent || "");
+  }
+  const bodyLower = bodyText.toLowerCase();
+
+  let cachedTextNodes: { lower: string; raw: string; el: Element }[] | null = null;
+  const getVisibleTextNodes = (): { lower: string; raw: string; el: Element }[] => {
+    if (cachedTextNodes !== null) return cachedTextNodes;
+    cachedTextNodes = [];
+    if (!root || typeof document.createTreeWalker !== "function") return cachedTextNodes;
+    const showText = typeof NodeFilter !== "undefined" ? NodeFilter.SHOW_TEXT : 4;
+    const walker = document.createTreeWalker(root, showText);
+    let node: Node | null;
+    while ((node = walker.nextNode())) {
+      const parent = node.parentElement;
+      if (!parent) continue;
+      const tag = parent.tagName;
+      if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT") continue;
+      const raw = norm(node.nodeValue);
+      if (!raw || !isElVisible(parent)) continue;
+      cachedTextNodes.push({ raw, lower: raw.toLowerCase(), el: parent });
+    }
+    return cachedTextNodes;
+  };
+
+  const matchesProbe = (probe: SelectorProbe): boolean => {
+    if (!root) return false;
+    if (probe.kind === "css") {
+      try {
+        const els = document.querySelectorAll(probe.css!);
+        for (let i = 0; i < els.length; i++) {
+          if (isElVisible(els[i])) return true;
+        }
+      } catch { /* ignore invalid selector */ }
+      return false;
+    }
+    if (probe.kind === "has_text") {
+      if (!bodyLower.includes(probe.lower!)) return false;
+      try {
+        const els = document.querySelectorAll(probe.css!);
+        for (let i = 0; i < els.length; i++) {
+          const el = els[i];
+          if (!isElVisible(el)) continue;
+          if (norm(el.textContent).toLowerCase().includes(probe.lower!)) return true;
+        }
+      } catch { /* ignore invalid selector */ }
+      return false;
+    }
+    if (!bodyLower.includes(probe.lower!)) return false;
+    const nodes = getVisibleTextNodes();
+    if (probe.kind === "exact") {
+      for (let i = 0; i < nodes.length; i++) {
+        if (nodes[i].raw === probe.text) return true;
+      }
+      // Handle phrases split across sibling inline spans inside a small container.
+      const containers = document.querySelectorAll("span,div,p,h1,h2,h3,button,a,li,[role='status'],[role='alert']");
+      for (let i = 0; i < containers.length; i++) {
+        const el = containers[i];
+        if (el.children.length > 3 || !isElVisible(el)) continue;
+        if (norm(el.textContent) === probe.text) return true;
+      }
+      return false;
+    }
+    for (let i = 0; i < nodes.length; i++) {
+      if (nodes[i].lower.includes(probe.lower!)) return true;
+    }
+    // Fallback for unquoted substring split across inline elements (e.g. <span>You'll <b>join</b></span>).
+    const containers = document.querySelectorAll("span,div,p,h1,h2,h3,button,a,li,[role='status'],[role='alert']");
+    for (let i = 0; i < containers.length; i++) {
+      const el = containers[i];
+      if (el.children.length > 4 || !isElVisible(el)) continue;
+      if (norm(el.textContent).toLowerCase().includes(probe.lower!)) return true;
+    }
+    return false;
+  };
+
+  const firstMatch = (probes: SelectorProbe[]): string | null => {
+    for (let i = 0; i < probes.length; i++) {
+      if (matchesProbe(probes[i])) return probes[i].selector;
+    }
+    return null;
+  };
+
+  const explicitDenialSelector = firstMatch(spec.explicitDenials);
+  const ambiguousRejectionSelector = explicitDenialSelector
+    ? null
+    : firstMatch(spec.ambiguousRejections);
+
+  let hasVisibleRecaptcha = false;
+  if (ambiguousRejectionSelector) {
+    const iframes = document.querySelectorAll('iframe[src*="recaptcha"]');
+    for (let i = 0; i < iframes.length; i++) {
+      const el = iframes[i];
+      if (!isElVisible(el)) continue;
+      if (typeof el.getBoundingClientRect !== "function") {
+        hasVisibleRecaptcha = true;
+        break;
+      }
+      const rect = el.getBoundingClientRect();
+      if (rect.width >= spec.captchaMinWidth && rect.height >= spec.captchaMinHeight) {
+        hasVisibleRecaptcha = true;
+        break;
+      }
+    }
+  }
+
+  const effectsTileRe = /visual_effects|backgrounds and effects/i;
+  let realParticipantTiles = 0;
+  const tiles = document.querySelectorAll("[data-participant-id]");
+  for (let i = 0; i < tiles.length; i++) {
+    const tile = tiles[i];
+    const label = tile.getAttribute("aria-label") || (tile.textContent || "").trim();
+    if (label && !effectsTileRe.test(label)) realParticipantTiles += 1;
+  }
+
+  const selfNameCount = document.querySelectorAll("[data-self-name]").length;
+  const joinRefused = firstMatch(spec.joinRefused) !== null;
+  const waitingRoom = !joinRefused && firstMatch(spec.waitingRoom) !== null;
+  const consentPrompt = firstMatch(spec.consentPrompt) !== null;
+  const askToJoinVisible = !waitingRoom && !realParticipantTiles && !selfNameCount && matchesProbe(spec.askToJoin);
+
+  return {
+    joinRefused,
+    explicitDenialSelector,
+    ambiguousRejectionSelector,
+    waitingRoom,
+    consentPrompt,
+    hasVisibleRecaptcha,
+    realParticipantTiles,
+    selfNameCount,
+    askToJoinVisible,
+  };
+}
+
+let cachedAdmissionProbeSpec: AdmissionProbeSpec | null = null;
+export function getAdmissionProbeSpec(): AdmissionProbeSpec {
+  if (!cachedAdmissionProbeSpec) {
+    cachedAdmissionProbeSpec = {
+      joinRefused: googleJoinRefusedIndicators.map(compileSelectorProbe),
+      explicitDenials: googleRejectionIndicators.filter(isExplicitDenialIndicator).map(compileSelectorProbe),
+      ambiguousRejections: googleRejectionIndicators.filter(s => !isExplicitDenialIndicator(s)).map(compileSelectorProbe),
+      waitingRoom: googleWaitingRoomIndicators.map(compileSelectorProbe),
+      consentPrompt: googleConsentPromptIndicators.map(compileSelectorProbe),
+      askToJoin: compileSelectorProbe(ASK_TO_JOIN),
+      captchaMinWidth: CAPTCHA_MIN_WIDTH,
+      captchaMinHeight: CAPTCHA_MIN_HEIGHT,
+    };
+  }
+  return cachedAdmissionProbeSpec;
+}
+
+async function readAdmissionSnapshot(page: Page): Promise<AdmissionDomSnapshot | null> {
+  if (typeof (page as any)?.evaluate !== "function") return null;
+  try {
+    return await page.evaluate(probeGoogleAdmissionDom, getAdmissionProbeSpec());
+  } catch {
+    return null;
+  }
+}
+
+function handleRejectionFromSnapshot(
+  page: Page,
+  snap: AdmissionDomSnapshot,
+  context: string,
+  now: number = Date.now(),
+): void {
+  const evidence: string[] = [];
+  const recorded = getRecordedGoogleJoinRefusal(page);
+  if (recorded) evidence.push(recorded);
+  if (snap.joinRefused) evidence.push("Meet showed ‘You can't join this video call’");
+  if (evidence.length) {
+    const joined = evidence.join("; ");
+    log(`Google Meet refused the join (${joined}, ${context})`);
+    throw new GoogleJoinRefusedError(joined);
+  }
+  if (isGoogleMeetProductRedirect(page.url())) {
+    throw new AdmissionError("join_failure", "Google Meet navigation failed: redirected to workspace.google.com/products/meet; the bot is no longer requesting admission. Verify the meeting link and Google Meet access.");
+  }
+  if (snap.explicitDenialSelector) {
+    captchaSuppressionSince.delete(page as unknown as object);
+    log(`🚨 Google Meet admission rejection detected: explicit host denial "${snap.explicitDenialSelector}" (wins over any reCAPTCHA element on the page)`);
+    log(`🚨 Bot admission concluded terminal for the Google Meet meeting (host_denial, ${context})`);
+    throw new AdmissionError("denial", REJECTION_MESSAGE.host_denial);
+  }
+  if (snap.ambiguousRejectionSelector) {
+    const selector = snap.ambiguousRejectionSelector;
+    const hasRecaptchaFrame = page.frames().some(f => (f.url() || "").includes("/recaptcha/"));
+    if (hasRecaptchaFrame && snap.hasVisibleRecaptcha) {
+      const since = captchaSuppressionSince.get(page as unknown as object) ?? now;
+      captchaSuppressionSince.set(page as unknown as object, since);
+      const waited = now - since;
+      if (waited < CAPTCHA_SOLVE_GRACE_MS) {
+        log(`🤖 Live reCAPTCHA challenge alongside ambiguous indicator "${selector}" — treating as bot-detection, NOT admin rejection. Staying for manual/agent solve (${Math.round(waited / 1000)}s/${Math.round(CAPTCHA_SOLVE_GRACE_MS / 1000)}s).`);
+        return;
+      }
+      captchaSuppressionSince.delete(page as unknown as object);
+      log(`⏱️ reCAPTCHA stay-for-solve bound exceeded (${Math.round(waited / 1000)}s > ${Math.round(CAPTCHA_SOLVE_GRACE_MS / 1000)}s) with "${selector}" still on screen — concluding terminal instead of polling forever.`);
+      log(`🚨 Bot admission concluded terminal for the Google Meet meeting (captcha_unsolved, ${context})`);
+      throw new AdmissionError("join_failure", REJECTION_MESSAGE.captcha_unsolved);
+    }
+    captchaSuppressionSince.delete(page as unknown as object);
+    log(`🚫 Google Meet showed a generic error/block indicator "${selector}"; this is not a host denial`);
+    log(`🚨 Bot admission concluded terminal for the Google Meet meeting (blocked, ${context})`);
+    throw new AdmissionError("join_failure", REJECTION_MESSAGE.blocked);
+  }
+  captchaSuppressionSince.delete(page as unknown as object);
+}
+
+function admissionFromSnapshot(snap: AdmissionDomSnapshot): boolean | null {
+  if (snap.waitingRoom || snap.consentPrompt) return false;
+  if (snap.realParticipantTiles > 0) {
+    log(`✅ Admitted: ${snap.realParticipantTiles} real participant tile(s) present (effects phantom excluded)`);
+    return true;
+  }
+  if (snap.selfNameCount > 0) {
+    log(`✅ Found Google Meet admission indicator (DOM presence, auto-hide-proof): [data-self-name]`);
+    return true;
+  }
+  return null;
+}
+
 export async function hasRecaptchaChallenge(page: Page): Promise<boolean> {
   try {
     const frames = page.frames().filter(f => (f.url() || "").includes("/recaptcha/"));
@@ -427,28 +745,54 @@ export async function waitForGoogleMeetingAdmission(
       const effectiveTimeout = () => timeout + getEscalationExtensionMs();
 
       while (Date.now() - startTime < effectiveTimeout()) {
-        // Host denial can leave stale waiting-room text in the DOM. Check the
-        // terminal rejection state before treating the page as still waiting.
-        await throwIfGoogleAdmissionRejected(page, "waiting-room polling");
-
-        // Check if we're still in waiting room using visibility
-        const stillWaiting = await checkForWaitingRoomIndicators(page);
-
-        if (!stillWaiting) {
-          log("Google Meet waiting room indicator disappeared - checking if bot was admitted or rejected...");
-          unknownStateDuration += checkInterval;
-
-          // Waiting room was just confirmed absent — skip the duplicate check.
-          const admissionFound = await checkForGoogleAdmissionIndicators(page, { skipWaitingRoomCheck: true });
-
-          if (admissionFound) {
-            log(`✅ Bot was admitted to the Google Meet meeting: meeting controls confirmed`);
-            return true;
+        // Fast path: evaluate rejection, waiting-room, consent, and structural admission
+        // signals in ONE browser-context round-trip (~5ms vs ~300ms+ of locator IPC).
+        const snap = await readAdmissionSnapshot(page);
+        if (snap) {
+          handleRejectionFromSnapshot(page, snap, "waiting-room polling");
+          if (snap.waitingRoom) {
+            unknownStateDuration = 0;
+          } else {
+            log("Google Meet waiting room indicator disappeared - checking if bot was admitted or rejected...");
+            unknownStateDuration += checkInterval;
+            const fastAdmitted = admissionFromSnapshot(snap);
+            if (fastAdmitted === true) {
+              log(`✅ Bot was admitted to the Google Meet meeting: meeting controls confirmed`);
+              return true;
+            }
+            if (fastAdmitted === null) {
+              // Structural tiles not mounted yet — still probe auto-hiding toolbar buttons once.
+              const admissionFound = await checkForGoogleAdmissionIndicators(page, { skipWaitingRoomCheck: true });
+              if (admissionFound) {
+                log(`✅ Bot was admitted to the Google Meet meeting: meeting controls confirmed`);
+                return true;
+              }
+            }
           }
-
-          // Keep waiting if neither admitted nor rejected
         } else {
-          unknownStateDuration = 0;
+          // Host denial can leave stale waiting-room text in the DOM. Check the
+          // terminal rejection state before treating the page as still waiting.
+          await throwIfGoogleAdmissionRejected(page, "waiting-room polling");
+
+          // Check if we're still in waiting room using visibility
+          const stillWaiting = await checkForWaitingRoomIndicators(page);
+
+          if (!stillWaiting) {
+            log("Google Meet waiting room indicator disappeared - checking if bot was admitted or rejected...");
+            unknownStateDuration += checkInterval;
+
+            // Waiting room was just confirmed absent — skip the duplicate check.
+            const admissionFound = await checkForGoogleAdmissionIndicators(page, { skipWaitingRoomCheck: true });
+
+            if (admissionFound) {
+              log(`✅ Bot was admitted to the Google Meet meeting: meeting controls confirmed`);
+              return true;
+            }
+
+            // Keep waiting if neither admitted nor rejected
+          } else {
+            unknownStateDuration = 0;
+          }
         }
 
         // Escalation check
@@ -489,37 +833,81 @@ export async function waitForGoogleMeetingAdmission(
         // reproduces a block (datacenter egress arm) before it can drive `blocked` without
         // false positives.
 
-        // Rejection check first
-        await throwIfGoogleAdmissionRejected(page, "polling mode");
+        const snap = await readAdmissionSnapshot(page);
+        let askToJoinVisible = false;
+        let consentPending = false;
+        let hasLiveCaptcha = false;
 
-        // Admission indicators — if meeting controls are visible, bot is admitted
-        // regardless of any residual lobby-like elements in the DOM
-        const admissionFound = await checkForGoogleAdmissionIndicators(page);
-        if (admissionFound) {
-          log("✅ Bot admitted during polling window (meeting controls visible)");
-          return true;
-        }
+        if (snap) {
+          handleRejectionFromSnapshot(page, snap, "polling mode");
+          const fastAdmitted = admissionFromSnapshot(snap);
+          if (fastAdmitted === true) {
+            log("✅ Bot admitted during polling window (meeting controls visible)");
+            return true;
+          }
+          if (fastAdmitted === null) {
+            const admissionFound = await checkForGoogleAdmissionIndicators(page, { skipWaitingRoomCheck: true });
+            if (admissionFound) {
+              log("✅ Bot admitted during polling window (meeting controls visible)");
+              return true;
+            }
+          }
+          if (snap.waitingRoom) {
+            log("ℹ️ Waiting room appeared during polling. Switching to waiting-room monitoring...");
+            try {
+              await callAwaitingAdmissionCallback(botConfig);
+              log("Awaiting admission callback sent successfully (during polling)");
+            } catch (callbackError: any) {
+              log(`Warning: Failed to send awaiting admission callback: ${callbackError.message}. Continuing...`);
+            }
+            stillInWaitingRoom = true;
+            unknownStateDuration2 = 0;
+            break;
+          }
+          askToJoinVisible = snap.askToJoinVisible;
+          consentPending = snap.consentPrompt;
+          if (askToJoinVisible && !consentPending) {
+            hasLiveCaptcha = await hasRecaptchaChallenge(page);
+          }
+        } else {
+          // Rejection check first
+          await throwIfGoogleAdmissionRejected(page, "polling mode");
 
-        // If lobby appears later, switch to waiting-room handling by breaking
-        const lobbyVisible = await checkForWaitingRoomIndicators(page);
-        if (lobbyVisible) {
-          log("ℹ️ Waiting room appeared during polling. Switching to waiting-room monitoring...");
-
-          // --- Call awaiting admission callback when waiting room appears during polling ---
-          try {
-            await callAwaitingAdmissionCallback(botConfig);
-            log("Awaiting admission callback sent successfully (during polling)");
-          } catch (callbackError: any) {
-            log(`Warning: Failed to send awaiting admission callback: ${callbackError.message}. Continuing...`);
+          // Admission indicators — if meeting controls are visible, bot is admitted
+          // regardless of any residual lobby-like elements in the DOM
+          const admissionFound = await checkForGoogleAdmissionIndicators(page);
+          if (admissionFound) {
+            log("✅ Bot admitted during polling window (meeting controls visible)");
+            return true;
           }
 
-          stillInWaitingRoom = true;
-          unknownStateDuration2 = 0;
-          break;
+          // If lobby appears later, switch to waiting-room handling by breaking
+          const lobbyVisible = await checkForWaitingRoomIndicators(page);
+          if (lobbyVisible) {
+            log("ℹ️ Waiting room appeared during polling. Switching to waiting-room monitoring...");
+
+            // --- Call awaiting admission callback when waiting room appears during polling ---
+            try {
+              await callAwaitingAdmissionCallback(botConfig);
+              log("Awaiting admission callback sent successfully (during polling)");
+            } catch (callbackError: any) {
+              log(`Warning: Failed to send awaiting admission callback: ${callbackError.message}. Continuing...`);
+            }
+
+            stillInWaitingRoom = true;
+            unknownStateDuration2 = 0;
+            break;
+          }
+
+          askToJoinVisible = await page.locator(ASK_TO_JOIN).first().isVisible();
+          if (askToJoinVisible) {
+            consentPending = await hasConsentPrompt(page);
+            if (!consentPending) hasLiveCaptcha = await hasRecaptchaChallenge(page);
+          }
         }
 
         // An enabled join button still visible after the click is evidence that we never reached admission.
-        if (await page.locator(ASK_TO_JOIN).first().isVisible() && !await hasConsentPrompt(page) && !await hasRecaptchaChallenge(page)) {
+        if (askToJoinVisible && !consentPending && !hasLiveCaptcha) {
           joinCtaSince ??= Date.now();
           if (Date.now() - joinCtaSince >= JOIN_CTA_CONFIRMATION_MS) {
             throw new AdmissionError("join_failure", "Google Meet kept the join button visible after the click; no admission request was confirmed.");
@@ -553,12 +941,24 @@ export async function waitForGoogleMeetingAdmission(
         const checkInterval = 200;
         const startTime2 = Date.now();
         while (Date.now() - startTime2 < timeout) {
-          await throwIfGoogleAdmissionRejected(page, "late waiting-room polling");
+          const snap = await readAdmissionSnapshot(page);
+          if (snap) {
+            handleRejectionFromSnapshot(page, snap, "late waiting-room polling");
+            if (!snap.waitingRoom) {
+              const fastAdmitted = admissionFromSnapshot(snap);
+              if (fastAdmitted === true) return true;
+              if (fastAdmitted === null && await checkForGoogleAdmissionIndicators(page, { skipWaitingRoomCheck: true })) {
+                return true;
+              }
+            }
+          } else {
+            await throwIfGoogleAdmissionRejected(page, "late waiting-room polling");
 
-          const stillWaiting = await checkForWaitingRoomIndicators(page);
-          if (!stillWaiting) {
-            const admissionFound2 = await checkForGoogleAdmissionIndicators(page, { skipWaitingRoomCheck: true });
-            if (admissionFound2) return true;
+            const stillWaiting = await checkForWaitingRoomIndicators(page);
+            if (!stillWaiting) {
+              const admissionFound2 = await checkForGoogleAdmissionIndicators(page, { skipWaitingRoomCheck: true });
+              if (admissionFound2) return true;
+            }
           }
           await page.waitForTimeout(checkInterval);
         }

@@ -31,6 +31,11 @@ export function resetGoogleJoinRefusal(page: Page): void {
   refusedCall.delete(page as unknown as object);
 }
 
+/** Synchronous lookup of any HTTP 403 refusal captured on the page's network listener. */
+export function getRecordedGoogleJoinRefusal(page: Page): string | null {
+  return refusedCall.get(page as unknown as object) ?? null;
+}
+
 export async function checkForGoogleJoinRefused(page: Page): Promise<string | null> {
   const evidence: string[] = [];
   const call = refusedCall.get(page as unknown as object);
