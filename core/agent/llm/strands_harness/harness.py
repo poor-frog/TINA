@@ -108,6 +108,7 @@ from llm.strands_harness.telemetry import (
     configure_strands_telemetry,
     force_flush_strands_telemetry,
 )
+from llm.strands_harness.todos import TODO_WRITE_TOOL_NAME, build_todos_plugin
 from llm.strands_harness.tools import build_builtin_strands_tools
 from llm.unified.harness import _redact_steps, _validate_structured_reply
 from llm.unified.history import (
@@ -798,6 +799,13 @@ class StrandsWorkspaceHarness:
                 if not voice_sandbox
                 else None
             )
+            todos_plugin, todos_mode = build_todos_plugin(
+                voice_sandbox=voice_sandbox,
+                structured_output=(output_schema is not None),
+                has_tools=bool(agent_tools),
+                secrets_provider=lambda: gov.all_secrets,
+                is_tainted=lambda: bool(effective_initial_taint or gov.external_taint),
+            )
             hybrid_executor = TinaHybridToolExecutor(
                 gated_servers=gated_set,
                 external_tools=gov.external_tools,
@@ -838,6 +846,7 @@ class StrandsWorkspaceHarness:
                     "tina.archive_tier": archive_tier,
                     "tina.memory_mode": memory_mode,
                     "tina.background_tasks": bg_mode,
+                    "tina.todos_mode": todos_mode,
                     "tina.hitl_mode": "strands_interventions" if mcp_intervention is not None else "off",
                     "session.id": sid or "ephemeral",
                 },
@@ -848,6 +857,8 @@ class StrandsWorkspaceHarness:
                 agent_kwargs["memory_manager"] = memory_manager
             if bg_config is not None:
                 agent_kwargs["background_tasks"] = bg_config
+            if todos_plugin is not None:
+                agent_kwargs["plugins"] = [todos_plugin]
             agent = Agent(**agent_kwargs)
             active_bg_plugin[0] = getattr(agent, "_background_tasks", None)
 
@@ -1630,6 +1641,7 @@ class StrandsWorkspaceHarness:
                     RETRIEVAL_TOOL_NAME,
                     MEMORY_SEARCH_TOOL_NAME,
                     BACKGROUND_MANAGE_TOOL_NAME,
+                    TODO_WRITE_TOOL_NAME,
                 })
                 used_delegation = any(tc.name in SPECIALIST_TOOL_NAMES for tc in snap_turn_calls)
                 used_archive_retrieval = any(tc.name in _ephemeral_replay_tools for tc in snap_turn_calls)

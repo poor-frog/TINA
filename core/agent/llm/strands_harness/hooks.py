@@ -18,6 +18,7 @@ from llm.http_client import redact_secrets
 from llm.openui_prompt import contains_openui_fence
 from llm.strands_harness.background_tasks import BACKGROUND_MANAGE_TOOL_NAME
 from llm.strands_harness.context import RETRIEVAL_TOOL_NAME
+from llm.strands_harness.todos import TODO_WRITE_TOOL_NAME, sanitize_todo_items
 from llm.strands_harness.governance import (
     PendingCallInfo,
     SharedTurnGovernance,
@@ -211,6 +212,20 @@ class TinaGovernanceHookProvider(HookProvider):
                 event.cancel_tool = "Maximum tool calls per step reached."
                 return
 
+            if name == TODO_WRITE_TOOL_NAME:
+                try:
+                    cleaned_todos, _truncated = sanitize_todo_items(
+                        args.get("todos"),
+                        secrets=self._gov.all_secrets,
+                    )
+                except ValueError as exc:
+                    event.cancel_tool = f"Invalid todo_write input: {exc}"
+                    return
+                sanitized_args = {"todos": cleaned_todos}
+                tool_use["input"] = sanitized_args
+                args = sanitized_args
+                info.arguments = sanitized_args
+
             info.emitted_call = True
 
         self._gov.emit_tool_call(scoped_id, name, args)
@@ -336,6 +351,18 @@ class TinaGovernanceHookProvider(HookProvider):
             if is_err and not raw_text and event.exception is not None:
                 raw_text = str(event.exception)
             serialized, ok, summary = self._gov.finalize_memory_result(raw_text, is_error=is_err)
+            if isinstance(event.result, dict):
+                event.result["status"] = "success" if ok else "error"
+                event.result["content"] = [{"text": serialized}]
+        elif name == TODO_WRITE_TOOL_NAME:
+            raw_text = _extract_tool_result_text(event.result)
+            is_err = (
+                event.exception is not None
+                or (isinstance(event.result, dict) and event.result.get("status") == "error")
+            )
+            if is_err and not raw_text and event.exception is not None:
+                raw_text = str(event.exception)
+            serialized, ok, summary = self._gov.finalize_todo_result(raw_text, is_error=is_err)
             if isinstance(event.result, dict):
                 event.result["status"] = "success" if ok else "error"
                 event.result["content"] = [{"text": serialized}]

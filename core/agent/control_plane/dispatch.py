@@ -169,6 +169,7 @@ MODEL_AUTH_ENV_ALLOWLIST = (
     "TINA_STRANDS_CONTEXT_WINDOW",         # Optional model context-window token override for compression
     "TINA_STRANDS_MEMORY",                 # Long-term user/workspace memory mode (inject|on|full|off)
     "TINA_STRANDS_BACKGROUND_TASKS",       # Strands background_tasks mode (in_turn|cross_turn|off)
+    "TINA_STRANDS_TODOS",                  # Opt-in hardened Strands Todos checklist plugin (on|off)
 )
 
 

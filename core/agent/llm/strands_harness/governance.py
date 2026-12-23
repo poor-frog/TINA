@@ -365,6 +365,26 @@ class SharedTurnGovernance:
         summary = f"Retrieved long-term memory ({len(redacted)} chars)"
         return redacted, True, summary
 
+    def finalize_todo_result(
+        self,
+        raw_content: Any,
+        *,
+        is_error: bool,
+        max_chars: int = 8_000,
+    ) -> tuple[str, bool, str]:
+        """Redact and bound Strands ``todo_write`` outputs without tainting or charging MCP budgets."""
+        secrets = self.all_secrets
+        text = raw_content if isinstance(raw_content, str) else str(raw_content or "")
+        redacted = redact_secrets(text, secrets)
+        if len(redacted) > max_chars:
+            redacted = redacted[:max_chars] + "\n... [truncated todo output]"
+        first_line = redacted.strip().splitlines()[0] if redacted.strip() else ""
+        if is_error:
+            summary = redact_secrets(first_line or "Todo update failed", secrets)[:160]
+            return redacted, False, summary
+        summary = redact_secrets(first_line or "Updated todo list", secrets)[:160]
+        return redacted, True, summary
+
     def finalize_background_manage_result(
         self,
         raw_content: Any,

@@ -758,6 +758,15 @@
       ]
     },
     {
+      "key": "TINA_STRANDS_TODOS",
+      "class": "defaulted",
+      "default": "",
+      "description": "Opt-in hardened Strands Todos checklist plugin (empty/0/off = disabled; 1/on/true/yes/enabled = enabled with XML escaping, secret redaction, size caps, and taint reminder suppression).",
+      "targets": [
+        "compose"
+      ]
+    },
+    {
       "key": "OTEL_EXPORTER_OTLP_ENDPOINT",
       "class": "defaulted",
       "default": "",
