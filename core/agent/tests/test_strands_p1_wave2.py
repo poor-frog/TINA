@@ -310,6 +310,18 @@ def test_p1_models_http_500_timeout_no_stacked_retries_and_redaction(tmp_path: P
         bc = m_br._inner.get_config()
         assert bc.get("model_id") == cfg_br.model
 
+        # Gemini server requires >= 10s manual deadline even when caller requests 3.0s
+        cfg_gem = TransportConfig(
+            dialect="gemini",
+            provider_label="gemini",
+            model="gemini-3.1-flash-lite-preview",
+            api_key="dummy-gemini-key-12345",
+            max_tokens=512,
+        )
+        m_gem = build_strands_model(cfg_gem, gov=gov, system_blocks=[], http_timeout_sec=3.0)
+        gem_client_args = getattr(m_gem._inner, "client_args", {}) or {}
+        assert gem_client_args.get("http_options", {}).get("timeout", 0) >= 10_000
+
         # 2. _ErrorNormalizingModel normalizes httpx.ReadTimeout and redacts secrets in both stream & structured_output
         class _FakeInner:
             def get_config(self) -> dict[str, Any]:

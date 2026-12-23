@@ -1212,12 +1212,15 @@ def build_strands_model(
             cfg.max_tokens,
             preserve_low_cap=preserve_low_max_tokens,
         )
+        # Gemini server enforces a >= 10s manual request deadline (400 INVALID_ARGUMENT below 10s);
+        # callers like Decider enforce tighter client-side cuts via asyncio.wait_for().
+        gemini_timeout_ms = max(10_000, int(eff_http_timeout * 1000))
         return _ErrorNormalizingModel(
             GeminiModel(
                 model_id=cfg.model,
                 client_args={
                     "api_key": cfg.api_key,
-                    "http_options": {"timeout": int(eff_http_timeout * 1000)},
+                    "http_options": {"timeout": gemini_timeout_ms},
                 },
                 params={"max_output_tokens": effective_max_tokens},
             ),
