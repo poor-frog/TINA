@@ -3062,8 +3062,27 @@
 }
 
 .askHeroIcon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
   color: var(--mt-mint);
   margin-bottom: var(--space-3);
+}
+
+.askHeroCiteBadge {
+  position: absolute;
+  right: -4px;
+  bottom: -2px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 999px;
+  background: var(--mt-surface-elevated, var(--tw-card));
+  border: 1px solid color-mix(in srgb, var(--mt-mint) 40%, transparent);
+  color: var(--mt-mint);
 }
 
 .askHero h2 {

@@ -2185,7 +2185,12 @@ export function MeetingSidePanel({
                     <>
                       <div className={styles.askHero}>
                         <span className={styles.askHeroIcon} aria-hidden="true">
-                          <WebIcon name={citeMode ? "shield" : "sparkleSmall"} size={22} />
+                          <TinaPetAvatar size={36} state="idle" animated />
+                          {citeMode && (
+                            <span className={styles.askHeroCiteBadge}>
+                              <WebIcon name="shield" size={11} />
+                            </span>
+                          )}
                         </span>
                         <h2>Hi {firstName}!</h2>
                         <p>
