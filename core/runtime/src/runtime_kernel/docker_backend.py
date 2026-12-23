@@ -297,6 +297,7 @@ class DockerBackend:
             "TINA_STRANDS_CONTEXT_WINDOW",
             "TINA_STRANDS_MEMORY",
             "TINA_STRANDS_BACKGROUND_TASKS",
+            "TINA_STRANDS_TODOS",
             # claude-code harness credentials (that adapter's concern only)
             "ANTHROPIC_API_KEY",
             "ANTHROPIC_AUTH_TOKEN",
