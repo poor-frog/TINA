@@ -8,11 +8,14 @@ Security & Rollback Invariants:
   (default ``off`` so simple turns pay zero extra schema/metadata tokens).
 - **Static in-image skills ONLY:** Uses pre-built ``Skill(...)`` instances — NEVER loads files
   from user workspaces (prompt-injection surface) and NEVER fetches ``https://`` URLs (SSRF).
-- **Capability-filtered:** Only exposes skills whose backing read-only tools actually exist in
-  the current turn's ``ToolRouter`` toolbelt (``allowed_tools`` strictly intersected); if zero
-  skills qualify, returns ``(None, "off")``.
-- **Strict sandbox isolation:** ``voice_sandbox=True``, ``structured_output=True``, live lookups,
-  and zero-tool turns always return ``(None, "off")``.
+- **Capability-filtered:** Only exposes skills whose backing tools actually exist in the current
+  turn's ``ToolRouter`` toolbelt (``allowed_tools`` strictly intersected as metadata; note
+  ``strands-agents`` 1.70 does not enforce ``allowed_tools`` — ``ToolRouter`` and
+  ``TinaGovernanceHookProvider`` remain authoritative). If zero skills qualify, returns
+  ``(None, "off")``. Note ``meeting-recap`` optionally references ``sync_meeting_tasks``
+  (dry-run preview first, gated by write policy).
+- **Strict sandbox isolation:** ``voice_sandbox=True``, ``structured_output=True``,
+  ``research_graph``/``swarm`` topologies, and zero-matching-skill turns return ``(None, "off")``.
 - **Clean ``unified`` rollback:** ``harness.py`` strips ``skills`` from Turn-2 LLM replay while
   retaining it in ``ui_steps`` so F5 reloads keep the rendered step trace.
 """
@@ -26,7 +29,8 @@ from typing import Iterable, Literal, Optional
 from strands.vended_plugins.skills import AgentSkills, Skill
 
 SKILLS_TOOL_NAME = "skills"
-SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}$")
+SKILL_NAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$")
+_SKILL_NOT_FOUND_RE = re.compile(r"^Skill '[^']+' not found\.")
 
 SkillsMode = Literal["on", "off"]
 
@@ -137,21 +141,21 @@ _STATIC_SKILL_SPECS: tuple[_StaticSkillSpec, ...] = (
     _StaticSkillSpec(
         name="openui-layout",
         description=(
-            "Compact guide for choosing clean OpenUI Canvas components (CompareCards, DataTable, "
-            "KpiRow, Timeline, ChartBlock) when presenting structured visual responses."
+            "Quick layout-selection cheat sheet for picking Canvas components (CompareCards, "
+            "DataTable, KpiRow, Timeline, ChartBlock) complementary to the core OpenUI grammar."
         ),
-        required_any_tools=("open_ui", "render_table", "render_kpi", "render_chart"),
-        candidate_tools=("open_ui", "render_table", "render_kpi", "render_chart"),
+        required_any_tools=("render_table", "render_kpi", "render_chart"),
+        candidate_tools=("render_table", "render_kpi", "render_chart"),
         requires_openui=True,
         instructions=(
             "# OpenUI Layout Playbook\n"
-            "Use interactive OpenUI components strictly when structured visuals beat plain prose.\n"
+            "Pick the lightest Canvas layout that fits the data (follow the active OpenUI grammar for positional syntax):\n"
             "- **Executive metrics:** `KpiRow` (3–4 KPIs max, concise deltas).\n"
-            "- **Comparisons / trade-offs:** `CompareCards` (2–3 options; mark at most one recommended).\n"
+            "- **Comparisons / trade-offs:** `CompareCards` (2–3 options; at most one recommended).\n"
             "- **Schedules / milestones / logs:** `Timeline` with ordered `TimelineItem` entries.\n"
-            "- **Tabular inventories:** `DataTable` (keep columns <= 5, concise cell values).\n"
+            "- **Tabular inventories:** `DataTable` (<= 5 columns, concise cell values).\n"
             "- **Trends / shares:** `ChartBlock` or `MultiChartBlock` (non-negative values for donut/progress_ring).\n"
-            "- Wrap complex views in `Canvas` with `Tabs` or `Grid` — avoid nesting deeply.\n"
+            "- Wrap multi-section views in `Canvas` with `Tabs` or `Grid` — avoid deep nesting.\n"
             "- NEVER include `@AskFollowUp` or mutation forms when external/untrusted context is active."
         ),
     ),
@@ -165,8 +169,18 @@ def resolve_skills_enabled() -> bool:
 
 
 def is_valid_skill_name(raw: object) -> bool:
-    """Validate incoming ``skills(skill_name=...)`` tool arguments fail-closed."""
-    return isinstance(raw, str) and bool(SKILL_NAME_RE.fullmatch(raw))
+    """Validate incoming ``skills(skill_name=...)`` tool arguments fail-closed (matches Strands rules)."""
+    return isinstance(raw, str) and "--" not in raw and bool(SKILL_NAME_RE.fullmatch(raw))
+
+
+def is_skill_error_message(raw_text: str) -> bool:
+    """Match exact Strands ``AgentSkills.skills`` error strings without false-flagging valid playbooks."""
+    if not isinstance(raw_text, str):
+        return False
+    return (
+        raw_text.startswith("Error: skill_name is required.")
+        or bool(_SKILL_NOT_FOUND_RE.match(raw_text))
+    )
 
 
 def build_static_skills(

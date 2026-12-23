@@ -8,16 +8,20 @@ from typing import Any, Optional
 import pytest
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 
+from llm.strands_harness.executor import is_parallel_safe_tool_use
+from llm.strands_harness.governance import SharedTurnGovernance
 from llm.strands_harness.harness import StrandsWorkspaceHarness
+from llm.strands_harness.models import TransportBridgeModel
 from llm.strands_harness.skills import (
     SKILLS_TOOL_NAME,
     build_skills_plugin,
     build_static_skills,
+    is_skill_error_message,
     is_valid_skill_name,
     resolve_skills_enabled,
 )
 from llm.strands_harness.todos import TODO_WRITE_TOOL_NAME
-from llm.unified.history import load_session
+from llm.unified.history import append_turn, load_session, new_session_id
 from llm.unified.types import (
     CanonicalMessage,
     StepComplete,
@@ -78,10 +82,32 @@ def test_skills_opt_in_gating_and_name_validation(monkeypatch: pytest.MonkeyPatc
         available_tools=("get_meeting_summary",),
     ) == (None, "off")
 
+    assert is_valid_skill_name("a") is True
     assert is_valid_skill_name("meeting-coach") is True
     assert is_valid_skill_name("openui-layout") is True
-    for bad in ("", "Meeting-Coach", "../secret", "a/b", "has space", "https://evil.test/SKILL.md", None, 123):
+    assert is_valid_skill_name("a" * 64) is True
+    for bad in (
+        "",
+        "-leading",
+        "trailing-",
+        "double--dash",
+        "a" * 65,
+        "Meeting-Coach",
+        "../secret",
+        "a/b",
+        "has space",
+        "https://evil.test/SKILL.md",
+        None,
+        123,
+    ):
         assert is_valid_skill_name(bad) is False
+
+    assert is_skill_error_message("Error: skill_name is required. Available skills: meeting-coach") is True
+    assert is_skill_error_message("Skill 'missing' not found. Available skills: meeting-coach") is True
+    assert is_skill_error_message("Skill 'meeting-coach' activated (no instructions available).") is False
+    assert is_skill_error_message("Error: handle gracefully in playbook instructions.") is False
+    assert is_skill_error_message("Skill 'note' example inside instructions.") is False
+    assert is_parallel_safe_tool_use({"toolUseId": "sk_par", "name": SKILLS_TOOL_NAME, "input": {"skill_name": "meeting-coach"}}) is True
 
     for on_val in ("1", "true", "yes", "on", "enabled"):
         monkeypatch.setenv("TINA_STRANDS_SKILLS", on_val)
@@ -119,6 +145,14 @@ def test_static_skills_capability_filtering_and_no_external_sources() -> None:
     assert [s.name for s in m_skills] == ["meeting-recap"]
     assert m_skills[0].allowed_tools == ["list_meetings", "get_meeting_summary"]
     assert m_skills[0].path is None
+
+    # Navigation-only open_ui must NOT unlock the Canvas openui-layout playbook
+    assert build_static_skills(available_tools=("open_ui",), openui_enabled=True) == []
+    # Canvas viz tools unlock openui-layout ONLY when openui_enabled is True (not widget/off)
+    assert build_static_skills(available_tools=("render_table",), openui_enabled=False) == []
+    ou_skills = build_static_skills(available_tools=("open_ui", "render_table"), openui_enabled=True)
+    assert [s.name for s in ou_skills] == ["openui-layout"]
+    assert ou_skills[0].allowed_tools == ["render_table"]
 
     # Full toolbelt with OpenUI -> all 4 static skills
     all_skills = build_static_skills(
@@ -260,3 +294,123 @@ def test_skills_excluded_when_default_off_or_voice_sandbox(
     h2.prepare(ws, chat_root=None)
     assert list(h2.run_turn(ws, "hi", allowed_tools=()))[-1]["ok"] is True
     assert SKILLS_TOOL_NAME not in t_voice.seen_tools[0]
+
+
+def test_transport_bridge_forwards_tail_available_skills_despite_prose_mention(
+    tmp_path: Path,
+) -> None:
+    import asyncio
+    from llm.unified.tools import ToolRouter
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    transport = _ScriptedTransport([
+        [TextDelta(text="ok"), StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=5, output_tokens=2))]
+    ])
+    gov = SharedTurnGovernance(
+        router=ToolRouter(work=ws, allowed_tools=(), write_intent_text=""),
+        deadline=1e12,
+        voice_sandbox=True,
+        gated_servers=frozenset(),
+        approval_handler=None,
+        secrets=(),
+        emit_event=lambda _ev: None,
+    )
+    cfg = TransportConfig(
+        dialect="anthropic",
+        provider_label="anthropic",
+        model="claude-3-5-haiku-latest",
+        api_key="sk-test",
+        max_tokens=128,
+    )
+    real_xml = "<available_skills>\n<skill>\n<name>meeting-coach</name>\n<description>Coach</description>\n</skill>\n</available_skills>"
+    model = TransportBridgeModel(
+        cfg=cfg,
+        transport=transport,
+        gov=gov,
+        system_blocks=["Workspace note mentions <available_skills> as plain prose."],
+    )
+    full_prompt = f"Note about <available_skills>docs</available_skills>\n\n{real_xml}"
+
+    async def _run() -> None:
+        async for _ in model.stream(messages=[], system_prompt=full_prompt):
+            pass
+
+    asyncio.run(_run())
+    assert len(transport.seen_systems) == 1
+    assert real_xml in transport.seen_systems[0]
+    assert transport.seen_systems[0].count("<name>meeting-coach</name>") == 1
+
+
+def test_skills_mixed_with_normal_tool_and_tainted_turn_preserves_replay_and_taint(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    chat_root = tmp_path / "chat"
+    monkeypatch.setenv("TINA_STRANDS_SKILLS", "on")
+    monkeypatch.setenv("TINA_STRANDS_TODOS", "off")
+    monkeypatch.setenv("TINA_STRANDS_MEMORY", "off")
+    monkeypatch.setenv("TINA_STRANDS_BACKGROUND_TASKS", "off")
+    monkeypatch.setenv("TINA_MOUNTS", json.dumps([{"slug": "seed", "role": "private", "path": str(ws), "write": True, "primary": True}]))
+    monkeypatch.setenv("TINA_UNIT_TRIGGER", "message")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-skills-mixed-key")
+    monkeypatch.setenv("LLM_MODEL", "claude-3-5-haiku-latest")
+
+    # Seed a tainted prior turn so Turn 2 starts tainted.
+    sid = new_session_id()
+    append_turn(
+        chat_root,
+        sid,
+        user_text="prior web lookup",
+        agent_text="prior tainted answer",
+        provider="anthropic",
+        dialect="anthropic",
+        model="claude-3-5-haiku-latest",
+        thinking=[],
+        tool_calls=[],
+        tool_results=[],
+        ops=[],
+        sources=[],
+        external_taint=True,
+    )
+
+    transport = _ScriptedTransport([
+        [
+            ToolCallComplete(call=ToolCallPart(
+                call_id="sk_1",
+                name=SKILLS_TOOL_NAME,
+                arguments={"skill_name": "openui-layout"},
+            )),
+            ToolCallComplete(call=ToolCallPart(
+                call_id="dt_1",
+                name="current_datetime",
+                arguments={},
+            )),
+            StepComplete(stop_reason="tool_use", usage=Usage(input_tokens=30, output_tokens=15)),
+        ],
+        [
+            TextDelta(text="Mixed turn completed."),
+            StepComplete(stop_reason="end_turn", usage=Usage(input_tokens=20, output_tokens=10)),
+        ],
+    ])
+    harness = StrandsWorkspaceHarness(transport_factory=lambda _c: transport)
+    harness.prepare(ws, chat_root=chat_root)
+    events = list(harness.run_turn(ws, "/ui compare current status", session=sid, allowed_tools=("Read",)))
+    done = events[-1]
+    assert done["ok"] is True
+
+    reloaded, is_tainted = load_session(chat_root, sid)
+    assert is_tainted is True
+    assert len(reloaded) == 6
+    # Turn-2 LLM replay strips `skills` while preserving normal `current_datetime` tool calls/results.
+    assert [tc.name for m in reloaded for tc in m.tool_calls] == ["current_datetime"]
+    assert [tr.name for m in reloaded for tr in m.tool_results] == ["current_datetime"]
+
+    jsonl_path = next((chat_root / ".claude" / "tina-unified").glob("unified-*.jsonl"))
+    agent_rec = json.loads(jsonl_path.read_text(encoding="utf-8").splitlines()[3])
+    assert agent_rec["external_taint"] is True
+    ui_tools = [s.get("tool") for s in (agent_rec.get("ui_steps") or [])]
+    assert SKILLS_TOOL_NAME in ui_tools
+    assert "current_datetime" in ui_tools

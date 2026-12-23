@@ -816,10 +816,14 @@ class StrandsWorkspaceHarness:
                 is_tainted=lambda: bool(effective_initial_taint or gov.external_taint),
             )
             skills_plugin, skills_mode = build_skills_plugin(
-                voice_sandbox=(voice_sandbox or is_live_lookup),
+                voice_sandbox=(
+                    voice_sandbox
+                    or is_live_lookup
+                    or topology in ("research_graph", "swarm")
+                ),
                 structured_output=(output_schema is not None),
                 available_tools=all_tool_names,
-                openui_enabled=(openui_mode != "off"),
+                openui_enabled=(openui_mode in ("explicit", "auto")),
             )
             hybrid_executor = TinaHybridToolExecutor(
                 gated_servers=gated_set,
