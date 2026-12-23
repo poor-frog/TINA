@@ -1,6 +1,7 @@
 "use client";
 // Lucian UX/UI Prompt #417 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#417
-import { useCallback, useEffect, useLayoutEffect, useRef, type ButtonHTMLAttributes } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes } from "react";
+import { Search } from "lucide-react";
 import "./lucian/lucian-417.css";
 import { WebAvatar } from "./Avatar";
 import { WebIcon, type WebIconName } from "./Icons";
@@ -17,10 +18,12 @@ export function WebSidebar({
   mobileOpen,
   liveCount,
   askStatus = "idle",
+  searchOpen = false,
   meetingsOnly,
   canOpenTerminal,
   terminalHref,
   onToggleCollapse,
+  onOpenSearch,
   onNavigate,
   accountMenuTrigger,
   onCloseMobile,
@@ -31,15 +34,23 @@ export function WebSidebar({
   mobileOpen: boolean;
   liveCount: number;
   askStatus?: AskActivityStatus;
+  searchOpen?: boolean;
   meetingsOnly: boolean;
   canOpenTerminal: boolean;
   terminalHref: string;
   onToggleCollapse: () => void;
+  onOpenSearch?: () => void;
   onNavigate: (view: Exclude<WebNavView, "meeting">) => void;
   accountMenuTrigger: ButtonHTMLAttributes<HTMLButtonElement>;
   onCloseMobile: () => void;
 }) {
   const isCollapsed = collapsed && !mobileOpen;
+  const [isMac, setIsMac] = useState(true);
+  useEffect(() => {
+    if (typeof navigator !== "undefined") {
+      setIsMac(/Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent));
+    }
+  }, []);
   const primaryNavRef = useRef<HTMLElement | null>(null);
   const pillRef = useRef<HTMLSpanElement | null>(null);
   const hasShownPillRef = useRef(false);
@@ -240,6 +251,31 @@ export function WebSidebar({
           </svg>
         </button>
       </div>
+
+      {onOpenSearch && (
+        <button
+          type="button"
+          className="tina-web-side-search"
+          data-testid="sidebar-search-btn"
+          aria-label="Search meetings and tasks"
+          aria-keyshortcuts={isMac ? "Meta+K" : "Control+K"}
+          aria-haspopup="dialog"
+          aria-expanded={searchOpen}
+          title={isCollapsed ? `Search… (${isMac ? "⌘K" : "Ctrl K"})` : undefined}
+          onClick={() => {
+            onOpenSearch();
+            onCloseMobile();
+          }}
+        >
+          <Search size={15} strokeWidth={1.9} className="tina-web-side-search-icon" aria-hidden="true" />
+          <span className="u417-lb tina-web-side-search-label" aria-hidden={isCollapsed || undefined}>
+            Search…
+          </span>
+          <kbd className="u417-lb tina-web-side-search-kbd" aria-hidden={isCollapsed || undefined}>
+            {isMac ? "⌘K" : "Ctrl K"}
+          </kbd>
+        </button>
+      )}
 
       <nav ref={primaryNavRef} className="tina-web-nav tina-web-nav-primary" aria-label="Primary navigation">
         <span ref={pillRef} className="u417-pl u417-pl-nav" aria-hidden="true" />

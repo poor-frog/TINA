@@ -432,10 +432,12 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
             mobileOpen={mobileNavOpen}
             liveCount={liveMeetings.length}
             askStatus={askStatus}
+            searchOpen={searchOpen}
             meetingsOnly={meetOnly}
             canOpenTerminal={canOpenTerminal}
             terminalHref={terminalHref}
             onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
+            onOpenSearch={() => setSearchOpen(true)}
             onNavigate={navigate}
             accountMenuTrigger={accountMenuTrigger("sidebar")}
             onCloseMobile={() => setMobileNavOpen(false)}

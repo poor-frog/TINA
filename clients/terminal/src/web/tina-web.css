@@ -727,6 +727,64 @@
   display: block;
 }
 
+.tina-web-side-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 34px;
+  margin-top: 12px;
+  padding: 0 10px 0 12.5px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.045);
+  color: rgba(255, 255, 255, 0.45);
+  font-size: 13px;
+  font-weight: 450;
+  text-align: left;
+  overflow: hidden;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.tina-web-side-search:hover {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.11);
+  color: var(--tw-text-2);
+}
+
+.tina-web-side-search-icon {
+  flex: none;
+}
+
+.tina-web-side-search-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.tina-web-side-search-kbd {
+  flex: none;
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  color: rgba(255, 255, 255, 0.28);
+  letter-spacing: 0.02em;
+}
+
+.tina-web-side-search:hover .tina-web-side-search-kbd {
+  color: rgba(255, 255, 255, 0.48);
+}
+
+.tina-web-sidebar.collapsed .tina-web-side-search {
+  border-color: transparent;
+  background: transparent;
+}
+
+.tina-web-sidebar.collapsed .tina-web-side-search:hover {
+  background: var(--tw-raised);
+  color: var(--tw-text);
+}
+
 .tina-web-nav {
   position: relative;
   display: flex;
@@ -997,9 +1055,9 @@
   flex: 0 0 52px;
   height: 52px;
   container: tina-topbar / inline-size;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(36px, 2fr) minmax(max-content, 1fr);
+  display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 12px;
   padding: 0 16px;
   background: var(--tw-chrome);
@@ -1033,6 +1091,21 @@
 
 .tina-web-mobile-menu:hover {
   background: rgba(255, 255, 255, 0.08);
+}
+
+.tina-web-mobile-search {
+  display: none;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border-radius: 6px;
+  color: var(--tw-text-2);
+}
+
+.tina-web-mobile-search:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--tw-text);
 }
 
 .tina-web-search-wrap {
@@ -4350,6 +4423,39 @@ html[data-theme="light"] .tina-web .tina-web-nav-primary .tina-web-nav-item.acti
   background: transparent;
 }
 
+html[data-theme="light"] .tina-web .tina-web-side-search {
+  border-color: var(--tw-line);
+  background: rgba(17, 24, 21, 0.04);
+  color: var(--tw-text-3);
+}
+
+html[data-theme="light"] .tina-web .tina-web-side-search:hover {
+  border-color: var(--tw-line-strong);
+  background: rgba(17, 24, 21, 0.07);
+  color: var(--tw-text);
+}
+
+html[data-theme="light"] .tina-web .tina-web-side-search-kbd {
+  color: var(--tw-text-4);
+}
+
+html[data-theme="light"] .tina-web .tina-web-side-search:hover .tina-web-side-search-kbd {
+  color: var(--tw-text-2);
+}
+
+html[data-theme="light"] .tina-web .tina-web-sidebar.collapsed .tina-web-side-search {
+  border-color: transparent;
+  background: transparent;
+}
+
+html[data-theme="light"] .tina-web .tina-web-sidebar.collapsed .tina-web-side-search:hover {
+  background: var(--tw-raised);
+}
+
+html[data-theme="light"] .tina-web .tina-web-mobile-search:hover {
+  background: rgba(17, 24, 21, 0.06);
+}
+
 html[data-theme="light"] .tina-web .tina-web-status-pill.brief-missing {
   background: rgba(180, 114, 18, 0.11);
   color: #8f5605;
@@ -6863,8 +6969,8 @@ html[data-theme="light"] .tina-web .tina-web-session-row.active {
     box-shadow: 12px 0 36px rgba(0, 0, 0, 0.6);
   }
   .tina-web-mobile-menu { display: grid; }
+  .tina-web-mobile-search { display: grid; }
   .tina-web-topbar {
-    grid-template-columns: minmax(32px, 1fr) minmax(36px, 2fr) minmax(max-content, 1fr);
     gap: 8px;
     padding-inline: 12px;
   }

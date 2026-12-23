@@ -1,8 +1,8 @@
 "use client";
-/** WebTopBar — Global Production User UI header with Cmd+K search, live-meeting pill,
- *  and Split-Button `Capture ▾` (Join live now | Plan / Schedule | Connect Calendar). */
+/** WebTopBar — Global Production User UI header with page title, live-meeting pill,
+ *  mobile search trigger, and Split-Button `Capture ▾` (Join live now | Plan / Schedule | Connect Calendar). */
+import { Search } from "lucide-react";
 import { WebIcon } from "./Icons";
-import { LucianCommandKButton } from "./lucian/LucianCommandKButton";
 import { LucianCaptureSplitButton } from "./lucian/LucianCaptureSplitButton";
 import { LucianDynamicIsland } from "./lucian/LucianDynamicIsland";
 import { LucianCaptureModal, type CaptureModalMode } from "./lucian/LucianCaptureModal";
@@ -61,11 +61,16 @@ export function WebTopBar({
           )}
         </div>
 
-        <div className="tina-web-search-wrap">
-          <LucianCommandKButton onTrigger={onOpenSearch} />
-        </div>
-
         <div className="tina-web-topbar-right">
+          <button
+            type="button"
+            className="tina-web-mobile-search"
+            aria-label="Search meetings and tasks"
+            title="Search… (⌘K)"
+            onClick={onOpenSearch}
+          >
+            <Search size={16} strokeWidth={1.85} aria-hidden="true" />
+          </button>
           <LucianDynamicIsland
             liveMeetings={liveMeetings && liveMeetings.length > 0 ? liveMeetings : liveMeeting ? [liveMeeting] : []}
             onOpenMeeting={onOpenMeeting}

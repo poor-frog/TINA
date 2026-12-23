@@ -2081,9 +2081,9 @@ describe("WebShell production UI (Option A & Option B)", () => {
     mockEnvironment({ admin: false });
     render(<WebShell />);
 
-    // #471 Command K button in TopBar opens #046 Command Palette
-    expect(await screen.findByTestId("lucian-command-k")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Search meetings and tasks" }));
+    // Sidebar Search… ⌘K button opens #046 Command Palette
+    expect(await screen.findByTestId("sidebar-search-btn")).toBeTruthy();
+    fireEvent.click(screen.getAllByRole("button", { name: "Search meetings and tasks" })[0]);
     const palette = await screen.findByTestId("lucian-command-palette");
     expect(palette).toBeTruthy();
 
