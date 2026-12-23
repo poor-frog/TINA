@@ -775,7 +775,6 @@ class StrandsWorkspaceHarness:
                     prior_thinking_by_idx=None,
                     disable_caching=True,
                     track_context_tokens=False,
-                    preserve_low_max_tokens=True,
                     transport_factory=self._transport_factory,
                     http_transport=self._http_transport,
                     bedrock_client_factory=self._bedrock_client_factory,
@@ -1464,10 +1463,13 @@ class StrandsWorkspaceHarness:
                     try:
                         await asyncio.wait_for(
                             memory_manager.flush(),
-                            timeout=min(3.0, max(0.75, gov.remaining_sec() - 0.5)),
+                            timeout=min(8.0, max(1.0, gov.remaining_sec() - 0.5)),
                         )
-                    except Exception:  # noqa: BLE001 — automatic memory extraction is strictly best-effort
-                        pass
+                    except Exception as exc:  # noqa: BLE001 — automatic memory extraction is strictly best-effort
+                        logging.getLogger("tina.strands.harness").warning(
+                            "Best-effort memory extraction skipped: %s",
+                            type(exc).__name__,
+                        )
                 return final_reply
 
             result_holder: dict[str, Any] = {}
