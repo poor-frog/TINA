@@ -230,7 +230,7 @@ class SharedTurnGovernance:
             else:
                 uncached_in = in_toks
                 step_prompt = in_toks + cache_r + cache_w
-            self.budget_tokens += uncached_in + out_toks + (cache_r // 10)
+            self.budget_tokens += uncached_in + out_toks + cache_w + (cache_r // 10)
             if track_context and (in_toks > 0 or cache_r > 0 or cache_w > 0):
                 if step_prompt > 0:
                     self.last_step_context_tokens = step_prompt
@@ -247,7 +247,7 @@ class SharedTurnGovernance:
             handler = self.router._approval_handler  # noqa: SLF001 — shared handler seam
             if handler is None:
                 return False
-            secrets = self.router._secrets  # noqa: SLF001
+            secrets = self.all_secrets
             req: dict[str, Any] = {
                 "server": meta.server[:64],
                 "tool": meta.raw_name[:128],

@@ -14,6 +14,7 @@ import asyncio
 import base64
 from dataclasses import replace
 import json
+import logging
 from pathlib import Path
 import queue
 import re
@@ -76,6 +77,7 @@ from llm.strands_harness.hooks import TinaGovernanceHookProvider
 from llm.strands_harness.interventions import (
     TinaMcpApprovalIntervention,
     clear_interrupt_checkpoint,
+    contains_redacted_placeholder,
     load_interrupt_checkpoint,
     normalize_approval_decision,
     parse_interrupt_resume_prompt,
@@ -398,6 +400,7 @@ class StrandsWorkspaceHarness:
         active_bg_tasks_out: list[dict[str, str]] = []
         mcp_bridge: Optional[StrandsMcpBridge] = None
         gov: Optional[SharedTurnGovernance] = None
+        worker_thread_ref: list[Optional[threading.Thread]] = [None]
         all_secrets = cfg.secrets
         effective_user = prompt.strip()
         bg_session_key = SessionBackgroundRegistry.make_session_key(persist_root or work, sid)
@@ -406,10 +409,11 @@ class StrandsWorkspaceHarness:
             out_queue: queue.Queue[Any] = queue.Queue(maxsize=256)
             sentinel = object()
             cancel_signal = threading.Event()
+            stream_closed = threading.Event()
 
             def _put_out(item: Any) -> bool:
                 """Enqueue ``item`` onto ``out_queue`` without deadlocking if consumer cancels/exits."""
-                while not cancel_signal.is_set():
+                while not cancel_signal.is_set() and not stream_closed.is_set():
                     try:
                         out_queue.put(item, timeout=0.1)
                         return True
@@ -459,6 +463,10 @@ class StrandsWorkspaceHarness:
                 http_transport=self._http_transport,
             )
 
+            # Move deadline computation BEFORE StrandsMcpBridge so MCP startup respects the turn budget.
+            timeout_sec = harness_turn_timeout_sec(300.0)
+            deadline = (time.monotonic() + timeout_sec) if timeout_sec > 0 else (time.monotonic() + 3600.0)
+
             if not voice_sandbox and router.trusted_trigger and mcp_servers:
                 mcp_bridge = StrandsMcpBridge(
                     work=work,
@@ -468,6 +476,7 @@ class StrandsWorkspaceHarness:
                     mcp_env=mcp_env,
                     mcp_tools=mcp_tools,
                     http_transport=self._http_transport,
+                    deadline=deadline,
                 )
 
             all_secrets = tuple(dict.fromkeys((
@@ -478,8 +487,6 @@ class StrandsWorkspaceHarness:
             )))
             configure_strands_telemetry(custom_exporter=self._span_exporter, secrets=all_secrets)
 
-            timeout_sec = harness_turn_timeout_sec(300.0)
-            deadline = (time.monotonic() + timeout_sec) if timeout_sec > 0 else (time.monotonic() + 3600.0)
             sub_cfg = resolve_subagent_config(cfg)
             decider_gov_holder: list[SharedTurnGovernance] = []
 
@@ -498,6 +505,7 @@ class StrandsWorkspaceHarness:
                     gov=dec_gov,
                     system_blocks=[],
                     output_schema=None,
+                    http_timeout_sec=3.0,
                     transport_factory=self._transport_factory,
                     http_transport=self._http_transport,
                     bedrock_client_factory=self._bedrock_client_factory,
@@ -539,7 +547,7 @@ class StrandsWorkspaceHarness:
                 else DrainedBackgroundState()
             )
             bg_tainted = bool(bg_drained.tainted)
-            if bg_tainted:
+            if bg_tainted or folded_untrusted_context:
                 router.external_taint = True
             for src in bg_drained.sources:
                 url = src.get("url", "")
@@ -767,6 +775,7 @@ class StrandsWorkspaceHarness:
                     prior_thinking_by_idx=None,
                     disable_caching=True,
                     track_context_tokens=False,
+                    preserve_low_max_tokens=True,
                     transport_factory=self._transport_factory,
                     http_transport=self._http_transport,
                     bedrock_client_factory=self._bedrock_client_factory,
@@ -799,7 +808,7 @@ class StrandsWorkspaceHarness:
                 TinaGovernanceHookProvider(
                     gov,
                     cancel_signal=cancel_signal,
-                    forbid_openui_in_writes=(openui_mode != "off"),
+                    forbid_openui_in_writes=not voice_sandbox,
                     approval_via_intervention=(mcp_intervention is not None),
                     prefers_vi=prefers_vi,
                     structured_output=(output_schema is not None),
@@ -1083,6 +1092,7 @@ class StrandsWorkspaceHarness:
                             )
                             resume_responses: list[dict[str, Any]] = []
                             all_explicitly_decided = True
+                            cancel_reason = ""
                             for intr in interrupts_list:
                                 meta = mcp_intervention.pending_interrupt_meta.get(intr.id)
                                 if meta is None:
@@ -1098,6 +1108,14 @@ class StrandsWorkspaceHarness:
                                     decision = normalize_approval_decision(raw_decision)
                                 if decision.action == "cancel":
                                     all_explicitly_decided = False
+                                    cancel_reason = decision.reason or "Approval timed out or was cancelled."
+                                    resume_responses.append({
+                                        "interruptResponse": {
+                                            "interruptId": intr.id,
+                                            "response": decision.to_interrupt_response(),
+                                        }
+                                    })
+                                    break
                                 resume_responses.append({
                                     "interruptResponse": {
                                         "interruptId": intr.id,
@@ -1108,6 +1126,12 @@ class StrandsWorkspaceHarness:
                             # timeouts/cancellations/crashes preserve the checkpoint so Resume can reopen it.
                             if all_explicitly_decided:
                                 clear_interrupt_checkpoint(persist_root, sid)
+                            else:
+                                with gov.lock:
+                                    gov.cancelled = True
+                                cancel_signal.set()
+                                gov.flush_orphaned_pending_calls(cancel_reason or "Workspace turn cancelled or timed out during approval.")
+                                raise TurnCancelledError(cancel_reason or "Approval timed out or was cancelled.")
                             if cancel_signal.is_set():
                                 gov.flush_orphaned_pending_calls("Workspace turn cancelled or timed out during approval.")
                                 break
@@ -1211,8 +1235,8 @@ class StrandsWorkspaceHarness:
                         effective_user=effective_user,
                         prefers_vi=prefers_vi,
                         gov=gov,
-                        primary_model_builder=lambda blocks: _make_primary_model(blocks),
-                        subagent_model_builder=_make_subagent_model,
+                        primary_model_builder=lambda blocks: _make_primary_model(blocks, http_timeout_sec=45.0),
+                        subagent_model_builder=lambda blocks: _make_subagent_model(blocks, http_timeout_sec=45.0),
                         cancel_signal=cancel_signal,
                         on_final_text_delta=_on_multiagent_text,
                         on_thinking_delta=_on_multiagent_thinking,
@@ -1256,6 +1280,8 @@ class StrandsWorkspaceHarness:
                     )
                     all_restored_decided = True
                     for intr_id in list(agent._interrupt_state.interrupts.keys()):  # noqa: SLF001
+                        meta_dict = pending_by_id.get(intr_id) or {}
+                        saved_args = meta_dict.get("arguments") if isinstance(meta_dict.get("arguments"), dict) else {}
                         if intr_id in per_id_map:
                             decision = normalize_approval_decision(per_id_map[intr_id])
                         elif (
@@ -1265,10 +1291,8 @@ class StrandsWorkspaceHarness:
                         ) or (spec_verb == "resume" and spec_has_args and (not spec_target_id or spec_target_id == intr_id)):
                             decision = normalize_approval_decision(resume_prompt_spec)
                         else:
-                            meta_dict = pending_by_id.get(intr_id) or {}
                             tname = str(meta_dict.get("tool_name") or "")
                             ext_meta = gov.external_tools.get(tname)
-                            saved_args = meta_dict.get("arguments") if isinstance(meta_dict.get("arguments"), dict) else {}
                             if ext_meta is None:
                                 decision = normalize_approval_decision(False)
                             else:
@@ -1280,8 +1304,35 @@ class StrandsWorkspaceHarness:
                                     resumable=True,
                                 )
                                 decision = normalize_approval_decision(raw_dec)
+                        # Fail closed if checkpoint redaction left literal [redacted] placeholders in MCP args.
+                        if decision.action == "approve" and contains_redacted_placeholder(saved_args):
+                            decision = normalize_approval_decision({
+                                "action": "deny",
+                                "reason": "Resumed arguments contain redacted placeholder values; re-submit full arguments.",
+                            })
+                        elif decision.action == "transform":
+                            eff_args = decision.arguments if decision.arguments is not None else saved_args
+                            if decision.arguments is not None and contains_redacted_placeholder(eff_args):
+                                decision = normalize_approval_decision({
+                                    "action": "deny",
+                                    "reason": "Transformed arguments contain redacted placeholder values; re-submit full arguments.",
+                                })
+                            elif decision.argument_patch is not None:
+                                merged_check = {**saved_args, **decision.argument_patch}
+                                if contains_redacted_placeholder(merged_check):
+                                    decision = normalize_approval_decision({
+                                        "action": "deny",
+                                        "reason": "Patched arguments still contain redacted placeholder values; re-submit full arguments.",
+                                    })
                         if decision.action == "cancel":
                             all_restored_decided = False
+                            restored_responses.append({
+                                "interruptResponse": {
+                                    "interruptId": intr_id,
+                                    "response": decision.to_interrupt_response(),
+                                }
+                            })
+                            break
                         restored_responses.append({
                             "interruptResponse": {
                                 "interruptId": intr_id,
@@ -1290,6 +1341,13 @@ class StrandsWorkspaceHarness:
                         })
                     if all_restored_decided:
                         clear_interrupt_checkpoint(persist_root, sid)
+                    else:
+                        gov.flush_orphaned_pending_calls("Workspace turn cancelled or timed out during approval resume.")
+                        return (
+                            "Đã tạm dừng tiếp tục phê duyệt công cụ."
+                            if prefers_vi
+                            else "Paused tool approval resume."
+                        )
                     initial_stream_input = restored_responses
                 elif resume_prompt_spec is not None:
                     missing_msg = (
@@ -1327,6 +1385,8 @@ class StrandsWorkspaceHarness:
                     if err is not None and gov.remaining_sec() > 2.0:
                         with gov.lock:
                             gov.max_steps += 1
+                            if gov.max_total_tokens > 0 and gov.budget_tokens >= gov.max_total_tokens:
+                                gov.max_total_tokens = gov.budget_tokens + 4096
                         repair_prompt = (
                             f"Your previous response did not match the required JSON schema ({err}). "
                             "Return ONLY a single valid JSON document matching the schema, with no extra text."
@@ -1346,7 +1406,10 @@ class StrandsWorkspaceHarness:
                 final_reply = strip_thinking(raw_final) if "<thinking>" in raw_final else raw_final
                 if not final_reply and router.mutation_summaries:
                     prefix = "Đã cập nhật workspace: " if prefers_vi else "Updated workspace: "
-                    fallback_text = prefix + "; ".join(router.mutation_summaries) + "."
+                    fallback_text = redact_secrets(
+                        prefix + "; ".join(router.mutation_summaries) + ".",
+                        all_secrets,
+                    )
                     _put_out(("ev", {"type": "message-delta", "text": fallback_text}))
                     final_reply = fallback_text
                 if (
@@ -1357,6 +1420,8 @@ class StrandsWorkspaceHarness:
                 ):
                     with gov.lock:
                         gov.max_steps += 1
+                        if gov.max_total_tokens > 0 and gov.budget_tokens >= gov.max_total_tokens:
+                            gov.max_total_tokens = gov.budget_tokens + 8192
                     rec_prompt = (
                         "Hãy viết câu trả lời trực tiếp bằng tiếng Việt cho người dùng ngay bây giờ (không dùng thẻ <thinking>)."
                         if prefers_vi
@@ -1369,12 +1434,15 @@ class StrandsWorkspaceHarness:
                     live_bg = active_task_summaries(active_bg_plugin[0])
                     if live_bg:
                         names_str = ", ".join(t["tool_name"] for t in live_bg if t.get("tool_name"))
-                        fallback_bg = (
-                            f"Đã đẩy tác vụ nền ({names_str}). Bạn có thể tiếp tục trò chuyện; "
-                            "kết quả sẽ được tự động tổng hợp khi hoàn tất."
-                            if prefers_vi
-                            else f"Dispatched background task(s) ({names_str}). "
-                            "You can keep chatting; results will be delivered automatically when ready."
+                        fallback_bg = redact_secrets(
+                            (
+                                f"Đã đẩy tác vụ nền ({names_str}). Bạn có thể tiếp tục trò chuyện; "
+                                "kết quả sẽ được tự động tổng hợp khi hoàn tất."
+                                if prefers_vi
+                                else f"Dispatched background task(s) ({names_str}). "
+                                "You can keep chatting; results will be delivered automatically when ready."
+                            ),
+                            all_secrets,
                         )
                         _put_out(("ev", {"type": "message-delta", "text": fallback_bg}))
                         final_reply = fallback_bg
@@ -1448,6 +1516,7 @@ class StrandsWorkspaceHarness:
                             pass
 
             thread = threading.Thread(target=_worker_thread, daemon=True)
+            worker_thread_ref[0] = thread
             thread.start()
 
             try:
@@ -1467,11 +1536,13 @@ class StrandsWorkspaceHarness:
                         continue
                     yield payload
             except GeneratorExit:
+                stream_closed.set()
                 cancel_signal.set()
                 gov.cancelled = True
                 _drain_out_queue()
                 raise
             finally:
+                stream_closed.set()
                 if cancel_signal.is_set():
                     _drain_out_queue()
                 thread.join(timeout=5.0)
@@ -1682,6 +1753,7 @@ class StrandsWorkspaceHarness:
                     cfg=cfg,
                     secrets=all_secrets,
                     usage=usage_out or None,
+                    agent_text="(completed turn tainted after external tool call)",
                 )
 
             # Two-phase background delivery ack: commit only after turn succeeded (and history saved).
@@ -1695,7 +1767,10 @@ class StrandsWorkspaceHarness:
                         for s in redacted_sources
                         if isinstance(s, dict) and s.get("url")
                     }
-                    emitted_urls_now.update(seen_urls)
+                    # Include raw URLs only when identical to their redacted form (never mix secret-bearing raw URLs into dedupe).
+                    for raw_u in seen_urls:
+                        if redact_secrets(raw_u, all_secrets) == raw_u:
+                            emitted_urls_now.add(raw_u)
                     self._bg_registry.register_active_batch(
                         bg_session_key,
                         plugin=bg_plugin_done,
@@ -1876,10 +1951,16 @@ class StrandsWorkspaceHarness:
                     active_bg_plugin[0].cancel_all()
                 except Exception:  # noqa: BLE001
                     pass
-            if mcp_bridge is not None:
-                mcp_bridge.close()
-            if router is not None and not router_transferred:
-                router.close()
+            worker_alive = worker_thread_ref[0] is not None and worker_thread_ref[0].is_alive()
+            if worker_alive:
+                logging.getLogger("tina.strands.harness").warning(
+                    "Strands worker thread still alive after join timeout; deferring MCP/router close."
+                )
+            else:
+                if mcp_bridge is not None:
+                    mcp_bridge.close()
+                if router is not None and not router_transferred:
+                    router.close()
             force_flush_strands_telemetry(timeout_millis=1500)
 
     @staticmethod
@@ -1895,6 +1976,7 @@ class StrandsWorkspaceHarness:
         cfg: TransportConfig,
         secrets: tuple[str, ...],
         usage: Optional[dict[str, int]] = None,
+        agent_text: str = "(turn interrupted after external tool call)",
     ) -> bool:
         del gov
         if voice_sandbox or persist_root is None or sid is None:
@@ -1906,7 +1988,7 @@ class StrandsWorkspaceHarness:
                 persist_root,
                 sid,
                 user_text=redact_secrets(effective_user, secrets),
-                agent_text="(turn interrupted after external tool call)",
+                agent_text=agent_text,
                 provider=cfg.provider_label,
                 dialect=cfg.dialect,
                 model=cfg.model,

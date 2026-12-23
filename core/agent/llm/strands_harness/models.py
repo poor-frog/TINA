@@ -42,7 +42,7 @@ from strands.types.tools import ToolSpec
 
 from llm.citations import safe_web_source
 from llm.errors import LLMAuthError, LLMConfigError, LLMError, LLMStructuredOutputUnsupported
-from llm.http_client import USER_AGENT
+from llm.http_client import USER_AGENT, redact_secrets
 from llm.ports import schema_system
 from llm.strands_harness.governance import SharedTurnGovernance
 from llm.unified.transports import StreamingToolTransport, transport_for_dialect
@@ -69,7 +69,20 @@ _DEFAULT_RETRY_MAX_ATTEMPTS = 3
 _DEFAULT_RETRY_BASE_DELAY_SEC = 1.5
 _DEFAULT_RETRY_MAX_DELAY_SEC = 8.0
 _THROTTLE_STATUS_CODES = frozenset({429, 503, 529})
-_TRANSIENT_HTTP_STATUS_CODES = frozenset({408, 502, 504})
+_TRANSIENT_HTTP_STATUS_CODES = frozenset({408, 500, 502, 504})
+_SDK_TIMEOUT_ERRORS: tuple[type[BaseException], ...] = (TimeoutError, httpx.TimeoutException)
+try:
+    from anthropic import APITimeoutError as _AnthropicTimeoutError
+
+    _SDK_TIMEOUT_ERRORS = (*_SDK_TIMEOUT_ERRORS, _AnthropicTimeoutError)
+except ImportError:
+    pass
+try:
+    from openai import APITimeoutError as _OpenAITimeoutError
+
+    _SDK_TIMEOUT_ERRORS = (*_SDK_TIMEOUT_ERRORS, _OpenAITimeoutError)
+except ImportError:
+    pass
 _TRANSIENT_ERROR_MARKERS = (
     "deadline_exceeded",
     "deadline expired",
@@ -123,6 +136,8 @@ def resolve_context_window_limit(
     dl = (dialect or "").strip().lower()
     if "gemini-2" in mid or "gemini-3" in mid or dl == "gemini":
         return 1_000_000
+    if "deepseek" in mid:
+        return 128_000
     if "claude" in mid or dl == "anthropic":
         return 200_000
     if "gpt-4.1" in mid:
@@ -214,6 +229,7 @@ class TinaModelRetryStrategy(ModelRetryStrategy):
         max_attempts: int = _DEFAULT_RETRY_MAX_ATTEMPTS,
         base_delay: float = _DEFAULT_RETRY_BASE_DELAY_SEC,
         max_delay: float = _DEFAULT_RETRY_MAX_DELAY_SEC,
+        min_headroom_sec: float = 2.0,
     ) -> None:
         super().__init__(
             max_attempts=max(1, int(max_attempts)),
@@ -224,6 +240,7 @@ class TinaModelRetryStrategy(ModelRetryStrategy):
             ),
         )
         self._gov = gov
+        self._min_headroom_sec = max(2.0, float(min_headroom_sec))
 
     async def compute_retry_decision(self, event: Any) -> RetryDecision:
         if self._gov.cancelled:
@@ -232,14 +249,19 @@ class TinaModelRetryStrategy(ModelRetryStrategy):
         if not decision.retry or decision.wait is None:
             return decision
         remaining = self._gov.remaining_sec()
-        if remaining <= decision.wait + 2.0:
+        if remaining <= decision.wait + self._min_headroom_sec:
             return RetryDecision(retry=False)
         return decision
 
 
-def build_retry_strategy(gov: SharedTurnGovernance) -> TinaModelRetryStrategy:
+def build_retry_strategy(
+    gov: SharedTurnGovernance,
+    *,
+    request_timeout_sec: Optional[float] = None,
+) -> TinaModelRetryStrategy:
     """Create a fresh deadline-bounded retry strategy for one Strands ``Agent``."""
-    return TinaModelRetryStrategy(gov)
+    headroom = max(2.0, float(request_timeout_sec)) if request_timeout_sec is not None else 2.0
+    return TinaModelRetryStrategy(gov, min_headroom_sec=headroom)
 
 
 def _strands_messages_to_canonical(
@@ -403,6 +425,7 @@ class TransportBridgeModel(Model):
         prior_thinking_by_idx: Optional[dict[int, tuple[ThinkingPart, ...]]] = None,
         is_compressed: Optional[Callable[[], bool]] = None,
         track_context_tokens: bool = True,
+        http_timeout_sec: Optional[float] = None,
     ) -> None:
         super().__init__()
         self._cfg = cfg
@@ -411,9 +434,15 @@ class TransportBridgeModel(Model):
         self._system_blocks = list(system_blocks)
         self._output_schema = output_schema
         self._schema_fallback_active = False
+        self._schema_fallback_lock = threading.Lock()
         self._prior_thinking_by_idx = prior_thinking_by_idx or {}
         self._is_compressed = is_compressed
         self._track_context_tokens = track_context_tokens
+        self._http_timeout_sec = (
+            max(1.0, min(_DEFAULT_PROVIDER_HTTP_TIMEOUT_SEC, float(http_timeout_sec)))
+            if http_timeout_sec is not None
+            else None
+        )
         self._config: dict[str, Any] = {
             "model_id": cfg.model,
             "dialect": cfg.dialect,
@@ -574,7 +603,9 @@ class TransportBridgeModel(Model):
         active_system = list(self._system_blocks)
         if not active_system and system_prompt:
             active_system = [system_prompt]
-        if self._schema_fallback_active and self._output_schema is not None:
+        with self._schema_fallback_lock:
+            fallback_active = self._schema_fallback_active
+        if fallback_active and self._output_schema is not None:
             hint = schema_system("", self._output_schema)
             if hint:
                 active_system.append(hint.strip())
@@ -582,6 +613,8 @@ class TransportBridgeModel(Model):
         with self._gov.lock:
             call_meta = dict(self._gov.call_provider_meta)
             deadline = self._gov.deadline
+        if self._http_timeout_sec is not None:
+            deadline = min(deadline, time.monotonic() + self._http_timeout_sec)
 
         canonical_msgs = _strands_messages_to_canonical(
             messages,
@@ -591,12 +624,34 @@ class TransportBridgeModel(Model):
             call_provider_meta=call_meta,
         )
         schemas = _tool_specs_to_schemas(tool_specs)
-        step_schema = None if self._schema_fallback_active else self._output_schema
+        step_schema = None if fallback_active else self._output_schema
 
-        ev_queue: queue.Queue[Any] = queue.Queue()
+        ev_queue: queue.Queue[Any] = queue.Queue(maxsize=256)
         sentinel = object()
+        local_cancel = threading.Event()
+
+        def _is_cancelled() -> bool:
+            return local_cancel.is_set() or (cancel_signal is not None and cancel_signal.is_set())
+
+        def _put_ev(item: Any) -> bool:
+            while not _is_cancelled():
+                try:
+                    ev_queue.put(item, timeout=0.1)
+                    return True
+                except queue.Full:
+                    continue
+            return False
+
+        def _close_iter(it: Any) -> None:
+            close_fn = getattr(it, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:  # noqa: BLE001
+                    pass
 
         def _producer() -> None:
+            stream_iter: Any = None
             try:
                 try:
                     stream_iter = self._transport.stream_step(
@@ -608,14 +663,18 @@ class TransportBridgeModel(Model):
                         deadline=deadline,
                     )
                     for ev in stream_iter:
-                        if cancel_signal is not None and cancel_signal.is_set():
+                        if _is_cancelled():
                             break
-                        ev_queue.put(("ev", ev))
+                        if not _put_ev(("ev", ev)):
+                            break
                 except LLMStructuredOutputUnsupported:
                     if step_schema is None:
                         raise
-                    self._schema_fallback_active = True
-                    fallback_system = list(self._system_blocks)
+                    _close_iter(stream_iter)
+                    stream_iter = None
+                    with self._schema_fallback_lock:
+                        self._schema_fallback_active = True
+                    fallback_system = list(active_system)
                     hint = schema_system("", self._output_schema)
                     if hint:
                         fallback_system.append(hint.strip())
@@ -628,13 +687,25 @@ class TransportBridgeModel(Model):
                         deadline=deadline,
                     )
                     for ev in stream_iter:
-                        if cancel_signal is not None and cancel_signal.is_set():
+                        if _is_cancelled():
                             break
-                        ev_queue.put(("ev", ev))
+                        if not _put_ev(("ev", ev)):
+                            break
             except BaseException as exc:  # noqa: BLE001
-                ev_queue.put(("err", exc))
+                _put_ev(("err", exc))
             finally:
-                ev_queue.put(("done", sentinel))
+                _close_iter(stream_iter)
+                try:
+                    ev_queue.put(("done", sentinel), timeout=0.25)
+                except queue.Full:
+                    try:
+                        ev_queue.get_nowait()
+                    except queue.Empty:
+                        pass
+                    try:
+                        ev_queue.put_nowait(("done", sentinel))
+                    except queue.Full:
+                        pass
 
         t0 = time.monotonic()
         worker = threading.Thread(target=_producer, daemon=True)
@@ -744,6 +815,7 @@ class TransportBridgeModel(Model):
                         with self._gov.lock:
                             self._gov.provider_sources.extend(ev.sources)
         finally:
+            local_cancel.set()
             worker.join(timeout=2.0)
 
         if in_thinking_block or in_text_block:
@@ -806,6 +878,31 @@ class _ErrorNormalizingModel(Model):
     def get_config(self) -> dict[str, Any]:
         return self._inner.get_config()
 
+    def _normalize_provider_error(self, exc: Exception) -> Exception:
+        secrets = self._gov.all_secrets
+        if isinstance(exc, _SDK_TIMEOUT_ERRORS):
+            if self._gov.cancelled or self._gov.remaining_sec() <= 2.0:
+                return exc
+            detail = redact_secrets(str(exc).strip() or type(exc).__name__, secrets)
+            return ModelNetworkException(f"{self._provider_label} network timeout: {detail}")
+        if _is_context_overflow_error(exc):
+            return ContextWindowOverflowException(redact_secrets(str(exc), secrets))
+        status = _extract_http_status(exc)
+        raw_msg = str(exc).strip() or type(exc).__name__
+        msg = redact_secrets(raw_msg, secrets)
+        if status in (401, 403) or any(
+            tok in raw_msg.lower()
+            for tok in ("unauthorized", "authentication", "invalid api key", "accessdenied", "expiredtoken")
+        ):
+            return LLMAuthError(f"{self._provider_label} authentication failed: {msg}", status_code=status or 401)
+        if _is_throttle_error(exc, status):
+            err = ModelThrottledException(f"{self._provider_label} throttled ({status or 429}): {msg}")
+            err.status_code = status or 429  # type: ignore[attr-defined]
+            return err
+        if _is_transient_network_error(exc, status):
+            return _make_network_exception(f"{self._provider_label} network error: {msg}", status)
+        return LLMError(f"{self._provider_label} request failed: {msg}", status_code=status)
+
     async def structured_output(self, output_model: Type[T], prompt: list[Message], system_prompt: Optional[str] = None, **kwargs: Any) -> AsyncGenerator[dict[str, T | Any], None]:
         try:
             async for ev in self._inner.structured_output(output_model, prompt, system_prompt=system_prompt, **kwargs):
@@ -824,20 +921,17 @@ class _ErrorNormalizingModel(Model):
                                 dialect=self._dialect,
                             )
                 yield ev
-        except (ContextWindowOverflowException, ModelThrottledException, ModelNetworkException):
+        except (
+            ContextWindowOverflowException,
+            ModelThrottledException,
+            ModelNetworkException,
+            LLMAuthError,
+            LLMConfigError,
+            LLMError,
+        ):
             raise
         except Exception as exc:  # noqa: BLE001
-            if _is_context_overflow_error(exc):
-                raise ContextWindowOverflowException(str(exc)) from exc
-            if not isinstance(exc, (LLMAuthError, LLMConfigError)):
-                status = _extract_http_status(exc)
-                if _is_throttle_error(exc, status):
-                    err = ModelThrottledException(str(exc))
-                    setattr(err, "status_code", status or 429)
-                    raise err from exc
-                if _is_transient_network_error(exc, status):
-                    raise _make_network_exception(str(exc), status) from exc
-            raise
+            raise self._normalize_provider_error(exc) from exc
 
     async def stream(self, messages: list[Message], tool_specs: Optional[list[ToolSpec]] = None, system_prompt: Optional[str] = None, **kwargs: Any) -> AsyncIterable[StreamEvent]:
         reasoning_text_buf: list[str] = []
@@ -951,25 +1045,8 @@ class _ErrorNormalizingModel(Model):
             LLMError,
         ):
             raise
-        except TimeoutError as exc:
-            if self._gov.cancelled or self._gov.remaining_sec() <= 2.0:
-                raise
-            detail = str(exc).strip() or type(exc).__name__
-            raise ModelNetworkException(f"{self._provider_label} network timeout: {detail}") from exc
         except Exception as exc:  # noqa: BLE001
-            if _is_context_overflow_error(exc):
-                raise ContextWindowOverflowException(str(exc)) from exc
-            status = _extract_http_status(exc)
-            msg = str(exc).strip() or type(exc).__name__
-            if status in (401, 403) or any(tok in msg.lower() for tok in ("unauthorized", "authentication", "invalid api key", "accessdenied", "expiredtoken")):
-                raise LLMAuthError(f"{self._provider_label} authentication failed: {msg}", status_code=status or 401) from exc
-            if _is_throttle_error(exc, status):
-                err = ModelThrottledException(f"{self._provider_label} throttled ({status or 429}): {msg}")
-                err.status_code = status or 429  # type: ignore[attr-defined]
-                raise err from exc
-            if _is_transient_network_error(exc, status):
-                raise _make_network_exception(f"{self._provider_label} network error: {msg}", status) from exc
-            raise LLMError(f"{self._provider_label} request failed: {msg}", status_code=status) from exc
+            raise self._normalize_provider_error(exc) from exc
 
 
 _GEMINI_THINKING_MIN_MAX_TOKENS = 8192
@@ -983,16 +1060,22 @@ def _is_gemini_thinking_model(model_id: str) -> bool:
     return low.startswith("gemini-2.5") or low.startswith("gemini-3") or "thinking" in low
 
 
-def _effective_gemini_max_tokens(model_id: str, requested: int) -> int:
+def _effective_gemini_max_tokens(
+    model_id: str,
+    requested: int,
+    *,
+    preserve_low_cap: bool = False,
+) -> int:
     """Ensure Gemini thinking models have enough output headroom for thinking + tool calls.
 
     Gemini 2.5 / 3 models count internal reasoning tokens against ``max_output_tokens``.
     Sub-agent configs (1500) and the default 4096 cap routinely trigger
     ``MaxTokensReachedException`` mid-turn (especially on ``/council`` handoffs), so raise
-    the floor to at least 8192 while preserving any higher explicit cap.
+    the floor to at least 8192 while preserving any higher explicit cap (or explicit low caps
+    when ``preserve_low_cap=True``, e.g., tiny auxiliary extractors).
     """
     base = max(256, int(requested or 4096))
-    if _is_gemini_thinking_model(model_id):
+    if not preserve_low_cap and _is_gemini_thinking_model(model_id):
         return max(base, _GEMINI_THINKING_MIN_MAX_TOKENS)
     return base
 
@@ -1007,6 +1090,7 @@ def build_strands_model(
     is_compressed: Optional[Callable[[], bool]] = None,
     disable_caching: bool = False,
     track_context_tokens: bool = True,
+    preserve_low_max_tokens: bool = False,
     http_timeout_sec: Optional[float] = None,
     transport_factory: Optional[Callable[[TransportConfig], StreamingToolTransport]] = None,
     http_transport: Optional[httpx.BaseTransport] = None,
@@ -1028,7 +1112,11 @@ def build_strands_model(
     if force_bridge:
         bridge_cfg = cfg
         if cfg.dialect == "gemini" and transport_factory is None:
-            eff_gemini_max = _effective_gemini_max_tokens(cfg.model, cfg.max_tokens)
+            eff_gemini_max = _effective_gemini_max_tokens(
+                cfg.model,
+                cfg.max_tokens,
+                preserve_low_cap=preserve_low_max_tokens,
+            )
             if eff_gemini_max != cfg.max_tokens:
                 bridge_cfg = replace(cfg, max_tokens=eff_gemini_max)
         transport = (
@@ -1049,11 +1137,12 @@ def build_strands_model(
             prior_thinking_by_idx=prior_thinking_by_idx,
             is_compressed=is_compressed,
             track_context_tokens=track_context_tokens,
+            http_timeout_sec=http_timeout_sec,
         )
 
     # Native Strands SDK Model providers (zero litellm):
     eff_http_timeout = (
-        max(10.0, min(_DEFAULT_PROVIDER_HTTP_TIMEOUT_SEC, float(http_timeout_sec)))
+        max(1.0, min(_DEFAULT_PROVIDER_HTTP_TIMEOUT_SEC, float(http_timeout_sec)))
         if http_timeout_sec is not None
         else _DEFAULT_PROVIDER_HTTP_TIMEOUT_SEC
     )
@@ -1063,7 +1152,12 @@ def build_strands_model(
             "model_id": cfg.model,
             "region_name": cfg.region or os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "us-east-1",
             "max_tokens": cfg.max_tokens,
-            "boto_client_config": BotocoreConfig(read_timeout=eff_http_timeout, connect_timeout=15, retries={"max_attempts": 2}),
+            # Disable SDK-level retries so TinaModelRetryStrategy is the single retry authority.
+            "boto_client_config": BotocoreConfig(
+                read_timeout=eff_http_timeout,
+                connect_timeout=min(15.0, eff_http_timeout),
+                retries={"max_attempts": 1},
+            ),
         }
         if not disable_caching:
             # Amazon Nova does not support tool-level cache points; avoid UserWarning & invalid toolConfig blocks.
@@ -1084,7 +1178,7 @@ def build_strands_model(
         )
 
     if cfg.dialect == "anthropic":
-        client_args: dict[str, Any] = {"timeout": eff_http_timeout}
+        client_args: dict[str, Any] = {"timeout": eff_http_timeout, "max_retries": 0}
         if cfg.use_bearer_auth and cfg.api_key:
             client_args["auth_token"] = cfg.api_key
         elif cfg.api_key:
@@ -1113,7 +1207,11 @@ def build_strands_model(
         )
 
     if cfg.dialect == "gemini":
-        effective_max_tokens = _effective_gemini_max_tokens(cfg.model, cfg.max_tokens)
+        effective_max_tokens = _effective_gemini_max_tokens(
+            cfg.model,
+            cfg.max_tokens,
+            preserve_low_cap=preserve_low_max_tokens,
+        )
         return _ErrorNormalizingModel(
             GeminiModel(
                 model_id=cfg.model,
@@ -1136,6 +1234,7 @@ def build_strands_model(
             "api_key": cfg.api_key or "not-required",
             "default_headers": {"User-Agent": USER_AGENT},
             "timeout": eff_http_timeout,
+            "max_retries": 0,
         }
         if cfg.base_url:
             oa_resp_client_args["base_url"] = cfg.base_url
@@ -1157,6 +1256,7 @@ def build_strands_model(
             "api_key": cfg.api_key or "not-required",
             "default_headers": {"User-Agent": USER_AGENT},
             "timeout": eff_http_timeout,
+            "max_retries": 0,
         }
         if cfg.base_url:
             oa_client_args["base_url"] = cfg.base_url

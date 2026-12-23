@@ -25,6 +25,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import threading
 import time
 from typing import TYPE_CHECKING, Any, Callable, Literal, Optional, Sequence, Union
 
@@ -212,6 +213,7 @@ class _RedactingSessionStorage:
         self._secrets_provider = secrets_provider
         self._max_bytes = max(64 * 1024, int(max_bytes))
         self._approx_bytes: Optional[int] = None
+        self._size_lock = threading.Lock()
 
     def _current_secrets(self) -> tuple[str, ...]:
         if self._secrets_provider is None:
@@ -228,19 +230,56 @@ class _RedactingSessionStorage:
         active_secrets = self._current_secrets()
         if not active_secrets or not data:
             return data
+        expanded: list[str] = []
+        for sec in active_secrets:
+            expanded.append(sec)
+            escaped = json.dumps(sec, ensure_ascii=False)[1:-1]
+            if escaped != sec:
+                expanded.append(escaped)
+            ascii_escaped = json.dumps(sec, ensure_ascii=True)[1:-1]
+            if ascii_escaped not in expanded:
+                expanded.append(ascii_escaped)
+        all_forms = tuple(dict.fromkeys(expanded))
         try:
             text = data.decode("utf-8")
         except UnicodeDecodeError:
-            return data
-        scrubbed = redact_secrets(text, active_secrets)
+            scrubbed_bin = data
+            for form in all_forms:
+                fb = form.encode("utf-8", errors="ignore")
+                if len(fb) >= 4 and fb in scrubbed_bin:
+                    scrubbed_bin = scrubbed_bin.replace(fb, b"[REDACTED]")
+            return scrubbed_bin
+        scrubbed = redact_secrets(text, all_forms)
         return scrubbed.encode("utf-8") if scrubbed != text else data
 
-    def _key_file_size(self, key: str) -> int:
+    def _resolve_safe_key_path(self, key: str) -> Optional[Path]:
+        """Resolve an archive key strictly inside ``self._session_dir`` without following symlinks."""
+        if not isinstance(key, str) or "\\" in key:
+            return None
+        rel = re.sub(r"/+", "/", key).strip("/")
+        parts = rel.split("/")
+        if not rel or any(part in ("", ".", "..") for part in parts):
+            return None
         try:
-            rel = re.sub(r"/+", "/", key).strip("/")
-            if not rel or ".." in rel.split("/") or "\\" in rel:
-                return 0
-            target = self._session_dir / rel
+            root_resolved = self._session_dir.resolve()
+            cur = self._session_dir
+            if cur.is_symlink():
+                return None
+            for part in parts:
+                cur = cur / part
+                if cur.is_symlink():
+                    return None
+            if not cur.resolve().is_relative_to(root_resolved):
+                return None
+            return cur
+        except OSError:
+            return None
+
+    def _key_file_size(self, key: str) -> int:
+        target = self._resolve_safe_key_path(key)
+        if target is None:
+            return 0
+        try:
             if target.is_file() and not target.is_symlink():
                 return target.stat().st_size
         except OSError:
@@ -248,51 +287,67 @@ class _RedactingSessionStorage:
         return 0
 
     async def write(self, key: str, data: bytes) -> None:
+        target = self._resolve_safe_key_path(key)
+        if target is None:
+            raise StorageError("Refusing unsafe or symlinked L2 session archive key.")
         payload = self._scrub_bytes(data)
-        if self._approx_bytes is None:
-            self._approx_bytes = _dir_size_bytes(self._session_dir)
-        old_size = self._key_file_size(key)
-        projected = max(0, self._approx_bytes - old_size) + len(payload)
-        if projected > self._max_bytes:
-            raise StorageError(
-                f"Session archive size limit ({self._max_bytes} bytes) exceeded; skipping offload write."
-            )
+        with self._size_lock:
+            if self._approx_bytes is None:
+                self._approx_bytes = _dir_size_bytes(self._session_dir)
+            old_size = self._key_file_size(key)
+            projected = max(0, self._approx_bytes - old_size) + len(payload)
+            if projected > self._max_bytes:
+                raise StorageError(
+                    f"Session archive size limit ({self._max_bytes} bytes) exceeded; skipping offload write."
+                )
         await self._inner.write(key, payload)
-        self._approx_bytes = projected
+        with self._size_lock:
+            self._approx_bytes = _dir_size_bytes(self._session_dir)
         try:
-            rel = re.sub(r"/+", "/", key).strip("/")
-            if rel and ".." not in rel.split("/") and "\\" not in rel:
-                os.chmod(self._session_dir / rel, 0o600)
+            safe_after = self._resolve_safe_key_path(key)
+            if safe_after is not None and not safe_after.is_symlink():
+                os.chmod(safe_after, 0o600)
         except OSError:
             pass
 
     async def read(self, key: str) -> Optional[bytes]:
+        if self._resolve_safe_key_path(key) is None:
+            return None
         raw = await self._inner.read(key)
         if raw is None:
             return None
         return self._scrub_bytes(raw)
 
     async def delete(self, key: str) -> None:
+        if self._resolve_safe_key_path(key) is None:
+            return
         old_size = self._key_file_size(key)
         await self._inner.delete(key)
-        if self._approx_bytes is not None and old_size > 0:
-            self._approx_bytes = max(0, self._approx_bytes - old_size)
+        with self._size_lock:
+            if self._approx_bytes is not None and old_size > 0:
+                self._approx_bytes = max(0, self._approx_bytes - old_size)
 
     async def list(self, query: str = "") -> list[str]:
-        return await self._inner.list(query)
+        keys = await self._inner.list(query)
+        return [k for k in keys if self._resolve_safe_key_path(k) is not None]
 
     async def search(self, query: str) -> list[Any]:
         raw_results = await self._inner.search(query)
         scrubbed_results: list[Any] = []
         for item in raw_results:
-            if isinstance(item, StorageSearchResult) and item.data is not None:
-                scrubbed_results.append(
-                    StorageSearchResult(
-                        key=item.key,
-                        score=item.score,
-                        data=self._scrub_bytes(item.data),
+            if isinstance(item, StorageSearchResult):
+                if self._resolve_safe_key_path(item.key) is None:
+                    continue
+                if item.data is not None:
+                    scrubbed_results.append(
+                        StorageSearchResult(
+                            key=item.key,
+                            score=item.score,
+                            data=self._scrub_bytes(item.data),
+                        )
                     )
-                )
+                else:
+                    scrubbed_results.append(item)
             else:
                 scrubbed_results.append(item)
         return scrubbed_results
@@ -312,17 +367,25 @@ def _build_session_archive_storage(
     safe_sid = sanitize_archive_session_id(session_id)
     if not safe_sid:
         return InMemoryStorage(), "memory"
-    archives_root = Path(chat_root) / ".claude" / "tina-unified" / "archives"
+    base = Path(chat_root)
+    claude_dir = base / ".claude"
+    unified_dir = claude_dir / "tina-unified"
+    archives_root = unified_dir / "archives"
     session_dir = archives_root / safe_sid
     try:
-        if archives_root.is_symlink() or session_dir.is_symlink():
-            logger.warning("Refusing symlinked L2 archive path at %s; falling back to L1 memory.", session_dir)
-            return InMemoryStorage(), "memory"
+        base_resolved = base.resolve()
+        for ancestor in (claude_dir, unified_dir, archives_root, session_dir):
+            if ancestor.is_symlink():
+                logger.warning("Refusing symlinked L2 archive path at %s; falling back to L1 memory.", ancestor)
+                return InMemoryStorage(), "memory"
         archives_root.mkdir(parents=True, exist_ok=True, mode=0o700)
         session_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-        if archives_root.is_symlink() or session_dir.is_symlink():
-            return InMemoryStorage(), "memory"
-        if not session_dir.resolve().is_relative_to(archives_root.resolve()):
+        for ancestor in (claude_dir, unified_dir, archives_root, session_dir):
+            if ancestor.is_symlink():
+                logger.warning("Refusing symlinked L2 archive path at %s; falling back to L1 memory.", ancestor)
+                return InMemoryStorage(), "memory"
+        expected = base_resolved / ".claude" / "tina-unified" / "archives" / safe_sid
+        if session_dir.resolve() != expected or not session_dir.resolve().is_relative_to(base_resolved):
             logger.warning("Refusing escaped L2 archive path %s; falling back to L1 memory.", session_dir)
             return InMemoryStorage(), "memory"
         for target_dir in (archives_root, session_dir):
@@ -517,11 +580,17 @@ def flatten_messages_for_toolless_pass(
             elif isinstance(block.get("toolResult"), dict):
                 tr = block["toolResult"]
                 status = str(tr.get("status") or "success")
-                tr_texts = [
-                    str(tb.get("text") or "")
-                    for tb in (tr.get("content") or [])
-                    if isinstance(tb, dict) and isinstance(tb.get("text"), str)
-                ]
+                tr_texts: list[str] = []
+                for tb in tr.get("content") or []:
+                    if not isinstance(tb, dict):
+                        continue
+                    if isinstance(tb.get("text"), str):
+                        tr_texts.append(tb["text"])
+                    elif "json" in tb:
+                        try:
+                            tr_texts.append(json.dumps(tb["json"], ensure_ascii=False))
+                        except (TypeError, ValueError):
+                            tr_texts.append(str(tb["json"]))
                 body = "\n".join(t for t in tr_texts if t).strip()[:4000]
                 parts.append(f"[Tool result ({status}): {body}]")
         combined = "\n".join(parts).strip()

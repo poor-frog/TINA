@@ -79,6 +79,7 @@ _TOPOLOGY_QUESTION: dict[str, Question] = {
 # Prompts containing cross-source comparison/synthesis cues should NOT be downgraded to `single`.
 _CROSS_SOURCE_CUES_RE = re.compile(
     r"(?:\b(?:compare|cross[- ]?check|contrast|contradict\w*|reconcile|audit|synthesiz\w*|gap analysis|"
+    r"risks?|trade[- ]?offs?|investigat\w*|deep[- ]?dive|analy[sz]e|"
     r"all meetings|recent meetings|multiple meetings|across)\b|"
     r"đối chiếu|mâu thuẫn|so sánh|tổng hợp|rà soát|kiểm tra thêm|kiểm tra xem|rủi ro)",
     re.IGNORECASE,
@@ -137,6 +138,11 @@ _DATETIME_RE = re.compile(
 _COMPOUND_CLAUSE_RE = re.compile(
     r"(?:\b(?:and|then|plus|also|analyze|analyse|summarize|summarise|extract|explain|check)\b|"
     r"\bvà\b|\brồi\b|\bsau đó\b|phân tích|tóm tắt|trích dẫn|giải thích)",
+    re.IGNORECASE,
+)
+_FAST_SINGLE_DISQUALIFIER_RE = re.compile(
+    r"(?:\b(?:analyze|analyse|summarize|summarise|extract|explain|investigat\w*|audit|compare|risks?|trade[- ]?offs?)\b|"
+    r"\brồi\b|\bsau đó\b|phân tích|tóm tắt|trích dẫn|giải thích|rủi ro)",
     re.IGNORECASE,
 )
 _FILE_REF_RE = re.compile(
@@ -223,11 +229,11 @@ def classify_fast_path(effective_user: str) -> Optional[MultiAgentMode]:
 
     # 4. Unambiguous single-intent fast-paths (strictly bounded length so long multi-part requests aren't misrouted)
     if len(text) <= 240:
-        if _GREETING_RE.search(text) and domains == 0:
+        if _GREETING_RE.search(text) and domains == 0 and not _FAST_SINGLE_DISQUALIFIER_RE.search(text):
             return "single"
-        if _MATH_PREFIX_RE.search(text) and _MATH_EXPR_RE.search(text) and domains == 0:
+        if _MATH_PREFIX_RE.search(text) and _MATH_EXPR_RE.search(text) and domains == 0 and not _FAST_SINGLE_DISQUALIFIER_RE.search(text):
             return "single"
-        if _DATETIME_RE.search(text) and domains == 0:
+        if _DATETIME_RE.search(text) and domains == 0 and not _FAST_SINGLE_DISQUALIFIER_RE.search(text):
             return "single"
         if _OPEN_UI_SINGLE_RE.search(text) and not _COMPOUND_CLAUSE_RE.search(text):
             return "single"
@@ -239,7 +245,7 @@ def classify_fast_path(effective_user: str) -> Optional[MultiAgentMode]:
             return "single"
         if _SINGLE_TASK_CREATE_RE.search(text) and not _COMPOUND_CLAUSE_RE.search(text):
             return "single"
-        if _SHORT_TRANSLATE_RE.search(text) and domains == 0:
+        if _SHORT_TRANSLATE_RE.search(text) and domains == 0 and not _FAST_SINGLE_DISQUALIFIER_RE.search(text):
             return "single"
 
     return None
@@ -258,8 +264,9 @@ async def _ask_llm_decider(
     ``research_graph`` is intentionally excluded from choices so LLM output can never escalate writes.
     """
     decider = LLMDecisionModel(model=decision_model, system_prompt=_DECIDER_SYSTEM_PROMPT)
-    raw_slice = (effective_user or "").strip()[:1200]
-    prompt_slice = redact_secrets(raw_slice, secrets) if secrets else raw_slice
+    raw_text = (effective_user or "").strip()
+    redacted_text = redact_secrets(raw_text, secrets) if secrets else raw_text
+    prompt_slice = redacted_text[:1200]
     try:
         result = await asyncio.wait_for(
             decider.ask(prompt_slice, _TOPOLOGY_QUESTION),
@@ -268,7 +275,8 @@ async def _ask_llm_decider(
     except asyncio.TimeoutError:
         return None, False, f"decider timeout after {timeout_sec:.1f}s"
     except Exception as exc:  # noqa: BLE001 — router must never fail a user turn
-        return None, False, f"{type(exc).__name__}: {exc}"
+        err_clean = redact_secrets(f"{type(exc).__name__}: {exc}", secrets) if secrets else f"{type(exc).__name__}: {exc}"
+        return None, False, err_clean[:240]
 
     ans = result.answers.get("topology")
     if isinstance(ans, Uncertain):
@@ -278,7 +286,7 @@ async def _ask_llm_decider(
     return None, True, f"unexpected choice: {ans!r}"
 
 
-def _run_coro_sync(coro: Any) -> Any:
+def _run_coro_sync(coro: Any, *, timeout_sec: float = DEFAULT_DECIDER_TIMEOUT_SEC) -> Any:
     """Execute an async coroutine safely whether or not an event loop is already running."""
     try:
         asyncio.get_running_loop()
@@ -295,7 +303,9 @@ def _run_coro_sync(coro: Any) -> Any:
 
     t = threading.Thread(target=_runner, daemon=True)
     t.start()
-    t.join()
+    t.join(timeout=max(1.0, float(timeout_sec) + 2.0))
+    if t.is_alive():
+        raise TimeoutError(f"decider thread exceeded {timeout_sec:.1f}s timeout")
     if "err" in box:
         raise box["err"]
     return box.get("val")
@@ -350,6 +360,8 @@ async def decide_topology_async(
         return _done("research_graph" if research_spec is not None else "single", "invariant")
     from llm.openui_prompt import is_explicit_widget_prompt
 
+    # Intentional contract: explicit `/widget` stays single-agent (local interactive widget) even when
+    # `TINA_STRANDS_MULTIAGENT=swarm|delegation` so widget prompts never stall in multi-agent debate.
     if research_spec is None and is_explicit_widget_prompt(effective_user):
         return _done("single", "invariant")
     if setting == "swarm":
@@ -384,7 +396,8 @@ async def decide_topology_async(
         try:
             model_obj = decision_model_factory()
         except Exception as exc:  # noqa: BLE001
-            logger.warning("Strands Decider model initialization failed; falling back to delegation: %s", exc)
+            err_s = redact_secrets(str(exc), secrets) if secrets else str(exc)
+            logger.warning("Strands Decider model initialization failed; falling back to delegation: %s", err_s[:240])
             return _done("delegation", "error_fallback")
 
     if model_obj is None:

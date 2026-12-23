@@ -16,6 +16,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import time
 from typing import Any, Optional
 from urllib.parse import urlparse
 
@@ -38,7 +39,7 @@ from llm.strands_harness.governance import ExternalToolMeta
 
 logger = logging.getLogger("tina.strands.mcp")
 
-_SAFE_SERVER_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_SAFE_SERVER_RE = re.compile(r"^(?!.*__)[A-Za-z0-9_-]{1,64}$")
 _SENSITIVE_KEY_TOKENS = ("KEY", "TOKEN", "SECRET", "PASS", "AUTH", "CREDENTIAL", "COOKIE", "BEARER")
 _SAFE_STDIO_BASE_ENV = (
     "PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ", "TMPDIR",
@@ -177,6 +178,7 @@ class StrandsMcpBridge:
         mcp_env: Optional[dict[str, str]] = None,
         mcp_tools: Optional[dict[str, list[str]]] = None,
         http_transport: Optional[httpx.BaseTransport] = None,
+        deadline: Optional[float] = None,
     ) -> None:
         self._work = work
         self._clients: list[MCPClient] = []
@@ -207,12 +209,21 @@ class StrandsMcpBridge:
                 if not allowed_names:
                     continue
 
+                startup_budget = 15
+                if deadline is not None:
+                    rem_startup = deadline - time.monotonic()
+                    if rem_startup <= 0.5:
+                        logger.warning("Skipping MCP server %r startup: turn deadline exhausted.", server)
+                        continue
+                    startup_budget = max(1, min(15, int(rem_startup)))
+
                 client = self._create_client(
                     server=server,
                     spec=spec,
                     mcp_env=env_map,
                     allowed_names=allowed_names,
                     http_transport=http_transport,
+                    startup_timeout=startup_budget,
                 )
                 if client is None:
                     continue
@@ -222,6 +233,14 @@ class StrandsMcpBridge:
                     self._clients.append(client)
                     for tool in loaded:
                         qname = tool.tool_name
+                        if qname in self._meta:
+                            logger.warning(
+                                "Skipping colliding MCP tool name %r from server %r (already registered by %r).",
+                                qname,
+                                server,
+                                self._meta[qname].server,
+                            )
+                            continue
                         prefix_token = f"mcp__{server}__"
                         raw_name = qname[len(prefix_token):] if qname.startswith(prefix_token) else qname
                         desc = str(tool.tool_spec.get("description") or "")
@@ -250,6 +269,7 @@ class StrandsMcpBridge:
         mcp_env: dict[str, str],
         allowed_names: list[str],
         http_transport: Optional[httpx.BaseTransport],
+        startup_timeout: int = 15,
     ) -> Optional[MCPClient]:
         # Strands MCPClient formats prefixed names as f"{prefix}_{tool.name}" -> trailing "_" yields mcp__<server>__<tool>.
         prefix = f"mcp__{server}_"
@@ -266,13 +286,19 @@ class StrandsMcpBridge:
                 lambda p=params: stdio_client(p),
                 prefix=prefix,
                 tool_filters=tool_filters,
-                startup_timeout=15,
+                startup_timeout=startup_timeout,
             )
 
         if isinstance(spec.get("url"), str) and spec["url"].strip():
             url = _validate_mcp_url(spec["url"])
             headers = _build_server_headers(server, spec, mcp_env, self.secrets)
             transport_kind = str(spec.get("transport") or "streamable_http").strip().lower()
+            if http_transport is not None and not isinstance(http_transport, httpx2.AsyncBaseTransport):
+                logger.warning(
+                    "Ignoring incompatible sync http_transport (%s) for async MCP server %r; expected httpx2.AsyncBaseTransport.",
+                    type(http_transport).__name__,
+                    server,
+                )
             async_transport = http_transport if isinstance(http_transport, httpx2.AsyncBaseTransport) else None
             if transport_kind == "sse":
                 def _sse_client_factory(
@@ -290,12 +316,12 @@ class StrandsMcpBridge:
                     lambda u=url, h=headers, f=_sse_client_factory: sse_client(
                         u,
                         headers=h,
-                        timeout=15.0,
+                        timeout=float(startup_timeout),
                         httpx_client_factory=f,
                     ),
                     prefix=prefix,
                     tool_filters=tool_filters,
-                    startup_timeout=15,
+                    startup_timeout=startup_timeout,
                 )
 
             @asynccontextmanager
@@ -312,7 +338,7 @@ class StrandsMcpBridge:
                 _make_streamable_http,
                 prefix=prefix,
                 tool_filters=tool_filters,
-                startup_timeout=15,
+                startup_timeout=startup_timeout,
             )
 
         return None

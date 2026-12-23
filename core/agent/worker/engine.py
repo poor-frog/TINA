@@ -1607,7 +1607,7 @@ def serve(stream: _Stream, *, out_topic: str, in_topic: str, turn: TurnFn, start
     first = start_prompt(start)
     if first:
         first_nonce = (os.environ.get("TINA_TURN_NONCE") or "").strip() or None
-        run_message(first, "t0", nonce=first_nonce)
+        run_message(first.replace(_INTERRUPT_RESUME_SENTINEL, ""), "t0", nonce=first_nonce)
         if drain_requested:
             return
 
@@ -1655,7 +1655,8 @@ def serve(stream: _Stream, *, out_topic: str, in_topic: str, turn: TurnFn, start
             if isinstance(fresh_token, str) and fresh_token.strip():
                 os.environ["TINA_AGENT_IDENTITY_TOKEN"] = fresh_token.strip()
             n += 1
-            run_message(msg.get("prompt", ""), f"t{n}", nonce=msg.get("nonce"))
+            safe_prompt = str(msg.get("prompt", "")).replace(_INTERRUPT_RESUME_SENTINEL, "")
+            run_message(safe_prompt, f"t{n}", nonce=msg.get("nonce"))
     finally:
         if cancel_background_tasks is not None:
             try:

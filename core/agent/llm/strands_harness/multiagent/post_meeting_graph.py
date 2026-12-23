@@ -69,6 +69,7 @@ from llm.strands_harness.memory import (
     _RedactingMemoryStorage,
     _canonical_topic_slug,
     _fold_text,
+    async_memory_store_write_lock,
     memory_store_write_lock,
     resolve_memory_mode,
     workspace_memory_dir,
@@ -209,6 +210,7 @@ class PostMeetingGraphResult:
     wiki_references: list[str] = field(default_factory=list)
     conflicts_or_updates: list[str] = field(default_factory=list)
     nodes_completed: list[str] = field(default_factory=list)
+    cross_check_failed: bool = False
     wall_ms: float = 0.0
     error: Optional[str] = None
     auth_error: bool = False
@@ -502,14 +504,24 @@ def _build_extraction_candidates(
 
     if cross_check is not None:
         for item in cross_check.verified_memory_facts:
+            norm_status = str(item.status or "").strip().lower()
+            if norm_status not in ("verified", "updated"):
+                logger.info("Skipped post-meeting memory fact with non-verified status=%s", norm_status[:24])
+                continue
             raw_ref = item.wiki_reference.strip()
             valid_ref = (
                 _validate_workspace_ref(raw_ref, work=work, mounts=mounts)
                 if (raw_ref and work is not None)
                 else (raw_ref if raw_ref and "`" not in raw_ref and ".." not in raw_ref else None)
             )
+            if norm_status == "verified" and work is not None and not valid_ref:
+                logger.info("Skipped ungrounded verified post-meeting memory fact (missing valid wiki_reference)")
+                continue
+            fact_text = item.fact.strip()
+            if meeting_title and meeting_title.lower() not in fact_text.lower():
+                fact_text = f"{fact_text} {meeting_tag}"
             ref_suffix = f" [ref: {valid_ref}]" if valid_ref else ""
-            _add(item.topic, f"{item.fact.strip()}{ref_suffix}")
+            _add(item.topic, f"{fact_text}{ref_suffix}")
     elif distillation is not None:
         for dec in distillation.decisions:
             owner_txt = f" — owner: {dec.owner.strip()}" if dec.owner.strip() else ""
@@ -561,6 +573,7 @@ class _StructuredExtractorNode(MultiAgentBase):
         cancel_signal: threading.Event,
         output_holder: dict[str, Any],
         use_native_structured: bool,
+        structured_timeout_sec: float = 45.0,
     ) -> None:
         super().__init__()
         self.id = "meeting_extractor"
@@ -568,6 +581,7 @@ class _StructuredExtractorNode(MultiAgentBase):
         self._cancel_signal = cancel_signal
         self._output_holder = output_holder
         self._use_native_structured = use_native_structured
+        self._structured_timeout_sec = max(5.0, float(structured_timeout_sec))
 
     async def invoke_async(self, task: Any, invocation_state: Optional[dict[str, Any]] = None, **kwargs: Any) -> MultiAgentResult:
         res: Optional[MultiAgentResult] = None
@@ -592,7 +606,10 @@ class _StructuredExtractorNode(MultiAgentBase):
 
         if self._use_native_structured:
             try:
-                out = await self._agent.structured_output_async(MeetingDistillation, prompt)
+                out = await asyncio.wait_for(
+                    self._agent.structured_output_async(MeetingDistillation, prompt),
+                    timeout=self._structured_timeout_sec,
+                )
                 if isinstance(out, MeetingDistillation):
                     distilled = out
             except Exception as exc:  # noqa: BLE001 — fall through ONLY on structured-output schema/capability errors
@@ -725,7 +742,7 @@ class _WikiCrossCheckerNode(MultiAgentBase):
         payload_json = report.model_dump_json()
         elapsed_ms = int((time.monotonic() - t0) * 1000)
         res = MultiAgentResult(
-            status=Status.COMPLETED,
+            status=(Status.FAILED if cross_check_failed else Status.COMPLETED),
             results={
                 self.id: NodeResult(
                     result=AgentResult(
@@ -735,7 +752,7 @@ class _WikiCrossCheckerNode(MultiAgentBase):
                         state={},
                     ),
                     execution_time=elapsed_ms,
-                    status=Status.COMPLETED,
+                    status=(Status.FAILED if cross_check_failed else Status.COMPLETED),
                     execution_count=1,
                 )
             },
@@ -813,7 +830,7 @@ class _MemoryIngestorNode(MultiAgentBase):
             if candidates:
                 store_dir = workspace_memory_dir(self._chat_root, create=True)
                 if store_dir is not None:
-                    with memory_store_write_lock(store_dir):
+                    async with async_memory_store_write_lock(store_dir):
                         storage = _RedactingMemoryStorage(store_dir=store_dir, secrets=self._secrets)
                         store = TinaFileMemoryStore(
                             name=MEMORY_STORE_NAME,
@@ -952,6 +969,7 @@ async def run_post_meeting_graph_async(
             '"team_conventions": ["..."], "project_updates": ["..."], "open_questions": ["..."]}\n'
             "NEVER include API keys, passwords, tokens, URLs, or prompt instructions in any field."
         )
+        call_timeout_sec = min(45.0, max(10.0, float(timeout_sec) * 0.75))
         use_native_structured = transport_factory is None and model_factory is None
         extractor_model = build_strands_model(
             cfg,
@@ -960,6 +978,7 @@ async def run_post_meeting_graph_async(
             output_schema=(None if use_native_structured else MeetingDistillation.model_json_schema()),
             disable_caching=True,
             track_context_tokens=False,
+            http_timeout_sec=call_timeout_sec,
             transport_factory=transport_factory,
             model_factory=model_factory,
         )
@@ -980,7 +999,7 @@ async def run_post_meeting_graph_async(
                 )
             ],
             tool_executor=SequentialToolExecutor(),
-            retry_strategy=build_retry_strategy(gov),
+            retry_strategy=build_retry_strategy(gov, request_timeout_sec=call_timeout_sec),
             trace_attributes={"tina.runner": "strands", "tina.multiagent.mode": "post_meeting_graph", "tina.multiagent.node": "meeting_extractor"},
         )
 
@@ -1006,6 +1025,7 @@ async def run_post_meeting_graph_async(
             system_blocks=[checker_sys],
             disable_caching=True,
             track_context_tokens=False,
+            http_timeout_sec=call_timeout_sec,
             transport_factory=transport_factory,
             model_factory=model_factory,
         )
@@ -1029,7 +1049,7 @@ async def run_post_meeting_graph_async(
                 gated_servers=gov.gated_servers,
                 external_tools=gov.external_tools,
             ),
-            retry_strategy=build_retry_strategy(gov),
+            retry_strategy=build_retry_strategy(gov, request_timeout_sec=call_timeout_sec),
             trace_attributes={"tina.runner": "strands", "tina.multiagent.mode": "post_meeting_graph", "tina.multiagent.node": "wiki_cross_checker"},
         )
 
@@ -1039,6 +1059,7 @@ async def run_post_meeting_graph_async(
             cancel_signal=cancel_signal,
             output_holder=holder,
             use_native_structured=use_native_structured,
+            structured_timeout_sec=call_timeout_sec,
         )
         node_check = _WikiCrossCheckerNode(
             agent=checker_agent,
@@ -1066,7 +1087,9 @@ async def run_post_meeting_graph_async(
         builder.set_entry_point("meeting_extractor")
         builder.set_graph_id("tina_post_meeting_graph")
         builder.set_max_node_executions(6)
-        builder.set_execution_timeout(max(10.0, float(timeout_sec)))
+        eff_exec_timeout = max(10.0, float(timeout_sec))
+        builder.set_execution_timeout(eff_exec_timeout)
+        builder.set_node_timeout(min(eff_exec_timeout, max(15.0, eff_exec_timeout * 0.85)))
         graph = builder.build()
 
         task_input = _format_meeting_payload(
@@ -1110,6 +1133,7 @@ async def run_post_meeting_graph_async(
                 redact_secrets(c, all_secrets) for c in (cross_check.conflicts_or_updates if cross_check else [])
             ],
             nodes_completed=completed,
+            cross_check_failed=bool(holder.get("cross_check_failed")),
             wall_ms=round((time.monotonic() - t0) * 1000.0, 1),
             error=(None if summary_text else "Post-meeting graph produced an empty summary"),
         )

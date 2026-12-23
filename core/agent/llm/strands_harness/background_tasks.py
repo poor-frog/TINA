@@ -47,6 +47,8 @@ BackgroundTasksMode = Literal["off", "in_turn", "cross_turn"]
 BACKGROUND_MANAGE_TOOL_NAME = "strands_manage_background_task"
 DEFAULT_BACKGROUND_MAX_CONCURRENCY = 3
 MAX_BACKGROUND_CONCURRENCY = 4
+MAX_BATCHES_PER_SESSION = 4
+MAX_GLOBAL_BATCHES = 32
 DEFAULT_BACKGROUND_TASK_TIMEOUT_SEC = 120.0
 MIN_BACKGROUND_TASK_TIMEOUT_SEC = 15.0
 MAX_BACKGROUND_RESULT_CHARS = 12_000
@@ -84,6 +86,8 @@ BACKGROUND_TAINT_TOOLS: frozenset[str] = frozenset({
     "reach_web_read",
     "reach_github_search",
     "reach_github_read",
+    "search_transcript",
+    "get_transcript_window",
     "consult_web_researcher",
 })
 
@@ -329,30 +333,81 @@ class SessionBackgroundRegistry:
         sid = (session_id or "default").strip() or "default"
         return f"{root_str}::{sid}"
 
-    def _close_batch_locked(self, batch: _TrackedBackgroundBatch, *, cancel: bool) -> None:
+    def _detach_batch_locked(self, batch: _TrackedBackgroundBatch) -> Optional[tuple[Any, Any]]:
+        """Mark batch closed and take ownership of plugin/router without doing I/O under ``self._lock``."""
         if batch.closed:
-            return
+            return None
         batch.closed = True
         if batch.watchdog is not None:
             batch.watchdog.cancel()
             batch.watchdog = None
+        plugin = batch.plugin
+        router = batch.router
+        batch.router = None
+        return plugin, router
+
+    @staticmethod
+    def _finalize_detached_batch(
+        detached: tuple[Any, Any],
+        *,
+        cancel: bool,
+        wait_timeout_sec: float = 2.0,
+    ) -> None:
+        """Cancel and close a detached background batch outside ``self._lock``.
+
+        Waits briefly for in-flight tasks to reach terminal status before closing ``router`` so an
+        active tool thread never hits a closed ``_mcp_pool``; if still live past ``wait_timeout_sec``,
+        hands closing off to a bounded daemon reaper thread.
+        """
+        plugin, router = detached
         if cancel:
             try:
-                batch.plugin.cancel_all()
+                plugin.cancel_all()
             except Exception:  # noqa: BLE001
                 pass
-        if batch.router is not None:
+        if router is None:
+            return
+
+        def _has_live() -> bool:
+            snaps = snapshot_plugin_tasks(plugin)
+            return any(not is_task_status_terminal(str(t.get("status") or "")) for t in snaps)  # type: ignore[arg-type]
+
+        deadline = time.monotonic() + max(0.0, wait_timeout_sec)
+        while time.monotonic() < deadline and _has_live():
+            time.sleep(0.05)
+
+        if not _has_live():
             try:
-                batch.router.close()
+                router.close()
             except Exception:  # noqa: BLE001
                 pass
-            batch.router = None
+            return
+
+        def _reap_when_settled() -> None:
+            reap_deadline = time.monotonic() + 30.0
+            while time.monotonic() < reap_deadline and _has_live():
+                time.sleep(0.1)
+            try:
+                router.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+        logger.warning("Background task still unwinding on close; deferring ToolRouter.close() to reaper thread.")
+        reaper = threading.Thread(target=_reap_when_settled, daemon=True, name="tina-bg-router-reaper")
+        reaper.start()
 
     def _on_watchdog(self, batch: _TrackedBackgroundBatch) -> None:
         with self._lock:
             if batch.closed:
                 return
-            snaps = snapshot_plugin_tasks(batch.plugin)
+            detached = self._detach_batch_locked(batch)
+            entries = self._batches.get(batch.session_key)
+            if entries is not None:
+                self._batches[batch.session_key] = [b for b in entries if b is not batch]
+                if not self._batches[batch.session_key]:
+                    self._batches.pop(batch.session_key, None)
+        if detached is not None:
+            snaps = snapshot_plugin_tasks(detached[0])
             has_live = any(not is_task_status_terminal(str(t.get("status") or "")) for t in snaps)  # type: ignore[arg-type]
             if has_live:
                 logger.warning(
@@ -360,12 +415,7 @@ class SessionBackgroundRegistry:
                     batch.session_key[-32:],
                     len(snaps),
                 )
-            self._close_batch_locked(batch, cancel=True)
-            entries = self._batches.get(batch.session_key)
-            if entries is not None:
-                self._batches[batch.session_key] = [b for b in entries if b is not batch]
-                if not self._batches[batch.session_key]:
-                    self._batches.pop(batch.session_key, None)
+            self._finalize_detached_batch(detached, cancel=True)
 
     def register_active_batch(
         self,
@@ -393,37 +443,73 @@ class SessionBackgroundRegistry:
         timer.daemon = True
         batch.watchdog = timer
         with self._lock:
-            self._batches.setdefault(session_key, []).append(batch)
+            expired = self._sweep_expired_locked()
+            to_evict: list[tuple[Any, Any]] = []
+            sess_list = self._batches.setdefault(session_key, [])
+            while len(sess_list) >= MAX_BATCHES_PER_SESSION:
+                oldest = sess_list.pop(0)
+                det = self._detach_batch_locked(oldest)
+                if det is not None:
+                    to_evict.append(det)
+            total_batches = sum(len(v) for v in self._batches.values())
+            if total_batches >= MAX_GLOBAL_BATCHES:
+                oldest_key = min(
+                    self._batches.keys(),
+                    key=lambda k: self._batches[k][0].created_at if self._batches[k] else float("inf"),
+                )
+                if self._batches.get(oldest_key):
+                    oldest = self._batches[oldest_key].pop(0)
+                    if not self._batches[oldest_key]:
+                        self._batches.pop(oldest_key, None)
+                    det = self._detach_batch_locked(oldest)
+                    if det is not None:
+                        to_evict.append(det)
+                sess_list = self._batches.setdefault(session_key, [])
+            sess_list.append(batch)
+        for det in (*expired, *to_evict):
+            self._finalize_detached_batch(det, cancel=True)
         timer.start()
 
-    def _sweep_expired_locked(self) -> None:
+    def _sweep_expired_locked(self) -> list[tuple[Any, Any]]:
         now = time.monotonic()
+        expired_detached: list[tuple[Any, Any]] = []
         for key in list(self._batches.keys()):
             kept: list[_TrackedBackgroundBatch] = []
             for batch in self._batches[key]:
                 if batch.closed:
                     continue
                 if now >= batch.expires_at:
-                    self._close_batch_locked(batch, cancel=True)
+                    detached = self._detach_batch_locked(batch)
+                    if detached is not None:
+                        expired_detached.append(detached)
                     continue
                 kept.append(batch)
             if kept:
                 self._batches[key] = kept
             else:
                 self._batches.pop(key, None)
+        return expired_detached
 
     def has_active_tasks(self, session_key: Optional[str] = None) -> bool:
         """Return True if any non-terminal background task is currently queued or working."""
         with self._lock:
-            self._sweep_expired_locked()
+            expired = self._sweep_expired_locked()
+            active = False
             keys = [session_key] if session_key is not None else list(self._batches.keys())
             for key in keys:
                 for batch in self._batches.get(key, ()):
                     for task in snapshot_plugin_tasks(batch.plugin):
                         status = str(task.get("status") or "")
                         if not is_task_status_terminal(status):  # type: ignore[arg-type]
-                            return True
-            return False
+                            active = True
+                            break
+                    if active:
+                        break
+                if active:
+                    break
+        for detached in expired:
+            self._finalize_detached_batch(detached, cancel=True)
+        return active
 
     def peek_for_session(
         self,
@@ -431,17 +517,21 @@ class SessionBackgroundRegistry:
         *,
         secrets: Sequence[str] = (),
     ) -> DrainedBackgroundState:
-        """Read newly settled background results without acknowledging them (two-phase delivery)."""
+        """Read newly settled background results without acknowledging them (two-phase at-least-once delivery).
+
+        Concurrent callers before ``ack_for_session`` may observe the same settled snapshot until acknowledged.
+        """
         extra_secrets = tuple(s for s in secrets if isinstance(s, str) and s)
         state = DrainedBackgroundState()
         seen_urls: set[str] = set()
         ack_refs: list[_BackgroundAckRef] = []
 
+        expired: list[tuple[Any, Any]] = []
         with self._lock:
-            self._sweep_expired_locked()
+            expired = self._sweep_expired_locked()
             batches = list(self._batches.get(session_key, ()))
             if not batches:
-                return state
+                batches = []
 
             for batch in batches:
                 if batch.closed:
@@ -493,7 +583,8 @@ class SessionBackgroundRegistry:
                         if not isinstance(src, dict):
                             continue
                         url = str(src.get("url") or "").strip()
-                        if not url or url in batch.emitted_urls or url in seen_urls:
+                        redacted_u = redact_secrets(url, all_sec)
+                        if not url or url in batch.emitted_urls or redacted_u in batch.emitted_urls or redacted_u in seen_urls:
                             continue
                         seen_urls.add(url)
                         batch_new_urls.append(url)
@@ -509,6 +600,8 @@ class SessionBackgroundRegistry:
                         urls=tuple(batch_new_urls),
                     ))
 
+        for detached in expired:
+            self._finalize_detached_batch(detached, cancel=True)
         state.ack_refs = tuple(ack_refs)
         state.prompt_block = _format_drained_prompt_block(state.completed, state.active)
         return state
@@ -522,6 +615,7 @@ class SessionBackgroundRegistry:
         if not ack_refs:
             return
         by_batch = {ref.batch_id: ref for ref in ack_refs}
+        to_finalize_done: list[tuple[Any, Any]] = []
         with self._lock:
             batches = list(self._batches.get(session_key, ()))
             if not batches:
@@ -548,11 +642,15 @@ class SessionBackgroundRegistry:
                 if still_live or undelivered_terminal:
                     kept.append(batch)
                 else:
-                    self._close_batch_locked(batch, cancel=False)
+                    detached = self._detach_batch_locked(batch)
+                    if detached is not None:
+                        to_finalize_done.append(detached)
             if kept:
                 self._batches[session_key] = kept
             else:
                 self._batches.pop(session_key, None)
+        for detached in to_finalize_done:
+            self._finalize_detached_batch(detached, cancel=False)
 
     def drain_for_session(
         self,
@@ -566,16 +664,18 @@ class SessionBackgroundRegistry:
         return state
 
     def cancel_all(self, session_key: Optional[str] = None) -> int:
-        """Cancel all active background tasks and close their held routers."""
-        cancelled_batches = 0
+        """Cancel all active background tasks and close their held routers outside ``self._lock``."""
+        to_cancel: list[tuple[Any, Any]] = []
         with self._lock:
             keys = [session_key] if session_key is not None else list(self._batches.keys())
             for key in keys:
                 for batch in self._batches.pop(key, ()):
-                    if not batch.closed:
-                        self._close_batch_locked(batch, cancel=True)
-                        cancelled_batches += 1
-        return cancelled_batches
+                    detached = self._detach_batch_locked(batch)
+                    if detached is not None:
+                        to_cancel.append(detached)
+        for detached in to_cancel:
+            self._finalize_detached_batch(detached, cancel=True)
+        return len(to_cancel)
 
 
 def _format_drained_prompt_block(
@@ -594,6 +694,12 @@ def _format_drained_prompt_block(
         for item in completed:
             header = f"\n### Task `{item['task_id']}` (`{item['tool_name']}` — status: {item['status']})"
             body = str(item.get("output") or "").strip() or "(no output)"
+            body = (
+                body.replace("</tina_background_task_results>", "&lt;/tina_background_task_results&gt;")
+                .replace("<tina_background_task_results>", "&lt;tina_background_task_results&gt;")
+                .replace("</tina_background_tasks_active>", "&lt;/tina_background_tasks_active&gt;")
+                .replace("<tina_background_tasks_active>", "&lt;tina_background_tasks_active&gt;")
+            )
             chunk = f"{header}\n{body}"
             if used + len(chunk) > MAX_BACKGROUND_TOTAL_DELIVERY_CHARS:
                 remaining = max(0, MAX_BACKGROUND_TOTAL_DELIVERY_CHARS - used)

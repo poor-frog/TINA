@@ -525,11 +525,12 @@ def build_openui_widget_system_prompt(*, tainted: bool = False) -> str:
 
 
 def _match_openui_fence_open(line: str) -> tuple[str, int, str] | None:
-    m = _FENCE_OPEN_RE.match(line.rstrip("\r\n"))
+    rest = _strip_md_container_prefix(line.rstrip("\r\n"))
+    m = _SIMPLE_FENCE_OPEN_RE.match(rest)
     if not m:
         return None
-    marker = m.group(2)
-    info = m.group(3)
+    marker = m.group(1)
+    info = m.group(2)
     ch = marker[0]
     if ch == "`" and "`" in info:
         return None
@@ -861,6 +862,10 @@ class StreamingOpenUiFollowUpSanitizer:
         self._at_line_start = True
         if self._in_fence is not None:
             ch, flen, sanitizing = self._in_fence
+            if not sanitizing and self._is_tainted():
+                # Taint flipped mid-stream (e.g., cross_turn background completion): switch to sanitize mode immediately.
+                sanitizing = True
+                self._in_fence = (ch, flen, True)
             if _is_fence_close(line, ch, flen):
                 if sanitizing and self._fence_buf:
                     out.append(_strip_followup_buttons_in_openui("".join(self._fence_buf)))

@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import ipaddress
 import logging
 import os
+from collections import deque
+import contextvars
 import threading
+import time
 from typing import Any, Iterable, Optional, Sequence
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote, urlparse, urlsplit, urlunsplit
 
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import (
@@ -83,19 +87,23 @@ _SENSITIVE_ATTR_SUBSTRINGS = (
 _INIT_LOCK = threading.Lock()
 _TELEMETRY_PROVIDER: Optional[StrandsTelemetry] = None
 _INITIALIZED_OTLP_KEYS: set[tuple[str, str, bool]] = set()
+_MAX_ACTIVE_SECRETS = 256
 _ACTIVE_SECRETS_LOCK = threading.Lock()
+_ACTIVE_SECRETS_ORDER: deque[str] = deque()
 _ACTIVE_SECRETS: set[str] = set()
 _CUSTOM_EXPORTERS_LOCK = threading.Lock()
-_CUSTOM_EXPORTERS: list[SpanExporter] = []
+_CUSTOM_EXPORTERS_CV: contextvars.ContextVar[tuple[SpanExporter, ...]] = contextvars.ContextVar(
+    "tina_strands_custom_exporters",
+    default=(),
+)
 _CUSTOM_FANOUT_ATTACHED = False
 
 
 class _CustomFanoutExporter(SpanExporter):
-    """Forwards sanitized spans to any currently attached test/in-memory exporters."""
+    """Forwards sanitized spans strictly to exporters attached in the current turn context."""
 
     def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
-        with _CUSTOM_EXPORTERS_LOCK:
-            targets = list(_CUSTOM_EXPORTERS)
+        targets = _CUSTOM_EXPORTERS_CV.get()
         for target in targets:
             try:
                 target.export(spans)
@@ -107,12 +115,15 @@ class _CustomFanoutExporter(SpanExporter):
         return None
 
     def force_flush(self, timeout_millis: int = 30000) -> bool:
-        with _CUSTOM_EXPORTERS_LOCK:
-            targets = list(_CUSTOM_EXPORTERS)
+        targets = _CUSTOM_EXPORTERS_CV.get()
+        deadline = time.monotonic() + max(0.0, float(timeout_millis) / 1000.0)
         ok = True
         for target in targets:
+            rem_ms = max(0, int((deadline - time.monotonic()) * 1000))
+            if rem_ms <= 0:
+                return False
             try:
-                ok = target.force_flush(timeout_millis) and ok
+                ok = target.force_flush(rem_ms) and ok
             except Exception:  # noqa: BLE001
                 ok = False
         return ok
@@ -124,18 +135,18 @@ _CUSTOM_FANOUT = _CustomFanoutExporter()
 class _AttachedExporterScope:
     def __init__(self, exporter: Optional[SpanExporter]) -> None:
         self._exporter = exporter
+        self._token: Optional[contextvars.Token[tuple[SpanExporter, ...]]] = None
 
     def __enter__(self) -> None:
         if self._exporter is not None:
-            with _CUSTOM_EXPORTERS_LOCK:
-                _CUSTOM_EXPORTERS.append(self._exporter)
+            cur = _CUSTOM_EXPORTERS_CV.get()
+            self._token = _CUSTOM_EXPORTERS_CV.set((*cur, self._exporter))
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         del exc_type, exc, tb
-        if self._exporter is not None:
-            with _CUSTOM_EXPORTERS_LOCK:
-                if self._exporter in _CUSTOM_EXPORTERS:
-                    _CUSTOM_EXPORTERS.remove(self._exporter)
+        if self._token is not None:
+            _CUSTOM_EXPORTERS_CV.reset(self._token)
+            self._token = None
 
 
 def attach_span_exporter(exporter: Optional[SpanExporter]) -> _AttachedExporterScope:
@@ -144,10 +155,14 @@ def attach_span_exporter(exporter: Optional[SpanExporter]) -> _AttachedExporterS
 
 
 def register_telemetry_secrets(secrets: Iterable[str]) -> None:
-    """Register active turn secrets so the sanitizing exporter can redact them defensively."""
+    """Register active turn secrets in a bounded ring so sanitizing export never grows unbounded."""
     with _ACTIVE_SECRETS_LOCK:
         for s in secrets:
-            if isinstance(s, str) and len(s) >= 6:
+            if isinstance(s, str) and len(s) >= 6 and s not in _ACTIVE_SECRETS:
+                while len(_ACTIVE_SECRETS_ORDER) >= _MAX_ACTIVE_SECRETS:
+                    oldest = _ACTIVE_SECRETS_ORDER.popleft()
+                    _ACTIVE_SECRETS.discard(oldest)
+                _ACTIVE_SECRETS_ORDER.append(s)
                 _ACTIVE_SECRETS.add(s)
 
 
@@ -193,11 +208,23 @@ def sanitize_span_attributes(
 
 
 class _SanitizedSpanProxy:
-    """Read-only proxy over ``ReadableSpan`` returning scrubbed attributes and zero payload events."""
+    """Read-only proxy over ``ReadableSpan`` returning scrubbed attributes, status, and zero events."""
 
     def __init__(self, span: ReadableSpan, secrets: tuple[str, ...]) -> None:
         self._span = span
         self._attributes = sanitize_span_attributes(dict(span.attributes or {}), secrets)
+        raw_status = getattr(span, "status", None)
+        if raw_status is not None and getattr(raw_status, "description", None):
+            from opentelemetry.trace import Status
+
+            clean_desc = redact_secrets(str(raw_status.description), secrets) if secrets else str(raw_status.description)
+            self._status = Status(status_code=raw_status.status_code, description=clean_desc[:_MAX_ATTR_STR_LEN])
+        else:
+            self._status = raw_status
+
+    @property
+    def status(self) -> Any:
+        return self._status
 
     @property
     def attributes(self) -> dict[str, Any]:
@@ -293,7 +320,11 @@ def resolve_otlp_config() -> tuple[Optional[str], dict[str, str]]:
         if raw_traces_ep:
             endpoint = validated
         else:
-            endpoint = validated if validated.endswith("/v1/traces") else f"{validated}/v1/traces"
+            parts = urlsplit(validated)
+            path = parts.path.rstrip("/")
+            if not path.endswith("/v1/traces"):
+                path = f"{path}/v1/traces"
+            endpoint = urlunsplit((parts.scheme, parts.netloc, path, parts.query, parts.fragment))
         return endpoint, headers
 
     pub = (os.environ.get("LANGFUSE_PUBLIC_KEY") or "").strip()
@@ -359,14 +390,17 @@ def configure_strands_telemetry(
 
     if custom_exporter is not None:
         with _INIT_LOCK:
-            return _ensure_global_telemetry()
+            _ensure_global_telemetry()
 
     endpoint, headers = resolve_otlp_config()
     console_on = (os.environ.get("TINA_TELEMETRY_LOG") or "").strip().lower() in ("1", "true", "yes")
     if not endpoint and not console_on:
-        return None
+        return _TELEMETRY_PROVIDER if custom_exporter is not None else None
 
-    key = (endpoint or "", ",".join(sorted(headers.keys())), console_on)
+    hdr_digest = hashlib.sha256(
+        "\n".join(f"{k}={headers[k]}" for k in sorted(headers.keys())).encode("utf-8")
+    ).hexdigest()[:16]
+    key = (endpoint or "", hdr_digest, console_on)
     with _INIT_LOCK:
         if key in _INITIALIZED_OTLP_KEYS:
             return _TELEMETRY_PROVIDER

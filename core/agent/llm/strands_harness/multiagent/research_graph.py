@@ -77,7 +77,10 @@ _PUBLIC_GATHERER_OFFLOAD_TOKENS = 6_000
 _PUBLIC_GATHERER_PREVIEW_TOKENS = 1_800
 
 _PRIVATE_PATH_MARKER_RE = re.compile(
-    r"(?:^|[\s\"'(])(?:/workspaces/|kg/entities/|notes/|wiki/|sources/|concepts/|docs/|@file:|\[\[|[^\s/]+\.md\b)",
+    r"(?:^|[\s\"'(])(?:/workspaces/|/docs/|kg/entities/|notes/|wiki/|sources/|concepts/|@file:|\[\[|"
+    r"[^\s/\\]*\.env(?:\.[A-Za-z0-9_-]+)?\b|"
+    r"[^\s\"']*[/\\][^\s\"']*\.(?:md|txt|json|ya?ml)\b|"
+    r"[^\s/\\]+\.(?:md|txt|json|ya?ml)\b)",
     re.IGNORECASE,
 )
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
@@ -176,6 +179,16 @@ def _sanitize_public_queries(
         if len(out) >= _MAX_PUBLIC_QUERIES:
             break
     return out
+
+
+def sanitize_public_queries(
+    raw_queries: Any,
+    *,
+    forbidden_tokens: tuple[str, ...],
+    secrets: tuple[str, ...] = (),
+) -> list[str]:
+    """Public alias for ``_sanitize_public_queries`` reused by ``delegation.py``."""
+    return _sanitize_public_queries(raw_queries, forbidden_tokens=forbidden_tokens, secrets=secrets)
 
 
 def _make_static_multiagent_result(node_id: str, text: str) -> MultiAgentResult:
@@ -346,8 +359,34 @@ class _IsolatedGathererNode(MultiAgentBase):
                     summary = "".join(collected_text).strip() or f"{self.id} reached step/token budget."
                     yield {"type": "multiagent_result", "result": _make_static_multiagent_result(self.id, summary)}
                     return
+                elif (
+                    self.id == "public_gatherer"
+                    and not self._cancel_signal.is_set()
+                    and isinstance(orig, (ModelThrottledException, ModelNetworkException, TimeoutError))
+                ):
+                    logger.warning("public_gatherer degraded due to transient provider error: %s", type(orig).__name__)
+                    partial = "".join(collected_text).strip()
+                    summary = (
+                        f"{partial}\n\n## Retrieval Status\nPublic web lookup degraded ({type(orig).__name__})."
+                        if partial
+                        else f"## Retrieval Status\nPublic web lookup unavailable ({type(orig).__name__})."
+                    )
+                    yield {"type": "multiagent_result", "result": _make_static_multiagent_result(self.id, summary)}
+                    return
                 else:
                     raise
+            except (ModelThrottledException, ModelNetworkException, TimeoutError) as exc:
+                if self.id == "public_gatherer" and not self._cancel_signal.is_set():
+                    logger.warning("public_gatherer degraded due to transient provider error: %s", type(exc).__name__)
+                    partial = "".join(collected_text).strip()
+                    summary = (
+                        f"{partial}\n\n## Retrieval Status\nPublic web lookup degraded ({type(exc).__name__})."
+                        if partial
+                        else f"## Retrieval Status\nPublic web lookup unavailable ({type(exc).__name__})."
+                    )
+                    yield {"type": "multiagent_result", "result": _make_static_multiagent_result(self.id, summary)}
+                    return
+                raise
             except TurnBudgetExceeded:
                 summary = "".join(collected_text).strip() or f"{self.id} reached step/token budget."
                 yield {"type": "multiagent_result", "result": _make_static_multiagent_result(self.id, summary)}
@@ -730,6 +769,7 @@ def _build_fallback_writer_prompt(
     effective_user: str,
     results_map: dict[str, Any],
     node_chunks: Optional[dict[str, list[str]]] = None,
+    allow_partial_verifier: bool = False,
 ) -> Optional[str]:
     """Assemble gathered evidence when the Graph stopped early before running ``note_writer``."""
     chunks_map = node_chunks or {}
@@ -740,8 +780,20 @@ def _build_fallback_writer_prompt(
             return txt
         return "".join(chunks_map.get(nid, [])).strip()
 
-    # Prefer citation_verifier exclusively when available so claims it filtered out are not re-introduced.
-    verified_txt = _best_text("citation_verifier")
+    # Prefer citation_verifier exclusively when it completed cleanly (or produced a max-tokens-truncated
+    # partial verified brief); otherwise fall back to completed gatherers so failed/errored verifier
+    # state never suppresses gathered evidence.
+    verifier_res = results_map.get("citation_verifier")
+    verifier_status = getattr(verifier_res, "status", None) if verifier_res is not None else None
+    verifier_inner = getattr(verifier_res, "result", None) if verifier_res is not None else None
+    if isinstance(verifier_inner, EventLoopException) and isinstance(verifier_inner.original_exception, BaseException):
+        verifier_inner = verifier_inner.original_exception
+    verifier_usable = (
+        verifier_status == Status.COMPLETED
+        or isinstance(verifier_inner, MaxTokensReachedException)
+        or (allow_partial_verifier and bool(chunks_map.get("citation_verifier")))
+    )
+    verified_txt = _best_text("citation_verifier") if verifier_usable else ""
     sections: list[str] = []
     if verified_txt:
         sections.append(f"## Verified Evidence (citation_verifier)\n{_clip_head_tail(verified_txt, _FALLBACK_EVIDENCE_MAX_CHARS)}")
@@ -1294,6 +1346,7 @@ async def run_research_graph(
             effective_user=effective_user,
             results_map=results_map,
             node_chunks=node_chunks,
+            allow_partial_verifier=bool(direct_max_tokens_exc is not None or "citation_verifier" in max_tokens_nodes),
         )
         if fallback_prompt and gov.remaining_sec() >= _FALLBACK_WRITER_MIN_REMAINING_SEC:
             logger.warning(

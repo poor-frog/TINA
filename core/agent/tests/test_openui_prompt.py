@@ -694,6 +694,8 @@ def test_strands_council_openui_taint_and_killswitch(tmp_path: Path, monkeypatch
     monkeypatch.setenv("TINA_MOUNTS", json.dumps([{"slug": "seed", "role": "private", "path": str(ws), "write": True, "primary": True}]))
     monkeypatch.setenv("TINA_UNIT_TRIGGER", "message")
     monkeypatch.setenv("TINA_STRANDS_MULTIAGENT", "swarm")
+    monkeypatch.setenv("TINA_MEETING_BRIDGE_URL", "http://127.0.0.1:9999")
+    monkeypatch.setenv("TINA_AGENT_IDENTITY_TOKEN", "tok-test-meeting-bridge")
     cfg = TransportConfig(
         dialect="openai-compat",
         provider_label="test",
@@ -856,9 +858,10 @@ def test_strands_research_graph_openui_end_to_end(tmp_path: Path, monkeypatch: p
 
     h = StrandsWorkspaceHarness(transport_factory=lambda _c: _ResearchTransport())
     h.prepare(ws, chat_root=tmp_path / "chat_research")
+    dest_abs = ws / "notes" / "research" / "r-test.md"
     research_prompt = (
         '## Explicit Knowledge research and save request\n'
-        'Create a NEW note at EXACTLY "/ws/notes/research/r-test.md" in PRIVATE workspace "seed"\n'
+        f'Create a NEW note at EXACTLY {json.dumps(str(dest_abs))} in PRIVATE workspace "seed"\n'
         f"{CONTEXT_SENTINEL}\n/research MCP security 2026"
     )
     events = list(h.run_turn(ws, research_prompt, allowed_tools=("Read", "Write")))

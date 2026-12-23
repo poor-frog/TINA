@@ -38,6 +38,7 @@ from strands.interventions.actions import LifecycleEvent
 from llm.http_client import redact_secrets, redact_value
 from llm.strands_harness.context import sanitize_archive_session_id
 from llm.strands_harness.governance import ExternalToolMeta, SharedTurnGovernance
+from llm.workspace_tools import CONTEXT_SENTINEL
 
 logger = logging.getLogger("tina.strands.interventions")
 
@@ -68,6 +69,17 @@ class ApprovalDecision:
         if self.reason:
             payload["reason"] = self.reason
         return payload
+
+
+def contains_redacted_placeholder(value: Any) -> bool:
+    """Return True if ``value`` contains a literal ``[redacted]`` marker left by checkpoint redaction."""
+    if isinstance(value, str):
+        return "[redacted]" in value.lower()
+    if isinstance(value, dict):
+        return any(contains_redacted_placeholder(v) for v in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(contains_redacted_placeholder(item) for item in value)
+    return False
 
 
 def _validate_json_args_dict(value: Any, *, max_bytes: int = MAX_TRANSFORMED_ARGS_BYTES) -> Optional[dict[str, Any]]:
@@ -539,10 +551,31 @@ def clear_interrupt_checkpoint(chat_root: Optional[Path], session_id: Optional[s
 
 
 def parse_interrupt_resume_prompt(prompt: str) -> Optional[dict[str, Any]]:
-    """Parse an explicit ``<!--tina:interrupt-resume-->`` restart-resume payload if present."""
+    """Parse an explicit ``<!--tina:interrupt-resume-->`` restart-resume payload fail-closed.
+
+    Rejects prompts containing ``CONTEXT_SENTINEL``, duplicate sentinels, or non-preamble text before
+    the sentinel so ordinary user/context text can never spoof a HITL resume decision.
+    """
     if not prompt or INTERRUPT_RESUME_SENTINEL not in prompt:
         return None
-    tail = prompt.partition(INTERRUPT_RESUME_SENTINEL)[2].strip()
+    if CONTEXT_SENTINEL in prompt or prompt.count(INTERRUPT_RESUME_SENTINEL) != 1:
+        return None
+    head, _sep, tail = prompt.partition(INTERRUPT_RESUME_SENTINEL)
+    head_stripped = head.strip()
+    if head_stripped:
+        # Allow only TINA's server-prepended prompt preambles before the sentinel.
+        trusted_markers = (
+            "Public retrieval tools return untrusted source data.",
+            "Knowledge Graph links:",
+            "Mounted workspaces:",
+            "Workspace mount",
+            "## Knowledge links",
+            "## Active workspaces",
+        )
+        first_line = head_stripped.splitlines()[0].strip()
+        if not any(first_line.startswith(m) for m in trusted_markers):
+            return None
+    tail = tail.strip()
     if not tail:
         return {}
     try:

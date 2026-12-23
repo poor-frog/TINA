@@ -74,14 +74,18 @@ def parse_research_request(
         try:
             dest_rel = Path(dest_abs).resolve().relative_to(mount_root).as_posix()
         except ValueError:
-            dest_rel = ""
+            return None
+        if not dest_rel.startswith("notes/research/") or ".." in dest_rel.split("/"):
+            return None
     if not dest_rel:
         marker = "/notes/research/"
         idx = dest_abs.find(marker)
-        if idx >= 0:
-            dest_rel = dest_abs[idx + 1:]
-        else:
-            dest_rel = Path(dest_abs).name
+        if idx < 0:
+            return None
+        candidate_rel = dest_abs[idx + 1:]
+        if ".." in candidate_rel.split("/") or "\\" in candidate_rel:
+            return None
+        dest_rel = candidate_rel
     return ResearchRequestSpec(
         destination_abs=dest_abs,
         destination_rel=dest_rel,
@@ -129,14 +133,24 @@ def resolve_multiagent_max_tokens() -> int:
     return max(1_000, min(parsed, 1_000_000))
 
 
+_REASONING_SUBAGENT_MAX_OUTPUT_TOKENS = 4096
+_REASONING_MODEL_MARKERS = ("o1", "o3", "o4", "gpt-5", "reasoner", "deepseek-r1", "thinking", "claude-3-7", "claude-4")
+
+
 def resolve_subagent_config(primary_cfg: TransportConfig) -> TransportConfig:
     """Build sub-agent ``TransportConfig`` honoring optional ``TINA_SUBAGENT_MODEL``."""
     sub_model = (os.environ.get("TINA_SUBAGENT_MODEL") or "").strip()
     target_model = sub_model or primary_cfg.model
+    low_model = target_model.lower()
+    cap = (
+        _REASONING_SUBAGENT_MAX_OUTPUT_TOKENS
+        if any(tok in low_model for tok in _REASONING_MODEL_MARKERS)
+        else _SUBAGENT_MAX_OUTPUT_TOKENS
+    )
     return replace(
         primary_cfg,
         model=target_model,
-        max_tokens=min(primary_cfg.max_tokens, _SUBAGENT_MAX_OUTPUT_TOKENS),
+        max_tokens=min(primary_cfg.max_tokens, cap),
     )
 
 
