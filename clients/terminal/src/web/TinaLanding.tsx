@@ -69,12 +69,16 @@ export function TinaLanding({
   const [lang, setLang] = useState<LandingLang>("en");
   const [scrolled, setScrolled] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [tickerPaused, setTickerPaused] = useState(false);
+  const [tickerInView, setTickerInView] = useState(true);
+  const [tabVisible, setTabVisible] = useState(true);
   const [extTab, setExtTab] = useState<ExtPreviewTab>("bilingual");
   const [wikiSaved, setWikiSaved] = useState(false);
   const [openFaq, setOpenFaq] = useState<number | null>(0);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [kgPulseKey, setKgPulseKey] = useState(0);
   const rootRef = useRef<HTMLDivElement>(null);
+  const tickerRef = useRef<HTMLDivElement>(null);
   const scrollBarRef = useRef<HTMLDivElement>(null);
   const navLinksRef = useRef<HTMLDivElement>(null);
   const navHighlightRef = useRef<HTMLSpanElement>(null);
@@ -84,6 +88,8 @@ export function TinaLanding({
 
   const copy = LANDING_COPY[lang];
   const hasOAuth = providers.google || providers.microsoft;
+  const tickerAction = tickerPaused ? copy.ticker.resume : copy.ticker.pause;
+  const tickerEffectivePaused = tickerPaused || !tickerInView || !tabVisible;
 
   useEffect(() => {
     try {
@@ -187,6 +193,26 @@ export function TinaLanding({
       navHighlightRef.current.style.opacity = "0";
     }
   };
+
+  // Animate UI Rule A4: pause marquee ticker when off-screen or when tab is hidden
+  useEffect(() => {
+    const el = tickerRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver(
+      (entries) => setTickerInView(entries.some((entry) => entry.isIntersecting)),
+      { threshold: 0.02 },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const onVis = () => setTabVisible(document.visibilityState !== "hidden");
+    onVis();
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, []);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -341,19 +367,14 @@ export function TinaLanding({
                   </div>
                 )}
 
-                <h1 className={styles.heroTitle}>
-                  {claiming ? copy.hero.claimHeading : (
-                    <>
-                      {copy.hero.titleLine1}{" "}
-                      <br />
-                      <span className={styles.heroSerif}>{copy.hero.titleSerif}</span>
-                      {copy.hero.titleMid}{" "}
-                      <br />
-                      {copy.hero.titleLine3Prefix}
-                      <span className={styles.heroAccent}>{copy.hero.titleAccent}</span>
-                    </>
+                <div className={styles.heroHeadingGroup}>
+                  <h1 className={styles.heroTitle}>
+                    {claiming ? copy.hero.claimHeading : copy.hero.titleLine1}
+                  </h1>
+                  {!claiming && (
+                    <p className={styles.heroSubline}>{copy.hero.titleLine2}</p>
                   )}
-                </h1>
+                </div>
 
                 <p className={styles.heroLead}>
                   {claiming ? copy.hero.claimLead : copy.hero.lead}
@@ -456,14 +477,30 @@ export function TinaLanding({
           </div>
         </section>
 
-        <div className={styles.ticker} role="region" aria-label={copy.ticker.label}>
-          <ul className={styles.tickerList} role="list">
-            {copy.ticker.items.map((label) => (
-              <li key={label} className={styles.tickerItem}>
-                <span>{label}</span>
-              </li>
-            ))}
-          </ul>
+        <div ref={tickerRef} className={styles.ticker} role="region" aria-label={copy.ticker.label}>
+          <div className={styles.tickerViewport}>
+            <div className={styles.tickerTrack} data-paused={tickerEffectivePaused}>
+              {[false, true].map((duplicate) => (
+                <ul key={String(duplicate)} className={styles.tickerList} role="list" aria-hidden={duplicate || undefined}>
+                  {copy.ticker.items.map((label) => (
+                    <li key={label} className={styles.tickerItem}>
+                      <span>{label}</span>
+                      <span className={styles.tickerStar} aria-hidden="true">✦</span>
+                    </li>
+                  ))}
+                </ul>
+              ))}
+            </div>
+          </div>
+          <button
+            type="button"
+            className={styles.tickerToggle}
+            aria-label={tickerAction}
+            title={tickerAction}
+            onClick={() => setTickerPaused((paused) => !paused)}
+          >
+            <WebIcon name={tickerPaused ? "play" : "pause"} size={16} />
+          </button>
         </div>
 
         {/* 01 · TINA CHROME EXTENSION SPOTLIGHT */}

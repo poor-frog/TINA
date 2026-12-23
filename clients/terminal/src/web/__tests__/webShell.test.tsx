@@ -496,7 +496,8 @@ describe("AuthGate pre-login TINA landing", () => {
     }) as typeof fetch;
 
     render(<AuthGate><div>App</div></AuthGate>);
-    expect(await screen.findByRole("heading", { level: 1, name: "An AI teammate that listens, translates & speaks in the room." })).toBeTruthy();
+    expect(await screen.findByRole("heading", { level: 1, name: "An AI teammate in every call." })).toBeTruthy();
+    expect(screen.getByText("Listen, translate, and ask out loud.")).toBeTruthy();
     expect(screen.getByRole("region", { name: "TINA highlights" })).toBeTruthy();
     const playPause = screen.getByRole("button", { name: "Pause highlights" });
     fireEvent.click(playPause);

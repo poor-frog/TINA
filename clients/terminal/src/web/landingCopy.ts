@@ -33,10 +33,7 @@ export interface LandingCopy {
     claimHeading: string;
     claimLead: string;
     titleLine1: string;
-    titleSerif: string;
-    titleMid: string;
-    titleLine3Prefix: string;
-    titleAccent: string;
+    titleLine2: string;
     lead: string;
     googleCta: string;
     microsoftCta: string;
@@ -205,11 +202,8 @@ export const LANDING_COPY: Record<LandingLang, LandingCopy> = {
       claimHeading: "Thiết lập không gian TINA",
       claimLead:
         "Chưa có quản trị viên cho workspace này. Tài khoản đăng nhập đầu tiên sẽ thành Admin để chọn model AI, giọng nói và mời mọi người vào.",
-      titleLine1: "Đồng đội AI",
-      titleSerif: "biết nghe, dịch",
-      titleMid: " và",
-      titleLine3Prefix: "trả lời ",
-      titleAccent: "ngay trong họp.",
+      titleLine1: "Đồng đội AI trong mọi cuộc họp.",
+      titleLine2: "Nghe, dịch và hỏi thẳng bằng giọng nói.",
       lead: "Xem transcript Việt – Anh trực tiếp trên Google Meet, Zoom và Teams. Khi bật trợ lý giọng nói, cứ gọi “Tina ơi” để hỏi ngay trong phòng.",
       googleCta: "Tiếp tục với Google",
       microsoftCta: "Tiếp tục với Microsoft",
@@ -584,11 +578,8 @@ export const LANDING_COPY: Record<LandingLang, LandingCopy> = {
       claimHeading: "Set up your instance",
       claimLead:
         "This TINA instance has no administrator yet. The first sign-in becomes the admin to configure AI models, speech transcription, and invite teammates.",
-      titleLine1: "An AI teammate",
-      titleSerif: "that listens, translates",
-      titleMid: " &",
-      titleLine3Prefix: "speaks ",
-      titleAccent: "in the room.",
+      titleLine1: "An AI teammate in every call.",
+      titleLine2: "Listen, translate, and ask out loud.",
       lead: "Follow Vietnamese and English transcripts on Google Meet, Zoom, and Teams. Say “Tina ơi” to ask a question when the voice assistant is enabled.",
       googleCta: "Continue with Google",
       microsoftCta: "Continue with Microsoft",
