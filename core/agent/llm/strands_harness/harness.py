@@ -15,6 +15,7 @@ import base64
 from dataclasses import replace
 import json
 import logging
+import os
 from pathlib import Path
 import queue
 import re
@@ -336,6 +337,8 @@ class StrandsWorkspaceHarness:
         allowed_set = set(allowed_tools)
         gated_set = set(gated_mcp_servers)
         voice_sandbox = not bool(allowed_set)
+        raw_lookup_mode = (os.environ.get("TINA_LIVE_LOOKUP_MODE") or "").strip().lower()
+        is_live_lookup = raw_lookup_mode in ("internal", "web")
 
         try:
             cfg = resolve_transport_config(model=model)
@@ -360,7 +363,7 @@ class StrandsWorkspaceHarness:
         prior_messages: list[CanonicalMessage] = []
         initial_taint = False
         resumed_root: Optional[Path] = None
-        if session and not voice_sandbox:
+        if session and not voice_sandbox and not is_live_lookup:
             history_root = chat_root or work
             try:
                 prior_messages, initial_taint = load_session(history_root, session)
@@ -375,18 +378,18 @@ class StrandsWorkspaceHarness:
                 return
             resumed_root = history_root
             sid: Optional[str] = session
-        elif not voice_sandbox and chat_root is not None:
+        elif not voice_sandbox and not is_live_lookup and chat_root is not None:
             sid = new_session_id()
         else:
             sid = None
 
         persist_root = chat_root or resumed_root
-        session_persisted = bool(session and not voice_sandbox)
+        session_persisted = bool(session and not voice_sandbox and not is_live_lookup)
         turn_context_raw, raw_user_text, raw_write_intent = split_prompt(prompt)
         has_prompt_sentinel = bool(raw_write_intent)
-        write_intent_text = "" if voice_sandbox else raw_write_intent
-        initial_research_spec = None if voice_sandbox else parse_research_request(prompt)
-        if not voice_sandbox and initial_research_spec is not None:
+        write_intent_text = "" if (voice_sandbox or is_live_lookup) else raw_write_intent
+        initial_research_spec = None if (voice_sandbox or is_live_lookup) else parse_research_request(prompt)
+        if not voice_sandbox and not is_live_lookup and initial_research_spec is not None:
             # Server-injected `/research` block (strictly before CONTEXT_SENTINEL) explicitly authorizes
             # saving one research note; in research_graph mode, note_writer is further locked to that 1 path.
             write_intent_text = f"{write_intent_text}\nSave research note to wiki".strip()
@@ -469,7 +472,7 @@ class StrandsWorkspaceHarness:
             timeout_sec = harness_turn_timeout_sec(300.0)
             deadline = (time.monotonic() + timeout_sec) if timeout_sec > 0 else (time.monotonic() + 3600.0)
 
-            if not voice_sandbox and router.trusted_trigger and mcp_servers:
+            if not voice_sandbox and not is_live_lookup and router.trusted_trigger and mcp_servers:
                 mcp_bridge = StrandsMcpBridge(
                     work=work,
                     allowed_tools=allowed_set,
@@ -516,24 +519,28 @@ class StrandsWorkspaceHarness:
 
             # Resolve topology BEFORE single-turn OpenUI routing so stripping `/ui` can never
             # hijack `/council` or `/research` topologies (multi-agent OpenUI is wired per-node below).
-            with attach_span_exporter(self._span_exporter):
-                routing_decision = select_topology_with_decision(
-                    raw_prompt=prompt,
-                    effective_user=persisted_user_text,
-                    router=router,
-                    voice_sandbox=voice_sandbox,
-                    output_schema=output_schema,
-                    decision_model_factory=_make_decider_model,
-                    secrets=all_secrets,
-                )
-            topology = routing_decision.topology
-            research_spec = (
-                parse_research_request(prompt, router.mounts)
-                if topology == "research_graph"
-                else None
-            )
-            if topology == "research_graph" and research_spec is None:
+            if is_live_lookup:
                 topology = "single"
+                research_spec = None
+            else:
+                with attach_span_exporter(self._span_exporter):
+                    routing_decision = select_topology_with_decision(
+                        raw_prompt=prompt,
+                        effective_user=persisted_user_text,
+                        router=router,
+                        voice_sandbox=voice_sandbox,
+                        output_schema=output_schema,
+                        decision_model_factory=_make_decider_model,
+                        secrets=all_secrets,
+                    )
+                topology = routing_decision.topology
+                research_spec = (
+                    parse_research_request(prompt, router.mounts)
+                    if topology == "research_graph"
+                    else None
+                )
+                if topology == "research_graph" and research_spec is None:
+                    topology = "single"
 
             # Peek settled cross-turn background results ONLY for real persistent sessions and NEVER
             # feed untrusted web output into `research_graph`'s query planner. Delivery is committed
@@ -549,7 +556,7 @@ class StrandsWorkspaceHarness:
                 else DrainedBackgroundState()
             )
             bg_tainted = bool(bg_drained.tainted)
-            if bg_tainted or folded_untrusted_context:
+            if bg_tainted or folded_untrusted_context or is_live_lookup:
                 router.external_taint = True
             for src in bg_drained.sources:
                 url = src.get("url", "")
@@ -560,7 +567,7 @@ class StrandsWorkspaceHarness:
             openui_input_text = raw_write_intent if has_prompt_sentinel else raw_user_text
             openui_mode = (
                 "off"
-                if topology in ("research_graph", "swarm")
+                if (is_live_lookup or topology in ("research_graph", "swarm"))
                 else should_enable_openui(
                     openui_input_text,
                     interactive=router.is_interactive,
@@ -727,7 +734,7 @@ class StrandsWorkspaceHarness:
             bg_config, bg_mode = build_background_tasks_config(
                 tools=agent_tools,
                 gated_servers=gated_set,
-                voice_sandbox=voice_sandbox,
+                voice_sandbox=(voice_sandbox or is_live_lookup),
                 structured_output=(output_schema is not None),
                 timeout_sec=min(120.0, max(15.0, gov.remaining_sec() - 5.0)),
                 has_session_continuity=(sid is not None),
@@ -745,6 +752,7 @@ class StrandsWorkspaceHarness:
             strands_model = _make_primary_model(system_blocks, prior_thinking=prior_thinking_by_idx)
             compression_wanted = (
                 not voice_sandbox
+                and not is_live_lookup
                 and output_schema is None
                 and resolve_context_compression_enabled()
             )
@@ -759,7 +767,7 @@ class StrandsWorkspaceHarness:
             )
             ctx_manager, compression_enabled = build_context_manager(
                 aux_model=aux_summary_model,
-                voice_sandbox=voice_sandbox,
+                voice_sandbox=(voice_sandbox or is_live_lookup),
                 structured_output=(output_schema is not None),
                 chat_root=persist_root,
                 session_id=sid,
@@ -782,13 +790,13 @@ class StrandsWorkspaceHarness:
                     bedrock_client_factory=self._bedrock_client_factory,
                     model_factory=self._model_factory,
                 )
-                if (not voice_sandbox and output_schema is None and resolve_memory_mode() == "full")
+                if (not voice_sandbox and not is_live_lookup and output_schema is None and resolve_memory_mode() == "full")
                 else None
             )
             memory_manager, memory_mode = build_memory_manager(
                 chat_root=persist_root,
                 aux_model=aux_memory_model,
-                voice_sandbox=voice_sandbox,
+                voice_sandbox=(voice_sandbox or is_live_lookup),
                 structured_output=(output_schema is not None),
                 secrets=all_secrets,
                 secrets_provider=lambda: gov.all_secrets,
@@ -797,18 +805,18 @@ class StrandsWorkspaceHarness:
             )
             mcp_intervention = (
                 TinaMcpApprovalIntervention(gov, cancel_signal=cancel_signal)
-                if not voice_sandbox
+                if (not voice_sandbox and not is_live_lookup)
                 else None
             )
             todos_plugin, todos_mode = build_todos_plugin(
-                voice_sandbox=voice_sandbox,
+                voice_sandbox=(voice_sandbox or is_live_lookup),
                 structured_output=(output_schema is not None),
                 has_tools=bool(agent_tools),
                 secrets_provider=lambda: gov.all_secrets,
                 is_tainted=lambda: bool(effective_initial_taint or gov.external_taint),
             )
             skills_plugin, skills_mode = build_skills_plugin(
-                voice_sandbox=voice_sandbox,
+                voice_sandbox=(voice_sandbox or is_live_lookup),
                 structured_output=(output_schema is not None),
                 available_tools=all_tool_names,
                 openui_enabled=(openui_mode != "off"),
@@ -874,11 +882,11 @@ class StrandsWorkspaceHarness:
             # Check for a durable interrupt checkpoint left by a restarted worker on this session.
             resume_prompt_spec = (
                 parse_interrupt_resume_prompt(prompt)
-                if (not voice_sandbox and session is not None)
+                if (not voice_sandbox and not is_live_lookup and session is not None)
                 else None
             )
             restored_checkpoint: Optional[dict[str, Any]] = None
-            if not voice_sandbox and session is not None and persist_root is not None and sid is not None:
+            if not voice_sandbox and not is_live_lookup and session is not None and persist_root is not None and sid is not None:
                 saved_chk = load_interrupt_checkpoint(persist_root, sid)
                 if saved_chk is not None:
                     if (

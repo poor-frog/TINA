@@ -30,7 +30,8 @@ from shared.config import Settings
 from shared.ports import IdentityPort, RuntimePort
 from shared.units import (
     CANONICAL_NOTES_PREFIX, chat_session, dispatch_id, input_topic, is_dictation_polish,
-    is_dictation_translate, is_meeting_knowledge, is_discussion_review, is_private_transcript_job, output_topic,
+    is_dictation_translate, is_live_lookup_internal, is_live_lookup_web,
+    is_meeting_knowledge, is_discussion_review, is_private_transcript_job, output_topic,
 )
 from pathlib import Path
 
@@ -582,7 +583,7 @@ def _meeting_bridge_allowed(invocation: dict) -> bool:
     """Only trusted interactive chat and scheduled workspace turns receive Meeting Bridge access."""
     if invocation.get("trigger") not in ("message", "scheduled"):
         return False
-    if is_private_transcript_job(invocation):
+    if is_private_transcript_job(invocation) or is_live_lookup_web(invocation):
         return False
     launcher = str((invocation.get("identity") or {}).get("launcher") or "")
     return launcher.startswith(("user:", "schedule:"))
@@ -662,6 +663,16 @@ def build_unit_env(settings: Settings, invocation: dict, *, unit_id: str, token:
                    TINA_WORKSPACE_PATH='/tmp/tina-meeting-knowledge')
     if is_discussion_review(invocation):
         env['TINA_DISCUSSION_REVIEW'] = '1'
+    if is_live_lookup_internal(invocation):
+        env["TINA_LIVE_LOOKUP_MODE"] = "internal"
+        env["TINA_UNIT_TOOLS"] = "[]"
+        env["TINA_MOUNTS"] = json.dumps([{**mount, "write": False} for mount in mounts])
+    elif is_live_lookup_web(invocation):
+        web_tools = [t for t in invocation.get("tools", []) if t in ("reach.web.search", "reach.web.read")]
+        env["TINA_LIVE_LOOKUP_MODE"] = "web"
+        env["TINA_MOUNTS"] = "[]"
+        env["TINA_WORKSPACES"] = "[]"
+        env["TINA_UNIT_TOOLS"] = json.dumps(web_tools)
     # Attribution (D4 / WP-A1.2): the per-mount turn commit is authored by the dispatch PRINCIPAL (the
     # authenticated human whose input drives the turn), committer stays the platform. Until membership/
     # sharing lands (later WPs) the principal IS the subject; a caller that already resolved a distinct

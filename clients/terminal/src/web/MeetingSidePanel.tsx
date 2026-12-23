@@ -79,6 +79,7 @@ import type { ProcessedNoteDTO } from "../surfaces/liveMeetings";
 import type { TranscriptLanguage, TranslationSnapshot } from "../canvas/MeetingTranslation";
 import { projectTranslationGroups } from "../canvas/translationGroups";
 import type { ToolApprovalDecision, ToolApprovalState } from "../workbench/toolApproval";
+import type { LiveNudge } from "./liveCoachingNudges";
 import styles from "./meetingDetail.module.css";
 
 const MEETING_SLASH_IDS: readonly SlashCommandId[] = [
@@ -484,6 +485,11 @@ export function MeetingSidePanel({
   onSeekVirtualSec,
   pendingPrompt,
   onConsumePendingPrompt,
+  liveNudge = null,
+  liveNudgesMuted = false,
+  onDismissLiveNudge,
+  onToggleLiveNudgesMute,
+  onLiveNudgeAction,
   hidden = false,
   expanded = false,
   onToggleExpand,
@@ -526,6 +532,11 @@ export function MeetingSidePanel({
   onSeekVirtualSec?: (seconds: number) => void;
   pendingPrompt: string | { text: string; forceChat?: boolean } | null;
   onConsumePendingPrompt: () => void;
+  liveNudge?: LiveNudge | null;
+  liveNudgesMuted?: boolean;
+  onDismissLiveNudge?: (nudgeId: string) => void;
+  onToggleLiveNudgesMute?: () => void;
+  onLiveNudgeAction?: (nudge: LiveNudge) => void;
   hidden?: boolean;
   expanded?: boolean;
   onToggleExpand?: () => void;
@@ -2548,6 +2559,72 @@ export function MeetingSidePanel({
                         })}
                       </div>
                     )}
+                  </div>
+                )}
+
+                {isLive && liveNudge && !liveNudgesMuted && (
+                  <div
+                    role="status"
+                    aria-label="Live coaching nudge"
+                    className={`${styles.liveNudgeBar} ${
+                      liveNudge.severity === "warn" ? styles.liveNudgeBarWarn : styles.liveNudgeBarInfo
+                    }`}
+                  >
+                    <div className={styles.liveNudgeMain}>
+                      <span className={styles.liveNudgeBadge}>{liveNudge.title}</span>
+                      <span className={styles.liveNudgeText} title={liveNudge.message}>
+                        {liveNudge.message}
+                      </span>
+                    </div>
+                    <div className={styles.liveNudgeActions}>
+                      {liveNudge.actionKind !== "none" &&
+                        liveNudge.actionLabel &&
+                        !(meetingsOnly && liveNudge.actionKind === "lookup_question") &&
+                        onLiveNudgeAction && (
+                          <button
+                            type="button"
+                            className={styles.liveNudgeBtn}
+                            onClick={() => onLiveNudgeAction(liveNudge)}
+                          >
+                            {liveNudge.actionLabel}
+                          </button>
+                        )}
+                      {onToggleLiveNudgesMute && (
+                        <button
+                          type="button"
+                          className={styles.liveNudgeIconBtn}
+                          aria-label="Mute live nudges for this meeting"
+                          title="Mute this meeting"
+                          onClick={onToggleLiveNudgesMute}
+                        >
+                          <WebIcon name="volumeX" size={12} />
+                        </button>
+                      )}
+                      {onDismissLiveNudge && (
+                        <button
+                          type="button"
+                          className={styles.liveNudgeIconBtn}
+                          aria-label="Dismiss coaching nudge"
+                          title="Dismiss"
+                          onClick={() => onDismissLiveNudge(liveNudge.id)}
+                        >
+                          <WebIcon name="close" size={12} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {isLive && liveNudgesMuted && onToggleLiveNudgesMute && (
+                  <div className={styles.liveNudgeMutedBar}>
+                    <button
+                      type="button"
+                      className={styles.liveNudgeMutedBtn}
+                      onClick={onToggleLiveNudgesMute}
+                    >
+                      <WebIcon name="volumeX" size={11} />
+                      <span>Live nudges muted · Turn on</span>
+                    </button>
                   </div>
                 )}
 

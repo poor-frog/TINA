@@ -810,7 +810,7 @@ class SqlAlchemyTranscriptStore:
                     assist.compact_job(job)
                 result = {'valid': False} if action == 'validate' else {'accepted': False, 'reason': 'stale_publication'}
             if isinstance(result, dict) and 'configured' in result:
-                result['research_available'] = bool(data.get('workspace_id') and state.get('enabled') and meeting.status not in ('completed', 'failed')
+                result['research_available'] = bool(data.get('workspace_id') and state.get('enabled') and meeting.status not in ('completed', 'failed', 'stopped')
                     and owner in roster and set(viewers) <= set(roster))
                 if state.get('wiki') == 'published' and data.get('workspace_id') in (member_workspaces or set()):
                     result['wiki_ref'] = {'workspace_id': data['workspace_id'], 'path': f'wiki/meetings/{meeting_id}/state.md'}

@@ -508,7 +508,397 @@
 
 @media (prefers-reduced-motion: reduce) {
   .actionBtn,
-  .iconBtn {
+  .iconBtn,
+  .agendaChevron,
+  .quickActionChip,
+  .lookupChipBtn,
+  .lookupSpinner {
     transition: none;
+    animation: none;
   }
+}
+
+@media (forced-colors: active) {
+  .lookupTray,
+  .lookupCard,
+  .webPreviewBox,
+  .lookupSourceBadge,
+  .lookupCiteLink,
+  .lookupChipBtn,
+  .quickActionChip {
+    border: 1px solid CanvasText;
+  }
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ---------- 1-Click Lookup Actions & Ephemeral Tray (Phase 2) ---------- */
+
+.stateItemQuickActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 7px;
+}
+
+.quickActionChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 24px;
+  padding: 2px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--t2);
+  font: 500 11px/1.2 var(--sans);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.quickActionChip:hover:not(:disabled) {
+  border-color: var(--line2, var(--line));
+  background: var(--subtle);
+  color: var(--t1);
+}
+
+.quickActionChip:focus-visible,
+.lookupChipBtn:focus-visible,
+.lookupDismissBtn:focus-visible,
+.lookupQueryLink:focus-visible,
+.lookupCiteLink:focus-visible,
+.lookupTextBtn:focus-visible {
+  outline: 2px solid var(--focus, var(--accent));
+  outline-offset: 2px;
+}
+
+.quickActionChip:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.lookupTray {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control, 8px);
+  background: var(--panel);
+}
+
+.lookupTrayHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+.lookupTrayTitleGroup {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.lookupTrayIcon {
+  color: var(--accent);
+  flex: none;
+}
+
+.lookupTrayTitle {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--t1);
+}
+
+.lookupCountPill {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--subtle);
+  color: var(--t2);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.lookupEphemeralNote {
+  color: var(--t3);
+  font-size: 11px;
+}
+
+.lookupTextBtn {
+  border: 0;
+  background: transparent;
+  color: var(--t3);
+  font: 500 11px/1.2 var(--sans);
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.lookupTextBtn:hover {
+  color: var(--t1);
+}
+
+.webPreviewBox {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--warn) 42%, var(--line));
+  border-radius: var(--radius-small, 6px);
+  background: var(--subtle);
+}
+
+.webPreviewHead {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--warn);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.lookupWarnIcon {
+  flex: none;
+  color: var(--warn);
+}
+
+.webPreviewRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.lookupList {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.lookupCard {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-small, 6px);
+  background: var(--subtle);
+}
+
+.lookupCardTop {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.lookupSourceBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.lookupSourceInternal {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--line));
+}
+
+.lookupSourceWeb {
+  color: var(--warn);
+  border-color: color-mix(in srgb, var(--warn) 36%, var(--line));
+}
+
+.lookupQueryLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--t1);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.lookupQueryLink:hover .lookupQueryText {
+  color: var(--accent);
+}
+
+.lookupQueryText {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--t1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lookupJumpStamp {
+  flex: none;
+  color: var(--t3);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.lookupDismissBtn {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: var(--radius-small, 6px);
+  background: transparent;
+  color: var(--t3);
+  cursor: pointer;
+}
+
+.lookupDismissBtn:hover {
+  background: var(--panel);
+  color: var(--t1);
+}
+
+.lookupLoading {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--t2);
+  font-size: 12px;
+}
+
+.lookupSpinner {
+  animation: liveLookupSpin 1s linear infinite;
+}
+
+@keyframes liveLookupSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.lookupError {
+  margin: 0;
+  color: var(--danger);
+  font-size: 12px;
+}
+
+.lookupSummary {
+  margin: 0;
+  color: var(--t2);
+  font-size: 12.5px;
+  line-height: 1.48;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.lookupSummaryExpanded {
+  display: block;
+  -webkit-line-clamp: unset;
+  overflow: visible;
+}
+
+.lookupExpandBtn {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: 500 11px/1.2 var(--sans);
+  cursor: pointer;
+}
+
+.lookupExpandBtn:hover {
+  text-decoration: underline;
+}
+
+.lookupExpandBtn:focus-visible {
+  outline: 2px solid var(--focus, var(--accent));
+  outline-offset: 2px;
+}
+
+.lookupCitations {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.lookupCiteLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 240px;
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-small, 6px);
+  background: var(--panel);
+  color: var(--accent);
+  font-size: 11px;
+  text-decoration: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lookupCiteLink:hover {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+}
+
+.lookupCardActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.lookupChipBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-small, 6px);
+  background: var(--panel);
+  color: var(--t2);
+  font: 500 11px/1.2 var(--sans);
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.lookupChipBtn:hover {
+  border-color: var(--line2, var(--line));
+  color: var(--t1);
 }

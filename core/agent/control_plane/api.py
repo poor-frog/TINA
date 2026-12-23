@@ -347,6 +347,10 @@ class ChatBody(BaseModel):
     model_config = {"extra": "forbid"}
     prompt: str = Field(max_length=50000)
     research: bool = False
+    # Optional server-enforced ephemeral read-only lookup mode for Live Assist:
+    # - "internal": workspace/task/meeting read-only tools only (no writes, no web egress, no MCP)
+    # - "web": public web search/read only (no private workspace/meetings, no file writes, no research note)
+    lookup_mode: Optional[Literal["internal", "web"]] = None
     # subject is DERIVED server-side from X-User-Id (P20) — kept here only so a client that still sends it
     # doesn't 422 (extra=forbid); the value is IGNORED. Dropped from the client in Stage 4.
     subject: Optional[str] = None
@@ -3467,14 +3471,25 @@ def create_app(
         if stream_reader is None:
             raise HTTPException(status_code=501, detail="stream relay not wired")
         subject = subject_of(request)  # server-derived (P20); body.subject is ignored
-        # Strip any client-supplied sentinel before grounding so user text can never spoof
-        # the server-inserted boundary and smuggle instructions into system context.
-        if CONTEXT_SENTINEL in body.prompt:
-            body = body.model_copy(update={"prompt": body.prompt.replace(CONTEXT_SENTINEL, "")})
-        research_command = re.match(r'^/research(?:\s|$)', body.prompt.strip(), re.IGNORECASE)
+        # Strip any client-supplied sentinel or server-owned lookup prefix before grounding so user text
+        # can never spoof a server-inserted boundary or hijack lookup isolation modes.
+        sanitized_prompt = body.prompt
+        for marker in (CONTEXT_SENTINEL, units.LIVE_LOOKUP_INTERNAL_PREFIX, units.LIVE_LOOKUP_WEB_PREFIX):
+            if marker in sanitized_prompt:
+                sanitized_prompt = sanitized_prompt.replace(marker, "")
+        if sanitized_prompt != body.prompt:
+            body = body.model_copy(update={"prompt": sanitized_prompt})
+        lookup_mode = body.lookup_mode
+        research_command = (
+            None
+            if lookup_mode is not None
+            else re.match(r'^/research(?:\s|$)', body.prompt.strip(), re.IGNORECASE)
+        )
         if research_command and not body.prompt.strip()[research_command.end():].strip():
             raise HTTPException(422, 'Nhập chủ đề sau /research.')
         session = body.session or units.DEFAULT_CHAT_SESSION
+        if lookup_mode is not None and not session.startswith("live-lookup-"):
+            session = f"live-lookup-{uuid.uuid4().hex[:16]}"
         # A reconnect carries Last-Event-ID (the last Stream cursor the client rendered). On resume we
         # DON'T re-dispatch — we re-attach to the existing warm unit and read from the cursor onward.
         resume = request.headers.get("last-event-id") or None
@@ -3502,29 +3517,54 @@ def create_app(
                 return private_mounts
             return private_mounts + shared_active_mounts(wsr.root, subject, memberships)
 
-        handoff = handoff_grounding(settings.meeting_api_url if settings else '',subject,session,body.prompt)
-        ctx, tools, prompt = handoff if handoff is not None else _context_grounding(
-            body, session, redis_url,
-            schedule_rows=lambda: _schedule_source(subject),
-            workspace_mounts=list_workspace_mounts,
-            meeting_document=read_meeting,
-            on_meeting_source=meeting_source.append,
-        )
-        tools = list(dict.fromkeys([*tools, *_configured_chat_toolbelt()]))
-        if body.research or research_command:
-            from control_plane.knowledge_research import research_instructions
-            prompt = research_instructions(active_workspaces(wsr.root, subject)) + prompt
-        # Mark the grounding→user boundary so the terminal strips ALL folded context in one cut. Every
-        # branch returns `<grounding> + body.prompt`, so the user's words are the exact suffix; insert the
-        # sentinel right before them (no-op when nothing was folded). The kg/mounts preambles the worker
-        # prepends land before `prompt`, hence before the sentinel too — so they're stripped as well.
+        if lookup_mode == "web":
+            # Strictly isolate web lookups from private meetings, workspace docs, and file-saving /research.
+            web_tools = [t for t in _configured_chat_toolbelt() if t in ("reach.web.search", "reach.web.read")]
+            if not web_tools:
+                return StreamingResponse(
+                    _sse([{"type": "error", "message": "Web lookup is not enabled on this server."},
+                          {"type": "turn-complete"}]),
+                    media_type="text/event-stream",
+                    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "X-Chat-Session": session},
+                )
+            ctx = {"kind": "none", "session": session}
+            tools = web_tools
+            prompt = f"{units.LIVE_LOOKUP_WEB_PREFIX}{CONTEXT_SENTINEL}{body.prompt}"
+        else:
+            handoff = (
+                None
+                if lookup_mode == "internal"
+                else handoff_grounding(settings.meeting_api_url if settings else '',subject,session,body.prompt)
+            )
+            ctx, tools, prompt = handoff if handoff is not None else _context_grounding(
+                body, session, redis_url,
+                schedule_rows=lambda: _schedule_source(subject),
+                workspace_mounts=list_workspace_mounts,
+                meeting_document=read_meeting,
+                on_meeting_source=meeting_source.append,
+            )
+            if lookup_mode == "internal":
+                # Internal read-only lookup: no web egress (tina-reach) and no external MCP servers.
+                tools = []
+                if body.prompt and prompt.endswith(body.prompt):
+                    prompt = prompt[: len(prompt) - len(body.prompt)] + CONTEXT_SENTINEL + body.prompt
+                prompt = f"{units.LIVE_LOOKUP_INTERNAL_PREFIX}{prompt}"
+            else:
+                tools = list(dict.fromkeys([*tools, *_configured_chat_toolbelt()]))
+                if body.research or research_command:
+                    from control_plane.knowledge_research import research_instructions
+                    prompt = research_instructions(active_workspaces(wsr.root, subject)) + prompt
+                # Mark the grounding→user boundary so the terminal strips ALL folded context in one cut. Every
+                # branch returns `<grounding> + body.prompt`, so the user's words are the exact suffix; insert the
+                # sentinel right before them (no-op when nothing was folded). The kg/mounts preambles the worker
+                # prepends land before `prompt`, hence before the sentinel too — so they're stripped as well.
+                if body.prompt and prompt.endswith(body.prompt):
+                    prompt = prompt[: len(prompt) - len(body.prompt)] + CONTEXT_SENTINEL + body.prompt
         from control_plane.system_mounts import pilot_allows
         bedrock_workspace = pilot_allows(subject) and (
             pilot_allows(subject, os.getenv("TINA_WORKSPACE_BEDROCK_OWNER", ""))
             or bool((os.getenv("TINA_WORKSPACE_BEDROCK_MODEL") or "").strip())
         )
-        if body.prompt and prompt.endswith(body.prompt):
-            prompt = prompt[: len(prompt) - len(body.prompt)] + CONTEXT_SENTINEL + body.prompt
         # Attribute this turn's commits to the human editor by EMAIL (gateway-injected, trusted) rather
         # than the bare subject id — the git author NAME becomes the email; the synthetic author email
         # (<subject>@tina.local) stays for the you/member classification (workspace_reader.git_state_at).
@@ -3574,10 +3614,12 @@ def create_app(
                 # earliest safe attach point — the client appends and stops on any ``turn-complete``.
                 start = _stream_tail_id(redis_url, units.output_topic(unit_id)) or None
                 # Upsert the durable index on first use of a thread: a new thread is titled by its first
-                # prompt; an existing one just bumps last_active (title preserved).
-                is_new = not any(r["session"] == session for r in sess.list(subject))
-                sess.upsert(subject, session,
-                            title=_truncate_title(body.prompt) if is_new else None)
+                # prompt; an existing one just bumps last_active (title preserved). Ephemeral Live Assist
+                # lookups never enter the user's durable Recent Chat Sessions list.
+                if lookup_mode is None:
+                    is_new = not any(r["session"] == session for r in sess.list(subject))
+                    sess.upsert(subject, session,
+                                title=_truncate_title(body.prompt) if is_new else None)
                 stream_nonce = f"{unit_id}:{time.time_ns()}"
                 try:
                     try:

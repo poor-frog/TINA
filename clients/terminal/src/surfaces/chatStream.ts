@@ -135,6 +135,8 @@ export type ChatStreamRequest = {
   /** the terminal-state context bundle {tz, surface, focus, include}, or undefined */
   context?: ChatContext;
   research?: boolean;
+  /** Server-enforced ephemeral read-only lookup mode for Live Assist. */
+  lookup_mode?: "internal" | "web";
 };
 
 /** One nonce per user turn, constant across that turn's reconnect attempts. It lets agent-api tell a
@@ -320,7 +322,15 @@ export async function streamChatTurn(
         r = await fetchImpl(endpoint, {
           method: "POST",
           headers: reqHeaders,
-          body: JSON.stringify({ prompt: req.prompt, session: req.session, active: req.active, context: req.context, research: req.research, turn_id: turnId }),
+          body: JSON.stringify({
+            prompt: req.prompt,
+            session: req.session,
+            active: req.active,
+            context: req.context,
+            research: req.research,
+            ...(req.lookup_mode ? { lookup_mode: req.lookup_mode } : {}),
+            turn_id: turnId,
+          }),
           signal: attemptCtrl.signal,
         });
       } catch (e) {

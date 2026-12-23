@@ -1,10 +1,20 @@
 "use client";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { ChevronRight, CircleDot, Pencil, Plus } from "lucide-react";
+import { BookOpen, ChevronRight, CircleDot, Globe, Lightbulb, MessageSquare, Pencil, Plus } from "lucide-react";
 import { LiveMeetingState } from "./LiveMeetingState";
+import {
+  LiveLookupTray,
+  type LiveLookupEntry,
+  type WebLookupPreviewState,
+} from "../web/LiveLookupTray";
 import dialogStyles from "./meetingToolDialogs.module.css";
 import styles from "./liveAssistRunningView.module.css";
-import type { LiveMeetingItem, LiveMeetingStateSnapshot, PlannedLiveAssistDraft } from "./liveMeetingStateApi";
+import {
+  getSuggestionKind,
+  type LiveMeetingItem,
+  type LiveMeetingStateSnapshot,
+  type PlannedLiveAssistDraft,
+} from "./liveMeetingStateApi";
 
 const agendaStatuses = ["pending", "in_progress", "completed", "deferred", "uncertain"];
 const itemStatuses: Record<string, string[]> = {
@@ -98,12 +108,24 @@ function StateItem({
   item,
   busy,
   readonly,
+  researchAvailable,
+  meetingsOnly,
   onAction,
+  onLookupInternal,
+  onOpenWebLookup,
+  onAskSuggestion,
+  registerWebLookupTrigger,
 }: {
   item: LiveMeetingItem;
   busy: boolean;
   readonly: boolean;
+  researchAvailable: boolean;
+  meetingsOnly: boolean;
   onAction: (action: string, payload: unknown) => Promise<boolean>;
+  onLookupInternal?: (item: LiveMeetingItem) => void;
+  onOpenWebLookup?: (item: LiveMeetingItem) => void;
+  onAskSuggestion?: (item: LiveMeetingItem, kind: "stall" | "angle") => void;
+  registerWebLookupTrigger?: (itemId: string, node: HTMLButtonElement | null) => void;
 }) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(item.text);
@@ -117,6 +139,23 @@ function StateItem({
     }
   }, [readonly, item.stale, item.text]);
   const statuses = itemStatuses[item.type];
+  const suggestionKind = getSuggestionKind(item);
+  const showInternalLookup =
+    !meetingsOnly &&
+    !item.stale &&
+    Boolean(onLookupInternal) &&
+    ((item.type === "question" && item.status === "open") || suggestionKind === "research");
+  const showWebLookup =
+    !meetingsOnly &&
+    !item.stale &&
+    researchAvailable &&
+    Boolean(onOpenWebLookup) &&
+    suggestionKind === "research";
+  const showStallAction =
+    !meetingsOnly && !item.stale && Boolean(onAskSuggestion) && suggestionKind === "stall";
+  const showAngleAction =
+    !meetingsOnly && !item.stale && Boolean(onAskSuggestion) && suggestionKind === "angle";
+  const hasQuickActions = showInternalLookup || showWebLookup || showStallAction || showAngleAction;
 
   const cancel = () => {
     setText(item.text);
@@ -183,13 +222,62 @@ function StateItem({
           )}
           {item.details &&
             Object.entries(item.details)
-              .filter(([key]) => key !== "agenda_ids" && key !== "topic_id")
+              .filter(([key]) => key !== "agenda_ids" && key !== "topic_id" && key !== "suggestion_kind")
               .map(([key, value]) => (
                 <div key={key} className={styles.stateItemDetail}>
                   {key.replaceAll("_", " ")}: {Array.isArray(value) ? value.join(", ") : value}
                 </div>
               ))}
           <EvidencePreview item={item} />
+          {hasQuickActions && (
+            <div className={styles.stateItemQuickActions} role="group" aria-label="Quick read-only actions">
+              {showInternalLookup && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onLookupInternal?.(item)}
+                  className={styles.quickActionChip}
+                >
+                  <BookOpen size={11} strokeWidth={1.8} aria-hidden="true" />
+                  <span>Check Wiki &amp; Tasks</span>
+                </button>
+              )}
+              {showWebLookup && (
+                <button
+                  ref={(node) => registerWebLookupTrigger?.(item.id, node)}
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onOpenWebLookup?.(item)}
+                  className={styles.quickActionChip}
+                >
+                  <Globe size={11} strokeWidth={1.8} aria-hidden="true" />
+                  <span>Web Lookup</span>
+                </button>
+              )}
+              {showStallAction && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onAskSuggestion?.(item, "stall")}
+                  className={styles.quickActionChip}
+                >
+                  <Lightbulb size={11} strokeWidth={1.8} aria-hidden="true" />
+                  <span>Break stall</span>
+                </button>
+              )}
+              {showAngleAction && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onAskSuggestion?.(item, "angle")}
+                  className={styles.quickActionChip}
+                >
+                  <MessageSquare size={11} strokeWidth={1.8} aria-hidden="true" />
+                  <span>Ask angle</span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
         <div className={styles.stateItemControls}>
           {statuses && (
@@ -238,6 +326,19 @@ export function LiveAssistRunningView({
   onAction,
   onRetryDraft,
   embedded = false,
+  meetingsOnly = false,
+  lookupEntries = [],
+  webLookupPreview = null,
+  onLookupInternal,
+  onOpenWebLookup,
+  onConfirmWebLookup,
+  onCancelWebLookup,
+  onAskSuggestion,
+  onJumpToSource,
+  onCopyLookup,
+  onSendLookupToChat,
+  onDismissLookup,
+  onClearLookups,
 }: {
   meetingId: string;
   meetingTitle: string;
@@ -249,6 +350,19 @@ export function LiveAssistRunningView({
   onAction: (action: string, payload: unknown) => Promise<boolean>;
   onRetryDraft: () => void;
   embedded?: boolean;
+  meetingsOnly?: boolean;
+  lookupEntries?: LiveLookupEntry[];
+  webLookupPreview?: WebLookupPreviewState | null;
+  onLookupInternal?: (item: LiveMeetingItem) => void;
+  onOpenWebLookup?: (item: LiveMeetingItem) => void;
+  onConfirmWebLookup?: (query: string) => void;
+  onCancelWebLookup?: () => void;
+  onAskSuggestion?: (item: LiveMeetingItem, kind: "stall" | "angle") => void;
+  onJumpToSource?: (target: { segmentId?: string; startMs?: number }) => void;
+  onCopyLookup?: (entry: LiveLookupEntry) => void;
+  onSendLookupToChat?: (entry: LiveLookupEntry) => void;
+  onDismissLookup?: (entryId: string) => void;
+  onClearLookups?: () => void;
 }) {
   const idPrefix = useId();
   const [goalEditing, setGoalEditing] = useState(false);
@@ -260,6 +374,22 @@ export function LiveAssistRunningView({
   const [now, setNow] = useState(Date.now());
   const [openAgendas, setOpenAgendas] = useState<Record<string, boolean>>({});
   const autoExpandedActiveRef = useRef<string | null>(null);
+  const webLookupTriggersRef = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const prevWebPreviewItemIdRef = useRef<string | null>(null);
+
+  const registerWebLookupTrigger = (itemId: string, node: HTMLButtonElement | null) => {
+    if (node) webLookupTriggersRef.current.set(itemId, node);
+    else webLookupTriggersRef.current.delete(itemId);
+  };
+
+  useEffect(() => {
+    const prevId = prevWebPreviewItemIdRef.current;
+    const nextId = webLookupPreview?.itemId ?? null;
+    prevWebPreviewItemIdRef.current = nextId;
+    if (prevId && !nextId) {
+      webLookupTriggersRef.current.get(prevId)?.focus();
+    }
+  }, [webLookupPreview?.itemId]);
 
   const pendingAgendaEdits = new Map(pendingDraft.agendaEdits.map((item) => [item.id, item.text]));
   const items = (state.items || []).map((item) =>
@@ -268,7 +398,7 @@ export function LiveAssistRunningView({
   const itemById = new Map(items.map((item) => [item.id, item]));
   const agendas = items.filter((item) => item.type === "agenda");
   const activeAgenda = agendas.find((item) => item.status === "in_progress");
-  const openQuestion = items.find((item) => item.type === "question" && item.status === "open");
+  const openQuestion = items.find((item) => item.type === "question" && item.status === "open" && !item.stale);
   const reviewCount = items.filter((item) => needsReview(item, state)).length;
   const normalizedQuery = query.trim().toLocaleLowerCase();
 
@@ -413,6 +543,20 @@ export function LiveAssistRunningView({
           </div>
           <span className={styles.syncStamp}>{relativeSyncTime(syncedAt, now)}</span>
         </div>
+
+        <LiveLookupTray
+          entries={lookupEntries}
+          webPreview={webLookupPreview}
+          meetingsOnly={meetingsOnly}
+          researchAvailable={state.research_available === true}
+          onConfirmWebLookup={onConfirmWebLookup}
+          onCancelWebLookup={onCancelWebLookup}
+          onJumpToSource={onJumpToSource}
+          onCopy={onCopyLookup}
+          onSendToChat={onSendLookupToChat}
+          onDismiss={onDismissLookup}
+          onClearAll={onClearLookups}
+        />
 
         {error && (
           <div role="alert" className={styles.errorBanner}>
@@ -600,13 +744,37 @@ export function LiveAssistRunningView({
                       <div key={topic.id} className={styles.topicGroup}>
                         <div className={styles.topicTitle}>{topic.text}</div>
                         {topicItems.map((item) => (
-                          <StateItem key={item.id} item={item} busy={busy} readonly={state.readonly} onAction={onAction} />
+                          <StateItem
+                            key={item.id}
+                            item={item}
+                            busy={busy}
+                            readonly={state.readonly}
+                            researchAvailable={state.research_available === true}
+                            meetingsOnly={meetingsOnly}
+                            onAction={onAction}
+                            onLookupInternal={onLookupInternal}
+                            onOpenWebLookup={onOpenWebLookup}
+                            onAskSuggestion={onAskSuggestion}
+                            registerWebLookupTrigger={registerWebLookupTrigger}
+                          />
                         ))}
                       </div>
                     );
                   })}
                   {directItems.map((item) => (
-                    <StateItem key={item.id} item={item} busy={busy} readonly={state.readonly} onAction={onAction} />
+                    <StateItem
+                      key={item.id}
+                      item={item}
+                      busy={busy}
+                      readonly={state.readonly}
+                      researchAvailable={state.research_available === true}
+                      meetingsOnly={meetingsOnly}
+                      onAction={onAction}
+                      onLookupInternal={onLookupInternal}
+                      onOpenWebLookup={onOpenWebLookup}
+                      onAskSuggestion={onAskSuggestion}
+                      registerWebLookupTrigger={registerWebLookupTrigger}
+                    />
                   ))}
                   {topics.length === 0 && directItems.length === 0 && (
                     <p className={styles.emptyAgendaNote}>
@@ -623,7 +791,19 @@ export function LiveAssistRunningView({
           <section className={styles.otherSection}>
             <h3 className={styles.otherTitle}>Other meeting items ({unlinkedItems.length})</h3>
             {unlinkedItems.map((item) => (
-              <StateItem key={item.id} item={item} busy={busy} readonly={state.readonly} onAction={onAction} />
+              <StateItem
+                key={item.id}
+                item={item}
+                busy={busy}
+                readonly={state.readonly}
+                researchAvailable={state.research_available === true}
+                meetingsOnly={meetingsOnly}
+                onAction={onAction}
+                onLookupInternal={onLookupInternal}
+                onOpenWebLookup={onOpenWebLookup}
+                onAskSuggestion={onAskSuggestion}
+                registerWebLookupTrigger={registerWebLookupTrigger}
+              />
             ))}
           </section>
         )}

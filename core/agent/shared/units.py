@@ -22,6 +22,36 @@ CANONICAL_NOTES_PREFIX = "TINA_CANONICAL_NOTES_V1:"
 MEETING_STATE_PREFIX = "TINA_MEETING_STATE_V1:"
 MEETING_KNOWLEDGE_PREFIX = "TINA_MEETING_KNOWLEDGE_V1:"
 DISCUSSION_REVIEW_PREFIX = "TINA_DISCUSSION_REVIEW_V1:"
+LIVE_LOOKUP_INTERNAL_PREFIX = "TINA_LIVE_LOOKUP_INTERNAL_V1:"
+LIVE_LOOKUP_WEB_PREFIX = "TINA_LIVE_LOOKUP_WEB_V1:"
+
+
+def is_live_lookup_internal(invocation: dict) -> bool:
+    """Recognize a server-enforced read-only internal lookup dispatched from Live Assist."""
+    inline = ((invocation.get("start") or {}).get("entrypoint") or {}).get("inline") or ""
+    session = str((invocation.get("context") or {}).get("session") or "")
+    return (
+        invocation.get("trigger") == "message"
+        and session.startswith("live-lookup-")
+        and isinstance(inline, str)
+        and inline.startswith(LIVE_LOOKUP_INTERNAL_PREFIX)
+    )
+
+
+def is_live_lookup_web(invocation: dict) -> bool:
+    """Recognize a server-enforced read-only web lookup dispatched from Live Assist."""
+    inline = ((invocation.get("start") or {}).get("entrypoint") or {}).get("inline") or ""
+    session = str((invocation.get("context") or {}).get("session") or "")
+    return (
+        invocation.get("trigger") == "message"
+        and session.startswith("live-lookup-")
+        and isinstance(inline, str)
+        and inline.startswith(LIVE_LOOKUP_WEB_PREFIX)
+    )
+
+
+def is_live_lookup(invocation: dict) -> bool:
+    return is_live_lookup_internal(invocation) or is_live_lookup_web(invocation)
 
 
 def is_discussion_review(invocation: dict) -> bool:

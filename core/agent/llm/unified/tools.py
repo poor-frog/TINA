@@ -167,16 +167,28 @@ class ToolRouter:
 
         self.trusted_trigger = os.environ.get("TINA_UNIT_TRIGGER", "message") in {"message", "scheduled"}
         self.is_interactive = os.environ.get("TINA_UNIT_TRIGGER", "message") == "message"
-        if mounts_override is not None:
+        lookup_mode = (os.environ.get("TINA_LIVE_LOOKUP_MODE") or "").strip().lower()
+        self.lookup_mode = lookup_mode if lookup_mode in ("internal", "web") else ""
+        if self.lookup_mode == "web":
+            raw_mounts = []
+        elif mounts_override is not None:
             raw_mounts = list(mounts_override)
         else:
             try:
                 raw_mounts = json.loads(os.environ.get("TINA_MOUNTS", "[]"))
             except (TypeError, ValueError):
                 raw_mounts = []
-        writable_grant = self.trusted_trigger and bool({"Write", "Edit"}.intersection(self._allowed_raw))
-        self.mounts = load_mounts(raw_mounts, read_only=not writable_grant) if self._allowed_raw else {}
-        self.read_only = not any(m.get("write") is True for m in self.mounts.values())
+        writable_grant = (
+            not self.lookup_mode
+            and self.trusted_trigger
+            and bool({"Write", "Edit"}.intersection(self._allowed_raw))
+        )
+        self.mounts = (
+            load_mounts(raw_mounts, read_only=not writable_grant)
+            if (self._allowed_raw and self.lookup_mode != "web")
+            else {}
+        )
+        self.read_only = bool(self.lookup_mode) or not any(m.get("write") is True for m in self.mounts.values())
 
         self._wiki_names: list[str] = []
         self._meeting_names: list[str] = []
@@ -233,9 +245,9 @@ class ToolRouter:
                 ))
 
         # 1b. Pure deterministic read-only utility & interactive UI component tools (zero I/O, zero taint, no Bash)
-        if {"Read", "Glob", "Grep", "Bash"}.intersection(self._allowed_raw):
+        if self.lookup_mode != "web" and {"Read", "Glob", "Grep", "Bash"}.intersection(self._allowed_raw):
             util_names = list(UTILITY_TOOLS)
-            if self.is_interactive and not self.structured_output:
+            if self.is_interactive and not self.structured_output and not self.lookup_mode:
                 util_names.extend(UI_TRUSTED_TOOLS)
                 util_names.extend(HITL_TOOLS)
             for name in util_names:
@@ -248,7 +260,7 @@ class ToolRouter:
                 ))
 
         # 2. Built-in tina-reach tools (fail-closed: require explicit mcp_tools["tina-reach"] when mcp args supplied)
-        if self.trusted_trigger and (os.environ.get("TINA_AGENT_REACH_URL") or "").strip():
+        if self.lookup_mode != "internal" and self.trusted_trigger and (os.environ.get("TINA_AGENT_REACH_URL") or "").strip():
             granted_reach: list[str] = []
             if mcp_servers is not None or mcp_tools is not None:
                 if (mcp_servers is None or "tina-reach" in mcp_servers) and isinstance(mcp_tools, dict):
@@ -262,6 +274,8 @@ class ToolRouter:
                     raw_unit_tools = []
                 if isinstance(raw_unit_tools, list):
                     granted_reach = [_REACH_UNIT_TO_TOOL[u] for u in raw_unit_tools if u in _REACH_UNIT_TO_TOOL]
+            if self.lookup_mode == "web":
+                granted_reach = [n for n in granted_reach if n in ("reach_web_search", "reach_web_read")]
             for name in dict.fromkeys(granted_reach):
                 if name in REACH_TOOLS:
                     _ch, _act, desc = REACH_TOOLS[name]
@@ -278,7 +292,7 @@ class ToolRouter:
                     ))
 
         # 3. External & gated MCP servers (only on trusted trigger AND explicitly authorized)
-        if self.trusted_trigger and mcp_servers:
+        if not self.lookup_mode and self.trusted_trigger and mcp_servers:
             external_servers = {
                 srv: spec for srv, spec in mcp_servers.items()
                 if srv not in ("tina-workspace", "tina-reach")

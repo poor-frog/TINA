@@ -278,7 +278,7 @@ function ChatHeader({ subject, session, onSelectSession, onNewChat, onClose }: {
     let cancelled = false;
     const load = async () => {
       try {
-        const list = (await listSessions()).filter((s) => !s.session.startsWith("skill-"));
+        const list = (await listSessions()).filter((s) => !s.session.startsWith("skill-") && !s.session.startsWith("live-lookup-"));
         if (!cancelled) { setSessions(list); setError(null); }
       } catch (e) {
         // Fail loud: surface the backend error instead of silently showing an empty list.
@@ -294,7 +294,7 @@ function ChatHeader({ subject, session, onSelectSession, onNewChat, onClose }: {
     let cancelled = false;
     const load = async () => {
       try {
-        const list = (await listSessions()).filter((s) => !s.session.startsWith("skill-"));
+        const list = (await listSessions()).filter((s) => !s.session.startsWith("skill-") && !s.session.startsWith("live-lookup-"));
         if (!cancelled) { setSessions(list); setError(null); }
       } catch (e) {
         if (!cancelled) setError(e instanceof Error ? e.message : "Couldn't load sessions");

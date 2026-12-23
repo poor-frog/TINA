@@ -546,7 +546,7 @@ export function AskTinaView({
       .then((rows) => {
         if (seq !== sessionListSeqRef.current) return;
         // Hide ephemeral single-shot Meeting AI Skill runs (`skill-*`) so they don't clutter Ask Tina history.
-        setSessions(rows.filter((row) => !row.session.startsWith("skill-")));
+        setSessions(rows.filter((row) => !row.session.startsWith("skill-") && !row.session.startsWith("live-lookup-")));
         setSessionListError(null);
       })
       .catch((err: unknown) => {

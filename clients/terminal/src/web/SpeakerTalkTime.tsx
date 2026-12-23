@@ -58,8 +58,8 @@ const SPEAKER_RING_COLORS = [
   "#e8958f", // muted coral
 ];
 
-const MAX_SEGMENT_DURATION_MS = 10 * 60_000;
-const MONOLOGUE_MAX_GAP_MS = 8_000;
+export const MAX_SEGMENT_DURATION_MS = 10 * 60_000;
+export const MONOLOGUE_MAX_GAP_MS = 8_000;
 const OVERLAP_MIN_MS = 400;
 const FALLBACK_WPM = 145;
 const EPOCH_MS_THRESHOLD = 100_000_000_000;
@@ -490,10 +490,53 @@ export interface TalkToListenAssessment {
   statusLabel: string;
 }
 
-const LONG_MONOLOGUE_MS = 150_000; // 2m 30s
+export const LONG_MONOLOGUE_MS = 150_000; // 2m 30s
 
-export function paceCoachingBadge(wpm: number): CoachingBadge | null {
+export type PaceLang = "en" | "vi" | "auto";
+
+const VI_EXCLUSIVE_RE = /[ăâđêôơưĂÂĐÊÔƠƯạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳýỷỹỵẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼẾỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪỬỮỰỲÝỶỸỴ]/g;
+const VI_DIACRITIC_RE = /[ăâđêôơưĂÂĐÊÔƠƯàáảãạằắẳẵặầấẩẫậèéẻẽẹềếểễệìíỉĩịòóỏõọồốổỗộờớởỡợùúủũụừứửữựỳýỷỹỵÀÁẢÃẠẰẮẲẴẶẦẤẨẪẬÈÉẺẼẸỀẾỂỄỆÌÍỈĨỊÒÓỎÕỌỒỐỔỖỘỜỚỞỠỢÙÚỦŨỤỪỨỬỮỰỲÝỶỸỴ]/g;
+const LETTER_RE = /\p{L}/gu;
+
+export function detectTextLang(sampleText?: string): "en" | "vi" {
+  const text = (sampleText || "").normalize("NFC");
+  if (!text) return "en";
+  const exclusiveCount = text.match(VI_EXCLUSIVE_RE)?.length ?? 0;
+  const letters = text.match(LETTER_RE)?.length ?? 0;
+  if (letters === 0) return "en";
+  // Require Vietnamese-exclusive characters with enough density (prevents single loanwords or
+  // proper names like "Đà Nẵng" / "café résumé" inside English speech from flipping thresholds).
+  if (exclusiveCount >= 2 && exclusiveCount / letters >= 0.04) return "vi";
+  if (exclusiveCount >= 4) return "vi";
+  const viCount = text.match(VI_DIACRITIC_RE)?.length ?? 0;
+  return viCount >= 3 && letters >= 12 && viCount / letters >= 0.1 ? "vi" : "en";
+}
+
+export function paceCoachingBadge(
+  wpm: number,
+  opts?: { lang?: PaceLang; sampleText?: string },
+): CoachingBadge | null {
   if (!Number.isFinite(wpm) || wpm <= 0) return null;
+  const resolvedLang: "en" | "vi" =
+    opts?.lang === "vi" || opts?.lang === "en"
+      ? opts.lang
+      : opts?.lang === "auto"
+        ? detectTextLang(opts.sampleText)
+        : "en";
+
+  if (resolvedLang === "vi") {
+    if (wpm < 140) {
+      return { label: "Slow", tone: "neutral", hint: "Under 140 wpm conversational Vietnamese pace" };
+    }
+    if (wpm <= 200) {
+      return { label: "Ideal", tone: "good", hint: "Inside 140–200 wpm clear Vietnamese pace" };
+    }
+    if (wpm <= 215) {
+      return { label: "Brisk", tone: "neutral", hint: "Slightly brisk Vietnamese pace (201–215 wpm)" };
+    }
+    return { label: "Fast", tone: "warn", hint: "Over 215 wpm — pause briefly between points" };
+  }
+
   if (wpm < 115) {
     return { label: "Slow", tone: "neutral", hint: "Under 115 wpm conversational range" };
   }

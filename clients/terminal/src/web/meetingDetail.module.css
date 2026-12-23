@@ -3289,6 +3289,144 @@
   padding: var(--space-2) var(--space-4) var(--space-4);
 }
 
+.liveNudgeBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+  padding: 6px 10px;
+  border: var(--mt-hairline) solid var(--mt-line);
+  border-radius: var(--mt-r);
+  background: var(--mt-chrome);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.liveNudgeBarWarn {
+  border-color: color-mix(in oklch, var(--mt-warn) 42%, var(--mt-line));
+  background: var(--mt-warn-tint);
+}
+
+.liveNudgeBarInfo {
+  border-color: var(--mt-accent-line);
+  background: var(--mt-accent-tint);
+}
+
+.liveNudgeMain {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.liveNudgeBadge {
+  flex: none;
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--mt-ink-2);
+  white-space: nowrap;
+}
+
+.liveNudgeBarWarn .liveNudgeBadge {
+  color: var(--mt-warn);
+}
+
+.liveNudgeBarInfo .liveNudgeBadge {
+  color: var(--mt-accent);
+}
+
+.liveNudgeText {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--mt-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.liveNudgeActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.liveNudgeBtn {
+  height: 22px;
+  padding: 0 8px;
+  border: var(--mt-hairline) solid var(--mt-line-strong);
+  border-radius: 999px;
+  background: var(--mt-surface);
+  color: var(--mt-ink);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color var(--mt-dur) ease-out, background-color var(--mt-dur) ease-out;
+}
+
+.liveNudgeBtn:hover {
+  border-color: var(--mt-accent-line);
+  background: var(--mt-raised);
+}
+
+.liveNudgeIconBtn {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: var(--mt-r-sm);
+  background: transparent;
+  color: var(--mt-ink-3);
+  cursor: pointer;
+}
+
+.liveNudgeIconBtn:hover {
+  background: var(--mt-raised);
+  color: var(--mt-ink);
+}
+
+.liveNudgeBtn:focus-visible,
+.liveNudgeIconBtn:focus-visible,
+.liveNudgeMutedBtn:focus-visible {
+  outline: 2px solid var(--mt-focus);
+  outline-offset: 2px;
+}
+
+.liveNudgeMutedBar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: var(--space-1, 4px);
+}
+
+.liveNudgeMutedBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: var(--mt-r-sm);
+  background: transparent;
+  color: var(--mt-ink-3);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.liveNudgeMutedBtn:hover {
+  color: var(--mt-ink-2);
+  background: var(--mt-raised);
+}
+
 .composer {
   position: relative;
   display: flex;
@@ -5249,7 +5387,11 @@
 @media (forced-colors: active) {
   .jumpPlayingPill,
   .scrubberTooltip,
-  .playBtn {
+  .playBtn,
+  .liveNudgeBar,
+  .liveNudgeBtn,
+  .liveNudgeIconBtn,
+  .liveNudgeMutedBtn {
     border: 1px solid CanvasText;
   }
   .scrubberFill {

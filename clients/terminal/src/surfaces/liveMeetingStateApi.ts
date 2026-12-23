@@ -9,6 +9,8 @@ export interface LiveMeetingEvidence {
   speaker_name?: string;
 }
 
+export type LiveSuggestionKind = "stall" | "research" | "angle";
+
 export interface LiveMeetingItem {
   id: string;
   type: string;
@@ -23,6 +25,13 @@ export interface LiveMeetingItem {
   provenance?: { origin?: string; role?: string; model?: string };
   details?: Record<string, string | string[]>;
   evidence: LiveMeetingEvidence[];
+}
+
+export function getSuggestionKind(item: LiveMeetingItem): LiveSuggestionKind | null {
+  if (item.type !== "suggestion") return null;
+  const raw = item.details?.suggestion_kind;
+  if (raw === "stall" || raw === "research" || raw === "angle") return raw;
+  return null;
 }
 
 export interface LiveMeetingStateSnapshot {

@@ -1134,7 +1134,7 @@ def vote(state, payload, actor, owner, electorate, status, now):
 def view(state, status, owner=False, archive_offset=0):
     """Allowlisted participant projection: never leak internal clocks, leases, or processing IDs."""
     if state is None or not state.get('ever_enabled'):
-        return {'version': VERSION, 'configured': False, 'enabled': False, 'can_configure': owner, 'readonly': status in ('completed', 'failed')}
+        return {'version': VERSION, 'configured': False, 'enabled': False, 'can_configure': owner, 'readonly': status in ('completed', 'failed', 'stopped')}
     ordered = [i for i in sorted(state['items'].values(), key=lambda i: (i.get('sequence', i.get('created_sequence', 0)), i['id']))
                if i['type'] != 'summary' and not i.get('withdrawn') and not i.get('hidden')]
     recent_raw, older = ordered[-100:], ordered[:-100]
@@ -1181,7 +1181,7 @@ def view(state, status, owner=False, archive_offset=0):
         goal_view['evidence'] = render_evidence(state['goal'].get('evidence', []), state['goal'].get('stale'))
     return {'version': VERSION, 'configured': True, 'enabled': state['enabled'], 'can_configure': owner,
             'participants': copy.deepcopy(state.get('metadata', {}).get('participants', [])),
-            'readonly': status in ('completed', 'failed'), 'revision': state['revision'], 'organization_policy': state['policy'].get('organization', False),
+            'readonly': status in ('completed', 'failed', 'stopped'), 'revision': state['revision'], 'organization_policy': state['policy'].get('organization', False),
             'goal': goal_view, 'config': state['config'], 'items': items,
             'summaries': state['summaries'], 'final': state['final'],
             'source_notice': any(i.get('hidden') for i in state['items'].values()) or any(
