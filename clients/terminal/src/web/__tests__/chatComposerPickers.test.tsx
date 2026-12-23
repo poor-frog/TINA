@@ -192,8 +192,58 @@ describe("chatComposerPickers — pure @ mention & / slash logic", () => {
     });
     expect(recap.kind).toBe("prompt");
     if (recap.kind === "prompt") {
+      expect(recap.wirePrompt).toContain("meeting-recap");
       expect(recap.wirePrompt).toContain("Product Weekly");
       expect(recap.wirePrompt).toContain("tập trung vào quyết định");
+    }
+
+    expect(filterSlashCommands("coach").map((c) => c.id)).toEqual(["coach"]);
+    expect(filterSlashCommands("giao tiep").map((c) => c.id)).toContain("coach");
+    const coach = compileSlashPrompt("/coach chú ý câu hỏi mở", {
+      tz: "UTC",
+      meetingTitle: "Product Weekly",
+    });
+    expect(coach.kind).toBe("prompt");
+    if (coach.kind === "prompt") {
+      expect(coach.wirePrompt).toContain("meeting-coach");
+      expect(coach.wirePrompt).toContain("get_transcript_window");
+      expect(coach.wirePrompt).toContain("search_transcript");
+      expect(coach.wirePrompt).toContain("Product Weekly");
+      expect(coach.wirePrompt).toContain("chú ý câu hỏi mở");
+    }
+
+    expect(filterSlashCommands("clip").map((c) => c.id)).toEqual(["clip"]);
+    expect(filterSlashCommands("khoanh khac").map((c) => c.id)).toContain("clip");
+    const clip = compileSlashPrompt("/clip các con số doanh thu", {
+      tz: "UTC",
+      meetingTitle: "Product Weekly",
+    });
+    expect(clip.kind).toBe("prompt");
+    if (clip.kind === "prompt") {
+      expect(clip.wirePrompt).toContain("meeting-clip");
+      expect(clip.wirePrompt).toContain("search_transcript");
+      expect(clip.wirePrompt).toContain("get_transcript_window");
+      expect(clip.wirePrompt).toContain("các con số doanh thu");
+    }
+
+    const prep = compileSlashPrompt("/prep review blockers", {
+      tz: "UTC",
+      meetingTitle: "Sprint Planning",
+    });
+    expect(prep.kind).toBe("prompt");
+    if (prep.kind === "prompt") {
+      expect(prep.wirePrompt).toContain("meeting-prep");
+      expect(prep.wirePrompt).toContain("Sprint Planning");
+    }
+
+    const draft = compileSlashPrompt("/draft follow-up email for client", {
+      tz: "UTC",
+      meetingTitle: "Client Sync",
+    });
+    expect(draft.kind).toBe("prompt");
+    if (draft.kind === "prompt") {
+      expect(draft.wirePrompt).toContain("meeting-follow-up");
+      expect(draft.wirePrompt).toContain("Client Sync");
     }
 
     expect(compileSlashPrompt("/schedule", { tz: "UTC" })).toEqual({ kind: "instant", commandId: "schedule" });

@@ -1,12 +1,14 @@
 "use client";
 import { useEffect, useRef } from "react";
 import {
+  Bookmark,
   BookmarkPlus,
   Calendar,
   CheckSquare,
   ClipboardList,
   FileText,
   LayoutDashboard,
+  MessageSquareText,
   PenLine,
   Quote,
   Repeat,
@@ -25,6 +27,8 @@ const SLASH_COMMAND_ICONS: Record<SlashCommandId, LucideIcon> = {
   widget: SlidersHorizontal,
   routine: Repeat,
   recap: FileText,
+  coach: MessageSquareText,
+  clip: Bookmark,
   prep: ClipboardList,
   cite: Quote,
   tasks: CheckSquare,
@@ -46,6 +50,8 @@ export type SlashCommandId =
   | "widget"
   | "routine"
   | "recap"
+  | "coach"
+  | "clip"
   | "prep"
   | "tasks"
   | "draft"
@@ -148,6 +154,28 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     insertTemplate: "/recap ",
     placeholder: "Optional focus (or press Enter to recap now)…",
     keywords: ["tom tat", "summary", "bien ban", "minutes", "cuoc hop"],
+    badge: "Template",
+  },
+  {
+    id: "coach",
+    command: "/coach",
+    label: "Meeting coaching",
+    description: "Analyze talk ratio, monologues, unanswered questions, and 3 concrete improvements from transcript",
+    group: "meeting",
+    insertTemplate: "/coach ",
+    placeholder: "Optional coaching focus (or press Enter to review)…",
+    keywords: ["coach", "danh gia", "phan tich", "talk ratio", "giao tiep", "gop y", "cuoc hop"],
+    badge: "Template",
+  },
+  {
+    id: "clip",
+    command: "/clip",
+    label: "Meeting highlights",
+    description: "Extract 3–7 key moments with exact timestamps, speakers, and verbatim transcript quotes",
+    group: "meeting",
+    insertTemplate: "/clip ",
+    placeholder: "Optional topic or keyword to highlight…",
+    keywords: ["clip", "highlight", "noi bat", "trich dan", "quote", "timestamp", "khoanh khac"],
     badge: "Template",
   },
   {
@@ -378,10 +406,49 @@ export function compileSlashPrompt(
       displayPrompt: trimmed,
       research: false,
       wirePrompt:
+        `If the \`meeting-recap\` skill is available, activate it first. ` +
         `Summarize ${scopeHint} in a clear structure covering: (1) Overview & main topics, ` +
         `(2) Confirmed decisions, (3) Action items (with owners & due dates if stated), ` +
         `and (4) Open questions / risks. Ground strictly in available evidence without speculation, ` +
         `and respond in the user's language.${extra}`,
+    };
+  }
+
+  if (cmd === "coach") {
+    const scopeHint = opts.meetingTitle
+      ? `the meeting "${opts.meetingTitle}"`
+      : "the latest or referenced meeting";
+    const extra = rest ? ` Additional focus: ${rest}` : "";
+    return {
+      kind: "prompt",
+      displayPrompt: trimmed,
+      research: false,
+      wirePrompt:
+        `If the \`meeting-coach\` skill is available, activate it first. ` +
+        `Coach communication for ${scopeHint} using \`get_meeting_summary\` plus representative ` +
+        `transcript slices via \`get_transcript_window\` and \`search_transcript\` (for "?") — ` +
+        `never fabricate metrics when transcript data is partial or missing. Cover: ` +
+        `(1) Talk ratio by speaker & long monologues, (2) Questions asked vs unanswered, ` +
+        `(3) 2 concrete strengths grounded in transcript evidence, and (4) 3 actionable improvements ` +
+        `for the next call. Respond in the user's language.${extra}`,
+    };
+  }
+
+  if (cmd === "clip" || cmd === "highlights") {
+    const scopeHint = opts.meetingTitle
+      ? `the meeting "${opts.meetingTitle}"`
+      : "the latest or referenced meeting";
+    const extra = rest ? ` Focus on: ${rest}` : "";
+    return {
+      kind: "prompt",
+      displayPrompt: trimmed,
+      research: false,
+      wirePrompt:
+        `If the \`meeting-clip\` skill is available, activate it first. ` +
+        `Extract 3–7 standout highlight moments from ${scopeHint} using \`search_transcript\` ` +
+        `and \`get_transcript_window\`. For each highlight include exact timestamp range, speaker, ` +
+        `category (Decision / Metric / Objection / Risk / Key Quote), short verbatim quote, and ` +
+        `why it matters — never fabricate quotes or timestamps. Respond in the user's language.${extra}`,
     };
   }
 
@@ -395,6 +462,7 @@ export function compileSlashPrompt(
       displayPrompt: trimmed,
       research: false,
       wirePrompt:
+        `If the \`meeting-prep\` skill is available, activate it first. ` +
         `Prepare a Pre-meeting Brief for ${scopeHint}, including: meeting objective, relevant context ` +
         `from prior meetings and Knowledge documents, a concise proposed agenda, and key questions/decisions ` +
         `to resolve. Respond in the user's language.${extra}`,
@@ -428,6 +496,7 @@ export function compileSlashPrompt(
       displayPrompt: trimmed,
       research: false,
       wirePrompt:
+        `If the \`meeting-follow-up\` skill is available and the draft is based on a meeting, activate it first. ` +
         `Draft ${extra} (${targetHint}). Present it clearly so it is ready to send or save, ` +
         `and respond in the user's language.`,
     };
@@ -594,7 +663,7 @@ export function LucianSlashTriggerButton({
       aria-label="Slash commands"
       aria-haspopup="listbox"
       aria-expanded={expanded}
-      title="Slash commands (/research, /council, /ui, /widget, /routine, /recap, /prep, /cite, /tasks, /draft, /schedule, /save, /new)"
+      title="Slash commands (/research, /council, /ui, /widget, /routine, /recap, /coach, /clip, /prep, /cite, /tasks, /draft, /schedule, /save, /new)"
       disabled={disabled}
       onPointerDown={(e) => e.preventDefault()}
       onMouseDown={(e) => e.preventDefault()}

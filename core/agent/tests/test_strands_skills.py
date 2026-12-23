@@ -137,14 +137,24 @@ def test_skills_opt_in_gating_and_name_validation(monkeypatch: pytest.MonkeyPatc
 
 
 def test_static_skills_capability_filtering_and_no_external_sources() -> None:
-    # Only meeting tools granted -> meeting-recap only, zero research/openui, allowed_tools intersected
+    # Only meeting summary tools granted -> meeting-recap, meeting-prep, meeting-follow-up only
     m_skills = build_static_skills(
         available_tools=("list_meetings", "get_meeting_summary"),
         openui_enabled=False,
     )
-    assert [s.name for s in m_skills] == ["meeting-recap"]
+    assert [s.name for s in m_skills] == ["meeting-recap", "meeting-prep", "meeting-follow-up"]
     assert m_skills[0].allowed_tools == ["list_meetings", "get_meeting_summary"]
     assert m_skills[0].path is None
+
+    # Schedule-only tool -> meeting-prep only
+    assert [
+        s.name for s in build_static_skills(available_tools=("list_upcoming_schedule",))
+    ] == ["meeting-prep"]
+
+    # Transcript-only tool -> recap, coach, clip, follow-up (no prep without schedule/list_meetings)
+    assert [
+        s.name for s in build_static_skills(available_tools=("search_transcript",))
+    ] == ["meeting-recap", "meeting-coach", "meeting-clip", "meeting-follow-up"]
 
     # Navigation-only open_ui must NOT unlock the Canvas openui-layout playbook
     assert build_static_skills(available_tools=("open_ui",), openui_enabled=True) == []
@@ -154,9 +164,10 @@ def test_static_skills_capability_filtering_and_no_external_sources() -> None:
     assert [s.name for s in ou_skills] == ["openui-layout"]
     assert ou_skills[0].allowed_tools == ["render_table"]
 
-    # Full toolbelt with OpenUI -> all 4 static skills
+    # Full toolbelt with OpenUI -> all 7 static skills
     all_skills = build_static_skills(
         available_tools=(
+            "list_upcoming_schedule",
             "list_meetings",
             "get_meeting_summary",
             "search_transcript",
@@ -171,6 +182,9 @@ def test_static_skills_capability_filtering_and_no_external_sources() -> None:
     assert [s.name for s in all_skills] == [
         "meeting-recap",
         "meeting-coach",
+        "meeting-clip",
+        "meeting-prep",
+        "meeting-follow-up",
         "deep-research",
         "openui-layout",
     ]

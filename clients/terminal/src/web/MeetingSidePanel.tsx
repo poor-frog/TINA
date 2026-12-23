@@ -84,6 +84,8 @@ import styles from "./meetingDetail.module.css";
 
 const MEETING_SLASH_IDS: readonly SlashCommandId[] = [
   "recap",
+  "coach",
+  "clip",
   "prep",
   "tasks",
   "ui",
