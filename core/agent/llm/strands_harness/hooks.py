@@ -18,6 +18,7 @@ from llm.http_client import redact_secrets
 from llm.openui_prompt import contains_openui_fence
 from llm.strands_harness.background_tasks import BACKGROUND_MANAGE_TOOL_NAME
 from llm.strands_harness.context import RETRIEVAL_TOOL_NAME
+from llm.strands_harness.skills import SKILLS_TOOL_NAME, is_valid_skill_name
 from llm.strands_harness.todos import TODO_WRITE_TOOL_NAME, sanitize_todo_items
 from llm.strands_harness.governance import (
     PendingCallInfo,
@@ -212,6 +213,11 @@ class TinaGovernanceHookProvider(HookProvider):
                 event.cancel_tool = "Maximum tool calls per step reached."
                 return
 
+            if name == SKILLS_TOOL_NAME:
+                if not is_valid_skill_name(args.get("skill_name")):
+                    event.cancel_tool = "Invalid skill_name: expected lowercase slug matching [a-z0-9-]."
+                    return
+
             if name == TODO_WRITE_TOOL_NAME:
                 try:
                     cleaned_todos, _truncated = sanitize_todo_items(
@@ -351,6 +357,24 @@ class TinaGovernanceHookProvider(HookProvider):
             if is_err and not raw_text and event.exception is not None:
                 raw_text = str(event.exception)
             serialized, ok, summary = self._gov.finalize_memory_result(raw_text, is_error=is_err)
+            if isinstance(event.result, dict):
+                event.result["status"] = "success" if ok else "error"
+                event.result["content"] = [{"text": serialized}]
+        elif name == SKILLS_TOOL_NAME:
+            raw_text = _extract_tool_result_text(event.result)
+            is_err = (
+                event.exception is not None
+                or (isinstance(event.result, dict) and event.result.get("status") == "error")
+                or raw_text.startswith(("Error:", "Skill '"))
+            )
+            if is_err and not raw_text and event.exception is not None:
+                raw_text = str(event.exception)
+            skill_label = str(args.get("skill_name") or "").strip()[:64]
+            serialized, ok, summary = self._gov.finalize_skill_result(
+                raw_text,
+                is_error=is_err,
+                skill_name=skill_label,
+            )
             if isinstance(event.result, dict):
                 event.result["status"] = "success" if ok else "error"
                 event.result["content"] = [{"text": serialized}]

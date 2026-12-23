@@ -170,6 +170,7 @@ MODEL_AUTH_ENV_ALLOWLIST = (
     "TINA_STRANDS_MEMORY",                 # Long-term user/workspace memory mode (inject|on|full|off)
     "TINA_STRANDS_BACKGROUND_TASKS",       # Strands background_tasks mode (in_turn|cross_turn|off)
     "TINA_STRANDS_TODOS",                  # Opt-in hardened Strands Todos checklist plugin (on|off)
+    "TINA_STRANDS_SKILLS",                 # Opt-in static Strands AgentSkills playbooks (on|off)
 )
 
 

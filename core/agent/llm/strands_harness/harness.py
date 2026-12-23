@@ -103,6 +103,7 @@ from llm.strands_harness.multiagent import (
     select_topology,
     select_topology_with_decision,
 )
+from llm.strands_harness.skills import SKILLS_TOOL_NAME, build_skills_plugin
 from llm.strands_harness.telemetry import (
     attach_span_exporter,
     configure_strands_telemetry,
@@ -806,6 +807,12 @@ class StrandsWorkspaceHarness:
                 secrets_provider=lambda: gov.all_secrets,
                 is_tainted=lambda: bool(effective_initial_taint or gov.external_taint),
             )
+            skills_plugin, skills_mode = build_skills_plugin(
+                voice_sandbox=voice_sandbox,
+                structured_output=(output_schema is not None),
+                available_tools=all_tool_names,
+                openui_enabled=(openui_mode != "off"),
+            )
             hybrid_executor = TinaHybridToolExecutor(
                 gated_servers=gated_set,
                 external_tools=gov.external_tools,
@@ -847,6 +854,7 @@ class StrandsWorkspaceHarness:
                     "tina.memory_mode": memory_mode,
                     "tina.background_tasks": bg_mode,
                     "tina.todos_mode": todos_mode,
+                    "tina.skills_mode": skills_mode,
                     "tina.hitl_mode": "strands_interventions" if mcp_intervention is not None else "off",
                     "session.id": sid or "ephemeral",
                 },
@@ -857,8 +865,9 @@ class StrandsWorkspaceHarness:
                 agent_kwargs["memory_manager"] = memory_manager
             if bg_config is not None:
                 agent_kwargs["background_tasks"] = bg_config
-            if todos_plugin is not None:
-                agent_kwargs["plugins"] = [todos_plugin]
+            active_plugins = [p for p in (todos_plugin, skills_plugin) if p is not None]
+            if active_plugins:
+                agent_kwargs["plugins"] = active_plugins
             agent = Agent(**agent_kwargs)
             active_bg_plugin[0] = getattr(agent, "_background_tasks", None)
 
@@ -1642,6 +1651,7 @@ class StrandsWorkspaceHarness:
                     MEMORY_SEARCH_TOOL_NAME,
                     BACKGROUND_MANAGE_TOOL_NAME,
                     TODO_WRITE_TOOL_NAME,
+                    SKILLS_TOOL_NAME,
                 })
                 used_delegation = any(tc.name in SPECIALIST_TOOL_NAMES for tc in snap_turn_calls)
                 used_archive_retrieval = any(tc.name in _ephemeral_replay_tools for tc in snap_turn_calls)

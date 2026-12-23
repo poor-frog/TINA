@@ -767,6 +767,15 @@
       ]
     },
     {
+      "key": "TINA_STRANDS_SKILLS",
+      "class": "defaulted",
+      "default": "",
+      "description": "Opt-in static in-memory Strands AgentSkills playbooks (empty/0/off = disabled; 1/on/true/yes/enabled = enabled with capability filtering and zero workspace/URL loading).",
+      "targets": [
+        "compose"
+      ]
+    },
+    {
       "key": "OTEL_EXPORTER_OTLP_ENDPOINT",
       "class": "defaulted",
       "default": "",

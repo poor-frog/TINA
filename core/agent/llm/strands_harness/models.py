@@ -603,6 +603,13 @@ class TransportBridgeModel(Model):
         active_system = list(self._system_blocks)
         if not active_system and system_prompt:
             active_system = [system_prompt]
+        elif active_system and system_prompt and "<available_skills>" in system_prompt:
+            start_idx = system_prompt.find("<available_skills>")
+            end_idx = system_prompt.find("</available_skills>", start_idx)
+            if start_idx >= 0 and end_idx >= 0:
+                skills_block = system_prompt[start_idx : end_idx + len("</available_skills>")]
+                if not any("<available_skills>" in blk for blk in active_system):
+                    active_system.append(skills_block)
         with self._schema_fallback_lock:
             fallback_active = self._schema_fallback_active
         if fallback_active and self._output_schema is not None:
