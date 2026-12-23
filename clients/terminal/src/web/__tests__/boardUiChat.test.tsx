@@ -275,6 +275,38 @@ describe("BoardUI Chat Agent upgrades (#1 ScrollFade & #2 Web Search Trail)", ()
     expect(cleanRail.textContent).not.toContain("product_agent completed");
     expect(cleanRail.textContent).not.toContain("critic_agent completed");
     expect(screen.queryByTestId("plan-nested-activity")).toBeNull();
+
+    // Hook-order safety: transitioning from null plan (1 specialist) -> active plan (2+ consult_* specialists)
+    // must not throw Rules of Hooks errors, and consult_* tools stay filtered out of nested activity.
+    cleanup();
+    const { rerender } = render(
+      <ExecutionPlanCard
+        userPrompt="Summarize Q4 goals"
+        streaming={true}
+        hasAnswerText={false}
+        ops={["consult_wiki_researcher"]}
+        toolSteps={[
+          { callId: "k1", tool: "consult_wiki_researcher", status: "done", summary: "Checked roadmap wiki" },
+        ]}
+      />,
+    );
+    expect(screen.queryByTestId("execution-plan-card")).toBeNull();
+    rerender(
+      <ExecutionPlanCard
+        userPrompt="Summarize Q4 goals"
+        streaming={false}
+        hasAnswerText={true}
+        ops={["consult_wiki_researcher", "consult_meeting_analyst", "consult_web_researcher"]}
+        toolSteps={[
+          { callId: "k1", tool: "consult_wiki_researcher", status: "done", summary: "Checked roadmap wiki" },
+          { callId: "k2", tool: "consult_meeting_analyst", status: "done", summary: "Reviewed sync decisions" },
+          { callId: "k3", tool: "consult_web_researcher", status: "done", summary: "Verified market stats" },
+        ]}
+      />,
+    );
+    expect(screen.getByTestId("execution-plan-card")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Wiki Researcher/i }));
+    expect(screen.queryByTestId("plan-nested-activity")).toBeNull();
   });
 
   it("renders ComposerAttachmentsStrip with file badges, sizes, SVG upload loader ring, and error states", () => {

@@ -39,6 +39,7 @@ vi.mock("../../surfaces/workspaceApi", () => ({
 }));
 
 vi.mock("../../surfaces/routinesApi", () => ({
+  ROUTINES_CHANGED_EVENT: "tina:routines-changed",
   listRoutines: (...args: unknown[]) => mockListRoutines(...args),
   setRoutineEnabled: (...args: unknown[]) => mockSetRoutineEnabled(...args),
   deleteRoutine: vi.fn(async () => undefined),

@@ -18,10 +18,10 @@ describe("Strands Phase 2 Multi-Agent UI polish", () => {
     const cases: Array<[string, string, string]> = [
       ["consult_wiki_researcher", "bookOpen", "Consulted Wiki Researcher"],
       ["consult_meeting_analyst", "video", "Consulted Meeting Analyst"],
-      ["consult_web_researcher", "globe", "Consulted Web Researcher"],
+      ["consult_web_researcher", "globeSearch", "Consulted Web Researcher"],
       ["agent_planner", "layers", "Planned research queries"],
       ["agent_internal_gatherer", "folder", "Gathered internal evidence"],
-      ["agent_public_gatherer", "globe", "Gathered public web sources"],
+      ["agent_public_gatherer", "globeSearch", "Gathered public web sources"],
       ["agent_citation_verifier", "shield", "Verified citations & facts"],
       ["agent_note_writer", "edit", "Wrote verified research note"],
       ["agent_architect_agent", "cpu", "Architect reviewed options"],

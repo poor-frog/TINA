@@ -98,6 +98,9 @@ const PLAN_INTERNAL_TOOLS = new Set([
   "agent_public_gatherer",
   "agent_citation_verifier",
   "agent_note_writer",
+  "consult_wiki_researcher",
+  "consult_meeting_analyst",
+  "consult_web_researcher",
 ]);
 
 function cleanStepSummary(raw?: string): string | undefined {
@@ -501,6 +504,28 @@ export function ExecutionPlanCard({
     return () => window.clearInterval(timer);
   }, [input.streaming]);
 
+  const isLive = Boolean(input.streaming);
+
+  // Keep all hooks above the early return so transitions between null and active plans stay hook-safe.
+  // Filter out internal swarm/specialist orchestration noise already represented by the plan rail.
+  const supportingToolSteps = useMemo(() => {
+    if (!input.toolSteps?.length) return undefined;
+    const filtered = input.toolSteps.filter((s) => !PLAN_INTERNAL_TOOLS.has(normalizeAgentToolName(s.tool)));
+    return filtered.length > 0 ? filtered : undefined;
+  }, [input.toolSteps]);
+
+  const supportingOps = useMemo(() => {
+    if (!input.ops?.length) return undefined;
+    const filtered = input.ops.filter((o) => !PLAN_INTERNAL_TOOLS.has(normalizeAgentToolName(o)));
+    return filtered.length > 0 ? filtered : undefined;
+  }, [input.ops]);
+
+  // Surface WebSearchTrail inline beneath the collapsed plan only when web searches ran and drawer is closed
+  const webTrail = useMemo(
+    () => extractWebSearchTrail(input.toolSteps, sources, isLive),
+    [input.toolSteps, sources, isLive],
+  );
+
   if (!plan) return null;
 
   const doneCount = plan.steps.filter((s) => s.status === "done").length;
@@ -515,32 +540,12 @@ export function ExecutionPlanCard({
     !isSpecialistDrivenSteps &&
     (input.streaming || open),
   );
-  const isLive = Boolean(input.streaming);
-
-  // Filter out internal swarm/specialist orchestration noise already represented by the plan rail
-  const supportingToolSteps = useMemo(() => {
-    if (!input.toolSteps?.length) return undefined;
-    const filtered = input.toolSteps.filter((s) => !PLAN_INTERNAL_TOOLS.has(normalizeAgentToolName(s.tool)));
-    return filtered.length > 0 ? filtered : undefined;
-  }, [input.toolSteps]);
-
-  const supportingOps = useMemo(() => {
-    if (!input.ops?.length) return undefined;
-    const filtered = input.ops.filter((o) => !PLAN_INTERNAL_TOOLS.has(normalizeAgentToolName(o)));
-    return filtered.length > 0 ? filtered : undefined;
-  }, [input.ops]);
 
   const trimmedThinking = (thinking ?? "").trim();
   const hasSupportingActivity = Boolean(
     trimmedThinking ||
       (supportingToolSteps && supportingToolSteps.length > 0) ||
       (supportingOps && supportingOps.length > 0),
-  );
-
-  // Surface WebSearchTrail inline beneath the collapsed plan only when web searches ran and drawer is closed
-  const webTrail = useMemo(
-    () => extractWebSearchTrail(input.toolSteps, sources, isLive),
-    [input.toolSteps, sources, isLive],
   );
 
   return (
