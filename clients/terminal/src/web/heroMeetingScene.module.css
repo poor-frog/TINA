@@ -477,9 +477,9 @@
 .speechMeta {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 8px;
   margin-bottom: 3px;
-  font: 600 11px/1.25 var(--lp-sans);
+  font: 600 11.5px/1.25 var(--lp-sans);
   color: var(--lp-muted);
 }
 
@@ -488,9 +488,12 @@
 }
 
 .speechBadge {
-  font-family: var(--lp-mono);
+  padding-left: 8px;
+  border-left: 1px solid color-mix(in srgb, currentColor 24%, transparent);
+  font-family: var(--lp-sans);
   font-size: 11px;
-  letter-spacing: 0.02em;
+  font-weight: 500;
+  letter-spacing: 0;
 }
 
 .speechDot {

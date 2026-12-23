@@ -622,3 +622,9 @@
     grid-template-columns: 1fr;
   }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .root .backBtn {
+    transition: none;
+  }
+}

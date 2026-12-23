@@ -403,7 +403,6 @@ export function TinaLanding({
 
                     <a className={styles.buttonPlain} href="#extension">
                       <span>{copy.hero.secondaryCta}</span>
-                      <span aria-hidden="true">↓</span>
                     </a>
                   </div>
 
@@ -459,9 +458,8 @@ export function TinaLanding({
 
         <div className={styles.ticker} role="region" aria-label={copy.ticker.label}>
           <ul className={styles.tickerList} role="list">
-            {copy.ticker.items.map((label, idx) => (
+            {copy.ticker.items.map((label) => (
               <li key={label} className={styles.tickerItem}>
-                {idx > 0 && <span className={styles.tickerSep} aria-hidden="true">·</span>}
                 <span>{label}</span>
               </li>
             ))}

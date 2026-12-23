@@ -5,14 +5,14 @@
  * Styles stay scoped to the landing route. */
 
 .checking {
-  min-height: 100vh;
+  min-height: 100dvh;
   width: 100%;
   background: var(--lp-bg);
 }
 
 .root {
   position: relative;
-  min-height: 100vh;
+  min-height: 100dvh;
   width: 100%;
   overflow-x: clip;
   background-color: var(--lp-bg);
@@ -546,30 +546,16 @@
 }
 
 .heroSerif {
-  font-family: var(--lp-serif);
-  font-style: italic;
-  font-weight: 400;
-  letter-spacing: -0.02em;
+  font-family: inherit;
+  font-style: normal;
+  font-weight: inherit;
+  letter-spacing: inherit;
 }
 
 .heroAccent {
   position: relative;
   display: inline-block;
   white-space: nowrap;
-  z-index: 0;
-}
-
-.heroAccent::after {
-  content: "";
-  position: absolute;
-  z-index: -1;
-  left: -2%;
-  right: -2%;
-  bottom: 5%;
-  height: 36%;
-  border-radius: 4px;
-  background: var(--lp-lime);
-  transform: skewY(-1deg);
 }
 
 .heroLead {
@@ -686,28 +672,34 @@
   font-size: 13px;
 }
 
-/* Scrolling highlights under the landing hero */
+/* Highlights strip under the landing hero */
 .ticker {
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: 56px;
-  padding: 12px 24px;
+  min-height: 48px;
+  padding: 10px 20px;
   border-block: 2px solid var(--lp-ink);
   background: var(--lp-lime);
   color: var(--lp-ink-on-lime);
-  font: 600 12.5px/1.5 var(--lp-mono);
-  letter-spacing: 0.04em;
+  font: 600 13px/1.4 var(--lp-sans);
+  letter-spacing: -0.005em;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.ticker::-webkit-scrollbar {
+  display: none;
 }
 
 .tickerList {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: center;
-  gap: 8px 18px;
-  max-width: 1280px;
-  margin: 0;
+  gap: 0;
+  max-width: 1360px;
+  margin: 0 auto;
   padding: 0;
   list-style: none;
 }
@@ -715,12 +707,18 @@
 .tickerItem {
   display: inline-flex;
   align-items: center;
-  gap: 18px;
   white-space: nowrap;
+  padding: 2px 16px;
 }
 
-.tickerSep {
-  opacity: 0.5;
+.tickerItem + .tickerItem {
+  border-left: 1px solid color-mix(in srgb, var(--lp-ink-on-lime) 24%, transparent);
+}
+
+@media (max-width: 1080px) {
+  .ticker {
+    justify-content: flex-start;
+  }
 }
 
 /* Sections */

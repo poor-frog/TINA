@@ -375,7 +375,6 @@ export function HeroMeetingScene({ lang = "en" }: { lang?: LandingLang }) {
           <div className={styles.speechMeta}>
             <span className={styles.speechDot} aria-hidden="true" />
             <span>{current.speaker}</span>
-            <span aria-hidden="true">·</span>
             <span className={styles.speechBadge}>{current.badge}</span>
           </div>
           <p className={styles.speechText}>{current.text}</p>

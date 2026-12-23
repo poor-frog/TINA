@@ -81,6 +81,8 @@ button[data-slot="checkbox"]:has(> canvas)[aria-checked="true"]::before {
   --google-blue: #4285f4;
   --google-yellow: #fbbc05;
   --google-green: #34a853;
+  --landing-paper: #f3f0e8;
+  --landing-scroll-thumb: rgba(12, 13, 10, 0.24);
 }
 
 html,
@@ -93,6 +95,13 @@ body {
   font-family: var(--sans);
   font-size: var(--ui-type-body);
   -webkit-font-smoothing: antialiased;
+}
+
+html:has(.tina-landing),
+html:has(.tina-landing) body {
+  color-scheme: light;
+  background: var(--landing-paper);
+  scrollbar-color: var(--landing-scroll-thumb) var(--landing-paper);
 }
 
 /* Smooth directional page transitions between `/` and `/privacy` (Animate UI route recipe) */
