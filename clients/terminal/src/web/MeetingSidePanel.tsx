@@ -25,12 +25,12 @@ import { LucianVoiceOrb, type VoiceOrbState } from "./lucian/LucianVoiceOrb";
 import { LucianReadAloud } from "./lucian/LucianReadAloud";
 import { LucianSlidingTabs } from "./lucian/LucianSlidingTabs";
 import {
-  LucianMentionChips,
   LucianMentionPopover,
   LucianMentionTriggerButton,
   compileMentionContext,
   type MentionTarget,
 } from "./lucian/LucianMentionPicker";
+import { LucianMentionMirror } from "./lucian/LucianMentionMirror";
 import {
   LucianSlashChip,
   LucianSlashPopover,
@@ -2253,8 +2253,18 @@ export function MeetingSidePanel({
                       };
 
                       if (msg.role === "user") {
+                        const extraMentions = msg.mentions?.filter((mt) => !msg.text.includes(`@${mt.label}`)) ?? [];
                         return (
                           <div key={msg.id} className={`${styles.chatBubble} ${styles.chatBubbleUser}`}>
+                            {extraMentions.length > 0 && (
+                              <div className="ux u451-sent-mentions" aria-label="Message context">
+                                {extraMentions.map((mt) => (
+                                  <span key={mt.id} className="u451-sent-m" title={`${mt.role}: ${mt.docPath || mt.label}`}>
+                                    @{mt.label}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
                             <div>{msg.text}</div>
                           </div>
                         );
@@ -2569,58 +2579,59 @@ export function MeetingSidePanel({
                     onHoverIndex={pickers.setSlashActiveIdx}
                     onPick={pickers.pickSlashCommand}
                   />
-                  {(pickers.activeSlash || mentionedItems.length > 0) && (
-                    <div className="ux u451-chips-row">
-                      <LucianSlashChip command={pickers.activeSlash} onRemove={pickers.clearActiveSlash} />
-                      <LucianMentionChips
-                        mentions={mentionedItems}
-                        onRemove={pickers.removeMentionChip}
+                  <div className="ux u451-inline-row">
+                    <LucianMentionMirror
+                      value={draft}
+                      mentions={mentionedItems}
+                      textareaRef={draftInputRef}
+                      leading={pickers.activeSlash ? <LucianSlashChip command={pickers.activeSlash} onRemove={pickers.clearActiveSlash} /> : null}
+                    >
+                      <textarea
+                        ref={draftInputRef}
+                        value={draft}
+                        spellCheck={mentionedItems.length === 0}
+                        onChange={(e) => {
+                          if (busy) return;
+                          const next = e.target.value;
+                          setDraft(next);
+                          pickers.syncPickers(next, e.target.selectionStart ?? next.length);
+                        }}
+                        onClick={(e) => {
+                          if (!busy) pickers.syncPickers(e.currentTarget.value, e.currentTarget.selectionStart ?? 0);
+                        }}
+                        onKeyUp={(e) => {
+                          if (!busy && /^(ArrowLeft|ArrowRight|Home|End)$/.test(e.key)) {
+                            pickers.syncPickers(e.currentTarget.value, e.currentTarget.selectionStart ?? 0);
+                          }
+                        }}
+                        onBlur={pickers.handleBlur}
+                        placeholder={
+                          pickers.activeSlash?.placeholder ??
+                          (citeMode
+                            ? "Ask with source citations & audio… (@ add meetings or docs)"
+                            : "Ask about this meeting… (@ mention, / commands)")
+                        }
+                        role="combobox"
+                        aria-label="Ask Tina about this meeting"
+                        aria-autocomplete="list"
+                        aria-expanded={pickers.mentionOpen || pickers.slashOpen}
+                        aria-controls={
+                          pickers.mentionOpen
+                            ? pickers.mentionListboxId
+                            : pickers.slashOpen
+                              ? pickers.slashListboxId
+                              : undefined
+                        }
+                        aria-activedescendant={pickers.activeDescendantId}
+                        readOnly={busy}
+                        aria-busy={busy || undefined}
+                        onKeyDown={(e) => {
+                          if (busy) return;
+                          pickers.handleKeyDown(e);
+                        }}
                       />
-                    </div>
-                  )}
-                  <textarea
-                    ref={draftInputRef}
-                    value={draft}
-                    onChange={(e) => {
-                      if (busy) return;
-                      const next = e.target.value;
-                      setDraft(next);
-                      pickers.syncPickers(next, e.target.selectionStart ?? next.length);
-                    }}
-                    onClick={(e) => {
-                      if (!busy) pickers.syncPickers(e.currentTarget.value, e.currentTarget.selectionStart ?? 0);
-                    }}
-                    onKeyUp={(e) => {
-                      if (!busy && /^(ArrowLeft|ArrowRight|Home|End)$/.test(e.key)) {
-                        pickers.syncPickers(e.currentTarget.value, e.currentTarget.selectionStart ?? 0);
-                      }
-                    }}
-                    onBlur={pickers.handleBlur}
-                    placeholder={
-                      pickers.activeSlash?.placeholder ??
-                      (citeMode
-                        ? "Ask with source citations & audio… (@ add meetings or docs)"
-                        : "Ask about this meeting… (@ mention, / commands)")
-                    }
-                    role="combobox"
-                    aria-label="Ask Tina about this meeting"
-                    aria-autocomplete="list"
-                    aria-expanded={pickers.mentionOpen || pickers.slashOpen}
-                    aria-controls={
-                      pickers.mentionOpen
-                        ? pickers.mentionListboxId
-                        : pickers.slashOpen
-                          ? pickers.slashListboxId
-                          : undefined
-                    }
-                    aria-activedescendant={pickers.activeDescendantId}
-                    readOnly={busy}
-                    aria-busy={busy || undefined}
-                    onKeyDown={(e) => {
-                      if (busy) return;
-                      pickers.handleKeyDown(e);
-                    }}
-                  />
+                    </LucianMentionMirror>
+                  </div>
                   <div className={styles.composerBar}>
                     <div className={styles.composerTools}>
                       <LucianMentionTriggerButton

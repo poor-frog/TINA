@@ -471,7 +471,7 @@ export function LucianMentionChips({
       {mentions.map((item) => (
         <span key={item.id} className="u451-m is-pop" title={`${item.role}: ${item.docPath || item.label}`}>
           <span className="u451-m-kind">{item.role}</span>
-          <span>@{item.label}</span>
+          <span className="u451-m-label">@{item.label}</span>
           <button
             type="button"
             className="u451-m-rm"

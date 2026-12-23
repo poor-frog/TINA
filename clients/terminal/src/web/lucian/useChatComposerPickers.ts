@@ -24,6 +24,7 @@ import {
   type MentionMatch,
   type MentionTarget,
 } from "./LucianMentionPicker";
+import { findActiveMentionLabelsInText } from "./LucianMentionMirror";
 import {
   detectSlashAtStart,
   filterSlashCommands,
@@ -137,6 +138,14 @@ export function useChatComposerPickers({
   const syncPickers = useCallback(
     (nextValue: string, cursorPos: number) => {
       cancelPendingCaret();
+      if (mentionedTargets.length > 0) {
+        const activeLabels = findActiveMentionLabelsInText(nextValue, mentionedTargets);
+        const removed = mentionedTargets.filter((t) => !activeLabels.has(t.label));
+        if (removed.length > 0) {
+          setMentionedTargets((prev) => prev.filter((t) => activeLabels.has(t.label)));
+          for (const item of removed) onRemoveMentionExtra?.(item);
+        }
+      }
       const mMatch = detectMentionAtCursor(nextValue, cursorPos);
       if (mMatch) {
         slashMatchRef.current = null;
@@ -172,7 +181,7 @@ export function useChatComposerPickers({
         setSlashMatch(sMatch);
       }
     },
-    [cancelPendingCaret, mentionDismissedAnchor, slashDismissed],
+    [cancelPendingCaret, mentionDismissedAnchor, mentionedTargets, onRemoveMentionExtra, setMentionedTargets, slashDismissed],
   );
 
   const pickMention = useCallback(
@@ -180,6 +189,8 @@ export function useChatComposerPickers({
       const el = textareaRef.current;
       const cursor = el?.selectionStart ?? value.length;
       const anchor = mentionMatch?.anchor ?? cursor;
+      // Insert `@Label ` at the exact caret position so mentions preserve natural sentence order
+      // while LucianMentionMirror paints the inline emerald pill directly over the token.
       const insertion = `@${target.label} `;
       const nextValue = value.slice(0, anchor) + insertion + value.slice(cursor);
       const nextPos = anchor + insertion.length;

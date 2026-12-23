@@ -303,7 +303,9 @@ describe("chatComposerPickers — component integration", () => {
     expect(popover.className).toContain("is-open");
 
     fireEvent.keyDown(textarea, { key: "Enter" });
-    expect((textarea as HTMLTextAreaElement).value).toContain("@Architecture ");
+    expect((textarea as HTMLTextAreaElement).value).toBe("Review @Architecture ");
+    expect(screen.getByTestId("inline-mention-pill").textContent).toBe("@Architecture");
+    expect(screen.getByTestId("mention-mirror-backdrop").textContent).toBe("Review @Architecture ");
 
     // Attach a file via hidden file input
     const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
@@ -530,17 +532,19 @@ describe("chatComposerPickers — component integration", () => {
     fireEvent.keyDown(textarea, { key: "Backspace" });
     expect(screen.queryByTestId("active-slash-chip")).toBeNull();
 
-    // 3. Picking `@Today` avoids duplicate `Schedule: today` chip, and Backspace clears schedule state
+    // 3. Picking `@Today` preserves inline order with mirror pill (no duplicate `Schedule: today`), and atomic Backspace clears it
     fireEvent.change(textarea, { target: { value: "@lich:", selectionStart: 6 } });
     await screen.findByTestId("lucian-mention-popover");
     fireEvent.keyDown(textarea, { key: "Enter" });
     expect(textarea.value).toBe("@Today ");
+    expect(screen.getByTestId("inline-mention-pill").textContent).toBe("@Today");
     expect(screen.queryByText(/Schedule: today/i)).toBeNull();
-    // Atomic Backspace on `@Today` clears includeSchedule
+    // Atomic Backspace on `@Today` removes the token and clears includeSchedule
     fireEvent.change(textarea, { target: { value: "@Today", selectionStart: 6 } });
     textarea.setSelectionRange(6, 6);
     fireEvent.keyDown(textarea, { key: "Backspace" });
     expect(textarea.value).toBe("");
+    expect(screen.queryByTestId("inline-mention-pill")).toBeNull();
 
     // 4. Send turn with @page + file, then Retry replays BOTH @file grounding and uploaded file
     // Verify a pending rAF from atomic Backspace above cannot close the newly opened mention popover.
@@ -550,7 +554,8 @@ describe("chatComposerPickers — component integration", () => {
       expect(screen.getByTestId("lucian-mention-popover").className).toContain("is-open");
     });
     fireEvent.keyDown(textarea, { key: "Enter" });
-    expect(textarea.value).toContain("@Architecture ");
+    expect(textarea.value).toBe("Check @Architecture ");
+    expect(screen.getByTestId("inline-mention-pill").textContent).toBe("@Architecture");
     const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
     fireEvent.change(fileInput, { target: { files: [new File(["pdf"], "spec.pdf", { type: "application/pdf" })] } });
     expect(await screen.findByText("spec.pdf")).toBeTruthy();
@@ -611,12 +616,17 @@ describe("chatComposerPickers — component integration", () => {
     fireEvent.blur(textarea, { relatedTarget: null });
     expect(mentionBtn.getAttribute("aria-expanded")).toBe("false");
 
-    // Pick mention then click chip × strips `@Label` from textarea
-    fireEvent.change(textarea, { target: { value: "@page:arch", selectionStart: 10 } });
+    // Pick mention preserves inline order with mirror pill, then atomic Backspace removes it
+    fireEvent.change(textarea, { target: { value: "Xem @page:arch", selectionStart: 14 } });
     fireEvent.keyDown(textarea, { key: "Enter" });
-    expect(textarea.value).toContain("@Architecture");
-    fireEvent.click(screen.getByRole("button", { name: "Remove mention Architecture" }));
-    expect(textarea.value).toBe("");
+    expect(textarea.value).toBe("Xem @Architecture ");
+    expect(screen.getByTestId("inline-mention-pill").textContent).toBe("@Architecture");
+    expect(screen.getByTestId("mention-mirror-backdrop").textContent).toBe("Xem @Architecture ");
+    fireEvent.change(textarea, { target: { value: "Xem @Architecture", selectionStart: 17 } });
+    textarea.setSelectionRange(17, 17);
+    fireEvent.keyDown(textarea, { key: "Backspace" });
+    expect(textarea.value).toBe("Xem ");
+    expect(screen.queryByTestId("inline-mention-pill")).toBeNull();
 
     // Empty `/research` keeps draft instead of wiping it
     fireEvent.change(textarea, { target: { value: "/research", selectionStart: 9 } });

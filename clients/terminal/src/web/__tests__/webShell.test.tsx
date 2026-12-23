@@ -1938,10 +1938,10 @@ describe("WebShell production UI (Option A & Option B)", () => {
     const firstOption = screen.getByRole("option", { name: /Product Weekly Sync/i });
     expect(firstOption).toBeTruthy();
 
-    // Keyboard Enter selects active mention, inserts @Label, adds bouncing chip, and grounds meeting
+    // Keyboard Enter selects active mention inline with mirror pill, and grounds meeting
     fireEvent.keyDown(composer, { key: "Enter" });
-    expect(composer.value).toContain("@Product Weekly Sync");
-    expect(screen.getByRole("button", { name: "Remove mention Product Weekly Sync" })).toBeTruthy();
+    expect(composer.value).toBe("@Product Weekly Sync ");
+    expect(screen.getByTestId("inline-mention-pill").textContent).toBe("@Product Weekly Sync");
     expect(screen.getByRole("button", { name: "Clear meeting focus" })).toBeTruthy();
 
     // Atomic Backspace removes the entire @Product Weekly Sync mention token
@@ -1950,6 +1950,7 @@ describe("WebShell production UI (Option A & Option B)", () => {
     composer.setSelectionRange(trimmed.length, trimmed.length);
     fireEvent.keyDown(composer, { key: "Backspace" });
     expect(composer.value).toBe("");
+    expect(screen.queryByTestId("inline-mention-pill")).toBeNull();
 
     // #457 Voice input pill button is present in Ask Tina composer
     expect(screen.getByTestId("lucian-voice-input")).toBeTruthy();
@@ -2298,12 +2299,15 @@ describe("WebShell production UI (Option A & Option B)", () => {
     fireEvent.change(field, { target: { value: draft, selectionStart: draft.length } });
     expect(within(form).getByRole("option", { name: /Product Weekly Sync/ })).toBeTruthy();
     fireEvent.keyDown(field, { key: "Enter" });
-    expect(within(form).getByRole("button", { name: "Remove mention Product Weekly Sync" })).toBeTruthy();
+    expect(within(form).getByTestId("inline-mention-pill").textContent).toBe("@Product Weekly Sync");
     expect(mockStreamChatTurn).not.toHaveBeenCalled();
     fireEvent.keyDown(field, { key: "Enter" });
 
     const panel = screen.getByRole("region", { name: "Ask Tina conversation" });
-    expect(await within(panel).findByText("/recap @Product Weekly Sync")).toBeTruthy();
+    await waitFor(() => {
+      const bubbles = Array.from(panel.querySelectorAll(".tina-web-msg.user .tina-web-msg-bubble"));
+      expect(bubbles.some((el) => el.textContent === "/recap @Product Weekly Sync")).toBe(true);
+    });
     expect(mockStreamChatTurn).toHaveBeenCalledTimes(1);
     expect(mockStreamChatTurn).toHaveBeenCalledWith(
       expect.objectContaining({

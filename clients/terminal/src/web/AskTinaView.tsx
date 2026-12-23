@@ -41,12 +41,12 @@ import { LucianUndoDeletePill, type PendingUndoDelete } from "./lucian/LucianUnd
 import { LucianHoldToDelete } from "./lucian/LucianHoldToDelete";
 import { LucianSessionContextMenu, type SessionContextMenuTarget } from "./lucian/LucianSessionContextMenu";
 import {
-  LucianMentionChips,
   LucianMentionPopover,
   LucianMentionTriggerButton,
   compileMentionContext,
   type MentionTarget,
 } from "./lucian/LucianMentionPicker";
+import { LucianMentionMirror } from "./lucian/LucianMentionMirror";
 import {
   LucianSlashChip,
   LucianSlashPopover,
@@ -2866,7 +2866,7 @@ export function AskTinaView({
                   const parsed = parsePromptContextBlocks(msg.text);
                   return (
                     <div key={msg.id} className="tina-web-msg user">
-                      {parsed.badges.length > 0 && (
+                      {(parsed.badges.length > 0 || (msg.mentions && msg.mentions.length > 0)) && (
                         <div className="tina-web-msg-context-row" aria-label="Message context">
                           {parsed.badges.map((badge, idx) => (
                             <span key={`${badge}-${idx}`} className="tina-web-msg-context-pill">
@@ -2874,6 +2874,14 @@ export function AskTinaView({
                               <span>{badge}</span>
                             </span>
                           ))}
+                          {msg.mentions
+                            ?.filter((m) => !parsed.badges.some((b) => b.includes(m.label)) && !parsed.body.includes(`@${m.label}`))
+                            .map((m) => (
+                              <span key={m.id} className="tina-web-msg-context-pill" title={`${m.role}: ${m.docPath || m.label}`}>
+                                <WebIcon name={m.kind === "meeting" ? "video" : m.kind === "schedule" ? "calendar" : "fileText"} size={11} />
+                                <span>@{m.label}</span>
+                              </span>
+                            ))}
                         </div>
                       )}
                       <div className="tina-web-msg-user-row">
@@ -3514,83 +3522,87 @@ export function AskTinaView({
               onHoverIndex={pickers.setSlashActiveIdx}
               onPick={pickers.pickSlashCommand}
             />
-            {(pickers.activeSlash || mentionedTargets.length > 0) && (
-              <div className="ux u451-chips-row">
-                <LucianSlashChip command={pickers.activeSlash} onRemove={pickers.clearActiveSlash} />
-                <LucianMentionChips mentions={mentionedTargets} onRemove={pickers.removeMentionChip} />
-              </div>
-            )}
             <ComposerAttachmentsStrip
               attachments={attachments}
               uploading={uploading}
               onRemove={removeAttachment}
             />
-            <textarea
-              className="u452-ta"
-              ref={composerRef}
-              rows={1}
-              value={draft}
-              role="combobox"
-              aria-autocomplete="list"
-              aria-expanded={pickers.mentionOpen || pickers.slashOpen}
-              aria-controls={pickers.slashOpen ? pickers.slashListboxId : pickers.mentionListboxId}
-              aria-activedescendant={pickers.activeDescendantId}
-              onPaste={onComposerPaste}
-              onChange={(e) => {
-                const next = e.target.value;
-                setDraft(next);
-                pickers.syncPickers(next, e.target.selectionStart ?? next.length);
-              }}
-              onClick={(e) => {
-                const target = e.currentTarget;
-                pickers.syncPickers(target.value, target.selectionStart ?? target.value.length);
-              }}
-              onKeyUp={(e) => {
-                if (/^(ArrowLeft|ArrowRight|Home|End)$/.test(e.key)) {
-                  const target = e.currentTarget;
-                  pickers.syncPickers(target.value, target.selectionStart ?? target.value.length);
-                }
-              }}
-              onBlur={pickers.handleBlur}
-              onKeyDown={(e) => {
-                if (
-                  e.key === "ArrowUp" &&
-                  !e.altKey &&
-                  !e.ctrlKey &&
-                  !e.metaKey &&
-                  !e.shiftKey &&
-                  !draft &&
-                  !pickers.mentionOpen &&
-                  !pickers.slashOpen &&
-                  !busy
-                ) {
-                  for (let i = messagesRef.current.length - 1; i >= 0; i -= 1) {
-                    const prevMsg = messagesRef.current[i];
-                    if (prevMsg?.role === "user") {
-                      const clean = parsePromptContextBlocks(prevMsg.text).body;
-                      if (clean) {
-                        e.preventDefault();
-                        setDraft(clean);
-                        window.requestAnimationFrame(() => {
-                          const el = composerRef.current;
-                          if (el) el.setSelectionRange(el.value.length, el.value.length);
-                        });
-                      }
-                      break;
+            <div className="ux u451-inline-row">
+              <LucianMentionMirror
+                value={draft}
+                mentions={mentionedTargets}
+                textareaRef={composerRef}
+                leading={pickers.activeSlash ? <LucianSlashChip command={pickers.activeSlash} onRemove={pickers.clearActiveSlash} /> : null}
+              >
+                <textarea
+                  className="u452-ta"
+                  ref={composerRef}
+                  rows={1}
+                  value={draft}
+                  spellCheck={mentionedTargets.length === 0}
+                  role="combobox"
+                  aria-autocomplete="list"
+                  aria-expanded={pickers.mentionOpen || pickers.slashOpen}
+                  aria-controls={pickers.slashOpen ? pickers.slashListboxId : pickers.mentionListboxId}
+                  aria-activedescendant={pickers.activeDescendantId}
+                  onPaste={onComposerPaste}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setDraft(next);
+                    pickers.syncPickers(next, e.target.selectionStart ?? next.length);
+                  }}
+                  onClick={(e) => {
+                    const target = e.currentTarget;
+                    pickers.syncPickers(target.value, target.selectionStart ?? target.value.length);
+                  }}
+                  onKeyUp={(e) => {
+                    if (/^(ArrowLeft|ArrowRight|Home|End)$/.test(e.key)) {
+                      const target = e.currentTarget;
+                      pickers.syncPickers(target.value, target.selectionStart ?? target.value.length);
                     }
+                  }}
+                  onBlur={pickers.handleBlur}
+                  onKeyDown={(e) => {
+                    if (
+                      e.key === "ArrowUp" &&
+                      !e.altKey &&
+                      !e.ctrlKey &&
+                      !e.metaKey &&
+                      !e.shiftKey &&
+                      !draft &&
+                      !pickers.mentionOpen &&
+                      !pickers.slashOpen &&
+                      !busy
+                    ) {
+                      for (let i = messagesRef.current.length - 1; i >= 0; i -= 1) {
+                        const prevMsg = messagesRef.current[i];
+                        if (prevMsg?.role === "user") {
+                          const clean = parsePromptContextBlocks(prevMsg.text).body;
+                          if (clean) {
+                            e.preventDefault();
+                            setDraft(clean);
+                            window.requestAnimationFrame(() => {
+                              const el = composerRef.current;
+                              if (el) el.setSelectionRange(el.value.length, el.value.length);
+                            });
+                          }
+                          break;
+                        }
+                      }
+                      return;
+                    }
+                    pickers.handleKeyDown(e);
+                  }}
+                  placeholder={
+                    pickers.activeSlash?.placeholder ??
+                    (selectedMeeting
+                      ? "Ask about this meeting…"
+                      : "Ask Tina anything…")
                   }
-                  return;
-                }
-                pickers.handleKeyDown(e);
-              }}
-              placeholder={
-                pickers.activeSlash?.placeholder ??
-                (selectedMeeting
-                  ? "Ask about this meeting…"
-                  : "Ask Tina anything…")
-              }
-              aria-label="Message Ask Tina"
-            />
+                  aria-label="Message Ask Tina"
+                />
+              </LucianMentionMirror>
+            </div>
             <div className="tina-web-ask-bar">
               <div className="tina-web-ask-bar-left">
                 <LucianMentionTriggerButton

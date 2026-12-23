@@ -4,7 +4,8 @@ import { WebAvatar } from "./Avatar";
 import { WebIcon } from "./Icons";
 import { MeetingPlatformIcon, resolvePlatformVisual } from "./MeetingPlatformIcon";
 import { buildMentionCatalog } from "./chatComposerUtils";
-import { LucianMentionChips, LucianMentionPopover, LucianMentionTriggerButton, type MentionTarget } from "./lucian/LucianMentionPicker";
+import { LucianMentionPopover, LucianMentionTriggerButton, type MentionTarget } from "./lucian/LucianMentionPicker";
+import { LucianMentionMirror } from "./lucian/LucianMentionMirror";
 import { LucianPromptAction, LucianPromptBox } from "./lucian/LucianPromptBox";
 import { compileSlashPrompt, LucianSlashChip, LucianSlashPopover, LucianSlashTriggerButton, type SlashCommandId } from "./lucian/LucianSlashPicker";
 import { LucianVoiceInputButton } from "./lucian/LucianVoiceInputButton";
@@ -60,10 +61,6 @@ function resolveComposerButtonTip(button: HTMLElement): GlidingTipContent | null
   return null;
 }
 const mentionDate = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-const mentionIsInDraft = (target: MentionTarget, draft: string) => {
-  const label = target.label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(?:^|\\s)@${label}(?=[\\s,.;!?…:)]|$)`).test(draft);
-};
 
 function greetingByHour(): string {
   const hour = new Date().getHours();
@@ -377,7 +374,7 @@ export function HomeView({
     [micBusy, pickers, typePrompt],
   );
 
-  const showRotatingPlaceholder = !draft && !micBusy && !pickers.mentionOpen && !pickers.slashOpen;
+  const showRotatingPlaceholder = !draft && !micBusy && !pickers.mentionOpen && !pickers.slashOpen && !pickers.activeSlash;
 
   const cancelMic = useCallback(() => {
     const session = dictRef.current;
@@ -797,7 +794,7 @@ export function HomeView({
               <LucianPromptBox
                 className="tina-web-composer"
                 busy={false}
-                data-filled={Boolean(draft.trim() || pickers.activeSlash)}
+                data-filled={Boolean(draft.trim() || pickers.activeSlash || mentionedTargets.length > 0)}
                 aria-label="Ask Tina"
                 onSubmit={(event) => {
                   event.preventDefault();
@@ -815,8 +812,7 @@ export function HomeView({
                       return;
                     }
                   }
-                  const mentions = mentionedTargets.filter((target) => mentionIsInDraft(target, text));
-                  onSubmitPrompt(text || undefined, mentions);
+                  onSubmitPrompt(text || undefined, mentionedTargets);
                   setDraft("");
                   setMentionedTargets([]);
                   setPromptError(null);
@@ -836,51 +832,55 @@ export function HomeView({
                   activeIndex={pickers.slashActiveIdx} onHoverIndex={pickers.setSlashActiveIdx}
                   onPick={pickers.pickSlashCommand}
                 />
-                {(pickers.activeSlash || mentionedTargets.length > 0) && (
-                  <div className="ux u451-chips-row tina-web-composer-mentions" inert={micBusy}>
-                    <LucianSlashChip command={pickers.activeSlash} onRemove={pickers.clearActiveSlash} />
-                    <LucianMentionChips mentions={mentionedTargets} onRemove={pickers.removeMentionChip} />
+                <div className="ux u451-inline-row">
+                  <div className="u233-field">
+                    <LucianMentionMirror
+                      value={draft}
+                      mentions={mentionedTargets}
+                      textareaRef={composerRef}
+                      leading={pickers.activeSlash ? <LucianSlashChip command={pickers.activeSlash} onRemove={pickers.clearActiveSlash} /> : null}
+                      leadingInert={micBusy}
+                    >
+                      <textarea
+                        ref={composerRef}
+                        className="u452-ta"
+                        rows={1}
+                        value={draft}
+                        spellCheck={mentionedTargets.length === 0}
+                        role="combobox"
+                        aria-autocomplete="list"
+                        aria-expanded={pickers.mentionOpen || pickers.slashOpen}
+                        aria-controls={pickers.slashOpen ? pickers.slashListboxId : pickers.mentionListboxId}
+                        aria-activedescendant={pickers.activeDescendantId}
+                        onChange={(event) => {
+                          cancelTyping();
+                          const { value, selectionStart } = event.target;
+                          setDraft(value);
+                          setPromptError(null);
+                          pickers.syncPickers(value, selectionStart);
+                        }}
+                        onClick={(event) => {
+                          if (!micBusy) pickers.syncPickers(event.currentTarget.value, event.currentTarget.selectionStart);
+                        }}
+                        onKeyUp={(event) => {
+                          if (!micBusy && /^(ArrowLeft|ArrowRight|Home|End)$/.test(event.key)) {
+                            pickers.syncPickers(event.currentTarget.value, event.currentTarget.selectionStart);
+                          }
+                        }}
+                        onBlur={pickers.handleBlur}
+                        onKeyDown={micBusy ? undefined : pickers.handleKeyDown}
+                        placeholder={
+                          pickers.activeSlash?.placeholder ??
+                          (showRotatingPlaceholder ? "" : "Ask about your meetings…")
+                        }
+                        aria-label="Ask Tina"
+                        aria-describedby={[micError && micErrorId, promptError && promptErrorId].filter(Boolean).join(" ") || undefined}
+                        aria-invalid={Boolean(promptError) || undefined}
+                        readOnly={micBusy}
+                      />
+                    </LucianMentionMirror>
+                    <LucianRotatingPlaceholder examples={rotatingExamples} active={showRotatingPlaceholder} />
                   </div>
-                )}
-                <div className="u233-field">
-                  <textarea
-                    ref={composerRef}
-                    className="u452-ta"
-                    rows={1}
-                    value={draft}
-                    role="combobox"
-                    aria-autocomplete="list"
-                    aria-expanded={pickers.mentionOpen || pickers.slashOpen}
-                    aria-controls={pickers.slashOpen ? pickers.slashListboxId : pickers.mentionListboxId}
-                    aria-activedescendant={pickers.activeDescendantId}
-                    onChange={(event) => {
-                      cancelTyping();
-                      const { value, selectionStart } = event.target;
-                      setDraft(value);
-                      setPromptError(null);
-                      setMentionedTargets((prev) => prev.filter((target) => mentionIsInDraft(target, value)));
-                      pickers.syncPickers(value, selectionStart);
-                    }}
-                    onClick={(event) => {
-                      if (!micBusy) pickers.syncPickers(event.currentTarget.value, event.currentTarget.selectionStart);
-                    }}
-                    onKeyUp={(event) => {
-                      if (!micBusy && /^(ArrowLeft|ArrowRight|Home|End)$/.test(event.key)) {
-                        pickers.syncPickers(event.currentTarget.value, event.currentTarget.selectionStart);
-                      }
-                    }}
-                    onBlur={pickers.handleBlur}
-                    onKeyDown={micBusy ? undefined : pickers.handleKeyDown}
-                    placeholder={
-                      pickers.activeSlash?.placeholder ??
-                      (showRotatingPlaceholder ? "" : "Ask about your meetings…")
-                    }
-                    aria-label="Ask Tina"
-                    aria-describedby={[micError && micErrorId, promptError && promptErrorId].filter(Boolean).join(" ") || undefined}
-                    aria-invalid={Boolean(promptError) || undefined}
-                    readOnly={micBusy}
-                  />
-                  <LucianRotatingPlaceholder examples={rotatingExamples} active={showRotatingPlaceholder} />
                 </div>
                 <LucianGlidingTooltipGroup
                   className="tina-web-composer-actions"

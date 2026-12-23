@@ -1,5 +1,194 @@
 /* Lucian UX/UI Prompt #451 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#451 */
 
+.ux.u451-inline-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  align-content: flex-start;
+  gap: 6px 8px;
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 0;
+  box-sizing: border-box;
+}
+
+.ux.u451-inline-row > .u451-chips {
+  display: contents;
+}
+
+.u451-inline-chips-inert {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.u451-inline-chips-inert > .u451-chips {
+  display: contents;
+}
+
+.ux.u451-inline-row .u451-m {
+  flex: 0 1 auto;
+  max-width: 100%;
+  min-width: 0;
+  height: 24px;
+  padding: 0 4px 0 8px;
+  box-sizing: border-box;
+  border-radius: 7px;
+  line-height: 1;
+}
+
+.ux.u451-inline-row .u451-m-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ux.u451-inline-row .u451-m.is-pop {
+  animation: u451-inline-pop 180ms cubic-bezier(.22, 1, .36, 1) both;
+}
+
+@keyframes u451-inline-pop {
+  0% {
+    transform: translateY(2px) scale(.92);
+    opacity: 0;
+  }
+  100% {
+    transform: none;
+    opacity: 1;
+  }
+}
+
+.ux.u451-inline-row .u451-slash-chip {
+  --slash-c: light-dark(#4f46e5, #a5b4fc);
+  flex: none;
+  gap: 4px;
+  padding: 0 4px 0 8px;
+  color: var(--slash-c);
+  background: color-mix(in srgb, var(--slash-c) 14%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--slash-c) 26%, transparent);
+}
+
+.ux.u451-inline-row .u451-slash-chip .u451-m-rm:hover {
+  background: color-mix(in srgb, var(--slash-c) 22%, transparent);
+}
+
+.ux.u451-inline-row > textarea,
+.ux.u451-inline-row > .u451-mirror-wrap,
+.ux.u451-inline-row > .u233-field {
+  flex: 1 1 160px;
+  width: auto;
+  min-width: min(160px, 100%);
+}
+
+.tina-web .ux.u451-inline-row > textarea,
+.tina-web .ux.u451-inline-row > .u451-mirror-wrap > textarea,
+.ux.u451-inline-row > textarea,
+.ux.u451-inline-row > .u451-mirror-wrap > textarea {
+  min-height: 28px;
+  padding: 0;
+  line-height: 28px;
+}
+
+.u451-mirror-wrap {
+  position: relative;
+  display: flex;
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+}
+
+.u451-mirror-leading {
+  position: absolute;
+  top: 2px;
+  left: 0;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  transition: opacity 120ms ease;
+}
+
+.u451-mirror-wrap > textarea {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  background: transparent;
+}
+
+.u451-mirror-wrap.has-mentions > textarea {
+  color: transparent !important;
+  -webkit-text-fill-color: transparent !important;
+  caret-color: var(--ux-ink, var(--tw-text));
+}
+
+.u451-mirror-wrap.has-mentions > textarea::selection {
+  background: color-mix(in srgb, var(--ux-accent) 28%, transparent);
+}
+
+.u451-mirror-backdrop {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 0;
+  margin: 0;
+  box-sizing: border-box;
+  overflow: hidden;
+  white-space: pre-wrap;
+  word-break: normal;
+  overflow-wrap: break-word;
+  color: var(--ux-ink, var(--tw-text));
+  pointer-events: none;
+  user-select: none;
+}
+
+.u451-mirror-pill {
+  --pill-c: var(--ux-accent);
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 5px;
+  color: var(--pill-c);
+  background: color-mix(in srgb, var(--pill-c) 14%, transparent);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--pill-c) 14%, transparent), 0 0 0 2.25px color-mix(in srgb, var(--pill-c) 22%, transparent);
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.u451-mirror-pill[data-kind="person"] {
+  --pill-c: light-dark(#b45309, #fbbf24);
+}
+
+.u451-mirror-pill[data-kind="page"],
+.u451-mirror-pill[data-kind="file"] {
+  --pill-c: light-dark(#0369a1, #7dd3fc);
+}
+
+.u451-mirror-pill[data-kind="space"] {
+  --pill-c: light-dark(#6d28d9, #c4b5fd);
+}
+
+.u451-mirror-pill[data-kind="task"] {
+  --pill-c: light-dark(#be123c, #fda4af);
+}
+
+.u451-mirror-pill[data-kind="schedule"] {
+  --pill-c: light-dark(#0f766e, #5eead4);
+}
+
+.tina-web .ux.u451-inline-row > .u233-field > .u451-mirror-wrap > textarea,
+.ux.u451-inline-row > .u233-field > .u451-mirror-wrap > textarea {
+  min-height: 28px;
+  line-height: 28px;
+}
+
 .u451-chips-row {
   display: flex;
   flex-wrap: wrap;
@@ -462,6 +651,31 @@
   text-overflow: ellipsis;
 }
 
+.u451-sent-mentions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+  margin-bottom: 5px;
+}
+
+.u451-sent-m {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 17px;
+  color: var(--ux-accent);
+  background: var(--ux-accent-soft);
+  border: 1px solid color-mix(in srgb, var(--ux-accent) 24%, transparent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .u451-att-strip {
   display: flex;
   flex-wrap: wrap;
@@ -502,5 +716,8 @@
   .u451-pill,
   .u451-pop {
     transition: opacity 200ms cubic-bezier(0.23, 1, 0.32, 1);
+  }
+  .u451-m.is-pop {
+    animation: none;
   }
 }

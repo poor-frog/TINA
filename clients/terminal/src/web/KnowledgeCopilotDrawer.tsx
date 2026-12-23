@@ -34,12 +34,12 @@ import {
   type ToolApprovalState,
 } from "../workbench/toolApproval";
 import {
-  LucianMentionChips,
   LucianMentionPopover,
   LucianMentionTriggerButton,
   compileMentionContext,
   type MentionTarget,
 } from "./lucian/LucianMentionPicker";
+import { LucianMentionMirror } from "./lucian/LucianMentionMirror";
 import {
   LucianSlashChip,
   LucianSlashPopover,
@@ -1490,8 +1490,18 @@ export function KnowledgeCopilotDrawer({
               const isStreamingThis = busy && m.role === "agent" && m.id === lastMessageId;
 
               if (m.role === "user") {
+                const extraMentions = m.mentions?.filter((mt) => !m.text.includes(`@${mt.label}`)) ?? [];
                 return (
                   <div key={m.id} className={styles.copilotTurnUser}>
+                    {extraMentions.length > 0 && (
+                      <div className="ux u451-sent-mentions" aria-label="Message context">
+                        {extraMentions.map((mt) => (
+                          <span key={mt.id} className="u451-sent-m" title={`${mt.role}: ${mt.docPath || mt.label}`}>
+                            @{mt.label}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                     <div className={styles.copilotBubbleUser}>{m.text}</div>
                   </div>
                 );
@@ -1859,50 +1869,51 @@ export function KnowledgeCopilotDrawer({
             onHoverIndex={pickers.setSlashActiveIdx}
             onPick={pickers.pickSlashCommand}
           />
-          {(pickers.activeSlash || mentionedItems.length > 0) && (
-            <div className="ux u451-chips-row">
-              <LucianSlashChip command={pickers.activeSlash} onRemove={pickers.clearActiveSlash} />
-              <LucianMentionChips
-                mentions={mentionedItems}
-                onRemove={pickers.removeMentionChip}
+          <div className="ux u451-inline-row">
+            <LucianMentionMirror
+              value={input}
+              mentions={mentionedItems}
+              textareaRef={inputRef}
+              leading={pickers.activeSlash ? <LucianSlashChip command={pickers.activeSlash} onRemove={pickers.clearActiveSlash} /> : null}
+            >
+              <textarea
+                ref={inputRef}
+                className={styles.copilotInput}
+                rows={1}
+                spellCheck={mentionedItems.length === 0}
+                role="combobox"
+                aria-label="Ask Tina a question"
+                aria-autocomplete="list"
+                aria-expanded={pickers.mentionOpen || pickers.slashOpen}
+                aria-controls={
+                  pickers.mentionOpen
+                    ? pickers.mentionListboxId
+                    : pickers.slashOpen
+                      ? pickers.slashListboxId
+                      : undefined
+                }
+                aria-activedescendant={pickers.activeDescendantId}
+                placeholder={
+                  pickers.activeSlash?.placeholder ??
+                  `Ask about ${targetLabel}… (@ mention, / commands)`
+                }
+                value={input}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setInput(next);
+                  pickers.syncPickers(next, e.target.selectionStart ?? next.length);
+                }}
+                onClick={(e) => pickers.syncPickers(e.currentTarget.value, e.currentTarget.selectionStart ?? 0)}
+                onKeyUp={(e) => {
+                  if (/^(ArrowLeft|ArrowRight|Home|End)$/.test(e.key)) {
+                    pickers.syncPickers(e.currentTarget.value, e.currentTarget.selectionStart ?? 0);
+                  }
+                }}
+                onBlur={pickers.handleBlur}
+                onKeyDown={pickers.handleKeyDown}
               />
-            </div>
-          )}
-          <textarea
-            ref={inputRef}
-            className={styles.copilotInput}
-            rows={1}
-            role="combobox"
-            aria-label="Ask Tina a question"
-            aria-autocomplete="list"
-            aria-expanded={pickers.mentionOpen || pickers.slashOpen}
-            aria-controls={
-              pickers.mentionOpen
-                ? pickers.mentionListboxId
-                : pickers.slashOpen
-                  ? pickers.slashListboxId
-                  : undefined
-            }
-            aria-activedescendant={pickers.activeDescendantId}
-            placeholder={
-              pickers.activeSlash?.placeholder ??
-              `Ask about ${targetLabel}… (@ mention, / commands)`
-            }
-            value={input}
-            onChange={(e) => {
-              const next = e.target.value;
-              setInput(next);
-              pickers.syncPickers(next, e.target.selectionStart ?? next.length);
-            }}
-            onClick={(e) => pickers.syncPickers(e.currentTarget.value, e.currentTarget.selectionStart ?? 0)}
-            onKeyUp={(e) => {
-              if (/^(ArrowLeft|ArrowRight|Home|End)$/.test(e.key)) {
-                pickers.syncPickers(e.currentTarget.value, e.currentTarget.selectionStart ?? 0);
-              }
-            }}
-            onBlur={pickers.handleBlur}
-            onKeyDown={pickers.handleKeyDown}
-          />
+            </LucianMentionMirror>
+          </div>
           <div className={styles.copilotComposerBar}>
             <div className={styles.copilotTriggerGroup}>
               <LucianMentionTriggerButton

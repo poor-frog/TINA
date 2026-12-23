@@ -68,8 +68,15 @@
 .tina-web .tina-web-composer .u452-ta:focus-visible { outline: none; }
 .tina-web-composer .u452-ta::placeholder { color: var(--tw-text-3); }
 
+.tina-web-composer .ux.u451-inline-row {
+  flex: 1 1 240px;
+  width: auto;
+  min-height: 24px;
+  padding: 0;
+  align-self: center;
+}
 .tina-web-composer-mentions { flex: 1 0 100%; min-width: 0; }
-.tina-web-composer-mentions .u451-m { max-width: 100%; overflow-wrap: anywhere; }
+.tina-web-composer .u451-m { max-width: 100%; overflow-wrap: anywhere; }
 .tina-web-composer .u451-pop { max-height: min(296px, 40dvh); }
 
 .tina-web-composer-actions {
