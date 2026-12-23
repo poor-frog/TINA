@@ -32,6 +32,7 @@ import {
   type MentionTarget,
 } from "./lucian/LucianMentionPicker";
 import {
+  LucianSlashChip,
   LucianSlashPopover,
   LucianSlashTriggerButton,
   compileSlashPrompt,
@@ -718,6 +719,14 @@ export function MeetingSidePanel({
     if (item.kind === "schedule") setIncludeSchedule(false);
   }, []);
 
+  const hasSaveableReply = useMemo(
+    () => messages.some((m) => m.role === "agent" && m.text.trim().length > 0),
+    [messages],
+  );
+  const disabledSlashIds = useMemo(
+    () => (hasSaveableReply ? undefined : (["save"] as const)),
+    [hasSaveableReply],
+  );
   const pickers = useChatComposerPickers({
     value: draft,
     setValue: setDraft,
@@ -725,6 +734,7 @@ export function MeetingSidePanel({
     mentionCatalog,
     mentionLimit: 10,
     allowedSlashIds: MEETING_SLASH_IDS,
+    disabledSlashIds,
     mentionedTargets: mentionedItems,
     setMentionedTargets: setMentionedItems,
     onPickMentionExtra: handlePickMentionExtra,
@@ -1550,7 +1560,7 @@ export function MeetingSidePanel({
   };
 
   const submitSide = useCallback(() => {
-    const trimmed = draft.trim();
+    const trimmed = pickers.composeSlashPrompt(draft);
     if (!trimmed || busy || meetingsOnly) return;
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
     const precheck = compileSlashPrompt(trimmed, {
@@ -1561,16 +1571,17 @@ export function MeetingSidePanel({
       emitWebToast({ message: precheck.message, tone: "error" });
       return;
     }
-    const text = draft;
     const activeMentions = mentionedItems;
     if (precheck.kind === "instant") {
       setDraft("");
       closePickers();
-      void sendPrompt(text);
+      pickers.clearActiveSlash();
+      void sendPrompt(trimmed);
       return;
     }
-    void sendPrompt(text, { mentions: activeMentions });
-  }, [busy, closePickers, draft, meeting?.title, meeting?.title_custom, meetingsOnly, mentionedItems, sendPrompt]);
+    pickers.clearActiveSlash();
+    void sendPrompt(trimmed, { mentions: activeMentions });
+  }, [busy, closePickers, draft, meeting?.title, meeting?.title_custom, meetingsOnly, mentionedItems, pickers, sendPrompt]);
 
   submitRef.current = submitSide;
   instantSlashRef.current = (cmd) => {
@@ -2546,19 +2557,27 @@ export function MeetingSidePanel({
                     activeIndex={pickers.mentionActiveIdx}
                     onHoverIndex={pickers.setMentionActiveIdx}
                     onPick={pickers.pickMention}
+                    onFilterKind={pickers.setMentionFilterPrefix}
                   />
                   <LucianSlashPopover
                     open={pickers.slashOpen}
                     listboxId={pickers.slashListboxId}
+                    query={pickers.slashMatch?.query ?? ""}
                     items={pickers.filteredSlashCommands}
                     activeIndex={pickers.slashActiveIdx}
+                    disabledIds={disabledSlashIds}
                     onHoverIndex={pickers.setSlashActiveIdx}
                     onPick={pickers.pickSlashCommand}
                   />
-                  <LucianMentionChips
-                    mentions={mentionedItems}
-                    onRemove={pickers.removeMentionChip}
-                  />
+                  {(pickers.activeSlash || mentionedItems.length > 0) && (
+                    <div className="ux u451-chips-row">
+                      <LucianSlashChip command={pickers.activeSlash} onRemove={pickers.clearActiveSlash} />
+                      <LucianMentionChips
+                        mentions={mentionedItems}
+                        onRemove={pickers.removeMentionChip}
+                      />
+                    </div>
+                  )}
                   <textarea
                     ref={draftInputRef}
                     value={draft}
@@ -2578,9 +2597,10 @@ export function MeetingSidePanel({
                     }}
                     onBlur={pickers.handleBlur}
                     placeholder={
-                      citeMode
+                      pickers.activeSlash?.placeholder ??
+                      (citeMode
                         ? "Ask with source citations & audio… (@ add meetings or docs)"
-                        : "Ask about this meeting… (@ mention, / commands)"
+                        : "Ask about this meeting… (@ mention, / commands)")
                     }
                     role="combobox"
                     aria-label="Ask Tina about this meeting"
@@ -2653,7 +2673,7 @@ export function MeetingSidePanel({
                       <button
                         type="submit"
                         className={styles.sendBtn}
-                        disabled={!draft.trim()}
+                        disabled={!draft.trim() && !pickers.activeSlash}
                         aria-label="Send question"
                       >
                         <WebIcon name="sendUp" size={14} />

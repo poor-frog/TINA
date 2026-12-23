@@ -2292,8 +2292,9 @@ describe("WebShell production UI (Option A & Option B)", () => {
     const field = within(form).getByRole<HTMLTextAreaElement>("combobox");
     fireEvent.change(field, { target: { value: "/rec", selectionStart: 4 } });
     fireEvent.keyDown(field, { key: "Enter" });
-    expect(field.value).toBe("/recap ");
-    const draft = "/recap @Product";
+    expect(within(form).getByTestId("active-slash-chip").textContent).toContain("/recap");
+    expect(field.value).toBe("");
+    const draft = "@Product";
     fireEvent.change(field, { target: { value: draft, selectionStart: draft.length } });
     expect(within(form).getByRole("option", { name: /Product Weekly Sync/ })).toBeTruthy();
     fireEvent.keyDown(field, { key: "Enter" });

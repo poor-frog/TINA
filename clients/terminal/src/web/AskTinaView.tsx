@@ -48,6 +48,7 @@ import {
   type MentionTarget,
 } from "./lucian/LucianMentionPicker";
 import {
+  LucianSlashChip,
   LucianSlashPopover,
   LucianSlashTriggerButton,
   compileSlashPrompt,
@@ -824,12 +825,21 @@ export function AskTinaView({
     [selectedMeetingId],
   );
 
+  const hasSaveableReply = useMemo(
+    () => messages.some((m) => m.role === "agent" && m.text.trim().length > 0),
+    [messages],
+  );
+  const disabledSlashIds = useMemo(
+    () => (hasSaveableReply ? undefined : (["save"] as const)),
+    [hasSaveableReply],
+  );
   const pickers = useChatComposerPickers({
     value: draft,
     setValue: setDraft,
     textareaRef: composerRef,
     mentionCatalog: allMentionTargets,
     mentionLimit: 10,
+    disabledSlashIds,
     mentionedTargets,
     setMentionedTargets,
     onPickMentionExtra: handlePickMentionExtra,
@@ -839,6 +849,8 @@ export function AskTinaView({
   });
   const closePickersRef = useRef(pickers.closePickers);
   closePickersRef.current = pickers.closePickers;
+  const clearActiveSlashRef = useRef(pickers.clearActiveSlash);
+  clearActiveSlashRef.current = pickers.clearActiveSlash;
 
   const addPendingFiles = useCallback((incoming: File[]) => {
     if (incoming.length === 0) return;
@@ -950,6 +962,7 @@ export function AskTinaView({
       setMentionedTargets([]);
       clearAttachments();
       closePickersRef.current();
+      clearActiveSlashRef.current();
       if (opts?.toast) {
         emitWebToast({ message: opts.toast, tone: "info" });
       }
@@ -1984,7 +1997,7 @@ export function AskTinaView({
   );
 
   const submitComposer = useCallback(async () => {
-    const trimmed = draft.trim();
+    const trimmed = pickers.composeSlashPrompt(draft);
     const hasFiles = attachments.length > 0;
     if ((!trimmed && !hasFiles) || uploading || historyLoading) return;
     if (busy) {
@@ -1992,11 +2005,13 @@ export function AskTinaView({
         emitWebToast({ message: "Wait for the current response before sending file attachments.", tone: "info" });
         return;
       }
-      enqueueFollowUp(draft, mentionedTargets);
+      enqueueFollowUp(trimmed, mentionedTargets);
+      pickers.clearActiveSlash();
       return;
     }
     if (isRoutineCommand(trimmed)) {
       pickers.closePickers();
+      pickers.clearActiveSlash();
       void sendMessage(trimmed);
       return;
     }
@@ -2017,12 +2032,13 @@ export function AskTinaView({
         animatePromptSend(composerRef.current, draft);
         setDraft("");
         pickers.closePickers();
+        pickers.clearActiveSlash();
         void sendMessage(trimmed);
         return;
       }
     }
 
-    const text = draft;
+    const text = trimmed;
     const mentionsSnapshot = mentionedTargets;
     const pendingFiles = attachments.map((a) => a.file);
     const sessionAtSubmit = activeSessionRef.current;
@@ -2067,8 +2083,9 @@ export function AskTinaView({
     }
 
     animatePromptSend(composerRef.current, text);
-    if (draftRef.current === text) setDraft("");
+    if (pickers.composeSlashPrompt(draftRef.current) === text) setDraft("");
     pickers.closePickers();
+    pickers.clearActiveSlash();
     setMentionedTargets([]);
     setSessionHistoryFailed(false);
     void sendMessage(text, undefined, undefined, { mentions: mentionsSnapshot, uploadedFiles });
@@ -3485,16 +3502,24 @@ export function AskTinaView({
               activeIndex={pickers.mentionActiveIdx}
               onHoverIndex={pickers.setMentionActiveIdx}
               onPick={pickers.pickMention}
+              onFilterKind={pickers.setMentionFilterPrefix}
             />
             <LucianSlashPopover
               open={pickers.slashOpen}
               listboxId={pickers.slashListboxId}
+              query={pickers.slashMatch?.query ?? ""}
               items={pickers.filteredSlashCommands}
               activeIndex={pickers.slashActiveIdx}
+              disabledIds={disabledSlashIds}
               onHoverIndex={pickers.setSlashActiveIdx}
               onPick={pickers.pickSlashCommand}
             />
-            <LucianMentionChips mentions={mentionedTargets} onRemove={pickers.removeMentionChip} />
+            {(pickers.activeSlash || mentionedTargets.length > 0) && (
+              <div className="ux u451-chips-row">
+                <LucianSlashChip command={pickers.activeSlash} onRemove={pickers.clearActiveSlash} />
+                <LucianMentionChips mentions={mentionedTargets} onRemove={pickers.removeMentionChip} />
+              </div>
+            )}
             <ComposerAttachmentsStrip
               attachments={attachments}
               uploading={uploading}
@@ -3559,9 +3584,10 @@ export function AskTinaView({
                 pickers.handleKeyDown(e);
               }}
               placeholder={
-                selectedMeeting
+                pickers.activeSlash?.placeholder ??
+                (selectedMeeting
                   ? "Ask about this meeting…"
-                  : "Ask Tina anything…"
+                  : "Ask Tina anything…")
               }
               aria-label="Message Ask Tina"
             />
@@ -3754,7 +3780,7 @@ export function AskTinaView({
                 <LucianPromptAction
                   busy={busy}
                   uploading={uploading}
-                  disabled={(!draft.trim() && attachments.length === 0) || uploading || historyLoading}
+                  disabled={(!draft.trim() && !pickers.activeSlash && attachments.length === 0) || uploading || historyLoading}
                   onStop={() => stopStream("ask-tina")}
                 />
               </div>

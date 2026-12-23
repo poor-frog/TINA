@@ -41,6 +41,7 @@ import {
   type MentionTarget,
 } from "./lucian/LucianMentionPicker";
 import {
+  LucianSlashChip,
   LucianSlashPopover,
   LucianSlashTriggerButton,
   compileSlashPrompt,
@@ -312,6 +313,14 @@ export function KnowledgeCopilotDrawer({
     if (item.kind === "schedule") setIncludeSchedule(false);
   }, []);
 
+  const hasSaveableReply = useMemo(
+    () => messages.some((m) => m.role === "agent" && m.text.trim().length > 0),
+    [messages],
+  );
+  const disabledSlashIds = useMemo(
+    () => (hasSaveableReply ? undefined : (["save"] as const)),
+    [hasSaveableReply],
+  );
   const pickers = useChatComposerPickers({
     value: input,
     setValue: setInput,
@@ -319,6 +328,7 @@ export function KnowledgeCopilotDrawer({
     mentionCatalog,
     mentionLimit: 8,
     allowedSlashIds: COPILOT_SLASH_IDS,
+    disabledSlashIds,
     mentionedTargets: mentionedItems,
     setMentionedTargets: setMentionedItems,
     onPickMentionExtra: handlePickMentionExtra,
@@ -329,6 +339,8 @@ export function KnowledgeCopilotDrawer({
   const closePickers = pickers.closePickers;
   const closePickersRef = useRef(closePickers);
   closePickersRef.current = closePickers;
+  const clearActiveSlashRef = useRef(pickers.clearActiveSlash);
+  clearActiveSlashRef.current = pickers.clearActiveSlash;
 
   const runCopilotStream = useCallback(
     async (params: {
@@ -1043,6 +1055,7 @@ export function KnowledgeCopilotDrawer({
       setActiveTool(null);
       setMentionedItems([]);
       setIncludeSchedule(false);
+      clearActiveSlashRef.current();
       if (showToast) emitWebToast({ message: "Đã mở cuộc trò chuyện mới", tone: "info" });
     },
     [scope, slug],
@@ -1292,7 +1305,7 @@ export function KnowledgeCopilotDrawer({
   }, []);
 
   const submitCopilot = useCallback(() => {
-    const trimmed = input.trim();
+    const trimmed = pickers.composeSlashPrompt(input);
     if (!trimmed || busy) return;
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
     const precheck = compileSlashPrompt(trimmed, { tz, docPath });
@@ -1300,15 +1313,15 @@ export function KnowledgeCopilotDrawer({
       emitWebToast({ message: precheck.message, tone: "error" });
       return;
     }
-    const text = input;
     const activeMentions = mentionedItems;
     setInput("");
     closePickers();
+    pickers.clearActiveSlash();
     if (precheck.kind !== "instant") {
       setMentionedItems([]);
     }
-    void sendPrompt(text, { mentions: activeMentions });
-  }, [busy, closePickers, docPath, input, mentionedItems, sendPrompt]);
+    void sendPrompt(trimmed, { mentions: activeMentions });
+  }, [busy, closePickers, docPath, input, mentionedItems, pickers, sendPrompt]);
 
   submitRef.current = submitCopilot;
   instantSlashRef.current = (cmd) => {
@@ -1834,19 +1847,27 @@ export function KnowledgeCopilotDrawer({
             activeIndex={pickers.mentionActiveIdx}
             onHoverIndex={pickers.setMentionActiveIdx}
             onPick={pickers.pickMention}
+            onFilterKind={pickers.setMentionFilterPrefix}
           />
           <LucianSlashPopover
             open={pickers.slashOpen}
             listboxId={pickers.slashListboxId}
+            query={pickers.slashMatch?.query ?? ""}
             items={pickers.filteredSlashCommands}
             activeIndex={pickers.slashActiveIdx}
+            disabledIds={disabledSlashIds}
             onHoverIndex={pickers.setSlashActiveIdx}
             onPick={pickers.pickSlashCommand}
           />
-          <LucianMentionChips
-            mentions={mentionedItems}
-            onRemove={pickers.removeMentionChip}
-          />
+          {(pickers.activeSlash || mentionedItems.length > 0) && (
+            <div className="ux u451-chips-row">
+              <LucianSlashChip command={pickers.activeSlash} onRemove={pickers.clearActiveSlash} />
+              <LucianMentionChips
+                mentions={mentionedItems}
+                onRemove={pickers.removeMentionChip}
+              />
+            </div>
+          )}
           <textarea
             ref={inputRef}
             className={styles.copilotInput}
@@ -1863,7 +1884,10 @@ export function KnowledgeCopilotDrawer({
                   : undefined
             }
             aria-activedescendant={pickers.activeDescendantId}
-            placeholder={`Ask about ${targetLabel}… (@ mention, / commands)`}
+            placeholder={
+              pickers.activeSlash?.placeholder ??
+              `Ask about ${targetLabel}… (@ mention, / commands)`
+            }
             value={input}
             onChange={(e) => {
               const next = e.target.value;
@@ -1941,7 +1965,7 @@ export function KnowledgeCopilotDrawer({
                   className={styles.copilotSendBtn}
                   aria-label="Send"
                   title="Send message (Enter)"
-                  disabled={!input.trim()}
+                  disabled={!input.trim() && !pickers.activeSlash}
                 >
                   <WebIcon name="sendUp" size={14} strokeWidth={2.2} />
                 </button>

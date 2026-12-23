@@ -17,6 +17,7 @@ import {
   type SetStateAction,
 } from "react";
 import {
+  applyMentionFilterPrefix,
   detectMentionAtCursor,
   filterMentionTargets,
   findMentionBeforeCursor,
@@ -38,6 +39,7 @@ export interface UseChatComposerPickersOptions {
   mentionCatalog: MentionTarget[];
   mentionLimit?: number;
   allowedSlashIds?: readonly SlashCommandId[];
+  disabledSlashIds?: readonly SlashCommandId[];
   mentionedTargets: MentionTarget[];
   setMentionedTargets: Dispatch<SetStateAction<MentionTarget[]>>;
   onPickMentionExtra?: (target: MentionTarget) => void;
@@ -57,6 +59,7 @@ export function useChatComposerPickers({
   mentionCatalog,
   mentionLimit = 10,
   allowedSlashIds,
+  disabledSlashIds,
   mentionedTargets,
   setMentionedTargets,
   onPickMentionExtra,
@@ -78,6 +81,9 @@ export function useChatComposerPickers({
   slashMatchRef.current = slashMatch;
   const [slashActiveIdx, setSlashActiveIdx] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
+  const [activeSlash, setActiveSlash] = useState<SlashCommandDef | null>(null);
+  const activeSlashRef = useRef<SlashCommandDef | null>(activeSlash);
+  activeSlashRef.current = activeSlash;
 
   const filteredMentions = useMemo(() => {
     if (!mentionMatch) return [];
@@ -89,8 +95,10 @@ export function useChatComposerPickers({
     return filterSlashCommands(slashMatch.query, allowedSlashIds);
   }, [allowedSlashIds, slashMatch]);
 
-  const mentionOpen = Boolean(mentionMatch && filteredMentions.length > 0);
-  const slashOpen = Boolean(!mentionOpen && slashMatch && filteredSlashCommands.length > 0);
+  const mentionOpen = Boolean(mentionMatch);
+  const slashOpen = Boolean(!mentionOpen && slashMatch && !slashDismissed);
+  const disabledSlashSet = useMemo(() => new Set(disabledSlashIds ?? []), [disabledSlashIds]);
+  const insertedSlashPrefixRef = useRef(false);
 
   const caretRafRef = useRef<number | null>(null);
   const cancelPendingCaret = useCallback(() => {
@@ -149,6 +157,7 @@ export function useChatComposerPickers({
 
       const sMatch = detectSlashAtStart(nextValue, cursorPos);
       if (!sMatch) {
+        insertedSlashPrefixRef.current = false;
         setSlashDismissed(false);
         slashMatchRef.current = null;
         setSlashMatch(null);
@@ -187,8 +196,31 @@ export function useChatComposerPickers({
     [mentionMatch, onPickMentionExtra, scheduleCaret, setMentionedTargets, setValue, textareaRef, value],
   );
 
+  const setMentionFilterPrefix = useCallback(
+    (prefix: string) => {
+      const m = mentionMatchRef.current;
+      if (!m) return;
+      const el = textareaRef.current;
+      const tokenEnd = m.anchor + 1 + m.query.length;
+      const nextQuery = applyMentionFilterPrefix(m.query, prefix);
+      const nextValue = `${value.slice(0, m.anchor)}@${nextQuery}${value.slice(tokenEnd)}`;
+      const nextPos = m.anchor + 1 + nextQuery.length;
+      const nextMatch = { anchor: m.anchor, query: nextQuery };
+      setValue(nextValue);
+      setMentionDismissedAnchor(-1);
+      setMentionActiveIdx(0);
+      mentionMatchRef.current = nextMatch;
+      setMentionMatch(nextMatch);
+      el?.focus({ preventScroll: true });
+      scheduleCaret(nextValue, nextPos, true, true);
+    },
+    [scheduleCaret, setValue, textareaRef, value],
+  );
+
   const pickSlashCommand = useCallback(
     (cmd: SlashCommandDef) => {
+      if (disabledSlashSet.has(cmd.id)) return;
+      insertedSlashPrefixRef.current = false;
       const tokenEnd = slashMatch ? slashMatch.anchor + 1 + slashMatch.query.length : 0;
       const afterToken = slashMatch ? value.slice(tokenEnd).trimStart() : value.trimStart();
 
@@ -198,6 +230,8 @@ export function useChatComposerPickers({
 
       if (cmd.instant) {
         if (cmd.id === "new") {
+          activeSlashRef.current = null;
+          setActiveSlash(null);
           setValue("");
         } else {
           // Preserve any draft text the user had after `/schedule` or `/save`
@@ -207,15 +241,28 @@ export function useChatComposerPickers({
         return;
       }
 
-      // Preserve any existing text after the leading `/query` token so choosing a command never wipes text.
-      const nextValue = afterToken ? `${cmd.command} ${afterToken}` : cmd.insertTemplate;
-      const caretPos = afterToken ? cmd.command.length + 1 : nextValue.length;
-      setValue(nextValue);
-
-      scheduleCaret(nextValue, caretPos, true);
+      // Strip leading `/query` token and pin the command as an assistant-ui style Directive Chip.
+      // Preserve any trailing user text untouched so picking a command never wipes a draft.
+      setActiveSlash(cmd);
+      activeSlashRef.current = cmd;
+      setValue(afterToken);
+      scheduleCaret(afterToken, afterToken.length, true);
     },
-    [onInstantSlash, scheduleCaret, setValue, slashMatch, value],
+    [disabledSlashSet, onInstantSlash, scheduleCaret, setValue, slashMatch, value],
   );
+
+  const clearActiveSlash = useCallback(() => {
+    activeSlashRef.current = null;
+    setActiveSlash(null);
+  }, []);
+
+  const composeSlashPrompt = useCallback((rawText: string) => {
+    const trimmed = rawText.trim();
+    const cmd = activeSlashRef.current;
+    if (!cmd) return trimmed;
+    if (/^\/[a-zA-Z0-9_-]+(?:\s|$)/.test(trimmed)) return trimmed;
+    return trimmed ? `${cmd.command} ${trimmed}` : cmd.command;
+  }, []);
 
   const triggerMention = useCallback(() => {
     const el = textareaRef.current;
@@ -255,6 +302,10 @@ export function useChatComposerPickers({
     if (slashOpen) {
       setSlashDismissed(true);
       setSlashMatch(null);
+      if (insertedSlashPrefixRef.current) {
+        insertedSlashPrefixRef.current = false;
+        setValue((cur) => cur.replace(/^\s*\/\s?/, ""));
+      }
       el?.focus({ preventScroll: true });
       return;
     }
@@ -264,6 +315,7 @@ export function useChatComposerPickers({
       const token = trimmedStart.split(/\s/)[0] ?? "/";
       const query = token.slice(1);
       const caretPos = leadingSpaces + token.length;
+      insertedSlashPrefixRef.current = false;
       setSlashDismissed(false);
       setSlashActiveIdx(0);
       setSlashMatch({ anchor: leadingSpaces, query });
@@ -271,6 +323,7 @@ export function useChatComposerPickers({
       scheduleCaret(value, caretPos, true, true);
       return;
     }
+    insertedSlashPrefixRef.current = true;
     const nextValue = trimmedStart ? `/ ${trimmedStart}` : "/";
     setValue(nextValue);
     setSlashDismissed(false);
@@ -284,11 +337,31 @@ export function useChatComposerPickers({
     (id: string) => {
       const target = mentionedTargets.find((x) => x.id === id);
       if (!target) return;
+      const others = mentionedTargets
+        .filter((x) => x.id !== id && x.label.length > target.label.length)
+        .sort((a, b) => b.label.length - a.label.length);
       setMentionedTargets((prev) => prev.filter((x) => x.id !== id));
       onRemoveMentionExtra?.(target);
-      setValue((cur) =>
-        cur.replace(new RegExp(`@${escapeRegExp(target.label)}\\s?`, "g"), "").trimStart(),
-      );
+      // Protect any longer remaining mentions (e.g. `@Q4 Plan`) before removing `@Q4`
+      // so shared word-prefixes never get stripped out of another active mention.
+      const boundaryRe = new RegExp(`@${escapeRegExp(target.label)}(?=$|\\s|[.,;:!?)\\]])\\s?`, "g");
+      setValue((cur) => {
+        const saved: string[] = [];
+        let marker = "\uE010";
+        while (cur.includes(marker)) marker += "\uE010";
+        let working = cur;
+        for (const other of others) {
+          const otherRe = new RegExp(`@${escapeRegExp(other.label)}(?=$|\\s|[.,;:!?)\\]])`, "g");
+          working = working.replace(otherRe, (match) => {
+            const idx = saved.length;
+            saved.push(match);
+            return `${marker}${idx}\uE011`;
+          });
+        }
+        working = working.replace(boundaryRe, "").replace(/ {2,}/g, " ").trimStart();
+        if (saved.length === 0) return working;
+        return working.replace(new RegExp(`${escapeRegExp(marker)}(\\d+)\uE011`, "g"), (_m, idx) => saved[Number(idx)] ?? "");
+      });
     },
     [mentionedTargets, onRemoveMentionExtra, setMentionedTargets, setValue],
   );
@@ -306,14 +379,14 @@ export function useChatComposerPickers({
       if (e.nativeEvent.isComposing || e.keyCode === 229) return;
 
       if (mentionOpen) {
-        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        if (filteredMentions.length > 0 && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
           e.preventDefault();
           setMentionActiveIdx(
             (cur) => (cur + (e.key === "ArrowDown" ? 1 : -1) + filteredMentions.length) % filteredMentions.length,
           );
           return;
         }
-        if (e.key === "Enter" || e.key === "Tab") {
+        if (filteredMentions.length > 0 && (e.key === "Enter" || e.key === "Tab")) {
           e.preventDefault();
           const chosen = filteredMentions[Math.min(mentionActiveIdx, filteredMentions.length - 1)];
           if (chosen) pickMention(chosen);
@@ -329,7 +402,7 @@ export function useChatComposerPickers({
       }
 
       if (slashOpen) {
-        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        if (filteredSlashCommands.length > 0 && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
           e.preventDefault();
           setSlashActiveIdx(
             (cur) =>
@@ -338,15 +411,19 @@ export function useChatComposerPickers({
           );
           return;
         }
-        if (e.key === "Enter" || e.key === "Tab") {
+        if (filteredSlashCommands.length > 0 && (e.key === "Enter" || e.key === "Tab")) {
           e.preventDefault();
           const chosen = filteredSlashCommands[Math.min(slashActiveIdx, filteredSlashCommands.length - 1)];
-          if (chosen) pickSlashCommand(chosen);
+          if (chosen && !disabledSlashSet.has(chosen.id)) pickSlashCommand(chosen);
           return;
         }
         if (e.key === "Escape") {
           e.preventDefault();
           e.stopPropagation();
+          if (insertedSlashPrefixRef.current && slashMatch?.query === "") {
+            insertedSlashPrefixRef.current = false;
+            setValue((cur) => cur.replace(/^\s*\/\s?/, ""));
+          }
           setSlashDismissed(true);
           setSlashMatch(null);
           return;
@@ -357,6 +434,12 @@ export function useChatComposerPickers({
         const el = e.currentTarget;
         const selStart = el.selectionStart ?? 0;
         const selEnd = el.selectionEnd ?? 0;
+        if (selStart === 0 && selEnd === 0 && activeSlashRef.current) {
+          e.preventDefault();
+          activeSlashRef.current = null;
+          setActiveSlash(null);
+          return;
+        }
         if (selStart === selEnd && selStart > 0) {
           const labels = Array.from(
             new Set([
@@ -389,6 +472,7 @@ export function useChatComposerPickers({
       }
     },
     [
+      disabledSlashSet,
       filteredMentions,
       filteredSlashCommands,
       mentionActiveIdx,
@@ -404,15 +488,16 @@ export function useChatComposerPickers({
       setMentionedTargets,
       setValue,
       slashActiveIdx,
+      slashMatch,
       slashOpen,
       syncPickers,
       value,
     ],
   );
 
-  const activeDescendantId = mentionOpen
+  const activeDescendantId = mentionOpen && filteredMentions.length > 0
     ? `${mentionListboxId}-opt-${Math.min(mentionActiveIdx, Math.max(0, filteredMentions.length - 1))}`
-    : slashOpen
+    : slashOpen && filteredSlashCommands.length > 0
       ? `${slashListboxId}-opt-${Math.min(slashActiveIdx, Math.max(0, filteredSlashCommands.length - 1))}`
       : undefined;
 
@@ -429,10 +514,14 @@ export function useChatComposerPickers({
     setSlashActiveIdx,
     filteredSlashCommands,
     slashOpen,
+    activeSlash,
+    clearActiveSlash,
+    composeSlashPrompt,
     activeDescendantId,
     syncPickers,
     pickMention,
     pickSlashCommand,
+    setMentionFilterPrefix,
     triggerMention,
     triggerSlash,
     removeMentionChip,

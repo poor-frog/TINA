@@ -1,6 +1,15 @@
 "use client";
 import { useEffect, useRef } from "react";
-import { AtSign } from "lucide-react";
+import {
+  AtSign,
+  Calendar,
+  CheckSquare,
+  File,
+  FileText,
+  Folder,
+  User,
+  Video,
+} from "lucide-react";
 // Lucian UX/UI Prompt #451 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#451
 import "./lucian-451.css";
 import type { FocusPayload } from "../../surfaces/chatContext";
@@ -26,7 +35,63 @@ export interface MentionMatch {
   query: string;
 }
 
-const ROW_H = 38;
+const ROW_H = 42;
+
+const MENTION_FILTER_PILLS: ReadonlyArray<{ id: string; label: string; prefix: string; kinds?: readonly MentionKind[] }> = [
+  { id: "all", label: "All", prefix: "" },
+  { id: "meeting", label: "Meeting", prefix: "meeting:", kinds: ["meeting"] },
+  { id: "page", label: "Page", prefix: "page:", kinds: ["page", "file"] },
+  { id: "task", label: "Task", prefix: "task:", kinds: ["task"] },
+  { id: "person", label: "Person", prefix: "person:", kinds: ["person"] },
+  { id: "space", label: "Space", prefix: "space:", kinds: ["space"] },
+];
+
+function renderKindIcon(kind: MentionKind) {
+  switch (kind) {
+    case "meeting":
+      return <Video size={13} strokeWidth={1.7} aria-hidden="true" />;
+    case "page":
+      return <FileText size={13} strokeWidth={1.7} aria-hidden="true" />;
+    case "file":
+      return <File size={13} strokeWidth={1.7} aria-hidden="true" />;
+    case "space":
+      return <Folder size={13} strokeWidth={1.7} aria-hidden="true" />;
+    case "task":
+      return <CheckSquare size={13} strokeWidth={1.7} aria-hidden="true" />;
+    case "person":
+      return <User size={13} strokeWidth={1.7} aria-hidden="true" />;
+    case "schedule":
+      return <Calendar size={13} strokeWidth={1.7} aria-hidden="true" />;
+  }
+}
+
+function formatMentionSubtitle(item: MentionTarget): string {
+  if (item.personEmail) return item.personEmail;
+  if (item.docPath) {
+    const parts = item.docPath.split("/").filter(Boolean);
+    return parts.length > 2 ? `…/${parts.slice(-2).join("/")}` : item.docPath;
+  }
+  return item.role;
+}
+
+export function getActiveMentionFilterId(query: string): string {
+  const colonIdx = query.indexOf(":");
+  if (colonIdx <= 0) return "all";
+  const prefix = normalizeSearchText(query.slice(0, colonIdx));
+  const matched = PREFIX_TO_KINDS[prefix];
+  if (!matched) return "all";
+  const pill = MENTION_FILTER_PILLS.find(
+    (p) => p.kinds && p.kinds.some((k) => matched.includes(k)),
+  );
+  return pill?.id ?? "all";
+}
+
+export function applyMentionFilterPrefix(query: string, prefix: string): string {
+  const colonIdx = query.indexOf(":");
+  const hasKnownPrefix = colonIdx > 0 && Boolean(PREFIX_TO_KINDS[normalizeSearchText(query.slice(0, colonIdx))]);
+  const term = hasKnownPrefix ? query.slice(colonIdx + 1) : query;
+  return `${prefix}${term}`;
+}
 
 /** Strip Vietnamese & Latin diacritics for forgiving search ("hop" matches "Họp dự án"). */
 export function normalizeSearchText(value: string): string {
@@ -253,6 +318,7 @@ export function LucianMentionPopover({
   activeIndex,
   onHoverIndex,
   onPick,
+  onFilterKind,
 }: {
   open: boolean;
   listboxId: string;
@@ -261,75 +327,102 @@ export function LucianMentionPopover({
   activeIndex: number;
   onHoverIndex: (idx: number) => void;
   onPick: (item: MentionTarget) => void;
+  onFilterKind?: (prefix: string) => void;
 }) {
   const safeIdx = items.length > 0 ? Math.min(Math.max(activeIndex, 0), items.length - 1) : 0;
-  const popRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const activeFilterId = getActiveMentionFilterId(query);
 
   useEffect(() => {
     if (!open || items.length === 0) return;
-    const box = popRef.current;
+    const box = scrollRef.current;
     if (!box) return;
-    const rowTop = safeIdx * ROW_H + 5;
+    const rowTop = safeIdx * ROW_H + 4;
     const rowBottom = rowTop + ROW_H;
     const viewTop = box.scrollTop;
     const viewBottom = viewTop + box.clientHeight;
     if (box.clientHeight > 0) {
       if (rowTop < viewTop) {
-        box.scrollTop = Math.max(0, rowTop - 5);
+        box.scrollTop = Math.max(0, rowTop - 4);
       } else if (rowBottom > viewBottom) {
-        box.scrollTop = rowBottom - box.clientHeight + 5;
+        box.scrollTop = rowBottom - box.clientHeight + 4;
       }
     }
   }, [open, safeIdx, items.length]);
 
   return (
     <div
-      ref={popRef}
-      className={`ux u451-pop ${open && items.length > 0 ? "is-open" : ""}`}
+      className={`ux u451-pop u451-mention-pop ${open ? "is-open" : ""}`}
       data-testid="lucian-mention-popover"
       onPointerDown={(e) => e.preventDefault()}
       onMouseDown={(e) => e.preventDefault()}
     >
-      <div className="u451-lb" id={listboxId} role="listbox" aria-label="Mention meetings or knowledge">
-        {items.length > 0 && (
-          <i
-            className="u451-pill"
-            aria-hidden="true"
-            style={{ "--u451-py": `${safeIdx * ROW_H}px` } as React.CSSProperties}
-          />
-        )}
-        {items.map((item, idx) => {
-          const isSelected = idx === safeIdx;
-          const initial = (item.label.trim().charAt(0) || "@").toUpperCase();
-          return (
-            <div
-              key={item.id}
-              id={`${listboxId}-opt-${idx}`}
-              role="option"
-              aria-selected={isSelected}
-              className="u451-o"
-              onPointerMove={() => {
-                if (idx !== activeIndex) onHoverIndex(idx);
-              }}
-              onClick={() => onPick(item)}
-            >
-              <span
-                className="u451-av"
-                aria-hidden="true"
-                style={
-                  {
-                    "--u451-a": item.gradientA,
-                    "--u451-b": item.gradientB,
-                  } as React.CSSProperties
-                }
+      {onFilterKind && (
+        <div className="u451-filters" role="group" aria-label="Filter mentions by type" data-testid="mention-filter-pills">
+          {MENTION_FILTER_PILLS.map((pill) => {
+            const active = activeFilterId === pill.id;
+            return (
+              <button
+                key={pill.id}
+                type="button"
+                className={`u451-fpill ${active ? "is-active" : ""}`}
+                aria-pressed={active}
+                onClick={() => onFilterKind(pill.prefix)}
               >
-                {initial}
-              </span>
-              <span className="u451-nm">{renderHighlighted(item.label, query)}</span>
-              <span className="u451-rl">{item.role}</span>
-            </div>
-          );
-        })}
+                {pill.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      <div ref={scrollRef} className="u451-scroll" data-testid="lucian-mention-scroll">
+        {items.length > 0 ? (
+          <div className="u451-lb" id={listboxId} role="listbox" aria-label="Mention meetings or knowledge">
+            <i
+              className="u451-pill"
+              aria-hidden="true"
+              style={{ "--u451-py": `${safeIdx * ROW_H}px` } as React.CSSProperties}
+            />
+            {items.map((item, idx) => {
+              const isSelected = idx === safeIdx;
+              const subtitle = formatMentionSubtitle(item);
+              return (
+                <div
+                  key={item.id}
+                  id={`${listboxId}-opt-${idx}`}
+                  role="option"
+                  aria-selected={isSelected}
+                  className="u451-o"
+                  onPointerMove={() => {
+                    if (idx !== activeIndex) onHoverIndex(idx);
+                  }}
+                  onClick={() => onPick(item)}
+                >
+                  <span className="u451-ico" data-kind={item.kind} aria-hidden="true">
+                    {renderKindIcon(item.kind)}
+                  </span>
+                  <span className="u451-meta">
+                    <span className="u451-nm">{renderHighlighted(item.label, query)}</span>
+                    {subtitle && subtitle !== item.label && (
+                      <span className="u451-sub">{subtitle}</span>
+                    )}
+                  </span>
+                  <span className="u451-rl">{item.role}</span>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="u451-empty" data-testid="mention-empty-state" role="status">
+            <strong>No matching items{query ? ` for "@${query}"` : ""}</strong>
+            <span>Try prefix filters: <code>meeting:</code> · <code>page:</code> · <code>task:</code> · <code>person:</code></span>
+          </div>
+        )}
+      </div>
+      <div className="u451-ft" aria-hidden="true">
+        <span><kbd>↑↓</kbd> move</span>
+        <span><kbd>↵</kbd> pick</span>
+        <span><kbd>Esc</kbd> close</span>
       </div>
       <p className="u451-live" role="status">
         {open ? (items.length > 0 ? `${items.length} suggestions` : "No matching items") : ""}

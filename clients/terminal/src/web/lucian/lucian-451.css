@@ -1,10 +1,23 @@
 /* Lucian UX/UI Prompt #451 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#451 */
 
+.u451-chips-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 2px 4px;
+}
+
 .u451-chips {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
   padding: 2px 2px 4px;
+}
+
+.u451-chips-row .u451-chips {
+  padding: 0;
 }
 
 .u451-m {
@@ -104,10 +117,12 @@
   z-index: 40;
   left: 0;
   bottom: calc(100% + 8px);
-  width: min(312px, 100%);
-  max-height: 242px;
-  overflow-y: auto;
-  padding: 5px;
+  width: min(368px, calc(100vw - 24px));
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
   border-radius: 14px;
   background: var(--ux-surface);
   background: light-dark(var(--ux-surface), var(--ux-surface-2));
@@ -128,6 +143,55 @@
   transition: opacity .16s var(--ux-ease), transform .52s cubic-bezier(.3, 1.45, .5, 1), visibility 0s;
 }
 
+.u451-scroll {
+  max-height: 248px;
+  overflow-y: auto;
+  padding: 5px 5px 6px;
+}
+
+.u451-slash-scroll {
+  max-height: 316px;
+}
+
+.u451-filters {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 7px 8px 6px;
+  border-bottom: 1px solid color-mix(in srgb, var(--ux-line) 80%, transparent);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.u451-filters::-webkit-scrollbar {
+  display: none;
+}
+
+.u451-fpill {
+  flex: none;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ux-ink-3);
+  font-size: 11px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background-color .14s ease, color .14s ease, border-color .14s ease;
+}
+
+.u451-fpill:hover {
+  color: var(--ux-ink);
+  background: color-mix(in srgb, var(--ux-ink) 6%, transparent);
+}
+
+.u451-fpill.is-active {
+  color: var(--ux-accent);
+  background: var(--ux-accent-soft);
+  border-color: color-mix(in srgb, var(--ux-accent) 26%, transparent);
+}
+
 .u451-lb {
   position: relative;
 }
@@ -137,7 +201,7 @@
   left: 0;
   right: 0;
   top: 0;
-  height: 38px;
+  height: 42px;
   border-radius: 10px;
   background: color-mix(in srgb, var(--ux-ink) 7%, transparent);
   transform: translateY(var(--u451-py, 0px));
@@ -150,32 +214,41 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  height: 38px;
+  height: 42px;
   padding: 0 9px;
   border-radius: 10px;
   cursor: pointer;
   overflow: hidden;
-  transition: height .32s var(--ux-ease), opacity .2s var(--ux-ease), transform .32s var(--ux-ease);
+  transition: background-color .14s ease, opacity .2s var(--ux-ease), transform .32s var(--ux-ease);
 }
 
-.u451-av {
+.u451-ico {
   flex: none;
   width: 26px;
   height: 26px;
-  border-radius: 50%;
+  border-radius: 7px;
   display: grid;
   place-items: center;
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0;
-  color: #ffffff;
-  background: linear-gradient(145deg, var(--u451-a), var(--u451-b));
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .22), inset 0 -3px 6px rgba(0, 0, 0, .12);
+  background: color-mix(in srgb, var(--ux-ink) 6%, transparent);
+  color: var(--ux-ink-2);
+  border: 1px solid color-mix(in srgb, var(--ux-line) 85%, transparent);
+}
+
+.u451-ico[data-kind="meeting"] {
+  color: var(--ux-accent);
+  background: var(--ux-accent-soft);
+  border-color: color-mix(in srgb, var(--ux-accent) 24%, transparent);
+}
+
+.u451-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
 }
 
 .u451-nm {
-  flex: 1;
-  min-width: 0;
   font-size: 13px;
   font-weight: 500;
   color: var(--ux-ink-2);
@@ -183,6 +256,14 @@
   overflow: hidden;
   text-overflow: ellipsis;
   transition: color .15s;
+}
+
+.u451-sub {
+  font-size: 11px;
+  color: var(--ux-ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .u451-nm mark {
@@ -197,8 +278,115 @@
 
 .u451-rl {
   flex: none;
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--ux-ink-3);
+}
+
+.u451-empty {
+  padding: 16px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--ux-ink-3);
+  text-align: center;
+}
+
+.u451-empty strong {
+  color: var(--ux-ink-2);
+  font-weight: 600;
+}
+
+.u451-empty code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10.5px;
+  color: var(--ux-ink-2);
+}
+
+.u451-ft {
+  position: relative;
+  z-index: 2;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 7px 10px;
+  border-top: 1px solid var(--ux-line-2);
+  background: var(--ux-surface);
+  background: light-dark(var(--ux-surface), var(--ux-surface-2));
+  font-size: 11px;
+  color: var(--ux-ink-2);
+}
+
+.u451-ft span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.u451-ft kbd {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 550;
+  line-height: 1.35;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--ux-line-2);
+  background: color-mix(in srgb, var(--ux-ink) 6%, transparent);
+  color: var(--ux-ink);
+}
+
+.u451-group + .u451-group {
+  margin-top: 4px;
+}
+
+.u451-group-hd {
+  padding: 6px 9px 3px;
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  color: var(--ux-ink-3);
+}
+
+.u451-slash-pop {
+  width: min(428px, calc(100vw - 24px));
+}
+
+.u451-slash-o {
+  height: 44px;
+  gap: 10px;
+}
+
+.u451-slash-o[aria-selected="true"]:not(.is-disabled) {
+  background: color-mix(in srgb, var(--ux-ink) 7%, transparent);
+}
+
+.u451-slash-o[aria-selected="true"]:not(.is-disabled) .u451-slash-ico {
+  color: var(--ux-accent);
+  background: var(--ux-accent-soft);
+  border-color: color-mix(in srgb, var(--ux-accent) 28%, transparent);
+}
+
+.u451-slash-o[aria-selected="true"]:not(.is-disabled) .u451-slash-cmd {
+  color: var(--ux-accent);
+}
+
+.u451-slash-o.is-disabled {
+  opacity: .46;
+  cursor: not-allowed;
+}
+
+.u451-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ux-ink) 5%, transparent);
+}
+
+.u451-badge.is-instant {
+  color: var(--ux-accent);
+  background: var(--ux-accent-soft);
+  font-weight: 600;
 }
 
 .u451-live {
@@ -218,31 +406,34 @@
   letter-spacing: .03em;
 }
 
-.u451-slash-pop {
-  width: min(368px, 100%);
-  max-height: 296px;
+.u451-slash-chip {
+  flex: none;
+  width: fit-content;
+  margin: 0;
+  padding: 2px 7px 2px 8px;
 }
 
-.u451-slash-pill {
-  height: 44px;
+.u451-slash-chip-cmd {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  font-weight: 650;
+  color: inherit;
 }
 
-.u451-slash-o {
-  height: 44px;
-  gap: 10px;
+.u451-slash-head {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
 }
 
 .u451-slash-cmd {
   flex: none;
-  min-width: 78px;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 12px;
-  font-weight: 600;
-  color: var(--ux-accent);
-  background: var(--ux-accent-soft);
-  padding: 2px 7px;
-  border-radius: 6px;
-  text-align: center;
+  font-weight: 650;
+  color: var(--ux-ink);
+  transition: color .14s ease;
 }
 
 .u451-slash-meta {
@@ -254,9 +445,10 @@
 }
 
 .u451-slash-title {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--ux-ink);
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ux-ink-2);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;

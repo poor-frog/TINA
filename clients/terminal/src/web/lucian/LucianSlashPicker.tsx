@@ -1,6 +1,38 @@
 "use client";
 import { useEffect, useRef } from "react";
-import { SquareSlash } from "lucide-react";
+import {
+  BookmarkPlus,
+  Calendar,
+  CheckSquare,
+  ClipboardList,
+  FileText,
+  LayoutDashboard,
+  PenLine,
+  Quote,
+  Repeat,
+  Search,
+  SlidersHorizontal,
+  SquarePen,
+  SquareSlash,
+  Users,
+  type LucideIcon,
+} from "lucide-react";
+
+const SLASH_COMMAND_ICONS: Record<SlashCommandId, LucideIcon> = {
+  research: Search,
+  council: Users,
+  ui: LayoutDashboard,
+  widget: SlidersHorizontal,
+  routine: Repeat,
+  recap: FileText,
+  prep: ClipboardList,
+  cite: Quote,
+  tasks: CheckSquare,
+  draft: PenLine,
+  schedule: Calendar,
+  save: BookmarkPlus,
+  new: SquarePen,
+};
 /** LucianSlashPicker — Keyboard-navigable `/` slash command popover & prompt compiler
  *  shared across AskTinaView, KnowledgeCopilotDrawer, and MeetingSidePanel. */
 import "./lucian-451.css";
@@ -22,13 +54,25 @@ export type SlashCommandId =
   | "save"
   | "new";
 
+export type SlashCommandGroup = "create" | "meeting" | "work" | "quick";
+
+const SLASH_GROUP_META: ReadonlyArray<{ id: SlashCommandGroup; label: string }> = [
+  { id: "create", label: "Create & Run" },
+  { id: "meeting", label: "Meeting" },
+  { id: "work", label: "Work" },
+  { id: "quick", label: "Quick Actions" },
+];
+
 export interface SlashCommandDef {
   id: SlashCommandId;
   command: `/${SlashCommandId}`;
   label: string;
   description: string;
+  group: SlashCommandGroup;
   /** Text inserted into the composer when selected (instant commands run immediately). */
   insertTemplate: string;
+  /** Context-aware placeholder shown while this command is pinned as a Directive Chip. */
+  placeholder?: string;
   /** Client-side instant action (does not wait for extra prompt text). */
   instant?: boolean;
   /** Restrict to meeting-scoped composers that explicitly opt in via `allowedIds`. */
@@ -45,121 +89,144 @@ export const SLASH_COMMANDS: readonly SlashCommandDef[] = [
     command: "/research",
     label: "Research & save note",
     description: "Research across Workspace and Web, then save a cited note to Knowledge",
+    group: "create",
     insertTemplate: "/research ",
+    placeholder: "Topic to research across Workspace & Web…",
     keywords: ["nghien cuu", "tim hieu", "web", "source", "save", "wiki"],
-    badge: "AI",
+    badge: "Needs topic",
   },
   {
     id: "council",
     command: "/council",
     label: "Multi-agent council review",
     description: "Debate trade-offs from Architect, Product, and Critic perspectives (read-only)",
+    group: "create",
     insertTemplate: "/council ",
+    placeholder: "Decision or trade-off to debate…",
     keywords: ["hoi dong", "phan bien", "debate", "tradeoff", "architect", "critic", "swarm"],
-    badge: "Multi",
+    badge: "Needs topic",
   },
   {
     id: "ui",
     command: "/ui",
     label: "Interactive UI view",
     description: "Compose a live interactive dashboard, tabs, timeline, or filterable table from your data",
+    group: "create",
     insertTemplate: "/ui ",
+    placeholder: "Dashboard, tabs, or interactive view to build…",
     keywords: ["dashboard", "interactive", "tuong tac", "truc quan", "tabs", "timeline", "bang", "bieu do", "openui"],
-    badge: "UI",
+    badge: "Needs topic",
   },
   {
     id: "widget",
     command: "/widget",
     label: "Interactive mini-app widget",
     description: "Build a live local calculator, timer, slider tool, or flashcard deck with @openuidev/intelligent-ui-library",
+    group: "create",
     insertTemplate: "/widget ",
+    placeholder: "Calculator, timer, or mini-app tool to build…",
     keywords: ["calculator", "may tinh", "timer", "dem nguoc", "pomodoro", "slider", "widget", "flashcard", "mini app"],
-    badge: "App",
+    badge: "Needs topic",
   },
   {
     id: "routine",
     command: "/routine",
     label: "Schedule recurring agent",
     description: "Schedule Tina to run automatically on a recurring cadence (e.g. weekdays at 9 AM)",
+    group: "create",
     insertTemplate: "/routine Every Monday at 9:00 AM, ",
+    placeholder: "e.g. Every Monday at 9:00 AM, summarize open tasks…",
     keywords: ["lich", "dinh ky", "auto", "cron", "schedule", "automation"],
-    badge: "Auto",
+    badge: "Template",
   },
   {
     id: "recap",
     command: "/recap",
     label: "Meeting recap",
     description: "Summarize key takeaways, confirmed decisions, action items, and open questions",
+    group: "meeting",
     insertTemplate: "/recap ",
+    placeholder: "Optional focus (or press Enter to recap now)…",
     keywords: ["tom tat", "summary", "bien ban", "minutes", "cuoc hop"],
-    badge: "Meeting",
+    badge: "Template",
   },
   {
     id: "prep",
     command: "/prep",
     label: "Pre-meeting brief",
     description: "Prepare agenda, relevant context, and key questions before the meeting",
+    group: "meeting",
     insertTemplate: "/prep ",
+    placeholder: "Optional focus for the pre-meeting brief…",
     keywords: ["chuan bi", "brief", "agenda", "truoc hop"],
-    badge: "Meeting",
-  },
-  {
-    id: "tasks",
-    command: "/tasks",
-    label: "Action items & tasks",
-    description: "Review or extract action items from this meeting and Knowledge",
-    insertTemplate: "/tasks ",
-    keywords: ["viec can lam", "action", "todo", "dau viec", "deadline"],
-    badge: "Tasks",
-  },
-  {
-    id: "draft",
-    command: "/draft",
-    label: "Draft email or doc",
-    description: "Draft a follow-up email, report, or Knowledge page from meeting context",
-    insertTemplate: "/draft ",
-    keywords: ["soan", "email", "viet", "tai lieu", "follow up", "doc"],
-    badge: "Write",
+    badge: "Template",
   },
   {
     id: "cite",
     command: "/cite",
     label: "Source-cited Wiki Q&A",
     description: "Ask with transcript citations, original audio playback, and Wiki save",
+    group: "meeting",
     insertTemplate: "/cite ",
+    placeholder: "Ask with transcript citations & audio…",
     meetingOnly: true,
     keywords: ["trich dan", "nguon", "citation", "citations", "wiki", "audio", "bang chung"],
     badge: "Cited",
+  },
+  {
+    id: "tasks",
+    command: "/tasks",
+    label: "Action items & tasks",
+    description: "Review or extract action items from this meeting and Knowledge",
+    group: "work",
+    insertTemplate: "/tasks ",
+    placeholder: "Optional filter (or press Enter to review tasks)…",
+    keywords: ["viec can lam", "action", "todo", "dau viec", "deadline"],
+    badge: "Template",
+  },
+  {
+    id: "draft",
+    command: "/draft",
+    label: "Draft email or doc",
+    description: "Draft a follow-up email, report, or Knowledge page from meeting context",
+    group: "work",
+    insertTemplate: "/draft ",
+    placeholder: "What email, report, or doc should Tina draft?…",
+    keywords: ["soan", "email", "viet", "tai lieu", "follow up", "doc"],
+    badge: "Template",
   },
   {
     id: "schedule",
     command: "/schedule",
     label: "Toggle today's schedule",
     description: "Toggle today's and upcoming meeting schedule context for this chat",
+    group: "quick",
     insertTemplate: "/schedule",
     instant: true,
     keywords: ["lich hom nay", "calendar", "today", "sap toi"],
-    badge: "Context",
+    badge: "Runs now",
   },
   {
     id: "save",
     command: "/save",
     label: "Save last reply to Knowledge",
     description: "Save Tina's latest reply as a Markdown page in Knowledge",
+    group: "quick",
     insertTemplate: "/save",
     instant: true,
     keywords: ["luu", "export", "knowledge", "note", "markdown"],
-    badge: "Action",
+    badge: "Runs now",
   },
   {
     id: "new",
     command: "/new",
     label: "New conversation",
     description: "Start a fresh conversation",
+    group: "quick",
     insertTemplate: "/new",
     instant: true,
     keywords: ["moi", "clear", "reset", "chat moi"],
-    badge: "Action",
+    badge: "Runs now",
   },
 ] as const;
 
@@ -167,8 +234,6 @@ export interface SlashMatch {
   anchor: number;
   query: string;
 }
-
-const SLASH_ROW_H = 44;
 
 /** Detects an active leading `/query` while the caret is inside the command token. */
 export function detectSlashAtStart(value: string, cursor: number): SlashMatch | null {
@@ -189,14 +254,24 @@ export function filterSlashCommands(
     : SLASH_COMMANDS.filter((c) => !c.meetingOnly);
   const q = normalizeSearchText(rawQuery);
   if (!q) return pool;
-  return pool.filter((cmd) => {
+  const scored: Array<{ cmd: SlashCommandDef; score: number; idx: number }> = [];
+  for (let idx = 0; idx < pool.length; idx++) {
+    const cmd = pool[idx];
     const cmdText = normalizeSearchText(cmd.id);
     const labelText = normalizeSearchText(cmd.label);
     const descText = normalizeSearchText(cmd.description);
-    if (cmdText.startsWith(q) || cmdText.includes(q)) return true;
-    if (labelText.includes(q) || descText.includes(q)) return true;
-    return cmd.keywords.some((kw) => normalizeSearchText(kw).includes(q));
-  });
+    let score = 0;
+    if (cmdText === q) score = 100;
+    else if (cmdText.startsWith(q)) score = 80;
+    else if (cmdText.includes(q)) score = 60;
+    else if (labelText.includes(q)) score = 40;
+    else if (cmd.keywords.some((kw) => normalizeSearchText(kw).includes(q)) || descText.includes(q)) {
+      score = 20;
+    }
+    if (score > 0) scored.push({ cmd, score, idx });
+  }
+  scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
+  return scored.map((s) => s.cmd);
 }
 
 export type CompiledSlashPrompt =
@@ -367,6 +442,8 @@ export function LucianSlashPopover({
   listboxId,
   items,
   activeIndex,
+  query = "",
+  disabledIds,
   onHoverIndex,
   onPick,
 }: {
@@ -374,73 +451,130 @@ export function LucianSlashPopover({
   listboxId: string;
   items: SlashCommandDef[];
   activeIndex: number;
+  query?: string;
+  disabledIds?: readonly SlashCommandId[];
   onHoverIndex: (idx: number) => void;
   onPick: (cmd: SlashCommandDef) => void;
 }) {
   const safeIdx = items.length > 0 ? Math.min(Math.max(activeIndex, 0), items.length - 1) : 0;
-  const popRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const disabledSet = new Set(disabledIds ?? []);
 
   useEffect(() => {
     if (!open || items.length === 0) return;
-    const box = popRef.current;
-    if (!box) return;
-    const rowTop = safeIdx * SLASH_ROW_H + 5;
-    const rowBottom = rowTop + SLASH_ROW_H;
-    const viewTop = box.scrollTop;
-    const viewBottom = viewTop + box.clientHeight;
-    if (box.clientHeight > 0) {
-      if (rowTop < viewTop) {
-        box.scrollTop = Math.max(0, rowTop - 5);
-      } else if (rowBottom > viewBottom) {
-        box.scrollTop = rowBottom - box.clientHeight + 5;
-      }
+    const activeEl = scrollRef.current?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (activeEl && typeof activeEl.scrollIntoView === "function") {
+      activeEl.scrollIntoView({ block: "nearest" });
     }
   }, [open, safeIdx, items.length]);
 
+  const sections = SLASH_GROUP_META
+    .map((meta) => ({
+      ...meta,
+      entries: items
+        .map((item, idx) => ({ item, idx }))
+        .filter((entry) => entry.item.group === meta.id),
+    }))
+    .filter((section) => section.entries.length > 0);
+
   return (
     <div
-      ref={popRef}
-      className={`ux u451-pop u451-slash-pop ${open && items.length > 0 ? "is-open" : ""}`}
+      className={`ux u451-pop u451-slash-pop ${open ? "is-open" : ""}`}
       data-testid="lucian-slash-popover"
       onPointerDown={(e) => e.preventDefault()}
       onMouseDown={(e) => e.preventDefault()}
     >
-      <div className="u451-lb" id={listboxId} role="listbox" aria-label="Slash commands">
-        {items.length > 0 && (
-          <i
-            className="u451-pill u451-slash-pill"
-            aria-hidden="true"
-            style={{ "--u451-py": `${safeIdx * SLASH_ROW_H}px` } as React.CSSProperties}
-          />
+      <div ref={scrollRef} className="u451-scroll u451-slash-scroll">
+        {items.length > 0 ? (
+          <div className="u451-lb" id={listboxId} role="listbox" aria-label="Slash commands">
+            {sections.map((section) => (
+              <div key={section.id} className="u451-group" role="group" aria-label={section.label}>
+                <div className="u451-group-hd">{section.label}</div>
+                {section.entries.map(({ item, idx }) => {
+                  const isSelected = idx === safeIdx;
+                  const isDisabled = disabledSet.has(item.id);
+                  const Icon = SLASH_COMMAND_ICONS[item.id];
+                  const showBadge = Boolean(item.instant && !isDisabled) || (isDisabled && item.id === "save");
+                  const badgeLabel = isDisabled && item.id === "save" ? "No reply yet" : item.badge;
+                  return (
+                    <div
+                      key={item.id}
+                      id={`${listboxId}-opt-${idx}`}
+                      role="option"
+                      aria-selected={isSelected}
+                      aria-disabled={isDisabled || undefined}
+                      className={`u451-o u451-slash-o ${isDisabled ? "is-disabled" : ""}`}
+                      onPointerMove={() => {
+                        if (idx !== activeIndex) onHoverIndex(idx);
+                      }}
+                      onClick={() => {
+                        if (!isDisabled) onPick(item);
+                      }}
+                    >
+                      <span className="u451-ico u451-slash-ico" aria-hidden="true">
+                        <Icon size={15} strokeWidth={1.65} />
+                      </span>
+                      <span className="u451-slash-meta">
+                        <span className="u451-slash-head">
+                          <code className="u451-slash-cmd">{item.command}</code>
+                          <span className="u451-slash-title">{item.label}</span>
+                        </span>
+                        <span className="u451-slash-desc">{item.description}</span>
+                      </span>
+                      {showBadge && (
+                        <span className={`u451-rl u451-badge ${item.instant && !isDisabled ? "is-instant" : ""}`}>
+                          {badgeLabel}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="u451-empty" data-testid="slash-empty-state" role="status">
+            <strong>No matching commands{query ? ` for "/${query}"` : ""}</strong>
+            <span>Try <code>/research</code> · <code>/council</code> · <code>/ui</code> · <code>/widget</code> · <code>/recap</code></span>
+          </div>
         )}
-        {items.map((item, idx) => {
-          const isSelected = idx === safeIdx;
-          return (
-            <div
-              key={item.id}
-              id={`${listboxId}-opt-${idx}`}
-              role="option"
-              aria-selected={isSelected}
-              className="u451-o u451-slash-o"
-              onPointerMove={() => {
-                if (idx !== activeIndex) onHoverIndex(idx);
-              }}
-              onClick={() => onPick(item)}
-            >
-              <code className="u451-slash-cmd">{item.command}</code>
-              <span className="u451-slash-meta">
-                <span className="u451-slash-title">{item.label}</span>
-                <span className="u451-slash-desc">{item.description}</span>
-              </span>
-              <span className="u451-rl">{item.badge}</span>
-            </div>
-          );
-        })}
+      </div>
+      <div className="u451-ft" aria-hidden="true">
+        <span><kbd>↑↓</kbd> move</span>
+        <span><kbd>↵</kbd> / <kbd>Tab</kbd> pick</span>
+        <span><kbd>Esc</kbd> close</span>
       </div>
       <p className="u451-live" role="status">
-        {open ? `${items.length} commands` : ""}
+        {open ? (items.length > 0 ? `${items.length} commands` : "No matching commands") : ""}
       </p>
     </div>
+  );
+}
+
+export function LucianSlashChip({
+  command,
+  onRemove,
+}: {
+  command: SlashCommandDef | null;
+  onRemove: () => void;
+}) {
+  if (!command) return null;
+  return (
+    <span
+      className="ux u451-m u451-slash-chip is-pop"
+      data-testid="active-slash-chip"
+      title={command.description}
+    >
+      <code className="u451-slash-chip-cmd">{command.command}</code>
+      <button
+        type="button"
+        className="u451-m-rm"
+        aria-label={`Remove command ${command.command}`}
+        onClick={onRemove}
+      >
+        ×
+      </button>
+    </span>
   );
 }
 
@@ -460,7 +594,7 @@ export function LucianSlashTriggerButton({
       aria-label="Slash commands"
       aria-haspopup="listbox"
       aria-expanded={expanded}
-      title="Slash commands (/ui, /research, /council, /routine, /recap, /prep, /tasks, /draft…)"
+      title="Slash commands (/research, /council, /ui, /widget, /routine, /recap, /prep, /cite, /tasks, /draft, /schedule, /save, /new)"
       disabled={disabled}
       onPointerDown={(e) => e.preventDefault()}
       onMouseDown={(e) => e.preventDefault()}

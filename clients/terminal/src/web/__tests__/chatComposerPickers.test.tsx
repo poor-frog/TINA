@@ -1,5 +1,6 @@
 /** Unit and integration tests for `@` mention catalog/filtering/context grounding,
  *  `/` slash commands, composer file attachments, and inline drawer/sidepanel parity. */
+import { useRef, useState } from "react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react";
 import {
@@ -9,12 +10,15 @@ import {
   filterMentionTargets,
   normalizeSearchText,
   renderHighlighted,
+  type MentionTarget,
 } from "../lucian/LucianMentionPicker";
 import {
+  LucianSlashPopover,
   compileSlashPrompt,
   detectSlashAtStart,
   filterSlashCommands,
 } from "../lucian/LucianSlashPicker";
+import { useChatComposerPickers } from "../lucian/useChatComposerPickers";
 import {
   buildMentionCatalog,
   formatAttachmentsPrompt,
@@ -334,12 +338,14 @@ describe("chatComposerPickers — component integration", () => {
     const slashPop = await screen.findByTestId("lucian-slash-popover");
     expect(slashPop.className).toContain("is-open");
     fireEvent.keyDown(textarea, { key: "Enter" });
-    expect((textarea as HTMLTextAreaElement).value).toBe("/research ");
+    expect(screen.getByTestId("active-slash-chip").textContent).toContain("/research");
+    expect((textarea as HTMLTextAreaElement).value).toBe("");
 
-    fireEvent.change(textarea, { target: { value: "/research So sánh mô hình AI", selectionStart: 27 } });
+    fireEvent.change(textarea, { target: { value: "So sánh mô hình AI", selectionStart: 19 } });
     fireEvent.submit(textarea.closest("form")!);
 
     await waitFor(() => expect(mockStreamChatTurn).toHaveBeenCalledTimes(2));
+    expect(screen.queryByTestId("active-slash-chip")).toBeNull();
     const secondCall = mockStreamChatTurn.mock.calls[1]?.[0] as {
       research?: boolean;
       context?: { include?: { schedule?: boolean } };
@@ -508,7 +514,21 @@ describe("chatComposerPickers — component integration", () => {
     const slashPop = await screen.findByTestId("lucian-slash-popover");
     expect(slashPop.className).toContain("is-open");
     fireEvent.keyDown(textarea, { key: "Enter" });
-    expect(textarea.value).toBe("/research đang gõ tiếng việt");
+    expect(screen.getByTestId("active-slash-chip").textContent).toContain("/research");
+    expect(textarea.value).toBe("đang gõ tiếng việt");
+    fireEvent.click(screen.getByRole("button", { name: "Remove command /research" }));
+    expect(screen.queryByTestId("active-slash-chip")).toBeNull();
+    expect(textarea.value).toBe("đang gõ tiếng việt");
+
+    // Re-pin `/research` and clear it via Backspace at caret (0, 0)
+    fireEvent.change(textarea, { target: { value: "", selectionStart: 0 } });
+    fireEvent.click(slashBtn);
+    await screen.findByTestId("lucian-slash-popover");
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(screen.getByTestId("active-slash-chip").textContent).toContain("/research");
+    textarea.setSelectionRange(0, 0);
+    fireEvent.keyDown(textarea, { key: "Backspace" });
+    expect(screen.queryByTestId("active-slash-chip")).toBeNull();
 
     // 3. Picking `@Today` avoids duplicate `Schedule: today` chip, and Backspace clears schedule state
     fireEvent.change(textarea, { target: { value: "@lich:", selectionStart: 6 } });
@@ -656,7 +676,7 @@ describe("chatComposerPickers — component integration", () => {
         onPick={() => undefined}
       />,
     );
-    const pop = screen.getByTestId("lucian-mention-popover");
+    const pop = screen.getByTestId("lucian-mention-scroll");
     Object.defineProperty(pop, "clientHeight", { value: 160, configurable: true });
     pop.scrollTop = 0;
 
@@ -672,6 +692,130 @@ describe("chatComposerPickers — component integration", () => {
       />,
     );
     expect(pop.scrollTop).toBeGreaterThan(0);
+  });
+
+  it("renders Package C upgrades: mention empty state + filter pills + Lucide icons, grouped slash commands + disabled /save, and safe chip removal", () => {
+    const onFilterKind = vi.fn();
+    const { rerender: rerenderMention, unmount: unmountMention } = render(
+      <LucianMentionPopover
+        open
+        listboxId="m-pkgc"
+        query="zzz"
+        items={[]}
+        activeIndex={0}
+        onHoverIndex={() => undefined}
+        onPick={() => undefined}
+        onFilterKind={onFilterKind}
+      />,
+    );
+    expect(screen.getByTestId("lucian-mention-popover").className).toContain("is-open");
+    expect(screen.getByTestId("mention-empty-state").textContent).toContain("No matching items");
+    fireEvent.click(screen.getByRole("button", { name: "Page" }));
+    expect(onFilterKind).toHaveBeenCalledWith("page:");
+
+    rerenderMention(
+      <LucianMentionPopover
+        open
+        listboxId="m-pkgc"
+        query="page:plan"
+        items={[
+          {
+            id: "doc-1",
+            kind: "page",
+            label: "Plan",
+            role: "Page",
+            docPath: "kg/notes/q4/plan.md",
+            gradientA: "#111",
+            gradientB: "#222",
+          },
+        ]}
+        activeIndex={0}
+        onHoverIndex={() => undefined}
+        onPick={() => undefined}
+        onFilterKind={onFilterKind}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Page" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText("…/q4/plan.md")).toBeTruthy();
+    expect(document.querySelector(".u451-ico svg")).toBeTruthy();
+    unmountMention();
+
+    // Slash popover: groups, Runs now badge, disabled /save, and empty state
+    const onPickSlash = vi.fn();
+    const saveCmd = filterSlashCommands("save")[0];
+    const allCmds = filterSlashCommands("");
+    const { rerender: rerenderSlash, unmount: unmountSlash } = render(
+      <LucianSlashPopover
+        open
+        listboxId="s-pkgc"
+        query=""
+        items={allCmds}
+        activeIndex={0}
+        disabledIds={["save"]}
+        onHoverIndex={() => undefined}
+        onPick={onPickSlash}
+      />,
+    );
+    expect(screen.getByText("Create & Run")).toBeTruthy();
+    expect(screen.getByText("Quick Actions")).toBeTruthy();
+    expect(screen.getAllByText("Runs now").length).toBeGreaterThanOrEqual(1);
+    const saveOption = screen.getByRole("option", { name: /\/save/i });
+    expect(saveOption.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(saveOption);
+    expect(onPickSlash).not.toHaveBeenCalled();
+
+    rerenderSlash(
+      <LucianSlashPopover
+        open
+        listboxId="s-pkgc"
+        query="nope"
+        items={[]}
+        activeIndex={0}
+        onHoverIndex={() => undefined}
+        onPick={onPickSlash}
+      />,
+    );
+    expect(screen.getByTestId("lucian-slash-popover").className).toContain("is-open");
+    expect(screen.getByTestId("slash-empty-state").textContent).toContain("No matching commands");
+    expect(saveCmd?.id).toBe("save");
+    unmountSlash();
+  });
+
+  it("removes mention chips strictly at token boundaries without stripping longer prefixes and cleans cancelled slash prefix", () => {
+    const q4 = { id: "m-1", kind: "page" as const, label: "Q4", role: "Page", gradientA: "#111", gradientB: "#222" };
+    const q4Plan = { id: "m-2", kind: "page" as const, label: "Q4 Plan", role: "Page", gradientA: "#111", gradientB: "#222" };
+    function Harness() {
+      const [val, setVal] = useState("@Q4 @Q4 Plan review");
+      const [targets, setTargets] = useState<MentionTarget[]>([q4, q4Plan]);
+      const ref = useRef<HTMLTextAreaElement>(null);
+      const p = useChatComposerPickers({
+        value: val,
+        setValue: setVal,
+        textareaRef: ref,
+        mentionCatalog: [q4, q4Plan],
+        mentionedTargets: targets,
+        setMentionedTargets: setTargets,
+        onInstantSlash: () => undefined,
+        onSubmit: () => undefined,
+      });
+      return (
+        <div>
+          <textarea ref={ref} value={val} onChange={(e) => setVal(e.target.value)} />
+          <button type="button" onClick={() => p.removeMentionChip("m-1")}>Remove Q4</button>
+          <button type="button" onClick={() => p.triggerSlash()}>Toggle Slash</button>
+        </div>
+      );
+    }
+    render(<Harness />);
+    const ta = screen.getByRole("textbox") as HTMLTextAreaElement;
+    fireEvent.click(screen.getByRole("button", { name: "Remove Q4" }));
+    expect(ta.value).toBe("@Q4 Plan review");
+
+    // Clicking / button twice with existing text leaves draft untouched
+    fireEvent.click(screen.getByRole("button", { name: "Toggle Slash" }));
+    expect(ta.value).toBe("/ @Q4 Plan review");
+    fireEvent.click(screen.getByRole("button", { name: "Toggle Slash" }));
+    expect(ta.value).toBe("@Q4 Plan review");
   });
 
   it("renders Markdown links with escaped parentheses without crashing", () => {

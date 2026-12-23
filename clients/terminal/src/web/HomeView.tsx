@@ -6,7 +6,7 @@ import { MeetingPlatformIcon, resolvePlatformVisual } from "./MeetingPlatformIco
 import { buildMentionCatalog } from "./chatComposerUtils";
 import { LucianMentionChips, LucianMentionPopover, LucianMentionTriggerButton, type MentionTarget } from "./lucian/LucianMentionPicker";
 import { LucianPromptAction, LucianPromptBox } from "./lucian/LucianPromptBox";
-import { compileSlashPrompt, LucianSlashPopover, LucianSlashTriggerButton, type SlashCommandId } from "./lucian/LucianSlashPicker";
+import { compileSlashPrompt, LucianSlashChip, LucianSlashPopover, LucianSlashTriggerButton, type SlashCommandId } from "./lucian/LucianSlashPicker";
 import { LucianVoiceInputButton } from "./lucian/LucianVoiceInputButton";
 import { LucianSlidingTabs } from "./lucian/LucianSlidingTabs";
 import { LucianSkeletonList } from "./lucian/LucianSkeletonCard";
@@ -797,13 +797,13 @@ export function HomeView({
               <LucianPromptBox
                 className="tina-web-composer"
                 busy={false}
-                data-filled={Boolean(draft.trim())}
+                data-filled={Boolean(draft.trim() || pickers.activeSlash)}
                 aria-label="Ask Tina"
                 onSubmit={(event) => {
                   event.preventDefault();
                   const flushed = flushTyping();
                   if (dictRef.current) return;
-                  const text = (flushed ?? draft).trim();
+                  const text = pickers.composeSlashPrompt((flushed ?? draft).trim());
                   if (text === "@" || text === "/") {
                     setPromptError(text === "@" ? "Choose a source or finish typing your question." : "Choose a command or type a question.");
                     return;
@@ -821,21 +821,24 @@ export function HomeView({
                   setMentionedTargets([]);
                   setPromptError(null);
                   pickers.closePickers();
+                  pickers.clearActiveSlash();
                 }}
               >
                 <LucianMentionPopover
                   open={pickers.mentionOpen} listboxId={pickers.mentionListboxId}
                   query={pickers.mentionMatch?.query ?? ""} items={pickers.filteredMentions}
                   activeIndex={pickers.mentionActiveIdx} onHoverIndex={pickers.setMentionActiveIdx}
-                  onPick={pickers.pickMention}
+                  onPick={pickers.pickMention} onFilterKind={pickers.setMentionFilterPrefix}
                 />
                 <LucianSlashPopover
-                  open={pickers.slashOpen} listboxId={pickers.slashListboxId} items={pickers.filteredSlashCommands}
+                  open={pickers.slashOpen} listboxId={pickers.slashListboxId}
+                  query={pickers.slashMatch?.query ?? ""} items={pickers.filteredSlashCommands}
                   activeIndex={pickers.slashActiveIdx} onHoverIndex={pickers.setSlashActiveIdx}
                   onPick={pickers.pickSlashCommand}
                 />
-                {mentionedTargets.length > 0 && (
-                  <div className="tina-web-composer-mentions" inert={micBusy}>
+                {(pickers.activeSlash || mentionedTargets.length > 0) && (
+                  <div className="ux u451-chips-row tina-web-composer-mentions" inert={micBusy}>
+                    <LucianSlashChip command={pickers.activeSlash} onRemove={pickers.clearActiveSlash} />
                     <LucianMentionChips mentions={mentionedTargets} onRemove={pickers.removeMentionChip} />
                   </div>
                 )}
@@ -868,7 +871,10 @@ export function HomeView({
                     }}
                     onBlur={pickers.handleBlur}
                     onKeyDown={micBusy ? undefined : pickers.handleKeyDown}
-                    placeholder={showRotatingPlaceholder ? "" : "Ask about your meetings…"}
+                    placeholder={
+                      pickers.activeSlash?.placeholder ??
+                      (showRotatingPlaceholder ? "" : "Ask about your meetings…")
+                    }
                     aria-label="Ask Tina"
                     aria-describedby={[micError && micErrorId, promptError && promptErrorId].filter(Boolean).join(" ") || undefined}
                     aria-invalid={Boolean(promptError) || undefined}

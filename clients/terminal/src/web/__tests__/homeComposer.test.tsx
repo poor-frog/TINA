@@ -75,10 +75,12 @@ it("selects a Home slash command with Enter before sending and preserves incompl
   fireEvent.change(draft, { target: { value: "/rec", selectionStart: 4 } });
   expect(screen.getByRole("option", { name: /recap/i })).toBeTruthy();
   fireEvent.keyDown(draft, { key: "Enter" });
-  expect(draft.value).toBe("/recap ");
+  expect(screen.getByTestId("active-slash-chip").textContent).toContain("/recap");
+  expect(draft.value).toBe("");
   expect(onAskTina).not.toHaveBeenCalled();
   fireEvent.keyDown(draft, { key: "Enter" });
   expect(onAskTina).toHaveBeenCalledWith("/recap");
+  expect(screen.queryByTestId("active-slash-chip")).toBeNull();
 
   fireEvent.click(screen.getByRole("button", { name: "Slash commands" }));
   expect(screen.queryByRole("option", { name: /\/save/i })).toBeNull();
