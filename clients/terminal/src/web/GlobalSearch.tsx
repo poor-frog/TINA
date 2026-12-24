@@ -4,7 +4,8 @@ import { applyTheme, getTheme } from "../app/theme";
 import { LucianCommandPalette, type LucianCommandItem } from "./lucian/LucianCommandPalette";
 import { emitWebToast } from "./lucian/webToast";
 import { friendlyPageTitle } from "./knowledgeFriendly";
-import type { MeetingMock } from "../surfaces/meetingModel";
+import { MeetingPlatformIcon } from "./MeetingPlatformIcon";
+import { meetingPhase, type MeetingMock } from "../surfaces/meetingModel";
 import { searchWorkspaceContent, type WorkspaceSearchHit } from "../surfaces/workspaceApi";
 import type { WebNavView } from "./Sidebar";
 
@@ -105,18 +106,28 @@ export function WebGlobalSearch({
         return `${m.title} ${m.title_custom ?? ""} ${m.native_id ?? ""} ${m.platform}`.toLowerCase().includes(q);
       })
       .slice(0, 8)
-      .map((m) => ({
-        id: `m:${m.id}`,
-        group: "Meetings",
-        label: m.title_custom || m.title,
-        detail: `${m.platform} · ${m.when}`,
-        icon: "video",
-        gradient: "linear-gradient(140deg,#176B5B,#10B981)",
-        run: () => {
-          onOpenMeeting(m.id);
-          onClose();
-        },
-      }));
+      .map((m) => {
+        const phase = meetingPhase(m);
+        return {
+          id: `m:${m.id}`,
+          group: "Meetings",
+          label: m.title_custom || m.title,
+          detail: `${m.platform} · ${m.when}`,
+          icon: "video",
+          iconNode: (
+            <MeetingPlatformIcon
+              platform={m.platform}
+              phase={phase}
+              size={30}
+              live={phase === "live"}
+            />
+          ),
+          run: () => {
+            onOpenMeeting(m.id);
+            onClose();
+          },
+        };
+      });
 
     const rawActions: LucianCommandItem[] = [
       {

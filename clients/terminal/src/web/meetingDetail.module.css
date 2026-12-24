@@ -3721,7 +3721,6 @@
 .transcriptDraftBadge {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1);
   padding: 0 var(--space-2);
   border-radius: 999px;
   border: var(--mt-hairline) solid color-mix(in srgb, var(--mt-accent-line) 85%, transparent);
@@ -3730,31 +3729,6 @@
   font-size: 11.5px;
   font-weight: 500;
   line-height: 1.5;
-}
-
-.transcriptDraftDot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--mt-mint);
-  animation: transcriptDraftPulse 1.4s ease-in-out infinite;
-}
-
-@keyframes transcriptDraftPulse {
-  0%, 100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.35;
-    transform: scale(0.75);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .transcriptDraftDot {
-    animation: none;
-  }
 }
 
 .transcriptTime {
@@ -4091,6 +4065,21 @@
   border-radius: var(--mt-r);
   border: var(--mt-hairline) solid var(--mt-line-soft);
   background: var(--mt-surface);
+  transition: border-color 180ms ease;
+}
+
+.voiceOrbStrip[data-tone="active"] {
+  border-color: color-mix(in srgb, var(--mt-mint) 24%, var(--mt-line-soft));
+}
+
+.voiceOrbStrip[data-tone="error"] {
+  border-color: color-mix(in srgb, var(--tw-danger) 40%, var(--mt-line-soft));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .voiceOrbStrip {
+    transition: none;
+  }
 }
 
 .scrubberTooltip {

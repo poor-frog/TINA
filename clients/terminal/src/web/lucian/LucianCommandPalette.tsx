@@ -1,6 +1,6 @@
 "use client";
 // Lucian UX/UI Prompt #046 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#046
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { WebIcon, type WebIconName } from "../Icons";
 import "./lucian-046.css";
 
@@ -10,6 +10,8 @@ export interface LucianCommandItem {
   label: string;
   detail: string;
   icon: WebIconName;
+  /** Optional custom visual replacing the icon tile (e.g. meeting platform brand logo). */
+  iconNode?: ReactNode;
   gradient?: string;
   shortcut?: string;
   run: () => void;
@@ -173,13 +175,17 @@ export function LucianCommandPalette({
                     }}
                     onClick={() => executeItem(idx)}
                   >
-                    <span
-                      className={`u046-ic ${item.gradient ? "" : "plain"}`}
-                      style={item.gradient ? ({ "--c": item.gradient } as React.CSSProperties) : undefined}
-                      aria-hidden="true"
-                    >
-                      <WebIcon name={item.icon} size={15} />
-                    </span>
+                    {item.iconNode ? (
+                      item.iconNode
+                    ) : (
+                      <span
+                        className={`u046-ic ${item.gradient ? "" : "plain"}`}
+                        style={item.gradient ? ({ "--c": item.gradient } as React.CSSProperties) : undefined}
+                        aria-hidden="true"
+                      >
+                        <WebIcon name={item.icon} size={15} />
+                      </span>
+                    )}
                     <span className="u046-copy">
                       <span className="u046-title">{renderMatch(item.label, query)}</span>
                       <span className="u046-detail">{item.detail}</span>
