@@ -319,7 +319,7 @@ export function WebSidebar({
           aria-label="Workspace account"
           title={isCollapsed ? user.email || user.name : user.email || user.name}
         >
-          <WebAvatar name={user.name} image={user.image} size={24} />
+          <WebAvatar name={user.name} image={user.image} size={22} />
           <span className="u417-lb tina-web-user-name" aria-hidden={isCollapsed || undefined}>
             {user.firstName}
           </span>

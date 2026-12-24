@@ -323,4 +323,32 @@ describe("ui-kit/Select", () => {
     expect(onValueChange).toHaveBeenCalledWith("eu");
     expect(trigger.textContent).toContain("Europe");
   });
+
+  it("renders optional leading adornment inside the trigger without affecting aria-label", () => {
+    const onValueChange = vi.fn();
+    render(
+      <Select
+        ariaLabel="Meeting type preset"
+        size="sm"
+        defaultValue="general"
+        onValueChange={onValueChange}
+        leading={<span>Template:</span>}
+        options={[
+          { value: "general", label: "General", description: "Balanced summary" },
+          { value: "standup", label: "Standup / Sync", description: "Progress & blockers" },
+        ]}
+      />,
+    );
+
+    const trigger = screen.getByRole("combobox", { name: "Meeting type preset" });
+    expect(within(trigger).getByText("Template:")).toBeTruthy();
+    expect(trigger.textContent).toContain("General");
+
+    openSelect(trigger);
+    const listbox = screen.getByRole("listbox");
+    expect(within(listbox).getByText("Progress & blockers")).toBeTruthy();
+    fireEvent.click(within(listbox).getByRole("option", { name: "Standup / Sync" }));
+    expect(onValueChange).toHaveBeenCalledWith("standup");
+    expect(trigger.textContent).toContain("Standup / Sync");
+  });
 });

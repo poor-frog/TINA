@@ -15,7 +15,6 @@ import {
 } from "react";
 import {
   Check,
-  ChevronDown,
   ChevronsRight,
   ClipboardCopy,
   FileDown,
@@ -39,6 +38,7 @@ import { describeAgentTool } from "./AgentActivitySteps";
 import { WebAvatar, resolveUserAvatarImage } from "./Avatar";
 import { MeetingPlatformIcon } from "./MeetingPlatformIcon";
 import { Markdown } from "../ui-kit/Markdown";
+import { Select, type SelectOption } from "../ui-kit/Select";
 import { computeSpeakerStats, formatTalkDuration } from "./SpeakerTalkTime";
 import { MeetingSmartSearch, type DiscussionSignalSummary } from "./MeetingSmartSearch";
 import { buildSmartFilterMatches, buildSmartTopics, isRealChapterTitle, SMART_FILTER_LABELS, type SmartFilter } from "./meetingSmartFilters";
@@ -769,6 +769,20 @@ export function mergeMeetingTranscriptLines(
   if (merged.length > 0) return merged;
   return fallbackLines;
 }
+
+const TRANSCRIPT_LANGUAGE_OPTIONS: ReadonlyArray<SelectOption> = [
+  { value: "bilingual", label: "Bilingual (VI / EN)" },
+  { value: "vi", label: "Vietnamese" },
+  { value: "en", label: "English" },
+];
+
+const MEETING_TYPE_SELECT_OPTIONS: ReadonlyArray<SelectOption> = MEETING_TYPE_PRESETS.map(
+  (preset) => ({
+    value: preset.id,
+    label: preset.label,
+    description: preset.hint,
+  }),
+);
 
 export function MeetingDetailView({
   meetingId,
@@ -2652,8 +2666,6 @@ export function MeetingDetailView({
   const whenText = m ? meetingWhenLabel(m) : "";
   const durationLabel = fallbackDurationSec > 0 ? formatTalkDuration(fallbackDurationSec * 1000) : "";
   const showPlatformChip = hostIsPerson && Boolean(platformLabel);
-  const languageLabel =
-    language === "vi" ? "Vietnamese" : language === "en" ? "English" : "Bilingual (VI / EN)";
   const summaryText =
     summaryOverride && summaryOverride.id === resolvedId ? summaryOverride.text : serverSummaryText;
   const personalNotesText =
@@ -4131,52 +4143,47 @@ export function MeetingDetailView({
                           {durationLabel && <span className={styles.docMetaDuration}>{durationLabel}</span>}
                         </div>
                         <div className={styles.docMetaControls}>
-                          <label className={styles.langSelectWrap}>
-                            <span className={styles.langSelectIcon} aria-hidden="true">
-                              <Languages size={13} strokeWidth={1.65} aria-hidden="true" />
-                            </span>
-                            <span className={styles.langSelectLabel}>Transcript:</span>
-                            <span className={styles.langSelectValue} aria-hidden="true">{languageLabel}</span>
-                            <span className={styles.langSelectChevron} aria-hidden="true">
-                              <ChevronDown size={12} strokeWidth={1.65} aria-hidden="true" />
-                            </span>
-                            <select
-                              aria-label="Transcript language"
-                              className={styles.langSelect}
-                              value={language}
-                              onChange={(e) => updateLanguage(e.currentTarget.value as TranscriptLanguage)}
-                            >
-                              <option value="bilingual">Bilingual (VI / EN)</option>
-                              <option value="vi">Vietnamese</option>
-                              <option value="en">English</option>
-                            </select>
-                          </label>
+                          <Select
+                            ariaLabel="Transcript language"
+                            size="sm"
+                            fieldClassName={styles.metaSelectField}
+                            className={styles.metaSelectTrigger}
+                            contentClassName={styles.metaSelectContent}
+                            value={language}
+                            onValueChange={(next) => updateLanguage(next as TranscriptLanguage)}
+                            options={TRANSCRIPT_LANGUAGE_OPTIONS}
+                            leading={
+                              <>
+                                <span className={styles.langSelectIcon} aria-hidden="true">
+                                  <Languages size={13} strokeWidth={1.65} aria-hidden="true" />
+                                </span>
+                                <span className={styles.langSelectLabel}>Transcript:</span>
+                              </>
+                            }
+                          />
                           {canEditSummary && (
-                            <label
-                              className={`${styles.langSelectWrap} ${savingMeetingType ? styles.langSelectWrapDisabled : ""}`}
-                            >
-                              <span className={`${styles.langSelectIcon} ${styles.langSelectIconAccent}`} aria-hidden="true">
-                                <LayoutTemplate size={13} strokeWidth={1.65} aria-hidden="true" />
-                              </span>
-                              <span className={styles.langSelectLabel}>Template:</span>
-                              <span className={styles.langSelectValue} aria-hidden="true">{activeMeetingTypePreset.label}</span>
-                              <span className={styles.langSelectChevron} aria-hidden="true">
-                                <ChevronDown size={12} strokeWidth={1.65} aria-hidden="true" />
-                              </span>
-                              <select
-                                aria-label="Meeting type preset"
-                                className={styles.langSelect}
-                                value={activeMeetingType}
-                                disabled={savingMeetingType}
-                                onChange={(e) => void updateMeetingType(e.currentTarget.value as MeetingTypePreset)}
-                              >
-                                {MEETING_TYPE_PRESETS.map((preset) => (
-                                  <option key={preset.id} value={preset.id}>
-                                    {preset.label}
-                                  </option>
-                                ))}
-                              </select>
-                            </label>
+                            <Select
+                              ariaLabel="Meeting type preset"
+                              size="sm"
+                              fieldClassName={styles.metaSelectField}
+                              className={styles.metaSelectTrigger}
+                              contentClassName={styles.metaSelectContentWide}
+                              value={activeMeetingType}
+                              disabled={savingMeetingType}
+                              onValueChange={(next) => void updateMeetingType(next as MeetingTypePreset)}
+                              options={MEETING_TYPE_SELECT_OPTIONS}
+                              leading={
+                                <>
+                                  <span
+                                    className={`${styles.langSelectIcon} ${styles.langSelectIconAccent}`}
+                                    aria-hidden="true"
+                                  >
+                                    <LayoutTemplate size={13} strokeWidth={1.65} aria-hidden="true" />
+                                  </span>
+                                  <span className={styles.langSelectLabel}>Template:</span>
+                                </>
+                              }
+                            />
                           )}
                         </div>
                       </div>

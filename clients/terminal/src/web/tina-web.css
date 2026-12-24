@@ -606,7 +606,7 @@
   min-width: 0;
   height: 36px;
   margin: 0;
-  padding: 0 36px 0 10px;
+  padding: 0 36px 0 9.5px;
   border-radius: 9px;
   color: var(--tw-text);
   font-family: var(--tw-font-display);
@@ -645,14 +645,7 @@
 }
 
 .tina-web-sidebar.collapsed .tina-web-brand-btn {
-  padding: 0;
-  gap: 0;
-  justify-content: center;
-}
-
-.tina-web-sidebar.collapsed .tina-web-brand-btn .u417-lb {
-  width: 0;
-  flex: 0 0 0;
+  padding-right: 0;
 }
 
 .tina-web-user-btn {
@@ -661,9 +654,9 @@
   gap: 9px;
   width: 100%;
   min-width: 0;
-  height: 38px;
+  height: 36px;
   margin: 0;
-  padding: 0 10px 0 9px;
+  padding: 0 10px 0 9.5px;
   border-radius: 9px;
   color: var(--tw-text-2);
   font-size: 13px;
@@ -695,14 +688,7 @@
 }
 
 .tina-web-sidebar.collapsed .tina-web-user-btn {
-  padding: 0;
-  gap: 0;
-  justify-content: center;
-}
-
-.tina-web-sidebar.collapsed .tina-web-user-btn .u417-lb {
-  width: 0;
-  flex: 0 0 0;
+  padding-right: 0;
 }
 
 .tina-web-collapse-btn {
@@ -805,7 +791,7 @@
   width: 100%;
   height: 34px;
   margin-top: 12px;
-  padding: 0 10px 0 12.5px;
+  padding: 0 10px 0 13px;
   border-radius: 9px;
   border: 1px solid rgba(255, 255, 255, 0.06);
   background: rgba(255, 255, 255, 0.045);
@@ -1626,54 +1612,32 @@
   user-select: none;
 }
 
-.tina-web-platform-badge[data-platform="google_meet"] {
+.tina-web-platform-badge[data-platform="google_meet"],
+.tina-web-platform-badge[data-platform="zoom"],
+.tina-web-platform-badge[data-platform="teams"],
+.tina-web-platform-badge[data-platform="jitsi"],
+.tina-web-platform-badge[data-platform="discord"] {
   background: transparent;
   border-color: transparent;
   box-shadow: none;
 }
 
-.tina-web-platform-badge[data-platform="zoom"] {
-  background: rgba(45, 140, 255, 0.14);
-  border-color: rgba(77, 163, 255, 0.28);
-}
-
-.tina-web-platform-badge[data-platform="teams"] {
-  background: rgba(123, 131, 235, 0.15);
-  border-color: rgba(139, 146, 240, 0.3);
-}
-
-.tina-web-platform-badge[data-platform="jitsi"] {
-  background: rgba(29, 118, 186, 0.16);
-  border-color: rgba(74, 165, 224, 0.3);
-}
-
-.tina-web-platform-badge[data-platform="discord"] {
-  background: #5865f2;
-  border-color: rgba(164, 172, 255, 0.42);
+.tina-web-platform-badge[data-platform="jitsi"] img {
+  filter: brightness(0) invert(1) opacity(0.88);
 }
 
 .tina-web-meeting-card:hover .tina-web-platform-badge[data-platform="google_meet"],
-.tina-web-feed-row:hover .tina-web-platform-badge[data-platform="google_meet"] {
+.tina-web-feed-row:hover .tina-web-platform-badge[data-platform="google_meet"],
+.tina-web-meeting-card:hover .tina-web-platform-badge[data-platform="zoom"],
+.tina-web-feed-row:hover .tina-web-platform-badge[data-platform="zoom"],
+.tina-web-meeting-card:hover .tina-web-platform-badge[data-platform="teams"],
+.tina-web-feed-row:hover .tina-web-platform-badge[data-platform="teams"],
+.tina-web-meeting-card:hover .tina-web-platform-badge[data-platform="jitsi"],
+.tina-web-feed-row:hover .tina-web-platform-badge[data-platform="jitsi"],
+.tina-web-meeting-card:hover .tina-web-platform-badge[data-platform="discord"],
+.tina-web-feed-row:hover .tina-web-platform-badge[data-platform="discord"] {
   background: transparent;
   border-color: transparent;
-}
-
-.tina-web-meeting-card:hover .tina-web-platform-badge[data-platform="zoom"],
-.tina-web-feed-row:hover .tina-web-platform-badge[data-platform="zoom"] {
-  background: rgba(45, 140, 255, 0.2);
-  border-color: rgba(77, 163, 255, 0.4);
-}
-
-.tina-web-meeting-card:hover .tina-web-platform-badge[data-platform="teams"],
-.tina-web-feed-row:hover .tina-web-platform-badge[data-platform="teams"] {
-  background: rgba(123, 131, 235, 0.22);
-  border-color: rgba(139, 146, 240, 0.44);
-}
-
-.tina-web-meeting-card:hover .tina-web-platform-badge[data-platform="jitsi"],
-.tina-web-feed-row:hover .tina-web-platform-badge[data-platform="jitsi"] {
-  background: rgba(29, 118, 186, 0.22);
-  border-color: rgba(74, 165, 224, 0.44);
 }
 
 .tina-web-platform-live-dot {
@@ -4839,54 +4803,32 @@ html[data-theme="light"] .tina-web .tina-web-platform-badge {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72);
 }
 
-html[data-theme="light"] .tina-web .tina-web-platform-badge[data-platform="google_meet"] {
+html[data-theme="light"] .tina-web .tina-web-platform-badge[data-platform="google_meet"],
+html[data-theme="light"] .tina-web .tina-web-platform-badge[data-platform="zoom"],
+html[data-theme="light"] .tina-web .tina-web-platform-badge[data-platform="teams"],
+html[data-theme="light"] .tina-web .tina-web-platform-badge[data-platform="jitsi"],
+html[data-theme="light"] .tina-web .tina-web-platform-badge[data-platform="discord"] {
   background: transparent;
   border-color: transparent;
   box-shadow: none;
 }
 
-html[data-theme="light"] .tina-web .tina-web-platform-badge[data-platform="zoom"] {
-  background: rgba(45, 140, 255, 0.1);
-  border-color: rgba(45, 140, 255, 0.24);
-}
-
-html[data-theme="light"] .tina-web .tina-web-platform-badge[data-platform="teams"] {
-  background: rgba(98, 100, 167, 0.11);
-  border-color: rgba(98, 100, 167, 0.25);
-}
-
-html[data-theme="light"] .tina-web .tina-web-platform-badge[data-platform="jitsi"] {
-  background: rgba(29, 118, 186, 0.1);
-  border-color: rgba(29, 118, 186, 0.24);
-}
-
-html[data-theme="light"] .tina-web .tina-web-platform-badge[data-platform="discord"] {
-  background: #5865f2;
-  border-color: rgba(88, 101, 242, 0.45);
+html[data-theme="light"] .tina-web .tina-web-platform-badge[data-platform="jitsi"] img {
+  filter: brightness(0) opacity(0.62);
 }
 
 html[data-theme="light"] .tina-web .tina-web-meeting-card:hover .tina-web-platform-badge[data-platform="google_meet"],
-html[data-theme="light"] .tina-web .tina-web-feed-row:hover .tina-web-platform-badge[data-platform="google_meet"] {
+html[data-theme="light"] .tina-web .tina-web-feed-row:hover .tina-web-platform-badge[data-platform="google_meet"],
+html[data-theme="light"] .tina-web .tina-web-meeting-card:hover .tina-web-platform-badge[data-platform="zoom"],
+html[data-theme="light"] .tina-web .tina-web-feed-row:hover .tina-web-platform-badge[data-platform="zoom"],
+html[data-theme="light"] .tina-web .tina-web-meeting-card:hover .tina-web-platform-badge[data-platform="teams"],
+html[data-theme="light"] .tina-web .tina-web-feed-row:hover .tina-web-platform-badge[data-platform="teams"],
+html[data-theme="light"] .tina-web .tina-web-meeting-card:hover .tina-web-platform-badge[data-platform="jitsi"],
+html[data-theme="light"] .tina-web .tina-web-feed-row:hover .tina-web-platform-badge[data-platform="jitsi"],
+html[data-theme="light"] .tina-web .tina-web-meeting-card:hover .tina-web-platform-badge[data-platform="discord"],
+html[data-theme="light"] .tina-web .tina-web-feed-row:hover .tina-web-platform-badge[data-platform="discord"] {
   background: transparent;
   border-color: transparent;
-}
-
-html[data-theme="light"] .tina-web .tina-web-meeting-card:hover .tina-web-platform-badge[data-platform="zoom"],
-html[data-theme="light"] .tina-web .tina-web-feed-row:hover .tina-web-platform-badge[data-platform="zoom"] {
-  background: rgba(45, 140, 255, 0.15);
-  border-color: rgba(45, 140, 255, 0.36);
-}
-
-html[data-theme="light"] .tina-web .tina-web-meeting-card:hover .tina-web-platform-badge[data-platform="teams"],
-html[data-theme="light"] .tina-web .tina-web-feed-row:hover .tina-web-platform-badge[data-platform="teams"] {
-  background: rgba(98, 100, 167, 0.16);
-  border-color: rgba(98, 100, 167, 0.38);
-}
-
-html[data-theme="light"] .tina-web .tina-web-meeting-card:hover .tina-web-platform-badge[data-platform="jitsi"],
-html[data-theme="light"] .tina-web .tina-web-feed-row:hover .tina-web-platform-badge[data-platform="jitsi"] {
-  background: rgba(29, 118, 186, 0.15);
-  border-color: rgba(29, 118, 186, 0.36);
 }
 
 html[data-theme="light"] .tina-web .tina-web-platform-live-dot {

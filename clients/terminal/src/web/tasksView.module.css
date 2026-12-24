@@ -50,6 +50,51 @@
   gap: 8px;
 }
 
+.tinaAiDraftBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 12px 0 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--tw-teal) 28%, transparent);
+  background: color-mix(in srgb, var(--tw-teal) 14%, transparent);
+  color: var(--tw-mint-bright, #b5e8d1);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 560;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.tinaAiDraftBtn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--tw-teal) 22%, transparent);
+  border-color: color-mix(in srgb, var(--tw-teal) 44%, transparent);
+}
+
+.tinaAiDraftBtn:focus-visible {
+  outline: 2px solid var(--tw-teal);
+  outline-offset: 2px;
+}
+
+.tinaAiDraftBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.tinaAiAvatar {
+  flex: none;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tinaAiDraftBtn {
+    transition: none;
+  }
+}
+
 .subToolbar {
   display: flex;
   flex-wrap: wrap;

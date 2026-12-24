@@ -3,7 +3,7 @@
  *  2. Explicit `Template:` label and inline 1-click regenerate nudge after switching template
  *  3. Inline `<h1>` click-to-rename (preserving heading accessible name) + Export full notes (Copy / Download .md) */
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, cleanup, within } from "@testing-library/react";
 
 const mockRefreshMeetings = vi.fn();
 const mockReadAllLiveMeetingState = vi.fn();
@@ -324,9 +324,10 @@ describe("Center Pane UX Polish — Items 1, 2, 3", () => {
       fireEvent.click(screen.getByRole("button", { name: "Save summary" }));
       await waitFor(() => expect(screen.getByText(/Manually refined brief/i)).toBeTruthy());
 
-      fireEvent.change(screen.getByRole("combobox", { name: "Meeting type preset" }), {
-        target: { value: "tech_review" },
-      });
+      const presetTrigger = screen.getByRole("combobox", { name: "Meeting type preset" });
+      fireEvent.pointerDown(presetTrigger, { button: 0, ctrlKey: false, pointerType: "mouse" });
+      fireEvent.click(presetTrigger);
+      fireEvent.click(within(screen.getByRole("listbox")).getByRole("option", { name: "Tech Review" }));
       const nudgeBtn = await screen.findByRole("button", { name: "Regenerate with Tech Review" });
       fireEvent.click(nudgeBtn);
 

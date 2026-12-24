@@ -17,6 +17,7 @@ import { emitWebToast } from "./lucian/webToast";
 import { patchFrontmatterField } from "./knowledgeFriendly";
 import { Markdown } from "../ui-kit/Markdown";
 import { Select, type SelectOption, type SelectOptionGroup } from "../ui-kit/Select";
+import { TinaPetAvatar } from "../ui-kit/TinaPetAvatar";
 import {
   deleteWorkspaceDocument,
   listSharedMemberships,
@@ -1223,7 +1224,7 @@ export function TasksView({
             </button>
             <button
               type="button"
-              className="tina-web-btn-ghost"
+              className={styles.tinaAiDraftBtn}
               disabled={!canCreateInScope}
               onClick={() => onAskTina(
                 `Draft action items from my latest meeting for ${draftPromptTarget}. ` +
@@ -1232,7 +1233,13 @@ export function TasksView({
                 "Only include an assignee or due date if the meeting states it. Report the workspace and path returned by the write operation.",
               )}
             >
-              <WebIcon name="tinaAsk" size={15} />
+              <TinaPetAvatar
+                size={18}
+                state="idle"
+                animated={false}
+                interactive={false}
+                className={styles.tinaAiAvatar}
+              />
               <span>Draft tasks with Tina</span>
             </button>
           </div>

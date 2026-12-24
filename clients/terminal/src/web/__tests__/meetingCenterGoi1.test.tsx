@@ -190,17 +190,21 @@ describe("Meeting Center Pane Gói 1 fixes", () => {
     expect(screen.queryByRole("button", { name: /Live State|Meeting snapshot/i })).toBeNull();
     expect(screen.queryByText("Loading…")).toBeNull();
 
-    // #10: Notes header shows explicit "Transcript:" label and persists language selection
+    // #10: Notes header shows explicit "Transcript:" label inside ui-kit/Select and persists language selection
     expect(screen.getByText("Transcript:")).toBeTruthy();
-    const langSelect = screen.getByRole("combobox", { name: "Transcript language" }) as HTMLSelectElement;
-    expect(langSelect.value).toBe("bilingual");
-    fireEvent.change(langSelect, { target: { value: "vi" } });
+    const langSelect = screen.getByRole("combobox", { name: "Transcript language" });
+    expect(langSelect.textContent).toContain("Bilingual (VI / EN)");
+    fireEvent.pointerDown(langSelect, { button: 0, ctrlKey: false, pointerType: "mouse" });
+    fireEvent.click(langSelect);
+    fireEvent.click(within(screen.getByRole("listbox")).getByRole("option", { name: "Vietnamese" }));
     expect(window.localStorage.getItem("tina.web.transcriptLanguage")).toBe("vi");
 
-    // #1 & #2: Change preset to Tech Review, then click Regenerate -> calls real backend recap endpoint
+    // #1 & #2: Change preset to Tech Review via ui-kit/Select, then click Regenerate -> calls real backend recap endpoint
     const presetSelect = screen.getByRole("combobox", { name: "Meeting type preset" });
-    fireEvent.change(presetSelect, { target: { value: "tech_review" } });
-    await waitFor(() => expect((presetSelect as HTMLSelectElement).value).toBe("tech_review"));
+    fireEvent.pointerDown(presetSelect, { button: 0, ctrlKey: false, pointerType: "mouse" });
+    fireEvent.click(presetSelect);
+    fireEvent.click(within(screen.getByRole("listbox")).getByRole("option", { name: "Tech Review" }));
+    await waitFor(() => expect(presetSelect.textContent).toContain("Tech Review"));
 
     fireEvent.click(screen.getByRole("button", { name: /^Regenerate$/i }));
     await waitFor(() => expect(recapCalls).toHaveLength(1));

@@ -102,6 +102,13 @@
   cursor: not-allowed;
 }
 
+.leading {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+}
+
 .valueText {
   display: grid;
   flex: 1;

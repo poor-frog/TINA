@@ -10,6 +10,7 @@ import {
   useRef,
   useState,
   type ComponentPropsWithoutRef,
+  type ReactNode,
 } from "react";
 import * as SelectPrimitive from "@radix-ui/react-select";
 import { AnimatePresence, motion, useReducedMotion, type Variants } from "motion/react";
@@ -90,6 +91,8 @@ export interface SelectProps
   label?: string;
   /** Accessible label for compact/toolbar triggers rendered without a visible label. */
   ariaLabel?: string;
+  /** Optional leading adornment (icon and/or inline prefix label) rendered inside the trigger before the selected value. */
+  leading?: ReactNode;
   /** Helper copy below the trigger, linked through `aria-describedby`. */
   description?: string;
   /** Shown when no option matches the current value. */
@@ -120,6 +123,7 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(function Select
   {
     label,
     ariaLabel,
+    leading,
     description,
     placeholder = "Select an option",
     options = [],
@@ -305,6 +309,7 @@ export const Select = forwardRef<HTMLButtonElement, SelectProps>(function Select
           <span className={styles.srOnly}>
             <SelectPrimitive.Value placeholder={placeholder} />
           </span>
+          {leading && <span className={styles.leading}>{leading}</span>}
           <span className={styles.valueText} aria-hidden="true">
             <AnimatePresence initial={false} custom={direction}>
               <motion.span
