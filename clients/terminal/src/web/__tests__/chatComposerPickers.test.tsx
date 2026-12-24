@@ -15,6 +15,7 @@ import {
 import {
   LucianSlashPopover,
   compileSlashPrompt,
+  parseSessionTitle,
   detectSlashAtStart,
   filterSlashCommands,
 } from "../lucian/LucianSlashPicker";
@@ -248,6 +249,48 @@ describe("chatComposerPickers — pure @ mention & / slash logic", () => {
 
     expect(compileSlashPrompt("/schedule", { tz: "UTC" })).toEqual({ kind: "instant", commandId: "schedule" });
     expect(compileSlashPrompt("/save", { tz: "UTC" })).toEqual({ kind: "instant", commandId: "save" });
+
+    // parseSessionTitle turns truncated/full skill wirePrompts & literal slash prompts into clean titles + kind
+    expect(parseSessionTitle("If the `meeting-recap` skill is available, activate it firs…")).toEqual({
+      kind: "recap",
+      title: "Meeting recap",
+    });
+    expect(
+      parseSessionTitle(
+        'If the `meeting-recap` skill is available, activate it first. Summarize the meeting "Weekly TINA Review" in a clear structure. Additional focus: decisions only',
+      ),
+    ).toEqual({
+      kind: "recap",
+      title: "Recap · Weekly TINA Review",
+    });
+    expect(parseSessionTitle("If the `meeting-prep` skill is available, activate it first. Prepare a Pre-meeting Brief for the meeting \"Sprint Planning\"")).toEqual({
+      kind: "prep",
+      title: "Brief · Sprint Planning",
+    });
+    expect(parseSessionTitle("If the `meeting-coach` skill is available, activate it firs…")).toEqual({
+      kind: "coach",
+      title: "Communication coaching",
+    });
+    expect(parseSessionTitle("If the `meeting-clip` skill is available, activate it firs…")).toEqual({
+      kind: "clip",
+      title: "Meeting highlights",
+    });
+    expect(parseSessionTitle("If the `meeting-follow-up` skill is available and the draft i…")).toEqual({
+      kind: "draft",
+      title: "Follow-up draft",
+    });
+    expect(parseSessionTitle('Create a scheduled routine from this user request: "Daily standup digest"')).toEqual({
+      kind: "routine",
+      title: "Daily standup digest",
+    });
+    expect(parseSessionTitle("/research RAG benchmark comparison")).toEqual({
+      kind: "research",
+      title: "RAG benchmark comparison",
+    });
+    expect(parseSessionTitle("Regular question about roadmap")).toEqual({
+      kind: null,
+      title: "Regular question about roadmap",
+    });
     expect(compileSlashPrompt("/new", { tz: "UTC" })).toEqual({ kind: "instant", commandId: "new" });
   });
 });

@@ -506,6 +506,127 @@ export function compileSlashPrompt(
   return { kind: "prompt", wirePrompt: trimmed, displayPrompt: trimmed, research: false };
 }
 
+export type SessionTitleKind =
+  | "recap"
+  | "coach"
+  | "clip"
+  | "prep"
+  | "draft"
+  | "tasks"
+  | "research"
+  | "council"
+  | "ui"
+  | "widget"
+  | "routine";
+
+export interface ParsedSessionTitle {
+  kind: SessionTitleKind | null;
+  title: string;
+}
+
+const SLASH_TITLE_DEFAULTS: Record<SessionTitleKind, { prefix: string; fallback: string }> = {
+  recap: { prefix: "Recap", fallback: "Meeting recap" },
+  coach: { prefix: "Coach", fallback: "Communication coaching" },
+  clip: { prefix: "Highlights", fallback: "Meeting highlights" },
+  prep: { prefix: "Brief", fallback: "Pre-meeting brief" },
+  draft: { prefix: "Draft", fallback: "Follow-up draft" },
+  tasks: { prefix: "Tasks", fallback: "Action items" },
+  research: { prefix: "Research", fallback: "Research" },
+  council: { prefix: "Council", fallback: "Council review" },
+  ui: { prefix: "UI", fallback: "Interactive UI" },
+  widget: { prefix: "Widget", fallback: "Mini-app widget" },
+  routine: { prefix: "Routine", fallback: "New routine" },
+};
+
+const SLASH_CMD_TO_KIND: Record<string, SessionTitleKind> = {
+  recap: "recap",
+  summary: "recap",
+  coach: "coach",
+  clip: "clip",
+  highlights: "clip",
+  prep: "prep",
+  brief: "prep",
+  draft: "draft",
+  tasks: "tasks",
+  actions: "tasks",
+  research: "research",
+  council: "council",
+  ui: "ui",
+  widget: "widget",
+  routine: "routine",
+};
+
+const SKILL_PROMPT_TO_KIND: Array<{ test: RegExp; kind: SessionTitleKind }> = [
+  { test: /^If the `meeting-recap` skill is available/i, kind: "recap" },
+  { test: /^If the `meeting-coach` skill is available/i, kind: "coach" },
+  { test: /^If the `meeting-clip` skill is available/i, kind: "clip" },
+  { test: /^If the `meeting-prep` skill is available/i, kind: "prep" },
+  { test: /^If the `meeting-follow-up` skill is available/i, kind: "draft" },
+  {
+    test: /^Review open tasks in the workspace and\/or extract new action items/i,
+    kind: "tasks",
+  },
+  { test: /^The user invoked \/routine without a routine description/i, kind: "routine" },
+];
+
+function extractQuotedMeeting(text: string): string | null {
+  const m = /(?:the meeting|based on the meeting)\s+"([^"]+)"/i.exec(text);
+  const val = m?.[1]?.trim();
+  return val && val !== "…" ? val : null;
+}
+
+function extractTrailingFocus(text: string): string | null {
+  const m = /(?:Additional focus|Focus on|Specific request):\s*([^\n]+)/i.exec(text);
+  const val = m?.[1]?.trim();
+  return val && val !== "…" ? val : null;
+}
+
+/** Turn raw slash-command or skill `wirePrompt` session titles (including server-truncated ones)
+ *  into concise human-readable titles plus a command kind for sidebar icons. */
+export function parseSessionTitle(raw: string): ParsedSessionTitle {
+  const trimmed = raw.trim();
+  if (!trimmed) return { kind: null, title: "Untitled conversation" };
+
+  // 1. Check wrapped `/routine` prompt emitted by `routineCreationPrompt`.
+  const routineMatch = /^Create a scheduled routine from this user request:\s*(?:"([^"]*)"?|(.+))$/i.exec(trimmed);
+  if (routineMatch) {
+    const body = (routineMatch[1] ?? routineMatch[2] ?? "").replace(/…$/, "").trim();
+    return { kind: "routine", title: body || SLASH_TITLE_DEFAULTS.routine.fallback };
+  }
+
+  // 2. Check wrapped skill `wirePrompt` templates (matches even when truncated around ~60 chars).
+  for (const rule of SKILL_PROMPT_TO_KIND) {
+    if (!rule.test.test(trimmed)) continue;
+    const meta = SLASH_TITLE_DEFAULTS[rule.kind];
+    if (rule.kind === "draft") {
+      const draftBody = /^.*?Draft\s+(.+?)\s*\((?:based on|based on the)/i.exec(trimmed)?.[1]?.trim();
+      const meeting = extractQuotedMeeting(trimmed);
+      if (meeting) return { kind: rule.kind, title: `${meta.prefix} · ${meeting}` };
+      if (draftBody && !draftBody.startsWith("a concise, professional follow-up email")) {
+        return { kind: rule.kind, title: `${meta.prefix} · ${draftBody}` };
+      }
+      return { kind: rule.kind, title: meta.fallback };
+    }
+    const meeting = extractQuotedMeeting(trimmed);
+    if (meeting) return { kind: rule.kind, title: `${meta.prefix} · ${meeting}` };
+    const focus = extractTrailingFocus(trimmed);
+    if (focus) return { kind: rule.kind, title: `${meta.prefix} · ${focus}` };
+    return { kind: rule.kind, title: meta.fallback };
+  }
+
+  // 3. Check literal `/command ...` display prompts saved directly as session titles.
+  const slashMatch = /^\/([a-zA-Z0-9_-]+)(?:\s+([\s\S]*))?$/.exec(trimmed);
+  if (slashMatch) {
+    const kind = SLASH_CMD_TO_KIND[slashMatch[1].toLowerCase()];
+    if (kind) {
+      const rest = (slashMatch[2] ?? "").trim();
+      return { kind, title: rest || SLASH_TITLE_DEFAULTS[kind].fallback };
+    }
+  }
+
+  return { kind: null, title: trimmed };
+}
+
 export function LucianSlashPopover({
   open,
   listboxId,
