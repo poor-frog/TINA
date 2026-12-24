@@ -17,7 +17,7 @@ TRANSLATION_FAILURE_STATUS = {
     'interrupted': 503,
 }
 
-_ENVELOPE_VALUE_KEYS = ('translated', 'translation', 'translated_text', 'subtitle', 'output')
+_ENVELOPE_VALUE_KEYS = ('translated', 'translation', 'translated_text', 'subtitle', 'output', 'cleaned', 'clean')
 _ENVELOPE_ALL_KEYS = frozenset({
     *_ENVELOPE_VALUE_KEYS,
     'source_transcript',
@@ -28,10 +28,10 @@ _ENVELOPE_ALL_KEYS = frozenset({
     'error',
 })
 _TRUNCATED_ENVELOPE_RE = re.compile(
-    r'^\s*\{\s*"(?:source_transcript|source_transcripts|translated|translation|translated_text|recent_context|speaker)"\s*:',
+    r'^\s*\{\s*"(?:source_transcript|source_transcripts|translated|translation|translated_text|cleaned|clean|recent_context|speaker)"\s*:',
     re.IGNORECASE,
 )
-_XML_WRAPPER_RE = re.compile(r'^\s*<(translation|translated|subtitle)>\s*(.*?)\s*</\1>\s*$', re.DOTALL | re.IGNORECASE)
+_XML_WRAPPER_RE = re.compile(r'^\s*<(translation|translated|subtitle|cleaned|clean)>\s*(.*?)\s*</\1>\s*$', re.DOTALL | re.IGNORECASE)
 _LEAKED_PROMPT_TAG_RE = re.compile(
     r'</?(?:recent_context|meeting_context|glossary|following_context|speaker|transcript)\b[^>]*>',
     re.IGNORECASE,

@@ -56,8 +56,12 @@ def phrases(segments: list[dict], *, tail_ready: bool) -> list[dict]:
     for row in segments:
         if current:
             gap = row.get('start_ms', 0) - current[-1].get('end_ms', current[-1].get('start_ms', 0))
+            next_text = joined(current) + ' ' + row['text'].strip()
+            next_span = row.get('end_ms', row.get('start_ms', 0)) - current[0].get('start_ms', 0)
             if (speaker(row) != speaker(current[-1]) or gap >= PAUSE_MS
-                    or len(joined(current)) + len(row['text']) + 1 > MAX_CHARACTERS):
+                    or len(next_text) > MAX_CHARACTERS
+                    or len(next_text.split()) > MAX_WORDS
+                    or next_span > MAX_SPAN_MS):
                 finish(True)
         current.append(row)
         text = joined(current)

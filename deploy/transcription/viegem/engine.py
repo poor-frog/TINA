@@ -19,6 +19,53 @@ from asr_audio import RATE, read_audio, speech_ranges, verify_assets
 HERE = Path(__file__).resolve().parent
 MODEL = '5CD-AI/VieGem-ASR'
 _CTC_TOKEN_RE = re.compile(r'[^\W_]+', re.UNICODE)
+_ASCII_GLOSSARY_TOKEN_RE = re.compile(r'^[a-z][a-z0-9]{2,31}$')
+_VI_SYLLABLE_COLLISIONS = frozenset({
+    'anh', 'app', 'ban', 'bao', 'cai', 'can', 'chi', 'cho', 'com', 'con', 'cong', 'cua', 'cung',
+    'dan', 'dao', 'dat', 'dau', 'day', 'den', 'deu', 'diem', 'doi', 'don', 'dung', 'duoc',
+    'gap', 'gia', 'giao', 'gio', 'hai', 'hang', 'hay', 'het', 'hieu', 'hoa', 'hoat', 'hoc',
+    'hon', 'hop', 'ket', 'khi', 'kho', 'khoa', 'khong', 'kieu', 'lam', 'lan', 'len', 'lich',
+    'lien', 'loai', 'luc', 'luong', 'mang', 'mau', 'may', 'minh', 'moi', 'mot', 'muc', 'muon',
+    'nam', 'nay', 'nen', 'neu', 'nganh', 'ngay', 'nghe', 'nguoi', 'nha', 'nhau', 'nhieu',
+    'nhom', 'nhu', 'nhung', 'noi', 'nop', 'nuoc', 'ong', 'phai', 'phan', 'phong', 'phu',
+    'qua', 'quan', 'quoc', 'quy', 'rat', 'roi', 'san', 'sang', 'sau', 'sinh', 'song', 'tai',
+    'tao', 'tap', 'tat', 'ten', 'tham', 'than', 'thanh', 'thao', 'thay', 'the', 'them', 'theo',
+    'thi', 'thich', 'thoi', 'thong', 'thu', 'thuc', 'tien', 'tieu', 'tim', 'tinh', 'toan',
+    'toi', 'tot', 'tra', 'trang', 'tren', 'trinh', 'trong', 'trung', 'truoc', 'tuan', 'tuoi',
+    'tuy', 'van', 'vao', 'vay', 'viec', 'vien', 'viet', 'vong', 'vua', 'xem', 'xong', 'yeu',
+    'tina',
+})
+
+
+def filter_glossary_tokens(raw_terms, *, max_words=256):
+    """Extract safe ASCII CTC-compatible technical tokens from user glossary entries.
+
+    Skips punctuated tokens (e.g. 'CI/CD', 'Next.js'), accented Vietnamese words, short 2-letter
+    acronyms, 'tina' (controlled solely by TINA_VIEGEM_NAME_BIAS), and common Vietnamese syllables.
+    Multi-word entries require sub-tokens of length >= 4 to avoid biasing generic short words.
+    """
+    if not raw_terms:
+        return []
+    tokens = []
+    seen = set()
+    limit = max(0, min(512, int(max_words)))
+    for entry in raw_terms:
+        if not isinstance(entry, str):
+            continue
+        pieces = entry.strip().lower().split()
+        min_len = 4 if len(pieces) > 1 else 3
+        for piece in pieces:
+            if len(tokens) >= limit:
+                return sorted(tokens)
+            if (
+                len(piece) >= min_len
+                and _ASCII_GLOSSARY_TOKEN_RE.fullmatch(piece)
+                and piece not in _VI_SYLLABLE_COLLISIONS
+                and piece not in seen
+            ):
+                seen.add(piece)
+                tokens.append(piece)
+    return sorted(tokens)
 
 
 def configure_cpu_runtime(cpuinfo_path=Path('/proc/cpuinfo')):
@@ -345,13 +392,18 @@ class VieGemEngine:
         model = model.float().eval().to(device)
         vad = AutoModel(model=str(directory / 'fsmn-vad'), device='cpu', disable_update=True,
                         disable_pbar=True, disable_log=True)
-        lm = LMDecoder(str(directory / 'viegem/lm/viegem_lm.bin'),
-                       unigrams=(directory / 'viegem/lm/viegem_lm.unigrams.txt').read_text().split(),
-                       alpha=0.35, beta=1.5)
+        base_lm = LMDecoder(str(directory / 'viegem/lm/viegem_lm.bin'),
+                            unigrams=(directory / 'viegem/lm/viegem_lm.unigrams.txt').read_text().split(),
+                            alpha=0.35, beta=1.5)
         weight = _env_float('TINA_VIEGEM_NAME_BIAS', 0.0)
         custom_weight = _env_float('TINA_VIEGEM_CUSTOM_WEIGHT', 1.5)
-        lm = contextual_biased_decoder(lm, load_custom_words(), weight, custom_weight)
+        base_custom_words = load_custom_words()
+        lm = contextual_biased_decoder(base_lm, base_custom_words, weight, custom_weight)
         engine = cls(vad, model, tokenizer, units, lm, device)
+        engine._base_lm = base_lm
+        engine._base_custom_words = list(base_custom_words)
+        engine._extra_custom_words = []
+        engine._extra_custom_words_by_scope = {}
         engine.name_bias = weight
         engine.custom_bias_weight = custom_weight
         if os.getenv('TINA_VIEGEM_WARMUP', '1').strip().lower() not in ('0', 'false', 'no', 'off'):
@@ -366,8 +418,51 @@ class VieGemEngine:
 
     def __init__(self, vad, model, tokenizer, units, lm, device, beam_width=None):
         self.vad, self.model, self.tokenizer, self.units, self.lm, self.device = vad, model, tokenizer, units, lm, device
+        self._base_lm = lm
+        self._base_custom_words = []
+        self._extra_custom_words = []
+        self._extra_custom_words_by_scope = {}
+        self.name_bias = 0.0
+        self.custom_bias_weight = 1.0
         self.pieces = ['', ''] + tokenizer.convert_ids_to_tokens(units.gemma_ids)
         self.beam_width = default_beam_width() if beam_width is None else max(4, min(64, int(beam_width)))
+
+    def set_extra_custom_words(self, raw_terms, *, scope='default'):
+        """Hot-reload dynamic glossary words into the KenLM biasing wrapper without restarting.
+
+        Scoped by caller/owner key so updates from one tenant never erase another tenant's terms.
+        """
+        base_lm = getattr(self, '_base_lm', None) or getattr(self, 'lm', None)
+        if base_lm is None:
+            return {'status': 'unsupported'}
+        scope_key = str(scope or 'default').strip()[:64] or 'default'
+        extra = filter_glossary_tokens(raw_terms, max_words=256)
+        by_scope = getattr(self, '_extra_custom_words_by_scope', None)
+        if not isinstance(by_scope, dict):
+            by_scope = {}
+            self._extra_custom_words_by_scope = by_scope
+        if extra:
+            if scope_key not in by_scope and len(by_scope) >= 64:
+                by_scope.pop(next(iter(by_scope)))
+            by_scope[scope_key] = extra
+        else:
+            by_scope.pop(scope_key, None)
+        union_extra = sorted({w for words in by_scope.values() for w in words})[:512]
+        base_words = list(getattr(self, '_base_custom_words', ()))
+        merged = sorted(set(base_words) | set(union_extra))
+        name_bias = float(getattr(self, 'name_bias', 0.0))
+        custom_weight = float(getattr(self, 'custom_bias_weight', 1.0))
+        self.lm = contextual_biased_decoder(base_lm, merged, name_bias, custom_weight)
+        self._extra_custom_words = union_extra
+        applied = custom_weight > 0.0
+        return {
+            'status': 'ok',
+            'applied': applied,
+            'scope_count': len(by_scope),
+            'extra_count': len(union_extra) if applied else 0,
+            'total_custom_words': len(merged) if applied else 0,
+            'custom_weight': custom_weight,
+        }
 
     def warmup(self):
         """Run a 1s dummy pass through FSMN-VAD, CTC encoder, and KenLM to warm MPS kernels & pages."""
@@ -461,9 +556,10 @@ class VieGemEngine:
 
     def decode_segments(self, encoded, duration):
         """Stateless KenLM beam decode; safe to run after releasing the model lock."""
+        lm = self.lm
         segments = []
         for start, end, probs in encoded:
-            text = self.decode_probabilities(probs).strip()
+            text = self.decode_probabilities(probs, lm=lm).strip()
             if len(text) > 10000:
                 raise RuntimeError('ASR output exceeds limit')
             if text:

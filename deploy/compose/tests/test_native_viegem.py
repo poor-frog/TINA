@@ -192,6 +192,7 @@ class NativeViegemTests(unittest.TestCase):
             native.start()
             agent = Path(d) / "Library/LaunchAgents/local.tina.viegem.plist"
             config = plistlib.loads(agent.read_bytes())
+            self.assertEqual(config["ProcessType"], "Interactive")
             self.assertEqual(config["EnvironmentVariables"]["TINA_VIEGEM_HOST"], "192.168.139.3")
             self.assertNotIn(b"secret-not-in-plist", agent.read_bytes())
             socket.return_value.__enter__.return_value.connect_ex.return_value = 0

@@ -244,7 +244,8 @@ describe("P2 polish & A11y regression suite", () => {
     resolveTurn({ reply: "All set." });
     await waitFor(() => expect(textarea.readOnly).toBe(false));
 
-    // Switch to Transcript -> Processed view and confirm relative offset `t: 125` renders "02:05" (not UTC+7 07:02:05)
+    // Switch to Transcript (empty raw lines fall back to processedNotes automatically with no Original ASR toggle)
+    // and confirm relative offset `t: 125` renders "02:05" (not UTC+7 07:02:05).
     rerender(
       <MeetingSidePanel
         meetingId="69"
@@ -272,7 +273,7 @@ describe("P2 polish & A11y regression suite", () => {
         onConsumePendingPrompt={() => undefined}
       />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Original ASR" }));
+    expect(screen.queryByRole("button", { name: /Original ASR|Processed view/i })).toBeNull();
     expect(await screen.findByText("02:05")).toBeTruthy();
   });
 

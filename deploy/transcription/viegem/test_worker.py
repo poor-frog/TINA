@@ -623,5 +623,89 @@ class WarmupAndPrepareTimingTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await client.post('/warmup', headers=headers)).status_code, 429)
 
 
+class CustomWordsHotReloadTests(unittest.IsolatedAsyncioTestCase):
+    def test_filter_glossary_tokens_and_engine_hot_reload(self):
+        from engine import filter_glossary_tokens
+
+        filtered = filter_glossary_tokens([
+            'OpenTelemetry', 'Arize Phoenix', 'OpenTelemetry App', 'SDK', 'CI/CD', 'Next.js',
+            'ai', 'tina', 'Anh Nam', 'Việt Nam', 'Langfuse',
+        ])
+        self.assertEqual(filtered, ['arize', 'langfuse', 'opentelemetry', 'phoenix', 'sdk'])
+
+        class StubLM:
+            def __init__(self):
+                self.vocab = {'existing'}
+                self.prefixes = {'e'}
+
+            def _word(self, state, word):
+                return state, 0.0
+
+        engine = VieGemEngine.__new__(VieGemEngine)
+        engine._base_lm = StubLM()
+        engine._base_custom_words = ['docker']
+        engine._extra_custom_words = []
+        engine._extra_custom_words_by_scope = {}
+        engine.name_bias = 0.5
+        engine.custom_bias_weight = 1.0
+        engine.lm = engine._base_lm
+
+        # Scoped updates isolate tenants so tenant B never erases tenant A.
+        res_a = engine.set_extra_custom_words(['Langfuse', 'CI/CD', 'tina'], scope='u-alice')
+        self.assertEqual(res_a['status'], 'ok')
+        self.assertTrue(res_a['applied'])
+        self.assertEqual(res_a['extra_count'], 1)
+        self.assertEqual(res_a['total_custom_words'], 2)
+        res_b = engine.set_extra_custom_words(['OpenTelemetry'], scope='u-bob')
+        self.assertEqual(res_b['scope_count'], 2)
+        self.assertEqual(res_b['extra_count'], 2)
+        self.assertIn('langfuse', engine.lm.bias_weights)
+        self.assertIn('opentelemetry', engine.lm.bias_weights)
+        self.assertIn('docker', engine.lm.bias_weights)
+        self.assertEqual(engine.lm.bias_weights['tina'], 0.5)
+        self.assertNotIn('langfuse', engine._base_lm.vocab)
+
+        # When custom_bias_weight == 0, telemetry reports applied=False and 0 effective words.
+        engine.custom_bias_weight = 0.0
+        res_zero = engine.set_extra_custom_words(['Phoenix'], scope='u-bob')
+        self.assertFalse(res_zero['applied'])
+        self.assertEqual(res_zero['extra_count'], 0)
+        self.assertEqual(res_zero['total_custom_words'], 0)
+
+    async def test_custom_words_endpoint_auth_validation_and_limits(self):
+        class ReloadEngine:
+            def __init__(self):
+                self.received = []
+
+            def set_extra_custom_words(self, words, *, scope='default'):
+                self.received.append((scope, list(words)))
+                return {'status': 'ok', 'applied': True, 'extra_count': len(words), 'total_custom_words': 10 + len(words), 'custom_weight': 1.0}
+
+        engine = ReloadEngine()
+        app = create_app(model_id='5CD-AI/VieGem-ASR', name='VieGem + KenLM', prefix='TINA_VIEGEM',
+                         default_directory=Path('.'), load_engine=lambda _: engine,
+                         device='cpu', decoder='pytorch-ctc-kenlm', languages=('vi', 'en'), capacity=4)
+        with patch.dict('os.environ', {'TINA_VIEGEM_TOKEN': 'y' * 32}):
+            async with app.router.lifespan_context(app), httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+                headers = {'Authorization': 'Bearer ' + 'y' * 32}
+                self.assertEqual((await client.post('/custom-words', json={'words': ['langfuse']})).status_code, 401)
+                self.assertEqual((await client.post('/custom-words', headers=headers, content=b'not-json')).status_code, 400)
+                self.assertEqual((await client.post('/custom-words', headers=headers, json={'words': 'nope'})).status_code, 422)
+                self.assertEqual((await client.post('/custom-words', headers=headers, json={'words': ['ok'], 'scope': 'bad/scope'})).status_code, 422)
+                self.assertEqual((await client.post('/custom-words', headers=headers, content=b' ' * (65 * 1024))).status_code, 413)
+
+                ok = await client.post('/custom-words', headers=headers, json={'scope': 'u-1234', 'words': ['OpenTelemetry', 'Langfuse']})
+                self.assertEqual(ok.status_code, 200)
+                self.assertEqual(ok.json()['extra_count'], 2)
+                self.assertEqual(engine.received, [('u-1234', ['OpenTelemetry', 'Langfuse'])])
+                self.assertEqual((await client.get('/status')).json()['requests']['total'], 0)
+
+                app.state.draining = True
+                self.assertEqual((await client.post('/custom-words', headers=headers, json={'words': []})).status_code, 503)
+                app.state.draining = False
+                app.state.requests = 4
+                self.assertEqual((await client.post('/custom-words', headers=headers, json={'words': []})).status_code, 429)
+
+
 if __name__ == '__main__':
     unittest.main()

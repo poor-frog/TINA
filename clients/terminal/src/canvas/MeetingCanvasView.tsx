@@ -184,6 +184,12 @@ function MeetingCanvasBody({ meetingId, meetingRecord, onDeleteMeeting, deleting
   const [language, setLanguage] = useState<TranscriptLanguage>("bilingual");
   const translation = useMeetingTranslation(dialogMeetingId, language,
     transcript.segments.filter(segment => segment.completed !== false && !!segment.id).map(segment => segment.id!));
+  // Canvas workbench keeps its explicit Original ASR / Processed view toggle;
+  // guard against ever pairing non-English snapshots into EN/bilingual rendering.
+  const enGroups =
+    !translation.snapshot?.target_language || translation.snapshot.target_language === "en"
+      ? (translation.snapshot?.groups ?? [])
+      : [];
   const speakerOptions = Array.from(new Set(transcript.segments.map((segment) => segment.speaker?.trim()).filter((speaker): speaker is string => !!speaker)));
   const processing = deriveProcessingView({ override, live, hasNotes, durableTerminal });
 
@@ -480,7 +486,7 @@ function MeetingCanvasBody({ meetingId, meetingRecord, onDeleteMeeting, deleting
                   onSegmentClick={canPlayMeetingAudio && audioFragments.length ? handleSegmentClick : undefined}
                   playableSegmentIds={playableSegmentIds} activeSegmentId={activeSegmentId} />
               : <RawTranscript searchQuery={searchQuery} speakerFilter={speakerFilter} ended={durableTerminal}
-                  language={language} translationGroups={translation.snapshot?.groups} translationPaused={!!translation.error || translation.snapshot?.status === "paused"}
+                  language={language} translationGroups={enGroups} translationPaused={!!translation.error || translation.snapshot?.status === "paused"}
                   onSegmentClick={canPlayMeetingAudio && audioFragments.length ? handleSegmentClick : undefined}
                   playableSegmentIds={playableSegmentIds} activeSegmentId={activeSegmentId} />}
           </div>

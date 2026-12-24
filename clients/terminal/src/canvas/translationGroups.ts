@@ -8,8 +8,137 @@ export interface TranslationGroup {
   retry_after?: number; attempts?: number; error_code?: string;
 }
 
-interface SourceSegment { id?: string; text: string; completed?: boolean; tsMs?: number; endTsMs?: number; speakerId?: string; revision?: number }
-export interface PhraseTranslation { groupId: string; text: string | null; ready: boolean; memberIds: string[]; sourceParts?:string[]; status?: TranslationGroup['status'] }
+interface SourceSegment { id?: string; text: string; completed?: boolean; tsMs?: number; endTsMs?: number; speakerId?: string; speaker?: string; revision?: number }
+export interface PhraseTranslation { groupId: string; text: string | null; ready: boolean; memberIds: string[]; sourceParts?:string[]; status?: TranslationGroup['status']; sourceExact?: boolean }
+
+const GROUP_PAUSE_MS = 1800;
+const GROUP_MAX_SPAN_MS = 8500;
+const GROUP_MAX_WORDS = 28;
+const GROUP_MAX_CHARS = 240;
+const GROUP_MIN_SENTENCE_WORDS = 3;
+const GROUP_SENTENCE_END = /[.!?。！？]["”’)\]]*$/;
+
+function segmentSpeakerKey(seg: Pick<SourceSegment, "speakerId" | "speaker">): string {
+  return (seg.speakerId || seg.speaker || "").trim();
+}
+
+function segmentStartMs(seg: SourceSegment): number | undefined {
+  return typeof seg.tsMs === "number" && Number.isFinite(seg.tsMs) ? seg.tsMs : undefined;
+}
+
+function segmentEndMs(seg: SourceSegment): number | undefined {
+  if (typeof seg.endTsMs === "number" && Number.isFinite(seg.endTsMs)) return seg.endTsMs;
+  return segmentStartMs(seg);
+}
+
+/** Client-side 3A phrase grouping matching backend `translation_groups.py` boundaries for
+ *  finalized segments without a server group yet (non-destructive; drafts stay untouched). */
+export function groupSourceSegments<T extends SourceSegment>(segments: T[]): (T & { translation?: PhraseTranslation })[] {
+  const result: (T & { translation?: PhraseTranslation })[] = [];
+  let current: T[] = [];
+
+  const flush = () => {
+    if (!current.length) return;
+    if (current.length === 1) {
+      result.push(current[0]);
+      current = [];
+      return;
+    }
+    const first = current[0];
+    const last = current[current.length - 1];
+    const joined = current.map((s) => s.text.trim()).join(" ");
+    const memberIds = current.map((s) => s.id!).filter(Boolean);
+    result.push({
+      ...first,
+      text: joined,
+      tsMs: first.tsMs,
+      endTsMs: segmentEndMs(last) ?? first.endTsMs,
+      translation: {
+        groupId: `local:${first.id ?? result.length}`,
+        text: null,
+        ready: false,
+        memberIds,
+        sourceParts: current.map((s) => s.text),
+      },
+    });
+    current = [];
+  };
+
+  for (const seg of segments) {
+    const trimmed = seg.text.trim();
+    if (seg.completed === false || !seg.id || !trimmed) {
+      flush();
+      result.push(seg);
+      continue;
+    }
+    if (current.length > 0) {
+      const prev = current[current.length - 1];
+      const first = current[0];
+      const sameSpeaker = segmentSpeakerKey(seg) === segmentSpeakerKey(prev);
+      const prevEnd = segmentEndMs(prev);
+      const nextStart = segmentStartMs(seg);
+      const firstStart = segmentStartMs(first);
+      const nextEnd = segmentEndMs(seg);
+      const gap = prevEnd !== undefined && nextStart !== undefined ? nextStart - prevEnd : 0;
+      const combinedSpan = firstStart !== undefined && nextEnd !== undefined ? nextEnd - firstStart : 0;
+      const joinedNow = current.map((s) => s.text.trim()).join(" ");
+      const candidateText = `${joinedNow} ${trimmed}`;
+      const candidateWords = candidateText.split(/\s+/).filter(Boolean).length;
+      // Match backend `translation_groups.py` symmetrically (allow slight negative overlap `gap < 0`).
+      if (
+        !sameSpeaker ||
+        gap >= GROUP_PAUSE_MS ||
+        candidateText.length > GROUP_MAX_CHARS ||
+        candidateWords > GROUP_MAX_WORDS ||
+        combinedSpan > GROUP_MAX_SPAN_MS
+      ) {
+        flush();
+      }
+    }
+    current.push(seg);
+    const text = current.map((s) => s.text.trim()).join(" ");
+    const words = text.split(/\s+/).filter(Boolean).length;
+    const firstStart = segmentStartMs(current[0]);
+    const curEnd = segmentEndMs(seg);
+    const span = firstStart !== undefined && curEnd !== undefined ? curEnd - firstStart : 0;
+    if (
+      (words >= GROUP_MIN_SENTENCE_WORDS && GROUP_SENTENCE_END.test(text)) ||
+      words >= GROUP_MAX_WORDS ||
+      text.length >= GROUP_MAX_CHARS ||
+      span >= GROUP_MAX_SPAN_MS
+    ) {
+      flush();
+    }
+  }
+  flush();
+  return result;
+}
+
+export function projectOrGroupSegments<T extends SourceSegment>(
+  segments: T[],
+  groups: TranslationGroup[],
+  options: { groupFallback?: boolean } = {},
+): (T & { translation?: PhraseTranslation })[] {
+  const projected = projectTranslationGroups(segments, groups);
+  if (!options.groupFallback) return projected;
+  const output: (T & { translation?: PhraseTranslation })[] = [];
+  let ungrouped: T[] = [];
+  const flushUngrouped = () => {
+    if (!ungrouped.length) return;
+    output.push(...groupSourceSegments(ungrouped));
+    ungrouped = [];
+  };
+  for (const item of projected) {
+    if (item.translation) {
+      flushUngrouped();
+      output.push(item);
+    } else {
+      ungrouped.push(item);
+    }
+  }
+  flushUngrouped();
+  return output;
+}
 
 export function projectTranslationGroups<T extends SourceSegment>(segments: T[], groups: TranslationGroup[]): (T & { translation?: PhraseTranslation })[] {
   const current = new Map(segments.filter(s => s.id).map(s => [s.id!, s]));
@@ -59,6 +188,7 @@ export function projectTranslationGroups<T extends SourceSegment>(segments: T[],
           status: group.status,
           sourceParts: [segment.text],
           memberIds: [segment.id!],
+          sourceExact: segment.text.trim() === group.source_text.trim(),
         },
       });
       continue;

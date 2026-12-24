@@ -162,8 +162,9 @@ def failure_code(exc):
 
 
 class TranslationStore:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, service_store: TranslationStore | None = None):
         self.path = path
+        self._service_store = service_store
         self._draft_lock = threading.Lock()
         self._drafts: dict[tuple[str, int, str], tuple[str, str, str, float]] = {}
         self._draft_attempted: dict[tuple[str, int, str], tuple[str, float]] = {}
@@ -398,7 +399,39 @@ class TranslationStore:
                           WHERE translation_tails.source_hash != excluded.source_hash''',
                        (owner, meeting, digest, now))
 
-    def snapshot(self, owner, meeting, segments, live=False, *, draft_enabled=False, live_partials=None, draft_independent=False):
+    def _read_shared_service(self, owner: str) -> dict:
+        target = self._service_store or self
+        with target.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute('INSERT OR IGNORE INTO translation_services(owner) VALUES (?)', (owner,))
+            row = db.execute('SELECT * FROM translation_services WHERE owner=?', (owner,)).fetchone()
+            db.commit()
+        return dict(row) if row else {'owner': owner, 'failures': 0, 'retry_at': 0.0, 'error_code': '', 'generation': 0}
+
+    def _record_shared_service_failure(self, owner: str, error_code: str) -> None:
+        target = self._service_store or self
+        with target.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute('INSERT OR IGNORE INTO translation_services(owner) VALUES (?)', (owner,))
+            service = db.execute('SELECT * FROM translation_services WHERE owner=?', (owner,)).fetchone()
+            failures = service['failures'] + 1
+            db.execute(
+                'UPDATE translation_services SET failures=?, retry_at=?, error_code=?, generation=generation+1 WHERE owner=?',
+                (failures, time.time() + retry_delay(failures), error_code, owner),
+            )
+            db.commit()
+
+    def _clear_shared_service_if_generation(self, owner: str, generation: int) -> None:
+        target = self._service_store or self
+        with target.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute(
+                'UPDATE translation_services SET failures=0, retry_at=0, error_code=? WHERE owner=? AND generation=?',
+                ('', owner, generation),
+            )
+            db.commit()
+
+    def snapshot(self, owner, meeting, segments, live=False, *, draft_enabled=False, live_partials=None, draft_independent=False, target_language='en'):
         with self.connect() as db:
             db.execute('BEGIN')
             cached = {row['phrase']: row for row in db.execute(
@@ -407,8 +440,11 @@ class TranslationStore:
                 'SELECT * FROM translation_phrase_attempts WHERE owner=? AND meeting=?', (owner, meeting))}
             job = db.execute('SELECT * FROM translation_jobs WHERE owner=? AND meeting=?', (owner, meeting)).fetchone()
             tail = db.execute('SELECT * FROM translation_tails WHERE owner=? AND meeting=?', (owner, meeting)).fetchone()
-            service = db.execute('SELECT * FROM translation_services WHERE owner=?', (owner,)).fetchone()
+            service = None if self._service_store is not None else db.execute(
+                'SELECT * FROM translation_services WHERE owner=?', (owner,)).fetchone()
             db.commit()
+        if self._service_store is not None:
+            service = self._read_shared_service(owner)
         now = time.time()
         tail_ready = not live or bool(tail and tail['source_hash'] == tail_fingerprint(segments)
                                       and now - tail['observed_at'] >= TAIL_QUIET_SECONDS)
@@ -489,7 +525,7 @@ class TranslationStore:
             (has_pending_final and not running and not service_paused)
             or (has_undrafted_tail and (draft_independent or (not running and not service_paused)))
         )
-        return {'version': 'meeting-translation.v2', 'meeting_id': meeting, 'target_language': 'en',
+        return {'version': 'meeting-translation.v2', 'meeting_id': meeting, 'target_language': target_language,
                 'status': 'complete' if not pending else 'running' if running else 'paused' if paused else 'pending',
                 'retry_after': wait if paused and pending else 0,
                 'can_advance': can_advance,
@@ -498,12 +534,18 @@ class TranslationStore:
 
     def claim_batch(self, owner, meeting, groups, retry=False, limit=MAX_BATCH_PHRASES):
         now, token = time.time(), uuid.uuid4().hex
+        shared_service = self._read_shared_service(owner) if self._service_store is not None else None
+        if shared_service is not None and shared_service['retry_at'] > now and not retry:
+            return None
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
             db.execute('INSERT OR IGNORE INTO translation_jobs(owner, meeting) VALUES (?,?)', (owner, meeting))
             row = db.execute('SELECT * FROM translation_jobs WHERE owner=? AND meeting=?', (owner, meeting)).fetchone()
-            db.execute('INSERT OR IGNORE INTO translation_services(owner) VALUES (?)', (owner,))
-            service = db.execute('SELECT * FROM translation_services WHERE owner=?', (owner,)).fetchone()
+            if shared_service is not None:
+                service = shared_service
+            else:
+                db.execute('INSERT OR IGNORE INTO translation_services(owner) VALUES (?)', (owner,))
+                service = db.execute('SELECT * FROM translation_services WHERE owner=?', (owner,)).fetchone()
             if row['lease'] > now or (service['retry_at'] > now and not retry):
                 db.commit()
                 return None
@@ -577,9 +619,12 @@ class TranslationStore:
                     leased_map = {}
             else:
                 leased_map = {job['phrase']: job['source_hash']}
-            service = db.execute('SELECT * FROM translation_services WHERE owner=?', (owner,)).fetchone()
+            service = None if self._service_store is not None else db.execute(
+                'SELECT * FROM translation_services WHERE owner=?', (owner,)).fetchone()
             service_failed = False
+            service_error_code = ''
             any_succeeded = False
+            job_generation = job['service_generation']
             for group, translated, error_code, current in results:
                 digest = source_fingerprint(group)
                 if leased_map.get(group['group_id']) != digest:
@@ -589,9 +634,11 @@ class TranslationStore:
                 if error_code in SERVICE_FAILURES:
                     if not service_failed:
                         service_failed = True
-                        failures = service['failures'] + 1
-                        db.execute('UPDATE translation_services SET failures=?, retry_at=?, error_code=?, generation=generation+1 WHERE owner=?',
-                                   (failures, time.time() + retry_delay(failures), error_code, owner))
+                        service_error_code = error_code
+                        if self._service_store is None:
+                            failures = service['failures'] + 1
+                            db.execute('UPDATE translation_services SET failures=?, retry_at=?, error_code=?, generation=generation+1 WHERE owner=?',
+                                       (failures, time.time() + retry_delay(failures), error_code, owner))
                     db.execute('UPDATE translation_phrase_attempts SET error_code=? WHERE owner=? AND meeting=? AND phrase=?',
                                (error_code, owner, meeting, group['group_id']))
                 elif current and translated:
@@ -605,18 +652,39 @@ class TranslationStore:
                     code = error_code if error_code in TRANSLATION_FAILURE_STATUS else 'invalid_translation'
                     db.execute('UPDATE translation_phrase_attempts SET failures=?, retry_at=?, error_code=? WHERE owner=? AND meeting=? AND phrase=?',
                                (failures, time.time() + retry_delay(failures), code, owner, meeting, group['group_id']))
-            if any_succeeded and not service_failed:
+            if any_succeeded and not service_failed and self._service_store is None:
                 # An older in-flight success must not undo a newer failure from another meeting.
                 db.execute('UPDATE translation_services SET failures=0, retry_at=0, error_code=? WHERE owner=? AND generation=?',
-                           ('', owner, job['service_generation']))
+                           ('', owner, job_generation))
             db.execute('UPDATE translation_jobs SET token=?, lease=0, phrase=?, source_hash=? WHERE owner=? AND meeting=?',
                        ('', '', '', owner, meeting))
             db.commit()
+        if self._service_store is not None:
+            if service_failed:
+                self._record_shared_service_failure(owner, service_error_code)
+            elif any_succeeded:
+                self._clear_shared_service_if_generation(owner, job_generation)
         if any_succeeded or service_failed or results:
             self.notify(owner, meeting)
+            if service_failed and self._service_store is not None:
+                self._service_store.notify_owner(owner)
 
     def finish(self, owner, meeting, token, group, translated, error_code=None, *, current=True):
         self.finish_batch(owner, meeting, token, [(group, translated, error_code, current)])
+
+    def list_glossaries(self) -> list[tuple[str, list[str]]]:
+        with self.connect() as db:
+            rows = db.execute('SELECT owner, terms_json FROM translation_glossary').fetchall()
+        out: list[tuple[str, list[str]]] = []
+        for row in rows:
+            try:
+                parsed = json.loads(row['terms_json'])
+            except (TypeError, ValueError):
+                parsed = []
+            terms = normalize_glossary_terms(parsed if isinstance(parsed, list) else [])
+            if terms:
+                out.append((str(row['owner']), terms))
+        return out
 
     def get_glossary(self, owner: str) -> tuple[list[str], float | None]:
         with self.connect() as db:
@@ -688,32 +756,67 @@ def register(
     draft_batch_complete=None,
     draft_enabled_check=None,
     draft_independent_check=None,
+    clean_complete=None,
+    clean_draft_complete=None,
+    clean_draft_enabled_check=None,
+    on_glossary_change=None,
+    on_glossary_loaded=None,
     redis_url: str | None = None,
     stream_keepalive_s: float = STREAM_KEEPALIVE_SECONDS,
     stream_max_lifetime_s: float = STREAM_MAX_LIFETIME_SECONDS,
 ):
     # Outside workspace Git trees; persisted by the existing agent workspace volume.
     store = TranslationStore(root / '.meeting-translations' / 'translations.sqlite3')
+    clean_store = TranslationStore(root / '.meeting-translations' / 'clean-vi.sqlite3', service_store=store)
 
-    def is_draft_enabled() -> bool:
-        if draft_complete is None:
+    def _resolve_lang(raw: str | None) -> str:
+        lang = (raw or 'en').strip().lower()
+        if lang not in {'en', 'vi'}:
+            raise HTTPException(422, 'Unsupported translation target language')
+        return lang
+
+    def _lane(lang: str):
+        if lang == 'vi':
+            if clean_complete is None:
+                raise HTTPException(404, 'Clean Vietnamese overlay is not configured')
+            return (
+                clean_store,
+                clean_complete,
+                clean_draft_complete,
+                None,
+                clean_draft_enabled_check if clean_draft_enabled_check is not None else draft_enabled_check,
+                None,
+            )
+        return (
+            store,
+            complete,
+            draft_complete,
+            draft_batch_complete,
+            draft_enabled_check,
+            draft_independent_check,
+        )
+
+    def is_draft_enabled(lang: str = 'en') -> bool:
+        _, _, d_complete, _, d_enabled_check, _ = _lane(lang)
+        if d_complete is None:
             return False
-        if draft_enabled_check is not None:
+        if d_enabled_check is not None:
             try:
-                return bool(draft_enabled_check())
+                return bool(d_enabled_check())
             except Exception:  # noqa: BLE001
                 return False
         return True
 
-    def is_draft_independent() -> bool:
-        if not is_draft_enabled() or draft_independent_check is None:
+    def is_draft_independent(lang: str = 'en') -> bool:
+        _, _, _, _, _, d_indep_check = _lane(lang)
+        if not is_draft_enabled(lang) or d_indep_check is None:
             return False
         try:
-            return bool(draft_independent_check())
+            return bool(d_indep_check())
         except Exception:  # noqa: BLE001
             return False
 
-    def load(request, meeting_id, *, include_context: bool = True, include_partials: bool = False):
+    def load(request, meeting_id, *, include_context: bool = True, include_partials: bool = False, target_store: TranslationStore | None = None):
         if meeting_id < 1:
             raise HTTPException(422, 'Invalid meeting')
         subject = subject_of(request)
@@ -726,7 +829,7 @@ def register(
             raise HTTPException(413, 'Transcript exceeds translation limits')
         segments.sort(key=lambda row: row.get('start_ms', 0))
         live = meeting.get('status') not in {'completed', 'stopped', 'failed', 'past', 'cancelled'}
-        store.observe(subject, meeting_id, segments)
+        (target_store or store).observe(subject, meeting_id, segments)
         live_partials = []
         if live and include_partials:
             canonical_ids = {row['segment_id'] for row in segments}
@@ -739,6 +842,11 @@ def register(
         meeting_ctx = None
         if include_context:
             user_terms, _ = store.get_glossary(subject)
+            if user_terms and on_glossary_loaded is not None:
+                try:
+                    on_glossary_loaded(subject, list(user_terms))
+                except Exception:  # noqa: BLE001 — fail-open; never block translation
+                    pass
             meeting_ctx = extract_meeting_context(meeting, segments, user_glossary=user_terms)
         return subject, segments, live, meeting_ctx, live_partials
 
@@ -748,12 +856,22 @@ def register(
         terms, updated_at = store.get_glossary(subject)
         return {'terms': terms, 'max_terms': MAX_USER_GLOSSARY_TERMS, 'updated_at': updated_at}
 
+    def _notify_glossary_change(subject: str, terms: list[str]) -> None:
+        if on_glossary_change is None:
+            return
+        try:
+            on_glossary_change(subject, list(terms))
+        except Exception:  # noqa: BLE001 — fail-open; never break glossary persistence
+            pass
+
     @app.put('/api/translation-glossary')
     def write_glossary(request: Request, body: GlossaryUpdate):
         subject = subject_of(request)
         raw = body.terms if body.terms is not None else (body.text or '')
         terms, updated_at = store.save_glossary(subject, raw)
         store.clear_owner_drafts(subject)
+        clean_store.clear_owner_drafts(subject)
+        _notify_glossary_change(subject, terms)
         return {'terms': terms, 'max_terms': MAX_USER_GLOSSARY_TERMS, 'updated_at': updated_at}
 
     @app.post('/api/translation-glossary/terms')
@@ -763,36 +881,44 @@ def register(
         terms, updated_at, added = store.add_glossary_terms(subject, raw)
         if added > 0:
             store.clear_owner_drafts(subject)
+            clean_store.clear_owner_drafts(subject)
+            _notify_glossary_change(subject, terms)
         return {'terms': terms, 'max_terms': MAX_USER_GLOSSARY_TERMS, 'updated_at': updated_at, 'added': added}
 
     @app.get('/api/meeting-translations/{meeting_id}')
-    def read(request: Request, meeting_id: int):
-        draft_on = is_draft_enabled()
-        draft_indep = is_draft_independent()
+    def read(request: Request, meeting_id: int, lang: str = 'en'):
+        target_lang = _resolve_lang(lang)
+        lane_store, _, _, _, _, _ = _lane(target_lang)
+        draft_on = is_draft_enabled(target_lang)
+        draft_indep = is_draft_independent(target_lang)
         subject, segments, live, _, live_partials = load(
-            request, meeting_id, include_context=False, include_partials=draft_on,
+            request, meeting_id, include_context=False, include_partials=draft_on, target_store=lane_store,
         )  # Reauthorize without reading glossary on GET poll.
-        return store.snapshot(
+        return lane_store.snapshot(
             subject, meeting_id, segments, live,
             draft_enabled=draft_on, live_partials=live_partials, draft_independent=draft_indep,
+            target_language=target_lang,
         )
 
     @app.get('/api/meeting-translations/{meeting_id}/stream')
-    async def stream(request: Request, meeting_id: int):
+    async def stream(request: Request, meeting_id: int, lang: str = 'en'):
         """SSE push feed combining Redis live transcript pub/sub + TranslationStore updates.
 
         Authorizes strictly before opening the stream so 401/403/404/422 statuses propagate verbatim.
         GET never invokes inference; clients still POST /api/meeting-translations/{meeting_id} to advance.
         """
-        draft_on = is_draft_enabled()
-        draft_indep = is_draft_independent()
+        target_lang = _resolve_lang(lang)
+        lane_store, _, _, _, _, _ = _lane(target_lang)
+        draft_on = is_draft_enabled(target_lang)
+        draft_indep = is_draft_independent(target_lang)
         subject, segments, live, _, live_partials = await run_in_threadpool(
-            load, request, meeting_id, include_context=False, include_partials=draft_on,
+            load, request, meeting_id, include_context=False, include_partials=draft_on, target_store=lane_store,
         )
         initial = await run_in_threadpool(
-            lambda: store.snapshot(
+            lambda: lane_store.snapshot(
                 subject, meeting_id, segments, live,
                 draft_enabled=draft_on, live_partials=live_partials, draft_independent=draft_indep,
+                target_language=target_lang,
             )
         )
 
@@ -805,7 +931,7 @@ def register(
             loop = asyncio.get_running_loop()
             wake = asyncio.Event()
             pending: dict[str, object] = {'transcript': False, 'status': None, 'redis_broken': False}
-            store.add_watcher(subject, meeting_id, loop, wake)
+            lane_store.add_watcher(subject, meeting_id, loop, wake)
 
             redis_client = None
             pubsub = None
@@ -861,7 +987,7 @@ def register(
                         except Exception:  # noqa: BLE001
                             pass
                         redis_client = None
-                    store.remove_watcher(subject, meeting_id, loop, wake)
+                    lane_store.remove_watcher(subject, meeting_id, loop, wake)
                     yield f"data: {json.dumps({'type': 'reconnect', 'reason': 'redis_unavailable'})}\n\n"
                     return
 
@@ -915,16 +1041,17 @@ def register(
 
                     if woke or tail_check_due:
                         last_refresh_at = loop.time()
-                        d_on = is_draft_enabled()
-                        d_indep = is_draft_independent()
+                        d_on = is_draft_enabled(target_lang)
+                        d_indep = is_draft_independent(target_lang)
                         try:
                             subj_now, segs_now, live_now, _, partials_now = await run_in_threadpool(
-                                load, request, meeting_id, include_context=False, include_partials=d_on,
+                                load, request, meeting_id, include_context=False, include_partials=d_on, target_store=lane_store,
                             )
                             snap_now = await run_in_threadpool(
-                                lambda: store.snapshot(
+                                lambda: lane_store.snapshot(
                                     subj_now, meeting_id, segs_now, live_now,
                                     draft_enabled=d_on, live_partials=partials_now, draft_independent=d_indep,
+                                    target_language=target_lang,
                                 )
                             )
                         except HTTPException as exc:
@@ -946,7 +1073,7 @@ def register(
                         yield ': keepalive\n\n'
                         last_byte_at = loop.time()
             finally:
-                store.remove_watcher(subject, meeting_id, loop, wake)
+                lane_store.remove_watcher(subject, meeting_id, loop, wake)
                 if redis_task is not None:
                     redis_task.cancel()
                     try:
@@ -974,7 +1101,7 @@ def register(
             },
         )
 
-    def _undrafted_waiting_targets(subject, meeting_id, state):
+    def _undrafted_waiting_targets(lane_store, subject, meeting_id, state):
         """Return undrafted waiting groups, prioritizing newest live Redis segments ahead of finalized waiting tail."""
         live_rows = []
         tail_rows = []
@@ -982,7 +1109,7 @@ def register(
             if row['status'] != 'waiting' or len(row['source_text'].strip()) < MIN_DRAFT_SOURCE_CHARS:
                 continue
             digest = source_fingerprint(row)
-            if not store.needs_draft(subject, meeting_id, row['group_id'], digest):
+            if not lane_store.needs_draft(subject, meeting_id, row['group_id'], digest):
                 continue
             if row['group_id'].startswith(LIVE_PARTIAL_GROUP_PREFIX):
                 live_rows.append(row)
@@ -993,17 +1120,18 @@ def register(
             targets.append(tail_rows[-1])
         return targets
 
-    def _maybe_draft_waiting_tail(request, subject, meeting_id, state, live, meeting_ctx, *, allow_multi: bool = False) -> bool:
-        if not (live and is_draft_enabled()):
+    def _maybe_draft_waiting_tail(request, target_lang, subject, meeting_id, state, live, meeting_ctx, *, allow_multi: bool = False) -> bool:
+        lane_store, _, lane_draft_complete, lane_draft_batch_complete, _, _ = _lane(target_lang)
+        if not (live and is_draft_enabled(target_lang)) or lane_draft_complete is None:
             return False
-        targets = _undrafted_waiting_targets(subject, meeting_id, state)
+        targets = _undrafted_waiting_targets(lane_store, subject, meeting_id, state)
         if not targets:
             return False
-        cap = MAX_DRAFTS_PER_ADVANCE if (allow_multi or draft_batch_complete is not None) else 1
+        cap = MAX_DRAFTS_PER_ADVANCE if (allow_multi or lane_draft_batch_complete is not None) else 1
         claimed_jobs = []
         for tail in targets[:cap]:
             digest = source_fingerprint(tail)
-            if store.claim_draft(subject, meeting_id, tail['group_id'], digest):
+            if lane_store.claim_draft(subject, meeting_id, tail['group_id'], digest):
                 claimed_jobs.append((tail, digest))
         if not claimed_jobs:
             return False
@@ -1011,7 +1139,7 @@ def register(
         def _run_one(tail, digest):
             draft_text = None
             try:
-                draft_text = draft_complete(
+                draft_text = lane_draft_complete(
                     request,
                     tail['source_text'],
                     speaker=tail.get('speaker_name') or tail.get('speaker_id') or '',
@@ -1020,20 +1148,20 @@ def register(
             except Exception:  # noqa: BLE001 — ephemeral draft failures stay silent and never pause durable translation
                 draft_text = None
             finally:
-                store.finish_draft(
+                lane_store.finish_draft(
                     subject, meeting_id, tail['group_id'], digest, draft_text,
                     source_text=tail['source_text'],
                 )
 
-        if draft_batch_complete is not None and len(claimed_jobs) > 1:
+        if lane_draft_batch_complete is not None and len(claimed_jobs) > 1:
             batch_out = None
             try:
-                batch_out = draft_batch_complete(request, [tail['source_text'] for tail, _ in claimed_jobs])
+                batch_out = lane_draft_batch_complete(request, [tail['source_text'] for tail, _ in claimed_jobs])
             except Exception:  # noqa: BLE001 — ephemeral draft failures stay silent and never pause durable translation
                 batch_out = None
             if isinstance(batch_out, list) and len(batch_out) == len(claimed_jobs):
                 for (tail, digest), translated in zip(claimed_jobs, batch_out):
-                    store.finish_draft(
+                    lane_store.finish_draft(
                         subject, meeting_id, tail['group_id'], digest,
                         translated if isinstance(translated, str) else None,
                         source_text=tail['source_text'],
@@ -1042,7 +1170,7 @@ def register(
             # Batch returned None (e.g. 429 cooldown or rare newline mismatch): release older
             # claims so subsequent ticks can translate them individually, and run the newest live turn now.
             for tail, digest in claimed_jobs[1:]:
-                store.release_draft(subject, meeting_id, tail['group_id'], digest)
+                lane_store.release_draft(subject, meeting_id, tail['group_id'], digest)
             _run_one(*claimed_jobs[0])
             return True
 
@@ -1051,32 +1179,37 @@ def register(
         return True
 
     @app.post('/api/meeting-translations/{meeting_id}')
-    def advance(request: Request, meeting_id: int, body: Advance):
-        draft_on = is_draft_enabled()
-        draft_indep = is_draft_independent()
+    def advance(request: Request, meeting_id: int, body: Advance, lang: str = 'en'):
+        target_lang = _resolve_lang(lang)
+        lane_store, lane_complete, _, _, _, _ = _lane(target_lang)
+        draft_on = is_draft_enabled(target_lang)
+        draft_indep = is_draft_independent(target_lang)
         subject, segments, live, meeting_ctx, live_partials = load(
-            request, meeting_id, include_partials=draft_on,
+            request, meeting_id, include_partials=draft_on, target_store=lane_store,
         )
-        state = store.snapshot(
+        state = lane_store.snapshot(
             subject, meeting_id, segments, live,
             draft_enabled=draft_on, live_partials=live_partials, draft_independent=draft_indep,
+            target_language=target_lang,
         )
         priority = {sid: index for index, sid in enumerate(body.segment_ids) if len(sid) <= 512}
         pending = [row for row in state['groups'] if row['ready'] and row['status'] != 'complete']
         # Fast-lane: an independent draft provider (Google gtx) serves live Redis ASR & waiting tail
         # concurrently without waiting behind slow durable LLM batches or LLM rate-limit cooldowns.
-        if live and draft_on and draft_indep and _undrafted_waiting_targets(subject, meeting_id, state):
-            if _maybe_draft_waiting_tail(request, subject, meeting_id, state, live, meeting_ctx, allow_multi=True):
-                return store.snapshot(
+        if live and draft_on and draft_indep and _undrafted_waiting_targets(lane_store, subject, meeting_id, state):
+            if _maybe_draft_waiting_tail(request, target_lang, subject, meeting_id, state, live, meeting_ctx, allow_multi=True):
+                return lane_store.snapshot(
                     subject, meeting_id, segments, live,
                     draft_enabled=draft_on, live_partials=live_partials, draft_independent=draft_indep,
+                    target_language=target_lang,
                 )
         if not pending:
             if live and draft_on:
-                _maybe_draft_waiting_tail(request, subject, meeting_id, state, live, meeting_ctx, allow_multi=draft_indep)
-                return store.snapshot(
+                _maybe_draft_waiting_tail(request, target_lang, subject, meeting_id, state, live, meeting_ctx, allow_multi=draft_indep)
+                return lane_store.snapshot(
                     subject, meeting_id, segments, live,
                     draft_enabled=draft_on, live_partials=live_partials, draft_independent=draft_indep,
+                    target_language=target_lang,
                 )
             return state
         # Rendered live turns may be a tail of the archive. Show their translations before backfill.
@@ -1084,7 +1217,7 @@ def register(
             any(member['segment_id'] in priority for member in row['members']) for row in pending
         )
         pending.sort(key=lambda row: min((priority.get(member['segment_id'], len(priority)) for member in row['members']), default=len(priority)))
-        if getattr(complete, 'supports_batch', False):
+        if getattr(lane_complete, 'supports_batch', False):
             if has_priority:
                 in_view = sum(1 for row in pending if any(member['segment_id'] in priority for member in row['members']))
                 batch_limit = min(MAX_BATCH_PHRASES, max(1, in_view))
@@ -1092,24 +1225,30 @@ def register(
                 batch_limit = MAX_BATCH_PHRASES
         else:
             batch_limit = 1
-        claimed = store.claim_batch(subject, meeting_id, pending, body.retry, limit=batch_limit)
+        claimed = lane_store.claim_batch(subject, meeting_id, pending, body.retry, limit=batch_limit)
         if not claimed:
             if live and draft_on and draft_indep:
-                _maybe_draft_waiting_tail(request, subject, meeting_id, state, live, meeting_ctx, allow_multi=True)
-            return store.snapshot(
+                _maybe_draft_waiting_tail(request, target_lang, subject, meeting_id, state, live, meeting_ctx, allow_multi=True)
+            return lane_store.snapshot(
                 subject, meeting_id, segments, live,
                 draft_enabled=draft_on, live_partials=live_partials, draft_independent=draft_indep,
+                target_language=target_lang,
             )
         token, claimed_groups = claimed
         results_by_id = {}
+        fallback_done: dict[str, str] = {}
         group_index_by_id = {row['group_id']: idx for idx, row in enumerate(state['groups'])}
         def _context_for(target_group):
             idx = group_index_by_id.get(target_group['group_id'], 0)
             ctx = []
             for prev in state['groups'][max(0, idx - 2):idx]:
-                if prev.get('status') != 'complete':
+                fresh = fallback_done.get(prev['group_id'])
+                if fresh is not None:
+                    raw_translated = fresh
+                elif prev.get('status') == 'complete':
+                    raw_translated = prev.get('translated_text')
+                else:
                     continue
-                raw_translated = prev.get('translated_text')
                 if not raw_translated:
                     continue
                 try:
@@ -1129,27 +1268,34 @@ def register(
             nxt = state['groups'][idx + 1]
             src = (nxt.get('source_text') or '').strip()
             return [src[:400]] if src else None
-        def _call_complete(text_payload, *, context=None, speaker='', following=None):
-            if getattr(complete, 'supports_meeting_context', False):
-                return complete(
+        def _call_complete(text_payload, *, context=None, speaker='', speakers=None, following=None):
+            kwargs = {}
+            if speakers is not None and getattr(lane_complete, 'supports_batch_speakers', False):
+                kwargs['speakers'] = speakers
+            if getattr(lane_complete, 'supports_meeting_context', False):
+                return lane_complete(
                     request, text_payload, context=context, speaker=speaker,
-                    meeting_context=meeting_ctx, following=following,
+                    meeting_context=meeting_ctx, following=following, **kwargs,
                 )
-            if getattr(complete, 'supports_context', False):
-                return complete(request, text_payload, context=context, speaker=speaker)
-            return complete(request, text_payload)
+            if getattr(lane_complete, 'supports_context', False):
+                return lane_complete(request, text_payload, context=context, speaker=speaker, **kwargs)
+            return lane_complete(request, text_payload)
         can_join_batch = (
-            getattr(complete, 'supports_batch', False)
+            getattr(lane_complete, 'supports_batch', False)
             and len(claimed_groups) > 1
             and all(BATCH_SEPARATOR not in row['source_text'] for row in claimed_groups)
         )
         if can_join_batch:
             joined_source = BATCH_SEPARATOR.join(row['source_text'] for row in claimed_groups)
+            group_speakers = [row.get('speaker_name') or row.get('speaker_id') or '' for row in claimed_groups]
+            distinct_speakers = {s for s in group_speakers if s}
+            batch_speaker = next(iter(distinct_speakers)) if len(distinct_speakers) == 1 else ''
             try:
                 candidate = _call_complete(
                     joined_source,
                     context=_context_for(claimed_groups[0]),
-                    speaker=claimed_groups[0].get('speaker_name') or claimed_groups[0].get('speaker_id') or '',
+                    speaker=batch_speaker,
+                    speakers=group_speakers,
                     following=_following_for(claimed_groups[-1]),
                 )
                 if not isinstance(candidate, str):
@@ -1162,12 +1308,13 @@ def register(
             except Exception as exc:
                 code = failure_code(exc)
                 if code in SERVICE_FAILURES:
-                    results_by_id[claimed_groups[0]['group_id']] = (None, code)
+                    for missing in claimed_groups:
+                        results_by_id[missing['group_id']] = (None, code)
                 else:
                     can_join_batch = False
                     results_by_id.clear()
         if not can_join_batch:
-            for missing in claimed_groups:
+            for idx, missing in enumerate(claimed_groups):
                 translated, error = None, None
                 try:
                     candidate = _call_complete(
@@ -1179,10 +1326,13 @@ def register(
                     if not isinstance(candidate, str):
                         raise ValueError('Invalid translation')
                     translated = visible_translation(candidate)
+                    fallback_done[missing['group_id']] = translated
                 except Exception as exc:  # Provider details, credentials and transcript stay private.
                     error = failure_code(exc)
                 results_by_id[missing['group_id']] = (translated, error)
                 if error in SERVICE_FAILURES:
+                    for remaining in claimed_groups[idx + 1:]:
+                        results_by_id[remaining['group_id']] = (None, error)
                     break
         current_by_id = {}
         try:
@@ -1190,10 +1340,12 @@ def register(
             # while a model was running must not publish an old response.
             _, segments, live, meeting_ctx, live_partials = load(
                 request, meeting_id, include_context=live and draft_on, include_partials=live and draft_on,
+                target_store=lane_store,
             )
-            latest = store.snapshot(
+            latest = lane_store.snapshot(
                 subject, meeting_id, segments, live,
                 draft_enabled=draft_on, live_partials=live_partials, draft_independent=draft_indep,
+                target_language=target_lang,
             )
             latest_ready = {row['group_id']: source_fingerprint(row) for row in latest['groups'] if row['ready']}
             for missing in claimed_groups:
@@ -1204,16 +1356,18 @@ def register(
                 (missing, *results_by_id[missing['group_id']], current_by_id.get(missing['group_id'], False))
                 for missing in claimed_groups if missing['group_id'] in results_by_id
             ]
-            store.finish_batch(subject, meeting_id, token, batch_outcomes)
-        updated = store.snapshot(
+            lane_store.finish_batch(subject, meeting_id, token, batch_outcomes)
+        updated = lane_store.snapshot(
             subject, meeting_id, segments, live,
             draft_enabled=draft_on, live_partials=live_partials, draft_independent=draft_indep,
+            target_language=target_lang,
         )
         if live and draft_on and not any(row['status'] == 'pending' for row in updated['groups']):
-            _maybe_draft_waiting_tail(request, subject, meeting_id, updated, live, meeting_ctx, allow_multi=draft_indep)
-            updated = store.snapshot(
+            _maybe_draft_waiting_tail(request, target_lang, subject, meeting_id, updated, live, meeting_ctx, allow_multi=draft_indep)
+            updated = lane_store.snapshot(
                 subject, meeting_id, segments, live,
                 draft_enabled=draft_on, live_partials=live_partials, draft_independent=draft_indep,
+                target_language=target_lang,
             )
         return updated
 

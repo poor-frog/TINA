@@ -77,7 +77,7 @@ import {
 import { meetingPhase, type MeetingMock, type TranscriptLine } from "../surfaces/meetingModel";
 import type { ProcessedNoteDTO } from "../surfaces/liveMeetings";
 import type { TranscriptLanguage, TranslationSnapshot } from "../canvas/MeetingTranslation";
-import { projectTranslationGroups } from "../canvas/translationGroups";
+import { projectOrGroupSegments, projectTranslationGroups } from "../canvas/translationGroups";
 import type { ToolApprovalDecision, ToolApprovalState } from "../workbench/toolApproval";
 import type { LiveNudge } from "./liveCoachingNudges";
 import styles from "./meetingDetail.module.css";
@@ -298,6 +298,7 @@ type SegmentTimelineItem = {
   rawText: string;
   primaryText: string;
   secondaryText: string;
+  hasTranslation?: boolean;
   isDraft: boolean;
   playable: boolean;
 };
@@ -342,7 +343,7 @@ const TranscriptSegmentRow = memo(function TranscriptSegmentRow({
   onSeekVirtualSec?: (seconds: number) => void;
 }) {
   const displayPrimary =
-    item.isDraft && item.primaryText && !/(?:…|\.\.\.)$/.test(item.primaryText.trimEnd())
+    item.isDraft && item.primaryText && !/(?:[.!?。！？…]|\.\.\.)$/.test(item.primaryText.trimEnd())
       ? `${item.primaryText.trimEnd()}…`
       : item.primaryText;
   const fallbackStartSec =
@@ -445,8 +446,10 @@ const TranscriptSegmentRow = memo(function TranscriptSegmentRow({
         </p>
       )}
       {item.secondaryText ? (
-        <p className={styles.transcriptTranslated}>{item.secondaryText}</p>
-      ) : item.isDraft && language !== "vi" ? (
+        <p className={`${styles.transcriptTranslated} ${item.isDraft ? styles.transcriptTextDraft : ""}`}>
+          {item.secondaryText}
+        </p>
+      ) : item.isDraft && language !== "vi" && !item.hasTranslation ? (
         <p className={styles.transcriptDraftHint}>Waiting for utterance to finish…</p>
       ) : null}
     </div>
@@ -573,7 +576,6 @@ export function MeetingSidePanel({
   const [includeSchedule, setIncludeSchedule] = useState(false);
 
   const [transcriptQuery, setTranscriptQuery] = useState("");
-  const [showProcessed, setShowProcessed] = useState(false);
   const [tinaOnly, setTinaOnly] = useState(false);
   const [openSourceReplyId, setOpenSourceReplyId] = useState<string | null>(null);
   const [showLatest, setShowLatest] = useState(false);
@@ -778,7 +780,6 @@ export function MeetingSidePanel({
     setBusy(false);
     setPhase(null);
     setTranscriptQuery("");
-    setShowProcessed(false);
     setTinaOnly(false);
     setOpenSourceReplyId(null);
     setHighlightedKeys({});
@@ -1620,9 +1621,17 @@ export function MeetingSidePanel({
     if (smartFilterLines) {
       return projectTranslationGroups(lines.filter((line) => smartFilterLines.has(line)), []);
     }
-    const groups = language !== "vi" ? (translationSnapshot?.groups ?? []) : [];
-    return projectTranslationGroups(lines, groups);
-  }, [lines, language, smartFilterLines, translationSnapshot?.groups]);
+    if (language === "vi") {
+      const viGroups =
+        translationSnapshot?.target_language === "vi" ? (translationSnapshot.groups ?? []) : [];
+      return projectOrGroupSegments(lines, viGroups, { groupFallback: true });
+    }
+    const enGroups =
+      !translationSnapshot?.target_language || translationSnapshot.target_language === "en"
+        ? (translationSnapshot?.groups ?? [])
+        : [];
+    return projectTranslationGroups(lines, enGroups);
+  }, [lines, language, smartFilterLines, translationSnapshot?.groups, translationSnapshot?.target_language]);
 
   // Interleave transcript turns and Voice Agent TTS ("TINA Agent") replies chronologically
   const timelineItems = useMemo<TimelineItem[]>(() => {
@@ -1631,7 +1640,7 @@ export function MeetingSidePanel({
     const items: TimelineItem[] = [];
 
     if (!tinaOnly || smartFilterLines) {
-      if (!smartFilterLines && showProcessed && language === "vi" && processedNotes.length > 0) {
+      if (!smartFilterLines && lines.length === 0 && language === "vi" && processedNotes.length > 0) {
         processedNotes
           .filter((n) => !n.withdrawn)
           .forEach((n, index) => {
@@ -1667,9 +1676,12 @@ export function MeetingSidePanel({
           if (tracker && !combined.includes(tracker)) return;
           if (needle && !combined.includes(needle)) return;
           const isDraft = seg.completed === false;
-          const translated = isDraft ? "" : (seg.translation?.text || "");
-          const primaryText = language === "en" && translated ? translated : seg.text;
+          const translated = seg.translation?.text || "";
+          const exactDraftTranslation = !isDraft || seg.translation?.sourceExact !== false;
+          const useTranslatedPrimary = (language === "en" || language === "vi") && Boolean(translated) && exactDraftTranslation;
+          const primaryText = useTranslatedPrimary ? translated : seg.text;
           const secondaryText = language === "bilingual" && translated ? translated : "";
+          const hasTranslation = useTranslatedPrimary || Boolean(secondaryText);
           const memberIds = seg.translation?.memberIds ?? (seg.id ? [seg.id] : []);
           const playableId = memberIds.find((id) => playableSegmentIds.has(id)) ?? seg.id;
           const matchedSpans = segmentAudioSpans
@@ -1723,6 +1735,7 @@ export function MeetingSidePanel({
             rawText: seg.text,
             primaryText,
             secondaryText,
+            hasTranslation,
             isDraft,
             playable: !isDraft && !!playableId && playableSegmentIds.has(playableId),
           });
@@ -1757,12 +1770,12 @@ export function MeetingSidePanel({
     return items;
   }, [
     language,
+    lines.length,
     meetingStartMs,
     playableSegmentIds,
     processedNotes,
     projectedLines,
     segmentAudioSpans,
-    showProcessed,
     smartFilterLines,
     speakerFilter,
     tinaOnly,
@@ -1830,7 +1843,7 @@ export function MeetingSidePanel({
   const lastTimelineItem = timelineItems[timelineItems.length - 1];
   const lastTimelineTail =
     lastTimelineItem?.kind === "segment"
-      ? `${lastTimelineItem.key}:${lastTimelineItem.primaryText.length}:${lastTimelineItem.secondaryText.length}:${lastTimelineItem.isDraft ? "d" : "f"}`
+      ? `${lastTimelineItem.key}:${lastTimelineItem.primaryText.length}:${lastTimelineItem.primaryText.slice(-64)}:${lastTimelineItem.secondaryText.length}:${lastTimelineItem.secondaryText.slice(-64)}:${lastTimelineItem.isDraft ? "d" : "f"}`
       : lastTimelineItem?.key ?? "";
 
   useEffect(() => {
@@ -2876,18 +2889,6 @@ export function MeetingSidePanel({
                   </button>
                 )}
               </div>
-
-              {processedNotes.length > 0 && language === "vi" && !tinaOnly && !smartFilter && (
-                <button
-                  type="button"
-                  className={`${styles.ghostBtn} ${showProcessed ? styles.ghostBtnActive : ""}`}
-                  style={{ minHeight: 26, padding: "0 8px", fontSize: 12 }}
-                  aria-pressed={showProcessed}
-                  onClick={() => setShowProcessed((v) => !v)}
-                >
-                  {showProcessed ? "Processed view" : "Original ASR"}
-                </button>
-              )}
 
               {isAudioPlaying && activeSegmentItem && (
                 <button

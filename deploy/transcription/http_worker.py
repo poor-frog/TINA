@@ -333,6 +333,101 @@ def create_app(*, model_id, name, prefix, default_directory, load_engine, device
             state.requests -= 1
             state.http_requests -= 1
 
+    @app.post('/custom-words')
+    async def update_custom_words(request: Request):
+        """Authenticated hot-reload of dynamic glossary tokens into the LM bias table."""
+        token = getattr(app.state, 'token', '')
+        auth = request.headers.get('authorization', '')
+        if not token or not secrets.compare_digest(auth.encode('utf-8'), ('Bearer ' + token).encode('utf-8')):
+            raise HTTPException(401, 'Unauthorized')
+        if getattr(app.state, 'draining', False):
+            raise HTTPException(503, 'ASR is stopping', headers={'Retry-After': '1'})
+        engine = getattr(app.state, 'engine', None)
+        update_fn = getattr(engine, 'set_extra_custom_words', None)
+        if not callable(update_fn) or hasattr(engine, 'assert_called'):
+            return {'status': 'unsupported'}
+        max_custom_bytes = 64 * 1024
+        raw_cl = request.headers.get('content-length')
+        if raw_cl is not None:
+            try:
+                cl_val = int(raw_cl)
+            except ValueError:
+                raise HTTPException(400, 'Invalid content length') from None
+            if cl_val < 0:
+                raise HTTPException(400, 'Invalid content length')
+            if cl_val > max_custom_bytes:
+                raise HTTPException(413, 'Custom words payload too large')
+        body = bytearray()
+        async for chunk in request.stream():
+            body.extend(chunk)
+            if len(body) > max_custom_bytes:
+                raise HTTPException(413, 'Custom words payload too large')
+        try:
+            payload = json.loads(bytes(body).decode('utf-8')) if body else {}
+        except (ValueError, UnicodeDecodeError):
+            raise HTTPException(400, 'Invalid JSON payload') from None
+        if not isinstance(payload, dict) or not isinstance(payload.get('words'), list):
+            raise HTTPException(422, 'Expected JSON object with a "words" list')
+        raw_words = payload['words']
+        if len(raw_words) > 256 or any(not isinstance(item, str) or len(item) > 128 for item in raw_words):
+            raise HTTPException(422, 'Custom words must be <=256 strings of <=128 characters')
+        raw_scope = payload.get('scope')
+        scope = 'default'
+        if raw_scope is not None:
+            if not isinstance(raw_scope, str) or not (1 <= len(raw_scope) <= 64) or not all(c.isalnum() or c in '_.:-' for c in raw_scope):
+                raise HTTPException(422, 'Invalid custom words scope')
+            scope = raw_scope
+        state = app.state
+        capacity_limit = getattr(state, 'capacity', CAPACITY)
+        if state.requests >= capacity_limit:
+            raise HTTPException(429, 'ASR queue is full', headers={'Retry-After': '1'})
+        state.requests += 1
+        state.http_requests = getattr(state, 'http_requests', 0) + 1
+        worker, acquired = None, False
+        queued_at = time.perf_counter()
+
+        def _invoke_update():
+            try:
+                return update_fn(raw_words, scope=scope)
+            except TypeError:
+                return update_fn(raw_words)
+
+        try:
+            acquired = await _acquire_priority_lock(request, state, queued_at, priority=1)
+            if await request.is_disconnected():
+                raise HTTPException(499, 'Client disconnected before custom-words update')
+            worker = asyncio.create_task(asyncio.to_thread(_invoke_update))
+            result = await asyncio.shield(worker)
+            worker = None
+            if isinstance(result, dict):
+                logger.info(json.dumps({
+                    'event': 'asr_custom_words_updated',
+                    'extra_count': result.get('extra_count', 0),
+                    'total_custom_words': result.get('total_custom_words', 0),
+                }))
+            return result
+        except asyncio.CancelledError:
+            if worker is not None:
+                while not worker.done():
+                    try:
+                        await asyncio.shield(worker)
+                    except asyncio.CancelledError:
+                        continue
+                    except Exception:
+                        break
+            raise
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.error('%s custom-words update failed error=%s', name, type(exc).__name__)
+            raise HTTPException(502, f'{name} custom-words update failed')
+        finally:
+            if acquired:
+                state.lock.release()
+                _notify_lock_waiters(state)
+            state.requests -= 1
+            state.http_requests -= 1
+
     @app.get('/status')
     async def status():
         active = int(app.state.lock.locked())

@@ -714,6 +714,290 @@ def test_translate_single_phrase_avoids_json_prompt_and_sanitizes_context():
     ])
     assert translate_phrase_batch(batch_comp, ['a', 'b'], 'English', 'test-model') == ['First.', 'Second.']
 
+    # Mixed-speaker batch sends `source_speakers` without falsely attributing speaker[0] to all items,
+    # and preserves per-item speakers when falling back to single-phrase calls.
+    mixed_prompts = []
+
+    class MixedFakeComp:
+        def __init__(self, responses):
+            self._responses = list(responses)
+
+        def complete(self, prompt, **kwargs):
+            mixed_prompts.append((prompt, kwargs['system']))
+            return SimpleNamespace(text=self._responses.pop(0))
+
+    mixed_comp = MixedFakeComp(['["Hello.", "Hi there."]'])
+    assert translate_phrase_batch(
+        mixed_comp, ['xin chào', 'chào bạn'], 'English', 'test-model',
+        speaker='Lan', speakers=['Lan', 'Nam'],
+    ) == ['Hello.', 'Hi there.']
+    mixed_body = json.loads(mixed_prompts[0][0])
+    assert 'speaker' not in mixed_body
+    assert mixed_body['source_speakers'] == ['Lan', 'Nam']
+    assert 'source_speakers' in mixed_prompts[0][1]
+
+    fb_prompts = []
+
+    class RecordingFallbackComp:
+        def __init__(self, responses):
+            self._responses = list(responses)
+
+        def complete(self, prompt, **kwargs):
+            fb_prompts.append(prompt)
+            return SimpleNamespace(text=self._responses.pop(0))
+
+    rec_comp = RecordingFallbackComp(['not-json', 'I agree.', 'I will start.'])
+    assert translate_phrase_batch(
+        rec_comp, ['tôi đồng ý', 'tôi bắt đầu'], 'English', 'test-model',
+        speakers=['Lan', 'Nam'],
+    ) == ['I agree.', 'I will start.']
+    assert '<speaker>Lan</speaker>' in fb_prompts[1]
+    assert '<speaker>Nam</speaker>' in fb_prompts[2]
+
+
+def test_batch_service_failure_and_multi_speaker_speakers_propagation(setup):
+    _, canonical, _, _ = setup
+    canonical['segments'] = [
+        {'segment_id': 'm1', 'text': 'Câu một.', 'speaker_id': 'p1', 'speaker_name': 'Lan', 'start_ms': 0, 'end_ms': 1000},
+        {'segment_id': 'm2', 'text': 'Câu hai.', 'speaker_id': 'p2', 'speaker_name': 'Nam', 'start_ms': 1100, 'end_ms': 2000},
+        {'segment_id': 'm3', 'text': 'Câu ba.', 'speaker_id': 'p1', 'speaker_name': 'Lan', 'start_ms': 2100, 'end_ms': 3000},
+    ]
+    seen_calls = []
+
+    def multi_batch_ok(request, text, *, context=None, speaker='', speakers=None, meeting_context=None, following=None):
+        seen_calls.append((speaker, list(speakers or [])))
+        return api.BATCH_SEPARATOR.join(f'EN:{part}' for part in text.split(api.BATCH_SEPARATOR))
+
+    multi_batch_ok.supports_batch = True
+    multi_batch_ok.supports_batch_speakers = True
+    multi_batch_ok.supports_meeting_context = True
+    client = use_provider(setup, multi_batch_ok)
+    ok_state = client.post(URL, json={}).json()
+    assert ok_state['status'] == 'complete' and ok_state['completed'] == 3
+    assert seen_calls == [('', ['Lan', 'Nam', 'Lan'])]
+
+    # When a batch hits a service failure (429), every claimed phrase records `rate_limit`
+    # instead of leaving phrases 2..N stuck at `interrupted`.
+    canonical['segments'] = [
+        {'segment_id': 'r1', 'text': 'Lỗi một.', 'speaker_id': 'p1', 'speaker_name': 'Lan', 'start_ms': 0, 'end_ms': 1000},
+        {'segment_id': 'r2', 'text': 'Lỗi hai.', 'speaker_id': 'p2', 'speaker_name': 'Nam', 'start_ms': 1100, 'end_ms': 2000},
+        {'segment_id': 'r3', 'text': 'Lỗi ba.', 'speaker_id': 'p1', 'speaker_name': 'Lan', 'start_ms': 2100, 'end_ms': 3000},
+    ]
+
+    def batch_rate_limit(request, text):
+        raise HTTPException(status_code=429, detail='rate limited')
+
+    batch_rate_limit.supports_batch = True
+    client_rl = use_provider(setup, batch_rate_limit)
+    rl_state = client_rl.post(URL, json={}).json()
+    assert rl_state['status'] == 'paused' and rl_state['service_error'] == 'rate_limit'
+    assert [g.get('error_code') for g in rl_state['groups']] == ['rate_limit', 'rate_limit', 'rate_limit']
+
+
+def test_clean_vietnamese_prompts_and_overlay_isolation(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from fastapi import FastAPI
+    from shared.translation_prompt import clean_draft_fragment, clean_phrase_batch, clean_single_phrase
+    import control_plane.api as cp_api
+    import shared.translation_draft as tr_draft
+
+    # 1. Clean prompts keep Vietnamese (never translate), support source_speakers + per-item fallback.
+    prompts = []
+
+    class FakeComp:
+        def __init__(self, responses):
+            self._responses = list(responses)
+
+        def complete(self, prompt, **kwargs):
+            prompts.append((prompt, kwargs['system']))
+            return SimpleNamespace(text=self._responses.pop(0))
+
+    c_single = FakeComp(['Hôm nay chúng ta review OpenTelemetry nhé.'])
+    assert clean_single_phrase(
+        c_single,
+        'hôm nay ờ chúng ta review open telemetry nhé',
+        'Vietnamese',
+        'test-model',
+        speaker='Quang',
+        meeting_context={'topic': 'Observability', 'glossary': ['OpenTelemetry']},
+    ) == 'Hôm nay chúng ta review OpenTelemetry nhé.'
+    assert 'NEVER translate Vietnamese into English' in prompts[0][1]
+    assert 'OpenTelemetry' in prompts[0][0]
+
+    c_draft = FakeComp(['Chúng ta cần kiểm tra'])
+    assert clean_draft_fragment(
+        c_draft, 'ờ chúng ta cần kiểm tra', 'Vietnamese', 'test-model',
+        glossary=['VieGem'], speaker='Quang',
+    ) == 'Chúng ta cần kiểm tra'
+    assert 'without translating' in prompts[-1][1]
+
+    c_batch = FakeComp(['["Chào mọi người.", "Bắt đầu luôn nhé."]'])
+    assert clean_phrase_batch(
+        c_batch, ['chào mọi người', 'bắt đầu luôn nhé'], 'Vietnamese', 'test-model',
+        speakers=['Lan', 'Nam'],
+    ) == ['Chào mọi người.', 'Bắt đầu luôn nhé.']
+    batch_body = json.loads(prompts[-1][0])
+    assert 'speaker' not in batch_body and batch_body['source_speakers'] == ['Lan', 'Nam']
+
+    # 2. Separate clean-vi.sqlite3 store, ?lang=vi vs default ?lang=en, 422 on invalid lang, shared glossary.
+    canonical = {
+        'segments': [
+            {'segment_id': 's1', 'text': 'ờ hôm nay review viegem', 'speaker_id': 'p1', 'speaker_name': 'Quang', 'start_ms': 0, 'end_ms': 1000},
+        ],
+    }
+    meeting = {'id': 6, 'status': 'completed', 'title': 'ASR Review'}
+    monkeypatch.setattr(api, 'meeting_get', lambda _url, _sub, _mid, path: canonical if 'canonical' in path else meeting)
+    en_calls, vi_calls = [], []
+
+    def en_complete(request, text, **kwargs):
+        en_calls.append((text, kwargs.get('meeting_context')))
+        return 'Today we review VieGem.'
+    en_complete.supports_meeting_context = True
+
+    def vi_complete(request, text, **kwargs):
+        vi_calls.append((text, kwargs.get('meeting_context')))
+        return 'Hôm nay review VieGem.'
+    vi_complete.supports_meeting_context = True
+
+    app = FastAPI()
+    api.register(app, lambda _req: 'owner-1', tmp_path, 'http://meeting-api', en_complete, clean_complete=vi_complete)
+    client = TestClient(app)
+
+    assert client.put('/api/translation-glossary', json={'terms': ['VieGem']}).status_code == 200
+    assert client.get('/api/meeting-translations/6?lang=fr').status_code == 422
+
+    vi_state = client.post('/api/meeting-translations/6?lang=vi', json={}).json()
+    assert vi_state['target_language'] == 'vi'
+    assert vi_state['status'] == 'complete'
+    assert vi_state['groups'][0]['translated_text'] == 'Hôm nay review VieGem.'
+    assert 'VieGem' in (vi_calls[0][1] or {}).get('glossary', [])
+
+    # Default English overlay remains completely independent (still pending, not polluted by vi cache).
+    en_get = client.get('/api/meeting-translations/6').json()
+    assert en_get['target_language'] == 'en'
+    assert en_get['status'] == 'pending'
+    assert en_get['groups'][0]['translated_text'] is None
+
+    en_post = client.post('/api/meeting-translations/6', json={}).json()
+    assert en_post['target_language'] == 'en'
+    assert en_post['groups'][0]['translated_text'] == 'Today we review VieGem.'
+    assert (tmp_path / '.meeting-translations' / 'translations.sqlite3').is_file()
+    assert (tmp_path / '.meeting-translations' / 'clean-vi.sqlite3').is_file()
+
+    # 3. Clean mode must NEVER route through Google gtx translation even when DRAFT_PROVIDER=google.
+    google_called = []
+
+    class BoomGoogle:
+        def translate(self, *a, **k):
+            google_called.append('translate')
+            return 'SHOULD_NOT_HAPPEN'
+
+        def translate_batch(self, *a, **k):
+            google_called.append('translate_batch')
+            return ['SHOULD_NOT_HAPPEN']
+
+    monkeypatch.setattr(tr_draft, 'draft_provider_mode', lambda: 'google')
+    monkeypatch.setattr(tr_draft, 'default_google_draft_translator', lambda: BoomGoogle())
+    orig_direct = cp_api._direct_translate_completion
+    monkeypatch.setattr(cp_api, '_direct_translate_completion', lambda *a, **k: 'Bản nháp sạch')
+    draft_res = cp_api._direct_draft_translation(
+        None, 'owner-1', text='ờ bản nháp', target_language='vi', mode='clean',
+    )
+    assert draft_res == 'Bản nháp sạch'
+    assert google_called == []
+    monkeypatch.setattr(cp_api, '_direct_translate_completion', orig_direct)
+
+    # 4. Updating /api/translation-glossary fires on_glossary_change fail-open.
+    synced = []
+
+    def flaky_sync(subj, terms):
+        synced.append((subj, list(terms)))
+        if len(synced) == 2:
+            raise RuntimeError('asr offline')
+
+    app_sync = FastAPI()
+    api.register(app_sync, lambda _req: 'owner-sync', tmp_path / 'sync', 'http://meeting-api', en_complete, on_glossary_change=flaky_sync)
+    sync_client = TestClient(app_sync)
+    assert sync_client.put('/api/translation-glossary', json={'terms': ['OpenTelemetry', 'VieGem']}).status_code == 200
+    assert sync_client.post('/api/translation-glossary/terms', json={'terms': ['Langfuse']}).status_code == 200
+    assert synced == [
+        ('owner-sync', ['OpenTelemetry', 'VieGem']),
+        ('owner-sync', ['OpenTelemetry', 'VieGem', 'Langfuse']),
+    ]
+
+    # 5. P0-1: TINA_TRANSLATION_PROVIDER=google must NEVER route mode="clean" through Google Translate.
+    monkeypatch.setattr(tr_draft, 'translation_provider_mode', lambda: 'google')
+    monkeypatch.setenv('TINA_LLM_PROVIDER', 'openai-compat')
+    monkeypatch.setenv('TINA_LLM_BASE_URL', '')
+    monkeypatch.delenv('TINA_LLM_API_KEY', raising=False)
+    from shared.config import load_settings
+    from control_plane.dispatch import Dispatcher
+
+    class EmptyResolver:
+        def resolve(self, _subject):
+            return {}
+
+    fake_disp = Dispatcher(
+        load_settings(llm_provider='openai-compat', llm_model=''),
+        SimpleNamespace(spawn=lambda *a, **k: {'workload_id': 'w1'}),
+        SimpleNamespace(mint=lambda *a, **k: 'tok'),
+        model_config=EmptyResolver(),
+    )
+    clean_direct = cp_api._direct_translate_completion(
+        fake_disp, 'owner-1', text='ờ kiểm tra lại nhé', target_language='vi', mode='clean',
+    )
+    assert clean_direct is None  # fell through to LLM (unconfigured -> None), NEVER hit BoomGoogle
+    assert google_called == []
+
+    # 6. P1-1: visible_translation unwraps {"cleaned": ...} and <cleaned>...</cleaned>;
+    #    clean_phrase_batch rejects error-only dicts and feeds rolling context on fallback.
+    from shared.translation_text import visible_translation
+    assert visible_translation('{"cleaned": "Xin chào mọi người."}') == 'Xin chào mọi người.'
+    assert visible_translation('<cleaned>Xin chào.</cleaned>') == 'Xin chào.'
+
+    fb_prompts = []
+
+    class RollingComp:
+        def __init__(self, responses):
+            self._responses = list(responses)
+
+        def complete(self, prompt, **kwargs):
+            fb_prompts.append(prompt)
+            return SimpleNamespace(text=self._responses.pop(0))
+
+    r_comp = RollingComp(['[{"error": "bad", "text": "raw"}]', 'Câu một sạch.', 'Câu hai sạch.'])
+    assert clean_phrase_batch(r_comp, ['câu một', 'câu hai'], 'Vietnamese', 'test-model', speakers=['Lan', 'Nam']) == [
+        'Câu một sạch.',
+        'Câu hai sạch.',
+    ]
+    assert 'Câu một sạch.' in fb_prompts[2] and '<following_context>\ncâu hai\n</following_context>' in fb_prompts[1]
+
+    # 7. P1-2 & P1-8: register() without clean_complete fails closed on ?lang=vi (404),
+    #    and service failure on vi shares owner-wide cooldown with en.
+    app_no_clean = FastAPI()
+    api.register(app_no_clean, lambda _req: 'owner-nc', tmp_path / 'nc', 'http://meeting-api', en_complete)
+    assert TestClient(app_no_clean).get('/api/meeting-translations/6?lang=vi').status_code == 404
+
+    def vi_rate_limit(request, text, **kwargs):
+        raise HTTPException(status_code=429, detail='quota exceeded')
+
+    app_shared = FastAPI()
+    api.register(
+        app_shared, lambda _req: 'owner-shared', tmp_path / 'shared_cd', 'http://meeting-api',
+        en_complete, clean_complete=vi_rate_limit,
+    )
+    sc = TestClient(app_shared)
+    vi_rl = sc.post('/api/meeting-translations/6?lang=vi', json={}).json()
+    assert vi_rl['status'] == 'paused' and vi_rl['service_error'] == 'rate_limit'
+    en_snap = sc.get('/api/meeting-translations/6').json()
+    assert en_snap['status'] == 'paused' and en_snap['service_error'] == 'rate_limit'
+
+    # 8. P0-2: _asr_custom_words_url strips /v1/audio/transcriptions and blocks public env URLs.
+    assert cp_api._asr_custom_words_url('http://192.168.139.3:18005/v1/audio/transcriptions', allow_public_host=False) == 'http://192.168.139.3:18005/custom-words'
+    assert cp_api._asr_custom_words_url('http://viegem:18005/v1', allow_public_host=False) == 'http://viegem:18005/custom-words'
+    assert cp_api._asr_custom_words_url('https://api.groq.com/openai/v1/audio/transcriptions', allow_public_host=False) is None
+    assert cp_api._asr_custom_words_url('file:///etc/passwd', allow_public_host=True) is None
+
 
 def test_direct_translate_respects_meeting_use_default_and_falls_back_to_bedrock_on_auth_or_rate_limit(
     tmp_path, monkeypatch

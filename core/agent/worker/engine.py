@@ -59,6 +59,8 @@ from shared.units import (
 from shared.translation_prompt import (
     TRANSLATION_BATCH_SEPARATOR as _TRANSLATION_BATCH_SEPARATOR,
     TRANSLATION_LANGUAGES as _TRANSLATION_LANGUAGES,
+    clean_phrase_batch as _clean_phrase_batch,
+    clean_single_phrase as _clean_single_phrase,
     translate_phrase_batch as _translate_phrase_batch,
     translate_single_phrase as _translate_single_phrase,
 )
@@ -1486,21 +1488,27 @@ def _run_dictation_translate(stream, out_topic: str, start: dict) -> None:
         ] or None
         raw_speaker = payload.get("speaker")
         speaker = str(raw_speaker).strip()[:120] if isinstance(raw_speaker, str) and raw_speaker.strip() else None
+        raw_speakers = payload.get("speakers")
+        speakers = [str(s or "").strip()[:120] for s in raw_speakers[:8]] if isinstance(raw_speakers, list) else None
         raw_meta = payload.get("meeting_context")
         meeting_context = raw_meta if isinstance(raw_meta, dict) else None
         raw_following = payload.get("following")
         following = raw_following if isinstance(raw_following, list) else None
+        is_clean = payload.get("mode") == "clean"
         if _TRANSLATION_BATCH_SEPARATOR in text:
             parts = [part for part in text.split(_TRANSLATION_BATCH_SEPARATOR)]
             if not parts or any(not p.strip() for p in parts) or len(parts) > 8:
                 raise ValueError("invalid batch translation payload")
-            translated_parts = _translate_phrase_batch(
+            batch_fn = _clean_phrase_batch if is_clean else _translate_phrase_batch
+            translated_parts = batch_fn(
                 comp, parts, language_name, model,
-                context=context, speaker=speaker, meeting_context=meeting_context, following=following,
+                context=context, speaker=speaker, speakers=speakers,
+                meeting_context=meeting_context, following=following,
             )
             translated = _TRANSLATION_BATCH_SEPARATOR.join(translated_parts)
         else:
-            translated = _translate_single_phrase(
+            single_fn = _clean_single_phrase if is_clean else _translate_single_phrase
+            translated = single_fn(
                 comp, text, language_name, model,
                 context=context, speaker=speaker, meeting_context=meeting_context, following=following,
             )

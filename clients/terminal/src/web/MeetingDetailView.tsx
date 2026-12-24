@@ -1513,11 +1513,12 @@ export function MeetingDetailView({
     [durableLines, isLive, liveStream.connected, liveStream.ended, liveStream.retractedIds, liveStream.transcript, m?.transcript],
   );
 
-  // Bilingual translation hook (only prioritize finalized segments; skip planned/loading meetings)
+  // Bilingual translation + clean Vietnamese ASR overlay hook (skip planned/loading or meetings-only mode)
   const translation = useMeetingTranslation(
     phase === "prep" || phase === "loading" ? "" : resolvedId,
     language,
     allLines.filter((seg) => !!seg.id && seg.completed !== false).map((seg) => seg.id!),
+    { cleanVietnamese: !meetingsOnly },
   );
 
   // Compute segment <-> audio seek mapping (including audio-aligned virtual bounds for karaoke & timestamps)

@@ -1364,9 +1364,11 @@ def _direct_translate_completion(
     target_language: str | None,
     context: list[dict] | None = None,
     speaker: str | None = None,
+    speakers: list[str] | None = None,
     meeting_context: dict | None = None,
     following: list[str] | None = None,
     draft: bool = False,
+    mode: Literal["translate", "clean"] = "translate",
 ) -> str | None:
     """Fast-path live translation directly over HTTP/Bedrock CompletionPort (no worker cold-start).
 
@@ -1387,6 +1389,9 @@ def _direct_translate_completion(
     from shared.translation_prompt import (
         TRANSLATION_BATCH_SEPARATOR,
         TRANSLATION_LANGUAGES,
+        clean_draft_fragment,
+        clean_phrase_batch,
+        clean_single_phrase,
         translate_draft_fragment,
         translate_phrase_batch,
         translate_single_phrase,
@@ -1406,7 +1411,8 @@ def _direct_translate_completion(
 
     # Cicada ultra-fast Google-only mode for finalized live translation (~400ms vs ~8-10s heavy LLM).
     # Falls through gracefully to the configured LLM if gtx is transiently rate-limited/unavailable.
-    if not draft and translation_provider_mode() == "google":
+    # Never route same-language clean ASR through Google Translate.
+    if mode != "clean" and not draft and translation_provider_mode() == "google":
         parts = text.split(TRANSLATION_BATCH_SEPARATOR) if TRANSLATION_BATCH_SEPARATOR in text else [text]
         if parts and len(parts) <= 8 and all(p.strip() for p in parts):
             translated_parts = default_google_draft_translator().translate_batch(
@@ -1534,29 +1540,33 @@ def _direct_translate_completion(
     clean_following = following if isinstance(following, list) and following else None
 
     def _run_translation_with(adapter, target_model):
+        is_clean = mode == "clean"
         if draft:
             glossary = clean_meta.get("glossary") if isinstance(clean_meta, dict) else None
-            return translate_draft_fragment(
+            draft_fn = clean_draft_fragment if is_clean else translate_draft_fragment
+            return draft_fn(
                 adapter, text, language_name, target_model, glossary=glossary, speaker=clean_speaker,
             )
         if TRANSLATION_BATCH_SEPARATOR in text:
             parts = text.split(TRANSLATION_BATCH_SEPARATOR)
             if not parts or any(not p.strip() for p in parts) or len(parts) > 8:
                 raise ValueError("invalid batch translation payload")
-            translated_parts = translate_phrase_batch(
+            batch_fn = clean_phrase_batch if is_clean else translate_phrase_batch
+            translated_parts = batch_fn(
                 adapter, parts, language_name, target_model,
-                context=clean_context, speaker=clean_speaker,
+                context=clean_context, speaker=clean_speaker, speakers=speakers,
                 meeting_context=clean_meta, following=clean_following,
             )
             return TRANSLATION_BATCH_SEPARATOR.join(translated_parts)
-        return translate_single_phrase(
+        single_fn = clean_single_phrase if is_clean else translate_single_phrase
+        return single_fn(
             adapter, text, language_name, target_model,
             context=clean_context, speaker=clean_speaker,
             meeting_context=clean_meta, following=clean_following,
         )
 
     def _google_final_fallback() -> str | None:
-        if draft or draft_provider_mode() != "google":
+        if mode == "clean" or draft or draft_provider_mode() != "google":
             return None
         parts = text.split(TRANSLATION_BATCH_SEPARATOR) if TRANSLATION_BATCH_SEPARATOR in text else [text]
         if not parts or len(parts) > 8 or not all(p.strip() for p in parts):
@@ -1644,14 +1654,15 @@ def _direct_draft_translation(
     target_language: str = "en",
     speaker: str | None = None,
     meeting_context: dict | None = None,
+    mode: Literal["translate", "clean"] = "translate",
 ) -> str | None:
-    """Ephemeral fast live-tail draft translation per TINA_TRANSLATION_DRAFT_PROVIDER (llm|google|off)."""
+    """Ephemeral fast live-tail draft translation/cleanup per TINA_TRANSLATION_DRAFT_PROVIDER (llm|google|off)."""
     from shared.translation_draft import default_google_draft_translator, draft_provider_mode
 
-    mode = draft_provider_mode()
-    if mode == "off":
+    draft_mode = draft_provider_mode()
+    if draft_mode == "off":
         return None
-    if mode == "google":
+    if mode != "clean" and draft_mode == "google":
         translated = default_google_draft_translator().translate(text, source="auto", target=target_language)
         if translated:
             return translated
@@ -1664,7 +1675,37 @@ def _direct_draft_translation(
         speaker=speaker,
         meeting_context=meeting_context,
         draft=True,
+        mode=mode,
     )
+
+
+def _asr_custom_words_url(raw_url: str, *, allow_public_host: bool) -> str | None:
+    """Build `<base>/custom-words` stripping STT suffixes and rejecting unsafe/public env hosts."""
+    import ipaddress
+    from urllib.parse import urlsplit, urlunsplit
+
+    parsed = urlsplit((raw_url or "").strip())
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return None
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        return None
+    if not allow_public_host:
+        is_local = host in ("localhost", "host.docker.internal") or host.endswith(".local") or "." not in host
+        if not is_local:
+            try:
+                ip = ipaddress.ip_address(host)
+                is_local = ip.is_loopback or ip.is_private
+            except ValueError:
+                is_local = False
+        if not is_local:
+            return None
+    path = parsed.path.rstrip("/")
+    for suffix in ("/v1/audio/transcriptions", "/v1/audio", "/v1"):
+        if path.endswith(suffix):
+            path = path[: -len(suffix)]
+            break
+    return urlunsplit((parsed.scheme, parsed.netloc, f"{path}/custom-words", "", ""))
 
 
 def create_app(
@@ -2137,8 +2178,10 @@ def create_app(
         target_language: str | None = None,
         context: list[dict] | None = None,
         speaker: str | None = None,
+        speakers: list[str] | None = None,
         meeting_context: dict | None = None,
         following: list[str] | None = None,
+        mode: Literal["translate", "clean"] = "translate",
     ) -> str:
         label = {'polish': 'Text polish', 'translate': 'Live translation', 'knowledge': 'Meeting answer', 'discussion': 'Discussion review'}[task]
         if dispatcher is None or stream_reader is None:
@@ -2152,8 +2195,10 @@ def create_app(
                 target_language=target_language,
                 context=context,
                 speaker=speaker,
+                speakers=speakers,
                 meeting_context=meeting_context,
                 following=following,
+                mode=mode,
             )
             if direct is not None:
                 return direct
@@ -2210,10 +2255,14 @@ def create_app(
                                 chatgpt_plan=chatgpt_plan, model_env=model_env)
         if target_language is not None:
             payload["target_language"] = target_language
+        if mode == "clean":
+            payload["mode"] = "clean"
         if context:
             payload["context"] = context[:2]
         if speaker:
             payload["speaker"] = speaker[:120]
+        if speakers:
+            payload["speakers"] = [str(s or "").strip()[:120] for s in speakers[:8]]
         if meeting_context:
             payload["meeting_context"] = meeting_context
         if following:
@@ -3094,14 +3143,17 @@ def create_app(
         *,
         context: list[dict] | None = None,
         speaker: str = '',
+        speakers: list[str] | None = None,
         meeting_context: dict | None = None,
         following: list[str] | None = None,
     ) -> str:
         return _transcript_completion(
             request, text=text, task='translate', target_language='en',
-            context=context, speaker=speaker, meeting_context=meeting_context, following=following,
+            context=context, speaker=speaker, speakers=speakers,
+            meeting_context=meeting_context, following=following,
         )
     _translate_meeting_phrase.supports_batch = True  # type: ignore[attr-defined]
+    _translate_meeting_phrase.supports_batch_speakers = True  # type: ignore[attr-defined]
     _translate_meeting_phrase.supports_context = True  # type: ignore[attr-defined]
     _translate_meeting_phrase.supports_meeting_context = True  # type: ignore[attr-defined]
 
@@ -3130,6 +3182,138 @@ def create_app(
             return None
         return default_google_draft_translator().translate_batch(texts, source="auto", target="en")
 
+    def _clean_meeting_phrase(
+        request: Request,
+        text: str,
+        *,
+        context: list[dict] | None = None,
+        speaker: str = '',
+        speakers: list[str] | None = None,
+        meeting_context: dict | None = None,
+        following: list[str] | None = None,
+    ) -> str:
+        return _transcript_completion(
+            request, text=text, task='translate', target_language='vi',
+            context=context, speaker=speaker, speakers=speakers,
+            meeting_context=meeting_context, following=following, mode='clean',
+        )
+    _clean_meeting_phrase.supports_batch = True  # type: ignore[attr-defined]
+    _clean_meeting_phrase.supports_batch_speakers = True  # type: ignore[attr-defined]
+    _clean_meeting_phrase.supports_context = True  # type: ignore[attr-defined]
+    _clean_meeting_phrase.supports_meeting_context = True  # type: ignore[attr-defined]
+
+    def _draft_clean_meeting_phrase(
+        request: Request,
+        text: str,
+        *,
+        speaker: str = '',
+        meeting_context: dict | None = None,
+    ) -> str | None:
+        if dispatcher is None:
+            return None
+        return _direct_draft_translation(
+            dispatcher,
+            subject_of(request),
+            text=text,
+            target_language='vi',
+            speaker=speaker,
+            meeting_context=meeting_context,
+            mode='clean',
+        )
+
+    def _resolve_user_transcription(subject: str) -> tuple[str, str, str, str, str | None, bool]:
+        url, token, source = "", "", "env"
+        model, configured_backend, disabled = "whisper-1", None, False
+        if dispatcher is None:
+            return url, token, source, model, configured_backend, disabled
+        cfg_settings = dispatcher.settings
+        admin = (cfg_settings.admin_api_url or "").rstrip("/") if cfg_settings is not None else ""
+        if admin:
+            import urllib.request as _ur
+            try:
+                req = _ur.Request(
+                    f"{admin}/internal/users/{subject}/transcription",
+                    headers={"X-Internal-Secret": cfg_settings.internal_api_secret.get_secret_value()},
+                )
+                with _ur.urlopen(req, timeout=5) as r:
+                    t = json.loads(r.read())
+                if t.get("disabled"):
+                    return "", "", "settings", model, t.get("backend"), True
+                if t.get("backend") in ("apple", "nvidia", "custom", "funasr", "sherpa", "viegem"):
+                    url, token, source = t.get("url") or "", t.get("token") or "", "settings"
+                    model, configured_backend = t.get("model") or model, t.get("backend")
+                elif t.get("url") or t.get("token"):
+                    url, token, source = t.get("url") or "", t.get("token") or "", "settings"
+            except Exception:
+                pass
+        if not url and configured_backend is None:
+            url = os.environ.get("TRANSCRIPTION_SERVICE_URL", "")
+            token = token or os.environ.get("TRANSCRIPTION_SERVICE_TOKEN", "")
+            model = os.environ.get("TRANSCRIPTION_MODEL", "") or model
+        elif url and not token and configured_backend is None:
+            token = os.environ.get("TRANSCRIPTION_SERVICE_TOKEN", "")
+        return url, token, source, model, configured_backend, disabled
+
+    import urllib.error as _ue
+    import urllib.request as _ur
+
+    class _NoRedirectHandler(_ur.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            raise _ue.HTTPError(req.full_url, code, "Redirects are disabled for ASR sync", headers, fp)
+
+    _asr_sync_lock = threading.Lock()
+    _asr_sync_pending: dict[str, list[str]] = {}
+    _asr_sync_active: set[str] = set()
+    _asr_sync_last_ok: dict[str, float] = {}
+    _ASR_SYNC_REFRESH_TTL_S = 300.0
+
+    def _enqueue_asr_glossary_sync(subject: str, terms: list[str], *, lazy: bool = False) -> None:
+        """Serialized, fail-open, no-redirect async sync of user Word List terms to VieGem POST /custom-words."""
+        now_mono = time.monotonic()
+        with _asr_sync_lock:
+            if lazy and (now_mono - _asr_sync_last_ok.get(subject, -1e9)) < _ASR_SYNC_REFRESH_TTL_S:
+                return
+            _asr_sync_pending[subject] = list(terms[:256])
+            if subject in _asr_sync_active:
+                return
+            _asr_sync_active.add(subject)
+
+        scope = f"u-{hashlib.sha256(subject.encode('utf-8')).hexdigest()[:16]}"
+        opener = _ur.build_opener(_NoRedirectHandler())
+
+        def _drain() -> None:
+            try:
+                while True:
+                    with _asr_sync_lock:
+                        batch = _asr_sync_pending.pop(subject, None)
+                        if batch is None:
+                            _asr_sync_active.discard(subject)
+                            return
+                    try:
+                        url, token, _source, _model, configured_backend, disabled = _resolve_user_transcription(subject)
+                        # Never leak user glossary terms to third-party `custom` or non-VieGem STT backends.
+                        if disabled or not url or configured_backend not in (None, "viegem"):
+                            continue
+                        target = _asr_custom_words_url(url, allow_public_host=(configured_backend == "viegem"))
+                        if not target:
+                            continue
+                        payload_bytes = json.dumps({"scope": scope, "words": batch}, ensure_ascii=False).encode("utf-8")
+                        headers = {"Content-Type": "application/json"}
+                        if token:
+                            headers["Authorization"] = f"Bearer {token}"
+                        req = _ur.Request(target, data=payload_bytes, headers=headers, method="POST")
+                        with opener.open(req, timeout=3.0) as resp:
+                            if 200 <= getattr(resp, "status", 200) < 300:
+                                with _asr_sync_lock:
+                                    _asr_sync_last_ok[subject] = time.monotonic()
+                    except Exception:  # noqa: BLE001 — fail-open; backends without /custom-words return 404/405
+                        pass
+            finally:
+                with _asr_sync_lock:
+                    _asr_sync_active.discard(subject)
+
+        threading.Thread(target=_drain, name="tina-asr-glossary-sync", daemon=True).start()
+
     translation_store = register_meeting_translation(
         app, subject_of, wsr.root, settings.meeting_api_url if settings else '',
         _translate_meeting_phrase,
@@ -3137,8 +3321,19 @@ def create_app(
         draft_batch_complete=_draft_meeting_batch if direct_translate else None,
         draft_enabled_check=lambda: draft_provider_mode() != "off",
         draft_independent_check=lambda: draft_provider_mode() == "google" and not default_google_draft_translator().in_backoff,
+        clean_complete=_clean_meeting_phrase,
+        clean_draft_complete=_draft_clean_meeting_phrase if direct_translate else None,
+        clean_draft_enabled_check=lambda: draft_provider_mode() != "off",
+        on_glossary_change=lambda subj, terms: _enqueue_asr_glossary_sync(subj, terms, lazy=False),
+        on_glossary_loaded=lambda subj, terms: _enqueue_asr_glossary_sync(subj, terms, lazy=True),
         redis_url=redis_url,
     )
+    if dispatcher is not None:
+        try:
+            for saved_owner, saved_terms in translation_store.list_glossaries():
+                _enqueue_asr_glossary_sync(saved_owner, saved_terms, lazy=False)
+        except Exception:  # noqa: BLE001 — never block API startup on best-effort ASR warmup sync
+            pass
 
     @app.get("/api/models/openai/workspace-status", include_in_schema=False)
     def openai_workspace_status(request: Request):
@@ -5245,35 +5440,9 @@ def create_app(
         """Probe the effective STT backend with a real audio request and its configured auth."""
         from control_plane import config_test as _ct
         subject = subject_of(request)
-        url, token, source = "", "", "env"
-        model, configured_backend = "whisper-1", None
-        settings = dispatcher.settings
-        admin = (settings.admin_api_url or "").rstrip("/")
-        if admin:  # same internal credential resolver used by bot_spawn and terminal dictation
-            import urllib.request as _ur
-            try:
-                req = _ur.Request(f"{admin}/internal/users/{subject}/transcription",
-                                  headers={"X-Internal-Secret":
-                                           settings.internal_api_secret.get_secret_value()})
-                with _ur.urlopen(req, timeout=5) as r:
-                    t = json.loads(r.read())
-                if t.get("disabled"):
-                    return {"ok": False, "source": "settings", "summary": "Transcription is stopped for this account; start it in Settings"}
-                if t.get("backend") in ("apple", "nvidia", "custom", "funasr", "sherpa", "viegem"):
-                    # An explicitly selected backend must be the one tested. Never green the
-                    # selection by falling back to a different env endpoint when it is absent.
-                    url, token, source = t.get("url") or "", t.get("token") or "", "settings"
-                    model, configured_backend = t.get("model") or model, t.get("backend")
-                elif t.get("url") or t.get("token"):
-                    url, token, source = t.get("url") or "", t.get("token") or "", "settings"
-            except Exception:
-                pass  # fall through to env — the probe result still says what was tested
-        if not url and configured_backend is None:
-            url = os.environ.get("TRANSCRIPTION_SERVICE_URL", "")
-            token = token or os.environ.get("TRANSCRIPTION_SERVICE_TOKEN", "")
-            model = os.environ.get("TRANSCRIPTION_MODEL", "") or model
-        elif url and not token and configured_backend is None:
-            token = os.environ.get("TRANSCRIPTION_SERVICE_TOKEN", "")
+        url, token, source, model, configured_backend, disabled = _resolve_user_transcription(subject)
+        if disabled:
+            return {"ok": False, "source": "settings", "summary": "Transcription is stopped for this account; start it in Settings"}
         return _ct.run_transcription_test(url, token, source, model=model,
                                           require_token=configured_backend not in ("funasr", "sherpa"))
 

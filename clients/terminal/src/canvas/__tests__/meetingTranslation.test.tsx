@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { LiveTranscriptEngine } from "../LiveTranscriptEngine";
 import { TranslationControls, useMeetingTranslation, type TranscriptLanguage, type TranslationSnapshot } from "../MeetingTranslation";
 import { useState } from "react";
-import { projectTranslationGroups, type TranslationGroup } from "../translationGroups";
+import { groupSourceSegments, projectOrGroupSegments, projectTranslationGroups, type TranslationGroup } from "../translationGroups";
 
 function group(members: TranslationGroup['members'], translated_text: string | null, ready = true): TranslationGroup {
   return { group_id: `phrase:${members[0].segment_id}`, members, source_text: members.map(m => m.source_text).join(' '),
@@ -261,4 +261,124 @@ it('consumes SSE translation snapshots when EventSource is available and advance
   expect(delays).not.toContain(500);
   setTimeoutSpy.mockRestore();
   expect(fetcher.mock.calls.every(([, init]) => init?.method === 'POST')).toBe(true);
+});
+
+it('groups fragmented same-speaker finalized segments client-side (3A) while isolating drafts and long spans', () => {
+  const grouped = groupSourceSegments([
+    { id: 's1', speaker: 'Quang', text: 'hôm nay chúng ta', tsMs: 1000, endTsMs: 2500, completed: true },
+    { id: 's2', speaker: 'Quang', text: 'review bản vá mới', tsMs: 2800, endTsMs: 4200, completed: true },
+    { id: 's3', speaker: 'Lan', text: 'đồng ý luôn.', tsMs: 4500, endTsMs: 6000, completed: true },
+    { id: 's4', speaker: 'Lan', text: 'đang nói dở', tsMs: 6200, endTsMs: 7000, completed: false },
+  ]);
+  expect(grouped).toHaveLength(3);
+  expect(grouped[0].text).toBe('hôm nay chúng ta review bản vá mới');
+  expect(grouped[0].endTsMs).toBe(4200);
+  expect(grouped[0].translation?.memberIds).toEqual(['s1', 's2']);
+  expect(grouped[1].id).toBe('s3');
+  expect(grouped[2].id).toBe('s4');
+  expect(grouped[2].completed).toBe(false);
+
+  // Server group wins for matched segments while ungrouped tail still gets 3A fallback grouping.
+  const hybrid = projectOrGroupSegments(
+    [
+      { id: 's1', speaker: 'Quang', text: 'chào mọi người', tsMs: 0, endTsMs: 1000, completed: true },
+      { id: 's2', speaker: 'Quang', text: 'mảnh một', tsMs: 5000, endTsMs: 6000, completed: true },
+      { id: 's3', speaker: 'Quang', text: 'mảnh hai', tsMs: 6200, endTsMs: 7500, completed: true },
+    ],
+    [{ ...group([{ segment_id: 's1', source_text: 'chào mọi người' }], 'Chào mọi người.'), status: 'complete' }],
+    { groupFallback: true },
+  );
+  expect(hybrid).toHaveLength(2);
+  expect(hybrid[0].translation?.text).toBe('Chào mọi người.');
+  expect(hybrid[1].text).toBe('mảnh một mảnh hai');
+  expect(hybrid[1].translation?.memberIds).toEqual(['s2', 's3']);
+});
+
+it('fetches ?lang=vi clean ASR overlay when cleanVietnamese option is enabled and stays silent on errors', async () => {
+  const fetcher = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+    if (String(url).includes('lang=vi')) {
+      return Response.json({
+        version: 'meeting-translation.v2',
+        meeting_id: 6,
+        target_language: 'vi',
+        status: init?.method === 'POST' ? 'complete' : 'pending',
+        total: 1,
+        completed: init?.method === 'POST' ? 1 : 0,
+        retry_after: 0,
+        can_advance: init?.method !== 'POST',
+        groups: [{ ...group([{ segment_id: 's1', source_text: 'ờ chào bạn' }], init?.method === 'POST' ? 'Chào bạn.' : null), status: init?.method === 'POST' ? 'complete' : 'pending' }],
+      });
+    }
+    return Response.json({}, { status: 404 });
+  });
+  vi.stubGlobal('fetch', fetcher);
+
+  function CleanViViewer() {
+    const state = useMeetingTranslation('6', 'vi', ['s1'], { cleanVietnamese: true });
+    return <div>{state.snapshot?.groups[0]?.translated_text ?? 'raw'}|{state.error}</div>;
+  }
+
+  render(<CleanViViewer />);
+  await waitFor(() => expect(screen.getByText('Chào bạn.|')).toBeTruthy());
+  expect(fetcher.mock.calls.some(([url, init]) => url === '/api/meeting-translations/6?lang=vi' && init?.method === 'POST')).toBe(true);
+});
+
+it('keeps EventSource open across en <-> bilingual switches (P1-7), merges negative-overlap segments (P1-5), and stops cleanly on vi 404 (P1-6)', async () => {
+  // P1-5: Slight timestamp overlap (gap < 0) stays merged to match backend translation_groups.py.
+  const overlapped = groupSourceSegments([
+    { id: 'o1', speaker: 'Quang', text: 'đoạn một', tsMs: 1000, endTsMs: 2500, completed: true },
+    { id: 'o2', speaker: 'Quang', text: 'đoạn hai', tsMs: 2450, endTsMs: 4000, completed: true },
+  ]);
+  expect(overlapped).toHaveLength(1);
+  expect(overlapped[0].text).toBe('đoạn một đoạn hai');
+
+  // P1-7: Switching en <-> bilingual must NOT tear down and reopen EventSource.
+  const instances: FakeES[] = [];
+  class FakeES {
+    url: string;
+    closed = false;
+    onopen: (() => void) | null = null;
+    onmessage: ((ev: { data: string }) => void) | null = null;
+    onerror: (() => void) | null = null;
+    constructor(url: string) { this.url = url; instances.push(this); }
+    close() { this.closed = true; }
+  }
+  vi.stubGlobal('EventSource', FakeES);
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+    version: 'meeting-translation.v2', meeting_id: 6, target_language: 'en',
+    status: 'complete', total: 1, completed: 1, retry_after: 0, can_advance: false, groups: [],
+  })));
+
+  function Switcher() {
+    const [lang, setLang] = useState<TranscriptLanguage>('en');
+    useMeetingTranslation('6', lang, ['s1']);
+    return <button type="button" onClick={() => setLang(lang === 'en' ? 'bilingual' : 'en')}>Toggle</button>;
+  }
+  const view = render(<Switcher />);
+  expect(instances).toHaveLength(1);
+  expect(instances[0].closed).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: 'Toggle' }));
+  expect(instances).toHaveLength(1);
+  expect(instances[0].closed).toBe(false);
+  view.unmount();
+
+  // P1-6: Permanent 404 in vi mode closes EventSource and stops polling cleanly.
+  const viInstances: FakeES[] = [];
+  class FakeViES extends FakeES {
+    constructor(url: string) { super(url); viInstances.push(this); }
+  }
+  const viFetch = vi.fn(async () => new Response('{}', { status: 404 }));
+  vi.stubGlobal('EventSource', FakeViES);
+  vi.stubGlobal('fetch', viFetch);
+  function Vi404() {
+    const state = useMeetingTranslation('6', 'vi', ['s1'], { cleanVietnamese: true });
+    return <div>{state.error || 'silent'}</div>;
+  }
+  render(<Vi404 />);
+  expect(viInstances).toHaveLength(1);
+  // Trigger initial fallback GET (returns 404)
+  viInstances[0].onerror?.();
+  await waitFor(() => expect(viFetch).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(viInstances[0].closed).toBe(true));
+  expect(screen.getByText('silent')).toBeTruthy();
 });

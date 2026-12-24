@@ -114,7 +114,7 @@ def start():
         fingerprint.update(path.read_bytes())
     config = {
         "Label": LABEL, "WorkingDirectory": str(ROOT), "ProgramArguments": ["/bin/sh", str(WORKER / "start.sh")],
-        "RunAtLoad": True, "KeepAlive": True, "ThrottleInterval": 10,
+        "RunAtLoad": True, "KeepAlive": True, "ThrottleInterval": 10, "ProcessType": "Interactive",
         "StandardOutPath": str(logs / "viegem.stdout.log"), "StandardErrorPath": str(logs / "viegem.stderr.log"),
         "EnvironmentVariables": {"PATH": os.environ["PATH"], "TINA_VIEGEM_DEVICE": "mps",
             "TINA_VIEGEM_NAME_BIAS": os.environ.get("TINA_VIEGEM_NAME_BIAS", "0"),
