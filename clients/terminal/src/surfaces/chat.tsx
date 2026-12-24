@@ -17,6 +17,7 @@ import { listSessions } from "./sessionsApi";
 import { streamChatTurn, type ChatPhase } from "./chatStream";
 import { buildChatContext, focusTarget, readIncludeSchedule, scheduleEligible, writeIncludeSchedule, type FocusPayload } from "./chatContext";
 import { useLiveMeetings } from "./liveMeetings";
+import { platformApiSlug, stripPlatformTitlePrefix } from "./meetingId";
 import { meetingPhase, type MeetingMock, type MeetingPhase } from "./meetingModel";
 import { ASK_CHAT_EVENT, ONBOARDING_KICKOFF_MARK, ONBOARDING_SEED_EVENT, ONBOARDING_GREETING, ONBOARDING_GROUNDING, ONBOARDING_REPLY_SEP, type AskChatDetail } from "../canvas/actions";
 
@@ -480,7 +481,7 @@ const MODE_PLACEHOLDER: Record<MeetingPhase, string> = {
   live: "Ask about what's being said…",
   post: "Ask for the recap, decisions, or follow-up drafts…",
 };
-const meetingLabel = (m: MeetingMock) => m.title_custom ?? (m.native_id ?? m.title).replace(/^Google Meet · /, "");
+const meetingLabel = (m: MeetingMock) => m.title_custom ?? stripPlatformTitlePrefix(m.native_id ?? m.title);
 
 function activeContextPrompt(ref: ActiveReference | null, meeting: MeetingMock | undefined): string {
   if (!ref) return "";
@@ -496,8 +497,7 @@ function activeContextPrompt(ref: ActiveReference | null, meeting: MeetingMock |
 
 /** The meetings platform as the api slug agent-api keys the transcript stream on. */
 function meetingPlatformSlug(meeting: MeetingMock | undefined): string {
-  const p = meeting?.platform;
-  return p === "Google Meet" || p === "google_meet" ? "google_meet" : (p ?? "google_meet");
+  return platformApiSlug(meeting?.platform, "google_meet");
 }
 
 function promptWithActiveContext(prompt: string, ref: ActiveReference | null, meeting: MeetingMock | undefined): string {

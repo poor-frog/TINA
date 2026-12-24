@@ -19,6 +19,8 @@ export interface MeetingCarryover {
 const GENERIC_SERIES_TITLES = new Set([
   "untitled meeting",
   "google meet",
+  "microsoft teams",
+  "teams",
   "meeting",
   "sync",
   "call",
@@ -111,8 +113,9 @@ export function normalizeSeriesTitle(raw: string | null | undefined): string {
   // Strip occurrence counters ("week 12", "tuần 12", "buổi 3", "part 2", "#14")
   s = s.replace(/\b(?:week|w|tuần|tuan|buổi|buoi|session|part|ep|episode)\s*#?\d+\b/gi, " ");
   s = s.replace(/(?:^|\s)#\d+\b/g, " ");
-  // Strip Google Meet fallback prefix "google meet · xxx-xxxx-xxx"
+  // Strip platform fallback prefixes ("google meet · xxx-xxxx-xxx", "microsoft teams · <id>", "teams · <id>")
   s = s.replace(/^google\s+meet\s*[·:-]\s*[a-z]{3}-[a-z]{4}-[a-z]{3}$/i, "");
+  s = s.replace(/^(?:microsoft\s+)?teams\s*[·:-]\s*[^\s]+$/i, "");
   s = s.replace(/[^\p{L}\p{N}]+/gu, " ").replace(/\s+/g, " ").trim();
   if (s.length < 4 || GENERIC_SERIES_TITLES.has(s)) return "";
   return s;

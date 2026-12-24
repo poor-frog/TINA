@@ -4,7 +4,7 @@ import {SettingsDialog} from '../settings';
 import {VoiceSettings} from '../voiceSettings';
 afterEach(()=>{cleanup();vi.restoreAllMocks();vi.unstubAllGlobals();});
 const services={wake:{method:'livekit_wakeword',engine:'LiveKit WakeWord',version:'2.1.1',device:'cpu',status:'no_active_bot',
-  sessions:[] as Array<{meeting_id:number;status:string}>,names:['TINA ơi','hey TINA'],platforms:['google_meet']},voice_pipeline_configured:true,default_prepare_new_bots:true,
+  sessions:[] as Array<{meeting_id:number;status:string}>,names:['TINA ơi','hey TINA'],platforms:['google_meet','teams']},voice_pipeline_configured:true,default_prepare_new_bots:true,
   new_meeting_policy:{enabled:true,include_transcript:true,documents:[],revision:0,wake_variants:[],noise_suppression:true,
     include_workspace_wiki:true,allow_general_knowledge:true,allow_web_search:true,engine:'livekit'},
   noise_filter:{id:'dtln',label:'DTLN',device:'cpu',ready:true},
@@ -26,7 +26,7 @@ it('saves voice, pronunciations and the new-bot default atomically for this acco
   await waitFor(()=>expect((voice as HTMLSelectElement).disabled).toBe(false));
   fireEvent.change(voice,{target:{value:'Mai Anh'}});
   fireEvent.click(screen.getByText('Pronunciations'));
-  fireEvent.change(screen.getByLabelText('Default for new Google Meet bots'),{target:{value:'off'}});
+  fireEvent.change(screen.getByLabelText('Default for new meeting bots'),{target:{value:'off'}});
   fireEvent.change(screen.getByLabelText('Pronunciation overrides'),{target:{value:'PostgreSQL = pốt gờ rét'}});
   fireEvent.click(screen.getByRole('tab',{name:'Meeting'}));
   expect(screen.getByText('Unsaved changes')).toBeTruthy();
@@ -64,9 +64,9 @@ it('Settings exposes local KWS, question ASR and actual TTS metadata; saving onl
   const sources=within(screen.getByRole('region',{name:'Meeting sources'}));
   expect(sources.getByText('Approved tasks and decisions')).toBeTruthy();
   expect(sources.getByText('Other meeting transcripts · up to 4')).toBeTruthy();
-  expect(sources.getByText('No active Google Meet bot')).toBeTruthy();
+  expect(sources.getByText('No active meeting bot')).toBeTruthy();
   fireEvent.click(screen.getByRole('tab',{name:'Behavior'}));
-  fireEvent.change(screen.getByLabelText('Default for new Google Meet bots'),{target:{value:'off'}});
+  fireEvent.change(screen.getByLabelText('Default for new meeting bots'),{target:{value:'off'}});
   expect(defaults.getAllByText('On')).toHaveLength(4);
   expect(defaults.getByText('Off')).toBeTruthy();
   fireEvent.click(screen.getByRole('button',{name:'Save changes'}));
@@ -234,7 +234,7 @@ it('tabs support keyboard navigation and Discard restores every account preferen
   fireEvent.keyDown(document.activeElement!,{key:'Home'});
   expect(document.activeElement).toBe(voiceTab);
   fireEvent.change(screen.getByLabelText('Voice preset'),{target:{value:'Mai Anh'}});
-  fireEvent.change(screen.getByLabelText('Default for new Google Meet bots'),{target:{value:'off'}});
+  fireEvent.change(screen.getByLabelText('Default for new meeting bots'),{target:{value:'off'}});
   fireEvent.click(screen.getByText('Pronunciations'));
   fireEvent.change(screen.getByLabelText('Pronunciation overrides'),{target:{value:'invalid entry'}});
   expect(screen.getByLabelText('Pronunciation overrides').getAttribute('aria-invalid')).toBe('true');
@@ -242,7 +242,7 @@ it('tabs support keyboard navigation and Discard restores every account preferen
   expect(screen.getByRole('button',{name:'Preview voice'}).hasAttribute('disabled')).toBe(true);
   fireEvent.click(screen.getByRole('button',{name:'Discard'}));
   expect((screen.getByLabelText('Voice preset') as HTMLSelectElement).value).toBe('auto');
-  expect((screen.getByLabelText('Default for new Google Meet bots') as HTMLSelectElement).value).toBe('default');
+  expect((screen.getByLabelText('Default for new meeting bots') as HTMLSelectElement).value).toBe('default');
   expect((screen.getByLabelText('Pronunciation overrides') as HTMLTextAreaElement).value).toBe('TINA = ti na');
   expect(screen.getByText('All changes saved')).toBeTruthy();
   expect(fetch.mock.calls.every(call=>call.length===1||!(call[1] as RequestInit)?.method)).toBe(true);
@@ -318,7 +318,7 @@ it('voiceOnly mode shows only voice selection and preview while preserving exist
     // Hides Behavior/Meeting tabs, bot defaults dropdown, pronunciations, and wake diagnostics
     expect(screen.queryByRole('tab',{name:'Behavior'})).toBeNull();
     expect(screen.queryByRole('tab',{name:'Meeting'})).toBeNull();
-    expect(screen.queryByLabelText('Default for new Google Meet bots')).toBeNull();
+    expect(screen.queryByLabelText('Default for new meeting bots')).toBeNull();
     expect(screen.queryByText('Pronunciations')).toBeNull();
     expect(screen.queryByText('Wake phrases')).toBeNull();
     expect(screen.queryByRole('button',{name:'Refresh status'})).toBeNull();

@@ -56,6 +56,7 @@ import type { ChapterRailItem } from "./lucian/LucianChapterRail";
 import { LiveAssistRunningView } from "../surfaces/LiveAssistRunningView";
 import { MeetingMemory } from "../surfaces/MeetingMemory";
 import { SpeakerRegistry } from "../surfaces/SpeakerRegistry";
+import { platformApiSlug, stripPlatformTitlePrefix } from "../surfaces/meetingId";
 import { TranscriptReview } from "../surfaces/TranscriptReview";
 import { PostMeetingDraft } from "./PostMeetingDraft";
 import { MeetingExecutiveSummary, type SummaryCitationItem } from "./MeetingExecutiveSummary";
@@ -1474,7 +1475,7 @@ export function MeetingDetailView({
 
   // ── Backend Workspace Task Store (`kg/entities/task/*.md`) synced with `/tasks` ──
   const meetingTitleForTasks = m
-    ? m.title_custom ?? (m.native_id ?? m.title).replace(/^Google Meet · /, "")
+    ? m.title_custom ?? stripPlatformTitlePrefix(m.native_id ?? m.title)
     : `Meeting ${resolvedId}`;
   const {
     backendEnabled: workspaceTasksEnabled,
@@ -2643,7 +2644,7 @@ export function MeetingDetailView({
   }
 
   const headerState = meetingHeaderState(m, wsConnected);
-  const baseTitle = m ? m.title_custom ?? (m.native_id ?? m.title).replace(/^Google Meet · /, "") : "Meeting";
+  const baseTitle = m ? m.title_custom ?? stripPlatformTitlePrefix(m.native_id ?? m.title) : "Meeting";
   const title = titleOverride && titleOverride.id === resolvedId ? titleOverride.title : baseTitle;
   const canRenameMeeting = Boolean(m && !m.shared);
   const meetingCode = m?.native_id || m?.id || meetingId;
@@ -3067,7 +3068,7 @@ export function MeetingDetailView({
       ? {
           kind: "meeting" as const,
           meeting_id: m.id,
-          platform: m.platform === "Google Meet" ? "google_meet" : m.platform.toLowerCase(),
+          platform: platformApiSlug(m.platform),
           native_id: m.native_id || m.id,
           status: m.live_status,
           title,

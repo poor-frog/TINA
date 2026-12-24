@@ -28,7 +28,7 @@ import { briefNotePath, extractSharedBriefText, findBriefNote, hasPerMeetingBrie
 import { meetingFocusFor } from './chatContext';
 import { manageTabDescriptor } from "./workspaceManage";
 import { defaultBotName } from "./defaultBotName";
-import { meetingUrlFor } from "./meetingId";
+import { meetingUrlFor, platformApiSlug } from "./meetingId";
 import { requestChat } from "../canvas/actions";
 import { PlannedLiveAssistAgenda, PlannedLiveAssistGoal, PlannedLiveAssistProvider } from "./PlannedLiveAssistEditor";
 import { EMPTY_LIVE_ASSIST_DRAFT, LIVE_ASSIST_DRAFT_TAB_KEY, movePlannedLiveAssistDraft, writePlannedLiveAssistDraft } from "./liveMeetingStateApi";
@@ -300,7 +300,7 @@ function MeetingPrepTab({ params }: TabProps) {
     if (!m?.native_id) return;
     setBusy(true); setErr(null); setDenial(null);
     try {
-      const platformSlug = m.platform === "Google Meet" ? "google_meet" : m.platform.toLowerCase().replace(/\s+/g, "_");
+      const platformSlug = platformApiSlug(m.platform);
       const r = await fetch("/api/bots", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ platform: platformSlug, native_meeting_id: m.native_id, ...(m.meeting_url ? { meeting_url: meetingUrlFor({ platform: platformSlug, native_meeting_id: m.native_id }, m.meeting_url) } : {}), bot_name: defaultBotName() }),

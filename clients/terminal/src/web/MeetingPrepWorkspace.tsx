@@ -34,7 +34,7 @@ import { browserTz, meetingFocusFor, type MeetingFocus } from "../surfaces/chatC
 import { defaultBotName } from "../surfaces/defaultBotName";
 import { refreshMeetings, seedLiveMeetingFromResponse } from "../surfaces/liveMeetings";
 import { EMPTY_LIVE_ASSIST_DRAFT, writePlannedLiveAssistDraft } from "../surfaces/liveMeetingStateApi";
-import { meetingUrlFor, parseMeetingInput } from "../surfaces/meetingId";
+import { meetingUrlFor, parseMeetingInput, platformApiSlug } from "../surfaces/meetingId";
 import {
   MEETING_TYPE_PRESETS,
   type MeetingMock,
@@ -515,7 +515,7 @@ function BriefToLiveAgendaSync({
 }
 
 function platformSlugFor(platform: string): string {
-  return platform === "Google Meet" ? "google_meet" : platform.toLowerCase().replace(/\s+/g, "_");
+  return platformApiSlug(platform);
 }
 
 function summarizeKickoffPrompt(raw: string): string {
