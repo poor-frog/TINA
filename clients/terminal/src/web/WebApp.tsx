@@ -50,7 +50,9 @@ function TinaShellUiStateSync({
 }
 import { invalidateDocLinkCaches, resolveDocRef } from "../ui-kit/docLinks";
 import { useWebIdentity } from "./useWebIdentity";
-import { WebSidebar, type WebNavView } from "./Sidebar";
+import { WebSidebar, type SidebarWorkspaceItem, type WebNavView } from "./Sidebar";
+import { buildWorkspaceCatalog } from "./tasksViewHelpers";
+import { listSharedMemberships, readActiveSet, readAttachedWorkspaces } from "../surfaces/workspaceApi";
 import { WebTopBar, type CaptureModalMode } from "./TopBar";
 import { WebGlobalSearch } from "./GlobalSearch";
 import { ExtensionDownloadModal, triggerExtensionDownload } from "./ExtensionDownloadModal";
@@ -151,6 +153,11 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
   const [captureMode, setCaptureMode] = useState<CaptureModalMode>("live");
   const [pendingPrompt, setPendingPrompt] = useState<AskTinaPrompt | null>(null);
   const [pendingKnowledge, setPendingKnowledge] = useState<KnowledgeDeepLink | null>(null);
+  const [knowledgeWorkspaces, setKnowledgeWorkspaces] = useState<SidebarWorkspaceItem[]>([]);
+  const [activeKnowledgeWs, setActiveKnowledgeWs] = useState<string>(() => {
+    if (typeof window === "undefined") return "";
+    return new URLSearchParams(window.location.search).get("ws") || "";
+  });
   const [pendingMeetingSeek, setPendingMeetingSeek] = useState<OpenMeetingDetail | null>(null);
   const [autoStartBriefId, setAutoStartBriefId] = useState<string | null>(null);
   const [hasVisitedAsk, setHasVisitedAsk] = useState<boolean>(() => initial.view === "ask");
@@ -175,6 +182,48 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
       setHomeAskMode((mode) => (mode === "floating" ? "minimized" : mode));
     }
   }, [view]);
+
+  useEffect(() => {
+    if (meetOnly) {
+      setKnowledgeWorkspaces([]);
+      return;
+    }
+    let cancelled = false;
+    void Promise.all([
+      readAttachedWorkspaces().catch(() => ({ active: null, slots: {} })),
+      readActiveSet().catch(() => ({ subject: "", active: [] })),
+      listSharedMemberships().catch(() => []),
+    ]).then(([attached, activeRes, memberships]) => {
+      if (cancelled) return;
+      const activeList = Array.isArray(activeRes?.active) ? activeRes.active : [];
+      const catalog = buildWorkspaceCatalog({
+        attached,
+        activeSet: activeList,
+        memberships: Array.isArray(memberships) ? memberships : [],
+      });
+      setKnowledgeWorkspaces(
+        catalog.map((entry) => {
+          const isMounted =
+            entry.kind === "personal"
+              ? activeList.some((m) => m.primary) || activeList.length === 0
+              : entry.kind === "shared"
+                ? activeList.some((m) => m.role === "shared" && m.slug === entry.slug)
+                : activeList.some((m) => m.slug === entry.slug && m.role !== "shared");
+          return {
+            key: entry.value || "__personal__",
+            slug: entry.slug,
+            label: entry.label,
+            kind: entry.kind,
+            mounted: isMounted,
+            readOnly: !entry.writable,
+          };
+        }),
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [meetOnly, view]);
 
   useEffect(() => {
     if (!homeAskOpen || homeAskMode !== "floating") return;
@@ -228,6 +277,7 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
   const openKnowledgeDoc = useCallback((docPath: string, wsSlug?: string) => {
     if (meetOnly) return;
     setPendingKnowledge({ doc: docPath, ws: wsSlug, tab: "documents" });
+    setActiveKnowledgeWs(wsSlug ?? "");
     setPendingMeetingSeek(null);
     setView("knowledge");
     setActiveMeetingId(null);
@@ -235,6 +285,21 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
     setAccountMenu(null);
     if (typeof window !== "undefined") {
       const sp = new URLSearchParams({ nav: "knowledge", doc: docPath, tab: "documents" });
+      if (wsSlug) sp.set("ws", wsSlug);
+      try { window.history.pushState({}, "", `/?${sp.toString()}`); } catch { /* noop */ }
+    }
+  }, [meetOnly]);
+
+  const openKnowledgeWorkspace = useCallback((wsSlug?: string) => {
+    if (meetOnly) return;
+    setPendingKnowledge({ ws: wsSlug, tab: "documents" });
+    setActiveKnowledgeWs(wsSlug ?? "");
+    setPendingMeetingSeek(null);
+    setView("knowledge");
+    setActiveMeetingId(null);
+    setAccountMenu(null);
+    if (typeof window !== "undefined") {
+      const sp = new URLSearchParams({ nav: "knowledge", tab: "documents" });
       if (wsSlug) sp.set("ws", wsSlug);
       try { window.history.pushState({}, "", `/?${sp.toString()}`); } catch { /* noop */ }
     }
@@ -296,6 +361,9 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
       setPendingMeetingSeek(null);
       setSidebarCollapsed(AUTO_COLLAPSE_SIDEBAR_VIEWS.has(route.view));
       setAccountMenu(null);
+      if (typeof window !== "undefined" && route.view === "knowledge") {
+        setActiveKnowledgeWs(new URLSearchParams(window.location.search).get("ws") || "");
+      }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "k") {
@@ -436,9 +504,12 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
             meetingsOnly={meetOnly}
             canOpenTerminal={canOpenTerminal}
             terminalHref={terminalHref}
+            knowledgeWorkspaces={knowledgeWorkspaces}
+            activeKnowledgeWs={view === "knowledge" ? activeKnowledgeWs : null}
             onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
             onOpenSearch={() => setSearchOpen(true)}
             onNavigate={navigate}
+            onOpenKnowledgeWorkspace={openKnowledgeWorkspace}
             accountMenuTrigger={accountMenuTrigger("sidebar")}
             onCloseMobile={() => setMobileNavOpen(false)}
           />
@@ -558,6 +629,7 @@ export function WebShell({ initialMeetingId }: { initialMeetingId?: string }) {
                 onOpenMeeting={openMeeting}
                 initialTarget={pendingKnowledge}
                 onConsumeInitialTarget={() => setPendingKnowledge(null)}
+                onActiveWorkspaceChange={setActiveKnowledgeWs}
               />
             )}
 

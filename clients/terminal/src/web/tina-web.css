@@ -933,6 +933,224 @@
   text-overflow: ellipsis;
 }
 
+.tina-web-nav-group {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+
+.tina-web-nav-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+
+.tina-web-sidebar:not(.collapsed) .tina-web-nav-row.has-toggle .tina-web-nav-item,
+.tina-web-sidebar.mobile-open .tina-web-nav-row.has-toggle .tina-web-nav-item {
+  padding-inline-end: 32px;
+}
+
+.tina-web-nav-chevron {
+  position: absolute;
+  inset-inline-end: 5px;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  color: var(--tw-text-3);
+  transition: background-color 140ms ease, color 140ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tina-web-nav-chevron:hover {
+  background: color-mix(in srgb, var(--tw-text) 8%, transparent);
+  color: var(--tw-text);
+}
+
+.tina-web-nav-chevron:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--tw-mint) 60%, transparent);
+  outline-offset: 1px;
+}
+
+.tina-web-nav-row[data-expanded="true"] .tina-web-nav-chevron svg {
+  transform: rotate(90deg);
+}
+
+.tina-web-nav-chevron svg {
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tina-web-nav-sublist {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-top: 3px;
+  margin-bottom: 4px;
+  margin-inline-start: 20.5px;
+  padding-inline-start: 10px;
+  border-inline-start: 1px solid color-mix(in srgb, var(--tw-text) 16%, transparent);
+}
+
+.tina-web-nav-subitem {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  height: 29px;
+  padding-inline: 8px;
+  border-radius: 7px;
+  color: var(--tw-text-3);
+  font-size: 12.5px;
+  font-weight: 500;
+  text-align: start;
+  transition: background-color 130ms ease, color 130ms ease;
+}
+
+.tina-web-nav-subitem:hover {
+  background: color-mix(in srgb, var(--tw-text) 5.5%, transparent);
+  color: var(--tw-text);
+}
+
+.tina-web-nav-subitem.active {
+  background: color-mix(in srgb, var(--tw-mint) 11%, transparent);
+  color: var(--tw-mint-bright);
+}
+
+.tina-web-nav-subitem:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--tw-mint) 60%, transparent);
+  outline-offset: 1px;
+}
+
+.tina-web-nav-subicon {
+  flex: none;
+  opacity: 0.78;
+}
+
+.tina-web-nav-subitem:hover .tina-web-nav-subicon,
+.tina-web-nav-subitem.active .tina-web-nav-subicon {
+  opacity: 1;
+}
+
+.tina-web-nav-sublabel {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tina-web-nav-submore {
+  color: var(--tw-text-4);
+  font-size: 12px;
+}
+
+.tina-web-rail-popover {
+  position: fixed;
+  z-index: 120;
+  width: 232px;
+  max-height: min(340px, calc(100dvh - 24px));
+  display: flex;
+  flex-direction: column;
+  padding: 5px;
+  border-radius: 14px;
+  border: 1px solid var(--tw-line-strong);
+  background: var(--tw-card);
+  color: var(--tw-text);
+  box-shadow:
+    0 12px 32px -8px color-mix(in srgb, var(--tw-bg) 72%, transparent),
+    0 0 0 1px color-mix(in srgb, var(--tw-text) 4%, transparent);
+  overflow: hidden;
+}
+
+.tina-web-rail-popover-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 9px 5px;
+  color: var(--tw-text-3);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.tina-web-rail-popover-count {
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  color: var(--tw-text-4);
+}
+
+.tina-web-rail-popover-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.tina-web-rail-popover-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 9px;
+  border-radius: 9px;
+  color: var(--tw-text-2);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: start;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.tina-web-rail-popover-item:hover,
+.tina-web-rail-popover-item:focus-visible {
+  background: color-mix(in srgb, var(--tw-text) 7%, transparent);
+  color: var(--tw-text);
+  outline: none;
+}
+
+.tina-web-rail-popover-item.active {
+  background: color-mix(in srgb, var(--tw-mint) 12%, transparent);
+  color: var(--tw-mint-bright);
+}
+
+.tina-web-rail-popover-icon {
+  flex: none;
+  opacity: 0.85;
+}
+
+.tina-web-rail-popover-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tina-web-rail-popover-tag {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--tw-text-4);
+}
+
+.tina-web-rail-popover-check {
+  flex: none;
+  color: var(--tw-mint);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tina-web-nav-chevron,
+  .tina-web-nav-chevron svg,
+  .tina-web-nav-subitem,
+  .tina-web-rail-popover-item {
+    transition: none;
+  }
+}
+
 .tina-web-nav-badge {
   flex: none;
   padding: 1px 6px;
@@ -4581,6 +4799,18 @@ html[data-theme="light"] .tina-web .tina-web-nav-item.active {
 html[data-theme="light"] .tina-web .tina-web-nav-primary .tina-web-nav-item.active,
 html[data-theme="light"] .tina-web .tina-web-nav-primary .tina-web-nav-item.active:hover {
   background: transparent;
+}
+
+html[data-theme="light"] .tina-web .tina-web-nav-subitem.active,
+html[data-theme="light"] .tina-web-rail-popover-item.active {
+  background: rgba(23, 107, 91, 0.11);
+  color: var(--tw-teal);
+}
+
+html[data-theme="light"] .tina-web-rail-popover {
+  box-shadow:
+    0 12px 28px -8px color-mix(in srgb, var(--tw-text) 14%, transparent),
+    0 2px 6px -2px color-mix(in srgb, var(--tw-text) 8%, transparent);
 }
 
 html[data-theme="light"] .tina-web .tina-web-side-search {

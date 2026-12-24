@@ -2958,4 +2958,48 @@ describe("WebShell production UI (Option A & Option B)", () => {
       expect(screen.queryByRole("dialog", { name: "Capture meeting" })).toBeNull();
     });
   });
+
+  it("expands Knowledge workspace accordion in the sidebar and shows the rail popover when collapsed", async () => {
+    window.localStorage.removeItem("tina.sidebar.knowledgeExpanded");
+    window.history.replaceState(null, "", "/");
+    mockEnvironment({ admin: false });
+    render(<WebShell />);
+
+    const expandBtn = await screen.findByRole("button", { name: "Expand Knowledge workspaces" });
+    fireEvent.click(expandBtn);
+    expect(window.localStorage.getItem("tina.sidebar.knowledgeExpanded")).toBe("1");
+
+    const sublist = await screen.findByTestId("sidebar-knowledge-sublist");
+    expect(within(sublist).getByRole("button", { name: "My Workspace" })).toBeTruthy();
+    expect(sublist.querySelector(".tina-web-nav-wsdot")).toBeNull();
+    const engBtn = within(sublist).getByRole("button", { name: "Eng Syncs" });
+    fireEvent.click(engBtn);
+
+    await waitFor(() => {
+      expect(window.location.search).toContain("nav=knowledge");
+      expect(window.location.search).toContain("ws=eng-syncs");
+    });
+    const sidebar = document.querySelector("aside.tina-web-sidebar") as HTMLElement;
+    expect(sidebar.classList.contains("collapsed")).toBe(false);
+    expect(within(sublist).getByRole("button", { name: "Eng Syncs" }).getAttribute("aria-current")).toBe("true");
+
+    // Collapse sidebar -> accordion hides, hovering does NOT pop over the content, ArrowRight opens opaque portal inside .tina-web
+    fireEvent.click(document.querySelector("button.tina-web-collapse-btn") as HTMLButtonElement);
+    expect(sidebar.classList.contains("collapsed")).toBe(true);
+    expect(screen.queryByTestId("sidebar-knowledge-sublist")).toBeNull();
+
+    const knowledgeNav = screen.getByRole("button", { name: "Knowledge" });
+    fireEvent.mouseEnter(knowledgeNav.parentElement!);
+    expect(screen.queryByTestId("sidebar-knowledge-popover")).toBeNull();
+    knowledgeNav.focus();
+    fireEvent.keyDown(knowledgeNav, { key: "ArrowRight" });
+    const popover = await screen.findByTestId("sidebar-knowledge-popover");
+    expect(document.querySelector(".tina-web")?.contains(popover)).toBe(true);
+    expect(within(popover).getByRole("menuitem", { name: /Eng Syncs/i })).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("sidebar-knowledge-popover")).toBeNull();
+    });
+    window.localStorage.removeItem("tina.sidebar.knowledgeExpanded");
+  });
 });

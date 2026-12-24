@@ -425,6 +425,7 @@ export function KnowledgeView({
   meetings,
   initialTarget,
   onConsumeInitialTarget,
+  onActiveWorkspaceChange,
 }: {
   onAskTina: (prompt: string, mode?: "send" | "draft") => void;
   onOpenGitHubSettings?: () => void;
@@ -432,6 +433,7 @@ export function KnowledgeView({
   meetings?: readonly Pick<MeetingMock, "id" | "title">[];
   initialTarget?: KnowledgeDeepLink | null;
   onConsumeInitialTarget?: () => void;
+  onActiveWorkspaceChange?: (wsSlug: string) => void;
 }) {
   const bootLink = useMemo(() => initialTarget ?? readUrlDeepLink(), []); // eslint-disable-line react-hooks/exhaustive-deps
   const pendingDeepLinkRef = useRef<KnowledgeDeepLink | null>(
@@ -802,16 +804,21 @@ export function KnowledgeView({
     return window.confirm("You have unsaved changes. Discard them?");
   }, [isUnsaved]);
 
-  // ── Apply external deep-link (e.g. from Cmd+K Global Search) ─────────
+  // ── Apply external deep-link (e.g. from Cmd+K Global Search or Sidebar) ─
   useEffect(() => {
     if (!initialTarget) return;
     pendingDeepLinkRef.current = initialTarget;
     if (initialTarget.tab) setActiveTab(initialTarget.tab);
     const resolvedWs = resolveWorkspaceIdBySlug(workspaces, initialTarget.ws);
-    if (resolvedWs) setSelectedWsId(resolvedWs);
+    if (resolvedWs) {
+      if (!initialTarget.doc && resolvedWs !== selectedWsId) {
+        setSelectedPath("");
+      }
+      setSelectedWsId(resolvedWs);
+    }
     if (initialTarget.doc) setSelectedPath(initialTarget.doc);
     onConsumeInitialTarget?.();
-  }, [initialTarget, workspaces, onConsumeInitialTarget]);
+  }, [initialTarget, workspaces, selectedWsId, onConsumeInitialTarget]);
 
   // ── Load workspace catalog ───────────────────────────────────────────
   const loadWorkspaces = useCallback(async () => {
@@ -850,7 +857,8 @@ export function KnowledgeView({
   useEffect(() => {
     if (wsLoading || !activeWs) return;
     syncKnowledgeUrl(activeWs.slug, selectedPath, activeTab);
-  }, [wsLoading, activeWs, selectedPath, activeTab]);
+    onActiveWorkspaceChange?.(activeWs.slug ?? "");
+  }, [wsLoading, activeWs, selectedPath, activeTab, onActiveWorkspaceChange]);
 
   // Record Back / Forward reading history whenever a page opens
   const knowledgeUiState = useMemo(
