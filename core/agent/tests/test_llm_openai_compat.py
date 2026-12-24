@@ -137,3 +137,23 @@ def test_missing_model_fails_loud(monkeypatch):
     with pytest.raises(LLMConfigError) as exc:
         adapter.complete("p")
     assert "TINA_LLM_MODEL" in str(exc.value)
+
+
+def test_gemini_openai_compat_uses_reasoning_effort_none_instead_of_chat_template_kwargs():
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json={"choices": [{"message": {"content": "Hello"}}]})
+
+    adapter = OpenAICompatCompletion(
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+        api_key="sk-test",
+        model="gemini-3.1-flash-lite",
+        disable_thinking=True,
+        transport=httpx.MockTransport(handler),
+    )
+    assert adapter.complete("Xin chào").text == "Hello"
+    assert len(seen) == 1
+    assert seen[0].get("reasoning_effort") == "none"
+    assert "chat_template_kwargs" not in seen[0]
