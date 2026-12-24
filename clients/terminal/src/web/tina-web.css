@@ -598,7 +598,7 @@
   padding: 0;
 }
 
-.tina-web-user-btn {
+.tina-web-brand-btn {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -606,24 +606,76 @@
   min-width: 0;
   height: 36px;
   margin: 0;
-  padding: 0 36px 0 10.5px;
+  padding: 0 36px 0 10px;
+  border-radius: 9px;
+  color: var(--tw-text);
+  font-family: var(--tw-font-display);
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  text-align: left;
+  overflow: hidden;
+  transition: opacity 150ms var(--ux-ease), color 140ms ease, background 140ms ease;
+}
+
+.tina-web-brand-btn:hover {
+  background: var(--tw-raised);
+}
+
+.tina-web-brand-logo {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  display: block;
+  object-fit: contain;
+}
+
+.tina-web-brand-name {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.tina-web-sidebar.collapsed .tina-web-brand-btn {
+  padding: 0;
+  gap: 0;
+  justify-content: center;
+}
+
+.tina-web-sidebar.collapsed .tina-web-brand-btn .u417-lb {
+  width: 0;
+  flex: 0 0 0;
+}
+
+.tina-web-user-btn {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-width: 0;
+  height: 38px;
+  margin: 0;
+  padding: 0 10px 0 9px;
   border-radius: 9px;
   color: var(--tw-text-2);
   font-size: 13px;
   font-weight: 600;
   text-align: left;
   overflow: hidden;
-  transition: opacity 150ms var(--ux-ease), color 140ms ease, background 140ms ease;
+  transition: color 140ms ease, background 140ms ease;
 }
 
-.tina-web-user-btn:hover {
+.tina-web-user-btn:hover,
+.tina-web-user-btn[aria-expanded="true"],
+.tina-web-user-btn.active {
   background: var(--tw-raised);
   color: var(--tw-text);
 }
 
 .tina-web-user-name {
+  flex: 1;
   min-width: 0;
-  max-width: 126px;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -631,7 +683,19 @@
 
 .tina-web-user-chevron {
   flex: none;
+  margin-left: auto;
   opacity: 0.6;
+}
+
+.tina-web-sidebar.collapsed .tina-web-user-btn {
+  padding: 0;
+  gap: 0;
+  justify-content: center;
+}
+
+.tina-web-sidebar.collapsed .tina-web-user-btn .u417-lb {
+  width: 0;
+  flex: 0 0 0;
 }
 
 .tina-web-collapse-btn {
@@ -697,8 +761,8 @@
   pointer-events: none;
 }
 
-.tina-web-sidebar.collapsed .tina-web-sidebar-head:hover .tina-web-user-btn,
-.tina-web-sidebar.collapsed .tina-web-sidebar-head:has(.tina-web-collapse-btn:focus-visible) .tina-web-user-btn {
+.tina-web-sidebar.collapsed .tina-web-sidebar-head:hover .tina-web-brand-btn,
+.tina-web-sidebar.collapsed .tina-web-sidebar-head:has(.tina-web-collapse-btn:focus-visible) .tina-web-brand-btn {
   opacity: 0;
 }
 
@@ -928,8 +992,9 @@
 
 .tina-web-nav-bottom {
   margin-top: 0;
-  padding-top: 12px;
-  border-top: 1px solid rgba(255, 255, 255, 0.05);
+  padding-top: 10px;
+  border-top: 1px solid var(--tw-line-soft);
+  gap: 4px;
 }
 
 .tina-web-dev-link {
@@ -1555,8 +1620,9 @@
 }
 
 .tina-web-platform-badge[data-platform="google_meet"] {
-  background: rgba(52, 168, 83, 0.13);
-  border-color: rgba(88, 206, 138, 0.26);
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
 }
 
 .tina-web-platform-badge[data-platform="zoom"] {
@@ -1581,8 +1647,8 @@
 
 .tina-web-meeting-card:hover .tina-web-platform-badge[data-platform="google_meet"],
 .tina-web-feed-row:hover .tina-web-platform-badge[data-platform="google_meet"] {
-  background: rgba(52, 168, 83, 0.18);
-  border-color: rgba(88, 206, 138, 0.38);
+  background: transparent;
+  border-color: transparent;
 }
 
 .tina-web-meeting-card:hover .tina-web-platform-badge[data-platform="zoom"],
@@ -4767,8 +4833,9 @@ html[data-theme="light"] .tina-web .tina-web-platform-badge {
 }
 
 html[data-theme="light"] .tina-web .tina-web-platform-badge[data-platform="google_meet"] {
-  background: rgba(23, 107, 91, 0.09);
-  border-color: rgba(23, 107, 91, 0.22);
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
 }
 
 html[data-theme="light"] .tina-web .tina-web-platform-badge[data-platform="zoom"] {
@@ -4793,8 +4860,8 @@ html[data-theme="light"] .tina-web .tina-web-platform-badge[data-platform="disco
 
 html[data-theme="light"] .tina-web .tina-web-meeting-card:hover .tina-web-platform-badge[data-platform="google_meet"],
 html[data-theme="light"] .tina-web .tina-web-feed-row:hover .tina-web-platform-badge[data-platform="google_meet"] {
-  background: rgba(23, 107, 91, 0.14);
-  border-color: rgba(23, 107, 91, 0.34);
+  background: transparent;
+  border-color: transparent;
 }
 
 html[data-theme="light"] .tina-web .tina-web-meeting-card:hover .tina-web-platform-badge[data-platform="zoom"],

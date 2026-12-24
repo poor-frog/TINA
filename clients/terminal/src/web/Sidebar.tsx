@@ -202,23 +202,31 @@ export function WebSidebar({
     >
       <div className="tina-web-sidebar-head">
         <button
-          {...(isCollapsed ? { onClick: onToggleCollapse } : accountMenuTrigger)}
           type="button"
-          className="tina-web-user-btn"
-          tabIndex={isCollapsed ? -1 : 0}
-          aria-hidden={isCollapsed || undefined}
-          aria-label={isCollapsed ? undefined : "Workspace account"}
-          title={isCollapsed ? "Expand sidebar" : user.email || user.name}
+          className="tina-web-brand-btn"
+          aria-label={isCollapsed ? "Expand sidebar" : "MeetTINA Home"}
+          title={isCollapsed ? "Expand sidebar" : "MeetTINA"}
+          onClick={() => {
+            if (isCollapsed) {
+              onToggleCollapse();
+              return;
+            }
+            onNavigate("home");
+            onCloseMobile();
+          }}
         >
-          <WebAvatar name={user.name} image={user.image} size={24} />
-          <span className="u417-lb tina-web-user-name" aria-hidden={isCollapsed || undefined}>
-            {user.firstName}
-          </span>
-          <WebIcon
-            name="chevronDown"
-            size={14}
-            className="u417-lb tina-web-user-chevron"
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src="/tina-logo.svg"
+            alt=""
+            width={22}
+            height={22}
+            className="tina-web-brand-logo"
+            draggable={false}
           />
+          <span className="u417-lb tina-web-brand-name" aria-hidden={isCollapsed || undefined}>
+            MeetTINA
+          </span>
         </button>
 
         <button
@@ -304,7 +312,23 @@ export function WebSidebar({
             <span className="u417-lb tina-web-nav-label">TINA Terminal</span>
           </a>
         )}
-        {navBtn("settings", "settings", "Settings")}
+        <button
+          {...accountMenuTrigger}
+          type="button"
+          className={`u417-it tina-web-user-btn ${active === "settings" ? "active" : ""}`}
+          aria-label="Workspace account"
+          title={isCollapsed ? user.email || user.name : user.email || user.name}
+        >
+          <WebAvatar name={user.name} image={user.image} size={24} />
+          <span className="u417-lb tina-web-user-name" aria-hidden={isCollapsed || undefined}>
+            {user.firstName}
+          </span>
+          <WebIcon
+            name="chevronUp"
+            size={14}
+            className="u417-lb tina-web-user-chevron"
+          />
+        </button>
       </div>
     </aside>
   );

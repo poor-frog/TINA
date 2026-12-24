@@ -27,6 +27,7 @@ export function LucianAccountMenu({
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState<CSSProperties>();
+  const [side, setSide] = useState<"top" | "bottom">("bottom");
   const items = () => Array.from(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemcheckbox"]') ?? []);
 
   useLayoutEffect(() => {
@@ -36,11 +37,19 @@ export function LucianAccountMenu({
       const center = anchor.left + anchor.width / 2;
       const width = Math.min(232, window.innerWidth - 24);
       const left = Math.max(12, Math.min(center - width / 2, window.innerWidth - width - 12));
-      setPosition({
-        top: anchor.bottom + 12,
+      const estimatedHeight = menuRef.current?.offsetHeight || 260;
+      const spaceBelow = window.innerHeight - anchor.bottom - 12;
+      const spaceAbove = anchor.top - 12;
+      const openAbove = spaceBelow < estimatedHeight + 12 && spaceAbove > spaceBelow;
+      const arrowX = Math.max(20, Math.min(width - 20, center - left));
+      setSide(openAbove ? "top" : "bottom");
+      const nextStyle: CSSProperties & { "--u408-anchor": string } = {
         left,
-        "--u408-anchor": `${center - left}px`,
-      } as CSSProperties);
+        top: openAbove ? "auto" : anchor.bottom + 12,
+        bottom: openAbove ? Math.max(12, window.innerHeight - anchor.top + 12) : "auto",
+        "--u408-anchor": `${arrowX}px`,
+      };
+      setPosition(nextStyle);
     };
     place();
     if (request.focusAt) {
@@ -88,7 +97,7 @@ export function LucianAccountMenu({
 
   return (
     <div className={`ux u408${request ? " is-open" : ""}`}>
-      <div ref={menuRef} id={id} className="u408-m" role="menu" aria-label="Account menu"
+      <div ref={menuRef} id={id} className="u408-m" data-side={side} role="menu" aria-label="Account menu"
         aria-hidden={!request} inert={!request} style={position} onKeyDown={handleKey}>
         <div className="u408-hd" style={{ "--i": 0 } as CSSProperties}>
           <b>{user.name}</b>

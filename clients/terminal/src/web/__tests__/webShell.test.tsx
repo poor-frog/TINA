@@ -1611,10 +1611,17 @@ describe("WebShell production UI (Option A & Option B)", () => {
     }
   });
 
-  it("opens Settings on Account and keeps explicit Calendar links", async () => {
+  it("shows MeetTINA brand header, moves account trigger to sidebar bottom, opens Settings on Account, and keeps explicit Calendar links", async () => {
     mockEnvironment({ admin: false });
     const { unmount } = render(<WebShell />);
-    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+    const sidebar = document.querySelector("aside.tina-web-sidebar") as HTMLElement;
+    expect(within(sidebar).getByRole("button", { name: "MeetTINA Home" }).textContent).toContain("MeetTINA");
+    expect(within(sidebar).getByRole("button", { name: "MeetTINA Home" }).querySelector("img")?.getAttribute("src")).toBe("/tina-logo.svg");
+    expect(within(sidebar).queryByRole("button", { name: "Settings" })).toBeNull();
+    expect(within(sidebar.querySelector(".tina-web-nav-bottom") as HTMLElement).getByRole("button", { name: "Workspace account" })).toBeTruthy();
+
+    fireEvent.click(within(sidebar).getByRole("button", { name: "Workspace account" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Settings" }));
 
     expect(await screen.findByRole("heading", { name: "Account", level: 1 })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Account" }).getAttribute("aria-current")).toBe("page");
@@ -1680,9 +1687,15 @@ describe("WebShell production UI (Option A & Option B)", () => {
     expect(toggleBtn().getAttribute("aria-expanded")).toBe("true");
     expect(toggleBtn().querySelector(".tina-web-collapse-chevron")?.getAttribute("data-dir")).toBe("collapse");
 
+    const openSettingsFromAccount = () => {
+      fireEvent.click(screen.getByRole("button", { name: "Workspace account" }));
+      fireEvent.click(screen.getByRole("menuitem", { name: "Settings" }));
+    };
+
     // Clicking each two-pane nav destination auto-collapses the sidebar, and manual expand still works
     for (const label of ["Ask Tina", "Meetings", "Knowledge", "Settings"] as const) {
-      fireEvent.click(screen.getByRole("button", { name: label }));
+      if (label === "Settings") openSettingsFromAccount();
+      else fireEvent.click(screen.getByRole("button", { name: label }));
       expect(sidebar().classList.contains("collapsed")).toBe(true);
       expect(toggleBtn().getAttribute("aria-expanded")).toBe("false");
       expect(toggleBtn().querySelector(".tina-web-collapse-chevron")?.getAttribute("data-dir")).toBe("expand");
@@ -1696,7 +1709,7 @@ describe("WebShell production UI (Option A & Option B)", () => {
 
     // Clicking Home, Tasks, or Routines while collapsed auto-expands the sidebar, and manual collapse still works
     for (const label of ["Home", "Tasks", "Routines"] as const) {
-      fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+      openSettingsFromAccount();
       expect(sidebar().classList.contains("collapsed")).toBe(true);
 
       fireEvent.click(screen.getByRole("button", { name: label }));

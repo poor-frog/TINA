@@ -54,6 +54,20 @@
   transform: rotate(45deg);
 }
 
+.u408 .u408-m[data-side="top"] {
+  transform-origin: var(--u408-anchor, 50%) calc(100% + 16px);
+}
+
+.u408 .u408-m[data-side="top"]::before {
+  top: auto;
+  bottom: -5px;
+  box-shadow: 1px 1px 0 0 var(--ux-line);
+}
+
+.u408 .u408-m[data-side="top"] > * {
+  transform: translateY(4px);
+}
+
 .u408.is-open .u408-m {
   transform: none;
   opacity: 1;
