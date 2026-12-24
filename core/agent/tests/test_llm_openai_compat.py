@@ -143,8 +143,13 @@ def test_missing_model_fails_loud(monkeypatch):
     "model,expected",
     [
         ("gemini-2.5-flash", {"reasoning_effort": "none"}),
+        ("gemini-2.5-flash-lite", {"reasoning_effort": "none"}),
+        ("gemini-2.5-pro", {"reasoning_effort": "low"}),
         ("gemini-3.1-flash-lite", {"reasoning_effort": "low"}),
-        ("gemini-2.5-pro", {}),
+        ("gemini-3.1-pro", {"reasoning_effort": "low"}),
+        ("gemini-4-flash", {"reasoning_effort": "low"}),
+        ("gemini-2.0-flash", {}),
+        ("gemma-3-27b-it", {}),
     ],
 )
 def test_gemini_openai_compat_selects_model_safe_reasoning_effort(model, expected):
@@ -168,3 +173,14 @@ def test_gemini_openai_compat_selects_model_safe_reasoning_effort(model, expecte
         assert seen[0].get("reasoning_effort") == expected["reasoning_effort"]
     else:
         assert "reasoning_effort" not in seen[0]
+
+
+def test_no_thinking_hint_anchors_provider_domains():
+    from llm.openai_compat import _no_thinking_hint
+    # Lookalike prefix host must NOT match generativelanguage.googleapis.com or openai.com.
+    assert _no_thinking_hint("https://evilgenerativelanguage.googleapis.com/v1", "gemini-2.5-flash") == {
+        "chat_template_kwargs": {"enable_thinking": False}
+    }
+    assert _no_thinking_hint("https://notopenai.com/v1", "gpt-5") == {
+        "chat_template_kwargs": {"enable_thinking": False}
+    }

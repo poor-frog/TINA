@@ -149,9 +149,14 @@ export async function createMixedAudioCapture(
           const missingSamples = Math.round((driftMs / 1000) * SR);
           nextSample += missingSamples;
           tsMs = clockBaseMs + (nextSample / SR) * 1000;
+        } else if (driftMs < -250) {
+          // Monotonically slew clockBaseMs back toward wall time when AudioContext runs faster
+          // than wall clock or after a backward NTP step, never rewinding tsMs while staying
+          // well within downstream continuity tolerance (<= 20ms and <= 25% of a frame).
+          const slewMs = Math.min(-driftMs - 250, Math.min(20, frameMs * 0.25));
+          clockBaseMs -= slewMs;
+          tsMs = clockBaseMs + (nextSample / SR) * 1000;
         }
-        // On backward wall-clock steps (driftMs < -250), keep the monotonic sample clock so
-        // downstream timestamps (sourceLastAudioMs, CSRC ownership, LiveKitStt) never rewind.
         const startSample = nextSample;
         nextSample += input.length;
         emitFrame(input, tsMs, startSample, true);               // copy — the buffer is reused

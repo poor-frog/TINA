@@ -80,6 +80,17 @@ def build_voice_settings_router(redis, client_factory=httpx.AsyncClient, repo=No
                 if str(r.get('user_id')) == str(user) and r.get('status') == 'active' and r.get('platform') in ('google_meet', 'teams'):
                     seen_ids.add(rid)
                     filtered.append(r)
+            def _sort_key(row: dict) -> tuple[str, int]:
+                ts = row.get('start_time') or row.get('created_at') or ''
+                ts_str = ts.isoformat() if hasattr(ts, 'isoformat') else str(ts)
+                try:
+                    rid_int = int(row.get('id') or 0)
+                except (TypeError, ValueError):
+                    rid_int = 0
+                return (ts_str, rid_int)
+
+            if any(r.get('start_time') or r.get('created_at') for r in filtered) or len(filtered) > 20:
+                filtered.sort(key=_sort_key, reverse=True)
             rows = filtered[:20]
             raw = await redis.mget([f'meeting:voice:{r["id"]}:state' for r in rows]) if rows else []
             for row, value in zip(rows, raw):

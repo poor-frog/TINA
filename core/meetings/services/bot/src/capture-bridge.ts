@@ -462,18 +462,26 @@ export async function enableTeamsLiveCaptions(page: Page, log: (m: string) => vo
       for (const el of items) {
         const tid = (el.getAttribute?.('data-tid') || '').toLowerCase();
         const text = (el.textContent || '').trim().toLowerCase();
-        if (
+        if (/(settings|cài đặt)/.test(text)) continue;
+        const isCaptionItem =
           tid === 'closed-captions-button'
           || tid.includes('closed-caption')
           || text === 'captions'
           || text === 'live captions'
           || text === 'show live captions'
           || text === 'turn on live captions'
+          || text === 'turn off live captions'
+          || text === 'hide live captions'
           || text === 'phụ đề'
           || text === 'phụ đề trực tiếp'
           || text === 'bật phụ đề trực tiếp'
           || text === 'hiển thị phụ đề trực tiếp'
-        ) {
+          || text === 'tắt phụ đề trực tiếp'
+          || text === 'ẩn phụ đề trực tiếp';
+        if (isCaptionItem) {
+          if (el.getAttribute?.('aria-checked') === 'true' || /(turn off|hide|tắt|ẩn)/.test(text)) {
+            return { clicked: null, path: 'already-on' as const, available: '' };
+          }
           el.click();
           return { clicked: (el.textContent || '').trim() || tid, path: 'direct' as const, available: '' };
         }
@@ -492,6 +500,11 @@ export async function enableTeamsLiveCaptions(page: Page, log: (m: string) => vo
       }
       return { clicked: null, path: 'none' as const, available: items.map((el: any) => (el.textContent || '').trim().slice(0, 40)).join(' | ') };
     });
+    if (opened.path === 'already-on') {
+      await page.keyboard.press('Escape').catch(() => { /* best-effort */ });
+      log('[bot] teams-captions: already enabled (direct menu toggle checked/off-label)');
+      return { outcome: 'already-on' };
+    }
     if (!opened.clicked) {
       // The visible menu is carried out verbatim (bounded): when the client renames the item, this
       // line is what tells us the new name instead of another blind live run.
@@ -510,22 +523,35 @@ export async function enableTeamsLiveCaptions(page: Page, log: (m: string) => vo
           if (!el.offsetParent) continue;
           const tid = (el.getAttribute?.('data-tid') || '').toLowerCase();
           const text = (el.textContent || '').toLowerCase();
-          if (el.getAttribute?.('aria-checked') === 'true') continue;
-          if (/(turn off|hide|tắt|ẩn|settings|cài đặt)/.test(text)) continue;
+          if (/(settings|cài đặt)/.test(text)) continue;
           if (
             tid === 'closed-captions-button'
             || tid.includes('closed-caption')
             || text.includes('live captions')
             || text.includes('phụ đề trực tiếp')
             || text.includes('bật phụ đề')
+            || text.includes('tắt phụ đề')
           ) {
+            if (el.getAttribute?.('aria-checked') === 'true' || /(turn off|hide|tắt|ẩn)/.test(text)) {
+              return { clicked: null, alreadyOn: true };
+            }
             el.click();
-            return (el.textContent || '').trim() || tid;
+            return { clicked: (el.textContent || '').trim() || tid, alreadyOn: false };
           }
         }
-        return null;
+        return { clicked: null, alreadyOn: false };
       });
-      log(sub ? `[bot] teams-captions: clicked submenu "${sub}"` : '[bot] teams-captions: live-captions item not in the submenu');
+      if (sub.alreadyOn) {
+        await page.keyboard.press('Escape').catch(() => { /* best-effort */ });
+        log('[bot] teams-captions: already enabled (submenu toggle checked/off-label)');
+        return { outcome: 'already-on' };
+      }
+      if (!sub.clicked) {
+        await page.keyboard.press('Escape').catch(() => { /* best-effort */ });
+        log('[bot] teams-captions: live-captions item not in the submenu');
+        return { outcome: 'failed', reason: 'menu-item-not-found', detail: 'live-captions-not-in-submenu' };
+      }
+      log(`[bot] teams-captions: clicked submenu "${sub.clicked}"`);
       await page.waitForTimeout(1500);
     }
 
@@ -1425,7 +1451,9 @@ export async function startCaptureBridge(
             // because that demotion needs ENERGETIC audio to fire. Latch the verdict once (so the
             // pick cannot oscillate as the fallback's own audio arrives) and keep reporting it.
             const provedSilent = w.TinaBrowserUtils?.mainAudioProvedSilent;
-            if (!w.__tinaTeamsMainAudioDead && provedSilent?.({
+            // Only evaluate mainAudio silence once a mainAudio-* stream has actually been selected;
+            // initial silence during fallback-all must never prematurely latch mainAudioDead.
+            if (w.__tinaTeamsMainAudioSelected && !w.__tinaTeamsMainAudioDead && provedSilent?.({
               captureStartedMs: w.__tinaMixCaptureStartedMs ?? null,
               energeticMs: w.__tinaMixEnergeticMs || 0,
               nowMs: Date.now(),
@@ -1456,9 +1484,13 @@ export async function startCaptureBridge(
             });
             if (sel.outcome === 'main-audio') {
               w.__tinaTeamsNoMainSince = null;
+              w.__tinaTeamsMainAudioSelected = true;
               teamsSelectedMainAudio = true;
             }
-            else { w.__tinaTeamsNoMainSince = w.__tinaTeamsNoMainSince || Date.now(); }
+            else {
+              w.__tinaTeamsNoMainSince = w.__tinaTeamsNoMainSince || Date.now();
+              w.__tinaTeamsMainAudioSelected = false;
+            }
             // Re-emitted on EVERY falling-back rescan, deliberately: the latched one-shot warning it
             // replaces meant a bot capturing the wrong thing said so once and looked healthy after.
             if (sel.observation) {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { WebModelsPanel } from "../WebModelsPanel";
 import * as settingsApi from "../../surfaces/settingsApi";
 
@@ -195,6 +195,10 @@ describe("WebModelsPanel 1-click Speech-to-Text compute selector", () => {
     expect(screen.queryByText(/^Running$/i)).toBeNull();
     const powerSwitch = screen.getByRole("switch", { name: "Transcription for my account" }) as HTMLButtonElement;
     expect(powerSwitch.disabled).toBe(true);
+    const failedGroup = screen.getByRole("radiogroup", { name: "Transcription compute backend" });
+    for (const radio of within(failedGroup).getAllByRole("radio") as HTMLInputElement[]) {
+      expect(radio.disabled).toBe(true);
+    }
     const testBtn = screen.getByRole("button", { name: /Test connection/i }) as HTMLButtonElement;
     expect(testBtn.disabled).toBe(true);
     cleanup();
@@ -253,5 +257,34 @@ describe("WebModelsPanel 1-click Speech-to-Text compute selector", () => {
     expect(within(group).getByText("VieGem + LM · KenLM · FSMN-VAD · CPU")).toBeTruthy();
     expect(within(group).getByText("VieGem + LM · KenLM · FSMN-VAD · MPS")).toBeTruthy();
     expect(within(group).queryByText(/MLX/i)).toBeNull();
+  });
+
+  it("flips worker badge from Running to Unavailable when subsequent polls fail", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(settingsApi.getAsrRuntime).mockResolvedValue(runtimeFixture("viegem", true, false));
+
+      render(<WebModelsPanel scopeMode="personal" />);
+      fireEvent.click(screen.getByRole("tab", { name: /Speech to text/i }));
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      expect(screen.getByText("Running")).toBeTruthy();
+
+      // Subsequent polls fail -> two consecutive failures flip runtimeFetchError -> badge must show Unavailable, never stale Running.
+      vi.mocked(settingsApi.getAsrRuntime).mockRejectedValue(new Error("controller lost"));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3100);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3100);
+      });
+      expect(screen.queryByText("Running")).toBeNull();
+      expect(screen.getByText("Unavailable")).toBeTruthy();
+      expect(screen.getAllByText("ASR control is unavailable. Retry shortly.")).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

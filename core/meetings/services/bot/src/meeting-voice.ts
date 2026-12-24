@@ -302,7 +302,13 @@ export class MeetingVoice {
   private kwsRetryDelay = 2000;
   private kwsReadySince?: number;
   private vadListening = false;
-  private inputs = new Map<number, {participant?: string | null; endMs: number; identifiedMs?: number; nextSample?: number}>();
+  private inputs = new Map<number, {
+    participant?: string | null;
+    endMs: number;
+    identifiedMs?: number;
+    nextSample?: number;
+    spans?: Array<{ startMs: number; endMs: number; participant?: string }>;
+  }>();
   private recent = new Map<number, VoiceHypothesis[]>();
   private state: VoiceState = 'OFF';
   private revision = -1;
@@ -456,7 +462,28 @@ export class MeetingVoice {
     const channel = event.channel as number, input = this.inputs.get(channel);
     if (!input || input.participant && event.participant && input.participant !== event.participant
         || event.source_frame_end_ms > input.endMs + 2 || input.endMs - event.source_frame_end_ms > 2000) return;
-    const participant = typeof input.participant === 'string' && input.participant === event.participant ? input.participant : undefined;
+    let participant: string | undefined;
+    if (typeof input.participant === 'string' && input.participant === event.participant) {
+      participant = input.participant;
+    } else if (this.sharedMixedChannel && input.participant === undefined && typeof event.participant === 'string' && input.spans?.length) {
+      // On a shared mixed channel (Teams), silence frames right after "TINA ơi" clear
+      // input.participant before the async KWS wake arrives. Verify against the recorded frame
+      // timeline at source_frame_end_ms (within 200ms) with no conflicting speaker after it,
+      // while still rejecting stale (>200ms) KWS identity carryover across silence/overlap.
+      const wakeEndMs = event.source_frame_end_ms;
+      for (let i = input.spans.length - 1; i >= 0; i--) {
+        const span = input.spans[i];
+        if (span.startMs > wakeEndMs + 2) {
+          if (span.participant !== undefined && span.participant !== event.participant) break;
+          continue;
+        }
+        if (span.participant === undefined) continue;
+        if (span.participant === event.participant && wakeEndMs - span.endMs <= 200) {
+          participant = event.participant;
+        }
+        break;
+      }
+    }
     const previous=this.trigger.continuationCaller;
     // Allow cross-caller handoff on an idle slot, or same-caller explicit acoustic wake before direct speech begins.
     if(previous && (!previous.participant || !participant
@@ -979,9 +1006,27 @@ export class MeetingVoice {
       : !this.sharedMixedChannel && continuous && stamp - (previous.identifiedMs ?? -Infinity) <= 1500
         ? previous.participant
         : undefined;
-    if (previous || this.inputs.size < 32) this.inputs.set(channel, {participant, endMs: stamp + pcm.length / 16,
-      identifiedMs: identified ? stamp : continuous ? previous.identifiedMs : undefined,
-      nextSample: startSample === undefined ? undefined : startSample + pcm.length});
+    const frameEndMs = stamp + pcm.length / 16;
+    let spans = previous?.spans;
+    if (this.sharedMixedChannel) {
+      const spanParticipant = identified ? (participant as string) : undefined;
+      spans = spans ? spans.slice() : [];
+      const tail = spans[spans.length - 1];
+      if (tail && tail.participant === spanParticipant && Math.abs(stamp - tail.endMs) <= 80) {
+        tail.endMs = Math.max(tail.endMs, frameEndMs);
+      } else {
+        spans.push({ startMs: stamp, endMs: frameEndMs, participant: spanParticipant });
+      }
+      const floorMs = frameEndMs - 3000;
+      while (spans.length > 1 && spans[0].endMs < floorMs) spans.shift();
+    }
+    if (previous || this.inputs.size < 32) this.inputs.set(channel, {
+      participant,
+      endMs: frameEndMs,
+      identifiedMs: identified ? stamp : !this.sharedMixedChannel && continuous ? previous.identifiedMs : undefined,
+      nextSample: startSample === undefined ? undefined : startSample + pcm.length,
+      spans,
+    });
     const sendVad = !['THINKING', 'SPEAKING'].includes(this.state) || this.turnCaller?.channel === channel;
     const sendKws = !this.kwsCombined && this.state === 'LISTENING' && !!this.kws;
     const rawFrame: AudioFrameMessage = { channel, participant, stamp, startSample, pcm };

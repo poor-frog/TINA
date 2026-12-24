@@ -2358,3 +2358,79 @@ test('same-caller KWS wake is accepted while continuation slot is idle and direc
     await f.voice.stop();
   }
 });
+
+test('sharedMixedChannel preserves speaker identity across short post-wake silence and rejects stale >200ms carryover', async () => {
+  let kwsCallback!: (value: Record<string, unknown>) => void;
+  let vadCallback!: (value: Record<string, unknown>) => void;
+  const states: string[] = [];
+  const questions: string[] = [];
+  const speakerKeys: Array<string | undefined> = [];
+  const api: VoiceApi = {
+    config: async () => ({ enabled: true, ready: true, revision: 1, wake_variants: [] }),
+    answer: async (question, _id, _rev, _signal, speaker) => {
+      questions.push(question);
+      speakerKeys.push(speaker);
+      return { text: 'Đã ghi nhận.' };
+    },
+    state: async (state) => { states.push(state); },
+  };
+  const voice = new MeetingVoice(
+    api,
+    { async speak() { return 'completed'; }, async stop() {} },
+    async () => {},
+    (onEvent) => { vadCallback = onEvent; return { send: () => true, close() {} }; },
+    () => {},
+    async () => true,
+    () => {},
+    (onEvent) => { kwsCallback = onEvent; return { send: () => true, close() {} }; },
+    undefined,
+    undefined,
+    undefined,
+    false,
+    true, // sharedMixedChannel = true (Teams)
+  );
+  try {
+    await voice.start();
+    vadCallback({ generation: 0, event: 'state', state: 'LISTENING' });
+    kwsCallback({ generation: 0, event: 'kws', status: 'ready', models: ['hey_tina', 'tina_oi'] });
+    const t0 = Date.now() + 1;
+    await tick(5);
+    // Speaker csrc:101 says "TINA ơi", then pauses 64ms (undefined participant) before async KWS wake arrives.
+    voice.feed(0, new Float32Array(1024), t0, 'csrc:101', 0);
+    voice.feed(0, new Float32Array(1024), t0 + 64, undefined, 1024);
+    kwsCallback({
+      generation: 0, event: 'kws', status: 'wake', model: 'tina_oi', channel: 0,
+      participant: 'csrc:101', score: 0.9,
+      source_start_ms: t0, source_frame_end_ms: t0 + 64, processing_ms: 1.5,
+    });
+    assert.equal(states.at(-1), 'CAPTURING');
+    voice.hypothesis({
+      channel: 0, participant: 'csrc:101', speakerKey: 'csrc-101:1',
+      startMs: t0, endMs: t0 + 128, text: 'TINA ơi ai làm demo?', final: true,
+    });
+    vadCallback({ generation: 0, event: 'activity', channel: 0, speech: false, endMs: t0 + 128, stamp: t0 + 128 });
+    await tick(450);
+    assert.equal(questions.length, 1);
+    assert.match(speakerKeys[0]!, /^[0-9a-f]{64}$/, 'post-wake 64ms silence must retain csrc:101 speaker key');
+
+    // Now test stale carryover: csrc:202 stops, >200ms of silence/overlap (undefined) passes, then KWS emits stale csrc:202.
+    vadCallback({ generation: 0, event: 'state', state: 'LISTENING' });
+    const t1 = Date.now() + 1;
+    await tick(5);
+    voice.feed(0, new Float32Array(1024), t1, 'csrc:202', 0);
+    for (let i = 1; i <= 8; i++) {
+      voice.feed(0, new Float32Array(1024), t1 + i * 64, undefined, i * 1024);
+    }
+    const staleEnd = t1 + 8 * 64 + 64;
+    kwsCallback({
+      generation: 0, event: 'kws', status: 'wake', model: 'tina_oi', channel: 0,
+      participant: 'csrc:202', score: 0.9,
+      source_start_ms: staleEnd - 500, source_frame_end_ms: staleEnd, processing_ms: 1.5,
+    });
+    // Because previous continuationCaller exists (csrc:101) and stale csrc:202 (>200ms old) clears participant to undefined,
+    // false handoff must be rejected while continuation slot is active!
+    assert.notEqual(states.at(-1), 'CAPTURING', 'stale >200ms carryover must not forge participant identity');
+  } finally {
+    await voice.stop();
+  }
+});

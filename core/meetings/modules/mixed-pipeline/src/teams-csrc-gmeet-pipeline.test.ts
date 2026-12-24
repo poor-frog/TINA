@@ -523,6 +523,101 @@ await contestedPipeline.dispose();
   check('requestEndpoint does not force an arbitrary CSRC during 2-speaker overlap',
     oHyps.length === 0, JSON.stringify(oHyps));
   await overlapPipeline.dispose();
+
+  // Silent-tail forced endpoint must clear pending endpoints when silence gate skips submission.
+  let sNow = 65_000;
+  let silentCalls = 0;
+  const silentPipeline = new TeamsCsrcGmeetPipeline({
+    lookbackMs: 0,
+    flickerHoldMs: 0,
+    buffer: { scheduleSubmissions: false, now: () => sNow, silenceRmsThreshold: 0.05 },
+    onSegment: () => {},
+    onHypothesis: () => {},
+    transcribe: async () => {
+      silentCalls++;
+      return { text: 'should not run', language: 'en', duration: 0.5, segments: [] };
+    },
+  });
+  silentPipeline.recordTransportEvent({ csrc: 103, active: true, tMs: 65_000 });
+  silentPipeline.feedMixedAudio(new Float32Array(8000).fill(0.0001), 65_000);
+  silentPipeline.requestEndpoint(0, 65_500);
+  await new Promise((r) => setTimeout(r, 15));
+  check('silent-tail requestEndpoint skips whisper and clears pending endpoint map',
+    silentCalls === 0 && (silentPipeline as any).endpoints.size === 0,
+    `calls=${silentCalls} endpoints=${(silentPipeline as any).endpoints.size}`);
+  await silentPipeline.dispose();
+}
+
+// ── Intra-turn CSRC pause preserves audioEndMs, sequential handoff resolves target, deferred-final keeps Turn 1 speechStartMs ──
+{
+  let pNow = 70_000;
+  const pHyps: Array<{ participant?: string | null; startMs: number; endMs: number; speechStartMs?: number; final: boolean; text: string }> = [];
+  const pausePipeline = new TeamsCsrcGmeetPipeline({
+    lookbackMs: 0,
+    flickerHoldMs: 0,
+    onsetGapMs: 1000,
+    buffer: { scheduleSubmissions: false, now: () => pNow, silenceRmsThreshold: 0 },
+    onSegment: () => {},
+    onHypothesis: (h) => pHyps.push({
+      participant: h.participant,
+      startMs: h.startMs,
+      endMs: h.endMs,
+      speechStartMs: h.speechStartMs,
+      final: h.final,
+      text: h.text,
+    }),
+    transcribe: async () => ({
+      text: 'TINA ơi kiểm tra tiến độ',
+      language: 'vi',
+      duration: 1.5,
+      segments: [{ text: 'TINA ơi kiểm tra tiến độ', start: 0, end: 1.5 } as any],
+    }),
+  });
+  // Speaker A speaks then pauses 600ms (< onsetGapMs=1000) and finishes -> audioEndMs must reach 72_100.
+  pausePipeline.recordTransportEvent({ csrc: 201, active: true, tMs: 70_000 });
+  pausePipeline.feedMixedAudio(new Float32Array(8000).fill(0.1), 70_000);
+  pausePipeline.feedMixedAudio(new Float32Array(8000).fill(0.1), 70_500);
+  pNow = 71_600;
+  pausePipeline.feedMixedAudio(new Float32Array(8000).fill(0.1), 71_600); // 600ms intra-turn pause
+  pausePipeline.recordTransportEvent({ csrc: 201, active: false, tMs: 72_100 });
+  pausePipeline.requestEndpoint(0, 72_100);
+  await pausePipeline.flush();
+  check('intra-turn CSRC pause (< onsetGapMs) covers endpoint at sourceEndAtSubmitMs',
+    pHyps.some((h) => h.participant === 'csrc:201' && h.endMs >= 72_100 && h.final === true),
+    JSON.stringify(pHyps));
+
+  // Sequential handoff: Speaker A stops at 80_500, Speaker B speaks 80_600..81_800 then stops -> requestEndpoint(81_800) picks B.
+  pHyps.length = 0;
+  pausePipeline.recordTransportEvent({ csrc: 301, active: true, tMs: 80_000 });
+  pNow = 80_000;
+  pausePipeline.feedMixedAudio(new Float32Array(8000).fill(0.1), 80_000);
+  pausePipeline.recordTransportEvent({ csrc: 301, active: false, tMs: 80_500 });
+  pausePipeline.recordTransportEvent({ csrc: 302, active: true, tMs: 80_600 });
+  pNow = 80_600;
+  pausePipeline.feedMixedAudio(new Float32Array(8000).fill(0.1), 80_600);
+  pNow = 81_300;
+  pausePipeline.feedMixedAudio(new Float32Array(8000).fill(0.1), 81_300);
+  pausePipeline.recordTransportEvent({ csrc: 302, active: false, tMs: 81_850 });
+  pausePipeline.requestEndpoint(0, 81_800);
+  await new Promise((r) => setTimeout(r, 20));
+  check('sequential handoff within 2.5s resolves requestEndpoint to the latest non-overlapping speaker',
+    pHyps.some((h) => h.participant === 'csrc:302' && h.final === true)
+      && !pHyps.some((h) => h.participant === 'csrc:301'),
+    JSON.stringify(pHyps));
+
+  // Deferred-final of Turn 1 preserves Turn 1 onsetMs even after Turn 2 overwrites tracks.get(csrc).
+  pHyps.length = 0;
+  pausePipeline.recordTransportEvent({ csrc: 401, active: true, tMs: 90_000 });
+  pNow = 90_000;
+  pausePipeline.feedMixedAudio(new Float32Array(8000).fill(0.1), 90_000);
+  // Start Turn 2 (> onsetGapMs=1000 later) which closes Turn 1 asynchronously while overwriting tracks.get(401).
+  pNow = 93_000;
+  pausePipeline.feedMixedAudio(new Float32Array(8000).fill(0.1), 93_000);
+  await pausePipeline.dispose();
+  const turn1Hyp = pHyps.find((h) => h.participant === 'csrc:401' && h.startMs === 90_000);
+  check('Turn 1 deferred-final preserves Turn 1 speechStartMs after Turn 2 starts',
+    turn1Hyp !== undefined && turn1Hyp.speechStartMs === 90_000,
+    JSON.stringify(pHyps));
 }
 
 if (failed > 0) process.exit(1);

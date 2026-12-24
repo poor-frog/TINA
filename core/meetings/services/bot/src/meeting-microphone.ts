@@ -1,9 +1,17 @@
 /** Serialized into the meeting page; keep every dependency inside this function. */
 export async function setMeetingMicrophone({desiredOn,platform}:{desiredOn:boolean;platform:string}):Promise<boolean|undefined> {
   const doc = (globalThis as any).document;
+  const isRemoteMuteLabel = (raw: string): boolean => {
+    const cleaned = raw.replace(/\s*\([^)]*\)/g, '').replace(/\s+/g, ' ').trim();
+    if (!/^(?:mute|unmute|tắt tiếng|bật tiếng|bỏ tắt tiếng)\s+\S+/i.test(cleaned)) return false;
+    return !/(?:^|\s)(?:mic|micro|microphone|my|micrô|của tôi)(?=$|[\s.,:;!?-])/i.test(cleaned);
+  };
   const readState = (button: any): boolean | undefined => {
     if (!button) return undefined;
-    const label = `${button.getAttribute('aria-label') ?? ''} ${button.getAttribute('title') ?? ''}`.toLowerCase();
+    const rawLabels = [button.getAttribute('aria-label') ?? '', button.getAttribute('title') ?? '']
+      .map((s: string) => s.trim())
+      .filter(Boolean);
+    const label = rawLabels.join(' ').toLowerCase();
     if (/problem|show more info|settings|device|audio options|more options|sự cố|cài đặt|thiết bị|tùy chọn/.test(label)) return undefined;
     if (platform === 'google_meet') {
       // Meet also renders remote-participant mute controls; only self-microphone actions are authoritative.
@@ -14,6 +22,7 @@ export async function setMeetingMicrophone({desiredOn,platform}:{desiredOn:boole
     if (platform === 'teams') {
       // Teams also renders remote/all-participant and speaker/audio mute buttons; exclude them from self-mic matching.
       if (/everyone|all participants|participant|attendee|speaker|audio\b|người dự|người tham gia|tất cả mọi người|\bloa\b|âm thanh/.test(label)) return undefined;
+      if (rawLabels.some(isRemoteMuteLabel)) return undefined;
       const muted = button.getAttribute('data-is-muted');
       if (muted === 'true' || muted === 'false') return muted === 'false';
     }
@@ -29,16 +38,23 @@ export async function setMeetingMicrophone({desiredOn,platform}:{desiredOn:boole
         '[data-tid="microphone-button"]',
         'button[id*="microphone-button"]',
       ]) {
-        const direct = doc?.querySelector?.(selector);
-        if (direct && readState(direct) !== undefined) return direct;
+        const directMatches = Array.from(doc?.querySelectorAll?.(selector) ?? []);
+        for (const direct of directMatches) {
+          if (readState(direct) !== undefined) return direct;
+        }
+        const single = directMatches.length === 0 ? doc?.querySelector?.(selector) : null;
+        if (single && readState(single) !== undefined) return single;
       }
       const fallback = Array.from(doc?.querySelectorAll?.('[role="button"],button') ?? [])
         .filter((candidate: any) => {
-          const text = `${candidate.getAttribute('aria-label') ?? ''} ${candidate.getAttribute('title') ?? ''}`;
-          if (!/microphone|mic\b|micrô|mute|unmute|tắt tiếng|bật tiếng|bỏ tắt tiếng/i.test(text)) return false;
-          if (/^(?:mute|unmute|tắt tiếng|bật tiếng|bỏ tắt tiếng)\s+\S+/i.test(text.trim()) && !/mic|micro|microphone|my\b|của tôi/i.test(text)) {
-            return false;
-          }
+          const labels = [
+            candidate.getAttribute('aria-label') ?? '',
+            candidate.getAttribute('title') ?? '',
+          ].map((s: string) => s.trim()).filter(Boolean);
+          if (!labels.length) return false;
+          const combined = labels.join(' ');
+          if (!/microphone|mic\b|micrô|mute|unmute|tắt tiếng|bật tiếng|bỏ tắt tiếng/i.test(combined)) return false;
+          if (labels.some(isRemoteMuteLabel)) return false;
           return readState(candidate) !== undefined;
         });
       return fallback.find((el: any) => el.closest?.('[role="toolbar"],[data-tid*="calling-toolbar"],[id*="toolbar"]'))

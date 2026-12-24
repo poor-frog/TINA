@@ -84,7 +84,13 @@ export function resolveUserAvatarImage(
   if (personTokens.join(" ") === userTokens.join(" ")) return user.image;
   const personSet = new Set(personTokens);
   const userSet = new Set(userTokens);
-  if (personSet.size >= 2 && personSet.size <= userSet.size && [...personSet].every((t) => userSet.has(t))) {
+  const hasSubstantiveToken = [...personSet].some((t) => /\p{L}{2,}/u.test(t));
+  if (
+    hasSubstantiveToken &&
+    personSet.size >= 2 &&
+    personSet.size <= userSet.size &&
+    [...personSet].every((t) => userSet.has(t))
+  ) {
     return user.image;
   }
   if (matchesAbbreviatedTokens(personTokens, userTokens)) {

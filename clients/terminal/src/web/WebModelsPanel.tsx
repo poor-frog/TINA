@@ -1374,6 +1374,7 @@ function resolveManagedBackend(
   if (prefs?.effective?.backend === "nvidia") return "nvidia";
   if (prefs?.effective?.backend === "apple") return "apple";
   if (prefs?.effective?.backend === "viegem") return "viegem";
+  if (!prefs && !runtime) return null;
   return runtime?.account.backend === null ? null : "viegem";
 }
 
@@ -1386,9 +1387,10 @@ function workerStateBadge(
 ): { label: string; tone: "ready" | "muted" } {
   if (!configured) return { label: "Not available on this host", tone: "muted" };
   if (pending) return { label: "Starting…", tone: "muted" };
+  if (runtimeFailed) return { label: "Unavailable", tone: "muted" };
   if (!worker) {
     return {
-      label: runtimeFailed ? "Unavailable" : runtimeLoaded ? "Unavailable" : "Checking…",
+      label: runtimeLoaded ? "Unavailable" : "Checking…",
       tone: "muted",
     };
   }
@@ -1511,7 +1513,7 @@ function PersonalTranscriptionSection({
     setTestResult(null);
     setTestError(null);
     try {
-      const managedByController = !runtimeFetchError && runtime && backend in runtime.counts;
+      const managedByController = !runtimeFetchError && runtime !== null && backend in runtime.counts;
       if (managedByController) {
         const saved = await setAsrRuntime(backend, nextEnabled, runtime.account.revision);
         if (!mountedRef.current) return;
@@ -1520,7 +1522,7 @@ function PersonalTranscriptionSection({
         setRuntime(saved);
         setRuntimeFetchError("");
         await loadPrefs();
-      } else if (nextEnabled && !runtimeFetchError) {
+      } else if (nextEnabled && !runtimeFetchError && runtime !== null && !(backend in runtime.counts)) {
         const saved = await setTranscriptionPrefs({ backend });
         if (!mountedRef.current) return;
         setPrefs(saved);
@@ -1551,12 +1553,15 @@ function PersonalTranscriptionSection({
     setTestResult(null);
     setTestError(null);
     try {
-      setTestResult(await testTranscription());
+      const result = await testTranscription();
+      if (!mountedRef.current) return;
+      setTestResult(result);
     } catch (err) {
+      if (!mountedRef.current) return;
       setSavedNote(false);
       setTestError(presentError(err).headline);
     } finally {
-      setTesting(false);
+      if (mountedRef.current) setTesting(false);
     }
   };
 
@@ -1655,8 +1660,8 @@ function PersonalTranscriptionSection({
         <LucianRadioCards<ManagedAsrBackend>
           ariaLabel="Transcription compute backend"
           options={computeOptions}
-          value={activeBackend ?? ("" as ManagedAsrBackend)}
-          disabled={updating || testing}
+          value={activeBackend}
+          disabled={!runtime || !!runtimeFetchError || updating || testing}
           onChange={(next) => {
             if (next === activeBackend && enabled) return;
             void applySelection(next, true);
@@ -1697,7 +1702,7 @@ function PersonalTranscriptionSection({
           </div>
         </div>
 
-        {runtimeError && (
+        {runtimeError && runtimeError !== runtimeFetchError && (
           <div role="alert" className={styles.alertDanger}>
             {runtimeError}
           </div>

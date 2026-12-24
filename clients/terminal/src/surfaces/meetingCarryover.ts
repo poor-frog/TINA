@@ -91,6 +91,11 @@ function isOccurrenceTag(inner: string): boolean {
 export function normalizeSeriesTitle(raw: string | null | undefined): string {
   if (!raw || typeof raw !== "string") return "";
   let s = raw.trim().toLowerCase();
+  // Strip platform fallback prefixes BEFORE date/number regexes so Teams thread IDs containing
+  // date-like digit pairs (e.g. "03-14") are matched intact rather than mangled mid-token.
+  s = s.replace(/^google\s+meet\s*[·:-]\s*[a-z]{3}-[a-z]{4}-[a-z]{3}$/i, "");
+  s = s.replace(/^(?:microsoft\s+)?teams\s*[·:-]\s*(?:19:meeting_[^@\s]+@thread\.v2|\d{6,})$/i, "");
+  if (!s) return "";
   // Strip trailing parenthesized/bracketed text ONLY when it is a date/week/number occurrence marker,
   // never client or person identifiers such as "1-on-1 (Alice)" or "Client Sync [Acme]".
   s = s.replace(/\s*[\(\[]([^\)\]]{1,32})[\)\]]\s*$/g, (full, inner: string) =>
@@ -113,9 +118,6 @@ export function normalizeSeriesTitle(raw: string | null | undefined): string {
   // Strip occurrence counters ("week 12", "tuần 12", "buổi 3", "part 2", "#14")
   s = s.replace(/\b(?:week|w|tuần|tuan|buổi|buoi|session|part|ep|episode)\s*#?\d+\b/gi, " ");
   s = s.replace(/(?:^|\s)#\d+\b/g, " ");
-  // Strip platform fallback prefixes ("google meet · xxx-xxxx-xxx", "microsoft teams · <id>", "teams · <id>")
-  s = s.replace(/^google\s+meet\s*[·:-]\s*[a-z]{3}-[a-z]{4}-[a-z]{3}$/i, "");
-  s = s.replace(/^(?:microsoft\s+)?teams\s*[·:-]\s*(?:19:meeting_[^@\s]+@thread\.v2|\d{6,})$/i, "");
   s = s.replace(/[^\p{L}\p{N}]+/gu, " ").replace(/\s+/g, " ").trim();
   if (s.length < 4 || GENERIC_SERIES_TITLES.has(s)) return "";
   return s;

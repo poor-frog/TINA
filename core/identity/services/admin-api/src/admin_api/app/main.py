@@ -466,6 +466,45 @@ def _mask_secret(secret: Optional[str]) -> Optional[str]:
     return "********" + (secret[-4:] if len(secret) > 8 else "")
 
 
+def _is_blocked_metadata_host(host: str) -> bool:
+    import ipaddress
+    import socket
+
+    h = (host or "").strip().rstrip(".").lower()
+    if not h:
+        return True
+    if h in ("metadata.google.internal", "metadata.goog", "instance-data", "169.254.169.254"):
+        return True
+    ip_obj = None
+    try:
+        ip_obj = ipaddress.ip_address(h)
+    except ValueError:
+        try:
+            packed = socket.inet_aton(h)
+            ip_obj = ipaddress.IPv4Address(packed)
+        except OSError:
+            return False
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        ip_obj = ip_obj.ipv4_mapped
+    if ip_obj.is_link_local or ip_obj.is_unspecified or ip_obj.is_multicast:
+        return True
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj in ipaddress.ip_network("fd00:ec2::254/128"):
+        return True
+    return False
+
+
+def _normalize_http_url(raw: str) -> str:
+    from urllib.parse import urlsplit
+
+    parsed = urlsplit(str(raw).strip())
+    host = (parsed.hostname or "").rstrip(".").lower()
+    if ":" in host:
+        host = f"[{host}]"
+    port = f":{parsed.port}" if parsed.port is not None else ""
+    path = parsed.path.rstrip("/")
+    return f"{parsed.scheme.lower()}://{host}{port}{path}"
+
+
 def _validate_config_fields(update: dict, *, kind: str) -> dict:
     """Shared field validation for both the per-user prefs and the platform settings writers
     (one rulebook, whichever tier writes). Returns the cleaned update dict."""
@@ -503,9 +542,15 @@ def _validate_config_fields(update: dict, *, kind: str) -> dict:
                                 detail="region must be a lowercase AWS region name")
         if field in ("base_url", "url", "funasr_url", "sherpa_url", "apple_url", "nvidia_url", "viegem_url"):
             parsed = urlparse(value)
-            if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password:
                 raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                                     detail=f"{field} must be an http(s) URL")
+            if field in ("funasr_url", "sherpa_url", "apple_url", "nvidia_url", "viegem_url") and (parsed.query or parsed.fragment):
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                    detail=f"{field} must not include query parameters or fragments")
+            if _is_blocked_metadata_host(parsed.hostname):
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                    detail=f"{field} points to a blocked metadata or link-local address")
         cleaned[field] = value
     return cleaned
 
@@ -1875,12 +1920,15 @@ def create_app() -> FastAPI:
                 ("TINA_NVIDIA_URL", "nvidia_url", "NVIDIA GPU"),
                 ("TINA_APPLE_URL", "apple_url", "Apple GPU"),
             ):
-                env_val = os.environ.get(env_key)
-                if env_val and cleaned.get(field_key) and str(cleaned[field_key]).rstrip("/") != env_val.rstrip("/"):
-                    raise HTTPException(
-                        status.HTTP_422_UNPROCESSABLE_ENTITY,
-                        detail=f"{label} URL is managed by deployment; update its dotenvx environment instead",
-                    )
+                env_val = (os.environ.get(env_key) or "").strip()
+                if env_val and field_key in cleaned:
+                    if cleaned[field_key] == "" or _normalize_http_url(cleaned[field_key]) != _normalize_http_url(env_val):
+                        raise HTTPException(
+                            status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            detail=f"{label} URL is managed by deployment; update its dotenvx environment instead",
+                        )
+                    # Do not persist echoed deployment-managed URLs into Postgres.
+                    cleaned.pop(field_key, None)
         row = await db.get(PlatformSetting, key)
         merged = _apply_config_update(dict(row.value) if row is not None else {}, cleaned)
         if key == "transcription":

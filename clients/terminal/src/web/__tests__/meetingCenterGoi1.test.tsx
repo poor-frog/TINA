@@ -465,8 +465,9 @@ describe("Meeting Center Pane Gói 1 fixes", () => {
           status: "open",
           text: "What is the target ship date?",
           revision: 1,
+          human: false,
+          provisional: false,
           stale: false,
-          grounding: "grounded",
           evidence: [],
         },
       ],
@@ -510,5 +511,112 @@ describe("Meeting Center Pane Gói 1 fixes", () => {
     fireEvent.click(liveAssistTab);
     expect(await screen.findByText("Wrap up Q1 plan")).toBeTruthy();
     expect(screen.getAllByText("What is the target ship date?").length).toBeGreaterThanOrEqual(1);
+    // Inside readonly Live Assist tab, the dialog trigger is labeled "Meeting snapshot" (not "Advanced controls").
+    expect(screen.getByRole("button", { name: /Meeting snapshot/i })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Advanced controls/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Retry sync/i })).toBeNull();
+  });
+
+  it("keeps user on Live Assist tab across live -> post transition and computes consistent filter counts without nested topics or stale readonly drafts", async () => {
+    mockReadAllLiveMeetingState.mockReset().mockResolvedValue({
+      configured: true,
+      enabled: true,
+      can_configure: true,
+      readonly: false,
+      revision: 2,
+      goal: { text: "Align Q2 milestones", revision: 1 },
+      summaries: { current: "In progress", meeting: "Aligning Q2 milestones" },
+      items: [
+        { id: "ag-1", type: "agenda", status: "in_progress", text: "Budget", revision: 1, human: true, provisional: false, stale: true, evidence: [] },
+        { id: "top-1", type: "topic", status: "open", text: "Cloud spend", revision: 1, human: false, provisional: false, stale: true, details: { agenda_ids: ["ag-1"] }, evidence: [] },
+        { id: "q-1", type: "question", status: "open", text: "What is GPU cap?", revision: 1, human: false, provisional: false, stale: true, details: { agenda_ids: ["ag-1"], topic_id: "top-1" }, evidence: [] },
+      ],
+      proposals: [],
+      activity: [],
+    });
+    mockReadLiveMeetingState.mockReset().mockResolvedValue({
+      configured: true,
+      enabled: false,
+      can_configure: false,
+      readonly: true,
+      final: "complete",
+      revision: 3,
+      goal: { text: "Align Q2 milestones", revision: 1 },
+      summaries: { current: "Done", meeting: "Aligned Q2 milestones" },
+      items: [
+        { id: "ag-1", type: "agenda", status: "completed", text: "Budget", revision: 2, human: true, provisional: false, stale: true, evidence: [] },
+        { id: "top-1", type: "topic", status: "open", text: "Cloud spend", revision: 1, human: false, provisional: false, stale: true, details: { agenda_ids: ["ag-1"] }, evidence: [] },
+        { id: "q-1", type: "question", status: "open", text: "What is GPU cap?", revision: 1, human: false, provisional: false, stale: true, details: { agenda_ids: ["ag-1"], topic_id: "top-1" }, evidence: [] },
+      ],
+      proposals: [],
+      activity: [],
+    });
+
+    window.localStorage.setItem(
+      "tina.live-assist.planned.61",
+      JSON.stringify({ goal: "Stale browser draft", agendaItems: [{ id: "d1", text: "Old draft" }], agendaEdits: [] }),
+    );
+
+    const liveMeeting: MeetingMock = {
+      id: "61",
+      native_id: "live-61",
+      title: "Q2 Planning",
+      when: "Now",
+      status: "live",
+      live_status: "active",
+      platform: "Google Meet",
+      start_time: new Date().toISOString(),
+      participants: [{ name: "Quang Thanh", role: "Host", initials: "QT" }],
+      mentioned: [],
+      actions: [],
+      transcript: [],
+      insights: [],
+    };
+    const stoppedMeeting: MeetingMock = {
+      ...liveMeeting,
+      status: "past",
+      live_status: "completed",
+    };
+
+    const { rerender } = render(
+      <MeetingDetailView
+        meetingId="61"
+        meetings={[liveMeeting]}
+        listLoaded
+        wsConnected={false}
+        meetingsOnly={false}
+        canOpenTerminal={false}
+        user={{ name: "Quang Thanh", firstName: "Quang", email: "qt@example.com", image: null }}
+        onBack={() => undefined}
+      />,
+    );
+
+    const liveTab = await screen.findByRole("tab", { name: /Live Assist/i });
+    fireEvent.click(liveTab);
+    expect(liveTab.getAttribute("aria-selected")).toBe("true");
+    // Filter counts must count only displayable items (q-1), never inflating with agenda/nested topic.
+    const filterGroup = await screen.findByRole("group", { name: "Filter meeting items" });
+    expect(within(filterGroup).getByRole("button", { name: /All\s*1/i })).toBeTruthy();
+    expect(within(filterGroup).getByRole("button", { name: /Needs review\s*1/i })).toBeTruthy();
+    expect(within(filterGroup).getByRole("button", { name: /Open\s*1/i })).toBeTruthy();
+
+    // Transition same meeting from live -> post: user must stay on Live Assist tab and readonly must suppress draft banner/overlay.
+    rerender(
+      <MeetingDetailView
+        meetingId="61"
+        meetings={[stoppedMeeting]}
+        listLoaded
+        wsConnected={false}
+        meetingsOnly={false}
+        canOpenTerminal={false}
+        user={{ name: "Quang Thanh", firstName: "Quang", email: "qt@example.com", image: null }}
+        onBack={() => undefined}
+      />,
+    );
+
+    await waitFor(() => expect(screen.getByRole("button", { name: /Meeting snapshot/i })).toBeTruthy());
+    expect(screen.getByRole("tab", { name: /Live Assist/i }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.queryByRole("button", { name: /Retry sync/i })).toBeNull();
+    expect(screen.queryByText("Stale browser draft")).toBeNull();
   });
 });

@@ -36,8 +36,12 @@ def _stop_grace_sec() -> int:
     A live meeting bot needs real time to honour SIGTERM (leave the meeting, flush the recording,
     POST its terminal lifecycle callback) — its own signal handler bounds that at <25s, so the old
     hard-coded ``t=5`` guaranteed every runtime-initiated stop of a live bot died 137 mid-leave."""
+    import math
     try:
-        return max(1, int(float(os.getenv("RUNTIME_STOP_GRACE_SEC", "30"))))
+        parsed = float(os.getenv("RUNTIME_STOP_GRACE_SEC", "30"))
+        if not math.isfinite(parsed):
+            return 30
+        return max(1, int(parsed))
     except ValueError:
         return 30
 

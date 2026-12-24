@@ -41,7 +41,16 @@ const itemStatuses: Record<string, string[]> = {
   question: ["open", "answered", "deferred", "withdrawn"],
   task: ["proposed", "accepted", "in_progress", "blocked", "completed", "cancelled", "uncertain"],
   conclusion: ["proposed", "tentative", "agreed", "contested", "unresolved", "deferred", "superseded"],
+  decision: ["proposed", "tentative", "agreed", "contested", "unresolved", "deferred", "superseded"],
 };
+
+function withCurrentStatusOption(
+  options: ReadonlyArray<SelectOption>,
+  current: string,
+): ReadonlyArray<SelectOption> {
+  if (!current || options.some((opt) => opt.value === current)) return options;
+  return [{ value: current, label: titleCaseWord(current) }, ...options];
+}
 
 const HIDDEN_DETAIL_KEYS = new Set([
   "agenda_ids",
@@ -108,10 +117,18 @@ function filterDisplayDetails(details: LiveMeetingItem["details"]): Array<[strin
   const out: Array<[string, string]> = [];
   for (const [key, value] of Object.entries(details)) {
     if (HIDDEN_DETAIL_KEYS.has(key.toLowerCase())) continue;
-    const formatted = Array.isArray(value) ? value.map(String).join(", ") : String(value ?? "");
-    const trimmed = formatted.trim();
-    if (!trimmed) continue;
-    if (!Array.isArray(value) && RAW_ID_VALUE_RE.test(trimmed)) continue;
+    if (Array.isArray(value)) {
+      const cleanParts = value
+        .filter((entry) => entry !== null && entry !== undefined && typeof entry !== "object")
+        .map((entry) => String(entry).trim())
+        .filter((entry) => entry.length > 0 && !RAW_ID_VALUE_RE.test(entry));
+      if (!cleanParts.length) continue;
+      out.push([key, cleanParts.join(", ")]);
+      continue;
+    }
+    if (value === null || value === undefined || typeof value === "object") continue;
+    const trimmed = String(value).trim();
+    if (!trimmed || RAW_ID_VALUE_RE.test(trimmed)) continue;
     out.push([key, trimmed]);
   }
   return out;
@@ -163,6 +180,12 @@ function relativeSyncTime(timestamp: number | null, now: number): string {
   return `Synced ${Math.floor(seconds / 60)}m ago`;
 }
 
+function evidenceStableKey(evidence: NonNullable<LiveMeetingItem["evidence"]>[number], index: number): string {
+  if (evidence.document_id) return `doc:${evidence.document_id}:${evidence.path || ""}:${index}`;
+  if (evidence.segment_id) return `seg:${evidence.segment_id}`;
+  return `src:${evidence.speaker_name || ""}:${evidence.start_ms ?? ""}:${evidence.quote.slice(0, 32)}:${index}`;
+}
+
 function EvidencePreview({
   item,
   onJumpToSource,
@@ -170,32 +193,40 @@ function EvidencePreview({
   item: LiveMeetingItem;
   onJumpToSource?: (target: { segmentId?: string; startMs?: number }) => void;
 }) {
-  const [openIdx, setOpenIdx] = useState<number | null>(null);
+  const popoverId = useId();
+  const [openKey, setOpenKey] = useState<string | null>(null);
   const sources = item.evidence || [];
   if (!sources.length) return null;
-  const active = openIdx !== null ? sources[openIdx] : null;
+  const keyed = sources.map((evidence, index) => ({ evidence, index, key: evidenceStableKey(evidence, index) }));
+  const activeEntry = openKey !== null ? keyed.find((entry) => entry.key === openKey) ?? null : null;
+  const active = activeEntry?.evidence ?? null;
+  const validStartMs =
+    active && typeof active.start_ms === "number" && Number.isFinite(active.start_ms) && active.start_ms >= 0
+      ? active.start_ms
+      : undefined;
   const activeCanJump = Boolean(
     active &&
       !active.document_id &&
       onJumpToSource &&
-      (active.segment_id || typeof active.start_ms === "number"),
+      (active.segment_id || validStartMs !== undefined),
   );
 
   return (
     <div className={styles.citedBlock} aria-label="Evidence citations">
       <div className={styles.citedChipRow}>
-        {sources.map((evidence, index) => {
-          const isOpen = openIdx === index;
+        {keyed.map(({ evidence, index, key }) => {
+          const isOpen = activeEntry?.key === key;
           const isDoc = Boolean(evidence.document_id);
           return (
             <button
-              key={`${evidence.document_id || evidence.segment_id || "source"}-${index}`}
+              key={key}
               type="button"
               className={styles.citedChip}
               data-active={isOpen ? "true" : undefined}
               aria-expanded={isOpen}
+              aria-controls={isOpen ? popoverId : undefined}
               title={evidence.quote}
-              onClick={() => setOpenIdx((cur) => (cur === index ? null : index))}
+              onClick={() => setOpenKey((cur) => (cur === key ? null : key))}
             >
               <span className={styles.citedIndex}>{index + 1}</span>
               {isDoc ? (
@@ -209,8 +240,13 @@ function EvidencePreview({
         })}
       </div>
 
-      {active && (
-        <div className={styles.citedPopover} role="region" aria-label={`Citation ${openIdx! + 1}`}>
+      {active && activeEntry && (
+        <div
+          id={popoverId}
+          className={styles.citedPopover}
+          role="region"
+          aria-label={`Citation ${activeEntry.index + 1} for ${item.text.slice(0, 48)}`}
+        >
           <div className={styles.citedPopoverHead}>
             {active.document_id ? (
               <a
@@ -224,7 +260,7 @@ function EvidencePreview({
             ) : (
               <span className={styles.citedSourceMeta}>
                 {active.speaker_name || "Transcript source"}
-                {formatEvidenceTimestamp(active.start_ms) ? ` · ${formatEvidenceTimestamp(active.start_ms)}` : ""}
+                {formatEvidenceTimestamp(validStartMs) ? ` · ${formatEvidenceTimestamp(validStartMs)}` : ""}
               </span>
             )}
             {activeCanJump && (
@@ -234,7 +270,7 @@ function EvidencePreview({
                 onClick={() =>
                   onJumpToSource?.({
                     segmentId: active.segment_id || undefined,
-                    startMs: typeof active.start_ms === "number" ? active.start_ms : undefined,
+                    startMs: validStartMs,
                   })
                 }
               >
@@ -288,7 +324,10 @@ function StateItem({
   }, [readonly, item.stale, item.text]);
   const statuses = itemStatuses[item.type];
   const statusOptions: ReadonlyArray<SelectOption> | undefined = statuses
-    ? statuses.map((s) => ({ value: s, label: titleCaseWord(s) }))
+    ? withCurrentStatusOption(
+        statuses.map((s) => ({ value: s, label: titleCaseWord(s) })),
+        item.status,
+      )
     : undefined;
   const visibleDetails = filterDisplayDetails(item.details);
   const suggestionKind = getSuggestionKind(item);
@@ -530,8 +569,11 @@ export function LiveAssistRunningView({
   onClearLookups?: () => void;
 }) {
   const idPrefix = useId();
+  const effectiveDraft: PlannedLiveAssistDraft = state.readonly
+    ? { goal: null, agendaItems: [], agendaEdits: [] }
+    : pendingDraft;
   const [goalEditing, setGoalEditing] = useState(false);
-  const [goal, setGoal] = useState(pendingDraft.goal ?? state.goal?.text ?? "");
+  const [goal, setGoal] = useState(effectiveDraft.goal ?? state.goal?.text ?? "");
   const [addingAgenda, setAddingAgenda] = useState(false);
   const [agendaText, setAgendaText] = useState("");
   const [query, setQuery] = useState("");
@@ -556,7 +598,7 @@ export function LiveAssistRunningView({
     }
   }, [webLookupPreview?.itemId]);
 
-  const pendingAgendaEdits = new Map(pendingDraft.agendaEdits.map((item) => [item.id, item.text]));
+  const pendingAgendaEdits = new Map(effectiveDraft.agendaEdits.map((item) => [item.id, item.text]));
   const items = (state.items || []).map((item) =>
     pendingAgendaEdits.has(item.id) ? { ...item, text: pendingAgendaEdits.get(item.id)! } : item,
   );
@@ -564,10 +606,16 @@ export function LiveAssistRunningView({
   const agendas = items.filter((item) => item.type === "agenda");
   const activeAgenda = agendas.find((item) => item.status === "in_progress");
   const openQuestion = items.find((item) => item.type === "question" && item.status === "open" && !item.stale);
-  const reviewCount = items.filter((item) => needsReview(item, state)).length;
-  const nonAgendaItems = items.filter((item) => item.type !== "agenda");
-  const allCount = nonAgendaItems.length;
-  const openCount = nonAgendaItems.filter(isOpenItem).length;
+  // Count from one consistent base set of displayable non-agenda, non-nested-topic items so
+  // reviewCount and openCount can never exceed allCount and always match rendered cards.
+  const displayItems = items.filter(
+    (item) =>
+      item.type !== "agenda" &&
+      (item.type !== "topic" || (!linkedAgendaIds(item, itemById).length && Array.isArray(item.details?.agenda_ids))),
+  );
+  const allCount = displayItems.length;
+  const reviewCount = displayItems.filter((item) => needsReview(item, state)).length;
+  const openCount = displayItems.filter(isOpenItem).length;
   const filterSegments: ReadonlyArray<{ id: "all" | "review" | "open"; label: string; count: number; warn?: boolean }> = [
     { id: "all", label: "All", count: allCount },
     { id: "review", label: "Needs review", count: reviewCount, warn: reviewCount > 0 },
@@ -607,8 +655,8 @@ export function LiveAssistRunningView({
     .filter((item) => itemMatchesFilter(item) && itemMatchesText(item, normalizedQuery));
 
   useEffect(() => {
-    if (!goalEditing) setGoal(pendingDraft.goal ?? state.goal?.text ?? "");
-  }, [pendingDraft.goal, state.goal?.text, goalEditing]);
+    if (!goalEditing) setGoal(effectiveDraft.goal ?? state.goal?.text ?? "");
+  }, [effectiveDraft.goal, state.goal?.text, goalEditing]);
 
   useEffect(() => {
     if (state.readonly) {
@@ -618,12 +666,14 @@ export function LiveAssistRunningView({
   }, [state.readonly]);
 
   useEffect(() => {
+    if (state.readonly) return;
+    setNow(Date.now());
     const timer = window.setInterval(() => setNow(Date.now()), 5000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [state.readonly]);
 
   const cancelGoal = () => {
-    setGoal(pendingDraft.goal ?? state.goal?.text ?? "");
+    setGoal(effectiveDraft.goal ?? state.goal?.text ?? "");
     setGoalEditing(false);
   };
 
@@ -634,8 +684,8 @@ export function LiveAssistRunningView({
       return;
     }
     const clean = goal.trim();
-    const baseline = (pendingDraft.goal ?? state.goal?.text ?? "").trim();
-    if (clean === baseline && pendingDraft.goal === null) {
+    const baseline = (effectiveDraft.goal ?? state.goal?.text ?? "").trim();
+    if (clean === baseline && effectiveDraft.goal === null) {
       setGoalEditing(false);
       return;
     }
@@ -657,7 +707,8 @@ export function LiveAssistRunningView({
     setOpenAgendas((prev) => ({ ...prev, [agendaId]: !currentlyOpen }));
   };
 
-  const pendingCount = (pendingDraft.goal !== null ? 1 : 0) + pendingDraft.agendaItems.length + pendingDraft.agendaEdits.length;
+  const pendingCount =
+    (effectiveDraft.goal !== null ? 1 : 0) + effectiveDraft.agendaItems.length + effectiveDraft.agendaEdits.length;
 
   return (
     <section aria-label={`Live Assist for ${meetingTitle}`} className={embedded ? styles.rootEmbedded : styles.root}>
@@ -714,7 +765,13 @@ export function LiveAssistRunningView({
             <span className={styles.statusWarn}>Quick check: </span>
             <span>{openQuestion?.text || "No open questions"}</span>
           </div>
-          <span className={styles.syncStamp}>{relativeSyncTime(syncedAt, now)}</span>
+          <span className={styles.syncStamp}>
+            {state.readonly
+              ? state.final && state.final !== "complete"
+                ? "Finalizing snapshot…"
+                : "Final snapshot"
+              : relativeSyncTime(syncedAt, now)}
+          </span>
         </div>
 
         <LiveLookupTray
@@ -736,15 +793,15 @@ export function LiveAssistRunningView({
             {error}
           </div>
         )}
-        {pendingCount > 0 && (
+        {pendingCount > 0 && !state.readonly && (
           <div role="status" className={styles.draftBanner}>
             <span>
               {pendingCount} planned {pendingCount === 1 ? "edit is" : "edits are"} still saved in this browser.
-              {pendingDraft.goal !== null && <> Goal: {pendingDraft.goal || "(cleared)"}.</>}
-              {pendingDraft.agendaItems.map((item) => (
+              {effectiveDraft.goal !== null && <> Goal: {effectiveDraft.goal || "(cleared)"}.</>}
+              {effectiveDraft.agendaItems.map((item) => (
                 <span key={item.id}> Agenda draft: {item.text}.</span>
               ))}
-              {pendingDraft.agendaEdits.map((item) => (
+              {effectiveDraft.agendaEdits.map((item) => (
                 <span key={item.id}> Updated agenda: {item.text}.</span>
               ))}
             </span>
@@ -775,7 +832,13 @@ export function LiveAssistRunningView({
                 <span>Add agenda item</span>
               </button>
             )}
-            <LiveMeetingState meetingId={meetingId} meetingTitle={meetingTitle} advanced />
+            <LiveMeetingState
+              meetingId={meetingId}
+              meetingTitle={meetingTitle}
+              onSourceJump={onJumpToSource ? (segmentId) => onJumpToSource({ segmentId }) : undefined}
+              advanced={!state.readonly}
+              label={state.readonly ? "Meeting snapshot" : undefined}
+            />
           </div>
         </div>
 
@@ -916,7 +979,7 @@ export function LiveAssistRunningView({
                   onValueChange={(nextStatus) =>
                     void onAction("edit", { id: agenda.id, expected_revision: agenda.revision, patch: { status: nextStatus } })
                   }
-                  options={AGENDA_STATUS_OPTIONS}
+                  options={withCurrentStatusOption(AGENDA_STATUS_OPTIONS, agenda.status)}
                 />
               </div>
               {isOpen && (

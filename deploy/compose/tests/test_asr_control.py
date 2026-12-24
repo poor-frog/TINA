@@ -334,3 +334,43 @@ class ControlTests(unittest.TestCase):
         with self.assertRaises(control.ControlError) as ctx:
             control.request_json(f"http://127.0.0.1:{srv.server_port}/status", timeout=3)
         self.assertEqual(ctx.exception.status, 503)
+
+    def test_controller_isolates_single_backend_status_control_error(self):
+        class _TwoBackendIdentity:
+            def __init__(self):
+                self.users = {"1": {"backend": "viegem", "enabled": True, "revision": 0}}
+            def read(self, user_id=None):
+                return {
+                    "account": copy.deepcopy(self.users.get(user_id)),
+                    "counts": {
+                        "viegem": sum(u["enabled"] and u["backend"] == "viegem" for u in self.users.values()),
+                        "nvidia": sum(u["enabled"] and u["backend"] == "nvidia" for u in self.users.values()),
+                    },
+                }
+            def update(self, uid, backend, enabled, revision):
+                self.users[uid] = {"backend": backend, "enabled": enabled, "revision": revision + 1}
+
+        class _FlakyPortWorkers(Workers):
+            def __init__(self):
+                super().__init__()
+                self.running = {"viegem": False, "nvidia": True}
+            def status(self, name):
+                if name == "viegem":
+                    raise control.ControlError(503, "Unexpected worker on ASR port")
+                return {"running": self.running[name], "ready": self.running[name]}
+
+        with tempfile.TemporaryDirectory() as d:
+            ident = _TwoBackendIdentity()
+            workers = _FlakyPortWorkers()
+            ctrl = control.Controller(ident, workers, Path(d) / "state.json", "fixture", grace=0)
+            st = ctrl.status("1")
+            self.assertFalse(st["workers"]["viegem"]["running"])
+            self.assertTrue(st["workers"]["nvidia"]["ready"])
+            # Switching to healthy nvidia must succeed even though viegem's port throws in _retire() / status().
+            switched = ctrl.select("1", "nvidia", True, 0)
+            self.assertEqual(switched["account"]["backend"], "nvidia")
+            self.assertEqual(switched["account"]["revision"], 1)
+            # Reconcile must continue past broken viegem and start/reconcile healthy nvidia.
+            workers.running["nvidia"] = False
+            ctrl.reconcile()
+            self.assertIn(("start", "nvidia"), workers.calls)

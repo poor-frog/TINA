@@ -275,3 +275,102 @@ def test_optional_ttl_sec_rejects_non_finite_values(monkeypatch):
     for bad in ("nan", "inf", "-inf"):
         monkeypatch.setenv("TINA_TEST_TTL", bad)
         assert _optional_ttl_sec("TINA_TEST_TTL", 600.0) == 600.0
+
+
+def test_reclaim_stopped_and_destroy_do_not_lie_when_backend_find_raises():
+    import pytest
+
+    class _FailingFindBackend(_FakeExitedBackend):
+        def __init__(self) -> None:
+            super().__init__()
+            self.fail_find = False
+
+        def find(self, workload_id: str) -> Optional[WorkloadHandle]:
+            if self.fail_find:
+                raise RuntimeError("docker socket timeout")
+            return WorkloadHandle(id=workload_id, impl=f"tina-{workload_id}")
+
+    clock = FakeClock(start=1000.0)
+    be = _FailingFindBackend()
+    rt = _rt(clock, be)
+    rt.create(WorkloadSpec(workloadId="mtg-find-err", profile="meeting-bot", env={}))
+    rt.stop("mtg-find-err")
+    # Simulate lost handle after runtime restart + transient Docker find() error.
+    rt._handles.pop("mtg-find-err", None)
+    be.fail_find = True
+    assert rt.reclaim_stopped("mtg-find-err") is False
+    assert rt.get("mtg-find-err").state is RuntimeState.stopped
+    with pytest.raises(RuntimeError, match="docker socket timeout"):
+        rt.destroy("mtg-find-err")
+    assert rt.get("mtg-find-err").state is RuntimeState.stopped
+
+
+def test_sweep_continues_past_poison_workload_and_preserves_concurrent_respawn():
+    class _PoisonRuntime:
+        def __init__(self, inner):
+            self._inner = inner
+
+        @property
+        def store(self):
+            return self._inner.store
+
+        @property
+        def profiles(self):
+            return self._inner.profiles
+
+        def get(self, wid: str):
+            if wid == "poison-get":
+                raise RuntimeError("transient inspect failure")
+            return self._inner.get(wid)
+
+        def stop(self, wid: str, reason: StopReason = StopReason.stopped):
+            if wid == "poison-stop":
+                raise RuntimeError("transient stop failure")
+            return self._inner.stop(wid, reason=reason)
+
+    clock = FakeClock(start=1000.0)
+    be = _FakeExitedBackend()
+    rt = _rt(clock, be)
+    enf = Enforcer(_PoisonRuntime(rt), clock=clock, stopped_ttl_sec=60.0)
+    rt.enforcer = enf
+
+    for wid in ("poison-get", "poison-stop", "good-idle"):
+        rt.create(WorkloadSpec(workloadId=wid, profile="agent", env={}))
+    clock.advance(61.0)
+    assert enf.sweep() == ["good-idle"]
+    assert rt.get("good-idle").state is RuntimeState.stopped
+
+
+def test_concurrent_create_at_quota_cap_does_not_deadlock():
+    import threading
+
+    clock = FakeClock(start=1000.0)
+    be = _FakeExitedBackend()
+    rt = Runtime(
+        backend=be,
+        profiles=ProfileRegistry({"agent": Profile(name="agent", runnable=Runnable(image="tina/agent:dev"))}),
+        clock=clock,
+        owner_quota=2,
+    )
+    rt.create(WorkloadSpec(workloadId="exited-1", profile="agent", env={"TINA_OWNER": "u1"}))
+    rt.create(WorkloadSpec(workloadId="live-1", profile="agent", env={"TINA_OWNER": "u1"}))
+    be.running["exited-1"] = False
+    be.exit_codes["exited-1"] = 0
+
+    results: list[str] = []
+    errors: list[Exception] = []
+
+    def spawn(wid: str) -> None:
+        try:
+            st = rt.create(WorkloadSpec(workloadId=wid, profile="agent", env={"TINA_OWNER": "u1"}))
+            results.append(st.workloadId)
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    t1 = threading.Thread(target=spawn, args=("new-a",))
+    t2 = threading.Thread(target=spawn, args=("new-b",))
+    t1.start(); t2.start()
+    t1.join(timeout=5); t2.join(timeout=5)
+    assert not t1.is_alive() and not t2.is_alive(), "concurrent create() at quota cap deadlocked"
+    assert len(results) >= 1
+    assert rt.get("exited-1").state is RuntimeState.stopped

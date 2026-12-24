@@ -80,16 +80,22 @@ async function proxy(req: NextRequest, write: boolean) {
       response = await send();
     } catch (firstErr) {
       if (write) throw firstErr;
-      const e = firstErr as Error & { cause?: { code?: string } };
-      const code = e?.cause?.code;
+      const e = firstErr as Error & { cause?: unknown };
+      const cause = e?.cause as (Error & { code?: string; errors?: Array<{ code?: string }> }) | undefined;
+      const codes = cause instanceof AggregateError
+        ? cause.errors
+            .map((inner) => (inner as { code?: string } | undefined)?.code)
+            .filter((c): c is string => typeof c === "string")
+        : typeof cause?.code === "string"
+          ? [cause.code]
+          : [];
       const isTimeoutOrAbort = e?.name === "TimeoutError" || e?.name === "AbortError";
-      const isPermanent = code === "ENOTFOUND" || code === "ERR_INVALID_URL" || code === "ECONNREFUSED";
+      const isRedirect = typeof cause?.message === "string" && /redirect/i.test(cause.message);
+      const isPermanent = codes.some((c) => c === "ENOTFOUND" || c === "ERR_INVALID_URL" || c === "ECONNREFUSED");
       const isTransientSocket =
-        code === "ECONNRESET" ||
-        code === "UND_ERR_SOCKET" ||
-        code === "EPIPE" ||
-        (e?.name === "TypeError" && !code);
-      if (isTimeoutOrAbort || isPermanent || !isTransientSocket) throw firstErr;
+        codes.some((c) => c === "ECONNRESET" || c === "UND_ERR_SOCKET" || c === "EPIPE" || c === "UND_ERR_CLOSED") ||
+        (e?.name === "TypeError" && !cause);
+      if (isTimeoutOrAbort || isRedirect || isPermanent || !isTransientSocket) throw firstErr;
       await new Promise((resolve) => setTimeout(resolve, 150));
       response = await send();
     }

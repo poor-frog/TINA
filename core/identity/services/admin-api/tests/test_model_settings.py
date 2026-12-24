@@ -547,3 +547,31 @@ def test_meeting_use_default_roundtrips_and_validates(client):
     assert effective["mode"] == "openai-api"
     assert effective["meeting_use_default"] == "true"
 
+
+def test_env_managed_asr_url_guard_rejects_clear_mismatch_metadata_and_does_not_persist_echo(client, monkeypatch):
+    h = _internal()
+    monkeypatch.setenv("TINA_VIEGEM_URL", "http://host.docker.internal:18005/")
+    monkeypatch.setenv("TINA_VIEGEM_TOKEN", "viegem-env-secret")
+
+    # Explicit clear of env-managed URL -> 422
+    assert client.put("/internal/settings/transcription", headers=h, json={"viegem_url": ""}).status_code == 422
+    # Mismatched URL -> 422
+    assert client.put("/internal/settings/transcription", headers=h,
+                      json={"viegem_url": "https://attacker.example.test"}).status_code == 422
+    # Echoing the normalized env-managed URL succeeds but must NOT persist viegem_url into Postgres.
+    ok = client.put("/internal/settings/transcription", headers=h,
+                    json={"viegem_url": "HTTP://HOST.DOCKER.INTERNAL:18005", "default_backend": "viegem"})
+    assert ok.status_code == 200, ok.text
+    assert "viegem_url" not in ok.json()["value"]
+
+    # Metadata / link-local / userinfo / query URLs are rejected on non-env-managed ASR URL fields too.
+    for bad in (
+        "http://169.254.169.254/latest/meta-data",
+        "http://[fd00:ec2::254]/latest",
+        "http://metadata.google.internal./computeMetadata/v1",
+        "http://2852039166/",
+        "http://user:pass@gpu.example.test:8083",
+        "https://gpu.example.test:8083/?leak=1",
+    ):
+        assert client.put("/internal/settings/transcription", headers=h, json={"nvidia_url": bad}).status_code == 422, bad
+

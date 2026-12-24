@@ -273,9 +273,12 @@ class _DdgHtmlParser(HTMLParser):
 class _HtmlTextExtractor(HTMLParser):
     """Convert public HTML documents into bounded readable text with headings and list markers."""
 
-    # CPython 3.12.14+ treats <title> as HTML5 RCDATA (gh-136341), which prevents unclosed <title>
-    # tags from closing at </head>/<body> and causes markup up to a later <svg><title> to be eaten.
-    RCDATA_CONTENT_ELEMENTS = ('textarea',)
+    # Keep HTML5 RCDATA semantics for <title> (so <!-- or <tag attr=" inside <title> stay literal
+    # text), while allowing an unclosed <title> to break out cleanly at </head>, </svg>, or <body>.
+    _TITLE_CLOSE_RE = re.compile(
+        r'</(?:title|head|svg)(?=[\t\n\r\f />])|<body(?=[\t\n\r\f />])',
+        re.IGNORECASE | re.ASCII,
+    )
 
     _SKIP_TAGS = frozenset({
         'script', 'style', 'noscript', 'svg', 'template', 'iframe',
@@ -305,16 +308,17 @@ class _HtmlTextExtractor(HTMLParser):
         self._parts: list[str] = []
 
     def set_cdata_mode(self, elem: str, *args, **kwargs) -> None:
-        if self._in_title:
-            return
         super().set_cdata_mode(elem, *args, **kwargs)
+        if elem.lower() == 'title':
+            self.interesting = self._TITLE_CLOSE_RE
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         del attrs
         t = tag.lower()
-        if t == 'body' and self._in_title:
+        if t == 'body' and (self._in_title or self.cdata_elem == 'title'):
             self._in_title = False
             self._title_done = True
+            self.clear_cdata_mode()
         if t == 'title' and self._skip_depth == 0 and not self._title_done:
             self._in_title = True
             return

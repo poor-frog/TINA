@@ -123,8 +123,10 @@ def _kernel_grace_sec() -> float:
     pod phase stays Running through the graceful deletion, so ``Runtime.stop()`` force-killed at
     t≈5 — the 30s grace and the bot's leave watchdog were dead letters. The margin keeps the
     kernel's force-kill strictly AFTER the substrate's own grace elapses."""
+    import math
     try:
-        backend_grace = max(1.0, float(os.getenv("RUNTIME_STOP_GRACE_SEC", "30")))
+        parsed = float(os.getenv("RUNTIME_STOP_GRACE_SEC", "30"))
+        backend_grace = max(1.0, parsed) if math.isfinite(parsed) else 30.0
     except ValueError:
         backend_grace = 30.0
     return backend_grace + 5.0
@@ -167,11 +169,14 @@ def _start_reaper(enforcer, interval_sec: float) -> None:
                 reaped = enforcer.sweep()
                 if reaped:
                     logger.info("reaper stopped %d idle/expired workload(s): %s", len(reaped), reaped)
+            except Exception as e:  # noqa: BLE001 — a bad sweep must not starve sweep_stopped or kill the reaper
+                logger.warning("reaper sweep error: %s", e)
+            try:
                 reclaimed = enforcer.sweep_stopped()
                 if reclaimed:
                     logger.info("reaper reclaimed %d exited workload container(s): %s", len(reclaimed), reclaimed)
-            except Exception as e:  # noqa: BLE001 — a bad sweep must not kill the reaper
-                logger.warning("reaper sweep error: %s", e)
+            except Exception as e:  # noqa: BLE001 — a bad sweep_stopped must not kill the reaper
+                logger.warning("reaper sweep_stopped error: %s", e)
 
     threading.Thread(target=_loop, name="workload-reaper", daemon=True).start()
 
@@ -251,10 +256,14 @@ def build_production_app():
     except Exception as e:  # noqa: BLE001 — adoption is a boot aid; it must never block the boot
         logger.warning("workload re-adoption failed: %s", e)
 
+    import math
     reaper_raw = (os.getenv("RUNTIME_REAPER_TICK_SEC") or "30").strip()
     try:
         reaper_interval = float(reaper_raw)
     except ValueError:
+        reaper_interval = 30.0
+    if not math.isfinite(reaper_interval):
+        logger.warning("ignoring non-finite RUNTIME_REAPER_TICK_SEC=%r; using default 30s", reaper_raw)
         reaper_interval = 30.0
     if reaper_interval > 0:
         _start_reaper(enforcer, reaper_interval)

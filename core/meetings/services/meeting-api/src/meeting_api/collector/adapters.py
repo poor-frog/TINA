@@ -589,7 +589,14 @@ class SqlAlchemyTranscriptStore:
             else:
                 if meeting.status not in ("completed", "failed"):
                     raise CorrectionConflict("Stop capture before source synchronization")
-                rows = (await db.execute(select(Transcription).where(Transcription.meeting_id == meeting_id).limit(2001))).scalars().all()
+                rows = (
+                    await db.execute(
+                        select(Transcription)
+                        .where(Transcription.meeting_id == meeting_id)
+                        .order_by(Transcription.start_time.asc(), Transcription.id.asc())
+                        .limit(2001)
+                    )
+                ).scalars().all()
                 from .speakers import overlay as speaker_overlay
                 durable = [{"segment_id":r.segment_id,"start":r.start_time,"end":r.end_time,"text":r.text,"speaker":r.speaker} for r in rows if r.segment_id]
                 doc = document({"id":meeting.id,"status":meeting.status,"recordings":data.get("recordings") or [],"segments":speaker_overlay(durable,data)},
@@ -611,9 +618,13 @@ class SqlAlchemyTranscriptStore:
             ).with_for_update())).scalars().first()
             if not meeting or (meeting.data or {}).get("artifact_deletion"):
                 return None
-            rows = (await db.execute(select(Transcription).where(
-                Transcription.meeting_id == meeting_id, Transcription.segment_id.in_(segment_ids),
-            ))).scalars().all()
+            rows = (
+                await db.execute(
+                    select(Transcription)
+                    .where(Transcription.meeting_id == meeting_id, Transcription.segment_id.in_(segment_ids))
+                    .order_by(Transcription.start_time.asc(), Transcription.id.asc())
+                )
+            ).scalars().all()
             segments = [
                 {"segment_id": row.segment_id, "start": row.start_time, "end": row.end_time,
                  "text": row.text, "speaker": row.speaker, "session_uid": row.session_uid}
@@ -633,7 +644,14 @@ class SqlAlchemyTranscriptStore:
             meeting = (await db.execute(select(Meeting).where(Meeting.id == meeting_id, Meeting.user_id == user_id).with_for_update())).scalars().first()
             if not meeting or (meeting.data or {}).get("artifact_deletion"):
                 return None
-            rows = (await db.execute(select(Transcription).where(Transcription.meeting_id == meeting_id).limit(2001))).scalars().all()
+            rows = (
+                await db.execute(
+                    select(Transcription)
+                    .where(Transcription.meeting_id == meeting_id)
+                    .order_by(Transcription.start_time.asc(), Transcription.id.asc())
+                    .limit(2001)
+                )
+            ).scalars().all()
             segments = [{"segment_id": r.segment_id, "start": r.start_time, "end": r.end_time, "text": r.text,
                          "speaker": r.speaker, "session_uid": r.session_uid} for r in rows]
             data = copy.deepcopy(meeting.data or {})
@@ -656,7 +674,14 @@ class SqlAlchemyTranscriptStore:
                 Meeting.user_id == user_id).with_for_update())).scalars().first()
             if not meeting or (meeting.data or {}).get('artifact_deletion'):
                 return None
-            rows = (await db.execute(select(Transcription).where(Transcription.meeting_id == meeting_id).limit(2001))).scalars().all()
+            rows = (
+                await db.execute(
+                    select(Transcription)
+                    .where(Transcription.meeting_id == meeting_id)
+                    .order_by(Transcription.start_time.asc(), Transcription.id.asc())
+                    .limit(2001)
+                )
+            ).scalars().all()
             segments = [{'segment_id': r.segment_id, 'start': r.start_time, 'end': r.end_time, 'text': r.text,
                          'speaker': r.speaker, 'session_uid': r.session_uid} for r in rows]
             data = copy.deepcopy(meeting.data or {})
@@ -776,7 +801,14 @@ class SqlAlchemyTranscriptStore:
                         or any(d.get('workspace_id') != data.get('workspace_id') or d.get('document_id') not in (checked_documents or []) for d in incoming)):
                     raise assist.CorrectionConflict('Research sources or audience changed; run research again')
             started = time.perf_counter()
-            rows = (await db.execute(select(Transcription).where(Transcription.meeting_id == meeting_id).limit(2001))).scalars().all()
+            rows = (
+                await db.execute(
+                    select(Transcription)
+                    .where(Transcription.meeting_id == meeting_id)
+                    .order_by(Transcription.start_time.asc(), Transcription.id.asc())
+                    .limit(2001)
+                )
+            ).scalars().all()
             segments = [{'segment_id': r.segment_id, 'start': r.start_time, 'end': r.end_time, 'text': r.text,
                          'speaker': r.speaker, 'session_uid': r.session_uid} for r in rows]
             canon = persist({'id': meeting.id, 'status': meeting.status, 'platform': meeting.platform,

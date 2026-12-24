@@ -232,12 +232,29 @@ const fire = (samples: Float32Array) => {
         && Math.abs(events[2].tsMs! - (fakeNow - 128)) <= 2
         && events[2].startSample! > 4096);
 
-    // 4. Backward wall-clock jump (driftMs < -250) never rewinds tsMs behind the prior frame.
+    // 4. Backward wall-clock jump (driftMs < -250) stays strictly monotonic AND slews back to wall time.
     const prevTsMs = events[2].tsMs!;
     fakeNow -= 2000;
     fire(new Float32Array(2048).fill(0.1));
-    check('backward wall-clock step keeps tsMs monotonic',
-      events.length === 4 && events[3].tsMs! >= prevTsMs + 128);
+    check('backward wall-clock step keeps tsMs strictly monotonic while slewing toward wall time',
+      events.length === 4
+        && events[3].tsMs! > prevTsMs
+        && events[3].tsMs! < prevTsMs + 128
+        && (prevTsMs + 128 - events[3].tsMs!) <= 20);
+
+    // Sustained frames converge back within 250ms of wall time without ever rewinding tsMs.
+    let lastTs = events[3].tsMs!;
+    let allMonotonic = true;
+    for (let i = 0; i < 120; i++) {
+      fakeNow += 128;
+      fire(new Float32Array(2048).fill(0.1));
+      const curTs = events[events.length - 1].tsMs!;
+      if (curTs <= lastTs) allMonotonic = false;
+      lastTs = curTs;
+    }
+    const finalDriftMs = Math.abs((fakeNow - 128) - lastTs);
+    check('monotonic slew converges back within 250ms of wall time',
+      allMonotonic && finalDriftMs <= 255);
 
     cap.stop();
   } finally {

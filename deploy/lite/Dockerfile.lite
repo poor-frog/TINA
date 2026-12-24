@@ -54,8 +54,11 @@ RUN cd /build && node core/meetings/services/bot/warm-hf-cache.mjs || echo "[bot
 # -----------------------------------------------------------------------------
 FROM mcr.microsoft.com/playwright:v1.66.0-noble AS terminal-builder
 WORKDIR /app/terminal
+ENV SCARF_ANALYTICS=false \
+    COPILOTKIT_TELEMETRY_DISABLED=true \
+    OPENUI_TELEMETRY_DISABLED=1
 COPY clients/terminal/package.json clients/terminal/package-lock.json ./
-RUN npm ci --no-audit --no-fund
+RUN npm ci --ignore-scripts --no-audit --no-fund
 COPY clients/terminal/ ./
 COPY packages/transcript-rendering/src/format.ts /packages/transcript-rendering/src/format.ts
 COPY branding/tokens.css /branding/tokens.css

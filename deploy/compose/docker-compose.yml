@@ -647,7 +647,7 @@ services:
     restart: unless-stopped
 
   viegem-models:
-    profiles: ["viegem"]
+    profiles: ["viegem", "viegem-cuda"]
     build:
       context: ../..
       dockerfile: deploy/transcription/viegem/Dockerfile

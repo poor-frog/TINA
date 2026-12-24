@@ -322,6 +322,42 @@ test('Teams microphone control handles #microphone-button, data-tid toggle-mute,
       assert.equal(decoyClicks, 0);
       assert.equal(on, false);
     }
+
+    // 5. Teams fallback accepts "Mute (Ctrl+Shift+M)" and matching aria-label+title, while rejecting "Mute Michael" / "Mute Amy"
+    {
+      let on = false, clicks = 0, decoyClicks = 0, spoken = 0;
+      const decoyMichael = {
+        disabled: false,
+        getAttribute: (name: string) => (name === 'aria-label' ? 'Mute Michael' : null),
+        click() { decoyClicks++; },
+      };
+      const decoyAmy = {
+        disabled: false,
+        getAttribute: (name: string) => (name === 'aria-label' ? 'Mute Amy' : null),
+        click() { decoyClicks++; },
+      };
+      const shortcutSelf = {
+        disabled: false,
+        getAttribute(name: string) {
+          if (name === 'aria-label') return on ? 'Mute (Ctrl+Shift+M)' : 'Unmute (Ctrl+Shift+M)';
+          if (name === 'title') return on ? 'Mute' : 'Unmute';
+          return null;
+        },
+        click() { clicks++; on = !on; },
+      };
+      (globalThis as any).document = {
+        querySelector: () => null,
+        querySelectorAll: (sel?: string) => (sel === '[role="button"],button' ? [decoyMichael, decoyAmy, shortcutSelf] : []),
+      };
+      const page = { async evaluate(fn: any, arg: any) { return fn(arg); } };
+      const controller = createSpeakController(page as any, { platform: 'teams', voiceAgentEnabled: true } as any,
+        () => ({ async speak() { assert(on); spoken++; return 'completed'; }, stop() {} }));
+      assert.equal(await controller.speak('Hello Teams shortcut'), 'completed');
+      assert.equal(spoken, 1);
+      assert.equal(clicks, 2);
+      assert.equal(decoyClicks, 0);
+      assert.equal(on, false);
+    }
   } finally {
     (globalThis as any).document = previous;
   }

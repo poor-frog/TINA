@@ -433,7 +433,7 @@ function gateEvalBaseline() {
 // (baked apt packages + pinned container images). B is tested before X so LGPL never trips the GPL
 // match. Cat X is where Redis ≥7.4's RSALv2/SSPLv1 lands — the exact class #653 keeps out of our images.
 const LICENSE_A = [/^MIT/, /^Apache-2\.0/i, /^BSD\b/, /^BSD-/, /^ISC/, /^0BSD/, /^Unlicense/, /^CC0-/, /^CC-BY-/, /^Python-2\.0/, /^PostgreSQL$/i, /^BlueOak/, /^Zlib/i, /^MIT-0/, /^WTFPL/i, /^SIL OPEN FONT LICENSE/i, /OR CC0-1\.0/];
-const LICENSE_B = [/LGPL/i, /^MPL/i, /^EPL/i];                                    // weak copyleft — needs a logged exception
+const LICENSE_B = [/LGPL/i, /\bMPL\b/i, /\bEPL\b/i];                                // weak copyleft — needs a logged exception
 const LICENSE_X = [/(^|[^L])GPL/i, /AGPL/i, /SSPL/i, /\bBSL\b/i, /Business Source/i, /Elastic-/i, /Commons.?Clause/i, /Proprietary/i, /UNLICENSED/, /\bRSALv?\d/i, /Redis Source Available/i];
 const LICENSE_RANK = { A: 0, B: 1, "?": 2, X: 3 };
 const RANK_TO_LICENSE = ["A", "B", "?", "X"];
@@ -479,18 +479,44 @@ function classifyLicense(lic) {
   if (orParts) return RANK_TO_LICENSE[Math.min(...orParts.map((p) => LICENSE_RANK[classifyLicense(p)]))];
   const andParts = splitTopLevelOp(expr, " AND ");
   if (andParts) return RANK_TO_LICENSE[Math.max(...andParts.map((p) => LICENSE_RANK[classifyLicense(p)]))];
-  if (LICENSE_A.some((re) => re.test(expr))) return "A";
-  if (LICENSE_B.some((re) => re.test(expr))) return "B";
+  // Check restrictive classes BEFORE permissive prefixes so compound non-SPDX strings like
+  // "MIT + Commons Clause" or "MIT/GPL-2.0" can never slip through as Cat-A.
   if (LICENSE_X.some((re) => re.test(expr))) return "X";
+  if (LICENSE_B.some((re) => re.test(expr))) return "B";
+  if (LICENSE_A.some((re) => re.test(expr))) return "A";
   return "?";
 }
 
 function gateLicenses() {
-  let raw;
-  try { raw = execSync("pnpm licenses list --json", { cwd: ROOT, stdio: ["ignore", "pipe", "ignore"] }).toString(); }
-  catch (e) { raw = (e.stdout || "").toString(); }
-  if (!raw.trim()) { console.log("  ✓ gate:licenses — no resolved deps yet (green-on-empty)"); return true; }
+  const hasLock = existsSync(join(ROOT, "pnpm-lock.yaml"));
+  let raw = "";
+  let runErr = null;
+  try {
+    raw = execSync("pnpm licenses list --json", { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"] }).toString();
+  } catch (e) {
+    runErr = e;
+    raw = (e.stdout || "").toString();
+  }
+  if (runErr) {
+    const missingBin = runErr.code === "ENOENT" || runErr.status === 127;
+    if (missingBin && !process.env.CI) {
+      console.log("  ⚠ gate:licenses — skipped locally (pnpm not on PATH; enforced in CI)");
+      return true;
+    }
+    const detail = (runErr.stderr || raw || runErr.message || "unknown error").toString().trim().slice(0, 300);
+    return fail([`\`pnpm licenses list --json\` failed: ${detail}`]);
+  }
+  if (!raw.trim()) {
+    if (hasLock) {
+      return fail(["`pnpm licenses list --json` returned empty output despite pnpm-lock.yaml — run `pnpm install` first"]);
+    }
+    console.log("  ✓ gate:licenses — no resolved deps yet (green-on-empty)");
+    return true;
+  }
   let data; try { data = JSON.parse(raw); } catch { return fail(["`pnpm licenses list --json` returned non-JSON — run `pnpm install` first"]); }
+  if (!data || typeof data !== "object" || Array.isArray(data) || data.error || !Object.values(data).every(Array.isArray)) {
+    return fail([`\`pnpm licenses list --json\` returned unexpected payload: ${raw.trim().slice(0, 200)}`]);
+  }
   const exFile = join(ROOT, "license-exceptions.json");
   const exJson = existsSync(exFile) ? JSON.parse(readFileSync(exFile, "utf8")) : {};
   const exceptions = exJson.categoryB || [];

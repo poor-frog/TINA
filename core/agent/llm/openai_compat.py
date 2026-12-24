@@ -34,30 +34,34 @@ _NO_THINK_REJECT_TERMS = (
 )
 
 
+def _host_matches(host: str, domain: str) -> bool:
+    return host == domain or host.endswith("." + domain)
+
+
 def _no_thinking_hint(base_url: str, model: str) -> dict:
     """Provider-specific payload fields that disable hidden thinking tokens (Cicada shape() pattern)."""
-    host = (urlsplit(base_url).hostname or "").lower()
+    host = (urlsplit(base_url).hostname or "").rstrip(".").lower()
     low_model = (model or "").lower()
-    if host.endswith("ant-ling.com"):
+    if _host_matches(host, "ant-ling.com"):
         return {"thinking": {"type": "disabled"}}
-    if host.endswith("openrouter.ai") or host.endswith("zenmux.ai"):
+    if _host_matches(host, "openrouter.ai") or _host_matches(host, "zenmux.ai"):
         return {"reasoning": {"enabled": False}}
-    if host.endswith("groq.com"):
+    if _host_matches(host, "groq.com"):
         if "gpt-oss" in low_model:
             return {"reasoning_effort": "low"}
         if "qwen" in low_model:
             return {"reasoning_effort": "none"}
         return {}
-    if host.endswith("openai.com"):
+    if _host_matches(host, "openai.com"):
         if any(tok in low_model for tok in ("gpt-5", "gpt-6", "o1", "o3", "o4")):
             return {"reasoning_effort": "low"}
         return {}
-    if host.endswith("generativelanguage.googleapis.com"):
-        if "-pro" in low_model:
-            return {}
-        if "gemini-3" in low_model:
+    if _host_matches(host, "generativelanguage.googleapis.com"):
+        if "gemini-2.5-flash" in low_model:
+            return {"reasoning_effort": "none"}
+        if any(tok in low_model for tok in ("gemini-2.5-pro", "gemini-3", "gemini-4")):
             return {"reasoning_effort": "low"}
-        return {"reasoning_effort": "none"}
+        return {}
     return {"chat_template_kwargs": {"enable_thinking": False}}
 
 

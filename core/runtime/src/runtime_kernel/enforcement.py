@@ -15,6 +15,7 @@ limit, matching 0.11's `idle_timeout: 0` semantics."""
 from __future__ import annotations
 
 import logging
+import threading
 from typing import Optional
 
 from .clock import Clock, SystemClock
@@ -36,6 +37,7 @@ class Enforcer:
         self.clock = clock or runtime.clock or SystemClock()
         self.stopped_ttl_sec = stopped_ttl_sec if (stopped_ttl_sec is not None and stopped_ttl_sec > 0) else None
         self.failed_ttl_sec = failed_ttl_sec if (failed_ttl_sec is not None and failed_ttl_sec > 0) else None
+        self._lock = threading.RLock()
         # workload_id -> {"started": epoch, "last_active": epoch}
         self._tracked: dict[str, dict[str, float]] = {}
         # workload_id -> epoch when Enforcer first observed it in RuntimeState.stopped
@@ -44,16 +46,19 @@ class Enforcer:
     def track(self, workload_id: str) -> None:
         """Register a workload as running now. Call after create()."""
         now = self.clock.now()
-        self._tracked[workload_id] = {"started": now, "last_active": now}
-        self._stopped_at.pop(workload_id, None)
+        with self._lock:
+            self._tracked[workload_id] = {"started": now, "last_active": now}
+            self._stopped_at.pop(workload_id, None)
 
     def touch(self, workload_id: str) -> None:
         """Heartbeat — reset the idle clock (the /touch in 0.11)."""
-        if workload_id in self._tracked:
-            self._tracked[workload_id]["last_active"] = self.clock.now()
+        with self._lock:
+            if workload_id in self._tracked:
+                self._tracked[workload_id]["last_active"] = self.clock.now()
 
     def forget(self, workload_id: str) -> None:
-        self._tracked.pop(workload_id, None)
+        with self._lock:
+            self._tracked.pop(workload_id, None)
 
     def _effective_limits(self, status, spec) -> tuple[Optional[int], Optional[int]]:
         """Resolve (idleTimeoutSec, maxLifetimeSec) — spec wins; profile defaults fill the gaps."""
@@ -84,29 +89,51 @@ class Enforcer:
             try:
                 status = self.runtime.get(wid)
             except KeyError:
-                self.forget(wid)
-                self._stopped_at.pop(wid, None)
+                with self._lock:
+                    self._tracked.pop(wid, None)
+                    self._stopped_at.pop(wid, None)
+                continue
+            except Exception as exc:
+                logger.warning("sweep: failed to inspect %s: %s", wid, exc)
                 continue
             if status.state is not RuntimeState.running:
                 self.forget(wid)
                 continue
-            self._stopped_at.pop(wid, None)
-            track = self._tracked.get(wid)
-            if track is None:
+            with self._lock:
+                self._stopped_at.pop(wid, None)
+                track = self._tracked.get(wid)
+                started = track["started"] if track is not None else None
+                last_active = track["last_active"] if track is not None else None
+            if track is None or started is None or last_active is None:
                 continue  # never registered (e.g. created before enforcer attached)
 
             idle, max_life = self._effective_limits(status, record.spec)
             reason: Optional[StopReason] = None
 
-            if max_life and now - track["started"] >= max_life:
+            if max_life and now - started >= max_life:
                 reason = StopReason.max_lifetime
-            elif idle and now - track["last_active"] >= idle:
+            elif idle and now - last_active >= idle:
                 reason = StopReason.idle_timeout
 
             if reason is not None:
-                self.runtime.stop(wid, reason=reason)
-                self.forget(wid)
-                self._stopped_at[wid] = now
+                try:
+                    self.runtime.stop(wid, reason=reason)
+                except KeyError:
+                    with self._lock:
+                        if self._tracked.get(wid) is track:
+                            self._tracked.pop(wid, None)
+                        self._stopped_at.pop(wid, None)
+                    continue
+                except Exception as exc:
+                    logger.warning("sweep: failed to stop %s: %s", wid, exc)
+                    continue
+                with self._lock:
+                    # Only pop the exact track entry we timed out; a concurrent create() after
+                    # stop() installs a new dict and must never be clobbered.
+                    if self._tracked.get(wid) is track:
+                        self._tracked.pop(wid, None)
+                    if wid not in self._tracked:
+                        self._stopped_at.setdefault(wid, now)
                 stopped.append(wid)
         return stopped
 
@@ -124,20 +151,24 @@ class Enforcer:
             try:
                 status = self.runtime.get(wid)
             except KeyError:
-                self._stopped_at.pop(wid, None)
+                with self._lock:
+                    self._stopped_at.pop(wid, None)
                 continue
             except Exception as exc:
                 logger.warning("sweep_stopped: failed to inspect %s: %s", wid, exc)
                 continue
             if status.state is RuntimeState.running or status.state is RuntimeState.starting:
-                self._stopped_at.pop(wid, None)
+                with self._lock:
+                    self._stopped_at.pop(wid, None)
                 continue
             if status.state is RuntimeState.destroyed:
-                self._stopped_at.pop(wid, None)
+                with self._lock:
+                    self._stopped_at.pop(wid, None)
                 continue
             if status.state is not RuntimeState.stopped:
                 continue
-            stopped_since = self._stopped_at.setdefault(wid, now)
+            with self._lock:
+                stopped_since = self._stopped_at.setdefault(wid, now)
             is_failed = self._is_failed_stop(status)
             ttl = self.failed_ttl_sec if is_failed else self.stopped_ttl_sec
             if ttl is None or now - stopped_since < ttl:
@@ -150,15 +181,18 @@ class Enforcer:
                     self.runtime.destroy(wid)
                     ok = True
             except KeyError:
-                self._stopped_at.pop(wid, None)
+                with self._lock:
+                    self._stopped_at.pop(wid, None)
                 continue
             except Exception as exc:
                 logger.warning("sweep_stopped: failed to reclaim %s: %s", wid, exc)
                 continue
             if ok:
-                self._stopped_at.pop(wid, None)
+                with self._lock:
+                    self._stopped_at.pop(wid, None)
                 reclaimed.append(wid)
-        for stale in list(self._stopped_at):
-            if stale not in seen:
-                self._stopped_at.pop(stale, None)
+        with self._lock:
+            for stale in list(self._stopped_at):
+                if stale not in seen:
+                    self._stopped_at.pop(stale, None)
         return reclaimed

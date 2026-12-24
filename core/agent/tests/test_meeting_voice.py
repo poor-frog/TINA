@@ -48,20 +48,30 @@ def test_chatgpt_pilot_matches_room_and_blocks_non_transcript_sources(voice, mon
     client, row, _, _, _ = voice
     monkeypatch.setenv('TINA_CHATGPT_VOICE_OWNER', '7')
     monkeypatch.setenv('TINA_CHATGPT_VOICE_SECRET_ARN', 'fixture')
-    monkeypatch.setenv('TINA_CHATGPT_VOICE_ROOM', 'abc')
+    monkeypatch.setenv('TINA_CHATGPT_VOICE_ROOM', 'abc, 19:meeting_teams@thread.v2')
+    monkeypatch.delenv('TINA_CHATGPT_VOICE_MODEL', raising=False)
     ready = '/api/internal/meeting-voice/1/ready'
     policy = row['data']['voice_assistant']
     assert client.get(ready, headers=HEADERS).status_code == 409
     policy.update(documents=[], include_transcript=True, agent_backend='completion')
+    # Missing TINA_CHATGPT_VOICE_MODEL fails fast on /ready instead of crashing at answer time.
+    assert client.get(ready, headers=HEADERS).status_code == 503
+    monkeypatch.setenv('TINA_CHATGPT_VOICE_MODEL', 'gpt-5-mini')
     assert client.get(ready, headers=HEADERS).status_code == 200
     policy['allow_web_search'] = True
     assert client.get(ready, headers=HEADERS).status_code == 409
     row['platform'] = 'teams'
+    row['native_meeting_id'] = '19:meeting_teams@thread.v2'
     assert client.get(ready, headers=HEADERS).status_code == 409
     policy['allow_web_search'] = False
     assert client.get(ready, headers=HEADERS).status_code == 200
-    row['platform'] = 'google_meet'
+    # Empty meeting id must never falsely match an empty TINA_CHATGPT_VOICE_ROOM.
+    monkeypatch.setenv('TINA_CHATGPT_VOICE_ROOM', '')
+    row['native_meeting_id'] = ''
     policy['allow_web_search'] = True
+    assert client.get(ready, headers=HEADERS).status_code == 200
+    monkeypatch.setenv('TINA_CHATGPT_VOICE_ROOM', 'abc')
+    row['platform'] = 'google_meet'
     row['native_meeting_id'] = 'other'
     assert client.get(ready, headers=HEADERS).status_code == 200
     assert client.get(ready, headers=HEADERS | {'X-User-Id': '8'}).status_code == 404

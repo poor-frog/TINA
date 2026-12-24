@@ -90,3 +90,20 @@ it("does not retry GET when the control plane times out", async () => {
   expect(res.status).toBe(503);
   expect(fetch).toHaveBeenCalledTimes(1);
 });
+
+it("does not retry GET on AggregateError(ECONNREFUSED) or redirect: error", async () => {
+  const connRefused = new TypeError("fetch failed", {
+    cause: new AggregateError([
+      Object.assign(new Error("connect ECONNREFUSED ::1:18007"), { code: "ECONNREFUSED" }),
+      Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:18007"), { code: "ECONNREFUSED" }),
+    ]),
+  });
+  const redirectErr = new TypeError("fetch failed", { cause: new Error("unexpected redirect") });
+  const fetch = vi.fn().mockRejectedValueOnce(connRefused).mockRejectedValueOnce(redirectErr);
+  vi.stubGlobal("fetch", fetch);
+
+  expect((await GET(new NextRequest("http://terminal.test/api/transcription/runtime"))).status).toBe(503);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect((await GET(new NextRequest("http://terminal.test/api/transcription/runtime"))).status).toBe(503);
+  expect(fetch).toHaveBeenCalledTimes(2);
+});

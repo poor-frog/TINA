@@ -3716,7 +3716,7 @@ export function MeetingDetailView({
       </header>
 
       {chatgptPlanIssue && <div className={styles.bannerAlert}><ChatGPTPlanNotice issue={chatgptPlanIssue} /></div>}
-      {liveAssistError && !liveAssistState?.enabled && (
+      {liveAssistError && !liveAssistEnabled && (
         <div role="alert" className={styles.bannerAlert}>
           {liveAssistError}
         </div>

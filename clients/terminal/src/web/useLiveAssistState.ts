@@ -26,6 +26,7 @@ export function useLiveAssistState({
   const mountedRef = useRef(true);
   const activeIdRef = useRef(meetingId);
   activeIdRef.current = meetingId;
+  const prevMeetingIdRef = useRef(meetingId);
   const onEnabledRef = useRef(onEnabled);
   onEnabledRef.current = onEnabled;
 
@@ -70,20 +71,33 @@ export function useLiveAssistState({
   }, []);
 
   useEffect(() => {
-    stateRef.current = null;
-    busyRef.current = false;
-    setBusyState(false);
-    setState(null);
-    setError("");
-    setSyncedAt(null);
+    const meetingChanged = prevMeetingIdRef.current !== meetingId;
+    prevMeetingIdRef.current = meetingId;
+    if (meetingChanged || !meetingId) {
+      stateRef.current = null;
+      busyRef.current = false;
+      setBusyState(false);
+      setState(null);
+      setError("");
+      setSyncedAt(null);
+    }
     if (!meetingId) {
       setDraft({ ...EMPTY_LIVE_ASSIST_DRAFT, agendaItems: [], agendaEdits: [] });
       return;
     }
     setDraft(readPlannedLiveAssistDraft(meetingId));
     const controller = new AbortController();
+    let timer: number | null = null;
+    const scheduleNext = (delayMs: number) => {
+      if (controller.signal.aborted) return;
+      if (timer != null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => void refresh(), delayMs);
+    };
     const refresh = async () => {
-      if (busyRef.current) return;
+      if (busyRef.current) {
+        if (phase === "live") scheduleNext(5000);
+        return;
+      }
       const ticket = ++requestSerialRef.current;
       try {
         const previous = stateRef.current;
@@ -104,18 +118,34 @@ export function useLiveAssistState({
         if (!controller.signal.aborted && ticket === requestSerialRef.current) {
           publish(next, !reloadHistory);
           setError("");
+          const finalizingPost =
+            phase === "post" &&
+            next.configured &&
+            Boolean(next.final) &&
+            next.final !== "complete";
+          if (phase === "live" || finalizingPost) {
+            scheduleNext(5000);
+          }
         }
       } catch (reason) {
-        if (!controller.signal.aborted && ticket === requestSerialRef.current && phase === "live") {
-          setError(reason instanceof Error ? reason.message : "Could not load Live Assist state");
+        if (!controller.signal.aborted && ticket === requestSerialRef.current) {
+          if (phase === "live" || stateRef.current?.configured) {
+            setError(reason instanceof Error ? reason.message : "Could not load Live Assist state");
+          }
+          const current = stateRef.current;
+          if (
+            phase === "live" ||
+            (phase === "post" && current?.configured && Boolean(current.final) && current.final !== "complete")
+          ) {
+            scheduleNext(5000);
+          }
         }
       }
     };
     void refresh();
-    const timer = phase === "live" ? window.setInterval(() => void refresh(), 5000) : null;
     return () => {
       controller.abort();
-      if (timer != null) window.clearInterval(timer);
+      if (timer != null) window.clearTimeout(timer);
       requestSerialRef.current++;
     };
   }, [meetingId, phase, publish]);
@@ -192,7 +222,7 @@ export function useLiveAssistState({
   const retryDraft = useCallback(async () => {
     const id = activeIdRef.current;
     const current = stateRef.current;
-    if (!id || !current?.configured || busyRef.current) return;
+    if (!id || !current?.configured || current.readonly || busyRef.current) return;
     setBusy(true);
     setError("");
     try {

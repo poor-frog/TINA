@@ -598,9 +598,12 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
         if str(row.get('user_id')) != subject:
             raise HTTPException(404, 'Meeting unavailable')
         policy = source_policy if source_policy is not None else (row.get('data') or {}).get('voice_assistant') or {}
-        if (subject == os.environ.get('TINA_CHATGPT_VOICE_OWNER')
+        chatgpt_owner = (os.environ.get('TINA_CHATGPT_VOICE_OWNER') or '').strip()
+        chatgpt_rooms = set((os.environ.get('TINA_CHATGPT_VOICE_ROOM') or '').replace(',', ' ').split())
+        room_id = str(row.get('platform_specific_id') or row.get('native_meeting_id') or '').strip()
+        if (chatgpt_owner and subject == chatgpt_owner
                 and row.get('platform') in ('google_meet', 'teams')
-                and (row.get('platform_specific_id') or row.get('native_meeting_id')) == os.environ.get('TINA_CHATGPT_VOICE_ROOM')
+                and room_id and room_id in chatgpt_rooms
                 and os.environ.get('TINA_CHATGPT_VOICE_SECRET_ARN')):
             if (not policy.get('include_transcript') or policy.get('agent_backend') != 'completion'
                     or any(policy.get(key) for key in ('include_workspace_wiki', 'include_approved_actions',
@@ -692,6 +695,8 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
         voice_shared_rows(request,row)
         if row.get('platform') not in ('google_meet', 'teams'):
             raise HTTPException(422, 'Voice assistant requires Google Meet or Microsoft Teams')
+        if getattr(request.state, 'chatgpt_voice_pilot', False) and not (os.environ.get('TINA_CHATGPT_VOICE_MODEL') or '').strip():
+            raise HTTPException(503, 'ChatGPT voice pilot model is not configured')
         if prewarm_voice is not None:
             prewarm_voice()
         return {'documents': list(documents)}

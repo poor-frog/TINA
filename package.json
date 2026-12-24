@@ -51,10 +51,5 @@
     "dependency-cruiser": "^16.0.0",
     "turbo": "^2.3.0",
     "typescript": "^5.6.0"
-  },
-  "dependencies": {
-    "@anthropic-ai/sdk": "^1.4.0",
-    "@strands-agents/harness": "^0.8.0",
-    "@strands-agents/sdk": ">=1.27.0 <2.0.0"
   }
 }

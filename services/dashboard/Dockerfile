@@ -11,12 +11,12 @@
 # (NEXT_PUBLIC_TINA_OSS_VERSION, if passed, must equal it).
 
 # Build stage
-FROM node:20-alpine AS builder
+FROM node:22-alpine AS builder
 
 # Build the shared package from tracked source; dist/ is generated and ignored on the host.
 WORKDIR /workspace/packages/transcript-rendering
 COPY packages/transcript-rendering/package.json packages/transcript-rendering/package-lock.json ./
-RUN npm ci
+RUN npm ci --ignore-scripts
 COPY packages/transcript-rendering/src ./src
 COPY packages/transcript-rendering/tsconfig.json packages/transcript-rendering/tsup.config.ts ./
 RUN npm run build
@@ -61,7 +61,7 @@ ENV TINA_REPO_ROOT=/repo
 RUN npm run build && npm run assert-release-version
 
 # Production stage
-FROM node:20-alpine AS runner
+FROM node:22-alpine AS runner
 
 WORKDIR /app
 

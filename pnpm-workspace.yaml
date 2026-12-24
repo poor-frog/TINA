@@ -1,7 +1,7 @@
 # Workspace packages. Globs match dirs that have a package.json; empty dirs are ignored
 # (so this is green-on-empty and fills in as domains are populated, contract-first).
-# Open-core scope: core/ services + modules, packages/, and the terminal client. (The full
-# product's integrations/, sdks/, tools/, and dashboard clients are not part of this repo.)
+# Workspace packages managed by pnpm. Standalone npm-locked packages (services/dashboard,
+# packages/transcript-rendering, clients/extension) keep their own package-lock.json files.
 packages:
   - "core/runtime"
   - "core/gateway"
@@ -35,9 +35,8 @@ allowBuilds:
 # shipped terminal image is built with `npm ci`, not pnpm — see clients/terminal/Dockerfile).
 overrides:
   # GHSA-qx2v-qp2m-jg93 + GHSA-fxqj-rqcc-2cmp (path traversal in the previous-source-map
-  # reader) + the incomplete-fix follow-up: next pins postcss 8.4.31 exactly; 8.5.x is
-  # API-compatible.
-  "postcss@<8.5.23": ">=8.5.23"
+  # reader) + vite@8.4.6 peer range (^8.5.35): next pins postcss 8.4.31; 8.5.35+ is API-compatible.
+  "postcss@<8.5.35": ">=8.5.35"
   # GHSA-xcpc-8h2w-3j85: crafted-ZIP 4 GB allocation in adm-zip <0.6.0,
   # reached only in onnxruntime-node's postinstall unpack of its own runtime archive.
   "adm-zip@<0.6.0": ">=0.6.0"
@@ -51,10 +50,9 @@ overrides:
   # affected here (via minimatch under puppeteer-extra-plugin-stealth in the join and
   # remote-browser modules); 2.x is untouched by this selector.
   "brace-expansion@1": ">=1.1.18"
-  # sharp <0.35.0: inherited libvips vulnerabilities. Enters via @huggingface/transformers'
-  # IMAGE pipeline, which the audio-only mixed lane never instantiates (ADR-0004). 0.35 keeps
-  # the @img/sharp-libvips-* split, so the Category-B exception below stays valid as written.
-  "sharp@<0.35.0": ">=0.35.0"
+  # sharp <0.35.6: inherited libvips / librsvg vulnerabilities (incl. CVE-2026-96889 / GHSA-2464-fhr4-w9xw
+  # requiring >=0.35.5 for next@15.5.28). Enters via @huggingface/transformers and optional next.
+  "sharp@<0.35.6": ">=0.35.6"
   # protobufjs >=7.5.0 <=7.6.4: DoS via infinite loop. Enters via onnxruntime-web under
   # @huggingface/transformers. Held to ^7 — 8.x is a major bump transformers has not adopted.
   "protobufjs@>=7.5.0 <7.6.5": "^7.6.5"

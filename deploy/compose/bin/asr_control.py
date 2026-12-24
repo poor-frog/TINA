@@ -393,16 +393,18 @@ class Workers:
                 self.owned_container(backend)
                 self.selected.compose("up", "-d", "--no-deps", "--no-build", "--pull", "never", service, capture=True)
         deadline = time.monotonic() + (125 if (local or native_mps) else 15)
+        entry = importlib.util.spec_from_file_location("asr_probe", ROOT / "deploy/contracts/config.v1/preflight.py")
+        module = importlib.util.module_from_spec(entry); entry.loader.exec_module(module)
+        probe_model = MODEL if (local or native_mps or backend in ("apple", "viegem")) else "whisper-1"
+        kind, body = module.audio_probe_body(probe_model)
+        probe_url = self.endpoint(backend) + "/v1/audio/transcriptions"
+        probe_token = self.credential(backend)
         while time.monotonic() < deadline:
             if self.status(backend)["running"]:
                 if local or native_mps:
                     self.drain(backend, False)
-                entry = importlib.util.spec_from_file_location("asr_probe", ROOT / "deploy/contracts/config.v1/preflight.py")
-                module = importlib.util.module_from_spec(entry); entry.loader.exec_module(module)
-                probe_model = MODEL if (local or native_mps or backend in ("apple", "viegem")) else "whisper-1"
-                kind, body = module.audio_probe_body(probe_model)
-                req = urllib.request.Request(self.endpoint(backend) + "/v1/audio/transcriptions", data=body,
-                    headers={"Content-Type": kind, "Authorization": "Bearer " + self.credential(backend)})
+                req = urllib.request.Request(probe_url, data=body,
+                    headers={"Content-Type": kind, "Authorization": "Bearer " + probe_token})
                 try:
                     with open_asr_request(req, timeout=20, allow_loopback=True) as response:
                         raw = response.read(_MAX_JSON_BYTES + 1)
@@ -492,13 +494,23 @@ class Controller:
         temporary = self.state_file.with_suffix(".new")
         temporary.write_text(json.dumps(body) + "\n"); temporary.chmod(0o600); temporary.replace(self.state_file)
 
+    def _safe_worker_status(self, backend):
+        try:
+            return self.workers.status(backend)
+        except ControlError:
+            out = {"running": False, "ready": False}
+            default_device = getattr(self.workers, "_default_device", None)
+            if callable(default_device):
+                out["device"] = default_device(backend)
+            return out
+
     def status(self, user_id):
         data = self.identity.read(user_id)
         account = data["account"]
         backends = self._backends(data["counts"])
         return {"instance": self.instance, "account": {k: account[k] for k in ("backend", "enabled", "revision")},
                 "counts": {name: data["counts"][name] for name in backends},
-                "workers": {name: self.workers.status(name) for name in backends},
+                "workers": {name: self._safe_worker_status(name) for name in backends},
                 "operation": self.operation, "last_error": self.last_error}
 
     def select(self, user_id, backend, enabled, revision):
@@ -533,7 +545,10 @@ class Controller:
             if counts.get(backend, 0) > 0:
                 self.unneeded_since.pop(backend, None)
                 continue
-            state = self.workers.status(backend)
+            try:
+                state = self.workers.status(backend)
+            except ControlError:
+                continue
             if not state["running"]:
                 self.unneeded_since.pop(backend, None)
                 continue
@@ -562,7 +577,12 @@ class Controller:
             self.persist(data["counts"])
             for backend in self._backends(data["counts"]):
                 if data["counts"].get(backend, 0) and self.clock() >= self.retry_after.get(backend, 0):
-                    state = self.workers.status(backend)
+                    try:
+                        state = self.workers.status(backend)
+                    except ControlError:
+                        self.retry_after[backend] = self.clock() + 30
+                        self.last_error = f"Could not check {backend}; retrying later"
+                        continue
                     if not state["running"] or state.get("draining"):
                         self.operation = {"backend": backend, "phase": "starting"}
                         try:

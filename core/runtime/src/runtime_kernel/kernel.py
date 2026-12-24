@@ -96,6 +96,21 @@ class Runtime:
                 self._workload_locks[workload_id] = lock
             return lock
 
+    def _prune_stale_locks(self) -> None:
+        """Evict unheld locks for destroyed or vanished workloads so ``_workload_locks`` stays bounded."""
+        if len(self._workload_locks) <= 256:
+            return
+        with self._locks_guard:
+            for wid, lock in list(self._workload_locks.items()):
+                rec = self.store.get(wid)
+                if rec is not None and rec.status.state is not RuntimeState.destroyed:
+                    continue
+                if lock.acquire(blocking=False):
+                    try:
+                        self._workload_locks.pop(wid, None)
+                    finally:
+                        lock.release()
+
     def _emit(self, workload_id: str, state: RuntimeState, **kw) -> RuntimeEvent:
         ev = RuntimeEvent(workloadId=workload_id, state=state, at=_now(), **kw)
         self.on_event(ev)
@@ -113,7 +128,7 @@ class Runtime:
             raise KeyError(workload_id)
         return record
 
-    def _handle_for(self, workload_id: str) -> Optional[WorkloadHandle]:
+    def _handle_for(self, workload_id: str, *, raise_on_error: bool = False) -> Optional[WorkloadHandle]:
         """The live handle for a workload — re-derived from the substrate via the backend's
         optional ``find`` when the in-process map lost it (a restarted runtime). Without this, a
         post-restart ``stop``/``destroy`` would report success while the real container kept
@@ -124,7 +139,9 @@ class Runtime:
             if finder is not None:
                 try:
                     h = finder(workload_id)
-                except Exception:  # noqa: BLE001 — a failed lookup means "no handle", never a crash
+                except Exception:  # noqa: BLE001 — callers that mutate destroyed state opt into raise_on_error
+                    if raise_on_error:
+                        raise
                     h = None
                 if h is not None:
                     self._handles[workload_id] = h
@@ -235,7 +252,7 @@ class Runtime:
             )
             global_over = self.global_quota is not None and active_total >= self.global_quota
             if owner_over or global_over:
-                self.list()  # reflect any self-exited workloads to stopped
+                self._refresh_exited_for_quota(spec.workloadId)
                 if self.owner_quota is not None and self.store.count_for_owner(owner) >= self.owner_quota:
                     raise QuotaExceeded(owner, self.owner_quota)
                 if self.global_quota is not None:
@@ -286,7 +303,34 @@ class Runtime:
         self._emit(spec.workloadId, RuntimeState.running, ports={})
         return status
 
+    def _refresh_exited_for_quota(self, skip_wid: str) -> None:
+        """Best-effort exit reflection across other active workloads while holding ``skip_wid``'s
+        lock. Uses non-blocking lock acquisition on peer workloads so concurrent ``create()`` calls
+        at quota cap can never AB/BA deadlock."""
+        for rec in list(self.store.list()):
+            wid = rec.spec.workloadId
+            if wid == skip_wid:
+                continue
+            if rec.status.state not in (RuntimeState.starting, RuntimeState.running):
+                continue
+            lock = self._workload_lock(wid)
+            if not lock.acquire(blocking=False):
+                continue
+            try:
+                self._get_locked(wid)
+            except KeyError:
+                pass
+            finally:
+                lock.release()
+
     def get(self, workload_id: str) -> WorkloadStatus:
+        # Fast-fail unknown IDs before allocating a per-workload lock entry (bounds 404 probes).
+        if self.store.get(workload_id) is None:
+            raise KeyError(workload_id)
+        with self._workload_lock(workload_id):
+            return self._get_locked(workload_id)
+
+    def _get_locked(self, workload_id: str) -> WorkloadStatus:
         record = self._record(workload_id)
         status = record.status
         # A running record with NO in-process handle (restart) re-derives one from the substrate,
@@ -366,7 +410,7 @@ class Runtime:
     def destroy(self, workload_id: str) -> WorkloadStatus:
         with self._workload_lock(workload_id):
             record = self._record(workload_id)
-            h = self._handle_for(workload_id)                           # re-derives post-restart handles
+            h = self._handle_for(workload_id, raise_on_error=True)      # never mark destroyed on lookup failure
             if h is not None:
                 self.backend.cleanup(h)   # raises on an unconfirmed reclaim — destroyed is never a lie
             self._handles.pop(workload_id, None)
@@ -374,7 +418,9 @@ class Runtime:
             status.state = RuntimeState.destroyed
             self._persist(record.spec, status)
             self._emit(workload_id, RuntimeState.destroyed)
-            return status
+            result = status
+        self._prune_stale_locks()
+        return result
 
     def reclaim_stopped(self, workload_id: str) -> bool:
         """Reclaim an already-stopped workload's exited substrate container without force-killing
@@ -383,13 +429,16 @@ class Runtime:
         if not callable(safe_cleanup):
             # Never fall back to destructive backend.cleanup() on backends without a live-state check.
             return False
+        reclaimed = False
         with self._workload_lock(workload_id):
             status = self.get(workload_id)
             if status.state is not RuntimeState.stopped:
                 return False
             stopped_at = status.stoppedAt
-            record = self._record(workload_id)
-            h = self._handle_for(workload_id)
+            try:
+                h = self._handle_for(workload_id, raise_on_error=True)
+            except Exception:  # noqa: BLE001 — transient find() failure must not falsely mark destroyed
+                return False
             if h is not None and not safe_cleanup(h):
                 return False
             current = self._record(workload_id)
@@ -400,7 +449,10 @@ class Runtime:
             status.state = RuntimeState.destroyed
             self._persist(current.spec, status)
             self._emit(workload_id, RuntimeState.destroyed)
-            return True
+            reclaimed = True
+        if reclaimed:
+            self._prune_stale_locks()
+        return reclaimed
 
 
 def _coerce_registry(profiles) -> ProfileRegistry:

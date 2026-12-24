@@ -24,3 +24,7 @@ deploy/transcription/models/
 clients/
 sdks/
 docs/
+graphify-out/
+.agents/
+.orca-git-log
+.orca-git-log/

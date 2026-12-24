@@ -63,4 +63,7 @@ output/
 .hallmark/
 .codex/hooks.json
 
+# Root monorepo uses pnpm-lock.yaml; prevent accidental npm root lockfile drift
+/package-lock.json
+
 

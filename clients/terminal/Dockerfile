@@ -20,7 +20,7 @@ ARG RUNTIME_DEPS=prod
 FROM node:22-slim AS ext-build
 WORKDIR /app/clients/extension
 COPY clients/extension/package.json clients/extension/package-lock.json ./
-RUN npm ci
+RUN npm ci --ignore-scripts
 COPY clients/extension/. .
 COPY packages/transcript-rendering/src/format.ts /app/packages/transcript-rendering/src/format.ts
 COPY branding/tokens.css /app/branding/tokens.css

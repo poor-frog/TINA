@@ -144,9 +144,13 @@ check('container selectors fall back to body', teamsMeetingContainerSelectors.in
 {
   // No author node → aria-label "Name, 10:42 AM, …" fallback + largest-leaf body.
   const msg = e('div', { 'data-mid': 'm1', 'aria-label': 'Sven Olsen, 10:42 AM, hello there' }, [ t('span', 'a much longer body line here') ]);
-  const got = firstChatMessage(e('body', {}, [ e('div', { role: 'log' }, [ msg ]) ]));
+  const got = firstChatMessage(e('body', {}, [ e('div', { 'aria-label': 'Chat messages' }, [ msg ]) ]));
   check('chat: sender from aria-label "Name, 10:42 AM"', got?.sender === 'Sven Olsen');
   check('chat: body via largest-leaf fallback', got?.text === 'a much longer body line here');
+
+  // Generic non-chat [role="log"] (e.g. notifications/captions live region) must NOT be scraped as chat.
+  const nonChat = firstChatMessage(e('body', {}, [ e('div', { role: 'log' }, [ msg ]) ]));
+  check('chat: ignores generic non-chat [role="log"] containers', nonChat === undefined);
 }
 {
   // Sender grouped on an ancestor wrapper; trailing timestamp stripped.
