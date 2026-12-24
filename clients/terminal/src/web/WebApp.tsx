@@ -3,7 +3,7 @@
  *  Reuses AppGates (AuthGate → InviteGate → SetupGate → OnboardingGate), live `/ws` meetings store,
  *  MeetingCanvasView (LiveTranscriptEngine + bilingual translation + audio), MeetingKnowledge,
  *  Ask Tina SSE streaming, workspace tasks, RoutinesBoard, and SettingsBody.
- *  Exposes a link to `/terminal` (the dev Dockview workbench) only for admins or when the dev flag is set. */
+ *  Exposes a link to `/terminal` (the dev Dockview workbench) only when the explicit dev flag is set. */
 import { useCallback, useEffect, useId, useMemo, useState, type ButtonHTMLAttributes } from "react";
 import "./tina-web.css";
 import "./home-ask-panel.css";
