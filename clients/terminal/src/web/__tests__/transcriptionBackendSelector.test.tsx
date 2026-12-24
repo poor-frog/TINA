@@ -1,0 +1,187 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { WebModelsPanel } from "../WebModelsPanel";
+import * as settingsApi from "../../surfaces/settingsApi";
+
+vi.mock("../../surfaces/settingsApi", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../surfaces/settingsApi")>()),
+  getModelPrefs: vi.fn(),
+  setModelPrefs: vi.fn(),
+  getGlobalSetting: vi.fn(),
+  setGlobalSetting: vi.fn(),
+  getTranscriptionPrefs: vi.fn(),
+  setTranscriptionPrefs: vi.fn(),
+  getAsrRuntime: vi.fn(),
+  setAsrRuntime: vi.fn(),
+  testTranscription: vi.fn(),
+}));
+
+const runtimeFixture = (
+  backend: settingsApi.ManagedAsrBackend = "viegem",
+  enabled = true,
+  includeCuda = false,
+): settingsApi.AsrRuntime => ({
+  instance: "test-instance",
+  account: { backend, enabled, revision: 2 },
+  counts: includeCuda
+    ? { viegem: backend === "viegem" && enabled ? 1 : 0, nvidia: backend === "nvidia" && enabled ? 1 : 0 }
+    : { viegem: backend === "viegem" && enabled ? 1 : 0 },
+  workers: includeCuda
+    ? {
+        viegem: { running: backend === "viegem", ready: backend === "viegem", device: "cpu", draining: false },
+        nvidia: { running: backend === "nvidia", ready: backend === "nvidia", device: "cuda", draining: false },
+      }
+    : {
+        viegem: { running: true, ready: true, device: "cpu", draining: false },
+      },
+  operation: null,
+  last_error: null,
+});
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue(new Response(JSON.stringify({ connected: false }), { status: 200 })),
+  );
+  vi.mocked(settingsApi.getModelPrefs).mockResolvedValue({});
+  vi.mocked(settingsApi.getGlobalSetting).mockResolvedValue({
+    default_backend: "viegem",
+    viegem_url: "http://host.docker.internal:18005",
+  });
+  vi.mocked(settingsApi.getAsrRuntime).mockResolvedValue(runtimeFixture("viegem", true, false));
+  vi.mocked(settingsApi.getTranscriptionPrefs).mockResolvedValue({
+    backend: "viegem",
+    default_backend: "viegem",
+    available_backends: ["default", "custom", "viegem"],
+    effective: { backend: "viegem", label: "VieGem + LM", model: "5CD-AI/VieGem-ASR", source: "user" },
+  });
+  vi.mocked(settingsApi.setTranscriptionPrefs).mockImplementation(async (update) => ({
+    backend: (update.backend as settingsApi.TranscriptionPrefs["backend"]) ?? "viegem",
+    default_backend: "viegem",
+    available_backends: ["default", "custom", "viegem", "nvidia", "apple"],
+    effective: {
+      backend: update.backend ?? "viegem",
+      label:
+        update.backend === "nvidia"
+          ? "NVIDIA GPU (CUDA)"
+          : update.backend === "apple"
+            ? "Apple GPU (MLX/Metal)"
+            : "VieGem + LM",
+      model: null,
+      source: "user",
+    },
+  }));
+  vi.mocked(settingsApi.setAsrRuntime).mockImplementation(async (backend, enabled) =>
+    runtimeFixture(backend, enabled, true),
+  );
+  vi.mocked(settingsApi.testTranscription).mockResolvedValue({
+    ok: true,
+    summary: "GPU worker responded in 120 ms.",
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe("WebModelsPanel 1-click Speech-to-Text compute selector", () => {
+  it("shows only CPU (Default), GPU (CUDA), and GPU (MacBook) with zero URL/token inputs", async () => {
+    render(<WebModelsPanel scopeMode="personal" />);
+    fireEvent.click(screen.getByRole("tab", { name: /Speech to text/i }));
+
+    const group = await screen.findByRole("radiogroup", { name: "Transcription compute backend" });
+    const radios = within(group).getAllByRole("radio") as HTMLInputElement[];
+    expect(radios).toHaveLength(3);
+    expect(radios.map((r) => r.value)).toEqual(["viegem", "nvidia", "apple"]);
+
+    const cpu = within(group).getByRole("radio", { name: "CPU (Default)" }) as HTMLInputElement;
+    const cuda = within(group).getByRole("radio", { name: "GPU (CUDA)" }) as HTMLInputElement;
+    const mac = within(group).getByRole("radio", { name: "GPU (MacBook)" }) as HTMLInputElement;
+
+    await waitFor(() => expect(cpu.checked).toBe(true));
+    expect(cpu.disabled).toBe(false);
+    expect(cuda.disabled).toBe(true);
+    expect(mac.disabled).toBe(true);
+
+    expect(screen.queryByText(/Default · Ready/i)).toBeNull();
+    expect(screen.queryByText(/Other transcription providers/i)).toBeNull();
+    expect(screen.queryByText(/FunASR/i)).toBeNull();
+    expect(screen.queryByText(/Sherpa/i)).toBeNull();
+    expect(screen.queryByLabelText(/endpoint URL/i)).toBeNull();
+    expect(screen.queryByLabelText(/token/i)).toBeNull();
+  });
+
+  it("switches directly to GPU (CUDA) and back to CPU (Default) in one click via ASR controller", async () => {
+    vi.mocked(settingsApi.getAsrRuntime).mockResolvedValue(runtimeFixture("viegem", true, true));
+    vi.mocked(settingsApi.getTranscriptionPrefs).mockResolvedValue({
+      backend: "viegem",
+      default_backend: "viegem",
+      available_backends: ["default", "custom", "viegem", "nvidia"],
+      effective: { backend: "viegem", label: "VieGem + LM", model: "5CD-AI/VieGem-ASR", source: "user" },
+    });
+
+    render(<WebModelsPanel scopeMode="personal" />);
+    fireEvent.click(screen.getByRole("tab", { name: /Speech to text/i }));
+
+    const group = await screen.findByRole("radiogroup", { name: "Transcription compute backend" });
+    const cpu = within(group).getByRole("radio", { name: "CPU (Default)" }) as HTMLInputElement;
+    const cuda = within(group).getByRole("radio", { name: "GPU (CUDA)" }) as HTMLInputElement;
+    const mac = within(group).getByRole("radio", { name: "GPU (MacBook)" }) as HTMLInputElement;
+
+    await waitFor(() => expect(cuda.disabled).toBe(false));
+    expect(mac.disabled).toBe(true);
+
+    vi.mocked(settingsApi.getTranscriptionPrefs).mockResolvedValue({
+      backend: "nvidia",
+      default_backend: "viegem",
+      available_backends: ["default", "custom", "viegem", "nvidia"],
+      effective: { backend: "nvidia", label: "NVIDIA GPU (CUDA)", model: null, source: "user" },
+    });
+    fireEvent.click(cuda);
+    await waitFor(() => expect(settingsApi.setAsrRuntime).toHaveBeenCalledWith("nvidia", true, 2));
+    await waitFor(() => expect(cuda.checked).toBe(true));
+
+    fireEvent.click(screen.getByRole("button", { name: /Test connection/i }));
+    await waitFor(() => expect(settingsApi.testTranscription).toHaveBeenCalledTimes(1));
+    expect(await screen.findByText("GPU worker responded in 120 ms.")).toBeTruthy();
+
+    vi.mocked(settingsApi.getAsrRuntime).mockResolvedValue(runtimeFixture("nvidia", true, true));
+    vi.mocked(settingsApi.getTranscriptionPrefs).mockResolvedValue({
+      backend: "viegem",
+      default_backend: "viegem",
+      available_backends: ["default", "custom", "viegem", "nvidia"],
+      effective: { backend: "viegem", label: "VieGem + LM", model: "5CD-AI/VieGem-ASR", source: "user" },
+    });
+    fireEvent.click(cpu);
+    await waitFor(() => expect(settingsApi.setAsrRuntime).toHaveBeenCalledWith("viegem", true, 2));
+    await waitFor(() => expect(cpu.checked).toBe(true));
+  });
+
+  it("exposes only CPU, GPU (CUDA), and GPU (MacBook) endpoints in Global Transcription Backend", async () => {
+    vi.mocked(settingsApi.setGlobalSetting).mockResolvedValue({
+      default_backend: "viegem",
+      viegem_url: "http://host.docker.internal:18005",
+      nvidia_url: "http://host.docker.internal:18006",
+    });
+
+    render(<WebModelsPanel scopeMode="global" />);
+    const select = (await screen.findByLabelText("Default backend")) as HTMLSelectElement;
+    expect(Array.from(select.options).map((o) => o.value)).toEqual(["viegem", "nvidia", "apple"]);
+
+    expect(screen.queryByLabelText(/FunASR/i)).toBeNull();
+    expect(screen.queryByLabelText(/Sherpa/i)).toBeNull();
+    expect(screen.queryByLabelText(/Deployment URL/i)).toBeNull();
+
+    const nvidiaUrl = screen.getByLabelText("GPU (CUDA) · NVIDIA endpoint");
+    fireEvent.change(nvidiaUrl, { target: { value: "http://host.docker.internal:18006" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save global transcription" }));
+
+    await waitFor(() =>
+      expect(settingsApi.setGlobalSetting).toHaveBeenCalledWith("transcription", {
+        nvidia_url: "http://host.docker.internal:18006",
+      }),
+    );
+  });
+});

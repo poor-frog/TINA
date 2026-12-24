@@ -92,18 +92,22 @@ export async function setTranscriptionPrefs(update: { backend?: string; url?: st
   }));
 }
 
+export type ManagedAsrBackend = "viegem" | "nvidia" | "apple";
+
 export type AsrRuntime = {
   instance: string;
-  account: { backend: "viegem" | null; enabled: boolean; revision: number };
-  counts: Record<"viegem", number>;
-  workers: Record<"viegem", { running: boolean; ready: boolean; device: string; draining?: boolean }>;
+  account: { backend: ManagedAsrBackend | null; enabled: boolean; revision: number };
+  counts: Partial<Record<ManagedAsrBackend, number>> & { viegem: number };
+  workers: Partial<Record<ManagedAsrBackend, { running: boolean; ready: boolean; device: string; draining?: boolean }>> & {
+    viegem: { running: boolean; ready: boolean; device: string; draining?: boolean };
+  };
   operation: { backend: string; phase: string } | null;
   last_error?: string | null;
 };
 export async function getAsrRuntime(): Promise<AsrRuntime> {
   return jsonOrThrow(await fetch("/api/transcription/runtime", { cache: "no-store" }));
 }
-export async function setAsrRuntime(backend: "viegem", enabled: boolean, revision: number): Promise<AsrRuntime> {
+export async function setAsrRuntime(backend: ManagedAsrBackend, enabled: boolean, revision: number): Promise<AsrRuntime> {
   return jsonOrThrow(await fetch("/api/transcription/runtime", { method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ backend, enabled, revision }) }));
 }

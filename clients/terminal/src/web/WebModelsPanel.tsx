@@ -3,7 +3,7 @@
  *  Model Selection, Credential Verification, Speech-to-Text, and Admin Global Defaults.
  *  100% wired to TINA's real settingsApi, OpenAI/ChatGPT OAuth endpoints, ModelPicker,
  *  ChatGPTModelInput, and TranscriptionPicker. */
-import { useCallback, useEffect, useId, useMemo, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
 import { WebIcon } from "./Icons";
 import { LucianRadioCards } from "./lucian/LucianRadioCards";
 import { LucianUnsavedBar } from "./lucian/LucianUnsavedBar";
@@ -11,7 +11,6 @@ import { presentError } from "../surfaces/apiClient";
 import { ChatGPTModelInput } from "../surfaces/chatGPTModelInput";
 import { ModelPicker } from "../surfaces/modelPicker";
 import { BEDROCK_REGIONS, fallbackChoicesForMode } from "../surfaces/modelCatalog";
-import { TranscriptionPicker } from "../surfaces/transcriptionPicker";
 import { workspacePilotMode } from "../app/mode";
 import { WorkspaceChatGPTConnection } from "../surfaces/WorkspaceChatGPTConnection";
 import {
@@ -27,8 +26,11 @@ import {
   setModelPrefs,
   setTranscriptionPrefs,
   testModels,
+  testTranscription,
   type AsrRuntime,
   type ConfigTestResult,
+  type ManagedAsrBackend,
+  type TranscriptionPrefs,
 } from "../surfaces/settingsApi";
 import styles from "./webModelsPanel.module.css";
 
@@ -211,17 +213,6 @@ function providerById(id: string | undefined): ProviderMeta {
 
 function isMaskedSecret(val: string | undefined): boolean {
   return !!val && val.startsWith("********");
-}
-
-function transcriptionFormValues(value: object): Record<string, string> {
-  const out = asStrings(value as Record<string, unknown>);
-  if (out.backend === "custom") {
-    const preset = Object.entries(TRANSCRIPTION_PRESETS).find(
-      ([key, item]) => key !== "viegem" && item.url === out.url,
-    );
-    if (preset) out.backend = preset[0];
-  }
-  return out;
 }
 
 function transcriptionDisplay(value: {
@@ -1363,8 +1354,40 @@ function LocalWebChatGPTAuthBand({
 }
 
 /* --------------------------------------------------------------------------
-   Personal Speech-to-Text Section (Managed ASR + Other Providers)
+   Personal Speech-to-Text Section (Unified 1-Click Compute Selector)
    -------------------------------------------------------------------------- */
+
+function resolveManagedBackend(
+  prefs: TranscriptionPrefs | null,
+  runtime: AsrRuntime | null,
+): ManagedAsrBackend {
+  if (runtime?.account.backend && ["viegem", "nvidia", "apple"].includes(runtime.account.backend)) {
+    return runtime.account.backend;
+  }
+  if (prefs?.backend === "nvidia") return "nvidia";
+  if (prefs?.backend === "apple") return "apple";
+  if (prefs?.backend === "viegem") return "viegem";
+  if (!prefs?.backend || prefs.backend === "default") {
+    if (prefs?.effective?.backend === "nvidia") return "nvidia";
+    if (prefs?.effective?.backend === "apple") return "apple";
+  }
+  return "viegem";
+}
+
+function workerStateBadge(
+  configured: boolean,
+  pending: boolean,
+  worker: { running: boolean; ready: boolean; draining?: boolean } | undefined,
+  runtimeLoaded: boolean,
+): { label: string; tone: "ready" | "muted" } {
+  if (!configured) return { label: "Not available on this host", tone: "muted" };
+  if (pending) return { label: "Starting…", tone: "muted" };
+  if (!runtimeLoaded && !worker) return { label: "Ready", tone: "ready" };
+  if (!worker) return { label: "Ready", tone: "ready" };
+  if (worker.draining) return { label: "Stopping…", tone: "muted" };
+  if (worker.running) return worker.ready ? { label: "Running", tone: "ready" } : { label: "Starting…", tone: "muted" };
+  return { label: "Stopped · Click to start", tone: "muted" };
+}
 
 function PersonalTranscriptionSection({
   availableBackends,
@@ -1376,29 +1399,41 @@ function PersonalTranscriptionSection({
   const [runtime, setRuntime] = useState<AsrRuntime | null>(null);
   const [runtimeError, setRuntimeError] = useState("");
   const [runtimeFetchError, setRuntimeFetchError] = useState("");
-  const [runtimeTarget, setRuntimeTarget] = useState<"viegem" | null>(null);
+  const [runtimeTarget, setRuntimeTarget] = useState<ManagedAsrBackend | null>(null);
   const [runtimeBusy, setRuntimeBusy] = useState(false);
 
-  const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [advValues, setAdvValues] = useState<Record<string, string>>({});
-  const [advInitial, setAdvInitial] = useState<Record<string, string>>({});
-  const [advBusy, setAdvBusy] = useState(false);
-  const [advSaved, setAdvSaved] = useState(false);
-  const [advError, setAdvError] = useState<string | null>(null);
+  const [prefs, setPrefs] = useState<TranscriptionPrefs | null>(null);
+  const [savedNote, setSavedNote] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [testResult, setTestResult] = useState<ConfigTestResult | null>(null);
+  const [testError, setTestError] = useState<string | null>(null);
+
+  const pollInFlightRef = useRef(false);
+  const hasRuntimeRef = useRef(false);
+  const consecutivePollErrorsRef = useRef(0);
 
   useEffect(() => {
     let active = true;
-    const refresh = () =>
-      getAsrRuntime()
-        .then((val) => {
-          if (active) {
-            setRuntime(val);
-            setRuntimeFetchError("");
-          }
-        })
-        .catch(() => {
-          if (active) setRuntimeFetchError("ASR control is unavailable. Retry shortly.");
-        });
+    const refresh = async () => {
+      if (pollInFlightRef.current) return;
+      pollInFlightRef.current = true;
+      try {
+        const val = await getAsrRuntime();
+        if (!active) return;
+        hasRuntimeRef.current = true;
+        consecutivePollErrorsRef.current = 0;
+        setRuntime(val);
+        setRuntimeFetchError("");
+      } catch {
+        if (!active) return;
+        consecutivePollErrorsRef.current += 1;
+        if (!hasRuntimeRef.current || consecutivePollErrorsRef.current >= 2) {
+          setRuntimeFetchError("ASR control is unavailable. Retry shortly.");
+        }
+      } finally {
+        pollInFlightRef.current = false;
+      }
+    };
     void refresh();
     const timer = window.setInterval(() => void refresh(), 3000);
     return () => {
@@ -1407,33 +1442,60 @@ function PersonalTranscriptionSection({
     };
   }, []);
 
-  const loadAdvanced = useCallback(async () => {
+  const loadPrefs = useCallback(async () => {
     try {
-      const prefs = await getTranscriptionPrefs();
-      const mapped = transcriptionFormValues(prefs);
-      if (mapped.backend in TRANSCRIPTION_PRESETS) mapped.backend = "managed";
-      setAdvValues(mapped);
-      setAdvInitial(mapped);
-      setAdvError(null);
-    } catch (err) {
-      setAdvError(presentError(err).headline);
+      const next = await getTranscriptionPrefs();
+      setPrefs(next);
+    } catch {
+      /* surfaced via runtime or action errors */
     }
   }, []);
 
   useEffect(() => {
-    if (advancedOpen) void loadAdvanced();
-  }, [advancedOpen, loadAdvanced]);
+    void loadPrefs();
+  }, [loadPrefs]);
 
-  const changeRuntime = async (backend: "viegem", enabled: boolean) => {
+  const activeBackend = resolveManagedBackend(prefs, runtime);
+  const effectiveAvailable = prefs?.available_backends ?? availableBackends;
+  const cpuConfigured = effectiveAvailable.includes("viegem");
+  const cudaConfigured = effectiveAvailable.includes("nvidia");
+  const macConfigured = effectiveAvailable.includes("apple");
+  const enabled = runtime ? runtime.account.enabled : prefs?.runtime_enabled !== false;
+  const updating = runtimeBusy || !!runtime?.operation;
+  const pendingBackend = runtimeTarget ?? (runtime?.operation?.backend as ManagedAsrBackend | undefined) ?? null;
+
+  useEffect(() => {
+    setTestResult(null);
+    setTestError(null);
+  }, [activeBackend, enabled]);
+
+  const applySelection = async (backend: ManagedAsrBackend, nextEnabled: boolean) => {
+    if (updating) return;
     setRuntimeBusy(true);
     setRuntimeTarget(backend);
     setRuntimeError("");
+    setSavedNote(false);
+    setTestResult(null);
+    setTestError(null);
     try {
-      const current = await getAsrRuntime();
-      const saved = await setAsrRuntime(backend, enabled, current.account.revision);
-      setRuntime(saved);
+      const managedByController = !runtimeFetchError && runtime && backend in runtime.counts;
+      if (managedByController) {
+        const current = await getAsrRuntime();
+        const saved = await setAsrRuntime(backend, nextEnabled, current.account.revision);
+        hasRuntimeRef.current = true;
+        consecutivePollErrorsRef.current = 0;
+        setRuntime(saved);
+        setRuntimeFetchError("");
+        await loadPrefs();
+      } else if (nextEnabled) {
+        const saved = await setTranscriptionPrefs({ backend });
+        setPrefs(saved);
+        void getAsrRuntime().then(setRuntime).catch(() => undefined);
+      } else {
+        throw new Error("ASR control is unavailable. Retry shortly.");
+      }
+      setSavedNote(true);
       onUpdated();
-      if (advancedOpen) void loadAdvanced();
     } catch (err) {
       setRuntimeError(presentError(err).headline);
     } finally {
@@ -1442,152 +1504,180 @@ function PersonalTranscriptionSection({
     }
   };
 
-  const advDirty = ["backend", "url", "token"].some((k) => (advValues[k] ?? "") !== (advInitial[k] ?? ""));
-
-  const saveAdvanced = async () => {
-    setAdvBusy(true);
-    setAdvError(null);
-    setAdvSaved(false);
-    const update: Record<string, string> = {};
-    for (const key of ["backend", "url", "token"]) {
-      if ((advValues[key] ?? "") !== (advInitial[key] ?? "")) update[key] = advValues[key] ?? "";
-    }
+  const runTest = async () => {
+    setTesting(true);
+    setTestResult(null);
+    setTestError(null);
     try {
-      const saved = await setTranscriptionPrefs(update);
-      const mapped = transcriptionFormValues(saved);
-      setAdvValues(mapped);
-      setAdvInitial(mapped);
-      setAdvSaved(true);
-      onUpdated();
-      void getAsrRuntime().then(setRuntime).catch(() => undefined);
+      setTestResult(await testTranscription());
     } catch (err) {
-      setAdvError(presentError(err).headline);
+      setTestError(presentError(err).headline);
     } finally {
-      setAdvBusy(false);
+      setTesting(false);
     }
   };
 
+  const sharedWorker = (["viegem", "nvidia", "apple"] as const).some((id) => {
+    const worker = runtime?.workers[id];
+    const count = runtime?.counts[id] ?? 0;
+    return !!worker?.running && count > (activeBackend === id && enabled ? 1 : 0);
+  });
+
+  const cpuState = workerStateBadge(cpuConfigured, updating && pendingBackend === "viegem", runtime?.workers.viegem, !!runtime);
+  const cudaState = workerStateBadge(cudaConfigured, updating && pendingBackend === "nvidia", runtime?.workers.nvidia, !!runtime);
+  const macState = workerStateBadge(macConfigured, updating && pendingBackend === "apple", runtime?.workers.apple, !!runtime);
+
+  const computeOptions = [
+    {
+      value: "viegem" as const,
+      label: "CPU (Default)",
+      icon: <WebIcon name="cpu" size={18} />,
+      description: "VieGem + LM · KenLM · FSMN-VAD · CPU",
+      badge: (
+        <span className={cpuState.tone === "ready" ? styles.pillTagReady : styles.pillTag}>
+          {cpuState.label}
+        </span>
+      ),
+      disabled: !cpuConfigured,
+    },
+    {
+      value: "nvidia" as const,
+      label: "GPU (CUDA)",
+      icon: <WebIcon name="zap" size={18} />,
+      description: cudaConfigured
+        ? "VieGem + LM · NVIDIA CUDA acceleration"
+        : "NVIDIA CUDA GPU not provisioned on this host",
+      badge: (
+        <span className={cudaState.tone === "ready" ? styles.pillTagReady : styles.pillTag}>
+          {cudaState.label}
+        </span>
+      ),
+      disabled: !cudaConfigured,
+    },
+    {
+      value: "apple" as const,
+      label: "GPU (MacBook)",
+      icon: <WebIcon name="sparkleSmall" size={18} />,
+      description: macConfigured
+        ? "Apple Silicon GPU (MPS / Metal)"
+        : "Apple Silicon GPU not provisioned on this host",
+      badge: (
+        <span className={macState.tone === "ready" ? styles.pillTagReady : styles.pillTag}>
+          {macState.label}
+        </span>
+      ),
+      disabled: !macConfigured,
+    },
+  ];
+
+  const activeWorkerReady =
+    !runtime ||
+    (activeBackend in runtime.workers ? !!runtime.workers[activeBackend]?.ready : true);
+
   return (
     <div className={styles.flow}>
-      <div className={`${styles.section} ${styles.sectionFirst}`}>
-        <TranscriptionPicker
-          runtime={runtime}
-          available={availableBackends}
-          busy={runtimeBusy}
-          target={runtimeTarget}
-          error={runtimeError || runtimeFetchError}
-          unavailable={!!runtimeFetchError}
-          onChange={(backend, enabled) => void changeRuntime(backend, enabled)}
+      <section className={`${styles.section} ${styles.sectionFirst}`} aria-label="Speech to text">
+        <div className={styles.sttHeader}>
+          <div className={styles.sectionTitleGroup}>
+            <h2 className={styles.sectionTitle}>Speech to text</h2>
+            <p className={styles.sectionLead}>
+              Choose where transcription runs for your next session. Switching starts the selected worker automatically.
+            </p>
+          </div>
+          <div className={styles.sttPower}>
+            <span aria-live="polite">
+              {updating ? "Updating…" : !runtime && !prefs ? "Loading…" : enabled ? "On" : "Off"}
+            </span>
+            <button
+              type="button"
+              role="switch"
+              aria-label="Transcription for my account"
+              aria-checked={enabled}
+              title="Enable or pause transcription for your account"
+              disabled={!runtime || updating || testing || !!runtimeFetchError}
+              className={styles.sttToggle}
+              onClick={() => void applySelection(activeBackend, !enabled)}
+            >
+              <span />
+            </button>
+          </div>
+        </div>
+
+        <LucianRadioCards<ManagedAsrBackend>
+          ariaLabel="Transcription compute backend"
+          options={computeOptions}
+          value={activeBackend}
+          disabled={updating || testing}
+          onChange={(next) => {
+            if (next === activeBackend && enabled) return;
+            void applySelection(next, true);
+          }}
         />
-      </div>
 
-      <details
-        className={styles.disclosure}
-        open={advancedOpen}
-        onToggle={(e) => setAdvancedOpen(e.currentTarget.open)}
-      >
-        <summary>
-          <WebIcon name={advancedOpen ? "chevronDown" : "chevronRight"} size={15} />
-          <span>Other transcription providers (GPU or custom endpoint)</span>
-        </summary>
-        {advancedOpen && (
-          <div className={styles.disclosureBody}>
-            {advError && (
-              <div role="alert" className={styles.alertDanger}>
-                {advError}
-              </div>
+        <div className={styles.sttFooter}>
+          <p className={styles.footnote} style={{ margin: 0 }}>
+            {updating
+              ? pendingBackend === "nvidia"
+                ? "Starting GPU (CUDA) worker and verifying audio…"
+                : pendingBackend === "apple"
+                  ? "Starting GPU (MacBook) worker and verifying audio…"
+                  : "Updating transcription worker…"
+              : !enabled
+                ? "Paused for your account. Existing sessions can finish."
+                : sharedWorker
+                  ? "A shared worker stays on while another account needs it."
+                  : "Unused workers stop automatically."}
+          </p>
+
+          <div className={styles.footerGroup}>
+            {savedNote && !updating && (
+              <span role="status" className={styles.statusSaved}>
+                Saved. Applies to new sessions.
+              </span>
             )}
-            <div className={styles.fieldGrid}>
-              <div className={`${styles.field} ${styles.fieldFull}`}>
-                <label className={styles.fieldLabel} htmlFor="tina-adv-stt-backend">
-                  Backend
-                </label>
-                <select
-                  id="tina-adv-stt-backend"
-                  className={styles.select}
-                  value={advValues.backend ?? "default"}
-                  onChange={(e) => {
-                    setAdvValues((c) => ({ ...c, backend: e.target.value }));
-                    setAdvSaved(false);
-                  }}
-                >
-                  <option value="managed" disabled>
-                    Model selected above
-                  </option>
-                  <option value="default">Follow platform default</option>
-                  <option value="apple" disabled={!availableBackends.includes("apple")}>
-                    Apple GPU (MLX/Metal){availableBackends.includes("apple") ? "" : " (not configured)"}
-                  </option>
-                  <option value="nvidia" disabled={!availableBackends.includes("nvidia")}>
-                    Nvidia GPU (CUDA){availableBackends.includes("nvidia") ? "" : " (not configured)"}
-                  </option>
-                  <option value="funasr" disabled={!availableBackends.includes("funasr")}>
-                    FunASR (Qwen + FSMN-VAD){availableBackends.includes("funasr") ? "" : " (not configured)"}
-                  </option>
-                  <option value="sherpa" disabled={!availableBackends.includes("sherpa")}>
-                    Sherpa (Qwen INT8 + Silero){availableBackends.includes("sherpa") ? "" : " (not configured)"}
-                  </option>
-                  <option value="custom">Custom endpoint</option>
-                </select>
+            <button
+              type="button"
+              className={styles.btnSecondary}
+              disabled={!enabled || !activeWorkerReady || updating || testing}
+              aria-busy={testing}
+              onClick={() => void runTest()}
+            >
+              <WebIcon name="refresh" size={14} />
+              <span>{testing ? "Testing…" : "Test connection"}</span>
+            </button>
+          </div>
+        </div>
+
+        {(runtimeError || runtimeFetchError) && (
+          <div role="alert" className={styles.alertDanger}>
+            {runtimeError || runtimeFetchError}
+          </div>
+        )}
+        {runtime?.last_error && (
+          <div role="alert" className={styles.alertDanger}>
+            {runtime.last_error}
+          </div>
+        )}
+        {testError && (
+          <div role="alert" className={styles.alertDanger}>
+            {testError}
+          </div>
+        )}
+        {testResult && (
+          <div
+            role="status"
+            className={`${styles.verdict} ${testResult.ok ? styles.verdictOk : styles.verdictFail}`}
+          >
+            <WebIcon name={testResult.ok ? "check" : "alertTriangle"} size={15} />
+            <div className={styles.verdictBody}>
+              <div className={styles.verdictHead}>
+                <strong>{testResult.ok ? "Connection verified" : "Connection failed"}</strong>
               </div>
-
-              {advValues.backend === "custom" && (
-                <>
-                  <div className={styles.field}>
-                    <label className={styles.fieldLabel} htmlFor="tina-adv-stt-url">
-                      Service URL
-                    </label>
-                    <input
-                      id="tina-adv-stt-url"
-                      type="url"
-                      className={styles.input}
-                      placeholder="https://asr.example.com"
-                      value={advValues.url ?? ""}
-                      onChange={(e) => {
-                        setAdvValues((c) => ({ ...c, url: e.target.value }));
-                        setAdvSaved(false);
-                      }}
-                    />
-                  </div>
-                  <div className={styles.field}>
-                    <label className={styles.fieldLabel} htmlFor="tina-adv-stt-token">
-                      Token
-                    </label>
-                    <input
-                      id="tina-adv-stt-token"
-                      type="password"
-                      className={styles.input}
-                      placeholder="Unchanged unless typed"
-                      value={advValues.token ?? ""}
-                      onChange={(e) => {
-                        setAdvValues((c) => ({ ...c, token: e.target.value }));
-                        setAdvSaved(false);
-                      }}
-                    />
-                  </div>
-                </>
-              )}
-            </div>
-
-            <div className={styles.footerGroup}>
-              <button
-                type="button"
-                className={styles.btnPrimary}
-                disabled={advBusy || !advDirty}
-                aria-busy={advBusy}
-                onClick={() => void saveAdvanced()}
-              >
-                {advBusy ? "Saving…" : "Save backend"}
-              </button>
-              {advSaved && (
-                <span role="status" className={styles.statusSaved}>
-                  Saved. Applies to new sessions.
-                </span>
-              )}
+              <p className={styles.verdictSummary}>{testResult.summary}</p>
             </div>
           </div>
         )}
-      </details>
+      </section>
     </div>
   );
 }
@@ -1597,24 +1687,20 @@ function PersonalTranscriptionSection({
    -------------------------------------------------------------------------- */
 
 function GlobalTranscriptionForm({ onSaved }: { onSaved: () => void }) {
-  const [values, setValues] = useState<Record<string, string>>({ default_backend: "deployment" });
-  const [initial, setInitial] = useState<Record<string, string>>({ default_backend: "deployment" });
+  const [values, setValues] = useState<Record<string, string>>({ default_backend: "viegem" });
+  const [initial, setInitial] = useState<Record<string, string>>({ default_backend: "viegem" });
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const KEYS = [
     "default_backend",
-    "url",
-    "token",
-    "funasr_url",
-    "sherpa_url",
     "viegem_url",
     "viegem_token",
-    "apple_url",
-    "apple_token",
     "nvidia_url",
     "nvidia_token",
+    "apple_url",
+    "apple_token",
   ];
 
   useEffect(() => {
@@ -1622,7 +1708,7 @@ function GlobalTranscriptionForm({ onSaved }: { onSaved: () => void }) {
     getGlobalSetting("transcription")
       .then((val) => {
         if (!active) return;
-        const next = { ...asStrings(val), default_backend: val?.default_backend || "deployment" };
+        const next = { ...asStrings(val), default_backend: val?.default_backend || "viegem" };
         setValues(next);
         setInitial(next);
       })
@@ -1635,6 +1721,9 @@ function GlobalTranscriptionForm({ onSaved }: { onSaved: () => void }) {
   }, []);
 
   const dirty = KEYS.some((k) => (values[k] ?? "") !== (initial[k] ?? ""));
+  const hasLegacyDefault =
+    !!values.default_backend &&
+    !["viegem", "nvidia", "apple"].includes(values.default_backend);
 
   const save = async () => {
     setBusy(true);
@@ -1646,7 +1735,7 @@ function GlobalTranscriptionForm({ onSaved }: { onSaved: () => void }) {
     }
     try {
       const next = await setGlobalSetting("transcription", update);
-      const normalized = { ...asStrings(next), default_backend: next?.default_backend || "deployment" };
+      const normalized = { ...asStrings(next), default_backend: next?.default_backend || "viegem" };
       setValues(normalized);
       setInitial(normalized);
       setSaved(true);
@@ -1669,7 +1758,7 @@ function GlobalTranscriptionForm({ onSaved }: { onSaved: () => void }) {
         <div className={styles.sectionTitleGroup}>
           <h2 className={styles.sectionTitle}>Global Transcription Backend</h2>
           <p className={styles.sectionLead}>
-            Shared default for meeting bots, Desktop extension capture, and TINA Capture. Personal preferences take priority.
+            Configure the default CPU worker and optional GPU endpoints (CUDA, MacBook). Personal preferences take priority.
           </p>
         </div>
       </div>
@@ -1688,47 +1777,23 @@ function GlobalTranscriptionForm({ onSaved }: { onSaved: () => void }) {
           <select
             id="tina-global-stt-default"
             className={styles.select}
-            value={values.default_backend ?? "deployment"}
+            value={values.default_backend ?? "viegem"}
             onChange={(e) => setField("default_backend", e.target.value)}
           >
-            <option value="deployment">Deployment endpoint</option>
-            <option value="funasr">FunASR (Qwen + FSMN-VAD)</option>
-            <option value="sherpa">Sherpa (Qwen INT8 + Silero)</option>
-            <option value="viegem">VieGem + LM</option>
-            <option value="apple">Apple GPU (MLX/Metal)</option>
-            <option value="nvidia">Nvidia GPU (CUDA)</option>
+            {hasLegacyDefault && (
+              <option value={values.default_backend} disabled>
+                {values.default_backend} (legacy)
+              </option>
+            )}
+            <option value="viegem">CPU (Default) — VieGem + LM</option>
+            <option value="nvidia">GPU (CUDA) — NVIDIA</option>
+            <option value="apple">GPU (MacBook) — Apple MLX/Metal</option>
           </select>
         </div>
 
         <div className={styles.field}>
-          <label className={styles.fieldLabel} htmlFor="tina-global-stt-url">
-            Deployment URL
-          </label>
-          <input
-            id="tina-global-stt-url"
-            className={styles.input}
-            value={values.url ?? ""}
-            placeholder="Existing TRANSCRIPTION_SERVICE_URL"
-            onChange={(e) => setField("url", e.target.value)}
-          />
-        </div>
-        <div className={styles.field}>
-          <label className={styles.fieldLabel} htmlFor="tina-global-stt-token">
-            Deployment token
-          </label>
-          <input
-            id="tina-global-stt-token"
-            type="password"
-            className={styles.input}
-            value={values.token ?? ""}
-            placeholder="Unchanged unless typed"
-            onChange={(e) => setField("token", e.target.value)}
-          />
-        </div>
-
-        <div className={styles.field}>
           <label className={styles.fieldLabel} htmlFor="tina-global-viegem-url">
-            VieGem + LM endpoint
+            CPU (Default) · VieGem + LM endpoint
           </label>
           <input
             id="tina-global-viegem-url"
@@ -1740,7 +1805,7 @@ function GlobalTranscriptionForm({ onSaved }: { onSaved: () => void }) {
         </div>
         <div className={styles.field}>
           <label className={styles.fieldLabel} htmlFor="tina-global-viegem-token">
-            VieGem worker token
+            CPU (Default) · VieGem token
           </label>
           <input
             id="tina-global-viegem-token"
@@ -1753,33 +1818,34 @@ function GlobalTranscriptionForm({ onSaved }: { onSaved: () => void }) {
         </div>
 
         <div className={styles.field}>
-          <label className={styles.fieldLabel} htmlFor="tina-global-funasr-url">
-            FunASR endpoint
+          <label className={styles.fieldLabel} htmlFor="tina-global-nvidia-url">
+            GPU (CUDA) · NVIDIA endpoint
           </label>
           <input
-            id="tina-global-funasr-url"
+            id="tina-global-nvidia-url"
             className={styles.input}
-            value={values.funasr_url ?? ""}
-            placeholder="http://host.docker.internal:18000"
-            onChange={(e) => setField("funasr_url", e.target.value)}
+            value={values.nvidia_url ?? ""}
+            placeholder="http://host.docker.internal:8083"
+            onChange={(e) => setField("nvidia_url", e.target.value)}
           />
         </div>
         <div className={styles.field}>
-          <label className={styles.fieldLabel} htmlFor="tina-global-sherpa-url">
-            Sherpa native endpoint
+          <label className={styles.fieldLabel} htmlFor="tina-global-nvidia-token">
+            GPU (CUDA) token
           </label>
           <input
-            id="tina-global-sherpa-url"
+            id="tina-global-nvidia-token"
+            type="password"
             className={styles.input}
-            value={values.sherpa_url ?? ""}
-            placeholder="http://host.docker.internal:18001"
-            onChange={(e) => setField("sherpa_url", e.target.value)}
+            value={values.nvidia_token ?? ""}
+            placeholder="Unchanged unless typed"
+            onChange={(e) => setField("nvidia_token", e.target.value)}
           />
         </div>
 
         <div className={styles.field}>
           <label className={styles.fieldLabel} htmlFor="tina-global-apple-url">
-            Apple GPU (MLX/Metal) endpoint
+            GPU (MacBook) · Apple MLX/Metal endpoint
           </label>
           <input
             id="tina-global-apple-url"
@@ -1791,7 +1857,7 @@ function GlobalTranscriptionForm({ onSaved }: { onSaved: () => void }) {
         </div>
         <div className={styles.field}>
           <label className={styles.fieldLabel} htmlFor="tina-global-apple-token">
-            Apple GPU token
+            GPU (MacBook) token
           </label>
           <input
             id="tina-global-apple-token"
@@ -1800,32 +1866,6 @@ function GlobalTranscriptionForm({ onSaved }: { onSaved: () => void }) {
             value={values.apple_token ?? ""}
             placeholder="Unchanged unless typed"
             onChange={(e) => setField("apple_token", e.target.value)}
-          />
-        </div>
-
-        <div className={styles.field}>
-          <label className={styles.fieldLabel} htmlFor="tina-global-nvidia-url">
-            Nvidia GPU endpoint
-          </label>
-          <input
-            id="tina-global-nvidia-url"
-            className={styles.input}
-            value={values.nvidia_url ?? ""}
-            placeholder="CUDA transcription worker URL"
-            onChange={(e) => setField("nvidia_url", e.target.value)}
-          />
-        </div>
-        <div className={styles.field}>
-          <label className={styles.fieldLabel} htmlFor="tina-global-nvidia-token">
-            Nvidia GPU token
-          </label>
-          <input
-            id="tina-global-nvidia-token"
-            type="password"
-            className={styles.input}
-            value={values.nvidia_token ?? ""}
-            placeholder="Unchanged unless typed"
-            onChange={(e) => setField("nvidia_token", e.target.value)}
           />
         </div>
       </div>

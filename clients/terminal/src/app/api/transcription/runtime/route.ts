@@ -54,19 +54,39 @@ async function proxy(req: NextRequest, write: boolean) {
       let value;
       try { value = JSON.parse(new TextDecoder().decode(bytes)); } catch { return NextResponse.json({ detail: "Invalid request" }, { status: 422, headers }); }
       if (!value || typeof value !== "object" || Object.keys(value).sort().join(",") !== "backend,enabled,revision"
-          || value.backend !== "viegem" || typeof value.enabled !== "boolean"
+          || !["viegem", "nvidia", "apple"].includes(value.backend) || typeof value.enabled !== "boolean"
           || !Number.isSafeInteger(value.revision) || value.revision < 0) {
         return NextResponse.json({ detail: "Invalid ASR selection" }, { status: 422, headers });
       }
       body = JSON.stringify({ ...value, user_id: user.userId });
     }
-    const response = await fetch(`${base}/runtime${write ? "" : `?user_id=${encodeURIComponent(user.userId)}`}`, {
-      method: write ? "POST" : "GET", body, cache: "no-store", redirect: "error",
-      headers: { "Content-Type": "application/json", "X-ASR-Control-Key": createHmac("sha256", secret).update("tina-asr-control:v1").digest("hex") },
-      signal: AbortSignal.timeout(write ? 120000 : 10000),
-    });
+    const targetUrl = `${base}/runtime${write ? "" : `?user_id=${encodeURIComponent(user.userId)}`}`;
+    const controlHeaders = {
+      "Content-Type": "application/json",
+      "Connection": "close",
+      "X-ASR-Control-Key": createHmac("sha256", secret).update("tina-asr-control:v1").digest("hex"),
+    };
+    const send = () =>
+      fetch(targetUrl, {
+        method: write ? "POST" : "GET",
+        body,
+        cache: "no-store",
+        redirect: "error",
+        headers: controlHeaders,
+        signal: AbortSignal.timeout(write ? 120000 : 10000),
+      });
+    let response: Response;
+    try {
+      response = await send();
+    } catch (firstErr) {
+      if (write) throw firstErr;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      response = await send();
+    }
     return new NextResponse(await response.text(), { status: response.status, headers: { ...headers, "Content-Type": "application/json" } });
-  } catch {
+  } catch (err) {
+    const e = err as Error & { cause?: { code?: string; message?: string } };
+    console.warn("[asr-runtime] proxy failed:", e?.cause?.code || e?.name || "error", e?.cause?.message || e?.message || "");
     return NextResponse.json({ detail: "ASR controller is unavailable; refresh status before retrying" }, { status: 503, headers });
   }
 }

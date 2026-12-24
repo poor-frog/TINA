@@ -139,7 +139,7 @@ const SECTIONS: readonly SectionDef[] = [
     label: "Global Defaults",
     description: "Set organization-wide default AI models and speech-to-text settings.",
     icon: "globe",
-    keywords: "global admin default models transcription deployment funasr sherpa viegem apple nvidia",
+    keywords: "global admin default models transcription cpu gpu cuda macbook viegem apple nvidia",
     adminOnly: true,
     modelSettings: true,
   },

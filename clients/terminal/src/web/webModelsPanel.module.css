@@ -351,6 +351,72 @@
   background: var(--m-chrome);
   border: 1px solid var(--m-line-soft);
 }
+.pillTagReady {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--m-ok);
+  background: var(--m-ok-bg);
+  border: 1px solid var(--m-ok-line);
+}
+.sttHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+.sttPower {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--m-ink-2);
+}
+.sttToggle {
+  width: 36px;
+  height: 22px;
+  padding: 3px;
+  border: 1px solid var(--m-line-strong);
+  border-radius: 999px;
+  background: var(--m-chrome);
+  cursor: pointer;
+  flex: none;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+.sttToggle > span {
+  display: block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--m-ink-3);
+  transition: transform 140ms ease, background-color 140ms ease;
+}
+.sttToggle[aria-checked="true"] {
+  background: var(--m-accent);
+  border-color: var(--m-accent);
+}
+.sttToggle[aria-checked="true"] > span {
+  transform: translateX(14px);
+  background: var(--m-bg);
+}
+.sttToggle:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.sttToggle:focus-visible {
+  outline: 2px solid var(--m-focus);
+  outline-offset: 2px;
+}
+.sttFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
 /* ---------- Flat inline authentication band ---------- */
 
 .authPanel {
