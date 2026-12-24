@@ -207,6 +207,27 @@ html[data-theme="light"] .tina-web .tina-web-modal.u295-modal {
   transform: scale(1.03);
 }
 
+.u295-plat[data-arrived="true"] {
+  border-color: var(--ux-mint);
+  background: color-mix(in srgb, var(--ux-mint) 22%, var(--ux-surface-2));
+  box-shadow:
+    0 0 0 3px color-mix(in srgb, var(--ux-mint) 32%, transparent),
+    0 6px 18px -6px color-mix(in srgb, var(--ux-mint) 75%, transparent);
+  animation: u295-plat-arrive .52s var(--ux-spring);
+}
+
+@keyframes u295-plat-arrive {
+  0% {
+    transform: scale(1.03);
+  }
+  45% {
+    transform: scale(1.12);
+  }
+  100% {
+    transform: scale(1.04);
+  }
+}
+
 /* #295 segmented control with sliding pill (adapted to 2 slots) */
 .u295-sg {
   position: relative;
@@ -518,7 +539,8 @@ html[data-theme="light"] .tina-web .u295-ip {
 @media (prefers-reduced-motion: reduce) {
   .u295-backdrop,
   .u295-modal,
-  .u295-mode-actions {
+  .u295-mode-actions,
+  .u295-plat[data-arrived="true"] {
     animation: none;
   }
 
