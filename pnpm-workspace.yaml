@@ -22,6 +22,8 @@ allowBuilds:
   # DECODES received Opus with the pure-JS opusscript, so this never loads: skip its node-gyp
   # build (the slim runtime image carries no toolchain).
   '@discordjs/opus': false
+  '@openuidev/lang-core': false
+  '@scarf/scarf': false
   esbuild: true
   onnxruntime-node: true
   protobufjs: true

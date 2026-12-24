@@ -42,6 +42,14 @@
       "approved": "ADR-0004"
     },
     {
+      "package": "@img/sharp-win32",
+      "license": "Apache-2.0 AND LGPL-3.0-or-later",
+      "reason": "Windows prebuilt `sharp` binary package that bundles the unmodified libvips DLL alongside Apache-2.0 bindings (the Windows counterpart to `@img/sharp-libvips-*` on Linux/macOS). Enters transitively via @huggingface/transformers' IMAGE pipeline; TINA's mixed lane is AUDIO-only and never instantiates it.",
+      "disposition": "Logged exception AND pruned from the deployment artifact (`--no-optional` / omit @img/sharp-*), so no LGPL binary ships.",
+      "scope": "@tina/mixed-pipeline (transitive, Windows dev/build-time only)",
+      "approved": "ADR-0004"
+    },
+    {
       "package": "lightningcss",
       "license": "MPL-2.0",
       "reason": "Native CSS transform/minification engine used by the Next/Tailwind toolchain. MPL applies to the unmodified dependency files, not to TINA source or generated CSS.",
