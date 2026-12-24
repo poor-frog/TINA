@@ -445,3 +445,33 @@ class DockerBackend:
             raise RuntimeError(
                 f"docker delete {h._impl} failed ({r.status_code}): {r.text.strip()[:200]}"
             )
+
+    def cleanup_exited(self, h: WorkloadHandle) -> bool:
+        """Safely reclaim an already-exited disposable workload container without force or volume
+        removal. Rechecks live state, stack-network scoping, and compose-project ownership so a
+        running bot, Compose service/init container, or foreign-project container is never touched."""
+        name = h._impl  # type: ignore[attr-defined]
+        inspect = self._req("GET", f"/containers/{name}/json")
+        if inspect.status_code == 404:
+            return True
+        if inspect.status_code != 200:
+            logger.warning("exited cleanup inspect %s returned %s", name, inspect.status_code)
+            return False
+        body = inspect.json() or {}
+        if not _in_stack_network(_stack_network(), body):
+            return False
+        labels = (body.get("Config") or {}).get("Labels") or {}
+        if _COMPOSE_LABEL in labels:
+            return False
+        state = body.get("State") or {}
+        if state.get("Running") or state.get("Status") not in ("exited", "dead", "created"):
+            return False
+        # Non-force, no volume removal: Docker refuses (409) if the container restarted in-between.
+        r = self._req("DELETE", f"/containers/{name}")
+        if r.status_code in (204, 404):
+            return True
+        logger.warning(
+            "exited cleanup delete %s returned %s: %s",
+            name, r.status_code, r.text.strip()[:200],
+        )
+        return False

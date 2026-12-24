@@ -605,6 +605,24 @@
    "targets": []
   },
   {
+   "key": "RUNTIME_STOPPED_CONTAINER_TTL_SEC",
+   "class": "defaulted",
+   "default": "600",
+   "description": "Retention TTL in seconds before the reaper reclaims cleanly exited disposable workload containers (0 disables).",
+   "targets": [
+    "compose"
+   ]
+  },
+  {
+   "key": "RUNTIME_FAILED_CONTAINER_TTL_SEC",
+   "class": "defaulted",
+   "default": "1800",
+   "description": "Retention TTL in seconds before the reaper reclaims failed/dead disposable workload containers (0 disables).",
+   "targets": [
+    "compose"
+   ]
+  },
+  {
    "key": "RUNTIME_WORKSPACE_IDLE_TIMEOUT_SEC",
    "class": "defaulted",
    "default": "300",

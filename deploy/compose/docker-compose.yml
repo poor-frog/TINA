@@ -321,6 +321,9 @@ services:
       # + redis. Must equal the project-prefixed network name (DockerBackend → HostConfig.NetworkMode).
       - DOCKER_NETWORK=${COMPOSE_PROJECT_NAME:-tina-v012}_tina
       - TINA_MEETING_VOICE_MODELS_VOLUME=${COMPOSE_PROJECT_NAME:-tina-v012}_meeting-voice-models
+      # Auto-reclaim exited disposable bot/worker containers after a debug grace window (0 = disable).
+      - RUNTIME_STOPPED_CONTAINER_TTL_SEC=${RUNTIME_STOPPED_CONTAINER_TTL_SEC:-600}
+      - RUNTIME_FAILED_CONTAINER_TTL_SEC=${RUNTIME_FAILED_CONTAINER_TTL_SEC:-1800}
     volumes:
       - ${TINA_DOCKER_SOCKET_PATH:-/var/run/docker.sock}:/var/run/docker.sock
       # Mirror of HOST_CLAUDE_CREDENTIALS (a DOCKER-HOST path — see .env.example) into THIS container,

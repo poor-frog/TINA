@@ -142,8 +142,20 @@ def _optional_positive_int(env_key: str) -> int | None:
     return val if val > 0 else None
 
 
+def _optional_ttl_sec(env_key: str, default_sec: float) -> float | None:
+    raw = (os.getenv(env_key) or "").strip()
+    if not raw:
+        return default_sec
+    try:
+        val = float(raw)
+    except ValueError:
+        logger.warning("ignoring non-numeric %s=%r; using default %.0fs", env_key, raw, default_sec)
+        return default_sec
+    return val if val > 0 else None
+
+
 def _start_reaper(enforcer, interval_sec: float) -> None:
-    """Run the runtime's idle & max-lifetime reaper in a background daemon thread."""
+    """Run the runtime's idle, max-lifetime, and exited-container retention reaper."""
     def _loop() -> None:
         while True:
             time.sleep(interval_sec)
@@ -151,6 +163,9 @@ def _start_reaper(enforcer, interval_sec: float) -> None:
                 reaped = enforcer.sweep()
                 if reaped:
                     logger.info("reaper stopped %d idle/expired workload(s): %s", len(reaped), reaped)
+                reclaimed = enforcer.sweep_stopped()
+                if reclaimed:
+                    logger.info("reaper reclaimed %d exited workload container(s): %s", len(reclaimed), reclaimed)
             except Exception as e:  # noqa: BLE001 — a bad sweep must not kill the reaper
                 logger.warning("reaper sweep error: %s", e)
 
@@ -207,7 +222,13 @@ def build_production_app():
         owner_quota=owner_quota,
         global_quota=global_quota,
     )
-    enforcer = Enforcer(runtime)
+    stopped_ttl_sec = _optional_ttl_sec("RUNTIME_STOPPED_CONTAINER_TTL_SEC", 600.0)
+    failed_ttl_sec = _optional_ttl_sec("RUNTIME_FAILED_CONTAINER_TTL_SEC", 1800.0)
+    enforcer = Enforcer(
+        runtime,
+        stopped_ttl_sec=stopped_ttl_sec,
+        failed_ttl_sec=failed_ttl_sec,
+    )
     runtime.enforcer = enforcer
     # Re-adopt the workloads this runtime spawned that are STILL on the substrate (containers/pods
     # survive a runtime recreate untouched): without this, the fresh in-memory registry 404s over a
@@ -234,8 +255,9 @@ def build_production_app():
     if reaper_interval > 0:
         _start_reaper(enforcer, reaper_interval)
         logger.info(
-            "runtime guardrails active: owner_quota=%s global_quota=%s reaper_tick_sec=%.1f",
-            owner_quota, global_quota, reaper_interval,
+            "runtime guardrails active: owner_quota=%s global_quota=%s reaper_tick_sec=%.1f "
+            "stopped_ttl_sec=%s failed_ttl_sec=%s",
+            owner_quota, global_quota, reaper_interval, stopped_ttl_sec, failed_ttl_sec,
         )
     return create_app(runtime, scheduler=scheduler)
 
