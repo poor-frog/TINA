@@ -53,10 +53,20 @@ export function WebTopBar({
           >
             <WebIcon name="menu" size={18} />
           </button>
-          {title && <span>{title}</span>}
+          <nav className="tina-web-breadcrumb" aria-label="Breadcrumb">
+            <span className="tina-web-crumb-root">{meetingsOnly ? "MeetTINA" : "TINA"}</span>
+            <span className="tina-web-crumb-sep" aria-hidden="true">/</span>
+            <span className="tina-web-crumb-current" aria-current="page">
+              {title || "Ask Tina"}
+            </span>
+          </nav>
           {!wsConnected && (
-            <span style={{ fontSize: 11.5, color: "var(--tw-text-4)" }} title="Live meeting updates reconnecting">
-              · syncing…
+            <span
+              className="tina-web-sync-pill"
+              role="status"
+              title="Live meeting updates reconnecting"
+            >
+              Syncing…
             </span>
           )}
         </div>

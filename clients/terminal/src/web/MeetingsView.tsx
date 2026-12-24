@@ -15,7 +15,6 @@ import {
   Megaphone,
   Mic,
   Palette,
-  Plus,
   Search,
   ShieldCheck,
   SlidersHorizontal,
@@ -650,15 +649,6 @@ export function MeetingsView({
                   {activeChannelStats.total === 1 ? "1 meeting" : `${activeChannelStats.total} meetings`}
                 </span>
               </div>
-
-              <button
-                type="button"
-                className="tina-web-btn-primary tina-web-meetings-cta"
-                onClick={() => onOpenCapture("live")}
-              >
-                <Plus size={14} strokeWidth={2} aria-hidden="true" />
-                <span>New meeting</span>
-              </button>
             </div>
 
             <div className="tina-web-meetings-controls">
