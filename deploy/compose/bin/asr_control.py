@@ -19,7 +19,16 @@ import urllib.request
 import urllib.error
 
 BACKENDS = ("viegem",)
+ALL_BACKENDS = ("viegem", "nvidia", "apple")
+SERVICE_NAMES = {"viegem": "viegem", "nvidia": "viegem-cuda"}
 MODEL = "5CD-AI/VieGem-ASR"
+
+
+def _host_url(raw):
+    url = (raw or "").strip().rstrip("/")
+    if not url:
+        return ""
+    return url.replace("://host.docker.internal", "://127.0.0.1")
 
 
 def request_json(url, headers=None, payload=None, method=None, timeout=8):
@@ -50,12 +59,27 @@ class Workers:
     def __init__(self, selected):
         self.selected = selected
         self.identity_env = selected.services["admin-api"]["environment"]
+
+    def _service_name(self, backend):
+        return SERVICE_NAMES.get(backend)
+
+    def _has_local_service(self, backend):
+        service = self._service_name(backend)
+        return bool(service and service in self.selected.services)
+
     def endpoint(self, backend):
         if backend == "viegem" and self.selected.viegem_device == "mps":
             host, _ = self.selected.native_viegem_access()
             if self.selected.context == "orbstack" and self._owns_loopback_viegem():
                 host = "127.0.0.1"
             return f"http://{host}:18005"
+        service = self._service_name(backend)
+        if service and service in self.selected.services:
+            return self.selected.endpoint(service, 8000)
+        if backend == "nvidia":
+            return _host_url(self.identity_env.get("TINA_NVIDIA_URL", ""))
+        if backend == "apple":
+            return _host_url(self.identity_env.get("TINA_APPLE_URL", ""))
         return self.selected.endpoint(backend, 8000)
 
     def _owns_loopback_viegem(self):
@@ -71,28 +95,66 @@ class Workers:
         return (isinstance(env, dict) and env.get("TINA_VIEGEM_HOST") == "127.0.0.1"
                 and env.get("TINA_VIEGEM_ENV_FILE") == str(self.selected.env_file.resolve()))
 
-    def credential(self):
+    def credential(self, backend="viegem"):
+        if backend == "nvidia":
+            return self.identity_env.get("TINA_NVIDIA_TOKEN") or self.identity_env.get("TINA_VIEGEM_TOKEN", "")
+        if backend == "apple":
+            return self.identity_env.get("TINA_APPLE_TOKEN", "")
         return self.identity_env.get("TINA_VIEGEM_TOKEN", "")
+
+    def _default_device(self, backend):
+        if backend == "nvidia":
+            return "cuda"
+        if backend == "apple":
+            return "mps"
+        return self.selected.viegem_device
+
     def status(self, backend):
-        if backend not in self.selected.services and not (
-                backend == "viegem" and self.selected.viegem_device == "mps"):
-            return {"running": False, "ready": False,
-                    "device": self.selected.viegem_device}
+        local = self._has_local_service(backend)
+        native_mps = backend == "viegem" and self.selected.viegem_device == "mps"
+        url = ""
+        if local or native_mps:
+            url = self.endpoint(backend)
+        elif backend in ("nvidia", "apple"):
+            url = self.endpoint(backend)
+        if not url:
+            return {"running": False, "ready": False, "device": self._default_device(backend)}
         try:
-            info = request_json(self.endpoint(backend) + "/status", timeout=1)
-            model = info["model"]
-            if model["asr_model"] != MODEL:
-                raise ControlError(503, "Unexpected worker on ASR port")
-            recent = info.get("recent") or []
-            completed = max((row["at_ms"] + (row.get("total_ms") or 0) for row in recent), default=0)
-            return {"running": True, "ready": not info.get("draining", False), "device": model["device"],
-                    "draining": info.get("draining", False), "idle_seconds": max(0, time.time() - completed / 1000)}
+            info = request_json(url + "/status", timeout=1)
+            model = info.get("model") if isinstance(info, dict) else None
+            if isinstance(model, dict) and model.get("asr_model"):
+                if (local or native_mps) and model["asr_model"] != MODEL:
+                    raise ControlError(503, "Unexpected worker on ASR port")
+                recent = info.get("recent") or []
+                completed = max((row["at_ms"] + (row.get("total_ms") or 0) for row in recent), default=0)
+                return {
+                    "running": True,
+                    "ready": not info.get("draining", False),
+                    "device": model.get("device") or self._default_device(backend),
+                    "draining": info.get("draining", False),
+                    "idle_seconds": max(0, time.time() - completed / 1000),
+                }
         except ControlError:
-            return {"running": False, "ready": False, "device": self.selected.viegem_device}
+            pass
+        if not (local or native_mps) and backend in ("nvidia", "apple"):
+            try:
+                request_json(url + "/health", timeout=1)
+                return {
+                    "running": True,
+                    "ready": True,
+                    "device": self._default_device(backend),
+                    "draining": False,
+                    "idle_seconds": 0,
+                }
+            except ControlError:
+                pass
+        return {"running": False, "ready": False, "device": self._default_device(backend)}
+
     def owned_container(self, backend):
         import stack
+        service = self._service_name(backend) or backend
         ids = stack.run(["docker", "ps", "-aq", "--filter", f"label=com.docker.compose.project={self.selected.project}",
-                         "--filter", "label=com.docker.compose.service=" + backend], env=self.selected.env, capture=True).stdout.split()
+                         "--filter", "label=com.docker.compose.service=" + service], env=self.selected.env, capture=True).stdout.split()
         if not ids:
             return
         containers = json.loads(stack.run(["docker", "inspect", *ids], env=self.selected.env, capture=True).stdout)
@@ -100,23 +162,29 @@ class Workers:
             files = item["Config"]["Labels"].get("com.docker.compose.project.config_files", "").split(",")
             if not files[0] or str(Path(files[0]).resolve()) != self.selected.files[0]:
                 raise ControlError(409, "The ASR worker belongs to another checkout; it was not changed")
+
     def start(self, backend):
         from stack import ROOT
+        local = self._has_local_service(backend)
+        native_mps = backend == "viegem" and self.selected.viegem_device == "mps"
         if not self.status(backend)["running"]:
-            if backend == "viegem" and self.selected.viegem_device == "mps":
+            if native_mps:
                 self.selected.native_viegem("start")
-            else:
+            elif local:
+                service = self._service_name(backend)
                 self.owned_container(backend)
-                self.selected.compose("up", "-d", "--no-deps", "--no-build", "--pull", "never", backend, capture=True)
-        deadline = time.monotonic() + 90
+                self.selected.compose("up", "-d", "--no-deps", "--no-build", "--pull", "never", service, capture=True)
+        deadline = time.monotonic() + (90 if (local or native_mps) else 15)
         while time.monotonic() < deadline:
             if self.status(backend)["running"]:
-                self.drain(backend, False)
+                if local or native_mps:
+                    self.drain(backend, False)
                 entry = importlib.util.spec_from_file_location("asr_probe", ROOT / "deploy/contracts/config.v1/preflight.py")
                 module = importlib.util.module_from_spec(entry); entry.loader.exec_module(module)
-                kind, body = module.audio_probe_body(MODEL)
+                probe_model = MODEL if (local or native_mps) else "whisper-1"
+                kind, body = module.audio_probe_body(probe_model)
                 req = urllib.request.Request(self.endpoint(backend) + "/v1/audio/transcriptions", data=body,
-                    headers={"Content-Type": kind, "Authorization": "Bearer " + self.credential()})
+                    headers={"Content-Type": kind, "Authorization": "Bearer " + self.credential(backend)})
                 try:
                     with urllib.request.urlopen(req, timeout=20) as response:
                         if response.status == 200 and isinstance(json.load(response).get("text"), str):
@@ -125,7 +193,10 @@ class Workers:
                     raise ControlError(503, "ASR audio probe failed; your previous selection was preserved") from None
             time.sleep(1)
         raise ControlError(503, "ASR did not become ready; your previous selection was preserved")
+
     def drain(self, backend, enabled):
+        if not (self._has_local_service(backend) or (backend == "viegem" and self.selected.viegem_device == "mps")):
+            return False
         secret = self.identity_env["INTERNAL_API_SECRET"]
         key = hmac.new(secret.encode(), f"tina-asr-drain:v1:{backend}".encode(), "sha256").hexdigest()
         try:
@@ -133,12 +204,14 @@ class Workers:
             return True
         except ControlError:
             return False
+
     def stop(self, backend):
         if backend == "viegem" and self.selected.viegem_device == "mps":
             self.selected.native_viegem("stop")
-        else:
+        elif self._has_local_service(backend):
+            service = self._service_name(backend)
             self.owned_container(backend)
-            self.selected.compose("stop", backend, capture=True)
+            self.selected.compose("stop", service, capture=True)
     def busy(self):
         import stack
         result = stack.run(["docker", "ps", "-q", "--filter", "network=" + self.selected.config["networks"]["tina"]["name"],
@@ -178,27 +251,36 @@ class Controller:
         self.unneeded_since, self.retry_after = {}, {}
         self.last_error = None
 
+    def _backends(self, counts):
+        active = tuple(name for name in ALL_BACKENDS if name in counts)
+        return active or BACKENDS
+
     def persist(self, counts):
         self.state_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         body = {"version": 1, "instance": self.instance,
-                "desired": [name for name in BACKENDS if counts[name] > 0]}
+                "desired": [name for name in self._backends(counts) if counts.get(name, 0) > 0]}
         temporary = self.state_file.with_suffix(".new")
         temporary.write_text(json.dumps(body) + "\n"); temporary.chmod(0o600); temporary.replace(self.state_file)
 
     def status(self, user_id):
         data = self.identity.read(user_id)
         account = data["account"]
+        backends = self._backends(data["counts"])
         return {"instance": self.instance, "account": {k: account[k] for k in ("backend", "enabled", "revision")},
-                "counts": {name: data["counts"][name] for name in BACKENDS}, "workers": {name: self.workers.status(name) for name in BACKENDS},
+                "counts": {name: data["counts"][name] for name in backends},
+                "workers": {name: self.workers.status(name) for name in backends},
                 "operation": self.operation, "last_error": self.last_error}
 
     def select(self, user_id, backend, enabled, revision):
-        if backend not in BACKENDS or type(enabled) is not bool or type(revision) is not int or revision < 0:
+        if backend not in ALL_BACKENDS or type(enabled) is not bool or type(revision) is not int or revision < 0:
             raise ControlError(422, "Invalid ASR selection")
         if not self.lock.acquire(blocking=False):
             raise ControlError(409, "Another ASR operation is in progress; retry shortly")
         try:
-            before = self.identity.read(user_id)["account"]
+            snapshot = self.identity.read(user_id)
+            if backend not in snapshot["counts"]:
+                raise ControlError(422, "Selected ASR backend is not configured on this deployment")
+            before = snapshot["account"]
             if before["revision"] != revision:
                 raise ControlError(409, "Transcription settings changed; refresh and retry")
             if not enabled and before["backend"] != backend:
@@ -217,8 +299,8 @@ class Controller:
         return self.status(user_id)
 
     def _retire(self, counts):
-        for backend in BACKENDS:
-            if counts[backend] > 0:
+        for backend in self._backends(counts):
+            if counts.get(backend, 0) > 0:
                 self.unneeded_since.pop(backend, None)
                 continue
             state = self.workers.status(backend)
@@ -234,7 +316,7 @@ class Controller:
             try:
                 # Another account may have saved a preference while the worker was draining.
                 fresh = self.identity.read()["counts"]
-                if fresh[backend] or self.workers.busy():
+                if fresh.get(backend, 0) or self.workers.busy():
                     continue
                 self.workers.stop(backend)
                 stopped = True
@@ -248,8 +330,8 @@ class Controller:
         try:
             data = self.identity.read()
             self.persist(data["counts"])
-            for backend in BACKENDS:
-                if data["counts"][backend] and self.clock() >= self.retry_after.get(backend, 0):
+            for backend in self._backends(data["counts"]):
+                if data["counts"].get(backend, 0) and self.clock() >= self.retry_after.get(backend, 0):
                     state = self.workers.status(backend)
                     if not state["running"] or state.get("draining"):
                         self.operation = {"backend": backend, "phase": "starting"}
@@ -294,7 +376,8 @@ def handler(controller, key):
         def reply(self, code, body):
             encoded = json.dumps(body).encode()
             self.send_response(code); self.send_header("Content-Type", "application/json")
-            self.send_header("Cache-Control", "no-store"); self.send_header("Content-Length", str(len(encoded)))
+            self.send_header("Cache-Control", "no-store"); self.send_header("Connection", "close")
+            self.send_header("Content-Length", str(len(encoded)))
             self.end_headers(); self.wfile.write(encoded)
         def handle_request(self, write):
             if not hmac.compare_digest(self.headers.get("X-ASR-Control-Key", "").encode(), key.encode()):
@@ -419,6 +502,11 @@ def shutdown(selected):
                 if sock.connect_ex(("127.0.0.1", selected.control_port)) == 0: raise error
 
 
+class ControlServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    request_queue_size = 32
+
+
 def serve(config_path):
     import stack
     config_path = Path(config_path)
@@ -428,7 +516,7 @@ def serve(config_path):
         raise ControlError(409, "ASR controller deployment changed")
     selected.guard_existing_config()
     controller = Controller(Identity(selected), Workers(selected), config_path.parent / "state.json", config["instance"], revision=config.get("revision", ""))
-    server = ThreadingHTTPServer(("127.0.0.1", selected.control_port), handler(controller, control_key(selected)))
+    server = ControlServer(("127.0.0.1", selected.control_port), handler(controller, control_key(selected)))
     server.daemon_threads = True
     def reconcile():
         while True:

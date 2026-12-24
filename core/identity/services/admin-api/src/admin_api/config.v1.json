@@ -180,6 +180,44 @@
    "targets": [
     "compose"
    ]
+  },
+  {
+   "key": "TINA_NVIDIA_URL",
+   "class": "defaulted",
+   "default": "",
+   "description": "Deployment-managed NVIDIA CUDA ASR worker URL; enables 1-click GPU (CUDA) selection without manual UI setup.",
+   "targets": [
+    "compose"
+   ]
+  },
+  {
+   "key": "TINA_NVIDIA_TOKEN",
+   "class": "defaulted",
+   "default": "",
+   "secret": true,
+   "description": "Deployment-managed NVIDIA CUDA ASR worker bearer token; overrides any legacy stored token without persisting it.",
+   "targets": [
+    "compose"
+   ]
+  },
+  {
+   "key": "TINA_APPLE_URL",
+   "class": "defaulted",
+   "default": "",
+   "description": "Deployment-managed Apple Silicon (MPS/MLX) ASR worker URL; enables 1-click GPU (MacBook) selection without manual UI setup.",
+   "targets": [
+    "compose"
+   ]
+  },
+  {
+   "key": "TINA_APPLE_TOKEN",
+   "class": "defaulted",
+   "default": "",
+   "secret": true,
+   "description": "Deployment-managed Apple Silicon (MPS/MLX) ASR worker bearer token; overrides any legacy stored token without persisting it.",
+   "targets": [
+    "compose"
+   ]
   }
  ]
 }

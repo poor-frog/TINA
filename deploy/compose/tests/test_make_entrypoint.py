@@ -71,7 +71,7 @@ class Docker:
                 if "--environment" in args:
                     values = {k: v for k, v in self.config["services"]["admin-api"]["environment"].items()
                               if k == "TINA_VIEGEM_TOKEN"}
-                    keys = ("TINA_VIEGEM_DEVICE", "COMPOSE_PROFILES", "TINA_MEETING_VOICE", "TTS_API_TOKEN",
+                    keys = ("TINA_VIEGEM_DEVICE", "COMPOSE_PROFILES", "COMPOSE_FILE", "TINA_MEETING_VOICE", "TTS_API_TOKEN",
                             "LIVEKIT_AGENT_URL", "TRANSCRIPTION_SERVICE_URL", "TRANSCRIPTION_SERVICE_TOKEN",
                             "TRANSCRIPTION_MODEL")
                     values.update({k: (env or {})[k] for k in keys if k in (env or {})})
@@ -509,6 +509,32 @@ class EntryPointTest(unittest.TestCase):
         self.docker.containers = [{"Config": {"Labels": {}}}]
         with patch.dict(os.environ, {"ALLOW_CONFIG_CHANGE": "1"}):
             stack.Stack("all").guard_existing_config()
+
+    def test_untouched_base_containers_do_not_block_applied_override_chain(self):
+        override = stack.HERE / "tts-local.compose.yml"
+        with patch.dict(os.environ, {"COMPOSE_FILE": f"docker-compose.yml{os.pathsep}{override}"}):
+            selected = stack.Stack("runtime-control")
+        self.assertEqual(len(selected.files), 2)
+        base_only = selected.files[0]
+        full_chain = ",".join(selected.files)
+        # Before the override is applied to any container, adding it still requires ALLOW_CONFIG_CHANGE=1.
+        self.docker.containers = [
+            {"Config": {"Labels": {"com.docker.compose.project.config_files": base_only, "com.docker.compose.service": "postgres"}}},
+        ]
+        with self.assertRaisesRegex(stack.StackError, "override"):
+            selected.guard_existing_config()
+        # Once the override chain is applied to at least one service, untouched base containers do not block.
+        self.docker.containers.append(
+            {"Config": {"Labels": {"com.docker.compose.project.config_files": full_chain, "com.docker.compose.service": "tts"}}},
+        )
+        selected.guard_existing_config()
+        # Dropping the override still fails closed even when untouched base containers exist.
+        with self.assertRaisesRegex(stack.StackError, "override"):
+            stack.Stack("runtime-control").guard_existing_config()
+        # A foreign checkout container still fails closed even when another container matches.
+        self.docker.containers[0]["Config"]["Labels"]["com.docker.compose.project.config_files"] = "/foreign/docker-compose.yml"
+        with self.assertRaisesRegex(stack.StackError, "override"):
+            selected.guard_existing_config()
 
     def test_profile_cannot_silently_omit_running_dashboard(self):
         selected = stack.Stack("all")

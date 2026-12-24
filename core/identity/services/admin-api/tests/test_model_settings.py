@@ -458,6 +458,34 @@ def test_asr_runtime_keeps_accounts_independent_and_fences_stale_updates(client)
     assert config["disabled"] is True and not config.get("url") and "token" not in config
 
 
+def test_env_injected_nvidia_backend_enables_zero_config_runtime_switching(client, monkeypatch):
+    h = _internal()
+    monkeypatch.setenv("TINA_VIEGEM_URL", "http://host.docker.internal:18005")
+    monkeypatch.setenv("TINA_VIEGEM_TOKEN", "viegem-env-secret")
+    monkeypatch.setenv("TINA_NVIDIA_URL", "http://host.docker.internal:18006")
+    monkeypatch.setenv("TINA_NVIDIA_TOKEN", "nvidia-env-secret")
+    uid, tok = _user_token(client, email="cuda-switch@example.test")
+    prefs = client.get("/user/transcription", headers={"X-API-Key": tok}).json()
+    assert "nvidia" in prefs["available_backends"]
+    assert "nvidia-env-secret" not in str(prefs)
+    before = client.get(f"/internal/transcription/runtime?user_id={uid}", headers=h).json()
+    assert set(before["counts"]) == {"viegem", "nvidia"}
+    rev = before["account"]["revision"]
+    switched = client.put(
+        f"/internal/users/{uid}/transcription-runtime",
+        headers=h,
+        json={"backend": "nvidia", "enabled": "true", "expected_revision": rev},
+    )
+    assert switched.status_code == 200, switched.text
+    after = client.get(f"/internal/transcription/runtime?user_id={uid}", headers=h).json()
+    assert after["account"]["backend"] == "nvidia"
+    assert after["counts"]["nvidia"] == 1
+    effective = client.get(f"/internal/users/{uid}/transcription", headers=h).json()
+    assert effective["backend"] == "nvidia"
+    assert effective["url"] == "http://host.docker.internal:18006"
+    assert effective["token"] == "nvidia-env-secret"
+
+
 
 def test_retired_asr_preferences_use_the_configured_default(monkeypatch):
     from admin_api.app.main import _effective_transcription, _transcription_summary, _without_retired_transcription

@@ -8,13 +8,20 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 from urllib.parse import urlencode
 
-from asr_control import Controller, ControlError, handler, request_json
+from asr_control import ControlError, ControlServer, Controller, handler, request_json
 from preflight import audio_probe_body
 
 SECRET = os.environ["TINA_INTERNAL_API_SECRET"]
 ADMIN_URL = os.environ.get("ADMIN_API_URL", "http://admin-api:8001").rstrip("/")
 MODELS = {
     "viegem": "5CD-AI/VieGem-ASR",
+    "nvidia": "whisper-1",
+    "apple": "whisper-1",
+}
+DEFAULT_DEVICES = {
+    "viegem": "cpu",
+    "nvidia": "cuda",
+    "apple": "mps",
 }
 
 
@@ -49,19 +56,27 @@ class RemoteWorkers:
         return url.rstrip("/"), token
 
     def status(self, backend):
+        default_device = DEFAULT_DEVICES.get(backend, "cpu")
         try:
             url, _ = self.configuration(backend)
-            data = request_json(url + "/status", timeout=4)
-            model = data.get("model") or {}
-            if model.get("asr_model") != MODELS[backend]:
-                raise ControlError(503, "Unexpected worker on the ASR endpoint")
-            draining = bool(data.get("draining"))
-            return {
-                "running": True, "ready": not draining,
-                "device": model.get("device", "cpu"), "draining": draining,
-            }
+            try:
+                data = request_json(url + "/status", timeout=4)
+                model = data.get("model") or {}
+                if backend == "viegem" and model.get("asr_model") != MODELS[backend]:
+                    raise ControlError(503, "Unexpected worker on the ASR endpoint")
+                if isinstance(model, dict) and model.get("asr_model"):
+                    draining = bool(data.get("draining"))
+                    return {
+                        "running": True, "ready": not draining,
+                        "device": model.get("device", default_device), "draining": draining,
+                    }
+            except ControlError:
+                if backend == "viegem":
+                    raise
+            request_json(url + "/health", timeout=4)
+            return {"running": True, "ready": True, "device": default_device, "draining": False}
         except ControlError:
-            return {"running": False, "ready": False, "device": "cpu"}
+            return {"running": False, "ready": False, "device": default_device}
 
     def start(self, backend):
         url, token = self.configuration(backend)
@@ -94,7 +109,7 @@ class RemoteWorkers:
 def main():
     controller = Controller(
         Identity(), RemoteWorkers(), "/state/state.json", "tina-aws-remote-viegem",
-        grace=10, revision="aws-v3",
+        grace=10, revision="aws-v4",
     )
     key = hmac.new(SECRET.encode(), b"tina-asr-control:v1", "sha256").hexdigest()
     base_handler = handler(controller, key)
@@ -102,7 +117,7 @@ def main():
     class BoundedHandler(base_handler):
         timeout = 10
 
-    server = ThreadingHTTPServer(("0.0.0.0", 18007), BoundedHandler)
+    server = ControlServer(("0.0.0.0", 18007), BoundedHandler)
     server.daemon_threads = True
     print("ASR bridge running on private Compose network only", flush=True)
     server.serve_forever()

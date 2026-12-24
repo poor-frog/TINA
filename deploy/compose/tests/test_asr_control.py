@@ -196,3 +196,33 @@ class ControlTests(unittest.TestCase):
         with patch.dict("sys.modules", {"stack": stack}), patch.object(stack, "run", return_value=SimpleNamespace(returncode=0, stdout="")), \
              patch.object(control, "request_json", side_effect=control.ControlError(503, "unavailable")):
             self.assertTrue(workers.busy())
+
+    def test_one_click_switch_starts_cuda_and_retires_unused_cpu_worker(self):
+        class MultiIdentity:
+            def __init__(self):
+                self.users = {"1": {"backend": "viegem", "enabled": True, "revision": 0}}
+            def read(self, user_id=None):
+                return {
+                    "account": copy.deepcopy(self.users.get(user_id)),
+                    "counts": {
+                        name: sum(u["enabled"] and u["backend"] == name for u in self.users.values())
+                        for name in ("viegem", "nvidia")
+                    },
+                }
+            def update(self, uid, backend, enabled, revision):
+                self.users[uid] = {"backend": backend, "enabled": enabled, "revision": revision + 1}
+
+        class MultiWorkers(Workers):
+            def __init__(self):
+                self.running = {"viegem": True, "nvidia": False}
+                self.calls = []; self.busy_now = False; self.fail_start = False; self.can_drain = True
+
+        with tempfile.TemporaryDirectory() as directory:
+            ident, workers = MultiIdentity(), MultiWorkers()
+            ctrl = control.Controller(ident, workers, Path(directory) / "state.json", "fixture", grace=0)
+            after = ctrl.select("1", "nvidia", True, 0)
+            self.assertEqual(after["account"]["backend"], "nvidia")
+            self.assertTrue(workers.running["nvidia"])
+            self.assertFalse(workers.running["viegem"])
+            self.assertIn(("start", "nvidia"), workers.calls)
+            self.assertIn(("stop", "viegem"), workers.calls)

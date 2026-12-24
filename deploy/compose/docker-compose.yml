@@ -249,6 +249,10 @@ services:
       # Decrypted at startup by stack.py; never copied into platform_settings.
       - TINA_VIEGEM_TOKEN=${TINA_VIEGEM_TOKEN:-}
       - TINA_VIEGEM_URL=${TINA_VIEGEM_URL:-}
+      - TINA_NVIDIA_URL=${TINA_NVIDIA_URL:-}
+      - TINA_NVIDIA_TOKEN=${TINA_NVIDIA_TOKEN:-}
+      - TINA_APPLE_URL=${TINA_APPLE_URL:-}
+      - TINA_APPLE_TOKEN=${TINA_APPLE_TOKEN:-}
       - LOG_LEVEL=${LOG_LEVEL:-info}
       # ── the publish edge (config.v1 class `publish-edge`) ──────────────────────────────────
       # Identity hands `onboarding.completed` to flows here. Same variable, same default-empty
@@ -681,6 +685,48 @@ services:
     depends_on:
       viegem-models:
         condition: service_completed_successfully
+    init: true
+    restart: unless-stopped
+    networks: [tina]
+
+  viegem-cuda:
+    profiles: ["viegem-cuda"]
+    build:
+      context: ../..
+      dockerfile: deploy/transcription/viegem/Dockerfile
+      args:
+        TORCH_VARIANT: cu130
+    image: tina/v012-viegem-cuda:${IMAGE_TAG:-dev}
+    environment:
+      - TINA_VIEGEM_HOST=0.0.0.0
+      - TINA_VIEGEM_PORT=8000
+      - TINA_VIEGEM_DEVICE=cuda
+      - TINA_VIEGEM_NAME_BIAS=${TINA_VIEGEM_NAME_BIAS:-0}
+      - TINA_VIEGEM_CUSTOM_WEIGHT=${TINA_VIEGEM_CUSTOM_WEIGHT:-1.0}
+      - TINA_VIEGEM_CUSTOM_WORDS_FILE=${TINA_VIEGEM_CUSTOM_WORDS_FILE:-}
+      - TINA_VIEGEM_DRAIN_KEY=${TINA_NVIDIA_DRAIN_KEY:-${TINA_VIEGEM_DRAIN_KEY:-}}
+      - TINA_VIEGEM_MODEL_DIR=/app/models/viegem-fsmn
+      - TINA_VIEGEM_TOKEN=${TINA_NVIDIA_TOKEN:-${TINA_VIEGEM_TOKEN:-}}
+      - HF_HUB_OFFLINE=1
+      - TRANSFORMERS_OFFLINE=1
+      - TOKENIZERS_PARALLELISM=false
+    ports:
+      - "127.0.0.1:${VIEGEM_CUDA_HOST_PORT:-18006}:8000"
+    volumes:
+      - ../transcription/models/viegem-fsmn:/app/models/viegem-fsmn:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
     init: true
     restart: unless-stopped
     networks: [tina]
