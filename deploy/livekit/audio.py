@@ -329,16 +329,48 @@ def build_audio_router(http,core):
     from vad_shadow import add_vad_route
     add_vad_route(router,authorize,native)
 
+    def _backend_base(url:str)->str:
+        return url.rstrip('/').removesuffix('/audio/transcriptions').removesuffix('/v1')
+
     @router.get('/audio/{mid}/{session}/health')
     async def health(mid:int,session:str,authorization:str=Header(default='')):
         target,_=await authorize(mid,session,_bearer_token(authorization))
-        base=target['url'].rstrip('/').removesuffix('/audio/transcriptions').removesuffix('/v1')
+        base=_backend_base(target['url'])
         headers={'Authorization':'Bearer '+target['token']} if target['token'] else {}
         try:
             response=await http.get(base+'/health',headers=headers,timeout=5)
             if response.status_code!=200:raise HTTPException(503,'ASR backend unavailable')
         except httpx.HTTPError:raise HTTPException(503,'ASR backend unavailable') from None
         return {'ready':True,'stt_runtime':'livekit-agents'}
+
+    @router.post('/audio/{mid}/{session}/warmup')
+    async def warmup(mid:int,session:str,authorization:str=Header(default='')):
+        """Authorized, content-free pre-call warmup proxy for STT backends supporting POST /warmup."""
+        target,_=await authorize(mid,session,_bearer_token(authorization))
+        base=_backend_base(target['url'])
+        headers={'Authorization':'Bearer '+target['token']} if target['token'] else {}
+        try:
+            response=await http.post(base+'/warmup',headers=headers,timeout=25.0)
+        except httpx.HTTPError:
+            raise HTTPException(503,'ASR warmup unavailable') from None
+        if response.status_code in (404,405):
+            return {'status':'unsupported'}
+        if response.status_code==429:
+            raise HTTPException(429,'ASR warmup busy')
+        if response.status_code!=200:
+            raise HTTPException(503,'ASR warmup unavailable')
+        try:
+            body=response.json()
+        except ValueError:
+            body=None
+        if isinstance(body,dict) and body.get('status')=='unsupported':
+            return {'status':'unsupported'}
+        out:dict[str,str|float]={'status':'warm'}
+        if isinstance(body,dict):
+            warmup_ms=body.get('warmup_ms')
+            if type(warmup_ms) in (int,float) and math.isfinite(warmup_ms) and warmup_ms>=0:
+                out['warmup_ms']=round(float(warmup_ms),3)
+        return out
 
     @router.post('/audio/{mid}/{session}/v1/audio/transcriptions')
     async def transcribe(mid:int,session:str,request:Request,authorization:str=Header(default='')):

@@ -852,3 +852,81 @@ def test_continuous_stt_offloads_large_sha256_and_queues_brief_slot_contention(m
             assert by_id['queued-hi']['type'] == 'draft' and by_id['queued-hi']['result']['text'] == 'done-queued-hi'
             assert offloaded == [len(full_pcm)]
 
+
+async def test_warmup_proxy_authorizes_strips_suffix_and_sanitizes_response(bridge):
+    client, state, calls = bridge
+    # Reject missing, non-Bearer, tampered, cross-session, and revoked sessions before hitting ASR.
+    assert (await client.post('/audio/1/session-a/warmup')).status_code == 403
+    assert (await client.post('/audio/1/session-a/warmup', headers={'Authorization': token()})).status_code == 403
+    for bad in (token() + 'x', token(session='other'), token(meeting=2)):
+        assert (await client.post('/audio/1/session-a/warmup', headers={'Authorization': 'Bearer ' + bad})).status_code == 403
+    state['current'] = False
+    assert (await client.post('/audio/1/session-a/warmup', headers={'Authorization': 'Bearer ' + token()})).status_code == 409
+    assert not any(r.url.host == 'asr' for r in calls)
+    state['current'] = True
+
+    # Strips /v1/audio/transcriptions, forwards Bearer token, returns only safe allowlisted fields.
+    state['backend_status'] = 200
+    state['backend_json'] = {'status': 'warm', 'warmup_ms': 85.4329, 'secret': 'synthetic-asr-secret'}
+    cap_v1 = token(url='http://asr/v1/audio/transcriptions/')
+    res = await client.post('/audio/1/session-a/warmup', headers={'Authorization': 'Bearer ' + cap_v1})
+    assert res.status_code == 200
+    assert res.json() == {'status': 'warm', 'warmup_ms': 85.433}
+    assert 'synthetic-asr-secret' not in res.text
+    asr_calls = [r for r in calls if r.url.host == 'asr']
+    assert len(asr_calls) == 1
+    assert asr_calls[0].method == 'POST' and asr_calls[0].url.path == '/warmup'
+    assert asr_calls[0].headers['authorization'] == 'Bearer synthetic-asr-secret'
+
+    # Drops invalid warmup_ms values (bool, negative, string) and handles /v1 suffix.
+    cap_only_v1 = token(url='http://asr/v1')
+    for bad_ms in (True, -1.0, '85'):
+        state['backend_json'] = {'status': 'warm', 'warmup_ms': bad_ms}
+        r_bad = await client.post('/audio/1/session-a/warmup', headers={'Authorization': 'Bearer ' + cap_only_v1})
+        assert r_bad.status_code == 200 and r_bad.json() == {'status': 'warm'}
+    assert calls[-1].url.path == '/warmup'
+
+    # Backend 200 {"status": "unsupported"}, 404, and 405 map cleanly to 200 {"status": "unsupported"}.
+    state['backend_json'] = {'status': 'unsupported'}
+    r_unsup = await client.post('/audio/1/session-a/warmup', headers={'Authorization': 'Bearer ' + token()})
+    assert r_unsup.status_code == 200 and r_unsup.json() == {'status': 'unsupported'}
+    for code in (404, 405):
+        state['backend_status'] = code
+        state['backend_json'] = {'detail': 'missing synthetic-asr-secret'}
+        r_miss = await client.post('/audio/1/session-a/warmup', headers={'Authorization': 'Bearer ' + token()})
+        assert r_miss.status_code == 200 and r_miss.json() == {'status': 'unsupported'}
+
+    # 429 preserves backpressure; 401/500 map to 503 without leaking upstream body.
+    state['backend_status'] = 429
+    state['backend_json'] = {'detail': 'queue full synthetic-asr-secret'}
+    r_429 = await client.post('/audio/1/session-a/warmup', headers={'Authorization': 'Bearer ' + token()})
+    assert r_429.status_code == 429 and 'synthetic-asr-secret' not in r_429.text
+    for err_code in (401, 500, 503):
+        state['backend_status'] = err_code
+        state['backend_json'] = {'detail': 'boom synthetic-asr-secret'}
+        r_err = await client.post('/audio/1/session-a/warmup', headers={'Authorization': 'Bearer ' + token()})
+        assert r_err.status_code == 503 and 'synthetic-asr-secret' not in r_err.text
+
+
+async def test_warmup_proxy_handles_non_json_and_transport_error(monkeypatch):
+    monkeypatch.setenv('LIVEKIT_API_SECRET', 'synthetic-livekit-secret')
+    mode = {'kind': 'text'}
+
+    async def upstream(request):
+        if request.url.host == 'core':
+            return httpx.Response(200, json={'current': True})
+        if mode['kind'] == 'error':
+            raise httpx.ConnectError('refused synthetic-asr-secret')
+        return httpx.Response(200, text='ok')
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as upstream_client:
+        app = FastAPI()
+        app.include_router(build_audio_router(upstream_client, 'http://core'))
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://bridge') as client:
+            r_text = await client.post('/audio/1/session-a/warmup', headers={'Authorization': 'Bearer ' + token()})
+            assert r_text.status_code == 200 and r_text.json() == {'status': 'warm'}
+            mode['kind'] = 'error'
+            r_err = await client.post('/audio/1/session-a/warmup', headers={'Authorization': 'Bearer ' + token()})
+            assert r_err.status_code == 503 and 'synthetic-asr-secret' not in r_err.text
+
+
