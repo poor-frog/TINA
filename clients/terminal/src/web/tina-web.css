@@ -1988,6 +1988,48 @@
   margin-left: auto;
 }
 
+.tina-web-view-toggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 10px;
+  border: 1px solid var(--tw-line);
+  background: var(--tw-card);
+  gap: 2px;
+  flex: none;
+}
+
+.tina-web-view-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--tw-text-3);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 560;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.tina-web-view-toggle-btn:hover {
+  color: var(--tw-text);
+}
+
+.tina-web-view-toggle-btn.active {
+  background: var(--tw-raised);
+  color: var(--tw-text);
+}
+
+.tina-web-view-toggle-btn:focus-visible {
+  outline: 2px solid var(--tw-teal);
+  outline-offset: 1px;
+}
+
 .tina-web-search-box {
   position: relative;
   display: flex;

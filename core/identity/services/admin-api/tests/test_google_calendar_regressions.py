@@ -106,3 +106,70 @@ def test_google_sync_receives_the_selected_calendars_timezone():
     data=google_data();data['google_calendar_accounts'][0]['calendars'][0]['time_zone']='Asia/Ho_Chi_Minh'
     config=internal_connections(data,1)[0]
     assert config['google_time_zone']=='Asia/Ho_Chi_Minh'
+
+
+def test_google_account_link_auto_adds_non_holiday_calendars_and_respects_tombstones(calendar_client, monkeypatch):
+    client, user = calendar_client
+    monkeypatch.setenv("INTERNAL_API_SECRET", "calendar-review-test-secret-" * 3)
+    refresh_token = "synthetic-calendar-refresh-token"
+    first = client.post("/user/calendars", json={"google_account": {
+        "provider_account_id": "google-subject",
+        "email": "linked@example.test",
+        "refresh_token": refresh_token,
+        "calendars": [
+            {"id": "pc1615@group.calendar.google.com", "summary": "PC1615", "primary": False},
+            {"id": "vi.vietnamese#holiday@group.v.calendar.google.com", "summary": "Ngày lễ ở Việt Nam", "primary": False},
+            {"id": "linked@example.test", "summary": "linked@example.test", "primary": True},
+        ],
+    }})
+    assert first.status_code == 201
+    body = first.json()
+    assert len(body["auto_added_calendar_ids"]) == 2
+    active = [c for c in user.data["calendar_connections"] if not c.get("deleted")]
+    # Primary is ordered first, holidays are skipped, and auto_join stays False for safety.
+    assert [c["google_calendar_id"] for c in active] == [
+        "linked@example.test",
+        "pc1615@group.calendar.google.com",
+    ]
+    assert all(c["auto_join"] is False and c["enabled"] is True for c in active)
+
+    # Explicitly disconnecting PC1615 creates a tombstone; reauthorizing must NOT resurrect it.
+    pc_id = active[1]["id"]
+    assert client.delete(f"/user/calendars/{pc_id}").status_code == 204
+    second = client.post("/user/calendars", json={"google_account": {
+        "provider_account_id": "google-subject",
+        "email": "linked@example.test",
+        "refresh_token": refresh_token,
+        "calendars": [
+            {"id": "pc1615@group.calendar.google.com", "summary": "PC1615", "primary": False},
+            {"id": "vi.vietnamese#holiday@group.v.calendar.google.com", "summary": "Ngày lễ ở Việt Nam", "primary": False},
+            {"id": "linked@example.test", "summary": "linked@example.test", "primary": True},
+            {"id": "new-team@group.calendar.google.com", "summary": "New Team", "primary": False},
+        ],
+    }})
+    assert second.status_code == 201
+    assert len(second.json()["auto_added_calendar_ids"]) == 1
+    active_after = [c["google_calendar_id"] for c in user.data["calendar_connections"] if not c.get("deleted")]
+    assert active_after == ["linked@example.test", "new-team@group.calendar.google.com"]
+
+
+def test_google_account_link_auto_add_stops_at_max_calendars(calendar_client, monkeypatch):
+    client, user = calendar_client
+    monkeypatch.setenv("INTERNAL_API_SECRET", "calendar-review-test-secret-" * 3)
+    user.data = {"calendar_connections": [
+        {"id": f"ics-{i}", "name": f"ICS {i}", "ics_url": ICS} for i in range(9)
+    ]}
+    response = client.post("/user/calendars", json={"google_account": {
+        "provider_account_id": "google-cap-subject",
+        "email": "cap@example.test",
+        "refresh_token": "synthetic-calendar-refresh-token",
+        "calendars": [
+            {"id": "secondary@group.calendar.google.com", "summary": "Secondary", "primary": False},
+            {"id": "cap@example.test", "summary": "Primary", "primary": True},
+        ],
+    }})
+    assert response.status_code == 201
+    assert len(response.json()["auto_added_calendar_ids"]) == 1
+    active = [c for c in user.data["calendar_connections"] if not c.get("deleted")]
+    assert len(active) == 10
+    assert active[-1]["google_calendar_id"] == "cap@example.test"

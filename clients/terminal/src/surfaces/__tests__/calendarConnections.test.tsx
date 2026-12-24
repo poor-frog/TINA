@@ -291,3 +291,142 @@ describe("disconnect", () => {
     expect(screen.getByText("Work")).toBeTruthy();
   });
 });
+
+describe("Google Calendar collapsed unadded list", () => {
+  it("hides already-connected calendars and collapses skipped holiday calendars behind 'Other calendars'", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const u = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (u === "/api/user/calendars" && method === "GET") {
+        return Response.json({
+          calendars: [
+            {
+              id: "g-primary",
+              provider: "google",
+              name: "owner@example.test",
+              google_account_id: "acc-1",
+              google_calendar_id: "owner@example.test",
+              google_account_email: "owner@example.test",
+              ics_url_set: false,
+              ics_url_masked: null,
+              auto_join: false,
+              bot_name: "TINA",
+              enabled: true,
+            },
+          ],
+          google_accounts: [
+            {
+              id: "acc-1",
+              email: "owner@example.test",
+              calendars: [
+                { id: "owner@example.test", summary: "owner@example.test", primary: true, connected: true },
+                { id: "vi.vietnamese#holiday@group.v.calendar.google.com", summary: "Ngày lễ ở Việt Nam", primary: false, connected: false },
+              ],
+            },
+          ],
+        });
+      }
+      return Response.json({});
+    }));
+
+    render(<CalendarConnectionsPanel />);
+    await waitFor(() => expect(screen.getByText("Connected calendars")).toBeTruthy());
+    // Already-connected primary calendar is NOT repeated with "Added to TINA"; holiday sits collapsed
+    expect(screen.queryByText("Added to TINA")).toBeNull();
+    expect(screen.queryByText("Ngày lễ ở Việt Nam")).toBeNull();
+    const toggle = await screen.findByRole("button", { name: "Other calendars (1)" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("Ngày lễ ở Việt Nam")).toBeTruthy();
+    expect(screen.getByText("Holiday")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add to TINA" })).toBeTruthy();
+  });
+
+  it("shows the user's Google avatar and offers 1-click add of non-holiday calendars when an account is linked with zero active calendars", async () => {
+    const created: Array<{ google_calendar_id: string; auto_join: boolean }> = [];
+    const synced: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const u = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (u === "/api/auth/me") {
+        return Response.json({
+          authenticated: true,
+          user: { email: "owner@example.test", name: "Owner", image: "https://lh3.googleusercontent.com/a/avatar" },
+        });
+      }
+      if (u === "/api/user/calendars" && method === "GET") {
+        return Response.json({
+          calendars: created.map((c, idx) => ({
+            id: `g-${idx + 1}`,
+            provider: "google",
+            name: c.google_calendar_id,
+            google_account_id: "acc-1",
+            google_calendar_id: c.google_calendar_id,
+            google_account_email: "owner@example.test",
+            ics_url_set: false,
+            ics_url_masked: null,
+            auto_join: c.auto_join,
+            bot_name: "TINA",
+            enabled: true,
+          })),
+          google_accounts: [
+            {
+              id: "acc-1",
+              email: "owner@example.test",
+              calendars: [
+                { id: "pc1615@group.calendar.google.com", summary: "PC1615", primary: false, connected: false },
+                { id: "vi.vietnamese#holiday@group.v.calendar.google.com", summary: "Ngày lễ ở Việt Nam", primary: false, connected: false },
+                { id: "owner@example.test", summary: "owner@example.test", primary: true, connected: false },
+              ],
+            },
+          ],
+        });
+      }
+      if (u === "/api/user/calendars" && method === "POST") {
+        const payload = JSON.parse(String(init?.body)) as { google_calendar_id: string; auto_join: boolean };
+        created.push(payload);
+        return Response.json({
+          id: `g-${created.length}`,
+          provider: "google",
+          name: payload.google_calendar_id,
+          google_account_id: "acc-1",
+          google_calendar_id: payload.google_calendar_id,
+          google_account_email: "owner@example.test",
+          ics_url_set: false,
+          ics_url_masked: null,
+          auto_join: payload.auto_join,
+          bot_name: "TINA",
+          enabled: true,
+        }, { status: 201 });
+      }
+      if (u.endsWith("/sync") && method === "POST") {
+        synced.push(u);
+        return Response.json({ last_sync: "2026-12-23T12:00:00Z", counts: { created: 1, updated: 0 } });
+      }
+      return Response.json({});
+    }));
+
+    const { container } = render(<CalendarConnectionsPanel />);
+    const avatarImg = await waitFor(() => {
+      const img = container.querySelector("img");
+      expect(img?.getAttribute("src")).toBe("https://lh3.googleusercontent.com/a/avatar");
+      return img!;
+    });
+    expect(avatarImg).toBeTruthy();
+
+    // Never show the misleading "No calendars connected yet." when Google is already linked
+    expect(screen.queryByText("No calendars connected yet.")).toBeNull();
+    expect(screen.getByText("Google account connected — add your meeting calendars")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Add meeting calendars (2)" }));
+
+    await waitFor(() => expect(created).toHaveLength(2));
+    // Primary added first, holiday skipped, auto_join stays false
+    expect(created.map((c) => c.google_calendar_id)).toEqual([
+      "owner@example.test",
+      "pc1615@group.calendar.google.com",
+    ]);
+    expect(created.every((c) => c.auto_join === false)).toBe(true);
+    expect(synced).toHaveLength(2);
+  });
+});

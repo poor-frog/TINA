@@ -47,6 +47,7 @@ interface MeetingRowDTO {
     workspace_id?: string;
     calendar_uid?: string;
     auto_join?: boolean;
+    voice_agent_enabled?: boolean;
     auto_join_error?: string;
     auto_retry?: MeetingAutoRetry;
     join_failure_summary?: string;
@@ -486,6 +487,7 @@ function toMock(d: MeetingRowDTO): MeetingMock {
     calendar_sources: (d.data?.calendar_sources ?? []).filter((source): source is { name: string } => !!source && typeof source.name === "string").map((source) => ({ name: source.name })),
     status_transition: statusTransitions,
     auto_join: d.data?.auto_join,
+    voice_agent_enabled: d.data?.voice_agent_enabled ? true : undefined,
     auto_join_error: d.data?.auto_join_error ?? undefined,
     auto_retry: d.data?.auto_retry ?? undefined,
     join_failure_summary: d.data?.join_failure_summary ?? undefined,
@@ -530,6 +532,7 @@ async function snapshot() {
       scheduledAt: item.scheduled_at,
       workspaceId: item.workspace_id,
       autoJoin: item.auto_join,
+      voiceAgentEnabled: item.voice_agent_enabled,
       autoJoinError: item.auto_join_error,
       autoRetry: item.auto_retry,
       joinFailureSummary: item.join_failure_summary,

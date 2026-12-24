@@ -229,7 +229,7 @@ export interface GoogleCalendarLinkPayload {
 export async function linkGoogleCalendarAccount(
   token: string,
   account: GoogleCalendarLinkPayload,
-): Promise<AdminResult<{ google_account: { id: string; email: string } }>> {
+): Promise<AdminResult<{ google_account: { id: string; email: string }; auto_added_calendar_ids?: string[] }>> {
   try {
     const response = await fetch(`${GATEWAY_URL}/user/calendars`, {
       method: "POST",
@@ -242,10 +242,28 @@ export async function linkGoogleCalendarAccount(
       // Do not relay an upstream response body that could echo OAuth material.
       return { ok: false, status: response.status, error: "Google Calendar account could not be saved" };
     }
-    return { ok: true, status: response.status, data: await response.json() as { google_account: { id: string; email: string } } };
+    return {
+      ok: true,
+      status: response.status,
+      data: await response.json() as { google_account: { id: string; email: string }; auto_added_calendar_ids?: string[] },
+    };
   } catch (err) {
     const e = err as Error;
     return { ok: false, status: 0, error: e.name === "TimeoutError" ? "Calendar account save timed out" : "Calendar account save is unavailable" };
+  }
+}
+
+/** Best-effort initial calendar sync right after Google OAuth auto-connects calendars. */
+export async function syncUserCalendars(token: string): Promise<void> {
+  try {
+    await fetch(`${GATEWAY_URL}/user/calendar/sync`, {
+      method: "POST",
+      headers: { "X-API-Key": token },
+      cache: "no-store",
+      signal: AbortSignal.timeout(8000),
+    });
+  } catch {
+    // Never block OAuth linking when a slow upstream calendar sync times out.
   }
 }
 

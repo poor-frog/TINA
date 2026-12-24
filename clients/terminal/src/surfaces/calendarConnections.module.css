@@ -61,13 +61,6 @@
   gap: 12px;
 }
 
-.accountCount {
-  font-size: 12px;
-  font-weight: 560;
-  color: var(--tw-text-3, var(--t3));
-  font-variant-numeric: tabular-nums;
-}
-
 /* Google accounts — flat divided rows inside the Google Calendar section (no card-in-card) */
 .accountList {
   border-top: 1px solid var(--tw-line-soft, var(--line));
@@ -103,6 +96,7 @@
   width: 32px;
   height: 32px;
   flex: none;
+  overflow: hidden;
   border-radius: 999px;
   display: grid;
   place-items: center;
@@ -112,11 +106,58 @@
   font-weight: 700;
 }
 
+.accountAvatarImg {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
 .accountEmail {
   font-size: 13.5px;
   font-weight: 620;
   color: var(--tw-text, var(--t1));
   overflow-wrap: anywhere;
+}
+
+.googleCalDisclosure {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--tw-line-soft, var(--line));
+}
+
+.googleCalToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  padding: 9px 0 6px;
+  border: 0;
+  background: transparent;
+  color: var(--tw-text-3, var(--t3));
+  font: inherit;
+  font-size: 12px;
+  font-weight: 560;
+  cursor: pointer;
+  transition: color 140ms ease;
+}
+
+.googleCalToggle:hover {
+  color: var(--tw-text, var(--t1));
+}
+
+.googleCalToggle:focus-visible {
+  outline: 2px solid var(--ux-accent, var(--accent));
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+.googleCalChevron {
+  transition: transform 160ms ease;
+}
+
+.googleCalChevronOpen {
+  transform: rotate(180deg);
 }
 
 .googleCalList {

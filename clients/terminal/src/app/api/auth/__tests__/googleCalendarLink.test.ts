@@ -4,7 +4,7 @@ import { CALENDAR_WELCOME_COOKIE, createGoogleCalendarLinkIntent, listGoogleCale
 import { GOOGLE_CALENDAR_PROVIDER, GOOGLE_CALENDAR_SCOPES } from "../../../../lib/googleCalendar";
 
 const mocks = vi.hoisted(() => ({
-  jar: new Map<string, string>(), set: vi.fn(), login: vi.fn(), save: vi.fn(), validate: vi.fn(),
+  jar: new Map<string, string>(), set: vi.fn(), login: vi.fn(), save: vi.fn(), sync: vi.fn(), validate: vi.fn(),
 }));
 vi.mock("next/headers", () => ({ cookies: async () => ({
   get: (name: string) => mocks.jar.has(name) ? { value: mocks.jar.get(name) } : undefined,
@@ -12,7 +12,7 @@ vi.mock("next/headers", () => ({ cookies: async () => ({
 }) }));
 vi.mock("../adminApi", () => ({
   AUTH_COOKIE: "tina-token", USER_INFO_COOKIE: "tina-user-info",
-  findOrCreateUserToken: mocks.login, linkGoogleCalendarAccount: mocks.save, validateAuthToken: mocks.validate,
+  findOrCreateUserToken: mocks.login, linkGoogleCalendarAccount: mocks.save, syncUserCalendars: mocks.sync, validateAuthToken: mocks.validate,
 }));
 import { authOptions } from "../[...nextauth]/authOptions";
 
@@ -33,7 +33,8 @@ beforeEach(() => {
   mocks.jar.clear();
   vi.clearAllMocks();
   mocks.validate.mockResolvedValue({ ok: true, userId: 1 });
-  mocks.save.mockResolvedValue({ ok: true });
+  mocks.save.mockResolvedValue({ ok: true, data: { google_account: { id: "acc", email: "linked@example.test" }, auto_added_calendar_ids: ["cal-1"] } });
+  mocks.sync.mockResolvedValue(undefined);
 });
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
@@ -60,6 +61,7 @@ describe("Calendar callback never falls back to TINA login", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response([{ id: "calendar", summary: "Work" }])));
     expect(await signIn()).toBe(true);
     expect(mocks.save).toHaveBeenCalledWith("existing-owner-token", expect.objectContaining({ email: "linked@example.test" }));
+    expect(mocks.sync).toHaveBeenCalledWith("existing-owner-token");
     expect(mocks.login).not.toHaveBeenCalled();
     expect(mocks.set).toHaveBeenCalledWith(CALENDAR_WELCOME_COOKIE, "extension:first-login",
       expect.objectContaining({ maxAge: 86_400, httpOnly: true }));

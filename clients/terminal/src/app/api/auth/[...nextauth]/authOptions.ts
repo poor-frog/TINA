@@ -13,7 +13,7 @@ import { type AuthOptions } from "next-auth";
 import GoogleProvider from "next-auth/providers/google";
 import AzureADProvider from "next-auth/providers/azure-ad";
 import { cookies } from "next/headers";
-import { AUTH_COOKIE, USER_INFO_COOKIE, findOrCreateUserToken, linkGoogleCalendarAccount, validateAuthToken } from "../adminApi";
+import { AUTH_COOKIE, USER_INFO_COOKIE, findOrCreateUserToken, linkGoogleCalendarAccount, syncUserCalendars, validateAuthToken } from "../adminApi";
 import { sendLoginEmail } from "../../mail/templates";
 import { googleAvatarUrl } from "../googleAvatar";
 import {
@@ -115,6 +115,9 @@ export const authOptions: AuthOptions = {
             calendars,
           });
           clearIntent();
+          if (saved.ok && (saved.data?.auto_added_calendar_ids?.length ?? 0) > 0) {
+            await syncUserCalendars(tinaToken);
+          }
           const welcome = cookieStore.get(CALENDAR_WELCOME_COOKIE)?.value;
           if (saved.ok && welcome && !welcome.startsWith(CALENDAR_WELCOME_EXTENSION_PREFIX)) {
             cookieStore.set(CALENDAR_WELCOME_COOKIE, CALENDAR_WELCOME_EXTENSION_PREFIX + welcome, {

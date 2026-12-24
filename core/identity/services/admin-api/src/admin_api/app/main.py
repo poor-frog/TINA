@@ -932,7 +932,8 @@ def create_app() -> FastAPI:
         }
 
     # --- user tier: calendar-sync self-serve (writes to user.data JSONB, like webhook) ---
-    from .calendars import (MAX_CALENDAR_CONNECTIONS, connections_from_data,
+    from .calendars import (MAX_CALENDAR_CONNECTIONS, auto_add_google_calendars,
+                            connections_from_data,
                             google_account_id, google_accounts_from_data,
                             masked_connection, new_connection, public_google_accounts,
                             store_connections, validate_bot_name, validate_ics_url)
@@ -1001,11 +1002,15 @@ def create_app() -> FastAPI:
                         and connection.get("google_calendar_id") not in available_ids):
                     connection["enabled"] = False
                     connection["deleted"] = True
+            auto_added = auto_add_google_calendars(connections, account)
             data = store_connections(data, connections)
             await _save_calendar_data(user, db, data)
             public = next(a for a in public_google_accounts(data, user.id)
                           if a["id"] == account_id)
-            return {"google_account": public}
+            return {
+                "google_account": public,
+                "auto_added_calendar_ids": [c["id"] for c in auto_added],
+            }
 
         if calendar.google_account_id is not None:
             account = next((a for a in google_accounts_from_data(data)

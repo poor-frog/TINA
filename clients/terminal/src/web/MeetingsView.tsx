@@ -5,10 +5,12 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   Briefcase,
+  CalendarDays,
   Code2,
   Compass,
   FolderKanban,
   Link2,
+  List,
   LockKeyhole,
   Megaphone,
   Mic,
@@ -23,6 +25,7 @@ import {
 } from "lucide-react";
 import { ScrollFade, useScrollFade } from "../ui-kit/ScrollFade";
 import { MeetingPlatformIcon } from "./MeetingPlatformIcon";
+import { MeetingsCalendarView } from "./MeetingsCalendarView";
 import { WebIcon } from "./Icons";
 import { LucianRadioCards } from "./lucian/LucianRadioCards";
 import { LucianSlidingTabs } from "./lucian/LucianSlidingTabs";
@@ -203,6 +206,14 @@ export function MeetingsView({
 }) {
   const [channel, setChannel] = useState<ChannelFilter>("all");
   const [phaseFilter, setPhaseFilter] = useState<PhaseFilter>("all");
+  const [viewMode, setViewMode] = useState<"list" | "calendar">(() => {
+    if (typeof window === "undefined") return "list";
+    try {
+      return window.localStorage.getItem("tina-meetings-view-mode") === "calendar" ? "calendar" : "list";
+    } catch {
+      return "list";
+    }
+  });
   const [query, setQuery] = useState("");
   const [filters, setFilters] = useState<MeetingFilterState>(EMPTY_MEETING_FILTERS);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -229,7 +240,15 @@ export function MeetingsView({
   const filterPopRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const listScrollRef = useRef<HTMLDivElement>(null);
-  const listFade = useScrollFade(listScrollRef, `${channel}:${phaseFilter}:${query}`);
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("tina-meetings-view-mode", viewMode);
+    } catch {
+      /* ignore storage errors */
+    }
+  }, [viewMode]);
+
+  const listFade = useScrollFade(listScrollRef, `${channel}:${phaseFilter}:${query}:${viewMode}`);
 
   useEffect(() => {
     let active = true;
@@ -676,6 +695,31 @@ export function MeetingsView({
                   {!query && <kbd className="tina-web-search-kbd" aria-hidden="true">/</kbd>}
                 </div>
 
+                <div className="tina-web-view-toggle" role="group" aria-label="Meetings view mode">
+                  <button
+                    type="button"
+                    className={`tina-web-view-toggle-btn ${viewMode === "list" ? "active" : ""}`}
+                    aria-pressed={viewMode === "list"}
+                    aria-label="List view"
+                    title="List view"
+                    onClick={() => setViewMode("list")}
+                  >
+                    <List size={14} strokeWidth={1.75} aria-hidden="true" />
+                    <span>List</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`tina-web-view-toggle-btn ${viewMode === "calendar" ? "active" : ""}`}
+                    aria-pressed={viewMode === "calendar"}
+                    aria-label="Calendar view"
+                    title="Calendar view"
+                    onClick={() => setViewMode("calendar")}
+                  >
+                    <CalendarDays size={14} strokeWidth={1.75} aria-hidden="true" />
+                    <span>Calendar</span>
+                  </button>
+                </div>
+
                 <div className="tina-web-filter-wrap" ref={filterPopRef}>
                   <button
                     type="button"
@@ -944,6 +988,17 @@ export function MeetingsView({
           <ScrollFade progress={listFade.progress} />
           <div className="tina-web-meeting-list" ref={listScrollRef} onScroll={listFade.syncScrollFade}>
           <div className="tina-web-meetings-inner">
+          {viewMode === "calendar" ? (
+            <MeetingsCalendarView
+              meetings={filtered}
+              onOpenMeeting={onOpenMeeting}
+              onAskMeeting={onAskMeeting}
+              onOpenCalendarSettings={() => {
+                window.location.assign("/?nav=settings&settingsWorkspace=personal&settingsSection=calendar");
+              }}
+            />
+          ) : (
+            <>
           {groups.map((group) => (
             <div key={group.key} className="tina-web-meeting-group">
               <div className={`tina-web-group-label ${group.tone}`}>
@@ -1305,6 +1360,8 @@ export function MeetingsView({
                 </button>
               )}
             </div>
+          )}
+            </>
           )}
           </div>
           </div>

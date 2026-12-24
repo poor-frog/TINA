@@ -138,6 +138,7 @@ export interface MeetingMock {
   calendar_sources?: { name: string }[];
   status_transition?: MeetingStatusTransition[];
   auto_join?: boolean;        // "scheduled means the bot joins" toggle (data.auto_join; absent = on)
+  voice_agent_enabled?: boolean; // TINA Voice Agent joined/enabled for this meeting (data.voice_agent_enabled)
   auto_join_error?: string;   // the auto-join sweep's LOUD failure (data.auto_join_error)
   auto_retry?: MeetingAutoRetry;
   join_failure_summary?: string; // safe owner-only explanation derived from typed join evidence

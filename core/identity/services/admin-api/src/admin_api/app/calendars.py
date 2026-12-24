@@ -51,6 +51,59 @@ def google_account_id(user_id: int, provider_account_id: str) -> str:
     return str(uuid5(NAMESPACE_URL, f"tina:user:{user_id}:google-calendar:{provider_account_id}"))
 
 
+def is_holiday_google_calendar(calendar: dict) -> bool:
+    """Detect Google public-holiday calendars so auto-add never wastes slots on non-meeting feeds."""
+    cal_id = str(calendar.get("id") or "").strip().lower()
+    return "#holiday@" in cal_id or cal_id.endswith("@holiday.calendar.google.com")
+
+
+def auto_add_google_calendars(connections: list[dict], account: dict) -> list[dict]:
+    """Auto-connect primary + non-holiday calendars for a linked Google account (auto_join=False).
+
+    Respects MAX_CALENDAR_CONNECTIONS and skips existing rows INCLUDING deleted tombstones so
+    reauthorizing an account never silently resurrects a calendar the user explicitly removed.
+    """
+    existing_keys = {
+        (c.get("google_account_id"), c.get("google_calendar_id"))
+        for c in connections
+        if c.get("provider") == "google"
+    }
+    active_count = sum(1 for c in connections if not c.get("deleted"))
+    calendars = account.get("calendars")
+    if not isinstance(calendars, list) or active_count >= MAX_CALENDAR_CONNECTIONS:
+        return []
+    ordered = sorted(
+        (item for item in calendars if isinstance(item, dict) and isinstance(item.get("id"), str)),
+        key=lambda item: (0 if item.get("primary") else 1),
+    )
+    added: list[dict] = []
+    for item in ordered:
+        if active_count >= MAX_CALENDAR_CONNECTIONS:
+            break
+        if is_holiday_google_calendar(item):
+            continue
+        cal_id = item["id"]
+        if (account["id"], cal_id) in existing_keys:
+            continue
+        name = (str(item.get("summary") or cal_id)).strip()[:100] or "Google Calendar"
+        created = {
+            "id": str(uuid4()),
+            "provider": "google",
+            "name": name,
+            "google_account_id": account["id"],
+            "google_calendar_id": cal_id,
+            "google_account_email": account["email"],
+            "auto_join": False,
+            "bot_name": validate_bot_name("TINA"),
+            "enabled": True,
+        }
+        connections.append(created)
+        existing_keys.add((account["id"], cal_id))
+        added.append(created)
+        active_count += 1
+    return added
+
+
 def connections_from_data(data: dict, user_id: int, *, include_deleted: bool = False) -> list[dict]:
     raw = data.get("calendar_connections")
     if isinstance(raw, list):

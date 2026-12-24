@@ -20,6 +20,7 @@
  *  name, enabled, a replaced feed). A rename alone changes nothing downstream, so it skips the sync.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ChevronDown } from "lucide-react";
 import { Icon } from "../ui-kit";
 import { LucianEmptyState } from "../web/lucian/LucianEmptyState";
 import { LucianSwitch } from "../web/lucian/LucianFormControls";
@@ -66,6 +67,12 @@ export function feedLine(cal: CalendarConnection): string {
   if (cal.provider === "google") return `Google Calendar · ${cal.google_account_email || "connected account"}`;
   if (!cal.ics_url_set) return "No feed set";
   return cal.ics_url_masked ? `Feed set · ${cal.ics_url_masked}` : "Feed set";
+}
+
+/** Detect Google public-holiday calendars so the UI can mark them cleanly inside the collapsed disclosure. */
+export function isHolidayGoogleCalendar(calendarId: string): boolean {
+  const lowered = calendarId.trim().toLowerCase();
+  return lowered.includes("#holiday@") || lowered.endsWith("@holiday.calendar.google.com");
 }
 
 /** The consequence sentence, said BEFORE the destructive click — not after it. */
@@ -390,10 +397,14 @@ export function CalendarConnectionsPanel() {
   const [busy, setBusy] = useState<string | null>(null);   // "new" | "<id>:sync|update|delete"
   const [failedAction, setFailedAction] = useState<string | null>(null);
   const [confirmGoogleAccount, setConfirmGoogleAccount] = useState<string | null>(null);
+  const [expandedGoogleAccounts, setExpandedGoogleAccounts] = useState<Record<string, boolean>>({});
+  const [authProfile, setAuthProfile] = useState<{ email: string; image: string } | null>(null);
+  const [failedAvatars, setFailedAvatars] = useState<Record<string, boolean>>({});
   const [adding, setAdding] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [note, setNote] = useState<{ tone: "success" | "warn"; text: string } | null>(null);
   const googleLinkTimerRef = useRef<number | null>(null);
+  const batchInFlightRef = useRef(false);
 
   useEffect(() => {
     const onPageShow = () => {
@@ -430,7 +441,22 @@ export function CalendarConnectionsPanel() {
       setCals([]); setGoogleAccounts([]); setErr(presentError(e).headline);
     }
   }, []);
-  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => {
+    void refresh();
+    let alive = true;
+    fetch("/api/auth/me", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((body: { user?: { email?: string | null; image?: string | null } } | null) => {
+        if (!alive) return;
+        const email = body?.user?.email?.trim().toLowerCase();
+        const image = body?.user?.image?.trim();
+        if (email && image) setAuthProfile({ email, image });
+      })
+      .catch(() => {
+        /* ignore — avatar falls back to email initial */
+      });
+    return () => { alive = false; };
+  }, [refresh]);
 
   const calCount = cals?.length ?? 0;
   const atCap = calCount >= MAX_CALENDARS;
@@ -500,6 +526,79 @@ export function CalendarConnectionsPanel() {
     }
     finally { setBusy(null); }
   };
+
+  const addAllMeetingCalendars = async (
+    entries: Array<{ account: GoogleCalendarAccount; calendar: GoogleCalendarAccount["calendars"][number] }>,
+  ): Promise<boolean> => {
+    if (batchInFlightRef.current || busy !== null) return false;
+    const remainingSlots = Math.max(0, MAX_CALENDARS - (cals?.length ?? 0));
+    const batch = entries.slice(0, remainingSlots);
+    if (batch.length === 0) return false;
+    batchInFlightRef.current = true;
+    setBusy("google-batch"); setFailedAction(null); setErr(null); setNote(null);
+    let addedCount = 0;
+    let importedCount = 0;
+    let syncFailedCount = 0;
+    const stampOverrides: Record<string, CalendarSyncStamp> = {};
+    try {
+      for (const { account, calendar } of batch) {
+        const created = await createGoogleCalendarConnection({
+          name: calendar.summary || calendar.id,
+          google_account_id: account.id,
+          google_calendar_id: calendar.id,
+          auto_join: false,
+        });
+        addedCount += 1;
+        let stamp: CalendarSyncStamp = {};
+        try { stamp = await syncCalendar(created.id); }
+        catch (e: unknown) { stamp = { last_error: presentError(e).headline }; }
+        if (stamp.last_error) {
+          syncFailedCount += 1;
+          stampOverrides[created.id] = stamp;
+        } else {
+          importedCount += (stamp.counts?.created ?? 0) + (stamp.counts?.updated ?? 0);
+        }
+        setStamps((s) => ({ ...s, [created.id]: stamp }));
+      }
+      notifyCalendarConnectionsChanged();
+      setNote(
+        syncFailedCount > 0
+          ? { tone: "warn", text: `Added ${addedCount} calendar${addedCount === 1 ? "" : "s"}, but ${syncFailedCount} need attention.` }
+          : { tone: "success", text: `Added ${addedCount} meeting calendar${addedCount === 1 ? "" : "s"} — ${importedCount} upcoming meetings imported. Auto-join is off.` },
+      );
+      refreshMeetings();
+      await refresh(Object.keys(stampOverrides).length > 0 ? stampOverrides : undefined);
+      return true;
+    } catch (e: unknown) {
+      if (addedCount > 0) {
+        notifyCalendarConnectionsChanged();
+        refreshMeetings();
+        await refresh(Object.keys(stampOverrides).length > 0 ? stampOverrides : undefined);
+      }
+      setErr(presentError(e).headline);
+      return false;
+    } finally {
+      batchInFlightRef.current = false;
+      setBusy(null);
+    }
+  };
+
+  const pendingMeetingCalendars = googleAccounts
+    .flatMap((account) =>
+      account.calendars
+        .filter(
+          (calendar) =>
+            !isHolidayGoogleCalendar(calendar.id) &&
+            !cals?.some(
+              (cal) =>
+                cal.provider === "google" &&
+                cal.google_account_id === account.id &&
+                cal.google_calendar_id === calendar.id,
+            ),
+        )
+        .map((calendar) => ({ account, calendar })),
+    )
+    .sort((a, b) => (a.calendar.primary ? 0 : 1) - (b.calendar.primary ? 0 : 1));
 
   const disconnectGoogleAccount = async (account: GoogleCalendarAccount) => {
     setBusy(`google-account:${account.id}`); setFailedAction(null); setErr(null); setNote(null);
@@ -611,11 +710,6 @@ export function CalendarConnectionsPanel() {
               disabled={busy !== null}
               onClick={() => void connectGoogle()}
             />
-            {googleAccounts.length > 0 && (
-              <span className={styles.accountCount}>
-                {googleAccounts.length} Google account{googleAccounts.length === 1 ? "" : "s"} connected
-              </span>
-            )}
           </div>
         </div>
 
@@ -625,9 +719,30 @@ export function CalendarConnectionsPanel() {
               <div key={account.id} className={styles.accountBlock}>
                 <div className={styles.accountHeader}>
                   <div className={styles.accountIdentity}>
-                    <span className={styles.accountAvatar} aria-hidden="true">
-                      {(account.email || "G").charAt(0).toUpperCase()}
-                    </span>
+                    {(() => {
+                      const matchesAuth =
+                        Boolean(authProfile?.image) &&
+                        authProfile!.email === account.email.trim().toLowerCase() &&
+                        !failedAvatars[account.id];
+                      return (
+                        <span className={styles.accountAvatar} aria-hidden="true">
+                          {matchesAuth ? (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={authProfile!.image}
+                              alt=""
+                              referrerPolicy="no-referrer"
+                              className={styles.accountAvatarImg}
+                              onError={() =>
+                                setFailedAvatars((cur) => ({ ...cur, [account.id]: true }))
+                              }
+                            />
+                          ) : (
+                            (account.email || "G").charAt(0).toUpperCase()
+                          )}
+                        </span>
+                      );
+                    })()}
                     <span className={styles.accountEmail}>{account.email}</span>
                   </div>
                   <button
@@ -668,39 +783,64 @@ export function CalendarConnectionsPanel() {
                   />
                 )}
 
-                {account.calendars.length > 0 && (
-                  <div className={styles.googleCalList}>
-                    {account.calendars.map((calendar) => {
-                      const selected = cals?.find(
+                {(() => {
+                  const unaddedCalendars = account.calendars.filter(
+                    (calendar) =>
+                      !cals?.some(
                         (cal) =>
                           cal.provider === "google" &&
                           cal.google_account_id === account.id &&
                           cal.google_calendar_id === calendar.id,
-                      );
-                      const addingThis = busy === `google:${account.id}:${calendar.id}`;
-                      return (
-                        <div key={calendar.id} className={styles.googleCalRow}>
-                          <div className={styles.googleCalInfo}>
-                            <span className={styles.googleCalName}>{calendar.summary}</span>
-                            {calendar.primary && <span className={styles.pill}>Primary</span>}
-                          </div>
-                          {selected ? (
-                            <span className={`${styles.pill} ${styles.pillAdded}`}>Added to TINA</span>
-                          ) : (
-                            <LucianLoadingButton
-                              label="Add to TINA"
-                              busyLabel="Syncing…"
-                              busy={addingThis}
-                              failed={failedAction === `google:${account.id}:${calendar.id}`}
-                              disabled={busy !== null || atCap}
-                              onClick={() => void addGoogleCalendar(account, calendar)}
-                            />
-                          )}
+                      ),
+                  );
+                  if (unaddedCalendars.length === 0) return null;
+                  const isOpen = Boolean(expandedGoogleAccounts[account.id]);
+                  return (
+                    <div className={styles.googleCalDisclosure}>
+                      <button
+                        type="button"
+                        className={styles.googleCalToggle}
+                        aria-expanded={isOpen}
+                        onClick={() =>
+                          setExpandedGoogleAccounts((cur) => ({ ...cur, [account.id]: !cur[account.id] }))
+                        }
+                      >
+                        <span>Other calendars ({unaddedCalendars.length})</span>
+                        <ChevronDown
+                          size={13}
+                          strokeWidth={1.85}
+                          aria-hidden="true"
+                          className={`${styles.googleCalChevron} ${isOpen ? styles.googleCalChevronOpen : ""}`}
+                        />
+                      </button>
+                      {isOpen && (
+                        <div className={styles.googleCalList}>
+                          {unaddedCalendars.map((calendar) => {
+                            const addingThis = busy === `google:${account.id}:${calendar.id}`;
+                            const holiday = isHolidayGoogleCalendar(calendar.id);
+                            return (
+                              <div key={calendar.id} className={styles.googleCalRow}>
+                                <div className={styles.googleCalInfo}>
+                                  <span className={styles.googleCalName}>{calendar.summary}</span>
+                                  {calendar.primary && <span className={styles.pill}>Primary</span>}
+                                  {holiday && <span className={styles.pill}>Holiday</span>}
+                                </div>
+                                <LucianLoadingButton
+                                  label="Add to TINA"
+                                  busyLabel="Syncing…"
+                                  busy={addingThis}
+                                  failed={failedAction === `google:${account.id}:${calendar.id}`}
+                                  disabled={busy !== null || atCap}
+                                  onClick={() => void addGoogleCalendar(account, calendar)}
+                                />
+                              </div>
+                            );
+                          })}
                         </div>
-                      );
-                    })}
-                  </div>
-                )}
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             ))}
           </div>
@@ -744,16 +884,43 @@ export function CalendarConnectionsPanel() {
           </div>
         ) : cals.length === 0 ? (
           <div className={styles.stateBody}>
-            <LucianEmptyState
-              title="No calendars connected yet."
-              doneTitle="Opening Google Calendar…"
-              description="Connect Google Calendar above or add a secret ICS feed from Outlook or Apple Calendar so TINA can sync your upcoming meetings."
-              actionLabel="Connect with Google"
-              onAction={() => connectGoogle()}
-              secondaryLabel="Add secret ICS feed"
-              onSecondaryAction={() => { setAdding(true); setNote(null); }}
-              testId="calendar-empty-state"
-            />
+            {googleAccounts.length > 0 ? (
+              pendingMeetingCalendars.length > 0 ? (
+                <LucianEmptyState
+                  title="Google account connected — add your meeting calendars"
+                  doneTitle="Adding meeting calendars…"
+                  description="Add your primary and non-holiday Google calendars (auto-join stays off until you turn it on), or add a secret ICS feed."
+                  actionLabel={
+                    busy === "google-batch"
+                      ? "Adding calendars…"
+                      : `Add meeting calendars (${Math.min(pendingMeetingCalendars.length, MAX_CALENDARS)})`
+                  }
+                  onAction={() => addAllMeetingCalendars(pendingMeetingCalendars)}
+                  secondaryLabel="Add secret ICS feed"
+                  onSecondaryAction={() => { setAdding(true); setNote(null); }}
+                  testId="calendar-connected-empty-state"
+                />
+              ) : (
+                <LucianEmptyState
+                  title="No calendars active right now."
+                  description="Your Google account is connected above. Expand Other calendars to add one back, or add a secret ICS feed."
+                  actionLabel="Add secret ICS feed"
+                  onAction={() => { setAdding(true); setNote(null); }}
+                  testId="calendar-connected-empty-state"
+                />
+              )
+            ) : (
+              <LucianEmptyState
+                title="No calendars connected yet."
+                doneTitle="Opening Google Calendar…"
+                description="Connect Google Calendar above or add a secret ICS feed from Outlook or Apple Calendar so TINA can sync your upcoming meetings."
+                actionLabel="Connect with Google"
+                onAction={() => connectGoogle()}
+                secondaryLabel="Add secret ICS feed"
+                onSecondaryAction={() => { setAdding(true); setNote(null); }}
+                testId="calendar-empty-state"
+              />
+            )}
           </div>
         ) : (
           <div className={styles.calList}>
