@@ -238,7 +238,9 @@ def translate_single_phrase(
         "Use `<meeting_context>`, `<glossary>`, `<recent_context>`, `<following_context>`, and `<speaker>` (when provided) "
         "to resolve misheard names/technical terms, infer natural sentence boundaries, pronouns, and tone, and smooth out "
         "filler words or obvious ASR phonetic slips while staying strictly faithful to the speaker's meaning, names, and numbers. "
-        "Translate ONLY the text inside `<transcript>`. Do not summarize, explain, add commentary, or invent facts. "
+        "Translate ONLY the text inside `<transcript>`. Never translate, copy, include, or pull ahead words from "
+        "`<following_context>` or `<recent_context>` — use them strictly as read-only disambiguation hints. "
+        "Do not summarize, explain, add commentary, or invent facts. "
         f"Output ONLY the plain translated {language_name} text — never JSON, XML tags, markdown fences, labels, or metadata."
     )
     sections: list[str] = []
@@ -263,13 +265,13 @@ def translate_single_phrase(
                 f"- {prefix}{_neutralize_delimiter_tags(item['source'])} => {_neutralize_delimiter_tags(item['translated'])}"
             )
         sections.append("<recent_context>\n" + "\n".join(ctx_lines) + "\n</recent_context>")
-    clean_following = _sanitize_following(following)
-    if clean_following:
-        sections.append("<following_context>\n" + "\n".join(clean_following) + "\n</following_context>")
     clean_speaker = _neutralize_delimiter_tags(speaker.strip()) if isinstance(speaker, str) and speaker.strip() else ""
     if clean_speaker:
         sections.append(f"<speaker>{clean_speaker}</speaker>")
     sections.append(f"<transcript>\n{_neutralize_delimiter_tags(text)}\n</transcript>")
+    clean_following = _sanitize_following(following)
+    if clean_following:
+        sections.append("<following_context>\n" + "\n".join(clean_following) + "\n</following_context>")
     result = comp.complete(
         "\n\n".join(sections), system=system, model=model,
     )
@@ -341,6 +343,9 @@ def translate_phrase_batch(
         f"{language_name} subtitles. Use `meeting_context`, `glossary`, `recent_context`, `following_context`, "
         "`source_speakers` (where `source_speakers[i]` is the speaker of `source_transcripts[i]`), and `speaker` "
         "(when provided) to resolve misheard names/terms and keep pronouns, terminology, and tone consistent. "
+        "Translate each item in `source_transcripts` independently without pulling content across items. "
+        "Never translate, copy, include, or pull ahead words from `following_context` or `recent_context` — "
+        "use them strictly as read-only disambiguation hints. "
         "Do not summarize, explain, or invent facts. "
         f"Return ONLY a valid JSON array of {len(texts)} plain translated strings in the exact same order. "
         "Each array element must be plain translated text only — never nested JSON objects, keys, or metadata."
@@ -446,7 +451,9 @@ def clean_single_phrase(
         "Use `<meeting_context>`, `<glossary>`, `<recent_context>`, `<following_context>`, and `<speaker>` (when provided) "
         "to restore proper punctuation, capitalization, sentence boundaries, proper names, and technical terminology, and smooth out "
         "filler words or obvious ASR phonetic slips while staying strictly faithful to the speaker's exact meaning, names, and numbers. "
-        "Clean ONLY the text inside `<transcript>`. Do not summarize, omit substance, explain, add commentary, or invent facts. "
+        "Clean ONLY the text inside `<transcript>`. Never copy, include, or pull ahead words from "
+        "`<following_context>` or `<recent_context>` — use them strictly as read-only disambiguation hints. "
+        "Do not summarize, omit substance, explain, add commentary, or invent facts. "
         f"Output ONLY the cleaned plain {language_name} text — never JSON, XML tags, markdown fences, labels, or metadata."
     )
     sections: list[str] = []
@@ -471,13 +478,13 @@ def clean_single_phrase(
                 f"- {prefix}{_neutralize_delimiter_tags(item['source'])} => {_neutralize_delimiter_tags(item['translated'])}"
             )
         sections.append("<recent_context>\n" + "\n".join(ctx_lines) + "\n</recent_context>")
-    clean_following = _sanitize_following(following)
-    if clean_following:
-        sections.append("<following_context>\n" + "\n".join(clean_following) + "\n</following_context>")
     clean_speaker = _neutralize_delimiter_tags(speaker.strip()) if isinstance(speaker, str) and speaker.strip() else ""
     if clean_speaker:
         sections.append(f"<speaker>{clean_speaker}</speaker>")
     sections.append(f"<transcript>\n{_neutralize_delimiter_tags(text)}\n</transcript>")
+    clean_following = _sanitize_following(following)
+    if clean_following:
+        sections.append("<following_context>\n" + "\n".join(clean_following) + "\n</following_context>")
     result = comp.complete(
         "\n\n".join(sections), system=system, model=model,
     )
@@ -552,6 +559,9 @@ def clean_phrase_batch(
         "Use `meeting_context`, `glossary`, `recent_context`, `following_context`, "
         "`source_speakers` (where `source_speakers[i]` is the speaker of `source_transcripts[i]`), and `speaker` "
         "(when provided) to restore proper names, technical terms, punctuation, and casing faithfully. "
+        "Clean each item in `source_transcripts` independently without pulling content across items. "
+        "Never copy, include, or pull ahead words from `following_context` or `recent_context` — "
+        "use them strictly as read-only disambiguation hints. "
         "Do not summarize, explain, or invent facts. "
         f"Return ONLY a valid JSON array of {len(texts)} plain cleaned strings in the exact same order. "
         "Each array element must be plain cleaned text only — never nested JSON objects, keys, or metadata."

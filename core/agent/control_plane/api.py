@@ -1382,7 +1382,7 @@ def _direct_translate_completion(
     cleanly to the isolated worker path.
     """
     from llm.anthropic_api import AnthropicCompletion
-    from llm.errors import completion_failure_code
+    from llm.errors import completion_failure_code, http_status_code
     from llm.openai_compat import OpenAICompatCompletion
     from llm.openai_responses import OpenAIResponsesCompletion
     from shared.llm_priority_gate import PRIORITY_TRANSLATE, default_provider_gate, scope_for_url
@@ -1599,8 +1599,18 @@ def _direct_translate_completion(
             return None
         raise
     except Exception as exc:  # noqa: BLE001 — do not expose transcript or provider response text
-        logger.warning("direct live translation failed provider=%s draft=%s error=%s", provider, draft, type(exc).__name__)
         code = completion_failure_code(exc)
+        status_code = http_status_code(exc, include_cause=True)
+        cause_name = type(exc.__cause__).__name__ if exc.__cause__ is not None else "none"
+        logger.warning(
+            "direct live translation failed provider=%s draft=%s reason=%s status_code=%s error=%s cause=%s",
+            provider,
+            draft,
+            code,
+            status_code if status_code is not None else "none",
+            type(exc).__name__,
+            cause_name,
+        )
         if code == "rate_limit":
             gate.note_rate_limit(gate_scope, 3.0)
         if draft:
@@ -1625,8 +1635,17 @@ def _direct_translate_completion(
                     bedrock_comp = BedrockConverseCompletion(model=fallback_model, timeout=30.0)
                 return _run_translation_with(bedrock_comp, fallback_model)
             except Exception as fallback_exc:  # noqa: BLE001
-                logger.warning("direct live translation Bedrock fallback failed error=%s", type(fallback_exc).__name__)
-                code = completion_failure_code(fallback_exc)
+                fb_code = completion_failure_code(fallback_exc)
+                fb_status = http_status_code(fallback_exc, include_cause=True)
+                fb_cause = type(fallback_exc.__cause__).__name__ if fallback_exc.__cause__ is not None else "none"
+                logger.warning(
+                    "direct live translation Bedrock fallback failed reason=%s status_code=%s error=%s cause=%s",
+                    fb_code,
+                    fb_status if fb_status is not None else "none",
+                    type(fallback_exc).__name__,
+                    fb_cause,
+                )
+                code = fb_code
         google_res = _google_final_fallback()
         if google_res is not None:
             logger.warning(

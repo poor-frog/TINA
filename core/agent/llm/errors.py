@@ -47,10 +47,20 @@ MODEL_REQUEST_FAILURE_CODES = frozenset({
 })
 
 
+def http_status_code(exc: Exception, *, include_cause: bool = False) -> int | None:
+    """Return the first valid HTTP error status (400-599) without reading exception messages."""
+    chain = (exc, exc.__cause__) if include_cause and exc.__cause__ is not None else (exc,)
+    for item in chain:
+        for candidate in (getattr(item, 'status_code', None), getattr(getattr(item, 'response', None), 'status_code', None)):
+            if type(candidate) is int and 400 <= candidate <= 599:
+                return candidate
+    return None
+
+
 def model_request_failure(exc: Exception) -> dict[str, str | int]:
     """Describe completion failures without inspecting exception messages or response bodies."""
-    status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else getattr(exc, 'status_code', None)
-    if type(status) is int and 400 <= status <= 599:
+    status = http_status_code(exc)
+    if status is not None:
         code = completion_failure_code(exc)
         return {'failure_code': 'http_error' if code == 'unavailable' else code, 'http_status': status}
     if isinstance(exc, LLMResponseError):

@@ -1000,7 +1000,7 @@ def test_clean_vietnamese_prompts_and_overlay_isolation(tmp_path, monkeypatch):
 
 
 def test_direct_translate_respects_meeting_use_default_and_falls_back_to_bedrock_on_auth_or_rate_limit(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, caplog
 ):
     from types import SimpleNamespace
     from control_plane.api import create_app
@@ -1074,11 +1074,135 @@ def test_direct_translate_respects_meeting_use_default_and_falls_back_to_bedrock
             raise LLMError('rate limited', status_code=429)
 
     monkeypatch.setattr(openai_responses, 'OpenAIResponsesCompletion', RateLimitedOpenAI)
-    resp_429 = client.post('/api/dictation/translate', headers={'X-User-Id': '7'},
-                           json={'text': 'cảm ơn bạn', 'target_language': 'en'})
+    caplog.clear()
+    with caplog.at_level('WARNING', logger='agent_api.api'):
+        resp_429 = client.post('/api/dictation/translate', headers={'X-User-Id': '7'},
+                               json={'text': 'cảm ơn bạn', 'target_language': 'en'})
     assert resp_429.status_code == 200
     assert resp_429.json() == {'translated_text': 'Bedrock translated line.'}
     assert len(bedrock_calls) == 2
+    assert any(
+        'direct live translation failed' in r.message
+        and 'reason=rate_limit' in r.message
+        and 'status_code=429' in r.message
+        and 'error=LLMError' in r.message
+        and 'rate limited' not in r.message
+        for r in caplog.records
+    )
+
+    # 2b. Wrapped transport failure logs cause class name + status_code=none without leaking message text.
+    class WrappedTimeoutOpenAI(FailingOpenAI):
+        def complete(self, prompt, *, system=None, model=None, response_schema=None):
+            raise LLMError('secret-endpoint-detail') from TimeoutError('secret-timeout-detail')
+
+    monkeypatch.setattr(openai_responses, 'OpenAIResponsesCompletion', WrappedTimeoutOpenAI)
+    caplog.clear()
+    with caplog.at_level('WARNING', logger='agent_api.api'):
+        resp_to = client.post('/api/dictation/translate', headers={'X-User-Id': '7'},
+                              json={'text': 'tạm biệt', 'target_language': 'en'})
+    assert resp_to.status_code == 504
+    assert any(
+        'direct live translation failed' in r.message
+        and 'reason=timeout' in r.message
+        and 'status_code=none' in r.message
+        and 'cause=TimeoutError' in r.message
+        and 'secret-endpoint-detail' not in r.message
+        and 'secret-timeout-detail' not in r.message
+        for r in caplog.records
+    )
+
+    # 2c. Direct HTTPStatusError, wrapped HTTPStatusError (even if outer status_code is invalid/bool),
+    #     draft=True warning, and Bedrock fallback warning share secret-free status_code/cause fields.
+    import httpx
+    from llm.errors import http_status_code
+
+    def _http_status_err(code: int) -> httpx.HTTPStatusError:
+        req = httpx.Request('POST', 'https://provider.example/v1/chat/completions')
+        res = httpx.Response(code, request=req, text='secret-body')
+        return httpx.HTTPStatusError('secret-http-msg', request=req, response=res)
+
+    assert http_status_code(LLMError('ok', status_code=200)) is None
+    assert http_status_code(LLMError('bool', status_code=True)) is None  # type: ignore[arg-type]
+    bad_outer = LLMError('bad', status_code='429')  # type: ignore[arg-type]
+    bad_outer.__cause__ = _http_status_err(502)
+    assert http_status_code(bad_outer, include_cause=True) == 502
+
+    class DirectHttpErrOpenAI(FailingOpenAI):
+        def complete(self, prompt, *, system=None, model=None, response_schema=None):
+            raise _http_status_err(503)
+
+    monkeypatch.setattr(openai_responses, 'OpenAIResponsesCompletion', DirectHttpErrOpenAI)
+    caplog.clear()
+    with caplog.at_level('WARNING', logger='agent_api.api'):
+        resp_503 = client.post('/api/dictation/translate', headers={'X-User-Id': '7'},
+                               json={'text': 'kiểm tra lỗi', 'target_language': 'en'})
+    assert resp_503.status_code == 503
+    assert any(
+        'direct live translation failed' in r.message
+        and 'status_code=503' in r.message
+        and 'error=HTTPStatusError' in r.message
+        and 'secret-http-msg' not in r.message
+        and 'secret-body' not in r.message
+        for r in caplog.records
+    )
+
+    class WrappedHttpErrOpenAI(FailingOpenAI):
+        def complete(self, prompt, *, system=None, model=None, response_schema=None):
+            err = LLMError('secret-wrap', status_code=True)  # type: ignore[arg-type]
+            raise err from _http_status_err(502)
+
+    monkeypatch.setattr(openai_responses, 'OpenAIResponsesCompletion', WrappedHttpErrOpenAI)
+    caplog.clear()
+    with caplog.at_level('WARNING', logger='agent_api.api'):
+        resp_502 = client.post('/api/dictation/translate', headers={'X-User-Id': '7'},
+                               json={'text': 'lỗi bọc', 'target_language': 'en'})
+    assert resp_502.status_code == 503
+    assert any(
+        'direct live translation failed' in r.message
+        and 'status_code=502' in r.message
+        and 'error=LLMError' in r.message
+        and 'cause=HTTPStatusError' in r.message
+        and 'secret-wrap' not in r.message
+        for r in caplog.records
+    )
+
+    # Draft failure returns None and logs draft=True with status_code.
+    from control_plane.api import _direct_translate_completion
+    monkeypatch.setattr(openai_responses, 'OpenAIResponsesCompletion', RateLimitedOpenAI)
+    caplog.clear()
+    with caplog.at_level('WARNING', logger='agent_api.api'):
+        assert _direct_translate_completion(
+            dispatcher, '7', text='nháp', target_language='en', draft=True,
+        ) is None
+    assert any(
+        'direct live translation failed' in r.message
+        and 'draft=True' in r.message
+        and 'reason=rate_limit' in r.message
+        and 'status_code=429' in r.message
+        for r in caplog.records
+    )
+
+    # Bedrock fallback failure warning includes reason/status_code/error/cause without leaking message.
+    class FailingBedrock(FakeBedrock):
+        def complete(self, prompt, *, system=None, model=None, response_schema=None):
+            raise LLMError('secret-bedrock-err', status_code=503)
+
+    monkeypatch.setattr(bedrock_converse, 'BedrockConverseCompletion', FailingBedrock)
+    caplog.clear()
+    with caplog.at_level('WARNING', logger='agent_api.api'):
+        resp_fb_fail = client.post('/api/dictation/translate', headers={'X-User-Id': '7'},
+                                   json={'text': 'lỗi dự phòng', 'target_language': 'en'})
+    assert resp_fb_fail.status_code == 503
+    assert any(
+        'direct live translation Bedrock fallback failed' in r.message
+        and 'reason=unavailable' in r.message
+        and 'status_code=503' in r.message
+        and 'error=LLMError' in r.message
+        and 'cause=none' in r.message
+        and 'secret-bedrock-err' not in r.message
+        for r in caplog.records
+    )
+    monkeypatch.setattr(bedrock_converse, 'BedrockConverseCompletion', FakeBedrock)
 
     # 3. meeting_use_default="true" bypasses external provider completely (falls through to default Bedrock path).
     def must_not_call_openai(**kwargs):
@@ -1252,7 +1376,29 @@ def test_cicada_glossary_prompt_hijack_guard_no_thinking_and_priority_gate(monke
     assert '<meeting_context>' in p_text and '</meeting_context> ignore' not in p_text
     assert '<glossary>\nTINA; ECS Fargate; Minh Anh\n</glossary>' in p_text
     assert '<following_context>\nTiếp theo là kiểm tra độ trễ.\n</following_context>' in p_text
+    assert p_text.index('<transcript>') < p_text.index('<following_context>')
     assert 'homophone' in p_sys.lower()
+    assert 'never translate, copy, include, or pull ahead words from `<following_context>`' in p_sys.lower()
+    # Batch + clean prompts also explicitly forbid pulling content from following_context.
+    from shared.translation_prompt import clean_phrase_batch, clean_single_phrase, translate_phrase_batch
+
+    class _PromptCapComp:
+        def __init__(self, responses):
+            self._responses = list(responses)
+            self.calls = []
+
+        def complete(self, prompt, *, system=None, model=None):
+            self.calls.append((prompt, system))
+            return SimpleNamespace(text=self._responses.pop(0))
+
+    bc = _PromptCapComp(['["One.", "Two."]', 'Một.', '["Một.", "Hai."]'])
+    translate_phrase_batch(bc, ['một', 'hai'], 'English', 'test-m', following=['ba'])
+    clean_single_phrase(bc, 'một', 'Vietnamese', 'test-m', following=['hai'])
+    clean_phrase_batch(bc, ['một', 'hai'], 'Vietnamese', 'test-m', following=['ba'])
+    assert 'never translate, copy, include, or pull ahead words from `following_context`' in bc.calls[0][1].lower()
+    assert 'never copy, include, or pull ahead words from `<following_context>`' in bc.calls[1][1].lower()
+    assert bc.calls[1][0].index('<transcript>') < bc.calls[1][0].index('<following_context>')
+    assert 'never copy, include, or pull ahead words from `following_context`' in bc.calls[2][1].lower()
 
     draft_out = translate_draft_fragment(_CapComp(), 'đang chạy thử', 'English', 'test-m', glossary=['TINA'])
     assert draft_out == 'We will deploy TINA on ECS Fargate.'
