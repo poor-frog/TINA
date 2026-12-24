@@ -3,7 +3,31 @@
  *  MCP Tool Approval cards (`/api/chat/approval`), confirmed `/routine` creation, Copy/Share
  *  message actions, parsed context pills, and searchable `/api/sessions` history. */
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { ArrowUpRight, BookCheck, BookPlus, Bookmark, BookmarkCheck, CircleStop, CornerDownRight, Ellipsis, PanelRight, Paperclip, Upload } from "lucide-react";
+import {
+  ArrowUpRight,
+  BookCheck,
+  BookPlus,
+  Bookmark,
+  BookmarkCheck,
+  CalendarClock,
+  CircleStop,
+  ClipboardList,
+  Compass,
+  CornerDownRight,
+  Ellipsis,
+  FileText,
+  Globe,
+  LayoutGrid,
+  ListChecks,
+  Mail,
+  PanelRight,
+  Paperclip,
+  Scissors,
+  SlidersHorizontal,
+  Upload,
+  Users,
+  type LucideIcon,
+} from "lucide-react";
 import { OPEN_ENTITY_EVENT, dispatchOpenMeeting } from "../canvas/actions";
 import { platformApiSlug } from "../surfaces/meetingId";
 import { WebIcon } from "./Icons";
@@ -53,6 +77,8 @@ import {
   LucianSlashPopover,
   LucianSlashTriggerButton,
   compileSlashPrompt,
+  parseSessionTitle,
+  type SessionTitleKind,
   type SlashCommandDef,
 } from "./lucian/LucianSlashPicker";
 import { useChatComposerPickers } from "./lucian/useChatComposerPickers";
@@ -244,15 +270,40 @@ function sessionTimeBucket(stamp?: string | number | null): SessionTimeBucket {
   return "Older";
 }
 
-function conversationTitle(title?: string | null): string {
-  if (!title) return "Untitled conversation";
+const SESSION_KIND_META: Record<SessionTitleKind, { label: string; Icon: LucideIcon }> = {
+  recap: { label: "Meeting recap", Icon: FileText },
+  coach: { label: "Communication coaching", Icon: Compass },
+  clip: { label: "Meeting highlights", Icon: Scissors },
+  prep: { label: "Pre-meeting brief", Icon: ClipboardList },
+  draft: { label: "Follow-up draft", Icon: Mail },
+  tasks: { label: "Action items", Icon: ListChecks },
+  research: { label: "Research", Icon: Globe },
+  council: { label: "Council review", Icon: Users },
+  ui: { label: "Interactive UI", Icon: LayoutGrid },
+  widget: { label: "Mini-app widget", Icon: SlidersHorizontal },
+  routine: { label: "Routine", Icon: CalendarClock },
+};
+
+function sessionPresentation(rawTitle?: string | null): { kind: SessionTitleKind | null; title: string } {
+  if (!rawTitle) return { kind: null, title: "Untitled conversation" };
+  let cleaned = rawTitle;
   // Older servers saved a flattened prefix, sometimes with the whole question truncated.
   const prefix = /^\s*\[Context: Space "/;
-  if (!prefix.test(title)) return title;
-  const body = parsePromptContextBlocks(title).body;
-  if (body !== title) return body;
-  const question = title.match(/^\s*\[Context: Space ".*?\]\s+(.+)$/)?.[1];
-  return question && question !== "…" ? question : "Untitled conversation";
+  if (prefix.test(cleaned)) {
+    const body = parsePromptContextBlocks(cleaned).body;
+    if (body !== cleaned) {
+      cleaned = body;
+    } else {
+      const question = cleaned.match(/^\s*\[Context: Space ".*?\]\s+(.+)$/)?.[1];
+      if (!question || question === "…") return { kind: null, title: "Untitled conversation" };
+      cleaned = question;
+    }
+  }
+  return parseSessionTitle(cleaned);
+}
+
+function conversationTitle(title?: string | null): string {
+  return sessionPresentation(title).title;
 }
 
 export type AskActivityStatus = "idle" | "busy" | "approval";
@@ -2394,7 +2445,8 @@ export function AskTinaView({
 
   const renderSessionRow = (s: SessionSummary) => {
     const stamp = formatSessionStamp(s.last_active || s.created);
-    const label = conversationTitle(s.title);
+    const { kind: sessionKind, title: label } = sessionPresentation(s.title);
+    const kindMeta = sessionKind ? SESSION_KIND_META[sessionKind] : null;
     const isDeleting = Boolean(deletingSessions[s.session]);
     const isGone = isSessionHidden(s.session);
     const isBack = restoredSessionId === s.session;
@@ -2500,7 +2552,7 @@ export function AskTinaView({
               aria-current={isActiveRow ? "page" : undefined}
               tabIndex={isGone ? -1 : 0}
               disabled={isGone || isDeleting || clearingAll}
-              title={label}
+              title={stamp ? `${label} · ${stamp}` : label}
               onClick={(e) => {
                 const triggered = longPressTriggeredRef.current;
                 if (triggered) {
@@ -2529,6 +2581,16 @@ export function AskTinaView({
                 }
               }}
             >
+              {kindMeta && sessionKind && (
+                <span
+                  className="tina-web-session-kind-icon"
+                  data-kind={sessionKind}
+                  title={kindMeta.label}
+                  aria-hidden="true"
+                >
+                  <kindMeta.Icon size={12} strokeWidth={1.85} />
+                </span>
+              )}
               <span className="tina-web-session-title">
                 {highlightSearchMatch(label, sessionQuery)}
               </span>

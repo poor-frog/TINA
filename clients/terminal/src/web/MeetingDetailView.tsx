@@ -949,6 +949,7 @@ export function MeetingDetailView({
   const [memoryFacts, setMemoryFacts] = useState<MemoryFactDTO[]>([]);
   const [discussionSignals, setDiscussionSignals] = useState<DiscussionSignalSummary | null>(null);
   const [voiceReplies, setVoiceReplies] = useState<MeetingVoiceReply[]>([]);
+  const [voiceSnapshot, setVoiceSnapshot] = useState<unknown>(undefined);
   const [chatgptPlanIssue, setChatgptPlanIssue] = useState<ChatGPTPlanIssue | null>(null);
 
   // Pin the live SSE subscription across the live -> post stop transition (matching useMeeting.ts)
@@ -1096,6 +1097,7 @@ export function MeetingDetailView({
     setMemoryFacts([]);
     setDiscussionSignals(null);
     setVoiceReplies([]);
+    setVoiceSnapshot(undefined);
     setChatgptPlanIssue(null);
     setMoreMenuOpen(false);
     setFullscreenDoc(false);
@@ -1385,14 +1387,24 @@ export function MeetingDetailView({
       rerunRequested = false;
       try {
         const res = await fetch(url, { cache: "no-store", signal: controller.signal });
-        if (!res.ok) return;
-        const body = (await res.json()) as { replies?: MeetingVoiceReply[]; chatgpt_plan_issue?: ChatGPTPlanIssue | null };
-        if (!controller.signal.aborted && Array.isArray(body.replies)) {
-          const sorted = [...body.replies].sort((a, b) => (a.created_at_ms || 0) - (b.created_at_ms || 0));
-          setVoiceReplies(sorted);
-          setChatgptPlanIssue(body.chatgpt_plan_issue ?? null);
+        if (!res.ok) {
+          if (!controller.signal.aborted) setVoiceSnapshot(null);
+          return;
+        }
+        const body = (await res.json()) as {
+          replies?: MeetingVoiceReply[];
+          chatgpt_plan_issue?: ChatGPTPlanIssue | null;
+        };
+        if (!controller.signal.aborted) {
+          setVoiceSnapshot(body);
+          if (Array.isArray(body.replies)) {
+            const sorted = [...body.replies].sort((a, b) => (a.created_at_ms || 0) - (b.created_at_ms || 0));
+            setVoiceReplies(sorted);
+            setChatgptPlanIssue(body.chatgpt_plan_issue ?? null);
+          }
         }
       } catch {
+        if (!controller.signal.aborted) setVoiceSnapshot(null);
         /* voice assistant unavailable or aborted */
       } finally {
         inFlight = false;
@@ -4706,6 +4718,7 @@ export function MeetingDetailView({
               lines={allLines}
               processedNotes={durableNotes}
               voiceReplies={voiceReplies}
+              voiceSnapshot={voiceSnapshot}
               meetingStartMs={m?.start_time ? Date.parse(m.start_time) : undefined}
               isLive={isLive}
               language={language}

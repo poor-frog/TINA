@@ -12,6 +12,48 @@ from .voice_lexical import terms, lexical_rankings, weighted_rrf
 from .voice_evidence import filtered_sources, window_indices
 from .voice_tools import SEARCH_TOOLS, parse_search_query
 from .voice_numbers import numeric_facts
+from .voice_trace import _emit as _emit_voice_trace, voice_trace_id
+from uuid import UUID
+
+
+_VERIFY_SAFE_TYPE_RE = re.compile(r'^[A-Z][A-Za-z0-9_]{0,63}$')
+
+
+def _emit_verify_unavailable(exc: Exception) -> None:
+    """Emit a secret-free structured stderr event when verify_voice_reply fails."""
+    raw_id = voice_trace_id.get()
+    if not raw_id:
+        return
+    try:
+        request_id = str(UUID(str(raw_id)))
+    except (ValueError, AttributeError):
+        return
+    record: dict = {
+        'type': 'voice_verify_error',
+        'request_id': request_id,
+    }
+    err_type = type(exc).__name__
+    if _VERIFY_SAFE_TYPE_RE.match(err_type):
+        record['error_type'] = err_type
+    cause = exc.__cause__
+    if cause is not None:
+        cause_type = type(cause).__name__
+        if _VERIFY_SAFE_TYPE_RE.match(cause_type):
+            record['cause_type'] = cause_type
+    for item in ((exc, cause) if cause is not None else (exc,)):
+        for candidate in (
+            getattr(item, 'status_code', None),
+            getattr(getattr(item, 'response', None), 'status_code', None),
+        ):
+            if type(candidate) is int and 400 <= candidate <= 599:
+                record['status_code'] = candidate
+                break
+        if 'status_code' in record:
+            break
+    try:
+        _emit_voice_trace(json.dumps(record))
+    except Exception:
+        pass
 
 
 class ProviderFallbackError(Exception):
@@ -960,8 +1002,9 @@ def verify_voice_reply(raw, question, sources, review, *, repair=None, diagnosti
                 bad = [i for i in bad if type(i) is int and 0 <= i < len(answer['claims'])][:3]
             except ProviderFallbackError:
                 raise
-            except Exception:
+            except Exception as exc:
                 checks.append('unavailable')
+                _emit_verify_unavailable(exc)
                 return output({'claims': [], 'reason': 'verification_unavailable'})
         checks.append(reason)
         if attempt == 0 and repair:

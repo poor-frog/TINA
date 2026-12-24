@@ -23,6 +23,7 @@ import { LucianThinkingText } from "./lucian/LucianThinkingText";
 import { LucianToolApprovalCard } from "./lucian/LucianToolApprovalCard";
 import { LucianSelectionTooltip } from "./lucian/LucianSelectionTooltip";
 import { LucianVoiceOrb, type VoiceOrbState } from "./lucian/LucianVoiceOrb";
+import { VOICE_ACTIVITY_TTL, voiceActivity, voiceActivityStatus, type VoiceActivity } from "../lib/voiceActivity";
 import { LucianReadAloud } from "./lucian/LucianReadAloud";
 import { LucianSlidingTabs } from "./lucian/LucianSlidingTabs";
 import {
@@ -406,7 +407,6 @@ const TranscriptSegmentRow = memo(function TranscriptSegmentRow({
           )}
           {item.isDraft && (
             <span className={styles.transcriptDraftBadge} role="status" aria-label="Live draft">
-              <span className={styles.transcriptDraftDot} aria-hidden="true" />
               <span>Draft</span>
             </span>
           )}
@@ -469,6 +469,7 @@ export function MeetingSidePanel({
   lines,
   processedNotes,
   voiceReplies,
+  voiceSnapshot,
   meetingStartMs,
   isLive,
   language,
@@ -511,6 +512,7 @@ export function MeetingSidePanel({
   lines: TranscriptLine[];
   processedNotes: ProcessedNoteDTO[];
   voiceReplies: MeetingVoiceReply[];
+  voiceSnapshot?: unknown;
   meetingStartMs?: number;
   isLive: boolean;
   language: TranscriptLanguage;
@@ -2040,15 +2042,37 @@ export function MeetingSidePanel({
     ],
     [meetingsOnly, totalBadgeCount],
   );
-  const latestVoiceReply = voiceReplies[voiceReplies.length - 1];
-  const voiceOrbState: VoiceOrbState =
-    latestVoiceReply?.state === "started"
-      ? "speak"
-      : latestVoiceReply?.state === "queued"
-        ? "think"
-        : isLive
-          ? "listen"
-          : "idle";
+  const [voiceExpiryTick, setVoiceExpiryTick] = useState(0);
+  useEffect(() => {
+    if (!isLive || !voiceSnapshot || typeof voiceSnapshot !== "object") return;
+    const observed = (voiceSnapshot as { runtime?: { kws?: { observed_at_ms?: unknown } } }).runtime?.kws?.observed_at_ms;
+    const wait =
+      typeof observed === "number" && Number.isFinite(observed)
+        ? observed + VOICE_ACTIVITY_TTL - Date.now()
+        : VOICE_ACTIVITY_TTL;
+    if (wait <= 0) return;
+    const timer = window.setTimeout(() => setVoiceExpiryTick((n) => n + 1), Math.min(wait, VOICE_ACTIVITY_TTL) + 50);
+    return () => window.clearTimeout(timer);
+  }, [isLive, voiceSnapshot]);
+
+  const voicePhase: VoiceActivity = useMemo(() => {
+    void voiceExpiryTick;
+    return voiceActivity(voiceSnapshot, Date.now(), !isLive);
+  }, [voiceSnapshot, isLive, voiceExpiryTick]);
+  const voiceStatus = useMemo(() => {
+    void voiceExpiryTick;
+    return voiceActivityStatus(voiceSnapshot, Date.now(), !isLive);
+  }, [voiceSnapshot, isLive, voiceExpiryTick]);
+  const voiceOrbVisual: { orb: VoiceOrbState; tone: "active" | "think" | "error" | "muted" } =
+    voicePhase === "SPEAKING"
+      ? { orb: "speak", tone: "active" }
+      : voicePhase === "THINKING" || voicePhase === "STARTING" || voicePhase === "CHECKING"
+        ? { orb: "think", tone: "think" }
+        : voicePhase === "LISTENING" || voicePhase === "CAPTURING"
+          ? { orb: "listen", tone: "active" }
+          : voicePhase === "ERROR"
+            ? { orb: "idle", tone: "error" }
+            : { orb: "idle", tone: "muted" };
   const toggleHighlightKey = useCallback((key: string): boolean => {
     const nextVal = !highlightedKeysRef.current[key];
     setHighlightedKeys((cur) => {
@@ -2809,25 +2833,23 @@ export function MeetingSidePanel({
             </div>
 
             {(isLive || voiceReplies.length > 0) && (
-              <div className={styles.voiceOrbStrip}>
+              <div
+                className={styles.voiceOrbStrip}
+                data-phase={voicePhase}
+                data-tone={voiceOrbVisual.tone}
+                title={voiceStatus.title}
+              >
                 <LucianVoiceOrb
-                  state={voiceOrbState}
+                  state={voiceOrbVisual.orb}
                   size={46}
-                  label={
-                    voiceOrbState === "speak"
-                      ? "TINA is speaking…"
-                      : voiceOrbState === "think"
-                        ? "Preparing voice reply…"
-                        : voiceOrbState === "listen"
-                          ? "Listening for “Tina ơi”"
-                          : `Voice Agent (${voiceReplies.length} ${voiceReplies.length === 1 ? "reply" : "replies"})`
-                  }
+                  ariaLabel={`TINA · ${voiceStatus.label}`}
+                  label={`TINA · ${voiceStatus.label}`}
                   sublabel={
                     voiceReplies.length > 0
                       ? tinaOnly
-                        ? "Showing Voice Agent replies"
-                        : "Tap orb to filter voice replies"
-                      : "Say “Tina ơi” in the meeting"
+                        ? "Đang lọc câu trả lời TINA · Nhấn orb để bỏ lọc"
+                        : `${voiceReplies.length} câu trả lời · Nhấn orb để lọc`
+                      : voiceStatus.title
                   }
                   onClick={() => {
                     if (voiceReplies.length > 0) {

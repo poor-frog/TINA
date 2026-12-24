@@ -42,6 +42,7 @@ def _configured_slots() -> int:
 
 _slots = BoundedSemaphore(_configured_slots())
 _SAFE_ERROR_RE = re.compile(r"^([A-Z][A-Za-z0-9_]*(?:Error|Exception|Timeout))\b")
+_SAFE_TYPE_NAME_RE = re.compile(r"^[A-Z][A-Za-z0-9_]{0,63}$")
 _LOG_ERROR_FIELD_RE = re.compile(r"\berror=([A-Z][A-Za-z0-9_]*(?:Error|Exception|Timeout))\b")
 _LOG_REASON_FIELD_RE = re.compile(r"\breason=([a-z_]{1,32})\b")
 _LOG_STATUS_FIELD_RE = re.compile(r"\bstatus_code=([45]\d\d|none)\b")
@@ -401,8 +402,38 @@ def _log_worker_timings(stderr: str | bytes | None) -> None:
                     suffix += f' cache_read={cache_read}'
                 if type(cache_write) is int and 0 <= cache_write <= 1_000_000:
                     suffix += f' cache_write={cache_write}'
+                retries = record.get('retries')
+                if type(retries) is int and 1 <= retries <= 3:
+                    suffix += f' retries={retries}'
+                err_reason = record.get('error_reason')
+                if isinstance(err_reason, str) and err_reason in _ALLOWED_FAILURE_REASONS and err_reason != 'none':
+                    suffix += f' reason={err_reason}'
+                status_code = record.get('status_code')
+                if type(status_code) is int and 400 <= status_code <= 599:
+                    suffix += f' status_code={status_code}'
+                err_type = record.get('error_type')
+                if isinstance(err_type, str) and _SAFE_TYPE_NAME_RE.match(err_type):
+                    suffix += f' error={err_type}'
+                cause_type = record.get('cause_type')
+                if isinstance(cause_type, str) and _SAFE_TYPE_NAME_RE.match(cause_type):
+                    suffix += f' cause={cause_type}'
                 voice_trace_log.info('Voice worker request_id=%s span_id=%s stage=%s elapsed_ms=%d status=%s%s',
                                      request_id, span_id, stage, elapsed, status, suffix)
+        elif kind == 'voice_verify_error':
+            try:
+                request_id = UUID(record['request_id'])
+            except (ValueError, TypeError, KeyError, AttributeError):
+                continue
+            err_type = record.get('error_type')
+            err_s = err_type if isinstance(err_type, str) and _SAFE_TYPE_NAME_RE.match(err_type) else 'unknown'
+            cause_type = record.get('cause_type')
+            cause_s = cause_type if isinstance(cause_type, str) and _SAFE_TYPE_NAME_RE.match(cause_type) else 'none'
+            status_code = record.get('status_code')
+            status_s = str(status_code) if type(status_code) is int and 400 <= status_code <= 599 else 'none'
+            voice_trace_log.warning(
+                'Voice worker verify_error request_id=%s status_code=%s error=%s cause=%s',
+                request_id, status_s, err_s, cause_s,
+            )
         elif kind == 'voice_format_error':
             try:
                 request_id = UUID(record['request_id'])

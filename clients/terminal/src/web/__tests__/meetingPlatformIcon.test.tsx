@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 import { MeetingPlatformIcon, resolvePlatformVisual } from "../MeetingPlatformIcon";
 import { MeetingsView } from "../MeetingsView";
+import { WebGlobalSearch } from "../GlobalSearch";
 import type { MeetingMock } from "../../surfaces/meetingModel";
 
 describe("MeetingPlatformIcon", () => {
@@ -141,5 +142,50 @@ describe("MeetingPlatformIcon", () => {
     expect(byPlatform.get("teams")?.querySelector("img")?.getAttribute("src")).toBe(
       "/platform-logos/microsoft-teams.png",
     );
+  });
+
+  it("renders real platform logos for Google Meet, Zoom, Teams, Jitsi, and Discord in WebGlobalSearch", () => {
+    const now = new Date().toISOString();
+    const base: Omit<MeetingMock, "id" | "platform" | "title"> = {
+      native_id: "room-1",
+      when: "Now",
+      status: "past",
+      live_status: "completed",
+      start_time: now,
+      participants: [],
+      mentioned: [],
+      actions: [],
+      transcript: [],
+      insights: [],
+    };
+    const meetings: MeetingMock[] = [
+      { ...base, id: "1", platform: "Google Meet", title: "Meet call" },
+      { ...base, id: "2", platform: "Zoom", title: "Zoom call" },
+      { ...base, id: "3", platform: "Microsoft Teams", title: "Teams call" },
+      { ...base, id: "4", platform: "Jitsi", title: "Jitsi call" },
+      { ...base, id: "5", platform: "Discord", title: "Discord call" },
+    ];
+    const { container } = render(
+      <WebGlobalSearch
+        open={true}
+        meetings={meetings}
+        meetingsOnly={true}
+        canOpenTerminal={false}
+        terminalHref="/terminal"
+        onClose={vi.fn()}
+        onOpenMeeting={vi.fn()}
+        onNavigate={vi.fn()}
+        onOpenCapture={vi.fn()}
+      />,
+    );
+    const badges = Array.from(container.querySelectorAll<HTMLElement>(".u046-op .tina-web-platform-badge"));
+    expect(badges.map((b) => b.dataset.platform)).toEqual([
+      "google_meet",
+      "zoom",
+      "teams",
+      "jitsi",
+      "discord",
+    ]);
+    expect(badges.every((b) => Boolean(b.querySelector("img")))).toBe(true);
   });
 });

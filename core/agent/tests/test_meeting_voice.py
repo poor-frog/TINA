@@ -948,7 +948,7 @@ def test_worker_repairs_one_rejected_draft_with_a_shared_deadline_and_rechecks(m
     stream=SimpleNamespace(xadd=lambda _,entry:events.append(json.loads(entry['event'])),expire=lambda *_:None)
     engine._run_meeting_knowledge(stream,'synthetic',{'entrypoint':{'inline':PREFIX+json.dumps(payload)}})
     assert calls==[VOICE_SYSTEM,VERIFY_SYSTEM,VOICE_REPAIR_SYSTEM,VERIFY_SYSTEM]
-    assert timeouts[0]==25 and all(t<=10 for t in timeouts[1:])
+    assert timeouts[0]==20 and timeouts[1]<=15 and timeouts[2]<=10 and timeouts[3]<=15
     result=json.loads(events[0]['text'])
     assert result['verification']==['contradiction','approved'] and result['claims'][0]['text']=='Lan làm demo.'
 

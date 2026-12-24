@@ -6536,7 +6536,7 @@ html[data-theme="light"] .tina-web-row-menu-item:hover:not(:disabled) {
   flex: 1;
   min-width: 0;
   min-height: 36px;
-  padding: 7px 10px 7px 12px;
+  padding: 7px 10px 7px 10px;
   border-radius: 9px;
   border: none;
   background: transparent;
@@ -6544,6 +6544,48 @@ html[data-theme="light"] .tina-web-row-menu-item:hover:not(:disabled) {
   text-align: left;
   cursor: pointer;
   transition: color 140ms ease;
+}
+
+.tina-web-session-kind-icon {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  display: inline-grid;
+  place-items: center;
+  background: light-dark(rgba(15, 23, 42, 0.06), rgba(255, 255, 255, 0.065));
+  color: var(--tw-text-3);
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.tina-web-session-kind-icon[data-kind="recap"],
+.tina-web-session-kind-icon[data-kind="prep"] {
+  background: light-dark(rgba(23, 107, 91, 0.1), rgba(45, 212, 191, 0.13));
+  color: light-dark(#0f766e, #7ddbc3);
+}
+
+.tina-web-session-kind-icon[data-kind="coach"],
+.tina-web-session-kind-icon[data-kind="clip"] {
+  background: light-dark(rgba(217, 119, 6, 0.1), rgba(245, 158, 11, 0.14));
+  color: light-dark(#b45309, #fcd34d);
+}
+
+.tina-web-session-kind-icon[data-kind="research"],
+.tina-web-session-kind-icon[data-kind="council"] {
+  background: light-dark(rgba(37, 99, 235, 0.1), rgba(96, 165, 250, 0.14));
+  color: light-dark(#1d4ed8, #93c5fd);
+}
+
+.tina-web-session-kind-icon[data-kind="ui"],
+.tina-web-session-kind-icon[data-kind="widget"],
+.tina-web-session-kind-icon[data-kind="routine"] {
+  background: light-dark(rgba(124, 58, 237, 0.1), rgba(167, 139, 250, 0.14));
+  color: light-dark(#6d28d9, #c4b5fd);
+}
+
+.tina-web-session-row.active .tina-web-session-kind-icon {
+  background: color-mix(in srgb, var(--tw-teal) 24%, transparent);
+  color: light-dark(#0f4c41, var(--tw-mint-bright));
 }
 
 .tina-web-session-row:focus-visible {
@@ -6574,13 +6616,17 @@ html[data-theme="light"] .tina-web-row-menu-item:hover:not(:disabled) {
   font-weight: 560;
 }
 
+/* Keep timestamp available to screen readers and title tooltip while giving titles full row width. */
 .tina-web-session-stamp {
-  flex: none;
-  font-size: 11px;
-  font-weight: 450;
-  color: var(--tw-text-4);
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
   white-space: nowrap;
-  transition: opacity 140ms ease;
+  border: 0;
 }
 
 .tina-web-session-more-btn {
@@ -6601,14 +6647,6 @@ html[data-theme="light"] .tina-web-row-menu-item:hover:not(:disabled) {
 .tina-web-session-item.is-ctx .tina-web-session-more-btn {
   opacity: 1;
   pointer-events: auto;
-}
-
-@media (hover: hover) {
-  .tina-web-session-item:hover .tina-web-session-stamp,
-  .tina-web-session-item:focus-within .tina-web-session-stamp,
-  .tina-web-session-item.is-ctx .tina-web-session-stamp {
-    opacity: 0;
-  }
 }
 
 @media (hover: none) {
