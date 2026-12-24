@@ -176,6 +176,7 @@ export const nativeCombinedVoiceWorker: WorkerFactory = (event, failed) => nativ
 export const nativeKwsWorker: WorkerFactory = (event, failed) => nativeVoiceWorker(event, failed, process.env, 'kws');
 export const nativeTurnWorker: WorkerFactory = (event, failed) => nativeVoiceWorker(event, failed, process.env, 'turn');
 const KWS_MODELS = ['hey_tina', 'tina_oi'];
+const KWS_WAKE_THRESHOLD = 0.3;
 
 export async function voiceAsrReady(inv: Invocation, fetchImpl = globalThis.fetch): Promise<boolean> {
   if (!inv.transcriptionServiceUrl || inv.transcribeEnabled === false) return false;
@@ -443,7 +444,7 @@ export class MeetingVoice {
     if (event.status !== 'wake' || this.state !== 'LISTENING' || this.kwsStatus !== 'ready' || this.trigger.pending
         || !KWS_MODELS.includes(event.model as string)
         || !Number.isInteger(event.channel) || (event.channel as number) < 0 || (event.channel as number) >= 65536
-        || typeof event.score !== 'number' || !Number.isFinite(event.score) || event.score < .4 || event.score > 1
+        || typeof event.score !== 'number' || !Number.isFinite(event.score) || event.score < KWS_WAKE_THRESHOLD || event.score > 1
         || typeof event.source_frame_end_ms !== 'number' || !Number.isFinite(event.source_frame_end_ms)
         || event.source_frame_end_ms > Date.now() + 1000
         || Date.now() - event.source_frame_end_ms > 5000

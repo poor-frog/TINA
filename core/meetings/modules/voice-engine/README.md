@@ -25,7 +25,7 @@ metadata is not account authentication; meeting source permissions remain server
 
 The bot controller may preserve a caller while a different known ID speaks on another fresh
 channel. KWS itself still emits channel-local detections. Both `hey_tina` and `tina_oi` use a
-runtime score threshold of 0.4, also enforced by the bot controller; per-model cooldown stays 1.5s.
+runtime score threshold of 0.3, also enforced by the bot controller; per-model cooldown stays 1.5s.
 A fresh known caller can take an idle follow-up slot only, not preempt a question or playback.
 
 ## Smart Turn and Namo observations

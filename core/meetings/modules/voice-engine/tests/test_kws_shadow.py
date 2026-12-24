@@ -158,8 +158,8 @@ def test_wake_keeps_only_recent_continuous_transport_identity(monkeypatch):
     assert [e for e in events if e['status'] == 'wake'][-1]['participant'] is None
 
 
-@pytest.mark.parametrize('score,expected',[(.399,False),(.4,True),(.45,True),(.5,True)])
-def test_activation_threshold_is_point_four(monkeypatch,score,expected):
+@pytest.mark.parametrize('score,expected',[(.299,False),(.3,True),(.378,True),(.4,True),(.5,True)])
+def test_activation_threshold_is_point_three(monkeypatch,score,expected):
     engine,streams,events,_=fixture(monkeypatch)
     streams[0].score=score
     engine.feed(1,'caller',np.zeros(1280),1000,0)
