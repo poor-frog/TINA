@@ -92,6 +92,13 @@ Object.setPrototypeOf(makeDom, Object.prototype);
   check('a control label in the roster is still not a name', !isTeamsDisplayNameCandidate('mic_off'));
   check('a real participant still is', isTeamsDisplayNameCandidate('Dmitry Grankin'));
 }
+{
+  const viDom = makeDom({ panel: ['Nguyễn Minh An', 'Tắt tiếng'], panelSelector: 'aria-label="Người dự"' });
+  (globalThis as any).HTMLElement = Object;
+  const names = readTeamsRosterPanel(viDom);
+  check('Vietnamese roster panel aria-label is read and filters Vietnamese control labels',
+    names.length === 1 && names[0] === 'Nguyễn Minh An', JSON.stringify(names));
+}
 
 if (failed) { console.error(`\n❌ roster-panel: ${failed} check(s) FAILED.`); process.exit(1); }
 console.log('\n✅ roster-panel: the panel names participants the tiles cannot, a closed panel is silent rather than fatal, and it is not a bypass around the name guard.');

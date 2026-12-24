@@ -24,9 +24,9 @@
  * hand-copied twin inside `page.evaluate` would drift from its test on the first edit.
  */
 
-/** The shape this needs from a MediaStream — anything exposing audio tracks with ids. */
+/** The shape this needs from a MediaStream — anything exposing stream id and/or audio track ids. */
 export interface AudioTrackLike { id?: string }
-export interface StreamLike { getAudioTracks?: () => AudioTrackLike[] }
+export interface StreamLike { id?: string; getAudioTracks?: () => AudioTrackLike[] }
 
 /** Emitted whenever the mix is absent past the grace window and capture falls back to all tracks. */
 export interface MainAudioAbsentObservation {
@@ -91,8 +91,14 @@ export function mainAudioProvedSilent(
   return nowMs - captureStartedMs >= silenceMs;
 }
 
+const isMainAudioId = (id?: string): boolean =>
+  String(id || '').toLowerCase().startsWith('mainaudio');
+
+/** Modern Teams Web labels the server-side mix on `MediaStream.id` (e.g. `mainAudio-24`) while
+ *  `MediaStreamTrack.id` is a random WebRTC UUID; older builds prefixed the track id directly.
+ *  Check both so the mix is recognized on every Teams client without failing open to all tracks. */
 const hasMainAudio = (s: StreamLike): boolean =>
-  (s.getAudioTracks?.() || []).some((t) => String(t?.id || '').toLowerCase().startsWith('mainaudio'));
+  isMainAudioId(s?.id) || (s.getAudioTracks?.() || []).some((t) => isMainAudioId(t?.id));
 
 const trackIdsOf = (streams: StreamLike[]): string[] =>
   (streams || [])

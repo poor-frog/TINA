@@ -435,7 +435,7 @@ function MeetingCanvasBody({ meetingId, meetingRecord, onDeleteMeeting, deleting
             {!canPlayMeetingAudio && meetingRecord?.has_recording && <span className={transcriptStyles.meta}>Recording available</span>}
           </div>
           {showLatestTranscript && <button type="button" className={transcriptStyles.latest} onClick={followLatestTranscript} aria-label="Scroll to the latest transcript">Latest transcript ↓</button>}
-          {dialogMeetingId && ["google_meet", "Google Meet"].includes(meetingRecord?.platform || "") && <VoiceActivity meetingId={dialogMeetingId} ended={durableTerminal || meetingRecord?.status === "past"} onSnapshot={voiceNavigation.follow} />}
+          {dialogMeetingId && ["google_meet", "Google Meet", "teams", "Microsoft Teams"].includes(meetingRecord?.platform || "") && <VoiceActivity meetingId={dialogMeetingId} ended={durableTerminal || meetingRecord?.status === "past"} onSnapshot={voiceNavigation.follow} />}
           {voiceNavigation.message&&<span role="status" style={{fontSize:12,color:'var(--t3)'}}>{voiceNavigation.message}</span>}
           {meetingRecord && <button type="button" className={transcriptStyles.info} aria-expanded={detailsOpen} onClick={() => setDetailsOpen((open) => !open)}>
             {detailsOpen ? "Hide meeting info" : "Meeting info"}
@@ -471,8 +471,8 @@ function MeetingCanvasBody({ meetingId, meetingRecord, onDeleteMeeting, deleting
           </div>
 
         </header>
-        {dialogMeetingId && ["google_meet", "Google Meet"].includes(meetingRecord?.platform || "") && <div className={transcriptStyles.voiceRepliesDock}>
-          <MeetingVoice meetingId={dialogMeetingId} nativeId={meetingRecord?.native_id} repliesOnly />
+        {dialogMeetingId && ["google_meet", "Google Meet", "teams", "Microsoft Teams"].includes(meetingRecord?.platform || "") && <div className={transcriptStyles.voiceRepliesDock}>
+          <MeetingVoice meetingId={dialogMeetingId} nativeId={meetingRecord?.native_id} platform={meetingRecord?.platform} repliesOnly />
         </div>}
         <main className={transcriptStyles.body} ref={transcriptScrollRef} onScroll={(event) => {
           const viewport = event.currentTarget;

@@ -10,6 +10,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { wikiAnswerIdFromSearch } from "../app/meetingRoute";
 import { WebAvatar, resolveUserAvatarImage } from "./Avatar";
+import { platformApiSlug } from "../surfaces/meetingId";
 import { WebIcon } from "./Icons";
 import { TinaPetAvatar, deriveTinaPetState } from "../ui-kit/TinaPetAvatar";
 import { AgentActivitySteps } from "./AgentActivitySteps";
@@ -1490,7 +1491,7 @@ export function MeetingSidePanel({
         ? {
             kind: "meeting" as const,
             meeting_id: meeting.id,
-            platform: meeting.platform === "Google Meet" ? "google_meet" : meeting.platform.toLowerCase(),
+            platform: platformApiSlug(meeting.platform),
             native_id: meeting.native_id || meeting.id,
             status: meeting.live_status,
             title: meeting.title_custom || meeting.title,

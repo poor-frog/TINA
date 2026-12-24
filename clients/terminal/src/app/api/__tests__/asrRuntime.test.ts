@@ -64,3 +64,20 @@ it("bounds streamed request bodies before parsing them", async () => {
   const response = await POST(request);
   expect(response.status).toBe(413); expect(fetch).not.toHaveBeenCalled();
 });
+
+it("sends Connection: close and retries idempotent GET once on transient socket error without retrying POST", async () => {
+  const fetch = vi.fn()
+    .mockRejectedValueOnce(new TypeError("fetch failed"))
+    .mockResolvedValueOnce(Response.json({ account: { backend: "viegem", enabled: true, revision: 1 } }));
+  vi.stubGlobal("fetch", fetch);
+  const res = await GET(new NextRequest("http://terminal.test/api/transcription/runtime"));
+  expect(res.status).toBe(200);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(fetch.mock.calls[0][1].headers.Connection).toBe("close");
+
+  fetch.mockReset().mockRejectedValueOnce(new TypeError("fetch failed"));
+  const postRes = await POST(request({ backend: "nvidia", enabled: true, revision: 1 }));
+  expect(postRes.status).toBe(503);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ backend: "nvidia", enabled: true, revision: 1, user_id: "7" });
+});

@@ -121,7 +121,14 @@ export const TRACK_NAME_ROSTER_SETTLE_MS = envNumber('TINA_TRACK_NAME_ROSTER_SET
  */
 const PLACEHOLDER_NAMES = new Set([
   'unknown user', 'unknown', 'unknown participant', 'guest', 'guest user', 'anonymous',
-  'anonymous user', 'participant', 'unidentified', 'unbekannter benutzer', 'gast',
+  'anonymous user', 'participant', 'unidentified',
+  'người dùng không xác định', 'nguoi dung khong xac dinh',
+  'người tham gia không xác định', 'nguoi tham gia khong xac dinh',
+  'người dùng ẩn danh', 'nguoi dung an danh',
+  'người tham gia', 'nguoi tham gia',
+  'không xác định', 'khong xac dinh',
+  'khách', 'khach', 'ẩn danh', 'an danh',
+  'unbekannter benutzer', 'gast',
   'utilisateur inconnu', 'invite', 'invité', 'usuario desconocido', 'invitado',
   'utente sconosciuto', 'ospite', 'onbekende gebruiker', 'okänd användare',
   'nieznany użytkownik', 'неизвестный пользователь', 'гость', 'участник',
@@ -129,6 +136,7 @@ const PLACEHOLDER_NAMES = new Set([
 
 const IDENTITY_QUALIFIERS = new Set([
   'unverified', 'guest', 'bot', 'external', 'extern', 'invite', 'invité', 'gast', 'gość', 'гость', '外部',
+  'khách', 'chưa xác minh', 'bên ngoài', 'ẩn danh',
 ]);
 
 const stripParenthesizedIdentitySuffix = (

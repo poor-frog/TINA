@@ -1020,13 +1020,27 @@ def _authorized_meeting_focus(focus, rows, meeting_document):
     data = row.get("data") or {}
     platform = row.get("platform") or "unknown"
     native_id = row.get("native_meeting_id") or str(row_id)
-    label = "Google Meet" if platform == "google_meet" else platform
+    label = _platform_display_label(str(platform))
     return {
         "kind": "meeting", "meeting_id": row["id"], "status": row.get("status"),
         "platform": platform, "native_id": native_id,
         "title": data.get("title") or f"{label} · {native_id}",
         "scheduled_at": data.get("scheduled_at"), "workspace_id": data.get("workspace_id"),
     }, row.get("segments") or []
+
+
+_PLATFORM_LABELS = {
+    "google_meet": "Google Meet",
+    "teams": "Microsoft Teams",
+    "zoom": "Zoom",
+    "jitsi": "Jitsi Meet",
+    "discord": "Discord",
+}
+
+
+def _platform_display_label(raw: str) -> str:
+    cleaned = raw.strip()
+    return _PLATFORM_LABELS.get(cleaned.lower(), cleaned)
 
 
 _UI_STATE_VIEWS = frozenset({"home", "meetings", "meeting", "tasks", "knowledge", "ask", "routines", "settings"})
@@ -2695,7 +2709,7 @@ def create_app(
             raw_title = str(data_obj.get("title") or "").strip()
             native_id = str(row.get("native_meeting_id") or "").strip()
             platform_raw = str(row.get("platform") or "").strip()
-            platform_label = "Google Meet" if platform_raw == "google_meet" else platform_raw
+            platform_label = _platform_display_label(platform_raw)
             meeting_meta_box["title"] = (
                 raw_title
                 or (f"{platform_label} · {native_id}" if native_id and platform_label else native_id)
@@ -4330,7 +4344,7 @@ def create_app(
                     raw_title = str(data_obj.get("title") or "").strip()
                     native_id = str(row.get("native_meeting_id") or "").strip()
                     platform_raw = str(row.get("platform") or "").strip()
-                    platform_label = "Google Meet" if platform_raw == "google_meet" else platform_raw
+                    platform_label = _platform_display_label(platform_raw)
                     meeting_title = (
                         raw_title
                         or (f"{platform_label} · {native_id}" if native_id and platform_label else native_id)
@@ -4460,7 +4474,7 @@ def create_app(
         raw_title = str(data_obj.get("title") or "").strip()
         native_id = str(row.get("native_meeting_id") or "").strip()
         platform_raw = str(row.get("platform") or "").strip()
-        platform_label = "Google Meet" if platform_raw == "google_meet" else platform_raw
+        platform_label = _platform_display_label(platform_raw)
         meeting_title = (
             raw_title
             or (f"{platform_label} · {native_id}" if native_id and platform_label else native_id)

@@ -89,6 +89,7 @@ import {
 import {
   createTeamsSpeakers,
   createTeamsCaptions,
+  createTeamsChat,
 } from ${JSON.stringify(TEAMS)};
 import {
   createZoomSpeakers,
@@ -120,6 +121,7 @@ const TinaBrowserUtils = {
   // ── teams lane (voice-level "blue-square" outline → speaker hints) ──
   createTeamsSpeakers,       // capture-bridge.ts: w.TinaBrowserUtils.createTeamsSpeakers
   createTeamsCaptions,       // capture-bridge.ts: w.TinaBrowserUtils.createTeamsCaptions (live CC → diagnostics)
+  createTeamsChat,           // capture-bridge.ts: w.TinaBrowserUtils.createTeamsChat (chat panel → transcript chat)
   // ── zoom lane (active-speaker DOM watcher → 'dom-active' naming hints) ──
   createZoomSpeakers,        // capture-bridge.ts: w.TinaBrowserUtils.createZoomSpeakers
   createTrackNameResolver,   // capture-bridge.ts setupPerTrack: the pure channel↔name correlator
@@ -168,5 +170,5 @@ console.log('  - createGmeetCapture / createGmeetSpeakers / createGmeetCaptureV1
 console.log('  - GmeetChannelBinder / createPcmCaptureNode');
 console.log('  - createMixedAudioCapture / installRemoteAudioHook / selectTeamsMixStreams / createCsrcPoll');
 console.log('  - createJitsiSpeakers / createJitsiChat / sendJitsiChatMessage');
-console.log('  - createTeamsSpeakers / createTeamsCaptions / createZoomSpeakers / createTrackNameResolver');
+console.log('  - createTeamsSpeakers / createTeamsCaptions / createTeamsChat / createZoomSpeakers / createTrackNameResolver');
 console.log('  - window.performLeaveAction');

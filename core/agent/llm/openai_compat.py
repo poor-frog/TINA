@@ -52,6 +52,8 @@ def _no_thinking_hint(base_url: str, model: str) -> dict:
         if any(tok in low_model for tok in ("gpt-5", "gpt-6", "o1", "o3", "o4")):
             return {"reasoning_effort": "low"}
         return {}
+    if host.endswith("generativelanguage.googleapis.com"):
+        return {"reasoning_effort": "none"}
     return {"chat_template_kwargs": {"enable_thinking": False}}
 
 

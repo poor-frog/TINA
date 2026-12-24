@@ -9,7 +9,7 @@ vi.mock("../settingsApi", async (importOriginal) => ({
   getTranscriptionPrefs: vi.fn(), setTranscriptionPrefs: vi.fn(),
   getAsrRuntime: vi.fn(), setAsrRuntime: vi.fn(), testTranscription: vi.fn(),
 }));
-type Backend = "viegem";
+type Backend = api.ManagedAsrBackend;
 const saved = (backend: Backend = "viegem") => ({ backend, available_backends: ["viegem"] as Backend[],
   effective: { backend, label: "VieGem + LM", model: "model", source: "user" as const } });
 const state = (backend: Backend | null = "viegem", enabled = true): api.AsrRuntime => ({ instance: "fixture",

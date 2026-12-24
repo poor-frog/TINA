@@ -232,7 +232,7 @@ async function main(): Promise<void> {
   await verifyTtsStopBehavior();
   // ── 1) the bundle carries the Teams brick (the shipped regression) ──
   if (!existsSync(BUNDLE)) execSync('node build-browser-utils.mjs', { cwd: BOT_DIR, stdio: 'inherit' });
-  const bundleHasTeams = execSync(`grep -c createTeamsSpeakers ${JSON.stringify(BUNDLE)} || true`).toString().trim() !== '0';
+  const bundleHasTeams = readFileSync(BUNDLE, 'utf8').includes('createTeamsSpeakers');
   check('browser bundle exposes createTeamsSpeakers', bundleHasTeams);
 
   // ── 2) headless browser (green-or-skip where chromium is absent) ──

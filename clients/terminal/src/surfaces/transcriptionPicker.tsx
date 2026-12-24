@@ -23,7 +23,7 @@ export function TranscriptionPicker({ runtime, available, busy, target, error, u
   const [result, setResult] = useState<ConfigTestResult | null>(null);
   const [testError, setTestError] = useState("");
   const focusAfterUpdate = useRef<HTMLElement | null>(null);
-  const selected = runtime?.account.backend;
+  const selected = runtime?.account.backend === "viegem" ? "viegem" : null;
   const enabled = !!runtime?.account.enabled && !!selected;
   const updating = busy || !!runtime?.operation;
   useEffect(() => {

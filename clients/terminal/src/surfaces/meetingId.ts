@@ -8,6 +8,37 @@
 
 export type Platform = "google_meet" | "teams" | "zoom" | "jitsi" | "discord";
 
+/** Canonical UI display label for a meeting platform slug or label. */
+export function platformDisplayLabel(platform?: string | null): string {
+  const raw = (platform ?? "").trim();
+  const key = raw.toLowerCase().replace(/[\s_-]+/g, "");
+  if (key === "googlemeet" || key === "gmeet" || key === "meet") return "Google Meet";
+  if (key === "teams" || key === "msteams" || key === "microsoftteams") return "Microsoft Teams";
+  if (key === "zoom") return "Zoom";
+  if (key === "jitsi" || key === "jitsimeet") return "Jitsi Meet";
+  if (key === "discord") return "Discord";
+  return raw;
+}
+
+/** Normalize a display label ("Microsoft Teams", "Google Meet") or API slug ("teams") back to
+ *  the canonical API platform slug expected by meeting-api, bot routes, and agent-api. */
+export function platformApiSlug(platform?: string | null, fallback = "google_meet"): string {
+  const raw = (platform ?? "").trim();
+  if (!raw) return fallback;
+  const key = raw.toLowerCase().replace(/[\s_-]+/g, "");
+  if (key === "googlemeet" || key === "gmeet" || key === "meet") return "google_meet";
+  if (key === "teams" || key === "msteams" || key === "microsoftteams") return "teams";
+  if (key === "zoom") return "zoom";
+  if (key === "jitsi" || key === "jitsimeet") return "jitsi";
+  if (key === "discord") return "discord";
+  return raw.toLowerCase().replace(/\s+/g, "_");
+}
+
+/** Strip auto-generated "<Platform> · " title prefixes for compact labels. */
+export function stripPlatformTitlePrefix(title: string): string {
+  return title.replace(/^(?:Google Meet|Microsoft Teams|Teams|Zoom|Jitsi Meet|Jitsi|Discord)\s*·\s*/i, "");
+}
+
 export interface ParsedMeeting {
   platform: Platform;
   native_meeting_id: string;

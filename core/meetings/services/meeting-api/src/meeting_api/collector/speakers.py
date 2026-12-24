@@ -63,6 +63,24 @@ def _event(data, meeting, entry):
     data["transcript_outbox"] = [*(data.get("transcript_outbox") or []), event]
 
 
+_TEAMS_CSRC_KEY = re.compile(r"^csrc:(\d+)$")
+_TEAMS_CSRC_SID = re.compile(r"^csrc-(\d+):")
+
+
+def _teams_csrc_key(segment: dict) -> str | None:
+    speaker_key = segment.get("speaker_key")
+    if isinstance(speaker_key, str):
+        match = _TEAMS_CSRC_KEY.match(speaker_key.strip())
+        if match:
+            return f"csrc:{match.group(1)}"
+    sid = segment.get("segment_id")
+    if isinstance(sid, str):
+        match = _TEAMS_CSRC_SID.match(sid.strip())
+        if match:
+            return f"csrc:{match.group(1)}"
+    return None
+
+
 def observe(data: dict, meeting: dict, segments: list[dict]) -> bool:
     registry = _registry(data)
     changed = False
@@ -71,9 +89,13 @@ def observe(data: dict, meeting: dict, segments: list[dict]) -> bool:
         if not sid or segment.get("source") == "chat":
             continue
         participant = segment.get("participant_id")
-        trusted = meeting["platform"] == "google_meet" and segment.get("source") == "glow-bound" and isinstance(participant, str) and 0 < len(participant) <= 512
-        participant_key = "meet:" + participant if trusted else None
-        source_key = str(segment.get("speaker_key") or str(sid).rsplit(":", 1)[0])
+        trusted_meet = meeting["platform"] == "google_meet" and segment.get("source") == "glow-bound" and isinstance(participant, str) and 0 < len(participant) <= 512
+        teams_csrc = _teams_csrc_key(segment) if meeting.get("platform") == "teams" and segment.get("source") in (None, "merged") else None
+        trusted_teams = teams_csrc is not None
+        trusted = trusted_meet or trusted_teams
+        trusted_source = "meet_dom" if trusted_meet else "teams_csrc"
+        participant_key = "meet:" + participant if trusted_meet else None
+        source_key = teams_csrc if trusted_teams else str(segment.get("speaker_key") or str(sid).rsplit(":", 1)[0])
         binding = f'{segment.get("session_uid") or "legacy"}:{source_key}'
         speaker_id = registry["segments"].get(sid) or registry["bindings"].get(binding) or (registry["bindings"].get(participant_key) if participant_key else None)
         speaker_id = speaker_id or str(uuid5(NAMESPACE_URL, f'tina:meeting:{meeting["id"]}:{participant_key or binding}'))
@@ -81,14 +103,19 @@ def observe(data: dict, meeting: dict, segments: list[dict]) -> bool:
         candidate = raw_name if raw_name and not re.fullmatch(r"(?i)(speaker(?: [a-z0-9]+)?|unknown|ch-\d+)", raw_name) else None
         entry = registry["speakers"].get(speaker_id)
         if entry is None:
-            entry = {"speaker_id": speaker_id, "candidate_name": candidate, "participant_id": participant if trusted else None, "manual": False, "history": []}
-            _record(entry, name=candidate if trusted else None, status="observed" if trusted and candidate else "unknown", source="meet_dom" if trusted else "unattributed")
+            entry = {"speaker_id": speaker_id, "candidate_name": candidate, "participant_id": participant if trusted_meet else None, "manual": False, "history": []}
+            _record(entry, name=candidate if trusted else None, status="observed" if trusted and candidate else "unknown", source=trusted_source if trusted else "unattributed")
             registry["speakers"][speaker_id] = entry
             _event(data, meeting, entry)
             changed = True
-        elif trusted and not entry["manual"] and (entry.get("participant_id") != participant or entry.get("candidate_name") != candidate) and len(entry["history"]) < 100:
+        elif trusted_meet and not entry["manual"] and (entry.get("participant_id") != participant or entry.get("candidate_name") != candidate) and len(entry["history"]) < 100:
             entry.update(participant_id=participant, candidate_name=candidate)
             _record(entry, name=candidate, status="observed" if candidate else "unknown", source="meet_dom")
+            _event(data, meeting, entry)
+            changed = True
+        elif trusted_teams and not entry["manual"] and candidate is not None and (entry.get("name") != candidate or entry.get("candidate_name") != candidate or entry.get("status") != "observed") and len(entry["history"]) < 100:
+            entry.update(candidate_name=candidate)
+            _record(entry, name=candidate, status="observed", source="teams_csrc")
             _event(data, meeting, entry)
             changed = True
         for key in [binding, participant_key]:

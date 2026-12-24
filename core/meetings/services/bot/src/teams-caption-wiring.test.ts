@@ -240,6 +240,41 @@ check('isolation: NO caption reached pipeline.recordHint — captions are not na
   check('enable: the 0.10 guest path (More → "Captions") is taken and reported as clicked',
     result.outcome === 'clicked' && clicked.join() === 'Captions', `${JSON.stringify(result)} clicked=${clicked.join()}`);
 }
+{
+  // Vietnamese host menu shape: More → "Ngôn ngữ và giọng nói" → "Bật phụ đề trực tiếp".
+  const clicked: string[] = [];
+  let inSubmenu = false;
+  const topMenu = new El({ 'data-tid': 'menu' }, [
+    new El({ role: 'menuitem' }, [], 'Ngôn ngữ và giọng nói'),
+  ]);
+  const subMenu = new El({ 'data-tid': 'submenu' }, [
+    new El({ role: 'menuitem', 'data-tid': 'closed-captions-button' }, [], 'Bật phụ đề trực tiếp'),
+  ]);
+  for (const item of [...topMenu.kids, ...subMenu.kids]) {
+    (item as any).offsetParent = topMenu;
+    (item as any).click = () => {
+      clicked.push(item.textContent);
+      if (item.textContent.includes('Ngôn ngữ')) inSubmenu = true;
+    };
+  }
+  const savedDoc = g.document;
+  g.document = {
+    body: topMenu,
+    querySelector: (s: string) => (inSubmenu ? subMenu : topMenu).querySelector(s),
+    querySelectorAll: (s: string) => (inSubmenu ? subMenu : topMenu).querySelectorAll(s),
+  };
+  const viPage = {
+    async evaluate(fn: (arg: never) => unknown, arg?: unknown) { return fn(arg as never); },
+    locator() { return { first: () => ({ async click() { /* menu opens */ } }) }; },
+    async waitForTimeout() { /* instant */ },
+    keyboard: { async press() { /* */ } },
+  } as never;
+  const result = await runTeamsCaptionEnable(viPage, () => { /* quiet */ }, 1, 0);
+  g.document = savedDoc;
+  check('enable: Vietnamese host submenu path ("Ngôn ngữ và giọng nói" → "Bật phụ đề trực tiếp") succeeds',
+    result.outcome === 'clicked' && clicked.join(' -> ') === 'Ngôn ngữ và giọng nói -> Bật phụ đề trực tiếp',
+    `${JSON.stringify(result)} clicked=${clicked.join(' -> ')}`);
+}
 
 (g as any).setInterval = realSetInterval;
 (g as any).clearInterval = realClearInterval;

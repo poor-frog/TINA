@@ -22,22 +22,58 @@ export function canAnimatePaperPlane(): boolean {
   return typeof Element !== "undefined" && typeof Element.prototype.animate === "function";
 }
 
-export const PAPER_PLANE_FLIGHT_MS = 1400;
+export const PAPER_PLANE_FLIGHT_MS = 1100;
+
+/**
+ * Compute a smooth cubic Bézier path from the Send button origin to the detected platform pill.
+ * Sweeping slightly left of the target before banking up-right keeps the plane nose-first and
+ * right-side up when it lands on Meet, Zoom, Teams, Jitsi, or Discord.
+ */
+export function buildPaperPlanePath(
+  origin: { x: number; y: number },
+  target?: { x: number; y: number } | null,
+): string {
+  const x = Math.round(origin.x);
+  const y = Math.round(origin.y);
+  if (!target) {
+    return (
+      `M${x} ${y}` +
+      ` C${x - 30} ${y - 60} ${x - 150} ${y - 70} ${x - 150} ${y - 140}` +
+      ` C${x - 150} ${y - 205} ${x - 70} ${y - 215} ${x - 60} ${y - 165}` +
+      ` C${x - 50} ${y - 120} ${x - 125} ${y - 110} ${x - 120} ${y - 170}` +
+      ` C${x - 115} ${y - 235} ${x - 10} ${y - 280} ${x + 90} ${y - 330}`
+    );
+  }
+  const tx = Math.round(target.x);
+  const ty = Math.round(target.y);
+  const dy = ty - y;
+  const c1x = Math.round(Math.min(x - 65, tx - 35));
+  const c1y = Math.round(y + dy * 0.25);
+  const c2x = Math.round(Math.max(18, tx - 72));
+  const c2y = Math.round(ty - dy * 0.32);
+  return `M${x} ${y} C${c1x} ${c1y} ${c2x} ${c2y} ${tx} ${ty}`;
+}
 
 /**
  * Sky flight layer (#005) mounted inside the Capture modal card so the paper plane lifts off
- * from the Send TINA bot button, loops once across the modal with a dotted trail, and exits.
+ * from the Send TINA bot button and flies along a dotted arc directly into the active platform pill.
  */
 export function LucianPaperPlaneSky({
   stageRef,
   originRef,
+  targetRef,
+  targetPlatform,
   launchCount,
   aborted = false,
+  onArrive,
 }: {
   stageRef: RefObject<HTMLDivElement | null>;
   originRef: RefObject<HTMLSpanElement | null>;
+  targetRef?: RefObject<HTMLElement | null>;
+  targetPlatform?: string | null;
   launchCount: number;
   aborted?: boolean;
+  onArrive?: () => void;
 }) {
   const rawId = useId();
   const maskId = `u005-m-${rawId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
@@ -45,6 +81,11 @@ export function LucianPaperPlaneSky({
   const trailRef = useRef<SVGPathElement>(null);
   const maskPathRef = useRef<SVGPathElement>(null);
   const activeCleanupRef = useRef<(() => void) | null>(null);
+  const onArriveRef = useRef(onArrive);
+
+  useEffect(() => {
+    onArriveRef.current = onArrive;
+  }, [onArrive]);
 
   useEffect(() => {
     if (aborted && activeCleanupRef.current) {
@@ -74,12 +115,17 @@ export function LucianPaperPlaneSky({
     const x = (btnRect.left - stageRect.left + btnRect.width / 2) * k;
     const y = (btnRect.top - stageRect.top + btnRect.height / 2) * k;
 
-    const d =
-      `M${x} ${y}` +
-      ` C${x - 30} ${y - 60} ${x - 150} ${y - 70} ${x - 150} ${y - 140}` +
-      ` C${x - 150} ${y - 205} ${x - 70} ${y - 215} ${x - 60} ${y - 165}` +
-      ` C${x - 50} ${y - 120} ${x - 125} ${y - 110} ${x - 120} ${y - 170}` +
-      ` C${x - 115} ${y - 235} ${x - 10} ${y - 280} ${x + 90} ${y - 330}`;
+    const targetEl = targetRef?.current ?? null;
+    const targetRect = targetEl?.getBoundingClientRect();
+    const target =
+      targetRect && targetRect.width > 0 && targetRect.height > 0
+        ? {
+            x: (targetRect.left - stageRect.left + targetRect.width / 2) * k,
+            y: (targetRect.top - stageRect.top + targetRect.height / 2) * k,
+          }
+        : null;
+
+    const d = buildPaperPlanePath({ x, y }, target);
 
     tr.setAttribute("d", d);
     mk.setAttribute("d", d);
@@ -91,8 +137,8 @@ export function LucianPaperPlaneSky({
     fp.innerHTML = FLYING_PLANE_SVG;
     stage.appendChild(fp);
 
-    const dur = 1500;
-    const ease = "cubic-bezier(.45,0,.3,1)";
+    const dur = target ? 1150 : 1500;
+    const ease = "cubic-bezier(.42,0,.22,1)";
     const canPath =
       typeof window.CSS !== "undefined" &&
       typeof window.CSS.supports === "function" &&
@@ -103,19 +149,27 @@ export function LucianPaperPlaneSky({
       fp.style.offsetPath = `path("${d}")`;
       fp.style.offsetRotate = "auto";
       planeAnim = fp.animate(
-        [
-          { offsetDistance: "0%", transform: "scale(.75)" },
-          { offsetDistance: "35%", transform: "scale(1.25)", offset: 0.35 },
-          { offsetDistance: "100%", transform: "scale(.7)" },
-        ],
+        target
+          ? [
+              { offsetDistance: "0%", transform: "scale(.75)", opacity: 1 },
+              { offsetDistance: "42%", transform: "scale(1.18)", opacity: 1, offset: 0.42 },
+              { offsetDistance: "88%", transform: "scale(.82)", opacity: 1, offset: 0.88 },
+              { offsetDistance: "100%", transform: "scale(.45)", opacity: 0 },
+            ]
+          : [
+              { offsetDistance: "0%", transform: "scale(.75)" },
+              { offsetDistance: "35%", transform: "scale(1.25)", offset: 0.35 },
+              { offsetDistance: "100%", transform: "scale(.7)" },
+            ],
         { duration: dur, easing: ease, fill: "forwards" },
       );
     } else if (typeof fp.animate === "function") {
-      const pts = d.split(/[ MC]+/).filter(Boolean).map(Number);
+      const endX = target ? target.x : x + 90;
+      const endY = target ? target.y : y - 330;
       planeAnim = fp.animate(
         [
-          { transform: `translate(${pts[0] - 17}px,${pts[1] - 15}px)` },
-          { transform: `translate(${pts[pts.length - 2] - 17}px,${pts[pts.length - 1] - 15}px) rotate(-40deg)` },
+          { transform: `translate(${x - 17}px,${y - 15}px) scale(.75)`, opacity: 1 },
+          { transform: `translate(${endX - 17}px,${endY - 15}px) rotate(-36deg) scale(.5)`, opacity: 0 },
         ],
         { duration: dur, easing: ease, fill: "forwards" },
       );
@@ -130,12 +184,19 @@ export function LucianPaperPlaneSky({
       });
     }
 
+    const arriveTimer = target
+      ? window.setTimeout(() => {
+          onArriveRef.current?.();
+        }, Math.round(dur * 0.82))
+      : null;
+
     const cleanupTimer = window.setTimeout(() => {
       fp.remove();
       tr.style.opacity = "0";
     }, dur + 80);
 
     const stopFlight = () => {
+      if (arriveTimer !== null) window.clearTimeout(arriveTimer);
       window.clearTimeout(cleanupTimer);
       planeAnim?.cancel();
       maskAnim?.cancel();
@@ -148,10 +209,16 @@ export function LucianPaperPlaneSky({
       activeCleanupRef.current = null;
       stopFlight();
     };
-  }, [launchCount, stageRef, originRef]);
+  }, [launchCount, stageRef, originRef, targetRef]);
 
   return (
-    <svg ref={svgRef} className="u005-sky" viewBox="0 0 540 340" aria-hidden="true">
+    <svg
+      ref={svgRef}
+      className="u005-sky"
+      viewBox="0 0 540 340"
+      data-target-platform={targetPlatform ?? undefined}
+      aria-hidden="true"
+    >
       <defs>
         <mask id={maskId} maskUnits="userSpaceOnUse" x="-80" y="-120" width="760" height="620">
           <path

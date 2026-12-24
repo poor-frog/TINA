@@ -471,7 +471,7 @@ describe("Intelligent UI Stage 1 — Security hardening (DoS, Action bundling, p
     expect(onSubmitReply).not.toHaveBeenCalled();
 
     // Copy button copies clean Markdown without raw OpenUI DSL
-    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy response" }));
     await waitFor(() => expect(writeText).toHaveBeenCalled());
     const copiedStr = String(writeText.mock.calls[0]?.[0] ?? "");
     expect(copiedStr).toContain("### Brief");

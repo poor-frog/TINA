@@ -1591,6 +1591,14 @@ def create_app() -> FastAPI:
                 value["viegem_url"] = os.environ["TINA_VIEGEM_URL"]
                 if not value.get("default_backend") and not value.get("url") and value.get("viegem_token"):
                     value["default_backend"] = "viegem"
+            if os.environ.get("TINA_NVIDIA_TOKEN"):
+                value["nvidia_token"] = os.environ["TINA_NVIDIA_TOKEN"]
+            if os.environ.get("TINA_NVIDIA_URL"):
+                value["nvidia_url"] = os.environ["TINA_NVIDIA_URL"]
+            if os.environ.get("TINA_APPLE_TOKEN"):
+                value["apple_token"] = os.environ["TINA_APPLE_TOKEN"]
+            if os.environ.get("TINA_APPLE_URL"):
+                value["apple_url"] = os.environ["TINA_APPLE_URL"]
             value = _without_retired_transcription(value)
         return value
 
@@ -1756,6 +1764,10 @@ def create_app() -> FastAPI:
         _check_internal_no_dev_bypass(request)
         platform = await _platform_setting("transcription", db)
         counts = {"viegem": 0}
+        if platform.get("nvidia_url") and platform.get("nvidia_token"):
+            counts["nvidia"] = 0
+        if platform.get("apple_url") and platform.get("apple_token"):
+            counts["apple"] = 0
         account = None
         users = (await db.execute(select(
             User.id.label("user_id"),
@@ -1768,7 +1780,14 @@ def create_app() -> FastAPI:
             backend = config["backend"]
             if backend not in counts:
                 endpoint = config.get("url")
-                backend = "viegem" if endpoint and endpoint == platform.get("viegem_url") else None
+                if endpoint and endpoint == platform.get("viegem_url"):
+                    backend = "viegem"
+                elif "nvidia" in counts and endpoint and endpoint == platform.get("nvidia_url"):
+                    backend = "nvidia"
+                elif "apple" in counts and endpoint and endpoint == platform.get("apple_url"):
+                    backend = "apple"
+                else:
+                    backend = None
             enabled = prefs.get("runtime_enabled") != "false"
             if enabled and backend in counts:
                 counts[backend] += 1
@@ -1836,17 +1855,27 @@ def create_app() -> FastAPI:
                                 detail=f"Unknown setting key. Known: {sorted(SETTING_KEYS)}")
         update = {f: payload.get(f) for f in fields if f in payload}
         cleaned = _validate_config_fields(update, kind=key)
-        if key == "transcription" and os.environ.get("TINA_VIEGEM_TOKEN") and cleaned.get("viegem_token"):
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
-                                detail="VieGem token is managed by deployment; update its dotenvx environment instead")
+        if key == "transcription":
+            for env_key, field_key, label in (
+                ("TINA_VIEGEM_TOKEN", "viegem_token", "VieGem"),
+                ("TINA_NVIDIA_TOKEN", "nvidia_token", "NVIDIA GPU"),
+                ("TINA_APPLE_TOKEN", "apple_token", "Apple GPU"),
+            ):
+                if os.environ.get(env_key) and cleaned.get(field_key):
+                    raise HTTPException(
+                        status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        detail=f"{label} token is managed by deployment; update its dotenvx environment instead",
+                    )
         row = await db.get(PlatformSetting, key)
         merged = _apply_config_update(dict(row.value) if row is not None else {}, cleaned)
         if key == "transcription":
             default_backend = _without_retired_transcription(merged).get("default_backend") or "deployment"
-            if default_backend == "apple" and not (merged.get("apple_url") and merged.get("apple_token")):
+            if default_backend == "apple" and not ((merged.get("apple_url") or os.environ.get("TINA_APPLE_URL")) and
+                    (os.environ.get("TINA_APPLE_TOKEN") or merged.get("apple_token"))):
                 raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                                     detail="Configure the Apple GPU URL and token before making it the default")
-            if default_backend == "nvidia" and not (merged.get("nvidia_url") and merged.get("nvidia_token")):
+            if default_backend == "nvidia" and not ((merged.get("nvidia_url") or os.environ.get("TINA_NVIDIA_URL")) and
+                    (os.environ.get("TINA_NVIDIA_TOKEN") or merged.get("nvidia_token"))):
                 raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                                     detail="Configure the NVIDIA GPU URL and token before making it the default")
             if default_backend == "viegem" and not ((merged.get("viegem_url") or os.environ.get("TINA_VIEGEM_URL")) and

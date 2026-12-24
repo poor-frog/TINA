@@ -273,6 +273,10 @@ class _DdgHtmlParser(HTMLParser):
 class _HtmlTextExtractor(HTMLParser):
     """Convert public HTML documents into bounded readable text with headings and list markers."""
 
+    # CPython 3.12.14+ treats <title> as HTML5 RCDATA (gh-136341), which prevents unclosed <title>
+    # tags from closing at </head>/<body> and causes markup up to a later <svg><title> to be eaten.
+    RCDATA_CONTENT_ELEMENTS = ('textarea',)
+
     _SKIP_TAGS = frozenset({
         'script', 'style', 'noscript', 'svg', 'template', 'iframe',
         'nav', 'footer', 'aside', 'button', 'canvas',

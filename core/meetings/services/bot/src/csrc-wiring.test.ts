@@ -137,6 +137,8 @@ new Function(readFileSync(BUNDLE, 'utf8'))();
 const utils = g.TinaBrowserUtils as Record<string, unknown> | undefined;
 check('bundle: window.TinaBrowserUtils.createCsrcPoll is exported (RED at base — brick not bundled)',
   typeof utils?.createCsrcPoll === 'function', `keys: ${Object.keys(utils ?? {}).join(',')}`);
+check('bundle: window.TinaBrowserUtils.createTeamsChat is exported',
+  typeof utils?.createTeamsChat === 'function', `keys: ${Object.keys(utils ?? {}).join(',')}`);
 if (utils) {
   (utils as any).createMixedAudioCapture = (
     _stream: unknown,
@@ -214,6 +216,7 @@ check('teardown flushes the still-open turn as a deactivation',
   transitions.length === 2 && transitions[1].active === false && transitions[1].csrc === 424242,
   JSON.stringify(transitions));
 check('teardown released the poller', !g.__tinaCsrcPoll);
+check('teardown released the Teams chat reader', !g.__tinaTeamsChat);
 
 // A2: the edge now REACHES THE LANE, as the turn SPINE. What must still never happen is a
 // transition arriving as a naming HINT — it carries a source id, not a person, and the binder

@@ -352,11 +352,34 @@ class Runtime:
         h = self._handle_for(workload_id)                           # re-derives post-restart handles
         if h is not None:
             self.backend.cleanup(h)   # raises on an unconfirmed reclaim — destroyed is never a lie
+        self._handles.pop(workload_id, None)
         status = record.status
         status.state = RuntimeState.destroyed
         self._persist(record.spec, status)
         self._emit(workload_id, RuntimeState.destroyed)
         return status
+
+    def reclaim_stopped(self, workload_id: str) -> bool:
+        """Reclaim an already-stopped workload's exited substrate container without force-killing
+        a running workload. Returns True when reclaimed (or already gone), False if skipped."""
+        status = self.get(workload_id)
+        if status.state is not RuntimeState.stopped:
+            return False
+        record = self._record(workload_id)
+        h = self._handle_for(workload_id)
+        if h is not None:
+            safe_cleanup = getattr(self.backend, "cleanup_exited", None)
+            if callable(safe_cleanup):
+                if not safe_cleanup(h):
+                    return False
+            else:
+                self.backend.cleanup(h)
+        self._handles.pop(workload_id, None)
+        status = record.status
+        status.state = RuntimeState.destroyed
+        self._persist(record.spec, status)
+        self._emit(workload_id, RuntimeState.destroyed)
+        return True
 
 
 def _coerce_registry(profiles) -> ProfileRegistry:

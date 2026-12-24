@@ -19,6 +19,7 @@ import { LayoutServiceId } from "../workbench/layout";
 import { usePreviewPinTab } from "./previewPinTab";
 import type { MeetingMock } from "./meetingModel";
 import { useLiveMeetings, fetchDurableTranscript } from "./liveMeetings";
+import { stripPlatformTitlePrefix } from "./meetingId";
 import { groupMeetings, type MeetingGroup } from "./meetingGroups";
 import { meetingTab } from "./meeting";
 import { MeetingsOnboarding } from "./meetingsOnboarding";
@@ -159,7 +160,7 @@ function useOwnWorkspaceTree(): string[] | null {
 }
 
 // ── rendering ─────────────────────────────────────────────────────────────────────────────────
-const label = (m: MeetingMock) => m.title_custom ?? (m.native_id ?? m.title).replace(/^Google Meet · /, "");
+const label = (m: MeetingMock) => m.title_custom ?? stripPlatformTitlePrefix(m.native_id ?? m.title);
 
 const toneColor = { live: "var(--green)", danger: "var(--danger)", accent: "var(--accent)" } as const;
 

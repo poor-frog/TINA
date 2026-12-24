@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { LucianAudioPreviewPlayer } from '../web/lucian/LucianAudioPreviewPlayer';
 import { VoicePersonaCard } from '../web/VoicePersonaCard';
 import { VoiceSelector } from '../web/VoiceSelector';
+import { platformDisplayLabel } from './meetingId';
 import styles from './voiceSettings.module.css';
 
 interface Services {
@@ -94,7 +95,7 @@ export function VoiceSettings({
         setSaved(value);
         setSavedSpeech({voice:speechVoice,terms});
         if(!voiceOnly)savedPronunciationsRef.current=pronunciations;
-        setNotice(voiceOnly?'Voice saved. Applies to your upcoming meetings.':'Saved. Applies to new Google Meet bots.');
+        setNotice(voiceOnly?'Voice saved. Applies to your upcoming meetings.':'Saved. Applies to new Google Meet and Microsoft Teams bots.');
       }
     }catch(e){if(alive.current)setError((e as Error).message);}finally{if(alive.current)setBusy(false);}
   }
@@ -240,7 +241,7 @@ export function VoiceSettings({
       <div><span className={styles.eyebrow}>Selected voice</span><strong>{loading?'Loading…':selectedVoice}</strong></div>
       <div className={styles.defaultControl}>
         <label htmlFor={`${prefix}-default`}>Voice for<br/>new bots</label>
-        <select id={`${prefix}-default`} aria-label="Default for new Google Meet bots" value={value} disabled={!loaded||busy} onChange={e=>setValue(e.target.value)}>
+        <select id={`${prefix}-default`} aria-label="Default for new meeting bots" value={value} disabled={!loaded||busy} onChange={e=>setValue(e.target.value)}>
           <option value="default">Use deployment default{services?` (${services.default_prepare_new_bots?'on':'off'})`:''}</option>
           <option value="on">Enable voice</option><option value="off">Disable voice</option>
         </select>
@@ -322,7 +323,7 @@ export function VoiceSettings({
         {services&&!services.voice_pipeline_configured&&<p role="status" className={styles.helper}>The voice pipeline is disabled in deployment settings.</p>}
       </section>
       <section role="tabpanel" id={`${prefix}-panel-behavior`} aria-labelledby={`${prefix}-tab-behavior`} hidden={tab!=='behavior'} tabIndex={0}>
-        <h2>Start new bots your way</h2><p className={styles.lead}>Your default applies when a new Google Meet bot joins.</p>
+        <h2>Start new bots your way</h2><p className={styles.lead}>Your default applies when a new Google Meet or Microsoft Teams bot joins.</p>
         <p className={styles.helper}>{value==='default'?`Following deployment default. Voice is currently ${defaultVoice?'on':'off'}.`:value==='on'?'Voice is enabled for new bots, even if the deployment default changes.':'Voice is disabled for new bots, even if the deployment default changes.'}</p>
         <section aria-label="New meeting defaults" className={styles.defaults}>
           <div className={styles.sectionHeading}><strong>New meeting defaults</strong><span>{services?.new_meeting_policy?.engine==='livekit'?'LiveKit Agents':services?.new_meeting_policy?.engine==='tina'?'TINA':'Checking…'}</span></div>
@@ -334,7 +335,7 @@ export function VoiceSettings({
         <p className={styles.helper}>Saved meeting settings stay unchanged. Documents require sharing in the Meeting tab.</p>
         <details className={styles.disclosure}>
           <summary>Technical details</summary>
-          <p>{services?.wake.engine||'LiveKit WakeWord'} {services?.wake.version||''} · Local CPU · Google Meet</p>
+          <p>{services?.wake.engine||'LiveKit WakeWord'} {services?.wake.version||''} · Local CPU · {services?.wake.platforms?.length ? services.wake.platforms.map(p=>platformDisplayLabel(p)).join(' & ') : 'Google Meet & Microsoft Teams'}</p>
           <p>Questions use {backend}. Starts with a new voice-enabled bot.</p>
           <p>Audio filter: {services?.noise_filter?.ready?`${services.noise_filter.label} · ${services.noise_filter.device.toUpperCase()}`:'Unavailable'}</p>
           <p>Speech: {services?.tts.model||'Unavailable'} · {services?.tts.device?.toUpperCase()||'Unavailable'}</p>
@@ -342,7 +343,7 @@ export function VoiceSettings({
         </details>
       </section>
       <section role="tabpanel" id={`${prefix}-panel-meeting`} aria-labelledby={`${prefix}-tab-meeting`} hidden={tab!=='meeting'} tabIndex={0}>
-        <div className={styles.meetingHeading}><img src="/platform-logos/google-meet.svg" width={28} height={28} alt="Google Meet"/><div><h2>Meeting sources</h2><p className={styles.helper}>Choose what TINA can read aloud to this room.</p></div></div>
+        <div className={styles.meetingHeading}><img src="/platform-logos/google-meet.svg" width={28} height={28} alt="Google Meet"/><img src="/platform-logos/microsoft-teams.png" width={28} height={28} alt="Microsoft Teams"/><div><h2>Meeting sources</h2><p className={styles.helper}>Choose what TINA can read aloud to this room.</p></div></div>
         <RoomVoiceSettings sessions={services?.wake.sessions||[]}/>
       </section>
     </div>
@@ -442,7 +443,7 @@ function RoomVoiceSettings({sessions}:{sessions:Array<{meeting_id:number;status:
     finally{if(identity.current===id)setBusy(false);}
   }
   if(!sessions.length)return <section className={styles.empty} aria-label="Meeting sources">
-    <strong>No active Google Meet bot</strong>
+    <strong>No active meeting bot</strong>
     <div style={{fontSize:13}}>Approved tasks and decisions</div>
     <span style={{fontSize:12,color:'var(--t3)'}}>Read saved actions from this meeting after you allow sharing.</span>
     <div style={{fontSize:13}}>Other meeting transcripts · up to 4</div>

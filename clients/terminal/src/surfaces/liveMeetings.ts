@@ -8,6 +8,7 @@ import { useSyncExternalStore } from "react";
 import type { MeetingActionItemRecord, MeetingAudioRecording, MeetingAutoRetry, MeetingChapterRecord, MeetingDecisionRecord, MeetingMock, MeetingQuestionRecord, MeetingSentimentMoment, MeetingSentimentSummary, MeetingSummaryClaimRecord, MeetingTypePreset, TranscriptLine } from "./meetingModel";
 import { onGatewayWSConnected, onMeetingStatus } from "./gatewayWS";
 import { ApiError, getJson } from "./apiClient";
+import { platformDisplayLabel } from "./meetingId";
 
 /** A row from meeting-api GET /meetings (live AND past). */
 interface MeetingRowDTO {
@@ -459,7 +460,7 @@ function toMock(d: MeetingRowDTO): MeetingMock {
     // Honest fallbacks (design-spec W3): a link-less plan is "Untitled meeting", never
     // "unknown · (no link)"; a linked one reads "Google Meet · abc-defg-hij".
     title: d.data?.title
-      || (native ? `${d.platform === "google_meet" ? "Google Meet" : d.platform} · ${native}` : "Untitled meeting"),
+      || (native ? `${platformDisplayLabel(d.platform)} · ${native}` : "Untitled meeting"),
     title_custom: d.data?.title ?? undefined,
     when: whenLabel(d, live),
     status: live ? "live" : "past",
@@ -494,7 +495,7 @@ function toMock(d: MeetingRowDTO): MeetingMock {
     meeting_url: d.constructed_meeting_url ?? d.data?.constructed_meeting_url ?? undefined,
     start_time: d.start_time ?? undefined,
     end_time: d.end_time ?? undefined,
-    platform: d.platform === "google_meet" ? "Google Meet" : d.platform,
+    platform: platformDisplayLabel(d.platform),
     has_recording: !!(d.data?.recordings?.length),
     docs: d.data?.docs ?? [],
     participants,

@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { startCaptureBridge } from './capture-bridge.js';
 
-test('64 ms is limited to voice-enabled Google Meet; the bridge keeps sample clocks and both audio branches', async () => {
+test('64 ms is limited to voice-enabled Google Meet and Teams; the bridge keeps sample clocks and both audio branches', async () => {
   for (const [platform, voiceAgentEnabled, expected] of [
-    ['google_meet', true, 1024], ['google_meet', false, 4096], ['zoom', true, 4096], ['teams', true, 4096],
+    ['google_meet', true, 1024], ['google_meet', false, 4096], ['zoom', true, 4096], ['teams', true, 1024], ['teams', false, 4096],
   ] as const) {
     let selected: number | undefined;
     const callbacks = new Map<string, (...args: any[]) => void>();

@@ -1469,19 +1469,27 @@ describe("WebShell production UI (Option A & Option B)", () => {
     });
   });
 
-  it("exposes Terminal link + Team admin sections (Global Defaults, ASR Workers) for admins and honors URL params", async () => {
+  it("keeps Terminal links hidden by default while exposing Team admin sections (Global Defaults, ASR Workers) for admins and honoring dev switch opt-in", async () => {
     window.history.replaceState({}, "", "/?nav=settings&settingsWorkspace=team&settingsSection=asr-status");
     mockEnvironment({ admin: true });
-    render(<WebShell />);
-
-    await waitFor(() => {
-      expect(screen.getByRole("link", { name: "Open TINA Terminal" }).getAttribute("href")).toBe("/terminal");
-    });
+    const { unmount } = render(<WebShell />);
 
     expect(await screen.findByTestId("real-asr-panel")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Open TINA Terminal" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /Global Defaults/i }));
     expect(await screen.findByText(/Deployment-wide defaults/i)).toBeTruthy();
     expect(screen.getByText("Global Transcription Backend")).toBeTruthy();
+    unmount();
+
+    vi.stubEnv("NEXT_PUBLIC_SHOW_TERMINAL_SWITCH", "1");
+    try {
+      render(<WebShell />);
+      await waitFor(() => {
+        expect(screen.getByRole("link", { name: "Open TINA Terminal" }).getAttribute("href")).toBe("/terminal");
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it.each([
@@ -1643,7 +1651,8 @@ describe("WebShell production UI (Option A & Option B)", () => {
 
       await waitFor(() => {
         const account = screen.getByRole("region", { name: "Account" });
-        expect(within(account).getByRole("link", { name: "Open TINA Terminal" }).getAttribute("href")).toBe("/terminal");
+        expect(within(account).getByText("Administrator")).toBeTruthy();
+        expect(within(account).queryByRole("link", { name: "Open TINA Terminal" })).toBeNull();
       });
       // Falls back from ?settingsSection=models to Account and omits the Personal Models item
       expect(screen.queryByRole("button", { name: /AI Models & Transcription/i })).toBeNull();
@@ -2237,7 +2246,7 @@ describe("WebShell production UI (Option A & Option B)", () => {
 
     const menu = screen.getByRole("menu", { name: "Account menu" });
     const items = Array.from(menu.querySelectorAll('[role="menuitem"]')).map((el) => el.textContent?.trim());
-    expect(items).toEqual(["Settings", "MeetTINA Extension", "Open TINA Terminal", "Log out"]);
+    expect(items).toEqual(["Settings", "MeetTINA Extension", "Log out"]);
     expect(trigger.getAttribute("aria-controls")).toBe(menu.id);
     const settings = screen.getByRole("menuitem", { name: "Settings" });
     expect(document.activeElement).toBe(settings);

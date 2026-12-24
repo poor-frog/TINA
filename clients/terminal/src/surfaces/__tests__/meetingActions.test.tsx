@@ -104,6 +104,13 @@ describe("actionsFor — each action fires the correct endpoint+body", () => {
     expect(init.method).toBe("DELETE");
   });
 
+  it("active→Stop maps display-cased Microsoft Teams back to the teams API slug", () => {
+    actionsFor({ ...row("active"), platform: "Microsoft Teams" }).find((a) => a.id === "stop")!.run();
+    const { url, init } = lastFetch();
+    expect(url).toBe(`/api/bots/teams/${NATIVE}`);
+    expect(init.method).toBe("DELETE");
+  });
+
   it("active→Stop reports network failures instead of throwing — as user truth, raw on the console", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const onFailure = vi.fn();

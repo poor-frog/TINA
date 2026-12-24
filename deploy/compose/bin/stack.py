@@ -159,6 +159,8 @@ class Stack:
             self.env['TINA_TTS_PROFILE_KEY']=hmac.new(values['INTERNAL_API_SECRET'].encode(),b'tina-tts-profile:v1','sha256').hexdigest()
             self.env["TINA_VIEGEM_DRAIN_KEY"] = hmac.new(
                 values["INTERNAL_API_SECRET"].encode(), b"tina-asr-drain:v1:viegem", "sha256").hexdigest()
+            self.env["TINA_NVIDIA_DRAIN_KEY"] = hmac.new(
+                values["INTERNAL_API_SECRET"].encode(), b"tina-asr-drain:v1:nvidia", "sha256").hexdigest()
         legacy_url = urlsplit(values.get("TRANSCRIPTION_SERVICE_URL") or "")
         if legacy_url.hostname == "gipformer" or (
             legacy_url.hostname in {"host.docker.internal", "localhost", "127.0.0.1"}
@@ -311,11 +313,19 @@ class Stack:
                     owner = labels.get("com.docker.compose.project.config_files", "").split(",")[0]
                     if not owner or str(Path(owner).resolve()) != self.files[0]:
                         raise StackError("The running VieGem container belongs to another checkout; automatic MPS migration did not stop it.")
+        target = tuple(file for file in self.files if file != CUDA_OVERLAY)
         chains = {tuple(str(Path(file).resolve()) for file in
                         item["Config"]["Labels"].get("com.docker.compose.project.config_files", "").split(",")
                         if file and str(Path(file).resolve()) != CUDA_OVERLAY)
                   for item in containers}
-        if chains != {tuple(file for file in self.files if file != CUDA_OVERLAY)} and self.env.get("ALLOW_CONFIG_CHANGE") != "1":
+        # Adding an override file with ALLOW_CONFIG_CHANGE=1 leaves untouched containers
+        # (e.g., postgres, redis, storage-init) labeled with the base prefix chain.
+        preserved_prefix_upgrade = (
+            bool(target)
+            and target in chains
+            and all(bool(chain) and target[:len(chain)] == chain for chain in chains)
+        )
+        if chains != {target} and not preserved_prefix_upgrade and self.env.get("ALLOW_CONFIG_CHANGE") != "1":
             raise StackError(
                 "Selected Compose files differ from the existing deployment. Preserve its override "
                 "chain with COMPOSE_FILE, or set ALLOW_CONFIG_CHANGE=1 for an intentional configuration "
@@ -561,14 +571,20 @@ with urllib.request.urlopen(req, timeout=20) as response:
             try:
                 counts = Identity(self).read()['counts']
                 workers = Workers(self)
-                count = counts.get('viegem')
-                if type(count) is not int or count < 0:
-                    raise StackError('Invalid managed ASR demand metadata')
-                if count == 0:
-                    required.discard('viegem')
-                    paused.add('viegem')
-                elif not workers.status('viegem').get('ready'):
-                    raise StackError('ASR backend required by enabled accounts is not ready: viegem')
+                managed = [('viegem', 'viegem')]
+                if 'viegem-cuda' in self.services or 'nvidia' in counts:
+                    managed.append(('nvidia', 'viegem-cuda'))
+                for backend, service in managed:
+                    if backend not in counts:
+                        continue
+                    count = counts.get(backend)
+                    if type(count) is not int or count < 0:
+                        raise StackError('Invalid managed ASR demand metadata')
+                    if count == 0:
+                        required.discard(service)
+                        paused.add(backend)
+                    elif not workers.status(backend).get('ready'):
+                        raise StackError(f'ASR backend required by enabled accounts is not ready: {backend}')
             except (ControlError, KeyError):
                 raise StackError('Could not verify managed ASR demand/readiness') from None
         self.readiness(required)

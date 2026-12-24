@@ -258,7 +258,7 @@ export function voiceApi(url: string, token: string, fetchImpl = globalThis.fetc
       speechProfile=value.speech_profile||undefined;
       if (value.engine != null && !['tina','livekit'].includes(value.engine)) throw new Error('Invalid voice runtime');
       agent = undefined;
-      if (value.engine === 'livekit') {
+      if (value.engine === 'livekit' && (value.ready || value.agent_url != null)) {
         const target = new URL(value.agent_url);
         if (!['http:','https:'].includes(target.protocol) || target.username || target.password || target.search || target.hash) throw new Error('Invalid agent endpoint');
         agent = {baseUrl:target.href.replace(/\/$/,''),token,revision:value.revision};

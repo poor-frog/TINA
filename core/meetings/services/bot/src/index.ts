@@ -261,11 +261,10 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
     const reporter = createSpeechReporter(inv);
     const remoteNoise=env.TINA_AUDIO_BRIDGE_URL&&env.TINA_AUDIO_BRIDGE_TOKEN
       ?new NoiseSuppressor(livekitNoiseFactory(env.TINA_AUDIO_BRIDGE_URL,env.TINA_AUDIO_BRIDGE_TOKEN)):undefined;
-    if(!inv.voiceAgentEnabled)remoteNoise?.setEnabled(true);
     const sttStream=env.TINA_AUDIO_BRIDGE_URL&&env.TINA_AUDIO_BRIDGE_TOKEN
       ?new LiveKitStt(env.TINA_AUDIO_BRIDGE_URL,env.TINA_AUDIO_BRIDGE_TOKEN):undefined;
     const transcribe=createTranscribe(inv,{windowRequest:sttStream?.requestWindow});
-    const voice = inv.platform === 'google_meet' && inv.voiceAgentEnabled && env.TINA_VOICE_URL && env.TINA_VOICE_TOKEN
+    const voice = (inv.platform === 'google_meet' || inv.platform === 'teams') && inv.voiceAgentEnabled && env.TINA_VOICE_URL && env.TINA_VOICE_TOKEN
       ? new MeetingVoice(api!, speak, reporter, nativeCombinedVoiceWorker, undefined, () => voiceAsrReady(inv),
           (channel, endMs) => botPipeline?.requestEndpoint?.(channel, endMs), 'combined',
           env.TINA_VOICE_TURN_SHADOW==='1'?nativeTurnWorker:undefined,remoteNoise,
@@ -273,6 +272,7 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
             ?livekitVadFactory(env.TINA_AUDIO_BRIDGE_URL,env.TINA_AUDIO_BRIDGE_TOKEN):undefined,
           env.TINA_VOICE_TURN_SHADOW==='1' && env.TINA_VOICE_TURN_CONTROL==='1')
       : undefined;
+    if (!voice) remoteNoise?.setEnabled(true);
     botPipeline = createBotPipeline(inv, transcript, {
       onHypothesis: voice ? value => voice.hypothesis(value) : undefined,
       onAsrDiagnostic: voice ? event => voice.asrDiagnostic(event) : undefined,

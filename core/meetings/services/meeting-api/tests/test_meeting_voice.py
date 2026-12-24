@@ -1374,3 +1374,62 @@ async def test_livekit_context_include_initial_plan_records_round_one_and_preser
         ans2 = await c.post('/bots/voice/1/current/answer', headers=headers(),
                             json=body2 | {'agent_context': []})
         assert ans2.status_code == 200, ans2.text
+
+
+async def test_teams_supports_voice_assistant_and_audio_bridge_policy(monkeypatch):
+    from meeting_api.bot_spawn import service
+    from meeting_api.bot_spawn.fakes import FakeRuntimeClient, InMemoryMeetingRepo
+    from meeting_api.lifecycle.voice import build_voice_router
+
+    async def context(_user):
+        return {'transcription': {'url': 'http://asr.test', 'token': 'synthetic'}}
+
+    monkeypatch.setattr(service, '_fetch_bot_context', context)
+    monkeypatch.setenv('ADMIN_TOKEN', 'test-admin-signing-secret')
+    monkeypatch.setenv('INTERNAL_API_SECRET', 'synthetic-internal-key')
+    monkeypatch.setenv('TTS_API_TOKEN', 'test-tts-' + 'x' * 40)
+    monkeypatch.setenv('TTS_SERVICE_URL', 'http://tts.test')
+    monkeypatch.setenv('TINA_MEETING_VOICE', '1')
+    monkeypatch.setenv('TINA_LIVEKIT_AUDIO', '1')
+    monkeypatch.setenv('LIVEKIT_AGENT_URL', 'http://agents:8090')
+    monkeypatch.setenv('BOT_AUTHENTICATED', '0')
+
+    repo, runtime = InMemoryMeetingRepo(), FakeRuntimeClient()
+    await service.request_bot(
+        repo, runtime, user_id=7, platform='teams',
+        native_meeting_id='397421056486982', meeting_url='https://teams.microsoft.com/meet/397421056486982',
+        transcribe_enabled=True, voice_agent_enabled=True, token_secret='synthetic-meeting-key',
+    )
+    env = runtime.specs[0]['env']
+    row = next(iter(repo._meetings.values()))
+    assert row['data']['voice_assistant_capable'] is True
+    assert len(env['TINA_VOICE_TOKEN']) == 64 and '/bots/voice/' in env['TINA_VOICE_URL']
+    assert env['TINA_AUDIO_BRIDGE_URL'].startswith('http://agents:8090/audio/')
+    assert env['TINA_AUDIO_BRIDGE_TOKEN']
+
+    # Enabling voice & noise suppression policy via API succeeds for Teams meetings too.
+    row['status'] = 'active'
+    fake_repo = Repo()
+    fake_repo.row = row
+    redis = FakeRedis(decode_responses=True)
+    monkeypatch.setenv('AGENT_API_URL', 'http://agent.test')
+    monkeypatch.setenv('INTERNAL_API_SECRET', 'synthetic-internal-key')
+    app = FastAPI()
+    app.include_router(build_voice_router(
+        fake_repo, redis, redis,
+        client_factory=lambda **kw: httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda _r: httpx.Response(200, json={'documents': []})), **kw,
+        ),
+    ))
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as c:
+            res = await c.put(
+                f"/meetings/{row['id']}/voice-assistant",
+                headers={'X-User-Id': '7'},
+                json={'enabled': True, 'noise_suppression': True, 'include_transcript': True, 'documents': [], 'revision': row['data']['voice_assistant']['revision']},
+            )
+            assert res.status_code == 200, res.text
+            assert res.json()['policy']['enabled'] is True
+            assert res.json()['policy']['noise_suppression'] is True
+    finally:
+        await redis.aclose()

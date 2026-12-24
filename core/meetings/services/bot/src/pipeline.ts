@@ -92,13 +92,15 @@ export type TeamsTranscriber = Pick<
   | 'recordRosterName'
   | 'recordRosterCoverage'
   | 'dispose'
->;
+> & Partial<Pick<TeamsCsrcGmeetPipeline, 'requestEndpoint' | 'activeParticipant'>>;
 export type TeamsTranscriberFactory = (options: TeamsCsrcGmeetPipelineOptions) => TeamsTranscriber;
 
 /** The Pipeline port extended with the capture entry the bridge pumps frames into. The
  *  orchestrator only sees start/stop; the capture bridge holds the BotPipeline to feedAudio. */
 export interface BotPipeline extends Pipeline {
   requestEndpoint?(channel: number, endMs: number | null): void;
+  /** Stable participant key for the currently sole-active speaker on a mixed transport lane. */
+  activeParticipant?(): string | undefined;
   /** One gmeet capture.v1 frame: CHANNEL index + glow NAME (undefined ⇒ no single glow now). */
   feedAudio(channel: number, glowName: string | undefined, pcm: Float32Array, tsMs: number, participantId?:string|null,startSample?:number):void;
   /** One mixed (Zoom/Teams) capture.v1 frame: a single mixed PCM stream, named downstream. */
@@ -289,13 +291,20 @@ function createTeamsBotPipeline(
   createTranscriber: TeamsTranscriberFactory = (options) => new TeamsCsrcGmeetPipeline(options),
   onObservation?: (source: string, obs: Record<string, unknown>, tMs?: number) => void,
   selfName?: string,
+  onHypothesis?: (value: VoiceHypothesis) => void,
+  onAsrDiagnostic?: (event: AsrDiagnostic) => void,
+  stream?: StreamingAudio,
 ): BotPipeline {
   const hintCounters: HintCounters = { received: 0, matched: 0, missed: 0 };
   const reportError = onError ?? ((error: unknown) => console.error(`[bot] pipeline(teams-csrc): ${String(error)}`));
 
   const transcriber = createTranscriber({
-    transcribe: (pcm, prompt) => transcribe(pcm, prompt),
+    transcribe: (pcm, prompt, _ctx, timing) => transcribe(pcm, prompt, timing),
     selfName,
+    onHypothesis,
+    onAsrDiagnostic,
+    onStreamAudio: stream?.feed.bind(stream),
+    onStreamClosed: stream?.closeTurn.bind(stream),
     onSegment: (segment) => {
       const task = !segment.completed && !segment.text.trim()
         ? sink.retract?.([segment.segmentId])
@@ -311,10 +320,12 @@ function createTeamsBotPipeline(
   });
 
   return {
+    requestEndpoint: (channel, endMs) => transcriber.requestEndpoint?.(channel, endMs),
+    activeParticipant: () => transcriber.activeParticipant?.(),
     async start() { /* lane is ready synchronously and begins on its first routed frame */ },
     async stop() {
       try { await transcriber.dispose(); }
-      finally { await sink.flush?.(); }
+      finally { stream?.close(); await sink.flush?.(); }
     },
     feedAudio() { /* Teams supplies one decoded mixed stream */ },
     feedMixedAudio: (pcm, tsMs) => transcriber.feedMixedAudio(pcm, tsMs),
@@ -642,6 +653,7 @@ export function createBotPipeline(
   if (inv.platform === 'teams') {
     return createTeamsBotPipeline(
       transcribe, sink, opts.onError, opts.createTeamsTranscriber, opts.onObservation, inv.botName,
+      opts.onHypothesis, opts.onAsrDiagnostic, opts.stream,
     );
   }
   // Zoom rides the per-channel (gmeet) lane per-track; only Jitsi remains on the legacy mixed

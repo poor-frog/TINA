@@ -22,7 +22,7 @@ import { ServiceDenialPanel } from "./ServiceDenialPanel";
 import { useLiveMeetings, useLiveMeetingsConnection, useLiveMeetingsLoaded, getLiveMeeting, liveMeetingsNow, refreshMeetings, seedLiveMeetingFromResponse } from "./liveMeetings";
 import { usePreviewPinTab } from "./previewPinTab";
 import { defaultBotName } from "./defaultBotName";
-import { discordChannelUrl, meetingUrlFor } from "./meetingId";
+import { discordChannelUrl, meetingUrlFor, platformApiSlug, stripPlatformTitlePrefix } from "./meetingId";
 import { getJitsiHosts } from "./jitsiHosts";
 import { mintTranscriptShare, mintInvite, listSharedMemberships, type Membership } from "./workspaceApi";
 import { deletePlannedMeeting, MAX_CALENDARS, listCalendars, createCalendar, updateCalendar, syncCalendar, getCalendarSyncStatus, type CalendarConnection, type CalendarSyncStamp } from "./plannedApi";
@@ -361,7 +361,7 @@ export function actionsFor(m: MeetingMock): RowAction[] {
   // The model stores platform DISPLAY-cased ("Google Meet", else the raw API slug like "teams"/"zoom").
   // Stop targets DELETE /bots/{platform}/{native}, so normalise back to the slug — hardcoding google_meet
   // 404s ("No active meeting for this bot") for a live Teams/Zoom bot.
-  const platformSlug = m.platform === "Google Meet" ? "google_meet" : m.platform.toLowerCase().replace(/\s+/g, "_");
+  const platformSlug = platformApiSlug(m.platform);
   // A link-less row still has a constructible address for the platforms whose id names the whole
   // destination (Meet dash-code, Discord guild+channel). Zoom/Teams/jitsi carry deployment or
   // passcode context in the link itself, so they must supply it.
@@ -527,7 +527,7 @@ function MeetingRow({ m }: { m: MeetingMock }) {
   const live = m.status === "live";
   const inRoom = m.live_status === "active";   // actually live = green dot + a quiet "live", no badge
   // A planned meeting's user-given title wins; else just the meeting code — the platform is implicit.
-  const label = m.title_custom ?? (m.native_id ?? m.title).replace(/^Google Meet · /, "");
+  const label = m.title_custom ?? stripPlatformTitlePrefix(m.native_id ?? m.title);
   const showBadge = BADGE_STATUSES.has(m.live_status ?? "");
   const isIntent = INTENT_STATUSES.has(m.live_status ?? "");
   const retryMessage = autoRetryMessage(m);
@@ -1283,7 +1283,7 @@ function MeetingTab({ id, params }: TabProps) {
                 ? <span className={pageStyles.phase}>Recap</span>
                 : <span style={{ fontSize: "var(--ui-type-meta)", color: "var(--t3)", fontWeight: 600, flex: "none" }}>Connecting…</span>}
           <h1 className={pageStyles.title}>
-            {m ? (m.title_custom ?? (m.native_id ?? m.title).replace(/^Google Meet · /, "")) : "Meeting"}
+            {m ? (m.title_custom ?? stripPlatformTitlePrefix(m.native_id ?? m.title)) : "Meeting"}
           </h1>
         </div>
           <div className={pageStyles.actions}>
@@ -1310,7 +1310,7 @@ function MeetingTab({ id, params }: TabProps) {
                       ? meetingTab(next)
                       : {
                           id: `meeting:${newId}`,
-                          title: (m.title_custom ?? (m.native_id ?? m.title)).replace(/^Google Meet · /, ""),
+                          title: stripPlatformTitlePrefix(m.title_custom ?? (m.native_id ?? m.title)),
                           kind: "meeting",
                           params: { meetingId: newId },
                         },
@@ -1341,7 +1341,7 @@ function MeetingTab({ id, params }: TabProps) {
           <LiveAssistRunningView
               key={liveAssistMeetingId}
               meetingId={liveAssistMeetingId}
-              meetingTitle={m?.title_custom ?? (m?.native_id ?? m?.title ?? "Meeting").replace(/^Google Meet · /, "")}
+              meetingTitle={m?.title_custom ?? stripPlatformTitlePrefix(m?.native_id ?? m?.title ?? "Meeting")}
               state={liveAssistState}
               busy={liveAssistBusy}
               error={liveAssistError}

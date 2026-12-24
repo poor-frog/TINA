@@ -122,7 +122,7 @@ def _resolve_voice_agent_enabled(value: Optional[object], platform: str) -> Opti
         if value is True:
             raise HTTPException(status_code=422, detail="Speak is not supported for Discord bots")
         return False
-    if value is None and platform == 'google_meet': return None  # Account preference is resolved with the existing spawn context.
+    if value is None and platform in ('google_meet', 'teams'): return None  # Account preference is resolved with the existing spawn context.
     enabled = value if isinstance(value, bool) else bool(os.getenv("TTS_SERVICE_URL", "").strip())
     if enabled and not os.getenv("TTS_SERVICE_URL", "").strip():
         raise HTTPException(status_code=503, detail="Speak requires server-side TTS_SERVICE_URL configuration")

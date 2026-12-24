@@ -598,6 +598,23 @@ export class GmeetCompatibleBuffer {
     return this.buffers.get(speakerId)?.windowStartMs ?? this.now();
   }
 
+  getSubmittedAudioEndMs(speakerId: string, submittedSamples: number): number | undefined {
+    const buffer = this.buffers.get(speakerId);
+    if (!buffer || submittedSamples <= 0) return undefined;
+    return buffer.windowStartMs + (submittedSamples / this.sampleRate) * 1000;
+  }
+
+  isFinalSubmission(speakerId: string): boolean {
+    const buffer = this.buffers.get(speakerId);
+    return Boolean(buffer && (buffer.idleSubmitted || buffer.pendingFinal || buffer.capCutSample !== undefined));
+  }
+
+  hasUnsubmittedAudio(speakerId: string): boolean {
+    const buffer = this.buffers.get(speakerId);
+    if (!buffer) return false;
+    return buffer.totalSamples > (buffer.submittedEndSample ?? buffer.confirmedSamples);
+  }
+
   getLastConfirmedText(speakerId: string): string {
     return this.buffers.get(speakerId)?.lastConfirmedText ?? '';
   }

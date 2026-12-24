@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { VoiceReplySources } from './VoiceReplySources';
 import { ChatGPTPlanNotice, type ChatGPTPlanIssue } from './ChatGPTPlanNotice';
+import { platformApiSlug } from './meetingId';
 
 interface Policy { enabled: boolean; include_transcript: boolean; include_approved_actions?:boolean; shared_meeting_ids?:number[]; documents: string[]; revision: number; wake_variants: string[]; noise_suppression:boolean; allow_general_knowledge?:boolean; allow_web_search?:boolean }
 const button = { padding: '6px 10px', background: 'var(--panel2)', color: 'var(--t1)', border: '1px solid var(--line2)', borderRadius: 6, cursor: 'pointer' } as const;
@@ -53,7 +54,7 @@ const stateLabel: Record<string, string> = { OFF: 'Đang tắt', LISTENING: 'Đa
   CAPTURING: 'Đang nghe câu hỏi', THINKING: 'Đang tìm câu trả lời', SPEAKING: 'Đang trả lời',
   QUIET: 'Chờ khoảng yên để nghe tiếp', ERROR: 'Đã dừng do lỗi — kiểm tra bot rồi lưu lại cấu hình' };
 
-export function MeetingVoice({ meetingId, nativeId, repliesOnly = false }: { meetingId: string; nativeId?: string; repliesOnly?: boolean }) {
+export function MeetingVoice({ meetingId, nativeId, platform = 'google_meet', repliesOnly = false }: { meetingId: string; nativeId?: string; platform?: string; repliesOnly?: boolean }) {
   const [policy, setPolicy] = useState<Policy>(empty);
   const [runtime, setRuntime] = useState<Runtime>({ state: 'OFF' });
   const [sourceReply, setSourceReply] = useState<string | null>(null);
@@ -142,7 +143,8 @@ export function MeetingVoice({ meetingId, nativeId, repliesOnly = false }: { mee
     if (!nativeId) return;
     const id = meetingId; setBusy(true); setError('');
     try {
-      const r = await fetch(`/api/bots/google_meet/${encodeURIComponent(nativeId)}/speak`, { method: 'DELETE' });
+      const botPlatform = platformApiSlug(platform);
+      const r = await fetch(`/api/bots/${encodeURIComponent(botPlatform)}/${encodeURIComponent(nativeId)}/speak`, { method: 'DELETE' });
       if (!r.ok) throw new Error('Chưa dừng được câu trả lời; hãy kiểm tra bot.');
     } catch (e) { if (identity.current === id) setError((e as Error).message); }
     finally { if (identity.current === id) setBusy(false); }
@@ -157,7 +159,7 @@ export function MeetingVoice({ meetingId, nativeId, repliesOnly = false }: { mee
   return <>{!repliesOnly && <details onToggle={event => setOpen(event.currentTarget.open)} style={{ margin: '0 24px 10px', padding: '9px 12px', border: '1px solid var(--line2)', borderRadius: 8 }}>
     <summary style={{ cursor: 'pointer', fontSize: 13 }}>Voice assistant · {summary}</summary>
     <div style={{ display: 'grid', gridTemplateColumns:'minmax(0, 1fr)', minWidth:0, gap: 10, paddingTop: 12, maxWidth: 600, fontSize: 13 }}>
-      <p style={{ margin: 0, color: 'var(--t3)', lineHeight: 1.5 }}>Tên gọi có sẵn: TINA, TINA ơi, tin ơi, ti na ơi, tiên na ơi, tinh anh ơi, tin anh ơi — ở đầu câu, không phân biệt hoa/thường. Meeting Google Meet mới mặc định bật Voice assistant và lọc tạp âm, dùng transcript của chính meeting; bạn có thể tắt hoặc đổi nguồn bên dưới.</p>
+      <p style={{ margin: 0, color: 'var(--t3)', lineHeight: 1.5 }}>Tên gọi có sẵn: TINA, TINA ơi, tin ơi, ti na ơi, tiên na ơi, tinh anh ơi, tin anh ơi — ở đầu câu, không phân biệt hoa/thường. Meeting Google Meet và Microsoft Teams mới mặc định bật Voice assistant và lọc tạp âm, dùng transcript của chính meeting; bạn có thể tắt hoặc đổi nguồn bên dưới.</p>
       <details style={{minWidth:0}}>
         <summary style={{cursor:'pointer'}}>Audio theo kênh{audio ? ` · ${audio.channels.length}` : ''}</summary>
         {!audio?.channels.length ? <p role="status" style={{color:'var(--t3)'}}>Chưa có số đo audio mới. Cần bot mới có hỗ trợ chẩn đoán.</p> : <>

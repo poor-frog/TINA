@@ -22,6 +22,8 @@ allowBuilds:
   # DECODES received Opus with the pure-JS opusscript, so this never loads: skip its node-gyp
   # build (the slim runtime image carries no toolchain).
   '@discordjs/opus': false
+  '@openuidev/lang-core': false
+  '@scarf/scarf': false
   esbuild: true
   onnxruntime-node: true
   protobufjs: true
@@ -59,3 +61,8 @@ overrides:
   # undici >=7.0.0 <7.29.0: one high + four moderate advisories. Dev-only here (jsdom under
   # vitest in the terminal and join packages), but Dependabot scores the lockfile, not the scope.
   "undici@>=7.0.0 <7.29.0": "^7.29.0"
+  # Unify rxjs and @ag-ui/client's zod peer across @tina/terminal and @copilotkit/* so pnpm does
+  # not install split copies (AbstractAgent private _threadId and Observable<BaseEvent> type errors).
+  # zod 3.25.76 natively exports both "zod" and "zod/v4" (matching @copilotkit/runtime's ^3.25.18).
+  "rxjs": "7.8.1"
+  "@tina/terminal>zod": "3.25.76"

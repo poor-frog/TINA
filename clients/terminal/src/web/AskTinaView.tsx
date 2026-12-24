@@ -29,6 +29,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { OPEN_ENTITY_EVENT, dispatchOpenMeeting } from "../canvas/actions";
+import { platformApiSlug } from "../surfaces/meetingId";
 import { WebIcon } from "./Icons";
 import { TinaPetAvatar, deriveTinaPetState } from "../ui-kit/TinaPetAvatar";
 import { ScrollFade, useScrollFade } from "../ui-kit/ScrollFade";
@@ -1169,7 +1170,7 @@ export function AskTinaView({
             native_id: meeting?.native_id || effectiveMeetingId,
             title: meeting?.title_custom || meeting?.title || focusOverride?.title,
             ...(meeting ? {
-              platform: meeting.platform === "Google Meet" ? "google_meet" : meeting.platform.toLowerCase(),
+              platform: platformApiSlug(meeting.platform),
               status: meeting.live_status,
               scheduled_at: meeting.scheduled_at,
               workspace_id: meeting.workspace_id,

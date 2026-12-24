@@ -81,6 +81,8 @@ export function LucianCaptureModal({
   const titleId = useId();
   const modalRef = useRef<HTMLDivElement>(null);
   const planeOriginRef = useRef<HTMLSpanElement>(null);
+  const planeTargetRef = useRef<HTMLSpanElement | null>(null);
+  const platformPillRefs = useRef<Partial<Record<Platform, HTMLSpanElement | null>>>({});
   const liveRadioRef = useRef<HTMLButtonElement>(null);
   const scheduleRadioRef = useRef<HTMLButtonElement>(null);
   const unmountedRef = useRef(false);
@@ -112,6 +114,8 @@ export function LucianCaptureModal({
   const [shakeSignal, setShakeSignal] = useState(0);
   const [planeState, setPlaneState] = useState<PaperPlaneState>("idle");
   const [planeLaunchCount, setPlaneLaunchCount] = useState(0);
+  const [flightPlatform, setFlightPlatform] = useState<Platform | null>(null);
+  const [arrivedPlatform, setArrivedPlatform] = useState<Platform | null>(null);
 
   const modeLocked = busy || planeState === "fly" || planeState === "done";
 
@@ -269,6 +273,9 @@ export function LucianCaptureModal({
     clearFlightTimers();
     setBusy(true);
     setError(null);
+    setArrivedPlatform(null);
+    setFlightPlatform(parsed.platform);
+    planeTargetRef.current = platformPillRefs.current[parsed.platform] ?? null;
     setPlaneState("fly");
     if (animateFlight) {
       setPlaneLaunchCount((n) => n + 1);
@@ -327,6 +334,7 @@ export function LucianCaptureModal({
     } catch (err) {
       if (unmountedRef.current) return;
       setBusy(false);
+      setArrivedPlatform(null);
       setError(presentMeetingActionFailure(err));
       setPlaneState("back");
       const resetTimer = window.setTimeout(() => {
@@ -393,8 +401,15 @@ export function LucianCaptureModal({
         <LucianPaperPlaneSky
           stageRef={modalRef}
           originRef={planeOriginRef}
+          targetRef={planeTargetRef}
+          targetPlatform={flightPlatform}
           launchCount={planeLaunchCount}
           aborted={planeState === "back" || planeState === "idle"}
+          onArrive={() => {
+            if (!unmountedRef.current && flightPlatform) {
+              setArrivedPlatform(flightPlatform);
+            }
+          }}
         />
 
         <div className="u295-head">
@@ -426,10 +441,14 @@ export function LucianCaptureModal({
                 return (
                   <span
                     key={platform.id}
+                    ref={(el) => {
+                      platformPillRefs.current[platform.id] = el;
+                    }}
                     className="u295-plat"
                     data-platform={platform.id}
                     data-active={isActive ? "true" : undefined}
                     data-dim={isDim ? "true" : undefined}
+                    data-arrived={arrivedPlatform === platform.id ? "true" : undefined}
                     title={platform.label}
                   >
                     <MeetingPlatformIcon platform={platform.id} size={22} />

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { discordChannelUrl, isValidMeetingId, meetingUrlFor, parseMeetingInput } from "../meetingId";
+import { discordChannelUrl, isValidMeetingId, meetingUrlFor, parseMeetingInput, platformApiSlug, platformDisplayLabel, stripPlatformTitlePrefix } from "../meetingId";
 
 describe("isValidMeetingId", () => {
   it("accepts a well-formed Google Meet code, rejects malformed", () => {
@@ -193,5 +193,20 @@ describe("parseMeetingInput", () => {
     // Everything else forwards the pasted text verbatim (deployment/passcode context lives there).
     const zoom = "https://us02web.zoom.us/j/12345678901?pwd=x";
     expect(meetingUrlFor({ platform: "zoom", native_meeting_id: "12345678901" }, zoom)).toBe(zoom);
+  });
+});
+
+describe("platformDisplayLabel / platformApiSlug / stripPlatformTitlePrefix", () => {
+  it("normalizes Google Meet and Microsoft Teams cleanly in both directions", () => {
+    expect(platformDisplayLabel("google_meet")).toBe("Google Meet");
+    expect(platformDisplayLabel("teams")).toBe("Microsoft Teams");
+    expect(platformDisplayLabel("Microsoft Teams")).toBe("Microsoft Teams");
+    expect(platformApiSlug("Google Meet")).toBe("google_meet");
+    expect(platformApiSlug("Microsoft Teams")).toBe("teams");
+    expect(platformApiSlug("teams")).toBe("teams");
+    expect(platformApiSlug("Jitsi Meet")).toBe("jitsi");
+    expect(stripPlatformTitlePrefix("Google Meet · abc-defg-hij")).toBe("abc-defg-hij");
+    expect(stripPlatformTitlePrefix("Microsoft Teams · 9340446274818")).toBe("9340446274818");
+    expect(stripPlatformTitlePrefix("teams · 9340446274818")).toBe("9340446274818");
   });
 });

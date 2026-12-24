@@ -16,6 +16,10 @@ const check = (name: string, cond: boolean, detail = ''): void => {
   if (!cond) failed++;
 };
 const stream = (...ids: string[]): StreamLike => ({ getAudioTracks: () => ids.map((id) => ({ id })) });
+const namedStream = (streamId: string, ...trackIds: string[]): StreamLike => ({
+  id: streamId,
+  getAudioTracks: () => trackIds.map((id) => ({ id })),
+});
 
 // ── 1. The fix itself: the mix is present alongside the redundant track → mix ALONE. ──
 {
@@ -26,6 +30,17 @@ const stream = (...ids: string[]): StreamLike => ({ getAudioTracks: () => ids.ma
     r.outcome === 'main-audio' && r.streams.length === 1 && r.streams[0] === mix,
     `${r.outcome} n=${r.streams.length}`);
   check('no observation is emitted on the healthy path', !r.observation, JSON.stringify(r.observation));
+}
+
+// ── 1b. Modern Teams Web: stream.id carries mainAudio-* while track.id is a WebRTC UUID. ──
+{
+  const redundant1 = namedStream('761c966e-stream', '761c966e-f1bd-454a-b1eb-d6591b6ae28e');
+  const redundant2 = namedStream('48da6955-stream', '48da6955-0cf7-421a-a48f-6341019f449b');
+  const mix = namedStream('mainAudio-24', 'db9e4aa3-1111-4222-8333-000000000001');
+  const r = selectTeamsMixStreams([redundant1, redundant2, mix], { firstMissMs: 1_000_000, nowMs: 1_020_000 });
+  check('stream.id mainAudio-* with UUID track.id selects the mix alone with zero observation',
+    r.outcome === 'main-audio' && r.streams.length === 1 && r.streams[0] === mix && !r.observation,
+    `${r.outcome} n=${r.streams.length} obs=${JSON.stringify(r.observation)}`);
 }
 
 // ── 2. Case matters not: Teams' casing is not a contract. ──
