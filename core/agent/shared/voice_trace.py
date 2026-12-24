@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import time
 from uuid import UUID, uuid4
 
@@ -13,6 +14,11 @@ log = logging.getLogger('shared.voice_trace')
 log.setLevel(logging.INFO)
 _fallback_handler = None
 voice_trace_id = ContextVar('voice_trace_id', default=None)
+_SAFE_TYPE_RE = re.compile(r'^[A-Z][A-Za-z0-9_]{0,63}$')
+_ALLOWED_ERROR_REASONS = frozenset({
+    'auth', 'configuration', 'rate_limit', 'request_rejected',
+    'timeout', 'unavailable', 'invalid_translation',
+})
 
 
 def _emit(payload: str) -> None:
@@ -67,6 +73,16 @@ def voice_span(stage, request_id=None):
             'rejected_length', 'rejected_drift', 'rejected_unsafe', 'timeout',
         ):
             record['outcome'] = metrics['outcome']
+        if type(metrics.get('retries')) is int and 1 <= metrics['retries'] <= 3:
+            record['retries'] = metrics['retries']
+        if metrics.get('error_reason') in _ALLOWED_ERROR_REASONS:
+            record['error_reason'] = metrics['error_reason']
+        if type(metrics.get('status_code')) is int and 400 <= metrics['status_code'] <= 599:
+            record['status_code'] = metrics['status_code']
+        for key in ('error_type', 'cause_type'):
+            val = metrics.get(key)
+            if isinstance(val, str) and _SAFE_TYPE_RE.match(val):
+                record[key] = val
         _emit(json.dumps(record))
 
 

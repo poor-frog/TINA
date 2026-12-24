@@ -1704,6 +1704,180 @@ def test_bedrock_converse_prompt_caching_for_claude_long_system_and_static_tool_
     assert 'stage=generation elapsed_ms=710 status=ok cache_read=2100 cache_write=0' in logged
 
 
+def test_voice_transient_retry_recovers_verify_and_generation_and_raises_verify_timeout(monkeypatch, caplog):
+    import logging
+    from uuid import uuid4
+    from control_plane import meeting_voice_completion
+    from shared.voice_knowledge import VERIFY_SYSTEM
+    from worker import engine
+
+    monkeypatch.setattr(engine, '_VOICE_TRANSIENT_RETRY_BACKOFF_S', 0.0)
+    rid = str(uuid4())
+    monkeypatch.setenv('TINA_CHAT_SESSION', f'meeting-knowledge-{rid}')
+    monkeypatch.delenv('TINA_ALLOW_FALLBACK_RETRY', raising=False)
+
+    timeouts_seen: list[tuple[str, float | None]] = []
+    attempts = {'gen': 0, 'verify': 0}
+
+    def factory(*, timeout=None):
+        def _complete(prompt, *, system='', schema=None):
+            stage = 'verify' if system == VERIFY_SYSTEM else 'gen'
+            timeouts_seen.append((stage, timeout))
+            attempts[stage] += 1
+            if stage == 'gen' and attempts['gen'] == 1:
+                raise LLMError('PRIVATE read timeout') from httpx.ReadTimeout('PRIVATE socket')
+            if stage == 'verify' and attempts['verify'] == 1:
+                raise LLMError('PRIVATE 503 body', status_code=503)
+            if stage == 'verify':
+                return SimpleNamespace(text='{"approved":true,"reason":null,"claim_indexes":[]}')
+            return SimpleNamespace(text=json.dumps({
+                'claims': [{'text': 'Lan phụ trách demo.', 'source_ids': ['s0']}],
+                'clarification': None, 'follow_up': None, 'tool_calls': None,
+            }))
+        return SimpleNamespace(name='openai-compat', complete_structured=_complete, complete=_complete)
+
+    monkeypatch.setattr(engine, 'completion_from_env', factory)
+    events = []
+    stream = SimpleNamespace(xadd=lambda _, e: events.append(json.loads(e['event'])), expire=lambda *_: None)
+    source = {'mode': 'voice', 'question': 'Ai phụ trách demo?',
+              'sources': [{'id': 's0', 'kind': 'transcript', 'quote': 'Lan phụ trách demo.'}]}
+    with caplog.at_level(logging.INFO, logger='shared.voice_trace'):
+        engine._run_meeting_knowledge(stream, 'out', {'entrypoint': {'inline': PREFIX + json.dumps({
+            'request_id': rid, 'text': json.dumps(source, ensure_ascii=False)})}})
+
+    assert attempts == {'gen': 2, 'verify': 2}
+    verify_timeouts = [t for s, t in timeouts_seen if s == 'verify']
+    assert verify_timeouts and all(10 < t <= 15 for t in verify_timeouts)
+    gen_timeouts = [t for s, t in timeouts_seen if s == 'gen']
+    assert gen_timeouts and all(15 <= t <= 20 for t in gen_timeouts)
+
+    deltas = [json.loads(e['text']) for e in events if e.get('type') == 'message-delta']
+    assert len(deltas) == 1 and deltas[0]['claims'][0]['text'] == 'Lan phụ trách demo.'
+    assert deltas[0]['verification'] == ['approved']
+    assert 'PRIVATE' not in caplog.text
+
+    # Forward emitted JSON spans through _log_worker_timings and verify retries=1 is surfaced cleanly.
+    raw_stderr = '\n'.join(r.message for r in caplog.records if r.name == 'shared.voice_trace')
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger='shared.voice_trace'):
+        meeting_voice_completion._log_worker_timings(raw_stderr)
+    forwarded = '\n'.join(r.message for r in caplog.records)
+    assert 'stage=generation' in forwarded and 'status=ok retries=1' in forwarded
+    assert 'stage=verify' in forwarded and 'status=ok retries=1' in forwarded
+    assert 'PRIVATE' not in forwarded
+
+
+def test_voice_verify_failure_logs_safe_error_details_without_retrying_non_transient(monkeypatch, caplog):
+    import logging
+    from uuid import uuid4
+    from control_plane import meeting_voice_completion
+    from llm.errors import LLMAuthError
+    from shared.voice_knowledge import VERIFY_SYSTEM
+    from worker import engine
+
+    monkeypatch.setattr(engine, '_VOICE_TRANSIENT_RETRY_BACKOFF_S', 0.0)
+    monkeypatch.delenv('TINA_ALLOW_FALLBACK_RETRY', raising=False)
+
+    # 1. Persistent 503 on verify retries once then logs status_code=503 error=LLMError reason=unavailable (no secrets).
+    rid1 = str(uuid4())
+    monkeypatch.setenv('TINA_CHAT_SESSION', f'meeting-knowledge-{rid1}')
+    verify_calls = []
+
+    def factory_503(*, timeout=None):
+        def _complete(prompt, *, system='', schema=None):
+            if system == VERIFY_SYSTEM:
+                verify_calls.append(timeout)
+                raise LLMError('SECRET-API-KEY upstream overloaded', status_code=503)
+            return SimpleNamespace(text='{"claims":[{"text":"Lan làm demo.","source_ids":["s0"]}]}')
+        return SimpleNamespace(name='openai-compat', complete_structured=_complete, complete=_complete)
+
+    monkeypatch.setattr(engine, 'completion_from_env', factory_503)
+    events = []
+    stream = SimpleNamespace(xadd=lambda _, e: events.append(json.loads(e['event'])), expire=lambda *_: None)
+    source = {'mode': 'voice_summary_map', 'question': 'Tóm tắt cuộc họp',
+              'sources': [{'id': 's0', 'kind': 'transcript', 'quote': 'Lan làm demo.'}]}
+    with caplog.at_level(logging.INFO, logger='shared.voice_trace'):
+        engine._run_meeting_knowledge(stream, 'out', {'entrypoint': {'inline': PREFIX + json.dumps({
+            'request_id': rid1, 'text': json.dumps(source, ensure_ascii=False)})}})
+    assert len(verify_calls) == 2
+    assert json.loads(events[0]['text'])['reason'] == 'verification_unavailable'
+    stderr_503 = '\n'.join(r.message for r in caplog.records if r.name == 'shared.voice_trace')
+    assert 'SECRET-API-KEY' not in stderr_503
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger='shared.voice_trace'):
+        meeting_voice_completion._log_worker_timings(stderr_503)
+    forwarded = '\n'.join(r.message for r in caplog.records)
+    assert 'stage=verify' in forwarded
+    assert 'status=error retries=1 reason=unavailable status_code=503 error=LLMError' in forwarded
+    assert 'verify_error' in forwarded and 'status_code=503 error=LLMError' in forwarded
+    assert 'SECRET-API-KEY' not in forwarded
+
+    # 2. Non-transient 401 LLMAuthError on verify is NOT retried and logs status_code=401 error=LLMAuthError.
+    rid2 = str(uuid4())
+    monkeypatch.setenv('TINA_CHAT_SESSION', f'meeting-knowledge-{rid2}')
+    auth_calls = []
+
+    def factory_401(*, timeout=None):
+        def _complete(prompt, *, system='', schema=None):
+            if system == VERIFY_SYSTEM:
+                auth_calls.append(1)
+                raise LLMAuthError('SECRET-TOKEN rejected', status_code=401)
+            return SimpleNamespace(text='{"claims":[{"text":"Lan làm demo.","source_ids":["s0"]}]}')
+        return SimpleNamespace(name='openai-compat', complete_structured=_complete, complete=_complete)
+
+    monkeypatch.setattr(engine, 'completion_from_env', factory_401)
+    caplog.clear()
+    events2 = []
+    stream2 = SimpleNamespace(xadd=lambda _, e: events2.append(json.loads(e['event'])), expire=lambda *_: None)
+    with caplog.at_level(logging.INFO, logger='shared.voice_trace'):
+        engine._run_meeting_knowledge(stream2, 'out', {'entrypoint': {'inline': PREFIX + json.dumps({
+            'request_id': rid2, 'text': json.dumps(source, ensure_ascii=False)})}})
+    assert len(auth_calls) == 1
+    stderr_401 = '\n'.join(r.message for r in caplog.records if r.name == 'shared.voice_trace')
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger='shared.voice_trace'):
+        meeting_voice_completion._log_worker_timings(stderr_401)
+    forwarded_401 = '\n'.join(r.message for r in caplog.records)
+    assert 'status=error reason=auth status_code=401 error=LLMAuthError' in forwarded_401
+    assert 'retries=' not in forwarded_401
+    assert 'SECRET-TOKEN' not in forwarded_401
+
+    # 3. HTTP-200 malformed JSON verdict on verify emits voice_verify_error with JSONDecodeError (no secrets).
+    rid3 = str(uuid4())
+    monkeypatch.setenv('TINA_CHAT_SESSION', f'meeting-knowledge-{rid3}')
+
+    def factory_bad_json(*, timeout=None):
+        def _complete(prompt, *, system='', schema=None):
+            if system == VERIFY_SYSTEM:
+                return SimpleNamespace(text='PRIVATE NOT JSON')
+            return SimpleNamespace(text='{"claims":[{"text":"Lan làm demo.","source_ids":["s0"]}]}')
+        return SimpleNamespace(name='openai-compat', complete_structured=_complete, complete=_complete)
+
+    monkeypatch.setattr(engine, 'completion_from_env', factory_bad_json)
+    caplog.clear()
+    events3 = []
+    stream3 = SimpleNamespace(xadd=lambda _, e: events3.append(json.loads(e['event'])), expire=lambda *_: None)
+    with caplog.at_level(logging.INFO, logger='shared.voice_trace'):
+        engine._run_meeting_knowledge(stream3, 'out', {'entrypoint': {'inline': PREFIX + json.dumps({
+            'request_id': rid3, 'text': json.dumps(source, ensure_ascii=False)})}})
+    assert json.loads(events3[0]['text'])['reason'] == 'verification_unavailable'
+    stderr_json = '\n'.join(r.message for r in caplog.records if r.name == 'shared.voice_trace')
+    assert 'PRIVATE NOT JSON' not in stderr_json
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger='shared.voice_trace'):
+        meeting_voice_completion._log_worker_timings(stderr_json)
+    forwarded_json = '\n'.join(r.message for r in caplog.records)
+    assert 'verify_error' in forwarded_json and 'error=JSONDecodeError' in forwarded_json
+    assert 'PRIVATE' not in forwarded_json
+
+    # 4. chatgpt-plan 429 is NOT retried.
+    assert engine._is_transient_voice_error(LLMError('quota', status_code=429), provider_name='chatgpt-plan') is False
+    assert engine._is_transient_voice_error(LLMError('quota', status_code=429), provider_name='openai-compat') is True
+    assert engine._is_transient_voice_error(LLMError('503', status_code=503), provider_name='chatgpt-plan') is True
+    assert engine._is_transient_voice_error(LLMError('400', status_code=400), provider_name='openai-compat') is False
+
+
+
 
 
 

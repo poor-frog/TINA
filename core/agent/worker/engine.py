@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Iterator, Protocol
 
 from jsonschema import ValidationError
+import httpx
 
 import contracts
 
@@ -990,12 +991,48 @@ def start_prompt(start: dict) -> str | None:
     return None  # a session start serves the input Stream with no first prompt
 
 
+_VOICE_TRANSIENT_RETRY_BACKOFF_S = 0.4
+_VOICE_RETRYABLE_STAGES = frozenset({'generation', 'verify', 'repair', 'format_repair'})
+_TRANSIENT_HTTP_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
+
+
+def _is_transient_voice_error(exc: Exception, *, provider_name: str | None = None) -> bool:
+    """Return True only for transient provider/transport failures safe to retry once in voice turns."""
+    from llm.errors import LLMAuthError, LLMConfigError, LLMStructuredOutputUnsupported, http_status_code
+    from shared.voice_knowledge import ProviderFallbackError
+
+    if isinstance(exc, (ProviderFallbackError, LLMAuthError, LLMConfigError, LLMStructuredOutputUnsupported)):
+        return False
+    status = http_status_code(exc, include_cause=True)
+    if status is not None:
+        if status == 429 and provider_name == 'chatgpt-plan':
+            return False
+        return status in _TRANSIENT_HTTP_STATUSES
+    chain = (exc, exc.__cause__) if exc.__cause__ is not None else (exc,)
+    return any(isinstance(item, (TimeoutError, httpx.TimeoutException, httpx.TransportError)) for item in chain)
+
+
+def _record_span_error(span_metrics: dict | None, exc: Exception) -> None:
+    """Attach strictly allowlisted, secret-free error metadata to the active voice_span."""
+    if span_metrics is None:
+        return
+    from llm.errors import completion_failure_code, http_status_code
+
+    span_metrics['error_reason'] = completion_failure_code(exc)
+    status = http_status_code(exc, include_cause=True)
+    if status is not None:
+        span_metrics['status_code'] = status
+    span_metrics['error_type'] = type(exc).__name__
+    if exc.__cause__ is not None:
+        span_metrics['cause_type'] = type(exc.__cause__).__name__
+
+
 def _run_meeting_knowledge(stream, out_topic: str, start: dict) -> None:
     from llm import LLMStructuredOutputUnsupported
     from shared.voice_schema import voice_schema, VoiceOutputFormatError
     from shared.voice_rerank import RERANK_SYSTEM, rerank_voice_sources
     from shared.voice_evidence import evidence_pack
-    from shared.voice_trace import voice_span
+    from shared.voice_trace import voice_span, voice_trace_id
     from shared.meeting_knowledge import (
         PREFIX, RECAP_SYSTEM, SYSTEM, recap_schema, recap_system_prompt, validate_answer, validate_recap_answer,
     )
@@ -1008,6 +1045,7 @@ def _run_meeting_knowledge(stream, out_topic: str, start: dict) -> None:
     from shared.voice_decision_flow import DECISION_SYSTEM, EVIDENCE_SYSTEM, DecisionPatch, EvidenceVerdict, checked_evidence
     mode = None
     lease = None
+    trace_token = None
     try:
         inline = start_prompt(start) or ''
         if not inline.startswith(PREFIX):
@@ -1017,6 +1055,10 @@ def _run_meeting_knowledge(stream, out_topic: str, start: dict) -> None:
             raise ValueError('Knowledge request mismatch')
         source = json.loads(payload['text'])
         trace_id = payload.get('voice_trace_id', payload['request_id'])
+        try:
+            trace_token = voice_trace_id.set(str(uuid.UUID(str(trace_id))))
+        except (ValueError, AttributeError):
+            trace_token = None
         mode = source.get('mode')
         turn = payload.get('voice_turn')
         if turn is not None:
@@ -1077,9 +1119,47 @@ def _run_meeting_knowledge(stream, out_topic: str, start: dict) -> None:
                          VOICE_INTENT_SYSTEM: 'intent', VOICE_SOURCE_SYSTEM: 'source_routing',
                          VOICE_ASR_REPAIR_SYSTEM: 'asr_repair',
                          RERANK_SYSTEM: 'rerank'}.get(system, 'generation')
+                uses_sandbox = (
+                    use_harness
+                    and source.get('use_sandbox_agent') is True
+                    and mode in ('voice_plan', 'voice', 'voice_general', 'voice_web', 'voice_summary_map')
+                    and system not in (VERIFY_SYSTEM, VOICE_REPAIR_SYSTEM, VOICE_FORMAT_SYSTEM, RERANK_SYSTEM)
+                )
                 with voice_span(stage, trace_id) as span_metrics:
-                    result = generate_text(provider, prompt, system, schema, use_harness=use_harness, model=model,
-                                           span_metrics=span_metrics)
+                    try:
+                        result = generate_text(provider, prompt, system, schema, use_harness=use_harness, model=model,
+                                               span_metrics=span_metrics)
+                    except Exception as exc:
+                        can_retry = (
+                            not uses_sandbox
+                            and stage in _VOICE_RETRYABLE_STAGES
+                            and _is_transient_voice_error(exc, provider_name=getattr(provider, 'name', None))
+                        )
+                        remaining = voice_deadline - time.monotonic()
+                        if can_retry and remaining >= 3.0:
+                            sleep_s = min(_VOICE_TRANSIENT_RETRY_BACKOFF_S, max(0.0, remaining - 2.5))
+                            if sleep_s > 0:
+                                time.sleep(sleep_s)
+                            check_current()
+                            remaining = voice_deadline - time.monotonic()
+                            if remaining >= 2.0:
+                                span_metrics['retries'] = 1
+                                retry_cap = 15 if stage == 'verify' else (10 if stage in ('repair', 'format_repair') else 20)
+                                retry_provider = completion_from_env(timeout=min(retry_cap, remaining))
+                                try:
+                                    result = generate_text(
+                                        retry_provider, prompt, system, schema,
+                                        use_harness=use_harness, model=model, span_metrics=span_metrics,
+                                    )
+                                except Exception as retry_exc:
+                                    _record_span_error(span_metrics, retry_exc)
+                                    raise
+                            else:
+                                _record_span_error(span_metrics, exc)
+                                raise
+                        else:
+                            _record_span_error(span_metrics, exc)
+                            raise
             check_current()
             if str(mode).startswith('voice') and len(result) <= 50000:
                 result = _strip_json_fence(result)
@@ -1136,10 +1216,11 @@ def _run_meeting_knowledge(stream, out_topic: str, start: dict) -> None:
             if empty_rank and system != VERIFY_SYSTEM:
                 prompt = json.dumps(json.loads(prompt) | {'sources':answer_sources}, ensure_ascii=False)
             schema = voice_schema('verify' if system == VERIFY_SYSTEM else 'answer', answer_sources)
-            raw = generate(completion_from_env(timeout=min(10, remaining)), prompt, system, schema)
+            stage_timeout = 15 if system == VERIFY_SYSTEM else 10
+            raw = generate(completion_from_env(timeout=min(stage_timeout, remaining)), prompt, system, schema)
             if empty_rank and system != VERIFY_SYSTEM: validate_voice_answer(raw, answer_sources)
             return raw
-        provider_timeout = 3.5 if mode == 'voice_asr_repair' else 4 if mode in ('voice_intent','voice_source_intent') else 10 if mode in ('voice_plan','voice_task_flow','voice_decision_flow') else 25 if voice or mode=='voice_general' else 45
+        provider_timeout = 3.5 if mode == 'voice_asr_repair' else 4 if mode in ('voice_intent','voice_source_intent') else 10 if mode in ('voice_plan','voice_task_flow','voice_decision_flow') else 20 if voice or mode=='voice_general' else 45
         if mode in ('voice_plan','voice_source_intent','voice_asr_repair'):
             provider_timeout = min(provider_timeout, voice_deadline-time.monotonic())
             if provider_timeout <= 0: raise TimeoutError('Voice retrieval budget exhausted')
@@ -1418,6 +1499,7 @@ def _run_meeting_knowledge(stream, out_topic: str, start: dict) -> None:
             cause_name,
         )
     finally:
+        if trace_token is not None: voice_trace_id.reset(trace_token)
         if lease is not None: lease.close()
     stream.xadd(out_topic, {'event': json.dumps({'type': 'turn-complete'})})
     stream.expire(out_topic, 300)
