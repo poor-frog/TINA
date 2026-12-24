@@ -3,7 +3,7 @@ import {
   type GmeetCompatibleBufferConfig,
   type GmeetCompatibleSubmissionTrigger,
 } from '@tina/transcribe-buffer';
-import { continuityPrompt, type TranscriptionResult } from '@tina/transcribe-whisper';
+import { continuityPrompt, type TranscriptionResult, type TranscriptionTiming } from '@tina/transcribe-whisper';
 import { teamsWindowHallucinationRule } from './hallucination-gate.js';
 import {
   detectTeamsWordContest,
@@ -32,6 +32,30 @@ export interface TeamsCsrcTranscriptSegment {
   language?: string;
 }
 
+export interface TeamsVoiceHypothesis {
+  channel: number;
+  speakerKey: string;
+  participant?: string | null;
+  startMs: number;
+  endMs: number;
+  text: string;
+  final: boolean;
+  segments?: Array<{ text: string; startMs: number; endMs: number }>;
+  asrStartedAtMs?: number;
+  asrCompletedAtMs?: number;
+  speechStartMs?: number;
+}
+
+export interface TeamsAsrDiagnostic {
+  channel: number;
+  request: number;
+  stage: 'started' | 'completed' | 'failed' | 'cancelled';
+  at_ms: number;
+  capture_age_ms?: number;
+  roundtrip_ms?: number;
+  queue_ms?: number;
+}
+
 export interface TeamsCsrcGmeetPipelineOptions {
   transcribe: (
     pcm: Float32Array,
@@ -43,9 +67,18 @@ export interface TeamsCsrcGmeetPipelineOptions {
       trigger: 'scheduled' | 'forced' | 'buffer';
       bufferTrigger: GmeetCompatibleSubmissionTrigger;
     },
+    timing?: TranscriptionTiming,
   ) => Promise<TranscriptionResult>;
   onSegment: (segment: TeamsCsrcTranscriptSegment) => void;
   onRejectedOwnership?: (segment: TeamsCsrcTranscriptSegment, intervals: CsrcOwnershipInterval[]) => void;
+  /** Optional local observer of raw ASR hypotheses for MeetingVoice; observer errors never affect transcription. */
+  onHypothesis?: (value: TeamsVoiceHypothesis) => void;
+  /** Optional content-free ASR request latency diagnostic observer. */
+  onAsrDiagnostic?: (event: TeamsAsrDiagnostic) => void;
+  /** Optional streaming STT audio feed (per CSRC virtual turn key). */
+  onStreamAudio?: (turn: string, pcm: Float32Array, captureMs: number) => void;
+  /** Optional streaming STT turn-close notification. */
+  onStreamClosed?: (turn: string) => void;
   /** Evaluation/telemetry seam: every frame the smoothed channelizer actually routes. */
   onRoutedFrame?: (frame: TeamsCsrcVirtualFrame) => void;
   onError?: (error: unknown) => void;
@@ -116,6 +149,7 @@ export function spanFitsCsrcOwnership(
 interface TrackState {
   key: string;
   turn: number;
+  onsetMs: number;
   lastAudioMs: number;
 }
 
@@ -159,6 +193,8 @@ export class TeamsCsrcGmeetPipeline {
   private readonly pendingDrafts = new Map<string, PendingDraft>();
   private readonly promotedDraftIds = new Set<string>();
   private readonly sourceLastAudioMs = new Map<string, number>();
+  private readonly endpoints = new Map<string, number>();
+  private readonly lastHypotheses = new Map<string, TeamsVoiceHypothesis>();
   /** Latest public row by stable id, retained only so a late proven name can repaint it. */
   private readonly published = new Map<string, TeamsCsrcTranscriptSegment>();
   /** Verbatim rows are the evidence source; diagnostic contest notation never enters public text. */
@@ -170,6 +206,7 @@ export class TeamsCsrcGmeetPipeline {
   private turnCount = 0;
   private rejectedOwnership = 0;
   private timeoutPromotions = 0;
+  private asrRequestSeq = 0;
 
   constructor(private readonly options: TeamsCsrcGmeetPipelineOptions) {
     this.onsetGapMs = Math.max(0, options.onsetGapMs ?? 1000);
@@ -210,24 +247,95 @@ export class TeamsCsrcGmeetPipeline {
     });
 
     this.manager.onSegmentReady = (sourceKey, _name, audio, observedTrigger) => {
-      const prompt = continuityPrompt(this.manager.getLastConfirmedText(sourceKey), audio, this.options.buffer?.sampleRate ?? 16000);
+      const sampleRate = this.options.buffer?.sampleRate ?? 16000;
+      const prompt = continuityPrompt(this.manager.getLastConfirmedText(sourceKey), audio, sampleRate);
       const bufferTrigger = observedTrigger ?? 'input-gap';
       const trigger = bufferTrigger === 'interval' || bufferTrigger === 'manual'
         ? 'scheduled'
         : bufferTrigger === 'input-gap'
           ? 'buffer'
           : 'forced';
+      const reqSeq = ++this.asrRequestSeq;
+      const audioStartMs = this.manager.getBufferStartMs(sourceKey);
+      const finalSubmission = this.manager.isFinalSubmission(sourceKey);
+      const submittedEndMs = this.manager.getSubmittedAudioEndMs(sourceKey, audio.length);
+      const sourceEndAtSubmitMs = this.sourceLastAudioMs.get(sourceKey);
+      const windowDurationMs = audio.length / sampleRate * 1000;
+      const audioEndMs = Math.max(
+        audioStartMs + 1,
+        submittedEndMs ?? (audioStartMs + windowDurationMs),
+        sourceEndAtSubmitMs ?? 0,
+      );
+      const asrStartedAtMs = Date.now();
+      const emitAsrDiag = (event: TeamsAsrDiagnostic): void => {
+        try { this.options.onAsrDiagnostic?.(event); } catch { /* observer cannot interrupt transcript */ }
+      };
+      const emitHypothesis = (value: TeamsVoiceHypothesis): void => {
+        try { this.options.onHypothesis?.(value); } catch { /* voice observer cannot interrupt transcript */ }
+      };
       const job = (async () => {
         try {
           const csrc = this.sourceToCsrc.get(sourceKey);
           if (csrc === undefined) throw new Error(`unknown CSRC source ${sourceKey}`);
+          const speechStartMs = this.tracks.get(csrc)?.onsetMs;
+          const captureAgeMs = Math.max(0, asrStartedAtMs - audioEndMs);
+          emitAsrDiag({
+            channel: 0,
+            request: reqSeq,
+            stage: 'started',
+            at_ms: asrStartedAtMs,
+            capture_age_ms: captureAgeMs,
+          });
+          const highPriority = finalSubmission || trigger === 'forced' || bufferTrigger === 'manual' || this.endpoints.has(sourceKey);
+          const timing: TranscriptionTiming = {
+            capture_ms: captureAgeMs,
+            ...(highPriority ? { priority: 'high' } : {}),
+            ...(this.options.onStreamAudio ? { stream: { id: sourceKey, start_ms: audioStartMs } } : {}),
+          };
           const result = await this.options.transcribe(audio, prompt, {
             csrc,
             sourceKey,
             forced: trigger === 'forced',
             trigger,
             bufferTrigger,
+          }, timing);
+          const asrCompletedAtMs = Date.now();
+          emitAsrDiag({
+            channel: 0,
+            request: reqSeq,
+            stage: 'completed',
+            at_ms: asrCompletedAtMs,
+            roundtrip_ms: Math.max(0, asrCompletedAtMs - asrStartedAtMs),
+            queue_ms: result?.queue_ms,
           });
+          const text = (result.text ?? '').trim();
+          if (this.options.onHypothesis) {
+            const segments = result.segments?.length
+              ? result.segments.map((seg) => ({
+                  text: (seg.text ?? '').trim(),
+                  startMs: audioStartMs + Math.max(0, seg.start) * 1000,
+                  endMs: audioStartMs + Math.max(seg.start, seg.end) * 1000,
+                })).filter((seg) => seg.text.length > 0 && seg.endMs > seg.startMs)
+              : undefined;
+            const endpoint = this.endpoints.get(sourceKey);
+            const coversEndpoint = endpoint !== undefined && audioStartMs <= endpoint && audioEndMs >= endpoint - 2;
+            const hypothesis: TeamsVoiceHypothesis = {
+              channel: 0,
+              speakerKey: sourceKey,
+              participant: `csrc:${csrc}`,
+              startMs: audioStartMs,
+              endMs: audioEndMs,
+              text,
+              final: finalSubmission || trigger === 'forced' || bufferTrigger === 'manual' || coversEndpoint,
+              segments: segments?.length ? segments : undefined,
+              asrStartedAtMs,
+              asrCompletedAtMs,
+              speechStartMs,
+            };
+            if (coversEndpoint) this.endpoints.delete(sourceKey);
+            this.lastHypotheses.set(sourceKey, hypothesis);
+            if (text) emitHypothesis(hypothesis);
+          }
           this.contestSubmissions.push({
             sourceKey,
             segments: result.segments ?? [],
@@ -238,13 +346,29 @@ export class TeamsCsrcGmeetPipeline {
             : undefined;
           this.manager.handleTranscriptionResult(
             sourceKey,
-            (result.text ?? '').trim(),
+            text,
             lastEnd,
             result.segments,
             result.language,
           );
           this.refreshContestsForSource(sourceKey);
+          if (this.endpoints.has(sourceKey)) {
+            if (!this.manager.hasUnsubmittedAudio(sourceKey)) {
+              this.endpoints.delete(sourceKey);
+            } else {
+              void this.manager.requestTranscription(sourceKey, true).catch((err) => this.options.onError?.(err));
+            }
+          }
         } catch (error) {
+          const failedAtMs = Date.now();
+          emitAsrDiag({
+            channel: 0,
+            request: reqSeq,
+            stage: 'failed',
+            at_ms: failedAtMs,
+            roundtrip_ms: Math.max(0, failedAtMs - asrStartedAtMs),
+          });
+          this.endpoints.delete(sourceKey);
           this.options.onError?.(error);
           this.manager.handleTranscriptionResult(sourceKey, '');
         }
@@ -346,8 +470,47 @@ export class TeamsCsrcGmeetPipeline {
     return requested;
   }
 
+  /** Voice VAD endpoint hint on the mixed channel (channel 0). Nudges the most recently active
+   *  CSRC window immediately instead of waiting for the scheduled 2s cadence; null cancels. */
+  requestEndpoint(_channel: number, endMs: number | null): void {
+    if (endMs === null) {
+      this.endpoints.clear();
+      return;
+    }
+    if (!Number.isFinite(endMs)) return;
+    const soleCsrc = this.channelizer.soleActiveCsrc();
+    const soleTrack = soleCsrc !== undefined ? this.tracks.get(soleCsrc) : undefined;
+    let best: TrackState | undefined =
+      soleTrack && Math.abs(endMs - soleTrack.lastAudioMs) <= 2500 ? soleTrack : undefined;
+    if (!best) {
+      for (const state of this.tracks.values()) {
+        if (Math.abs(endMs - state.lastAudioMs) <= 2500 && (!best || state.lastAudioMs > best.lastAudioMs)) {
+          best = state;
+        }
+      }
+    }
+    if (!best) return;
+    const last = this.lastHypotheses.get(best.key);
+    if (last && last.startMs <= endMs && last.endMs >= endMs - 2) {
+      this.endpoints.delete(best.key);
+      if (last.text) {
+        try { this.options.onHypothesis?.({ ...last, final: true }); } catch { /* voice observer cannot interrupt transcript */ }
+      }
+      return;
+    }
+    this.endpoints.set(best.key, endMs);
+    void this.manager.requestTranscription(best.key, true).catch((err) => this.options.onError?.(err));
+  }
+
   activeCsrcs(): number[] {
     return [...this.tracks.keys()];
+  }
+
+  /** Stable transport participant key (`csrc:<id>`) when exactly one Teams CSRC currently owns
+   *  the mix; undefined during silence or overlap so MeetingVoice follow-up matches Google Meet. */
+  activeParticipant(): string | undefined {
+    const csrc = this.channelizer.soleActiveCsrc();
+    return csrc === undefined ? undefined : `csrc:${csrc}`;
   }
 
   health(): TeamsCsrcGmeetPipelineHealth {
@@ -380,7 +543,7 @@ export class TeamsCsrcGmeetPipeline {
       if (state) this.closeTurn(state.key);
       const turn = (state?.turn ?? 0) + 1;
       const key = `csrc-${csrc}:${turn}`;
-      state = { key, turn, lastAudioMs: tsMs };
+      state = { key, turn, onsetMs: tsMs, lastAudioMs: tsMs };
       this.tracks.set(csrc, state);
       this.sourceToCsrc.set(key, csrc);
       this.turnCount++;
@@ -388,6 +551,7 @@ export class TeamsCsrcGmeetPipeline {
     }
     state.lastAudioMs = tsMs;
     this.sourceLastAudioMs.set(state.key, tsMs + pcm.length / 16_000 * 1000);
+    this.options.onStreamAudio?.(state.key, pcm, tsMs);
     this.manager.feedAudio(state.key, pcm, tsMs);
   }
 
@@ -416,10 +580,13 @@ export class TeamsCsrcGmeetPipeline {
    * final rows have been published under a live `sourceToCsrc` entry.
    */
   private releaseTurn(sourceKey: string): void {
+    this.options.onStreamClosed?.(sourceKey);
     this.manager.removeSpeaker(sourceKey);
     this.sourceToCsrc.delete(sourceKey);
     this.sourceLastAudioMs.delete(sourceKey);
     this.pendingDrafts.delete(sourceKey);
+    this.endpoints.delete(sourceKey);
+    this.lastHypotheses.delete(sourceKey);
     // Both id shapes a turn publishes under (`<sourceKey>:<startMs>` and the manager's
     // `<sourceKey>:<seq>`) carry the key plus a separator, so the prefix cannot reach a sibling
     // turn such as `csrc-201:30` from `csrc-201:3`.

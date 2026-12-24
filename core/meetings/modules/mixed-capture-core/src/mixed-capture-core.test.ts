@@ -192,6 +192,53 @@ const fire = (samples: Float32Array) => {
   delete (FakeAudioContext.prototype as any).audioWorklet;
 }
 
+// ── ScriptProcessor bufferSize, includeSilence, and wall-clock stall re-anchoring ──
+{
+  let capturedBufferSize: number | undefined;
+  const origCreateSP = FakeAudioContext.prototype.createScriptProcessor;
+  FakeAudioContext.prototype.createScriptProcessor = function (size?: number) {
+    capturedBufferSize = size;
+    return origCreateSP.call(this);
+  };
+  let fakeNow = 1_700_000_000_000;
+  const origDateNow = Date.now;
+  Date.now = () => fakeNow;
+  try {
+    const events: Array<{ tsMs?: number; startSample?: number; len: number }> = [];
+    const cap = await createMixedAudioCapture(
+      new FakeMediaStream() as any,
+      (pcm, tsMs, startSample) => events.push({ tsMs, startSample, len: pcm.length }),
+      { replay: false, includeSilence: true, bufferSize: 2048 },
+    );
+    check('bufferSize option is passed to ScriptProcessorNode', capturedBufferSize === 2048);
+
+    // 1. Async delay before first callback (e.g. 900ms startup) does NOT leave tsMs 900ms behind wall clock.
+    fakeNow += 900;
+    fire(new Float32Array(2048)); // silent frame still delivered when includeSilence: true
+    check('includeSilence forwards silent frames and anchors first frame to wall clock',
+      events.length === 1 && events[0].tsMs === fakeNow - 128 && events[0].startSample === 0);
+
+    // 2. Small event-loop jitter (<= 250ms) stays smooth on the sample clock (zero gap).
+    fakeNow += 150;
+    fire(new Float32Array(2048).fill(0.1));
+    check('small jitter preserves exact sample-clock contiguity',
+      events.length === 2 && events[1].startSample === 2048 && events[1].tsMs === events[0].tsMs! + 128);
+
+    // 3. Genuine main-thread stall (> 250ms) re-anchors tsMs and advances startSample truthfully.
+    fakeNow += 1128; // +1000ms extra stall beyond one 128ms frame
+    fire(new Float32Array(2048).fill(0.1));
+    check('main-thread stall re-anchors ScriptProcessor clock back to wall time',
+      events.length === 3
+        && Math.abs(events[2].tsMs! - (fakeNow - 128)) <= 2
+        && events[2].startSample! > 4096);
+
+    cap.stop();
+  } finally {
+    Date.now = origDateNow;
+    FakeAudioContext.prototype.createScriptProcessor = origCreateSP;
+  }
+}
+
 // ── installRemoteAudioHook contract: no RTCPeerConnection → no-op false ─────────
 {
   g.window = {};

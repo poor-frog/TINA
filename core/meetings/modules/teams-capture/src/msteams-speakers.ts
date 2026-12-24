@@ -71,6 +71,9 @@ export const teamsRosterPanelSelectors: string[] = [
   '[data-tid*="participant-list"]',
   '[aria-label*="Participants"]',
   '[aria-label*="People"]',
+  '[aria-label*="Người dự"]',
+  '[aria-label*="Mọi người"]',
+  '[aria-label*="Người tham gia"]',
   '[role="tree"][aria-label*="articipant"]',
   '#roster-container',
   '.ts-calling-roster',
@@ -135,6 +138,9 @@ const TEAMS_CONTROL_LABELS = new Set([
   'present_to_all', 'devices', 'speaker', 'speakers', 'microphone',
   'camera', 'camera_off', 'share', 'chat', 'participant', 'user',
   'mute', 'unmute',
+  'tắt tiếng', 'bật tiếng', 'tắt micrô', 'bật micrô',
+  'tắt máy ảnh', 'bật máy ảnh', 'chia sẻ', 'trò chuyện',
+  'người dự', 'mọi người', 'rời khỏi', 'giơ tay', 'biểu cảm', 'tác vụ khác',
 ].map(value => value.replace(/[_\s-]+/g, ' ')));
 const TEAMS_TIMER_LABEL = /^(?:\d{1,2}:)?\d{1,2}:\d{2}$/;
 // A clock reading that carries a SUFFIX — "10:42 AM", "05:14 elapsed" — is not matched by
@@ -176,6 +182,12 @@ const TEAMS_UNCANONICAL_BARE_HANDLE = /^\p{Ll}[\p{Ll}\p{M}\p{Nd}]*$/u;
 const TEAMS_PLACEHOLDER_NAMES = new Set([
   'unknown user', 'unknown', 'unknown participant', 'guest', 'guest user',
   'anonymous', 'anonymous user', 'participant', 'unidentified',
+  'người dùng không xác định', 'nguoi dung khong xac dinh',
+  'người tham gia không xác định', 'nguoi tham gia khong xac dinh',
+  'người dùng ẩn danh', 'nguoi dung an danh',
+  'người tham gia', 'nguoi tham gia',
+  'không xác định', 'khong xac dinh',
+  'khách', 'khach', 'ẩn danh', 'an danh',
   'unbekannter benutzer', 'unbekannter teilnehmer', 'gast',
   'utilisateur inconnu', 'invite', 'invité',
   'usuario desconocido', 'invitado',
@@ -206,7 +218,7 @@ export function normalizeDisplayNameForIdentity(value: string): string {
   for (;;) {
     const previous = normalized;
     normalized = normalized
-      .replace(/\s*\((?:unverified|guest|bot|external|extern|invit[ée]|gast|gość|гость|外部)\)\s*$/giu, '')
+      .replace(/\s*\((?:unverified|guest|bot|external|extern|invit[ée]|gast|gość|гость|外部|khách|chưa xác minh|bên ngoài|ẩn danh)\)\s*$/giu, '')
       .replace(/\s+\(\d+\)\s*$/, '')
       .replace(/\s+\d+$/, '')
       .trimEnd();

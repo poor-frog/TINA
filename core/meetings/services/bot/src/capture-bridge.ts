@@ -428,42 +428,66 @@ export interface TeamsCaptionsEnableFailedObservation {
  * outcome is a log line.
  */
 export async function enableTeamsLiveCaptions(page: Page, log: (m: string) => void = (m) => console.log(m)): Promise<TeamsCaptionEnableResult> {
-  const WRAPPER = '[data-tid="closed-caption-renderer-wrapper"]';
+  const WRAPPERS = [
+    '[data-tid="closed-caption-renderer-wrapper"]',
+    '[data-tid="closed-caption-v2-virtual-list-content"]',
+    '[data-tid="closed-captions-renderer"]',
+  ].join(', ');
   try {
     // The evaluate bodies below run IN THE BROWSER; this file type-checks against the Node lib, so
     // DOM globals are reached through globalThis exactly as the capture wiring does.
-    if (await page.evaluate((sel) => !!(globalThis as any).document.querySelector(sel), WRAPPER)) {
+    if (await page.evaluate((sel) => !!(globalThis as any).document.querySelector(sel), WRAPPERS)) {
       log('[bot] teams-captions: already enabled');
       return { outcome: 'already-on' };
     }
-    // Step 1 — open the meeting toolbar's More menu (stable id first, aria-label fallbacks).
+    // Step 1 — open the meeting toolbar's More menu (stable id/data-tid first, EN + VI aria-label fallbacks).
     try {
-      await page.locator('#callingButtons-showMoreBtn, button[aria-label="More"], button[aria-label="More options"]')
-        .first().click({ timeout: 8000 });
+      await page.locator(
+        '#callingButtons-showMoreBtn, button[data-tid="more-button"], '
+        + 'button[aria-label="More"], button[aria-label="More options"], button[aria-label="More actions"], '
+        + 'button[aria-label="Thêm"], button[aria-label="Tác vụ khác"], button[aria-label="Tùy chọn khác"]',
+      ).first().click({ timeout: 8000 });
     } catch (e) {
       await page.keyboard.press('Escape').catch(() => { /* best-effort */ });
       return { outcome: 'failed', reason: 'more-button-unreachable', detail: String(e).slice(0, 200) };
     }
     await page.waitForTimeout(1000);
 
-    // Step 2 — guest path (a direct "Captions" item) then host path (the submenu).
+    // Step 2 — guest path (a direct "Captions" / "Phụ đề" item) then host path (Language and speech submenu).
     const opened = await page.evaluate(() => {
       const doc = (globalThis as any).document;
       const items: any[] = Array.prototype.slice
         .call(doc.querySelectorAll('[role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]'))
         .filter((el: any) => el.offsetParent !== null);
       for (const el of items) {
+        const tid = (el.getAttribute?.('data-tid') || '').toLowerCase();
         const text = (el.textContent || '').trim().toLowerCase();
-        if (text === 'captions' || text === 'show live captions' || text === 'turn on live captions') {
+        if (
+          tid === 'closed-captions-button'
+          || tid.includes('closed-caption')
+          || text === 'captions'
+          || text === 'live captions'
+          || text === 'show live captions'
+          || text === 'turn on live captions'
+          || text === 'phụ đề'
+          || text === 'phụ đề trực tiếp'
+          || text === 'bật phụ đề trực tiếp'
+          || text === 'hiển thị phụ đề trực tiếp'
+        ) {
           el.click();
-          return { clicked: (el.textContent || '').trim(), path: 'direct' as const, available: '' };
+          return { clicked: (el.textContent || '').trim() || tid, path: 'direct' as const, available: '' };
         }
       }
       for (const el of items) {
+        const tid = (el.getAttribute?.('data-tid') || '').toLowerCase();
         const text = (el.textContent || '').toLowerCase();
-        if (text.includes('language') && text.includes('speech')) {
+        if (
+          tid.includes('language-and-speech')
+          || (text.includes('language') && text.includes('speech'))
+          || (text.includes('ngôn ngữ') && (text.includes('giọng nói') || text.includes('lời nói')))
+        ) {
           el.click();
-          return { clicked: (el.textContent || '').trim(), path: 'submenu' as const, available: '' };
+          return { clicked: (el.textContent || '').trim() || tid, path: 'submenu' as const, available: '' };
         }
       }
       return { clicked: null, path: 'none' as const, available: items.map((el: any) => (el.textContent || '').trim().slice(0, 40)).join(' | ') };
@@ -483,9 +507,18 @@ export async function enableTeamsLiveCaptions(page: Page, log: (m: string) => vo
         const items: any[] = Array.prototype.slice
           .call(doc.querySelectorAll('[role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]'));
         for (const el of items) {
-          if ((el.textContent || '').toLowerCase().includes('live captions') && el.offsetParent) {
+          if (!el.offsetParent) continue;
+          const tid = (el.getAttribute?.('data-tid') || '').toLowerCase();
+          const text = (el.textContent || '').toLowerCase();
+          if (
+            tid === 'closed-captions-button'
+            || tid.includes('closed-caption')
+            || text.includes('live captions')
+            || text.includes('phụ đề trực tiếp')
+            || text.includes('bật phụ đề')
+          ) {
             el.click();
-            return (el.textContent || '').trim();
+            return (el.textContent || '').trim() || tid;
           }
         }
         return null;
@@ -494,7 +527,7 @@ export async function enableTeamsLiveCaptions(page: Page, log: (m: string) => vo
       await page.waitForTimeout(1500);
     }
 
-    const on = await page.evaluate((sel) => !!(globalThis as any).document.querySelector(sel), WRAPPER);
+    const on = await page.evaluate((sel) => !!(globalThis as any).document.querySelector(sel), WRAPPERS);
     // The wrapper mounts only once somebody speaks, so "not yet" is not failure — the page-side
     // watcher reports captions-active the moment it appears, and IT is the authority.
     log(on
@@ -930,9 +963,15 @@ export async function startCaptureBridge(
     const deliver=(audio:Float32Array)=>{
       if (useMix) pipeline.feedMixedAudio(audio, ts);
       else pipeline.feedAudio(speakerIndex,undefined,audio,ts,undefined,startSample);
-      if (inv.platform === 'google_meet') { try { voiceAudio?.(speakerIndex, audio, ts, undefined, startSample); } catch { /* voice cannot interrupt transcript */ } }
+      if (inv.platform === 'google_meet' || inv.platform === 'teams') {
+        const activeParticipant = inv.platform === 'teams' ? pipeline.activeParticipant?.() : undefined;
+        try { voiceAudio?.(speakerIndex, audio, ts, activeParticipant, startSample); } catch { /* voice cannot interrupt transcript */ }
+      }
     };
-    if(inv.platform==='google_meet'&&filterAudio)filterAudio({channel:speakerIndex,pcm,stamp:ts,startSample},deliver);
+    if((inv.platform==='google_meet'||inv.platform==='teams')&&filterAudio) {
+      const activeParticipant = inv.platform === 'teams' ? pipeline.activeParticipant?.() : undefined;
+      filterAudio({channel:speakerIndex,pcm,stamp:ts,participant:activeParticipant,startSample},deliver);
+    }
     else deliver(pcm);
   };
   // gmeet: the v1 producer stamps the glow name page-side; this named variant carries it through.
@@ -1371,6 +1410,7 @@ export async function startCaptureBridge(
       const setupMix = (): void => {
         reportStreamPresence();
         let streams = (w.__tinaCapturedRemoteAudioStreams || []) as Array<any>;
+        let teamsSelectedMainAudio = false;
         if (isTeams && streams.length) {
           // selectTeamsMixStreams (bundled via TinaBrowserUtils) prefers the server mix and FAILS OPEN
           // if it never appears — see its doc for why an unconditional preference is the more
@@ -1413,7 +1453,10 @@ export async function startCaptureBridge(
               mainAudioSilent: !!w.__tinaTeamsMainAudioDead,
               mainAudioCapturedMs: w.__tinaMixCaptureStartedMs ? Date.now() - w.__tinaMixCaptureStartedMs : 0,
             });
-            if (sel.outcome === 'main-audio') { w.__tinaTeamsNoMainSince = null; }
+            if (sel.outcome === 'main-audio') {
+              w.__tinaTeamsNoMainSince = null;
+              teamsSelectedMainAudio = true;
+            }
             else { w.__tinaTeamsNoMainSince = w.__tinaTeamsNoMainSince || Date.now(); }
             // Re-emitted on EVERY falling-back rescan, deliberately: the latched one-shot warning it
             // replaces meant a bot capturing the wrong thing said so once and looked healthy after.
@@ -1441,16 +1484,41 @@ export async function startCaptureBridge(
           w.__tinaMixCtx.resume?.();
           w.__tinaMixDest = w.__tinaMixCtx.createMediaStreamDestination();
           w.__tinaMixSeen = new Set();
+          w.__tinaMixSources = new Map();
         }
+        if (!w.__tinaMixSources) w.__tinaMixSources = new Map();
         for (const s of streams) {
           if (!s || w.__tinaMixSeen.has(s.id)) continue;
           try {
-            w.__tinaMixCtx.createMediaStreamSource(s).connect(w.__tinaMixDest);
+            const srcNode = w.__tinaMixCtx.createMediaStreamSource(s);
+            srcNode.connect(w.__tinaMixDest);
             w.__tinaMixSeen.add(s.id);
+            w.__tinaMixSources.set(s.id, srcNode);
             (w.__tinaMixStreamRefs = w.__tinaMixStreamRefs || []).push(s);
-            w.logBot?.('[mixed] connected remote stream ' + w.__tinaMixSeen.size);
+            w.logBot?.('[mixed] connected remote stream ' + w.__tinaMixSeen.size + (s.id ? ' (' + String(s.id).slice(0, 32) + ')' : ''));
             reportTopology();
           } catch { /* a stream may not be connectable yet */ }
+        }
+        // If Teams fell back to capturing all streams before mainAudio-* arrived, cleanly disconnect
+        // redundant non-mainAudio sources once mainAudio-* is connected so audio is never double-fed.
+        if (teamsSelectedMainAudio && w.__tinaMixSources?.size) {
+          const keepIds = new Set(streams.map((s: any) => s?.id).filter(Boolean));
+          const hasConnectedMain = [...keepIds].some((id) => w.__tinaMixSeen.has(id));
+          if (hasConnectedMain) {
+            let pruned = 0;
+            for (const [id, srcNode] of [...w.__tinaMixSources.entries()]) {
+              if (keepIds.has(id)) continue;
+              try { srcNode?.disconnect?.(); } catch { /* */ }
+              w.__tinaMixSources.delete(id);
+              w.__tinaMixSeen.delete(id);
+              pruned++;
+            }
+            if (pruned > 0) {
+              w.__tinaMixStreamRefs = (w.__tinaMixStreamRefs || []).filter((s: any) => s && keepIds.has(s.id));
+              w.logBot?.('[mixed] promoted to mainAudio stream — disconnected ' + pruned + ' redundant stream(s)');
+              reportTopology();
+            }
+          }
         }
         if (!w.__tinaMixedCapture && w.__tinaMixSeen.size && w.TinaBrowserUtils?.createMixedAudioCapture) {
           const mixGen = (w.__tinaMixGen = (w.__tinaMixGen || 0) + 1);
@@ -1478,13 +1546,14 @@ export async function startCaptureBridge(
             w.__tinaPerSpeakerAudioData(0, encodePcmWire(pcm), tsMs, startSample);
           };
           const createMixedWorkletNode = typeof w.TinaBrowserUtils?.createPcmCaptureNode === 'function'
-            ? (audioCtx: any, onPcm: any) => w.TinaBrowserUtils.createPcmCaptureNode(audioCtx, onPcm, undefined, 4096)
+            ? (audioCtx: any, onPcm: any) => w.TinaBrowserUtils.createPcmCaptureNode(audioCtx, onPcm, undefined, captureBufferSize)
             : undefined;
           Promise.resolve(w.TinaBrowserUtils.createMixedAudioCapture(
             w.__tinaMixDest.stream,
             meterAndForward,
             {
               replay: false,
+              includeSilence: isTeams,
               ...(createMixedWorkletNode ? { createCaptureNode: createMixedWorkletNode } : {}),
               log: (m: string) => w.logBot?.('[mixed] ' + m),
             },
@@ -1637,6 +1706,17 @@ export async function startCaptureBridge(
         } else if (!w.TinaBrowserUtils?.createTeamsCaptions) {
           w.logBot?.('[TeamsCaptions] not in the browser bundle — continuing without captions');
         }
+        if (w.TinaBrowserUtils?.createTeamsChat && !w.__tinaTeamsChat) {
+          try {
+            w.__tinaTeamsChat = w.TinaBrowserUtils.createTeamsChat({
+              log: (m: string) => w.logBot?.('[TeamsChat] ' + m),
+              onMessage: (m: { sender: string; text: string }) => w.__tinaChatMessage?.(m.sender, m.text),
+            });
+          } catch (e: any) {
+            w.__tinaTeamsChat = null;
+            w.logBot?.('[TeamsChat] init failed — continuing without chat: ' + String(e));
+          }
+        }
       }
       if (isJitsi) {
         // Jitsi contributes the WHO + chat signals the mixed audio can't carry:
@@ -1742,9 +1822,11 @@ export async function startCaptureBridge(
       await w.__tinaRemoteAudioReady?.();
     }
   }, { isMixed: mixed, isPerTrack: perTrack, isJitsi: jitsi, isTeams: inv.platform === 'teams', isZoom: inv.platform === 'zoom', botName: inv.botName,
-      captureBufferSize: inv.platform === 'google_meet' && inv.voiceAgentEnabled ? 1024 : 4096,
+      captureBufferSize: (inv.platform === 'google_meet' || inv.platform === 'teams') && inv.voiceAgentEnabled ? 1024 : 4096,
       // How long the Teams lane waits for the server mix before capturing every track instead.
-      mainAudioGraceMs: Number(process.env.TINA_TEAMS_MAIN_AUDIO_GRACE_MS || 15000),
+      // Live Teams web clients may emit UUID track ids without the legacy `mainAudio` prefix, so keep
+      // the grace window short enough not to drop the opening 15s of speech.
+      mainAudioGraceMs: Number(process.env.TINA_TEAMS_MAIN_AUDIO_GRACE_MS || 3000),
       // How long a PICKED mix may stay wholly silent before the lane abandons it for every track.
       mainAudioSilenceMs: Number(process.env.TINA_TEAMS_MAIN_AUDIO_SILENCE_MS || 20000),
       mainAudioEnergyRms: Number(process.env.TINA_TEAMS_MAIN_AUDIO_ENERGY_RMS || 0.006) }).catch((e) => {
@@ -1772,6 +1854,7 @@ export async function startCaptureBridge(
       // destroy() flushes a caption still mid-refinement as stable:false — the meeting's last
       // words survive here or nowhere, which is why the flush lives in the stop path.
       try { w.__tinaTeamsCaptions?.destroy?.(); w.__tinaTeamsCaptions = null; } catch { /* best-effort */ }
+      try { w.__tinaTeamsChat?.destroy?.(); w.__tinaTeamsChat = null; } catch { /* best-effort */ }
       // destroy() flushes a deactivation for every source still active, so the meeting's last turn
       // closes in the tape instead of dangling open — the caption reader's flush, for the same
       // reason: the tail survives here or nowhere.
@@ -1798,6 +1881,12 @@ export async function startCaptureBridge(
         w.__tinaMixGen = (w.__tinaMixGen || 0) + 1;
         if (w.__tinaMixedCapture && typeof w.__tinaMixedCapture.stop === 'function') w.__tinaMixedCapture.stop();
         w.__tinaMixedCapture = null;
+      } catch { /* best-effort */ }
+      try {
+        if (w.__tinaMixSources) {
+          for (const srcNode of w.__tinaMixSources.values()) { try { srcNode?.disconnect?.(); } catch { /* */ } }
+          w.__tinaMixSources.clear();
+        }
       } catch { /* best-effort */ }
       try { w.__tinaMixCtx?.close?.(); } catch { /* best-effort */ }
       try { if (w.__tinaGmeetHealthTimer) { (globalThis as any).clearInterval(w.__tinaGmeetHealthTimer); w.__tinaGmeetHealthTimer = null; } } catch { /* */ }

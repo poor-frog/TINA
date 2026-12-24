@@ -23,7 +23,7 @@ const check = (name: string, cond: boolean, detail?: string): void => {
 };
 
 // ── the bot's own name, however Teams dresses it ─────────────────────────────────────────────────
-for (const variant of ['TINA', 'TINA (Unverified)', 'tina (unverified)', 'TINA (Guest)', 'TINA 2', 'TINA (2)', 'TINA (Bot)']) {
+for (const variant of ['TINA', 'TINA (Unverified)', 'tina (unverified)', 'TINA (Guest)', 'TINA (Khách)', 'TINA (Chưa xác minh)', 'TINA (Bên ngoài)', 'TINA 2', 'TINA (2)', 'TINA (Bot)']) {
   check(`self: "${variant}" is recognised as our own bot`, isSelfDisplayName(variant, 'TINA'), variant);
 }
 check('self: a DIFFERENT person whose name merely starts the same is not us',
@@ -37,7 +37,7 @@ check('identity normalisation strips the qualifier but the DISPLAY name is untou
 for (const generated of [
   'TINA-8f264c', 'TINA-8f264c (Unverified)', 'TINA-8f264c (Guest)',
   'TINA-8f264c 2', 'TINA-8f264c (2)', 'TINA-8f264c (Gość) 2',
-  'TINA-8f264c (外部) (2)',
+  'TINA-8f264c (外部) (2)', 'TINA-8f264c (Khách)', 'TINA-8f264c (Chưa xác minh) 2',
 ]) {
   check(`generated bot: "${generated}" is recognized exactly`,
     isGeneratedDefaultBotDisplayName(generated), generated);
@@ -51,7 +51,8 @@ check('stacked Teams suffixes still compare as the local bot',
 for (const placeholder of [
   'Unknown user', 'unknown user', 'Unknown User', 'Unknown', 'Guest', 'Anonymous',
   'Unbekannter Benutzer', 'Utilisateur inconnu', 'Usuario desconocido', 'Неизвестный пользователь',
-  'Unknown user (Guest)',
+  'Unknown user (Guest)', 'Người dùng không xác định', 'Khách', 'Ẩn danh', 'Người tham gia', 'Không xác định',
+  'Người dùng không xác định (Khách)',
 ]) {
   check(`placeholder: "${placeholder}" can never become a name`, !isTeamsDisplayNameCandidate(placeholder), placeholder);
 }
@@ -74,9 +75,17 @@ check('corroboration compares identities, so a qualified roster row vouches for 
   isTeamsDisplayNameCandidate('leo', { rosterNames: ['Leo (Guest)'] }));
 check('corroboration lifts ONLY the bare-handle rule — a control label on the roster is still not a name',
   !isTeamsDisplayNameCandidate('mic_off', { rosterAuthoritative: true })
+  && !isTeamsDisplayNameCandidate('Tắt tiếng', { rosterAuthoritative: true })
+  && !isTeamsDisplayNameCandidate('Bật tiếng', { rosterAuthoritative: true })
+  && !isTeamsDisplayNameCandidate('Chia sẻ', { rosterAuthoritative: true })
   && !isTeamsDisplayNameCandidate('unknown user', { rosterAuthoritative: true })
+  && !isTeamsDisplayNameCandidate('Người dùng không xác định', { rosterAuthoritative: true })
   && !isTeamsDisplayNameCandidate('video-stream-2', { rosterAuthoritative: true })
   && !isTeamsDisplayNameCandidate('tina-8f264c', { rosterAuthoritative: true }));
+check('Vietnamese display names and qualifiers survive cleanly',
+  normalizeDisplayNameForIdentity('Nguyễn Minh An (Khách)') === 'nguyễn minh an'
+  && isTeamsDisplayNameCandidate('Nguyễn Minh An (Khách)')
+  && isTeamsDisplayNameCandidate('Trần Hoàng Nam'));
 
 // ── and the humans still get through ─────────────────────────────────────────────────────────────
 for (const real of [

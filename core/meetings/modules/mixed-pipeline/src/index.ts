@@ -59,9 +59,11 @@ export type {
 } from './teams-contested-word-marker.js';
 export type {
   CsrcOwnershipInterval,
+  TeamsAsrDiagnostic,
   TeamsCsrcGmeetPipelineHealth,
   TeamsCsrcGmeetPipelineOptions,
   TeamsCsrcTranscriptSegment,
+  TeamsVoiceHypothesis,
 } from './teams-csrc-gmeet-pipeline.js';
 export { hallucinationRule } from './hallucination-gate.js';
 export type { HallucinationRule, SuppressedSegment } from './hallucination-gate.js';

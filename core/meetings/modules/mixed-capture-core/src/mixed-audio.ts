@@ -33,6 +33,8 @@ export interface MixedAudioOptions {
   includeSilence?:boolean;
   /** PCM target rate (Hz). Default 16000. */
   sampleRate?: number;
+  /** Optional ScriptProcessorNode buffer size (power of 2, 256..16384). Default 4096. */
+  bufferSize?: number;
   /** Optional legacy peak gate. By default only frames below RMS 0.0001 are skipped. */
   silenceThreshold?: number;
   /** Re-play the stream to the speakers (un-mute the captured tab). Default true. */
@@ -123,23 +125,41 @@ export async function createMixedAudioCapture(
     }
 
     if (!workletNode) {
-      proc = ctx.createScriptProcessor(4096, 1, 1);
-      // Accumulated-audio-time clock: stamp each frame with the wall-clock of the AUDIO it holds
-      // (anchor + samples-so-far / rate), NOT Date.now() at callback time. The ScriptProcessor fires a
-      // buffer-length (~256ms) AFTER the audio was captured, and that latency + event-loop jitter is
-      // exactly what pushed frames out of the speaker-hint binder's match window (misattribution). Count
-      // ALL processed samples — silent frames included — so the clock never drifts from real time. It's
-      // the same page clock the active-speaker hints carry, so the binder can align them.
+      const spSize = opts.bufferSize && [256, 512, 1024, 2048, 4096, 8192, 16384].includes(opts.bufferSize)
+        ? opts.bufferSize
+        : 4096;
+      proc = ctx.createScriptProcessor(spSize, 1, 1);
+      // Accumulated-audio-time clock anchored on the FIRST callback, not before async worklet init.
+      // Small event-loop jitter (<= 250ms) stays smooth on the sample clock so VAD, KWS,
+      // NoiseSuppressor, and the hint binder see a gapless stream. A genuine main-thread stall
+      // (> 250ms drift) re-anchors to wall time so CSRC ownership and KWS never permanently fall
+      // seconds behind real time.
+      let clockBaseMs: number | null = null;
+      let nextSample = 0;
       proc.onaudioprocess = (e: AudioProcessingEvent) => {
         const input = e.inputBuffer.getChannelData(0);
-        const tsMs = startMs + (processedSamples / SR) * 1000;   // wall-clock of this frame's first sample
-        const startSample = processedSamples;
-        processedSamples += input.length;
+        const frameMs = (input.length / SR) * 1000;
+        const wallStartMs = Date.now() - frameMs;
+        if (clockBaseMs === null) {
+          clockBaseMs = wallStartMs;
+        }
+        let tsMs = clockBaseMs + (nextSample / SR) * 1000;
+        const driftMs = wallStartMs - tsMs;
+        if (driftMs > 250) {
+          const missingSamples = Math.round((driftMs / 1000) * SR);
+          nextSample += missingSamples;
+          tsMs = clockBaseMs + (nextSample / SR) * 1000;
+        } else if (driftMs < -250) {
+          clockBaseMs += driftMs;
+          tsMs = wallStartMs;
+        }
+        const startSample = nextSample;
+        nextSample += input.length;
         emitFrame(input, tsMs, startSample, true);               // copy — the buffer is reused
       };
       source.connect(proc);
       proc.connect(ctx.destination);                             // pull the processor (outputs silence)
-      log(`pcm capture @ ${SR} Hz (ScriptProcessor)`);
+      log(`pcm capture @ ${SR} Hz (ScriptProcessor/${spSize})`);
     }
 
     // ── RE-PLAY — native context (no worklet) on a CLONED track ───────────────────

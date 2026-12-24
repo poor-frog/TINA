@@ -304,5 +304,154 @@ await contestedPipeline.dispose();
     JSON.stringify(leakPipeline.health()));
 }
 
+// ── Teams Voice hypothesis, ASR diagnostic & requestEndpoint hooks ──
+{
+  let hNow = 10_000;
+  const hypotheses: Array<{ channel: number; text: string; participant?: string | null; final: boolean }> = [];
+  const diagnostics: Array<{ stage: string; queue_ms?: number }> = [];
+  const rows: TeamsCsrcTranscriptSegment[] = [];
+  const voicePipeline = new TeamsCsrcGmeetPipeline({
+    lookbackMs: 0,
+    flickerHoldMs: 0,
+    buffer: { scheduleSubmissions: false, now: () => hNow, silenceRmsThreshold: 0 },
+    onSegment: (segment) => { if (segment.completed && segment.text.trim()) rows.push(segment); },
+    onHypothesis: (value) => {
+      hypotheses.push({ channel: value.channel, text: value.text, participant: value.participant, final: value.final });
+      throw new Error('voice observer failure must never break transcript');
+    },
+    onAsrDiagnostic: (event) => {
+      diagnostics.push({ stage: event.stage, queue_ms: event.queue_ms });
+    },
+    transcribe: async (_pcm, _prompt, _ctx, timing) => {
+      check('Teams CSRC pipeline sends high priority timing on forced voice endpoint',
+        timing?.priority === 'high' || typeof timing?.capture_ms === 'number', JSON.stringify(timing));
+      return { text: 'TINA ơi tóm tắt giúp anh', language: 'vi', duration: 1, queue_ms: 14.5, segments: [{ text: 'TINA ơi tóm tắt giúp anh', start: 0, end: 1 } as any] };
+    },
+  });
+  voicePipeline.recordTransportEvent({ csrc: 515, active: true, tMs: 10_000 });
+  for (let i = 0; i < 4; i++) {
+    hNow = 10_000 + i * 500;
+    voicePipeline.feedMixedAudio(new Float32Array(8000).fill(0.1), hNow);
+  }
+  voicePipeline.requestEndpoint(0, 11_500);
+  await voicePipeline.flush();
+  await voicePipeline.dispose();
+  check('Teams CSRC pipeline forwards hypotheses on channel 0 with csrc participant and isolates observer throws',
+    hypotheses.length >= 1 && hypotheses[0].channel === 0 && hypotheses[0].participant === 'csrc:515'
+      && hypotheses[0].text === 'TINA ơi tóm tắt giúp anh',
+    JSON.stringify(hypotheses));
+  check('Teams CSRC pipeline emits started + completed ASR diagnostics with queue_ms',
+    diagnostics.some((d) => d.stage === 'started')
+      && diagnostics.some((d) => d.stage === 'completed' && d.queue_ms === 14.5),
+    JSON.stringify(diagnostics));
+  check('throwing onHypothesis observer never blocks transcript publication',
+    rows.length >= 1 && rows[0].text === 'TINA ơi tóm tắt giúp anh', JSON.stringify(rows));
+}
+
+// ── Drift-free startMs across growing submissions + in-flight VAD requestEndpoint tail submit ──
+{
+  let epNow = 20_000;
+  let call = 0;
+  let releaseFirst!: () => void;
+  const firstInFlight = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  const seen: Array<{ startMs: number; endMs: number; text: string; final: boolean }> = [];
+  const epPipeline = new TeamsCsrcGmeetPipeline({
+    lookbackMs: 0,
+    flickerHoldMs: 0,
+    buffer: { scheduleSubmissions: false, now: () => epNow, silenceRmsThreshold: 0 },
+    onSegment: () => {},
+    onHypothesis: (h) => seen.push({ startMs: h.startMs, endMs: h.endMs, text: h.text, final: h.final }),
+    transcribe: async () => {
+      call++;
+      if (call === 1) {
+        await firstInFlight;
+        return { text: 'TINA ơi', language: 'vi', duration: 2, segments: [{ text: 'TINA ơi', start: 0, end: 2 } as any] };
+      }
+      return { text: 'TINA ơi hôm nay họp gì', language: 'vi', duration: 2.5, segments: [{ text: 'TINA ơi hôm nay họp gì', start: 0, end: 2.5 } as any] };
+    },
+  });
+  epPipeline.recordTransportEvent({ csrc: 601, active: true, tMs: 20_000 });
+  for (let i = 0; i < 4; i++) {
+    epNow = 20_000 + i * 500;
+    epPipeline.feedMixedAudio(new Float32Array(8000).fill(0.1), epNow);
+  }
+  const firstReq = epPipeline.requestTranscription(601, true);
+  // While the first request is in flight, 500ms more audio arrives and VAD fires an endpoint.
+  epNow = 22_000;
+  epPipeline.feedMixedAudio(new Float32Array(8000).fill(0.1), epNow);
+  epPipeline.requestEndpoint(0, 22_500);
+  releaseFirst();
+  await firstReq;
+  await epPipeline.flush();
+  await epPipeline.dispose();
+  check('growing Teams voice hypotheses keep exact drift-free startMs and flush in-flight endpoint tail',
+    seen.length >= 2
+      && seen[0].startMs === 20_000
+      && seen[1].startMs === seen[0].startMs
+      && seen[1].endMs >= 22_498
+      && seen[1].final === true
+      && seen[1].text === 'TINA ơi hôm nay họp gì',
+    JSON.stringify(seen));
+}
+
+// ── activeParticipant continuity for Teams voice follow-up (same-speaker vs silence/overlap) ──
+{
+  const apPipeline = new TeamsCsrcGmeetPipeline({
+    lookbackMs: 0,
+    flickerHoldMs: 0,
+    buffer: { scheduleSubmissions: false, now: () => 30_000, silenceRmsThreshold: 0 },
+    onSegment: () => {},
+    transcribe: async () => ({ text: '', language: 'vi', duration: 0, segments: [] }),
+  });
+  check('activeParticipant is undefined before any CSRC activates', apPipeline.activeParticipant() === undefined);
+  apPipeline.recordTransportEvent({ csrc: 701, active: true, tMs: 30_000 });
+  check('activeParticipant exposes sole provisional CSRC before first audio frame',
+    apPipeline.activeParticipant() === 'csrc:701', String(apPipeline.activeParticipant()));
+  apPipeline.feedMixedAudio(new Float32Array(2048).fill(0.05), 30_000);
+  check('activeParticipant exposes sole active CSRC after promotion',
+    apPipeline.activeParticipant() === 'csrc:701', String(apPipeline.activeParticipant()));
+  apPipeline.recordTransportEvent({ csrc: 702, active: true, tMs: 30_128 });
+  apPipeline.feedMixedAudio(new Float32Array(2048).fill(0.05), 30_128);
+  check('activeParticipant becomes undefined during 2-CSRC overlap',
+    apPipeline.activeParticipant() === undefined, String(apPipeline.activeParticipant()));
+  apPipeline.recordTransportEvent({ csrc: 701, active: false, tMs: 30_256 });
+  check('activeParticipant returns remaining sole CSRC once overlap clears',
+    apPipeline.activeParticipant() === 'csrc:702', String(apPipeline.activeParticipant()));
+  apPipeline.recordTransportEvent({ csrc: 702, active: false, tMs: 30_384 });
+  check('activeParticipant clears to undefined during silence',
+    apPipeline.activeParticipant() === undefined, String(apPipeline.activeParticipant()));
+  await apPipeline.dispose();
+}
+
+// ── Streaming STT callbacks (`onStreamAudio` / `onStreamClosed` / `timing.stream`) ─────────────
+{
+  const streamAudio: Array<{ turn: string; len: number; tsMs: number }> = [];
+  const streamClosed: string[] = [];
+  const streamTimings: Array<{ id: string; start_ms: number } | undefined> = [];
+  const stPipeline = new TeamsCsrcGmeetPipeline({
+    transcribe: async (_pcm, _prompt, _ctx, timing) => {
+      streamTimings.push(timing?.stream);
+      return { text: 'hello teams', language: 'en', duration: 0.5, segments: [{ text: 'hello teams', start: 0, end: 0.5 }] };
+    },
+    onSegment: () => { /* unused */ },
+    onStreamAudio: (turn, pcm, tsMs) => streamAudio.push({ turn, len: pcm.length, tsMs }),
+    onStreamClosed: (turn) => streamClosed.push(turn),
+  });
+  stPipeline.recordTransportEvent({ csrc: 801, active: true, tMs: 40_000 });
+  stPipeline.feedMixedAudio(new Float32Array(2048).fill(0.05), 40_000);
+  await stPipeline.requestTranscription(801, true);
+  // Trigger turn close by jumping past onsetGapMs on the same CSRC.
+  stPipeline.feedMixedAudio(new Float32Array(2048).fill(0.05), 42_000);
+  await stPipeline.dispose();
+  check('onStreamAudio receives virtual CSRC turn frames',
+    streamAudio.length >= 2 && streamAudio[0].turn === 'csrc-801:1' && streamAudio[0].len === 2048,
+    JSON.stringify(streamAudio));
+  check('timing.stream carries the CSRC turn id and start_ms',
+    streamTimings.length >= 1 && streamTimings[0]?.id === 'csrc-801:1' && typeof streamTimings[0]?.start_ms === 'number',
+    JSON.stringify(streamTimings));
+  check('onStreamClosed fires when a turn retires',
+    streamClosed.includes('csrc-801:1'), JSON.stringify(streamClosed));
+}
+
 if (failed > 0) process.exit(1);
 console.log('\n✅ Teams CSRC lanes drive the shared GMeet window without Pyannote.');

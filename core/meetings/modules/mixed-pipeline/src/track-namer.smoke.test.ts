@@ -664,5 +664,29 @@ check('identity suffix normalization keeps its existing semantics without a back
     n.nameFor('414') === null && n.labelFor('414') === 'Speaker A', JSON.stringify(n.stats()));
 }
 
+// ── Vietnamese Teams placeholders & identity qualifiers ─────────────────────────────────────────
+{
+  const n = namer({ selfName: 'TINA' });
+  n.recordRosterName('TINA (Khách)', 0);
+  n.recordRosterName('TINA (Khách)', 1000);
+  n.recordRosterName('Người dùng không xác định', 0);
+  n.recordRosterName('Người dùng không xác định', 1000);
+  n.recordRosterName('Nguyễn An (Khách)', 0);
+  n.recordRosterName('Nguyễn An (Khách)', 1000);
+  n.recordRosterCoverage(1, 1, 1000);
+  for (const t0 of [2000, 6000]) {
+    n.setTrackActive('301', true, t0);
+    n.recordHint('Nguyễn An', t0 + 1500);
+    n.recordHint('TINA (Chưa xác minh)', t0 + 1600);
+    n.recordHint('Người dùng không xác định', t0 + 1700);
+    n.setTrackActive('301', false, t0 + 3000);
+    n.tick(t0 + 4000);
+  }
+  n.finish();
+  check('Vietnamese bot qualifiers and placeholders are ignored while Vietnamese participant names bind',
+    n.nameFor('301') === 'Nguyễn An (Khách)' || n.nameFor('301') === 'Nguyễn An',
+    `${n.nameFor('301')} — ${JSON.stringify(n.stats())}`);
+}
+
 if (failed) { console.error(`\n❌ track-namer: ${failed} check(s) FAILED.`); process.exit(1); }
 console.log('\n✅ track-namer: a track is named only from unambiguous, corroborated, exclusively-held evidence — and otherwise keeps a stable letter.');
