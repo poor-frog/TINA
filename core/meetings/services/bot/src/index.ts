@@ -37,7 +37,7 @@ import { createRedisTranscriptSink, redisClientFrom } from './adapters/transcrip
 import { createRedisActsSource, redisActsClientFrom } from './adapters/acts-redis.js';
 import { createBrowserJoinDriver } from './join-driver.js';
 import { createJoinTracer, uploadJoinTrace, type JoinTracer } from './join-trace.js';
-import { createBotPipeline, createLiveFaultReporter, createLivePipeline, createTranscribe, serr, type BotPipeline } from './pipeline.js';
+import { createBotPipeline, createLiveFaultReporter, createLivePipeline, createTranscribe, serr, warmAsrBackend, type BotPipeline } from './pipeline.js';
 import { createBotRecordingSink } from './recording.js';
 import { createCaptureSignalRecorder, startBotLogSidecar, wrapTranscribeWithTap, wrapTranscriptWithSnapshot, type CaptureSignalRecorder } from './telemetry.js';
 import { uploadSignalTapes } from './signal-upload.js';
@@ -335,14 +335,30 @@ export async function main(env: NodeJS.ProcessEnv = process.env): Promise<number
     // page-side capture + recording attach + the engine start so pipeline.start() ALWAYS RESOLVES;
     // each failure surfaces LOUD via onFault (console with a full-fidelity serr(e)) instead of
     // throwing into the orchestrator's leave-on-fail backstop (which would hang the bot up).
+    let asrWarmupFired = false;
     pipeline = createLivePipeline({
       startCapture: () => startCaptureBridge(sess.page, inv, bp, signalRecorder?.sink, publishChat, remoteAudioActivity,
         voice ? (channel, pcm, stamp, participant, startSample) => voice.feed(channel, pcm, stamp, participant, startSample) : undefined,
         remoteNoise ? (frame,deliver)=>remoteNoise.feed(frame,deliver)
           : voice ? (frame,deliver)=>voice.processAudio(frame,deliver) : undefined),   // on the live meeting page
       startRecording: rec ? () => startRecording(sess.page, inv, rec) : undefined,          // MediaRecorder → recording.v1
-      engine: voice || remoteNoise ? {start:()=>bp.start(),stop:async()=>{
-        try{if(voice)await voice.stop();else await remoteNoise?.close();}finally{await bp.stop();}}} : bp,
+      engine: {
+        start: () => {
+          if (!asrWarmupFired) {
+            asrWarmupFired = true;
+            void warmAsrBackend(inv);
+          }
+          return bp.start();
+        },
+        stop: async () => {
+          try {
+            if (voice) await voice.stop();
+            else await remoteNoise?.close();
+          } finally {
+            await bp.stop();
+          }
+        },
+      },
       onFault: (stage, e) => {
         liveFaults.record(stage);
         console.error(`[bot] live-pipeline: ${stage} failed (non-fatal, bot stays seated): ${serr(e)}`);

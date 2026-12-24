@@ -1,10 +1,12 @@
 """Pinned VieGem CTC + KenLM, with FSMN intervals on the original sample clock."""
 import copy
 import json
+import logging
 import math
 import os
 import re
 import sys
+import time
 from pathlib import Path
 from types import MethodType
 
@@ -352,12 +354,35 @@ class VieGemEngine:
         engine = cls(vad, model, tokenizer, units, lm, device)
         engine.name_bias = weight
         engine.custom_bias_weight = custom_weight
+        if os.getenv('TINA_VIEGEM_WARMUP', '1').strip().lower() not in ('0', 'false', 'no', 'off'):
+            try:
+                warmup_ms = engine.warmup()
+                logging.getLogger('tina.asr').info(
+                    json.dumps({'event': 'asr_startup_warmup', 'device': device, 'warmup_ms': round(warmup_ms, 3)})
+                )
+            except Exception as exc:
+                logging.getLogger('tina.asr').warning('VieGem startup warmup failed error=%s', type(exc).__name__)
         return engine
 
     def __init__(self, vad, model, tokenizer, units, lm, device, beam_width=None):
         self.vad, self.model, self.tokenizer, self.units, self.lm, self.device = vad, model, tokenizer, units, lm, device
         self.pieces = ['', ''] + tokenizer.convert_ids_to_tokens(units.gemma_ids)
         self.beam_width = default_beam_width() if beam_width is None else max(4, min(64, int(beam_width)))
+
+    def warmup(self):
+        """Run a 1s dummy pass through FSMN-VAD, CTC encoder, and KenLM to warm MPS kernels & pages."""
+        started = time.perf_counter()
+        dummy = np.zeros(RATE, dtype=np.float32)
+        if getattr(self, 'vad', None) is not None:
+            self.vad.generate(input=dummy, cache={}, is_final=True, fs=RATE, max_end_silence_time=500, disable_pbar=True)
+        probs = self.probabilities(dummy)
+        if getattr(self, 'lm', None) is not None and len(probs) > 0:
+            self.decode_probabilities(probs[:min(2, len(probs))])
+        if self.device == 'mps':
+            import torch
+            if torch.backends.mps.is_available():
+                torch.mps.synchronize()
+        return (time.perf_counter() - started) * 1000
 
     def probabilities(self, pcm):
         import torch

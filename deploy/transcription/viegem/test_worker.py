@@ -552,5 +552,76 @@ class DrainTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(neg_cl.status_code, 400)
 
 
+class WarmupAndPrepareTimingTests(unittest.IsolatedAsyncioTestCase):
+    def test_engine_warmup_touches_vad_encoder_and_lm(self):
+        engine = VieGemEngine.__new__(VieGemEngine)
+        engine.device = 'cpu'
+        engine.vad = Mock()
+        engine.lm = Mock()
+        engine.probabilities = Mock(return_value=np.zeros((4, 8), dtype=np.float32))
+        engine.decode_probabilities = Mock(return_value='')
+        elapsed = engine.warmup()
+        self.assertGreaterEqual(elapsed, 0.0)
+        engine.vad.generate.assert_called_once()
+        self.assertEqual(len(engine.vad.generate.call_args.kwargs['input']), 16000)
+        engine.probabilities.assert_called_once()
+        engine.decode_probabilities.assert_called_once()
+
+    async def test_prepare_ms_is_separated_from_queue_ms_and_warmup_endpoint_is_authenticated(self):
+        import time
+
+        class SlowPrepareEngine:
+            def __init__(self):
+                self.warmups = 0
+
+            def prepare_audio(self, content):
+                time.sleep(0.06)
+                return np.full(16000, .1, dtype=np.float32), 1.0, True
+
+            def encode_segments(self, pcm, silence_ms=500):
+                return [(0, 16000, 1)]
+
+            def decode_segments(self, encoded, duration):
+                return {'text': 'warm text', 'duration': duration, 'segments': []}
+
+            def warmup(self):
+                self.warmups += 1
+                return 12.5
+
+        engine = SlowPrepareEngine()
+        app = create_app(model_id='5CD-AI/VieGem-ASR', name='VieGem + KenLM', prefix='TINA_VIEGEM',
+                         default_directory=Path('.'), load_engine=lambda _: engine,
+                         device='cpu', decoder='pytorch-ctc-kenlm', languages=('vi', 'en'), capacity=4)
+        with patch.dict('os.environ', {'TINA_VIEGEM_TOKEN': 'z' * 32}):
+            async with app.router.lifespan_context(app), httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test') as client:
+                headers = {'Authorization': 'Bearer ' + 'z' * 32}
+                # /warmup requires bearer auth and does not pollute /status recent request stats.
+                self.assertEqual((await client.post('/warmup')).status_code, 401)
+                w_resp = await client.post('/warmup', headers=headers)
+                self.assertEqual(w_resp.status_code, 200)
+                self.assertEqual(w_resp.json()['status'], 'warm')
+                self.assertEqual(engine.warmups, 1)
+                self.assertEqual((await client.get('/status')).json()['requests']['total'], 0)
+
+                # Slow prepare_audio must land in prepare_ms, NOT queue_ms.
+                resp = await client.post(
+                    '/v1/audio/transcriptions',
+                    headers=headers,
+                    files={'file': ('a.wav', wav(np.full(16000, .1)))},
+                )
+                self.assertEqual(resp.status_code, 200)
+                self.assertIn('asr_prepare;dur=', resp.headers.get('server-timing', ''))
+                recent = (await client.get('/status')).json()['recent'][0]
+                self.assertGreaterEqual(recent['prepare_ms'], 45.0)
+                self.assertLess(recent['queue_ms'], 25.0)
+
+                # /warmup rejects with 503 while draining and 429 when full.
+                app.state.draining = True
+                self.assertEqual((await client.post('/warmup', headers=headers)).status_code, 503)
+                app.state.draining = False
+                app.state.requests = 4
+                self.assertEqual((await client.post('/warmup', headers=headers)).status_code, 429)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -5,7 +5,7 @@ from collections import deque
 
 SOURCES = {"meeting-bot", "extension", "dictation", "unknown"}
 PRIORITIES = {"high", "normal"}
-TIMINGS = ("audio_ms", "capture_ms", "queue_ms", "inference_ms", "total_ms")
+TIMINGS = ("audio_ms", "capture_ms", "prepare_ms", "queue_ms", "inference_ms", "total_ms")
 
 
 def duration(value):

@@ -16,7 +16,7 @@ import addFormats from 'ajv-formats';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createBotPipeline, createTranscribe, perChannelLaneConfig, perChannelOnsetGapMs, PER_TRACK_ONSET_GAP_MS, type MixedTranscriber } from './pipeline.js';
+import { createBotPipeline, createTranscribe, perChannelLaneConfig, perChannelOnsetGapMs, PER_TRACK_ONSET_GAP_MS, warmAsrBackend, type MixedTranscriber } from './pipeline.js';
 import type { Invocation } from './config.js';
 import type { TranscriptSegment } from './contracts.js';
 import type { TranscriptSink } from './ports.js';
@@ -561,6 +561,41 @@ async function main(): Promise<void> {
       JSON.stringify(sink.published.map((s) => s.text)));
     check('per-track turn gap is 2 s for zoom; google_meet keeps the lane default',
       perChannelOnsetGapMs('zoom') === PER_TRACK_ONSET_GAP_MS && PER_TRACK_ONSET_GAP_MS === 2000 && perChannelOnsetGapMs('google_meet') === undefined);
+  }
+
+  // ── 10) Pre-call ASR warmup: authenticated POST /warmup, graceful on 404/failure/disabled ──
+  {
+    const seen: Array<{ url: string; method?: string; auth?: string }> = [];
+    const okFetch: typeof fetch = async (input, init) => {
+      const h = new Headers(init?.headers);
+      seen.push({ url: String(input), method: init?.method, auth: h.get('Authorization') ?? undefined });
+      return new Response(JSON.stringify({ status: 'warm', warmup_ms: 85.4 }), { status: 200 });
+    };
+    const rWarm = await warmAsrBackend(
+      { transcribeEnabled: true, transcriptionServiceUrl: 'http://192.168.139.3:18005/', transcriptionServiceToken: 'tok-123' },
+      { fetchImpl: okFetch, log: () => {} },
+    );
+    check('warmAsrBackend posts to /warmup with bearer token',
+      rWarm === 'warm' && seen[0]?.url === 'http://192.168.139.3:18005/warmup' && seen[0]?.method === 'POST' && seen[0]?.auth === 'Bearer tok-123',
+      JSON.stringify({ rWarm, seen }));
+
+    const r404 = await warmAsrBackend(
+      { transcribeEnabled: true, transcriptionServiceUrl: 'https://api.example.com/v1' },
+      { fetchImpl: async () => new Response('not found', { status: 404 }), log: () => {} },
+    );
+    check('warmAsrBackend treats 404 as unsupported without throwing', r404 === 'unsupported', r404);
+
+    const rDisabled = await warmAsrBackend(
+      { transcribeEnabled: false, transcriptionServiceUrl: 'http://192.168.139.3:18005' },
+      { fetchImpl: okFetch, log: () => {} },
+    );
+    check('warmAsrBackend skips when transcribeEnabled=false', rDisabled === 'skipped' && seen.length === 1, rDisabled);
+
+    const rFail = await warmAsrBackend(
+      { transcribeEnabled: true, transcriptionServiceUrl: 'http://192.168.139.3:18005' },
+      { fetchImpl: async () => { throw new Error('ECONNREFUSED'); }, log: () => {} },
+    );
+    check('warmAsrBackend swallows network failure cleanly', rFail === 'failed', rFail);
   }
 
   if (failed) { console.error(`\n❌ pipeline (L3): ${failed} check(s) FAILED.`); process.exit(1); }

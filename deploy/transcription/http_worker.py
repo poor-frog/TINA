@@ -81,7 +81,7 @@ async def infer(request, content, silence_ms):
         raise HTTPException(429, 'ASR queue is full', headers={'Retry-After': '1'})
     state.requests += 1
     worker, acquired, inference_start = None, False, None
-    queued_at = time.perf_counter()
+    prepare_started, queued_at = None, None
     timing = request.state.asr_timing
     priority = 0 if request.headers.get('x-asr-priority', '').strip().lower() == 'high' else 1
     split_capable = (
@@ -95,15 +95,18 @@ async def infer(request, content, silence_ms):
     try:
         prepared = None
         if split_capable:
+            prepare_started = time.perf_counter()
             worker = asyncio.create_task(asyncio.to_thread(state.engine.prepare_audio, content))
             pcm, audio_dur, has_signal = await asyncio.shield(worker)
             worker = None
+            timing['prepare_ms'] = (time.perf_counter() - prepare_started) * 1000
             if not has_signal:
                 timing['queue_ms'] = 0.0
                 timing['inference_ms'] = 0.0
                 timing['audio_ms'] = audio_dur * 1000
                 return {'text': '', 'duration': audio_dur, 'segments': []}
             prepared = (pcm, audio_dur)
+        queued_at = time.perf_counter()
         acquired = await _acquire_priority_lock(request, state, queued_at, priority)
         if await request.is_disconnected():
             raise HTTPException(499, 'Client disconnected before inference')
@@ -143,9 +146,11 @@ async def infer(request, content, silence_ms):
                 logger.error('Inference failed after request cancellation error=%s', type(worker.exception()).__name__)
         raise
     finally:
+        if prepare_started is not None and 'prepare_ms' not in timing:
+            timing['prepare_ms'] = (time.perf_counter() - prepare_started) * 1000
         if inference_start is not None:
             timing['inference_ms'] = (time.perf_counter() - inference_start) * 1000
-        elif 'queue_ms' not in timing:
+        elif queued_at is not None and 'queue_ms' not in timing:
             timing['queue_ms'] = (time.perf_counter() - queued_at) * 1000
         if acquired:
             state.lock.release()
@@ -227,7 +232,7 @@ def create_app(*, model_id, name, prefix, default_directory, load_engine, device
                     sample['total_ms'] = (time.perf_counter() - started) * 1000
                     result = MutableHeaders(scope=message)
                     result['X-ASR-Request-ID'] = request_id
-                    result['Server-Timing'] = ', '.join(f'asr_{k[:-3]};dur={sample[k]:.3f}' for k in ('queue_ms', 'inference_ms', 'total_ms') if sample.get(k) is not None)
+                    result['Server-Timing'] = ', '.join(f'asr_{k[:-3]};dur={sample[k]:.3f}' for k in ('prepare_ms', 'queue_ms', 'inference_ms', 'total_ms') if sample.get(k) is not None)
                 await send(message)
 
             app.state.http_requests = getattr(app.state, 'http_requests', 0) + 1
@@ -272,6 +277,61 @@ def create_app(*, model_id, name, prefix, default_directory, load_engine, device
     @app.get('/health')
     async def health():
         return {'status': 'ok', 'device': device, 'models_loaded': [model_id], 'vad_model': 'fsmn-vad'}
+
+    @app.post('/warmup')
+    async def warmup(request: Request):
+        """Authenticated, content-free pre-call warmup so weights and MPS kernels page in before speech."""
+        token = getattr(app.state, 'token', '')
+        auth = request.headers.get('authorization', '')
+        if not token or not secrets.compare_digest(auth.encode('utf-8'), ('Bearer ' + token).encode('utf-8')):
+            raise HTTPException(401, 'Unauthorized')
+        if getattr(app.state, 'draining', False):
+            raise HTTPException(503, 'ASR is stopping', headers={'Retry-After': '1'})
+        engine = getattr(app.state, 'engine', None)
+        warmup_fn = getattr(engine, 'warmup', None)
+        if not callable(warmup_fn) or hasattr(engine, 'assert_called'):
+            return {'status': 'unsupported'}
+        state = app.state
+        capacity_limit = getattr(state, 'capacity', CAPACITY)
+        if state.requests >= capacity_limit:
+            raise HTTPException(429, 'ASR queue is full', headers={'Retry-After': '1'})
+        state.requests += 1
+        state.http_requests = getattr(state, 'http_requests', 0) + 1
+        worker, acquired = None, False
+        queued_at = time.perf_counter()
+        started = None
+        try:
+            acquired = await _acquire_priority_lock(request, state, queued_at, priority=1)
+            if await request.is_disconnected():
+                raise HTTPException(499, 'Client disconnected before warmup')
+            started = time.perf_counter()
+            worker = asyncio.create_task(asyncio.to_thread(warmup_fn))
+            await asyncio.shield(worker)
+            worker = None
+            warmup_ms = round((time.perf_counter() - started) * 1000, 3)
+            logger.info(json.dumps({'event': 'asr_warmup', 'warmup_ms': warmup_ms}))
+            return {'status': 'warm', 'warmup_ms': warmup_ms}
+        except asyncio.CancelledError:
+            if worker is not None:
+                while not worker.done():
+                    try:
+                        await asyncio.shield(worker)
+                    except asyncio.CancelledError:
+                        continue
+                    except Exception:
+                        break
+            raise
+        except HTTPException:
+            raise
+        except Exception as exc:
+            logger.error('%s warmup failed error=%s', name, type(exc).__name__)
+            raise HTTPException(502, f'{name} warmup failed')
+        finally:
+            if acquired:
+                state.lock.release()
+                _notify_lock_waiters(state)
+            state.requests -= 1
+            state.http_requests -= 1
 
     @app.get('/status')
     async def status():

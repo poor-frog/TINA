@@ -557,6 +557,53 @@ export function createTranscribe(inv: Invocation, options: { maxRetries?: number
   return (pcm, prompt, timing) => client.transcribe(pcm, language, prompt, timing);
 }
 
+/** Fire-and-forget pre-call warmup so local MPS/swap-backed workers pull model pages and compile
+ *  shaders right after meeting admission, before the first speaker talks. Never emits transcript
+ *  content and cleanly ignores 404/405 on STT backends that do not implement POST /warmup. */
+export async function warmAsrBackend(
+  inv: Pick<Invocation, 'transcribeEnabled' | 'transcriptionServiceUrl' | 'transcriptionServiceToken'>,
+  options: { fetchImpl?: typeof fetch; timeoutMs?: number; log?: (msg: string) => void } = {},
+): Promise<'warm' | 'skipped' | 'unsupported' | 'failed'> {
+  if (inv.transcribeEnabled === false || !inv.transcriptionServiceUrl) return 'skipped';
+  let warmupUrl: string;
+  try {
+    const parsed = new URL(inv.transcriptionServiceUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return 'skipped';
+    parsed.pathname = `${parsed.pathname.replace(/\/+$/, '')}/warmup`;
+    parsed.search = '';
+    parsed.hash = '';
+    warmupUrl = parsed.toString();
+  } catch {
+    return 'skipped';
+  }
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? 30_000;
+  const log = options.log ?? ((msg: string) => console.log(`[bot] asr-warmup: ${msg}`));
+  const headers: Record<string, string> = {};
+  if (inv.transcriptionServiceToken) {
+    headers.Authorization = `Bearer ${inv.transcriptionServiceToken}`;
+  }
+  try {
+    const res = await fetchImpl(warmupUrl, {
+      method: 'POST',
+      headers,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (res.status === 404 || res.status === 405) return 'unsupported';
+    if (!res.ok) {
+      log(`HTTP ${res.status} (non-fatal)`);
+      return 'failed';
+    }
+    const body = (await res.json().catch(() => null)) as { status?: string; warmup_ms?: number } | null;
+    if (body?.status === 'unsupported') return 'unsupported';
+    log(`warm (${typeof body?.warmup_ms === 'number' ? `${Math.round(body.warmup_ms)}ms` : 'ok'})`);
+    return 'warm';
+  } catch (err) {
+    log(`skipped (${err instanceof Error ? err.message : String(err)})`);
+    return 'failed';
+  }
+}
+
 /**
  * The composition-root factory: pick the lane on platform and wire stt + sink. Three engines:
  *   • PER-CHANNEL (@tina/gmeet-pipeline) — overlap-safe, name-at-onset. Google Meet (per-<audio>
