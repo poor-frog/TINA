@@ -32,7 +32,7 @@ ENV SCARF_ANALYTICS=false \
     COPILOTKIT_TELEMETRY_DISABLED=true \
     OPENUI_TELEMETRY_DISABLED=1
 COPY clients/terminal/package.json clients/terminal/package-lock.json ./
-RUN npm ci
+RUN npm ci --ignore-scripts
 COPY clients/terminal/. .
 COPY packages/transcript-rendering/src/format.ts /app/packages/transcript-rendering/src/format.ts
 COPY branding/tokens.css /app/branding/tokens.css
@@ -70,7 +70,7 @@ ENV SCARF_ANALYTICS=false \
     COPILOTKIT_TELEMETRY_DISABLED=true \
     OPENUI_TELEMETRY_DISABLED=1
 COPY clients/terminal/package.json clients/terminal/package-lock.json ./
-RUN npm ci --omit=dev && npm cache clean --force
+RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 COPY --from=build /app/clients/terminal/node_modules/typescript ./node_modules/typescript
 
 # deps-dev: the build stage already holds the full npm ci tree.
