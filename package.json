@@ -53,6 +53,8 @@
     "typescript": "^5.6.0"
   },
   "dependencies": {
-    "@strands-agents/harness": "^0.8.0"
+    "@anthropic-ai/sdk": "^1.4.0",
+    "@strands-agents/harness": "^0.8.0",
+    "@strands-agents/sdk": ">=1.27.0 <2.0.0"
   }
 }
