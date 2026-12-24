@@ -1,6 +1,21 @@
 "use client";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
-import { BookOpen, ChevronRight, CircleDot, Globe, Lightbulb, MessageSquare, Pencil, Plus } from "lucide-react";
+import {
+  AlertTriangle,
+  BookOpen,
+  CheckCircle2,
+  ChevronRight,
+  CircleDot,
+  FileText,
+  Globe,
+  Lightbulb,
+  MessageSquare,
+  Pencil,
+  Play,
+  Plus,
+  Search,
+} from "lucide-react";
+import { Select, type SelectOption } from "../ui-kit/Select";
 import { LiveMeetingState } from "./LiveMeetingState";
 import {
   LiveLookupTray,
@@ -17,11 +32,90 @@ import {
 } from "./liveMeetingStateApi";
 
 const agendaStatuses = ["pending", "in_progress", "completed", "deferred", "uncertain"];
+const AGENDA_STATUS_OPTIONS: ReadonlyArray<SelectOption> = agendaStatuses.map((status) => ({
+  value: status,
+  label: status.replaceAll("_", " ").replace(/^./, (c) => c.toUpperCase()),
+}));
+
 const itemStatuses: Record<string, string[]> = {
   question: ["open", "answered", "deferred", "withdrawn"],
   task: ["proposed", "accepted", "in_progress", "blocked", "completed", "cancelled", "uncertain"],
   conclusion: ["proposed", "tentative", "agreed", "contested", "unresolved", "deferred", "superseded"],
 };
+
+const HIDDEN_DETAIL_KEYS = new Set([
+  "agenda_ids",
+  "agenda_id",
+  "topic_id",
+  "suggestion_kind",
+  "question_id",
+  "claim_type",
+  "source_status",
+  "evidence_status",
+  "item_id",
+  "request_id",
+  "segment_id",
+]);
+
+const RAW_ID_VALUE_RE = /^[0-9a-f]{24,}$|^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function titleCaseWord(raw: string): string {
+  const spaced = raw.replaceAll("_", " ").trim();
+  return spaced ? spaced.charAt(0).toUpperCase() + spaced.slice(1) : "";
+}
+
+function formatEvidenceTimestamp(startMs?: number): string {
+  if (typeof startMs !== "number" || !Number.isFinite(startMs) || startMs < 0) return "";
+  if (startMs > 1e12) {
+    return new Date(startMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  }
+  const totalSec = Math.floor(startMs / 1000);
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${mins}:${secs.toString().padStart(2, "0")}`;
+}
+
+function shortEvidenceLabel(evidence: NonNullable<LiveMeetingItem["evidence"]>[number]): string {
+  if (evidence.document_id) {
+    const raw = (evidence.path || "").split("/").filter(Boolean).pop() || "Source doc";
+    return raw.length > 26 ? `${raw.slice(0, 23)}…` : raw;
+  }
+  const time = formatEvidenceTimestamp(evidence.start_ms);
+  const speaker = (evidence.speaker_name || "").trim();
+  if (speaker && time) return `${speaker} · ${time}`;
+  if (speaker) return speaker;
+  if (time) return time;
+  return "Transcript";
+}
+
+function itemTypeTone(type: string): "claim" | "question" | "task" | "conclusion" | "neutral" {
+  if (type === "claim") return "claim";
+  if (type === "question") return "question";
+  if (type === "task") return "task";
+  if (type === "conclusion" || type === "decision") return "conclusion";
+  return "neutral";
+}
+
+function itemStatusTone(status: string): "done" | "warn" | "active" | "neutral" {
+  if (status === "agreed" || status === "completed" || status === "answered" || status === "accepted") return "done";
+  if (status === "in_progress" || status === "open") return "active";
+  if (status === "proposed" || status === "tentative" || status === "uncertain" || status === "blocked" || status === "contested") return "warn";
+  return "neutral";
+}
+
+function filterDisplayDetails(details: LiveMeetingItem["details"]): Array<[string, string]> {
+  if (!details) return [];
+  const out: Array<[string, string]> = [];
+  for (const [key, value] of Object.entries(details)) {
+    if (HIDDEN_DETAIL_KEYS.has(key.toLowerCase())) continue;
+    const formatted = Array.isArray(value) ? value.map(String).join(", ") : String(value ?? "");
+    const trimmed = formatted.trim();
+    if (!trimmed) continue;
+    if (!Array.isArray(value) && RAW_ID_VALUE_RE.test(trimmed)) continue;
+    out.push([key, trimmed]);
+  }
+  return out;
+}
 
 export function linkedAgendaIds(item: LiveMeetingItem, byId: Map<string, LiveMeetingItem>, seen = new Set<string>()): string[] {
   if (seen.has(item.id)) return [];
@@ -69,38 +163,90 @@ function relativeSyncTime(timestamp: number | null, now: number): string {
   return `Synced ${Math.floor(seconds / 60)}m ago`;
 }
 
-function EvidencePreview({ item }: { item: LiveMeetingItem }) {
-  if (!item.evidence?.length) return null;
+function EvidencePreview({
+  item,
+  onJumpToSource,
+}: {
+  item: LiveMeetingItem;
+  onJumpToSource?: (target: { segmentId?: string; startMs?: number }) => void;
+}) {
+  const [openIdx, setOpenIdx] = useState<number | null>(null);
+  const sources = item.evidence || [];
+  if (!sources.length) return null;
+  const active = openIdx !== null ? sources[openIdx] : null;
+  const activeCanJump = Boolean(
+    active &&
+      !active.document_id &&
+      onJumpToSource &&
+      (active.segment_id || typeof active.start_ms === "number"),
+  );
+
   return (
-    <details className={styles.evidenceDetails}>
-      <summary className={styles.evidenceSummary}>
-        {item.evidence.length} evidence {item.evidence.length === 1 ? "source" : "sources"}
-      </summary>
-      {item.evidence.map((evidence, index) => (
-        <div key={`${evidence.document_id || evidence.segment_id || "source"}-${index}`} className={styles.evidenceItem}>
-          <div className={styles.evidenceHead}>
-            {evidence.document_id ? (
+    <div className={styles.citedBlock} aria-label="Evidence citations">
+      <div className={styles.citedChipRow}>
+        {sources.map((evidence, index) => {
+          const isOpen = openIdx === index;
+          const isDoc = Boolean(evidence.document_id);
+          return (
+            <button
+              key={`${evidence.document_id || evidence.segment_id || "source"}-${index}`}
+              type="button"
+              className={styles.citedChip}
+              data-active={isOpen ? "true" : undefined}
+              aria-expanded={isOpen}
+              title={evidence.quote}
+              onClick={() => setOpenIdx((cur) => (cur === index ? null : index))}
+            >
+              <span className={styles.citedIndex}>{index + 1}</span>
+              {isDoc ? (
+                <FileText size={11} strokeWidth={1.8} className={styles.citedIcon} aria-hidden="true" />
+              ) : (
+                <MessageSquare size={11} strokeWidth={1.8} className={styles.citedIcon} aria-hidden="true" />
+              )}
+              <span className={styles.citedLabel}>{shortEvidenceLabel(evidence)}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {active && (
+        <div className={styles.citedPopover} role="region" aria-label={`Citation ${openIdx! + 1}`}>
+          <div className={styles.citedPopoverHead}>
+            {active.document_id ? (
               <a
-                href={`/api/workspace/file?path=${encodeURIComponent(evidence.path || "")}&slug=${encodeURIComponent(evidence.workspace_id || "")}`}
+                href={`/api/workspace/file?path=${encodeURIComponent(active.path || "")}&slug=${encodeURIComponent(active.workspace_id || "")}`}
                 target="_blank"
                 rel="noreferrer"
                 className={styles.evidenceLink}
               >
-                {evidence.path || "Open source document"}
+                {active.path || "Open source document"}
               </a>
             ) : (
-              <span>
-                {evidence.speaker_name || "Transcript source"}
-                {typeof evidence.start_ms === "number"
-                  ? ` · ${evidence.start_ms > 1e12 ? new Date(evidence.start_ms).toLocaleTimeString() : `${Math.floor(evidence.start_ms / 1000)}s`}`
-                  : ""}
+              <span className={styles.citedSourceMeta}>
+                {active.speaker_name || "Transcript source"}
+                {formatEvidenceTimestamp(active.start_ms) ? ` · ${formatEvidenceTimestamp(active.start_ms)}` : ""}
               </span>
             )}
+            {activeCanJump && (
+              <button
+                type="button"
+                className={styles.citedJumpBtn}
+                onClick={() =>
+                  onJumpToSource?.({
+                    segmentId: active.segment_id || undefined,
+                    startMs: typeof active.start_ms === "number" ? active.start_ms : undefined,
+                  })
+                }
+              >
+                <Play size={10} strokeWidth={2.2} aria-hidden="true" />
+                <span>Jump</span>
+              </button>
+            )}
           </div>
-          <blockquote className={styles.evidenceQuote}>{evidence.quote}</blockquote>
+          <blockquote className={styles.evidenceQuote}>{active.quote}</blockquote>
         </div>
-      ))}
-    </details>
+      )}
+    </div>
   );
 }
 
@@ -114,6 +260,7 @@ function StateItem({
   onLookupInternal,
   onOpenWebLookup,
   onAskSuggestion,
+  onJumpToSource,
   registerWebLookupTrigger,
 }: {
   item: LiveMeetingItem;
@@ -125,6 +272,7 @@ function StateItem({
   onLookupInternal?: (item: LiveMeetingItem) => void;
   onOpenWebLookup?: (item: LiveMeetingItem) => void;
   onAskSuggestion?: (item: LiveMeetingItem, kind: "stall" | "angle") => void;
+  onJumpToSource?: (target: { segmentId?: string; startMs?: number }) => void;
   registerWebLookupTrigger?: (itemId: string, node: HTMLButtonElement | null) => void;
 }) {
   const [editing, setEditing] = useState(false);
@@ -139,6 +287,10 @@ function StateItem({
     }
   }, [readonly, item.stale, item.text]);
   const statuses = itemStatuses[item.type];
+  const statusOptions: ReadonlyArray<SelectOption> | undefined = statuses
+    ? statuses.map((s) => ({ value: s, label: titleCaseWord(s) }))
+    : undefined;
+  const visibleDetails = filterDisplayDetails(item.details);
   const suggestionKind = getSuggestionKind(item);
   const showInternalLookup =
     !meetingsOnly &&
@@ -184,10 +336,24 @@ function StateItem({
         <CircleDot size={14} strokeWidth={1.7} aria-hidden="true" className={styles.stateItemIcon} />
         <div className={styles.stateItemBody}>
           <div className={styles.stateItemBadges}>
-            <span className={styles.stateItemType}>{item.type.replaceAll("_", " ")}</span>
-            <strong className={styles.stateItemStatus}>{item.status.replaceAll("_", " ")}</strong>
-            {item.stale && <span className={styles.stateItemStale}>stale source</span>}
-            {!item.provisional && !item.stale && <span className={styles.stateItemGrounded}>grounded</span>}
+            <span className={styles.typeBadge} data-tone={itemTypeTone(item.type)}>
+              {titleCaseWord(item.type)}
+            </span>
+            <span className={styles.statusBadge} data-tone={itemStatusTone(item.status)}>
+              {titleCaseWord(item.status)}
+            </span>
+            {item.stale && (
+              <span className={styles.groundBadge} data-tone="stale">
+                <AlertTriangle size={10.5} strokeWidth={2} aria-hidden="true" />
+                <span>Stale source</span>
+              </span>
+            )}
+            {!item.provisional && !item.stale && (
+              <span className={styles.groundBadge} data-tone="grounded">
+                <CheckCircle2 size={10.5} strokeWidth={2} aria-hidden="true" />
+                <span>Grounded</span>
+              </span>
+            )}
           </div>
           {editing && !readonly && !item.stale ? (
             <form className={styles.stateItemEditForm} onSubmit={(event) => void save(event)}>
@@ -220,15 +386,17 @@ function StateItem({
           ) : (
             <p className={styles.stateItemText}>{item.text}</p>
           )}
-          {item.details &&
-            Object.entries(item.details)
-              .filter(([key]) => key !== "agenda_ids" && key !== "topic_id" && key !== "suggestion_kind")
-              .map(([key, value]) => (
-                <div key={key} className={styles.stateItemDetail}>
-                  {key.replaceAll("_", " ")}: {Array.isArray(value) ? value.join(", ") : value}
-                </div>
+          {visibleDetails.length > 0 && (
+            <div className={styles.stateItemDetailRow}>
+              {visibleDetails.map(([key, value]) => (
+                <span key={key} className={styles.stateItemDetailChip}>
+                  <span className={styles.stateItemDetailKey}>{titleCaseWord(key)}:</span>{" "}
+                  <span>{value}</span>
+                </span>
               ))}
-          <EvidencePreview item={item} />
+            </div>
+          )}
+          <EvidencePreview item={item} onJumpToSource={onJumpToSource} />
           {hasQuickActions && (
             <div className={styles.stateItemQuickActions} role="group" aria-label="Quick read-only actions">
               {showInternalLookup && (
@@ -280,22 +448,19 @@ function StateItem({
           )}
         </div>
         <div className={styles.stateItemControls}>
-          {statuses && (
-            <select
-              aria-label={`${item.type} status`}
+          {statusOptions && (
+            <Select
+              ariaLabel={`${item.type} status`}
+              size="sm"
+              fieldClassName={styles.statusSelectField}
+              className={styles.statusSelectTrigger}
               value={item.status}
               disabled={busy || readonly || item.stale}
-              onChange={(event) =>
-                void onAction("edit", { id: item.id, expected_revision: item.revision, patch: { status: event.target.value } })
+              onValueChange={(nextStatus) =>
+                void onAction("edit", { id: item.id, expected_revision: item.revision, patch: { status: nextStatus } })
               }
-              className={`${styles.selectInput} ${styles.selectCompact}`}
-            >
-              {statuses.map((status) => (
-                <option key={status} value={status}>
-                  {status.replaceAll("_", " ")}
-                </option>
-              ))}
-            </select>
+              options={statusOptions}
+            />
           )}
           {!editing && !readonly && !item.stale && (
             <button
@@ -400,6 +565,14 @@ export function LiveAssistRunningView({
   const activeAgenda = agendas.find((item) => item.status === "in_progress");
   const openQuestion = items.find((item) => item.type === "question" && item.status === "open" && !item.stale);
   const reviewCount = items.filter((item) => needsReview(item, state)).length;
+  const nonAgendaItems = items.filter((item) => item.type !== "agenda");
+  const allCount = nonAgendaItems.length;
+  const openCount = nonAgendaItems.filter(isOpenItem).length;
+  const filterSegments: ReadonlyArray<{ id: "all" | "review" | "open"; label: string; count: number; warn?: boolean }> = [
+    { id: "all", label: "All", count: allCount },
+    { id: "review", label: "Needs review", count: reviewCount, warn: reviewCount > 0 },
+    { id: "open", label: "Open", count: openCount },
+  ];
   const normalizedQuery = query.trim().toLocaleLowerCase();
 
   // Default-expand newly active agenda once without collapsing it if the user changes its status.
@@ -607,24 +780,37 @@ export function LiveAssistRunningView({
         </div>
 
         <div className={styles.filterRow}>
-          <input
-            type="search"
-            aria-label="Search agenda and notes"
-            placeholder="Search agenda and notes"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            className={styles.textInput}
-          />
-          <select
-            aria-label="Filter meeting items"
-            value={filter}
-            onChange={(event) => setFilter(event.target.value)}
-            className={styles.selectInput}
-          >
-            <option value="all">All items</option>
-            <option value="review">Needs review{reviewCount ? ` (${reviewCount})` : ""}</option>
-            <option value="open">Open items</option>
-          </select>
+          <div className={styles.searchWrap}>
+            <Search size={14} strokeWidth={1.8} className={styles.searchIcon} aria-hidden="true" />
+            <input
+              type="search"
+              aria-label="Search agenda and notes"
+              placeholder="Search agenda and notes"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              className={styles.searchInput}
+            />
+          </div>
+          <div className={styles.segmentedControl} role="group" aria-label="Filter meeting items">
+            {filterSegments.map((seg) => {
+              const active = filter === seg.id;
+              return (
+                <button
+                  key={seg.id}
+                  type="button"
+                  className={styles.segmentBtn}
+                  data-active={active ? "true" : undefined}
+                  aria-pressed={active}
+                  onClick={() => setFilter(seg.id)}
+                >
+                  <span>{seg.label}</span>
+                  <span className={`${styles.segmentCount} ${seg.warn ? styles.segmentCountWarn : ""}`}>
+                    {seg.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         {addingAgenda && !state.readonly && (
@@ -718,23 +904,20 @@ export function LiveAssistRunningView({
                 <span
                   className={`${styles.statusPill} ${agenda.status === "in_progress" ? styles.statusPillActive : ""}`}
                 >
-                  {agenda.status.replaceAll("_", " ")}
+                  {titleCaseWord(agenda.status)}
                 </span>
-                <select
-                  aria-label={`Agenda status for ${agenda.text}`}
+                <Select
+                  ariaLabel={`Agenda status for ${agenda.text}`}
+                  size="sm"
+                  fieldClassName={styles.statusSelectField}
+                  className={styles.statusSelectTrigger}
                   value={agenda.status}
                   disabled={busy || state.readonly}
-                  onChange={(event) =>
-                    void onAction("edit", { id: agenda.id, expected_revision: agenda.revision, patch: { status: event.target.value } })
+                  onValueChange={(nextStatus) =>
+                    void onAction("edit", { id: agenda.id, expected_revision: agenda.revision, patch: { status: nextStatus } })
                   }
-                  className={`${styles.selectInput} ${styles.selectCompact}`}
-                >
-                  {agendaStatuses.map((status) => (
-                    <option key={status} value={status}>
-                      {status.replaceAll("_", " ")}
-                    </option>
-                  ))}
-                </select>
+                  options={AGENDA_STATUS_OPTIONS}
+                />
               </div>
               {isOpen && (
                 <div id={panelId} className={styles.agendaBody}>
@@ -755,6 +938,7 @@ export function LiveAssistRunningView({
                             onLookupInternal={onLookupInternal}
                             onOpenWebLookup={onOpenWebLookup}
                             onAskSuggestion={onAskSuggestion}
+                            onJumpToSource={onJumpToSource}
                             registerWebLookupTrigger={registerWebLookupTrigger}
                           />
                         ))}
@@ -773,6 +957,7 @@ export function LiveAssistRunningView({
                       onLookupInternal={onLookupInternal}
                       onOpenWebLookup={onOpenWebLookup}
                       onAskSuggestion={onAskSuggestion}
+                      onJumpToSource={onJumpToSource}
                       registerWebLookupTrigger={registerWebLookupTrigger}
                     />
                   ))}
@@ -802,6 +987,7 @@ export function LiveAssistRunningView({
                 onLookupInternal={onLookupInternal}
                 onOpenWebLookup={onOpenWebLookup}
                 onAskSuggestion={onAskSuggestion}
+                onJumpToSource={onJumpToSource}
                 registerWebLookupTrigger={registerWebLookupTrigger}
               />
             ))}

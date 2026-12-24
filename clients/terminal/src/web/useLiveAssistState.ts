@@ -49,7 +49,10 @@ export function useLiveAssistState({
     };
   }, []);
 
-  const enabled = Boolean(meetingId && phase === "live" && state?.enabled);
+  const enabled = Boolean(
+    meetingId &&
+      ((phase === "live" && state?.enabled) || (phase === "post" && state?.configured)),
+  );
 
   const publish = useCallback(
     (next: LiveMeetingStateSnapshot, mergeHistory = true, refreshed = true) => {

@@ -447,4 +447,68 @@ describe("Meeting Center Pane Gói 1 fixes", () => {
       vi.useRealTimers();
     }
   });
+
+  it("shows Live Assist tab instead of Meeting snapshot when a stopped meeting has configured state", async () => {
+    mockReadAllLiveMeetingState.mockResolvedValue({
+      configured: true,
+      enabled: false,
+      can_configure: false,
+      readonly: true,
+      final: "complete",
+      revision: 3,
+      goal: { text: "Wrap up Q1 plan", revision: 1 },
+      summaries: { current: "Done", meeting: "Wrapped up Q1 plan" },
+      items: [
+        {
+          id: "item-1",
+          type: "question",
+          status: "open",
+          text: "What is the target ship date?",
+          revision: 1,
+          stale: false,
+          grounding: "grounded",
+          evidence: [],
+        },
+      ],
+      proposals: [],
+      activity: [],
+    });
+
+    const meeting: MeetingMock = {
+      id: "60",
+      native_id: "abc-defg-hij",
+      title: "Weekly TINA Review",
+      when: "Today",
+      status: "past",
+      live_status: "completed",
+      platform: "Google Meet",
+      start_time: new Date().toISOString(),
+      participants: [{ name: "Quang Thanh", role: "Host", initials: "QT" }],
+      mentioned: [],
+      actions: [],
+      transcript: [],
+      insights: [],
+    };
+
+    render(
+      <MeetingDetailView
+        meetingId="60"
+        meetings={[meeting]}
+        listLoaded
+        wsConnected={false}
+        meetingsOnly={false}
+        canOpenTerminal={false}
+        user={{ name: "Quang Thanh", firstName: "Quang", email: "qt@example.com", image: null }}
+        onBack={() => undefined}
+      />,
+    );
+
+    const liveAssistTab = await screen.findByRole("tab", { name: /Live Assist/i });
+    expect(liveAssistTab).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Meeting snapshot/i })).toBeNull();
+
+    fireEvent.click(liveAssistTab);
+    expect(await screen.findByText("Wrap up Q1 plan")).toBeTruthy();
+    expect(screen.getAllByText("What is the target ship date?").length).toBeGreaterThanOrEqual(1);
+  });
 });

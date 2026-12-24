@@ -63,7 +63,6 @@ import { MeetingExecutiveSummary, type SummaryCitationItem } from "./MeetingExec
 import { MeetingPersonalNotes } from "./MeetingPersonalNotes";
 import { emitWebToast } from "./lucian/webToast";
 import { DiscussionReview } from "../surfaces/DiscussionReview";
-import { LiveMeetingState } from "../surfaces/LiveMeetingState";
 import type { LiveMeetingItem, LiveMeetingStateSnapshot } from "../surfaces/liveMeetingStateApi";
 import {
   addDismissedNudgeId,
@@ -3928,15 +3927,6 @@ export function MeetingDetailView({
                 </div>
 
                 <div className={styles.centerToolsRight}>
-                  {phase === "post" && resolvedId && liveAssistState?.configured && (
-                    <LiveMeetingState
-                      key={`state-${resolvedId}`}
-                      meetingId={resolvedId}
-                      meetingTitle={title}
-                      label="Meeting snapshot"
-                      onSourceJump={(segId) => jumpToTranscriptSegment(segId)}
-                    />
-                  )}
                   <button
                     type="button"
                     className={`${styles.iconBtn} ${fullscreenDoc ? styles.iconBtnActive : ""}`}

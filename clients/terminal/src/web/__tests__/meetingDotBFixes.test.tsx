@@ -266,6 +266,7 @@ describe("Post-Review Đợt B — CSS, Tooltip, Player, Live Assist, Center Pan
     expect(linkedAgendaIds(orphan, new Map([[orphan.id, orphan]]))).toEqual([]);
 
     const onAction = vi.fn().mockResolvedValue(true);
+    const onJumpToSource = vi.fn();
     const baseState: LiveMeetingStateSnapshot = {
       configured: true,
       enabled: true,
@@ -294,8 +295,8 @@ describe("Post-Review Đợt B — CSS, Tooltip, Player, Live Assist, Center Pan
           human: false,
           provisional: false,
           stale: false,
-          details: { agenda_ids: ["ag-1"] },
-          evidence: [],
+          details: { agenda_ids: ["ag-1"], claim_type: "factual_assertion", question_id: "003ca4684c418d82f8b5683c5b08d251521f3d516c94e1624962ea6b2" },
+          evidence: [{ quote: "Every gate passed in CI.", speaker_name: "Quang Thanh", segment_id: "seg-9", start_ms: 95_000 }],
         },
         orphan,
       ],
@@ -313,23 +314,44 @@ describe("Post-Review Đợt B — CSS, Tooltip, Player, Live Assist, Center Pan
         pendingDraft={{ goal: null, agendaItems: [], agendaEdits: [] }}
         onAction={onAction}
         onRetryDraft={() => undefined}
+        onJumpToSource={onJumpToSource}
         embedded
       />,
     );
 
+    // Technical metadata keys are hidden from users
+    expect(screen.queryByText(/claim type:/i)).toBeNull();
+    expect(screen.queryByText(/question id:/i)).toBeNull();
+    expect(screen.queryByText(/003ca4684c418d82f8b5683c/i)).toBeNull();
+
+    // Segmented control filters work cleanly
+    const filterGroup = screen.getByRole("group", { name: "Filter meeting items" });
+    expect(within(filterGroup).getByRole("button", { name: /All/i }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(within(filterGroup).getByRole("button", { name: /Needs review/i }));
+    expect(screen.getByText("No meeting items match these filters.")).toBeTruthy();
+    fireEvent.click(within(filterGroup).getByRole("button", { name: /All/i }));
+
+    // Cited Answer chip expands inline quote and triggers Jump
+    const citeChip = screen.getByRole("button", { name: /1.*Quang Thanh · 1:35/i });
+    fireEvent.click(citeChip);
+    expect(screen.getByText("Every gate passed in CI.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Jump" }));
+    expect(onJumpToSource).toHaveBeenCalledWith({ segmentId: "seg-9", startMs: 95_000 });
+
     // Readonly StateItem: all question status selects disabled, no Edit buttons
-    const questionSelects = screen.getAllByLabelText("question status") as HTMLSelectElement[];
+    const questionSelects = screen.getAllByLabelText("question status") as Array<HTMLButtonElement | HTMLSelectElement>;
     expect(questionSelects.length).toBe(2);
     expect(questionSelects.every((sel) => sel.disabled)).toBe(true);
     expect(screen.queryByRole("button", { name: "Edit question" })).toBeNull();
     // Orphan singular agenda_id surfaces under Other meeting items instead of disappearing
     expect(screen.getByText("Orphaned singular agenda_id question")).toBeTruthy();
 
-    // WCAG 4.1.2: Agenda status <select> is NOT nested inside <summary> or <button>
+    // WCAG 4.1.2: Agenda status control is NOT nested inside <summary> or another <button>
     const agendaSelect = screen.getByLabelText("Agenda status for Release review");
     expect(agendaSelect.closest("summary")).toBeNull();
-    expect(agendaSelect.closest("button")).toBeNull();
+    expect(agendaSelect.parentElement?.closest("button")).toBeNull();
     expect(container.querySelector("summary select")).toBeNull();
+    expect(container.querySelector("summary [role='combobox']")).toBeNull();
 
     // Changing active agenda status to completed must NOT snap the open agenda panel shut
     const updatedState: LiveMeetingStateSnapshot = {
