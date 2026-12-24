@@ -41,8 +41,15 @@ def _configured_slots() -> int:
 
 
 _slots = BoundedSemaphore(_configured_slots())
-_SAFE_ERROR_RE = re.compile(r"^([A-Z][A-Za-z0-9_]*(?:Error|Exception))\b")
-_LOG_ERROR_FIELD_RE = re.compile(r"\berror=([A-Z][A-Za-z0-9_]*(?:Error|Exception))\b")
+_SAFE_ERROR_RE = re.compile(r"^([A-Z][A-Za-z0-9_]*(?:Error|Exception|Timeout))\b")
+_LOG_ERROR_FIELD_RE = re.compile(r"\berror=([A-Z][A-Za-z0-9_]*(?:Error|Exception|Timeout))\b")
+_LOG_REASON_FIELD_RE = re.compile(r"\breason=([a-z_]{1,32})\b")
+_LOG_STATUS_FIELD_RE = re.compile(r"\bstatus_code=([45]\d\d|none)\b")
+_LOG_CAUSE_FIELD_RE = re.compile(r"\bcause=([A-Z][A-Za-z0-9_]{0,63}(?:Error|Exception|Timeout)|none)\b")
+_ALLOWED_FAILURE_REASONS = frozenset({
+    "auth", "configuration", "rate_limit", "request_rejected",
+    "timeout", "unavailable", "invalid_translation", "none",
+})
 
 
 class _WarmVoiceWorker:
@@ -314,16 +321,38 @@ def _exec_worker(payload: dict, env: dict[str, str], *, timeout: float):
     return _warm_pool.run(payload, env, timeout=timeout)
 
 
-def _stderr_error_kind(stderr: str | bytes | None) -> str:
+def _stderr_error_details(stderr: str | bytes | None) -> tuple[str, str, str, str]:
+    """Extract allowlisted (error, reason, status_code, cause) tokens from one worker stderr error line."""
     if isinstance(stderr, bytes):
         stderr = stderr.decode("utf-8", errors="replace")
-    found = "unknown"
+    structured: tuple[str, str, str, str] | None = None
+    bare_error: str | None = None
     for line in (stderr or "").splitlines():
         stripped = line.strip()
-        match = _SAFE_ERROR_RE.match(stripped) or _LOG_ERROR_FIELD_RE.search(stripped)
-        if match:
-            found = match.group(1)
-    return found
+        field_match = _LOG_ERROR_FIELD_RE.search(stripped)
+        if field_match:
+            rm = _LOG_REASON_FIELD_RE.search(stripped)
+            sm = _LOG_STATUS_FIELD_RE.search(stripped)
+            cm = _LOG_CAUSE_FIELD_RE.search(stripped)
+            structured = (
+                field_match.group(1),
+                rm.group(1) if rm and rm.group(1) in _ALLOWED_FAILURE_REASONS else "none",
+                sm.group(1) if sm else "none",
+                cm.group(1) if cm else "none",
+            )
+            continue
+        bare_match = _SAFE_ERROR_RE.match(stripped)
+        if bare_match:
+            bare_error = bare_match.group(1)
+    if structured is not None:
+        return structured
+    if bare_error is not None:
+        return bare_error, "none", "none", "none"
+    return "unknown", "none", "none", "none"
+
+
+def _stderr_error_kind(stderr: str | bytes | None) -> str:
+    return _stderr_error_details(stderr)[0]
 
 
 _ALLOWED_WORKER_STAGES = frozenset({
@@ -655,11 +684,15 @@ def complete(payload: dict, source: dict, redis_url: str, *, chatgpt_plan=False,
         _store_provider_issue(redis_url, payload["voice_turn"], "reconnect_required")
         raise HTTPException(503, "Reconnect ChatGPT for the staging voice pilot")
     if result.returncode or not result.stdout or len(result.stdout) > 50_000:
+        err_kind, err_reason, err_status, err_cause = _stderr_error_details(result.stderr)
         log.warning(
-            "Voice completion returned no usable text returncode=%s stdout_len=%d error=%s",
+            "Voice completion returned no usable text returncode=%s stdout_len=%d error=%s reason=%s status_code=%s cause=%s",
             result.returncode,
             len(result.stdout or ""),
-            _stderr_error_kind(result.stderr),
+            err_kind,
+            err_reason,
+            err_status,
+            err_cause,
         )
         raise HTTPException(502, "Voice completion is unavailable")
     if chatgpt_plan:

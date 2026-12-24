@@ -168,3 +168,79 @@ def test_mismatched_semver_months_or_modal_may_stay_blocked(quote, claim):
     result = json.loads(verify_voice_reply(reply(claim), 'Có gì mới?', [{'id': 's0', 'quote': quote}], review, diagnostics=True))
     assert result['claims'] == [] and result['verification'] == ['numeric_mismatch']
 
+
+@pytest.mark.parametrize('quote,claim', [
+    # Vietnamese thousands dot/comma grouping matched from unambiguous spoken ASR integers (with/without space before unit).
+    ('Chiều dài hai nghìn bốn trăm m rộng bốn mươi lăm m.', 'Đường băng dài 2.400 m, rộng 45 m.'),
+    ('Chiều dài hai nghìn bốn trăm m rộng bốn mươi lăm m.', 'Đường băng dài 2.400m, rộng 45m.'),
+    ('Chiều dài hai nghìn bốn trăm m.', 'Đường băng dài 2,400 m.'),
+    ('Mở rộng lên gần bốn nghìn năm trăm m hai.', 'Nhà ga mở rộng gần 4.500 m2.'),
+    ('Mở rộng lên gần bốn nghìn năm trăm m hai.', 'Nhà ga mở rộng gần 4.500m2.'),
+    ('Mở rộng lên gần bốn nghìn năm trăm m hai.', 'Nhà ga mở rộng gần 4.500m².'),
+    ('Từ hai trăm nghìn lên năm trăm nghìn lượt hành khách.', 'Công suất từ 200.000 lên 500.000 lượt khách.'),
+    # Compound spoken scales ("hai nghìn bốn trăm tỷ đồng", "một nghìn tỷ", "một nghìn hai trăm triệu").
+    ('Tổng mức đầu tư gần hai nghìn bốn trăm tỷ đồng trong mười sáu tháng.', 'Tổng vốn đầu tư gần 2.400 tỷ đồng trong 16 tháng.'),
+    ('Quy mô hai nghìn bốn trăm tỷ.', 'Quy mô 2.400 tỷ.'),
+    ('Tổng dư nợ một nghìn tỷ đồng.', 'Tổng dư nợ 1.000 tỷ VND.'),
+    ('Ngân sách một nghìn hai trăm triệu đồng.', 'Ngân sách 1.200 triệu VND.'),
+    ('Doanh thu hai nghìn bốn trăm tỷ năm trăm triệu đồng.', 'Doanh thu 2400500 triệu đồng.'),
+    ('Mức một nghìn tỷ lệ tăng mười chín phần trăm.', 'Mức 1.000 với tỷ lệ tăng 19%.'),
+    # Spoken and written Vietnamese clock times.
+    ('Đúng tám giờ ba mươi phút sáng nay chuyến bay hạ cánh.', 'Đúng 8:30 sáng nay chuyến bay hạ cánh.'),
+    ('Đúng tám giờ ba mươi phút sáng nay.', 'Đúng 08:30 sáng nay.'),
+    ('Đúng tám giờ ba mươi phút sáng nay.', 'Đúng 8h30 sáng nay.'),
+    ('Đúng tám giờ rưỡi sáng nay.', 'Đúng 8:30 sáng nay.'),
+    ('Đúng tám giờ rưỡi sáng nay.', 'Đúng 8h rưỡi sáng nay.'),
+    ('Lúc tám giờ sáng nay bắt đầu.', 'Lúc 8h sáng bắt đầu.'),
+    ('Lúc tám giờ tối bắt đầu.', 'Lúc 20:00 bắt đầu.'),
+    ('Lúc tám giờ linh năm phút bắt đầu.', 'Lúc 08:05 bắt đầu.'),
+    ('Lúc tám giờ sáng nay bắt đầu.', 'Lúc 8:00 bắt đầu.'),
+    ('Lúc tám giờ sáng nay bắt đầu.', 'Lúc 8 giờ bắt đầu.'),
+    ('Cuộc họp hai giờ ba mươi chiều.', 'Cuộc họp lúc 14:30.'),
+    ('Hạn 2026-04-12 lúc 09:30.', 'Hạn 2026-04-12 lúc chín giờ ba mươi phút.'),
+    # Single-word spoken counts (and "một" as source allowed for "1", while "một" as article in claim stays non-blocking).
+    ('Sân đỗ có ba vị trí.', 'Sân đỗ có 3 vị trí.'),
+    ('Khai thác với ba chuyến khứ hồi mỗi tuần.', 'Khai thác 3 chuyến khứ hồi mỗi tuần.'),
+    ('Luôn mang theo hai loại này.', 'Luôn mang theo 2 loại này.'),
+    ('Sân đỗ có một vị trí dự phòng.', 'Sân đỗ có 1 vị trí dự phòng.'),
+    ('Dự án triển khai trong ba năm.', 'Dự án triển khai trong 3 năm.'),
+    ('Bảo hành năm năm.', 'Bảo hành 5 năm.'),
+    ('Hợp đồng một năm.', 'Hợp đồng 1 năm.'),
+    ('Điểm đáng chú ý là đường băng mới.', 'Một điểm đáng chú ý là đường băng mới.'),
+    ('Trong hai giờ ba người đã làm xong.', 'Trong 2 giờ có 3 người làm xong.'),
+    ('Trong 2 giờ 3 người đã làm xong.', 'Trong hai giờ ba người làm xong.'),
+])
+def test_vietnamese_asr_thousands_compound_scales_times_and_counts_reach_review(quote, claim):
+    calls = []
+    def review(prompt):
+        calls.append(json.loads(prompt))
+        return '{"approved":true}'
+    raw = reply(claim)
+    assert verify_voice_reply(raw, 'Tóm tắt giúp tôi.', [{'id': 's0', 'quote': quote}], review) == raw
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize('quote,claim', [
+    ('Chiều dài hai nghìn bốn trăm m.', 'Đường băng dài 2.500 m.'),
+    ('Chiều dài hai nghìn bốn trăm m.', 'Đường băng dài 2.500m.'),
+    ('Chiều rộng bốn mươi lăm m.', 'Chiều rộng 50m.'),
+    ('Dự án triển khai trong ba năm.', 'Dự án triển khai trong 4 năm.'),
+    ('Kênh bam có sản phẩm mới.', 'Kênh có 3 sản phẩm mới.'),
+    ('Mã sản phẩm 2.400x mới ra.', 'Mã sản phẩm 2 mới ra.'),
+    ('Tổng mức đầu tư gần hai nghìn bốn trăm tỷ đồng.', 'Tổng vốn gần 2.400 triệu đồng.'),
+    ('Tổng mức đầu tư hai tỷ một nghìn năm trăm triệu đồng.', 'Tổng vốn 3.500 triệu đồng.'),
+    ('Đúng tám giờ ba mươi phút sáng nay.', 'Đúng 8:45 sáng nay.'),
+    ('Đúng tám giờ ba mươi phút sáng nay.', 'Đúng 9:30 sáng nay.'),
+    ('Cuộc họp hai giờ ba mươi sáng.', 'Cuộc họp lúc 14:30.'),
+    ('Họp hai giờ đồng hồ.', 'Họp lúc 2:00.'),
+    ('Sân đỗ có ba vị trí.', 'Sân đỗ có 4 vị trí.'),
+    ('Không có vị trí nào.', 'Có 0 vị trí.'),
+    ('Trong hai giờ ba người đã làm xong.', 'Họp lúc 2:03.'),
+    ('Ngân sách một tỷ hai nghìn tỷ đồng.', 'Ngân sách 2001 tỷ đồng.'),
+])
+def test_mismatched_vietnamese_scales_times_and_counts_stay_blocked(quote, claim):
+    def review(_): pytest.fail('Mismatched Vietnamese quantity/time must not reach review')
+    result = json.loads(verify_voice_reply(reply(claim), 'Bao nhiêu?', [{'id': 's0', 'quote': quote}], review, diagnostics=True))
+    assert result['claims'] == [] and result['verification'] == ['numeric_mismatch']
+
+

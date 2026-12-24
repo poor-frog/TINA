@@ -1052,7 +1052,7 @@ def register(app, subject_of, read_target, reader, meeting_api_url, complete, li
         outcome = 'skipped'
         with voice_span('asr_repair') as metrics:
             try:
-                repair_deadline_ms = now_ms + 2000
+                repair_deadline_ms = now_ms + 4000
                 if deadline_ms is not None:
                     repair_deadline_ms = min(deadline_ms, repair_deadline_ms)
                 payload = {

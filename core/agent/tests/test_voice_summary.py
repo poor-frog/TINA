@@ -236,3 +236,38 @@ def test_recap_logs_secret_free_stage_warnings_with_allowlisted_inner_reason(cap
         for r in caplog.records
     )
 
+    # 5. select & verify format failures fall back to voice_format_category cleanly without crashing.
+    def _select_bad_citation(payload):
+        if payload['mode'] == 'voice_summary_map':
+            return json.dumps({'claims': [{'text': 'Lan làm demo.', 'source_ids': ['s0']}]})
+        return json.dumps({'claims': [{'text': 'SECRET_SEL', 'source_ids': ['s99']}]})
+
+    caplog.clear()
+    with caplog.at_level('WARNING', logger='agent_api.voice_summary'):
+        res = summary.recap('Tóm tắt', [row], 'log-select-fmt', _select_bad_citation)
+    assert res['reason'] == 'llm_unavailable'
+    assert any(
+        'stage=select' in r.message
+        and 'inner_reason=invalid_citation' in r.message
+        and 'error=ValueError' in r.message
+        and 'SECRET_SEL' not in r.message
+        for r in caplog.records
+    )
+
+    def _verify_bad_json(payload):
+        if payload['mode'] in ('voice_summary_map', 'voice_summary_select'):
+            return json.dumps({'claims': [{'text': 'Lan làm demo.', 'source_ids': ['s0']}]})
+        return 'NOT_JSON SECRET_VERIFY_BODY'
+
+    caplog.clear()
+    with caplog.at_level('WARNING', logger='agent_api.voice_summary'):
+        res = summary.recap('Tóm tắt', [row], 'log-verify-fmt', _verify_bad_json)
+    assert res['reason'] == 'verification_unavailable'
+    assert any(
+        'stage=verify' in r.message
+        and 'inner_reason=invalid_json' in r.message
+        and 'error=JSONDecodeError' in r.message
+        and 'SECRET_VERIFY_BODY' not in r.message
+        for r in caplog.records
+    )
+

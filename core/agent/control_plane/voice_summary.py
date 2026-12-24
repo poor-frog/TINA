@@ -27,7 +27,13 @@ _LOGGABLE_REASONS = frozenset({
 
 def _log_recap_failure(stage: str, exc: Exception) -> None:
     raw_reason = getattr(exc, 'recap_reason', None)
-    inner = raw_reason if isinstance(raw_reason, str) and raw_reason in _LOGGABLE_REASONS else 'none'
+    if isinstance(raw_reason, str) and raw_reason in _LOGGABLE_REASONS:
+        inner = raw_reason
+    elif isinstance(exc, (ValueError, TypeError, AttributeError)):
+        cat = voice_format_category(exc)
+        inner = cat if cat in _LOGGABLE_REASONS else 'none'
+    else:
+        inner = 'none'
     status = http_status_code(exc, include_cause=True)
     cause = type(exc.__cause__).__name__ if exc.__cause__ is not None else 'none'
     logger.warning(
@@ -44,14 +50,7 @@ _cache = OrderedDict()
 
 def map_part(complete, sources, question):
     raw = complete({'mode':'voice_summary_map','question':question, 'sources':sources})
-    try:
-        result = validate_voice_answer(raw, sources)
-    except (ValueError, TypeError, AttributeError) as exc:
-        try:
-            exc.recap_reason = voice_format_category(exc)  # type: ignore[attr-defined]
-        except Exception:  # noqa: BLE001
-            pass
-        raise
+    result = validate_voice_answer(raw, sources)
     raw_reason = json.loads(raw).get('reason')
     if raw_reason:
         err = ValueError('A recap part could not be verified')
@@ -176,9 +175,13 @@ def recap(question, candidates, scope, complete, *, budget=120, current=None):
         _log_recap_failure('verify', exc)
         return voice_failure('verification_unavailable')
     if verified is None: return pending(question,count,1)
-    raw = verified[0]
-    result = validate_voice_answer(raw,evidence)
-    body = json.loads(raw)
+    try:
+        raw = verified[0]
+        result = validate_voice_answer(raw, evidence)
+        body = json.loads(raw)
+    except (ValueError, TypeError, AttributeError) as exc:
+        _log_recap_failure('verify', exc)
+        return voice_failure('verification_unavailable')
     if not result['claims'] and not result.get('clarification'):
         return voice_failure(body.get('reason') if body.get('reason') in ('verification_rejected','verification_unavailable') else 'insufficient_evidence')
     text = result.get('clarification') or ' '.join(c['text'] for c in result['claims'])

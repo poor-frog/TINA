@@ -1139,7 +1139,7 @@ def _run_meeting_knowledge(stream, out_topic: str, start: dict) -> None:
             raw = generate(completion_from_env(timeout=min(10, remaining)), prompt, system, schema)
             if empty_rank and system != VERIFY_SYSTEM: validate_voice_answer(raw, answer_sources)
             return raw
-        provider_timeout = 1.5 if mode == 'voice_asr_repair' else 4 if mode in ('voice_intent','voice_source_intent') else 10 if mode in ('voice_plan','voice_task_flow','voice_decision_flow') else 25 if voice or mode=='voice_general' else 45
+        provider_timeout = 3.5 if mode == 'voice_asr_repair' else 4 if mode in ('voice_intent','voice_source_intent') else 10 if mode in ('voice_plan','voice_task_flow','voice_decision_flow') else 25 if voice or mode=='voice_general' else 45
         if mode in ('voice_plan','voice_source_intent','voice_asr_repair'):
             provider_timeout = min(provider_timeout, voice_deadline-time.monotonic())
             if provider_timeout <= 0: raise TimeoutError('Voice retrieval budget exhausted')
@@ -1403,11 +1403,20 @@ def _run_meeting_knowledge(stream, out_topic: str, start: dict) -> None:
                     metrics['outcome']='fallback'
                     stream.xadd(out_topic,{'event':json.dumps({'type':'message-delta','text':'{"tool_calls":[]}'})})
         else:
-            log.warning('meeting knowledge failed error=TimeoutError')
+            log.warning('meeting knowledge failed reason=timeout status_code=none error=TimeoutError cause=none')
     except Exception as exc:  # Never log questions, sources or provider responses.
-        from llm.errors import emit_provider_fallback_marker
+        from llm.errors import completion_failure_code, emit_provider_fallback_marker, http_status_code
         emit_provider_fallback_marker(exc)
-        log.warning('meeting knowledge failed error=%s', type(exc).__name__)
+        code = completion_failure_code(exc)
+        status = http_status_code(exc, include_cause=True)
+        cause_name = type(exc.__cause__).__name__ if exc.__cause__ is not None else 'none'
+        log.warning(
+            'meeting knowledge failed reason=%s status_code=%s error=%s cause=%s',
+            code,
+            status if status is not None else 'none',
+            type(exc).__name__,
+            cause_name,
+        )
     finally:
         if lease is not None: lease.close()
     stream.xadd(out_topic, {'event': json.dumps({'type': 'turn-complete'})})

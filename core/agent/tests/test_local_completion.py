@@ -404,6 +404,86 @@ def test_voice_completion_waits_for_slot_and_logs_safe_stderr_error_kind(monkeyp
         "WARNING:worker.engine:meeting knowledge failed error=ValueError\n"
     ) == "ValueError"
 
+    # Structured reason/status_code/cause fields flow into the parent warning while ignoring arbitrary secrets.
+    monkeypatch.setattr(
+        meeting_voice_completion.subprocess,
+        "run",
+        lambda *_, **__: SimpleNamespace(
+            returncode=0,
+            stdout="",
+            stderr=(
+                "WARNING:worker.engine:meeting knowledge failed "
+                "reason=timeout status_code=none error=LLMError cause=ReadTimeout PRIVATE_SECRET\n"
+            ),
+        ),
+    )
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="control_plane.meeting_voice_completion"):
+        with pytest.raises(HTTPException) as err_to:
+            meeting_voice_completion.complete(payload, {"mode": "voice"}, "redis://fixture")
+    assert err_to.value.status_code == 502
+    assert (
+        "error=LLMError" in caplog.text
+        and "reason=timeout" in caplog.text
+        and "status_code=none" in caplog.text
+        and "cause=ReadTimeout" in caplog.text
+        and "PRIVATE_SECRET" not in caplog.text
+    )
+
+    assert meeting_voice_completion._stderr_error_details(
+        "WARNING:worker.engine:meeting knowledge failed reason=rate_limit status_code=429 error=LLMError cause=HTTPStatusError\n"
+    ) == ("LLMError", "rate_limit", "429", "HTTPStatusError")
+    # Non-allowlisted reason/status/cause tokens collapse safely to none/unknown.
+    assert meeting_voice_completion._stderr_error_details(
+        "reason=SECRET_LEAK status_code=200 error=BadToken cause=SecretPhrase\n"
+    ) == ("unknown", "none", "none", "none")
+    # Metadata from an earlier line must not bleed onto a later bare traceback error.
+    assert meeting_voice_completion._stderr_error_details(
+        "INFO:other:reason=timeout status_code=504 cause=ReadTimeout\nRuntimeError: boom\n"
+    ) == ("RuntimeError", "none", "none", "none")
+
+    # Worker engine logs safe reason/status_code/cause on LLMError without leaking provider text.
+    import httpx
+    from llm.errors import LLMError
+    from shared.meeting_knowledge import PREFIX as KNOWLEDGE_PREFIX
+    from worker import engine as worker_engine
+
+    def _boom_provider(**_kw):
+        def _complete(*_a, **_k):
+            raise LLMError("SECRET_ENGINE_DETAIL", status_code=503) from httpx.ReadTimeout("SECRET_READ_TIMEOUT")
+        return SimpleNamespace(name="openai-compat", complete=_complete, complete_structured=_complete)
+
+    monkeypatch.setattr(worker_engine, "completion_from_env", _boom_provider)
+    monkeypatch.setenv("TINA_CHAT_SESSION", "meeting-knowledge-err-log-1")
+    events = []
+    stream = SimpleNamespace(
+        xadd=lambda _, e: events.append(json.loads(e["event"])),
+        expire=lambda *_: None,
+    )
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="worker.engine"):
+        worker_engine._run_meeting_knowledge(stream, "synthetic", {"entrypoint": {"inline": (
+            KNOWLEDGE_PREFIX + json.dumps({
+                "request_id": "err-log-1",
+                "text": json.dumps({
+                    "mode": "voice",
+                    "question": "tóm tắt?",
+                    "sources": [{"id": "s0", "quote": "SECRET_SOURCE"}],
+                }),
+            })
+        )}})
+    assert any(
+        "meeting knowledge failed" in r.message
+        and "reason=unavailable" in r.message
+        and "status_code=503" in r.message
+        and "error=LLMError" in r.message
+        and "cause=ReadTimeout" in r.message
+        and "SECRET_ENGINE_DETAIL" not in r.message
+        and "SECRET_READ_TIMEOUT" not in r.message
+        and "SECRET_SOURCE" not in r.message
+        for r in caplog.records
+    )
+
 
 def test_local_completion_and_background_jobs_fall_back_to_bedrock_on_auth_or_rate_limit(monkeypatch):
     from llm.errors import PROVIDER_FALLBACK_MARKER

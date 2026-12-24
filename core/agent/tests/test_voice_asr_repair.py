@@ -226,7 +226,7 @@ def test_layer2_worker_engine_uses_repair_model_and_isolates_question(monkeypatc
     payload = {
         'mode': 'voice_asr_repair',
         'question': 'khác nhau giữa red và s ba của a',
-        'retrieval_deadline_ms': int(time.time() * 1000) + (-1 if expired else 2500),
+        'retrieval_deadline_ms': int(time.time() * 1000) + (-1 if expired else 4500),
         'sources': [{'quote': 'PRIVATE ROOM DATA'}],
         'history': [{'answer': 'PRIVATE HISTORY'}],
     }
@@ -247,7 +247,7 @@ def test_layer2_worker_engine_uses_repair_model_and_isolates_question(monkeypatc
         assert calls[0]['system'] == VOICE_ASR_REPAIR_SYSTEM
         assert calls[0]['schema'] == voice_schema('asr_repair')
         assert calls[0]['model'] == 'amazon.nova-micro-v1:0'
-        assert 0 < timeouts[0] <= 1.5
+        assert 2.5 < timeouts[0] <= 3.5
         assert json.loads(events[0]['text']) == {
             'question': 'khác nhau giữa Redis và PostgreSQL',
             'changed': True,
@@ -391,10 +391,10 @@ def test_layer2_repair_is_fail_open_on_timeout_or_error(voice_repair_app):
 def test_layer2_repair_caps_deadline_when_omitted_and_rehydrates_fast_public(voice_repair_app, caplog, monkeypatch):
     client, headers, calls, repair_behavior = voice_repair_app
 
-    # 1. Valid short repair ("s ba là gì" -> "S3 là gì") logs outcome='applied' and caps deadline <= now+2000ms.
+    # 1. Valid short repair ("s ba là gì" -> "S3 là gì") logs outcome='applied' and caps deadline <= now+4000ms.
     repair_behavior['fn'] = lambda p: (
         json.dumps({'question': 'S3 là gì', 'changed': True}, ensure_ascii=False)
-        if p.get('retrieval_deadline_ms') and p['retrieval_deadline_ms'] <= int(time.time() * 1000) + 2500
+        if p.get('retrieval_deadline_ms') and p['retrieval_deadline_ms'] <= int(time.time() * 1000) + 4500
         else (_ for _ in ()).throw(AssertionError('missing capped retrieval_deadline_ms'))
     )
     with caplog.at_level('INFO', logger='shared.voice_trace'):
