@@ -2,15 +2,38 @@
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
 import json
+import logging
 import re
 from functools import partial
 import threading
 import time
 from fastapi import HTTPException
 
+from llm.errors import http_status_code
 from shared.meeting_knowledge import digest
-from shared.voice_knowledge import validate_voice_answer, voice_failure, voice_sources
+from shared.voice_knowledge import validate_voice_answer, voice_failure, voice_format_category, voice_sources
 from shared.voice_summary import summary_parts
+
+logger = logging.getLogger('agent_api.voice_summary')
+_LOGGABLE_REASONS = frozenset({
+    'verification_rejected', 'verification_unavailable', 'insufficient_evidence',
+    'generation_format_invalid', 'llm_unavailable', 'no_shared_sources',
+    'summary_pending', 'web_unavailable', 'draft_unavailable', 'retrieval_empty',
+    'web_numeric_mismatch', 'web_answer_empty', 'other',
+    'invalid_json', 'spoken_budget', 'invalid_citation',
+    'invalid_clarification', 'invalid_follow_up', 'tool_calls_disallowed', 'invalid_answer',
+})
+
+
+def _log_recap_failure(stage: str, exc: Exception) -> None:
+    raw_reason = getattr(exc, 'recap_reason', None)
+    inner = raw_reason if isinstance(raw_reason, str) and raw_reason in _LOGGABLE_REASONS else 'none'
+    status = http_status_code(exc, include_cause=True)
+    cause = type(exc.__cause__).__name__ if exc.__cause__ is not None else 'none'
+    logger.warning(
+        'voice recap stage failed stage=%s inner_reason=%s status_code=%s error=%s cause=%s',
+        stage, inner, status if status is not None else 'none', type(exc).__name__, cause,
+    )
 
 # shortcut: private RAM cache for the pilot; use a durable job store for multi-replica coordination.
 _pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix='voice-recap')
@@ -21,9 +44,21 @@ _cache = OrderedDict()
 
 def map_part(complete, sources, question):
     raw = complete({'mode':'voice_summary_map','question':question, 'sources':sources})
-    result = validate_voice_answer(raw, sources)
-    if json.loads(raw).get('reason'):
-        raise ValueError('A recap part could not be verified')
+    try:
+        result = validate_voice_answer(raw, sources)
+    except (ValueError, TypeError, AttributeError) as exc:
+        try:
+            exc.recap_reason = voice_format_category(exc)  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001
+            pass
+        raise
+    raw_reason = json.loads(raw).get('reason')
+    if raw_reason:
+        err = ValueError('A recap part could not be verified')
+        err.recap_reason = (  # type: ignore[attr-defined]
+            raw_reason if isinstance(raw_reason, str) and raw_reason in _LOGGABLE_REASONS else 'other'
+        )
+        raise err
     return result['claims']
 
 
@@ -95,6 +130,7 @@ def recap(question, candidates, scope, complete, *, budget=120, current=None):
         mapped, count = gather(jobs, deadline, current)
     except Exception as exc:
         if isinstance(exc,HTTPException) and exc.status_code==409: raise
+        _log_recap_failure('map', exc)
         return voice_failure('verification_unavailable')
     if mapped is None: return pending(question,count,len(parts))
     facts = [claim for group in mapped for claim in group]
@@ -116,6 +152,7 @@ def recap(question, candidates, scope, complete, *, budget=120, current=None):
         try: results, count = gather(jobs, deadline, current)
         except Exception as exc:
             if isinstance(exc,HTTPException) and exc.status_code==409: raise
+            _log_recap_failure('select', exc)
             return voice_failure('llm_unavailable')
         if results is None: return pending(question,count,len(groups))
         facts = [claim for result in results for claim in result]
@@ -136,6 +173,7 @@ def recap(question, candidates, scope, complete, *, budget=120, current=None):
     try: verified, count = gather([job('verify', payload, partial(complete,payload))], deadline, current)
     except Exception as exc:
         if isinstance(exc,HTTPException) and exc.status_code==409: raise
+        _log_recap_failure('verify', exc)
         return voice_failure('verification_unavailable')
     if verified is None: return pending(question,count,1)
     raw = verified[0]

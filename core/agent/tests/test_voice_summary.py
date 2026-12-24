@@ -144,3 +144,95 @@ def test_summary_parts_packs_short_spoken_turns_up_to_36_within_char_budget():
     long_parts = summary_parts(long_rows)
     assert len(long_parts) == 3
     assert all(sum(len(s['quote']) for s in part) <= 12000 for part in long_parts)
+
+
+def test_recap_logs_secret_free_stage_warnings_with_allowlisted_inner_reason(caplog):
+    import json
+    from llm.errors import LLMError
+
+    row = {'key': 'a', 'kind': 'transcript', 'quote': 'SECRET_TRANSCRIPT_TEXT'}
+
+    # 1. map stage: allowlisted inner reason logged cleanly without leaking payload.
+    caplog.clear()
+    with caplog.at_level('WARNING', logger='agent_api.voice_summary'):
+        res = summary.recap(
+            'Tóm tắt', [row], 'log-map-allow',
+            lambda _payload: json.dumps({'claims': [], 'reason': 'verification_rejected'}),
+        )
+    assert res['reason'] == 'verification_unavailable'
+    assert any(
+        'voice recap stage failed' in r.message
+        and 'stage=map' in r.message
+        and 'inner_reason=verification_rejected' in r.message
+        and 'error=ValueError' in r.message
+        and 'SECRET_TRANSCRIPT_TEXT' not in r.message
+        for r in caplog.records
+    )
+
+    # 2. map stage: unknown reason collapses to 'other' (never echoed).
+    caplog.clear()
+    with caplog.at_level('WARNING', logger='agent_api.voice_summary'):
+        res = summary.recap(
+            'Tóm tắt', [row], 'log-map-other',
+            lambda _payload: json.dumps({'claims': [], 'reason': 'SECRET_REASON_VALUE'}),
+        )
+    assert res['reason'] == 'verification_unavailable'
+    assert any(
+        'stage=map' in r.message
+        and 'inner_reason=other' in r.message
+        and 'SECRET_REASON_VALUE' not in r.message
+        for r in caplog.records
+    )
+
+    # 3. map stage: format error records voice_format_category.
+    caplog.clear()
+    with caplog.at_level('WARNING', logger='agent_api.voice_summary'):
+        res = summary.recap(
+            'Tóm tắt', [row], 'log-map-fmt',
+            lambda _payload: json.dumps({'claims': [{'text': 'SECRET', 'source_ids': ['s99']}]}),
+        )
+    assert res['reason'] == 'verification_unavailable'
+    assert any(
+        'stage=map' in r.message
+        and 'inner_reason=invalid_citation' in r.message
+        and 'SECRET' not in r.message
+        for r in caplog.records
+    )
+
+    # 4. select & verify stages log status_code/cause without leaking exception text.
+    def _select_fail(payload):
+        if payload['mode'] == 'voice_summary_map':
+            return json.dumps({'claims': [{'text': 'Lan làm demo.', 'source_ids': ['s0']}]})
+        raise LLMError('SECRET_SELECT_ERR', status_code=429)
+
+    caplog.clear()
+    with caplog.at_level('WARNING', logger='agent_api.voice_summary'):
+        res = summary.recap('Tóm tắt', [row], 'log-select-err', _select_fail)
+    assert res['reason'] == 'llm_unavailable'
+    assert any(
+        'stage=select' in r.message
+        and 'status_code=429' in r.message
+        and 'error=LLMError' in r.message
+        and 'SECRET_SELECT_ERR' not in r.message
+        for r in caplog.records
+    )
+
+    def _verify_fail(payload):
+        if payload['mode'] in ('voice_summary_map', 'voice_summary_select'):
+            return json.dumps({'claims': [{'text': 'Lan làm demo.', 'source_ids': ['s0']}]})
+        raise LLMError('SECRET_VERIFY_ERR') from TimeoutError('SECRET_TIMEOUT')
+
+    caplog.clear()
+    with caplog.at_level('WARNING', logger='agent_api.voice_summary'):
+        res = summary.recap('Tóm tắt', [row], 'log-verify-err', _verify_fail)
+    assert res['reason'] == 'verification_unavailable'
+    assert any(
+        'stage=verify' in r.message
+        and 'status_code=none' in r.message
+        and 'error=LLMError' in r.message
+        and 'cause=TimeoutError' in r.message
+        and 'SECRET_VERIFY_ERR' not in r.message
+        and 'SECRET_TIMEOUT' not in r.message
+        for r in caplog.records
+    )
+

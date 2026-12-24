@@ -1166,14 +1166,38 @@ def test_direct_translate_respects_meeting_use_default_and_falls_back_to_bedrock
         for r in caplog.records
     )
 
-    # Draft failure returns None and logs draft=True with status_code.
+    # Draft skips immediately during active cooldown, and on a fresh gate returns None while logging
+    # draft=True + status_code and setting draft cooldown on 429/timeout.
     from control_plane.api import _direct_translate_completion
-    monkeypatch.setattr(openai_responses, 'OpenAIResponsesCompletion', RateLimitedOpenAI)
+    import shared.llm_priority_gate as gate_mod
+    from shared.llm_priority_gate import PriorityGate
+
+    busy_gate = PriorityGate(max_concurrent=4)
+    monkeypatch.setattr(gate_mod, '_PROVIDER_GATE', busy_gate)
+    # 1) Active in-flight final request -> draft skips immediately (zero parallel Gemini draft calls).
+    draft_calls = []
+
+    class CountingRateLimitedOpenAI(RateLimitedOpenAI):
+        def complete(self, prompt, *, system=None, model=None, response_schema=None):
+            draft_calls.append(prompt)
+            return super().complete(prompt, system=system, model=model, response_schema=response_schema)
+
+    monkeypatch.setattr(openai_responses, 'OpenAIResponsesCompletion', CountingRateLimitedOpenAI)
+    with busy_gate.slot('api.openai.com', gate_mod.PRIORITY_TRANSLATE, timeout=1.0) as held:
+        assert held is True
+        assert _direct_translate_completion(
+            dispatcher, '7', text='nháp khi bận', target_language='en', draft=True,
+        ) is None
+    assert draft_calls == []
+
+    # 2) Fresh idle gate -> draft runs, logs draft=True + status_code=429, and arms draft cooldown.
     caplog.clear()
     with caplog.at_level('WARNING', logger='agent_api.api'):
         assert _direct_translate_completion(
             dispatcher, '7', text='nháp', target_language='en', draft=True,
         ) is None
+    assert len(draft_calls) == 1
+    assert busy_gate.draft_pause_remaining('api.openai.com') > 0
     assert any(
         'direct live translation failed' in r.message
         and 'draft=True' in r.message
@@ -1181,6 +1205,16 @@ def test_direct_translate_respects_meeting_use_default_and_falls_back_to_bedrock
         and 'status_code=429' in r.message
         for r in caplog.records
     )
+    # 3) Draft timeout arms draft-only cooldown without pausing finalized calls.
+    timeout_gate = PriorityGate(max_concurrent=4)
+    monkeypatch.setattr(gate_mod, '_PROVIDER_GATE', timeout_gate)
+    monkeypatch.setattr(openai_responses, 'OpenAIResponsesCompletion', WrappedTimeoutOpenAI)
+    assert _direct_translate_completion(
+        dispatcher, '7', text='nháp timeout', target_language='en', draft=True,
+    ) is None
+    assert timeout_gate.pause_remaining('api.openai.com') == 0.0
+    assert timeout_gate.draft_pause_remaining('api.openai.com') > 0.0
+    monkeypatch.setattr(openai_responses, 'OpenAIResponsesCompletion', RateLimitedOpenAI)
 
     # Bedrock fallback failure warning includes reason/status_code/error/cause without leaking message.
     class FailingBedrock(FakeBedrock):
@@ -2040,8 +2074,9 @@ def test_google_single_request_multiline_batch_and_gpt6_no_thinking_pooled(tmp_p
     finally:
         pooled.close()
 
-    # 4. When draft_batch_complete returns None (e.g. Google 429 cooldown), older claims are released
-    # and _direct_draft_translation falls back cleanly to fast LLM draft without leaving a 30s blank hole.
+    # 4. When draft_batch_complete returns None (e.g. Google 429 cooldown), older claims are released,
+    # and with TINA_TRANSLATION_DRAFT_PROVIDER=google, _direct_draft_translation stays on gtx
+    # (returns None instead of hammering the configured LLM with parallel draft bursts).
     fallback_single = []
     app_fb = FastAPI()
     api.register(
@@ -2080,7 +2115,10 @@ def test_google_single_request_multiline_batch_and_gpt6_no_thinking_pooled(tmp_p
         cp_api, '_direct_translate_completion',
         lambda dispatcher, subject, **kw: (llm_fallback_calls.append(kw), 'Fast LLM Draft')[1],
     )
-    assert cp_api._direct_draft_translation(object(), '2', text='Xin chào mọi người') == 'Fast LLM Draft'
+    assert cp_api._direct_draft_translation(object(), '2', text='Xin chào mọi người') is None
+    assert llm_fallback_calls == []
+    # Clean Vietnamese mode still routes drafts to the LLM (never Google gtx).
+    assert cp_api._direct_draft_translation(object(), '2', text='Xin chào mọi người', mode='clean') == 'Fast LLM Draft'
     assert len(llm_fallback_calls) == 1 and llm_fallback_calls[0]['draft'] is True
 
 

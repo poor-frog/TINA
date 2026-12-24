@@ -1450,7 +1450,7 @@ def _direct_translate_completion(
     provider = (env.get("TINA_LLM_PROVIDER") or "").strip() or "openai-compat"
     base_model = (env.get("TINA_MEETING_MODEL") or env.get("TINA_LLM_MODEL") or "").strip() or None
     model = _compatible_translation_model(provider, base_model, draft=draft)
-    req_timeout = 5.0 if draft else 30.0
+    req_timeout = 8.0 if draft else 30.0
     max_toks = 160 if draft else 768
     gate_scope = f"provider:{provider}"
     comp = None
@@ -1579,9 +1579,9 @@ def _direct_translate_completion(
         return None
 
     gate = default_provider_gate()
-    gate_timeout = 1.5 if draft else 15.0
+    gate_timeout = 0.0 if draft else 15.0
     try:
-        with gate.slot(gate_scope, PRIORITY_TRANSLATE, timeout=gate_timeout) as acquired:
+        with gate.slot(gate_scope, PRIORITY_TRANSLATE, timeout=gate_timeout, idle_only=draft) as acquired:
             if not acquired:
                 if draft:
                     return None
@@ -1613,6 +1613,10 @@ def _direct_translate_completion(
         )
         if code == "rate_limit":
             gate.note_rate_limit(gate_scope, 3.0)
+            if draft:
+                gate.note_draft_cooldown(gate_scope, 15.0)
+        elif draft and code == "timeout":
+            gate.note_draft_cooldown(gate_scope, 15.0)
         if draft:
             return None
         if (
@@ -1682,10 +1686,9 @@ def _direct_draft_translation(
     if draft_mode == "off":
         return None
     if mode != "clean" and draft_mode == "google":
-        translated = default_google_draft_translator().translate(text, source="auto", target=target_language)
-        if translated:
-            return translated
-        # Fall back cleanly to fast LLM draft if Google gtx is in 429 cooldown so unflushed Redis turns stay live.
+        # Prefer Google gtx for drafts and reserve the configured LLM for durable finalized lines.
+        # Returning None during a gtx cooldown avoids hammering Gemini with parallel draft bursts.
+        return default_google_draft_translator().translate(text, source="auto", target=target_language)
     return _direct_translate_completion(
         dispatcher,
         subject,

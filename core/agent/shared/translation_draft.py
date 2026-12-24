@@ -13,6 +13,7 @@ Modes controlled by ``TINA_TRANSLATION_DRAFT_PROVIDER``:
 from __future__ import annotations
 
 import json
+import logging
 import os
 import threading
 import time
@@ -23,6 +24,8 @@ import urllib.request
 import httpx
 
 from shared.translation_text import visible_translation
+
+logger = logging.getLogger("tina.translation_draft")
 
 _GOOGLE_TRANSLATE_URL = "https://translate.googleapis.com/translate_a/single"
 # Cicada GoogleHealth parity: 429 starts with a 10s pause (escalating politely on repeated 429s
@@ -107,14 +110,23 @@ class GoogleDraftTranslator:
             self._rate_limit_streak += 1
             # Cicada GoogleHealth: 429 pauses without marking Google as network-down.
             self._backoff_until = max(self._backoff_until, now + pause)
+            streak = self._rate_limit_streak
+        logger.warning("google draft translator rate-limited status=429 streak=%d pause=%.1fs", streak, pause)
 
-    def _note_unreachable(self) -> None:
+    def _note_unreachable(self, *, status: int | str = "error", error: str = "none") -> None:
         now = self._clock()
         with self._lock:
             self._network_failures += 1
+            failures = self._network_failures
+            down = False
             if self._network_failures >= _GOOGLE_DOWN_AFTER:
                 self._down = True
                 self._backoff_until = max(self._backoff_until, now + _GOOGLE_NETWORK_PAUSE_SECONDS)
+                down = True
+        logger.warning(
+            "google draft translator failed status=%s error=%s failures=%d down=%s",
+            status, error, failures, down,
+        )
 
     def _client(self) -> httpx.Client:
         with self._lock:
@@ -188,16 +200,16 @@ class GoogleDraftTranslator:
                 if exc.code == 429:
                     self._note_rate_limited()
                 else:
-                    self._note_unreachable()
+                    self._note_unreachable(status=exc.code, error=type(exc).__name__)
                 return None
-            except Exception:  # noqa: BLE001 — draft failures stay silent and never pause durable translation
-                self._note_unreachable()
+            except Exception as exc:  # noqa: BLE001 — draft failures stay silent and never pause durable translation
+                self._note_unreachable(status="none", error=type(exc).__name__)
                 return None
             if status != 200:
                 if status == 429:
                     self._note_rate_limited()
                 else:
-                    self._note_unreachable()
+                    self._note_unreachable(status=status, error="HTTPStatus")
                 return None
             self._note_succeeded()
             try:

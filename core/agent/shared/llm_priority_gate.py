@@ -70,12 +70,13 @@ def provider_scope_from_env(env: dict[str, str] | None) -> str:
 
 
 class _ScopeState:
-    __slots__ = ("in_flight", "waiting", "paused_until")
+    __slots__ = ("in_flight", "waiting", "paused_until", "draft_paused_until")
 
     def __init__(self) -> None:
         self.in_flight = 0
         self.waiting: list[tuple[int, int]] = []
         self.paused_until = 0.0
+        self.draft_paused_until = 0.0
 
 
 class PriorityGate:
@@ -103,6 +104,20 @@ class PriorityGate:
             st.paused_until = max(st.paused_until, self._clock() + delay)
             self._cond.notify_all()
 
+    def note_draft_cooldown(self, scope: str, seconds: float = 15.0) -> None:
+        """Pause only ``idle_only`` draft calls for ``scope`` without slowing finals or voice."""
+        delay = max(0.5, min(120.0, float(seconds)))
+        with self._cond:
+            st = self._state(scope)
+            st.draft_paused_until = max(st.draft_paused_until, self._clock() + delay)
+
+    def draft_pause_remaining(self, scope: str) -> float:
+        with self._cond:
+            st = self._scopes.get(scope)
+            if st is None:
+                return 0.0
+            return max(0.0, max(st.paused_until, st.draft_paused_until) - self._clock())
+
     def pause_remaining(self, scope: str) -> float:
         with self._cond:
             st = self._scopes.get(scope)
@@ -110,8 +125,42 @@ class PriorityGate:
                 return 0.0
             return max(0.0, st.paused_until - self._clock())
 
-    def acquire(self, scope: str, priority: int, *, timeout: float | None = 15.0) -> bool:
-        """Wait until a slot is free and this ticket sits at the head of ``scope``'s priority heap."""
+    def _can_evict(self, st: _ScopeState, now: float) -> bool:
+        return (
+            st.in_flight == 0
+            and not st.waiting
+            and st.paused_until <= now
+            and st.draft_paused_until <= now
+        )
+
+    def acquire(
+        self,
+        scope: str,
+        priority: int,
+        *,
+        timeout: float | None = 15.0,
+        idle_only: bool = False,
+    ) -> bool:
+        """Wait until a slot is free and this ticket sits at the head of ``scope``'s priority heap.
+
+        When ``idle_only=True``, acquire immediately only if no work is in flight, no caller is
+        waiting, and neither the scope nor draft cooldown is active (never competes with finals).
+        """
+        if idle_only:
+            with self._cond:
+                st = self._scopes.get(scope)
+                now = self._clock()
+                if st is not None:
+                    if (
+                        st.in_flight > 0
+                        or st.waiting
+                        or st.paused_until > now
+                        or st.draft_paused_until > now
+                    ):
+                        return False
+                st = self._state(scope)
+                st.in_flight += 1
+                return True
         deadline = None if timeout is None else (self._clock() + max(0.0, float(timeout)))
         with self._cond:
             st = self._state(scope)
@@ -142,7 +191,7 @@ class PriorityGate:
                     st.waiting.remove(ticket)
                     heapq.heapify(st.waiting)
                     self._cond.notify_all()
-                if st.in_flight == 0 and not st.waiting and st.paused_until <= self._clock():
+                if self._can_evict(st, self._clock()):
                     self._scopes.pop(scope, None)
 
     def release(self, scope: str) -> None:
@@ -151,13 +200,20 @@ class PriorityGate:
             if st is not None:
                 if st.in_flight > 0:
                     st.in_flight -= 1
-                if st.in_flight == 0 and not st.waiting and st.paused_until <= self._clock():
+                if self._can_evict(st, self._clock()):
                     self._scopes.pop(scope, None)
             self._cond.notify_all()
 
     @contextmanager
-    def slot(self, scope: str, priority: int, *, timeout: float | None = 15.0) -> Iterator[bool]:
-        acquired = self.acquire(scope, priority, timeout=timeout)
+    def slot(
+        self,
+        scope: str,
+        priority: int,
+        *,
+        timeout: float | None = 15.0,
+        idle_only: bool = False,
+    ) -> Iterator[bool]:
+        acquired = self.acquire(scope, priority, timeout=timeout, idle_only=idle_only)
         try:
             yield acquired
         finally:
